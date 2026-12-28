@@ -212,9 +212,9 @@ impl CatchUpDiscordApi for SerenityCatchUpDiscordApi<'_> {
         provider: &'a ProviderKind,
         channel_id: ChannelId,
     ) -> BoxFuture<'a, RuntimeChannelBindingStatus> {
-        Box::pin(resolve_runtime_channel_binding_status(
-            self.http, provider, channel_id,
-        ))
+        Box::pin(async move {
+            resolve_runtime_channel_binding_status(&self.http.into(), provider, channel_id).await
+        })
     }
 
     fn fetch_messages(

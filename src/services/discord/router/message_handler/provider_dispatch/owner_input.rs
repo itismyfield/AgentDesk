@@ -439,7 +439,7 @@ async fn busy_target(
         .ok_or_else(unobserved)?;
     if InputOrigin::from_context(kept) == InputOrigin::Routine {
         let http = shared
-            .serenity_http_or_token_fallback()
+            .turn_io()
             .ok_or_else(|| Failure::before_key("discord_unavailable"))?;
         start_wait::checked_context(shared, (id, &http), mailbox, front).await?;
     }
@@ -903,7 +903,7 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
         .ok_or_else(|| Failure::veto(NoKey::new(Cause::PaneUnavailable, "discord_unavailable")))?;
     let mailbox = shared.mailbox(channel);
     #[cfg(unix)]
-    let kept = start_wait::checked_context(&shared, (channel, deps.http), &mailbox, &front).await?;
+    let kept = start_wait::checked_context(&shared, (channel, &deps.io), &mailbox, &front).await?;
     #[cfg(windows)]
     let authority = super::super::recorded_admission::ready_channel(
         &shared,
@@ -1056,7 +1056,7 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
     let name = owner_name(&shared, intervention.author_id).await;
     let at = (shared.provider.clone(), channel);
     let with_claim = crate::services::imsg_reply::agy_input::with_claim;
-    let started = match (&kept, deps.ctx_for_chained_dispatch) {
+    let started = match (&kept, deps.ctx_for_chained_dispatch.as_ref()) {
         (Some(context), Some(ctx)) => {
             let start = super::super::headless_turn::start_owner_headless;
             let at = (ctx, &shared, deps.token);

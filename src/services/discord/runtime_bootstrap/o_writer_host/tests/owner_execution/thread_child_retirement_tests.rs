@@ -1036,7 +1036,7 @@ async fn unbind_typed_in_the_window_posts_its_last_answer_before_release_pg() {
     );
     let http = shared.serenity_http_or_token_fallback().unwrap();
     let deps = IntakeDeps {
-        http: &http,
+        io: (&http).into(),
         cache: None,
         ctx_for_chained_dispatch: None,
         shared: &shared,

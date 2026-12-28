@@ -245,7 +245,7 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
     let mut cleared = false;
     let result = movement::apply(
         adk_discord::services::discord::outbound::ports::IdleClear(
-            &data.shared.provider_http(ctx),
+            &(&data.shared.provider_http(ctx)).into(),
             &data.shared,
         ),
         &pending,

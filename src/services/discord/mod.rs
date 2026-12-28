@@ -232,7 +232,6 @@ pub(in crate::services::discord) use turn_admission::{
 };
 
 use adk_discord::services::discord::bot_runtime;
-pub(super) use bot_runtime::Context;
 use bot_runtime::DEFERRED_RESTART_POLL_INTERVAL;
 pub(super) use bot_runtime::Data;
 pub(super) use bot_runtime::Error;
@@ -247,6 +246,7 @@ pub(super) use bot_runtime::mark_reconcile_complete;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use bot_runtime::mark_reconcile_complete_for_test;
 pub(in crate::services::discord) use bot_runtime::saturating_decrement_global_active;
+pub(super) use formatting::Context;
 pub(in crate::services::discord) use synthetic_headless_message_id::is_internal_message_id;
 pub(in crate::services::discord) use synthetic_headless_message_id::is_synthetic_headless_message_id_raw;
 

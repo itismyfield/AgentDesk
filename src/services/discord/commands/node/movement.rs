@@ -22,7 +22,6 @@ async fn family(
     runtime: IdleClear<'_>,
     parent: u64,
 ) -> Result<Vec<u64>> {
-    use crate::services::discord::http::is_missing_message_or_channel;
     use crate::services::discord::session_runtime::read_thread_parent;
     use crate::services::session_host::surface_policy::{Relation, known_thread_parent, relation};
     ensure!(relation(parent) == Relation::NotChild);
@@ -53,7 +52,7 @@ async fn family(
         let ours = match ours.or(known.map(|p| p == parent)) {
             Some(ours) => ours,
             None => match read_thread_parent(runtime.0, id.into()).await {
-                Err(error) if is_missing_message_or_channel(&error) => false,
+                Err(error) if error.missing => false,
                 found => found?.context(UNRESOLVED)? == crate::domain::ids::ChannelId::new(parent),
             },
         };

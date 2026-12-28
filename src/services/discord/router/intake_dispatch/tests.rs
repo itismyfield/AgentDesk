@@ -257,7 +257,7 @@ fn deps<'a>(
     shared: &'a Arc<crate::services::discord::SharedData>,
 ) -> IntakeDeps<'a> {
     IntakeDeps {
-        http,
+        io: http.into(),
         cache: None,
         ctx_for_chained_dispatch: None,
         shared,

@@ -167,7 +167,7 @@ impl Fixture {
     }
     fn deps(&self) -> IntakeDeps<'_> {
         IntakeDeps {
-            http: &self.http,
+            io: (&self.http).into(),
             cache: None,
             ctx_for_chained_dispatch: None,
             shared: &self.shared,
@@ -531,9 +531,15 @@ async fn run_worker(
     row: &crate::db::intake_outbox::IntakeOutboxRow,
 ) -> IntakeExecution {
     use crate::services::cluster::intake_worker::test_executor::request;
-    discord::router::execute_intake_turn_core(&f.http, &f.shared, "fixture", request(row), vec![])
-        .await
-        .unwrap()
+    discord::router::execute_intake_turn_core(
+        (&f.http).into(),
+        &f.shared,
+        "fixture",
+        request(row),
+        vec![],
+    )
+    .await
+    .unwrap()
 }
 
 async fn receive_pending(f: &Fixture, local: &str) -> crate::db::intake_outbox::IntakeOutboxRow {

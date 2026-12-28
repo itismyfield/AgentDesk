@@ -1,8 +1,6 @@
 use std::num::NonZeroU64;
 
-use poise::serenity_prelude::{
-    self as serenity, Channel, ChannelType, GuildChannel, Message, MessageType,
-};
+use poise::serenity_prelude::{self as serenity, ChannelType, GuildChannel, Message, MessageType};
 
 use crate::domain::channel::{ChannelInfo, ChannelKind};
 use crate::domain::ids::{ChannelId, MessageId, UserId};
@@ -74,20 +72,6 @@ pub fn channel_info(channel: &GuildChannel) -> ChannelInfo {
             .as_ref()
             .and_then(|meta| meta.create_timestamp)
             .map(|at| *at),
-    }
-}
-
-pub fn checked_read(
-    channel: ChannelId,
-    read: Result<&Channel, String>,
-) -> Result<Option<ChannelInfo>, String> {
-    match read? {
-        Channel::Guild(guild) => Ok(Some(channel_info(guild))),
-        other if other.id() == sdk_channel(channel) => Ok(None),
-        other => Err(format!(
-            "Discord returned channel {} for {channel}",
-            other.id()
-        )),
     }
 }
 

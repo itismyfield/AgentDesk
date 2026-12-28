@@ -420,7 +420,14 @@ fn clear_while_terminal_ends_the_old_session_is_done_before_a_waiting_input_is_h
                 let mut clear = Box::pin(async move {
                     let http = Arc::new(serenity::Http::new(""));
                     let provider = &ProviderKind::Claude;
-                    clear_channel_session_state(&http, &shared, provider, channel(), "test").await
+                    clear_channel_session_state(
+                        (&http).into(),
+                        &shared,
+                        provider,
+                        channel(),
+                        "test",
+                    )
+                    .await
                 });
                 assert!(futures::poll!(clear.as_mut()).is_pending());
                 assert!(asked.send(tokio::spawn(clear)).is_ok());
@@ -576,8 +583,13 @@ fn switch_interrupts_answer_and_keeps_two_waiting_inputs() {
                 let clear = async move {
                     let http = Arc::new(serenity::Http::new(""));
                     let provider = &ProviderKind::Claude;
-                    let cleared =
-                        clear_channel_session_state(&http, &shared, provider, channel(), "test");
+                    let cleared = clear_channel_session_state(
+                        (&http).into(),
+                        &shared,
+                        provider,
+                        channel(),
+                        "test",
+                    );
                     cleared.await.map(drop).map_err(|why| why.to_string())
                 };
                 let clear = futures::FutureExt::shared(Box::pin(clear));
@@ -2103,7 +2115,8 @@ fn codex_clear_finishes_when_the_second_input_joins_during_capture_pg() {
             })
             .await
             .unwrap();
-        let clear = clear_channel_session_state(&http, shared, &provider, channel(), "/clear");
+        let clear =
+            clear_channel_session_state((&http).into(), shared, &provider, channel(), "/clear");
         let report = AFTER_CLEAR_CAPTURE
             .scope(std::cell::Cell::new(Some(receipt)), clear)
             .await
@@ -2209,10 +2222,15 @@ fn recover_receipted_join(name: &str, clear: bool) {
         assert_eq!(kept["disposition"], "native_held");
         assert_eq!(kept["reason"]["kind"], "unconfirmed");
         if clear {
-            let report =
-                clear_channel_session_state(&http, &node.shared, &provider, channel(), "/clear")
-                    .await
-                    .unwrap();
+            let report = clear_channel_session_state(
+                (&http).into(),
+                &node.shared,
+                &provider,
+                channel(),
+                "/clear",
+            )
+            .await
+            .unwrap();
             assert!(report.confirmed(), "{report:?}");
             assert_eq!(report.discarded_count(), Some(0));
         } else {

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::domain::ids::ChannelId;
-use poise::serenity_prelude::Http;
+use crate::services::discord::shared_state::TurnIo;
 use sqlx::PgPool;
 
 use super::super::session_owner::remote_clear_owner;
@@ -34,7 +34,7 @@ pub(in crate::services::discord) enum ClearCommand {
 impl ClearCommand {
     pub(in crate::services::discord) async fn run(
         self,
-        http: &Arc<Http>,
+        io: &TurnIo,
         shared: &Arc<SharedData>,
         provider: &ProviderKind,
         channel: ChannelId,
@@ -53,8 +53,14 @@ impl ClearCommand {
         };
         let Some(pool) = shared.pg_pool.as_ref() else {
             anyhow::ensure!(!forwarded, "clear owner unavailable");
-            return super::clear_channel_session_state(http, shared, provider, channel, command)
-                .await;
+            return super::clear_channel_session_state(
+                io.clone(),
+                shared,
+                provider,
+                channel,
+                command,
+            )
+            .await;
         };
         if let Some(owner) = remote_clear_owner(shared, pool, provider, channel)
             .await
@@ -91,7 +97,7 @@ impl ClearCommand {
         let mut audit = ClearAudit::new(pool, channel, actor, command);
         audit.reason = reason;
         let report = super::clear_channel_session_state_with_audit(
-            http,
+            io,
             shared,
             provider,
             channel,

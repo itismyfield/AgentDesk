@@ -66,6 +66,8 @@ pub(crate) use crate::services::discord::outbound::send_api::handle_send;
 pub(crate) use crate::services::discord::outbound::send_gate::ManualOutboundOptions;
 #[allow(unused_imports)]
 pub use crate::services::discord::outbound::send_gate::is_allowed_send_source_for;
+#[cfg(test)]
+pub(crate) use adk_discord::services::discord::routine_delivery;
 pub(crate) use headless_turn::HttpStart;
 pub use headless_turn::start_headless_agent_turn;
 pub use mailbox::purge_idle_channel_mailbox_registry_entry;
@@ -101,7 +103,6 @@ pub use turn_deliver::{HumanInputRequest, deliver_human_input};
 pub(crate) use turn_deliver::{deliver_with_reply, preflight_human_input};
 #[cfg(test)]
 pub(crate) use turn_deliver::{register_bot_auth_for_tests, set_human_input_auth_for_tests};
-pub(crate) mod routine_delivery;
 pub(crate) mod routine_ports;
 use runtime_resolve::resolve_direct_channel_shared;
 pub(crate) use runtime_resolve::resolve_intake_worker_runtime;

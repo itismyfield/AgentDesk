@@ -213,9 +213,9 @@ pub fn run_from_args() -> Result<()> {
         use adk_discord::services::discord::outbound::ports::{WINDOWS_RELAY, WindowsRelay};
         WINDOWS_RELAY.get_or_init(|| WindowsRelay {
             ready: |provider| Box::pin(cli::direct::relay_ready(provider)),
-            idle: |runtime, channels, actor| {
+            idle: |shared, channels, actor| {
                 Box::pin(services::discord::commands::control::clear_idle(
-                    runtime, channels, actor,
+                    shared, channels, actor,
                 ))
             },
         });

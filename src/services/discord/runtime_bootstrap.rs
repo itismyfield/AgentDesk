@@ -25,13 +25,7 @@ pub(super) mod owner_execution;
 mod queued_recovery;
 
 #[cfg(all(test, unix))]
-pub(in crate::services::discord) async fn restore_queued_and_inflight_for_tests(
-    http: &Arc<serenity::Http>,
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-) {
-    queued_recovery::restore_queued_work(http, shared, provider).await
-}
+pub(in crate::services::discord) use queued_recovery::restore_queued_work;
 
 pub(in crate::services::discord) use queued_recovery::{
     complete_active_reconcile, register_candidates,

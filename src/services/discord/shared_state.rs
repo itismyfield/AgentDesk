@@ -1,4 +1,6 @@
 pub mod catch_up_retry;
+pub mod channel;
+pub use channel::{ChannelCache, TurnIo};
 mod g7_host;
 #[path = "gateway_lease_diagnostics.rs"]
 pub mod gateway_lease_diagnostics;
@@ -35,7 +37,7 @@ type OutboundPort = fn(&SharedData, Option<&str>) -> Option<Arc<dyn OutboundDeli
 
 pub struct RuntimePorts {
     pub outbound: OutboundPort,
-    pub channel: BotPort<ChannelId, Result<Option<ChannelInfo>, String>>,
+    pub channel: fn(&RuntimeHttpCache, bool) -> Option<TurnIo>,
     pub message: BotPort<(ChannelId, MessageId), Result<ChannelMessage, String>>,
     pub marked_message: BotPort<MarkedMessage, Result<Option<MessageId>, (String, bool)>>,
     pub thread_starter: BotPort<(ChannelId, ChannelId, MessageId), Option<String>>,

@@ -150,7 +150,7 @@ mod route_claim_tests {
             let _control = discord::e2e_control::TestControlGuard::set(true, [channel.get()]);
             let _rest = discord::shared_state::test_rest::install(api.http.clone());
             let deps = IntakeDeps {
-                http: &api.http,
+                io: (&api.http).into(),
                 cache: None,
                 ctx_for_chained_dispatch: None,
                 shared: &shared,

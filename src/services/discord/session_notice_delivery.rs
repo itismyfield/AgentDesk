@@ -21,7 +21,9 @@ pub(crate) async fn channel_provider(
                 let Some(ctx) = entry.shared.http.cached_serenity_ctx.get() else {
                     continue;
                 };
-                if !super::provider_handles_channel(ctx, &provider, &settings, channel).await {
+                if !super::provider_handles_channel(&ctx.into(), &provider, &settings, channel)
+                    .await
+                {
                     continue;
                 }
             }

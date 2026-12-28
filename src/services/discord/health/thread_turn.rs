@@ -48,7 +48,7 @@ impl ThreadTurnRuntime {
             return Err("Discord runtime provider differs from the binding".into());
         }
         use crate::services::session_host::surface_policy::VerifiedSurface;
-        let read = (shared.runtime_ports.channel)(&shared.http, channel).await?;
+        let read = shared.channel(channel).await?;
         let private = read.as_ref().is_some_and(|info| info.private);
         let mut archived_or_locked = false;
         let observed = match read {
@@ -129,7 +129,9 @@ impl ThreadTurnRuntime {
         if crate::config::remote_agents::blocks_local(self.channel.get(), Some(self.parent.get())) {
             return Ok(false);
         }
-        let parent = (self.shared.runtime_ports.channel)(&self.shared.http, self.parent)
+        let parent = self
+            .shared
+            .channel(self.parent)
             .await
             .map_err(|_| ())?
             .ok_or(())?;
@@ -200,9 +202,7 @@ impl ThreadTurnRuntime {
         {
             return Err("thread_boot_unverified");
         }
-        if shared.http.cached_serenity_ctx.get().is_none()
-            || shared.http.cached_bot_token.get().is_none()
-        {
+        if shared.gateway_io().is_none() || shared.http.cached_bot_token.get().is_none() {
             return Err("thread_runtime_unavailable");
         }
         if !self.parent_consistent() {
@@ -334,9 +334,11 @@ impl ThreadTurnRuntime {
         use crate::services::discord::session_runtime::{
             resolve_thread_parent_and_record, synthetic_thread_channel_name,
         };
-        let ctx = self.shared.http.cached_serenity_ctx.get();
-        let http = &ctx.ok_or("thread_runtime_unavailable")?.http;
-        let (_, parent_name) = resolve_thread_parent_and_record(http, self.channel)
+        let io = self
+            .shared
+            .gateway_io()
+            .ok_or("thread_runtime_unavailable")?;
+        let (_, parent_name) = resolve_thread_parent_and_record(&io, self.channel)
             .await
             .filter(|(parent, _)| *parent == self.parent)
             .ok_or("thread_parent_conflict")?;

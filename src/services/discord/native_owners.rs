@@ -65,12 +65,7 @@ pub fn ended_host(
 }
 
 pub type IdleResult = Result<Vec<Option<ClearHostTarget>>, bool>;
-type ClearIdle<C> = for<'a> fn(
-    &'a Arc<poise::serenity_prelude::Http>,
-    &'a Arc<C>,
-    &'a [u64],
-    &'a str,
-) -> PortFuture<'a, IdleResult>;
+type ClearIdle<C> = for<'a> fn(&'a Arc<C>, &'a [u64], &'a str) -> PortFuture<'a, IdleResult>;
 pub struct NativeClearPorts<C> {
     pub idle: ClearIdle<C>,
     pub resume: for<'a> fn(&'a Arc<C>, ChannelId) -> PortFuture<'a, ()>,

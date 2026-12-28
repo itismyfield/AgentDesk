@@ -1,5 +1,4 @@
-use crate::services::discord::id_bridge;
-use poise::serenity_prelude as serenity;
+use crate::services::discord::shared_state::TurnIo;
 use std::sync::Arc;
 
 use crate::services::provider::ProviderKind;
@@ -9,8 +8,7 @@ use crate::services::session_host::surface_policy::uses_relay;
 use super::super::admin_host_guard::ManagedReset;
 use super::super::catch_up::scan_progress::clear_channel_discarding_catch_up_backlog;
 pub(super) mod cancel_queued;
-use super::super::{Context, Error, SharedData, check_auth, saturating_decrement_global_active};
-use crate::services::discord::text_reply;
+use super::super::{SharedData, saturating_decrement_global_active};
 use clear_teardown::stop_released_turn;
 pub(super) mod clear_audit;
 mod clear_report;
@@ -39,86 +37,19 @@ pub(in crate::services::discord) use provider_reset::{
     reset_channel_provider_state, reset_provider_session_if_pending,
 };
 
-/// /stop — Cancel in-progress AI request
-///
-/// Interrupts the current turn while preserving its session. Native TUI turns
-/// remain observed until termination before mailbox cancellation is published.
-#[poise::command(slash_command, rename = "stop")]
-pub(in crate::services::discord) async fn cmd_stop(ctx: Context<'_>) -> Result<(), Error> {
-    let user_id = id_bridge::user_id(ctx.author().id);
-    let user_name = &ctx.author().name;
-    if !check_auth(user_id, user_name, &ctx.data().shared, &ctx.data().token).await {
-        return Ok(());
-    }
-
-    run_authorized_stop(ctx).await
-}
-
-pub(super) async fn run_authorized_stop(ctx: Context<'_>) -> Result<(), Error> {
-    use super::stop;
-    use crate::services::session_forwarding::{
-        ForwardCallerContext, revalidate_local_cancel_owner,
-    };
-
-    ctx.defer().await?;
-    let channel_id = id_bridge::channel_id(ctx.channel_id());
-    log_command_received!(channel_id.get(), &ctx.author().name, "/stop");
-
-    let (shared, provider) = (&ctx.data().shared, &ctx.data().provider);
-    let forward = ForwardCallerContext::from_live_globals(shared.pg_pool.clone());
-    match stop::forward_cancel(&forward, channel_id).await {
-        Ok(Some(answer)) => {
-            text_reply::say(ctx, answer).await?;
-            log_info_event!(
-                "discord_cancel_acknowledged",
-                channel_id = channel_id.get(),
-                provider = provider.as_str(),
-                status = "acknowledged",
-            );
-            return Ok(());
-        }
-        Ok(None) => {}
-        Err((axum::http::StatusCode::NOT_FOUND, _)) => {
-            text_reply::say(ctx, stop::NO_ACTIVE_TURN_RESPONSE).await?;
-            return Ok(());
-        }
-        Err((_, error)) => {
-            tracing::error!(channel_id = channel_id.get(), error = %error, "/stop remote cancel failed closed");
-            text_reply::say(ctx, stop::FORWARD_FAILED).await?;
-            return Ok(());
-        }
-    }
-
-    if let Err(error) = revalidate_local_cancel_owner(&forward, &channel_id.to_string(), None).await
-    {
-        tracing::error!(channel_id = channel_id.get(), error = %error, "/stop owner moved before local mutation");
-        text_reply::say(
-            ctx,
-            "중지 요청 중 owner가 변경됐어요. 잠시 후 다시 시도해 주세요.",
-        )
-        .await?;
-        return Ok(());
-    }
-
-    let reply = stop::run_slash_stop(shared, provider, channel_id).await;
-    let notice = text_reply::say(ctx, reply.text()).await;
-    reply.finish(shared, provider, channel_id).await;
-    notice.map_err(Into::into)
-}
-
 pub(in crate::services::discord) async fn clear_channel_session_state(
-    http: &Arc<serenity::Http>,
+    io: TurnIo,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: crate::domain::ids::ChannelId,
     clear_source: &str,
 ) -> anyhow::Result<ClearReport> {
-    clear_channel_session_state_with_audit(http, shared, provider, channel_id, clear_source, None)
+    clear_channel_session_state_with_audit(&io, shared, provider, channel_id, clear_source, None)
         .await
 }
 
 async fn clear_channel_session_state_with_audit(
-    http: &Arc<serenity::Http>,
+    io: &TurnIo,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: crate::domain::ids::ChannelId,
@@ -236,9 +167,8 @@ async fn clear_channel_session_state_with_audit(
     }
     report.absorb(&cleared);
     #[cfg(unix)]
-    clear_teardown::resume_fence::set_channel(http, shared, provider, channel_id, &mut report)
-        .await;
-    let session_key = resolve_session_key_for_clear(http, shared, channel_id, provider).await;
+    clear_teardown::resume_fence::set_channel(io, shared, provider, channel_id, &mut report).await;
+    let session_key = resolve_session_key_for_clear(io, shared, channel_id, provider).await;
     let previous = super::super::previous_provider_session::for_channel(
         shared,
         provider,
@@ -336,10 +266,10 @@ fn discard_native_cleared(
 }
 
 use crate::services::turn_orchestrator::native_settlement::ClearHostTarget;
-use adk_discord::services::discord::outbound::ports::IdleClear;
+
 #[cfg(unix)]
 async fn clear_idle(
-    IdleClear(_, shared): IdleClear<'_>,
+    shared: &Arc<SharedData>,
     channels: &[u64],
     actor: &str,
 ) -> Result<Vec<Option<ClearHostTarget>>, bool> {
@@ -436,7 +366,7 @@ pub(crate) use clear_idle_direct as clear_idle;
 
 #[cfg(any(windows, test))]
 pub(crate) async fn clear_idle_direct(
-    IdleClear(_, shared): IdleClear<'_>,
+    shared: &Arc<SharedData>,
     channels: &[u64],
     actor: &str,
 ) -> Result<Vec<Option<ClearHostTarget>>, bool> {

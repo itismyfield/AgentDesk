@@ -1,7 +1,7 @@
 use std::{future::Future, sync::Arc};
 
 use crate::domain::ids::ChannelId;
-use poise::serenity_prelude as serenity;
+use crate::services::discord::shared_state::TurnIo;
 
 use super::runtime_resolve::resolve_direct_channel_shared;
 use super::{HealthRegistry, ThreadTurnRuntime};
@@ -41,7 +41,7 @@ pub async fn start_headless_agent_turn(
 
 pub(crate) struct HttpStart {
     shared: Arc<SharedData>,
-    runtime: (serenity::Context, String),
+    runtime: (TurnIo, String),
     channel: ChannelId,
     reservation: router::HeadlessTurnReservation,
     thread: Option<ThreadTurnRuntime>,
@@ -222,7 +222,7 @@ impl HttpStart {
         let outcome = crate::db::session_transcripts::without_context_restore(
             channel.to_string(),
             HealthRegistry::clear_resolved_target(
-                &self.runtime.0.http,
+                &self.runtime.0,
                 &self.shared,
                 channel,
                 actor,

@@ -196,7 +196,8 @@ async fn transferred_checkpoint_thread_is_retired_by_either_sweep_phase() {
             phase2_sweep::run(&context, &candidates, &mut state).await;
         }
         results.push((
-            discord::resolve_runtime_channel_binding_status(&http, &fx.provider, channel).await,
+            discord::resolve_runtime_channel_binding_status(&(&http).into(), &fx.provider, channel)
+                .await,
             api.enqueue_log().len(),
             api.fetch_log().len(),
             fx.surfaces(channel),
@@ -432,7 +433,7 @@ async fn blocked_input_says_it_will_run_and_runs_once_when_unblocked() {
     let (http, server, posts) = recording_agy_thread(7_651_401, channel).await;
     let _rest = crate::services::discord::shared_state::test_rest::install(http.clone());
     let deps = router::IntakeDeps {
-        http: &http,
+        io: (&http).into(),
         cache: None,
         ctx_for_chained_dispatch: None,
         shared: &fx.shared,
@@ -690,7 +691,7 @@ async fn permanently_refused_input_is_told_once_and_not_recovered_pg() {
     let (http, server, posts) = recording_agy_thread(parent, unbound).await;
     let _rest = crate::services::discord::shared_state::test_rest::install(http.clone());
     let deps = router::IntakeDeps {
-        http: &http,
+        io: (&http).into(),
         cache: None,
         ctx_for_chained_dispatch: None,
         shared: &fx.shared,
@@ -752,7 +753,7 @@ async fn permanently_refused_input_is_told_once_and_not_recovered_pg() {
     posts.lock().unwrap().clear();
     let deps = router::IntakeDeps {
         shared: &fx.shared,
-        http: &http,
+        io: (&http).into(),
         cache: None,
         ctx_for_chained_dispatch: None,
         token: "fixture",

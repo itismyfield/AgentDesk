@@ -216,7 +216,8 @@ async fn a_clear_goes_ahead_on_any_host_while_a_reset_refuses_a_kept_session_pg(
             .await;
         let core = live_core(&pool, channel).await;
 
-        let clear = clear_channel_session_state(&http, &shared, &provider, channel, "/clear");
+        let clear =
+            clear_channel_session_state((&http).into(), &shared, &provider, channel, "/clear");
         clear.await.expect("a clear never refuses");
         assert!(
             !session_id(&shared, channel).await,
@@ -228,8 +229,14 @@ async fn a_clear_goes_ahead_on_any_host_while_a_reset_refuses_a_kept_session_pg(
         );
         if kept {
             remember().await;
-            let reset =
-                reset_channel_provider_state(&http, &shared, &provider, channel, true, None);
+            let reset = reset_channel_provider_state(
+                (&http).into(),
+                &shared,
+                &provider,
+                channel,
+                true,
+                None,
+            );
             let reset = reset.await;
             assert!(
                 matches!(reset, ManagedReset::Refused(_)),
@@ -239,7 +246,7 @@ async fn a_clear_goes_ahead_on_any_host_while_a_reset_refuses_a_kept_session_pg(
             pending.insert(channel);
             let discord = Recorder::start().await;
             reset_provider_session_if_pending(
-                &discord.http,
+                (&discord.http).into(),
                 &shared,
                 &provider,
                 channel,
@@ -284,7 +291,8 @@ async fn a_nameless_channel_clears_whatever_its_own_row_says_pg() {
         case.seed(&pool, &own, "p4c2-second-bot", channel.get(), &name)
             .await;
 
-        let clear = clear_channel_session_state(&http, &shared, &provider, channel, "/clear");
+        let clear =
+            clear_channel_session_state((&http).into(), &shared, &provider, channel, "/clear");
         clear.await.expect("a clear never refuses");
         assert!(
             !session_id(&shared, channel).await,
@@ -540,9 +548,15 @@ async fn intake_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
         let intake = crate::services::discord::execute_intake_turn_core;
         let request = intake_request(channel, "hello");
         let preloaded = vec!["preloaded-upload".into()];
-        intake(&api.http, &shared, "test-token", request, preloaded)
-            .await
-            .expect("intake");
+        intake(
+            (&api.http).into(),
+            &shared,
+            "test-token",
+            request,
+            preloaded,
+        )
+        .await
+        .expect("intake");
         let returned = if queued {
             let kept = refused_start_keeps(&shared, &pool, channel).await;
             assert_eq!(kept.text, "hello", "{refusal}");
@@ -608,9 +622,15 @@ async fn a_configured_channel_refuses_a_turn_before_any_change_pg() {
 
     let intake = crate::services::discord::execute_intake_turn_core;
     let request = intake_request(thread, "DISPATCH:p9b1-dispatch-1 implement it");
-    intake(&api.http, &shared, "test-token", request, Vec::new())
-        .await
-        .expect("intake");
+    intake(
+        (&api.http).into(),
+        &shared,
+        "test-token",
+        request,
+        Vec::new(),
+    )
+    .await
+    .expect("intake");
     let kept = refused_start_keeps(&shared, &pool, thread).await;
 
     assert_eq!(kept.text, "DISPATCH:p9b1-dispatch-1 implement it");
@@ -640,6 +660,7 @@ async fn headless_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
     let (proxy, gateway, _server) =
         discord_mock::start(discord_mock::DiscordMockState::new()).await;
     let ctx = discord_mock::serenity_context(proxy, gateway).await;
+    let io = (&ctx).into();
     let workdir = tempfile::tempdir().unwrap();
     for configured in [true, false] {
         let channel = ChannelId::new(1_479_671_303_423_000_000 + u64::from(configured));
@@ -653,7 +674,7 @@ async fn headless_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
 
         let start = |reservation| {
             start_reserved_headless_turn_with_owner(
-                &ctx,
+                &io,
                 channel,
                 "status",
                 "p9b1-entry",
@@ -883,7 +904,7 @@ async fn a_configured_thread_refuses_bootstrap_pg() {
         let before = before.map(|s| (s.current_path, s.worktree.is_some()));
         let path = workdir.path().display().to_string();
         let bootstrap = crate::services::discord::bootstrap_thread_session;
-        let fresh = bootstrap(&shared, thread, &path, &api.http, None).await;
+        let fresh = bootstrap(&shared, thread, &path, &(&api.http).into(), None).await;
         assert_eq!(
             sessions().await,
             before,
@@ -922,7 +943,7 @@ async fn an_unmanaged_runtime_clear_of_a_configured_channel_resets_it_without_tm
         .seed(&pool, &channel_key(&shared, &name), &name, channel.get())
         .await;
 
-    let clear = clear_channel_session_state(&http, &shared, &provider, channel, "/clear");
+    let clear = clear_channel_session_state((&http).into(), &shared, &provider, channel, "/clear");
     clear.await.expect("a configured channel's clear commits");
     let core = shared.core.lock().await;
     let session = &core.sessions[&channel];

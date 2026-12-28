@@ -45,7 +45,8 @@ async fn logical(registry: &impl RuntimeHealth, id: ChannelId) -> Option<Channel
     }
     for (_, shared) in registry.unbound_runtime_snapshot().await.entries {
         if let Some(http) = shared.serenity_http_or_token_fallback()
-            && let Ok(Some(parent)) = session_runtime::checked_thread_parent(&http, id).await
+            && let Ok(Some(parent)) =
+                session_runtime::checked_thread_parent(&(&http).into(), id).await
         {
             return Some(parent);
         }

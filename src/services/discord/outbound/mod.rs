@@ -1,5 +1,6 @@
 use std::sync::OnceLock;
 pub mod bot_http;
+pub mod channel;
 
 pub mod completed_turn_ledger;
 pub mod confirmation;

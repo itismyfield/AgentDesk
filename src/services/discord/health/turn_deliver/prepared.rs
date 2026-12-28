@@ -10,12 +10,8 @@ use super::super::thread_turn::ThreadHost;
 impl HealthRegistry {
     pub(in crate::services::discord::health) fn live_delivery_runtime(
         shared: &super::SharedData,
-    ) -> Result<(super::serenity::Context, String), &'static str> {
-        let ctx = shared
-            .http
-            .cached_serenity_ctx
-            .get()
-            .ok_or("provider runtime is not ready")?;
+    ) -> Result<(super::TurnIo, String), &'static str> {
+        let ctx = shared.gateway_io().ok_or("provider runtime is not ready")?;
         let token = shared
             .http
             .cached_bot_token
@@ -23,7 +19,7 @@ impl HealthRegistry {
             .cloned()
             .or_else(|| crate::services::discord::resolve_discord_token_by_hash(&shared.token_hash))
             .ok_or("provider token unavailable")?;
-        Ok((ctx.clone(), token))
+        Ok((ctx, token))
     }
 
     pub(crate) async fn prepare_external_human_input_on(

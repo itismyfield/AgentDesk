@@ -134,7 +134,18 @@ pub(in crate::services::discord) mod native {
                 let pool = (shared.pg_pool.as_ref()).ok_or("database unavailable")?;
                 let before = official_range::conversation(selected().await, id).await;
                 let open = shared.router_ports.open_conversation;
-                if let Err(error) = open(&ctx, &shared, &token, channel, &user).await {
+                if let Err(error) = open(
+                    &(&ctx).into(),
+                    &shared,
+                    &token,
+                    channel,
+                    (
+                        &user.name,
+                        crate::services::discord::id_bridge::user_id(user.id),
+                    ),
+                )
+                .await
+                {
                     official_range::abandon(pool, selected().await, id).await;
                     return Err(error.to_string());
                 }

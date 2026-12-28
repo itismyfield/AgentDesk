@@ -63,14 +63,14 @@ pub(in crate::services::discord) fn register_candidates(
 }
 
 pub(super) async fn restore_worker_queues(shared: &Arc<SharedData>, provider: &ProviderKind) {
-    let Some(http) = shared.serenity_http_or_token_fallback() else {
+    let Some(_io) = shared.turn_io() else {
         tracing::error!(
             provider = provider.as_str(),
             "runner queue recovery needs Discord REST credentials"
         );
         return;
     };
-    restore_queued_work(&http, shared, provider).await;
+    restore_queued_work(shared, provider).await;
     complete_active_reconcile(shared).await;
     spawn_turn_completion_idle_queue_listener(shared.clone(), provider.clone());
 }
@@ -87,7 +87,7 @@ pub(super) async fn restore_standby_queues(shared: &Arc<SharedData>, provider: &
     if channels.is_empty() {
         return;
     }
-    let Some(http) = shared.serenity_http_or_token_fallback() else {
+    let Some(http) = shared.turn_io() else {
         return;
     };
     let boot = crate::services::tui_o::cutover::boot_snapshot();
@@ -123,8 +123,7 @@ pub(super) async fn restore_standby_queues(shared: &Arc<SharedData>, provider: &
     }
 }
 
-pub(super) async fn restore_queued_work(
-    _http: &Arc<serenity::Http>,
+pub(in crate::services::discord) async fn restore_queued_work(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
 ) {

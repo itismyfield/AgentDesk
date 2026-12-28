@@ -59,14 +59,14 @@ pub(in crate::services::discord::commands) async fn resume_channel_labels(
     if channel_name.is_some() && parent.as_ref().is_some_and(|(_, name)| name.is_some()) {
         return Ok((channel_name, parent, false));
     }
-    let Some(http) = shared.serenity_http_or_token_fallback() else {
+    let Some(io) = shared.turn_io() else {
         return Ok((channel_name, parent, false));
     };
     let refuse = || String::from("the Discord channel and its thread parent could not be verified");
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         let parent_id = parent.as_ref().map(|(id, _)| *id);
         let (channel_name, checked_parent) = if channel_name.is_none() || parent_id.is_none() {
-            let read = (shared.runtime_ports.channel)(&shared.http, channel).await;
+            let read = shared.channel(channel).await;
             match read.map_err(|_| refuse())? {
                 Some(info) if info.id == channel => {
                     let parent = match info.kind {
@@ -91,12 +91,12 @@ pub(in crate::services::discord::commands) async fn resume_channel_labels(
         };
         let parent = match (parent, checked_parent) {
             (Some((id, name @ Some(_))), _) => Some((id, name)),
-            (Some((id, None)), _) => match (shared.runtime_ports.channel)(&shared.http, id).await {
+            (Some((id, None)), _) => match shared.channel(id).await {
                 Ok(Some(info)) if info.id == id => Some((id, Some(info.name))),
                 _ => return Err(refuse()),
             },
             (None, Some(expected)) => {
-                let confirmed = resolve_thread_parent_and_record(&http, channel)
+                let confirmed = resolve_thread_parent_and_record(&io, channel)
                     .await
                     .filter(|(id, name)| *id == expected && name.is_some())
                     .ok_or_else(refuse)?;
@@ -119,7 +119,7 @@ pub(in crate::services::discord) trait ProviderSettingsExt {
 
     fn feature_command_channel_id(
         self: &Arc<Self>,
-        http: &Arc<serenity::Http>,
+        io: &crate::services::discord::shared_state::TurnIo,
         channel_id: crate::domain::ids::ChannelId,
     ) -> impl Future<Output = crate::domain::ids::ChannelId> + Send;
 
@@ -141,10 +141,10 @@ impl ProviderSettingsExt for SharedData {
 
     async fn feature_command_channel_id(
         self: &Arc<Self>,
-        http: &Arc<serenity::Http>,
+        io: &crate::services::discord::shared_state::TurnIo,
         channel_id: crate::domain::ids::ChannelId,
     ) -> crate::domain::ids::ChannelId {
-        let parent = super::super::super::resolve_thread_parent(http, channel_id)
+        let parent = super::super::super::resolve_thread_parent(io, channel_id)
             .await
             .map(|(parent, _)| parent);
         self.feature_settings_channel_id(channel_id, parent).await
@@ -353,7 +353,7 @@ mod truthful_tests {
             let reset = crate::services::discord::commands::reset_provider_session_if_pending;
             for id in [fast, channel] {
                 assert!(
-                    reset(&discord.http, &shared, &provider, id, id, None)
+                    reset((&discord.http).into(), &shared, &provider, id, id, None)
                         .await
                         .is_none()
                 );

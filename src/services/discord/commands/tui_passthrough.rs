@@ -40,11 +40,11 @@ pub(in crate::services::discord) async fn cmd_compact(ctx: Context<'_>) -> Resul
         ctx.defer_ephemeral().await?;
         let data = ctx.data();
         let result = (data.shared.router_ports.agy_compact)(
-            ctx.serenity_context(),
+            &ctx.serenity_context().into(),
             &data.shared,
             &data.token,
             id_bridge::channel_id(ctx.channel_id()),
-            ctx.author(),
+            (&ctx.author().name, id_bridge::user_id(ctx.author().id)),
         )
         .await;
         text_reply::say(ctx, compact::relay_notice(result)).await?;

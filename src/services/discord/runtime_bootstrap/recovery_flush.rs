@@ -26,7 +26,6 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
             mark_reconcile_complete(&shared_for_tmux2);
         } else {
             let restore = super::queued_recovery::restore_queued_work(
-                &http_for_tmux,
                 &shared_for_tmux2,
                 &provider_for_restore,
             );

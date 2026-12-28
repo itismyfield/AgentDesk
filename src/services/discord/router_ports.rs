@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
+use super::TurnIo;
 use crate::domain::ids::ChannelId;
-use poise::serenity_prelude as serenity;
 
 #[cfg(unix)]
 use crate::db::dispatched_sessions::hosted_execution::HostedObservation;
@@ -33,7 +33,7 @@ pub enum SeedBlocked {
 }
 
 type ResetPending = for<'a> fn(
-    &'a Arc<serenity::Http>,
+    &'a TurnIo,
     &'a Arc<SharedData>,
     &'a ProviderKind,
     ChannelId,
@@ -48,11 +48,11 @@ type OwnerContext<T> =
 #[cfg(unix)]
 type AgyCompact =
     for<'a> fn(
-        &'a serenity::Context,
+        &'a TurnIo,
         &'a Arc<SharedData>,
         &'a str,
         ChannelId,
-        &'a serenity::User,
+        (&'a str, crate::domain::ids::UserId),
     ) -> PortFuture<'a, Result<HeadlessTurnStartOutcome, HeadlessTurnStartError>>;
 
 #[cfg(unix)]

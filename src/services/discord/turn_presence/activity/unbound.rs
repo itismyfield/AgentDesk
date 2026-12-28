@@ -372,7 +372,7 @@ async fn registration_channel(
     if let Some(parent) = known_thread_parent(channel) {
         return Some(parent);
     }
-    let http = shared.serenity_http_or_token_fallback()?;
+    let http = shared.turn_io()?;
     let parent = checked_thread_parent(&http, channel).await.ok()?;
     Some(parent.unwrap_or(channel).get())
 }

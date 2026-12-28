@@ -4,7 +4,7 @@ use crate::services::cluster::intake_turn::IntakeRequest;
 use crate::services::discord::queue_io::input_owner::ingress::{self, IntakeSource};
 
 pub(crate) async fn execute_intake_turn_core(
-    http: &Arc<serenity::http::Http>,
+    io: TurnIo,
     shared: &Arc<SharedData>,
     token: &str,
     request: IntakeRequest,
@@ -42,7 +42,7 @@ pub(crate) async fn execute_intake_turn_core(
     }
     super::handle_text_message(
         &IntakeDeps {
-            http,
+            io,
             cache: None,
             ctx_for_chained_dispatch: None,
             shared,

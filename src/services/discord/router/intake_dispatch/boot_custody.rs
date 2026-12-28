@@ -276,7 +276,7 @@ mod retry {
             if mode == PARENT {
                 use crate::services::discord::session_runtime::validate_queued_channel_routing;
                 let observe = async {
-                    let http = shared.http.bot()?;
+                    let http = shared.turn_io()?;
                     let settings = shared.settings.read().await.clone();
                     let routed =
                         validate_queued_channel_routing(&http, provider, &settings, channel);

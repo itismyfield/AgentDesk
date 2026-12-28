@@ -88,7 +88,8 @@ pub(super) async fn component(
     let reply = if let Some((click, origin)) = delegation {
         let bot_owner = data.shared.settings.read().await.owner_user_id;
         let config = crate::config::snapshot();
-        let parent = super::session_runtime::checked_thread_parent(&ctx.http, channel).await;
+        let parent =
+            super::session_runtime::checked_thread_parent(&(&ctx.http).into(), channel).await;
         let resolved = match parent {
             Ok(parent) => {
                 (origin.resolve(data.shared.pg_pool.as_ref()).await).map(|origin| (origin, parent))

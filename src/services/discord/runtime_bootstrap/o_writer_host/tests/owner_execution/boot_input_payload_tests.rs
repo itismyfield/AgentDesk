@@ -47,7 +47,7 @@ async fn writer_boot_restores_absorbed_sources_reply_and_prepared_upload_bytes_p
             let original_request = request.clone();
             let checkpoint = f.checkpoints.clone();
             let deps = crate::services::discord::router::IntakeDeps {
-                http: &f.discord.http, cache: None, ctx_for_chained_dispatch: None,
+                io: (&f.discord.http).into(), cache: None, ctx_for_chained_dispatch: None,
                 shared: &f.shared, token: "test-token",
             };
             boot_probe::dispatch_boot_payload_for_tests(&deps, request, uploads.clone(), move || {
@@ -67,9 +67,8 @@ async fn writer_boot_restores_absorbed_sources_reply_and_prepared_upload_bytes_p
             assert_eq!(f.effects.load(Ordering::SeqCst), 0);
             assert_eq!(f.checkpoints.load(Ordering::SeqCst), 1);
             f.shared.mailboxes.remove_fixture_for_test(channel(f));
-            let http = f.shared.http.cached_serenity_ctx.get().unwrap().http.clone();
-            crate::services::discord::runtime_bootstrap::restore_queued_and_inflight_for_tests(
-                &http, &f.shared, &ProviderKind::Claude).await;
+            let _http = f.shared.http.cached_serenity_ctx.get().unwrap().http.clone();
+            crate::services::discord::runtime_bootstrap::restore_queued_work( &f.shared, &ProviderKind::Claude).await;
             assert!(!f.shared.channel_restart_recovery_pending(channel(f)));
             assert_eq!(f.effects.load(Ordering::SeqCst), 0);
             let restored = stored_payload(f);

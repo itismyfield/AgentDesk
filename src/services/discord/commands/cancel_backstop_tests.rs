@@ -355,7 +355,7 @@ pub(super) async fn invoke_real_stop_action(
             json!([{"name":"skill","type":3,"value":"stop"}]),
         )
     } else {
-        (super::control::cmd_stop(), "stop", json!([]))
+        (super::cmd_stop(), "stop", json!([]))
     };
     slash_result(ctx, data, channel, author, command, name, options).await
 }

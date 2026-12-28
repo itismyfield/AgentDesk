@@ -3,7 +3,7 @@ use super::*;
 impl HeadlessTurnReservation {
     pub(in crate::services::discord) async fn start_prepared_human(
         self,
-        (ctx, shared, token): (&serenity::Context, &Arc<SharedData>, &str),
+        (ctx, shared, token): (&TurnIo, &Arc<SharedData>, &str),
         request: &crate::services::discord::queue_io::human_input::HumanInputRequest,
         metadata: Option<serde_json::Value>,
     ) -> Result<HeadlessTurnStartOutcome, HeadlessTurnStartError> {

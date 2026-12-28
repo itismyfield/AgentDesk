@@ -1,6 +1,7 @@
 #[cfg(unix)]
 use super::super::config::provider_settings::feature_settings_parent;
 use crate::domain::ids::ChannelId;
+use crate::services::discord::shared_state::TurnIo;
 use crate::services::discord::{
     DiscordBotSettings, SharedData, adk_session,
     admin_host_guard::{ManagedReset, host_decision_of},
@@ -11,13 +12,12 @@ use crate::services::discord::{
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::surface_policy::uses_relay;
 use crate::services::turn_orchestrator::ResetStart;
-use poise::serenity_prelude as serenity;
 use std::sync::Arc;
 
 const SETTINGS_CHANGE: &str = "세션 설정 변경";
 
 pub(super) async fn resolve_session_key_for_clear(
-    http: &Arc<serenity::Http>,
+    io: &TurnIo,
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
     provider: &ProviderKind,
@@ -28,7 +28,7 @@ pub(super) async fn resolve_session_key_for_clear(
     }
 
     for attempt in 0..2 {
-        if let Some(channel_name) = session_runtime::fallback_channel_name(http, channel_id).await {
+        if let Some(channel_name) = session_runtime::fallback_channel_name(io, channel_id).await {
             return Some(build_fallback_session_key_for_clear(
                 &shared.token_hash,
                 provider,
@@ -52,7 +52,7 @@ pub(super) fn build_fallback_session_key_for_clear(
 }
 
 pub(in crate::services::discord) async fn reset_provider_session_if_pending(
-    http: &Arc<serenity::Http>,
+    io: TurnIo,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -95,15 +95,13 @@ pub(in crate::services::discord) async fn reset_provider_session_if_pending(
         }
         return None;
     }
-    let reset = reset_channel_provider_state(http, shared, provider, channel_id, true, start).await;
-    if crate::services::discord::outbound::ports::report_managed_reset(
-        &reset,
-        http,
-        channel_id,
-        SETTINGS_CHANGE,
-    )
-    .await
-    {
+    let reset =
+        reset_channel_provider_state(io.clone(), shared, provider, channel_id, true, start).await;
+    if let ManagedReset::Refused(reason) = &reset {
+        let notice = format!("{SETTINGS_CHANGE}을(를) 적용하지 않았어요: {reason}");
+        if let Err(error) = (io.notify)(channel_id, notice).await {
+            tracing::warn!(channel_id = channel_id.get(), %error, "refusal notice failed");
+        }
         return Some(reset);
     }
     if model {
@@ -189,7 +187,7 @@ pub(in crate::services::discord::commands) async fn consume_reflected(
 }
 
 pub(in crate::services::discord) async fn reset_channel_provider_state(
-    http: &Arc<serenity::Http>,
+    io: TurnIo,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -258,17 +256,11 @@ pub(in crate::services::discord) async fn reset_channel_provider_state(
     };
 
     if reset_provider_state {
-        let key = resolve_session_key_for_clear(http, shared, channel_id, provider).await;
+        let key = resolve_session_key_for_clear(&io, shared, channel_id, provider).await;
         let finish = crate::services::discord::adk_session::finish_provider_reset;
         if let Some(key) = key {
             match finish(shared.pg_pool.as_ref(), shared.api_port, &key, false).await {
-                Ok(previous) => crate::services::discord::thread_api::archive_replaced_session(
-                    &shared.http,
-                    provider,
-                    channel_id,
-                    (previous.as_deref(), None),
-                    Some(http),
-                ),
+                Ok(previous) => (io.archive)(shared, provider, channel_id, previous.as_deref()),
                 Err(error) => tracing::warn!(%error, "session reset write failed"),
             }
         }

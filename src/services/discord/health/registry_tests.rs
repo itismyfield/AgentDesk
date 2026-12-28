@@ -801,7 +801,7 @@ mod subagent_card_regressions {
                 crate::services::discord::shared_state::test_rest::install(mock.http.clone());
             let shared = crate::services::discord::make_shared_data_for_tests();
             let clear = commands::clear_channel_session_state(
-                &mock.http,
+                (&mock.http).into(),
                 &shared,
                 &ProviderKind::Claude,
                 ChannelId::new(clearing),

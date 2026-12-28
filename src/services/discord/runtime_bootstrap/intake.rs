@@ -95,10 +95,11 @@ pub(super) fn run_bot_maybe_spawn_intake_worker(shared: &Arc<SharedData>, provid
                     IntakeTurnPort {
                         execute: |shared, token, turn: WorkerTurn, uploads| {
                             Box::pin(async move {
-                                let http = shared.http.owner_bot()?;
+                                let io = shared
+                                    .turn_io()
+                                    .ok_or("channel owner Discord REST credentials unavailable")?;
                                 let request = turn.into_request()?;
-                                execute_intake_turn_core(&http, shared, token, request, uploads)
-                                    .await
+                                execute_intake_turn_core(io, shared, token, request, uploads).await
                             })
                         },
                         resolve_runtime: |claimant, channel| {

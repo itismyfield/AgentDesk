@@ -539,7 +539,7 @@ async fn repeated_clear_before_first_input_accepts_an_unplaced_retired_execution
     let http = Arc::new(poise::serenity_prelude::Http::new(""));
     for _ in 0..2 {
         let report = discord::commands::clear_channel_session_state(
-            &http,
+            (&http).into(),
             &rig.shared,
             &ProviderKind::Codex,
             rig.channel,

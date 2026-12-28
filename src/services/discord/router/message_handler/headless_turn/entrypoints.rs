@@ -2,7 +2,7 @@ use super::*;
 
 #[allow(clippy::too_many_arguments)]
 pub(in crate::services::discord) async fn start_reserved_headless_turn_with_owner(
-    ctx: &serenity::Context,
+    ctx: &TurnIo,
     channel_id: ChannelId,
     prompt: &str,
     request_owner_name: &str,
@@ -35,7 +35,7 @@ pub(in crate::services::discord) async fn start_reserved_headless_turn_with_owne
 }
 
 pub(in crate::services::discord) async fn start_owner_headless(
-    (ctx, shared, token): (&serenity::Context, &Arc<SharedData>, &str),
+    (ctx, shared, token): (&TurnIo, &Arc<SharedData>, &str),
     channel: ChannelId,
     (prompt, context): (&str, &serde_json::Value),
     owner: super::super::OwnerTurn,
@@ -100,8 +100,8 @@ pub(in crate::services::discord::router::message_handler) async fn planned_sessi
     let parent = if let Some(parent) = cold_parent {
         parent
     } else if let Some(expected) = metadata_parent_channel_id(metadata) {
-        let ctx = shared.http.cached_serenity_ctx.get()?;
-        resolved = session_runtime::resolve_thread_parent(&ctx.http, channel).await?;
+        let io = shared.gateway_io()?;
+        resolved = session_runtime::resolve_thread_parent(&io, channel).await?;
         if resolved.0 != expected {
             return None;
         }
@@ -169,26 +169,19 @@ async fn start_channel_name(
         let session = data.sessions.get(&channel);
         session.and_then(|session| session.channel_name.clone())
     };
-    use adk_runtime::services::discord_http::admitted;
-    let ctx = shared.http.cached_serenity_ctx.get();
-    let sdk_channel = crate::services::discord::id_bridge::sdk_channel(channel);
-    let cached = || {
-        let cache = &ctx?.cache;
-        cache.guilds().into_iter().find_map(|guild| {
-            let guild = cache.guild(guild)?;
-            let thread = || guild.threads.iter().find(|thread| thread.id == sdk_channel);
-            let found = guild.channels.get(&sdk_channel).or_else(thread)?;
-            Some(found.name.clone())
-        })
-    };
+    let cached = || (shared.http.channel_cache()?.name)(channel);
     if let Some(name) = named.or(hint).or_else(cached) {
         return Ok(Some(name));
     }
-    let looked_up = match ctx {
-        Some(ctx) => match admitted(sdk_channel.to_channel(&ctx.http)).await {
-            Ok(channel) => Ok(channel.guild().map(|channel| channel.name)),
-            Err(_) => Err(Unnamed),
-        },
+    let looked_up = match shared.gateway_io() {
+        Some(io) => {
+            use crate::services::discord::shared_state::channel::{ChannelRead, ReadMode};
+            match (io.read)(channel, ReadMode::Direct).await {
+                Ok(ChannelRead::Guild(info, _)) => Ok(Some(info.name)),
+                Ok(_) => Ok(None),
+                Err(_) => Err(Unnamed),
+            }
+        }
         None => Ok(None),
     };
     let registered = crate::services::discord::adk_session::registered_channel_fallback_name;
@@ -199,7 +192,7 @@ async fn start_channel_name(
 }
 
 pub(in crate::services::discord) async fn start_headless_turn(
-    (ctx, shared, token): (&serenity::Context, &Arc<SharedData>, &str),
+    (ctx, shared, token): (&TurnIo, &Arc<SharedData>, &str),
     channel_id: ChannelId,
     prompt: &str,
     request_owner_name: &str,

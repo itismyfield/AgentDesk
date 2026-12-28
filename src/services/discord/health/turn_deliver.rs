@@ -20,8 +20,8 @@ mod start_outcome_tests;
 use std::sync::Arc;
 
 use crate::domain::ids::{ChannelId, UserId};
+use crate::services::discord::shared_state::TurnIo;
 use futures::future::BoxFuture;
-use poise::serenity_prelude as serenity;
 
 use super::HealthRegistry;
 use super::runtime_resolve::resolve_direct_channel_shared;
@@ -177,7 +177,7 @@ async fn deliver_with_ports<P: DeliveryPorts>(
 
 struct LivePorts {
     shared: Arc<SharedData>,
-    runtime: Result<(serenity::Context, String), String>,
+    runtime: Result<(TurnIo, String), String>,
     request: HumanInputRequest,
     reply: Option<ReplyObligation>,
     prepared_hosted: bool,

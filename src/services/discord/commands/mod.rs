@@ -137,13 +137,13 @@ pub(in crate::services::discord) use config::{
 };
 #[cfg(test)]
 pub(in crate::services::discord) use config::{channel_model_and_effort, update_channel_effort};
+pub(super) use control::cancel_queued::cmd_cancel_queued;
 pub(in crate::services::discord) use control::clear_audit::ClearCommand;
 #[cfg(test)]
 pub(in crate::services::discord) use control::clear_channel_session_state;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use control::reset_channel_provider_state;
 pub(in crate::services::discord) use control::reset_provider_session_if_pending;
-pub(super) use control::{cancel_queued::cmd_cancel_queued, cmd_stop};
 #[cfg(test)]
 pub(in crate::services::discord) use diagnostics::{build_health_report, build_status_report};
 pub(super) use diagnostics::{cmd_health, cmd_queue, cmd_status};
@@ -162,8 +162,8 @@ pub(in crate::services::discord) use session::session_choices;
 pub(super) use sidecar::cmd_sidecar;
 pub(super) use skill::cmd_skill;
 pub(super) use system_prompt::cmd_system_prompt;
-pub(super) use text_commands::cmd_clear;
 pub(in crate::services::discord) use text_commands::{clear_from_component, handle_text_command};
+pub(super) use text_commands::{cmd_clear, cmd_stop};
 pub(super) use tool_call::{cmd_thinking, cmd_tool_call};
 pub(super) use tui_passthrough::{cmd_compact, cmd_effort};
 pub(super) use tuimode::cmd_tuimode;

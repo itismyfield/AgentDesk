@@ -146,7 +146,7 @@ pub(in crate::services::discord) async fn cmd_system_prompt(ctx: Context<'_>) ->
                 None
             } else {
                 let http = data.shared.provider_http(ctx.serenity_context());
-                super::super::resolve_thread_parent(&http, channel).await
+                super::super::resolve_thread_parent(&(&http).into(), channel).await
             };
             let author = (
                 id_bridge::user_id(ctx.author().id),

@@ -51,23 +51,8 @@ fn persist_attachment(
     Ok((dest, upload_record))
 }
 
-async fn post_status(
-    http: &Arc<serenity::http::Http>,
-    channel_id: ChannelId,
-    shared: &Arc<SharedData>,
-    text: String,
-) {
-    rate_limit_wait(&shared.api_timestamps, channel_id).await;
-    let _ = crate::services::discord::http::dispatch_channel_message(
-        http,
-        channel_id,
-        serenity::CreateMessage::new().content(text),
-    )
-    .await;
-}
-
 pub(in crate::services::discord::router) async fn prepare_admitted_local_attachment(
-    http: &Arc<serenity::http::Http>,
+    io: &TurnIo,
     channel_id: ChannelId,
     attachments: &[AttachmentDescriptor],
     shared: &Arc<SharedData>,
@@ -75,13 +60,13 @@ pub(in crate::services::discord::router) async fn prepare_admitted_local_attachm
 ) -> Result<PendingUploads, Error> {
     let Some(save_dir) = channel_upload_dir(channel_id) else {
         let text = "Cannot resolve upload directory.".to_string();
-        post_status(http, channel_id, shared, text).await;
+        (io.upload_status)(shared, channel_id, text).await;
         return Err("cannot resolve upload directory".into());
     };
 
     if let Err(e) = fs::create_dir_all(&save_dir) {
         let text = format!("Failed to prepare upload directory: {}", e);
-        post_status(http, channel_id, shared, text).await;
+        (io.upload_status)(shared, channel_id, text).await;
         return Err(e.into());
     }
 
@@ -95,13 +80,13 @@ pub(in crate::services::discord::router) async fn prepare_admitted_local_attachm
                 Ok(saved) => saved,
                 Err(e) => {
                     let text = format!("Failed to save file: {}", e);
-                    post_status(http, channel_id, shared, text).await;
+                    (io.upload_status)(shared, channel_id, text).await;
                     return Err(e.into());
                 }
             };
 
         let text = format!("Saved: {}\n({} bytes)", dest.display(), entry.bytes.len());
-        post_status(http, channel_id, shared, text).await;
+        (io.upload_status)(shared, channel_id, text).await;
         upload_records.push(upload_record.into());
     }
 
@@ -141,7 +126,7 @@ mod attachment_tests {
         let outcome = tokio::time::timeout(
             std::time::Duration::from_secs(5),
             super::prepare_admitted_local_attachment(
-                &api.http,
+                &(&api.http).into(),
                 channel,
                 &attachments,
                 &shared,

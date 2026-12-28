@@ -22,10 +22,7 @@ pub(super) mod race_loss;
 pub(super) mod replay_start;
 mod retry_prompt;
 use crate::services::cluster::intake_router_hook::owner_record::output::Scope;
-use crate::services::discord::{
-    agy_delivery::{LatePort, recovery_ports::ReplayIo},
-    outbound::o_writer_io::GatewayPort,
-};
+use crate::services::discord::agy_delivery::{LatePort, recovery_ports::ReplayIo};
 use replay_start::SetupError;
 pub(in crate::services::discord) mod session_preparation;
 pub(super) mod worker_entry;
@@ -52,13 +49,7 @@ pub(super) async fn handle_text_message(
         let _queued_drain = queued_at.is_some();
         let created_at = queued_at.unwrap_or_else(std::time::Instant::now);
         let restore_deadline = crate::utils::bridge_deadline::current();
-        let IntakeDeps {
-            http,
-            cache,
-            ctx_for_chained_dispatch: _,
-            shared,
-            token,
-        } = *deps;
+        let (io, cache, shared, token) = (&deps.io, deps.cache.as_ref(), deps.shared, deps.token);
         let IntakeRequest {
             intake_outbox_id,
             channel_id,
@@ -82,8 +73,9 @@ pub(super) async fn handle_text_message(
         let retry_prompt_context = retry_prompt::ingress(reply_context, _queued_drain, durable_reply_context);
         let request_owner_name = request_owner_name_owned.as_str();
         let user_text = user_text_owned.as_str();
-        let channel_lookup = super::super::super::session_runtime::timed_channel_read(http, channel_id, "intake_turn_channel").await.ok()
-            .map(|channel| adk_discord::services::discord::id_bridge::checked_read(channel_id, Ok(&channel)));
+        use crate::services::discord::shared_state::channel::ReadMode;
+        let channel_lookup = (io.read)(channel_id, ReadMode::Timed("intake_turn_channel")).await.ok()
+            .map(|channel| channel.checked(channel_id));
         if super::super::super::resolve_is_dm_channel(
             dm_hint,
             matches!(channel_lookup, Some(Ok(None))),
@@ -105,10 +97,10 @@ pub(super) async fn handle_text_message(
             .sessions
             .get(&channel_id)
             .and_then(|session| session.channel_name.clone());
-        let early_thread_parent = super::super::super::resolve_thread_parent(http, channel_id).await;
+        let early_thread_parent = super::super::super::resolve_thread_parent(io, channel_id).await;
         let agy_ready = {
             let early_resolved_channel_name = if early_channel_name.is_none() {
-                let (channel_name, _) = resolve_channel_category(http, cache, channel_id).await;
+                let (channel_name, _) = resolve_channel_category(io, cache, channel_id).await;
                 channel_name
             } else {
                 None
@@ -206,9 +198,9 @@ pub(super) async fn handle_text_message(
                                 .map(|p| p.display().to_string())
                                 .unwrap_or_else(|_| ws_path.clone());
                             let (ch_name_api, cat_name) =
-                                resolve_channel_category(http, cache, channel_id).await;
+                                resolve_channel_category(io, cache, channel_id).await;
                             let ch_name = match super::super::super::resolve_thread_parent(
-                                http, channel_id,
+                                io, channel_id,
                             )
                             .await
                             {
@@ -224,7 +216,7 @@ pub(super) async fn handle_text_message(
 
                             let (wt_info, provider_isolation_applied) = {
                                 let is_thread = early_thread_parent.is_some()
-                                    || super::super::super::resolve_thread_parent(http, channel_id)
+                                    || super::super::super::resolve_thread_parent(io, channel_id)
                                         .await
                                         .is_some();
                                 let data = shared.core.lock().await;
@@ -367,7 +359,7 @@ pub(super) async fn handle_text_message(
         let add_turn_pending = !super::super::super::is_internal_message_id(user_msg_id);
 
         let route = queued.unwrap_or(adk_thread::Route { target: channel_id, parent: None, role: None });
-        let final_thread_parent = super::super::super::resolve_thread_parent(http, channel_id).await;
+        let final_thread_parent = super::super::super::resolve_thread_parent(io, channel_id).await;
         let resolved_role_binding = match adk_thread::turn_binding(
             deps, (channel_id, route), final_thread_parent.as_ref(),
             (&mut pending_uploads, taken),
@@ -422,7 +414,7 @@ pub(super) async fn handle_text_message(
         };
 
         let mut session = Selection::settle(
-            (http, shared, &provider),
+            (io, shared, &provider),
             (channel_id, final_thread_parent.as_ref()),
             project,
             intake_runtime_transition.state.clone(),
@@ -508,15 +500,13 @@ pub(super) async fn handle_text_message(
         }
         let mut intake_latency = super::latency_spans::IntakeLatencySpans::turn_claimed();
 
-        let idle_recap_http = http.clone();
+        let delete_recap = io.delete_recap.clone();
         claim_bootstrap::bootstrap_claimed_turn(
             shared,
             started,
             channel_id,
             user_msg_id,
-            move |channel, message| async move {
-                crate::services::discord::http::delete_captured_idle_recap_card(&idle_recap_http, channel, message).await;
-            },
+            move |channel, message| delete_recap(channel, message),
         )
         .await;
 
@@ -565,7 +555,7 @@ pub(super) async fn handle_text_message(
             profiles: PromptProfiles::for_intake(session.dispatch, user_msg_id, verified_human_origin),
         };
         let mut start = TurnStart {
-            http,
+            io,
             cache,
             shared,
             token,
@@ -608,8 +598,8 @@ pub(super) async fn handle_text_message(
             }
             return stopped;
         }
-        let replay_io = GatewayPort::replay_io(http);
-        let running = match start.launch(prepared, wait_for_completion, (|scope| GatewayPort::for_recorded_turn(http, scope), replay_io.clone())).await {
+        let replay_io = io.replay.clone();
+        let running = match start.launch(prepared, wait_for_completion, (|scope| (io.recorded)(scope), replay_io.clone())).await {
             Ok(running) => running,
             Err(refused) => {
                 let SetupRefused { turn, error, owner } = refused;
@@ -680,7 +670,7 @@ impl Selection {
     }
 
     pub(super) async fn settle(
-        (http, shared, provider): (&Arc<serenity::Http>, &Arc<SharedData>, &ProviderKind),
+        (io, shared, provider): (&TurnIo, &Arc<SharedData>, &ProviderKind),
         (channel, parent): (ChannelId, Option<&(ChannelId, Option<String>)>),
         project: Option<ThreadSession>,
         (mut session_id, mut memento_context_loaded, mut path): (Option<String>, bool, String),
@@ -719,7 +709,7 @@ impl Selection {
         let fast_mode_channel = feature_key(shared, channel, parent).await;
         if let Some(start) = pending_reset {
             let reset = shared.router_ports.reset_pending;
-            reset(http, shared, provider, channel, fast_mode_channel, start).await;
+            reset(io, shared, provider, channel, fast_mode_channel, start).await;
         }
         let mut selection = Self {
             project,
@@ -850,8 +840,8 @@ async fn session_channel_name(shared: &SharedData, channel: ChannelId) -> Option
 }
 
 pub(super) struct TurnStart<'a> {
-    pub http: &'a Arc<serenity::Http>,
-    pub cache: Option<&'a Arc<serenity::cache::Cache>>,
+    pub io: &'a TurnIo,
+    pub cache: Option<&'a ChannelCache>,
     pub shared: &'a Arc<SharedData>,
     pub token: &'a str,
     pub provider: &'a ProviderKind,
@@ -1162,7 +1152,7 @@ impl TurnStart<'_> {
                 .and_then(|session| session.worktree.as_ref())
                 .map(|worktree| worktree.worktree_path.clone())
         };
-        turn_context::fill_thread(&mut turn, self.http, self.cache, self.parent).await;
+        turn_context::fill_thread(&mut turn, self.io, self.cache, self.parent).await;
         Ok(Prepared {
             turn,
             prompt,

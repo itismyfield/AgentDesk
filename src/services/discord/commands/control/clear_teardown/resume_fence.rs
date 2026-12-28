@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use poise::serenity_prelude as serenity;
+use crate::services::discord::shared_state::TurnIo;
 
 use super::super::ClearReport;
 use crate::db::dispatched_session_canonical_identity::{
@@ -11,7 +11,7 @@ use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
 
 pub(in crate::services::discord) async fn set_channel(
-    http: &Arc<serenity::Http>,
+    io: &TurnIo,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: crate::domain::ids::ChannelId,
@@ -29,7 +29,7 @@ pub(in crate::services::discord) async fn set_channel(
         return;
     };
     let Some(key) =
-        super::super::resolve_session_key_for_clear(http, shared, channel, provider).await
+        super::super::resolve_session_key_for_clear(io, shared, channel, provider).await
     else {
         report.fail(
             "provider_resume_fence",

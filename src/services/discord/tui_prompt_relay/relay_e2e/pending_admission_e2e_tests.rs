@@ -101,9 +101,9 @@ async fn start_waiting(h: &RelayE2eHarness, message: u64, text: &str) -> impl Si
         std::time::Instant::now(),
     );
     let deps = IntakeDeps {
-        http: &h.ctx.http,
+        io: (&h.ctx.http).into(),
         cache: None,
-        ctx_for_chained_dispatch: Some(&h.ctx),
+        ctx_for_chained_dispatch: Some((&h.ctx).into()),
         shared,
         token: "test-token",
     };

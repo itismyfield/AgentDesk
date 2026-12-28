@@ -246,6 +246,8 @@ pub mod services {
         pub mod receipt_settle;
         pub mod recovery_engine;
         pub mod relay_health;
+        #[path = "health/routine_delivery.rs"]
+        pub mod routine_delivery;
         pub mod restore_context {
             pub const RESTORE_END: &str = "[이전 대화 복원 끝 — 여기까지는 참고용이며, 아래가 지금 처리할 사용자 요청입니다.]";
         }

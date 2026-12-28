@@ -372,7 +372,7 @@ async fn enabled(http: &Arc<Http>, channel: ChannelId) -> Result<bool, Error> {
     }
     let parent = match session_runtime::known_thread_parent(channel) {
         Some(parent) => Some(parent.into()),
-        None => session_runtime::checked_thread_parent(http, channel).await?,
+        None => session_runtime::checked_thread_parent(&http.into(), channel).await?,
     };
     Ok(parent.is_some_and(|parent| channel_has_agent_binding(parent, None)))
 }
@@ -682,7 +682,8 @@ impl Worker {
     ) -> Result<(), Error> {
         let channel = ChannelId::new(self.channel);
         let guild = if prompt.waiting.is_some() {
-            (self.shared.runtime_ports.channel)(&self.shared.http, channel)
+            self.shared
+                .channel(channel)
                 .await
                 .ok()
                 .flatten()

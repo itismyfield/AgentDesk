@@ -1,23 +1,22 @@
-use adk_runtime::services::discord_http::admitted;
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::shared_state::channel::{ChannelRead, GuildKind, ReadMode, TurnIo};
 use crate::domain::ids::ChannelId;
-use poise::serenity_prelude::{Channel, ChannelType, GuildChannel, Http};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use super::SharedData;
 use super::adk_session::build_namespaced_session_key;
-use super::id_bridge::{channel_id, channel_info, sdk_channel};
-use super::session_runtime::{is_actual_thread_kind, timed_channel_read};
+
 use super::shared_state::health_ports::RuntimeHealth;
 use crate::db::dispatched_sessions::hosted_execution::external::{self, AdoptRefusal};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedOwner, HostedRecord, HostedState,
 };
 use crate::domain::channel::ChannelInfo;
+use crate::domain::channel::ChannelKind;
 use crate::domain::provider::ProviderKind;
 use crate::services::session_host::TerminationFence;
 use crate::services::session_host::host_action_gate::{HostedGateRefusal, close_execution_fence};
@@ -46,15 +45,13 @@ pub async fn external_owned(shared: &SharedData, channel: ChannelId) -> Result<b
 }
 
 async fn discord_reads_no_thread(shared: &SharedData, channel: ChannelId) -> bool {
-    let Some(http) = shared.serenity_http_or_token_fallback() else {
+    let Some(io) = shared.turn_io() else {
         return false;
     };
-    let read = timed_channel_read(&http, channel, "external_ownership");
+    let read = (io.read)(channel, ReadMode::Timed("external_ownership"));
     match tokio::time::timeout(LOCK_WAIT, read).await {
-        Ok(Ok(Channel::Guild(gc))) => {
-            channel_id(gc.id) == channel && !is_actual_thread_kind(gc.kind)
-        }
-        Ok(Ok(Channel::Private(dm))) => channel_id(dm.id) == channel,
+        Ok(Ok(ChannelRead::Guild(gc, _))) => gc.id == channel && gc.kind != ChannelKind::Thread,
+        Ok(Ok(ChannelRead::Private(dm))) => dm == channel,
         _ => false,
     }
 }
@@ -126,19 +123,23 @@ fn named(value: &Option<String>) -> Option<&str> {
 
 pub(super) struct Place {
     pub(super) shared: Arc<SharedData>,
-    pub(super) http: Arc<Http>,
-    pub(super) parent: GuildChannel,
+    pub(super) io: TurnIo,
+    pub(super) parent: ChannelInfo,
     pub(super) thread: ChannelId,
     pub(super) checked: Option<ChannelInfo>,
 }
 
-async fn guild_channel(http: &Arc<Http>, channel: ChannelId) -> Result<GuildChannel, Refusal> {
-    admitted(sdk_channel(channel).to_channel(http))
+async fn guild_channel(
+    io: &TurnIo,
+    channel: ChannelId,
+) -> Result<(ChannelInfo, GuildKind), Refusal> {
+    match (io.read)(channel, ReadMode::Direct)
         .await
         .map_err(|error| Refusal::new(409, "channel_unreadable", error))?
-        .guild()
-        .filter(|read| channel_id(read.id) == channel)
-        .ok_or_else(|| Refusal::new(409, "not_a_guild_channel", channel))
+    {
+        ChannelRead::Guild(info, kind) if info.id == channel => Ok((info, kind)),
+        _ => Err(Refusal::new(409, "not_a_guild_channel", channel)),
+    }
 }
 
 async fn place(
@@ -153,29 +154,29 @@ async fn place(
         .shared_for_provider_on_channel(provider, parent)
         .await
         .ok_or_else(|| unserved(parent))?;
-    let http = shared
-        .serenity_http_or_token_fallback()
+    let io = shared
+        .turn_io()
         .ok_or_else(|| unavailable("the provider bot is not connected"))?;
-    let parent = guild_channel(&http, parent).await?;
+    let (parent, kind) = guild_channel(&io, parent).await?;
     if cutover::boot_snapshot().is_none_or(|snapshot| {
         !snapshot.tui_bound(parent.id.get())
             || snapshot.configured_id().is_none()
             || snapshot.kind(parent.id.get())
                 != cutover::intake_route::provider_kind(provider.as_str())
     }) {
-        return Err(unserved(channel_id(parent.id)));
+        return Err(unserved(parent.id));
     }
-    if parent.kind != ChannelType::Text {
+    if kind != GuildKind::Text {
         return Err(Refusal::new(409, "parent_unsupported", parent.id));
     }
     let name = format!("{} {}", provider.as_str(), directory.to_string_lossy());
     let name = name.chars().take(100).collect();
-    let thread = (shared.runtime_ports.open_thread)(&shared.http, channel_id(parent.id), name)
+    let thread = (shared.runtime_ports.open_thread)(&shared.http, parent.id, name)
         .await
         .map_err(|error| Refusal::new(502, "thread_create_failed", error))?;
     Ok(Place {
         shared,
-        http,
+        io,
         parent,
         thread,
         checked: None,
@@ -203,21 +204,18 @@ impl Place {
 
     pub(super) async fn usable(&mut self) -> Result<(), AdoptRefusal> {
         let deadline = tokio::time::Instant::now() + LOCK_WAIT;
-        let read = guild_channel(&self.http, self.thread);
-        let thread = match tokio::time::timeout_at(deadline, read).await {
+        let read = guild_channel(&self.io, self.thread);
+        let (info, kind) = match tokio::time::timeout_at(deadline, read).await {
             Ok(Ok(thread)) => thread,
             _ => return Err(AdoptRefusal::ThreadUnreadable),
         };
-        let info = channel_info(&thread);
-        if !matches!(
-            thread.kind,
-            ChannelType::PublicThread | ChannelType::PrivateThread
-        ) || thread.guild_id != self.parent.guild_id
+        if !matches!(kind, GuildKind::OpenThread | GuildKind::ClosedThread)
+            || info.guild_id != self.parent.guild_id
             || VerifiedSurface::checked_parent(&info) != Some(self.parent.id.get())
         {
             return Err(AdoptRefusal::NotAThread);
         }
-        if !matches!(&thread.thread_metadata, Some(state) if !state.archived && !state.locked) {
+        if kind == GuildKind::ClosedThread {
             return Err(AdoptRefusal::ThreadClosed);
         }
         self.checked = Some(info);

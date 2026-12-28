@@ -26,7 +26,7 @@ async fn prepare_gateway(f: &Fixture) {
         .expect("real mock Gateway context");
     assert!(
         crate::services::discord::provider_handles_channel(
-            ctx,
+            &ctx.into(),
             &ProviderKind::Claude,
             &f.shared.settings.read().await.clone(),
             channel,
@@ -36,7 +36,7 @@ async fn prepare_gateway(f: &Fixture) {
     );
     assert_eq!(
         crate::services::discord::resolve_runtime_channel_binding_status(
-            &ctx.http,
+            &(&ctx.http).into(),
             &ProviderKind::Claude,
             channel
         )
@@ -221,7 +221,7 @@ async fn check_stall(f: &mut Fixture, stall: Stall) {
             );
         } else {
             assert_eq!(
-                session_runtime::observe_intake_channel(&ctx.http, thread)
+                session_runtime::observe_intake_channel(&(&ctx.http).into(), thread)
                     .await
                     .effective_channel_id()
                     .get(),
