@@ -841,33 +841,82 @@ mod store {
     fn format_four_preserves_receipt_and_pending_effect_across_two_reopens() {
         let (dir, root, file) = owned_root();
         let mut store = open(&root, Budget::default()).unwrap();
+        let capture = EffectCapture {
+            row: None,
+            proof: None,
+            joined: Vec::new(),
+            origins: Vec::new(),
+            confirmed_at: chrono::Utc::now(),
+            reason: EffectReason::Outcome,
+        };
+        let effect = |command| {
+            SettlementEvent::Effect(EffectEvent::Outcome {
+                attempt: id("a"),
+                command,
+                capture: Box::new(capture.clone()),
+            })
+        };
         for event in [
             targeted(plan_for("a", 1, 42), "run"),
             on("a", BindSource(handle(1))),
             on("a", MarkKeyed),
             on("a", claim(1, 20)),
             planned("b", 2),
-            SettlementEvent::Effect(EffectEvent::Outcome {
-                attempt: id("a"),
-                command: executed(20),
-                capture: Box::new(EffectCapture {
-                    row: None,
-                    proof: None,
-                    joined: Vec::new(),
-                    origins: Vec::new(),
-                    confirmed_at: chrono::Utc::now(),
-                    reason: EffectReason::Outcome,
-                }),
-            }),
+            effect(executed(20)),
         ] {
             commit(&mut store, event).unwrap();
         }
+        assert_eq!(commit(&mut store, effect(executed(20))), Ok(None));
+        assert_eq!(
+            commit(&mut store, effect(executed(21))),
+            Err(Refused(EffectMismatch))
+        );
+        let committed = &store.settlement().committed;
+        let valid = serde_json::to_vec(committed).unwrap();
+        let input = store.settlement().attempt(&id("a")).unwrap();
+        let outcome = input.phase.outcome().unwrap();
+        let attribution = input.attribution.clone();
         drop(store);
-        let disk: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        let raw = std::fs::read(&file).unwrap();
+        let disk: serde_json::Value = serde_json::from_slice(&raw).unwrap();
         assert_eq!(disk["format"], 4);
         assert_eq!(disk["state"]["rows"].as_array().unwrap().len(), 1);
         assert_eq!(disk["state"]["effects"].as_array().unwrap().len(), 1);
+        let wire = &disk["state"]["effects"][0][1];
+        assert_eq!(wire["outcome"], serde_json::to_value(outcome).unwrap());
+        let revision = wire["outcome_revision"].as_u64().unwrap();
+        let digest = super::super::store::scoped_digest(
+            &(
+                id("a"),
+                CHANNEL,
+                &attribution,
+                outcome,
+                revision,
+                wire["capture_digest"].as_str().unwrap(),
+            ),
+            None,
+        )
+        .unwrap();
+        let state: Format4 = serde_json::from_value(disk["state"].clone()).unwrap();
+        assert_eq!(serde_json::to_vec(&state).unwrap(), valid);
+        let lineage = serde_json::from_value(disk["lineage"].clone()).unwrap();
+        assert_eq!(
+            disk["digest"],
+            super::super::store::scoped_digest(&state, lineage).unwrap()
+        );
+        let mut corrupt = disk.clone();
+        corrupt["state"]["effects"][0][1]["outcome"]["disposition"] = serde_json::json!("Failed");
+        let mismatched: Format4 = serde_json::from_value(corrupt["state"].clone()).unwrap();
+        corrupt["digest"] = super::super::store::scoped_digest(&mismatched, lineage)
+            .unwrap()
+            .into();
+        std::fs::write(&file, serde_json::to_vec(&corrupt).unwrap()).unwrap();
+        assert!(matches!(
+            open(&root, Budget::default()),
+            Err(StoreError::Corrupt(reason)) if reason == "native effect outcome mismatch"
+        ));
+        std::fs::write(&file, raw).unwrap();
+        let mut previous = None;
         for pass in 0..2 {
             let mut store = open(&root, Budget::default()).unwrap();
             assert_eq!(
@@ -891,8 +940,27 @@ mod store {
             )
             .unwrap();
             let claim = store.settlement().effect_claim(&id("a")).unwrap();
-            assert_eq!(claim.step(), EffectStep::ObserveAck);
+            assert_eq!(
+                (claim.step(), claim.outcome()),
+                (EffectStep::ObserveAck, outcome)
+            );
+            let claimed: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            let wire = &claimed["state"]["effects"][0][1];
+            assert_eq!(wire["claim"]["digest"], digest);
+            assert_eq!(wire["outcome_revision"], revision);
             if pass == 1 {
+                let old = previous.take().unwrap();
+                assert_eq!(
+                    commit(
+                        &mut store,
+                        SettlementEvent::Effect(EffectEvent::Ack(
+                            Box::new(old),
+                            EffectConfirmation::Done,
+                        )),
+                    ),
+                    Err(Refused(EffectMismatch))
+                );
                 commit(
                     &mut store,
                     SettlementEvent::Effect(EffectEvent::Ack(
@@ -902,6 +970,8 @@ mod store {
                 )
                 .unwrap();
                 assert_eq!(store.settlement().pending_effects().count(), 0);
+            } else {
+                previous = Some(claim);
             }
         }
         drop(root);

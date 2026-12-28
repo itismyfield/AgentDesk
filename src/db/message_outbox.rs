@@ -12,7 +12,6 @@ pub(crate) struct NewRow<'a> {
     pub message: OutboxMessage<'a>,
     pub dedupe_key: Option<&'a str>,
     pub dedupe_ttl_secs: i64,
-    pub attachment: (Option<&'a str>, Option<&'a str>, Option<&'a [u8]>),
     pub session_notice: Option<serde_json::Value>,
     pub output_origin: Option<serde_json::Value>,
     pub producer_turn_nonce: Option<&'a str>,
@@ -23,7 +22,6 @@ impl<'a> NewRow<'a> {
         self,
         query: QueryScalar<'a, Postgres, i64, PgArguments>,
     ) -> QueryScalar<'a, Postgres, i64, PgArguments> {
-        let (filename, content_type, data) = self.attachment;
         query
             .bind(self.message.target)
             .bind(self.message.content)
@@ -33,9 +31,6 @@ impl<'a> NewRow<'a> {
             .bind(self.message.session_key)
             .bind(self.dedupe_key)
             .bind(self.dedupe_ttl_secs)
-            .bind(filename)
-            .bind(content_type)
-            .bind(data)
             .bind(self.session_notice)
             .bind(self.output_origin)
             .bind(self.producer_turn_nonce)
@@ -49,11 +44,10 @@ pub(crate) async fn insert_or_reuse(
     row.bind(sqlx::query_scalar(
         "INSERT INTO message_outbox
          (target, content, bot, source, reason_code, session_key, dedupe_key, dedupe_expires_at,
-          attachment_filename, attachment_content_type, attachment_data, session_notice, output_origin,
-          producer_turn_nonce)
+          session_notice, output_origin, producer_turn_nonce)
          VALUES ($1, $2, $3, $4, $5, $6, $7,
                  CASE WHEN $8::BIGINT > 0 THEN NOW() + ($8::BIGINT * INTERVAL '1 second') END,
-                 $9, $10, $11, $12, $13, $14)
+                 $9, $10, $11)
          ON CONFLICT (dedupe_key)
              WHERE dedupe_key IS NOT NULL AND status NOT IN ('failed', 'cancelled')
          DO UPDATE SET dedupe_expires_at = CASE WHEN EXCLUDED.dedupe_expires_at IS NOT NULL
@@ -83,11 +77,10 @@ pub(crate) async fn insert_unless_duplicate(
     row.bind(sqlx::query_scalar(
         "INSERT INTO message_outbox
          (target, content, bot, source, reason_code, session_key, dedupe_key, dedupe_expires_at,
-          attachment_filename, attachment_content_type, attachment_data, session_notice, output_origin,
-          producer_turn_nonce)
+          session_notice, output_origin, producer_turn_nonce)
          VALUES ($1, $2, $3, $4, $5, $6, $7,
                  CASE WHEN $8::BIGINT > 0 THEN NOW() + ($8::BIGINT * INTERVAL '1 second') END,
-                 $9, $10, $11, $12, $13, $14)
+                 $9, $10, $11)
          ON CONFLICT (dedupe_key)
              WHERE dedupe_key IS NOT NULL AND status NOT IN ('failed', 'cancelled')
          DO NOTHING
@@ -117,7 +110,7 @@ pub async fn replace_pending_body(
 pub const ORDERED: &str = " AND NOT EXISTS (
     SELECT 1 FROM message_outbox prior WHERE message_outbox.session_key LIKE 'remote-request:%'
       AND prior.id < message_outbox.id AND prior.status IN ('pending','processing')
-      AND prior.session_key LIKE 'remote-request:%'
+      AND prior.attachment_data IS NULL AND prior.session_key LIKE 'remote-request:%'
       AND split_part(prior.session_key, ':', 2)=split_part(message_outbox.session_key, ':', 2))";
 
 pub async fn claim_pending(
@@ -127,11 +120,9 @@ pub async fn claim_pending(
     (routing_source, routing_stale_secs): (&str, i64),
 ) -> Result<Vec<PgRow>, sqlx::Error> {
     sqlx::query(AssertSqlSafe(format!(
-        "WITH capability AS MATERIALIZED (
-            SELECT set_config('agentdesk.outbox_image_consumer_v1', 'enabled', true)
-        ), candidates AS (
-            SELECT id, attachment_data IS NOT NULL AS image
-              FROM message_outbox CROSS JOIN capability
+        "WITH candidates AS (
+            SELECT id
+              FROM message_outbox
              WHERE ((
                     status = 'pending'
                     AND (
@@ -145,26 +136,19 @@ pub async fn claim_pending(
                         claimed_at IS NULL
                         OR claimed_at <= NOW() - ((CASE WHEN source = $3 OR starts_with(reason_code,'remote_agent.') THEN $4 ELSE $1 END)::bigint * INTERVAL '1 second')
                     )
-                )){ORDERED}
+                )) AND attachment_data IS NULL{ORDERED}
              ORDER BY id ASC
              FOR UPDATE SKIP LOCKED
              LIMIT 10
-        ), claimed AS (
-            SELECT id FROM (
-                SELECT id, COUNT(*) FILTER (WHERE image) OVER (ORDER BY id) AS images
-                  FROM candidates
-            ) ordered
-             WHERE images <= 1
         )
         UPDATE message_outbox mo
            SET status = 'processing',
                claimed_at = NOW(),
                claim_owner = $2,
                error = NULL
-          FROM claimed
-         WHERE mo.id = claimed.id
-        RETURNING mo.id, mo.target, mo.content, mo.bot, mo.source, mo.reason_code, mo.session_key, mo.retry_count, mo.claim_owner, mo.claimed_at,
-                  mo.attachment_filename, mo.attachment_content_type, mo.attachment_data",
+          FROM candidates
+         WHERE mo.id = candidates.id
+        RETURNING mo.id, mo.target, mo.content, mo.bot, mo.source, mo.reason_code, mo.session_key, mo.retry_count, mo.claim_owner, mo.claimed_at",
     )))
     .bind(stale_secs)
     .bind(claim_owner)
@@ -200,9 +184,6 @@ pub async fn settle(
             SET status = CASE WHEN $4='failed' AND starts_with(reason_code,'remote_agent.') THEN 'held' ELSE $4 END,
                 dedupe_expires_at = CASE WHEN $4='failed' AND starts_with(reason_code,'remote_agent.') THEN NULL ELSE dedupe_expires_at END,
                 sent_at = CASE WHEN $4 = 'sent' THEN NOW() ELSE sent_at END,
-                attachment_filename = CASE WHEN $4 <> 'sent' THEN attachment_filename END,
-                attachment_content_type = CASE WHEN $4 <> 'sent' THEN attachment_content_type END,
-                attachment_data = CASE WHEN $4 <> 'sent' THEN attachment_data END,
                 error = $5,
                 retry_count = $6,
                 next_attempt_at = NOW() + ($7::bigint * INTERVAL '1 second'),

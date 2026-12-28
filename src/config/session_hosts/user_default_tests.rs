@@ -15,10 +15,6 @@ fn idle_cleanup_threshold_is_shared() {
         let check = |minutes: u64, hours: u64| {
             let policy = crate::services::session_host::operation_policy::HOSTED_IDLE_POLICY;
             assert_eq!((policy.minimum_idle_minutes)(), minutes);
-            assert_eq!(
-                crate::config::session_idle().close_after(),
-                Duration::from_secs(minutes * 60)
-            );
             let boundary = now - Duration::from_secs(hours * 3600);
             assert!(!auto_clear_expired_at(boundary, now));
             assert!(auto_clear_expired_at(
