@@ -41,24 +41,30 @@ pub mod staged {
         .map_err(|e| e.to_string())?
     }
 
-    pub async fn load(reference: StagedBundle) -> Result<ValidatedAttachmentBundle, String> {
+    pub async fn load(
+        reference: StagedBundle,
+    ) -> Result<ValidatedAttachmentBundle, store::ReadError> {
+        use store::ReadError::{Rejected, Temporary};
         tokio::task::spawn_blocking(move || {
-            let (_, path) = reference.file()?;
-            let body = std::fs::read(path).map_err(|e| e.to_string())?;
+            let (_, path) = reference.file().map_err(Temporary)?;
+            let body = std::fs::read(path).map_err(|error| match error.kind() {
+                std::io::ErrorKind::NotFound => Rejected(error.to_string()),
+                _ => Temporary(error.to_string()),
+            })?;
             if <[u8; 32]>::from(Sha256::digest(&body)) != reference.digest {
-                return Err("staged attachment digest changed".into());
+                return Err(Rejected("staged attachment digest changed".into()));
             }
             let bundle: AttachmentBundleV1 =
-                serde_json::from_slice(&body).map_err(|e| e.to_string())?;
-            store::check_limits(&bundle)?;
+                serde_json::from_slice(&body).map_err(|e| Rejected(e.to_string()))?;
+            store::check_limits(&bundle).map_err(Rejected)?;
             if bundle.source_attachment_count != reference.source_count {
-                return Err("staged attachment count changed".into());
+                return Err(Rejected("staged attachment count changed".into()));
             }
             super::validate_attachment_bundle_v1(bundle, &reference.staged_attachment)
-                .map_err(|e| format!("staged attachment validation failed: {e:?}"))
+                .map_err(|e| Rejected(format!("staged attachment validation failed: {e:?}")))
         })
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| Temporary(e.to_string()))?
     }
 }
 pub(crate) mod temporary;

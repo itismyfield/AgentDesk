@@ -222,12 +222,14 @@ features:
   title: 새 스레드·host·출력
   visible_contract: preferred node ready·v1 slots 없음에서 새 thread 첫 입력이 시작된다. 실제 host·source binding·tui_o 출력·후속/취소를
     확인하고 source not bound를 실패로 본다. 부모의 소켓이나 endpoint 이름이 바뀌면 기존 실행의 종료를 확인한 뒤 새 주소에서 스레드를 시작한다.
+    세션과 연결이 끊긴 스레드의 글은 채널이나 새로 연결한 스레드에 쓰도록 한 번 안내하고 대기에서 뺀다. 재시작해도 같은 글을 다시 안내하지 않는다.
   verification: '독립 instance receipt 지정 E2E: threads; 선언 검사: python3 scripts/generate_user_feature_map.py --validate
     --base-ref origin/main'
   owner: src/services/cluster/intake_router_hook/placement.rs
   chart: '해당 없음: 이 행은 관측 계약이며 M1에 상태 전이 구현 없음'
   needs_live: true
   test_names:
+  - src/services/discord/catch_up/frontier_sweep_tests/scanner_progress_tests.rs::permanently_refused_input_is_told_once_and_not_recovered_pg
   - tests/e2e/smoke_test.rs::fake_discord_default_node_new_thread_pg
   - tests/e2e/smoke_test.rs::fake_discord_hc_parent_new_thread_claude_pg
   - src/services/discord/router/message_handler/provider_dispatch_hosted_reconnect_tests.rs::resend_after_host_change_thread_socket_pg

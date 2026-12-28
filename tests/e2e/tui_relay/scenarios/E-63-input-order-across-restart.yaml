@@ -14,6 +14,11 @@ acceptance_criteria:
   - After the restart, A and B are each answered exactly once (no loss, no duplicate), after DONE, A before B.
   - The target mailbox drains back to idle with queue 0.
 notes: |
+  A and B require a connected session. For the separate manual check of a
+  released thread (#11414), send two messages after disconnecting the session.
+  Each must get one notice directing the author to the channel or a new bound
+  thread. Check that the queue drains immediately and that a restart produces
+  no further notices for either message.
   Human Discord input joins a busy turn at once, so A and B may already be in
   the pane or still held by intake when the restart lands; either way each must
   be handled exactly once and in send order. Which state they were in is not
