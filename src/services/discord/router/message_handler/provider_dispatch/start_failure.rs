@@ -333,6 +333,9 @@ impl Failure {
             .load(std::sync::atomic::Ordering::Acquire);
         let before_key = turn.cancel.native_stop.first_key().stopped_before_key();
         let stopped = cancelled || before_key;
+        if stopped {
+            crate::logging::intake_timing::note_cancelled();
+        }
         let proof = error.proof();
         let unsent = !self.recovery.repaired() && !bound && proof.no_key();
         if self.hosted_seed_stopped(&turn.cancel) {

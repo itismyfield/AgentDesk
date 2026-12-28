@@ -108,7 +108,7 @@ impl Owner {
         let protected = tried.max(self.protected_unit().max(usize::from(self.seed_front())));
         while at > protected && (history || waits_as_verified_human(fresh)) {
             let before = &next.items[at - 1];
-            if before.queued_generation != fresh.queued_generation
+            if (!history && before.queued_generation != fresh.queued_generation)
                 || before.message_id <= fresh.message_id
                 || !self.person_at(at - 1)
                 || !(history || waits_as_verified_human(before))

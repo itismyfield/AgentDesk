@@ -36,6 +36,27 @@ fn calls(counts: &[Arc<AtomicUsize>]) -> Vec<usize> {
         .collect()
 }
 
+#[test]
+fn nested_channel_and_lookup_overrides_restore_outer_scope() {
+    let _outer_boot = test_override::force_channels(&[(41, ClaudeTui)]);
+    let _outer_lookups = test_override::force_channel_lookups();
+    install("claude", Ok(Some(discord(42, 41))));
+    let outer = channel_lookup("claude").unwrap();
+    {
+        let _inner_boot = test_override::force_channels(&[(61, CodexTui)]);
+        let _inner_lookups = test_override::force_channel_lookups();
+        assert_eq!(boot_snapshot().unwrap().kind(61), Some(CodexTui));
+        assert_eq!(boot_snapshot().unwrap().kind(41), None);
+        assert!(channel_lookup("claude").is_none());
+        install("codex", Ok(Some(discord(62, 61))));
+        assert!(channel_lookup("codex").is_some());
+    }
+    assert_eq!(boot_snapshot().unwrap().kind(41), Some(ClaudeTui));
+    assert_eq!(boot_snapshot().unwrap().kind(61), None);
+    assert!(Arc::ptr_eq(&outer, &channel_lookup("claude").unwrap()));
+    assert!(channel_lookup("codex").is_none());
+}
+
 #[tokio::test]
 async fn thread_lookup_uses_parent_boot_provider_regardless_of_install_order() {
     for (kind, provider) in [(ClaudeTui, "claude"), (CodexTui, "codex")] {

@@ -212,8 +212,10 @@ fn recording_boot_delivery(
     let (sent, received) = tokio::sync::mpsc::unbounded_channel();
     let mailbox = shared.mailbox(channel);
     let for_effect = mailbox.clone();
+    let provider = shared.provider.clone();
     let idle: Handoff = Arc::new(move |front: Front| {
         let (mailbox, sent) = (for_effect.clone(), sent.clone());
+        let provider = provider.clone();
         Box::pin(async move {
             let claim = drive::claim_turn(&mailbox, front.1.message_id, &front)
                 .await?
@@ -231,7 +233,7 @@ fn recording_boot_delivery(
             let payload = PreparedPayload {
                 frame: text.clone(),
                 sources: Vec::new(),
-                attempt: json!({"nonce":nonce,"provider":"claude",
+                attempt: json!({"nonce":nonce,"provider":provider.as_str(),
                     "target":{"host":"herdr_core","owner":format!("boot-recovery-{channel}"),"root":"/boot-recovery",
                         "execution_nonce":nonce},
                     "source":{"kind":"pre_source","expected_session_id":null,
@@ -490,6 +492,67 @@ async fn boot_recovery_releases_prioritized_channel_before_slow_peer_finishes() 
         [CatchUpFetchRequest::new(50)],
     );
     drop((active_hook, slow_hook, front_hook));
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn boot_delivers_an_unsaved_thread_message_before_the_later_one_saved_ahead_of_it() {
+    use discord::health::HostedReadyChannel;
+    use discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
+    use discord::runtime_bootstrap::{register_candidates, restore_queued_and_inflight_for_tests};
+    use discord::runtime_store::allocate_and_publish_process_generation_for_tests as boot;
+
+    let mut fx = Fixture::new().await;
+    fx.provider = ProviderKind::Codex;
+    let thread = ChannelId::new(7_800_190);
+    discord::session_runtime::remember_thread_parent_for_tests(thread, ChannelId::new(7_800_191));
+    let _ready = HostedReadyChannel::codex(thread.get());
+    let (checkpoint, first, unsaved, later) = (id(1, 400), id(2, 40), id(3, 39), id(4, 38));
+
+    let _old_process = boot(true);
+    fx.restart().await;
+    assert!(set_owner_wake_for_tests(thread, Some(Arc::new(|| {}))).is_none());
+    for sent in [first, later] {
+        let saved = ingress::intake(
+            &fx.shared,
+            &fx.provider,
+            &live_request(thread, sent, None),
+            vec![],
+            ingress::IntakeSource::Live,
+        )
+        .await;
+        assert_eq!(saved, Some(Intake::Accepted));
+    }
+    set_owner_wake_for_tests(thread, None);
+    fx.shared.mailboxes.remove_fixture_for_test(thread);
+
+    let _new_process = boot(true);
+    fx.restart().await;
+    fx.shared
+        .restart
+        .reconcile_done
+        .store(false, Ordering::Release);
+    fx.seed_checkpoint(thread, checkpoint);
+    let (_log, _rest) =
+        discord::shared_state::test_rest::recording_mock(7_800_400, thread.get()).await;
+    let (_hook, mut deliveries, _) = recording_boot_delivery(&fx.shared, thread);
+    let sent = [first, unsaved, later].map(|message| human(thread, message));
+    let history = std::iter::once(own_reply(thread, checkpoint)).chain(sent);
+    let api = StrictApi::new(&fx.shared).with_history(thread, history.collect());
+    let http = fx.shared.serenity_http_or_token_fallback().unwrap();
+    discord::catch_up::boot_catch_up_with_api(
+        &http,
+        &super::super::scanner_progress_tests::gateway(&[], &[(thread, Some(later))]),
+        &fx.shared,
+        &fx.provider,
+        register_candidates,
+        &api,
+        restore_queued_and_inflight_for_tests(&http, &fx.shared, &fx.provider),
+    )
+    .await;
+
+    assert_eq!(accepted(&api), [unsaved.get()]);
+    recovered_delivery_ids(&mut deliveries, [first, unsaved, later]).await;
 }
 
 #[cfg(unix)]

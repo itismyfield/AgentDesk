@@ -66,12 +66,8 @@ struct Approval {
     reboot_handoff: bool,
 }
 
-fn launch_error(stage: &str, error: String) -> String {
-    if error.starts_with("NotSent(") {
-        error
-    } else {
-        format!("hosted launch {stage}: {error}")
-    }
+pub(super) fn launch_error(stage: &str, error: String) -> String {
+    format!("hosted launch {stage}: {error}")
 }
 
 #[path = "handoff/resume.rs"]
@@ -568,8 +564,7 @@ pub(crate) fn launch_on<T: Seat>(
         &mut hooks,
         (&session_id, &nonce, resumed.is_some()),
         ports,
-    )
-    .map_err(|e| launch_error("session_start", e))?;
+    )?;
     if !operator_approved && let Some(captured) = fence {
         runtime
             .block_on(provider_resume_fence::release_pg(
@@ -1027,15 +1022,6 @@ mod tests {
         prior: &mut PriorExecution<'_>,
     ) -> Result<Option<String>, String> {
         select_session(channel, logical, original, prior).map(|selected| selected.session)
-    }
-    #[test]
-    fn launch_stage_preserves_scheduling_refusals() {
-        let held = "NotSent(\"writer_held\")".to_string();
-        assert_eq!(launch_error("auth_overlay", held.clone()), held);
-        assert_eq!(
-            launch_error("auth_overlay", "forced failure".into()),
-            "hosted launch auth_overlay: forced failure"
-        );
     }
 
     use crate::services::tui_prompt_dedupe::binding_events as events;
