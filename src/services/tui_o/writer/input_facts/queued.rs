@@ -1,3 +1,4 @@
+use super::super::poll_events::envelopes;
 use super::native::{QueueRecord as Record, classify, dequeue_target};
 use serde_json::Value;
 
@@ -92,7 +93,7 @@ impl QueuedInputs {
                 }
             }
             None if open && value["type"] == "attachment" => {
-                for event in super::poll_envelopes(value).into_iter().flatten() {
+                for event in envelopes(value).into_iter().flatten() {
                     if let Some(input) = self.inputs.iter_mut().find(|i| {
                         matches!(i.stage, Stage::Waiting | Stage::Dequeued)
                             && i.exact
