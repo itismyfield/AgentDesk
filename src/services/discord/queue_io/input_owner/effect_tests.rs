@@ -435,7 +435,7 @@ fn a_session_core_takes_a_busy_claude_input_once_also_while_it_asks() {
         let log = transcript.clone();
         let entered = move |session: &mut CoreSession| {
             let row = json!({"type": "queue-operation", "operation": "enqueue",
-                "content": session.typed.last(), "sessionId": "5340",
+                "content": session.typed.last(), "sessionId": "native",
                 "timestamp": "2026-10-15T00:00:00.000Z"});
             let mut log = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
             writeln!(log, "{row}").unwrap();
@@ -489,13 +489,8 @@ fn a_session_core_takes_a_busy_claude_input_once_also_while_it_asks() {
             }
         };
         assert_eq!(
-            completion,
-            Ok(expected),
-            "{kind:?} live={live} admitted={admitted}"
-        );
-        assert_eq!(
-            core.world().sessions[0].typed,
-            typed,
+            (completion, &core.world().sessions[0].typed),
+            (Ok(expected), &typed),
             "{kind:?} live={live} admitted={admitted}"
         );
     }

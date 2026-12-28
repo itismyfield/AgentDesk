@@ -18,6 +18,9 @@ notes: |
   Check the earlier reply after a gap over one second when the later reply arrives first.
   Stop while writing text and check the partial reply. Repeat during a permission prompt.
   After a background command ends, stop the next tool, both with and without a restart.
+  Check that the first command shows completed and the second shows cancelled.
+  Once cancellation and idle are visible, the turn must finish before the 30-second fallback.
+  If a new command starts after the stop, record it separately and check that it is tracked.
   Check that the stopped footer follows the last tool exit and the next prompt gets one reply.
   Stop a running 97-second command. Verify that it has exited before the stopped footer,
   then check one reply in the same conversation without the late command result.

@@ -4,7 +4,7 @@ use crate::services::discord::session_runtime::{
     restore_cwd::persist_session_cwd_to_db,
 };
 
-pub(super) fn execution_context(
+pub fn execution_context(
     provider: &ProviderKind,
     role: Option<&settings::RoleBinding>,
     channel_id: u64,
@@ -23,7 +23,7 @@ pub(super) fn execution_context(
     }
 }
 
-pub(super) fn metadata_parent_channel_id(
+pub fn metadata_parent_channel_id(
     metadata: Option<&serde_json::Value>,
 ) -> Option<crate::domain::ids::ChannelId> {
     metadata
@@ -34,12 +34,12 @@ pub(super) fn metadata_parent_channel_id(
         .map(crate::domain::ids::ChannelId::new)
 }
 #[derive(Debug, Clone)]
-pub(super) struct ResolvedThreadRoleBinding {
-    pub(super) role_binding: Option<settings::RoleBinding>,
+pub struct ResolvedThreadRoleBinding {
+    pub role_binding: Option<settings::RoleBinding>,
     inherited_parent: Option<ChannelId>,
 }
 impl ResolvedThreadRoleBinding {
-    pub(super) fn memory_channel_id(&self, channel_id: ChannelId) -> ChannelId {
+    pub fn memory_channel_id(&self, channel_id: ChannelId) -> ChannelId {
         self.inherited_parent.unwrap_or(channel_id)
     }
 }
@@ -53,7 +53,7 @@ fn inheritable_thread_parent(
         )
     })
 }
-pub(super) fn resolve_thread_role_binding(
+pub fn resolve_thread_role_binding(
     channel_id: ChannelId,
     channel_name: Option<&str>,
     thread_parent: Option<&(ChannelId, Option<String>)>,
@@ -67,7 +67,7 @@ pub(super) fn resolve_thread_role_binding(
         role_binding,
     }
 }
-pub(super) fn resolve_thread_workspace(
+pub fn resolve_thread_workspace(
     channel_id: ChannelId,
     channel_name: Option<&str>,
     thread_parent: Option<&(ChannelId, Option<String>)>,
@@ -78,14 +78,14 @@ pub(super) fn resolve_thread_workspace(
         })
     })
 }
-pub(super) fn metadata_delivery_bot(metadata: Option<&serde_json::Value>) -> Option<String> {
+pub fn metadata_delivery_bot(metadata: Option<&serde_json::Value>) -> Option<String> {
     metadata
         .and_then(|value| value.get("delivery_bot"))
         .and_then(|value| value.as_str())
         .and_then(normalize_delivery_bot_name)
 }
 
-pub(super) fn prelaunch_runtime_kind(
+pub fn prelaunch_runtime_kind(
     provider: &ProviderKind,
     channel: u64,
     logical: Option<&str>,
@@ -99,7 +99,7 @@ pub(super) fn prelaunch_runtime_kind(
 }
 
 #[cfg(unix)]
-pub(super) async fn restore_live_tui_provider_session_from_binding(
+pub async fn restore_live_tui_provider_session_from_binding(
     shared: &Arc<SharedData>,
     channel_id: crate::domain::ids::ChannelId,
     provider: &ProviderKind,
@@ -141,7 +141,7 @@ pub(super) async fn restore_live_tui_provider_session_from_binding(
 }
 
 #[cfg(not(unix))]
-pub(super) async fn restore_live_tui_provider_session_from_binding(
+pub async fn restore_live_tui_provider_session_from_binding(
     _shared: &Arc<SharedData>,
     _channel_id: crate::domain::ids::ChannelId,
     _provider: &ProviderKind,
@@ -152,14 +152,14 @@ pub(super) async fn restore_live_tui_provider_session_from_binding(
     None
 }
 
-pub(super) fn metadata_silent_flag(metadata: Option<&serde_json::Value>) -> bool {
+pub fn metadata_silent_flag(metadata: Option<&serde_json::Value>) -> bool {
     metadata
         .and_then(|value| value.get("silent"))
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false)
 }
 
-pub(super) fn normalize_delivery_bot_name(value: &str) -> Option<String> {
+pub fn normalize_delivery_bot_name(value: &str) -> Option<String> {
     let value = value.trim();
     if value.is_empty()
         || value.len() > 64
@@ -172,7 +172,7 @@ pub(super) fn normalize_delivery_bot_name(value: &str) -> Option<String> {
     Some(value.to_string())
 }
 
-pub(super) fn resolve_headless_workspace(
+pub fn resolve_headless_workspace(
     channel_id: crate::domain::ids::ChannelId,
     channel_name_hint: Option<&str>,
     thread_parent: Option<&(ChannelId, Option<String>)>,
@@ -186,9 +186,9 @@ pub(super) fn resolve_headless_workspace(
     })
 }
 mod feature_settings;
-pub(super) use feature_settings::{feature_key, native_fast_mode_override_for_turn};
+pub use feature_settings::{feature_key, native_fast_mode_override_for_turn};
 
-pub(super) fn should_force_provider_worktree_isolation(
+pub fn should_force_provider_worktree_isolation(
     non_main_provider_channel: bool,
     isolate_override: Option<bool>,
 ) -> bool {
@@ -196,12 +196,12 @@ pub(super) fn should_force_provider_worktree_isolation(
 }
 
 #[derive(Debug, Default)]
-pub(super) struct ProviderWorktreeIsolationOutcome {
-    applied: bool,
+pub struct ProviderWorktreeIsolationOutcome {
+    pub applied: bool,
     stale_session_id: Option<String>,
 }
 
-pub(super) async fn ensure_provider_worktree_isolation(
+pub async fn ensure_provider_worktree_isolation(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
     current_path: &mut String,
@@ -346,7 +346,7 @@ pub(super) async fn ensure_provider_worktree_isolation(
     }
 }
 
-pub(super) async fn reset_provider_session_after_worktree_isolation(
+pub async fn reset_provider_session_after_worktree_isolation(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
     provider: &ProviderKind,
@@ -368,13 +368,23 @@ pub(super) async fn reset_provider_session_after_worktree_isolation(
     *memento_context_loaded = false;
     *session_strategy_reason = "provider_channel_worktree_isolated";
 }
-#[cfg(all(test, unix))]
-#[path = "provider_isolation_host_tests.rs"]
-mod host_tests;
 
 #[cfg(test)]
-mod thread_role_inheritance_tests {
+pub(in crate::services::discord) mod thread_role_inheritance_tests {
     use super::*;
+
+    pub(in crate::services::discord) fn thread_inheritance_for_tests(
+        child: ChannelId,
+        child_name: Option<&str>,
+        parent: &(ChannelId, Option<String>),
+    ) -> (bool, Option<String>, ChannelId) {
+        let role = resolve_thread_role_binding(child, child_name, Some(parent));
+        (
+            role.role_binding.is_some(),
+            resolve_thread_workspace(child, child_name, Some(parent)),
+            role.memory_channel_id(child),
+        )
+    }
 
     fn bind_parent(
         root: &std::path::Path,
@@ -501,3 +511,7 @@ mod thread_role_inheritance_tests {
         assert_eq!(unbound.memory_channel_id(child), child);
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "provider_isolation_host_tests.rs"]
+mod host_tests;

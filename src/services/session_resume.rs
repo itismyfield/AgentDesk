@@ -136,6 +136,25 @@ impl ResumeRebindOutcome {
     }
 }
 
+impl<R: ResumeRuntimePort + TurnStopPort> ResumePorts<'_, R> {
+    pub async fn resume_from_command(
+        self,
+        pool: &PgPool,
+        session_key: &str,
+        session_id: Option<String>,
+        cwd: Option<String>,
+    ) -> serde_json::Value {
+        let opts = ResumePreviousOptions { session_id, cwd };
+        let forward_context =
+            crate::services::session_forwarding::ForwardCallerContext::from_live_globals(Some(
+                pool.clone(),
+            ));
+        let (_, Json(body)) =
+            dispatch_resume_previous(pool, self, &forward_context, None, session_key, &opts).await;
+        body
+    }
+}
+
 pub async fn dispatch_resume_previous<R: ResumeRuntimePort + TurnStopPort>(
     pool: &PgPool,
     ports: ResumePorts<'_, R>,

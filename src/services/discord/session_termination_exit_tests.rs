@@ -183,7 +183,7 @@ fn clear_root_replaced_retires_without_close_pg() {
         let http = std::sync::Arc::new(poise::serenity_prelude::Http::new(""));
 
         let clear =
-            clear_channel_session_state(&http, &shared, &provider, channel, "/clear");
+            clear_channel_session_state((&http).into(), &shared, &provider, channel, "/clear");
         let reply = clear.await.expect("a clear always commits").reply();
 
         let cleared = crate::services::discord::commands::SESSION_CLEARED_RESPONSE;

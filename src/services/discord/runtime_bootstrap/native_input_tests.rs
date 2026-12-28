@@ -610,7 +610,7 @@ fn candidate_boot_keeps_custody_without_accepting_unconfirmed_activation() {
     let dir = tempfile::tempdir().unwrap();
     let runtime = dir.path();
     std::fs::create_dir(runtime.join("runtime")).unwrap();
-    let root = crate::services::dcserver_singleton::acquire_for_tests(runtime).unwrap();
+    let root = adk_runtime::services::dcserver_singleton::acquire_for_tests(runtime).unwrap();
     let namespace = "claude/boot-test";
     let attempt = AttemptId {
         namespace: namespace.into(),

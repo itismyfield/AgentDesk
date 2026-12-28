@@ -6,21 +6,21 @@ use crate::services::discord::{
     HistoryItem, HistoryType, auto_restore_session, bootstrap_thread_session,
 };
 
-pub(crate) type AttachmentAdmissionGate = Result<LocalAdmissionPermit, IntakeAdmission>;
+pub type AttachmentAdmissionGate = Result<LocalAdmissionPermit, IntakeAdmission>;
 
-pub(crate) fn resolve_attachment_admission(admission: IntakeAdmission) -> AttachmentAdmissionGate {
+pub fn resolve_attachment_admission(admission: IntakeAdmission) -> AttachmentAdmissionGate {
     match admission {
         IntakeAdmission::Local(permit) => Ok(permit),
         nonlocal => Err(nonlocal),
     }
 }
 
-pub(in crate::services::discord) async fn prepare_catch_up_uploads(
+pub async fn prepare_catch_up_uploads(
     shared: &crate::services::discord::SharedData,
     provider: &crate::domain::provider::ProviderKind,
     message: &serenity::Message,
 ) -> Result<crate::services::cluster::attachment_transfer::uploads::PendingUploads, String> {
-    use super::message_handler::{describe_attachments, prepare_portable_attachments};
+    use super::super::message_handler::{describe_attachments, prepare_portable_attachments};
     use crate::services::cluster::attachment_transfer::AttachmentMessageIdentity;
 
     let pool = shared
@@ -56,7 +56,7 @@ async fn record_upload_history(
     }
 }
 
-pub(in crate::services::discord::router) async fn prepare_admitted_live_attachments(
+pub async fn prepare_admitted_live_attachments(
     deps: &super::super::message_handler::IntakeDeps<'_>,
     local_permit: &LocalAdmissionPermit,
     channel_id: ChannelId,
@@ -73,7 +73,7 @@ pub(in crate::services::discord::router) async fn prepare_admitted_live_attachme
         record_upload_history(deps.shared, channel_id, &local_permit.prepared_uploads).await;
         return Ok(local_permit.prepared_uploads.clone());
     }
-    let ctx = deps.ctx_for_chained_dispatch.ok_or_else(|| {
+    let ctx = deps.ctx_for_chained_dispatch.as_ref().ok_or_else(|| {
         std::io::Error::other("live attachment preparation requires a gateway context")
     })?;
 
@@ -82,7 +82,7 @@ pub(in crate::services::discord::router) async fn prepare_admitted_live_attachme
     let attachment_permit =
         super::super::message_handler::LocalAttachmentPreparationPermit::after_local_admission();
     let upload_records = super::super::message_handler::prepare_admitted_local_attachment(
-        deps.http,
+        &deps.io,
         channel_id,
         attachments,
         deps.shared,
@@ -93,9 +93,9 @@ pub(in crate::services::discord::router) async fn prepare_admitted_live_attachme
     Ok(upload_records)
 }
 
-pub(in crate::services::discord::router) async fn restore_thread_session(
+pub async fn restore_thread_session(
     deps: &super::super::message_handler::IntakeDeps<'_>,
-    ctx: &serenity::Context,
+    ctx: &crate::services::discord::shared_state::TurnIo,
     channel_id: ChannelId,
     effective_channel_id: ChannelId,
 ) {
@@ -114,8 +114,14 @@ pub(in crate::services::discord::router) async fn restore_thread_session(
                     .and_then(|session| session.current_path.clone())
             };
             if let Some(path) = parent_path {
-                bootstrap_thread_session(deps.shared, channel_id, &path, deps.http, deps.cache)
-                    .await;
+                bootstrap_thread_session(
+                    deps.shared,
+                    channel_id,
+                    &path,
+                    &deps.io,
+                    deps.cache.as_ref(),
+                )
+                .await;
             }
         }
     }

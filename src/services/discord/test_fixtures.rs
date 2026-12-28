@@ -1,3 +1,5 @@
+#[cfg(unix)]
+pub use super::catch_up::{catch_up_missed_messages, classification_order_tests};
 use super::{Arc, ChannelId, SharedData};
 #[cfg(unix)]
 use super::{ProviderKind, queue_dispatch, serenity, shared_state};
@@ -208,3 +210,199 @@ pub async fn v2_attempted_front(
 #[cfg(unix)]
 pub mod archive_tests;
 pub mod discord_http;
+
+#[derive(Clone, Default)]
+pub struct LogSink(pub Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogSink {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogSink {
+    type Writer = Self;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+#[cfg(unix)]
+pub mod recorder {
+    use axum::body::Bytes;
+    use axum::http::{Method, StatusCode, Uri};
+    use axum::response::IntoResponse;
+    use poise::serenity_prelude::{Http, HttpBuilder};
+    use std::sync::{Arc, Mutex};
+    pub struct Recorder {
+        pub http: Arc<Http>,
+        pub port: u16,
+        calls: Arc<Mutex<Vec<String>>>,
+        server: tokio::task::AbortHandle,
+    }
+
+    pub type Answer = Arc<dyn Fn(&Method, &str) -> Option<serde_json::Value> + Send + Sync>;
+    pub type StatusAnswer =
+        Arc<dyn Fn(&Method, &Uri) -> Option<(StatusCode, serde_json::Value)> + Send + Sync>;
+
+    impl Recorder {
+        pub async fn start() -> Self {
+            Self::start_with(Arc::new(|_: &Method, _: &str| None)).await
+        }
+
+        pub async fn start_with(answer: Answer) -> Self {
+            Self::start_with_status(Arc::new(move |method, uri| {
+                answer(method, uri.path()).map(|body| (StatusCode::OK, body))
+            }))
+            .await
+        }
+
+        pub async fn start_with_status(answer: StatusAnswer) -> Self {
+            let calls: Arc<Mutex<Vec<String>>> = Arc::default();
+            let recorded = calls.clone();
+            let app = axum::Router::new().fallback(axum::routing::any(
+            move |method: Method, uri: Uri, body: Bytes| {
+                let (recorded, answer) = (recorded.clone(), answer.clone());
+                async move {
+                    let body = String::from_utf8_lossy(&body);
+                    let call = format!("{method} {} {body}", uri.path());
+                    recorded.lock().unwrap().push(call);
+                    if method == Method::DELETE {
+                        return StatusCode::NO_CONTENT.into_response();
+                    }
+                    if let Some((status, body)) = answer(&method, &uri) {
+                        return (status, axum::Json(body)).into_response();
+                    }
+                    axum::Json(serde_json::json!({
+                        "id": "900001", "channel_id": "1", "content": "",
+                        "author": {"id": "1", "username": "t", "discriminator": "0001", "avatar": null},
+                        "timestamp": "2026-10-02T00:00:00+00:00", "edited_timestamp": null,
+                        "tts": false, "mention_everyone": false, "mentions": [], "mention_roles": [],
+                        "attachments": [], "embeds": [], "pinned": false, "type": 0
+                    }))
+                    .into_response()
+                }
+            },
+        ));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let http = HttpBuilder::new("test-token")
+                .proxy(format!("http://127.0.0.1:{port}"))
+                .ratelimiter_disabled(true)
+                .build();
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let server = server.abort_handle();
+            let http = Arc::new(http);
+            Self {
+                http,
+                port,
+                calls,
+                server,
+            }
+        }
+
+        pub fn take(&self) -> Vec<String> {
+            std::mem::take(&mut *self.calls.lock().unwrap())
+        }
+    }
+
+    impl Drop for Recorder {
+        fn drop(&mut self) {
+            self.server.abort();
+        }
+    }
+
+    pub fn api_child(test: &str, crate_name: &str) -> bool {
+        const CHILD: &str = "ADK_ADMIN_HOST_GUARD_API_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            return true;
+        }
+        let test = test
+            .strip_prefix(crate_name)
+            .and_then(|name| name.strip_prefix("::"))
+            .unwrap_or(test);
+        let exe = std::env::current_exe().expect("test binary");
+        let output = std::process::Command::new(exe)
+            .args(["--exact", test, "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .expect("child test run");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let passed = output.status.success() && stdout.contains("1 passed");
+        assert!(passed, "{stderr}\n{stdout}");
+        false
+    }
+}
+
+#[cfg(unix)]
+use crate::services::agent_protocol::RuntimeHandoffKind;
+#[cfg(unix)]
+pub struct HostedReadyChannel {
+    _hosts: crate::config::session_hosts::ForcedSessionHosts,
+    _admission: crate::services::hosted_admission::ForcedAdmission,
+    _owned: crate::services::tui_o::cutover::test_override::ChannelsGuard,
+    _writer: crate::services::hosted_launch::WriterAcceptsGuard,
+    _intake: crate::services::tui_o::cutover::intake_route::test_probe::ProbeGuard,
+}
+
+#[cfg(unix)]
+impl HostedReadyChannel {
+    pub fn claude(channel: u64) -> Self {
+        Self::new(&[channel], RuntimeHandoffKind::ClaudeTui)
+    }
+
+    pub fn codex(channel: u64) -> Self {
+        Self::new(&[channel], RuntimeHandoffKind::CodexTui)
+    }
+
+    pub fn claude_many(channels: &[u64]) -> Self {
+        Self::new(channels, RuntimeHandoffKind::ClaudeTui)
+    }
+
+    fn new(channels: &[u64], kind: RuntimeHandoffKind) -> Self {
+        use crate::services::hosted_admission::{Admission, force_for_test};
+        use crate::services::session_host::session_fixture_tests::NODE;
+        let root = crate::config::runtime_root().expect("isolated fixture root");
+        let (store, era) = crate::services::hosted_launch::o_store_for_test(&root, channels);
+        for &channel in channels {
+            let mut seeded = match store.open_channel(&era, channel).unwrap() {
+                Some(seeded) => seeded,
+                None => {
+                    store
+                        .init_fixture_channel(&crate::services::tui_o::store::Initialized {
+                            initial_binding_seq: None,
+                            policy_parent: None,
+                            channel,
+                            sources: Vec::new(),
+                            initial_anchor: 1,
+                            build_digest: "test".into(),
+                            at: chrono::Utc::now(),
+                        })
+                        .unwrap();
+                    store.open_channel(&era, channel).unwrap().unwrap()
+                }
+            };
+            seeded.set_binding_checkpoint(1).unwrap();
+        }
+        let hosts: Vec<_> = channels.iter().map(|&channel| (channel, NODE)).collect();
+        let owned: Vec<_> = channels.iter().map(|&channel| (channel, kind)).collect();
+        let channels = channels.to_vec();
+        let stop = root.join("fixture-admission-off");
+        Self {
+            _hosts: crate::config::session_hosts::force_for_test(Some(NODE), &hosts),
+            _admission: force_for_test(Admission::new(true, Some(stop))),
+            _owned: crate::services::tui_o::cutover::test_override::force_channels(&owned),
+            _writer: crate::services::hosted_launch::force_writer_accepts(Some(true)),
+            _intake: crate::services::tui_o::cutover::intake_route::test_probe::answer_with(
+                move |id| channels.contains(&id),
+            ),
+        }
+    }
+}

@@ -49,7 +49,7 @@ pub use fingerprint::*;
 
 #[cfg(unix)]
 pub fn frame_hashes(text: &str) -> Vec<String> {
-    super::super::class_hashes(text)
+    super::super::receipt_hashes(text, str::trim)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

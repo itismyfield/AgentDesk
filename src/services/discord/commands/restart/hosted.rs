@@ -3,7 +3,7 @@ use std::sync::atomic::Ordering;
 
 use crate::domain::ids::ChannelId;
 use futures::FutureExt;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use futures::future::BoxFuture;
 
 use super::super::super::SharedData;
@@ -12,25 +12,25 @@ use crate::db::dispatched_sessions::hosted_execution::{
     resume_plan::{self, OperatorSource, OperatorTarget},
 };
 use crate::domain::host_observation::EffortResume;
+use crate::domain::provider::ProviderKind;
 use crate::services::codex::hosted_turn::restart_intent::moved_conversation;
 use crate::services::discord::external_adopt::EXTERNAL_OWNED_NOTICE;
-use crate::services::runtime_ports::{
-    HostedResumeError, HostedResumeRequest, HostedResumeResult,
-};
-use crate::services::discord::session_termination::http_force::{self, Released};
-pub(in crate::services::discord::commands) use crate::services::discord::session_termination::restart_recovery::{Selected, Target, select};
-use crate::services::discord::session_termination::restart_recovery::{Applied, REFUSED, apply_restart, end_exact, terminate_restart};
-use crate::services::discord::session_termination::{
-    self, OperatorTerminate, TerminationResult,
-};
 use crate::services::discord::queue_io::input_owner::restart_gate::{self, Gate};
 use crate::services::discord::queue_io::input_owner::restart_seed::{
     self as seed, Admitted, Seed, SeedStatus,
 };
 use crate::services::discord::queue_io::waiting_inputs::list_waiting_inputs;
+use crate::services::discord::session_termination::http_force::{self, Released};
+use crate::services::discord::session_termination::restart_recovery::{
+    Applied, REFUSED, apply_restart, end_exact, terminate_restart,
+};
+pub use crate::services::discord::session_termination::restart_recovery::{
+    Selected, Target, select,
+};
+use crate::services::discord::session_termination::{self, OperatorTerminate, TerminationResult};
 use crate::services::discord::turn_finalizer::active_supply::{interrupts_response, restart_ended};
 use crate::services::hosted_launch::clear_epoch::{self, Epoch};
-use crate::domain::provider::ProviderKind;
+use crate::services::runtime_ports::{HostedResumeError, HostedResumeRequest, HostedResumeResult};
 use crate::services::session_host::terminal_switch::Switch;
 use crate::services::session_host::thread_host::order;
 use crate::services::turn_orchestrator::restart_operation::Operation;
@@ -39,9 +39,9 @@ const FAILED: &str = "기존 세션의 종료를 확인하지 못했습니다.\n
 const UNMOVED: &str = "이어 갈 대화를 확인하지 못해 현재 세션을 그대로 둡니다.";
 const UNSAVED: &str = "전환 기록을 저장하지 못해 현재 세션을 그대로 둡니다.";
 
-pub(in crate::services::discord::commands) type GuardedSwitch = (Switch, Result<Gate, String>);
+pub type GuardedSwitch = (Switch, Result<Gate, String>);
 
-pub(in crate::services::discord::commands) async fn run<Warn, WarnFut, Say, SayFut>(
+pub async fn run<Warn, WarnFut, Say, SayFut>(
     shared: Arc<SharedData>,
     provider: ProviderKind,
     channel: ChannelId,
@@ -131,7 +131,9 @@ where
         let ended = if failed.is_some() {
             "failed"
         } else {
-            "answered"
+            outcome
+                .as_ref()
+                .map_or("answered", |switch| switch.report())
         };
         report(&provider, channel, (command, &requester, &host), ended);
         if let Some(outcome) = outcome {
@@ -219,7 +221,7 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
         nonce: target.as_ref().map(|t| t.record.execution_nonce.as_str()),
         dispatch: owned.and_then(|expected| expected.dispatch.as_deref()),
     };
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(probe) = PROBES.with(|slot| slot.borrow_mut().before_seed.take()) {
         probe().await;
     }
@@ -284,7 +286,7 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
         Some(seed) if absent.is_none() => seed.status(&mailbox).await.ok(),
         _ => None,
     };
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(probe) = PROBES.with(|slot| slot.borrow_mut().seed_admitted.take()) {
         probe().await;
     }
@@ -353,7 +355,7 @@ struct Rebound(Result<HostedResumeResult, HostedResumeError>);
 
 impl Released for Rebound {}
 
-pub(in crate::services::discord) async fn resume(
+pub async fn resume(
     shared: Arc<SharedData>,
     request: HostedResumeRequest,
     transition: tokio::sync::OwnedMutexGuard<()>,
@@ -500,7 +502,7 @@ async fn resume_inner(
                         if !saved || !epoch.unchanged() {
                             return Err(HostedResumeError::TransitionBusy);
                         }
-                        crate::services::discord::rebind_channel_session(
+                        crate::services::discord::session_runtime::rebind_channel_session(
                             &mirror,
                             request.channel,
                             &pin.cwd,
@@ -635,7 +637,13 @@ async fn resume_agy(
     {
         tracing::warn!(%error, path = %path.display(), "resumed agy transcript was not renewed");
     }
-    crate::services::discord::rebind_channel_session(shared, request.channel, &cwd, &native).await;
+    crate::services::discord::session_runtime::rebind_channel_session(
+        shared,
+        request.channel,
+        &cwd,
+        &native,
+    )
+    .await;
     Ok(HostedResumeResult {
         cwd,
         native,
@@ -920,7 +928,7 @@ fn verify_resume_target(target: &OperatorTarget) -> Result<(), HostedResumeError
 
 use crate::services::discord::shared_state::SeedBlocked;
 
-pub(in crate::services::discord) async fn seed_permit(
+pub async fn seed_permit(
     shared: &Arc<SharedData>,
     channel: ChannelId,
     context: &serde_json::Value,
@@ -1001,24 +1009,24 @@ fn other_execution_admits(context: &serde_json::Value, nonce: &str, retired: boo
 #[path = "seed_successor_tests.rs"]
 mod seed_successor_tests;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 type DisconnectProbe = Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 struct RestartProbes {
     before_seed: Option<DisconnectProbe>,
     seed_admitted: Option<DisconnectProbe>,
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static PROBES: std::cell::RefCell<RestartProbes> = std::cell::RefCell::new(RestartProbes::default());
 }
-#[cfg(test)]
-pub(in crate::services::discord) fn probe_restart_seed_admitted_for_tests(probe: DisconnectProbe) {
+#[cfg(any(test, feature = "test-support"))]
+pub fn probe_restart_seed_admitted_for_tests(probe: DisconnectProbe) {
     PROBES.with(|slot| slot.borrow_mut().seed_admitted = Some(probe));
 }
-#[cfg(test)]
-pub(in crate::services::discord) fn probe_restart_seed_for_tests(probe: DisconnectProbe) {
+#[cfg(any(test, feature = "test-support"))]
+pub fn probe_restart_seed_for_tests(probe: DisconnectProbe) {
     PROBES.with(|slot| slot.borrow_mut().before_seed = Some(probe));
 }
 

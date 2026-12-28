@@ -16,10 +16,10 @@ use super::relay_snapshot::build_relay_health_snapshot;
 use super::session_enrichment::SessionEnrichment;
 use super::transcript_binding_stall::{self, resolve_bound_selector};
 use crate::domain::provider::ProviderKind;
+use crate::services::discord::SharedData;
 use crate::services::discord::relay_health::{RelayHealthSnapshot, RelayStallState};
-use crate::services::discord::{self, SharedData};
 
-mod status;
+pub mod status;
 pub use status::HealthStatus;
 
 #[derive(Clone, Serialize)]
@@ -65,7 +65,7 @@ pub(super) fn append_cell_alarms(body: &mut Value, alarms: impl Iterator<Item = 
     }
 }
 
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(any(test, feature = "dashboard-ts"), derive(ts_rs::TS))]
 #[derive(Debug, Serialize)]
 pub struct DiscordHealthSnapshot {
     status: HealthStatus,
@@ -81,41 +81,41 @@ pub struct DiscordHealthSnapshot {
     recovery_duration: f64,
     degraded_reasons: Vec<String>,
     #[serde(skip_serializing_if = "super::e2e_cells::E2eCells::is_empty")]
-    #[cfg_attr(test, ts(skip))]
+    #[cfg_attr(any(test, feature = "dashboard-ts"), ts(skip))]
     e2e_cells: super::e2e_cells::E2eCells,
     providers: Vec<ProviderHealthSnapshot>,
-    #[cfg_attr(test, ts(skip))]
+    #[cfg_attr(any(test, feature = "dashboard-ts"), ts(skip))]
     mailboxes: Vec<MailboxHealthSnapshot>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    #[cfg_attr(test, ts(skip))]
+    #[cfg_attr(any(test, feature = "dashboard-ts"), ts(skip))]
     mailbox_observation_failures: Vec<health_observation::MailboxReadFailure>,
     #[serde(skip_serializing_if = "PersistedQueues::is_empty")]
-    #[cfg_attr(test, ts(skip))]
+    #[cfg_attr(any(test, feature = "dashboard-ts"), ts(skip))]
     persisted_queues: PersistedQueues,
 }
 
 impl DiscordHealthSnapshot {
-    pub(crate) fn degraded_reasons(&self) -> &[String] {
+    pub fn degraded_reasons(&self) -> &[String] {
         &self.degraded_reasons
     }
 
-    pub(crate) fn ops_sample(
+    pub fn ops_sample(
         self,
         config: &crate::config::Config,
         recipient: u64,
         reasons: Vec<String>,
     ) -> adk_runtime::services::observability::ops_alerts::Sample {
-        use crate::services::channel_roles::config_projection::{
-            channel_name, find_channel_binding, known_thread_parent,
-        };
+        use crate::services::channel_roles::config_projection::channel_name;
+        use adk_runtime::services::observability::ops_alerts::is_test_channel;
         let mut sample = adk_runtime::services::observability::ops_alerts::Sample {
             reasons,
+            uptime_secs: self.uptime_secs,
             complete: !self.providers.is_empty() && self.mailbox_observation_failures.is_empty(),
             ..Default::default()
         };
         for mailbox in self.mailboxes {
             let id = mailbox.channel_id;
-            if id == 0 || id == recipient {
+            if id == 0 {
                 continue;
             }
             let stalled = mailbox.agent_turn_status == "idle" && mailbox.queue_depth > 0
@@ -127,25 +127,17 @@ impl DiscordHealthSnapshot {
                         | "unpaired_active_token"
                         | "queue_blocked"
                 );
-            if !stalled {
+            if id == recipient {
+                sample.recipient_busy |= stalled
+                    || mailbox.has_cancel_token
+                    || mailbox.recovery_started
+                    || mailbox.queue_holds_input == Some(true);
                 continue;
             }
-            let channel = ChannelId::new(id);
-            let name = channel_name(id);
-            let binding = find_channel_binding(config, channel, name.as_deref()).or_else(|| {
-                let parent = known_thread_parent(channel)?;
-                find_channel_binding(
-                    config,
-                    ChannelId::new(parent),
-                    channel_name(parent).as_deref(),
-                )
-            });
-            if binding.is_some_and(|(agent, _, _)| {
-                agent.id.ends_with("-e2e") || agent.name.ends_with("-e2e")
-            }) {
+            if !stalled || is_test_channel(config, ChannelId::new(id)) == Ok(true) {
                 continue;
             }
-            let label = name.unwrap_or_else(|| format!("<#{id}>"));
+            let label = channel_name(id).unwrap_or_else(|| format!("<#{id}>"));
             sample
                 .blocked
                 .insert((mailbox.provider, id.to_string()), label);
@@ -154,31 +146,22 @@ impl DiscordHealthSnapshot {
     }
 }
 
-fn trace_relay_health_classification(
-    relay_health: &RelayHealthSnapshot,
-    relay_stall_state: RelayStallState,
-) {
-    if relay_stall_state.should_log_at_debug() {
-        tracing::debug!(
-            target: "agentdesk::discord::relay_health",
-            provider = relay_health.provider.as_str(),
-            channel_id = relay_health.channel_id,
-            relay_stall_state = relay_stall_state.as_str(),
-            queue_depth = relay_health.queue_depth,
-            tmux_alive = ?relay_health.tmux_alive,
-            desynced = relay_health.desynced,
-            pending_thread_proof = relay_health.pending_thread_proof,
-            "relay health classified"
-        );
-    } else {
-        tracing::trace!(
-            target: "agentdesk::discord::relay_health",
-            provider = relay_health.provider.as_str(),
-            channel_id = relay_health.channel_id,
-            relay_stall_state = relay_stall_state.as_str(),
-            queue_depth = relay_health.queue_depth,
-            "relay health classified"
-        );
+impl HealthRegistry {
+    pub async fn health_snapshot_by(
+        &self,
+        include_details: bool,
+        deadline: tokio::time::Instant,
+    ) -> DiscordHealthSnapshot {
+        let build = async {
+            if include_details {
+                build_health_snapshot(self).await
+            } else {
+                build_public_health_snapshot(self).await
+            }
+        };
+        health_observation::REQUEST_DEADLINE
+            .scope(deadline, build)
+            .await
     }
 }
 
@@ -192,11 +175,28 @@ fn authoritative_tmux_session(
 }
 
 impl HealthRegistry {
+    pub async fn resolve_ops_channels(&self, channels: std::collections::BTreeSet<ChannelId>) {
+        let runtimes = self.provider_runtimes().await;
+        for channel in channels {
+            for shared in &runtimes {
+                if shared.http.cached_serenity_ctx.get().is_some()
+                    && let Ok(Some(info)) = shared.channel(channel).await
+                    && info.id == channel
+                {
+                    crate::services::channel_roles::config_projection::remember_channel_identity(
+                        &info,
+                    );
+                    break;
+                }
+            }
+        }
+    }
+
     pub async fn snapshot_watcher_state(&self, channel_id: u64) -> Option<WatcherStateSnapshot> {
         self.snapshot_watcher_state_filtered(channel_id, None).await
     }
 
-    pub(crate) async fn snapshot_watcher_state_for_provider(
+    pub async fn snapshot_watcher_state_for_provider(
         &self,
         provider: &ProviderKind,
         channel_id: u64,
@@ -264,7 +264,7 @@ async fn watcher_state_snapshot_for_shared(
 ) -> Option<WatcherStateSnapshot> {
     let provider_kind = ProviderKind::from_str(provider_name);
     let session = SessionEnrichment::load(&shared, provider_kind.as_ref(), channel).await;
-    let mailbox_snapshot = discord::mailbox_snapshot(&shared, channel).await;
+    let mailbox_snapshot = crate::services::discord::mailbox_snapshot(&shared, channel).await;
     let mailbox_has_cancel_token = mailbox_snapshot.cancel_token.is_some();
     let mailbox_active_user_msg_id =
         redaction::visible_serenity_message_id(mailbox_snapshot.active_user_message_id);
@@ -299,7 +299,7 @@ async fn watcher_state_snapshot_for_shared(
     );
     let tmux_session_alive = relay_health.tmux_alive;
     let relay_stall_state = transcript_binding_stall::classify_relay_stall(&relay_health);
-    trace_relay_health_classification(&relay_health, relay_stall_state);
+    health_observation::trace_relay_health_classification(&relay_health, relay_stall_state);
     let tmux_runtime_binding = authoritative_tmux_session
         .as_deref()
         .and_then(crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session);

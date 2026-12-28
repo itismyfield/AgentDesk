@@ -1,4 +1,5 @@
 use crate::domain::ids::ChannelId;
+use adk_discord::services::discord::shared_state::channel::ChannelRead;
 use adk_runtime::services::discord_http::{discord_api_base_url, rest_admission::admitted};
 use axum::{
     extract::{Path, Query, State},
@@ -190,7 +191,7 @@ fn record_mapped_channel(channel_id: ChannelId, info: Option<Value>) {
     {
         let _ = crate::services::tui_o::cutover::record_discord_channel_read(
             channel_id.get(),
-            adk_discord::services::discord::id_bridge::checked_read(channel_id, Ok(&channel)),
+            ChannelRead::from(&channel).checked(channel_id),
         );
     }
 }
@@ -680,7 +681,9 @@ mod tests {
             let (base, http) = (base.clone(), http.clone());
             pending.spawn(async move {
                 if limited {
-                    checked_thread_parent(&http, channel_id).await.unwrap();
+                    checked_thread_parent(&(&http).into(), channel_id)
+                        .await
+                        .unwrap();
                 } else {
                     assert_eq!(read_status(&base, 22, 4900).await, None);
                 }
@@ -702,7 +705,7 @@ mod tests {
                 .unwrap()
         });
         let slash = async {
-            let parent = checked_thread_parent(&bots[0], ChannelId::new(33))
+            let parent = checked_thread_parent(&(&bots[0]).into(), ChannelId::new(33))
                 .await
                 .unwrap();
             assert_eq!(parent, Some(ChannelId::new(44)));

@@ -666,13 +666,29 @@ impl ChannelSettlement {
             SettlementEvent::NativeControl(event) => self.apply_native_control(&mut next, event)?,
             #[cfg(unix)]
             SettlementEvent::SweepReplays(evidence) => {
+                let mut restored = false;
+                for (id, input) in &mut next.attempts {
+                    if let Some((raw, digest, class)) = evidence.pastes.get(&id.key)
+                        && let AttemptPhase::Keyed { frame, .. } = &mut input.phase
+                        && frame.hash == FrameHash::Sha256(*raw)
+                        && let Some(live) = &mut input.attribution
+                        && live.planned_epoch < epoch
+                        && live.key.attempt.provider == "claude"
+                        && live.exact_frame_hash == hex::encode(raw)
+                    {
+                        frame.hash = FrameHash::Sha256(*digest);
+                        live.exact_frame_hash = hex::encode(digest);
+                        live.frame_class_hash.clone_from(class);
+                        restored = true;
+                    }
+                }
                 let draining = next.migration_drain.is_some();
                 let State {
                     inputs, controls, ..
                 } = &mut next;
                 controls.sweep(&evidence, draining, |input| {
                     is_synthetic_headless_message_id_raw(*input) && !inputs.contains_key(input)
-                })
+                }) || restored
             }
             SettlementEvent::CompactDrain => {
                 next.migration_drain.is_some()

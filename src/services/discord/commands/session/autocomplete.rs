@@ -44,7 +44,7 @@ pub(super) async fn autocomplete_session(
     .await
 }
 
-pub(in crate::services::discord) async fn session_choices(
+pub async fn session_choices(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,

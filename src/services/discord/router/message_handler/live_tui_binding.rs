@@ -6,9 +6,7 @@ use crate::domain::provider::ProviderKind;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::session_host::{PaneProvider, PaneReading, registry};
 
-pub(super) fn bound_execution_probe(
-    record: &HostedExecution,
-) -> Option<Box<dyn Fn() -> bool + Send>> {
+pub fn bound_execution_probe(record: &HostedExecution) -> Option<Box<dyn Fn() -> bool + Send>> {
     if record.state != HostedState::Bound {
         return None;
     }
@@ -24,7 +22,7 @@ pub(super) fn bound_execution_probe(
     }))
 }
 
-pub(super) async fn verified_session(
+pub async fn verified_session(
     provider: &ProviderKind,
     channel: u64,
     tmux: Option<&str>,

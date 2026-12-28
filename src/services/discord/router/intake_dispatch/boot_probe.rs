@@ -40,7 +40,7 @@ impl Drop for FinalOverride {
     }
 }
 
-pub(super) async fn after_preflight(submission: &IntakeSubmission) {
+pub async fn after_preflight(submission: &IntakeSubmission) {
     let future = PREFLIGHT.with(|slot| {
         slot.borrow_mut()
             .as_mut()
@@ -51,20 +51,15 @@ pub(super) async fn after_preflight(submission: &IntakeSubmission) {
     }
 }
 
-#[cfg(test)]
-pub(in crate::services::discord) fn observe_turn_starts()
--> tokio::sync::mpsc::UnboundedReceiver<TurnStart> {
+#[cfg(any(test, feature = "test-support"))]
+pub fn observe_turn_starts() -> tokio::sync::mpsc::UnboundedReceiver<TurnStart> {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     STARTED.with(|slot| assert!(slot.borrow_mut().replace(tx).is_none()));
     rx
 }
 
-#[cfg(test)]
-pub(in crate::services::discord::router) fn dispatched(
-    channel: u64,
-    message: u64,
-    owned: bool,
-) -> bool {
+#[cfg(any(test, feature = "test-support"))]
+pub fn dispatched(channel: u64, message: u64, owned: bool) -> bool {
     STARTED.with(|slot| {
         slot.borrow().as_ref().is_some_and(|tx| {
             tx.send((channel, message, owned)).unwrap();
@@ -73,7 +68,7 @@ pub(in crate::services::discord::router) fn dispatched(
     })
 }
 
-pub(super) fn final_local(submission: &IntakeSubmission) -> Option<Result<IntakeExecution, Error>> {
+pub fn final_local(submission: &IntakeSubmission) -> Option<Result<IntakeExecution, Error>> {
     if STARTED.with(|slot| slot.borrow().is_some()) {
         return None;
     }
@@ -84,7 +79,7 @@ pub(super) fn final_local(submission: &IntakeSubmission) -> Option<Result<Intake
     })
 }
 
-pub(in crate::services::discord::router) fn install_final_local_probe(
+pub fn install_final_local_probe(
     callback: impl FnMut(&IntakeSubmission) -> Result<IntakeExecution, Error> + 'static,
 ) -> impl Drop {
     assert!(
@@ -117,7 +112,7 @@ fn live_submission(
     }
 }
 
-pub(in crate::services::discord) fn boot_input_effect_probe_for_tests(
+pub fn boot_input_effect_probe_for_tests(
     effects: Arc<std::sync::atomic::AtomicUsize>,
     completed: Arc<tokio::sync::Notify>,
 ) -> impl Drop {
@@ -128,7 +123,7 @@ pub(in crate::services::discord) fn boot_input_effect_probe_for_tests(
     })
 }
 
-pub(in crate::services::discord) async fn dispatch_boot_live_for_tests(
+pub async fn dispatch_boot_live_for_tests(
     deps: &IntakeDeps<'_>,
     request: IntakeRequest,
     checkpoint: impl FnOnce() + Send,
@@ -136,7 +131,7 @@ pub(in crate::services::discord) async fn dispatch_boot_live_for_tests(
     dispatch_boot_with_provider_for_tests(deps, ProviderKind::Claude, request, checkpoint).await
 }
 
-pub(in crate::services::discord) async fn dispatch_boot_with_provider_for_tests(
+pub async fn dispatch_boot_with_provider_for_tests(
     deps: &IntakeDeps<'_>,
     provider: ProviderKind,
     request: IntakeRequest,
@@ -146,7 +141,7 @@ pub(in crate::services::discord) async fn dispatch_boot_with_provider_for_tests(
     super::dispatch_live_text_intake(deps, submission, Box::new(checkpoint)).await
 }
 
-pub(in crate::services::discord) fn pause_boot_preflight_for_tests(
+pub fn pause_boot_preflight_for_tests(
     entered: Arc<tokio::sync::Notify>,
     release: Arc<tokio::sync::Semaphore>,
 ) -> impl Drop {
@@ -169,13 +164,13 @@ pub(in crate::services::discord) fn pause_boot_preflight_for_tests(
     PreflightPause
 }
 
-pub(in crate::services::discord) fn override_boot_effect_for_tests(
+pub fn override_boot_effect_for_tests(
     mut callback: impl FnMut(&IntakeRequest) -> Result<IntakeExecution, Error> + 'static,
 ) -> impl Drop {
     override_final_local_probe(move |submission| callback(&submission.request))
 }
 
-pub(in crate::services::discord) async fn dispatch_boot_payload_for_tests(
+pub async fn dispatch_boot_payload_for_tests(
     deps: &IntakeDeps<'_>,
     request: IntakeRequest,
     uploads: PendingUploads,
@@ -185,7 +180,7 @@ pub(in crate::services::discord) async fn dispatch_boot_payload_for_tests(
     super::dispatch_live_text_intake(deps, submission, Box::new(checkpoint)).await
 }
 
-pub(in crate::services::discord) fn override_boot_payload_for_tests(
+pub fn override_boot_payload_for_tests(
     mut callback: impl FnMut(&IntakeRequest, &PendingUploads) -> Result<IntakeExecution, Error>
     + 'static,
 ) -> impl Drop {

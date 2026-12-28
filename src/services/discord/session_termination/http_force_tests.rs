@@ -806,7 +806,7 @@ fn e07_root_replaced_retired_is_not_http_success_pg() {
         rig.end();
         let http = Arc::new(poise::serenity_prelude::Http::new(""));
 
-        let clear = clear_channel_session_state(&http, &shared, &provider, channel(), "/clear");
+        let clear = clear_channel_session_state((&http).into(), &shared, &provider, channel(), "/clear");
         clear.await.expect("a clear always commits");
         assert_eq!(hosted::row(&pool, &key).await, retired(), "the recovery retired it");
         assert!(!hosted::held());

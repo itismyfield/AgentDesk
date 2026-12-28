@@ -6,14 +6,14 @@ use super::SharedData;
 use super::health::HealthRegistry;
 use crate::domain::provider::ProviderKind;
 
-pub(crate) async fn shared_on(pool: &PgPool) -> Arc<SharedData> {
+pub async fn shared_on(pool: &PgPool) -> Arc<SharedData> {
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     shared.settings.write().await.provider = ProviderKind::Claude;
     shared
 }
 
-pub(crate) async fn runtime(pool: &PgPool) -> (Arc<SharedData>, Arc<HealthRegistry>) {
+pub async fn runtime(pool: &PgPool) -> (Arc<SharedData>, Arc<HealthRegistry>) {
     let shared = shared_on(pool).await;
     let registry = Arc::new(HealthRegistry::new());
     registry
@@ -23,10 +23,7 @@ pub(crate) async fn runtime(pool: &PgPool) -> (Arc<SharedData>, Arc<HealthRegist
 }
 
 #[cfg(unix)]
-pub(crate) async fn with_second_bot(
-    pool: &PgPool,
-    other: &str,
-) -> (Arc<SharedData>, Arc<HealthRegistry>) {
+pub async fn with_second_bot(pool: &PgPool, other: &str) -> (Arc<SharedData>, Arc<HealthRegistry>) {
     let mut shared = shared_on(pool).await;
     let registry = Arc::new(HealthRegistry::new());
     let own = Arc::get_mut(&mut shared).expect("an unshared runtime");

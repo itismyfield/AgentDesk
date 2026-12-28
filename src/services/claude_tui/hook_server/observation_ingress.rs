@@ -396,12 +396,14 @@ pub(crate) fn refusal(
             );
         }
     }
-    tracing::warn!(
-        provider,
-        event,
-        ?outcome,
-        "hook refused until its binding observation is durable"
-    );
+    if outcome != IngressOutcome::NotDurable(NotDurableReason::ExecutionChanged) {
+        tracing::warn!(
+            provider,
+            event,
+            ?outcome,
+            "hook refused until its binding observation is durable"
+        );
+    }
     let body = json!({
         "ok": false,
         "error": "binding observation is not durable yet",

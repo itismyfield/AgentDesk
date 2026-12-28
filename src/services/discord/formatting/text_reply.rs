@@ -2,7 +2,7 @@ use std::sync::atomic::Ordering;
 
 use poise::{CreateReply, serenity_prelude as discord};
 
-use crate::services::discord::bot_runtime::Context;
+use super::Context;
 use crate::services::discord::http::dispatch_channel_message;
 use crate::services::discord::id_bridge::channel_id;
 

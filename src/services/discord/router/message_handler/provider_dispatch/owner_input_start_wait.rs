@@ -5,7 +5,7 @@ use crate::services::discord::queue_io::input_owner::refusal::{Attempt, Cause, F
 
 pub(super) async fn checked_context(
     shared: &Shared,
-    (channel, http): (ChannelId, &poise::serenity_prelude::Http),
+    (channel, io): (ChannelId, &crate::services::discord::shared_state::TurnIo),
     mailbox: &ChannelMailboxHandle,
     front: &Front,
 ) -> Result<Option<Value>, Failure> {
@@ -25,7 +25,7 @@ pub(super) async fn checked_context(
         let reason = if retired {
             Some("DM routine targets are retired".to_string())
         } else {
-            routine_provider_mismatch(shared, channel, http, context).await
+            routine_provider_mismatch(shared, channel, io, context).await
         };
         let Some(reason) = reason else {
             return Ok(kept);
@@ -53,7 +53,7 @@ pub(super) async fn checked_context(
 async fn routine_provider_mismatch(
     shared: &Shared,
     channel: ChannelId,
-    http: &poise::serenity_prelude::Http,
+    io: &crate::services::discord::shared_state::TurnIo,
     context: &Value,
 ) -> Option<String> {
     use crate::services::discord::session_runtime::read_thread_parent;
@@ -66,7 +66,7 @@ async fn routine_provider_mismatch(
     }
     let pool = shared.pg_pool.as_ref()?;
     let agent = context["agent_id"].as_str()?;
-    let parent = read_thread_parent(http, channel).await.ok()??;
+    let parent = read_thread_parent(io, channel).await.ok()??;
     let (provider, _) = AgentProviderChannels::load(pool, agent)
         .await
         .ok()?

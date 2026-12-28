@@ -252,9 +252,10 @@ async fn handoff_route_case(provider: &str, channel: u64, parent: u64, owner: Ha
         assert!(response.bytes().await.unwrap().is_empty());
     };
     if card {
-        let payload =
-            crate::services::discord::chat_cards::tests::pressed(&pool, provider, channel, parent)
-                .await;
+        let payload = crate::services::discord::chat_cards::fixtures::pressed(
+            &pool, provider, channel, parent,
+        )
+        .await;
         let cold = AppState {
             cluster_instance_id: Some("b".into()),
             ..gateway.clone()
@@ -321,7 +322,7 @@ async fn handoff_route_case(provider: &str, channel: u64, parent: u64, owner: Ha
             assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
         } else {
             assert_eq!(body["resume_status"], "failed");
-            let pressed = crate::services::discord::chat_cards::tests::pressed(
+            let pressed = crate::services::discord::chat_cards::fixtures::pressed(
                 &pool, provider, channel, parent,
             )
             .await;

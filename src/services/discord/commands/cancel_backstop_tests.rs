@@ -1,8 +1,13 @@
-use crate::domain::ids::{ChannelId, MessageId, UserId};
+#[cfg(test)]
+use crate::domain::ids::MessageId;
+use crate::domain::ids::{ChannelId, UserId};
 use crate::services::discord::id_bridge;
+#[cfg(test)]
 mod slash_clear;
+#[cfg(test)]
 pub(in crate::services::discord) use slash_clear::slash_clear_for_test;
 
+#[cfg(test)]
 use crate::services::discord::health::test_support::queued_for_process;
 use std::any::Any;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,11 +21,12 @@ use axum::routing::post;
 use poise::serenity_prelude as serenity;
 use serde_json::{Value, json};
 
-use crate::domain::provider::ProviderKind;
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::discord::{Data, Error};
-use crate::services::provider::CancelToken;
+#[cfg(test)]
 use crate::services::turn_orchestrator::Intervention;
+#[cfg(test)]
+use crate::{domain::provider::ProviderKind, services::provider::CancelToken};
 
 #[derive(Clone)]
 struct ActionProxyState {
@@ -151,6 +157,7 @@ impl ActionTransport {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn initial_contents(&self) -> Vec<String> {
         self.replies
             .lock()
@@ -161,6 +168,7 @@ impl ActionTransport {
             .collect()
     }
 
+    #[cfg(test)]
     pub(super) fn followup_contents(&self) -> Vec<String> {
         let replies = self.replies.lock().expect("slash responses");
         replies
@@ -171,7 +179,7 @@ impl ActionTransport {
     }
 }
 
-pub(in crate::services::discord) async fn while_switching(
+pub async fn while_switching(
     shared: &Arc<crate::services::discord::SharedData>,
     channel: ChannelId,
     during: impl Future<Output = ()>,
@@ -204,7 +212,7 @@ pub(in crate::services::discord) async fn while_switching(
     shared.settings.write().await.owner_user_id = previous;
 }
 
-pub(in crate::services::discord) async fn slash_skill_for_test(
+pub async fn slash_skill_for_test(
     data: &Data,
     channel: ChannelId,
     author: UserId,
@@ -239,6 +247,7 @@ pub(in crate::services::discord) async fn slash_skill_for_test(
     transport.replies.lock().unwrap().clone()
 }
 
+#[cfg(test)]
 pub(super) async fn invoke_real_slash_action(
     ctx: &serenity::Context,
     data: &Data,
@@ -342,6 +351,7 @@ async fn slash_result(
     }
 }
 
+#[cfg(test)]
 pub(super) async fn invoke_real_stop_action(
     ctx: &serenity::Context,
     data: &Data,
@@ -356,7 +366,7 @@ pub(super) async fn invoke_real_stop_action(
             json!([{"name":"skill","type":3,"value":"stop"}]),
         )
     } else {
-        (super::control::cmd_stop(), "stop", json!([]))
+        (super::cmd_stop(), "stop", json!([]))
     };
     slash_result(ctx, data, channel, author, command, name, options).await
 }
@@ -422,6 +432,7 @@ async fn unauthorized_slash_actions_leave_interactions_unanswered_and_fast_mode_
     }
 }
 
+#[cfg(test)]
 fn pending(author: UserId, id: MessageId) -> Intervention {
     Intervention {
         author_id: author,
@@ -539,7 +550,10 @@ async fn actual_stop_action_keeps_hold_and_queued_input_pg() {
             assert_eq!(replies.len(), 2);
             assert_eq!(replies[0]["type"], 5);
             assert_eq!(replies[1]["type"], "followup");
-            assert_eq!(replies[1]["data"]["content"], super::STOPPING_RESPONSE);
+            assert_eq!(
+                replies[1]["data"]["content"],
+                super::stop::STOPPING_RESPONSE
+            );
         }
         assert!(token.cancelled.load(Ordering::SeqCst));
         let held = mailbox.snapshot().await;
@@ -578,6 +592,7 @@ async fn actual_stop_action_keeps_hold_and_queued_input_pg() {
     db.drop().await;
 }
 
+#[cfg(test)]
 mod tool_call_tests {
     use super::*;
     use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};

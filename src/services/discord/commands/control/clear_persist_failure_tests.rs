@@ -101,7 +101,7 @@ async fn clear(
     channel_id: ChannelId,
 ) -> anyhow::Result<ClearReport> {
     let http = Arc::new(serenity::Http::new(""));
-    clear_channel_session_state(&http, shared, provider, channel_id, "/clear").await
+    clear_channel_session_state((&http).into(), shared, provider, channel_id, "/clear").await
 }
 
 pub(super) async fn session_state(
@@ -278,9 +278,10 @@ fn a_clear_commits_its_transcript_boundary_whatever_its_queue_write_did_pg() {
         let _watch = fail_queue_writes(&provider, &shared.token_hash, channel_id);
         let http = Arc::new(serenity::Http::new(""));
 
-        let report = clear_channel_session_state(&http, &shared, &provider, channel_id, "/clear")
-            .await
-            .expect("a clear always commits");
+        let report =
+            clear_channel_session_state((&http).into(), &shared, &provider, channel_id, "/clear")
+                .await
+                .expect("a clear always commits");
 
         assert_eq!(report.failed, ["queue_publish"]);
         assert_eq!(
@@ -375,7 +376,7 @@ fn a_clear_whose_boundary_write_fails_still_resets_the_session_pg() {
             let (http, provider) = (http.clone(), provider.clone());
             async move {
                 let clear = clear_channel_session_state;
-                clear(&http, &shared, &provider, channel_id, "/clear").await
+                clear((&http).into(), &shared, &provider, channel_id, "/clear").await
             }
         };
 

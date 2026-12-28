@@ -64,44 +64,44 @@ pub(super) fn transcript_submission(
 ) -> Option<bool> {
     let handle = same_file::Handle::from_path(path).ok()?;
     let mut file = handle.as_file();
-    if file.metadata().ok()?.len() < offset
-        || !history::matches_prepared_frame(nonce, path, expected)
-    {
+    let source = history::v2::prepared_source(nonce, path, expected)?;
+    if offset < source.offset || file.metadata().ok()?.len() < offset {
         return None;
     }
     file.seek(SeekFrom::Start(offset)).ok()?;
+    let expected = history::transcript_frame(&source.provider, expected);
     let mut reader = std::io::BufReader::new(file);
     let mut line = Vec::new();
-    let mut position = offset;
-    while reader
-        .read_until(b'\n', &mut line)
-        .is_ok_and(|read| read > 0)
-    {
-        let start = position;
-        position += line.len() as u64;
-        if line.ends_with(b"\n")
-            && let Ok(record) = serde_json::from_slice::<serde_json::Value>(&line)
+    loop {
+        line.clear();
+        if reader.read_until(b'\n', &mut line).ok()? == 0 || !line.ends_with(b"\n") {
+            return None;
+        }
+        if let Ok(record) = serde_json::from_slice::<serde_json::Value>(&line)
+            && record
+                .get("sessionId")
+                .is_none_or(|s| s == source.session_id.as_str())
             && let Some((text, has_nontext)) = human_input_text(&record)
-            && text.contains(expected)
         {
+            let body = history::transcript_frame(&source.provider, &text);
+            if !body.contains(expected.as_ref()) {
+                continue;
+            }
             if !same_file::Handle::from_path(path).is_ok_and(|current| current == handle) {
                 return None;
             }
-            if !has_nontext && receipt::exact(&text, expected) {
-                if history::matches_prepared_frame_at(nonce, path, start, expected) {
-                    return Some(true);
-                }
-            } else if receipt::take_mixed(path, nonce, &text) {
+            if !has_nontext && receipt::exact(&body, &expected) {
+                return Some(true);
+            }
+            if receipt::take_mixed(path, nonce, &text) {
                 return Some(false);
             }
         }
-        line.clear();
     }
-    None
 }
 
 fn human_input_text(record: &serde_json::Value) -> Option<(String, bool)> {
-    if record.get("isSidechain").and_then(|v| v.as_bool()) == Some(true) {
+    if record["isSidechain"] == true {
         return None;
     }
     let text_of = |value: &serde_json::Value| -> Option<(String, bool)> {
@@ -110,41 +110,32 @@ fn human_input_text(record: &serde_json::Value) -> Option<(String, bool)> {
             serde_json::Value::Array(blocks) => Some((
                 blocks
                     .iter()
-                    .filter(|block| block.get("type").and_then(|t| t.as_str()) == Some("text"))
-                    .filter_map(|block| block.get("text").and_then(|t| t.as_str()))
+                    .filter(|block| block["type"] == "text")
+                    .filter_map(|block| block["text"].as_str())
                     .collect::<Vec<_>>()
                     .join("\n"),
-                blocks
-                    .iter()
-                    .any(|block| block.get("type").and_then(|t| t.as_str()) != Some("text")),
+                blocks.iter().any(|block| block["type"] != "text"),
             )),
             _ => None,
         }
     };
-    match record.get("type")?.as_str()? {
-        "queue-operation" if record.get("operation")?.as_str()? == "enqueue" => {
-            text_of(record.get("content")?)
-        }
+    match record["type"].as_str()? {
+        "queue-operation" if record["operation"] == "enqueue" => text_of(&record["content"]),
         "attachment" => {
-            let attachment = record.get("attachment")?;
-            if attachment.get("type")?.as_str()? != "queued_command" {
-                return None;
-            }
-            if attachment
-                .get("commandMode")
-                .and_then(|mode| mode.as_str())
-                .is_some_and(|mode| mode != "prompt")
+            let attachment = &record["attachment"];
+            if attachment["type"] != "queued_command"
+                || attachment["commandMode"]
+                    .as_str()
+                    .is_some_and(|mode| mode != "prompt")
             {
                 return None;
             }
-            text_of(attachment.get("prompt")?)
+            text_of(&attachment["prompt"])
         }
-        "user" if record.get("isMeta").and_then(|v| v.as_bool()) != Some(true) => {
-            match question_answer(record) {
-                Some(answer) => Some((answer.to_string(), false)),
-                None => text_of(record.get("message")?.get("content")?),
-            }
-        }
+        "user" if record["isMeta"] != true => match question_answer(record) {
+            Some(answer) => Some((answer.to_string(), false)),
+            None => text_of(&record["message"]["content"]),
+        },
         _ => None,
     }
 }

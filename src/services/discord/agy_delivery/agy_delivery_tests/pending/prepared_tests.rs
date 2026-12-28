@@ -1,21 +1,24 @@
 use super::super::*;
 use super::*;
-use crate::config::session_hosts::force_config_for_test;
+use crate::config::session_hosts::{ForcedSessionHosts, force_config_for_test};
 use crate::db::dispatched_sessions::hosted_execution::http_force::clear_after_retirement_pg;
 use crate::services::agy_acp::dialect::Dialect;
 use crate::services::agy_acp::lifecycle_tests::{alive, pid_file};
 use crate::services::agy_acp::relay::{
-    Prefix, Record,
-    launch::{recorded_state, serve},
+    Header, Prefix, Record,
+    launch::{Screen, recorded_fixture::Seen, recorded_state, serve},
+    output::{RecordedPrompt, RecordedTerminal, StopReason},
     retire_quiet, steering_tests,
 };
 use crate::services::agy_acp::{ProviderTurnRequest, ToolPolicy};
 use crate::services::claude_command::ClaudeBinary;
+use crate::services::discord::agy_delivery::producer::hosted_screen;
 use crate::services::discord::runtime_store::channel_prefs::{change_surface, restore_direct_mode};
 use crate::services::discord::{
     agy_delivery::projection::AgyProjection, make_shared_data_for_tests_with_storage,
 };
 use crate::services::hosted_launch::retire;
+use crate::services::provider::CancelToken;
 use crate::services::provider_cli::ProviderExecutionContext;
 use crate::services::session_host::registry::{
     self,
@@ -43,6 +46,10 @@ done_with() {
 IFS= read -r line
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}}'
 IFS= read -r line
+if test -f "${0%/*}/resume-id"; then
+  sid=$(cat "${0%/*}/resume-id")
+  exec 3<"${0%/*}/.gemini/antigravity-cli/brain/$sid"
+fi
 printf '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"%s"}}\n' "$sid"
 IFS= read -r line
 say initial
@@ -1198,7 +1205,7 @@ fn an_ended_agy_screen_opens_in_its_parents_mode_on_the_next_input_pg() {
 
 #[test]
 fn only_a_channel_that_chose_the_screen_leaves_its_old_agy_conversation_pg() {
-    after_a_settled_turn("one", async |rig: &Rig, log: Log| {
+    settled_turn(Dialect::Agy, "one", async |rig: &mut Rig, log: Log| {
         let folder = |placement: &Placement| {
             let spec = placement.launch.dir().parent().unwrap().join("spec.json");
             let spec: serde_json::Value =
@@ -1225,6 +1232,130 @@ fn only_a_channel_that_chose_the_screen_leaves_its_old_agy_conversation_pg() {
         let fresh = fresh.unwrap();
         assert!(fresh.numbers() && fresh.selector.is_none());
         assert_eq!(folder(&fresh), "antigravity-cli");
+        assert_eq!(rig.world.lock().unwrap().sessions.len(), 1);
+
+        let _home =
+            crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &rig.root);
+        let conversation = Uuid::new_v4().to_string();
+        let logs = register_agy(rig, &conversation).await;
+        let _child = force_relation_for_test(rig.channel, Relation::Child { parent: CHANNEL });
+        begin_move(CHANNEL, HostKind::HerdrCore, None, Some(Mode::Stream));
+        let selected = rig.selector().await;
+        let placement = rig.prepare(&rig.request("thread")).await.unwrap();
+        assert_eq!(selected.as_ref(), Some(&conversation));
+        assert_eq!(placement.selector, selected);
+        assert_eq!(folder(&placement), "antigravity-cli");
+        begin_move(CHANNEL, HostKind::HerdrCore, None, Some(Mode::Tui));
+        let screen = rig.prepare(&rig.request("thread")).await.unwrap();
+        assert!(screen.launch.screen());
+        assert_eq!(screen.selector, selected);
+        std::fs::rename(logs.join("transcript.jsonl"), logs.join("hidden")).unwrap();
+        let missing = rig.prepare(&rig.request("thread")).await;
+        end_switch(CHANNEL, false);
+        end_switch(rig.channel, false);
+        assert!(missing.is_err());
+    });
+}
+
+async fn register_agy(rig: &mut Rig, conversation: &str) -> PathBuf {
+    use crate::db::dispatched_sessions::hosted_execution::external;
+    use crate::domain::host_observation::{EffortResume, OriginalSession, ProcessStamp};
+    let logs = rig
+        .root
+        .join(".gemini/antigravity-cli/brain")
+        .join(conversation)
+        .join(".system_generated/logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    let path = logs.join("transcript.jsonl");
+    if !path.exists() {
+        std::fs::write(&path, "{}\n").unwrap();
+    }
+    rig.channel += 25;
+    rig.owner.channel_id = rig.channel.to_string();
+    rig.owner.logical_key.push_str("-thread");
+    let mut tx = rig.pool.begin().await.unwrap();
+    external::register(
+        &mut tx,
+        &rig.owner,
+        &rig.session_key(),
+        rig.root.to_str().unwrap(),
+        conversation,
+        async { Ok(()) },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    crate::services::discord::external_adopt::binding::remember_window(
+        &mut *tx,
+        rig.channel,
+        &path,
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let original = OriginalSession {
+        process: ProcessStamp {
+            pid: std::process::id(),
+            start: "previous".into(),
+        },
+        path,
+        cwd: rig.root.clone(),
+        home: Some(rig.root.join(".gemini")),
+        node: rig.owner.owner_node.clone(),
+    };
+    let resume = EffortResume {
+        native_session: conversation.to_owned(),
+        original: Some(Box::new(original)),
+        required: true,
+        operation: Uuid::new_v4().to_string(),
+        retired_nonce: String::new(),
+    };
+    begin_move(rig.channel, HostKind::HerdrCore, Some(resume), None);
+    logs
+}
+
+#[test]
+fn unbinding_an_official_agy_relay_frees_the_conversation_for_another_thread_pg() {
+    settled_turn(Dialect::Agy, "one", async |rig: &mut Rig, log: Log| {
+        rig.end(&log).await;
+        note_live(CHANNEL, None);
+        let _home =
+            crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &rig.root);
+        let conversation = Uuid::new_v4().to_string();
+        begin_move(CHANNEL, HostKind::HerdrCore, None, Some(Mode::Stream));
+        register_agy(rig, &conversation).await;
+        let _child = force_relation_for_test(rig.channel, Relation::Child { parent: CHANNEL });
+        let placement = rig.prepare(&rig.request("thread")).await.unwrap();
+        assert_eq!(placement.selector.as_ref(), Some(&conversation));
+        std::fs::write(rig.root.join("resume-id"), &conversation).unwrap();
+        use crate::services::discord::external_adopt::binding;
+        use crate::services::session_host::hosted::external_probe;
+        let mut shared = make_shared_data_for_tests_with_storage(Some(rig.pool.clone()));
+        let inner = Arc::get_mut(&mut shared).unwrap();
+        inner.provider = rig.dialect.provider();
+        inner.set_token_hash_for_test(&rig.owner.discord_token_hash);
+        let relay = rig.serve(&placement);
+        let plan = rig
+            .produce_with(
+                &rig.request("thread"),
+                placement,
+                rig.channel + 1,
+                &AgyProjection(shared.clone()),
+            )
+            .await
+            .unwrap();
+        assert!(rig.finish(&plan).await);
+        binding::request(&rig.pool, &rig.owner.channel_id)
+            .await
+            .unwrap()
+            .unwrap();
+        binding::settle_ended(&shared, &rig.pool, &shared.provider).await;
+        let sealed = relay.sealed();
+        end_switch(CHANNEL, false);
+        register_agy(rig, &conversation).await;
+        let free = external_probe::available(rig.channel, rig.dialect.id()).await;
+        end_switch(rig.channel, false);
+        assert_eq!((sealed, free), (true, true));
     });
 }
 
@@ -1264,6 +1395,10 @@ fn a_restarted_screen_keeps_published_cards_and_finishes_once_pg() {
             step(0, "USER_INPUT", "repeat") + &step(1, "PLANNER_RESPONSE", "stale reply"),
         )
         .unwrap();
+        use crate::services::discord::external_adopt::binding;
+        binding::remember_window(&rig.pool, CHANNEL, &path)
+            .await
+            .unwrap();
         let log = path.clone();
         rig.world.lock().unwrap().program(
             |screen| screen.report("idle"),
@@ -1311,6 +1446,7 @@ fn a_restarted_screen_keeps_published_cards_and_finishes_once_pg() {
             .report("done");
         rig.recover().await;
         rig.recover().await;
+        assert!(!binding::agy_notice(&rig.pool, CHANNEL).await.unwrap());
         let typed = rig
             .world
             .lock()
@@ -1518,6 +1654,230 @@ fn a_screen_waiting_for_trust_delivers_its_first_input_once_pg() {
     });
 }
 
+fn screen_rows(case: &str) -> Vec<&'static str> {
+    include_str!("../../../../../../tests/fixtures/agy_screen.jsonl")
+        .split_inclusive('\n')
+        .filter(|row| serde_json::from_str::<serde_json::Value>(row).unwrap()["_case"] == case)
+        .collect()
+}
+
+fn screen_request(row: &str) -> String {
+    let step: serde_json::Value = serde_json::from_str(row).unwrap();
+    let content = step["content"].as_str().unwrap();
+    let (_, body) = content.split_once("<USER_REQUEST>\n").unwrap();
+    body.split_once("\n</USER_REQUEST>").unwrap().0.to_owned()
+}
+
+fn screen_host(
+    kind: HostKind,
+    gate: &Arc<OwnershipGate>,
+    nonce: Uuid,
+) -> (FakeCore, ForcedSessionHosts, Screen) {
+    let mut owner = test_support::owner(&CHANNEL.to_string());
+    owner.provider = Dialect::Agy.id().into();
+    let mut record = test_support::record(&owner, &nonce.simple().to_string(), HostedState::Bound);
+    let host = FakeCore::start(kind);
+    let config = host.take_over(&mut record, &[]);
+    let screen = hosted_screen(&record, gate).unwrap();
+    (host, config, screen)
+}
+
+#[tokio::test(start_paused = true)]
+async fn stopping_a_second_screen_command_finishes_after_its_cancellation() {
+    use crate::services::agy_acp::relay::launch::{
+        RecordedRequest, prompt_on, recorded_fixture::TestRelay,
+    };
+    use std::io::Write;
+
+    let mut failures = Vec::new();
+    for (case, kind, before_stop) in [
+        ("QZHA", HostKind::HerdrCore, 6),
+        ("QZRA", HostKind::Rex, 6),
+        ("QZHE", HostKind::HerdrCore, 8),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let id = Uuid::new_v4().to_string();
+        let logs = root.path().join(format!(
+            ".gemini/antigravity-cli/brain/{id}/.system_generated/logs"
+        ));
+        std::fs::create_dir_all(&logs).unwrap();
+        let mut log = std::fs::File::create(logs.join("transcript_full.jsonl")).unwrap();
+        let rows = screen_rows(case);
+        let user = screen_request(rows[0]);
+        let (initial, tail) = rows.split_at(before_stop);
+        let initial = initial.concat();
+        let (&cancelled, later) = tail.split_last().unwrap();
+        let late = !later.is_empty();
+        let after_stop = if late {
+            later.concat()
+        } else {
+            cancelled.to_owned()
+        };
+        let mut plan = TestRelay::plan();
+        plan.owner.channel_id = CHANNEL.to_string();
+        plan.logical_channel = CHANNEL;
+        let mut provider = agy_acp::lifecycle_tests::fake_launch(root.path(), "screen");
+        provider
+            .env
+            .push(("HOME".into(), root.path().display().to_string()));
+        provider.on_screen(Some(&id), &Default::default());
+        let launch = RelayLaunch::on_screen(plan, &provider, Default::default(), true).unwrap();
+        let gate = Arc::new(OwnershipGate::default());
+        let (host, _config, screen) = screen_host(kind, &gate, launch.header().execution_nonce);
+        host.world().sessions[0].report("idle");
+        let mut before = log.try_clone().unwrap();
+        host.world().on_input = Some(Box::new(move |screen| {
+            before.write_all(initial.as_bytes()).unwrap();
+            screen.report("working");
+        }));
+        host.world().interrupt_outcome = Some("still_working");
+        let mut after = log.try_clone().unwrap();
+        host.world().on_key = Some(Box::new(move |screen, _| {
+            after.write_all(after_stop.as_bytes()).unwrap();
+            if !late {
+                screen.report("idle");
+            }
+        }));
+        let cancel = CancelToken::new();
+        let request = RecordedRequest {
+            key: turn_lease(CHANNEL, CHANNEL + 1).key,
+            prompt: &user,
+            resume: Some(&id),
+            cancel: Some(&cancel),
+            budget: WAIT_CAP,
+            system: None,
+            model: None,
+            effort: None,
+            fast: None,
+        };
+        let observed = tokio::sync::Notify::new();
+        let mut terminal = None;
+        let mut tools = Vec::new();
+        let mut last = Some(cancelled);
+        let mut seen = Seen(|prompt: &RecordedPrompt| {
+            if tools.is_empty() {
+                cancel.publish_cancel("explicit_stop");
+            }
+            tools = prompt.output.recorded_tool_spans(None);
+            terminal = prompt.terminal.clone();
+            if late && tools.len() == 3 {
+                assert!(terminal.is_none());
+                if let Some(row) = last.take() {
+                    assert_eq!(tools[2].status.as_deref(), Some("in_progress"));
+                    log.write_all(row.as_bytes()).unwrap();
+                } else {
+                    observed.notify_one();
+                }
+            }
+        });
+        let run = prompt_on(
+            (&launch, Some(&screen)),
+            request,
+            (&gate, gate.acquired()),
+            &mut seen,
+        );
+        let ended = await_within(
+            async {
+                tokio::select! {
+                    result = run => { result.unwrap(); true }
+                    () = observed.notified() => false,
+                    () = tokio::time::sleep(Duration::from_secs(8)) => false
+                }
+            },
+            WAIT_CAP,
+        )
+        .await;
+        let completed = (Some("completed"), Some(0));
+        let stopped = (Some("cancelled"), None);
+        let outcomes: Vec<_> = tools
+            .iter()
+            .map(|t| (t.status.as_deref(), t.exit_code))
+            .collect();
+        let ok = if late {
+            !ended && outcomes == [completed, completed, stopped]
+        } else {
+            ended
+                && matches!(
+                    terminal,
+                    Some((_, RecordedTerminal::Stop(StopReason::Cancelled)))
+                )
+                && outcomes == [completed, stopped]
+        };
+        if !ok {
+            failures.push(format!(
+                "{case} ended={ended} terminal={terminal:?} tools={outcomes:?}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "after stop: {failures:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn recovered_screen_accounts_for_recorded_commands_and_paired_inputs() {
+    let mut unfinished = Vec::new();
+    for (case, reply) in [
+        ("QZH4", "QZH4B OK\nQZH4A OK"),
+        ("QZH6", "QZH6A OK\nQZH6A OK"),
+        ("QZH8", "QZH8B OK\nQZH8A OK"),
+        ("QZR1", "QZR1A OK\nQZR1B OK"),
+        ("QZHC", "QZHC1~QZHC5 5개 명령을 모두 순서대로 완료했습니다."),
+    ] {
+        let rows = screen_rows(case);
+        let mut inputs = Vec::new();
+        if let Some(followup) = rows.iter().skip(1).find(|row| row.contains("USER_INPUT")) {
+            let text = screen_request(followup);
+            inputs.extend([11, 12].into_iter().zip(text.lines().map(str::to_owned)));
+        }
+        let root = tempfile::tempdir().unwrap();
+        let id = Uuid::new_v4().to_string();
+        let logs = root
+            .path()
+            .join(format!("brain/{id}/.system_generated/logs"));
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::write(logs.join("transcript_full.jsonl"), rows.concat()).unwrap();
+        let nonce = Uuid::new_v4();
+        let kind = if case.starts_with("QZR") {
+            HostKind::Rex
+        } else {
+            HostKind::HerdrCore
+        };
+        let gate = Arc::new(OwnershipGate::default());
+        let (host, _config, screen) = screen_host(kind, &gate, nonce);
+        host.world().sessions[0].report("idle");
+        let header = Header::new(CHANNEL, nonce, "core".into());
+        let result = await_within(
+            screen.recover(
+                (&header, turn_lease(CHANNEL, CHANNEL + 1).key),
+                (root.path(), &id, &screen_request(rows[0]), 1),
+                inputs,
+                vec![],
+                ((&gate, gate.acquired()), None),
+                &mut Seen(|_: &RecordedPrompt| {}),
+            ),
+            WAIT_CAP,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(
+            result.completed() && result.output.body.contains(reply),
+            "{case}"
+        );
+        let tools = result.output.recorded_tool_spans(None);
+        assert_eq!(tools.len(), if case == "QZHC" { 5 } else { 1 }, "{case}");
+        for tool in tools {
+            if tool.status.as_deref() != Some("completed") || tool.exit_code != Some(0) {
+                unfinished.push((case, tool.call_id, tool.status));
+            }
+        }
+        if case != "QZHC" {
+            assert!(result.steered.into_iter().eq([11, 12]), "{case}");
+            assert_eq!(result.screen_pending, Some(vec![]), "{case}");
+        }
+    }
+    assert!(unfinished.is_empty(), "{unfinished:?}");
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_unverified_screen_interrupt_waits_for_the_running_command() {
     for (kind, state, command, manual) in [
@@ -1533,13 +1893,6 @@ async fn an_unverified_screen_interrupt_waits_for_the_running_command() {
 }
 
 async fn recover_stopping_screen(kind: HostKind, state: &'static str, command: bool, manual: bool) {
-    use crate::services::agy_acp::relay::{
-        Header,
-        launch::recorded_fixture::Seen,
-        output::{RecordedPrompt, RecordedTerminal, StopReason},
-    };
-    use crate::services::discord::agy_delivery::producer::hosted_screen;
-    use crate::services::provider::CancelToken;
     use std::io::Write;
 
     let root = tempfile::tempdir().unwrap();
@@ -1549,40 +1902,39 @@ async fn recover_stopping_screen(kind: HostKind, state: &'static str, command: b
         .join(format!("brain/{id}/.system_generated/logs"));
     std::fs::create_dir_all(&logs).unwrap();
     let mut log = std::fs::File::create(logs.join("transcript_full.jsonl")).unwrap();
-    let mut write = |step: serde_json::Value| writeln!(log, "{step}").unwrap();
-    write(serde_json::json!({"step_index":0,"type":"USER_INPUT","created_at":1,"content":"work"}));
-    let ended = |index, sender: &str| {
-        serde_json::json!({"step_index":index,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE",
-        "content":format!("<SYSTEM_MESSAGE>\n[Message] timestamp=1 sender={sender} priority=high content=Task id \"job/1\" has completed:\nCommand exited with code 0.\n</SYSTEM_MESSAGE>")})
+    let case = if kind == HostKind::HerdrCore || manual {
+        "QZHA"
+    } else {
+        "QZRA"
     };
-    if command {
-        write(
-            serde_json::json!({"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE",
-            "tool_calls":[{"name":"run_command","args":{"CommandLine":"sleep 20","WaitMsBeforeAsync":10000}}]}),
-        );
-        write(
-            serde_json::json!({"step_index":2,"source":"MODEL","type":"GENERIC","status":"RUNNING",
-            "content":"Tool is running as a background task with task id: job/1"}),
-        );
-        if !manual {
-            write(ended(3, "job/1"));
-        }
-        let mut calls =
-            vec![serde_json::json!({"name":"run_command","args":{"CommandLine":"sleep 97"}})];
-        if manual {
-            calls.insert(0, serde_json::json!({"name":"read_file"}));
-        }
-        write(
-            serde_json::json!({"step_index":4,"type":"PLANNER_RESPONSE","status":"DONE",
-            "content":"before","tool_calls":calls}),
-        );
-    }
-    let mut owner = test_support::owner(&CHANNEL.to_string());
-    owner.provider = Dialect::Agy.id().into();
+    let rows = screen_rows(case);
+    let recorded = screen_request(rows[0]);
+    let (user, expected) = if manual {
+        log.write_all(rows[..3].concat().as_bytes()).unwrap();
+        let parallel = serde_json::json!({"step_index":59,"type":"PLANNER_RESPONSE","status":"DONE",
+            "content":"before","tool_calls":[{"name":"read_file"},{"name":"run_command","args":{"CommandLine":"sleep 97"}}]});
+        writeln!(log, "{parallel}").unwrap();
+        (recorded.as_str(), "before")
+    } else if command {
+        log.write_all(rows[..rows.len() - 1].concat().as_bytes())
+            .unwrap();
+        (
+            recorded.as_str(),
+            if kind == HostKind::HerdrCore {
+                "QZHA1 실행 중입니다."
+            } else {
+                "QZRA1 실행 중입니다."
+            },
+        )
+    } else {
+        let input =
+            serde_json::json!({"step_index":0,"type":"USER_INPUT","created_at":1,"content":"work"});
+        writeln!(log, "{input}").unwrap();
+        ("work", "partial")
+    };
     let nonce = Uuid::new_v4();
-    let mut record = test_support::record(&owner, &nonce.simple().to_string(), HostedState::Bound);
-    let host = FakeCore::start(kind);
-    let _config = host.take_over(&mut record, &[]);
+    let gate = Arc::new(OwnershipGate::default());
+    let (host, _config, screen) = screen_host(kind, &gate, nonce);
     host.world().sessions[0].report(state);
     host.world().interrupt_outcome = Some("still_working");
     let escaped = Arc::new(tokio::sync::Notify::new());
@@ -1593,8 +1945,6 @@ async fn recover_stopping_screen(kind: HostKind, state: &'static str, command: b
         }
         key.notify_one();
     }));
-    let gate = Arc::new(OwnershipGate::default());
-    let screen = hosted_screen(&record, &gate).unwrap();
     let cancel = (kind != HostKind::HerdrCore).then(|| Arc::new(CancelToken::new()));
     let mut stop = true;
     let mut seen = Seen(|prompt: &RecordedPrompt| {
@@ -1611,7 +1961,7 @@ async fn recover_stopping_screen(kind: HostKind, state: &'static str, command: b
     let header = Header::new(CHANNEL, nonce, "core".into());
     let run = screen.recover(
         (&header, turn_lease(CHANNEL, CHANNEL + 1).key),
-        (root.path(), &id, "work", 1),
+        (root.path(), &id, user, 1),
         vec![],
         vec![],
         ((&gate, gate.acquired()), cancel.as_ref()),
@@ -1624,25 +1974,26 @@ async fn recover_stopping_screen(kind: HostKind, state: &'static str, command: b
             () = escaped.notified() => {}
         }
         if manual {
-            write(serde_json::json!({"step_index":5,"type":"GENERIC","status":"CANCELLED"}));
-            write(serde_json::json!({"step_index":6,"type":"USER_INPUT","content":"terminal input"}));
-            write(ended(7, "job/10"));
-            write(serde_json::json!({"step_index":8,"type":"GENERIC","status":"DONE","exit_code":0}));
+            let mut write = |step: serde_json::Value| writeln!(log, "{step}").unwrap();
+            write(serde_json::json!({"step_index":60,"type":"GENERIC","status":"CANCELLED"}));
+            write(serde_json::json!({"step_index":61,"type":"PLANNER_RESPONSE","status":"DONE","content":"late"}));
+            write(serde_json::json!({"step_index":62,"type":"USER_INPUT","content":"terminal input"}));
+            write(serde_json::json!({"step_index":63,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE",
+                "content":"<SYSTEM_MESSAGE>\n[Message] timestamp=1 sender=job/10 priority=high content=Task id \"00000000-0000-0000-0000-000000000001/task-58\" has completed:\nCommand exited with code 0.\n</SYSTEM_MESSAGE>"}));
+            write(serde_json::json!({"step_index":64,"type":"GENERIC","status":"DONE","exit_code":0}));
         }
         if command {
             tokio::select! {
                 _ = &mut run => panic!("cancelled while the command was still running"),
                 () = tokio::time::sleep(Duration::from_secs(3)) => {}
             }
-            host.world().sessions[0].report("done");
-            if manual {
-                write(ended(9, "job/1"));
-            } else {
-                write(serde_json::json!({"step_index":5,"type":"GENERIC","status":"CANCELED"}));
-            }
+            host.world().sessions[0].report("idle");
+            let result = if manual { rows[4] } else { *rows.last().unwrap() };
+            log.write_all(result.as_bytes()).unwrap();
+        } else {
+            let reply = serde_json::json!({"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","content":"partial"});
+            writeln!(log, "{reply}").unwrap();
         }
-        let text = if command { "late" } else { "partial" };
-        write(serde_json::json!({"step_index":10,"type":"PLANNER_RESPONSE","status":"DONE","content":text}));
         tokio::select! {
             result = &mut run => result,
             () = tokio::time::sleep(Duration::from_secs(8)) => panic!("{kind:?} {state} stayed open after completion"),
@@ -1653,25 +2004,19 @@ async fn recover_stopping_screen(kind: HostKind, state: &'static str, command: b
         result.terminal,
         Some((_, RecordedTerminal::Stop(StopReason::Cancelled)))
     ));
-    if manual {
+    if command {
         let tools = result.output.recorded_tool_spans(None);
         let outcomes: Vec<_> = tools
             .iter()
             .map(|tool| (tool.status.as_deref(), tool.exit_code))
             .collect();
-        assert_eq!(
-            outcomes,
-            [
-                (Some("completed"), Some(0)),
-                (Some("cancelled"), None),
-                (Some("completed"), Some(0))
-            ]
-        );
+        let mut expected = vec![(Some("completed"), Some(0)), (Some("cancelled"), None)];
+        if manual {
+            expected.push((Some("completed"), Some(0)));
+        }
+        assert_eq!(outcomes, expected);
     }
-    assert_eq!(
-        result.output.body,
-        if command { "before" } else { "partial" }
-    );
+    assert_eq!(result.output.body, expected);
 }
 
 #[test]

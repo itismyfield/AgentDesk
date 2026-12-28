@@ -173,7 +173,7 @@ where
     };
 
     let reset = super::super::control::reset_channel_provider_state(
-        http,
+        http.into(),
         shared,
         provider,
         channel_id,

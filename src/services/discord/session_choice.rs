@@ -3,9 +3,9 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use crate::domain::ids::{ChannelId, MessageId};
-use adk_discord::services::discord::a2ui::{OPENUI, Phase, Surface};
-use adk_discord::services::discord::turn_presence::activity::choice_window::{
-    CHOICE_WINDOWS, ChoiceWindow, TRUST, admitted_execution, trust_window_text,
+use crate::services::discord::a2ui::{OPENUI, Phase, Surface};
+use crate::services::discord::turn_presence::activity::choice_window::{
+    CHOICE_WINDOWS, ChoiceWindow, TRUST, WindowQuestion, admitted_execution, trust_window_text,
 };
 use adk_runtime::services::agy_acp::relay::launch::{recorded_channels, recorded_state};
 use poise::serenity_prelude::{ComponentInteraction, Context, Http};
@@ -151,7 +151,7 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
     use BlockedKind::*;
     let record = window.record.as_ref();
     let message = record.map_or("", |r| r.message());
-    let choice = window.question.as_ref();
+    let choice = window.question.as_ref().map(|q| &q.request);
     let kind = choice.map(|_| Question).or_else(|| record?.kind);
     let claude = window.owner.provider == "claude";
     let kind_name = match kind {
@@ -291,12 +291,18 @@ impl Card {
     }
 
     fn shows(&self, boot: Uuid, window: &ChoiceWindow, prompt: &Prompt) -> bool {
-        self.boot == boot
-            && self.opened == window.opened
-            && self.nonce == window.nonce
-            && (self.prompt.request.is_none()
-                || prompt.request.is_none()
-                || self.prompt.request == prompt.request)
+        if self.nonce != window.nonce {
+            return false;
+        }
+        if self.boot != boot || self.opened != window.opened {
+            return matches!(self.state, State::Sending | State::Closed)
+                && self.picked.is_some()
+                && window.answers_by_text()
+                && self.prompt.request == prompt.request;
+        }
+        self.prompt.request.is_none()
+            || prompt.request.is_none()
+            || self.prompt.request == prompt.request
     }
 }
 
@@ -337,7 +343,7 @@ impl Row {
         Ok(done)
     }
 
-    async fn settle(&mut self, pool: &PgPool, http: &Http) -> Result<bool, Error> {
+    async fn settle(&mut self, pool: &PgPool, http: &Http, retain: bool) -> Result<bool, Error> {
         let card = &self.card;
         if card.shown < card.revision {
             let (channel, message) = (ChannelId::new(card.channel), MessageId::new(card.message));
@@ -350,7 +356,7 @@ impl Row {
                 return Ok(false);
             }
         }
-        if self.card.state != State::Closed {
+        if self.card.state != State::Closed || retain {
             return Ok(false);
         }
         let key = format!("{KEY}{}", self.card.nonce);
@@ -364,7 +370,7 @@ async fn enabled(http: &Arc<Http>, channel: ChannelId) -> Result<bool, Error> {
     }
     let parent = match session_runtime::known_thread_parent(channel) {
         Some(parent) => Some(parent.into()),
-        None => session_runtime::checked_thread_parent(http, channel).await?,
+        None => session_runtime::checked_thread_parent(&http.into(), channel).await?,
     };
     Ok(parent.is_some_and(|parent| channel_has_agent_binding(parent, None)))
 }
@@ -460,17 +466,22 @@ fn send(
     else {
         return Sent::Changed;
     };
+    let accepted = |label: &str| Sent::Confirmed(format!("‘{label}’ 답을 접수했어요."));
     let Some(record) = &window.record else {
         if let Answer::Option(_, label) = choice
             && claim()
             && let Some(turn) = recorded_state(card.channel)
             && turn.execution == window.opened
-            && turn.question == window.question
+            && turn.question.as_ref() == window.question.as_ref().map(|q| &q.request)
             && turn.pick(label.clone())
         {
-            return Sent::Confirmed(format!("‘{label}’ 답을 접수했어요."));
+            return accepted(label);
         }
         return Sent::Changed;
+    };
+    let text = match choice {
+        Answer::Option(_, label) if window.answers_by_text() => Some(label.as_str()),
+        _ => None,
     };
     let waiting = HostStatusObservation::Reported(record.clone());
     let pressed = try_with_composer_mutation_lock(&window.owner.logical_key, || {
@@ -499,10 +510,6 @@ fn send(
                 == card.prompt.request
         };
         let keys = [key, HostKey::Enter];
-        let text = match choice {
-            Answer::Option(_, label) if record.rests() => Some(label.as_str()),
-            _ => None,
-        };
         let keys = &keys[..1 + usize::from(window.question.is_some())];
         match core.press_in(record.clone(), keys, text, current) {
             None => Err(Sent::Changed),
@@ -514,6 +521,9 @@ fn send(
         Ok(sent) => sent,
         Err(unsent) => return unsent,
     };
+    if delivered && let Some(label) = text {
+        return accepted(label);
+    }
     let deadline = std::time::Instant::now() + CONFIRM_WITHIN;
     let mut released = false;
     loop {
@@ -564,7 +574,10 @@ fn recorded(channel: u64) -> Option<ChoiceWindow> {
         owner: turn.owner?,
         record: None,
         location: None,
-        question: Some(turn.question?),
+        question: Some(WindowQuestion {
+            request: turn.question?,
+            by_text: false,
+        }),
     })
 }
 
@@ -597,7 +610,8 @@ impl Worker {
         }
         if let Some(row) = &mut row
             && row.card.boot != self.boot
-            && matches!(row.card.state, State::Open | State::Clicked)
+            && (matches!(row.card.state, State::Open | State::Clicked)
+                || self.provider == ProviderKind::Codex && row.card.picked.is_some())
         {
             if seen.is_none() && self.started.elapsed() < SEEN_AGAIN_WITHIN {
                 return Ok(Some(RETRY));
@@ -612,8 +626,12 @@ impl Worker {
         let http = http.ok_or("discord client unavailable")?;
         if let Some(mut row) = row {
             self.nonce = Some(row.card.nonce.clone());
-            let wait = self.advance(&mut row, now.as_ref()).await?;
-            if !row.settle(&self.pool, &http).await? {
+            let same = now
+                .as_ref()
+                .filter(|(w, p)| row.card.shows(self.boot, w, p));
+            let wait = self.advance(&mut row, same).await?;
+            let pending_text = same.is_some_and(|(window, _)| window.answers_by_text());
+            if !row.settle(&self.pool, &http, pending_text).await? {
                 return Ok(Some(wait));
             }
         }
@@ -640,10 +658,11 @@ impl Worker {
         let at = window.record.as_ref().and_then(|r| r.reported_at);
         let here = card.nonce == window.nonce && card.channel == self.channel;
         let project = card.prompt.waiting.is_some();
+        let by_text = window.answers_by_text();
         let same = here && at.is_some() && card.prompt.reported_at == at;
         if let Some(kept) = card.prompt.kept.clone().filter(|_| same) {
             restore_choice_request(&window.nonce, kept);
-        } else if !project || !here || card.prompt.request.is_some() {
+        } else if !here || (!by_text && (!project || card.prompt.request.is_some())) {
             return Ok(());
         }
         let Some(mut prompt) = describe(window, project) else {
@@ -651,7 +670,10 @@ impl Worker {
         };
         prompt.reported_at = card.prompt.reported_at;
         let request = std::mem::replace(&mut prompt.request, card.prompt.request.clone());
-        if card.state == State::Open && prompt == card.prompt {
+        if card.state == State::Open
+            && prompt == card.prompt
+            && (!by_text || request == card.prompt.request)
+        {
             row.change(&self.pool, |card| {
                 (card.boot, card.opened) = (self.boot, window.opened);
                 card.prompt.request = request;
@@ -670,7 +692,8 @@ impl Worker {
     ) -> Result<(), Error> {
         let channel = ChannelId::new(self.channel);
         let guild = if prompt.waiting.is_some() {
-            (self.shared.runtime_ports.channel)(&self.shared.http, channel)
+            self.shared
+                .channel(channel)
                 .await
                 .ok()
                 .flatten()
@@ -710,9 +733,8 @@ impl Worker {
     async fn advance(
         &mut self,
         row: &mut Row,
-        now: Option<&(ChoiceWindow, Prompt)>,
+        same: Option<&(ChoiceWindow, Prompt)>,
     ) -> Result<Duration, Error> {
-        let same = now.filter(|(window, prompt)| row.card.shows(self.boot, window, prompt));
         let idle = pg_wakeup::FALLBACK;
         let Some((window, prompt)) = same else {
             if row.card.state != State::Closed {

@@ -14,9 +14,9 @@ pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
     agy_compact: |_, _, _, _, _| unexpected_port("agy_compact"),
     #[cfg(unix)]
     open_conversation: |_, _, _, _, _| unexpected_port("open_conversation"),
-    owner_wake: |_, _| unexpected_port("owner_wake"),
+    owner_wake: super::super::router::message_handler::owner_wake,
     promote_readiness_blocked: |_, _, _| Box::pin(async { false }),
-    owned_original: |_, _, _, _| unexpected_port("owned_original"),
+    owned_original: super::super::router::message_handler::input_payload::owned_original,
     #[cfg(unix)]
     attach_restarted_hosted_source: |_, _, _, _| unexpected_port("attach_restarted_hosted_source"),
     reset_pending: |_, _, _, _, _, _| unexpected_port("reset_pending"),

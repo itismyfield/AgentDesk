@@ -1,6 +1,6 @@
-use super::*;
+use super::super::{ChannelId, Duration, ProviderKind, SharedData};
 
-pub(super) async fn standby_channel_owned(
+pub async fn standby_channel_owned(
     shared: &SharedData,
     provider: &ProviderKind,
     channel: ChannelId,
@@ -69,7 +69,3 @@ pub(super) async fn standby_channel_owned(
     }
     false
 }
-
-#[cfg(test)]
-#[path = "queued_recovery_held_tests.rs"]
-mod tests;

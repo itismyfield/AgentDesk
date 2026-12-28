@@ -13,12 +13,7 @@ use crate::services::decision_gate::{
 const FIRST_POST_GRACE: Duration = Duration::from_millis(250);
 const RETRY_PAUSE: Duration = Duration::from_millis(100);
 
-pub(super) async fn fill(
-    pool: &PgPool,
-    id: Uuid,
-    (title, context): (&str, &str),
-    options: &[AskOption],
-) {
+pub async fn fill(pool: &PgPool, id: Uuid, (title, context): (&str, &str), options: &[AskOption]) {
     if options.iter().any(|o| o.recommendation_percent.is_some()) {
         return;
     }
@@ -88,7 +83,7 @@ pub(super) async fn fill(
     }
 }
 
-pub(super) fn percentages(probabilities: &BTreeMap<String, f64>) -> Vec<i16> {
+pub fn percentages(probabilities: &BTreeMap<String, f64>) -> Vec<i16> {
     let total: f64 = probabilities.values().sum();
     let shares: Vec<_> = probabilities.values().map(|p| p * 100.0 / total).collect();
     let mut values: Vec<i16> = shares.iter().map(|&share| share.floor() as i16).collect();

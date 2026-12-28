@@ -184,13 +184,17 @@ fn run_detached() -> io::Result<()> {
     Ok(())
 }
 
-fn screen_command(provider: &Launch, kind: &str) -> io::Result<String> {
+fn screen_command(provider: &Launch, plan: &RecordedStdio) -> io::Result<String> {
     use crate::services::process::shell_escape;
     let isolated = crate::config::test_instance::environment::relay_shell_environment()
         .map_err(io::Error::other)?;
     let mut hidden = provider.unset_env.clone();
     hidden.extend(engines::endpoint_vars().map(str::to_owned));
-    let env = resolved_env(provider).into_iter();
+    let kind = &plan.owner.provider;
+    let context = context_path(kind, &plan.nonce())?;
+    let env = resolved_env(provider)
+        .into_iter()
+        .chain([(CONTEXT_ENV.into(), context.to_string_lossy().into_owned())]);
     let env = env.map(|(key, value)| shell_escape(&format!("{key}={value}")));
     let program = provider.program.to_string_lossy();
     let args = provider.screen_args(kind);
@@ -221,7 +225,7 @@ impl RelayLaunch {
             cwd: provider.cwd.clone(),
             command: match running {
                 true => String::new(),
-                false => screen_command(provider, &plan.owner.provider)?,
+                false => screen_command(provider, &plan)?,
             },
             plan,
             profile: provider.data_folder(),

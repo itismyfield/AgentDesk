@@ -44,7 +44,7 @@ use crate::services::session_host::surface_policy::{
     ForcedRelation, Relation, force_relation_for_test,
 };
 use crate::services::session_host::thread_host::{
-    begin_switch, end_switch, note_live, registration,
+    begin_switch, end_switch, note_live, registration, switching,
 };
 use crate::services::session_host::{
     HostStatusObservation, session_temp_path, with_tmux_source_authority,
@@ -2093,6 +2093,20 @@ mod bind_resume {
             assert_eq!(rig.conversation(), ID);
             assert_eq!(taken(&rig.core(kind).world()), [(true, 1)]);
         }
+    }
+}
+
+pub fn finishing_answer(pool: PgPool, record: HostedExecution) -> impl FnOnce() {
+    use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
+    let channel = record.owner.channel_id.parse().unwrap();
+    let PolicyHost::Hosted { endpoint, .. } = parent_policy(channel) else {
+        panic!("no hosted session")
+    };
+    let kind = endpoint.host;
+    let endpoint = crate::services::turn_host::launch_endpoint(endpoint);
+    move || {
+        let place = Place::new(&pool, (channel, &record.owner), (kind, &endpoint)).unwrap();
+        place.settle(false);
     }
 }
 

@@ -1,4 +1,4 @@
-pub(in crate::services::discord) mod execution_cleanup;
+pub mod execution_cleanup;
 
 use std::sync::Arc;
 
@@ -14,13 +14,13 @@ use crate::domain::provider::ProviderKind;
 use crate::services::provider::CancelToken;
 
 #[cfg(unix)]
-mod clear_end_record;
+pub mod clear_end_record;
 #[cfg(unix)]
 pub(super) use clear_end_record::record_hosted_clear;
 #[cfg(all(test, unix))]
 mod clear_end_record_tests;
 #[cfg(unix)]
-pub(super) mod resume_fence;
+pub mod resume_fence;
 
 pub(super) async fn finish(
     shared: &SharedData,

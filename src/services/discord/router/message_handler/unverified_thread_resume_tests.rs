@@ -290,11 +290,11 @@ async fn unverified_thread_first_prompt_keeps_the_failed_native_id_pg() -> anyho
 }
 
 async fn selector_api(pool: &sqlx::PgPool) -> (u16, tokio::task::JoinHandle<()>) {
-    let broadcast_tx = crate::eventbus::new_broadcast();
+    let broadcast_tx = adk_runtime::eventbus::new_broadcast();
     let state = crate::app_state::AppState::<()> {
         pg_pool: Some(pool.clone()),
         config: Default::default(),
-        batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
+        batch_buffer: adk_runtime::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
         broadcast_tx,
         health_registry: None,
         cluster_instance_id: None,

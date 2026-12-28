@@ -10,15 +10,21 @@ adopts a session because its name matches.
 
 ## Continue an outside conversation in a new thread
 
-When the original process exits, AgentDesk continues the conversation without asking for permission on each action. To cancel, use `/unbind-agentdesk` before exiting. Codex uses `$unbind-agentdesk`.
+When the original process exits, AgentDesk continues the conversation without asking for permission on each action. To cancel, use `/unbind-agentdesk` before exiting. Codex uses `$unbind-agentdesk`. In agy, ask the session to run `agentdesk unbind`.
 
-In Claude, run `/bind-agentdesk [channel]`. In Codex, run `$bind-agentdesk [channel]`. Supply a parent channel name or ID if the workspace has no unique match. The reply links to the new thread. These skills call `agentdesk bind [channel]` and `agentdesk unbind` from the running session. An operator can also run `agentdesk bindings` and `agentdesk unbind <thread-id>`.
+In Claude, run `/bind-agentdesk [channel]`. In Codex, run `$bind-agentdesk [channel]`. In agy, ask the session to run `agentdesk bind [channel]`. Supply a parent channel name or ID if the workspace has no unique match. The reply links to the new thread. These skills call `agentdesk bind [channel]` and `agentdesk unbind` from the running session. An operator can also run `agentdesk bindings` and `agentdesk unbind <thread-id>`.
+
+For agy, choose a parent channel hosted on the same node. The thread uses the parent’s official (ACP) or screen mode. AgentDesk needs to identify one open conversation in the local profile. If a shared server hides that information, reopen the conversation with `agy --no-server --conversation <id>` before binding. If the recording is missing or another process has the conversation open, the thread waits.
+
+If the thread can still receive messages, AgentDesk finishes posting a reply to a Discord message once, even if you disconnect during the reply and the server restarts. Prompts typed directly in the agy window and their replies stay in the window. The disconnect notice mentions these conversations once if you typed there after binding. If a screen reply was interrupted, the notice can also misidentify a Discord prompt as something you typed in the window. Earlier history stays private.
 
 AgentDesk leaves the original window alone, whether it is a regular terminal or hosted. Thread messages wait in order until the provider exits. Using `/exit` is enough. Keep the conversation closed in other windows while AgentDesk runs it. A request to disconnect during a reply survives a server restart. If the thread still exists, AgentDesk sends a final notice after delivery settles. The notice reports how many pieces could not be delivered when the count is known. If Discord refused a post and the rest of that message was skipped, the notice says that some content could not be posted. The window remains usable. Use a new thread for a later connection.
 
-Deleting the bound thread in Discord also requests a disconnect. AgentDesk continues tracking the current reply even if Discord refuses an intermediate post. Once the reply ends and delivery settles, the binding stops blocking `/node` in the parent channel.
+In agy screen mode, you can keep using the window after disconnecting. In official mode, AgentDesk waits for the reply to finish and shuts down the relay and agy process it started for the thread. To reconnect, open the same conversation with `agy --conversation <id>` and run `agentdesk bind`.
 
-AgentDesk can miss the request if it was offline when you deleted the thread or if a database error prevented it from saving the request. Once service is restored, run `/unbind-agentdesk` in the conversation's terminal (`$unbind-agentdesk` in Codex).
+Deleting the bound thread in Discord also requests a disconnect. For Claude and Codex, AgentDesk continues tracking the current reply even if Discord refuses an intermediate post. Once the reply ends and delivery settles, the binding stops blocking `/node` in the parent channel. For agy, deleting the thread during a reply can leave the disconnect pending and keep `/node` blocked. Wait for the disconnect notice before deleting the thread.
+
+AgentDesk can miss the request if it was offline when you deleted the thread or if a database error prevented it from saving the request. Once service is restored, run `/unbind-agentdesk` in the conversation's terminal (`$unbind-agentdesk` in Codex, `agentdesk unbind` in agy).
 
 While the original window is open, answer its permission prompts and questions in that window. Messages sent to the thread still wait in order, but `!stop` in the thread does not reach that window. After you close it and AgentDesk continues the conversation, `!stop` in the thread stops work that is waiting on a prompt.
 

@@ -412,7 +412,7 @@ mod truthful_tests {
             crate::services::discord::shared_state::test_rest::install(discord.http.clone());
         for _ in 0..3 {
             reset_provider_session_if_pending(
-                &discord.http,
+                (&discord.http).into(),
                 &shared,
                 &provider,
                 channel,

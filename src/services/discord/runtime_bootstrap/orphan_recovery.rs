@@ -1,6 +1,6 @@
 use super::super::*;
 
-pub(super) fn purge_legacy_durable_handoffs() {
+pub fn purge_legacy_durable_handoffs() {
     let Some(root) = crate::services::discord::runtime_store::legacy_discord_handoff_root() else {
         return;
     };
@@ -26,7 +26,7 @@ pub(super) fn purge_legacy_durable_handoffs() {
     }
 }
 
-pub(super) fn should_skip_agent_runtime_launch(token: &str) -> Option<String> {
+pub fn should_skip_agent_runtime_launch(token: &str) -> Option<String> {
     let bot = agentdesk_config::find_discord_bot_by_token(token)?;
     let agent_bot_names = agentdesk_config::collect_agent_bot_names();
     if !agent_bot_names.is_empty() && !agent_bot_names.contains(&bot.name) {

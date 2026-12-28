@@ -27,7 +27,7 @@ async fn hosted_saved_fast_and_model_resets_are_consumed_with_one_notice() {
 
     for _ in 0..3 {
         reset_provider_session_if_pending(
-            &discord.http,
+            (&discord.http).into(),
             &shared,
             &provider,
             channel,

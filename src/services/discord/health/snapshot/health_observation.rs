@@ -6,18 +6,18 @@ use futures::future::join_all;
 use serde::Serialize;
 use tokio::time::Instant;
 
+use super::super::ProviderEntry;
 use super::super::mailbox::{MailboxHealthSnapshot, PersistedQueues, queue_holds_input};
 use super::super::relay_snapshot::build_relay_health_snapshot;
 use super::super::session_enrichment::SessionEnrichment;
 use super::super::transcript_binding_stall as binding_stall;
-use super::super::{HealthRegistry, ProviderEntry};
-use super::{DiscordHealthSnapshot, HealthStatus, trace_relay_health_classification};
+use super::status::HealthStatus;
 use crate::domain::provider::ProviderKind;
-use crate::services::discord;
 use crate::services::discord::mailbox_probe::RunningTurns;
 #[cfg(unix)]
 use crate::services::discord::queue_io::input_owner::hold_once;
 use crate::services::discord::relay_health::FrontierProvenanceReport;
+use crate::services::discord::relay_health::{RelayHealthSnapshot, RelayStallState};
 use crate::services::turn_orchestrator::persisted_holds_input;
 use crate::services::turn_orchestrator::{ChannelMailboxSnapshot, MailboxObservationFailure};
 
@@ -29,7 +29,7 @@ const UNBOUNDED_CALLER_BUDGET: Duration = Duration::from_millis(1_500);
 const MAILBOX_SNAPSHOT_UNAVAILABLE: &str = "mailbox_snapshot_unavailable";
 
 tokio::task_local! {
-    static REQUEST_DEADLINE: Instant;
+    pub(super) static REQUEST_DEADLINE: Instant;
 }
 
 pub(super) fn snapshot_deadline() -> Instant {
@@ -57,20 +57,31 @@ impl MailboxReadFailure {
     }
 }
 
-impl HealthRegistry {
-    pub(crate) async fn health_snapshot_by(
-        &self,
-        include_details: bool,
-        deadline: Instant,
-    ) -> DiscordHealthSnapshot {
-        let build = async {
-            if include_details {
-                super::build_health_snapshot(self).await
-            } else {
-                super::build_public_health_snapshot(self).await
-            }
-        };
-        REQUEST_DEADLINE.scope(deadline, build).await
+pub(super) fn trace_relay_health_classification(
+    relay_health: &RelayHealthSnapshot,
+    relay_stall_state: RelayStallState,
+) {
+    if relay_stall_state.should_log_at_debug() {
+        tracing::debug!(
+            target: "agentdesk::discord::relay_health",
+            provider = relay_health.provider.as_str(),
+            channel_id = relay_health.channel_id,
+            relay_stall_state = relay_stall_state.as_str(),
+            queue_depth = relay_health.queue_depth,
+            tmux_alive = ?relay_health.tmux_alive,
+            desynced = relay_health.desynced,
+            pending_thread_proof = relay_health.pending_thread_proof,
+            "relay health classified"
+        );
+    } else {
+        tracing::trace!(
+            target: "agentdesk::discord::relay_health",
+            provider = relay_health.provider.as_str(),
+            channel_id = relay_health.channel_id,
+            relay_stall_state = relay_stall_state.as_str(),
+            queue_depth = relay_health.queue_depth,
+            "relay health classified"
+        );
     }
 }
 
@@ -82,7 +93,7 @@ pub(super) async fn first_reads(
         let mailboxes = &entry.shared.mailboxes;
         tokio::join!(
             mailboxes.try_snapshot_all_for_health(Vec::new(), deadline),
-            discord::settled_turn_channels_by(&entry.shared, deadline),
+            crate::services::discord::settled_turn_channels_by(&entry.shared, deadline),
         )
     }))
     .await
@@ -184,7 +195,3 @@ pub(super) async fn channel_entries<'s>(
 #[cfg(all(test, unix))]
 #[path = "health_observation_tests.rs"]
 mod tests;
-
-#[cfg(all(test, unix))]
-#[path = "health_observation_pg_tests.rs"]
-pub(in crate::services::discord::health) mod pg_tests;

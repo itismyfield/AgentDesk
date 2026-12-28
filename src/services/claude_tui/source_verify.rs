@@ -78,6 +78,7 @@ pub struct Visit {
     pub pin: Option<SourceId>,
     pub pinned_at: Option<DateTime<Utc>>,
     pub since: Option<DateTime<Utc>>,
+    pub(crate) prompt_reserved_at: Option<DateTime<Utc>>,
     pub seen: DateTime<Utc>,
 }
 

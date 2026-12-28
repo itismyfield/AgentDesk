@@ -150,9 +150,9 @@ pub(super) async fn imessage_claim(
     .ok_or_else(|| Failure::before_key("agy iMessage binding or writer changed"))
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 impl OwnerTurn {
-    pub(in crate::services::discord) async fn claimed_for_test(
+    pub async fn claimed_for_test(
         shared: &Shared,
         channel: ChannelId,
     ) -> (Self, tokio::sync::oneshot::Receiver<Attempt>) {

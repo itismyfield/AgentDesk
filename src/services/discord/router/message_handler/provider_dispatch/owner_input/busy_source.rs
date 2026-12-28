@@ -1,7 +1,19 @@
-use super::*;
+use crate::domain::ids::ChannelId;
+use crate::services::discord::queue_io::input_owner::claude_handoff::bound_pane;
+use crate::services::turn_host::TurnHost;
+use crate::{domain::provider::ProviderKind, services::provider::CancelToken};
+use std::sync::Arc;
+
+#[derive(Clone)]
+pub struct RunningTarget {
+    pub channel: u64,
+    pub session: String,
+    pub key: Option<String>,
+    pub token: Option<Arc<CancelToken>>,
+}
 use crate::services::agent_protocol::RuntimeHandoffKind;
 
-pub(super) fn bound_codex_hosted(
+pub fn bound_codex_hosted(
     provider: &ProviderKind,
     host: &TurnHost,
     session: &str,
@@ -21,8 +33,8 @@ pub(super) fn bound_codex_hosted(
     Some((binding.output_path, native))
 }
 
-pub(super) async fn survived_restart(
-    shared: Option<&Shared>,
+pub async fn survived_restart(
+    shared: Option<&Arc<crate::services::discord::SharedData>>,
     provider: &ProviderKind,
     channel: u64,
 ) -> Option<RunningTarget> {
@@ -70,16 +82,18 @@ pub(super) async fn survived_restart(
     let key = row.session_key().map(str::to_owned);
     let host =
         crate::services::turn_host::for_turn(Some(pool), provider, channel, key.as_deref()).await;
-    provider_turn_open(shared, provider, channel, &host, &session).then_some(RunningTarget {
-        channel,
-        session,
-        key,
-        token: None,
-    })
+    provider_turn_open(&shared.token_hash, provider, channel, &host, &session).then_some(
+        RunningTarget {
+            channel,
+            session,
+            key,
+            token: None,
+        },
+    )
 }
 
 fn provider_turn_open(
-    shared: &Shared,
+    token_hash: &str,
     provider: &ProviderKind,
     channel: u64,
     host: &TurnHost,
@@ -90,7 +104,7 @@ fn provider_turn_open(
     use crate::services::discord::queue_io::input_owner::claude_handoff::observe_busy;
     match provider {
         ProviderKind::Claude => {
-            observe_busy(channel, session, host, &shared.token_hash).state() == BusyState::Busy
+            observe_busy(channel, session, host, token_hash).state() == BusyState::Busy
         }
         ProviderKind::Codex => {
             bound_codex_hosted(provider, host, session).is_some_and(|(path, _)| {

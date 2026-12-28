@@ -1,6 +1,6 @@
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::sync::Arc;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::services::claude_tui::hook_server::{HookEvent, HookEventKind};
@@ -10,19 +10,19 @@ use crate::services::tui_prompt_dedupe::{
 };
 use tracing::Instrument;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
-pub(super) struct HookObserverProbe {
-    pub(super) pause_after_first: AtomicBool,
-    pub(super) paused: AtomicBool,
-    pub(super) release: tokio::sync::Notify,
-    pub(super) dequeued: std::sync::atomic::AtomicUsize,
-    pub(super) alias_dequeued: std::sync::atomic::AtomicUsize,
-    pub(super) observation_calls: std::sync::atomic::AtomicUsize,
-    pub(super) processed: std::sync::atomic::AtomicUsize,
+pub struct HookObserverProbe {
+    pub pause_after_first: AtomicBool,
+    pub paused: AtomicBool,
+    pub release: tokio::sync::Notify,
+    pub dequeued: std::sync::atomic::AtomicUsize,
+    pub alias_dequeued: std::sync::atomic::AtomicUsize,
+    pub observation_calls: std::sync::atomic::AtomicUsize,
+    pub processed: std::sync::atomic::AtomicUsize,
 }
 
-pub(super) fn hook_observation_target(event: &HookEvent) -> Option<String> {
+pub fn hook_observation_target(event: &HookEvent) -> Option<String> {
     let target = resolve_tmux_session_name(&event.provider, &event.session_id);
     if let Some(fanout) = event.fanout.as_ref()
         && !fanout.primary_discarded
@@ -34,11 +34,12 @@ pub(super) fn hook_observation_target(event: &HookEvent) -> Option<String> {
     Some(target.unwrap_or_else(|| event.session_id.trim().to_string()))
 }
 
-pub(super) fn spawn_tui_prompt_relay_observer(
+pub fn spawn_tui_prompt_relay_observer(
     provider_name: String,
     mut hook_rx: tokio::sync::broadcast::Receiver<HookEvent>,
     mut relay: impl FnMut(ObservedTuiPrompt) -> futures::future::BoxFuture<'static, ()> + Send + 'static,
-    #[cfg(test)] probe: Option<Arc<HookObserverProbe>>,
+    #[cfg(any(test, feature = "test-support"))] probe: Option<Arc<HookObserverProbe>>,
+    #[cfg(not(any(test, feature = "test-support")))] _probe: Option<()>,
 ) {
     let observer_span = tracing::info_span!(
         "tui_prompt_relay_observer",
@@ -49,7 +50,7 @@ pub(super) fn spawn_tui_prompt_relay_observer(
         loop {
             tokio::select! {
                 hook_event = async {
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "test-support"))]
                     if let Some(probe) = probe.as_ref()
                         && probe.pause_after_first.load(Ordering::SeqCst)
                         && probe.dequeued.load(Ordering::SeqCst) > 0
@@ -59,7 +60,7 @@ pub(super) fn spawn_tui_prompt_relay_observer(
                     }
                     hook_rx.recv().await
                 } => {
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "test-support"))]
                     if let (Some(probe), Ok(event)) = (probe.as_ref(), &hook_event) {
                         probe.dequeued.fetch_add(1, Ordering::SeqCst);
                         if event.fanout.is_some() {
@@ -73,7 +74,7 @@ pub(super) fn spawn_tui_prompt_relay_observer(
                             if let Some(target) = hook_observation_target(&event)
                                 && let Some(prompt) = extract_prompt_from_hook_payload(&event.payload)
                             {
-                                #[cfg(test)]
+                                #[cfg(any(test, feature = "test-support"))]
                                 if let Some(probe) = probe.as_ref() {
                                     probe.observation_calls.fetch_add(1, Ordering::SeqCst);
                                 }
@@ -116,7 +117,7 @@ pub(super) fn spawn_tui_prompt_relay_observer(
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
                     }
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "test-support"))]
                     if let Some(probe) = probe.as_ref() {
                         probe.processed.fetch_add(1, Ordering::SeqCst);
                     }

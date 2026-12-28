@@ -17,10 +17,10 @@ use crate::services::session_host::{
 };
 
 tokio::task_local! {
-    pub(super) static COMMAND_WAIT: Duration;
+    pub static COMMAND_WAIT: Duration;
 }
 
-pub(super) fn command_wait() -> Duration {
+pub fn command_wait() -> Duration {
     COMMAND_WAIT
         .try_with(|&timeout| timeout)
         .unwrap_or(Duration::from_secs(45))
@@ -39,10 +39,7 @@ async fn recorded(
     canonical_lookup(pool, &shared.token_hash, provider, channel).await
 }
 
-pub(in crate::services::discord::commands) async fn dormant(
-    shared: &SharedData,
-    channel: ChannelId,
-) -> bool {
+pub async fn dormant(shared: &SharedData, channel: ChannelId) -> bool {
     let provider = ProviderKind::Claude;
     match (
         recorded(shared, &provider, channel).await,
@@ -58,7 +55,7 @@ pub(in crate::services::discord::commands) async fn dormant(
     }
 }
 
-pub(super) async fn started_ultra(shared: &SharedData, channel: ChannelId) -> bool {
+pub async fn started_ultra(shared: &SharedData, channel: ChannelId) -> bool {
     let HostedLookup::Found(row) = recorded(shared, &ProviderKind::Claude, channel).await else {
         return false;
     };
@@ -103,7 +100,7 @@ async fn identity(
     Ok((None, None, name))
 }
 
-pub(super) async fn target_at(
+pub async fn target_at(
     shared: &SharedData,
     provider: &ProviderKind,
     channel: ChannelId,
@@ -193,9 +190,9 @@ pub(super) async fn target_at(
     Ok(((**record).clone(), logical, native))
 }
 
-pub(in crate::services::discord::commands) struct Command {
-    pub(in crate::services::discord::commands) shared: Arc<SharedData>,
-    pub(in crate::services::discord::commands) channel: ChannelId,
+pub struct Command {
+    pub shared: Arc<SharedData>,
+    pub channel: ChannelId,
     order: Option<tokio::sync::OwnedMutexGuard<()>>,
 }
 
@@ -208,10 +205,7 @@ impl Drop for Command {
 }
 
 impl Command {
-    pub(in crate::services::discord::commands) async fn begin(
-        shared: &Arc<SharedData>,
-        channel: ChannelId,
-    ) -> Self {
+    pub async fn begin(shared: &Arc<SharedData>, channel: ChannelId) -> Self {
         Self {
             shared: shared.clone(),
             channel,
@@ -283,11 +277,7 @@ impl Command {
         Ok(applied)
     }
 
-    pub(super) async fn effort(
-        &self,
-        token: &str,
-        level: &'static str,
-    ) -> Result<String, SettingError> {
+    pub async fn effort(&self, token: &str, level: &'static str) -> Result<String, SettingError> {
         let key = self.channel.get().to_string();
         let setting = LiveSetting::Effort(level);
         let applied = self.apply(token, (setting, None), |_, settings| {
@@ -298,7 +288,7 @@ impl Command {
         Ok(applied.await?.note)
     }
 
-    pub(in crate::services::discord::commands) async fn fast(
+    pub async fn fast(
         &self,
         token: &str,
         store: ChannelId,
@@ -319,7 +309,7 @@ impl Command {
     }
 }
 
-pub(super) fn with_next_step(error: SettingError) -> String {
+pub fn with_next_step(error: SettingError) -> String {
     format!(
         "{error}. 채널의 Claude 화면에 뜬 안내를 확인하고 입력을 받을 수 있게 되면 같은 명령을 다시 실행해 주세요."
     )

@@ -587,6 +587,7 @@ mod external_adoption {
     use crate::domain::ids::ChannelId;
     use crate::domain::provider::ProviderKind;
     use crate::services::discord::external_adopt::{self, Place, binding};
+    use crate::services::discord::id_bridge::channel_info;
     use crate::services::tui_prompt_dedupe::binding_events;
 
     const NODE: &str = "test-node";
@@ -637,8 +638,8 @@ mod external_adoption {
             "position": 0, "permission_overwrites": []});
             let place = Place {
                 shared: crate::services::discord::make_shared_data_for_tests(),
-                http,
-                parent: serde_json::from_value(parent).unwrap(),
+                io: (&http).into(),
+                parent: channel_info(&serde_json::from_value(parent).unwrap()),
                 thread: ChannelId::new(THREAD),
                 checked: None,
             };
@@ -656,8 +657,14 @@ mod external_adoption {
         }
 
         async fn commit(&mut self) -> Result<(), external::AdoptRefusal> {
-            let (key, owner) =
-                external_adopt::destination(&self.place, &ProviderKind::Claude).unwrap();
+            self.register(&ProviderKind::Claude).await
+        }
+
+        async fn register(
+            &mut self,
+            provider: &ProviderKind,
+        ) -> Result<(), external::AdoptRefusal> {
+            let (key, owner) = external_adopt::destination(&self.place, provider).unwrap();
             let mut tx = self.pool.begin().await.unwrap();
             external::register(
                 &mut tx,
@@ -669,6 +676,11 @@ mod external_adoption {
             )
             .await
             .unwrap()?;
+            if *provider == ProviderKind::Antigravity {
+                binding::remember_window(&mut *tx, THREAD, &self.cwd.join("transcript.jsonl"))
+                    .await
+                    .unwrap();
+            }
             tx.commit().await.unwrap();
             Ok(())
         }
@@ -692,6 +704,85 @@ mod external_adoption {
         *fixture.answer.lock().unwrap() = thread(11, false);
         fixture.commit().await.unwrap();
         fixture.close().await;
+    }
+
+    #[tokio::test]
+    async fn agy_unbind_waits_for_the_last_discord_answer_across_restart_pg() {
+        use crate::services::discord::agy_delivery::{
+            Plan, TurnLease, finish_recorded,
+            recovery_tests::{Delivery, Settled, Wire, contents},
+        };
+        use crate::services::discord::turn_finalizer::test_support::native_turn::exit_notices;
+        use crate::services::tui_o::{ownership::OwnershipGate, store::agy_delivery::TurnKey};
+        use std::io::Write;
+        use std::num::NonZeroU64;
+        let provider = ProviderKind::Antigravity;
+        for direct in [false, true] {
+            let mut f = Fixture::new().await;
+            let mut log = std::fs::File::create(f.cwd.join("transcript_full.jsonl")).unwrap();
+            let input = |i| json!({"step_index": i, "type":"USER_INPUT"});
+            writeln!(log, "{}", input(1)).unwrap();
+            f.register(&provider).await.unwrap();
+            if direct {
+                writeln!(log, "{}", input(2)).unwrap();
+            }
+            binding::switch_window(&f.pool, THREAD, false)
+                .await
+                .unwrap();
+            writeln!(log, "{}", input(3)).unwrap();
+            drop(log);
+            let key = TurnKey {
+                destination: NonZeroU64::new(THREAD).unwrap(),
+                id: NonZeroU64::new(9).unwrap(),
+                nonce: uuid::Uuid::new_v4(),
+            };
+            let lease = TurnLease {
+                key,
+                revision: NonZeroU64::MIN,
+            };
+            let plan =
+                Plan::sealed_answer_for_test(&f.cwd, lease, uuid::Uuid::new_v4(), "last reply");
+            binding::request(&f.pool, &THREAD.to_string())
+                .await
+                .unwrap()
+                .unwrap();
+            let restarted = crate::services::discord::make_shared_data_for_tests();
+            let settle =
+                async || external_adopt::settle_ended(&restarted, &f.pool, &provider).await;
+            settle().await;
+            assert!(exit_notices(&f.pool, THREAD).await.is_empty());
+            let gate = OwnershipGate::default();
+            let wire = Wire::default();
+            assert!(
+                finish_recorded(
+                    &f.cwd,
+                    &gate,
+                    gate.acquired(),
+                    &plan,
+                    &wire,
+                    &Delivery,
+                    &Settled
+                )
+                .await
+                .unwrap()
+            );
+            settle().await;
+            settle().await;
+            assert_eq!(
+                contents(&wire)
+                    .iter()
+                    .filter(|s| *s == "last reply")
+                    .count(),
+                1
+            );
+            let notices = exit_notices(&f.pool, THREAD).await;
+            assert_eq!(notices.len(), 1);
+            assert_eq!(
+                notices[0].matches("창에서 직접").count(),
+                usize::from(direct)
+            );
+            f.close().await;
+        }
     }
 
     #[tokio::test]

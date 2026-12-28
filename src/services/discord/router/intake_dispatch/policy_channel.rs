@@ -3,7 +3,7 @@ use crate::services::cluster::agent_execution_node;
 
 const POLICY_LOOKUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-pub(super) async fn resolve(
+pub async fn resolve(
     deps: &IntakeDeps<'_>,
     pool: &sqlx::PgPool,
     channel: crate::domain::ids::ChannelId,
@@ -26,14 +26,14 @@ pub(super) async fn resolve(
     }
     use crate::services::discord::{session_runtime, settings};
     let lookup = async {
-        let Some(parent) = session_runtime::intake_parent_id(deps.http, channel, false).await?
+        let Some(parent) = session_runtime::intake_parent_id(&deps.io, channel, false).await?
         else {
-            return Ok::<_, serenity::Error>(None);
+            return Ok::<_, crate::services::discord::shared_state::channel::ReadFailure>(None);
         };
         let name = if settings::has_configured_channel_binding(parent, None) {
             None
         } else {
-            session_runtime::resolve_channel_name(deps.http, parent).await?
+            session_runtime::resolve_channel_name(&deps.io, parent).await?
         };
         Ok(Some((parent, name)))
     };
@@ -118,7 +118,7 @@ mod tests {
         );
         let shared = crate::services::discord::make_shared_data_for_tests();
         let deps = IntakeDeps {
-            http: &http,
+            io: (&http).into(),
             cache: None,
             ctx_for_chained_dispatch: None,
             shared: &shared,
@@ -190,12 +190,16 @@ mod tests {
                     if enabled { parent } else { child }.to_string(),
                     "binding={binding_kind}, YAML={configured:?}, legacy={legacy_value}"
                 );
-                let parent_metadata = crate::services::discord::resolve_thread_parent(&http, child)
+                let parent_metadata =
+                    crate::services::discord::session_runtime::resolve_thread_parent(
+                        &(&http).into(),
+                        child,
+                    )
                     .await
                     .unwrap();
                 assert_eq!(parent_metadata, (parent, Some("parent".to_owned())));
                 let (has_role, inherited_workspace, memory_channel) =
-                    super::super::super::message_handler::thread_inheritance_for_tests(
+                    super::super::super::message_handler::provider_isolation::thread_role_inheritance_tests::thread_inheritance_for_tests(
                         child,
                         Some("inherit-thread"),
                         &parent_metadata,
@@ -223,7 +227,11 @@ mod tests {
                 Err(IntakeBlockedReason::RoutingDependencyFailed { detail })
                     if detail.starts_with("Discord channel policy lookup failed:")));
         assert_eq!(
-            crate::services::discord::resolve_thread_parent(&http, child).await,
+            crate::services::discord::session_runtime::resolve_thread_parent(
+                &(&http).into(),
+                child
+            )
+            .await,
             Some((parent, None)),
             "best-effort parent lookup keeps its error behavior"
         );

@@ -420,7 +420,14 @@ fn clear_while_terminal_ends_the_old_session_is_done_before_a_waiting_input_is_h
                 let mut clear = Box::pin(async move {
                     let http = Arc::new(serenity::Http::new(""));
                     let provider = &ProviderKind::Claude;
-                    clear_channel_session_state(&http, &shared, provider, channel(), "test").await
+                    clear_channel_session_state(
+                        (&http).into(),
+                        &shared,
+                        provider,
+                        channel(),
+                        "test",
+                    )
+                    .await
                 });
                 assert!(futures::poll!(clear.as_mut()).is_pending());
                 assert!(asked.send(tokio::spawn(clear)).is_ok());
@@ -576,8 +583,13 @@ fn switch_interrupts_answer_and_keeps_two_waiting_inputs() {
                 let clear = async move {
                     let http = Arc::new(serenity::Http::new(""));
                     let provider = &ProviderKind::Claude;
-                    let cleared =
-                        clear_channel_session_state(&http, &shared, provider, channel(), "test");
+                    let cleared = clear_channel_session_state(
+                        (&http).into(),
+                        &shared,
+                        provider,
+                        channel(),
+                        "test",
+                    );
                     cleared.await.map(drop).map_err(|why| why.to_string())
                 };
                 let clear = futures::FutureExt::shared(Box::pin(clear));
@@ -612,6 +624,95 @@ fn switch_interrupts_answer_and_keeps_two_waiting_inputs() {
         assert!(rig.writes().is_empty(), "{:?}", rig.writes());
         wake_probe::set_owner_wake_for_tests(channel(), previous);
         end_switch(CHANNEL, false);
+        node.finish().await;
+    });
+}
+
+#[test]
+fn the_interrupted_screen_leaves_both_followups_to_the_official_session() {
+    use crate::services::discord::runtime_store::channel_prefs::settle_move;
+    use crate::services::session_host::{
+        hosted_turn_launch::tests::finishing_answer, surface_policy::mode, terminal_choice::Mode,
+    };
+    let name = "restart_channel_tests::the_interrupted_screen_leaves_both_followups_to_the_official_session";
+    let Some((rig, cores, runtime, _root)) = terminal_child(name, None) else {
+        return;
+    };
+    runtime.block_on(async {
+        let (node, _hosts) = terminal_node(&rig, &cores, None).await;
+        let wakes = Wakes::observe(&node.shared);
+        let pool = node.pool.clone();
+        let finish = finishing_answer(
+            pool.clone(),
+            serde_json::from_value(raw(&node).await).unwrap(),
+        );
+        let selected = || mode(&ProviderKind::Claude, CHANNEL).unwrap();
+        let open = Box::new(move || {
+            Box::pin(async move {
+                tokio::task::spawn_blocking(finish).await.unwrap();
+                if selected() == Mode::Stream {
+                    settle_move(&pool, CHANNEL, Some("herdr_core")).await?;
+                }
+                Ok(false)
+            }) as _
+        });
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let (resume, queued) = tokio::sync::oneshot::channel();
+        probe_restart_seed_for_tests(Box::new(move || {
+            Box::pin(async move {
+                stop.send(()).unwrap();
+                queued.await.unwrap();
+            })
+        }));
+        let inputs = [CHANNEL + 70, CHANNEL + 71];
+        let arrive = async {
+            stopped.await.unwrap();
+            for id in inputs {
+                waiting_id(&node, id).await;
+            }
+            owner_pass(&node).await;
+            assert_eq!(waiting_ids(&node).await, inputs);
+            resume.send(()).unwrap();
+        };
+        let data = data(&node);
+        let switch = switch_mode_for_tests(&data, channel(), "900812852", open);
+        let run = async { tokio::join!(switch, arrive).0.unwrap() };
+        let told = tokio::time::timeout(WAIT, run).await.unwrap();
+        assert_eq!(
+            told[0],
+            "진행 중인 답변은 여기서 멈춰요. 이미 나온 글은 남아요."
+        );
+        assert_eq!(told.last().unwrap(), "공식 통신 방식으로 바꿨어요.");
+        wakes.after_reopen().await;
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let replies = received.clone();
+        let mailbox = node.shared.mailbox(channel());
+        owner_pass_with(
+            &node,
+            Arc::new(move |front| {
+                let (mailbox, replies) = (mailbox.clone(), replies.clone());
+                Box::pin(async move {
+                    let id = front.1.message_id;
+                    let claim = drive::claim_turn(&mailbox, id, &front).await?.unwrap();
+                    replies.lock().unwrap().push((id, selected()));
+                    mailbox
+                        .v2_request(move |slot| {
+                            slot.as_mut()
+                                .unwrap()
+                                .hand_off_claimed((&front, claim.number()), 0)
+                                .map_err(String::from)
+                        })
+                        .await?;
+                    Ok(())
+                })
+            }),
+        )
+        .await;
+        assert_eq!(
+            *received.lock().unwrap(),
+            inputs.map(|id| (id, Mode::Stream))
+        );
+        assert!(waiting_ids(&node).await.is_empty());
         node.finish().await;
     });
 }
@@ -1112,6 +1213,10 @@ async fn owner_pass(node: &Node) {
         let shared = shared.clone();
         Box::pin(async move { start_idle_for_test(shared, channel(), front).await })
     });
+    owner_pass_with(node, idle).await;
+}
+
+async fn owner_pass_with(node: &Node, idle: Handoff) {
     let mut drive = owner_drive_for_test(
         (node.shared.mailbox(channel()), Some(node.pool.clone())),
         (node.shared.provider.clone(), CHANNEL),
@@ -2103,7 +2208,8 @@ fn codex_clear_finishes_when_the_second_input_joins_during_capture_pg() {
             })
             .await
             .unwrap();
-        let clear = clear_channel_session_state(&http, shared, &provider, channel(), "/clear");
+        let clear =
+            clear_channel_session_state((&http).into(), shared, &provider, channel(), "/clear");
         let report = AFTER_CLEAR_CAPTURE
             .scope(std::cell::Cell::new(Some(receipt)), clear)
             .await
@@ -2209,10 +2315,15 @@ fn recover_receipted_join(name: &str, clear: bool) {
         assert_eq!(kept["disposition"], "native_held");
         assert_eq!(kept["reason"]["kind"], "unconfirmed");
         if clear {
-            let report =
-                clear_channel_session_state(&http, &node.shared, &provider, channel(), "/clear")
-                    .await
-                    .unwrap();
+            let report = clear_channel_session_state(
+                (&http).into(),
+                &node.shared,
+                &provider,
+                channel(),
+                "/clear",
+            )
+            .await
+            .unwrap();
             assert!(report.confirmed(), "{report:?}");
             assert_eq!(report.discarded_count(), Some(0));
         } else {

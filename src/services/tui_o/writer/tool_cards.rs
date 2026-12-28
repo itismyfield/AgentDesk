@@ -7,6 +7,7 @@ use serde_json::Value;
 use tokio::time::Instant;
 
 use super::pieces::{Derived, PieceWork, TOOL_CALL_CARD, TOOL_CALL_PANEL};
+use crate::domain::tool_summary::code_mode::is_script_command;
 use crate::domain::tool_summary::{
     class as tool_class, description_text, safe_tool_summary, tool_card_extras,
 };
@@ -474,7 +475,7 @@ impl Scripts {
         let item = &payload["item"];
         let code = item["exit_code"].as_i64()?;
         if item["type"] != "CommandExecution"
-            || !item["id"].as_str()?.starts_with("exec-")
+            || !is_script_command(item["id"].as_str()?)
             || code == 0
             || payload["turn_id"].as_str() != self.turn.as_deref()
         {

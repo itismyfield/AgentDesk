@@ -1,27 +1,23 @@
-use crate::services::discord::id_bridge;
-use poise::serenity_prelude as serenity;
+use crate::services::discord::shared_state::TurnIo;
 use std::sync::Arc;
 
 use crate::domain::provider::ProviderKind;
 use crate::services::session_host::surface_policy::uses_relay;
 
-#[cfg(all(test, unix))]
-use super::super::admin_host_guard::ManagedReset;
 use super::super::catch_up::scan_progress::clear_channel_discarding_catch_up_backlog;
 pub(super) mod cancel_queued;
-use super::super::{Context, Error, SharedData, check_auth, saturating_decrement_global_active};
-use crate::services::discord::text_reply;
+use super::super::{SharedData, saturating_decrement_global_active};
 use clear_teardown::stop_released_turn;
 pub(super) mod clear_audit;
-mod clear_report;
-mod clear_teardown;
+pub mod clear_report;
+pub mod clear_teardown;
 pub(in crate::services::discord) use clear_teardown::execution_cleanup;
 #[cfg(unix)]
 mod retired_clear;
 pub(in crate::services::discord) use clear_report::ClearReport;
 #[cfg(all(test, unix))]
 mod model_catalog_observation_tests;
-pub(crate) mod native;
+pub mod native;
 
 #[cfg(test)]
 mod clear_wait_tests;
@@ -29,96 +25,25 @@ mod clear_wait_tests;
 pub(in crate::services::discord) mod codex_clear_relaunch_tests;
 
 #[allow(clippy::too_many_arguments)]
-mod provider_reset;
-#[cfg(all(test, unix))]
-use provider_reset::build_fallback_session_key_for_clear;
+pub mod provider_reset;
 #[cfg(unix)]
 pub(super) use provider_reset::consume_reflected;
 use provider_reset::{consume_saved_settings, resolve_session_key_for_clear};
-pub(in crate::services::discord) use provider_reset::{
-    reset_channel_provider_state, reset_provider_session_if_pending,
-};
+pub use provider_reset::{reset_channel_provider_state, reset_provider_session_if_pending};
 
-/// /stop — Cancel in-progress AI request
-///
-/// Interrupts the current turn while preserving its session. Native TUI turns
-/// remain observed until termination before mailbox cancellation is published.
-#[poise::command(slash_command, rename = "stop")]
-pub(in crate::services::discord) async fn cmd_stop(ctx: Context<'_>) -> Result<(), Error> {
-    let user_id = id_bridge::user_id(ctx.author().id);
-    let user_name = &ctx.author().name;
-    if !check_auth(user_id, user_name, &ctx.data().shared, &ctx.data().token).await {
-        return Ok(());
-    }
-
-    run_authorized_stop(ctx).await
-}
-
-pub(super) async fn run_authorized_stop(ctx: Context<'_>) -> Result<(), Error> {
-    use super::stop;
-    use crate::services::session_forwarding::{
-        ForwardCallerContext, revalidate_local_cancel_owner,
-    };
-
-    ctx.defer().await?;
-    let channel_id = id_bridge::channel_id(ctx.channel_id());
-    log_command_received!(channel_id.get(), &ctx.author().name, "/stop");
-
-    let (shared, provider) = (&ctx.data().shared, &ctx.data().provider);
-    let forward = ForwardCallerContext::from_live_globals(shared.pg_pool.clone());
-    match stop::forward_cancel(&forward, channel_id).await {
-        Ok(Some(answer)) => {
-            text_reply::say(ctx, answer).await?;
-            log_info_event!(
-                "discord_cancel_acknowledged",
-                channel_id = channel_id.get(),
-                provider = provider.as_str(),
-                status = "acknowledged",
-            );
-            return Ok(());
-        }
-        Ok(None) => {}
-        Err((axum::http::StatusCode::NOT_FOUND, _)) => {
-            text_reply::say(ctx, stop::NO_ACTIVE_TURN_RESPONSE).await?;
-            return Ok(());
-        }
-        Err((_, error)) => {
-            tracing::error!(channel_id = channel_id.get(), error = %error, "/stop remote cancel failed closed");
-            text_reply::say(ctx, stop::FORWARD_FAILED).await?;
-            return Ok(());
-        }
-    }
-
-    if let Err(error) = revalidate_local_cancel_owner(&forward, &channel_id.to_string(), None).await
-    {
-        tracing::error!(channel_id = channel_id.get(), error = %error, "/stop owner moved before local mutation");
-        text_reply::say(
-            ctx,
-            "중지 요청 중 owner가 변경됐어요. 잠시 후 다시 시도해 주세요.",
-        )
-        .await?;
-        return Ok(());
-    }
-
-    let reply = stop::run_slash_stop(shared, provider, channel_id).await;
-    let notice = text_reply::say(ctx, reply.text()).await;
-    reply.finish(shared, provider, channel_id).await;
-    notice.map_err(Into::into)
-}
-
-pub(in crate::services::discord) async fn clear_channel_session_state(
-    http: &Arc<serenity::Http>,
+pub async fn clear_channel_session_state(
+    io: TurnIo,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: crate::domain::ids::ChannelId,
     clear_source: &str,
 ) -> anyhow::Result<ClearReport> {
-    clear_channel_session_state_with_audit(http, shared, provider, channel_id, clear_source, None)
+    clear_channel_session_state_with_audit(&io, shared, provider, channel_id, clear_source, None)
         .await
 }
 
 async fn clear_channel_session_state_with_audit(
-    http: &Arc<serenity::Http>,
+    io: &TurnIo,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: crate::domain::ids::ChannelId,
@@ -236,9 +161,8 @@ async fn clear_channel_session_state_with_audit(
     }
     report.absorb(&cleared);
     #[cfg(unix)]
-    clear_teardown::resume_fence::set_channel(http, shared, provider, channel_id, &mut report)
-        .await;
-    let session_key = resolve_session_key_for_clear(http, shared, channel_id, provider).await;
+    clear_teardown::resume_fence::set_channel(io, shared, provider, channel_id, &mut report).await;
+    let session_key = resolve_session_key_for_clear(io, shared, channel_id, provider).await;
     let previous = super::super::previous_provider_session::for_channel(
         shared,
         provider,
@@ -311,7 +235,7 @@ impl native::settlement::Checkpoint for clear_audit::ClearAudit<'_> {
     fn checkpoint<'a>(
         &'a mut self,
         target: Option<(i64, Option<&'a str>)>,
-    ) -> adk_discord::services::discord::shared_state::PortFuture<'a, ()> {
+    ) -> crate::services::discord::shared_state::PortFuture<'a, ()> {
         match target {
             Some((row, locator)) => Box::pin(self.checkpoint_hosted(row, locator)),
             None => Box::pin(self.checkpoint(None)),
@@ -320,8 +244,6 @@ impl native::settlement::Checkpoint for clear_audit::ClearAudit<'_> {
 }
 
 use crate::services::turn_orchestrator::native_settlement::{IdleBlock, IdleFailure, IdleResult};
-#[cfg(any(windows, test))]
-use adk_discord::services::discord::outbound::ports::IdleClear;
 
 fn blocked(channel: u64, reason: &'static str) -> IdleFailure {
     IdleFailure::Blocked(IdleBlock::new(channel, reason))
@@ -330,8 +252,8 @@ fn blocked(channel: u64, reason: &'static str) -> IdleFailure {
 #[cfg(unix)]
 async fn clear_idle(shared: &Arc<SharedData>, channels: &[u64], actor: &str) -> IdleResult {
     use crate::domain::ids::ChannelId;
+    use crate::services::discord::outbound::ports::check_idle;
     use crate::services::hosted_launch::runtime_marker::{Release, release};
-    use adk_discord::services::discord::outbound::ports::check_idle;
     use clear_audit::ClearAudit;
     use native::settlement::{prepare, settle};
     let pool = shared.pg_pool.as_ref().ok_or(false)?;
@@ -383,8 +305,8 @@ async fn clear_idle(shared: &Arc<SharedData>, channels: &[u64], actor: &str) -> 
         if !report.confirmed() || !report.conversation_reset {
             return Err(true.into());
         }
-        let host = adk_discord::services::discord::native_owners::ended_host(&progress)
-            .map_err(|_| true)?;
+        let host =
+            crate::services::discord::native_owners::ended_host(&progress).map_err(|_| true)?;
         if let Some(host) = &host {
             release(&host.execution, Release::Detaching)
                 .await
@@ -396,11 +318,11 @@ async fn clear_idle(shared: &Arc<SharedData>, channels: &[u64], actor: &str) -> 
 }
 
 #[cfg(windows)]
-pub(crate) use clear_idle_direct as clear_idle;
+pub use clear_idle_direct as clear_idle;
 
-#[cfg(any(windows, test))]
-pub(crate) async fn clear_idle_direct(
-    IdleClear(_, shared): IdleClear<'_>,
+#[cfg(any(windows, test, feature = "test-support"))]
+pub async fn clear_idle_direct(
+    shared: &Arc<SharedData>,
     channels: &[u64],
     actor: &str,
 ) -> IdleResult {

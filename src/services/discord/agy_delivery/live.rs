@@ -803,8 +803,11 @@ impl<'a> LiveReplay<'a> {
             )
         })
         .map_err(damage)?;
+        let inputs = output.map_or(&[][..], |o| o.screen_inputs.as_slice());
         self.gate
-            .admit(|now| (now == self.epoch).then(|| self.journal.seal(plan.stamp())))
+            .admit(|now| {
+                (now == self.epoch).then(|| self.journal.seal_with_inputs(plan.stamp(), inputs))
+            })
             .flatten()
             .ok_or(Error::Authority)??;
         Ok(plan)

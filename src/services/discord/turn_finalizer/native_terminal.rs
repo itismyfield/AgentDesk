@@ -62,7 +62,7 @@ pub(crate) fn ended_rows(
 }
 
 pub(crate) fn input_seen(source: Option<Source>, hash: &str, answered: bool) -> Option<bool> {
-    use crate::services::tui_input::human_frame::history::v2::native::frame_hashes;
+    use crate::services::tui_input::human_frame::history;
     use crate::services::tui_o::shadow::{
         CaptureOutcome, CaptureSource, MAX_READ_BYTES,
         UnitKind::{Body, Tool},
@@ -82,6 +82,13 @@ pub(crate) fn input_seen(source: Option<Source>, hash: &str, answered: bool) -> 
         };
         for row in records {
             let value: serde_json::Value = serde_json::from_slice(&row.line).ok()?;
+            if provider == ShadowProvider::Claude
+                && value
+                    .get("sessionId")
+                    .is_some_and(|s| s != source.session_id.as_str())
+            {
+                return None;
+            }
             let input = match native::classify(&value) {
                 Some(QueueRecord::Absorbed(body) | QueueRecord::Prompt(body)) => Some(body),
                 Some(QueueRecord::Delivered(body)) if !answered => Some(body),
@@ -89,7 +96,12 @@ pub(crate) fn input_seen(source: Option<Source>, hash: &str, answered: bool) -> 
                 Some(QueueRecord::Withdraw(_)) => None,
                 _ => native::receipt_input(&value),
             };
-            found |= input.is_some_and(|body| frame_hashes(&body).iter().any(|h| h == hash));
+            found |= input.is_some_and(|body| {
+                let frame = history::transcript_frame(&source.provider, &body);
+                history::receipt_hashes(&frame, str::trim)
+                    .iter()
+                    .any(|h| h == hash)
+            });
             let model = |fact| {
                 matches!(
                     fact,

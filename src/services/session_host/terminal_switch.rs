@@ -167,10 +167,9 @@ pub struct Outcome {
     channel: u64,
     host: HostKind,
     pub mode: Option<Mode>,
-    lost: AtomicBool,
     begun: AtomicBool,
     pub waiting: AtomicBool,
-    asked: OnceLock<String>,
+    reply: OnceLock<(&'static str, String)>,
 }
 
 pub struct Moving(Switch, Option<EffortResume>);
@@ -182,20 +181,26 @@ impl Moving {
         if ended {
             begin_move(channel, outcome.host, self.1, outcome.mode);
             outcome.begun.store(true, Ordering::Release);
-            let Some(open) = self.0.open else {
+            let (Some(open), Some(wanted)) = (self.0.open, outcome.mode) else {
                 return;
             };
-            match timeout(SETTLE_WAIT, tokio::spawn(open())).await {
-                Ok(Ok(Ok(lost))) => outcome.lost.store(lost, Ordering::Release),
+            let lost = match timeout(SETTLE_WAIT, tokio::spawn(open())).await {
+                Ok(Ok(Ok(lost))) => lost,
                 Ok(failed) => {
                     tracing::warn!(channel, ?failed, "the new mode did not open");
                     let asked = failed.ok().and_then(Result::err);
                     if let Some(why) = asked.filter(|why| is_agy_question(why)) {
-                        let _ = outcome.asked.set(why);
+                        let _ = outcome.reply.set(("confirmation_required", why));
+                        return;
                     }
+                    false
                 }
-                Err(_) => tracing::warn!(channel, "the new mode is still opening"),
-            }
+                Err(_) => {
+                    tracing::warn!(channel, "the new mode is still opening");
+                    false
+                }
+            };
+            let _ = outcome.reply.set(outcome.mode_response(wanted, lost));
             return;
         }
         let pool = &self.0.pool;
@@ -308,10 +313,9 @@ impl Switch {
                 channel,
                 host,
                 mode: wanted.map(|(wanted, _)| wanted),
-                lost: AtomicBool::default(),
                 begun: AtomicBool::default(),
                 waiting: AtomicBool::default(),
-                asked: OnceLock::new(),
+                reply: OnceLock::new(),
             }),
             open: None,
             pool: pool.clone(),
@@ -343,27 +347,42 @@ impl Outcome {
         }
     }
 
-    fn mode_response(&self, wanted: Mode) -> String {
-        if let Some(asked) = self.asked.get() {
-            return asked.clone();
-        }
+    pub fn report(&self) -> &'static str {
+        self.reply.get().map_or("answered", |reply| reply.0)
+    }
+
+    fn mode_response(&self, wanted: Mode, lost: bool) -> (&'static str, String) {
         if switching(self.channel).is_some() {
-            return "아직 열리지 않았어요. 다음 입력이 전환을 이어 가요.".into();
+            return (
+                "mode_pending",
+                "아직 열리지 않았어요. 다음 입력이 전환을 이어 가요.".into(),
+            );
         }
-        let (to, it) = match wanted {
-            Mode::Tui => ("화면 모드로", "화면 모드를"),
-            Mode::Stream => ("공식 통신 방식으로", "공식 통신 방식을"),
+        let (to, it, mismatch) = match wanted {
+            Mode::Tui => ("화면 모드로", "화면 모드를", "wanted_tui_got_stream"),
+            Mode::Stream => (
+                "공식 통신 방식으로",
+                "공식 통신 방식을",
+                "wanted_stream_got_tui",
+            ),
         };
         match mode(&self.provider, self.channel) {
-            Ok(now) if now == wanted && self.lost.load(Ordering::Acquire) => {
-                format!("{to} 바꿨어요. 이전 대화를 이어 갈 수 없어 새 대화로 시작해요.")
-            }
-            Ok(now) if now == wanted => format!("{to} 바꿨어요."),
-            Ok(now) => format!(
-                "⚠ {it} 열지 못했어요. 다음 입력은 {}에서 이어 가요.",
-                now.label()
+            Ok(now) if now == wanted && lost => (
+                "answered",
+                format!("{to} 바꿨어요. 이전 대화를 이어 갈 수 없어 새 대화로 시작해요."),
             ),
-            Err(_) => "⚠ 저장된 모드를 확인하지 못했어요.".into(),
+            Ok(now) if now == wanted => ("answered", format!("{to} 바꿨어요.")),
+            Ok(now) => (
+                mismatch,
+                format!(
+                    "⚠ {it} 열지 못했어요. 다음 입력은 {}에서 이어 가요.",
+                    now.label()
+                ),
+            ),
+            Err(_) => (
+                "mode_unreadable",
+                "⚠ 저장된 모드를 확인하지 못했어요.".into(),
+            ),
         }
     }
 
@@ -371,8 +390,8 @@ impl Outcome {
         if !self.begun.load(Ordering::Acquire) {
             return None;
         }
-        if let Some(wanted) = self.mode {
-            return Some(self.mode_response(wanted));
+        if self.mode.is_some() {
+            return self.reply.get().map(|reply| reply.1.clone());
         }
         let engine = self.host.label();
         if !self.waiting.load(Ordering::Acquire) && switching(self.channel) == Some(self.host) {

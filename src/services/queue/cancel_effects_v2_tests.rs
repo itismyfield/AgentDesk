@@ -510,10 +510,10 @@ async fn committed_and_filed(
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_purge_on_an_owner_whose_last_save_is_pending_answers_no_depth() {
-    use crate::services::runtime_store::durable_probe::{Plan, Step, Watch};
-    use crate::services::turn_cancel_queue_guard::{
+    use adk_engine::services::turn_cancel_queue_guard::{
         CancelRemovalWitness, capture_queue_before_cancel_on, record_queue_loss_after_cancel,
     };
+    use adk_runtime::services::runtime_store::durable_probe::{Plan, Step, Watch};
     let (provider, channel) = (ProviderKind::Claude, ChannelId::new(7_892_201));
     let handle = ChannelMailboxRegistry::default().handle(channel);
     let owned = QueuePersistenceContext::new(&provider, "owner-token", None);
@@ -577,7 +577,7 @@ async fn a_purge_on_an_owner_whose_last_save_is_pending_answers_no_depth() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_save_pending_since_the_capture_answers_no_depth() {
-    use crate::services::runtime_store::durable_probe::{Plan, Step, Watch};
+    use adk_runtime::services::runtime_store::durable_probe::{Plan, Step, Watch};
     let (provider, channel) = (ProviderKind::Claude, ChannelId::new(7_892_202));
     let handle = ChannelMailboxRegistry::default().handle(channel);
     let owned = QueuePersistenceContext::new(&provider, "owner-token", None);

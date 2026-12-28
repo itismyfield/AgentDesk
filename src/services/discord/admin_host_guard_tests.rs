@@ -1,6 +1,6 @@
 use crate::domain::ids::{MessageId, UserId};
 use crate::services::session_host;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
@@ -14,112 +14,17 @@ use crate::services::discord::{
     host_teardown_fixture_test_host::{shared_on, with_second_bot},
     host_teardown_gate::test_support::channel_key,
 };
-use crate::services::session_host::{HostKind, registry::session_core_rig_tests::FakeCore};
-use axum::body::Bytes;
-use axum::http::{Method, StatusCode, Uri};
-use axum::response::IntoResponse;
-use poise::serenity_prelude::{Http, HttpBuilder};
+use axum::http::Method;
+use poise::serenity_prelude::Http;
 
 #[path = "admin_host_guard_http_tests.rs"]
 mod http;
 
-pub(crate) struct Recorder {
-    pub(crate) http: Arc<Http>,
-    pub(crate) port: u16,
-    calls: Arc<Mutex<Vec<String>>>,
-    server: tokio::task::AbortHandle,
-}
-
-type Answer = Arc<dyn Fn(&Method, &str) -> Option<serde_json::Value> + Send + Sync>;
-pub(crate) type StatusAnswer =
-    Arc<dyn Fn(&Method, &Uri) -> Option<(StatusCode, serde_json::Value)> + Send + Sync>;
-
-impl Recorder {
-    pub(crate) async fn start() -> Self {
-        Self::start_with(Arc::new(|_: &Method, _: &str| None)).await
-    }
-
-    pub(crate) async fn start_with(answer: Answer) -> Self {
-        Self::start_with_status(Arc::new(move |method, uri| {
-            answer(method, uri.path()).map(|body| (StatusCode::OK, body))
-        }))
-        .await
-    }
-
-    pub(crate) async fn start_with_status(answer: StatusAnswer) -> Self {
-        let calls: Arc<Mutex<Vec<String>>> = Arc::default();
-        let recorded = calls.clone();
-        let app = axum::Router::new().fallback(axum::routing::any(
-            move |method: Method, uri: Uri, body: Bytes| {
-                let (recorded, answer) = (recorded.clone(), answer.clone());
-                async move {
-                    let body = String::from_utf8_lossy(&body);
-                    let call = format!("{method} {} {body}", uri.path());
-                    recorded.lock().unwrap().push(call);
-                    if method == Method::DELETE {
-                        return StatusCode::NO_CONTENT.into_response();
-                    }
-                    if let Some((status, body)) = answer(&method, &uri) {
-                        return (status, axum::Json(body)).into_response();
-                    }
-                    axum::Json(serde_json::json!({
-                        "id": "900001", "channel_id": "1", "content": "",
-                        "author": {"id": "1", "username": "t", "discriminator": "0001", "avatar": null},
-                        "timestamp": "2026-10-02T00:00:00+00:00", "edited_timestamp": null,
-                        "tts": false, "mention_everyone": false, "mentions": [], "mention_roles": [],
-                        "attachments": [], "embeds": [], "pinned": false, "type": 0
-                    }))
-                    .into_response()
-                }
-            },
-        ));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let http = HttpBuilder::new("test-token")
-            .proxy(format!("http://127.0.0.1:{port}"))
-            .ratelimiter_disabled(true)
-            .build();
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let server = server.abort_handle();
-        let http = Arc::new(http);
-        Self {
-            http,
-            port,
-            calls,
-            server,
-        }
-    }
-
-    pub(crate) fn take(&self) -> Vec<String> {
-        std::mem::take(&mut *self.calls.lock().unwrap())
-    }
-}
-
-impl Drop for Recorder {
-    fn drop(&mut self) {
-        self.server.abort();
-    }
-}
+use crate::services::discord::test_fixtures::recorder::Answer;
+pub(crate) use crate::services::discord::test_fixtures::recorder::Recorder;
 
 pub(crate) fn api_child(test: &str) -> bool {
-    const CHILD: &str = "ADK_ADMIN_HOST_GUARD_API_CHILD";
-    if std::env::var_os(CHILD).is_some() {
-        return true;
-    }
-    let test = test
-        .strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::"))
-        .unwrap_or(test);
-    let exe = std::env::current_exe().expect("test binary");
-    let output = std::process::Command::new(exe)
-        .args(["--exact", test, "--nocapture"])
-        .env(CHILD, "1")
-        .output()
-        .expect("child test run");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let passed = output.status.success() && stdout.contains("1 passed");
-    assert!(passed, "{stderr}\n{stdout}");
-    false
+    crate::services::discord::test_fixtures::recorder::api_child(test, env!("CARGO_CRATE_NAME"))
 }
 
 pub(crate) async fn start_writer_session(
@@ -165,33 +70,7 @@ async fn session_id(shared: &crate::services::discord::SharedData, channel: Chan
     core.sessions[&channel].session_id.is_some()
 }
 
-pub(crate) struct LiveCore(FakeCore);
-
-impl LiveCore {
-    pub(crate) fn untouched(&self) -> bool {
-        let world = self.0.world();
-        let session = &world.sessions[0];
-        session.live && session.typed.is_empty() && session.keys.is_empty()
-    }
-}
-
-pub(crate) async fn live_core(pool: &sqlx::PgPool, channel: ChannelId) -> LiveCore {
-    use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
-    let core = FakeCore::start(HostKind::HerdrCore);
-    let owner = test_support::owner(&channel.to_string());
-    let mut run = test_support::record(&owner, "n1", HostedState::Bound);
-    drop(core.take_over(&mut run, &[]));
-    sqlx::query(
-        "UPDATE sessions SET hosted_execution = hosted_execution || $2
-         WHERE channel_id = $1 AND hosted_execution ->> 'location' IS NOT NULL",
-    )
-    .bind(channel.to_string())
-    .bind(serde_json::json!({"location": run.location, "expected": run.expected}))
-    .execute(pool)
-    .await
-    .unwrap();
-    LiveCore(core)
-}
+pub(crate) use crate::services::discord::admin_host_guard::fixture::{LiveCore, live_core};
 
 #[tokio::test]
 async fn a_clear_goes_ahead_on_any_host_while_a_reset_refuses_a_kept_session_pg() {
@@ -216,7 +95,8 @@ async fn a_clear_goes_ahead_on_any_host_while_a_reset_refuses_a_kept_session_pg(
             .await;
         let core = live_core(&pool, channel).await;
 
-        let clear = clear_channel_session_state(&http, &shared, &provider, channel, "/clear");
+        let clear =
+            clear_channel_session_state((&http).into(), &shared, &provider, channel, "/clear");
         clear.await.expect("a clear never refuses");
         assert!(
             !session_id(&shared, channel).await,
@@ -228,8 +108,14 @@ async fn a_clear_goes_ahead_on_any_host_while_a_reset_refuses_a_kept_session_pg(
         );
         if kept {
             remember().await;
-            let reset =
-                reset_channel_provider_state(&http, &shared, &provider, channel, true, None);
+            let reset = reset_channel_provider_state(
+                (&http).into(),
+                &shared,
+                &provider,
+                channel,
+                true,
+                None,
+            );
             let reset = reset.await;
             assert!(
                 matches!(reset, ManagedReset::Refused(_)),
@@ -239,7 +125,7 @@ async fn a_clear_goes_ahead_on_any_host_while_a_reset_refuses_a_kept_session_pg(
             pending.insert(channel);
             let discord = Recorder::start().await;
             reset_provider_session_if_pending(
-                &discord.http,
+                (&discord.http).into(),
                 &shared,
                 &provider,
                 channel,
@@ -284,7 +170,8 @@ async fn a_nameless_channel_clears_whatever_its_own_row_says_pg() {
         case.seed(&pool, &own, "p4c2-second-bot", channel.get(), &name)
             .await;
 
-        let clear = clear_channel_session_state(&http, &shared, &provider, channel, "/clear");
+        let clear =
+            clear_channel_session_state((&http).into(), &shared, &provider, channel, "/clear");
         clear.await.expect("a clear never refuses");
         assert!(
             !session_id(&shared, channel).await,
@@ -421,7 +308,7 @@ fn intake_request(
         reply_context: None,
         has_reply_boundary: false,
         dm_hint: Some(false),
-        turn_kind: crate::services::discord::TurnKind::Foreground,
+        turn_kind: crate::services::discord::router::TurnKind::Foreground,
         prompt_origin: crate::services::cluster::intake_turn::IntakePromptOrigin::Unknown,
         preserve_on_cancel: false,
     }
@@ -540,9 +427,15 @@ async fn intake_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
         let intake = crate::services::discord::execute_intake_turn_core;
         let request = intake_request(channel, "hello");
         let preloaded = vec!["preloaded-upload".into()];
-        intake(&api.http, &shared, "test-token", request, preloaded)
-            .await
-            .expect("intake");
+        intake(
+            (&api.http).into(),
+            &shared,
+            "test-token",
+            request,
+            preloaded,
+        )
+        .await
+        .expect("intake");
         let returned = if queued {
             let kept = refused_start_keeps(&shared, &pool, channel).await;
             assert_eq!(kept.text, "hello", "{refusal}");
@@ -608,9 +501,15 @@ async fn a_configured_channel_refuses_a_turn_before_any_change_pg() {
 
     let intake = crate::services::discord::execute_intake_turn_core;
     let request = intake_request(thread, "DISPATCH:p9b1-dispatch-1 implement it");
-    intake(&api.http, &shared, "test-token", request, Vec::new())
-        .await
-        .expect("intake");
+    intake(
+        (&api.http).into(),
+        &shared,
+        "test-token",
+        request,
+        Vec::new(),
+    )
+    .await
+    .expect("intake");
     let kept = refused_start_keeps(&shared, &pool, thread).await;
 
     assert_eq!(kept.text, "DISPATCH:p9b1-dispatch-1 implement it");
@@ -640,6 +539,7 @@ async fn headless_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
     let (proxy, gateway, _server) =
         discord_mock::start(discord_mock::DiscordMockState::new()).await;
     let ctx = discord_mock::serenity_context(proxy, gateway).await;
+    let io = (&ctx).into();
     let workdir = tempfile::tempdir().unwrap();
     for configured in [true, false] {
         let channel = ChannelId::new(1_479_671_303_423_000_000 + u64::from(configured));
@@ -653,7 +553,7 @@ async fn headless_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
 
         let start = |reservation| {
             start_reserved_headless_turn_with_owner(
-                &ctx,
+                &io,
                 channel,
                 "status",
                 "p9b1-entry",
@@ -883,7 +783,7 @@ async fn a_configured_thread_refuses_bootstrap_pg() {
         let before = before.map(|s| (s.current_path, s.worktree.is_some()));
         let path = workdir.path().display().to_string();
         let bootstrap = crate::services::discord::bootstrap_thread_session;
-        let fresh = bootstrap(&shared, thread, &path, &api.http, None).await;
+        let fresh = bootstrap(&shared, thread, &path, &(&api.http).into(), None).await;
         assert_eq!(
             sessions().await,
             before,
@@ -922,7 +822,7 @@ async fn an_unmanaged_runtime_clear_of_a_configured_channel_resets_it_without_tm
         .seed(&pool, &channel_key(&shared, &name), &name, channel.get())
         .await;
 
-    let clear = clear_channel_session_state(&http, &shared, &provider, channel, "/clear");
+    let clear = clear_channel_session_state((&http).into(), &shared, &provider, channel, "/clear");
     clear.await.expect("a configured channel's clear commits");
     let core = shared.core.lock().await;
     let session = &core.sessions[&channel];

@@ -15,7 +15,7 @@ const SWEEP_INTERVAL_SECS: u64 = 60;
 const SWEEP_INITIAL_DELAY_SECS: u64 = crate::config::INTAKE_DELIVERY_SWEEP_INITIAL_DELAY_SECS;
 static SWEEP_ACTIVE: AtomicBool = AtomicBool::new(false);
 
-pub(super) async fn begin_settlement_transaction(
+pub async fn begin_settlement_transaction(
     pool: &PgPool,
 ) -> Result<sqlx::Transaction<'_, sqlx::Postgres>, sqlx::Error> {
     let mut transaction = pool.begin().await?;
@@ -34,7 +34,7 @@ fn is_lock_timeout(error: &sqlx::Error) -> bool {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct SweepCutoffs {
+pub struct SweepCutoffs {
     dispatched: DateTime<Utc>,
     spawned: DateTime<Utc>,
     heartbeat_fresh: DateTime<Utc>,
@@ -61,12 +61,12 @@ enum LiveSignal {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-pub(super) struct SweepStats {
-    pub(super) settled: usize,
-    pub(super) skipped_live: usize,
-    pub(super) skipped_ambiguous: usize,
-    pub(super) truncated_dispatched: i64,
-    pub(super) truncated_spawned: i64,
+pub struct SweepStats {
+    pub settled: usize,
+    pub skipped_live: usize,
+    pub skipped_ambiguous: usize,
+    pub truncated_dispatched: i64,
+    pub truncated_spawned: i64,
 }
 
 async fn live_signal(
@@ -141,7 +141,7 @@ fn note_skip(stats: &mut SweepStats, signal: LiveSignal, id: i64) -> bool {
     }
 }
 
-pub(super) async fn sweep_once(
+pub async fn sweep_once(
     pool: &PgPool,
     cutoffs: SweepCutoffs,
     limit: i64,
@@ -227,7 +227,7 @@ async fn sweep_interval() -> tokio::time::Interval {
     interval
 }
 
-pub(super) fn spawn_intake_delivery_sweep(shared: Arc<SharedData>) {
+pub fn spawn_intake_delivery_sweep(shared: Arc<SharedData>) {
     let Some(pool) = shared.pg_pool.clone() else {
         return;
     };

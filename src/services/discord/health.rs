@@ -4,76 +4,76 @@ use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
 };
-use std::time::Instant;
+use tokio::time::Instant;
 
 use crate::domain::ids::ChannelId;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use poise::serenity_prelude as serenity;
-use serde::Serialize;
 
 use super::SharedData;
-use super::outbound::bot_http::BotHandles;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use super::outbound::bot_http::UtilityBotClient;
-pub(crate) use super::outbound::bot_http::UtilityBotUserIdResolution;
+pub use super::outbound::bot_http::UtilityBotUserIdResolution;
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::provider::ProviderKind;
 
-pub(crate) use adk_engine::services::discord::health::state;
+pub(in crate::services::discord) use adk_engine::services::discord::health::relay_state;
+pub use adk_engine::services::discord::health::state;
 
-pub(in crate::services::discord) mod boot_hold;
+pub mod boot_hold;
 mod channel_clear;
 mod consumer_ports;
-mod e2e_cells;
-pub(super) use consumer_ports::registry_for;
-pub(crate) use consumer_ports::resume_ports;
+pub mod e2e_cells;
+pub use consumer_ports::resume_ports;
 #[cfg(unix)]
 pub(in crate::services::discord) use e2e_cells::is_e2e_cell;
 mod headless_turn;
 pub(in crate::services::discord) mod mailbox;
 mod provider_probe;
-mod provider_reasons;
-pub(crate) use provider_reasons::{PROVIDER_BARE_REASONS, PROVIDER_COUNTED_REASONS};
-mod recovery;
-mod redaction;
+pub mod provider_reasons;
+pub use provider_reasons::{PROVIDER_BARE_REASONS, PROVIDER_COUNTED_REASONS};
+pub mod recovery;
+pub mod redaction;
 mod reply_bots;
-pub(crate) mod role_expected;
-pub(crate) mod runtime_registry;
-pub(crate) use channel_clear::ChannelClearError;
+pub mod role_expected;
+pub mod runtime_registry;
+pub use channel_clear::ChannelClearError;
+pub mod relay_snapshot;
 mod runtime_resolve;
-mod session_enrichment;
-mod snapshot;
-#[cfg(test)]
-pub(crate) mod test_support;
+pub mod session_enrichment;
+pub mod snapshot;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 mod thread_turn;
-mod transcript_binding_stall;
-pub(crate) mod waiting_inputs;
-pub(crate) use thread_turn::ThreadTurnRuntime;
-mod relay_snapshot;
-pub(in crate::services) mod turn_deliver;
+pub mod transcript_binding_stall;
+pub mod waiting_inputs;
+pub use thread_turn::ThreadTurnRuntime;
+pub mod turn_deliver;
 mod unbound_owners;
 pub(in crate::services::discord) use super::shared_state::health_ports::UnboundRuntimeSnapshot;
 
 mod presence_unknown;
-#[cfg(all(test, unix))]
-pub(crate) use super::turn_presence::supervisor::tests::seed_long_unknown_for_tests;
-#[cfg(test)]
-pub(crate) use super::turn_presence::supervisor::tests::seed_presence_for_tests;
-pub(crate) use super::turn_presence::supervisor::{status as turn_presence_status, turn_busy};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+pub use super::routine_delivery;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub use super::turn_presence::supervisor::tests::seed_long_unknown_for_tests;
+#[cfg(any(test, feature = "test-support"))]
+pub use super::turn_presence::supervisor::tests::seed_presence_for_tests;
+pub use super::turn_presence::supervisor::{status as turn_presence_status, turn_busy};
+#[cfg(any(test, feature = "test-support"))]
 pub use crate::domain::human_input::{HumanInputDelivery, HumanInputError};
-pub(crate) use crate::services::discord::outbound::send_api::handle_send;
-pub(crate) use crate::services::discord::outbound::send_gate::ManualOutboundOptions;
+pub use crate::services::discord::outbound::send_api::handle_send;
+pub use crate::services::discord::outbound::send_gate::ManualOutboundOptions;
 #[allow(unused_imports)]
 pub use crate::services::discord::outbound::send_gate::is_allowed_send_source_for;
-pub(crate) use headless_turn::HttpStart;
+pub use headless_turn::HttpStart;
 pub use headless_turn::start_headless_agent_turn;
 pub use mailbox::purge_idle_channel_mailbox_registry_entry;
-pub(crate) use presence_unknown::attach_turn_presence_unknown;
-#[cfg(test)]
-pub(crate) use recovery::TOKEN_SUPERSEDED_PATH;
+pub use presence_unknown::attach_turn_presence_unknown;
+#[cfg(any(test, feature = "test-support"))]
+pub use recovery::TOKEN_SUPERSEDED_PATH;
 #[allow(unused_imports)]
-pub(crate) use recovery::self_watchdog;
+pub use recovery::self_watchdog;
 #[allow(unused_imports)]
 pub use recovery::{
     HardStopRuntimeResult, PendingQueueSnapshot, PostCancelDrainOutcome, ProviderMailboxState,
@@ -83,74 +83,91 @@ pub use recovery::{
     stop_providerless_runtime_turn_preserving_watcher_strict_ownership,
     stop_runtime_turn_preserving_watcher,
 };
-pub(crate) use recovery::{
-    channel_has_active_turn, resume_runtime_for_channel, stop_channel_runtime,
-};
-pub(crate) use recovery::{judge_provider_channel_stop, stop_judged_provider_channel};
-#[cfg(test)]
-pub(crate) use runtime_resolve::owner_runtime_for_tests;
-#[cfg(all(test, unix))]
-pub(crate) use transcript_binding_stall::o_verdict_for_tests;
-#[cfg(all(test, unix))]
-pub(crate) use turn_deliver::inject_tests::{
+pub use recovery::{channel_has_active_turn, resume_runtime_for_channel, stop_channel_runtime};
+pub use recovery::{judge_provider_channel_stop, stop_judged_provider_channel};
+#[cfg(any(test, feature = "test-support"))]
+pub use runtime_resolve::owner_runtime_for_tests;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub use transcript_binding_stall::o_verdict_for_tests;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub use turn_deliver::inject_tests::{
     BusyChannel, HostedReadyChannel, claim_kinded, end_turn, hold_busy_channel, inject_hook,
     queue_texts, register_inject_runtime, register_inject_runtime_for_provider,
     start_without_gateway,
 };
 pub use turn_deliver::{HumanInputRequest, deliver_human_input};
-pub(crate) use turn_deliver::{deliver_with_reply, preflight_human_input};
-#[cfg(test)]
-pub(crate) use turn_deliver::{register_bot_auth_for_tests, set_human_input_auth_for_tests};
-pub(crate) mod routine_delivery;
-pub(crate) mod routine_ports;
+pub use turn_deliver::{deliver_with_reply, preflight_human_input};
+#[cfg(any(test, feature = "test-support"))]
+pub use turn_deliver::{register_bot_auth_for_tests, set_human_input_auth_for_tests};
+pub mod routine_ports;
 use runtime_resolve::resolve_direct_channel_shared;
-pub(crate) use runtime_resolve::resolve_intake_worker_runtime;
+pub use runtime_resolve::resolve_intake_worker_runtime;
 #[allow(unused_imports)]
 pub use snapshot::{
     DiscordHealthSnapshot, HealthStatus, WatcherStateSnapshot, build_health_snapshot,
     build_public_health_snapshot,
 };
 
-#[derive(Clone)]
-pub(super) struct ProviderEntry {
-    pub(super) name: String,
-    pub(super) shared: Arc<SharedData>,
-    pub(super) role: ProviderRuntimeRole,
-}
+mod registry {
+    use super::Instant;
+    use crate::services::discord::{SharedData, outbound::bot_http::BotHandles};
+    use serde::Serialize;
+    use std::sync::{Arc, atomic::AtomicU64};
+    #[derive(Clone)]
+    pub(in crate::services::discord) struct ProviderEntry {
+        pub(in crate::services::discord) name: String,
+        pub(in crate::services::discord) shared: Arc<SharedData>,
+        pub(in crate::services::discord) role: ProviderRuntimeRole,
+    }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum ProviderRuntimeRole {
-    Gateway,
-    Standby,
-    Worker,
-}
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+    #[serde(rename_all = "snake_case")]
+    pub(in crate::services::discord) enum ProviderRuntimeRole {
+        Gateway,
+        Standby,
+        Worker,
+    }
 
-impl ProviderRuntimeRole {
-    pub(super) fn requires_gateway_connection(self) -> bool {
-        matches!(self, Self::Gateway)
+    impl ProviderRuntimeRole {
+        pub(in crate::services::discord) fn requires_gateway_connection(self) -> bool {
+            matches!(self, Self::Gateway)
+        }
+    }
+
+    pub struct HealthRegistry {
+        pub(super) providers: Arc<tokio::sync::Mutex<Vec<ProviderEntry>>>,
+        pub(super) registrations: AtomicU64,
+        pub(super) started_at: Instant,
+        pub bots: Arc<BotHandles>,
+    }
+
+    pub fn registry_for(shared: &SharedData) -> Option<Arc<HealthRegistry>> {
+        let registry: Arc<dyn std::any::Any + Send + Sync> = shared.health_registry()?;
+        Arc::downcast(registry).ok()
     }
 }
+pub use registry::{HealthRegistry, registry_for};
+pub(super) use registry::{ProviderEntry, ProviderRuntimeRole};
 
-pub(in crate::services::discord) const RECONCILE_STALL_AFTER: std::time::Duration =
-    std::time::Duration::from_secs(180);
+pub(in crate::services::discord) use startup::{
+    RECONCILE_STALL_AFTER, note_startup_doctor_saw_empty_registry,
+    startup_doctor_saw_empty_registry,
+};
+mod startup {
+    use std::sync::atomic::Ordering;
+    pub(in crate::services::discord) const RECONCILE_STALL_AFTER: std::time::Duration =
+        std::time::Duration::from_secs(180);
 
-static STARTUP_DOCTOR_SAW_EMPTY_REGISTRY: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+    static STARTUP_DOCTOR_SAW_EMPTY_REGISTRY: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
 
-pub(in crate::services::discord) fn note_startup_doctor_saw_empty_registry() {
-    STARTUP_DOCTOR_SAW_EMPTY_REGISTRY.store(true, Ordering::Release);
-}
+    pub(in crate::services::discord) fn note_startup_doctor_saw_empty_registry() {
+        STARTUP_DOCTOR_SAW_EMPTY_REGISTRY.store(true, Ordering::Release);
+    }
 
-pub(in crate::services::discord) fn startup_doctor_saw_empty_registry() -> bool {
-    STARTUP_DOCTOR_SAW_EMPTY_REGISTRY.load(Ordering::Acquire)
-}
-
-pub struct HealthRegistry {
-    providers: Arc<tokio::sync::Mutex<Vec<ProviderEntry>>>,
-    registrations: AtomicU64,
-    started_at: Instant,
-    pub(crate) bots: Arc<BotHandles>,
+    pub(in crate::services::discord) fn startup_doctor_saw_empty_registry() -> bool {
+        STARTUP_DOCTOR_SAW_EMPTY_REGISTRY.load(Ordering::Acquire)
+    }
 }
 
 fn agy_gateway_restarting(shared: &SharedData) -> bool {
@@ -169,7 +186,7 @@ impl HealthRegistry {
         }
     }
 
-    pub(crate) async fn restart_in_progress(&self) -> bool {
+    pub async fn restart_in_progress(&self) -> bool {
         self.providers
             .lock()
             .await
@@ -177,8 +194,8 @@ impl HealthRegistry {
             .any(|entry| agy_gateway_restarting(&entry.shared))
     }
 
-    #[cfg(test)]
-    pub(crate) async fn set_utility_bot_http_for_tests(
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn set_utility_bot_http_for_tests(
         &self,
         role: UtilityBotRole,
         http: Arc<serenity::Http>,
@@ -186,23 +203,23 @@ impl HealthRegistry {
         *self.bots.utility_bot(role).client() = UtilityBotClient::with_http(http);
     }
 
-    #[cfg(test)]
-    pub(crate) async fn set_utility_bot_user_id_for_tests(&self, role: UtilityBotRole, id: u64) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn set_utility_bot_user_id_for_tests(&self, role: UtilityBotRole, id: u64) {
         let client = self.bots.utility_bot(role).client().clone();
         client.user_id.set(id).unwrap();
     }
 
-    pub(crate) async fn register_standby(&self, name: String, shared: Arc<SharedData>) {
+    pub async fn register_standby(&self, name: String, shared: Arc<SharedData>) {
         self.register_with_role(name, shared, ProviderRuntimeRole::Standby)
             .await;
     }
 
-    pub(crate) async fn register_worker(&self, name: String, shared: Arc<SharedData>) {
+    pub async fn register_worker(&self, name: String, shared: Arc<SharedData>) {
         self.register_with_role(name, shared, ProviderRuntimeRole::Worker)
             .await;
     }
 
-    pub(crate) async fn all_providers_are_standby(&self) -> bool {
+    pub async fn all_providers_are_standby(&self) -> bool {
         let providers = self.providers.lock().await;
         !providers.is_empty()
             && providers
@@ -219,7 +236,7 @@ impl HealthRegistry {
             .collect()
     }
 
-    pub(crate) async fn register(&self, name: String, shared: Arc<SharedData>) {
+    pub async fn register(&self, name: String, shared: Arc<SharedData>) {
         self.register_with_role(name, shared, ProviderRuntimeRole::Gateway)
             .await;
     }
@@ -265,7 +282,7 @@ impl HealthRegistry {
         self.registrations.load(Ordering::Acquire)
     }
 
-    pub(crate) async fn shared_for_provider_on_channel(
+    pub async fn shared_for_provider_on_channel(
         &self,
         provider: &ProviderKind,
         channel_id: ChannelId,
@@ -276,7 +293,7 @@ impl HealthRegistry {
     }
 
     #[cfg(unix)]
-    pub(crate) async fn agy_recorded_input_readiness_by(
+    pub async fn agy_recorded_input_readiness_by(
         &self,
         channels: &[u64],
         deadline: tokio::time::Instant,
@@ -353,7 +370,7 @@ impl HealthRegistry {
         }
     }
 
-    pub(crate) async fn registered_token_hashes(&self, provider: &ProviderKind) -> Vec<String> {
+    pub async fn registered_token_hashes(&self, provider: &ProviderKind) -> Vec<String> {
         let mut hashes: Vec<String> = self
             .providers
             .lock()
@@ -375,7 +392,7 @@ impl HealthRegistry {
         self.utility_bot_user_id_resolution(role).await.user_id()
     }
 
-    pub(crate) async fn utility_bot_user_id_resolution(
+    pub async fn utility_bot_user_id_resolution(
         &self,
         role: UtilityBotRole,
     ) -> UtilityBotUserIdResolution {

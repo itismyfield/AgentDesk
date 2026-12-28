@@ -180,7 +180,7 @@ async fn actual_slash_clear_and_restarted_runtime_produce_fresh_launch_argv_pg()
     let shared = shared_for(&rig);
     let name = rig.channel.to_string();
     map_channel(&shared, channel, &name).await;
-    crate::services::discord::commands::slash_clear_for_test(
+    crate::services::discord::commands::cancel_backstop_tests::slash_clear_for_test(
         shared.clone(),
         ProviderKind::Claude,
         channel,

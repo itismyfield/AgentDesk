@@ -638,7 +638,7 @@ async fn project_card(pool: &sqlx::PgPool) -> serde_json::Value {
 fn project_first_input_survives_blocked_retry_cap_and_restart_pg() {
     use crate::services::claude::hosted_turn::retry_probe;
     use crate::services::discord::{
-        chat_cards::tests::with_desk,
+        chat_cards::fixtures::with_desk,
         queue_io::input_owner::{
             admission,
             drive::Drive,
@@ -808,7 +808,7 @@ fn project_first_input_survives_blocked_retry_cap_and_restart_pg() {
 #[cfg(unix)]
 #[test]
 fn project_running_question_closes_when_host_ends_pg() {
-    use crate::services::discord::chat_cards::tests::with_desk;
+    use crate::services::discord::chat_cards::fixtures::with_desk;
     use crate::services::session_host::HostKind;
     use axum::http::Method;
     let id = 86_030_036;

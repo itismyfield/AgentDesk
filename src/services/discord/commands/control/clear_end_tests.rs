@@ -24,7 +24,7 @@ const END_UNCONFIRMED: &str = "이전 세션 프로세스의 종료를 확인하
 async fn clear(shared: &Arc<SharedData>, provider: &ProviderKind, channel: ChannelId) -> String {
     let http = Arc::new(serenity::Http::new(""));
 
-    let clear = clear_channel_session_state(&http, shared, provider, channel, "/clear");
+    let clear = clear_channel_session_state((&http).into(), shared, provider, channel, "/clear");
     clear.await.expect("a clear always commits").reply()
 }
 
@@ -114,7 +114,8 @@ impl Managed {
 
 #[tokio::test]
 async fn provider_reset_archives_subagent_threads_only_when_the_session_is_replaced_pg() {
-    use super::{ManagedReset, reset_channel_provider_state};
+    use super::reset_channel_provider_state;
+    use crate::services::discord::admin_host_guard::ManagedReset;
     use crate::services::discord::test_fixtures::archive_tests::ArchiveMock;
     let (db, pool) = postgres().await;
     let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
@@ -130,7 +131,7 @@ async fn provider_reset_archives_subagent_threads_only_when_the_session_is_repla
     let archive = ArchiveMock::start(channel.get()).await;
     let http = &archive.discord.http;
     let preserved =
-        reset_channel_provider_state(http, &shared, &provider, channel, false, None).await;
+        reset_channel_provider_state(http.into(), &shared, &provider, channel, false, None).await;
     assert!(matches!(preserved, ManagedReset::Applied(_)));
     assert_eq!(
         stored_selectors(&pool, &managed.key).await.0.as_deref(),
@@ -138,7 +139,8 @@ async fn provider_reset_archives_subagent_threads_only_when_the_session_is_repla
     );
     archive.no_new_archive(0).await;
     sqlx::query("ALTER TABLE sessions ADD CONSTRAINT fixture_no_reset CHECK (claude_session_id IS NOT NULL) NOT VALID").execute(&pool).await.unwrap();
-    let failed = reset_channel_provider_state(http, &shared, &provider, channel, true, None).await;
+    let failed =
+        reset_channel_provider_state(http.into(), &shared, &provider, channel, true, None).await;
     assert!(matches!(failed, ManagedReset::Applied(_)));
     assert_eq!(
         stored_selectors(&pool, &managed.key).await.0.as_deref(),
@@ -149,12 +151,13 @@ async fn provider_reset_archives_subagent_threads_only_when_the_session_is_repla
         .execute(&pool)
         .await
         .unwrap();
-    let reset = reset_channel_provider_state(http, &shared, &provider, channel, true, None).await;
+    let reset =
+        reset_channel_provider_state(http.into(), &shared, &provider, channel, true, None).await;
     assert!(matches!(reset, ManagedReset::Applied(_)));
     assert_eq!(stored_selectors(&pool, &managed.key).await, (None, None));
     archive.archived_once().await;
     let repeated =
-        reset_channel_provider_state(http, &shared, &provider, channel, true, None).await;
+        reset_channel_provider_state(http.into(), &shared, &provider, channel, true, None).await;
     assert!(matches!(repeated, ManagedReset::Applied(_)));
     archive.no_new_archive(1).await;
     pool.close().await;
@@ -163,7 +166,8 @@ async fn provider_reset_archives_subagent_threads_only_when_the_session_is_repla
 
 #[tokio::test]
 async fn reset_preserves_session_link_without_confirmed_execution_end_pg() {
-    use super::{ManagedReset, reset_channel_provider_state};
+    use super::reset_channel_provider_state;
+    use crate::services::discord::admin_host_guard::ManagedReset;
 
     let (db, pool) = postgres().await;
     require_atomic_close(&pool).await;
@@ -212,7 +216,8 @@ async fn reset_preserves_session_link_without_confirmed_execution_end_pg() {
         };
 
         let reset =
-            reset_channel_provider_state(&http, &shared, &provider, channel, true, start).await;
+            reset_channel_provider_state((&http).into(), &shared, &provider, channel, true, start)
+                .await;
         let recorded = occupancy(&pool, &managed.key).await;
         let selectors = stored_selectors(&pool, &managed.key).await;
         assert!(matches!(reset, ManagedReset::Refused(_)), "{case}");
@@ -590,7 +595,8 @@ async fn a_clear_leaves_an_adopted_thread_this_process_has_not_restored_pg() {
         .unwrap();
     let http = Arc::new(serenity::Http::new(""));
     let cleared = {
-        let clear = clear_channel_session_state(&http, &shared, &provider, channel, "/clear");
+        let clear =
+            clear_channel_session_state((&http).into(), &shared, &provider, channel, "/clear");
         tokio::pin!(clear);
         let held = tokio::time::timeout(std::time::Duration::from_millis(1_200), &mut clear).await;
         sessions_lock.rollback().await.unwrap();
@@ -660,7 +666,8 @@ async fn assert_adopted_input_survives_pg_outage(parent: Option<u64>) {
         let _rest = discord.map(crate::services::discord::rest_for_test);
         let refusal = external_refusal(&shared, channel).await;
         let cleared =
-            clear_channel_session_state(&http, &shared, &provider, channel, "/clear").await;
+            clear_channel_session_state((&http).into(), &shared, &provider, channel, "/clear")
+                .await;
         assert_eq!(queue_len(&shared, channel).await, 1, "waiting input stays");
         assert!(refusal.is_some());
         assert!(cleared.is_err());

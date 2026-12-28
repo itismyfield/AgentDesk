@@ -17,6 +17,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::{Entry, Record};
+use crate::domain::tool_summary::code_mode::is_script_command;
 use crate::domain::tool_summary::{
     class, description_text, plain_tool_summary, safe_tool_summary, shell_comment_split,
     text as safe_text, tool_key,
@@ -309,15 +310,21 @@ impl Tool {
         safe_tool_summary(name, &self.summary_input(), self.cwd.as_deref())
     }
 
-    fn card(&self, cards: &mut ActivityTools) {
+    fn card(&self, cards: &mut ActivityTools, script: bool) {
+        let script = script && self.kind.as_deref() == Some("execute");
         let status = match self.status.as_deref() {
+            Some("completed") if script => '·',
             Some("completed") => '✓',
             Some("failed") => '✗',
             Some("cancelled" | "canceled") => '·',
             _ => '?',
         };
         cards.push(
-            self.card_name().unwrap_or_default(),
+            if script {
+                "exec"
+            } else {
+                self.card_name().unwrap_or_default()
+            },
             &self.summary_input(),
             self.cwd.as_deref(),
             status,
@@ -355,6 +362,7 @@ pub(super) enum Step {
 
 #[derive(Debug, Default)]
 pub struct TurnOutput {
+    pub screen_inputs: Vec<u64>,
     pub body: String,
     pub activity: Vec<(usize, Activity)>,
     pub tools: BTreeMap<String, Tool>,
@@ -616,7 +624,10 @@ impl TurnOutput {
                         return rendered;
                     }
                     let mut cards = ActivityTools::default();
-                    tool.card(&mut cards);
+                    tool.card(
+                        &mut cards,
+                        self.dialect == Dialect::Codex && is_script_command(id),
+                    );
                     while self.dialect == Dialect::Agy
                         && !cards.full()
                         && let Some(&(next, (offset, Activity::Tool(id)))) = activity.peek()
@@ -626,7 +637,7 @@ impl TurnOutput {
                             if pending(tool) || !join(ordinal, next) {
                                 break;
                             }
-                            tool.card(&mut cards);
+                            tool.card(&mut cards, false);
                             tool_end = Some(next);
                         }
                         activity.next();
@@ -732,7 +743,7 @@ impl TurnOutput {
                 if new_call && self.step == Step::Ready {
                     self.step = Step::Fresh;
                 }
-                let call = ToolCall::from_update(data);
+                let mut call = ToolCall::from_update(data);
                 if call.id.is_empty() {
                     return;
                 }
@@ -769,9 +780,15 @@ impl TurnOutput {
                     }
                 };
                 if self.dialect.streams() {
-                    let stream = ToolCall::from_update(data);
+                    let exit = &data["_meta"]["terminal_exit"];
+                    if self.dialect == Dialect::Codex
+                        && exit["terminal_id"] == call.id
+                        && exit["exit_code"].is_number()
+                    {
+                        call.raw_output = exit;
+                    }
                     tool.merge(call, data);
-                    tool.merge_stream(&stream, data);
+                    tool.merge_stream(&call, data);
                 } else {
                     tool.merge_agy(call.raw_input);
                     tool.merge(call, data);

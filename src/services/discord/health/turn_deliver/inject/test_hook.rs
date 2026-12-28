@@ -8,7 +8,7 @@ use super::super::{HumanInputRequest, StartAttempt};
 
 static GATEWAYLESS: Mutex<Option<HashMap<u64, Arc<Notify>>>> = Mutex::new(None);
 
-pub(crate) fn start_without_gateway(channel_id: u64) -> Arc<Notify> {
+pub fn start_without_gateway(channel_id: u64) -> Arc<Notify> {
     let mut starts = GATEWAYLESS.lock().unwrap_or_else(|e| e.into_inner());
     let starts = starts.get_or_insert_with(HashMap::new);
     starts.entry(channel_id).or_default().clone()
@@ -71,7 +71,7 @@ async fn admit(
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct StartSeen {
+pub struct StartSeen {
     pub episode: Option<String>,
     pub contract: Option<String>,
 }
@@ -100,13 +100,13 @@ async fn see_start(
     starts.push((request.channel_id.get(), seen, request.text.clone()));
 }
 
-pub(crate) fn starts_seen(channel_id: u64) -> Vec<StartSeen> {
+pub fn starts_seen(channel_id: u64) -> Vec<StartSeen> {
     let starts = STARTS_SEEN.lock().unwrap_or_else(|e| e.into_inner());
     let mine = starts.iter().filter(|(channel, ..)| *channel == channel_id);
     mine.map(|(_, seen, _)| seen.clone()).collect()
 }
 
-pub(crate) fn started_inputs(channel_id: u64) -> Vec<String> {
+pub fn started_inputs(channel_id: u64) -> Vec<String> {
     let starts = STARTS_SEEN.lock().unwrap_or_else(|e| e.into_inner());
     starts
         .iter()
@@ -115,7 +115,7 @@ pub(crate) fn started_inputs(channel_id: u64) -> Vec<String> {
         .collect()
 }
 
-pub(crate) fn clear(channel_id: u64) {
+pub fn clear(channel_id: u64) {
     let mut starts = GATEWAYLESS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(starts) = starts.as_mut() {
         starts.remove(&channel_id);

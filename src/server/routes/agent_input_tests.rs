@@ -547,7 +547,7 @@ if tool == "get_window_state":
         rows = result.get("structuredContent", result)["elements"]
         rows[:] = [row for row in rows if (row.get("depth") or 0) <= args.get("max_depth", 25)]
         if rows and rows[0]["role"] == "AXWindow":
-            if tree.with_suffix(".sharing").exists():
+            if tree.with_suffix(".sharing").exists() and not result.pop("sharing_pending", False):
                 rows.append(dict(role="AXMenuButton", depth=1, parent_index=0, element_index=len(rows)))
             else:
                 for sub in ("AXCloseButton", "AXMinimizeButton", "AXFullScreenButton"):
@@ -880,7 +880,12 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         let mut rows = (0..31)
             .map(|index| json!({"role":"AXButton","element_index":index,"depth":1}))
             .collect::<Vec<_>>();
+        rows[0] = json!({"role":"AXWindow","element_index":0,"depth":0});
+        rows[29] = json!({"role":"AXGroup","element_index":29,"depth":1,"parent_index":0});
+        rows[30] = json!({"role":"AXMenuButton","element_index":30,"depth":2,"parent_index":29});
         let toolbar = tree(json!(rows));
+        let mut document = toolbar.clone();
+        document["sharing_pending"] = json!(true);
         rows.extend([
             json!({"role":"AXWebArea","element_index":31,"depth":1}),
             json!({"role":"AXGroup","element_index":32,"parent_index":31,"depth":2}),
@@ -889,8 +894,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         ]);
         let page = tree(json!(rows));
         let mut first = page.clone();
-        first["structuredContent"]["elements"][0] =
-            json!({"role":"AXWindow","element_index":0,"depth":0});
+        first["sharing_pending"] = json!(true);
         let deep = |depth: usize, role: &str| {
             let mut list = rows[..32].to_vec();
             for d in 2..=depth {
@@ -917,7 +921,6 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         denied["isError"] = json!(true);
         #[derive(Debug, PartialEq)]
         enum Window {
-            FirstShare,
             Browser,
             Native,
             Hidden,
@@ -927,7 +930,12 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         use Window::*;
         let mut mismatches = Vec::new();
         for (case, (kind, before, after, attach)) in [
-            (FirstShare, &first, &first, true),
+            (Browser, &first, &page, true),
+            (Native, &document, &toolbar, true),
+            (Native, &toolbar, &tree(json!(&rows[..29])), false),
+            (Native, &document, &tree(json!(&rows[..29])), false),
+            (Native, &document, &tree(json!(&rows[..30])), false),
+            (Browser, &first, &secure, false),
             (Browser, &text, &text, true),
             (Browser, &secret, &secret, false),
             (Browser, &limit, &limit, false),
@@ -988,7 +996,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             };
             let mut request = json!({"agent_id":"handoff-agent","provider":"claude","pid":41,"window_id":93,
                 "task":"버튼을 눌러 주세요","no_thumbnail":hide,"resume_prompt":"private instructions"});
-            if attach && kind != FirstShare {
+            if attach && before.get("sharing_pending").is_none() {
                 assert_eq!(post(request.clone()).await.status(), StatusCode::CREATED);
                 assert!(bot.every_write().is_empty());
             }
