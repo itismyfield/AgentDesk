@@ -2,9 +2,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::RandomState;
 use std::sync::Arc;
 
-use super::exclusion_reason::{ExclusionReason, IMAGE_ATTEMPTED, TOOL_CALL_CARD};
+use super::exclusion_reason::{ExclusionReason, IMAGE_ATTEMPTED, TOOL_CALL_CARD, TURN_SUMMARY_REPLACED};
 use super::{LedgerState, NativeExclusions, PieceOutcome};
-use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKeyRef, UnitKind};
+use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKeyRef, UnitKind, TURN_SUMMARY_SUFFIX};
 use crate::services::tui_o::size_estimate::map_bytes;
 
 type Prefix = (u64, ShadowProvider, UnitKind);
@@ -280,9 +280,13 @@ impl LedgerState {
             .collect()
     }
 
-    pub fn disposed_unit_hashes(&self) -> BTreeSet<u64> {
+    pub fn summary_disposed_unit_hashes(&self) -> BTreeSet<u64> {
         self.excluded
             .keys()
+            .filter(|key| {
+                !(key.kind == UnitKind::Tool && key.native_key.ends_with(TURN_SUMMARY_SUFFIX)
+                    && self.excluded.native_reason(*key) == Some(TURN_SUMMARY_REPLACED))
+            })
             .chain(
                 self.latest_pieces()
                     .map(|piece| UnitKeyRef::from(&piece.unit_key)),

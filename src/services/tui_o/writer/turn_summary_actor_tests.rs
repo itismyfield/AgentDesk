@@ -107,6 +107,118 @@ async fn after_boot_a_turn_left_open_in_another_transcript_keeps_the_first_turns
     assert!(ledger.latest_piece(&summary("stale-body"), 0).is_none());
 }
 
+#[tokio::test(start_paused = true)]
+async fn an_answer_after_a_mid_turn_exit_counts_time_from_its_own_input() {
+    let _live = live_config_guard();
+    let cases = [
+        ("live", true, true, true, true, 0, 10),
+        ("before-restart", true, true, true, true, 1, 10),
+        ("during-restart", true, true, true, true, 2, 10),
+        ("same-execution-new-binding", false, true, true, true, 0, 50),
+        ("unproven-next-input", true, true, true, false, 0, 50),
+        ("unproven-first-input", true, true, false, true, 0, 50),
+        ("no-first-body", true, false, true, true, 0, 10),
+        ("previously-settled-footer", true, true, true, true, 3, 50),
+    ];
+    for (index, (case, changed, first_body, known_first, known_next, restart, elapsed)) in cases.into_iter().enumerate() {
+        let channel = 8_801_200 + index as u64;
+        let (harness, path, source) = switched_over_on(channel, &[]);
+        let _root = install_writer_config(&harness);
+        let bindings = Arc::new(FakeBindings::new());
+        let mut a = bound(1, None, BindingTarget::Source(source.clone()), BindingCause::Startup, None);
+        a.channel_id = channel;
+        a.execution_nonce = "a".repeat(32);
+        a.committed_at = "2026-11-01T15:54:59Z".parse().unwrap();
+        let mut b = bound(2, Some(&source), BindingTarget::Source(source.clone()), BindingCause::Resume, None);
+        b.channel_id = channel;
+        b.execution_nonce = if changed { "b".repeat(32) } else { a.execution_nonce.clone() };
+        b.committed_at = "2026-11-01T15:55:39Z".parse().unwrap();
+        bindings.commit(a);
+        harness.gate.acquired();
+        let spawn = || spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+        let prompt = |id: &str, at: &str, known: bool| {
+            let mut value = serde_json::json!({"type":"user","uuid":id,"timestamp":at,
+                "message":{"content":format!("[User: fixture (ID: 1)]\n{id}")}});
+            if known {
+                value["sessionId"] = source.session_id.clone().into();
+            }
+            native(value)
+        };
+        let (mut stop, mut task) = spawn();
+        append(&path, &prompt("first", "2026-11-01T15:55:00Z", known_first));
+        let initial = usize::from(first_body);
+        if first_body {
+            append(&path, &native(serde_json::json!({
+                "type":"assistant","timestamp":"2026-11-01T15:55:03Z","apiBlockIndex":0,
+                "sessionId":source.session_id,"effort":"high",
+                "message":{"id":"old","model":"prior-model",
+                    "usage":{"input_tokens":100000},
+                    "content":[{"type":"text","text":"interrupted answer"}]}
+            })));
+            wait_posts(&harness, &task, initial).await;
+        } else {
+            polls(3).await;
+        }
+        if restart == 1 {
+            halt(stop, task).await;
+            bindings.commit(b.clone());
+            (stop, task) = spawn();
+        } else if restart != 3 {
+            bindings.commit(b.clone());
+        }
+        append(&path, &prompt("next", "2026-11-01T15:55:40Z", known_next));
+        append(&path, &native(serde_json::json!({
+            "type":"assistant","timestamp":"2026-11-01T15:55:50Z","apiBlockIndex":0,
+            "sessionId":source.session_id,
+            "message":{"id":"own","content":[{"type":"text","text":"next answer"}]}
+        })));
+        wait_posts(&harness, &task, initial + 1).await;
+        if restart == 2 {
+            halt(stop, task).await;
+            (stop, task) = spawn();
+        }
+        append(&path, &native(serde_json::json!({
+            "type":"system","subtype":"stop_hook_summary","timestamp":"2026-11-01T15:55:50Z"
+        })));
+        wait_posts(&harness, &task, initial + 2).await;
+        halt(stop, task).await;
+        let posts = harness.port.posts();
+        if first_body {
+            assert_eq!(posts[0], "interrupted answer", "{case}");
+        }
+        assert_eq!(posts[initial], "next answer", "{case}");
+        let footer = &posts[initial + 1];
+        assert!(footer.starts_with(&format!("-# ⏱️ {elapsed}초 (00:55)")), "{case}: {footer}");
+        let key = |id| UnitKey {
+            channel_id: channel,
+            provider: ShadowProvider::Claude,
+            kind: UnitKind::Tool,
+            native_key: format!("{id}:0#turn_end"),
+        };
+        let own = elapsed == 10;
+        if own {
+            assert!(!footer.contains("prior-model") && !footer.contains("high") && !footer.contains("📦"), "{case}: {footer}");
+        }
+        {
+            let store = harness.channel();
+            let ledger = store.ledger();
+            assert!(ledger.latest_piece(&key(if own { "old" } else { "own" }), 0).is_none(), "{case}");
+            assert_eq!(ledger.excluded(&key("old")), (own && first_body).then_some("turn_summary_replaced"), "{case}");
+            let (_, piece) = ledger.latest_piece(&key(if own { "own" } else { "old" }), 0).unwrap();
+            assert!(matches!(piece.outcome, Some(PieceOutcome::Posted(_))), "{case}");
+        }
+        if restart == 3 {
+            bindings.commit(b);
+        }
+        let (stop, task) = spawn();
+        polls(6).await;
+        halt(stop, task).await;
+        assert_eq!(harness.port.posts(), posts, "{case}");
+        let store = harness.channel();
+        assert_eq!(store.ledger().excluded(&key("old")), (own && first_body).then_some("turn_summary_replaced"), "{case}");
+    }
+}
+
 enum BacklogCase {
     FirstBoot,
     SecondBoot,

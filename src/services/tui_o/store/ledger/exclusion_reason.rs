@@ -7,6 +7,7 @@ pub(crate) const THINKING_OFF: &str = "thinking_off";
 pub(crate) const STALE_BACKLOG: &str = "stale_backlog";
 pub(crate) const OUTPUT_EXPIRED: &str = "output_expired";
 pub(crate) const IMAGE_ATTEMPTED: &str = "image_attempted";
+pub(crate) const TURN_SUMMARY_REPLACED: &str = "turn_summary_replaced";
 
 pub const TOOL_RESULT_INTERNAL: &str = "tool_result_internal";
 
@@ -23,6 +24,7 @@ static SHARED_REASONS: &[&str] = &[
     STALE_BACKLOG,
     OUTPUT_EXPIRED,
     IMAGE_ATTEMPTED,
+    TURN_SUMMARY_REPLACED,
     TOOL_RESULT_INTERNAL,
     INPUT_NOTICE_CLEAR,
     INPUT_NOTICE_LEGACY_IMPORTED,
