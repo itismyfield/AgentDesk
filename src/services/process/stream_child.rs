@@ -19,8 +19,6 @@ pub struct StreamChild {
 impl StreamChild {
     pub fn new(child: &Child) -> Self {
         let pid = child.id();
-        #[cfg(all(any(test, feature = "test-support"), unix))]
-        stream_queue::test_delay::register_pid(pid);
         Self {
             #[cfg(unix)]
             group: UnreapedChild::new(pid, false),
@@ -58,10 +56,6 @@ impl StreamChild {
                 258 => return Ok(()),
                 _ => return Err(io::Error::last_os_error()),
             }
-        }
-        #[cfg(all(any(test, feature = "test-support"), unix))]
-        if self.status.is_some() {
-            stream_queue::test_delay::after_exit();
         }
         Ok(())
     }
@@ -105,6 +99,3 @@ pub fn spawn_reader<T: Send + 'static>(
     });
     rx
 }
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub mod test_fixture;
