@@ -15,7 +15,6 @@ use crate::services::{
         readiness::{self, ProviderObservation},
         session_routing,
     },
-    discord::runtime_bootstrap::gateway_lease::{GatewayReleaseError, request_gateway_release},
     session_forwarding::{
         self, ForwardCallerContext,
         probe::{self, ProbeError, ReadinessRequest},
@@ -173,29 +172,6 @@ mod idle_kill_config_tests {
             .trusted_forward_origin = Some("https://recovered.example:8791".into());
         assert!(configured_forward_owner_ids(&cluster).contains(&"missing"));
     }
-}
-
-#[derive(Debug, Deserialize)]
-pub struct GatewayReleaseRequest {
-    pub provider: String,
-}
-
-pub async fn release_gateway(
-    Json(body): Json<GatewayReleaseRequest>,
-) -> AppResult<Json<serde_json::Value>> {
-    let provider = crate::services::provider::ProviderKind::from_str(&body.provider)
-        .ok_or_else(|| AppError::bad_request("unknown provider"))?;
-    request_gateway_release(&provider)
-        .await
-        .map_err(|error| match error {
-            GatewayReleaseError::Refused(reason) => AppError::conflict(reason),
-            GatewayReleaseError::UnlockFailed(reason) => AppError::internal(format!(
-                "gateway fenced, but the advisory unlock failed: {reason}"
-            )),
-        })?;
-    Ok(Json(
-        json!({"released": true, "provider": provider.as_str()}),
-    ))
 }
 
 fn answer<T: Serialize>(result: Result<T, ProbeError>) -> Response {

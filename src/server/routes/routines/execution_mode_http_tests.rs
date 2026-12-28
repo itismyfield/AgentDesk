@@ -1383,11 +1383,6 @@ async fn retired_command_row_remains_readable_without_poisoning_quickjs_pg() {
         json!({"kind": "quickjs", "script_ref": "daily.js"})
     );
 
-    let (status, _, metrics) =
-        conditional_request(&app, "GET", "/api/routines/metrics", peer, "").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(metrics["metrics"]["routines_paused"], 1);
-    assert_eq!(metrics["filters"], json!({"agent_id":null,"since":null}));
     let (status, _, resumed) = conditional_request(
         &app,
         "POST",

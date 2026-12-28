@@ -133,6 +133,8 @@ async fn retired_server_campaign_routes_are_not_found_including_with_spa_install
             (Method::GET, "/api/server-campaigns/example/events"),
             (Method::GET, "/api/server-campaigns/pipeline/templates"),
             (Method::GET, "/api/human-waits"),
+            (Method::GET, "/api/routines/metrics"),
+            (Method::POST, "/api/cluster/gateway/release"),
         ] {
             let mut req = request(method, path, "127.0.0.1:50000");
             req.headers_mut().insert(

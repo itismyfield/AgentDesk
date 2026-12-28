@@ -1,0 +1,198 @@
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+#[derive(clap::Args)]
+#[command(group(clap::ArgGroup::new("window").required(true).args(["title", "window_id", "dir"])))]
+pub(crate) struct Args {
+    #[arg(long, visible_alias = "agent-id", help = "Agent to resume")]
+    agent: String,
+    #[arg(
+        long,
+        requires = "task",
+        visible_alias = "channel-id",
+        help = "Post the card here. Omit for a link only"
+    )]
+    channel: Option<String>,
+    #[arg(long, help = "Public task, one or two lines")]
+    task: Option<String>,
+    #[arg(long, help = "Unique part of the window title")]
+    title: Option<String>,
+    #[arg(long, help = "Exact window number")]
+    window_id: Option<u64>,
+    #[arg(long, requires = "command", help = "Start Terminal in this directory")]
+    dir: Option<PathBuf>,
+    #[arg(
+        long,
+        requires = "dir",
+        help = "Shell command for the new Terminal window"
+    )]
+    command: Option<String>,
+    #[arg(
+        long,
+        help = "Hide the preview for login, codes, payments or private data"
+    )]
+    no_thumbnail: bool,
+    #[arg(long, default_value = "요청한 작업을 이어서 진행해 주세요.")]
+    resume_prompt: String,
+}
+
+fn windows(filter: Value) -> Result<Value, String> {
+    use crate::services::platform::binary_resolver::desktop_driver_path;
+    use crate::services::process::{configure_child_process_group, wait_with_output_timeout};
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut cmd = Command::new(desktop_driver_path().ok_or("cua-driver unavailable")?);
+    cmd.args(["call", "list_windows"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    configure_child_process_group(&mut cmd);
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    if let Some(mut input) = child.stdin.take() {
+        let _ = input.write_all(filter.to_string().as_bytes());
+    }
+    let out = wait_with_output_timeout(child, Duration::from_secs(4), "list_windows")?;
+    let mut reply: Value =
+        serde_json::from_slice(&out.stdout).map_err(|_| "invalid list_windows reply")?;
+    if !out.status.success() || reply["isError"] == true {
+        return Err("list_windows failed".into());
+    }
+    if let Some(body) = reply.get_mut("structuredContent") {
+        return Ok(body.take());
+    }
+    Ok(reply)
+}
+
+#[cfg(target_os = "macos")]
+fn terminal(dir: &std::path::Path, command: &str) -> Result<(tempfile::TempDir, String), String> {
+    use crate::services::process::shell_escape;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    let open = || -> std::io::Result<_> {
+        let dir = dir.canonicalize()?;
+        let dir = dir
+            .to_str()
+            .filter(|_| dir.is_dir())
+            .ok_or(std::io::ErrorKind::InvalidInput)?;
+        let temp = tempfile::tempdir()?;
+        let tag = uuid::Uuid::new_v4().simple().to_string();
+        let script = temp.path().join("handoff.command");
+        let source = format!(
+            r#"#!/bin/zsh -f
+cd -- {} || exit 1
+printf '\033]0;{}\007'
+while [[ -f "$0" && ! -f "$0.go" ]]; do sleep 0.1; done
+[[ -f "$0.go" ]] || exit 1
+/bin/mv "$0.go" "$0.started" || exit 1
+{}
+"#,
+            shell_escape(dir),
+            tag,
+            command
+        );
+        fs::write(&script, source)?;
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700))?;
+        let status = std::process::Command::new("/usr/bin/open")
+            .args(["-g", "-a", "Terminal"])
+            .arg(script)
+            .status()?;
+        if !status.success() {
+            return Err(std::io::Error::other("Terminal did not open"));
+        }
+        Ok((temp, tag))
+    };
+    open().map_err(|e| e.to_string())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn terminal(_: &std::path::Path, _: &str) -> Result<(tempfile::TempDir, String), String> {
+    Err("Terminal requires macOS".into())
+}
+
+fn select(
+    title: Option<&str>,
+    window_id: Option<u64>,
+    launch: Option<(&std::path::Path, &str)>,
+) -> Result<(i32, u64), String> {
+    let launched = launch
+        .map(|(dir, command)| terminal(dir, command))
+        .transpose()?;
+    let title = launched.as_ref().map(|(_, tag)| tag.as_str()).or(title);
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        let reply = windows(if launched.is_some() {
+            json!({"app":"com.apple.Terminal"})
+        } else {
+            json!({})
+        })?;
+        let rows = reply
+            .get("windows")
+            .unwrap_or(&reply)
+            .as_array()
+            .ok_or("missing windows")?;
+        let mut found = rows.iter().filter_map(|row| {
+            let id = row["window_id"].as_u64()?;
+            let pid = i32::try_from(row["pid"].as_i64()?).ok()?;
+            if pid <= 0
+                || id == 0
+                || matches!(
+                    row["kind"].as_str(),
+                    Some("window_sharing_indicator" | "passive_popup")
+                )
+            {
+                return None;
+            }
+            (window_id == Some(id)
+                || title.is_some_and(|text| {
+                    !text.trim().is_empty()
+                        && row["title"].as_str().is_some_and(|t| t.contains(text))
+                }))
+            .then_some((pid, id))
+        });
+        if let Some(window) = found.next() {
+            if found.next().is_some() {
+                return Err("여러 창이 일치합니다. --window-id로 하나를 지정하세요.".into());
+            }
+            if let Some((temp, _)) = &launched {
+                std::fs::write(temp.path().join("handoff.command.go"), [])
+                    .map_err(|e| e.to_string())?;
+                while !temp.path().join("handoff.command.started").exists() {
+                    if Instant::now() >= until {
+                        return Err("Terminal did not start the command".into());
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+            return Ok(window);
+        }
+        if launched.is_none() || Instant::now() >= until {
+            return Err("일치하는 창이 없습니다.".into());
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+}
+
+pub(super) fn run(args: Args) -> Result<(), String> {
+    if args.channel.is_some() && args.task.as_ref().is_none_or(|s| s.trim().is_empty()) {
+        return Err("--channel requires --task".into());
+    }
+    let (pid, window) = select(
+        args.title.as_deref(),
+        args.window_id,
+        args.dir.as_deref().zip(args.command.as_deref()),
+    )?;
+    let body = json!({"agent_id":args.agent,"channel_id":args.channel,"task":args.task,
+        "pid":pid,"window_id":window,"no_thumbnail":args.no_thumbnail,"resume_prompt":args.resume_prompt});
+    let (status, reply) =
+        super::client::post_json_local_at(&super::client::api_base(), "/api/handoffs", &body)
+            .map_err(|_| "로컬 서버의 응답을 받지 못했어요. 채널을 확인해 주세요.")?;
+    if status != 201 {
+        return Err(reply["message"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| super::utils::reply_error(&reply, "screen-handoff", status)));
+    }
+    super::client::print_json(&reply);
+    Ok(())
+}
