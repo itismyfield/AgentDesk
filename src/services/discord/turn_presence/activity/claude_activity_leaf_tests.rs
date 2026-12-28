@@ -372,7 +372,7 @@ async fn operator_release_retires_only_the_observed_open_transcript() {
 }
 #[tokio::test]
 async fn stale_six_hundred_second_presence_consumes_tools_and_closes_without_frame_changes() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let _config =
         crate::config::TestEnvVarGuard::remove_after_shared_test_env_lock("AGENTDESK_CONFIG");
     let r = Rig::new();

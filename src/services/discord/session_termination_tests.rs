@@ -613,7 +613,7 @@ mod external_adoption {
 
     impl Fixture {
         async fn new() -> Self {
-            let _root = crate::config::TestRuntimeRootGuard::new();
+            let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
             let root = crate::config::runtime_root().unwrap();
             let events = root.join("binding-log");
             std::fs::create_dir_all(&events).unwrap();

@@ -16,7 +16,6 @@ impl AdmissionTicket {
         &self.0
     }
 
-    #[cfg(unix)]
     pub(super) async fn retry_original(
         self,
         mailbox: &ChannelMailboxHandle,

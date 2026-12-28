@@ -106,7 +106,7 @@ impl Drop for ClearRig {
 
 #[test]
 fn authenticated_pending_after_restart_needs_no_volatile_binding_and_sends_once() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let r = ClearRig::new();
     let native = uuid::Uuid::new_v4().to_string();
     r.pending(&native, r.channel, &r.path(&native));
@@ -129,7 +129,7 @@ fn authenticated_pending_after_restart_needs_no_volatile_binding_and_sends_once(
 
 #[test]
 fn a_restored_clear_cannot_use_a_transcript_end_without_the_clear_offset() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let r = ClearRig::new();
     let native = uuid::Uuid::new_v4().to_string();
     let path = r.path(&native);
@@ -191,7 +191,7 @@ fn restored_clear(init: bool) -> (ClearRig, PathBuf, impl Fn()) {
 
 #[test]
 fn a_restored_clear_admits_the_input_after_its_sent_turn_ends() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     for (init, sent) in [(true, true), (true, false), (false, false)] {
         let (r, path, turn) = restored_clear(init);
         if sent {

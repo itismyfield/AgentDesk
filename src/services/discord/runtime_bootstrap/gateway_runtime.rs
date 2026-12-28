@@ -262,7 +262,7 @@ impl CommandBot {
 
     async fn owns(&self, data: &Data, channel: ChannelId, name: &str) -> Result<bool, ()> {
         let gateway = self.gateway(data).await?;
-        if name == "allowall" && self.cluster.is_clustered() {
+        if matches!(name, "allowall" | "node") && self.cluster.is_clustered() {
             return Ok(gateway.ok_or(())? == self.cluster.instance_id());
         }
         let (shared, provider) = (&data.shared, &data.provider);
@@ -270,10 +270,15 @@ impl CommandBot {
         let policy = inherited_settings_parent(channel).map_or(channel, |(parent, _)| parent);
         let home = cutover::with_boot_channels(|boot| Some(boot?.configured_home(policy.get())?.1));
         let chosen = commands::channel_node_override(pool, provider, channel);
-        let nodes = match host_defer_gate::host_decision_of(shared, provider, channel.get()).await {
-            HostDecision::Hosted { execution_node, .. } => [Some(execution_node), None, home],
-            HostDecision::Unconfigured => [None, chosen.await.map_err(|_| ())?, home],
-            HostDecision::Hold(_) => return Err(()),
+        let host = host_defer_gate::host_decision_of(shared, provider, channel.get());
+        let nodes = async {
+            Ok(match host.await {
+                HostDecision::Hosted { execution_node, .. } => [Some(execution_node), None, home],
+                HostDecision::Unconfigured => {
+                    [None, chosen.await.map_err(|e| e.to_string())?, home]
+                }
+                HostDecision::Hold(reason) => return Err(reason.to_string()),
+            })
         };
         let target =
             command_target(pool, provider.as_str(), gateway, [channel, policy], nodes).await;

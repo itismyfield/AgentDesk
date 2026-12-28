@@ -202,7 +202,7 @@ mod host_guard_tests {
     #[tokio::test]
     async fn passthrough_is_refused_before_probing_a_kept_session_pg() {
         use poise::serenity_prelude::ChannelId;
-        let _root = crate::config::TestRuntimeRootGuard::new();
+        let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
         let local =
             crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
         let _hosts = crate::config::session_hosts::force_for_test(Some(&local), &[]);

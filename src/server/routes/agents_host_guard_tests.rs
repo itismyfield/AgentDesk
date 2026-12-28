@@ -44,7 +44,7 @@ async fn row_status(pool: &sqlx::PgPool, id: i64) -> String {
 #[tokio::test]
 async fn auth_login_routes_refuse_a_target_another_host_claims() {
     use super::super::provider_auth_profiles::{LoginStartBody, login_start, remove_profile};
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let scratch_home = tempfile::tempdir().expect("scratch home");
     let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
     let _home = set("HOME", scratch_home.path());

@@ -15,7 +15,7 @@ impl Rig {
         Self::of("codex")
     }
     fn of(provider: &str) -> Self {
-        let root = crate::config::TestRuntimeRootGuard::new();
+        let root = crate::config::TestRuntimeRootGuard::with_env_lock();
         let temp = crate::config::test_env::kept_test_tmpdir("hosted-runtime-marker");
         let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
         let temp_guard = set("TMPDIR", &temp);

@@ -1903,7 +1903,7 @@ async fn remote_channel_settings_route_keeps_thread_and_owner_boundaries() {
     };
     use axum::http::StatusCode;
 
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
     let _config = set("AGENTDESK_CONFIG", &root.path().join("fixture.yaml"));
     let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();

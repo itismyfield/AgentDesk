@@ -32,6 +32,7 @@ pub(super) struct NodeChoice {
     pub(super) status: String,
     pub(super) session_api_routable: bool,
     pub(super) labels: Vec<String>,
+    pub(super) direct: bool,
 }
 
 pub(super) fn intake_routing_unavailable_message(
@@ -68,6 +69,7 @@ pub(super) struct Blocked {
     pub(super) reason: &'static str,
 }
 
+pub(super) const STREAM_REQUIRED: &str = "Windows에서는 화면 모드를 실행할 수 없어요. /tuimode에서 공식 통신 방식을 선택한 뒤 다시 시도해 주세요.";
 pub(super) const UNCLEAR: &str = "현재 컴퓨터에서 대화를 안전하게 종료할 수 있는지 확인하지 못했어요. 연결과 대기 중인 글을 확인한 뒤 다시 시도해 주세요.";
 
 pub(super) fn home_write_note(outcome: &WriteOutcome) -> &'static str {
@@ -89,6 +91,7 @@ pub(super) fn node_choice_from_json(node: &serde_json::Value) -> Option<NodeChoi
         hostname: node["hostname"].as_str().map(str::to_owned),
         status: node["status"].as_str().unwrap_or("unknown").to_owned(),
         session_api_routable: node["session_api_routable"].as_bool() == Some(true),
+        direct: crate::services::cluster::intake_worker_capabilities::direct_relay(node),
         labels: node["labels"]
             .as_array()
             .into_iter()
@@ -134,13 +137,17 @@ pub(super) fn node_selection_rejection(
     provider: &ProviderKind,
     channel: u64,
 ) -> Option<&'static str> {
-    use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
+    use crate::services::session_host::thread_host::{PolicyHost, configured_policy};
     use crate::services::tui_o::cutover::intake_route::configured_home;
     if node.status != "online" || !node.session_api_routable {
         return Some("선택한 노드가 꺼져 있거나 세션 API 접속점이 없습니다.");
     }
     let home = configured_home(provider.as_str(), channel);
-    if match parent_policy(channel) {
+    if node.direct {
+        return (!crate::services::session_host::surface_policy::uses_relay(provider, channel))
+            .then_some(STREAM_REQUIRED);
+    }
+    if match configured_policy(channel) {
         PolicyHost::Hosted {
             endpoint,
             via_parent,
@@ -150,7 +157,9 @@ pub(super) fn node_selection_rejection(
                     && (home.is_none() || endpoint.on_node(&node.instance_id).is_none())
         }
         PolicyHost::Unknown(_) => true,
-        PolicyHost::Unconfigured => home.is_some_and(|(_, h, _)| h != node.instance_id),
+        PolicyHost::Unconfigured => {
+            home.is_some() && default_home(channel).as_ref() != Some(&node.instance_id)
+        }
     } {
         return Some(
             "선택한 컴퓨터에 이 채널과 같은 종류의 세션 호스트가 하나로 지정돼 있지 않아요. 다른 컴퓨터를 선택해 주세요.",

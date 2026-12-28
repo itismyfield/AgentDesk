@@ -278,7 +278,7 @@ fn terminal_child(
     crate::config::TestRuntimeRootGuard,
 )> {
     let (rig, _) = rig_child(name)?;
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let [hc, rex] = [HostKind::HerdrCore, HostKind::Rex].map(FakeCore::start);
     let relate = move || {
         if let Some(parent) = parent {
@@ -1467,7 +1467,7 @@ fn restart_seed_reaches_the_hosted_launch_through_the_headless_start_pg() {
     ) else {
         return;
     };
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     runtime.block_on(async {
         let node = Node::bind(&rig, hosted::HostedState::Bound, None).await;
         seed_selector(&node).await;
@@ -2845,7 +2845,7 @@ fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
     ) else {
         return;
     };
-    let guard = crate::config::TestRuntimeRootGuard::new();
+    let guard = crate::config::TestRuntimeRootGuard::with_env_lock();
     let root = guard.path().canonicalize().unwrap();
     let parent = (case == "thread").then_some(CHANNEL + 100);
     let _relation = parent.map(|parent| {

@@ -1,42 +1,5 @@
 use super::*;
 
-struct ScopedRuntimeRoot {
-    _lock: std::sync::MutexGuard<'static, ()>,
-    _temp: tempfile::TempDir,
-    prev: Option<std::ffi::OsString>,
-}
-
-impl Drop for ScopedRuntimeRoot {
-    fn drop(&mut self) {
-        unsafe {
-            match self.prev.take() {
-                Some(value) => std::env::set_var("AGENTDESK_ROOT_DIR", value),
-                None => std::env::remove_var("AGENTDESK_ROOT_DIR"),
-            }
-        }
-    }
-}
-
-#[must_use]
-fn scoped_runtime_root() -> ScopedRuntimeRoot {
-    let lock = crate::config::shared_test_env_lock()
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    let prev = std::env::var_os("AGENTDESK_ROOT_DIR");
-    let temp = tempfile::tempdir().expect("create temp runtime dir for feedback test");
-    unsafe {
-        std::env::set_var(
-            "AGENTDESK_ROOT_DIR",
-            temp.path().to_str().expect("temp path must be valid utf-8"),
-        );
-    }
-    ScopedRuntimeRoot {
-        _lock: lock,
-        _temp: temp,
-        prev,
-    }
-}
-
 fn queue_exit_intervention(message_id: MessageId) -> Intervention {
     use crate::services::turn_orchestrator::test_support::queue_input;
     queue_input(
@@ -50,7 +13,7 @@ fn queue_exit_intervention(message_id: MessageId) -> Intervention {
 
 #[tokio::test]
 async fn apply_queue_exit_feedback_adds_feedback_reaction_through_reconciler() {
-    let _root = scoped_runtime_root();
+    let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = make_shared_data_for_tests();
     let _ = shared
         .http

@@ -400,6 +400,214 @@ mod movement_tests {
         .unwrap();
     }
 
+    #[test]
+    fn windows_node_picker_requires_stream_before_leaving_a_screen_host() {
+        use crate::services::session_host::thread_host::{Mode, begin_move, end_switch};
+        let channel = 723409;
+        let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(channel, NODE)]);
+        let node = node_choice_from_json(&json!({
+            "instance_id": B, "status": "online", "session_api_routable": true,
+            "capabilities": {"execution_readiness": {"os": "windows"},
+                             "intake_worker": {"features": ["direct_relay_v1"]}}
+        }))
+        .unwrap();
+        let rejection = || node_selection_rejection(&node, &Codex, channel);
+        assert!(rejection().unwrap().contains("/tuimode"));
+        begin_move(channel, HerdrCore, None, Some(Mode::Stream));
+        end_switch(channel, true);
+        assert_eq!(rejection(), None);
+    }
+
+    #[tokio::test]
+    async fn windows_node_picker_moves_and_resets_an_idle_agy_family_pg() {
+        let _runtime = RuntimeRoot::new();
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let provider = ProviderKind::Antigravity;
+        let (parent, child) = (723410_u64, 723411_u64);
+        let core = FakeCore::start(HerdrCore);
+        let mut config: crate::config::Config = serde_json::from_value(json!({
+            "server": {},
+            "cluster":{"enabled":true,"instance_id":NODE,"gateway_preferred_instance_id":NODE},
+            "agents":[{"id":"one","name":"One","channels":{"antigravity":parent.to_string()}}],
+            "agy_acp":{"enabled":true},
+            "session_hosts":{"herdr_core":{
+                "default_endpoint":"core",
+                "endpoints":{"core":{"execution_node":NODE,"socket_path":core.socket()}}
+            }},
+            "tui_o":{"writer":{"channels":[parent]}}
+        }))
+        .unwrap();
+        config.data.dir = _runtime.root.path().join("data");
+        let (http, shared, _root) = runtime(&pool, &provider);
+        let mut owner = test_support::owner(&parent.to_string());
+        owner.provider = provider.as_str().into();
+        owner.runtime_root = crate::config::runtime_root().unwrap().display().to_string();
+        let bound = || {
+            let nonce = Uuid::new_v4().to_string();
+            let mut record = test_support::record(&owner, &nonce, HostedState::Bound);
+            record.expected.as_mut().unwrap().binding_provider = owner.provider.clone();
+            let journal = std::path::Path::new(&owner.runtime_root).join("ar/ended");
+            record.source_ref.initial_source =
+                Some(format!("{}:{}", Uuid::new_v4(), journal.display()));
+            record
+        };
+        test_support::insert_session(&pool, &bound()).await;
+        let mut pick = NodePickerPending {
+            owner: 42.into(),
+            target_channel_id: parent.into(),
+            revision: 0,
+            operation: Uuid::new_v4(),
+            provider: provider.as_str().into(),
+            updated_at: Instant::now(),
+        };
+        for (here, next) in [(NODE, Some(B)), (B, None)] {
+            config.cluster.instance_id = Some(here.into());
+            crate::config_live_reload::install(config.clone());
+            let _id = local(here);
+            let _hosts = force_config_for_test(&config);
+            let boot = BootChannels::validate(&config).unwrap();
+            let thread = crate::domain::channel::ChannelInfo::thread_for_test(child, parent);
+            assert!(boot.record_agy_thread(&thread));
+            let _boot = force_boot(boot);
+            if here == B {
+                use crate::services::agy_acp::relay::steering_tests::enable;
+                use crate::services::discord::runtime_bootstrap::owner_execution;
+                let enabled = enable();
+                owner_execution::prepare(&provider, Some(&pool)).await;
+                drop(enabled);
+                for channel in [parent, child] {
+                    let installed = boot_snapshot().unwrap().execution(channel);
+                    let read = execution::read_observation(&pool, provider.as_str(), channel, B);
+                    let expected = read.await.ok().flatten().unwrap();
+                    let permit = installed
+                        .expect("assigned agy channel must have an execution view")
+                        .permit
+                        .unwrap();
+                    assert_eq!(permit.executor, B);
+                    assert_eq!(permit.generation, expected.generation);
+                    assert!(permit.gate().current().epoch().is_some());
+                }
+            }
+            let mut cleared = false;
+            if here == NODE {
+                drop(core.take_over_stored(&pool, &mut bound(), &[]).await);
+                core.world().refuse_destroy = true;
+                let refused =
+                    movement::apply(IdleClear(&http, &shared), &pick, next, false, &mut cleared);
+                assert!(refused.await.is_err());
+                core.world().refuse_destroy = false;
+                let report = discord::commands::control::clear_channel_session_state(
+                    &http,
+                    &shared,
+                    &provider,
+                    parent.into(),
+                    "/clear",
+                );
+                assert!(report.await.unwrap().confirmed());
+                drop(core.take_over_stored(&pool, &mut bound(), &[]).await);
+            }
+            let result =
+                movement::apply(IdleClear(&http, &shared), &pick, next, false, &mut cleared).await;
+            assert!(
+                matches!(result, Ok(WriteOutcome::Applied(_))),
+                "{result:?}, cleared={cleared}"
+            );
+            assert!(core.world().sessions.iter().all(|session| !session.live));
+            assert_eq!(
+                channel_node_override(&pool, &provider, child.into())
+                    .await
+                    .unwrap()
+                    .as_deref(),
+                next
+            );
+            for channel in [parent, child] {
+                let id = OwnerIdentity::new(&pick.provider, &channel.to_string());
+                let mut tx = pool.begin().await.unwrap();
+                let owner = crate::services::cluster::intake_router_hook::owner_record::read_latest_owner_in_tx(&mut tx, &id).await.unwrap().unwrap();
+                assert_eq!(owner.owner_instance_id, next.unwrap_or(NODE));
+            }
+            pick.revision += 1;
+            pick.operation = Uuid::new_v4();
+        }
+        pool.close().await;
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn windows_handback_preserves_parent_until_unsent_thread_retires_pg() {
+        use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
+        use crate::services::agy_acp::{
+            lifecycle_tests::fake_launch, plan::RecordedStdio, relay::launch::RelayLaunch,
+        };
+        use discord::commands::control::clear_idle_direct;
+        let runtime_root = RuntimeRoot::new();
+        let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[]);
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let (http, shared, _root) = runtime(&pool, &ProviderKind::Antigravity);
+        let (parent, child) = (723412_u64, 723413_u64);
+        let provider = shared.provider.as_str();
+        sqlx::query("INSERT INTO sessions (session_key,provider,status,identity_kind,discord_token_hash,channel_id,raw_provider_session_id)
+            VALUES ($1,$2,'disconnected','discord_channel',$3,$4,'parent-history')")
+            .bind(format!("{provider}/{TOKEN}/{NODE}:parent")).bind(provider).bind(TOKEN).bind(parent.to_string())
+            .execute(&pool).await.unwrap();
+        let root = crate::config::runtime_root().unwrap();
+        let mut owner = test_support::owner(&child.to_string());
+        owner.provider = provider.into();
+        owner.owner_node = NODE.into();
+        owner.runtime_root = root.display().to_string();
+        let plan = RecordedStdio {
+            logical_channel: child,
+            core: None,
+            owner: owner.clone(),
+            identity: SessionIdentityKind::DiscordChannel,
+            execution_nonce: Uuid::new_v4(),
+        };
+        let mut pending = test_support::pending(&owner, &plan.nonce());
+        let launch = RelayLaunch::prepare(
+            &root.join("ar"),
+            plan,
+            &fake_launch(runtime_root.root.path(), "uuid"),
+            "fixture".into(),
+            std::path::Path::new("/bin/false"),
+        )
+        .unwrap();
+        pending.launch = None;
+        pending.direct = true;
+        pending.source_ref.initial_source = launch.cancel_source();
+        test_support::insert_session(&pool, &pending).await;
+        let family = [parent, child];
+        let handback = || clear_idle_direct(IdleClear(&http, &shared), &family, "owner");
+        let blocked = handback().await;
+        let history = async || {
+            sqlx::query_scalar::<_, Option<String>>(
+                "SELECT raw_provider_session_id FROM sessions WHERE channel_id=$1",
+            )
+            .bind(parent.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        let preserved = history().await;
+        crate::services::hosted_launch::retire_own_pending(
+            &pool,
+            &owner,
+            &pending.execution_nonce,
+            None,
+        )
+        .await
+        .unwrap();
+        let retried = handback().await;
+        let cleared = history().await;
+        pool.close().await;
+        db.drop().await;
+        assert_eq!(preserved.as_deref(), Some("parent-history"));
+        assert!(matches!(blocked, Err(false)));
+        assert!(retried.is_ok(), "an unsent thread blocked handback");
+        assert_eq!(cleared, None);
+    }
+
     async fn exercise(
         kind: HostKind,
         provider: ProviderKind,
@@ -486,9 +694,10 @@ mod movement_tests {
         };
         let refused = async |shared: &Arc<SharedData>, pick: &NodePickerPending| {
             let mut cleared = false;
-            let error = movement::apply(IdleClear(&http, shared), pick, Some(B), &mut cleared)
-                .await
-                .unwrap_err();
+            let error =
+                movement::apply(IdleClear(&http, shared), pick, Some(B), false, &mut cleared)
+                    .await
+                    .unwrap_err();
             assert!(!cleared);
             let id = OwnerIdentity::new(&pick.provider, &parent.to_string());
             assert!(homes::read(&rig.pool, &id).await.unwrap().is_none());
@@ -570,8 +779,13 @@ mod movement_tests {
         {
             let mut cleared = false;
             let outbound = pick.clone();
-            let moving =
-                movement::apply(IdleClear(&http, &shared), &outbound, Some(B), &mut cleared);
+            let moving = movement::apply(
+                IdleClear(&http, &shared),
+                &outbound,
+                Some(B),
+                false,
+                &mut cleared,
+            );
             tokio::pin!(moving);
             assert!(futures::poll!(&mut moving).is_pending());
             let incoming = gate.read_owned();
@@ -631,8 +845,14 @@ mod movement_tests {
                 sqlx::query("ALTER TABLE channel_home_preferences ADD CONSTRAINT reject_return CHECK(home_instance_id <> 'test-node')").execute(&rig.pool).await.unwrap();
             }
             let mut cleared = false;
-            let result =
-                movement::apply(IdleClear(&http, &shared), &pick, Some(NODE), &mut cleared).await;
+            let result = movement::apply(
+                IdleClear(&http, &shared),
+                &pick,
+                Some(NODE),
+                false,
+                &mut cleared,
+            )
+            .await;
             assert!(cleared);
             if rollback {
                 assert!(result.is_err());
@@ -766,7 +986,7 @@ mod movement_tests {
             updated_at: Instant::now(),
         };
         let mut cleared = false;
-        let error = movement::apply(idle, &pick, Some(B), &mut cleared)
+        let error = movement::apply(idle, &pick, Some(B), false, &mut cleared)
             .await
             .err()
             .unwrap();
@@ -830,7 +1050,7 @@ mod movement_tests {
         acquire(pool, parent, "mac-a").await;
         let runtime = IdleClear(&http, &shared);
         assert!(
-            movement::apply(runtime, &pick, Some("mac-b"), &mut cleared)
+            movement::apply(runtime, &pick, Some("mac-b"), false, &mut cleared)
                 .await
                 .is_err()
         );
@@ -840,13 +1060,13 @@ mod movement_tests {
             let _unresolved = force_boot(BootChannels::validate(&config).unwrap());
             assert!(record_discord_channel_read(child, Err("unavailable".into())).is_err());
             assert!(
-                movement::apply(runtime, &pick, Some("mac-b"), &mut cleared)
+                movement::apply(runtime, &pick, Some("mac-b"), false, &mut cleared)
                     .await
                     .is_err()
             );
             assert!(!cleared);
         }
-        let result = movement::apply(runtime, &pick, Some("mac-b"), &mut cleared)
+        let result = movement::apply(runtime, &pick, Some("mac-b"), false, &mut cleared)
             .await
             .unwrap();
         assert!(matches!(result, WriteOutcome::Applied(_)));
@@ -866,7 +1086,7 @@ mod movement_tests {
             operation: Uuid::new_v4(),
             ..pick
         };
-        let moved = movement::apply(runtime, &pick, Some("mac-a"), &mut cleared).await;
+        let moved = movement::apply(runtime, &pick, Some("mac-a"), false, &mut cleared).await;
         assert!(matches!(moved.unwrap(), WriteOutcome::Applied(_)));
         let request = crate::services::cluster::intake_worker::test_executor::request(&late);
         let replay =

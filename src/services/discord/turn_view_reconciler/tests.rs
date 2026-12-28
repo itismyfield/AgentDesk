@@ -183,6 +183,16 @@ async fn native_direct_injection_stays_pending_until_join_and_never_shows_mailbo
     assert_eq!(visible(), only('⏳'));
     injected().await;
     assert_eq!(visible(), only('⏳'));
+    assert!(
+        view.note_untracked_reaction_added(
+            &shared,
+            target,
+            TurnViewIdentity::IntakeShared,
+            '❓',
+            "busy_inject_unconfirmed"
+        )
+        .await
+    );
     view.confirm_joined(&shared, channel.get(), message.get())
         .await;
     assert_eq!(visible(), only('➕'));

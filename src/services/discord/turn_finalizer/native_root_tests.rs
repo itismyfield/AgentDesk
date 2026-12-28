@@ -113,7 +113,7 @@ async fn deliver_once(capture: &mut SupplyCapture, shared: &Arc<SharedData>) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn r1_shared_history_publish_latch_of_one_channel_holds_no_other_channel() {
-    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let runtime = crate::config::TestRuntimeRootGuard::with_env_lock();
     let _hosting = crate::services::provider_hosting::ForcedHosting::non_terminal("claude");
     let root = runtime.path().canonicalize().unwrap();
     let dir = root.join("runtime");
@@ -743,7 +743,7 @@ fn run_receipt_kickoff(refused: bool) {
         cutover::test_override,
     };
 
-    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let runtime = crate::config::TestRuntimeRootGuard::with_env_lock();
     let _home = Guard::set_path_after_shared_test_env_lock("CLAUDE_CONFIG_DIR", runtime.path());
     let _ingress = Ingress::new();
     let rig = SessionFixture::start();

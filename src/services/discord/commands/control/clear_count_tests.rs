@@ -631,7 +631,7 @@ async fn actual_user_default_clear_waiting(retired: bool) {
         HostedExecution, HostedOwner, HostedState, SourceRef,
     };
     use crate::db::test_postgres_db::TestPostgresDb;
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let _boot = session_hosts::force_for_test(Some("node"), &[(CHANNEL, "node")]);
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;

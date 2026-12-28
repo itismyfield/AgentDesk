@@ -367,7 +367,7 @@ mod truthful_tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn truthful_foreign_database_owner_is_named_and_blocks_before_save_pg() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
+        let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
         let _hosts = crate::config::session_hosts::force_for_test(Some("gateway"), &[]);
         let config_root = tempfile::tempdir().unwrap();
         let _config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(

@@ -95,7 +95,7 @@ impl Rig {
     }
 
     async fn start_with_api(api: Recorder, provider: ProviderKind) -> Self {
-        let root = crate::config::TestRuntimeRootGuard::new();
+        let root = crate::config::TestRuntimeRootGuard::with_env_lock();
         let (db, pool) = postgres().await;
         let shared =
             crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
@@ -1565,7 +1565,7 @@ async fn discord_audit_spool_recovers_with_implicit_and_explicit_database_pg() {
 
     await_within(
         async {
-            let _root = crate::config::TestRuntimeRootGuard::new();
+            let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
             let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
             let admin = db.connect_and_migrate().await;
             let mut url = url::Url::parse(&db.database_url).unwrap();

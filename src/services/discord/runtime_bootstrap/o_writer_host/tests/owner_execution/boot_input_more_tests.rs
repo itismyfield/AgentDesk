@@ -321,7 +321,7 @@ async fn provider_scenario(
     if !cutover::test_override::isolated_binding_case(&format!("{}::{test}", module_path!())) {
         return;
     }
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let routing_mode = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
         "ADK_INTAKE_ROUTING_MODE",
         std::ffi::OsStr::new("disabled"),

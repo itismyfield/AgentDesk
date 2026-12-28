@@ -378,7 +378,7 @@ mod tests {
     fn start_after_saving_bots_restarts_only_the_outdated_service() {
         use crate::config::{Config, TestRuntimeRootGuard};
         use crate::server::routes::{AppState, onboarding::status};
-        let root = TestRuntimeRootGuard::new();
+        let root = TestRuntimeRootGuard::with_env_lock();
         let path = root.path().join("setup.yaml");
         let _config = root.set_value("AGENTDESK_CONFIG", path.to_str().unwrap());
         let mut saved = Config::default();

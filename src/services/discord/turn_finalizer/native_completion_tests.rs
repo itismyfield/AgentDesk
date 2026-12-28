@@ -1146,7 +1146,8 @@ async fn a_thread_turn_ends_as_its_parents_agent_unless_its_session_has_an_owner
     use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion::turn_role;
     use crate::services::observability::events::test_capture::capture_async;
 
-    let fixture = CompletionFixture::new().await;
+    let fixture =
+        CompletionFixture::in_runtime(crate::config::TestRuntimeRootGuard::with_env_lock()).await;
     let live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
     let parent = 1_489_000_000_010_926_100_u64;
     let mut config = crate::config::Config::default();

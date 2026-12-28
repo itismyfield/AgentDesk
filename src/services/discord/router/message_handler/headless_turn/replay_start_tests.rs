@@ -38,7 +38,7 @@ impl Host {
         use crate::app_state::AppState;
         use crate::services::dispatched_sessions::hook_session_with_query;
 
-        let root = crate::config::TestRuntimeRootGuard::new();
+        let root = crate::config::TestRuntimeRootGuard::with_env_lock();
         let _ = tracing_subscriber::fmt()
             .with_max_level(tracing::Level::INFO)
             .with_test_writer()

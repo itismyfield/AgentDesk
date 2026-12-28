@@ -375,10 +375,8 @@ mod tests {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         use std::process::{Command, Stdio};
 
-        const AGENTDESK_ROOT_DIR_ENV: &str = "AGENTDESK_ROOT_DIR";
-
         fn isolated_runtime_root(tmp: &tempfile::TempDir) -> crate::config::TestEnvVarGuard {
-            crate::config::TestEnvVarGuard::set_path(AGENTDESK_ROOT_DIR_ENV, tmp.path())
+            crate::config::set_agentdesk_root_for_test(tmp.path())
         }
 
         fn queued_user_message(message_id: u64) -> Intervention {

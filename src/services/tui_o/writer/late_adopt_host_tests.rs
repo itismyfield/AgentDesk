@@ -134,7 +134,7 @@ async fn late_claude_first_output_after_failed_first_session() {
     for (before_start, old_output) in [(true, false), (false, false), (false, true)] {
         let f = Late::new();
         let runtime = f.harness._runtime.path();
-        let _root = crate::config::set_agentdesk_root_for_test(runtime);
+        let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", runtime);
         p5::set_test_root(Some(runtime));
         let tmux = ProviderKind::Claude.build_tmux_session_name("first-writer-end");
         let mut predecessor = std::process::Command::new(if before_start {

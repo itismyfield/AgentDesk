@@ -31,7 +31,8 @@ struct TqLocks {
 impl TqLocks {
     fn take() -> Self {
         let root = tempfile::tempdir().unwrap();
-        let runtime_root = crate::config::set_agentdesk_root_for_test(root.path());
+        let runtime_root =
+            crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
         let state = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let rotations = lock_claude_session_rotations_for_tests();
         Self {

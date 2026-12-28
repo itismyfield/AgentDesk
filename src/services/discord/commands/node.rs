@@ -27,7 +27,6 @@ fn prune_node_picker_pending() {
 }
 
 mod choice;
-#[cfg(unix)]
 pub(crate) mod movement;
 pub(in crate::services::discord) use choice::channel_node_override;
 use choice::*;
@@ -94,10 +93,6 @@ fn build_node_picker_components(
 #[poise::command(slash_command, rename = "node")]
 pub(in crate::services::discord) async fn cmd_node(ctx: Context<'_>) -> Result<(), Error> {
     authorize_command!(ctx, "/node");
-    if ctx.data().provider == ProviderKind::Antigravity {
-        text_reply::say(ctx, "agy 채널은 현재 실행 노드를 바꿀 수 없습니다.").await?;
-        return Ok(());
-    }
 
     let intake_routing = effective_intake_routing_config();
     if !intake_routing.mode_is_enforce() {
@@ -182,15 +177,6 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
         return ephemeral_reply(ctx, component, "Not authorized for this bot.").await;
     }
 
-    if data.provider == ProviderKind::Antigravity {
-        return ephemeral_reply(
-            ctx,
-            component,
-            "agy 채널은 현재 실행 노드를 바꿀 수 없습니다.",
-        )
-        .await;
-    }
-
     let message_id = component.message.id;
     let Some(pending) = NODE_PICKER_PENDING
         .get(&message_id)
@@ -256,7 +242,6 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
     }
 
     let mut cleared = false;
-    #[cfg(unix)]
     let result = movement::apply(
         adk_discord::services::discord::shared_state::IdleClear(
             &data.shared.provider_http(ctx),
@@ -264,11 +249,10 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
         ),
         &pending,
         selected_instance.as_deref(),
+        node.direct,
         &mut cleared,
     )
     .await;
-    #[cfg(not(unix))]
-    let result: anyhow::Result<WriteOutcome> = Err(anyhow::anyhow!("node selection unavailable"));
     let content = match result {
         Ok(outcome) => format!("`/node` {} · `{target}`", home_write_note(&outcome)),
         Err(error) => {

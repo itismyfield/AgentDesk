@@ -5,7 +5,7 @@ const SESSION: &str = "AgentDesk-codex-5755-idempotency";
 
 fn fixture(test: impl FnOnce(&Path)) {
     let temp = tempfile::tempdir().unwrap();
-    let _env = crate::config::set_agentdesk_root_for_test(temp.path());
+    let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
     let _dedupe = dedupe::TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     dedupe::reset_state_for_tests();
     test(temp.path());
