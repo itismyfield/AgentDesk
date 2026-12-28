@@ -10,8 +10,9 @@ import { execFileSync, spawn } from 'node:child_process'
 import https from 'node:https'
 import dns from 'node:dns/promises'
 import { publicAddress, callbackUrl, callbackPost, liveHooks } from '../dist/transport.js'
-import { generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto'
 import { Webhook } from 'standardwebhooks'
+import { SignJWT } from 'jose'
 import { config } from '../dist/config.js'
 import { launch } from '../dist/server.js'
 
@@ -54,6 +55,7 @@ async function fixture(t, { work = false, version = '2025-11-25', verificationMs
       assert.ok(work && req.headers.authorization === 'Bearer ' + env.ADK_MAILBOX_WORK_TOKEN)
       const { principal, action } = JSON.parse(Buffer.concat(chunks))
       assert.match(principal, /^[a-f0-9]{64}$/)
+      if (!inbound.has(principal)) return res.writeHead(404).end()
       if (action.tool !== 'probe') wire.push(action)
       if (action.tool !== 'probe' && mode >= 400) return res.writeHead(mode).end('private')
       const result = action.tool === 'work_result' ? { state: 'final', answer: 'done' } : { state: 'waiting' }
@@ -105,6 +107,8 @@ async function fixture(t, { work = false, version = '2025-11-25', verificationMs
     ADK_MAILBOX_WORK_CLIENT: 'web',
   })
   const cfg = config(env)
+  const inbound = new Set()
+  if (work) inbound.add(createHash('sha256').update(JSON.stringify([cfg.issuer, cfg.resource, 'connector', 'web'])).digest('hex'))
   const secrets = new Map()
   const claims = {
     active: true,
@@ -177,6 +181,7 @@ async function fixture(t, { work = false, version = '2025-11-25', verificationMs
     post(cfg.register.host, '/requests', { request_id: id, service, text })
   return {
     hooks,
+    inbound,
     cfg,
     env,
     dir,
@@ -203,9 +208,9 @@ async function fixture(t, { work = false, version = '2025-11-25', verificationMs
     rpc,
     post,
     flush: () => app.flush(),
-    restart: async (overrides = {}) => {
+    restart: async (overrides = {}, nextHooks = hooks) => {
       await app.close()
-      app = await launch({ ...cfg, ...overrides }, hooks)
+      app = await launch({ ...cfg, ...overrides }, nextHooks)
     },
     advance: (ms) => {
       now += ms
@@ -799,9 +804,8 @@ test('standalone switch defaults off; enabled process boots on loopback without 
   }
 })
 
-test('real TLS request format for fake IdP and receiver: selected IP and peer name pinned, redirects refused, no ambient credentials', async (t) => {
-  const f = await fixture(t),
-    dir = await mkdtemp(join(tmpdir(), 'adk-fake-tls-'))
+async function tlsPeer(t, f, get) {
+  const dir = await mkdtemp(join(tmpdir(), 'adk-fake-tls-'))
   const key = join(dir, 'key.pem'),
     cert = join(dir, 'cert.pem'),
     conf = join(dir, 'openssl.cnf')
@@ -828,6 +832,7 @@ test('real TLS request format for fake IdP and receiver: selected IP and peer na
     requests = []
   for (const x of [key, cert, conf]) await unlink(x)
   const receiver = https.createServer({ key: pem, cert: ca }, async (q, r) => {
+    if (q.method === 'GET' && get) return get(q, r)
     if (q.method !== 'POST') return r.writeHead(405, { connection: 'close' }).end()
     const c = []
     for await (const x of q) c.push(x)
@@ -843,7 +848,7 @@ test('real TLS request format for fake IdP and receiver: selected IP and peer na
       return
     }
     r.writeHead(200, { 'content-type': 'application/json' })
-    r.end(JSON.stringify(f.claims))
+    r.end(JSON.stringify(new URLSearchParams(requests.at(-1).body).get('token') === f.token ? f.claims : { active: false }))
   })
   receiver.listen(0, '127.0.0.1')
   await once(receiver, 'listening')
@@ -865,6 +870,12 @@ test('real TLS request format for fake IdP and receiver: selected IP and peer na
       cb,
     )
   })
+  return { approved, pins, requests }
+}
+
+test('real TLS request format for fake IdP and receiver: selected IP and peer name pinned, redirects refused, no ambient credentials', async (t) => {
+  const f = await fixture(t)
+  const { approved, pins, requests } = await tlsPeer(t, f)
   let resolved = [{ address: approved, family: 4 }]
   t.mock.method(dns, 'lookup', async () => resolved)
   const result = await liveHooks(f.cfg).introspect(f.token)
@@ -1131,6 +1142,56 @@ test(
     assert.deepEqual([...accepted], [id])
   },
 )
+
+test('signed work access survives renewal but never crosses clients or outlives registration', async (t) => {
+  const f = await fixture(t, { work: true }), { issuer: iss, resource: aud } = f.cfg
+  const pair = () => generateKeyPairSync('rsa', { modulusLength: 2048 })
+  const { privateKey, publicKey } = pair(), other = pair()
+  let offline = false
+  await tlsPeer(t, f, (q, r) => {
+    assert.equal(q.headers.authorization, undefined)
+    if (q.url === '/.well-known/openid-configuration') return r.end(JSON.stringify({ issuer: iss, jwks_uri: iss + '/keys' }))
+    assert.equal(q.url, '/keys')
+    if (offline) return r.writeHead(503).end()
+    r.end(JSON.stringify({ keys: [{ ...publicKey.export({ format: 'jwk' }), kid: 'a' }] }))
+  })
+  f.hooks.introspect = liveHooks(f.cfg).introspect
+  const iat = Math.floor(Date.now() / 1000)
+  const claims = { iss, aud, iat, exp: iat + 600, sub: 'connector', client_id: 'web', scope: 'work:submit work:read mailbox:read' }
+  const jwt = (changes = {}, header = {}, key = privateKey) => new SignJWT({ ...claims, ...changes })
+    .setProtectedHeader({ typ: 'at+jwt', alg: 'RS256', kid: 'a', ...header }).sign(key)
+  const list = async bearer => (await (await f.rpc('tools/list', {}, bearer)).json()).result.tools.map(x => x.name)
+  const status = async bearer => (await f.rpc('tools/list', {}, bearer)).status
+  const valid = await jwt(), renewed = await jwt({ jti: randomUUID() })
+  assert.equal(await status(valid), 200)
+  for (const token of [valid, renewed]) assert.deepEqual(await list(token), ['submit_work', 'work_status', 'work_result'])
+  assert.deepEqual(await list(f.token), ['read_request', 'reply', 'report_progress'])
+  const arg = { request_id: randomUUID() }
+  const denied = { isError: true, content: [{ type: 'text', text: 'not authorized' }] }
+  assert.deepEqual(await f.call('submit_work', { ...arg, agent: 'asker', text: 'ask' }, f.token), denied)
+  assert.deepEqual(await f.call('read_request', arg, valid), denied)
+  const [header, body] = valid.split('.'), foreign = await jwt({ client_id: 'other' })
+  const embedded = { jwk: other.publicKey.export({ format: 'jwk' }), jku: iss + '/other', x5u: iss + '/cert' }
+  offline = true
+  for (const invalid of [
+    foreign, header + '.' + body + '.' + foreign.split('.')[2],
+    Buffer.from(JSON.stringify({ alg: 'none', typ: 'at+jwt' })).toString('base64url') + '.' + body + '.',
+    jwt({}, {}, other.privateKey), jwt({}, embedded, other.privateKey), jwt({}, { typ: 'JWT' }),
+    jwt({}, { alg: 'HS256' }, randomBytes(32)), jwt({}, { alg: 'PS256' }),
+    jwt({ aud: iss }), jwt({ iss: aud }), jwt({ exp: iat }), jwt({ exp: undefined }), jwt({ nbf: iat + 60 }),
+    jwt({ iat: iat + 60 }), jwt({ iat: undefined }), jwt({ sub: f.cfg.owner }), jwt({}, { kid: 'b' }), jwt({}, { kid: 'c' }),
+  ]) assert.equal(await status(await invalid), 401)
+  assert.equal(await status(await jwt({ scope: 'mailbox:read' })), 403)
+  assert.deepEqual(await list(valid), ['submit_work', 'work_status', 'work_result'])
+  f.inbound.clear()
+  assert.deepEqual(await f.call('work_result', arg, valid), denied)
+  assert.deepEqual(await list(valid), [])
+  await f.restart({}, liveHooks(f.cfg))
+  assert.equal(await status(valid), 503)
+  const off = config({ ...f.env, ADK_MAILBOX_WORK_SUBJECT: undefined })
+  await f.restart(off, liveHooks(off))
+  assert.equal(await status(valid), 401)
+})
 
 test('Gemini may only submit and collect work, even with all Dot scopes', async (t) => {
   const f = await fixture(t, { work: true, modern: true })
