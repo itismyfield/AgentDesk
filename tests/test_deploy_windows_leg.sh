@@ -81,6 +81,11 @@ echo 1 >"runtime/windows-generation.$(cat runtime/windows-generation).updated"
 run expired
 grep -q '^✓ \[windows\]' out
 [ "$(wc -l <calls)" -eq 2 ]
+sed -nE "/^ *if \(.(health|running)\./{s/^ *if \((.*)\) \{.*/\1/; s/ -and \(Get-Date\).*//; s/.(health|running)\././g; s/-eq/==/g; s/-and/and/g; s/'/\"/g; p;}" sent.ps1 >verdicts
+[ "$(wc -l <verdicts)" -eq 3 ]
+while read -r verdict; do
+    jq -en --arg digest d '{status:"healthy",running_binary:{binary_digest:"d"}} | '"$verdict" >/dev/null || { echo "FAIL: healthy detail response rejected by: $verdict"; exit 1; }
+done <verdicts
 order="$(grep -E '^(_stage_release_assets|DEPLOY_OK=1|_start_windows_leg.*|_finish_windows_leg)$' "$SCRIPT_DIR/deploy-release.sh" | paste -sd ' ' -)"
 [ "$order" = "_stage_release_assets _start_windows_leg DEPLOY_OK=1 _start_windows_leg -Activate _finish_windows_leg" ]
 echo "test_deploy_windows_leg: all assertions passed"
