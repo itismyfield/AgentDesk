@@ -15,13 +15,7 @@ pub use adopted::EXTERNAL_OWNED;
 mod call_failure;
 #[cfg(unix)]
 pub mod event_stream;
-macro_rules! declare_host_modules {
-    ($(($kind:ident, $storage:ident, $module:ident, $($rest:tt)*)),+ $(,)?) => {
-        $(mod $module;)+
-    };
-}
-
-adk_base::session_host_engines!(declare_host_modules);
+mod hc;
 pub mod host_action_gate;
 pub mod host_decision;
 pub mod hosted_run;
@@ -47,6 +41,7 @@ pub use recover::{
     HostedPaneReading, NoHostedEndpoint, recover,
 };
 pub mod registry;
+mod rex;
 #[cfg(all(unix, any(test, feature = "test-support")))]
 pub use registry::session_core_rig_tests::session_fixture_tests;
 mod session_record;

@@ -633,12 +633,12 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 
 12-28 재조사. 앞의 다섯 효과와 별도로 설정, 기록 복원, 스레드, 안내 문구까지 추적했다. #7583의 39개는 12-22 당시의 후보 파일 수다. 이번에는 `src`와 `crates`에서 `HostKind`, `HostKindMarker`, `is_hosted`, `HerdrCore`, `Rex`, 저장 이름·표시 이름, 옛 이름과 환경 변수, 은퇴 판정, 실행 위치와 식별자 해석을 찾았다. 시험 전용 모듈과 인라인 시험을 갈라내고 대시보드 및 구동 스크립트도 따로 대조했다. 아래 Rust 경로는 `src/` 기준이다.
 
-**새 엔진을 제품에 등록할 때 손댈 곳은 두 곳이다.** 예를 들어 세 번째 엔진을 넣는다면 `services/session_host/<모듈>/`에 구현과 `ENGINE`을 놓고 `domain/host_observation.rs:7–8` 뒤에 종류, 저장 이름, 모듈 이름, 환경 변수 접두어와 연결 변수 목록을 담은 한 행을 더한다. 모듈 이름이 표시 이름이다. 두 곳은 제품 소스로 센 것이다. 실제 기동에는 엔진 설치와 노드별 설정이 필요하고 새 엔진의 대역 및 실기 검증도 별도로 준비한다.
+**새 엔진을 추가할 때 제품 소스 세 곳을 고친다.** `services/session_host/<모듈>/`에 구현과 `ENGINE`을 놓고, `services/session_host.rs`에 `mod <모듈>;` 한 줄을 선언한다. `domain/host_observation.rs:7–8` 뒤에 종류, 저장 이름, 모듈 이름, 환경 변수 접두어와 연결 변수 목록을 담은 한 행을 더한다. 모듈 이름이 표시 이름이다. 구현 폴더 밖에서 모듈 선언 한 줄이 더 필요하므로 #7583의 두 곳 목표는 일부 충족이다. 실제 기동에는 엔진 설치와 노드별 설정이 필요하고 새 엔진의 대역 및 실기 검증도 별도로 준비한다.
 
 | 등록에서 파생되는 부분 | 자리와 근거 |
 |---|---|
 | 저장 이름, 표시 이름, 엔진 열거, 환경 정리 | `domain/host_observation.rs:4–69`에서 `session_host_engines!` 한 행당 한 종류를 만든다. `services/agy_acp/relay/launch.rs:113,190`은 연결 변수를 열거한다 |
-| 구현 모듈과 실행 계약 | `services/session_host.rs:18–24`는 모듈을 선언하고 `services/session_host/registry.rs:96–102`는 같은 행에서 `HOSTS`를 만든다. #12330 뒤에도 별도로 쓰던 모듈 선언을 없앴다. `services/session_host/registry.rs:43–58,104,268`에서 같은 표로 구현을 연다 |
+| 구현 모듈과 실행 계약 | `services/session_host.rs:18,44`에 모듈을 명시해야 rustfmt와 `scripts/ci/rust_test_sources.py:418–442`가 구현 폴더까지 따라간다. 모듈 의존 검사도 이 추적 결과를 쓴다. `services/session_host/registry.rs:96–102`는 등록 행에서 각 모듈의 `ENGINE`을 참조해 `HOSTS`를 만든다. 선언이 빠지면 이 참조가 컴파일되지 않는다. 같은 파일 :43–58,104,268에서 등록부로 구현을 연다 |
 | 엔진별 프로토콜과 화면 표시 | `services/session_host/hc/mod.rs:20–47` 및 `rex/mod.rs:27–47`에 실행 파일·연결·설치·목록·붙이기와 창 식별자 해석을 둔다. hc는 ID 하나, rex는 세션과 블록을 표시한다. `services/discord/turn_presence/activity/choice_window.rs:54–61`은 `services/session_host/registry.rs:246–257`를 거쳐 안내하고 각 ID의 문자·길이·비밀 검사는 유지한다 |
 | 설정과 기본값, 검증 | `config/session_hosts/boot.rs:9–49,71`에서 저장 이름별 설정과 읽기·쓰기 목록, `config/session_hosts.rs:10–19`에서 설정 키 안내를 만든다. 같은 파일 :211–270의 경로·노드·중복 배정 검증은 공통이다. `scripts/sync_shared_config.rb:160–169`는 노드 소유권을 본다 |
 | 선택·설치·DB | `services/discord/commands/restart.rs:104–128`의 `/terminal`, `services/onboarding/dependencies.rs:180`의 엔진 선택, `db/dispatched_sessions/hosted_execution.rs:290`의 현역 이름은 등록 순서와 이름을 읽는다 |
@@ -1168,4 +1168,4 @@ tmux·Process 시대의 조사(기준 `f7730305c8`, 2026-11-14)는 [지난 표](
 
 [사용자 기능 전수표 63번](herdr-parity-next-feature-map.design.md)의 hc 새 세션은 `src/services/session_host/hc/host.rs:90–94`에서 WHERE에 채널(스레드) 이름을 보낸다. 이름에 제어 문자가 포함되면 표시 라벨을 생략한다. hc 주소와 기존 ASCII 이름 검증은 그대로이고, 생성 회수는 `adk_op`와 주소를 계속 쓴다. 기존 세션의 라벨을 바꾸지 않는다.
 
-창 제목은 별도 확인이 남았다. Claude의 [--name 계약](https://code.claude.com/docs/en/cli-reference)은 재개 목록과 이름 기반 재개에도 영향을 주고, Codex의 [tui.terminal_title 계약](https://learn.chatgpt.com/docs/config-file/config-reference)은 표시 항목의 목록이다. 임의 채널 이름을 넣는 창 전용 계약이 확인되기 전에는 시작 인자를 바꾸지 않는다. 현재 변경은 코드 단계이며 실제 WHERE 표시와 창 제목은 아직 관측하지 않았다.
+[12-28 실측 M21](https://github.com/itismyfield/AgentDesk/issues/7583#issuecomment-8147071930)에서 새 hc 스레드 네 개 모두 WHERE가 한글 스레드 이름과 일치했다. 창 제목은 Claude에서 대화 내용에 따른 문구, Codex에서 `codex`로 표시됐다. Claude의 [--name 계약](https://code.claude.com/docs/en/cli-reference)은 재개 목록과 이름 기반 재개에도 영향을 주고, Codex의 [tui.terminal_title 계약](https://learn.chatgpt.com/docs/config-file/config-reference)은 표시 항목의 목록이다. 창 제목 변경은 보류하고 시작 인자를 유지한다.
