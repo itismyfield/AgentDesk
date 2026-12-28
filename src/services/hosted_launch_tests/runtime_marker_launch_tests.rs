@@ -3,7 +3,7 @@ use crate::services::session_host;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn i8069_fresh_codex_launch_removes_inherited_runtime_before_create_pg() {
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let _namespace = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
         "TMUX_TMPDIR",
         &root.path().canonicalize().unwrap(),

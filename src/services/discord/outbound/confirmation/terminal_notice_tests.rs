@@ -5,44 +5,13 @@ mod handle_send_contract_tests {
 
     use crate::services::discord::outbound::send_api::handle_send_with_caller;
 
-    struct TestRuntimeRoot {
-        previous_root: Option<std::ffi::OsString>,
-        _temp: tempfile::TempDir,
-        _lock: std::sync::MutexGuard<'static, ()>,
-    }
-
-    impl TestRuntimeRoot {
-        fn new() -> Self {
-            let lock = crate::config::shared_test_env_lock()
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
-            let previous_root = std::env::var_os("AGENTDESK_ROOT_DIR");
-            let temp = tempfile::tempdir().expect("temp runtime root"); // agentdesk-audit: allow-unwrap — test setup in #[cfg(test)] mod
-            unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", temp.path()) };
-            Self {
-                previous_root,
-                _temp: temp,
-                _lock: lock,
-            }
-        }
-    }
-
-    impl Drop for TestRuntimeRoot {
-        fn drop(&mut self) {
-            match &self.previous_root {
-                Some(value) => unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", value) },
-                None => unsafe { std::env::remove_var("AGENTDESK_ROOT_DIR") },
-            }
-        }
-    }
-
     async fn assert_source_gate_body(
         caller_class: SendCallerClass,
         source: &str,
         expected_status: &str,
         expected_error: &str,
     ) {
-        let _runtime_root = TestRuntimeRoot::new();
+        let _runtime_root = crate::config::TestRuntimeRootGuard::new();
         let registry = HealthRegistry::new();
         let body = serde_json::json!({
             "target": "channel:999999999999999999",

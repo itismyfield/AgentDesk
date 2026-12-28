@@ -120,7 +120,7 @@ fn e07_snapshot_purge_refuses_late_durable_input_pg() {
     let Some((rig, runtime)) = test_rig(module_path!(), CHANNEL, name, false) else {
         return;
     };
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     runtime.block_on(async {
         let mut rows = 0;
         for row in LATE {
@@ -182,7 +182,7 @@ fn e07_snapshot_purge_records_exact_receipt_pg() {
     let Some((rig, runtime)) = test_rig(module_path!(), CHANNEL, name, false) else {
         return;
     };
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     runtime.block_on(async {
         let mut rows = 0;
         for row in RECEIPT {

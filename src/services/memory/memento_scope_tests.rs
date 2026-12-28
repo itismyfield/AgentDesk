@@ -58,7 +58,7 @@ async fn scoped_calls_with_group_change(
     changed_group: Option<&str>,
 ) -> Vec<Value> {
     let root = tempfile::tempdir().unwrap();
-    let _guard = crate::config::set_agentdesk_root_for_test(root.path());
+    let _guard = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
     let _key = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
         "I7131_FIXTURE_KEY",
         Path::new("fixture-only"),

@@ -115,7 +115,7 @@ async fn get(app: &Router, uri: &str, authorized: bool) -> (StatusCode, Vec<u8>)
 
 #[tokio::test]
 async fn prompt_audit_http_reuses_system_prompt_redaction_and_checks_binding_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;

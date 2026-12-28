@@ -15,7 +15,8 @@ mod tests {
     #[test]
     fn issue_4310_unbound_channel_resolves_global_memory_backend() {
         let runtime_root = tempfile::tempdir().expect("runtime root");
-        let _root_guard = crate::config::set_agentdesk_root_for_test(runtime_root.path());
+        let _root_guard =
+            crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", runtime_root.path());
         let _access_key_guard = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
             "ISSUE_4310_MEMENTO_KEY",
             Path::new("configured"),

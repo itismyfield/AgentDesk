@@ -6,7 +6,7 @@ use poise::serenity_prelude::ChannelId;
 async fn queue_truth_lost_actor_is_not_a_measured_empty_queue() {
     use crate::services::turn_orchestrator::{ChannelMailboxRegistry, QueuePersistenceContext};
     let temp = tempfile::tempdir().unwrap();
-    let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
+    let _root = crate::config::set_agentdesk_root_for_test(temp.path());
     let shared = crate::services::discord::make_shared_data_for_tests();
     let registry = crate::services::discord::health::HealthRegistry::new();
     registry.register("claude".into(), shared.clone()).await;
@@ -175,7 +175,7 @@ pub(crate) mod policy_observability {
     #[tokio::test]
     async fn queue_truth_disk_stat_error_is_unmeasured() {
         let temp = tempfile::tempdir().unwrap();
-        let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
+        let _root = crate::config::set_agentdesk_root_for_test(temp.path());
         let mut shared = crate::services::discord::make_shared_data_for_tests();
         Arc::get_mut(&mut shared)
             .unwrap()

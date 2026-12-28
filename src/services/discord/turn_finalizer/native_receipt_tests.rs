@@ -2069,7 +2069,7 @@ async fn records_owned_metadata_once_after_restart(cases: &[(u64, ProviderKind, 
     use crate::services::turn_orchestrator::native_settlement::{Receipt, ReceiptKind};
     use sha2::{Digest, Sha256};
 
-    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let runtime = crate::config::TestRuntimeRootGuard::with_env_lock();
     let root = runtime.path().canonicalize().unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -2576,7 +2576,7 @@ async fn switch_busy_inputs(codex: bool, crash: bool, torn: bool) {
     use crate::services::turn_orchestrator::{
         queued_head::v2::Fault, restart_operation::Operation,
     };
-    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let runtime = crate::config::TestRuntimeRootGuard::with_env_lock();
     set_process_generation_for_tests(None);
     assert_ne!(allocate_process_generation(), 0);
     let root = runtime.path().canonicalize().unwrap();

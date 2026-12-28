@@ -1542,7 +1542,7 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
     use crate::services::tui_o::{channel_policy::BootChannels, cutover, ownership};
     use std::collections::BTreeMap;
 
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let provider = ProviderKind::Antigravity;
@@ -1837,7 +1837,7 @@ async fn one_boot_pass_closes_an_orphan_before_the_pool_takes_back_its_connectio
     use crate::services::tui_o::{channel_policy::BootChannels, cutover, ownership};
     use tokio::sync::Semaphore;
 
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let setup = db.connect_and_migrate().await;
     let returns = Arc::new(Semaphore::new(0));
@@ -5205,7 +5205,7 @@ IFS= read -r stop
     }
 
     fn pending_recovery_case(index: u64) {
-        let runtime_root = crate::config::TestRuntimeRootGuard::new();
+        let runtime_root = crate::config::TestRuntimeRootGuard::with_env_lock();
         let root = runtime_root.path().to_owned();
         let logical = "AgentDesk-antigravity-hosted";
         let channel = 1_479_671_299_170_000_000 + index;

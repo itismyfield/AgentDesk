@@ -297,7 +297,7 @@ async fn i8117_due_and_manual_store_without_diagnostic_wire_pg() {
     crate::services::discord::outbound::install_engine_ports();
     use std::sync::atomic::{AtomicUsize, Ordering};
     let root = tempfile::tempdir().unwrap();
-    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
     let requests = Arc::new(AtomicUsize::new(0));
     let count = requests.clone();
     let app = axum::Router::new().fallback(move || {
