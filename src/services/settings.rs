@@ -1,7 +1,4 @@
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use std::{collections::HashSet, sync::Arc};
 
 use axum::http::StatusCode;
 use serde::Serialize;
@@ -127,37 +124,41 @@ impl SettingsService {
 
     pub async fn get_settings(&self) -> ServiceResult<SettingsDocument> {
         let pool = self.pg_pool("get_settings.pg_pool")?;
-        let value = sqlx::query_scalar::<_, String>("SELECT value FROM kv_meta WHERE key = $1")
-            .bind("settings")
-            .fetch_optional(pool)
+        let value = shared_config::value(pool, "settings")
             .await
-            .map_err(|error| {
-                ServiceError::database(error.to_string()).with_operation("get_settings.load_pg")
-            })?
-            .unwrap_or_else(|| "{}".to_string());
-
-        Ok(SettingsDocument(
-            serde_json::from_str(&value).unwrap_or_else(|_| json!({})),
-        ))
+            .map_err(|e| settings_db_error("get_settings.load_pg", e))?;
+        let body = value
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| json!({}));
+        Ok(SettingsDocument(body))
     }
 
-    pub async fn put_settings(&self, body: Value) -> ServiceResult<SettingsOkResponse> {
+    pub async fn put_settings(&self, mut body: Value) -> ServiceResult<SettingsOkResponse> {
         let pool = self.pg_pool("put_settings.pg_pool")?;
-        let normalized = prune_retired_settings_keys(body);
-        let value_str = serde_json::to_string(&normalized).unwrap_or_else(|_| "{}".to_string());
-
-        shared_config::put_kv_meta(pool, "settings", &value_str)
+        if let Some(obj) = body.as_object_mut() {
+            for key in RETIRED_SETTINGS_JSON_KEYS {
+                obj.remove(*key);
+            }
+        }
+        shared_config::put_kv_meta(pool, "settings", &body.to_string())
             .await
-            .map_err(|error| {
-                ServiceError::database(error.to_string()).with_operation("put_settings.upsert_pg")
-            })?;
-
+            .map_err(|e| settings_db_error("put_settings.upsert_pg", e))?;
         Ok(SettingsOkResponse::ok())
     }
 
     pub async fn get_config_entries(&self) -> ServiceResult<SettingsConfigEntriesResponse> {
         let pool = self.pg_pool("get_config_entries.pg_pool")?;
-        let pg_values = load_pg_kv_values(pool).await?;
+        let keys: Vec<_> = CONFIG_KEYS.iter().map(|item| item.key).collect();
+        let rows = shared_config::values::<Option<String>>(pool, &keys)
+            .await
+            .map_err(|error| {
+                ServiceError::database(format!("load postgres kv_meta: {error}"))
+                    .with_operation("settings.load_pg_kv_values")
+            })?;
+        let pg_values = rows
+            .into_iter()
+            .map(|(key, value)| (key, value.unwrap_or_default()))
+            .collect();
         Ok(catalog::config_entries(self.config.as_ref(), &pg_values))
     }
 
@@ -186,21 +187,15 @@ impl SettingsService {
                 Value::String(s) => s.clone(),
                 other => other.to_string(),
             };
-            shared_config::put_kv_meta(pool, key, &v)
-                .await
-                .map_err(|error| {
-                    ServiceError::database(error.to_string())
-                        .with_operation("patch_config_entries.upsert_pg")
-                        .with_context("key", key)
-                })?;
+            let put = shared_config::put_kv_meta(pool, key, &v);
+            put.await.map_err(|e| {
+                settings_db_error("patch_config_entries.upsert_pg", e).with_context("key", key)
+            })?;
             updated += 1;
         }
 
         if !rejected.is_empty() {
-            tracing::warn!(
-                "patch_config_entries: rejected unknown keys: {:?}",
-                rejected
-            );
+            tracing::warn!("patch_config_entries: rejected unknown keys: {rejected:?}");
         }
 
         Ok(SettingsConfigPatchResponse::new(updated, rejected))
@@ -208,12 +203,9 @@ impl SettingsService {
 
     pub async fn get_runtime_config(&self) -> ServiceResult<RuntimeConfigResponse> {
         let pool = self.pg_pool("get_runtime_config.pg_pool")?;
-        let saved_raw =
-            sqlx::query_scalar::<_, String>("SELECT value FROM kv_meta WHERE key = $1 LIMIT 1")
-                .bind("runtime-config")
-                .fetch_optional(pool)
-                .await
-                .map_err(|_| runtime_db_error("get_runtime_config.load_pg"))?;
+        let saved_raw = shared_config::value(pool, "runtime-config")
+            .await
+            .map_err(|_| runtime_db_error("get_runtime_config.load_pg"))?;
         Ok(catalog::runtime_config(
             self.config.as_ref(),
             saved_raw.as_deref(),
@@ -258,17 +250,11 @@ impl SettingsService {
         let mut explicit: HashSet<_> = updates.keys().cloned().collect();
         let mut tx =
             begin_runtime_config_write(self.pg_pool("patch_runtime_config.pg_pool")?).await?;
-        let merged = sqlx::query_scalar::<_, sqlx::types::Json<Map<String, Value>>>(
-            "SELECT ((CASE WHEN jsonb_typeof(value::jsonb) = 'object' THEN value::jsonb ELSE '{}'::jsonb END)
-                    - $1::text[]) || $2::jsonb FROM kv_meta WHERE key = 'runtime-config' FOR UPDATE"
-        )
-        .bind(&cleared)
-        .bind(sqlx::types::Json(&updates))
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|_| runtime_db_error("patch_runtime_config.merge_pg"))?
-        .map(|merged| merged.0)
-        .unwrap_or(updates);
+        let merged = shared_config::merge_runtime(&mut tx, &cleared, &updates)
+            .await
+            .map_err(|_| runtime_db_error("patch_runtime_config.merge_pg"))?
+            .map(|merged| merged.0)
+            .unwrap_or(updates);
         explicit.extend(explicit_runtime_config_keys(&merged));
         let raw = Value::Object(mark_runtime_keys(merged, explicit)).to_string();
         commit_runtime_config(tx, &raw).await?;
@@ -285,13 +271,8 @@ fn pg_unavailable_error(operation: &'static str) -> ServiceError {
     .with_operation(operation)
 }
 
-fn prune_retired_settings_keys(mut body: Value) -> Value {
-    if let Some(obj) = body.as_object_mut() {
-        for key in RETIRED_SETTINGS_JSON_KEYS {
-            obj.remove(*key);
-        }
-    }
-    body
+fn settings_db_error(operation: &'static str, error: sqlx::Error) -> ServiceError {
+    ServiceError::database(error.to_string()).with_operation(operation)
 }
 
 pub(crate) fn config_default_seed_actions(config: &crate::config::Config) -> Vec<KvSeedAction> {
@@ -316,20 +297,6 @@ pub(crate) fn config_default_seed_actions(config: &crate::config::Config) -> Vec
     actions
 }
 
-async fn load_pg_kv_values(pool: &sqlx::PgPool) -> ServiceResult<HashMap<String, String>> {
-    let rows: Vec<(String, Option<String>)> = sqlx::query_as("SELECT key, value FROM kv_meta")
-        .fetch_all(pool)
-        .await
-        .map_err(|error| {
-            ServiceError::database(format!("load postgres kv_meta: {error}"))
-                .with_operation("settings.load_pg_kv_values")
-        })?;
-    Ok(rows
-        .into_iter()
-        .map(|(key, value)| (key, value.unwrap_or_default()))
-        .collect())
-}
-
 fn runtime_db_error(operation: &'static str) -> ServiceError {
     ServiceError::internal("runtime configuration storage operation failed")
         .with_code(ErrorCode::Database)
@@ -352,14 +319,11 @@ async fn begin_runtime_config_write(
 }
 
 async fn saved_runtime_object(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut sqlx::PgConnection,
 ) -> ServiceResult<Option<Map<String, Value>>> {
-    let raw = sqlx::query_scalar::<_, String>(
-        "SELECT value FROM kv_meta WHERE key = 'runtime-config' FOR UPDATE",
-    )
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(|_| runtime_db_error("runtime_config.load_pg"))?;
+    let raw = shared_config::locked_value(tx, "runtime-config")
+        .await
+        .map_err(|_| runtime_db_error("runtime_config.load_pg"))?;
     Ok(raw.and_then(|raw| serde_json::from_str(&raw).ok()))
 }
 
@@ -414,16 +378,13 @@ pub async fn seed_runtime_config_defaults_pg(
     pool: &sqlx::PgPool,
     config: &crate::config::Config,
 ) -> Result<(), String> {
-    let mut tx = begin_runtime_config_write(pool)
+    let text = |error: ServiceError| error.to_string();
+    let mut tx = begin_runtime_config_write(pool).await.map_err(text)?;
+    let saved = saved_runtime_object(&mut tx).await.map_err(text)?;
+    let target = Value::Object(seeded_runtime_config_map(saved, config));
+    commit_runtime_config(tx, &target.to_string())
         .await
-        .map_err(|error| error.to_string())?;
-    let saved_obj = saved_runtime_object(&mut tx)
-        .await
-        .map_err(|error| error.to_string())?;
-    let target = seeded_runtime_config_map(saved_obj, config);
-    commit_runtime_config(tx, &Value::Object(target).to_string())
-        .await
-        .map_err(|error| error.to_string())
+        .map_err(text)
 }
 
 fn seeded_runtime_config_map(

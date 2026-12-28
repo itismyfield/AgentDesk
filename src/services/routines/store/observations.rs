@@ -116,23 +116,7 @@ impl RoutineStore {
 
     async fn fetch_kv_meta_observations(&self) -> Vec<Value> {
         let now = Utc::now();
-        let query = sqlx::query(
-            r#"
-            SELECT key, value
-            FROM kv_meta
-            WHERE key LIKE 'routine_observation:%'
-              AND (expires_at IS NULL OR expires_at > NOW())
-            ORDER BY COALESCE(
-                       NULLIF(substring(value FROM '"timestamp"[[:space:]]*:[[:space:]]*"([^"]+)"'), ''),
-                       NULLIF(substring(value FROM '"last_seen_at"[[:space:]]*:[[:space:]]*"([^"]+)"'), ''),
-                       NULLIF(substring(value FROM '"approved_at"[[:space:]]*:[[:space:]]*"([^"]+)"'), ''),
-                       NULLIF(substring(value FROM '"dispatched_at"[[:space:]]*:[[:space:]]*"([^"]+)"'), ''),
-                       ''
-                     ) DESC,
-                     key ASC
-            LIMIT 20
-            "#,
-        );
+        let query = crate::db::postgres::shared_config::routine_observations();
         self.observe("kv_meta", query, |row| {
             let value = optional_text(row, "value");
             precomputed_observation_from_kv(&text(row, "key"), value.as_deref(), now)
