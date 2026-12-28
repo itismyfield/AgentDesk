@@ -310,7 +310,9 @@ state.write_text(json.dumps(row))
 reader()
 assert "journal" in incompatible(root, str(binary))
 reader(journal_versions=[6], steering=False)
-assert incompatible(root, str(binary)) is None
+for ended in ("Cleared", "Complete"):
+    state.write_text(json.dumps({**row, "ended": ended}))
+    assert incompatible(root, str(binary)) is None, ended
 reader(journal_versions=[])
 row["live"]["cards"] = [{"pending": {"payload": "still owed"}}]
 state.write_text(json.dumps(row))
