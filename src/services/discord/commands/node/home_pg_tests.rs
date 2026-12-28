@@ -694,12 +694,16 @@ mod movement_tests {
             updated_at: Instant::now(),
         };
         let refused = async |shared: &Arc<SharedData>, pick: &NodePickerPending| {
+            let sql = "SELECT channel_id, clear_generation FROM channel_session_clear_boundaries ORDER BY 1, 2";
+            let boundaries = || sqlx::query_as::<_, (String, i64)>(sql).fetch_all(&rig.pool);
+            let before = boundaries().await.unwrap();
             let mut cleared = false;
             let error =
                 movement::apply(IdleClear(&http, shared), pick, Some(B), false, &mut cleared)
                     .await
                     .unwrap_err();
             assert!(!cleared);
+            assert_eq!(boundaries().await.unwrap(), before);
             let id = OwnerIdentity::new(&pick.provider, &parent.to_string());
             assert!(homes::read(&rig.pool, &id).await.unwrap().is_none());
             error.downcast_ref::<Blocked>().map(|at| at.channel)
@@ -735,6 +739,14 @@ mod movement_tests {
         rig.answers();
         assert_eq!(rig.turn(), Ok(()));
         let first = rig.record();
+        let persistence = shared.queue_persistence_context(&provider);
+        let mailbox = shared.mailbox(channel.into());
+        mailbox.v2_ensure_channel(&persistence, channel.into()).await.unwrap();
+        let (queue, _) = crate::services::turn_orchestrator::queued_head::v2_queue(&persistence, channel.into()).unwrap();
+        let marker = queue.with_extension("dispatch");
+        std::fs::write(&marker, "fixture").unwrap();
+        assert_eq!(refused(&shared, &pick).await, Some(channel));
+        std::fs::remove_file(&marker).unwrap();
         let stale = crate::services::tui_o::store::Initialized {
             channel: parent + 100,
             policy_parent: Some(parent + 200),

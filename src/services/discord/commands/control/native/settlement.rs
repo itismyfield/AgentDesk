@@ -550,14 +550,8 @@ pub(in super::super) async fn settle(
         {
             return Err("native clear overlaps an unconfirmed launch".into());
         }
-        if idle_only
-            && (current.v2_queue != Some((0, false))
-                || fence.episode.is_some()
-                || !fence.targets.originals.is_empty()
-                || !fence.targets.markers.is_empty()
-                || !fence.targets.reservations.is_empty()
-                || current.cancel_token.is_some())
-        {
+        if idle_only && let Some(reason) = fence.targets.idle_block(current.v2_queue, current.cancel_token.is_some(), fence.episode.is_some()) {
+            tracing::warn!(channel_id = channel.get(), reason, "idle clear blocked");
             return Err("channel no longer idle".into());
         }
         let target = exact_audit_target(&fence)?;

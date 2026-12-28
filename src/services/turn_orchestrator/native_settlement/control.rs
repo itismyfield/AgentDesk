@@ -20,6 +20,21 @@ pub struct ClearTargets {
     pub markers: BTreeSet<u64>,
 }
 
+impl ClearTargets {
+    pub fn idle_block(&self, queue: Option<(usize, bool)>, cancel_token: bool, episode: bool) -> Option<&'static str> {
+        [
+            (cancel_token, "cancel_token"),
+            (queue != Some((0, false)), "v2_queue"),
+            (episode, "episode"),
+            (!self.originals.is_empty(), "originals"),
+            (!self.markers.is_empty(), "markers"),
+            (!self.reservations.is_empty(), "reservations"),
+        ]
+        .into_iter()
+        .find_map(|(blocked, reason)| blocked.then_some(reason))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SelectorExpectation {
     VerifiedAbsent,

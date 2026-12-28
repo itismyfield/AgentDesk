@@ -5,7 +5,7 @@ use crate::services::session_forwarding::{
     self as forward, ForwardCallerContext, ForwardResolution,
 };
 use crate::services::tui_o::cutover;
-use crate::services::turn_orchestrator::native_settlement::ClearHostTarget;
+use crate::services::turn_orchestrator::native_settlement::{ClearHostTarget, ClearTargets};
 type IdleResult = Result<Vec<Option<ClearHostTarget>>, bool>;
 use adk_discord::services::discord::outbound::ports::IdleClear;
 use anyhow::{Context as _, Result, ensure};
@@ -70,7 +70,7 @@ async fn family(
                     reason: UNRESOLVED
                 }),
                 (None, None) => {
-                    check_idle(db, runtime, id, None, false).await?;
+                    check_idle(db, runtime, id, None, false, false, false).await?;
                 }
                 _ => {}
             }
@@ -110,6 +110,8 @@ async fn check_idle(
     channel: u64,
     old: Option<&str>,
     moving: bool,
+    first: bool,
+    authoritative: bool,
 ) -> Result<bool> {
     let open = crate::db::intake_outbox_open_status::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
     let persistence = shared.queue_persistence_context(&shared.provider);
@@ -150,8 +152,31 @@ async fn check_idle(
         .try_snapshot()
         .await
         .map_err(|_| anyhow::anyhow!("mailbox unavailable for {channel}"))?;
-    ensure!(current.cancel_token.is_none(), blocked(ANSWERING));
-    ensure!(current.v2_queue == Some((0, false)), blocked(QUEUED));
+    let (queue_status, cancelled) = (current.v2_queue, current.cancel_token.is_some());
+    let mut reason = ClearTargets::default().idle_block(queue_status, cancelled, false);
+    if reason.is_none() && cfg!(unix) && authoritative && moving && (first || attached) {
+        reason = mailbox.v2_request(move |slot| {
+            let Some(owner) = slot.as_ref() else {
+                return Ok(Some("v2_queue"));
+            };
+            Ok(match owner.inspect_native_clear(&persistence, channel, |_| true) {
+                Ok((queue, _)) => {
+                    let targets = ClearTargets { originals: queue.originals(), markers: queue.markers(), ..Default::default() };
+                    targets.idle_block(queue_status, cancelled, false).or_else(|| queue.reservation().is_some().then_some("reservations"))
+                }
+                Err((reason, _)) => Some(reason),
+            })
+        }).await.unwrap_or(Some("v2_queue"));
+    }
+    if let Some(reason) = reason {
+        tracing::warn!(channel_id = channel.get(), reason, "idle clear blocked");
+        anyhow::bail!(blocked(match reason {
+            "cancel_token" => ANSWERING,
+            "v2_queue" if queue_status != Some((0, false)) => QUEUED,
+            "originals" => QUEUED,
+            _ => UNCLEAR,
+        }));
+    }
     let transition = shared.session_transition_locks.lock(channel);
     ensure!(
         old.is_none() || transition.try_lock().is_ok(),
@@ -165,6 +190,7 @@ async fn idle_targets(
     runtime: IdleClear<'_>,
     channels: &[u64],
     old: &str,
+    authoritative: bool,
 ) -> Result<IdleTargets> {
     let provider = runtime.1.provider.as_str();
     let (mut rows, mut clear) = (Vec::new(), Vec::new());
@@ -174,7 +200,7 @@ async fn idle_targets(
         let moving = owner
             .as_ref()
             .is_none_or(|o| o.status == "active" && o.owner_instance_id == old);
-        let attached = check_idle(tx, runtime, channel, Some(old), moving).await?;
+        let attached = check_idle(tx, runtime, channel, Some(old), moving, rows.is_empty(), authoritative).await?;
         if moving {
             if rows.is_empty() || attached {
                 clear.push(channel);
@@ -201,7 +227,7 @@ pub(crate) async fn verify_family(
     let mut tx = pool.begin().await?;
     let known = family(&mut tx, runtime, parent).await?;
     all.extend(known.into_iter().filter(|id| !sent.contains(id)));
-    let targets = idle_targets(&mut tx, runtime, &all, local).await?;
+    let targets = idle_targets(&mut tx, runtime, &all, local, true).await?;
     ensure!(targets.rows.iter().map(|row| row.0).eq(ids.iter().copied()));
     Ok(targets)
 }
@@ -308,7 +334,8 @@ pub(super) async fn apply(
             inherited = Some(Mode::Stream);
         }
     }
-    let targets = idle_targets(&mut tx, runtime, &channels, old).await?;
+    let targets = idle_targets(&mut tx, runtime, &channels, old,
+        old == crate::services::cluster::node_registry::resolve_self_instance_id_without_config()).await?;
     let proofs = clear(runtime, old, &targets, pick.owner)
         .await
         .map_err(|partial| {
