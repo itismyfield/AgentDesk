@@ -4,7 +4,7 @@ use serde_json::json;
 #[tokio::test(start_paused = true)]
 async fn absorbed_remove_without_command_posts_once_across_restart() {
     let _turns = TURNS.lock().await;
-    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let runtime = crate::config::TestRuntimeRootGuard::with_env_lock();
     let path = runtime.path().join("native.jsonl");
     std::fs::write(&path, b"").unwrap();
     let (store, _binding) = begin(runtime.path(), &path, "remove-only-notice-pane");

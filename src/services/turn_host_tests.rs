@@ -330,7 +330,7 @@ async fn seed_owned(pool: &PgPool, key: &str, owner: &HostedOwner, raw: Option<V
 async fn a_turn_refused_over_a_verified_bound_thread_keeps_its_recorded_pane_pg() {
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
     use crate::services::session_host::thread_host::{Execution, current_execution_cached};
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (parent, child) = (8_118_320, 8_118_321);
@@ -445,7 +445,7 @@ fn the_recorded_execution_is_the_verified_evidence_not_the_turns_permission() {
 #[tokio::test]
 async fn an_off_plan_keeps_the_turn_host_judgement_and_a_relay_plan_is_never_tmux() {
     use crate::services::agy_acp::plan::{ExecutionPlan, RecordedStdio};
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let _hosts = force_hosts(Some("mac-mini"), &[(CHANNEL, "mac-mini")]);
     let _open = force_admission(Admission::new(true, None));
     let endpoint = recorded_endpoint_for_test(CHANNEL, CHANNEL).unwrap();
@@ -508,7 +508,7 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
     use crate::services::session_host::thread_host::current_execution_cached;
 
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let other = CHANNEL + 1;
@@ -648,7 +648,7 @@ async fn cold_dispatch_rechecks_the_selected_row_before_start_pg() {
 
 #[tokio::test]
 async fn unnamed_hosted_requests_respect_admission_before_and_after_binding_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let _hosts = force_hosts(Some("test-node"), &[(CHANNEL, "test-node")]);

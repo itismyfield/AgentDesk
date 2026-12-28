@@ -30,7 +30,7 @@ fn session_start(channel: u64, name: &str, id: &str, path: &Path) -> events::Com
 }
 
 async fn reply_after_restart() {
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let _binding =
         crate::services::discord::turn_presence::activity::tests::BindingRoot::enter(root.path());
     let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
@@ -295,7 +295,7 @@ async fn moved_channel(channel: u64, late_card: bool) {
     use super::missing_halt_tests::{prepare_claude_start, until};
     use crate::services::cluster::intake_router_hook::owner_record as owner;
     use std::io::Write;
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let _binding =
         crate::services::discord::turn_presence::activity::tests::BindingRoot::enter(root.path());
     let _namespace = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(

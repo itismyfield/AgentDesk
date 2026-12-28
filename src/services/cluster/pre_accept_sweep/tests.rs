@@ -147,7 +147,7 @@ async fn hold_worker(pool: &PgPool, id: &str) -> TestResult<(Transaction<'static
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pre_accept_sweep_observes_forwarding_expiry_after_worker_lock_wait_pg() -> TestResult {
-    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let runtime = crate::config::TestRuntimeRootGuard::with_env_lock();
     let _home = isolated_home(runtime.path())?;
     org_profile(runtime.path(), "default")?;
     let fixture = TestPostgresDb::create().await;

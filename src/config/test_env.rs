@@ -59,11 +59,22 @@ pub struct TestEnvVarGuard {
 impl TestEnvVarGuard {
     #[track_caller]
     pub fn set_path(key: &'static str, value: &std::path::Path) -> Self {
-        let lock = test_env_lock::acquire_shared_test_env_lock();
+        Self::set_path_with_lock(
+            key,
+            value,
+            Some(test_env_lock::acquire_shared_test_env_lock()),
+        )
+    }
+
+    fn set_path_with_lock(
+        key: &'static str,
+        value: &std::path::Path,
+        lock: Option<test_env_lock::SharedTestEnvLockGuard>,
+    ) -> Self {
         let previous = std::env::var_os(key);
         unsafe { std::env::set_var(key, value) };
         Self {
-            _lock: Some(lock),
+            _lock: lock,
             key,
             previous,
         }
@@ -114,9 +125,39 @@ impl Drop for TestEnvVarGuard {
     }
 }
 
+pub(super) fn runtime_root_process_isolated() -> bool {
+    let mut args = std::env::args_os().skip(1);
+    let (mut exact, mut serial, mut filters) = (false, false, 0);
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--exact") => exact = true,
+            Some("--test-threads=1") if !serial => serial = true,
+            Some("--test-threads") if !serial => {
+                if args.next().as_deref() != Some(std::ffi::OsStr::new("1")) {
+                    return false;
+                }
+                serial = true;
+            }
+            Some(
+                "--nocapture" | "--no-capture" | "--ignored" | "--include-ignored" | "--quiet"
+                | "-q" | "--show-output",
+            ) => {}
+            Some("--skip" | "--format" | "--color" | "--logfile") => {
+                if args.next().is_none() {
+                    return false;
+                }
+            }
+            Some(value) if !value.starts_with('-') => filters += 1,
+            _ => return false,
+        }
+    }
+    serial || (exact && filters == 1)
+}
+
 #[track_caller]
 pub fn set_agentdesk_root_for_test(path: &std::path::Path) -> TestEnvVarGuard {
-    TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", path)
+    let lock = (!runtime_root_process_isolated()).then(test_env_lock::acquire_shared_test_env_lock);
+    TestEnvVarGuard::set_path_with_lock("AGENTDESK_ROOT_DIR", path, lock)
 }
 
 pub fn kept_test_tmpdir(label: &str) -> std::path::PathBuf {
@@ -145,11 +186,12 @@ impl TestRuntimeRootGuard {
     }
 
     pub fn set_value(&self, key: &'static str, value: &str) -> TestEnvVarGuard {
+        test_env_lock::assert_shared_test_env_lock_held();
         TestEnvVarGuard::set_value_after_shared_test_env_lock(key, value.as_ref())
     }
 
     pub fn with_isolated_config() -> Self {
-        let mut guard = Self::new();
+        let mut guard = Self::with_env_lock();
         guard._config = Some(TestEnvVarGuard::remove_after_shared_test_env_lock(
             "AGENTDESK_CONFIG",
         ));
@@ -160,6 +202,19 @@ impl TestRuntimeRootGuard {
     pub fn new() -> Self {
         let root = tempfile::tempdir().expect("runtime root");
         let env = set_agentdesk_root_for_test(root.path());
+        Self::from_root(root, env)
+    }
+
+    #[track_caller]
+    pub fn with_env_lock() -> Self {
+        let lock = test_env_lock::acquire_shared_test_env_lock();
+        let root = tempfile::tempdir().expect("runtime root");
+        let env =
+            TestEnvVarGuard::set_path_with_lock("AGENTDESK_ROOT_DIR", root.path(), Some(lock));
+        Self::from_root(root, env)
+    }
+
+    fn from_root(root: tempfile::TempDir, env: TestEnvVarGuard) -> Self {
         Self {
             _config: None,
             _env: env,

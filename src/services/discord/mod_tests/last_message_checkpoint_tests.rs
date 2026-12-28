@@ -1,43 +1,6 @@
 use super::*;
 use crate::test_support::wait::{WAIT_CAP, join_within};
 
-struct ScopedRuntimeRoot {
-    _lock: std::sync::MutexGuard<'static, ()>,
-    temp: tempfile::TempDir,
-    previous: Option<std::ffi::OsString>,
-}
-
-impl ScopedRuntimeRoot {
-    fn path(&self) -> &std::path::Path {
-        self.temp.path()
-    }
-}
-
-impl Drop for ScopedRuntimeRoot {
-    fn drop(&mut self) {
-        unsafe {
-            match self.previous.take() {
-                Some(value) => std::env::set_var("AGENTDESK_ROOT_DIR", value),
-                None => std::env::remove_var("AGENTDESK_ROOT_DIR"),
-            }
-        }
-    }
-}
-
-fn scoped_runtime_root() -> ScopedRuntimeRoot {
-    let lock = crate::config::shared_test_env_lock()
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    let previous = std::env::var_os("AGENTDESK_ROOT_DIR");
-    let temp = tempfile::tempdir().expect("last-message runtime root");
-    unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", temp.path()) };
-    ScopedRuntimeRoot {
-        _lock: lock,
-        temp,
-        previous,
-    }
-}
-
 fn last_message_path(
     root: &std::path::Path,
     provider: &ProviderKind,
@@ -51,7 +14,7 @@ fn last_message_path(
 
 #[test]
 fn advance_last_message_checkpoint_interleaved_advances_keep_max() {
-    let root = scoped_runtime_root();
+    let root = crate::config::TestRuntimeRootGuard::new();
     let shared = make_shared_data_for_tests();
     let provider = ProviderKind::Claude;
     let channel_id = ChannelId::new(4_162_000);

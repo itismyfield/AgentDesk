@@ -401,7 +401,7 @@ async fn actual_stop_action_keeps_hold_and_queued_input_pg() {
     use discord::zombie_foreground_release::cancel_backstop_test_support::install_release_pause;
     use std::time::Duration;
 
-    let _root = discord::health::test_support::isolated_runtime_root();
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "cancel_command_action",
         "actual stop action",

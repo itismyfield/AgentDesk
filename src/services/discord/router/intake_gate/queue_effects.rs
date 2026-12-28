@@ -207,35 +207,6 @@ mod duplicate_repair_interleaving_tests {
     use super::*;
     use crate::services::turn_orchestrator::SourceMessageQueuedGeneration;
 
-    struct ScopedRuntimeRoot {
-        _lock: std::sync::MutexGuard<'static, ()>,
-        _temp: tempfile::TempDir,
-        previous: Option<std::ffi::OsString>,
-    }
-
-    impl Drop for ScopedRuntimeRoot {
-        fn drop(&mut self) {
-            match self.previous.take() {
-                Some(value) => unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", value) },
-                None => unsafe { std::env::remove_var("AGENTDESK_ROOT_DIR") },
-            }
-        }
-    }
-
-    fn scoped_runtime_root() -> ScopedRuntimeRoot {
-        let lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let previous = std::env::var_os("AGENTDESK_ROOT_DIR");
-        let temp = tempfile::tempdir().expect("temp runtime root");
-        unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", temp.path()) };
-        ScopedRuntimeRoot {
-            _lock: lock,
-            _temp: temp,
-            previous,
-        }
-    }
-
     fn queued_intervention(
         message_id: serenity::MessageId,
         source_message_ids: Vec<serenity::MessageId>,
@@ -279,7 +250,7 @@ mod duplicate_repair_interleaving_tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn generation_restart_duplicate_repair_converges_with_stored_queue_exit_owner() {
-        let _root = scoped_runtime_root();
+        let _root = crate::config::TestRuntimeRootGuard::new();
         const QUEUED_GENERATION: u64 = 71;
         const RESTARTED_GENERATION: u64 = 72;
         let mut shared = crate::services::discord::make_shared_data_for_tests();

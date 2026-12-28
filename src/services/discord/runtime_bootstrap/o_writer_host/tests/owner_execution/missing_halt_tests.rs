@@ -353,7 +353,7 @@ async fn scenario(wake: Wake) {
     } else {
         "gateway"
     };
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let _binding = activity::tests::BindingRoot::enter(root.path());
     let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
     let _namespace = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(

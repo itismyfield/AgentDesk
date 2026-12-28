@@ -217,7 +217,7 @@ fn system_prompt_rebuilt_for_a_thread_keeps_its_parents_role_and_profile() {
     use crate::services::discord::DispatchProfile;
     use poise::serenity_prelude::ChannelId;
 
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
     let parent = (ChannelId::new(1_489_000_000_010_926_370), None);
     let mut config = crate::config::Config::default();

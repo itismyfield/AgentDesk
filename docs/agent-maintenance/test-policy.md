@@ -42,7 +42,14 @@ one that would break (change detector, tautology) is not written.
 11. Do not add `std::env::set_var` calls, new env-var test seams, new
     process-wide `static Mutex<()>` locks or test-hook statics. Where existing
     code still reads an env var, use the shared `TestEnvVarGuard` until it takes
-    the value as an argument.
+    the value as an argument. Tests changing only the runtime root do not take
+    the shared environment lock in a process executing one exact test or
+    explicitly running with `--test-threads=1`. Run library tests with nextest;
+    for a single libtest process use `--test-threads=1`. Unrecognized or
+    parallel libtest invocations retain the lock. Tests changing any other
+    environment value, configuration or global test state must acquire the
+    existing lock before setting the root (use
+    `TestRuntimeRootGuard::with_env_lock` or `with_isolated_config`).
 12. Added test lines do not exceed changed production lines unless the PR
     states why (a category ① defect, a replaced guard). A rule 8 exception
     needs coordinator approval.

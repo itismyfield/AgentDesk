@@ -27,7 +27,7 @@ fn shipped_skills_tree_syncs_only_declared_global_links() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("runtime");
     let home = temp.path().join("home");
-    let _root_env = crate::config::set_agentdesk_root_for_test(&root);
+    let _root_env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", &root);
     let _home_env =
         crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &home);
     let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("skills");

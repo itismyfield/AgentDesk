@@ -654,7 +654,7 @@ async fn imessage_start_echoes_one_input_notice_line_pg() {
         (7_811_302, true, false),
         (7_811_303, false, true),
     ] {
-        let _root = crate::config::TestRuntimeRootGuard::new();
+        let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
         let f = Fixture::new(channel, false).await;
         let active = if busy {
             use crate::services::turn_orchestrator::ActiveTurnKind;
@@ -839,7 +839,7 @@ pub(super) async fn before_legacy_prepare() {
 #[tokio::test(flavor = "current_thread")]
 async fn imessage_deliver_concurrent_origin_has_one_backend_and_enqueue_pg() {
     for (obligations, channel) in [(true, 7_811_319), (false, 7_811_320)] {
-        let _root = crate::config::TestRuntimeRootGuard::new();
+        let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
         let f = Fixture::new(channel, false).await;
         let entered = Arc::new(tokio::sync::Notify::new());
         let release = Arc::new(tokio::sync::Notify::new());
