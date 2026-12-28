@@ -175,43 +175,28 @@ fn check_fresh_child_permit() {
         .unwrap()
         .set_binding_checkpoint(1)
         .unwrap();
+    let eligible = |channel, parent, execution, read: &Result<_, _>| {
+        ChildLaunchPermit::eligible(
+            channel,
+            parent,
+            execution,
+            read,
+            launch_policy,
+            crate::services::hosted_launch::o_writer_ready,
+        )
+    };
     for read in [Ok(None), Ok(Some(HostedObservation::for_test(1, None)))] {
-        assert!(ChildLaunchPermit::eligible(
-            48,
-            42,
-            true,
-            &read,
-            launch_policy,
-            crate::services::hosted_launch::o_writer_ready
-        ));
-        assert!(!ChildLaunchPermit::eligible(
-            48,
-            42,
-            false,
-            &read,
-            launch_policy,
-            crate::services::hosted_launch::o_writer_ready
-        ));
-        assert!(!ChildLaunchPermit::eligible(
-            48,
-            44,
-            true,
-            &read,
-            launch_policy,
-            crate::services::hosted_launch::o_writer_ready
-        ));
+        assert!(eligible(48, 42, true, &read));
+        assert!(!eligible(48, 42, false, &read));
+        assert!(!eligible(48, 44, true, &read));
         let plan = issue(&child, 42, &read).unwrap();
         assert_eq!(plan.check(&child, &endpoint), Ok(42));
     }
     for other in [43, 45, 46, 47] {
-        assert!(!ChildLaunchPermit::eligible(
-            other,
-            42,
-            true,
-            &Ok(None),
-            launch_policy,
-            crate::services::hosted_launch::o_writer_ready
-        ));
+        assert!(
+            !eligible(other, 42, true, &Ok(None)),
+            "unexpected first launch for {other}"
+        );
     }
     for (state, id) in [
         (HostedState::Pending, "48"),
@@ -223,25 +208,11 @@ fn check_fresh_child_permit() {
         let read = Ok(Some(HostedObservation::known_fixture(record(
             &prior, "first", state,
         ))));
-        assert!(!ChildLaunchPermit::eligible(
-            48,
-            42,
-            true,
-            &read,
-            launch_policy,
-            crate::services::hosted_launch::o_writer_ready
-        ));
+        assert!(!eligible(48, 42, true, &read));
         assert!(issue(&child, 42, &read).is_err());
     }
     let failed = Err("unreadable".into());
-    assert!(!ChildLaunchPermit::eligible(
-        48,
-        42,
-        true,
-        &failed,
-        launch_policy,
-        crate::services::hosted_launch::o_writer_ready
-    ));
+    assert!(!eligible(48, 42, true, &failed));
     assert!(issue(&child, 42, &failed).is_err());
     assert!(issue(&child, 44, &Ok(None)).is_err());
     let mut codex = child.clone();
