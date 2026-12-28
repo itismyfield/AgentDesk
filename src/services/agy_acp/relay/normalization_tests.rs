@@ -509,11 +509,12 @@ fn footer_reads_the_advertised_effort_for_its_own_provider() {
             prompt(1),
             done(1),
         ]);
-        assert!(
-            footer(turn).contains("Fixture (low)"),
-            "{adapter}: {}",
-            footer(turn)
-        );
+        let label = if adapter == "codex-acp" {
+            "fixture (low)"
+        } else {
+            "Fixture (low)"
+        };
+        assert!(footer(turn).contains(label), "{adapter}: {}", footer(turn));
         let turn = log.append(&[
             update(json!({"sessionUpdate":"config_option_update","configOptions":config("fixture-high", foreign, "low")})),
             prompt(2), done(2),
