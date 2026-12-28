@@ -29,6 +29,13 @@ type MintedMessages = std::collections::BTreeMap<u64, MintedMessage>;
 type NonceMessages = std::collections::HashMap<(u64, u64, String), Value>;
 type HeldEdit = Arc<Mutex<Option<(u64, String)>>>;
 
+pub(super) struct HeldResponse {
+    pub(super) channel: u64,
+    pub(super) bot: u64,
+    pub(super) method: Method,
+    pub(super) last_post: Option<String>,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SlashEndpoint {
     Callback,
@@ -87,6 +94,7 @@ pub(crate) struct DiscordMockState {
     pub(super) release_held_history: Arc<Notify>,
     pub(super) messages: Arc<Mutex<MintedMessages>>,
     pub(crate) channel_posts: Arc<Mutex<Vec<(u64, String)>>>,
+    pub(super) hold_response: Arc<Mutex<Option<HeldResponse>>>,
     pub(super) deleted: Arc<Mutex<Vec<u64>>>,
     pub(super) delete_refusals: Arc<AtomicUsize>,
     pub(super) forbid_deletes: Arc<AtomicBool>,
@@ -140,6 +148,7 @@ impl DiscordMockState {
             release_held_history: Arc::new(Notify::new()),
             messages: Arc::new(Mutex::new(std::collections::BTreeMap::new())),
             channel_posts: Arc::new(Mutex::new(Vec::new())),
+            hold_response: Arc::default(),
             deleted: Arc::new(Mutex::new(Vec::new())),
             delete_refusals: Arc::default(),
             forbid_deletes: Arc::default(),
@@ -292,6 +301,28 @@ impl DiscordMockState {
                 content: message["content"].as_str().unwrap_or_default().to_string(),
             });
         self.history.lock().expect("mock history").push(message);
+    }
+
+    async fn hold_note(&self) {
+        let release = self.release_held_note.notified();
+        self.note_held.notify_one();
+        release.await;
+    }
+
+    async fn pause_response(&self, channel: u64, bot: u64, method: Method) {
+        let hold = self.hold_response.lock().unwrap().take_if(|h| {
+            h.channel == channel
+                && h.bot == bot
+                && h.method == method
+                && h.last_post.as_ref().is_none_or(|marker| {
+                    let posts = self.channel_posts.lock().unwrap();
+                    let last = posts.iter().rfind(|(id, _)| *id == channel);
+                    last.is_some_and(|(_, text)| text.contains(marker))
+                })
+        });
+        if hold.is_some() {
+            self.hold_note().await;
+        }
     }
 
     fn lose_response(&self, id: u64, content: &str) -> bool {
@@ -528,6 +559,7 @@ impl DiscordMockState {
             Some("fake-codex") => Some(BOT_ID + 1),
             Some("fake-announce") => Some(BOT_ID + 2),
             Some("fake-notify") => Some(BOT_ID + 3),
+            Some("fake-mailbox") => Some(BOT_ID + 4),
             _ if self.events.lock().unwrap().is_none() => Some(BOT_ID),
             _ => None,
         }
@@ -615,6 +647,7 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
         && let Some(id) = route_channel
         && path == format!("/api/v10/channels/{id}")
     {
+        state.pause_response(id, bot, Method::GET).await;
         if state.failing.lock().expect("failing").contains(&id) {
             state.failed_reads.fetch_add(1, Ordering::SeqCst);
             let failed = json!({"message": "channel lookup failed", "code": 0});
@@ -719,8 +752,7 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
         } else {
             state.local_note_posts.fetch_add(1, Ordering::SeqCst);
             if state.hold_next_note.swap(false, Ordering::SeqCst) {
-                state.note_held.notify_one();
-                state.release_held_note.notified().await;
+                state.hold_note().await;
             }
             let answer = *state.note_answer.lock().expect("note answer");
             if answer == NoteAnswer::Refuse {
@@ -734,6 +766,7 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
             }
         }
         let created = mint_message(&state, &payload, &content, channel_id, bot);
+        state.pause_response(channel_id, bot, Method::POST).await;
         if state.lose_response(channel_id, &content) {
             return StatusCode::OK.into_response();
         }
