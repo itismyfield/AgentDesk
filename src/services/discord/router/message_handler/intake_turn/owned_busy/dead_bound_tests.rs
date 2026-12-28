@@ -21,6 +21,7 @@ fn plan_and_record(provider: &str, channel: u64) -> (HostedTurnPlan, HostedExecu
     let record = HostedExecution {
         ownership: Default::default(),
         launch: None,
+        direct: false,
         schema: 1,
         state: HostedState::Bound,
         execution_nonce: nonce.into(),

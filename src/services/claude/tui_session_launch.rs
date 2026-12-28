@@ -1,10 +1,11 @@
 #[cfg(unix)]
 mod project_trust;
 
+#[cfg(unix)]
 use super::*;
+#[cfg(unix)]
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 
-#[cfg(unix)]
 fn launch_code_mode(
     channel: Option<u64>,
     resume: bool,
@@ -51,7 +52,6 @@ fn launch_code_mode(
     Ok(enabled.then_some(true))
 }
 
-#[cfg(unix)]
 pub fn official_code_mode(
     channel: u64,
     (cwd, home): (&std::path::Path, Option<&std::path::Path>),
