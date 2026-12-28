@@ -1,0 +1,8 @@
+[
+  "column:kv_meta.setting_name",
+  "column:kv_meta.scope_key",
+  "function:adk_setting_name",
+  "function:adk_setting_address",
+  "trigger:kv_meta:adk_setting_address",
+  "index:kv_meta_named"
+]

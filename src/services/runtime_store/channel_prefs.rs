@@ -3,18 +3,18 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 
-use crate::db::postgres::shared_config::{delete_kv_meta, put_kv_meta};
+use crate::db::postgres::shared_config::{self, Setting, delete_kv_meta, put_kv_meta};
 use crate::domain::host_observation::EffortResume;
 use crate::services::session_host::terminal_choice::{
     Mode, Range, Restored, changes, end_switch, install_ranges, restored, switch_mode,
 };
 
+fn text(error: sqlx::Error) -> String {
+    error.to_string()
+}
+
 pub(super) async fn load(pool: &PgPool, key: &str) -> Result<Option<String>, String> {
-    sqlx::query_scalar("SELECT value FROM kv_meta WHERE key = $1")
-        .bind(key)
-        .fetch_optional(pool)
-        .await
-        .map_err(|error| error.to_string())
+    shared_config::value(pool, key).await.map_err(text)
 }
 
 pub(super) async fn change(
@@ -22,56 +22,37 @@ pub(super) async fn change(
     key: &str,
     next: impl FnOnce(Option<String>) -> Result<Option<String>, String>,
 ) -> Result<(), String> {
-    let text = |error: sqlx::Error| error.to_string();
     let mut tx = pool.begin().await.map_err(text)?;
-    change_in(&mut tx, key, next).await?;
-    tx.commit().await.map_err(text)
-}
-
-async fn change_in(
-    tx: &mut sqlx::PgConnection,
-    key: &str,
-    next: impl FnOnce(Option<String>) -> Result<Option<String>, String>,
-) -> Result<(), String> {
-    let text = |error: sqlx::Error| error.to_string();
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-        .bind(key)
-        .execute(&mut *tx)
-        .await
-        .map_err(text)?;
-    let saved = sqlx::query_scalar("SELECT value FROM kv_meta WHERE key = $1 FOR UPDATE")
-        .bind(key)
-        .fetch_optional(&mut *tx)
+    let lock = sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))");
+    lock.bind(key).execute(&mut *tx).await.map_err(text)?;
+    let saved = shared_config::locked_value(&mut tx, key)
         .await
         .map_err(text)?;
     if let Some(value) = next(saved)? {
         put_kv_meta(&mut *tx, key, &value).await.map_err(text)?;
     }
-    Ok(())
+    tx.commit().await.map_err(text)
 }
 
-const TERMINAL: &str = "channel_pref:terminal:";
+const TERMINAL: &str = "channel_pref:terminal";
+const SURFACE: &str = "channel_pref:tuimode";
 pub(crate) const MOVE: &str = "channel_pref:terminal_move:";
 
-async fn by_channel(pool: &PgPool, prefix: &str) -> Result<HashMap<u64, String>, String> {
-    let rows: Vec<(String, String)> =
-        sqlx::query_as("SELECT key, value FROM kv_meta WHERE starts_with(key, $1)")
-            .bind(prefix)
-            .fetch_all(pool)
-            .await
-            .map_err(|error| error.to_string())?;
-    let saved = rows.iter().filter_map(|(key, value)| {
-        let channel = key.strip_prefix(prefix)?.parse().ok()?;
-        Some((channel, value.clone()))
-    });
-    Ok(saved.collect())
+async fn by_channel(pool: &PgPool, name: &str) -> Result<HashMap<u64, String>, String> {
+    let load = match name {
+        MOVE => shared_config::moves(pool, MOVE).await,
+        _ => shared_config::named_values(pool, name).await,
+    };
+    let rows = load.map_err(text)?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(id, value)| Some((id.parse().ok()?, value)))
+        .collect())
 }
 
 pub async fn terminals(pool: &PgPool) -> Result<HashMap<u64, String>, String> {
     by_channel(pool, TERMINAL).await
 }
-
-const SURFACE: &str = "channel_pref:tuimode:";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Surface {
@@ -87,16 +68,21 @@ fn read_surface(value: &str) -> Result<Surface, String> {
     serde_json::from_str(value).map_err(|error| format!("channel mode: {error}"))
 }
 
-fn next_surface(
-    saved: Option<String>,
+async fn save_surface(
+    tx: &mut sqlx::PgConnection,
+    channel: u64,
     update: impl FnOnce(&mut Surface),
-) -> Result<(Surface, String), String> {
+) -> Result<Surface, String> {
+    let id = channel.to_string();
+    let setting = Setting(SURFACE, &id);
+    let saved = setting.lock_preference(tx).await.map_err(text)?;
     let mut surface = saved
         .as_deref()
         .map_or(Ok(Surface::default()), read_surface)?;
     update(&mut surface);
     let value = serde_json::to_string(&surface).map_err(|error| error.to_string())?;
-    Ok((surface, value))
+    setting.put(tx, &value, false).await.map_err(text)?;
+    Ok(surface)
 }
 
 pub async fn change_surface(
@@ -104,15 +90,10 @@ pub async fn change_surface(
     channel: u64,
     update: impl FnOnce(&mut Surface),
 ) -> Result<(), String> {
-    let mut ranges = Vec::new();
-    let key = format!("{SURFACE}{channel}");
-    change(pool, &key, |saved| {
-        let (surface, value) = next_surface(saved, update)?;
-        ranges = surface.ranges;
-        Ok(Some(value))
-    })
-    .await?;
-    install_ranges(channel, ranges);
+    let mut tx = pool.begin().await.map_err(text)?;
+    let surface = save_surface(&mut tx, channel, update).await?;
+    tx.commit().await.map_err(text)?;
+    install_ranges(channel, surface.ranges);
     Ok(())
 }
 
@@ -180,8 +161,9 @@ pub async fn begin_terminal_move<'e>(
     moved: &TerminalMove,
 ) -> Result<(), String> {
     let value = serde_json::to_string(moved).map_err(|error| error.to_string())?;
-    let put = put_kv_meta(db, &format!("{MOVE}{channel}"), &value).await;
-    put.map_err(|error| error.to_string())
+    put_kv_meta(db, &format!("{MOVE}{channel}"), &value)
+        .await
+        .map_err(text)
 }
 
 pub async fn end_terminal_move(
@@ -189,10 +171,10 @@ pub async fn end_terminal_move(
     channel: u64,
     saved: Option<&str>,
 ) -> Result<(), String> {
-    let text = |error: sqlx::Error| error.to_string();
     let mut tx = pool.begin().await.map_err(text)?;
     if let Some(host) = saved {
-        put_kv_meta(&mut *tx, &format!("{TERMINAL}{channel}"), host)
+        Setting(TERMINAL, &channel.to_string())
+            .put(&mut *tx, host, false)
             .await
             .map_err(text)?;
         crate::db::dispatched_sessions::hosted_execution::external::mark_managed(&mut *tx, channel)
@@ -206,13 +188,9 @@ pub async fn end_terminal_move(
 pub async fn settle_move(pool: &PgPool, channel: u64, arrived: Option<&str>) -> Result<(), String> {
     match arrived.and(switch_mode(channel)) {
         Some(mode) => {
-            let text = |error: sqlx::Error| error.to_string();
             let mut tx = pool.begin().await.map_err(text)?;
-            change_in(&mut tx, &format!("{SURFACE}{channel}"), |saved| {
-                let (_, value) = next_surface(saved, |surface| {
-                    (surface.mode, surface.applied) = (Some(mode), mode);
-                })?;
-                Ok(Some(value))
+            save_surface(&mut tx, channel, |surface| {
+                (surface.mode, surface.applied) = (Some(mode), mode);
             })
             .await?;
             delete_kv_meta(&mut *tx, &[&format!("{MOVE}{channel}")]).await?;

@@ -54,9 +54,7 @@ impl Rotation {
         held: bool,
     ) -> Result<bool, String> {
         let key = self.key();
-        let kept: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM kv_meta WHERE key = $1)")
-            .bind(&key)
-            .fetch_one(pool)
+        let kept = shared_config::rotation_exists(pool, &key[PREFIX.len()..])
             .await
             .map_err(|error| error.to_string())?;
         if !kept && !held {
