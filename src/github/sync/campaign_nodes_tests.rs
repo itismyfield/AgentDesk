@@ -1113,6 +1113,7 @@ fn install_test_discord_http_port() {
                 Ok(message_id.to_string())
             })
         },
+        |_, _, _, _, _| Box::pin(async { Err("unused in announcement sync tests".into()) }),
     );
 }
 

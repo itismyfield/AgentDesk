@@ -1,8 +1,7 @@
 use super::IntakeWorkerLifecycle;
+use crate::domain::ids::ChannelId;
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 use crate::services::cluster::intake_turn::{IntakeExecution, IntakeRequest};
-use poise::serenity_prelude as serenity;
-use serenity::ChannelId;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -15,7 +14,6 @@ pub trait IntakeHost: Send + Sync + 'static {
 }
 
 pub struct IntakeWorkerRuntime<S> {
-    pub http: Arc<serenity::Http>,
     pub shared: Arc<S>,
     pub token: String,
 }
@@ -40,13 +38,8 @@ impl From<WorkerTurn> for IntakeRequest {
     }
 }
 
-pub type ExecuteIntakeTurn<S, T> = for<'a> fn(
-    &'a Arc<serenity::http::Http>,
-    &'a Arc<S>,
-    &'a str,
-    T,
-    PendingUploads,
-) -> IntakeTurnFuture<'a>;
+pub type ExecuteIntakeTurn<S, T> =
+    for<'a> fn(&'a Arc<S>, &'a str, T, PendingUploads) -> IntakeTurnFuture<'a>;
 pub type ResolveRuntimeFuture<'a, S> =
     Pin<Box<dyn Future<Output = Result<IntakeWorkerRuntime<S>, String>> + Send + 'a>>;
 pub(crate) type ResolveRuntime<S> = for<'a> fn(&'a S, ChannelId) -> ResolveRuntimeFuture<'a, S>;

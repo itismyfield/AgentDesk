@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use sqlx::PgPool;
 
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 
 use super::ChannelMailboxHandle;
 use crate::db::dispatched_sessions::hosted_execution::http_force::disconnect_retired_pg;

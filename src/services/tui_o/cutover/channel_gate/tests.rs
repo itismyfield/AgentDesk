@@ -75,10 +75,7 @@ fn policy_log() -> (tempfile::NamedTempFile, tracing::subscriber::DefaultGuard) 
 }
 
 fn pending_thread(channel: u64, parent: u64) -> channel_policy::Candidate {
-    let thread = serde_json::from_value(serde_json::json!({
-        "id":channel.to_string(), "parent_id":parent.to_string(), "type":11, "name":"fixture"
-    }))
-    .unwrap();
+    let thread = crate::domain::channel::ChannelInfo::thread_for_test(channel, parent);
     assert!(crate::services::tui_o::cutover::record_thread_child(
         &thread, true
     ));

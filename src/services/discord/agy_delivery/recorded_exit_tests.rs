@@ -143,7 +143,7 @@ async fn recorded_post_survives_exit_before_send_after_send_and_after_receipt() 
                 Progress::Complete => break,
                 Progress::UnconfirmedPost(_) => {
                     tokio::time::advance(
-                        crate::services::tui_o::repost::io::probe::evidence::SECOND_PASS_AFTER,
+                        crate::services::tui_o::repost::probe::evidence::SECOND_PASS_AFTER,
                     )
                     .await
                 }

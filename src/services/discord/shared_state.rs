@@ -12,8 +12,8 @@ use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use crate::domain::ids::{ChannelId, MessageId};
 use poise::serenity_prelude as serenity;
-use poise::serenity_prelude::{ChannelId, MessageId};
 
 use crate::domain::provider::ProviderKind;
 
@@ -47,7 +47,16 @@ impl IdleClear<'_> {
     }
 }
 
+type BotPort<A, T> = for<'a> fn(&'a RuntimeHttpCache, A) -> PortFuture<'a, T>;
+
 pub struct RuntimePorts {
+    pub typing: BotPort<ChannelId, Result<(), String>>,
+    pub open_thread: for<'a> fn(
+        &'a RuntimeHttpCache,
+        ChannelId,
+        String,
+    ) -> PortFuture<'a, Result<ChannelId, String>>,
+    pub close_thread: BotPort<ChannelId, Result<(), String>>,
     pub catch_up_retry_sweep: CatchUpRetrySweep,
     #[cfg(unix)]
     pub consent_endpoint: fn(u64) -> Option<crate::services::hosted_launch::HostedLaunchEndpoint>,
@@ -65,16 +74,22 @@ impl SharedData {
     }
 
     pub fn serenity_http_or_token_fallback(&self) -> Option<Arc<serenity::http::Http>> {
+        self.http.bot()
+    }
+}
+
+impl RuntimeHttpCache {
+    pub fn bot(&self) -> Option<Arc<serenity::http::Http>> {
         #[cfg(any(test, feature = "test-support"))]
         if let Some(http) = test_rest::current() {
             return Some(http);
         }
-        if let Some(ctx) = self.http.cached_serenity_ctx.get() {
+        if let Some(ctx) = self.cached_serenity_ctx.get() {
             return Some(ctx.http.clone());
         }
-        if let Some(token) = self.http.cached_bot_token.get() {
+        if let Some(token) = self.cached_bot_token.get() {
             return Some(Arc::new(
-                adk_runtime::services::discord_http::build_serenity_http(token),
+                crate::services::discord::outbound::rest::build_serenity_http(token),
             ));
         }
         None

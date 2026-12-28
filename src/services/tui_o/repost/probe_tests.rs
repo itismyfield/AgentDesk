@@ -7,7 +7,7 @@ pub(crate) use crate::services::discord::krx_tui_o_test_host::repost_probe_suppo
     CHANNEL, Fake, absent_evidence,
 };
 use crate::services::discord::outbound::o_writer_io::GatewayPort;
-use crate::services::tui_o::repost::io::probe::evidence::RunScope;
+use crate::services::tui_o::repost::probe::evidence::RunScope;
 use crate::services::tui_o::writer::{DiscordPort, PostOutcome, SeenMessage, confirm};
 
 const BOT: u64 = 42;

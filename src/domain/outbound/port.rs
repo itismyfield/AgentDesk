@@ -1,4 +1,4 @@
-use std::future::Future;
+use futures::future::BoxFuture;
 
 use super::intent::OutboundIntent;
 use super::result::DeliveryResult;
@@ -15,6 +15,11 @@ pub struct DispatchMessagePostError {
     detail: String,
     http_status: Option<reqwest::StatusCode>,
     discord_error_code: Option<i64>,
+    unsent: bool,
+}
+
+pub fn rejected_status(status: u16) -> bool {
+    matches!(status, 400 | 401 | 403 | 404 | 405 | 413 | 422 | 429)
 }
 
 impl DispatchMessagePostError {
@@ -24,7 +29,13 @@ impl DispatchMessagePostError {
             detail,
             http_status: None,
             discord_error_code: None,
+            unsent: false,
         }
+    }
+
+    pub fn with_unsent(mut self, unsent: bool) -> Self {
+        self.unsent = unsent;
+        self
     }
 
     pub fn http(
@@ -38,6 +49,7 @@ impl DispatchMessagePostError {
             detail,
             http_status: Some(status),
             discord_error_code,
+            unsent: rejected_status(status.as_u16()),
         }
     }
 
@@ -51,6 +63,10 @@ impl DispatchMessagePostError {
 
     pub fn discord_error_code(&self) -> Option<i64> {
         self.discord_error_code
+    }
+
+    pub fn unsent(&self) -> bool {
+        self.unsent
     }
 
     pub fn is_length_error(&self) -> bool {
@@ -77,65 +93,6 @@ impl std::fmt::Display for DispatchMessagePostError {
 
 impl std::error::Error for DispatchMessagePostError {}
 
-#[allow(async_fn_in_trait)]
-pub trait DiscordOutboundClient: Send + Sync {
-    async fn post_message(
-        &self,
-        target_channel: &str,
-        content: &str,
-    ) -> Result<String, DispatchMessagePostError>;
-
-    async fn post_message_with_reference(
-        &self,
-        target_channel: &str,
-        content: &str,
-        _reference_channel: &str,
-        _reference_message: &str,
-    ) -> Result<String, DispatchMessagePostError> {
-        self.post_message(target_channel, content).await
-    }
-
-    async fn post_message_with_nonce(
-        &self,
-        target_channel: &str,
-        content: &str,
-        _nonce: &str,
-    ) -> Result<String, DispatchMessagePostError> {
-        self.post_message(target_channel, content).await
-    }
-
-    async fn post_message_with_reference_and_nonce(
-        &self,
-        target_channel: &str,
-        content: &str,
-        reference_channel: &str,
-        reference_message: &str,
-        _nonce: &str,
-    ) -> Result<String, DispatchMessagePostError> {
-        self.post_message_with_reference(
-            target_channel,
-            content,
-            reference_channel,
-            reference_message,
-        )
-        .await
-    }
-
-    async fn edit_message(
-        &self,
-        target_channel: &str,
-        message_id: &str,
-        _content: &str,
-    ) -> Result<String, DispatchMessagePostError> {
-        Err(DispatchMessagePostError::new(
-            DispatchMessagePostErrorKind::Other,
-            format!(
-                "outbound client does not support edit for channel {target_channel} message {message_id}"
-            ),
-        ))
-    }
-}
-
 pub trait OutboundDelivery: Send + Sync {
-    fn deliver(&self, intent: OutboundIntent) -> impl Future<Output = DeliveryResult> + Send;
+    fn deliver(&self, intent: OutboundIntent) -> BoxFuture<'_, DeliveryResult>;
 }

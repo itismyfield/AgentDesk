@@ -1,5 +1,5 @@
+use crate::domain::ids::ChannelId;
 use chrono::{DateTime, Utc};
-use poise::serenity_prelude::ChannelId;
 
 use crate::domain::provider::ProviderKind;
 use crate::services::observability::turn_lifecycle::TurnCancellationDetails;

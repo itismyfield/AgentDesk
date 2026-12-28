@@ -65,7 +65,7 @@ impl Owner {
             .find(|item| named(item, message, origin))
             .map(|item| item.message_id);
         if let Some(id) = queued {
-            let id = poise::serenity_prelude::MessageId::new(id);
+            let id = crate::domain::ids::MessageId::new(id);
             if let Some(error) = control::cancel(self, id.into()).persistence_error {
                 return Err(error);
             }

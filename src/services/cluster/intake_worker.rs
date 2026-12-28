@@ -6,10 +6,9 @@ use crate::db::intake_outbox::{
 };
 use crate::db::intake_outbox_dispatch_stamp::observe_status;
 use crate::db::intake_outbox_status::IntakeOutboxStatus;
+use crate::domain::ids::{ChannelId, MessageId, UserId};
 use crate::services::tui_o::cutover::intake_route;
 use futures::{Stream, StreamExt as _};
-use poise::serenity_prelude as serenity;
-use serenity::{ChannelId, MessageId, UserId};
 use sqlx::PgPool;
 use std::sync::Arc;
 
@@ -441,7 +440,6 @@ async fn worker_tick<S: IntakeHost, T: From<WorkerTurn>>(
     let result = execute_intake_turn_core(
         &row,
         port.execute,
-        &runtime.http,
         &runtime.shared,
         &runtime.token,
         request,

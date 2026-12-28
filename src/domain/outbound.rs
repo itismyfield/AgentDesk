@@ -11,5 +11,5 @@ pub use ids::{OutboundChannelId, OutboundMessageId};
 pub use intent::OutboundIntent;
 pub use key::{OutboundOperationKey, OutboundTargetKey};
 pub use policy::DiscordOutboundPolicy;
-pub use port::{DiscordOutboundClient, OutboundDelivery};
+pub use port::OutboundDelivery;
 pub use result::{DeliveryResult, first_raw_message_id};

@@ -1,15 +1,31 @@
 use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePostErrorKind};
+use crate::services::discord::outbound::raw_output::RequestError;
+use crate::services::discord::outbound::rest::{discord_json, discord_request};
 use adk_runtime::services::channel_roles::config_projection::channel_link_previews_enabled;
-pub use adk_runtime::services::discord_http::NO_LINK_PREVIEWS;
-use adk_runtime::services::discord_http::{
-    discord_json, discord_request, rest_admission::admitted,
-};
+use adk_runtime::services::discord_http::rest_admission::admitted;
 use futures::future::BoxFuture;
 use poise::serenity_prelude as serenity;
 use serenity::http::{LightMethod, Request, Route};
 use serenity::{
     ChannelId, CreateActionRow, CreateMessage, EditMessage, Message, MessageFlags, MessageId,
 };
+
+pub const NO_LINK_PREVIEWS: MessageFlags = MessageFlags::SUPPRESS_EMBEDS;
+
+pub fn relay_allowed_mentions() -> serenity::CreateAllowedMentions {
+    serenity::CreateAllowedMentions::new()
+        .all_users(true)
+        .everyone(false)
+        .all_roles(false)
+}
+
+pub fn relay_message_payload(content: &str, flags: MessageFlags) -> serde_json::Value {
+    serde_json::json!({
+        "content": content,
+        "flags": flags.bits(),
+        "allowed_mentions": relay_allowed_mentions(),
+    })
+}
 
 pub fn link_preview_flags(agent_channel: Option<ChannelId>) -> MessageFlags {
     if agent_channel.is_some_and(channel_link_previews_enabled) {
@@ -55,7 +71,7 @@ pub fn classify_discord_post_error(error: serenity::Error) -> DispatchMessagePos
             detail,
         );
     }
-    DispatchMessagePostError::new(kind, detail)
+    DispatchMessagePostError::new(kind, detail).with_unsent(error.certainly_unsent())
 }
 
 pub fn is_unknown_message(error: &serenity::Error) -> bool {
@@ -107,8 +123,6 @@ fn channel_message_builder(
     }
     Ok(message)
 }
-
-use crate::services::message_outbox::mentions::relay_allowed_mentions;
 
 pub async fn send_channel_message(
     http: &serenity::Http,
@@ -358,6 +372,7 @@ pub async fn delete_channel_message(
 
 #[cfg(test)]
 mod tests {
+    use super::relay_allowed_mentions;
     use super::{
         DISCORD_CONTENT_LIMIT_ERROR, DISCORD_EMPTY_MESSAGE_SENTINEL, channel_edit_builder,
         edit_channel_message, edit_channel_message_with_components, send_channel_message,
@@ -365,7 +380,6 @@ mod tests {
     };
     use crate::domain::message_split::DISCORD_MSG_LIMIT;
     use crate::services::discord::formatting::discord_message_units;
-    use crate::services::message_outbox::mentions::relay_allowed_mentions;
     use poise::serenity_prelude::{
         ChannelId, CreateActionRow, CreateButton, EditMessage, HttpBuilder, MessageId,
     };
