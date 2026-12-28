@@ -110,9 +110,9 @@ pub(crate) use adk_runtime::services::session_identity_metadata;
 mod onboarding_tests {
     use super::discord::agentdesk_config::{
         AgentSetupConfigInput, AgentSetupConfigMutation, ensure_agent_setup_config,
-        load_agent_setup_config,
     };
     use super::onboarding::{plan_completion, save_existing_for_test};
+    use crate::config::config_path::load_agent_setup_config;
 
     #[tokio::test(flavor = "current_thread")]
     async fn web_onboarding_keeps_new_agent_channels_authorized_pg() {

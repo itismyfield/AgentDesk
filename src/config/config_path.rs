@@ -55,6 +55,15 @@ pub fn load_config_file(path: &Path) -> Result<Option<Config>> {
         .inspect_err(|error| warn_unloadable(path, format_args!("{error:#}")))
 }
 
+pub fn load_agent_setup_config(root: &Path) -> Result<(Config, PathBuf, bool), String> {
+    let path = config_path_in(root);
+    match load_config_file(&path) {
+        Ok(Some(config)) => Ok((config, path, true)),
+        Ok(None) => Ok((Config::default(), path, false)),
+        Err(error) => Err(format!("load '{}': {error}", path.display())),
+    }
+}
+
 pub fn warn_unloadable(path: &Path, error: std::fmt::Arguments<'_>) {
     if first_failure_of_this_version(path) {
         tracing::warn!(
