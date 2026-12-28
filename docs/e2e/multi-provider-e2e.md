@@ -8,7 +8,7 @@ dedicated Discord channel. The legacy single-pair smoke against
 The [scenario execution contract](../../tests/e2e/tui_relay/scenarios/README.md)
 defines the live prerequisites, manual commands, fixture/known-gap meanings and
 the conditional automatic post-deploy subset (`E-1`, `E-50`, `E-51`, `E-65`).
-CI inventories live rows and executes the local E-24 fixture.
+CI inventories live rows; Python fixture replay is retired.
 
 ## Cells
 
@@ -52,7 +52,7 @@ Every scenario must declare `agent_mode`:
 
 | `agent_mode` | Use when | Relay example |
 | --- | --- | --- |
-| `none` | No AgentDesk agent/provider is contacted; the harness checks local state-machine or replay fixtures only. | `E-24` local fixture replay. These can prove parser/finalization contracts, but cannot satisfy live relay gates. |
+| `none` | No AgentDesk agent/provider is contacted; the harness checks local state-machine or replay fixtures only. | Historical local fixture evidence cannot satisfy live relay gates. |
 | `controlled` | A deterministic test agent, fake provider, scripted responder, or controlled runtime hook owns completion. | Future fake-provider / production-parser injection. A deterministic forced quiescence timeout would also land here once a runtime hook exists. |
 | `real_live` | The scenario sends work through a real provider/cell and live Discord/runtime boundary. | Normal relay matrix prompts, cross-channel `E-11`, restart-guard `E-17`, and post-deploy relay continuity smoke. |
 
@@ -191,8 +191,7 @@ Covered P0/P1 backlog items:
 - `tool_use->text completeness`: `E-22`, the Claude pipe and Herdr cells.
 - `stop-mid-turn`: `E-18`, the pipe and Herdr cells, destructive-gated.
 - `cron self-prompt relay`: `E-13` covers the available Claude Code
-  `ScheduleWakeup`/monitor self-prompt path on `claude-pipe`; `E-24` adds the
-  deterministic local `CronCreate`/`Background` fixture primitive.
+  `ScheduleWakeup`/monitor self-prompt path on `claude-pipe`; local Python replay has retired.
 - Restart context continuity: E-19, same verified Herdr pane and nonce plus
   recalled pre-restart context.
 - Premature completion: E-23, Claude Herdr with real tool execution.

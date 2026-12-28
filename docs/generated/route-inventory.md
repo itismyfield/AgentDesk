@@ -76,10 +76,10 @@
 | `GET` | `/api/decisions/{id}` | `decisions::show` | `src/server/routes/decisions.rs:112` | `src/server/routes/domains/runtime.rs:229` |
 | `POST` | `/api/decisions/{id}/close` | `decisions::close` | `src/server/routes/decisions.rs:173` | `src/server/routes/domains/runtime.rs:231` |
 | `POST` | `/api/decisions/{id}/reply` | `decisions::reply` | `src/server/routes/decisions.rs:157` | `src/server/routes/domains/runtime.rs:230` |
-| `GET` | `/api/discord/bindings` | `discord::list_bindings` | `src/server/routes/discord.rs:85` | `src/server/routes/domains/integrations.rs:44` |
+| `GET` | `/api/discord/bindings` | `discord::list_bindings` | `src/server/routes/discord.rs:86` | `src/server/routes/domains/integrations.rs:44` |
 | `POST` | `/api/discord/card` | `health_api::card_handler` | `src/server/routes/health_api.rs:569` | `src/server/routes/domains/ops.rs:14` |
-| `GET` | `/api/discord/channels/{id}` | `discord::channel_info` | `src/server/routes/discord.rs:480` | `src/server/routes/domains/integrations.rs:49` |
-| `GET` | `/api/discord/channels/{id}/messages` | `discord::channel_messages` | `src/server/routes/discord.rs:238` | `src/server/routes/domains/integrations.rs:45` |
+| `GET` | `/api/discord/channels/{id}` | `discord::channel_info` | `src/server/routes/discord.rs:481` | `src/server/routes/domains/integrations.rs:49` |
+| `GET` | `/api/discord/channels/{id}/messages` | `discord::channel_messages` | `src/server/routes/discord.rs:239` | `src/server/routes/domains/integrations.rs:45` |
 | `POST` | `/api/discord/send` | `health_api::send_handler` | `src/server/routes/health_api.rs:527` | `src/server/routes/domains/ops.rs:15` |
 | `POST` | `/api/discord/send-to-agent` | `health_api::send_to_agent_handler` | `src/server/routes/health_api/discord_control.rs:46` | `src/server/routes/domains/ops.rs:16` |
 | `GET` | `/api/dispatched-sessions` | `dispatched_sessions::list_dispatched_sessions` | `src/server/routes/dispatched_sessions.rs:16` | `src/server/routes/domains/runtime.rs:52` |

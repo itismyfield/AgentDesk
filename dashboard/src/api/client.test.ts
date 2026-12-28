@@ -2,7 +2,6 @@ import { join, relative, sep } from "node:path";
 import ts from "typescript";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import unparsedRequestBaseline from "./unparsedRequestBaseline.json";
 
 import { getAgentConversation, getAgentTurnRecord } from "./agentActivity";
 import {
@@ -13,7 +12,7 @@ import {
   getSkillRanking,
   onApiError,
   readCachedGet,
-  request, requestUnchecked,
+  request,
 } from "./client";
 
 function mockJsonResponse(body: unknown): Response {
@@ -442,17 +441,12 @@ describe("runtime response parsing", () => {
   });
 
   describe("dashboard request contracts", () => {
-    let unchecked: Map<string, number[]>;
     let missing: Map<string, number[]>;
 
     beforeAll(() => {
       const project = compileRequestTrees();
-      [unchecked, missing] = unparsedRequests(project, import.meta.dirname, project.sources, ["requestUnchecked", "request"]);
+      [missing] = unparsedRequests(project, import.meta.dirname, project.sources, ["request"]);
     }, 30_000);
-
-    it("ratchets requests without response parsers per dashboard file and in total", () => {
-      expect(unparsedRequestChanges(unchecked, unparsedRequestBaseline)).toEqual([]);
-    });
 
     it("requires a generated response key or parser for every dashboard request", () => {
       expect(unparsedRequestChanges(missing, { files: {}, total: 0 })).toEqual([]);
@@ -495,7 +489,7 @@ describe("global API error reporting", () => {
     const listener = vi.fn();
     onApiError(listener);
 
-    await expect(requestUnchecked("/api/failing", { maxRetries: 0 })).rejects.toThrow(
+    await expect(request("/api/failing", { maxRetries: 0 }, z.object({ ok: z.boolean() }))).rejects.toThrow(
       "boom",
     );
 

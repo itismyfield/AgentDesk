@@ -1,1 +1,0 @@
-adk-runtime services::session_host::registry::tests::a_session_core_is_never_asked_for_its_screen | removed | #7583 지운 화면 읽기 메서드(capture_screen)만 부르던 시험이다. 언제나 빈 답을 주던 세션 화면 API와 함께 지운다.

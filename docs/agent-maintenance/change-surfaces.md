@@ -470,6 +470,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/claude/hosted_turn/handoff.rs`
 - `src/services/discord/agy_delivery/live.rs`
 - `src/services/discord/agy_delivery/producer.rs`
+- `src/services/discord/catch_up.rs`
 - `src/services/discord/commands/restart/hosted.rs`
 - `src/services/discord/previous_provider_session.rs`
 - `src/services/discord/router/message_handler/intake_turn.rs`

@@ -593,7 +593,7 @@ class AutonomousDispatchTests(unittest.TestCase):
         client = Mock(base_url="http://fixture")
         client.send_control.return_value = {"id": "100"}
         client.fetch_messages.return_value = []
-        scenario = {"id": "native-proof", "agent_mode": "none", "coverage_class": "fixture",
+        scenario = {"id": "native-proof", "agent_mode": "none", "coverage_class": "live",
                     "steps": [], "assertions": [self.spec]}
         args = Namespace(queue_runtime_root=self.root, transcript_root=self.root, final_refetches=1)
         with patch.object(driver.source_compare, "get_json", return_value=self.identity), \
@@ -645,7 +645,7 @@ class FinalSnapshotDriverTests(unittest.TestCase):
             return {"status": "idle"}
 
         client.fetch_messages.side_effect = fetch
-        scenario = {"id": "surface-proof", "agent_mode": "none", "coverage_class": "fixture",
+        scenario = {"id": "surface-proof", "agent_mode": "none", "coverage_class": "live",
                     "steps": [], "report_marker_counts": [self.MARKER],
                     "assertions": specs if specs is not None else [{"completion_per_turn": {"exact": 1, "marker": self.MARKER}}]}
         args = Namespace(queue_runtime_root="/offline-denied", final_refetches=1)
