@@ -77,6 +77,33 @@ fn decision_call_presents_the_capability_its_request_was_asked_under() {
             (format!("/api/decisions/{id}"), asked.clone())
         );
     }
+    let other = json!({"agent_id":"asker","target":{"channel_id":"7"},"ref":"r2"});
+    let cap = ask(root.path(), &other, |cap| Ok(cap.to_owned())).unwrap();
+    let next = uuid::Uuid::new_v4();
+    remember(root.path(), &other, &answer(next), Some(&cap)).unwrap();
+    let mut sent = Vec::new();
+    let pairs = ["r1", "진행했어요", "r2", "보류했어요"].map(String::from);
+    let mut post = |path: &str, owner: &str, body: &Value| {
+        sent.push((path.to_owned(), owner.to_owned(), body.clone()));
+        Ok(())
+    };
+    assert!(results(root.path(), &pairs[..3], &mut post).is_err());
+    results(root.path(), &pairs, post).unwrap();
+    assert_eq!(
+        sent,
+        [
+            (
+                format!("/api/decisions/{id}/result"),
+                asked.clone(),
+                json!({"body":"진행했어요"})
+            ),
+            (
+                format!("/api/decisions/{next}/result"),
+                cap,
+                json!({"body":"보류했어요"})
+            )
+        ]
+    );
     let second = answer(uuid::Uuid::new_v4());
     remember(root.path(), &body, &second, Some(&asked)).unwrap();
     assert!(owned(root.path(), "r1", |_, _| Ok(())).is_err());

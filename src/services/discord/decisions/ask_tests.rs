@@ -237,6 +237,7 @@ mod forum {
         starter: Value,
         initial: Value,
         last_send: Value,
+        last_send_target: Option<u64>,
         wire: Vec<u8>,
         starter_edits: usize,
         history_reads: usize,
@@ -335,7 +336,11 @@ mod forum {
         }
     }
 
-    async fn send(State(mock): State<Mock>, Json(body): Json<Value>) -> Json<Value> {
+    async fn send(
+        State(mock): State<Mock>,
+        Path(target): Path<u64>,
+        Json(body): Json<Value>,
+    ) -> Json<Value> {
         let mut forum = mock.lock().unwrap();
         let id = forum
             .messages
@@ -349,6 +354,7 @@ mod forum {
             forum.references.push((id, reference.to_string()));
         }
         forum.last_send = body;
+        forum.last_send_target = Some(target);
         let sent = message_json(id, discord_mock::BOT_ID, &content);
         forum.messages.push((id, discord_mock::BOT_ID, content));
         Json(sent)
@@ -634,7 +640,35 @@ mod forum {
             assert_eq!(moved.rows_affected(), 1);
         }
 
+        async fn select_and_deliver(&self, id: Uuid) {
+            use decisions::AttemptState::{Delivered, Resolving};
+            let open = self.read(id).await;
+            let chosen = click(&open, OWNER, &open.button_handles[1], 800);
+            assert_eq!(
+                discussion::select(&chosen, &self.shared).await.unwrap(),
+                discussion::Selection::Recorded
+            );
+            let pending = store::pending(&self.pool, id).await.unwrap();
+            let [(event, _)] = pending.as_slice() else {
+                panic!("missing selection")
+            };
+            assert!(
+                decisions::reserve_first_attempt(&self.pool, *event, "ticket")
+                    .await
+                    .unwrap()
+            );
+            assert!(
+                decisions::advance(&self.pool, *event, (Resolving, Delivered), None, None)
+                    .await
+                    .unwrap()
+            );
+        }
+
         async fn drain(&self) -> Vec<(String, String)> {
+            self.deliver_with(&*self.registry).await
+        }
+
+        async fn deliver_with(&self, courier: &dyn DecisionRuntime) -> Vec<(String, String)> {
             let rows: Vec<(i64, String)> = sqlx::query_as(
                 "SELECT id, content FROM message_outbox WHERE source = 'decision_followup'
                AND status = 'pending' ORDER BY id",
@@ -644,7 +678,7 @@ mod forum {
             .unwrap();
             let mut sent = Vec::new();
             for (id, body) in rows {
-                sent.push(followup::send(&*self.registry, &self.pool, id, &body).await);
+                sent.push(followup::send(courier, &self.pool, id, &body).await);
                 sqlx::query("UPDATE message_outbox SET status = 'sent' WHERE id = $1")
                     .bind(id)
                     .execute(&self.pool)
@@ -1705,6 +1739,149 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn selected_decision_gets_one_overdue_notice_and_one_result_without_ping_pg() {
+        let rig = Rig::new().await;
+        use crate::db::dispatched_session_canonical_identity::{
+            CanonicalSessionIdentity, SessionIdentityKind, upsert_hook_session_with_identity_pg,
+        };
+        use crate::db::dispatched_sessions::HookSessionUpsert;
+        let thread = CHILD.to_string();
+        let params = HookSessionUpsert {
+            session_key: "asker-thread",
+            instance_id: None,
+            agent_id: Some("asker"),
+            provider: "claude",
+            status: "idle",
+            session_info: None,
+            model: None,
+            tokens: None,
+            cwd: None,
+            thread_channel_id: Some(&thread),
+            channel_id: Some(&thread),
+            claude_session_id: None,
+            raw_provider_session_id: None,
+            turn_start_nonce: None,
+            dispatched_origin: false,
+        };
+        let identity = CanonicalSessionIdentity {
+            kind: SessionIdentityKind::DiscordChannel,
+            discord_token_hash: &rig.shared.token_hash,
+            channel_id: &thread,
+        };
+        upsert_hook_session_with_identity_pg(&rig.pool, params, Some(identity))
+            .await
+            .unwrap();
+        let courier = Courier {
+            registry: rig.registry.clone(),
+            delivered: Mutex::default(),
+        };
+        let id = rig.ask().await;
+        rig.sweep().await;
+        rig.select_and_deliver(id).await;
+        rig.sweep().await;
+        assert!(rig.drain().await.is_empty());
+        assert!(!followup::remind_result(&rig.pool, id).await.unwrap());
+
+        sqlx::query(
+            "UPDATE decision_input_events SET created_at=NOW()-INTERVAL '25 hours'
+                     WHERE request_id=$1 AND kind='selection'",
+        )
+        .bind(id)
+        .execute(&rig.pool)
+        .await
+        .unwrap();
+        let request = rig.read(id).await;
+        let bot = request.provider_bot_id.as_deref().unwrap().parse().unwrap();
+        let app = request
+            .provider_application_id
+            .as_deref()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let due = store::live_requests(&rig.pool, bot, app).await.unwrap();
+        assert!(due.contains(&id));
+        rig.sweep().await;
+        rig.sweep().await;
+        let sent = rig.deliver_with(&courier).await;
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, "200 OK");
+        {
+            let inputs = courier.delivered.lock().unwrap();
+            assert_eq!(inputs.len(), 1);
+            assert!(inputs[0].starts_with(&format!("{CHILD} ")));
+            assert!(inputs[0].contains(&format!("decision result {id}")));
+        }
+        rig.sweep().await;
+        assert!(rig.drain().await.is_empty());
+        assert!(
+            followup::result(&rig.pool, (id, CAPABILITY), "끝냈어요.")
+                .await
+                .unwrap()
+        );
+        assert!(
+            !followup::result(&rig.pool, (id, CAPABILITY), "끝냈어요.")
+                .await
+                .unwrap()
+        );
+        assert!(!followup::remind_result(&rig.pool, id).await.unwrap());
+        assert_eq!(rig.drain().await[0].0, "200 OK");
+        rig.sweep().await;
+        let selected = rig.read(id).await;
+        assert_eq!(selected.selected_option, Some(2));
+        assert_eq!(selected.conclusion.as_deref(), Some("끝냈어요."));
+        assert!(selected.closed_at.is_some());
+        {
+            let forum = rig.mock.lock().unwrap();
+            assert_eq!(forum.last_send_target, Some(800));
+            assert!(
+                forum.last_send["content"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("이렇게 처리했어요: 끝냈어요.")
+            );
+            assert_eq!(forum.last_send["allowed_mentions"]["users"], json!([]));
+            assert!(forum.archived && forum.locked);
+        }
+        assert!(rig.drain().await.is_empty());
+        rig.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_result_recorded_before_the_overdue_notice_suppresses_that_notice_pg() {
+        let rig = Rig::new().await;
+        let id = rig.ask().await;
+        rig.sweep().await;
+        rig.select_and_deliver(id).await;
+        sqlx::query("UPDATE decision_input_events SET created_at=NOW()-INTERVAL '25 hours' WHERE request_id=$1")
+            .bind(id).execute(&rig.pool).await.unwrap();
+        assert!(followup::remind_result(&rig.pool, id).await.unwrap());
+        assert!(
+            followup::result(&rig.pool, (id, CAPABILITY), "끝났어요.")
+                .await
+                .unwrap()
+        );
+        let sent = rig.drain().await;
+        assert_eq!(
+            sent.iter().filter(|(status, _)| status == "200 OK").count(),
+            1
+        );
+        let posts = rig.mock.lock().unwrap().messages.clone();
+        assert!(
+            !posts
+                .iter()
+                .any(|(_, _, text)| text.contains("처리 결과가 아직 없어요."))
+        );
+        assert_eq!(
+            posts
+                .iter()
+                .filter(|(_, _, text)| text.contains("이렇게 처리했어요: 끝났어요."))
+                .count(),
+            1
+        );
+        rig.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn decision_opinion_settled_after_the_thread_closed_still_gets_its_notice_pg() {
         use AttemptState::{Delivered, MayHaveSent};
         let rig = Rig::new().await;
@@ -1823,6 +2000,35 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             assert_eq!((forum.archived, forum.locked), (true, true));
         }
         assert!(rig.drain().await.is_empty());
+        sqlx::query("UPDATE decision_input_events SET created_at=NOW()-INTERVAL '25 hours' WHERE request_id=$1")
+            .bind(id).execute(&rig.pool).await.unwrap();
+        rig.sweep().await;
+        rig.sweep().await;
+        let sent = rig.drain().await;
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, "200 OK");
+        {
+            let forum = rig.mock.lock().unwrap();
+            assert_eq!(forum.last_send_target, Some(CHANNEL));
+            assert!(
+                forum.last_send["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&id.to_string())
+            );
+            assert_eq!(forum.last_send["allowed_mentions"]["users"], json!([]));
+        }
+        assert!(
+            followup::result(&rig.pool, (id, CAPABILITY), "기록을 마쳤어요.")
+                .await
+                .unwrap()
+        );
+        assert_eq!(rig.drain().await[0].0, "200 OK");
+        let finished = rig.read(id).await;
+        assert_eq!(finished.selected_option, Some(2));
+        assert_eq!(finished.opinions[0]["text"], "의견 하나");
+        assert_eq!(finished.conclusion.as_deref(), Some("기록을 마쳤어요."));
+        assert!(store::pending(&rig.pool, id).await.unwrap().is_empty());
         rig.close().await;
     }
 
@@ -1842,6 +2048,20 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
 
         fn command(&self) -> BoxFuture<'_, Result<Arc<serenity::Http>, discord::Error>> {
             self.registry.command()
+        }
+
+        fn remind(
+            &self,
+            request: crate::services::routines::discord_port::RoutineTurnStartRequest,
+        ) -> BoxFuture<'_, Result<String, discord::Error>> {
+            Box::pin(async move {
+                request.admission.check().await?;
+                self.delivered
+                    .lock()
+                    .unwrap()
+                    .push(format!("{} {}", request.channel_id, request.prompt));
+                Ok(request.origin_id)
+            })
         }
 
         fn deliver<'a>(

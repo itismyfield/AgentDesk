@@ -167,6 +167,7 @@ async fn process_locked(
         return Ok(());
     }
     followup::notify_settled(pool, id).await?;
+    followup::remind_result(pool, id).await?;
     let projected =
         publication::project(pool, registry, &ctx.http, &request, audience.recipient).await;
     if request.lifecycle == Lifecycle::Closed && projected.is_err() {

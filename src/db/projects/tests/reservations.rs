@@ -582,12 +582,96 @@ async fn a_run_taken_just_before_its_withdrawal_goes_on_pg() {
     lab.close().await;
 }
 
-async fn hold_for_owner_device(lab: &Lab, id: &str, needs: &[&str]) -> Uuid {
-    let item = lab.add("code", id, needs).await.unwrap();
-    let hold = serde_json::from_value(json!({
-        "reason": "blocked", "text": "소유자 기기 연결", "condition": {"kind": "owner_device"}
+async fn request_for_owner_device(lab: &Lab, id: &str) -> (Uuid, Uuid) {
+    use crate::db::decisions::requests::{
+        NewRequest, PublicationOutcome, begin_publication, create_on_tx, settle_publication,
+    };
+    let question = lab
+        .add("code", &format!("{id}-question"), &[])
+        .await
+        .unwrap();
+    let asked: runs::Asked = serde_json::from_value(json!({
+        "stage":"make","question":"기기를 연결한 뒤 진행할까요?",
+        "options":[{"key":"go","label":"진행"},{"key":"stop","label":"중단"}]
     }))
     .unwrap();
+    let options = asked.options.clone();
+    let run = runs::ask(&lab.pool, &lab.workspaces, question.uid, asked, ME)
+        .await
+        .unwrap();
+    let mut tx = lab.pool.begin().await.unwrap();
+    let request_id = create_on_tx(
+        &mut tx,
+        &NewRequest {
+            agent_id: "fixture-agent",
+            record_only: true,
+            logical_channel_id: 1,
+            target_channel_id: 2,
+            request_ref: id,
+            idempotency_key: id,
+            payload_sha256: "fixture",
+            capability_sha256: "fixture",
+            title: "기기를 연결해 주세요.",
+            options: &options,
+            stage_run_id: Some(run.id),
+            ..NewRequest::default()
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert!(
+        begin_publication(&lab.pool, request_id, 10, 11, 12, &[])
+            .await
+            .unwrap()
+    );
+    assert!(
+        settle_publication(
+            &lab.pool,
+            request_id,
+            PublicationOutcome::Disabled {
+                thread_id: (request_id.as_u128() as u64).max(1),
+                message_id: 14
+            }
+        )
+        .await
+        .unwrap()
+    );
+    (request_id, run.id)
+}
+
+async fn select_owner_device(lab: &Lab, request_id: Uuid, run: Uuid) {
+    use crate::db::decisions::{
+        discussion::{Admission, Source, admit},
+        requests,
+    };
+    let row = requests::load(&lab.pool, request_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let source = Source::Dashboard {
+        idempotency_key: None,
+    };
+    let recorded = admit(&lab.pool, &row, (1, source), Some(&[1]), "진행")
+        .await
+        .unwrap();
+    assert!(matches!(recorded, Admission::Recorded(_)));
+    assert!(
+        runs::choose(&lab.pool, &lab.workspaces, run, "go", None, ME)
+            .await
+            .unwrap()
+            .0
+    );
+}
+
+async fn hold_for_owner_device(lab: &Lab, id: &str, needs: &[&str]) -> Uuid {
+    let item = lab.add("code", id, needs).await.unwrap();
+    let (request_id, run) = request_for_owner_device(lab, id).await;
+    let hold = serde_json::from_value(json!({
+        "reason": "blocked", "text": "소유자 기기 연결",
+        "condition": {"kind": "decision", "request_id":request_id, "option":"go", "owner_device":true}
+    })).unwrap();
     control::hold(
         &lab.pool,
         &lab.workspaces,
@@ -598,6 +682,7 @@ async fn hold_for_owner_device(lab: &Lab, id: &str, needs: &[&str]) -> Uuid {
     )
     .await
     .unwrap();
+    select_owner_device(lab, request_id, run).await;
     item.uid
 }
 
@@ -727,6 +812,73 @@ async fn owner_device_redemption_wakes_the_planner_and_releases_the_hold_once_pg
     assert_eq!(released, 1);
     let already = hold_for_owner_device(&lab, "already-connected", &[]).await;
     assert_eq!(lab.plan(already).await.1.len(), 1);
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn a_linked_human_wait_needs_selection_time_and_device_pg() {
+    let lab = Lab::new().await;
+    lab.project("code", "checked").await;
+    let item = lab.add("code", "held", &[]).await.unwrap();
+    let (request_id, run) = request_for_owner_device(&lab, "held").await;
+    let stage = |at: &str| {
+        serde_json::from_value(json!({
+        "reason":"blocked","text":"기기 연결과 사용자 승인 대기",
+        "condition":{"kind":"decision","request_id":request_id,"option":"go","owner_device":true,"after":at}
+    })).unwrap()
+    };
+    let past = stage("2000-01-01T00:00:00Z");
+    control::hold(
+        &lab.pool,
+        &lab.workspaces,
+        ("code", "held"),
+        item.revision,
+        Some(past),
+        ME,
+    )
+    .await
+    .unwrap();
+    connect_device(
+        &lab,
+        None,
+        81,
+        &crate::db::user_sessions::hash("fixture-owner"),
+    )
+    .await;
+    let (plan, reserved) = lab.plan(item.uid).await;
+    assert!(reserved.is_empty());
+    assert!(
+        plan.waiting
+            .iter()
+            .any(|wait| wait.reason == "hold_condition" && wait.until.is_none())
+    );
+    assert!(plan.waiting.iter().all(|wait| wait.until.is_none()));
+    let revision = lab.view("code", "held").await.item.revision;
+    control::hold(
+        &lab.pool,
+        &lab.workspaces,
+        ("code", "held"),
+        revision,
+        Some(stage("2099-01-01T00:00:00Z")),
+        ME,
+    )
+    .await
+    .unwrap();
+    select_owner_device(&lab, request_id, run).await;
+    assert!(lab.plan(item.uid).await.1.is_empty());
+    let revision = lab.view("code", "held").await.item.revision;
+    control::hold(
+        &lab.pool,
+        &lab.workspaces,
+        ("code", "held"),
+        revision,
+        Some(stage("2000-01-01T00:00:00Z")),
+        ME,
+    )
+    .await
+    .unwrap();
+    assert_eq!(lab.plan(item.uid).await.1.len(), 1);
+    assert!(lab.plan(item.uid).await.1.is_empty());
     lab.close().await;
 }
 

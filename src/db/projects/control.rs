@@ -359,8 +359,10 @@ pub async fn hold(
         return Err(conflict("item_finished", "끝난 일감에는 적지 않습니다."));
     }
     fresh("item", expected, revision)?;
-    if let Some(condition) = wanted.as_ref().and_then(|hold| hold.condition.as_ref()) {
-        validate(&mut tx, project, uid, condition).await?;
+    if let Some(hold) = wanted.as_ref()
+        && let Some(condition) = hold.condition.as_ref()
+    {
+        validate(&mut tx, project, uid, condition, &hold.text).await?;
     }
     if wanted.is_some() || asked.is_some() {
         let running: bool = sqlx::query_scalar(
