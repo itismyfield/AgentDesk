@@ -182,16 +182,14 @@ async fn stored_selector(
     Ok((ids, identity, owned))
 }
 
-#[cfg(unix)]
-pub async fn project_profile(
-    shared: &SharedData,
+pub(super) async fn project_profile(
+    pool: &sqlx::PgPool,
+    token_hash: &str,
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Option<String> {
     use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, resume_plan};
-    let pool = shared.pg_pool.as_ref()?;
-    let HostedLookup::Found(row) =
-        canonical_lookup(pool, &shared.token_hash, provider, channel).await
+    let HostedLookup::Found(row) = canonical_lookup(pool, token_hash, provider, channel).await
     else {
         return None;
     };
@@ -240,6 +238,7 @@ pub async fn project_profile(
     }
 }
 
+#[cfg(unix)]
 pub async fn for_hosted_execution(
     pool: &sqlx::PgPool,
     provider: &ProviderKind,

@@ -1206,9 +1206,16 @@ impl TurnStart<'_> {
             session.tmux.clone(),
             session.channel_name.clone(),
         );
-        if let Some((parent, _)) = self.parent.filter(|_| session.project.is_some()) {
-            let profile =
-                previous_provider_session::project_profile(shared, provider, channel).await;
+        if let (Some(pool), Some((parent, _))) =
+            (pool, self.parent.filter(|_| session.project.is_some()))
+        {
+            let profile = previous_provider_session::project_profile(
+                pool,
+                &shared.token_hash,
+                provider,
+                channel,
+            )
+            .await;
             execution.project_account = Some((parent.get(), profile));
         }
         execution.project_model_specified =
