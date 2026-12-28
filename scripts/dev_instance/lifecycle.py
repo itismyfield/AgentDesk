@@ -16,12 +16,11 @@ import sys
 import time
 
 from .files import InstanceError, _open_parent, safe_absolute, publish_runtime, instance_root, read_regular_text
-from . import discord_rest, identity
+from . import discord_rest, identity, keeper
 from .lease import LEASE_ENV, LeaseBusy, acquire, acquire_bots, admit_memory, open_candidate
 from .manifest import API_PORTS, PG_PORTS, check_port, child_environment, read_json, resource_spec, validate, worktree_identity
 from .profile import same_json
 
-MAX_WALL_SECONDS = 600
 MAX_STOP_GRACE_SECONDS = 30
 
 
@@ -32,6 +31,10 @@ class CleanupPending(InstanceError):
 
 
 class _VerificationRefused(Exception):
+    pass
+
+
+class _RestartCancelled(Exception):
     pass
 
 
@@ -54,10 +57,10 @@ def _verified_sigterm(enabled):
             signal.signal(signal.SIGTERM, previous)
 
 
-def _bounds(wall_timeout, stop_grace, max_gateway):
+def _bounds(wall_timeout, stop_grace, max_gateway, purpose):
     valid = lambda value: type(value) in (int, float) and math.isfinite(value) and value > 0
     if (type(max_gateway) is not int or max_gateway != 1 or not valid(wall_timeout)
-            or not valid(stop_grace) or wall_timeout > MAX_WALL_SECONDS
+            or not valid(stop_grace) or wall_timeout > keeper.MAX_WALL_SECONDS[purpose]
             or stop_grace > min(wall_timeout, MAX_STOP_GRACE_SECONDS)):
         raise InstanceError("unsupported lifecycle resource bounds")
 
@@ -243,7 +246,7 @@ def _runnable_image(root, binary, source, digest, held):
 def supervise(base, instance_id, ambient, *, binary_sha256, head, wall_timeout,
               stop_grace, max_gateway=1, spawn=subprocess.Popen, resources=None, control_stream=None,
               measurement=None):
-    _bounds(wall_timeout, stop_grace, max_gateway)
+    _bounds(wall_timeout, stop_grace, max_gateway, "measure" if measurement is not None else "gateway")
     started = time.monotonic()
     manifest = validate(base, instance_id, ambient, check_ports=False)
     if measurement is not None:
@@ -286,7 +289,7 @@ def supervise(base, instance_id, ambient, *, binary_sha256, head, wall_timeout,
             admit_memory(owner)
             bots = (held.enter_context(acquire_bots(root.parent, manifest["profile"]["bots"], channels, ambient))
                     if measurement is None else None)
-            if bots is not None:
+            if bots is not None and resources is None:
                 spawn = bots.staggered(spawn, started + wall_timeout)
             check_port(manifest["api"]["port"], API_PORTS)
             check_port(manifest["postgres"]["port"], PG_PORTS)
@@ -339,9 +342,23 @@ def supervise(base, instance_id, ambient, *, binary_sha256, head, wall_timeout,
                     "max_gateway": 1, "restarts": 0}
 
 
+def _retire_ack(root, verified):
+    try:
+        parent, name = _open_parent(root, identity.CONTROL_ACK, private=True)
+        try:
+            current = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            if (not os.path.samestat(current, verified) or current.st_ctime_ns != verified.st_ctime_ns
+                    or current.st_nlink != 1):
+                raise identity.ControlRefused("verified stop acknowledgement changed")
+            os.unlink(name, dir_fd=parent)
+        finally:
+            os.close(parent)
+    except (InstanceError, OSError):
+        raise identity.ControlRefused("cannot retire verified stop acknowledgement") from None
+
+
 def _supervise_resources(manifest, specification, binary, environment, lease, deadline, grace, spawn, control_stream,
                          verification=None, measurement=None, *, bots=None):
-    from . import keeper
     specification, _ = resource_spec(specification, environment)
     if specification["stop_grace"] != grace or specification["startup_timeout"] > deadline-time.monotonic():
         raise InstanceError("resource bounds exceed supervisor admission")
@@ -353,13 +370,43 @@ def _supervise_resources(manifest, specification, binary, environment, lease, de
     forward_failed = threading.Event()
     signal_deadline = None
     publication, run_record, runtime_sockets = None, None, None
+    restarts = 0
 
-    def stop_gateway(end):
+    def command():
+        frame = keeper.receive(control)
+        end = frame.get("deadline")
+        if (set(frame) != {"action", "nonce", "deadline"} or frame["action"] not in ("stop", "restart")
+                or frame["nonce"] != lease.nonce or type(end) not in (int, float)
+                or not math.isfinite(end) or end > time.monotonic()+grace
+                or (frame["action"] == "restart" and verification is None)):
+            raise InstanceError("keeper control authority changed")
+        return frame["action"], end
+
+    def check_restart():
+        nonlocal stop_end, timed_out, forced
+        if select.select([control], [], [], 0)[0]:
+            action, stop_end = command()
+            if action != "stop":
+                raise InstanceError("unexpected concurrent Gateway restart")
+        elif stop_requested.is_set():
+            stop_end = stop_requested.received_at + grace
+        elif time.monotonic() >= deadline:
+            timed_out = True
+        elif bots is not None and not bots.alive():
+            forced = True
+        else:
+            return
+        raise _RestartCancelled
+
+    def stop_gateway(end, restarting=False):
         nonlocal cooperative, forced
         if verification is not None:
             try:
-                identity.cooperative_stop(manifest, lease.nonce, child,
-                                          verification[1], verification[2], end)
+                args = manifest, lease.nonce, child, verification[1], verification[2], end
+                if restarting:
+                    _retire_ack(Path(manifest["root"]), identity.cooperative_stop(*args, restarting=True))
+                else:
+                    identity.cooperative_stop(*args)
                 cooperative = True
                 return
             except identity.ControlRefused:
@@ -367,23 +414,44 @@ def _supervise_resources(manifest, specification, binary, environment, lease, de
         # A failed private control keeps its attribution even after known-own cleanup.
         _stop_child(child, grace, end)
 
-    def start_gateway(ready):
-        nonlocal child, publication, run_record, runtime_sockets, stop_requested
+    def launch_gateway():
+        if child is not None:
+            check_restart()
         lease.verify()
         if time.monotonic() >= deadline:
             raise InstanceError("resource startup exhausted wall budget")
-        launch = {}
-        if (verification is not None and sys.platform.startswith("linux")
-                and binary == Path(manifest["root"]) / "runtime/agentdesk"):
-            launch["executable"] = f"/proc/self/fd/{verification[0]}"
-        child = spawn([str(binary), "dcserver"], cwd=manifest["root"], env=environment,
-                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                      close_fds=True, pass_fds=(lease.fd,) + ((bots.fd,) if bots else ()) + ((verification[0],) if verification else ()),
-                      **launch)
+        options = {}
+        if verification is not None and sys.platform.startswith("linux"):
+            options["executable"] = f"/proc/self/fd/{verification[0]}"
+        return spawn([str(binary), "dcserver"], cwd=manifest["root"], env=environment,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     close_fds=True, pass_fds=(lease.fd,) + ((bots.fd,) if bots else ()) + ((verification[0],) if verification else ()),
+                     **options)
+
+    launch = bots.staggered(launch_gateway, deadline) if bots else launch_gateway
+
+    def start_gateway(ready=None):
+        nonlocal child, publication, run_record, runtime_sockets, stop_requested, cooperative, restarts
+        def alive():
+            if ready is None:
+                check_restart()
+            return child.poll() is None
+
+        child = launch()
+        if ready is None:
+            restarts += 1
+        cooperative = False
         if verification is not None:
             try:
                 witness = identity.wait_health(manifest, lease.nonce, child.pid, verification[1],
-                                               verification[2], deadline, alive=lambda: child.poll() is None)
+                                               verification[2], deadline, alive=alive)
+                if ready is None:
+                    check_restart()
+                    ready = keeper.request(manifest["root"], lease.nonce, "witness", timeout=grace)
+                    check_restart()
+                    if (ready.get("state") != "RUNNING" or ready.get("root") != manifest["root"]
+                            or ready.get("nonce") != lease.nonce or ready.get("purpose") != "gateway"):
+                        raise InstanceError("Gateway resource witness changed")
                 if time.monotonic() >= deadline:
                     raise InstanceError('verification exhausted startup budget')
                 # Startup keeps its default signal behavior; intercept only after verification.
@@ -448,15 +516,27 @@ def _supervise_resources(manifest, specification, binary, environment, lease, de
                 stop_end = time.monotonic() + grace
                 stop_gateway(stop_end)
                 break
-            ready, _, _ = select.select([control], [], [], min(remaining, .05))
-            if ready:
-                frame = keeper.receive(control)
-                stop_end = frame.get("deadline")
-                if (set(frame) != {"action", "nonce", "deadline"} or frame["action"] != "stop"
-                        or frame["nonce"] != lease.nonce or type(stop_end) not in (int, float)
-                        or not math.isfinite(stop_end) or stop_end > time.monotonic()+grace):
-                    raise InstanceError("keeper control authority changed")
+            if select.select([control], [], [], min(remaining, .05))[0]:
+                action, end = command()
+                if action == "restart":
+                    if child.poll() is not None:
+                        break
+                    stop_gateway(end, restarting=True)
+                    if forced:
+                        stop_end = end
+                        break
+                    try:
+                        check_restart()
+                        start_gateway()
+                    except _RestartCancelled:
+                        requested = True
+                        stop_end = stop_end or time.monotonic()+grace
+                        if child.poll() is None:
+                            stop_gateway(stop_end)
+                        break
+                    continue
                 requested = True
+                stop_end = end
                 if signal_deadline is not None:
                     stop_end = min(stop_end, signal_deadline)
                 stop_gateway(stop_end)
@@ -473,7 +553,7 @@ def _supervise_resources(manifest, specification, binary, environment, lease, de
         return {**result, "status": "HOLD" if forced else "TIMEOUT" if timed_out else
                 "STOPPED" if requested or child.returncode == 0 else "FAILED",
                 "child_pid": child.pid, "child_exit": child.returncode,
-                "max_gateway": 1, "restarts": 0, "head": manifest["head"],
+                "max_gateway": 1, "restarts": restarts, "head": manifest["head"],
                 **({"verified": True, "cooperative_stop": cooperative, "forced_cleanup": forced,
                     "gateway_wait_ack": child.returncode is not None} if verification else {})}
     except (EOFError, OSError, ValueError) as error:
