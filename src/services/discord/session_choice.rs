@@ -449,12 +449,13 @@ enum Sent {
     DeliveryUnknown,
 }
 
-fn send(
+fn send<W: FnOnce()>(
     window: &ChoiceWindow,
     card: &Card,
     at: usize,
     owner: impl FnOnce() -> Option<HostedExecution>,
     claim: impl FnOnce() -> bool,
+    wake: impl FnOnce() -> Option<W>,
 ) -> Sent {
     let (Some((seq, id)), Some(choice)) = (&card.prompt.request, card.prompt.choices.get(at))
     else {
@@ -467,7 +468,9 @@ fn send(
             && let Some(turn) = recorded_state(card.channel)
             && turn.execution == window.opened
             && turn.question.as_ref() == window.question.as_ref().map(|q| &q.request)
-            && turn.pick(label.clone())
+            && turn.relay_running()
+            && let Some(wake) = wake()
+            && turn.pick(label.clone(), wake)
         {
             return accepted(label);
         }
@@ -733,8 +736,9 @@ impl Worker {
         let Some((window, prompt)) = same else {
             if row.card.state != State::Closed {
                 let ours = row.card.boot == self.boot;
+                let recorded = row.card.nonce == row.card.opened.simple().to_string();
                 let seen = ours && CHOICE_WINDOWS.borrow().contains_key(&self.channel);
-                let why = match (ours, seen, row.card.state) {
+                let why = match (ours, recorded || seen, row.card.state) {
                     (false, ..) => RESTARTED,
                     (_, false, _) => "창을 더 확인할 수 없어 닫았어요. 터미널에서 답해 주세요.",
                     (.., State::Clicked) => MOVED,
@@ -790,12 +794,18 @@ impl Worker {
         let runtime = tokio::runtime::Handle::current();
         let (sent, claimed) = tokio::task::spawn_blocking(move || {
             let card = claimed.card.clone();
-            let owner = || runtime.block_on(admitted_execution(&shared, &provider, channel));
+            let shared = &shared;
+            let owner = || runtime.block_on(admitted_execution(shared, &provider, channel));
             let claim = || {
                 let claim = claimed.change(&pool, |card| card.state = State::Sending);
                 runtime.block_on(claim).unwrap_or(false)
             };
-            let sent = send(&window, &card, at, owner, claim);
+            let wake = || {
+                shared
+                    .turn_io()
+                    .map(|io| move || (io.replay.wake)(shared, channel.get()))
+            };
+            let sent = send(&window, &card, at, owner, claim, wake);
             (sent, claimed)
         })
         .await?;
