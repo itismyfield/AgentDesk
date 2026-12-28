@@ -601,6 +601,63 @@ async fn prompt_provider_channel_is_verified_and_thread_uses_that_parent_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn prompt_asked_in_a_thread_answers_there_until_the_thread_is_gone_pg() {
+    use crate::services::channel_roles::config_projection::remember_thread_parent;
+    use crate::services::discord::test_fixtures::discord_http::MockDiscord;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    prompt_agent(&pool).await;
+    remember_thread_parent(PROMPT_THREAD.into(), PROMPT_CLAUDE.into());
+    let state = conditional_state(pool.clone(), dir.path());
+    let store = super::helpers::routine_store(&state).unwrap();
+    let app = conditional_router(state);
+    let body = json!({"agent_id":"prompt-agent","requester_channel_id":PROMPT_THREAD.to_string(),"prompt":"Check the weather","schedule":"@every 10m"});
+    let (status, created) = prompt_request(&app, &body).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["routine"]["id"].as_str().unwrap();
+    let gone = Arc::new(AtomicBool::new(false));
+    let deleted = gone.clone();
+    let mock = MockDiscord::start_with(Arc::new(move |_, path| {
+        (path == format!("/api/v10/channels/{PROMPT_THREAD}")).then(|| {
+            if deleted.load(Ordering::SeqCst) {
+                (404, json!({"message":"Unknown Channel","code":10003}))
+            } else {
+                (200, json!({"id":PROMPT_THREAD.to_string(),"type":11,"name":"Weather","guild_id":"1234","parent_id":PROMPT_CLAUDE.to_string()}))
+            }
+        })
+    }))
+    .await;
+    let port = PromptInputProbe::new(mock.http.clone(), ("claude", PROMPT_CLAUDE, false));
+    let loader = RoutineScriptLoader::new().unwrap();
+    for (deleted, channel) in [(false, PROMPT_THREAD), (true, PROMPT_CLAUDE)] {
+        gone.store(deleted, Ordering::SeqCst);
+        let claimed = store.claim_run_now(id).await.unwrap().unwrap();
+        let outcome = crate::services::routines::execute_claimed_script_run(
+            &store,
+            &loader,
+            Some(&port),
+            claimed,
+            false,
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(outcome.status, "succeeded", "{:?}", outcome.error);
+        let input = port.starts.lock().unwrap().pop().unwrap();
+        assert_eq!(
+            (input.parent_channel_id, input.channel_id),
+            (PROMPT_CLAUDE, channel)
+        );
+        assert_eq!(port.notices.lock().unwrap().pop(), Some(channel));
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn run_now_audits_each_accepted_claim_and_its_verified_actor_pg() {
     let scripts = tempfile::tempdir().unwrap();
     std::fs::write(
