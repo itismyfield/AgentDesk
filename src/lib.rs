@@ -165,30 +165,26 @@ use adk_runtime::utils;
 
 use anyhow::{Context, Result};
 
-#[cfg(test)]
-thread_local! {
-    static TEST_PARSE_OUTCOME: std::cell::RefCell<Option<cli::args::ParseOutcome>> = const {
-        std::cell::RefCell::new(None)
-    };
-}
-
-fn parse_args() -> cli::args::ParseOutcome {
-    #[cfg(test)]
-    if let Some(outcome) = TEST_PARSE_OUTCOME.take() {
-        return outcome;
-    }
-    cli::args::parse()
-}
-
 pub fn run_from_args() -> Result<()> {
+    dispatch_startup(std::env::args, || {
+        let state = bootstrap::initialize().context("Bootstrap failed")?;
+        launch::run(state).context("Launch failed")
+    })
+}
+
+#[cfg(test)]
+fn run_with_args<I: Iterator<Item = String>>(args: impl Fn() -> I) -> Result<()> {
+    dispatch_startup(args, || panic!("unexpected server startup"))
+}
+
+fn dispatch_startup<I: Iterator<Item = String>>(
+    args: impl Fn() -> I,
+    start_server: impl FnOnce() -> Result<()>,
+) -> Result<()> {
     adk_runtime::services::discord_http::validate_discord_api_base_override();
     config::test_instance::initialize_with_cli(|| {
-        #[cfg(test)]
-        return TEST_PARSE_OUTCOME
-            .with_borrow(|parsed| matches!(parsed, Some(cli::args::ParseOutcome::Command { .. })));
-        #[cfg(not(test))]
         !matches!(
-            std::env::args()
+            args()
                 .skip(1)
                 .find(|arg| arg != "--json" && arg != "--")
                 .as_deref(),
@@ -220,18 +216,17 @@ pub fn run_from_args() -> Result<()> {
             },
         });
     }
-    match parse_args() {
-        cli::args::ParseOutcome::Command { command, json } => cli::execute(
+    match cli::args::parse(args) {
+        Some((command, json)) => cli::execute(
             command,
             json,
             #[cfg(unix)]
             services::discord::commands::control::native::clear_ports,
         ),
-        cli::args::ParseOutcome::RunServer => {
+        None => {
             config::test_instance::environment::refuse_service_management()
                 .map_err(anyhow::Error::msg)?;
-            let state = bootstrap::initialize().context("Bootstrap failed")?;
-            launch::run(state).context("Launch failed")
+            start_server()
         }
     }
 }

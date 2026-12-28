@@ -3,12 +3,6 @@ use crate::config::test_instance::lifecycle::{bound_listener, health_witness};
 use sha2::{Digest, Sha256};
 
 const RUN_MODE: &str = "I3A_RUN_IDENTITY_MODE";
-const NAMES: [&str; 4] = [
-    "claude_bot_token",
-    "codex_bot_token",
-    "command_bot_token",
-    "notify_bot_token",
-];
 
 struct RunFixture {
     lease: LeaseFixture,
@@ -18,16 +12,11 @@ struct RunFixture {
 }
 
 impl RunFixture {
-    fn new(copy: bool) -> Self {
+    fn new() -> Self {
         let lease = LeaseFixture::new(true);
-        let current = std::env::current_exe().unwrap();
-        let executable = if copy {
-            let target = lease.root.join("fixture-worktree/target/debug/agentdesk");
-            std::fs::copy(&current, &target).unwrap();
-            target
-        } else {
-            current
-        };
+        let executable = lease.root.join("fixture-worktree/target/debug/agentdesk");
+        std::fs::copy(std::env::current_exe().unwrap(), &executable).unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
         let binary = File::open(&executable).unwrap();
         let metadata = binary.metadata().unwrap();
         static DIGEST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -37,9 +26,9 @@ impl RunFixture {
         let directory = lease.root.join("credential");
         std::fs::create_dir(&directory).unwrap();
         std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let identities: Vec<_> = NAMES.iter().enumerate().map(|(index, name)| {
+        let identities: Vec<_> = CONTROL_MATERIAL.into_iter().enumerate().map(|(index, (name, bytes))| {
             let path = directory.join(name);
-            std::fs::write(&path, format!("synthetic-credential-{index}")).unwrap();
+            std::fs::write(&path, bytes).unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
             let file = std::fs::symlink_metadata(path).unwrap();
             json!({"name":name,"application_id":format!("{}",index+100),"device":file.dev(),
@@ -104,7 +93,12 @@ impl RunFixture {
     }
 }
 
-fn child_mode() -> Option<String> {
+pub(super) fn execute_run(name: &str, mode: &str) -> Output {
+    let fixture = RunFixture::new();
+    fixture.execute(name, mode, &fixture.run)
+}
+
+pub(super) fn child_mode() -> Option<String> {
     std::env::var(RUN_MODE).ok()
 }
 
@@ -127,11 +121,7 @@ fn instance_token_read_leaves_no_legacy_link_for_down() {
         );
         return;
     }
-    let fixture = RunFixture::new(false);
-    fixture::assert_single_test_passed(
-        &fixture.execute(name, "token", &fixture.run),
-        selector(name),
-    );
+    fixture::assert_single_test_passed(&execute_run(name, "token"), selector(name));
 }
 
 #[test]
@@ -208,11 +198,7 @@ fn run_health_uses_actual_listener_pid_and_verified_four_identities() {
         );
         return;
     }
-    let fixture = RunFixture::new(false);
-    fixture::assert_single_test_passed(
-        &fixture.execute(name, "positive", &fixture.run),
-        selector(name),
-    );
+    fixture::assert_single_test_passed(&execute_run(name, "positive"), selector(name));
 }
 
 #[test]
@@ -229,7 +215,7 @@ fn run_admission_rejects_foreign_old_duplicate_and_unsupported_inputs() {
         );
         return;
     }
-    let fixture = RunFixture::new(false);
+    let fixture = RunFixture::new();
     for case in [
         "head",
         "worktree",
@@ -326,11 +312,7 @@ fn run_health_rejects_credential_inode_content_and_symlink_drift() {
         "late-gemini",
         "directory-mode",
     ] {
-        let fixture = RunFixture::new(false);
-        fixture::assert_single_test_passed(
-            &fixture.execute(name, mode, &fixture.run),
-            selector(name),
-        );
+        fixture::assert_single_test_passed(&execute_run(name, mode), selector(name));
     }
 }
 
@@ -363,9 +345,5 @@ fn run_admission_rejects_a_path_retargeted_after_exec() {
         );
         return;
     }
-    let fixture = RunFixture::new(true);
-    fixture::assert_single_test_passed(
-        &fixture.execute(name, "mapped-old", &fixture.run),
-        selector(name),
-    );
+    fixture::assert_single_test_passed(&execute_run(name, "mapped-old"), selector(name));
 }

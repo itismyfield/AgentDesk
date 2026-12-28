@@ -1132,12 +1132,13 @@ test(
   },
 )
 
-test('Claude web may only submit and collect work, even with all Dot scopes', async (t) => {
+test('Gemini may only submit and collect work, even with all Dot scopes', async (t) => {
   const f = await fixture(t, { work: true, modern: true })
-  const list = async () => (await (await f.rpc('tools/list')).json()).result.tools.map(x => x.name)
+  const list = async () => (await (await f.rpc('tools/list')).json()).result.tools
+    .map(x => [x.name, x.annotations?.readOnlyHint])
   const dot = ['read_request', 'reply', 'report_progress', 'publish_message']
   f.claims.scope += ' work:submit work:read'
-  assert.deepEqual(await list(), dot)
+  assert.deepEqual(await list(), dot.map(name => [name, undefined]))
   f.claims.client_id = 'web'
   assert.equal((await f.rpc('tools/list')).status, 403)
   f.claims.sub = 'connector'
@@ -1145,7 +1146,7 @@ test('Claude web may only submit and collect work, even with all Dot scopes', as
     protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'fake', version: '1' },
   })
   assert.equal((await init.json()).result.capabilities.events, undefined)
-  assert.deepEqual(await list(), ['submit_work', 'work_status', 'work_result'])
+  assert.deepEqual(await list(), [['submit_work', false], ['work_status', true], ['work_result', true]])
   const arg = { request_id: randomUUID() }, job = { ...arg, agent: 'asker', text: '안녕하세요' }
   for (const name of dot) assert.equal((await f.call(name, job)).isError, true)
   assert.equal((await f.call('publish_message', { publication_id: randomUUID(), text: 'post' })).isError, true)
@@ -1160,12 +1161,12 @@ test('Claude web may only submit and collect work, even with all Dot scopes', as
   f.claims.scope = 'mailbox:write'
   assert.equal((await f.rpc('tools/list')).status, 403)
   f.claims.scope = 'work:read'
-  assert.deepEqual(await list(), ['work_status', 'work_result'])
+  assert.deepEqual(await list(), [['work_status', true], ['work_result', true]])
   delete f.claims.client_id
   assert.equal((await f.rpc('tools/list')).status, 403)
 })
 
-test('Claude web accepts the verified access token issuer fallback only for its own grant', async (t) => {
+test('Gemini accepts the verified access token issuer fallback only for its own grant', async (t) => {
   const f = await fixture(t, { work: true })
   Object.assign(f.claims, { sub: 'connector', client_id: 'web', scope: 'work:read' })
   const bearer = signedAccess(f.cfg.issuer)
@@ -1176,7 +1177,7 @@ test('Claude web accepts the verified access token issuer fallback only for its 
   assert.equal(await introspectedStatus(f, signedAccess(f.cfg.issuer, 'rt+jwt')), 401)
 })
 
-test('unauthenticated errors cannot exhaust the Dot or Claude web grant', async (t) => {
+test('unauthenticated errors cannot exhaust the Dot or Gemini grant', async (t) => {
   const f = await fixture(t, { work: true })
   for (let n = 0; n < 120; n++) assert.equal((await f.rpc('tools/list', {}, '')).status, 401)
   assert.equal((await f.rpc('tools/list')).status, 200)

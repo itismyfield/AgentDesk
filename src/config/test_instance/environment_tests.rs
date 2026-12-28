@@ -87,10 +87,7 @@ fn instance_backend_refuses_foreign_files_before_create_or_spawn() {
     ) {
         let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
         initialize().unwrap();
-        crate::TEST_PARSE_OUTCOME.with(|slot| {
-            *slot.borrow_mut() = Some(crate::cli::args::ParseOutcome::RunServer);
-        });
-        assert!(crate::run_from_args().is_err());
+        assert!(crate::run_with_args(|| ["agentdesk".into()].into_iter()).is_err());
         let _home = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
             "HOME",
             std::ffi::OsStr::new("/synthetic/foreign-home"),
@@ -1519,12 +1516,7 @@ fn codex_hook_relay_restores_scoped_environment_after_provider_path_change() {
 #[test]
 fn test_instance_cli_accepts_tool_shell() {
     if requested() {
-        use crate::cli::args::{Commands, ParseOutcome};
-        crate::TEST_PARSE_OUTCOME.set(Some(ParseOutcome::Command {
-            command: Commands::BuildInfo,
-            json: false,
-        }));
-        crate::run_from_args().unwrap();
+        crate::run_with_args(|| ["agentdesk".into(), "build-info".into()].into_iter()).unwrap();
         let root = &current().unwrap().unwrap().root;
         assert_eq!(dirs::home_dir().unwrap(), root.join("home"));
         environment::validate_api_target("http://127.0.0.1:18791").unwrap();

@@ -2237,7 +2237,7 @@ mod tests {
 
     #[test]
     fn functional_equivalence_claude_and_codex_receipt_and_analytics() {
-        let home = tempfile::tempdir().expect("tempdir");
+        let home = crate::config::test_env::tempdir_outside_workspace();
 
         let repo_dir = home.path().join("my-project");
         fs::create_dir_all(repo_dir.join(".git")).unwrap();
@@ -2336,7 +2336,7 @@ mod tests {
         let codex_lines = [
             serde_json::json!({
                 "type": "session_meta",
-                "payload": {"id": "codex-sess-1", "cwd": "/tmp/adk-nonexistent-codex-cwd"}
+                "payload": {"id": "codex-sess-1", "cwd": home.path().join("missing-codex-cwd")}
             })
             .to_string(),
             serde_json::json!({
@@ -2482,7 +2482,7 @@ mod tests {
 
     #[test]
     fn resolve_agent_memoizes_unresolved_cwd_misses_without_rewalking_fs() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::config::test_env::tempdir_outside_workspace();
         let repo_root = dir.path().join("late-git-repo");
         let sub_dir = repo_root.join(r"nested\deep");
         fs::create_dir_all(&sub_dir).unwrap();

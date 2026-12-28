@@ -2574,7 +2574,8 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             .await
             .unwrap();
         let (shown, disabled) = rig.starter();
-        assert!(shown.contains("Claude") && shown.contains(payload) && !shown.contains("추천"));
+        assert!(shown.contains("외부 요청 · Gemini"));
+        assert!(shown.contains(payload) && !shown.contains("추천"));
         assert_eq!(disabled, [false, false]);
         let link: String = sqlx::query_scalar(
             "SELECT content FROM message_outbox WHERE reason_code='decision.external'",
@@ -2583,7 +2584,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         .await
         .unwrap();
         assert!(
-            link.starts_with("외부 요청 · Claude 웹 · <https://discord.com/channels/")
+            link.starts_with("외부 요청 · Gemini · <https://discord.com/channels/")
                 && !link.contains("첫 줄")
         );
         let request = requests::of_thread(pool, 800).await.unwrap().unwrap();
@@ -2770,7 +2771,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                 .unwrap();
             assert_eq!(
                 *before.delivered.lock().unwrap(),
-                [format!("[외부 요청 · Claude 웹]\n{payload}")]
+                [format!("[외부 요청 · Gemini]\n{payload}")]
             );
             send().await.unwrap();
             let final_text = if case == "unsafe" {
