@@ -128,13 +128,8 @@ async fn an_answer_after_a_mid_turn_exit_counts_time_from_its_own_input() {
         let (harness, path, source) = switched_over_on(channel, &[]);
         let _root = install_writer_config(&harness);
         let bindings = Arc::new(FakeBindings::new());
-        let mut a = bound(
-            1,
-            None,
-            BindingTarget::Source(source.clone()),
-            BindingCause::Startup,
-            None,
-        );
+        let direct = BindingTarget::Source(source.clone());
+        let mut a = bound(1, None, direct.clone(), BindingCause::Startup, None);
         a.channel_id = channel;
         a.execution_nonce = "a".repeat(32);
         a.committed_at = "2026-11-01T15:54:59Z".parse().unwrap();
@@ -144,7 +139,7 @@ async fn an_answer_after_a_mid_turn_exit_counts_time_from_its_own_input() {
                 payload_transcript_path: source.path.clone(),
             }
         } else {
-            BindingTarget::Source(source.clone())
+            direct
         };
         let mut b = bound(2, Some(&source), target, BindingCause::Resume, None);
         b.channel_id = channel;
@@ -157,28 +152,26 @@ async fn an_answer_after_a_mid_turn_exit_counts_time_from_its_own_input() {
         bindings.commit(a);
         harness.gate.acquired();
         let spawn = || spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
-        let prompt = |id: &str, at: &str, known: bool| {
+        let write_row = |value| append(&path, &native(value));
+        let write_prompt = |id: &str, at: &str, known: bool| {
             let mut value = serde_json::json!({"type":"user","uuid":id,"timestamp":at,
                 "message":{"content":format!("[User: fixture (ID: 1)]\n{id}")}});
             if known {
                 value["sessionId"] = source.session_id.clone().into();
             }
-            native(value)
+            write_row(value);
         };
         let (mut stop, mut task) = spawn();
-        append(&path, &prompt("first", "2026-11-01T15:55:00Z", known_first));
+        write_prompt("first", "2026-11-01T15:55:00Z", known_first);
         let initial = usize::from(first_body);
         if first_body {
-            append(
-                &path,
-                &native(serde_json::json!({
-                    "type":"assistant","timestamp":"2026-11-01T15:55:03Z","apiBlockIndex":0,
-                    "sessionId":source.session_id,"effort":"high",
-                    "message":{"id":"old","model":"prior-model",
-                        "usage":{"input_tokens":100000},
-                        "content":[{"type":"text","text":"interrupted answer"}]}
-                })),
-            );
+            write_row(serde_json::json!({
+                "type":"assistant","timestamp":"2026-11-01T15:55:03Z","apiBlockIndex":0,
+                "sessionId":source.session_id,"effort":"high",
+                "message":{"id":"old","model":"prior-model",
+                    "usage":{"input_tokens":100000},
+                    "content":[{"type":"text","text":"interrupted answer"}]}
+            }));
             wait_posts(&harness, &task, initial).await;
         } else {
             polls(3).await;
@@ -203,26 +196,20 @@ async fn an_answer_after_a_mid_turn_exit_counts_time_from_its_own_input() {
             resolved.execution_nonce.clone_from(&b.execution_nonce);
             bindings.commit(resolved);
         }
-        append(&path, &prompt("next", "2026-11-01T15:55:40Z", known_next));
-        append(
-            &path,
-            &native(serde_json::json!({
-                "type":"assistant","timestamp":"2026-11-01T15:55:50Z","apiBlockIndex":0,
-                "sessionId":source.session_id,
-                "message":{"id":"own","content":[{"type":"text","text":"next answer"}]}
-            })),
-        );
+        write_prompt("next", "2026-11-01T15:55:40Z", known_next);
+        write_row(serde_json::json!({
+            "type":"assistant","timestamp":"2026-11-01T15:55:50Z","apiBlockIndex":0,
+            "sessionId":source.session_id,
+            "message":{"id":"own","content":[{"type":"text","text":"next answer"}]}
+        }));
         wait_posts(&harness, &task, initial + 1).await;
         if restart == 2 {
             halt(stop, task).await;
             (stop, task) = spawn();
         }
-        append(
-            &path,
-            &native(serde_json::json!({
-                "type":"system","subtype":"stop_hook_summary","timestamp":"2026-11-01T15:55:50Z"
-            })),
-        );
+        write_row(serde_json::json!({
+            "type":"system","subtype":"stop_hook_summary","timestamp":"2026-11-01T15:55:50Z"
+        }));
         wait_posts(&harness, &task, initial + 2).await;
         halt(stop, task).await;
         let posts = harness.port.posts();
