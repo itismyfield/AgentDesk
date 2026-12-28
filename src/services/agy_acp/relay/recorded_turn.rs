@@ -1269,7 +1269,7 @@ pub async fn recover_prompt(
     if prompt.terminal.is_some() {
         return Ok(None);
     }
-    let run = reattach_prompt(relay, prompt, cancel, authority, observer);
+    let run = Box::pin(reattach_prompt(relay, prompt, cancel, authority, observer));
     while_owned(updates, async {
         tokio::time::timeout(Duration::from_secs(10), run)
             .await
