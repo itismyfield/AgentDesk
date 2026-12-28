@@ -7,22 +7,26 @@ use crate::services::discord::router::message_handler::intake_turn::replay_start
 };
 use crate::services::imsg_reply::agy_input::{ClaimedInput, bound_row, restore_bound};
 
-async fn hold(mailbox: &ChannelMailboxHandle, front: Front, claim: Option<u64>) -> Attempt {
-    mailbox
-        .v2_request(move |slot| {
-            let owner = slot.as_mut().ok_or("V2 not adopted")?;
-            if claim.is_none_or(|number| owner.owns_claim(&front, number)) {
-                owner.end_episode_for_turn(&front)?;
-                owner.hold_front(&front)?;
+pub(super) async fn hold(
+    mailbox: &ChannelMailboxHandle,
+    front: Front,
+    claim: Option<u64>,
+    prefer_person: bool,
+) -> Attempt {
+    let held = mailbox.v2_request(move |slot| {
+        let owner = slot.as_mut().ok_or("V2 not adopted")?;
+        if claim.is_none_or(|number| owner.owns_claim(&front, number)) {
+            owner.end_episode_for_turn(&front)?;
+            owner.hold_front(&front)?;
+            if prefer_person && owner.waits_for_turn(0) {
+                owner.prefer_person(&front)?;
             }
-            Ok(())
-        })
-        .await
-        .map_err(Failure::before_key)?;
-    Err(Failure::veto(NoKey::new(
-        Cause::TurnRunning,
-        "acp_turn_running",
-    )))
+        }
+        Ok(())
+    });
+    held.await.map_err(Failure::before_key)?;
+    let busy = NoKey::new(Cause::TurnRunning, "acp_turn_running");
+    Err(Failure::veto(busy))
 }
 
 pub(super) async fn wait_for_turn(
@@ -44,7 +48,7 @@ pub(super) async fn wait_for_turn(
     {
         return Ok(());
     }
-    hold(mailbox, front.clone(), None).await
+    hold(mailbox, front.clone(), None, false).await
 }
 
 #[cfg(windows)]
@@ -99,7 +103,7 @@ impl OwnedInput for OwnerTurn {
     async fn settle(self, end: OwnedEnd) {
         let (front, number) = (self.front().clone(), self.claim.number());
         let result = match end {
-            OwnedEnd::NextTurn => hold(&self.mailbox, front, Some(number)).await,
+            OwnedEnd::NextTurn => hold(&self.mailbox, front, Some(number), false).await,
             OwnedEnd::Deferred(reason) => Err(Failure::before_key(reason)),
             OwnedEnd::HandOff => return self.finish_claim(QueueOwner::hand_off_claimed).await,
             OwnedEnd::Cancelled => {
