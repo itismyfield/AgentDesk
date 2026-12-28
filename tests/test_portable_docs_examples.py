@@ -23,7 +23,6 @@ def live_declarations():
         "scripts/dev_instance/driver_admission.py": {"OPERATING_BOT_IDS"},
         "scripts/dev_instance/profile.py": {"TEST_ANTIGRAVITY_APP_ID"},
         "scripts/e2e/tui_relay/assertions.py": {"OUR_BOT_ID", "PROVIDER_BOT_IDS"},
-        "scripts/e2e/tui_relay/known_gap.py": {"BOT_ID", "SETUP_BOT_ID"},
     }
     locations = set()
     for path, names in declarations.items():
