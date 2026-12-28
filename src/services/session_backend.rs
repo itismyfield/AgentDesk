@@ -59,7 +59,7 @@ pub use terminal_usage::adopt_terminal_result_usage;
 
 #[cfg(all(test, unix))]
 mod stream_tail_guard_tests {
-    use crate::services::provider::poll_output_file_until_result;
+    use crate::services::provider::output_reader::poll_output_file_until_result;
 
     #[test]
     fn larger_path_rotation_returns_recoverable_failure_without_foreign_terminal() {

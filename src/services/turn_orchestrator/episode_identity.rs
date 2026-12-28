@@ -336,7 +336,8 @@ mod tests {
     use crate::domain::ids::{ChannelId, UserId};
 
     use super::*;
-    use crate::services::provider::{CancelToken, ProviderKind};
+    use crate::domain::provider::ProviderKind;
+    use crate::services::provider::CancelToken;
     use crate::services::turn_orchestrator::{ChannelMailboxRegistry, Intervention};
 
     use std::sync::atomic::Ordering::Relaxed;

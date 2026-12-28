@@ -15,9 +15,9 @@ use super::redaction;
 use super::relay_snapshot::build_relay_health_snapshot;
 use super::session_enrichment::SessionEnrichment;
 use super::transcript_binding_stall::{self, resolve_bound_selector};
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
 use crate::services::discord::relay_health::{RelayHealthSnapshot, RelayStallState};
-use crate::services::provider::ProviderKind;
 
 pub mod status;
 pub use status::HealthStatus;

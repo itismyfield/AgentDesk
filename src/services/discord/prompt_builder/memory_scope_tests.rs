@@ -193,7 +193,7 @@ fn registered_template_binding_rejects_missing_context() {
 #[test]
 fn channel_templates_preserve_context_and_echo() {
     use crate::domain::ids::UserId;
-    use crate::services::provider::ProviderKind;
+    use crate::domain::provider::ProviderKind;
     use adk_engine::services::routines::AttachRoutineBody;
 
     let root = runtime_with_tool_output_template();
@@ -360,7 +360,7 @@ fn channel_templates_preserve_context_and_echo() {
 }
 
 fn assert_rule_snapshots(root: &Path, channel: ChannelId) {
-    use crate::services::provider::ProviderKind;
+    use crate::domain::provider::ProviderKind;
 
     let mut role = test_role_binding("fixture-role");
     let role_file = root.join("fixture-role.md");

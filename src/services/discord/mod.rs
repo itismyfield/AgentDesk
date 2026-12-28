@@ -1,7 +1,7 @@
 #[cfg(test)]
 use crate::domain::ids::{ChannelId, MessageId, UserId};
 #[cfg(test)]
-use crate::services::provider::{CancelToken, ProviderKind};
+use crate::{domain::provider::ProviderKind, services::provider::CancelToken};
 pub use adk_discord::services::discord::*;
 #[cfg(test)]
 use mailbox_ops::mailbox_snapshot;
@@ -48,7 +48,7 @@ pub(crate) mod admin_host_guard {
 pub(crate) mod agent_handoff {
     use super::router::HeadlessTurnStartOutcome;
     use crate::domain::agent_handoff::AgentHandoffChannelKind;
-    use crate::services::provider::ProviderKind;
+    use crate::domain::provider::ProviderKind;
     pub(crate) use adk_discord::services::discord::agent_handoff::*;
     mod accepted_tests;
 }
@@ -225,10 +225,10 @@ pub(crate) mod router {
                 use super::super::test_support::start_failure::{
                     Failure, Kind, MissingRecovery, confirmed_front,
                 };
+                use crate::domain::provider::ProviderKind;
                 use crate::services::discord::queue_io::input_owner::{
                     held_watch, origin::InputOrigin,
                 };
-                use crate::services::provider::ProviderKind;
                 use crate::services::turn_host::HostedRefusal;
                 use crate::services::turn_orchestrator::{PendingQueueItem, RetryWaitCause};
                 use std::sync::Arc;
@@ -319,9 +319,9 @@ mod dl_turn_bridge_test_host {
 mod dl_turn_bridge_unix_test_host {
     mod judged_stop_tests {
         use crate::domain::ids::ChannelId;
+        use crate::domain::provider::ProviderKind;
         use crate::services::discord::turn_stop::stop_host::tests::run;
         use crate::services::discord::turn_stop::{CommandStop, begin_user_stop};
-        use crate::services::provider::ProviderKind;
 
         #[test]
         fn stop_empty_and_unreachable_mailboxes_never_borrow_named_authority() {

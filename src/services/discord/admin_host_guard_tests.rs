@@ -3,6 +3,7 @@ use crate::services::session_host;
 use std::sync::Arc;
 
 use crate::domain::ids::ChannelId;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::{
     admin_host_guard::ManagedReset,
     commands::{
@@ -13,7 +14,6 @@ use crate::services::discord::{
     host_teardown_fixture_test_host::{shared_on, with_second_bot},
     host_teardown_gate::test_support::channel_key,
 };
-use crate::services::provider::ProviderKind;
 use axum::http::Method;
 use poise::serenity_prelude::Http;
 

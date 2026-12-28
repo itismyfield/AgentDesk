@@ -12,12 +12,12 @@ use super::super::relay_snapshot::build_relay_health_snapshot;
 use super::super::session_enrichment::SessionEnrichment;
 use super::super::transcript_binding_stall as binding_stall;
 use super::status::HealthStatus;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::mailbox_probe::RunningTurns;
 #[cfg(unix)]
 use crate::services::discord::queue_io::input_owner::hold_once;
 use crate::services::discord::relay_health::FrontierProvenanceReport;
 use crate::services::discord::relay_health::{RelayHealthSnapshot, RelayStallState};
-use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::persisted_holds_input;
 use crate::services::turn_orchestrator::{ChannelMailboxSnapshot, MailboxObservationFailure};
 

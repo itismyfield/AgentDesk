@@ -59,7 +59,7 @@ pub fn in_child(path: &str, channel: u64) -> bool {
 }
 
 use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, test_support};
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use crate::services::session_host::{
     HostKind,
     registry::session_core_rig_tests::{FakeCore, boot_config},

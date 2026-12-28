@@ -1,6 +1,6 @@
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::text_reply;
 use crate::services::discord::{SharedData, id_bridge};
-use crate::services::provider::ProviderKind;
 #[cfg(unix)]
 use crate::services::session_host::surface_policy::uses_relay;
 

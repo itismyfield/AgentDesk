@@ -1,6 +1,6 @@
 use super::v2_types::*;
 use super::{HeadPhase, PendingQueueItem, QueueIdentity};
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 #[cfg(any(test, feature = "test-support"))]
 use sha2::Digest;
 use std::path::PathBuf;

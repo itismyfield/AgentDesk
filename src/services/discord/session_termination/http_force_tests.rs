@@ -13,6 +13,7 @@ use futures::FutureExt;
 use serde_json::{Value, json};
 
 use crate::db::test_postgres_db::TestPostgresDb;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::krx_session_host_test_host::hosted_termination_rig as hosted;
 use crate::services::discord::session_termination::http_force::terminate_for_http;
@@ -21,7 +22,6 @@ use crate::services::discord::session_termination::{
     probe_before_postlude, probe_settlement_window, test_queue, test_turn,
 };
 use crate::services::discord::{ChannelId, SharedData, runtime_store};
-use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::Intervention;
 
 const CHANNEL: u64 = 123_456_789_006_772_101;

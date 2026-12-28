@@ -1,4 +1,5 @@
 use crate::domain::ids::ChannelId;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::turn_presence::activity::observation_hook_test_support::{
     ReadTrace, ReadyPane,
 };
@@ -13,7 +14,6 @@ use crate::services::discord::turn_presence::activity::{
     STALE_OPEN_AFTER, Target, WATCHES, activity_now, external_turn_hold, judge, lock, reading_now,
     tail,
 };
-use crate::services::provider::ProviderKind;
 use crate::services::provider::session_probe::SessionLiveness;
 use crate::services::tui_o::shadow::ShadowProvider;
 use crate::services::tui_o::shadow::binding_reader::source_id_for;

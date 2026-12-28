@@ -1,11 +1,11 @@
 use std::path::Path;
 
+use crate::domain::provider::ProviderKind;
 use crate::services::cluster::stream_relay::SourceFileIdentity;
 use crate::services::discord::commands::model_ui::build_model_picker_option_specs;
 use crate::services::discord::model_catalog::record_current_claude_model_answer;
 use crate::services::discord::model_catalog::with_test_claude_catalog_sources;
 use crate::services::discord::{ChannelId, SharedData, make_shared_data_for_tests};
-use crate::services::provider::ProviderKind;
 
 const SESSION: &str = "80360000-0000-4000-8000-000000000001";
 const MODEL: &str = "claude-fable-5-2";

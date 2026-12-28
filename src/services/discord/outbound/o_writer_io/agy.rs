@@ -271,10 +271,11 @@ impl crate::services::discord::agy_delivery::LiveTransport for GatewayPort {
 mod tests {
     use super::*;
     use crate::domain::ids::{MessageId, UserId};
+    use crate::domain::provider::ProviderKind;
     use crate::services::discord;
     use crate::services::discord::agy_delivery::projection::AgyProjection;
     use crate::services::discord::agy_delivery::{Projection, TurnLease};
-    use crate::services::provider::{CancelToken, ProviderKind};
+    use crate::services::provider::CancelToken;
     use crate::services::tui_o::store::agy_delivery::TurnKey;
     use std::sync::Arc;
 

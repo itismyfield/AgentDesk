@@ -134,7 +134,7 @@ async fn an_effort_resume_launch_renders_the_exact_thread_with_the_saved_level()
     });
     let launchable = crate::services::codex::CodexHostedLaunchable::for_tests("/usr/bin/true");
     let overlay = crate::services::provider_auth_profile::ProviderAuthOverlay::default_for(
-        crate::services::provider::ProviderKind::Codex,
+        crate::domain::provider::ProviderKind::Codex,
     );
     let pool = sqlx::postgres::PgPoolOptions::new()
         .connect_lazy("postgres://unused@127.0.0.1/unused")

@@ -7,6 +7,7 @@ use super::runtime_store::channel_prefs::change_surface;
 use super::runtime_store::channel_prefs::settle_move;
 #[cfg(unix)]
 use super::session_termination::restart_recovery::{Selected, Target};
+use crate::domain::provider::ProviderKind;
 use crate::services::claude_tui::transcript_tail::claude_transcript_path;
 use crate::services::codex_tui::rollout_tail::{
     default_codex_home, find_rollout_by_session_id_under,
@@ -14,7 +15,6 @@ use crate::services::codex_tui::rollout_tail::{
 use crate::services::discord::agy_delivery::Entry;
 #[cfg(unix)]
 use crate::services::discord::agy_delivery::replace_quiet;
-use crate::services::provider::ProviderKind;
 use crate::services::session_host::terminal_choice::{Mode, Range, open_ranges};
 #[cfg(unix)]
 use crate::services::session_host::terminal_choice::{switch_mode, switch_resume};

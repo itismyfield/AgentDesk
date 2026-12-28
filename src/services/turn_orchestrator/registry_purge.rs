@@ -214,7 +214,8 @@ mod tests {
 
     use super::super::{ChannelMailboxRegistry, Intervention, QueuePersistenceContext};
     use super::MailboxPurgeOutcome;
-    use crate::services::provider::{CancelToken, ProviderKind};
+    use crate::domain::provider::ProviderKind;
+    use crate::services::provider::CancelToken;
 
     pub(super) fn make_intervention(message_id: u64, text: &str) -> Intervention {
         use crate::services::turn_orchestrator::test_support::queue_input;

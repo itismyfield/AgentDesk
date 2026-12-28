@@ -310,7 +310,7 @@ pub(super) async fn provider_data(
 }
 
 fn target_provider(ctx: Context<'_>, channel: &ChannelPolicy) -> Option<ProviderKind> {
-    crate::services::provider::provider_registry()
+    crate::services::provider::registry::provider_registry()
         .iter()
         .filter_map(|entry| entry.kind())
         .find(|candidate| {

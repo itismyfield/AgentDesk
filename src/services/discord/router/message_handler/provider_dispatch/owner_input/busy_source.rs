@@ -1,7 +1,7 @@
 use crate::domain::ids::ChannelId;
 use crate::services::discord::queue_io::input_owner::claude_handoff::bound_pane;
-use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_host::TurnHost;
+use crate::{domain::provider::ProviderKind, services::provider::CancelToken};
 use std::sync::Arc;
 
 #[derive(Clone)]
