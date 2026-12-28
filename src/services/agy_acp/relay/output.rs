@@ -422,13 +422,14 @@ impl TurnOutput {
         self.tools.insert(id, tool);
     }
 
-    pub(super) fn screen_result(&mut self, id: &str, exit: Option<i64>, time: Option<i64>) {
+    pub(super) fn screen_result(
+        &mut self,
+        id: &str,
+        exit: Option<i64>,
+        status: &'static str,
+        time: Option<i64>,
+    ) {
         if let Some(tool) = self.tools.get_mut(id) {
-            let status = if exit.is_some_and(|n| n != 0) {
-                "failed"
-            } else {
-                "completed"
-            };
             tool.exit_code = exit;
             tool.status = Some(status.into());
             tool.record_status((self.activity.len(), self.progress), time);
