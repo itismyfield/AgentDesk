@@ -396,8 +396,7 @@ test('voice conversational synthesis failure is counted once without replay or i
 test('voice_uncertain_intent_is_always_answered_aloud_and_never_posted', async t => {
   const f = await room(t)
   f.state.reply = '무엇을 원하는지 알려 줘.'
-  const clarified = /무엇을 원하는지/
-  const hear = async (text: string, reply = clarified) => {
+  const hear = async (text: string, reply = /무엇을 원하는지/) => {
     const before = f.played.length
     await f.say(text)
     assert.equal(f.played.length, before + 1)
@@ -412,18 +411,14 @@ test('voice_uncertain_intent_is_always_answered_aloud_and_never_posted', async t
   await hear('이전 말 이어서')
   assert.ok(f.state.contexts.at(-1)!.conversation.some(s => s.role === 'user' && s.text === '그거 합쳐 줘'))
   f.state.confidence = 0.99
-  const n = f.state.contexts.length
   await f.say('다른 사람에게 하는 말')
-  assert.equal(f.state.contexts.length, n)
+  assert.equal(f.state.contexts.length, 2)
   f.state.confidence = 0.6
   f.state.answer = 'status'
   await hear('내 목소리 들려?')
   f.state.confidence = 0.7
   await hear('배포 상태 알려줘', /돌고 있어/)
   f.state.confidence = 0.6
-  f.state.answer = 'work'
-  await hear('그거 합쳐 줘')
-  await hear('그거 합쳐 달라고')
   for (const answer of ['work', 'research', 'stop', 'approval']) {
     f.state.answer = answer
     await hear('그거 합쳐 줘')
@@ -682,9 +677,7 @@ test('voice_server_restart_keeps_the_call_until_two_minutes_of_failed_checks_and
     const voice = await startAssistant(settings, f.gateway, async (url, init) =>
       await (url.endsWith('/api/users') ? users() : undefined) ?? f.http(url, init), f.models)
     f.join()
-    const wait = async (seconds: number) => {
-      for (let i = 0; i < seconds; i += 10) { t.mock.timers.tick(10_000); await setImmediate() }
-    }
+    const wait = async (seconds: number) => { for (; seconds; seconds -= 10) { t.mock.timers.tick(10_000); await setImmediate() } }
     const down = async () => { throw new Error('restarting') }
     users = down
     await wait(120)
