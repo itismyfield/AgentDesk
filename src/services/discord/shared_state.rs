@@ -13,7 +13,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use crate::domain::channel::{ChannelInfo, ChannelMessage};
+use crate::domain::channel::{ChannelInfo, ChannelMessage, MarkedMessage};
 use crate::domain::ids::{ChannelId, MessageId, UserId};
 use crate::domain::outbound::OutboundDelivery;
 use poise::serenity_prelude as serenity;
@@ -21,7 +21,9 @@ use poise::serenity_prelude as serenity;
 use crate::domain::provider::ProviderKind;
 
 use super::grant_fence::{GrantFence, GrantGate, ShutdownChange};
+use super::turn_finalizer::execution_context::ExecutionContext;
 use super::{ModelPickerPendingState, SharedData};
+use crate::services::turn_host::TurnHost;
 
 type CatchUpRetrySweep = for<'a> fn(
     &'a Arc<serenity::Http>,
@@ -56,10 +58,13 @@ pub struct RuntimePorts {
     pub outbound: fn(&SharedData, Option<&str>) -> Option<Arc<dyn OutboundDelivery>>,
     pub channel: BotPort<ChannelId, Result<Option<ChannelInfo>, String>>,
     pub message: BotPort<(ChannelId, MessageId), Result<ChannelMessage, String>>,
+    pub marked_message: BotPort<MarkedMessage, Result<Option<MessageId>, (String, bool)>>,
+    pub thread_starter: BotPort<(ChannelId, ChannelId, MessageId), Option<String>>,
     pub user_name: BotPort<UserId, Option<String>>,
     pub safety_refused: fn(&RuntimeHttpCache, u64, &str),
     pub safety_reset: fn(u64) -> Option<PortFuture<'static, ()>>,
     pub typing: BotPort<ChannelId, Result<(), String>>,
+    pub turn_typing: fn(&Arc<SharedData>, &ProviderKind, &ExecutionContext, &TurnHost),
     pub open_thread: for<'a> fn(
         &'a RuntimeHttpCache,
         ChannelId,

@@ -1,22 +1,19 @@
 use super::*;
+use crate::domain::channel::{ChannelInfo, ChannelKind};
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 
 pub(super) async fn admitted_owner_uploads(
-    http: &Arc<serenity::http::Http>,
     shared: &Arc<SharedData>,
-    (provider, channel): (&ProviderKind, Option<&serenity::Channel>),
+    (provider, channel): (&ProviderKind, Option<&ChannelInfo>),
     (channel_id, original_channel_id): (ChannelId, ChannelId),
     owner: Option<&super::super::OwnerTurn>,
     (uploads, agy_ready): (PendingUploads, Option<bool>),
 ) -> Result<Option<PendingUploads>, Error> {
     use super::super::headless_turn::planned_session_key;
-    use crate::services::discord::session_runtime::is_actual_thread_kind;
     use crate::services::turn_host::HostedRefusal;
     let refusal = {
         let channel_name = match channel {
-            Some(serenity::Channel::Guild(guild)) if !is_actual_thread_kind(guild.kind) => {
-                Some(guild.name.as_str())
-            }
+            Some(guild) if guild.kind != ChannelKind::Thread => Some(guild.name.as_str()),
             _ => None,
         };
         let session_key =
@@ -63,7 +60,7 @@ pub(super) async fn admitted_owner_uploads(
         "세션을 준비할 수 없어 요청을 시작하지 못했어요. 잠시 후 다시 시도해 주세요. 문제가 계속되면 관리자에게 문의해 주세요."
     };
     let channels = (channel_id, original_channel_id);
-    notify(http, shared, channels, notice.into()).await;
+    notify(shared, channels, notice.into()).await;
     let take = pre_admission_control::take_channel_input_state;
     let (mut taken, cleared) = take(shared, original_channel_id).await;
     taken.extend(uploads);
@@ -75,15 +72,11 @@ pub(super) async fn admitted_owner_uploads(
 }
 
 pub(super) async fn notify(
-    http: &Arc<serenity::http::Http>,
     shared: &SharedData,
     (channel, original): (ChannelId, ChannelId),
     refusal: String,
 ) {
-    rate_limit_wait(&shared.api_timestamps, original).await;
-    if let Err(error) =
-        crate::services::discord::http::send_channel_message(http, original, &refusal).await
-    {
+    if let Err(error) = shared.say(original, &refusal, true).await {
         tracing::warn!(channel_id = channel.get(), %error, "intake refusal notice failed");
     }
 }

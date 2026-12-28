@@ -84,6 +84,7 @@ impl OutboundTargetKey {
 pub enum OutboundOperationKey {
     Send,
     Edit { message_id: OutboundMessageId },
+    Delete { message_id: OutboundMessageId },
 }
 
 pub fn outbound_fingerprint(parts: &[&str]) -> String {

@@ -2,6 +2,7 @@ use super::super::super::turn_view_reconciler::note_intake_turn_started_current_
 use super::provider_dispatch::producer_panic;
 use super::*;
 use crate::db::projects::runs::{ThreadSession, thread_session};
+use crate::domain::outbound::intent::direct_intent;
 use crate::services::cluster::attachment_transfer::{materialize, uploads::Upload};
 use crate::services::discord::mailbox_finish::release_unstarted_turn;
 use crate::services::discord::previous_provider_session::{self, ExpiryTarget};
@@ -79,18 +80,16 @@ pub(super) async fn handle_text_message(
         let retry_prompt_context = retry_prompt::ingress(reply_context, _queued_drain, durable_reply_context);
         let request_owner_name = request_owner_name_owned.as_str();
         let user_text = user_text_owned.as_str();
-        let channel_lookup = super::super::super::session_runtime::timed_channel_read(http, channel_id, "intake_turn_channel").await.ok();
+        let channel_lookup = super::super::super::session_runtime::timed_channel_read(http, channel_id, "intake_turn_channel").await.ok()
+            .map(|channel| adk_discord::services::discord::id_bridge::checked_read(channel_id, Ok(&channel)));
         if super::super::super::resolve_is_dm_channel(
             dm_hint,
-            matches!(channel_lookup, Some(serenity::Channel::Private(_))),
+            matches!(channel_lookup, Some(Ok(None))),
         ) {
             return pre_admission_control::handled_locally(owner).await;
         }
         if let Some(channel) = channel_lookup.as_ref() {
-            let _ = crate::services::tui_o::cutover::record_discord_channel_read(
-                channel_id.get(),
-                adk_discord::services::discord::id_bridge::checked_read(channel_id, Ok(channel)),
-            );
+            let _ = crate::services::tui_o::cutover::record_discord_channel_read(channel_id.get(), channel.clone());
         }
         shared.record_channel_speaker(channel_id, request_owner, request_owner_name, false);
         let (settings_provider, allowed_tools) = {
@@ -137,7 +136,8 @@ pub(super) async fn handle_text_message(
         let agy_ready = None;
         let inbound = (channel_id, channel_id);
         let input = (preloaded_uploads, agy_ready);
-        let admitted = host_refusal::admitted_owner_uploads(http, shared, (&settings_provider, channel_lookup.as_ref()), inbound, owner.as_ref(), input);
+        let channel = channel_lookup.as_ref().and_then(|read| read.as_ref().ok()?.as_ref());
+        let admitted = host_refusal::admitted_owner_uploads(shared, (&settings_provider, channel), inbound, owner.as_ref(), input);
         let Some(preloaded_uploads) = admitted.await? else {
             return Ok(IntakeExecution::Executed);
         };
@@ -358,11 +358,10 @@ pub(super) async fn handle_text_message(
                             owner.missing_workspace();
                             return Ok(IntakeExecution::Executed);
                         }
-                        rate_limit_wait(&shared.api_timestamps, channel_id).await;
                         let notice = super::super::super::session_runtime::missing_workspace_notice(workspace.as_deref());
-                        crate::services::discord::http::send_components_with_nonce(
-                            http, channel_id, &notice, vec![], Some(&format!("ws-{user_msg_id}")),
-                        ).await?;
+                        let mut notice = direct_intent(channel_id, &notice, true);
+                        notice.nonce = Some(format!("ws-{user_msg_id}"));
+                        shared.deliver(notice).await?;
                         return pre_admission_control::handled_locally(owner).await;
                     }
                 }
@@ -998,10 +997,8 @@ impl TurnStart<'_> {
                     && session.session_id.is_none()
                     && agy_resume.is_none() =>
             {
-                super::super::intake_gate::thread_starter_context(
-                    self.http, self.cache, *parent, channel, message,
-                )
-                .await
+                (shared.runtime_ports.thread_starter)(&shared.http, (*parent, channel, message))
+                    .await
             }
             _ => None,
         };
@@ -1303,7 +1300,7 @@ impl TurnStart<'_> {
             let nonce = turn.turn_nonce.as_deref();
             adk_session::record_turn_start_origin(shared, key, provider, channel, nonce).await;
             crate::logging::intake_stage::mark(turn.user_msg_id, "turn_start", None);
-            typing_indicator::start_launched_turn(shared, http.clone(), provider, &turn, &host);
+            (shared.runtime_ports.turn_typing)(shared, provider, &turn, &host);
         }
         #[cfg(unix)]
         if let Some(handoff) = recorded {

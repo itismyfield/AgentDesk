@@ -6,7 +6,7 @@ const POLICY_LOOKUP_TIMEOUT: std::time::Duration = std::time::Duration::from_sec
 pub(super) async fn resolve(
     deps: &IntakeDeps<'_>,
     pool: &sqlx::PgPool,
-    channel: serenity::ChannelId,
+    channel: crate::domain::ids::ChannelId,
     is_dm: bool,
 ) -> Result<String, IntakeBlockedReason> {
     let dependency = |detail| IntakeBlockedReason::RoutingDependencyFailed { detail };
@@ -70,8 +70,8 @@ mod tests {
         );
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
-        let parent = serenity::ChannelId::new(73_490_001);
-        let child = serenity::ChannelId::new(73_490_002);
+        let parent = crate::domain::ids::ChannelId::new(73_490_001);
+        let child = crate::domain::ids::ChannelId::new(73_490_002);
         sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_id, preferred_intake_node_labels) VALUES ('inherit-parent', 'Parent', 'claude', $1, '[\"test\"]'::jsonb)")
             .bind(parent.to_string()).execute(&pool).await.unwrap();
         let parent_behavior = Arc::new(std::sync::atomic::AtomicU8::new(0));
@@ -111,7 +111,7 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let http = Arc::new(
-            serenity::HttpBuilder::new("test-token")
+            poise::serenity_prelude::HttpBuilder::new("test-token")
                 .proxy(format!("http://{address}"))
                 .ratelimiter_disabled(true)
                 .build(),

@@ -2,6 +2,7 @@ use std::sync::{Arc, atomic::AtomicUsize};
 
 use super::super::outbound::ports;
 use super::super::shared_state::{RouterPorts, RuntimePorts};
+use super::super::turn_presence::typing_indicator::start_launched_turn;
 use super::{SharedData, make_shared_data_for_tests_with_ports};
 
 fn unexpected_port(port: &str) -> ! {
@@ -31,10 +32,13 @@ pub(in crate::services::discord) const RUNTIME_PORTS: RuntimePorts = RuntimePort
     outbound: ports::outbound,
     channel: ports::channel,
     message: ports::message,
+    marked_message: ports::marked_message,
+    thread_starter: |_, _| unexpected_port("thread_starter"),
     user_name: ports::user_name,
     safety_refused: ports::safety_refused,
     safety_reset: ports::safety_reset,
     typing: ports::typing,
+    turn_typing: start_launched_turn,
     open_thread: ports::open_thread,
     close_thread: ports::close_thread,
     catch_up_retry_sweep: |_, _, _, _| unexpected_port("catch_up_retry_sweep"),

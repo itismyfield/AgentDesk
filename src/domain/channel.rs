@@ -29,6 +29,14 @@ pub struct ChannelMessage {
     pub content: String,
 }
 
+#[derive(Clone, Debug)]
+pub struct MarkedMessage {
+    pub channel: ChannelId,
+    pub after: MessageId,
+    pub texts: &'static [&'static str],
+    pub footer: String,
+}
+
 #[cfg(any(test, feature = "test-support"))]
 impl ChannelInfo {
     pub fn thread_for_test(id: u64, parent: u64) -> Self {

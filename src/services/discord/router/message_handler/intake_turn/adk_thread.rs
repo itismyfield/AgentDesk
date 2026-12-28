@@ -55,7 +55,7 @@ pub(super) async fn turn_binding(
     };
     tracing::warn!(channel_id = channel.get(), "{refusal}");
     if reject {
-        host_refusal::notify(deps.http, shared, (channel, channel), refusal).await;
+        host_refusal::notify(shared, (channel, channel), refusal).await;
         Err(Mismatch::RejectFront)
     } else {
         Err(Mismatch::KeepFront(refusal))

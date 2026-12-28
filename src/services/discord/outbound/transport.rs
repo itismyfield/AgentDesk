@@ -2,7 +2,13 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::services::discord::http::{dispatch_channel_edit, link_preview_flags, post_message};
+use super::delivery::{deliver_outbound, post_failure_result};
+use super::message::{DiscordOutboundMessage, outbound_channel_id};
+use super::raw_output::RequestError;
+use crate::services::discord::http::{
+    delete_channel_message, dispatch_channel_edit, dispatch_channel_message, is_unknown_message,
+    link_preview_flags, post_message,
+};
 use adk_runtime::services::discord_http::{Edit, HttpOutbound};
 use futures::future::BoxFuture;
 use poise::serenity_prelude as serenity;
@@ -10,11 +16,12 @@ use tokio::sync::Notify;
 
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::domain::outbound::intent::OutboundIntent;
+use crate::domain::outbound::key::OutboundOperationKey;
 use crate::domain::outbound::port::{
     DispatchMessagePostError, DispatchMessagePostErrorKind, OutboundDelivery,
 };
-use crate::domain::outbound::result::DeliveryResult;
 use crate::domain::outbound::result::parse_message_id;
+use crate::domain::outbound::result::{DeliveredMessage, DeliveryResult};
 use crate::services::discord::discord_io::{ApiSlots, rate_limit_wait};
 use crate::services::discord::http::classify_discord_post_error;
 use crate::services::discord::id_bridge::{channel_from_raw, message_from_raw};
@@ -143,6 +150,52 @@ impl SerenityOutboundClient {
         }
     }
 
+    async fn delete(&self, message: &DiscordOutboundMessage, id: MessageId) -> DeliveryResult {
+        self.pace(message.target).await;
+        let Err(error) = delete_channel_message(&self.http, message.target, id).await else {
+            return sent(message, Vec::new());
+        };
+        let reason = error.to_string();
+        let unsent = error.certainly_unsent();
+        if is_unknown_message(&error) {
+            DeliveryResult::ConfirmedMissing { reason }
+        } else if channel_unavailable(&error) {
+            DeliveryResult::PermanentFailure { reason, unsent }
+        } else {
+            DeliveryResult::TransientFailure { reason, unsent }
+        }
+    }
+
+    async fn post_with_footer(
+        &self,
+        message: &DiscordOutboundMessage,
+        footer: &str,
+    ) -> DeliveryResult {
+        let footer = serenity::CreateEmbedFooter::new(footer);
+        let mut create = serenity::CreateMessage::new()
+            .content(&message.content)
+            .embed(serenity::CreateEmbed::new().footer(footer));
+        if let Some(nonce) = &message.create_nonce {
+            create = create
+                .nonce(serenity::model::channel::Nonce::String(nonce.clone()))
+                .enforce_nonce(true);
+        }
+        self.pace(message.target).await;
+        match dispatch_channel_message(&self.http, message.target, create).await {
+            Ok(posted) => {
+                let id = posted.id.get().to_string();
+                sent(
+                    message,
+                    vec![DeliveredMessage::single_raw(
+                        outbound_channel_id(message.target),
+                        id,
+                    )],
+                )
+            }
+            Err(error) => post_failure_result(classify_discord_post_error(error)),
+        }
+    }
+
     async fn post(
         &self,
         target_channel: &str,
@@ -256,13 +309,31 @@ impl OutboundDelivery for SerenityOutboundClient {
             reply_required: policy.reply_required,
         };
         Box::pin(async move {
-            super::delivery::deliver_outbound(
-                &client,
-                super::shared_outbound_deduper(),
-                intent.into(),
-            )
-            .await
+            let footer = intent.footer.clone();
+            let message = DiscordOutboundMessage::from(intent);
+            match (message.operation, footer) {
+                (OutboundOperationKey::Delete { message_id }, _) => {
+                    client
+                        .delete(&message, MessageId::new(message_id.get()))
+                        .await
+                }
+                (_, Some(footer)) => client.post_with_footer(&message, &footer).await,
+                _ => deliver_outbound(&client, super::shared_outbound_deduper(), message).await,
+            }
         })
+    }
+}
+
+pub(super) fn channel_unavailable(error: &serenity::Error) -> bool {
+    matches!(error, serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response))
+        if response.status_code.as_u16() == 403
+            || (response.status_code.as_u16() == 404 && response.error.code == 10003))
+}
+
+fn sent(message: &DiscordOutboundMessage, messages: Vec<DeliveredMessage>) -> DeliveryResult {
+    DeliveryResult::Sent {
+        dedup_key: message.dedup_key(),
+        messages,
     }
 }
 

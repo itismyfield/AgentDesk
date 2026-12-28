@@ -159,7 +159,7 @@ async fn send_content<C: DiscordOutboundClient>(
     }
 }
 
-fn post_failure_result(error: DispatchMessagePostError) -> DeliveryResult {
+pub(super) fn post_failure_result(error: DispatchMessagePostError) -> DeliveryResult {
     let (reason, unsent) = (error.to_string(), error.unsent());
     if error.is_transient() {
         DeliveryResult::TransientFailure { reason, unsent }

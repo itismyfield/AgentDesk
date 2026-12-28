@@ -12,6 +12,7 @@ use crate::services::turn_orchestrator::{
 #[cfg(unix)]
 use {
     super::StreamingTurn,
+    crate::domain::ids::MessageId,
     crate::services::claude::hosted_turn::retry_probe::{self, RetryObservation},
     crate::services::claude_tui::busy_inject::Screen,
     crate::services::claude_tui::host_input::busy::BusyObservation,
@@ -30,7 +31,6 @@ use {
     crate::services::provider::CancelToken,
     crate::services::tui_o::cutover::intake_route::{self, IntakeRoute},
     crate::services::turn_host::TurnHost,
-    poise::serenity_prelude::MessageId,
     serde_json::{Value, json},
     std::cell::RefCell,
     std::path::PathBuf,
@@ -209,7 +209,7 @@ pub(in crate::services::discord) fn owner_drive(
                 runtime.as_ref(),
                 &provider,
                 channel,
-                poise::serenity_prelude::MessageId::new(front.1.message_id),
+                crate::domain::ids::MessageId::new(front.1.message_id),
             )
             .await
             {
@@ -593,11 +593,11 @@ async fn paste_busy(
     }
     let payload = bodies.join("\n\n");
     if let Some(shared) = &runtime
-        && let Some(http) = shared.serenity_http_or_token_fallback()
+        && shared.outbound().is_ok()
     {
         for item in std::iter::once(&head).chain(claim.followers()) {
             crate::services::discord::router::intake_dispatch::watch_notice_sources(
-                (shared, &http),
+                shared,
                 &provider,
                 ChannelId::new(channel),
                 MessageId::new(item.message_id),

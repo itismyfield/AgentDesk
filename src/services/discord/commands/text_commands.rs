@@ -3,7 +3,7 @@ use poise::serenity_prelude as serenity;
 use std::sync::Arc;
 
 use super::super::*;
-use super::command_policy::{TextCommand, TextCommandMatch, match_text_command};
+use super::text_command_match::{TextCommand, TextCommandMatch, match_text_command};
 
 #[cfg(test)]
 #[path = "text_commands/clear_refusal_reply_tests.rs"]

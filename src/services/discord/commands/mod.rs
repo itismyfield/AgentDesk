@@ -55,6 +55,7 @@ mod sidecar;
 mod skill;
 pub(in crate::services::discord) mod stop;
 mod system_prompt;
+mod text_command_match;
 mod text_commands;
 mod tool_call;
 mod tui_passthrough;
@@ -95,9 +96,8 @@ pub(super) const HOST_REFUSED_STOP_RESPONSE: &str =
     "지금 멈출 턴을 찾지 못했어요. 방금 끝났거나 곧 시작할 수 있으니, 계속 돌면 다시 눌러 주세요.";
 pub(super) const SESSION_CLEARED_RESPONSE: &str = "세션을 초기화했어요.";
 
-pub(in crate::services::discord) use command_policy::{
-    match_text_command, risk_tier_summary_for_help,
-};
+pub(in crate::services::discord) use command_policy::risk_tier_summary_for_help;
+pub(in crate::services::discord) use text_command_match::{is_text_command, match_text_command};
 
 pub(in crate::services::discord) use super::model_catalog::{
     provider_supports_model_override, validate_model_input,

@@ -1,9 +1,7 @@
 use std::collections::HashSet;
 use std::sync::atomic::Ordering::Relaxed;
 
-use poise::serenity_prelude as serenity;
-use serenity::{ChannelId, MessageId};
-
+use crate::domain::ids::{ChannelId, MessageId, UserId};
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::runtime_store::dispatched;
 use crate::services::discord::turn_view_reconciler::{TurnViewIdentity, TurnViewTarget};
@@ -123,7 +121,11 @@ pub(super) fn already_taken(
 
 pub(super) struct LiveText<'a> {
     pub(super) channel_id: ChannelId,
-    pub(super) message: &'a serenity::Message,
+    pub(super) message_id: MessageId,
+    pub(super) author_id: UserId,
+    pub(super) author_is_bot: bool,
+    pub(super) author_name: &'a str,
+    pub(super) attachments: usize,
     pub(super) verified_human_origin: bool,
     pub(super) text: &'a str,
     pub(super) reply_context: Option<&'a str>,
@@ -135,7 +137,7 @@ pub(super) struct LiveText<'a> {
 fn offerable(live: &LiveText<'_>, shared: &SharedData) -> bool {
     let restart = &shared.restart;
     (!live.text.trim().is_empty() || !live.uploads.is_empty())
-        && !crate::services::discord::catch_up::handled_command::is_text_command(live.text)
+        && !crate::services::discord::commands::is_text_command(live.text)
         && !shared.channel_restart_recovery_pending(live.channel_id)
         && !restart.restart_pending.load(Relaxed)
         && !restart.shutting_down.load(Relaxed)
@@ -152,60 +154,50 @@ fn readiness(live: &LiveText<'_>) -> Option<&'static str> {
             Upload::Staged(reference) => u64::from(reference.source_count),
         })
         .sum();
-    (completed != live.message.attachments.len() as u64).then_some("uploads_not_ready")
+    (completed != live.attachments as u64).then_some("uploads_not_ready")
 }
 
 fn body(live: &LiveText<'_>, uploads: &[String]) -> String {
-    let message = live.message;
-    let nick = message.member.as_ref().and_then(|m| m.nick.as_deref());
-    let name = crate::services::tui_input::human_frame::display_name(
-        nick,
-        message.author.global_name.as_deref(),
-        &message.author.name,
-    );
     let body = super::super::message_handler::render_input_chunks(
         uploads,
         live.reply_context.map(str::to_string),
         live.text.to_string(),
     );
-    super::super::input_payload::steering_frame("discord", message.author.id.get(), name, &body)
+    super::super::input_payload::steering_frame(
+        "discord",
+        live.author_id.get(),
+        live.author_name,
+        &body,
+    )
 }
 
-pub(super) async fn offered(ctx: &serenity::Context, data: &Data, live: &LiveText<'_>) -> bool {
+pub(super) async fn offered(data: &Data, live: &LiveText<'_>) -> bool {
     #[cfg(unix)]
     if let Some(offer) = acp_steer::offer(data, live).await {
-        settle(ctx, data, live, offer).await;
+        settle(data, live, offer).await;
         return true;
     }
     false
 }
 
-async fn settle(ctx: &serenity::Context, data: &Data, live: &LiveText<'_>, offer: BusyOffer) {
+async fn settle(data: &Data, live: &LiveText<'_>, offer: BusyOffer) {
     let shared = &data.shared;
-    let (channel, message) = (live.channel_id, live.message.id);
+    let (channel, message) = (live.channel_id, live.message_id);
     match offer {
-        BusyOffer::Held => say(ctx, shared, channel, UNCONFIRMED_NOTICE).await,
+        BusyOffer::Held => {
+            let _ = shared.say(channel, UNCONFIRMED_NOTICE, true).await;
+        }
         BusyOffer::Joined => {
             let advance = crate::services::discord::advance_last_message_checkpoint;
             advance(shared, &data.provider, channel, message);
             let target = TurnViewTarget::intake_user_message(channel, message);
-            let identity = TurnViewIdentity::IntakeHttp(ctx.http.clone());
+            let identity = TurnViewIdentity::IntakeShared;
             shared
                 .turn_view_reconciler
                 .note_confirmed_injection(shared, &data.provider, target, identity)
                 .await;
         }
     }
-}
-
-async fn say(
-    ctx: &serenity::Context,
-    shared: &std::sync::Arc<SharedData>,
-    channel: ChannelId,
-    text: &str,
-) {
-    crate::services::discord::discord_io::rate_limit_wait(&shared.api_timestamps, channel).await;
-    let _ = crate::services::discord::http::send_channel_message(&ctx.http, channel, text).await;
 }
 
 #[cfg(any(test, feature = "test-support"))]

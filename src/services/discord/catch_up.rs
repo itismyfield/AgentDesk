@@ -18,6 +18,7 @@ use super::shared_state::catch_up_retry::{
     CATCH_UP_RETRY_DEFERRED_REARM_LIMIT, CATCH_UP_RETRY_FETCH_FAILURE_LIMIT, CatchUpRetryState,
 };
 use super::shared_state::{RestartWork, RuntimePorts};
+use super::turn_presence::typing_indicator::start_launched_turn;
 use super::*;
 
 fn catch_up_intervention_text(text: &str) -> String {
@@ -447,10 +448,13 @@ pub(crate) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
     outbound: ports::outbound,
     channel: ports::channel,
     message: ports::message,
+    marked_message: ports::marked_message,
+    thread_starter: super::router::thread_starter,
     user_name: ports::user_name,
     safety_refused: ports::safety_refused,
     safety_reset: ports::safety_reset,
     typing: ports::typing,
+    turn_typing: start_launched_turn,
     open_thread: ports::open_thread,
     close_thread: ports::close_thread,
     catch_up_retry_sweep: |http, shared, provider, retry_checkpoints| {

@@ -89,17 +89,13 @@ fn codex_control_notice(routed: &PreAdmissionRoute) -> Option<(&'static str, Str
 }
 
 async fn send_pre_admission_notice(
-    http: &Arc<serenity::http::Http>,
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
     reason_code: &'static str,
     notice: &str,
 ) {
     let notice = crate::services::discord::session_notice::subtext("ℹ️", notice);
-    rate_limit_wait(&shared.api_timestamps, channel_id).await;
-    if let Err(error) =
-        crate::services::discord::http::send_channel_message(http, channel_id, &notice).await
-    {
+    if let Err(error) = shared.say(channel_id, &notice, true).await {
         tracing::warn!(
             channel_id = channel_id.get(),
             reason_code,
@@ -152,7 +148,7 @@ pub(super) async fn resolve(
                 .await;
             }
             if let Some((reason, notice)) = codex_control_notice(&control) {
-                send_pre_admission_notice(http, shared, channel_id, reason, &notice).await;
+                send_pre_admission_notice(shared, channel_id, reason, &notice).await;
             }
             PreAdmission::HandledLocally
         }
