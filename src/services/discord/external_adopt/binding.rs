@@ -6,6 +6,7 @@ use crate::services::session_host::{
     hosted::external_probe,
     thread_host::{self, PolicyHost},
 };
+use crate::services::tui_o::store::ledger::MissingOutput;
 
 async fn blocking<T: Send + 'static, E: Send + 'static>(
     read: impl FnOnce() -> Result<T, E> + Send + 'static,
@@ -201,6 +202,11 @@ pub async fn settle_ended(shared: &Arc<SharedData>, pool: &PgPool, provider: &Pr
         let Ok(_transition) = tokio::time::timeout(LOCK_WAIT, transition).await else {
             continue;
         };
+        let recovery = tokio::time::timeout(LOCK_WAIT, process_readiness().clear_blocked(id)).await;
+        if !matches!(recovery, Ok(Ok(()))) {
+            tracing::warn!(id, ?recovery, "binding release waiting for blocked writer");
+            continue;
+        }
         if mailbox_probe::mailbox_has_active_turn_or_unreachable(shared, channel).await
             || mailbox_probe::settlement_holds_turn_or_unreadable(shared, channel).await
         {
@@ -253,7 +259,7 @@ async fn finish(
         HostedRecord::Unknown(_) => return Err("execution unreadable".into()),
         _ => ClosingInput(None),
     };
-    let release = async |missing: usize| {
+    let release = async |missing: MissingOutput| {
         if let HostedRecord::Known(r) = record {
             owners
                 .ok_or("native channel owner inactive")?
@@ -261,8 +267,13 @@ async fn finish(
                 .await?;
         }
         let text = match missing {
-            0 => notice.to_owned(),
-            _ => format!("{notice} 이 스레드에서 게시하지 못한 조각 {missing}개."),
+            MissingOutput::None => notice.to_owned(),
+            MissingOutput::Pieces(count) => {
+                format!("{notice} 이 스레드에서 게시하지 못한 조각 {count}개.")
+            }
+            MissingOutput::UnknownCount => {
+                format!("{notice} 이 스레드에 일부 내용을 게시하지 못했습니다.")
+            }
         };
         plan::release_thread(pool, owner, &text)
             .await
@@ -277,7 +288,7 @@ async fn finish(
             return Err(error);
         }
     } else if !(matches!(record, HostedRecord::Legacy) || cutover::child_dormant(id))
-        || release(0).await?
+        || release(MissingOutput::None).await?
     {
         return Err("awaiting writer".into());
     }

@@ -14,9 +14,9 @@ When the original process exits, AgentDesk continues the conversation without as
 
 In Claude, run `/bind-agentdesk [channel]`. In Codex, run `$bind-agentdesk [channel]`. Supply a parent channel name or ID if the workspace has no unique match. The reply links to the new thread. These skills call `agentdesk bind [channel]` and `agentdesk unbind` from the running session. An operator can also run `agentdesk bindings` and `agentdesk unbind <thread-id>`.
 
-AgentDesk leaves the original window alone, whether it is a regular terminal or hosted. Thread messages wait in order until the provider exits. Using `/exit` is enough. Keep the conversation closed in other windows while AgentDesk runs it. A request to disconnect during a reply survives a server restart. If the thread still exists, AgentDesk sends a final notice after delivery settles, including the number of undeliverable pieces. The window remains usable. Use a new thread for a later connection.
+AgentDesk leaves the original window alone, whether it is a regular terminal or hosted. Thread messages wait in order until the provider exits. Using `/exit` is enough. Keep the conversation closed in other windows while AgentDesk runs it. A request to disconnect during a reply survives a server restart. If the thread still exists, AgentDesk sends a final notice after delivery settles. The notice reports how many pieces could not be delivered when the count is known. If Discord refused a post and the rest of that message was skipped, the notice says that some content could not be posted. The window remains usable. Use a new thread for a later connection.
 
-Deleting the bound thread in Discord also requests a disconnect. After the current reply ends, AgentDesk accounts for any pieces Discord refused and releases the binding. The binding then stops blocking `/node` in the parent channel.
+Deleting the bound thread in Discord also requests a disconnect. AgentDesk continues tracking the current reply even if Discord refuses an intermediate post. Once the reply ends and delivery settles, the binding stops blocking `/node` in the parent channel.
 
 AgentDesk can miss the request if it was offline when you deleted the thread or if a database error prevented it from saving the request. Once service is restored, run `/unbind-agentdesk` in the conversation's terminal (`$unbind-agentdesk` in Codex).
 

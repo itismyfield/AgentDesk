@@ -9,6 +9,7 @@ use tokio::task::JoinHandle;
 use super::{ManagedWriterHandle, WriterStopped, locked, process_readiness};
 use crate::services::tui_o::channel_policy::{BootChannels, RetirementTicket};
 use crate::services::tui_o::cutover;
+use crate::services::tui_o::store::ledger::MissingOutput;
 use crate::services::tui_o::store::thread_children::ChildStore;
 
 const OWED_READ_LIMIT: Duration = Duration::from_secs(3);
@@ -132,7 +133,7 @@ async fn retire_child(
 pub async fn no_debt(
     channel: u64,
     exited: &[crate::domain::human_input::native_source::Source],
-) -> Result<usize, String> {
+) -> Result<MissingOutput, String> {
     let owed = process_readiness()
         .undelivered_after(channel, OWED_READ_LIMIT)
         .await
@@ -163,11 +164,11 @@ pub async fn no_debt(
     Ok(owed.missing)
 }
 
-pub async fn drained(channel: u64, limit: Duration) -> Result<usize, String> {
+pub async fn drained(channel: u64, limit: Duration) -> Result<MissingOutput, String> {
     wait_for_drain(limit, async || no_debt(channel, &[]).await).await
 }
 
-pub async fn drain_for_release(channel: u64, limit: Duration) -> Result<usize, String> {
+pub async fn drain_for_release(channel: u64, limit: Duration) -> Result<MissingOutput, String> {
     wait_for_drain(limit, async || {
         process_readiness().clear_blocked(channel).await?;
         no_debt(channel, &[]).await
@@ -177,8 +178,8 @@ pub async fn drain_for_release(channel: u64, limit: Duration) -> Result<usize, S
 
 async fn wait_for_drain(
     limit: Duration,
-    attempt: impl AsyncFn() -> Result<usize, String>,
-) -> Result<usize, String> {
+    attempt: impl AsyncFn() -> Result<MissingOutput, String>,
+) -> Result<MissingOutput, String> {
     let deadline = tokio::time::Instant::now() + limit;
     loop {
         match tokio::time::timeout_at(deadline, attempt())

@@ -12,6 +12,7 @@ use super::pieces::{Derived, UnitDeriver};
 use super::rotation::{Owe, Sources};
 use super::{AlarmSink, DeliveryLease, DiscordPort, ReaderConfig, WriterAlarm, WriterConfig};
 use crate::services::tui_o::shadow::{ShadowProvider, UnitKey};
+use crate::services::tui_o::store::ledger::MissingOutput;
 use crate::services::tui_o::store::rotation::{Boundary, UnsettledCache};
 use crate::services::tui_o::store::spool::source_key;
 
@@ -40,7 +41,7 @@ pub type Unsettled = watch::Sender<Option<usize>>;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Undelivered {
-    pub missing: usize,
+    pub missing: MissingOutput,
     pub owed: usize,
     pub notice_owed: usize,
     pub prepared: usize,
@@ -644,7 +645,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                     .retired_lineage_pending(store, &source_key(&link.source))
         });
         Some(Undelivered {
-            missing: store.ledger().missing_count(),
+            missing: store.ledger().missing_output(),
             owed,
             notice_owed,
             prepared,
