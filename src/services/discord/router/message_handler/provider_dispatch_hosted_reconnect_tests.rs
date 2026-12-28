@@ -233,7 +233,7 @@ async fn clear_after_retirement_cancels_the_unlaunched_settings_resume_pg() {
 
 #[test]
 fn a_restart_holds_input_until_the_same_core_is_readable_then_prompts_once_pg() {
-    use crate::services::discord::recovery_engine::session_reader::first_input_waits;
+    use crate::services::discord::recovery_engine::session_reader::first_input_hold;
     use crate::services::session_host::hosted_turn_launch::tests::NODE;
 
     async fn check(rig: Rig, kind: HostKind) {
@@ -261,7 +261,9 @@ fn a_restart_holds_input_until_the_same_core_is_readable_then_prompts_once_pg() 
         reconnect();
         assert!(!dedupe::admitted_hosted_source_at(channel, logical, nonce));
         assert!(
-            first_input_waits(&shared, &rig.provider, id).await,
+            first_input_hold(&shared, &rig.provider, id, None)
+                .await
+                .is_some(),
             "{kind:?}"
         );
         assert_eq!(rig.record().state, HostedState::Bound);
@@ -274,14 +276,14 @@ fn a_restart_holds_input_until_the_same_core_is_readable_then_prompts_once_pg() 
             reconnect_counts()
         );
         let held = shared.session_transition_locks.acquire(id).await.unwrap();
-        let mut waits = std::pin::pin!(first_input_waits(&shared, &rig.provider, id));
+        let mut waits = std::pin::pin!(first_input_hold(&shared, &rig.provider, id, None));
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(500), waits.as_mut())
                 .await
                 .is_err()
         );
         drop(held);
-        assert!(!waits.await);
+        assert!(waits.await.is_none());
         rig.turn().unwrap();
         assert_eq!(&rig.record().execution_nonce, nonce);
         let world = core.world();

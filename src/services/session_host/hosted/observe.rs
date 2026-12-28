@@ -1,6 +1,1 @@
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RestoreUnverified {
-    NoPeer,
-    PlatformUnsupported,
-    ProcessUnreadable,
-}
+pub use crate::utils::process_image::RestoreUnverified;

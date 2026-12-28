@@ -82,6 +82,7 @@ impl Owner {
         Ok(false)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn enter_retry_wait_granted(
         &mut self,
         (front, grant): (&Front, u64),

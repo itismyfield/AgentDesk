@@ -41,7 +41,9 @@ async fn session_evidence_ended_legacy_key_is_not_ambiguous_pg() {
         .execute(&pool)
         .await
         .unwrap();
-    crate::services::agents::query::mark_session_disconnected_pg(&pool, &key).await;
+    crate::db::dispatched_sessions::termination::disconnect_and_forget_provider_pg(&pool, &key)
+        .await
+        .unwrap();
     let body = get(State(state.clone()), Path("evidence-agent".into()))
         .await
         .unwrap()
@@ -69,7 +71,9 @@ async fn session_evidence_ended_legacy_key_is_not_ambiguous_pg() {
             .0;
         assert_eq!(body.raw_provider_session_id.as_deref(), Some(native_id));
     }
-    crate::services::agents::query::mark_session_disconnected_pg(&pool, &key).await;
+    crate::db::dispatched_sessions::termination::disconnect_and_forget_provider_pg(&pool, &key)
+        .await
+        .unwrap();
     let body = get(State(state.clone()), Path("evidence-agent".into()))
         .await
         .unwrap()

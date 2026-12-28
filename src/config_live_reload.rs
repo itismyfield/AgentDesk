@@ -8,6 +8,7 @@ use notify::{EventKind, PollWatcher, RecursiveMode, Watcher};
 use crate::config::Config;
 use crate::config::reload_classes::ReloadClass;
 use crate::config::runtime_settings::BootWriterReader;
+use crate::domain::provider::ProviderKind;
 
 #[cfg(test)]
 #[path = "config/poll_watcher_tests.rs"]
@@ -42,6 +43,12 @@ pub fn current() -> Option<Arc<Config>> {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
     })
+}
+
+pub fn default_channel_provider() -> Option<ProviderKind> {
+    current()
+        .map(|config| config.onboarding.effective_default_provider())
+        .unwrap_or_else(|| crate::config::OnboardingConfig::default().effective_default_provider())
 }
 
 pub fn thinking_translate_endpoint() -> Option<String> {

@@ -41,6 +41,7 @@ pub fn recorded_provider(stored: Option<&str>, session_key: Option<&str>) -> Opt
 }
 
 impl SessionIdentity {
+    #[cfg(test)]
     pub fn records_provider(&self, provider: &ProviderKind) -> bool {
         let keyed = self
             .provider_from_key

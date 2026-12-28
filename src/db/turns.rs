@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 
 use crate::db::normalized_opt;
+#[cfg(any(test, feature = "test-support"))]
 use crate::db::session_agent_resolution::resolve_agent_id_for_session_pg;
 use crate::db::timestamps::parse_timestamp;
 pub use crate::domain::token_usage::TurnTokenUsage;
@@ -27,6 +28,7 @@ pub struct PersistTurnOwned {
     pub token_usage: TurnTokenUsage,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub async fn upsert_turn_owned_db(
     pg_pool: Option<&PgPool>,
     entry: &PersistTurnOwned,
@@ -35,6 +37,7 @@ pub async fn upsert_turn_owned_db(
     upsert_turn_owned_pg(pool, entry).await
 }
 
+#[cfg(any(test, feature = "test-support"))]
 async fn upsert_turn_owned_pg(pool: &PgPool, entry: &PersistTurnOwned) -> Result<()> {
     let turn_id = entry.turn_id.trim();
     if turn_id.is_empty() {

@@ -631,14 +631,6 @@ async fn wake_first_input(shared: &Arc<SharedData>, channel: ChannelId) {
     }
 }
 
-pub async fn first_input_waits(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel: ChannelId,
-) -> bool {
-    first_input_waits_with_transition(shared, provider, channel, None).await
-}
-
 pub(in crate::services::discord) async fn first_input_waits_with_transition(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,

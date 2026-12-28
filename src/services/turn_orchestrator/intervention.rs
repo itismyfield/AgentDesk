@@ -99,6 +99,7 @@ impl Intervention {
             .find_map(|source| source.route)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn with_route(mut self, route: QueuedRoute) -> Self {
         if self.source_message_queued_generations.is_empty() {
             self.source_message_queued_generations = self.source_message_queued_generations();
