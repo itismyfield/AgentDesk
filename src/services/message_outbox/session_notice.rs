@@ -1,8 +1,8 @@
 use super::OutboxMessage;
 use crate::db::agents::AgentChannelBindings;
 use crate::domain::session_identity::SessionIdentity;
-use crate::services::discord::session_notice;
 use crate::services::provider::ProviderKind;
+use crate::services::session_notice;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 

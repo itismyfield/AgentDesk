@@ -79,7 +79,7 @@ fn a_possibly_sent_head_found_by_a_restart_is_unknown_and_never_resubmitted() {
 
 #[test]
 fn a_clear_keeps_an_unknown_head_until_its_write_commits() {
-    use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
+    use crate::services::runtime_store::durable_probe::{Plan, Step, Watch};
     block_on(async {
         let channel = ChannelId::new(6_995_001);
         let done = human(30, 6, "done");

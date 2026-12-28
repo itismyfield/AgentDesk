@@ -33,7 +33,7 @@ fn org_profile(root: &Path, profile: &str) -> TestResult {
         "provider_auth_profiles":{"work":{"provider":"claude","home":home}},
         "provider_auth_primary_profiles":{"claude":profile}
     }))?;
-    crate::services::discord::org_schema::parse_org_schema(&schema)?;
+    crate::services::org_schema::parse_org_schema(&schema)?;
     std::fs::write(path, schema)?;
     Ok(())
 }

@@ -41,7 +41,6 @@ use crate::services::codex_tui::input::{
 };
 use crate::services::codex_tui::signal::CodexPane;
 use crate::services::codex_tui::warm_followup::evidence;
-use crate::services::discord::session_transition::UnplacedLease;
 use crate::services::hosted_launch::{
     ChildLaunchPlan, HostedLaunchCommand, HostedLaunchEndpoint, HostedLaunchRequest, Launcher,
     OwnerPort, ResumePreparation, check_child, clear_epoch,
@@ -52,6 +51,7 @@ use crate::services::provider::cancel_token_claude_interrupt::{
 use crate::services::provider::{
     CancelToken, ProviderKind, ReadOutputResult, cancel_requested, is_readonly_tool_policy,
 };
+use crate::services::session_transition::UnplacedLease;
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 use crate::services::tui_prompt_dedupe::binding_events::{
     BindingCause, BindingTarget, SourceId, binding_events_since, subscribe_binding_events,
@@ -238,10 +238,8 @@ pub fn launch_options(turn: &CodexHostedTurn<'_>) -> CodexLaunchOptions {
 }
 
 fn provider_home(logical: &str) -> Option<PathBuf> {
-    let profile = crate::services::discord::org_schema::overlay_from_tmux_session(
-        ProviderKind::Codex,
-        logical,
-    );
+    let profile =
+        crate::services::org_schema::overlay_from_tmux_session(ProviderKind::Codex, logical);
     codex_hosted_home(&profile.ok()?)
 }
 
@@ -291,10 +289,8 @@ fn fresh_launch<T: CodexSeat>(
         .map_err(|refused| format!("codex hosted launch refused: {refused:?}"))?;
     let open = launcher()?;
     let logical = &turn.owner.logical_key;
-    let overlay = crate::services::discord::org_schema::overlay_from_tmux_session(
-        ProviderKind::Codex,
-        logical,
-    )?;
+    let overlay =
+        crate::services::org_schema::overlay_from_tmux_session(ProviderKind::Codex, logical)?;
     let home = codex_hosted_home(&overlay).ok_or("codex hosted launch: no Codex home")?;
     let replacing = previous.is_some();
     let _lease = previous

@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::discord::session_notice::input_notice;
+use crate::services::session_notice::input_notice;
 use crate::services::tui_o::store::ledger::LedgerEntry;
 use crate::services::tui_o::store::ledger::input_notices::{
     NoticeEntry, NoticeEvidence, RecordId, Settled, Settlement,

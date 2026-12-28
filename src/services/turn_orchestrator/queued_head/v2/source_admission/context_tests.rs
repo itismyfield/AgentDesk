@@ -1,7 +1,7 @@
 #![cfg(unix)]
 
 use super::*;
-use crate::services::discord::runtime_store::discord_pending_queue_root;
+use crate::services::runtime_store::discord_pending_queue_root;
 use serde_json::json;
 
 fn original() -> PendingQueueItem {

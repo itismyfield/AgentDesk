@@ -155,7 +155,7 @@ pub fn repeated_image_reads(png: &[u8]) -> TurnOutput {
 
 #[test]
 fn agy_completed_read_retains_only_valid_images_after_journal_reopen() {
-    use crate::services::discord::outbound::image_format::MAX_IMAGE_BYTES;
+    use crate::services::image_format::MAX_IMAGE_BYTES;
     use crate::services::tui_o::writer::tool_images::{ImageBody, recorded};
 
     let mut log = Recording::new();

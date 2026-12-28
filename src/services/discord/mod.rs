@@ -41,7 +41,7 @@ use adk_discord::services::discord::mailbox_probe;
 pub(crate) use adk_discord::services::discord::model_catalog;
 pub(crate) use adk_engine::services::discord::internal_api;
 mod model_picker_interaction;
-pub(crate) use adk_runtime::services::discord::org_schema;
+pub(crate) use adk_runtime::services::org_schema;
 #[cfg(test)]
 pub(crate) mod org_writer;
 #[cfg(unix)]
@@ -59,7 +59,7 @@ use adk_discord::services::discord::reaction_lifecycle;
 
 use adk_discord::services::discord::relay_health;
 use adk_engine::services::discord::recovery_known_ids;
-pub(crate) use adk_runtime::services::discord::response_sanitizer;
+pub(crate) use adk_runtime::services::response_sanitizer;
 mod sidecar_interaction;
 pub(crate) use adk_discord::services::discord::pg_wakeup;
 use adk_discord::services::discord::receipt_settle;
@@ -77,7 +77,7 @@ use adk_discord::services::discord::safety_refusal_card;
 use adk_discord::services::discord::skills_scan;
 use adk_discord::services::discord::turn_presence;
 mod user_pairing;
-pub use adk_runtime::services::discord::runtime_store;
+pub use adk_runtime::services::runtime_store;
 #[cfg(all(test, unix))]
 pub(crate) use runtime_bootstrap::routine_gateway_for_test;
 #[cfg(unix)]
@@ -86,7 +86,7 @@ pub(crate) mod session_identity;
 use adk_discord::services::discord::session_idle_cleanup;
 use adk_discord::services::discord::session_runtime;
 pub(crate) use adk_discord::services::discord::settings;
-pub(super) use adk_runtime::services::discord::session_transition;
+pub(super) use adk_runtime::services::session_transition;
 pub(crate) mod shared_memory;
 use adk_discord::services::discord::shared_state;
 #[cfg(test)]
@@ -96,7 +96,7 @@ mod stall_recovery {
     mod ke_queue_unix_tests;
 }
 use adk_discord::services::discord::status_panel_orphan_store;
-pub(crate) use adk_runtime::services::discord::session_notice;
+pub(crate) use adk_runtime::services::session_notice;
 pub(crate) mod session_notice_delivery;
 use adk_discord::services::discord::task_notification_delivery;
 #[cfg(unix)]

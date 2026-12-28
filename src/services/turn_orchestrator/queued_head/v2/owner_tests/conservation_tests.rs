@@ -124,7 +124,7 @@ fn queued_head_admission_order_survives_duplicate_and_reopen() {
 #[cfg(unix)]
 #[test]
 fn directory_sync_failure_issues_no_permit_and_recovery_requires_sync() {
-    use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
+    use crate::services::runtime_store::durable_probe::{Plan, Step, Watch};
     let mut owner = owner(727280);
     owner.enqueue(&item(100)).unwrap();
     let key = owner.reserve(attempt(100, "sync-pane"), payload()).unwrap();
