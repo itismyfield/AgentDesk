@@ -30,6 +30,7 @@ pub struct GatewayPort {
     http: Arc<serenity::Http>,
     bot_id: u64,
     owner: Option<output::Scope>,
+    verified_alarm_input: Option<(u64, u64)>,
     agy_correlation: Option<agy::Correlation>,
     preview_source: Option<ChannelId>,
     reply_to: Option<u64>,
@@ -47,6 +48,7 @@ impl GatewayPort {
             http,
             bot_id,
             owner: None,
+            verified_alarm_input: None,
             agy_correlation: None,
             preview_source: None,
             reply_to: None,
@@ -68,6 +70,11 @@ impl GatewayPort {
             .map_err(|error| error.to_string())?
             .map_err(|error| error.to_string())?;
         Ok(Self::new(http.clone(), bot.id.get()).with_owner_scope(scope))
+    }
+
+    pub fn with_verified_alarm_input(mut self, input: Option<(u64, u64)>) -> Self {
+        self.verified_alarm_input = input;
+        self
     }
 
     pub fn with_owner_scope(mut self, scope: output::Scope) -> Self {
