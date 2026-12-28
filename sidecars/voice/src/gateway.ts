@@ -157,7 +157,6 @@ export function startVoice(
 
   function enter() {
     leaving = false
-    let ready = false
     const connection = io.join({
       guildId: guildId!, channelId: channelId!, selfDeaf: false, selfMute: false, daveEncryption: true,
       adapterCreator(methods) {
@@ -166,7 +165,6 @@ export function startVoice(
           sendPayload(packet: GatewayVoiceStateUpdate) {
             if (conflict) return false
             if (link && packet.d.channel_id !== null) {
-              clearTimeout(stable)
               if (attempts >= 3) return false
               recovering()
               if (closed) return true
@@ -178,21 +176,19 @@ export function startVoice(
       },
     }, status => {
       if (closed || connection !== link) return
-      ready = status === Status.Ready
-      if (!ready) clearTimeout(stable)
-      if (ready && !audio) {
+      if (status === Status.Ready && !audio) {
         clearTimeout(deadline)
         const source = ++generation
         const current = () => !closed && connection === link && source === generation && audio !== undefined
         audio = connectAudio(connection, source, bots, event => {
-          if (current() && (event.type === 'frame' || event.type === 'error')) {
+          if (current() && event.type === 'frame') {
             clearTimeout(stable)
-            if (event.type === 'frame') { attempts = 0; decodeStalled = false }
+            attempts = 0; decodeStalled = false
           }
           emit(event)
         }, () => { if (current()) stalled() })
         if (current() && attempts && !decodeStalled) stable = setTimeout(() => {
-          if (current() && ready && !decodeStalled) attempts = 0
+          if (current() && !decodeStalled) attempts = 0
         }, recoveryMs)
         emit({ type: 'joined', generation })
       } else if (status === Status.Disconnected || status === Status.Destroyed) {
