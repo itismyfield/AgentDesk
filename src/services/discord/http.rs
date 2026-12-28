@@ -10,6 +10,60 @@ use serenity::{
     ChannelId, CreateActionRow, CreateMessage, EditMessage, Message, MessageFlags, MessageId,
 };
 
+const IDLE_RECAP_CLEAR_BUTTON_PREFIX: &str = "idle_recap:clear:";
+
+fn message_is_idle_recap_card(message: &serenity::Message) -> bool {
+    let text = message.content.trim_start();
+    let mut components = message.components.iter().flat_map(|row| &row.components);
+    (text == "📦" || text.starts_with("📦 "))
+        && components.any(|component| {
+            matches!(
+                component,
+                serenity::ActionRowComponent::Button(serenity::Button {
+                    data: serenity::ButtonKind::NonLink { custom_id, .. }, ..
+                }) if custom_id.starts_with(IDLE_RECAP_CLEAR_BUTTON_PREFIX)
+            )
+        })
+}
+
+pub async fn delete_captured_idle_recap_card(
+    http: &serenity::Http,
+    channel_id: u64,
+    message_id: u64,
+) {
+    let channel = ChannelId::new(channel_id);
+    let message = MessageId::new(message_id);
+    match adk_runtime::services::discord_http::admitted(http.get_message(channel, message)).await {
+        Ok(current) if message_is_idle_recap_card(&current) => {
+            let result = delete_channel_message(http, channel, message).await;
+            crate::services::observability::emit_relay_delete_result(
+                "",
+                channel_id,
+                message_id,
+                "idle_recap_previous_card",
+                "delete_nonterminal",
+                &result,
+            );
+        }
+        Ok(current) => {
+            tracing::warn!(
+                channel_id = channel_id,
+                message_id = message_id,
+                author_id = current.author.id.get(),
+                "idle_recap: preserving recorded message because it is not an idle recap card"
+            );
+        }
+        Err(error) => {
+            tracing::debug!(
+                channel_id = channel_id,
+                message_id = message_id,
+                error = %error,
+                "idle_recap: previous card probe failed; skipping destructive delete"
+            );
+        }
+    }
+}
+
 pub const NO_LINK_PREVIEWS: MessageFlags = MessageFlags::SUPPRESS_EMBEDS;
 
 pub fn relay_allowed_mentions() -> serenity::CreateAllowedMentions {

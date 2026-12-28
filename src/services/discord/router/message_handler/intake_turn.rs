@@ -508,12 +508,15 @@ pub(super) async fn handle_text_message(
         }
         let mut intake_latency = super::latency_spans::IntakeLatencySpans::turn_claimed();
 
+        let idle_recap_http = http.clone();
         claim_bootstrap::bootstrap_claimed_turn(
-            http,
             shared,
             started,
             channel_id,
             user_msg_id,
+            move |channel, message| async move {
+                crate::services::discord::http::delete_captured_idle_recap_card(&idle_recap_http, channel, message).await;
+            },
         )
         .await;
 

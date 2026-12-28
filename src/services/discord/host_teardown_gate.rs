@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 
 use super::SharedData;
 use super::shared_state::health_ports::ChannelRuntimeLookup;

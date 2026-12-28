@@ -2,7 +2,8 @@ use adk_runtime::services::discord_http::admitted;
 use std::sync::Arc;
 use std::time::Duration;
 
-use poise::serenity_prelude::{Channel, ChannelId, ChannelType, GuildChannel, Http};
+use crate::domain::ids::ChannelId;
+use poise::serenity_prelude::{Channel, ChannelType, GuildChannel, Http};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;

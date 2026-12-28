@@ -159,7 +159,9 @@ pub(super) async fn deliver(
     }
     if row.source == crate::services::message_outbox::routine_incident::DECISION_FOLLOWUP {
         let send = crate::services::discord::decisions::followup::send;
-        return send(registry, pg_pool, row.id, &row.content).await.into();
+        return send(registry, &registry.bots, pg_pool, row.id, &row.content)
+            .await
+            .into();
     }
     if let Some(result) = crate::services::discord::outbound::recovery_notice::deliver(
         registry,

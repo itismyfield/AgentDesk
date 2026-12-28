@@ -146,7 +146,7 @@ pub fn resolve_is_dm_channel(dm_hint: Option<bool>, live_channel_lookup_says_dm:
 pub async fn resolve_channel_category(
     http: &Arc<serenity::http::Http>,
     cache: Option<&Arc<serenity::cache::Cache>>,
-    channel_id: serenity::model::id::ChannelId,
+    channel_id: crate::domain::ids::ChannelId,
 ) -> (Option<String>, Option<String>) {
     let Ok(channel) = timed_channel_read(http, channel_id, "restore_http_channel").await else {
         return (None, None);
@@ -398,7 +398,7 @@ pub async fn provider_handles_channel(
     ctx: &serenity::prelude::Context,
     provider: &ProviderKind,
     settings: &DiscordBotSettings,
-    channel_id: serenity::model::id::ChannelId,
+    channel_id: crate::domain::ids::ChannelId,
 ) -> bool {
     validate_rest_channel_routing_with_parent(&ctx.http, provider, settings, channel_id, None)
         .await
@@ -519,7 +519,7 @@ async fn resolve_channel_binding_status(
 
 pub async fn resolve_channel_name(
     http: &Arc<serenity::Http>,
-    channel_id: serenity::ChannelId,
+    channel_id: crate::domain::ids::ChannelId,
 ) -> Result<Option<String>, serenity::Error> {
     Ok(
         match fresh_channel_read(http, channel_id, "policy_http_channel_name").await? {
@@ -531,7 +531,7 @@ pub async fn resolve_channel_name(
 
 pub async fn fallback_channel_name(
     http: &Arc<serenity::Http>,
-    channel_id: serenity::ChannelId,
+    channel_id: crate::domain::ids::ChannelId,
 ) -> Option<String> {
     if let Some((parent_id, parent_name)) = resolve_thread_parent(http, channel_id).await {
         let parent_name = parent_name.unwrap_or_else(|| parent_id.get().to_string());
@@ -542,28 +542,28 @@ pub async fn fallback_channel_name(
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn remember_thread_parent_for_tests(
-    thread: serenity::model::id::ChannelId,
-    parent: serenity::model::id::ChannelId,
+    thread: crate::domain::ids::ChannelId,
+    parent: crate::domain::ids::ChannelId,
 ) {
     remember_thread_parent(thread, parent);
 }
 
 pub async fn resolve_thread_parent(
     http: &Arc<serenity::Http>,
-    channel_id: serenity::model::id::ChannelId,
-) -> Option<(serenity::model::id::ChannelId, Option<String>)> {
+    channel_id: crate::domain::ids::ChannelId,
+) -> Option<(crate::domain::ids::ChannelId, Option<String>)> {
     resolve_parent(http, channel_id, false).await
 }
 
 pub async fn resolve_thread_parent_and_record(
     http: &Arc<serenity::Http>,
-    channel_id: serenity::ChannelId,
-) -> Option<(serenity::ChannelId, Option<String>)> {
+    channel_id: crate::domain::ids::ChannelId,
+) -> Option<(crate::domain::ids::ChannelId, Option<String>)> {
     resolve_parent(http, channel_id, true).await
 }
 
 fn record_thread_parent_read(
-    channel_id: serenity::ChannelId,
+    channel_id: crate::domain::ids::ChannelId,
     checked: Result<&serenity::Channel, String>,
 ) {
     if let Err(detail) = crate::services::tui_o::cutover::record_discord_channel_read(
@@ -630,8 +630,8 @@ async fn resolve_parent(
 
 pub async fn checked_thread_parent(
     http: &Arc<serenity::Http>,
-    channel_id: serenity::model::id::ChannelId,
-) -> Result<Option<serenity::model::id::ChannelId>, serenity::Error> {
+    channel_id: crate::domain::ids::ChannelId,
+) -> Result<Option<crate::domain::ids::ChannelId>, serenity::Error> {
     let serenity::model::channel::Channel::Guild(gc) =
         fetch_channel(http, channel_id, "thread").await?
     else {
@@ -660,13 +660,13 @@ pub async fn read_thread_parent(
 }
 
 pub fn interaction_binding(
-    channel_id: serenity::ChannelId,
+    channel_id: crate::domain::ids::ChannelId,
     payload: Option<&serenity::PartialChannel>,
-) -> Option<serenity::ChannelId> {
+) -> Option<crate::domain::ids::ChannelId> {
     match payload.filter(|channel| channel.id == channel_id) {
         Some(channel) if !is_actual_thread_kind(channel.kind) => Some(channel_id),
         Some(channel) if channel.parent_id.is_some() => channel.parent_id,
-        _ => known_thread_parent(channel_id).map(serenity::ChannelId::new),
+        _ => known_thread_parent(channel_id).map(crate::domain::ids::ChannelId::new),
     }
 }
 

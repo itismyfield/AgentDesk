@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
-use poise::serenity_prelude as discord;
 use sqlx::PgPool;
 use tokio::sync::Notify;
 use uuid::Uuid;
@@ -21,16 +20,14 @@ pub(super) fn wake() {
 pub(crate) trait DecisionRuntime: Send + Sync {
     fn bound<'a>(
         &'a self,
-        logical: discord::ChannelId,
+        logical: crate::domain::ids::ChannelId,
         provider: &'a ProviderKind,
     ) -> BoxFuture<'a, Result<Arc<SharedData>, Error>>;
-
-    fn command(&self) -> BoxFuture<'_, Result<Arc<discord::Http>, Error>>;
 
     fn deliver<'a>(
         &'a self,
         pool: &'a PgPool,
-        channels: (discord::ChannelId, discord::ChannelId),
+        channels: (crate::domain::ids::ChannelId, crate::domain::ids::ChannelId),
         provider: &'a ProviderKind,
         pending: Vec<(Uuid, String)>,
     ) -> BoxFuture<'a, Result<(), Error>>;
@@ -39,8 +36,8 @@ pub(crate) trait DecisionRuntime: Send + Sync {
 pub(super) async fn binding(
     pool: &PgPool,
     request: &RequestRow,
-) -> Result<(discord::ChannelId, ProviderKind), Error> {
-    let logical: discord::ChannelId = request.logical_channel_id.parse()?;
+) -> Result<(crate::domain::ids::ChannelId, ProviderKind), Error> {
+    let logical: crate::domain::ids::ChannelId = request.logical_channel_id.parse()?;
     let bindings =
         crate::db::agents::load_agent_channel_bindings_pg(pool, &request.agent_id).await?;
     let is_logical = |bound: &str| {

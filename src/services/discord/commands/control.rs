@@ -445,6 +445,7 @@ pub(crate) async fn clear_idle_direct(
     use crate::db::dispatched_sessions::rotation_selector::{
         SelectorClear, capture_selector_pg, clear_absent_selector_pg, clear_selector_pg,
     };
+    use crate::domain::ids::ChannelId;
     use crate::services::discord::previous_provider_session::canonical_lookup;
     use crate::services::discord::session_idle_cleanup as idle;
     use crate::services::{
@@ -453,7 +454,6 @@ pub(crate) async fn clear_idle_direct(
         session_host::registry,
     };
     use clear_audit::ClearAudit;
-    use serenity::ChannelId;
     let pool = shared.pg_pool.as_ref().ok_or(false)?;
     let provider = shared.provider.as_str();
     let hash = &shared.token_hash;

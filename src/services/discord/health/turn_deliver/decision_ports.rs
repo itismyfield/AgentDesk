@@ -9,7 +9,6 @@ use super::super::ThreadTurnRuntime;
 use super::decision_target::{FirstAttempt, first_attempt, request_of};
 use super::{HealthRegistry, ProviderKind, SharedData};
 use crate::db::decisions::DecisionProvenance;
-use crate::domain::bot_role::UtilityBotRole;
 use crate::services::discord::Error;
 use crate::services::discord::decisions::runtime::DecisionRuntime;
 
@@ -22,14 +21,6 @@ impl DecisionRuntime for HealthRegistry {
         Box::pin(async move {
             let shared = self.shared_for_provider_on_channel(provider, logical).await;
             shared.ok_or_else(|| "decision bot unavailable".into())
-        })
-    }
-
-    fn command(&self) -> BoxFuture<'_, Result<Arc<discord::Http>, Error>> {
-        Box::pin(async move {
-            self.bots
-                .resolve_utility_bot_http(UtilityBotRole::Command)
-                .map_err(|(_, error)| error.into())
         })
     }
 

@@ -1,10 +1,11 @@
 use std::sync::Arc;
 
+use crate::domain::ids::ChannelId;
 use adk_discord::services::discord::a2ui::DiscordMessage;
 use anyhow::{Context, Result, anyhow, bail};
 use futures::future::BoxFuture;
 use poise::serenity_prelude::{
-    AutoArchiveDuration, ChannelId, ChannelType, CreateThread, EditThread, Error, Http, StatusCode,
+    AutoArchiveDuration, ChannelType, CreateThread, EditThread, Error, Http, StatusCode,
 };
 use serde_json::json;
 use sqlx::PgPool;

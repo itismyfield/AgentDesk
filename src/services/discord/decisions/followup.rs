@@ -7,6 +7,7 @@ use super::publication;
 use super::runtime::{self, DecisionRuntime};
 use crate::db::decisions::{discussion, requests};
 use crate::db::postgres::PooledAdvisoryLock;
+use crate::services::discord::outbound::bot_http::BotHandles;
 use crate::services::discord::{Error, decision_forums};
 use crate::services::message_outbox::{
     OutboxMessage, enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx as enqueue_on_tx,
@@ -324,6 +325,7 @@ fn footer(id: Uuid) -> String {
 
 pub(crate) async fn send(
     registry: &dyn DecisionRuntime,
+    bots: &BotHandles,
     pool: &PgPool,
     outbox_id: i64,
     body: &str,
@@ -353,7 +355,7 @@ pub(crate) async fn send(
         Ok(lock) => lock,
         Err(error) => return deferred(error.to_string()),
     };
-    let sent = post(registry, pool, row, body).await;
+    let sent = post(registry, bots, pool, row, body).await;
     if let Err(error) = lock.unlock().await {
         tracing::warn!(%error, "decision lock release failed; the session end frees it");
     }
@@ -391,6 +393,7 @@ impl<E: Into<Error>> From<E> for Post {
 
 async fn post(
     registry: &dyn DecisionRuntime,
+    bots: &BotHandles,
     pool: &PgPool,
     (request, followup, reference, pings, reminds): FollowupRow,
     body: &str,
@@ -420,7 +423,7 @@ async fn post(
     } else if request.lifecycle == requests::Lifecycle::Closed {
         discussion::reopen_moderation(pool, request.request_id).await?;
     }
-    let thread = publication::open_thread(registry, current).await?;
+    let thread = publication::open_thread(bots, current).await?;
     let reply_to = reference.as_deref().map(str::parse).transpose()?;
     let prefix = publication::mention(pinged);
     let text = format!("{prefix}{body}\n{}", footer(followup));

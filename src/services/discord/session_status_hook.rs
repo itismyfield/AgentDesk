@@ -1,4 +1,3 @@
-use poise::serenity_prelude as serenity;
 use tracing::Instrument;
 
 use crate::domain::provider::ProviderKind;
@@ -20,7 +19,7 @@ pub struct TurnStatus<'a> {
     pub tokens: Option<u64>,
     pub cwd: Option<&'a str>,
     pub thread_channel_id: Option<u64>,
-    pub channel_id: serenity::ChannelId,
+    pub channel_id: crate::domain::ids::ChannelId,
     pub agent_id: Option<&'a str>,
     pub marker: TurnMarker<'a>,
 }

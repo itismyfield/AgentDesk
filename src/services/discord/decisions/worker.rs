@@ -11,6 +11,7 @@ use super::{discussion as replies, followup, publication};
 use crate::db::decisions::discussion;
 use crate::db::decisions::requests::{self, Lifecycle, PublicationState, RequestRow};
 use crate::db::postgres::PooledAdvisoryLock;
+use crate::services::discord::outbound::bot_http::BotHandles;
 use crate::services::discord::queue_io::waiting_inputs::load_waiting_queue;
 use crate::services::discord::{Error, SharedData, decision_drain};
 
@@ -20,12 +21,17 @@ const FIRST_POST: Duration = Duration::from_secs(10);
 pub(in crate::services::discord) fn spawn(
     shared: &Arc<SharedData>,
     registry: Arc<dyn DecisionRuntime>,
+    bots: Arc<BotHandles>,
 ) {
     let Some(pool) = shared.pg_pool.clone() else {
         return;
     };
     let mut grants = shared.restart.grant_fence().changes();
-    let (shared, registry) = (Arc::downgrade(shared), Arc::downgrade(&registry));
+    let (shared, registry, bots) = (
+        Arc::downgrade(shared),
+        Arc::downgrade(&registry),
+        Arc::downgrade(&bots),
+    );
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(SWEEP);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -35,10 +41,12 @@ pub(in crate::services::discord) fn spawn(
                 _ = WAKE.notified() => {},
                 _ = grants.changed() => {},
             }
-            let (Some(shared), Some(registry)) = (shared.upgrade(), registry.upgrade()) else {
+            let (Some(shared), Some(registry), Some(bots)) =
+                (shared.upgrade(), registry.upgrade(), bots.upgrade())
+            else {
                 break;
             };
-            if let Err(error) = sweep(&pool, registry.as_ref(), &shared).await {
+            if let Err(error) = sweep(&pool, registry.as_ref(), &bots, &shared).await {
                 tracing::warn!(%error, "decision forum work deferred");
             }
         }
@@ -48,13 +56,14 @@ pub(in crate::services::discord) fn spawn(
 pub(in crate::services::discord) async fn sweep(
     pool: &PgPool,
     registry: &dyn DecisionRuntime,
+    bots: &BotHandles,
     shared: &SharedData,
 ) -> Result<(), Error> {
     let Some((bot, app)) = identity(shared) else {
         return Ok(());
     };
     for id in discussion::live_requests(pool, bot, app).await? {
-        if let Err(error) = process(pool, registry, shared, id).await {
+        if let Err(error) = process(pool, registry, bots, shared, id).await {
             tracing::warn!(%id, %error, "decision forum item deferred");
         }
     }
@@ -73,6 +82,7 @@ fn identity(shared: &SharedData) -> Option<(u64, u64)> {
 pub(crate) async fn publish_now(
     pool: &PgPool,
     registry: Arc<dyn DecisionRuntime>,
+    bots: Arc<BotHandles>,
     id: Uuid,
 ) -> Result<(), Error> {
     let pool = pool.clone();
@@ -82,7 +92,7 @@ pub(crate) async fn publish_now(
             .ok_or("decision request unavailable")?;
         let (logical, provider) = binding(&pool, &request).await?;
         let shared = registry.bound(logical, &provider).await?;
-        process(&pool, registry.as_ref(), &shared, id).await
+        process(&pool, registry.as_ref(), &bots, &shared, id).await
     });
     tokio::time::timeout(FIRST_POST, publishing).await??
 }
@@ -90,11 +100,12 @@ pub(crate) async fn publish_now(
 async fn process(
     pool: &PgPool,
     registry: &dyn DecisionRuntime,
+    bots: &BotHandles,
     shared: &SharedData,
     id: Uuid,
 ) -> Result<(), Error> {
     let lock = PooledAdvisoryLock::acquire(pool, LOCK, &id.to_string()).await?;
-    let result = process_locked(pool, registry, shared, id).await;
+    let result = process_locked(pool, registry, bots, shared, id).await;
     lock.unlock().await?;
     result
 }
@@ -102,6 +113,7 @@ async fn process(
 async fn process_locked(
     pool: &PgPool,
     registry: &dyn DecisionRuntime,
+    bots: &BotHandles,
     shared: &SharedData,
     id: Uuid,
 ) -> Result<(), Error> {
@@ -128,7 +140,7 @@ async fn process_locked(
         if !std::ptr::eq(bound.as_ref(), shared) {
             return Ok(());
         }
-        publication::publish(pool, registry, ctx, &request, audience.recipient).await?;
+        publication::publish(pool, bots, ctx, &request, audience.recipient).await?;
         request = load().await?;
     }
     let own = (Some(bot.to_string()), Some(app.to_string()));
@@ -167,8 +179,7 @@ async fn process_locked(
         return Ok(());
     }
     followup::notify_settled(pool, id).await?;
-    let projected =
-        publication::project(pool, registry, &ctx.http, &request, audience.recipient).await;
+    let projected = publication::project(pool, bots, &ctx.http, &request, audience.recipient).await;
     if request.lifecycle == Lifecycle::Closed && projected.is_err() {
         tracing::warn!(%id, "decision thread left open for its next moderation");
     }

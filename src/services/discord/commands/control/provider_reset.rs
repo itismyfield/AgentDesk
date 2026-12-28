@@ -1,5 +1,6 @@
 #[cfg(unix)]
 use super::super::config::provider_settings::feature_settings_parent;
+use crate::domain::ids::ChannelId;
 use crate::services::discord::{
     DiscordBotSettings, SharedData, adk_session,
     admin_host_guard::{ManagedReset, host_decision_of},
@@ -10,7 +11,7 @@ use crate::services::discord::{
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::surface_policy::uses_relay;
 use crate::services::turn_orchestrator::ResetStart;
-use poise::serenity_prelude::{self as serenity, ChannelId};
+use poise::serenity_prelude::{self as serenity};
 use std::sync::Arc;
 
 const SETTINGS_CHANGE: &str = "세션 설정 변경";

@@ -86,7 +86,11 @@ mod framework_setup {
         let _ = shared.http.cached_serenity_ctx.set(ctx.clone());
         let health_registry_for_setup = &reconcile.health_registry;
         super::super::chat_cards::recover(&shared, health_registry_for_setup);
-        super::super::decisions::worker::spawn(&shared, health_registry_for_setup.clone());
+        super::super::decisions::worker::spawn(
+            &shared,
+            health_registry_for_setup.clone(),
+            health_registry_for_setup.bots.clone(),
+        );
         super::super::user_pairing::spawn(&shared);
         super::spawn_turn_completion_idle_queue_listener(
             shared.clone(),
