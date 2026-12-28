@@ -3,11 +3,19 @@ schema: 1
 features:
 - feature_id: message-delivery
   title: 메시지 전달
-  visible_contract: 입력별 provider 본문 marker가 순서대로 정확히 한 번 도착한다. E-50/E-51의 공통 전달 명세이며 인간 인증·병합·보존·clear ack·구체 output
-    path는 증명하지 않는다. 호스트 변경으로 보관된 입력은 이전 세션의 종료를 확인한 뒤 사용자가 다시 보내면 새 호스트에 한 번 전달된다.
-    시작 도중 끊겨 위치가 기록된 실행도 종료를 확인한다. ACP는 전달 정산과 도구 종료까지 확인한다.
-    agy 화면 모드가 켜졌거나 켤 수 있으면 /terminal에서 hc와 rex 중 하나를 고른다. 시험 채널의 agy 화면 모드는 도구 카드와 생각을 공식 게시기로 보낸다. 첫 글이 권한 확인에 막히면 창을 여는 방법을 한 번 안내한다. 터미널에서 직접 답하면 이어 보내고, 기다리는 동안에도 화면 모드를 끌 수 있다. 답변 중 재시작하면 대화 기록과 게시 영수증을 대조해 남은 답을 이어 보낸다.
-    같은 출력 정지가 재시작 뒤 이어지면 안내를 반복하지 않는다. 복구해 답을 보낸 뒤 같은 사유로 다시 멈추면 새로 알린다.
+  visible_contract: >-
+    입력별 provider 본문 marker가 순서대로 정확히 한 번 도착한다.
+    E-50/E-51의 공통 전달 명세이며 인간 인증·병합·보존·clear ack·구체 output path는 증명하지 않는다.
+    호스트 변경으로 보관된 입력은 이전 세션의 종료를 확인한 뒤 사용자가 다시 보내면 새 호스트에 한 번 전달된다.
+    시작 도중 끊겨 위치가 기록된 실행도 종료를 확인한다.
+    ACP는 전달 정산과 도구 종료까지 확인한다.
+    agy 화면 모드가 켜졌거나 켤 수 있으면 /terminal에서 hc와 rex 중 하나를 고른다.
+    시험 채널의 agy 화면 모드는 도구 카드와 생각을 공식 게시기로 보낸다.
+    첫 글이 권한 확인에 막히면 창을 여는 방법을 한 번 안내한다.
+    터미널에서 직접 답하면 이어 보내고, 기다리는 동안에도 화면 모드를 끌 수 있다.
+    답변 중 재시작하면 대화 기록과 게시 영수증을 대조해 남은 답을 이어 보낸다.
+    같은 출력 정지가 재시작 뒤 이어지면 안내를 반복하지 않는다.
+    복구해 답을 보낸 뒤 같은 사유로 다시 멈추면 새로 알린다.
   verification: '독립 instance receipt 지정 E2E: message-delivery; 선언 검사: python3 scripts/generate_user_feature_map.py
     --validate --base-ref origin/main'
   owner: src/services/discord
@@ -51,8 +59,11 @@ features:
   pending_assertions: []
 - feature_id: busy-input
   title: busy 중 입력 주입
-  visible_contract: 현재 턴 종료 전 후속 입력이 실제 host에 정확히 한 번 주입되고 수신→submit 지연이 상한 안이다. Claude hc 우선, Codex 대응군.
-    시험 채널의 agy 화면 모드에서는 작업 중인 화면에 추가 글을 한 번 보낸다. 앞 답 뒤로 밀려도 같은 Discord 턴에서 뒤 답까지 게시한다. 대기 상태이거나 상태를 알 수 없으면 다음 순서로 넘긴다.
+  visible_contract: >-
+    현재 턴 종료 전 후속 입력이 실제 host에 정확히 한 번 주입되고 수신→submit 지연이 상한 안이다.
+    Claude hc 우선, Codex 대응군. 시험 채널의 agy 화면 모드에서는 작업 중인 화면에 추가 글을 한 번 보낸다.
+    앞 답 뒤로 밀려도 같은 Discord 턴에서 뒤 답까지 게시한다.
+    대기 상태이거나 상태를 알 수 없으면 다음 순서로 넘긴다.
   verification: '독립 instance receipt 지정 E2E: busy-input; 선언 검사: python3 scripts/generate_user_feature_map.py --validate
     --base-ref origin/main'
   owner: src/services/discord/router/intake_gate/busy_inject.rs
@@ -110,7 +121,9 @@ features:
     - human
 - feature_id: reaction-display
   title: 입력 반응 표시
-  visible_contract: hc/Claude managed busy 입력의 ➕ 반응은 한 번이고 📬 추가·제거는 없다. Codex를 대응군으로 유지한다.
+  visible_contract: >-
+    hc/Claude managed busy 입력의 ➕ 반응은 한 번이고 📬 추가·제거는 없다.
+    Codex를 대응군으로 유지한다.
   verification: '독립 instance receipt 지정 E2E: reaction-display; 선언 검사: python3 scripts/generate_user_feature_map.py
     --validate --base-ref origin/main'
   owner: src/services/discord/router/intake_queue_transaction.rs
@@ -153,7 +166,8 @@ features:
     - human
 - feature_id: cancel-stop
   title: 취소·중지
-  visible_contract: 중지 뒤 추가 본문이 오지 않고 인간 입력은 취소 보존 계약대로 남는다.
+  visible_contract: >-
+    중지 뒤 추가 본문이 오지 않고 인간 입력은 취소 보존 계약대로 남는다.
   verification: '독립 instance receipt 지정 E2E: cancel-stop; 선언 검사: python3 scripts/generate_user_feature_map.py --validate
     --base-ref origin/main'
   owner: src/services/discord/commands
@@ -191,8 +205,11 @@ features:
     - human
 - feature_id: reset-clear
   title: reset·clear
-  visible_contract: 다른 노드의 세션도 !clear와 /clear로 초기화할 수 있다. 실행 노드가 처리하고 명령을 받은 허브가 결과를 한 번 알린다.
-    clear acknowledgement와 새 세션 identity, 이후 첫 응답을 함께 확인한다. wait step과 marker만으로 ack 전체를 세지 않는다.
+  visible_contract: >-
+    다른 노드의 세션도 !clear와 /clear로 초기화할 수 있다.
+    실행 노드가 처리하고 명령을 받은 허브가 결과를 한 번 알린다.
+    clear acknowledgement와 새 세션 identity, 이후 첫 응답을 함께 확인한다.
+    wait step과 marker만으로 ack 전체를 세지 않는다.
     이전 대화에서 빠진 답은 전환 확인 후 시각을 한 번 알리고 새 대화에 다시 올리지 않는다.
   verification: '독립 instance receipt 지정 E2E: reset-clear; 선언 검사: python3 scripts/generate_user_feature_map.py --validate
     --base-ref origin/main'
@@ -232,10 +249,13 @@ features:
     - human
 - feature_id: threads
   title: 새 스레드·host·출력
-  visible_contract: preferred node ready·v1 slots 없음에서 새 thread 첫 입력이 시작된다. 실제 host·source binding·tui_o 출력·후속/취소를
-    확인하고 source not bound를 실패로 본다. 부모의 소켓이나 endpoint 이름이 바뀌면 기존 실행의 종료를 확인한 뒤 새 주소에서 스레드를 시작한다.
+  visible_contract: >-
+    preferred node ready·v1 slots 없음에서 새 thread 첫 입력이 시작된다.
+    실제 host·source binding·tui_o 출력·후속/취소를 확인하고 source not bound를 실패로 본다.
+    부모의 소켓이나 endpoint 이름이 바뀌면 기존 실행의 종료를 확인한 뒤 새 주소에서 스레드를 시작한다.
     재시작 뒤 등록된 스레드에서 복구한 글은 실행 노드가 확인되면 허브의 터미널 준비를 기다리지 않고 순서대로 한 번씩 넘긴다.
-    세션과 연결이 끊긴 스레드의 글은 채널이나 새로 연결한 스레드에 쓰도록 한 번 안내하고 대기에서 뺀다. 재시작해도 같은 글을 다시 안내하지 않는다.
+    세션과 연결이 끊긴 스레드의 글은 채널이나 새로 연결한 스레드에 쓰도록 한 번 안내하고 대기에서 뺀다.
+    재시작해도 같은 글을 다시 안내하지 않는다.
     실행이 끝난 스레드는 이전 답의 누락을 한 번 알린 뒤 재시작해도 같은 안내를 반복하지 않고 정리할 수 있다.
   verification: '독립 instance receipt 지정 E2E: threads; 선언 검사: python3 scripts/generate_user_feature_map.py --validate
     --base-ref origin/main'
@@ -309,8 +329,10 @@ features:
     - human
 - feature_id: dm
   title: DM 대화·사용자 지정 발신 퇴역
-  visible_contract: DM 입력은 턴을 시작하지 않고 API·CLI에서 사용자 ID로 DM을 보낼 수 없다. 봇이 보내는 DM은 대시보드 기기 연결 요청 하나뿐이고 소유자에게만 가며, 그 버튼만 처리한다. 멈춤 알림은
-    원래 채널이나 스레드에서 소유자를 멘션한다.
+  visible_contract: >-
+    DM 입력은 턴을 시작하지 않고 API·CLI에서 사용자 ID로 DM을 보낼 수 없다.
+    봇이 보내는 DM은 대시보드 기기 연결 요청 하나뿐이고 소유자에게만 가며, 그 버튼만 처리한다.
+    멈춤 알림은 원래 채널이나 스레드에서 소유자를 멘션한다.
   verification: '공개 턴 시작과 REST 큐의 DM 거절, API 라우터에서 삭제된 DM 경로의 POST 404, CLI 명령 목록, 채널 생성 심볼은 기기 연결 파일 하나에만 존재'
   owner: src/services/discord
   chart: '해당 없음: 이 행은 관측 계약이며 M1에 상태 전이 구현 없음'
@@ -343,7 +365,10 @@ features:
     - human
 - feature_id: routines
   title: 루틴
-  visible_contract: 한국어 이름과 한 줄 설명을 고쳐도 예약한 시각·대상·실행 입력이 유지된다. 실행 방식을 고치면 다음 실행부터 적용된다. 한 번 실행된 결과와 건너뛴 까닭, 실패 이유와 진단 기록을 볼 수 있다.
+  visible_contract: >-
+    한국어 이름과 한 줄 설명을 고쳐도 예약한 시각·대상·실행 입력이 유지된다.
+    실행 방식을 고치면 다음 실행부터 적용된다.
+    한 번 실행된 결과와 건너뛴 까닭, 실패 이유와 진단 기록을 볼 수 있다.
   verification: '독립 instance receipt 지정 E2E: routines; 선언 검사: python3 scripts/generate_user_feature_map.py --validate
     --base-ref origin/main'
   owner: src/services
@@ -375,7 +400,8 @@ features:
     - human
 - feature_id: hc-handoff
   title: hc 넘김
-  visible_contract: 넘긴 세션의 실제 host가 hc이며 후속 응답과 취소가 같은 세션으로 이어진다.
+  visible_contract: >-
+    넘긴 세션의 실제 host가 hc이며 후속 응답과 취소가 같은 세션으로 이어진다.
   verification: '독립 instance receipt 지정 E2E: hc-handoff; 선언 검사: python3 scripts/generate_user_feature_map.py
     --validate --base-ref origin/main'
   owner: src/services/hosted_launch.rs
@@ -404,7 +430,8 @@ features:
     - human
 - feature_id: effort-model
   title: effort·model 변경
-  visible_contract: 선택한 effort/model이 다음 턴의 실제 provider 설정에 적용되고 표시와 일치한다.
+  visible_contract: >-
+    선택한 effort/model이 다음 턴의 실제 provider 설정에 적용되고 표시와 일치한다.
   verification: '독립 instance receipt 지정 E2E: effort-model; 선언 검사: python3 scripts/generate_user_feature_map.py --validate
     --base-ref origin/main'
   owner: src/services/discord/commands
@@ -435,7 +462,8 @@ features:
     - human
 - feature_id: campaigns
   title: 캠페인
-  visible_contract: 캠페인 진행과 결과가 실제 수행한 작업·실패·대기 상태를 구분해 보인다.
+  visible_contract: >-
+    캠페인 진행과 결과가 실제 수행한 작업·실패·대기 상태를 구분해 보인다.
   verification: '독립 instance receipt 지정 E2E: campaigns; 선언 검사: python3 scripts/generate_user_feature_map.py --validate
     --base-ref origin/main'
   owner: src/services
@@ -465,7 +493,10 @@ features:
     - human
 - feature_id: project-decisions
   title: 프로젝트 물음과 처리 결과
-  visible_contract: 사람을 기다리는 물음 글을 project status로 찾고, 고른 글에 처리 결과를 적는다. 처음 점검할 때 이미 하루가 지난 선택은 건너뛴다. 이후 하루 동안 결과가 없으면 요청한 세션이나 부모 채널에 한 번 알린다.
+  visible_contract: >-
+    사람을 기다리는 물음 글을 project status로 찾고, 고른 글에 처리 결과를 적는다.
+    처음 점검할 때 이미 하루가 지난 선택은 건너뛴다.
+    이후 하루 동안 결과가 없으면 요청한 세션이나 부모 채널에 한 번 알린다.
   verification: 프로젝트 상태와 결과 API 시험을 실행하고 실제 세션에서 결과 안내와 글 닫힘을 확인한다.
   owner: src/services/discord/decisions
   chart: 해당 없음. 기존 대기와 닫힘 상태의 진입 조건을 검사한다.
