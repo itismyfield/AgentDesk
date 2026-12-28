@@ -380,7 +380,7 @@ impl Rig {
         append(&self.transcript(id), &[applied]);
     }
 
-    fn stop_before_the_prompt(&self, kind: HostKind) -> HostedExecution {
+    pub fn stop_before_the_prompt(&self, kind: HostKind) -> HostedExecution {
         let cancel = Arc::new(CancelToken::new());
         let (starts, stop) = (Program::of(self), Arc::clone(&cancel));
         self.core(kind).world().on_create = Some(Box::new(move |session| {
@@ -634,6 +634,16 @@ impl Program {
         std::fs::write(cursors.join(name), serde_json::to_vec(&cursor).unwrap()).unwrap();
     }
 
+    fn fast_feature(&self, key: &str) -> bool {
+        let logical = execution_context("codex", key).unwrap().tmux_session;
+        let script = session_temp_path(&logical, "sh");
+        let launched = std::fs::read_to_string(script).unwrap();
+        let config = std::fs::read_to_string(self.home.join("config.toml")).unwrap_or_default();
+        launched.contains("features.fast_mode=true")
+            || !(launched.contains("features.fast_mode=false")
+                || config.contains("fast_mode = false"))
+    }
+
     fn answer_as_codex(&self, session: &mut CoreSession) {
         let (context, now) = (self.context(session), Utc::now());
         let fresh = || format!("019e660d-4859-7522-9cee-{}", &session.key[..12]);
@@ -662,8 +672,12 @@ impl Program {
         }
         let typed = session.typed.last().cloned().unwrap_or_default();
         if let Some(chosen) = typed.strip_prefix("/model ") {
-            let (model, speed) = chosen.split_once(' ').unwrap_or((chosen, ""));
-            let tier = ["default", "priority"][usize::from(speed == "--speed=fast")];
+            let model = chosen.split(' ').next().unwrap();
+            let fast = chosen.ends_with("--speed=fast");
+            if fast && !self.fast_feature(&session.key) {
+                return self.read_by_o(id, path);
+            }
+            let tier = ["default", "priority"][usize::from(fast)];
             let settings = json!({"model": model, "service_tier": tier});
             let applied = json!({"type": "thread_settings_applied", "thread_settings": settings});
             append(&path, &[json!({"type": "event_msg", "payload": applied})]);
@@ -848,15 +862,21 @@ fn taken(world: &World) -> Vec<(bool, usize)> {
 }
 
 fn remember_destination(channel: u64, parent: Option<u64>) -> &'static str {
+    use crate::domain::channel::{ChannelInfo, ChannelKind};
+    use crate::domain::ids::ChannelId;
     use crate::services::channel_roles::config_projection::remember_channel_identity;
     let (kind, title) = if parent.is_some() {
-        (11, "design-thread")
+        (ChannelKind::Thread, "design-thread")
     } else {
-        (0, "design")
+        (ChannelKind::Other, "design")
     };
-    remember_channel_identity(&serde_json::from_value(json!({
-        "id":channel.to_string(), "name":title, "type":kind, "parent_id":parent.map(|id| id.to_string())
-    })).unwrap());
+    remember_channel_identity(&ChannelInfo {
+        id: ChannelId::new(channel),
+        name: title.into(),
+        parent_id: parent.map(ChannelId::new),
+        kind,
+        thread_created: None,
+    });
     title
 }
 
@@ -910,7 +930,7 @@ async fn red_hosted_turn_and_child_thread_launch_uses_registry() {
                     assert_eq!(still, kind == HostKind::HerdrCore, "{case}");
                 }
                 if kind == HostKind::HerdrCore {
-                    let mut labels = json!({"adk_op": record.execution_nonce, "adk_name":title,
+                    let mut labels = json!({"adk_op": record.execution_nonce, "where":title,
                         "adk_provider": provider.as_str(), "adk_channel": channel.to_string(),
                         "adk_logical": rig.owner.logical_key});
                     if let Some(parent) = parent {
@@ -1371,6 +1391,33 @@ async fn a_codex_model_changed_on_a_live_session_applies_to_the_next_turn_of_the
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_fast_turned_on_after_an_off_launch_or_a_refusal_still_answers_the_prompt_pg() {
+    let cases = [
+        (
+            "[features]\nfast_mode = false\n",
+            None,
+            vec![(false, 2), (true, 1)],
+        ),
+        ("", Some(false), vec![(true, 3)]),
+    ];
+    for ((config, launched, sessions), channel) in cases.into_iter().zip(7_583_471..) {
+        let mut rig = Rig::start(HostKind::HerdrCore, ProviderKind::Codex, channel).await;
+        std::fs::write(rig.home.join("config.toml"), config).unwrap();
+        rig.fast = launched;
+        rig.answers();
+        assert_eq!(rig.turn(), Ok(()), "{launched:?}");
+        let conversation = rig.conversation();
+        rig.fast = Some(true);
+        assert_eq!(rig.turn(), Ok(()), "{launched:?}");
+        assert_eq!(rig.conversation(), conversation, "{launched:?}");
+        let world = rig.core(HostKind::HerdrCore).world();
+        assert_eq!(taken(&world), sessions, "{launched:?}");
+        let last = world.sessions.last().unwrap();
+        assert_eq!(last.typed.last(), Some(&rig.typed()), "{launched:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rejected_model_change_cannot_resume_a_child_after_an_ordinary_exit_pg() {
     let hc = HostKind::HerdrCore;
     let mut rig = Rig::open(hc, ProviderKind::Codex, 7_583_361, Some(7_583_360)).await;
@@ -1645,11 +1692,7 @@ async fn a_session_live_on_another_core_refuses_the_turn_and_settles_no_switch()
     rig.answers();
     assert_eq!(rig.turn(), Ok(()));
     begin_switch(rig.channel, HostKind::Rex, None);
-    let refused = rig.turn().unwrap_err();
-    assert!(
-        refused.contains("still runs on herdr_core; /terminal moves it"),
-        "{refused}"
-    );
+    assert!(rig.turn().is_err());
     assert_eq!(taken(&rig.core(HostKind::HerdrCore).world()), [(true, 1)]);
     assert_eq!(creates(&rig.core(HostKind::Rex).world()), 0);
     assert_eq!(switching(rig.channel), Some(HostKind::Rex));

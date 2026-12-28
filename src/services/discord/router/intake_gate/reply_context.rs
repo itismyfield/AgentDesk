@@ -264,6 +264,21 @@ mod tests {
         assert_eq!(truncate_reply_content(&body, 5), "h\n한");
     }
 
+    #[test]
+    fn reply_context_removes_subtext_but_keeps_fenced_code() {
+        let content = "before\n-# example\n```text\n-# example\n```\nafter\n-# example";
+        let reply =
+            format_reply_context("target", 1, content, &[], &[("earlier", content)]).unwrap();
+        assert_eq!(
+            reply,
+            concat!(
+                "[Reply context — earlier messages]\nearlier: before\n```text\n-# example\n```\nafter\n\n",
+                "[Reply context — replied-to message]\nAuthor: target\nContent: before\n```text\n-# example\n```\nafter\n",
+                "[End of reply context — the user's reply follows]"
+            )
+        );
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn the_message_that_opened_a_thread_is_quoted_and_a_missing_one_is_skipped() {

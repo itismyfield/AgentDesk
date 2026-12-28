@@ -100,7 +100,7 @@ async fn mailbox_try_start_turn_ordered(
         })
         .await;
     if result.started
-        && let Err(error) = crate::services::discord::inject_disposition::dispatched::record(
+        && let Err(error) = crate::services::discord::runtime_store::dispatched::record(
             &shared.provider,
             channel_id,
             user_message_id,

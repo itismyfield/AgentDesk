@@ -1,9 +1,10 @@
 use std::sync::{Arc, Mutex};
 
 use super::{
-    DiscordOutboundClient, DispatchMessagePostError, ManualDeliveryOutcome, ManualOutboundClient,
-    OutboundDeduper, UtilityBotRole, deliver_manual_notification,
+    DiscordOutboundClient, DispatchMessagePostError, ManualDeliveryOutcome, OutboundDeduper,
+    UtilityBotRole, deliver_manual_notification,
 };
+use crate::domain::outbound::port::DispatchMessagePostErrorKind;
 use crate::services::discord::formatting::discord_message_units;
 
 #[derive(Clone, Default)]
@@ -31,15 +32,13 @@ impl DiscordOutboundClient for MockManualOutboundClient {
         if self.stall_and_fail_second && attempt == 2 {
             tokio::time::sleep(std::time::Duration::from_secs(6)).await;
             return Err(DispatchMessagePostError::new(
-                super::DispatchMessagePostErrorKind::Other,
+                DispatchMessagePostErrorKind::Other,
                 "second post failed".into(),
             ));
         }
         Ok(format!("message-{attempt}"))
     }
-}
 
-impl ManualOutboundClient for MockManualOutboundClient {
     async fn post_text_attachment(
         &self,
         _target_channel: &str,

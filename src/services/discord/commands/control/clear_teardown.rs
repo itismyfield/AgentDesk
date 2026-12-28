@@ -97,22 +97,19 @@ pub(super) async fn end_session(
     ),
     report: &mut ClearReport,
 ) {
+    use crate::services::discord::admin_host_guard::host_decision_of;
     use crate::services::session_host::host_decision::HostDecision;
+    use crate::services::session_host::thread_host::{RecordedSeat, hosted_parent, recorded_seat};
     use crate::services::turn_host::ExecutionMode;
-    let decision = super::host_decision_of(shared, provider, channel_id.get()).await;
+    let channel = channel_id.get();
+    let decision = host_decision_of(shared, provider, channel).await;
     let configured = decision != HostDecision::Unconfigured;
     let endpoint = decision.endpoint();
-    if configured || relayed {
-        use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
-        if endpoint.is_none()
-            && matches!(
-                parent_policy(channel_id.get()),
-                PolicyHost::Hosted {
-                    via_parent: Some(_),
-                    ..
-                }
-            )
-        {
+    let direct = !configured
+        && relayed
+        && matches!(recorded_seat(channel, channel), Some(RecordedSeat::Direct));
+    if configured || direct {
+        if endpoint.is_none() && matches!(hosted_parent(channel), Ok(Some(_))) {
             report.end_unconfirmed = true;
             return;
         }
@@ -121,14 +118,14 @@ pub(super) async fn end_session(
         match end_hosted(
             shared,
             provider,
-            (channel_id.get(), session_key),
+            (channel, session_key),
             &mut transition,
             report,
             None,
         )
         .await
         {
-            HostedEnd::NoExecution if endpoint.is_some() || !configured => {}
+            HostedEnd::NoExecution if endpoint.is_some() || direct => {}
             HostedEnd::NoExecution => {
                 report.end_unconfirmed = true;
                 return;
@@ -136,9 +133,9 @@ pub(super) async fn end_session(
             HostedEnd::Ended | HostedEnd::Unconfirmed => return,
         }
     }
-    let row_end_confirmed = relayed
+    let row_end_confirmed = direct
         || endpoint.is_some()
-        || ExecutionMode::for_channel(provider, channel_id.get()) == ExecutionMode::NonTerminal;
+        || ExecutionMode::for_channel(provider, channel) == ExecutionMode::NonTerminal;
     report.end_unconfirmed |= !row_end_confirmed;
     if let Some(key) = session_key {
         let close_row =
@@ -185,8 +182,8 @@ pub(super) async fn settle_relay_before_clear(
     channel: serenity::ChannelId,
     deadline: tokio::time::Instant,
 ) -> Result<(), String> {
+    use crate::services::discord::agy_delivery::wait_for_channel_writers;
     use crate::services::discord::turn_stop::ChannelStop;
-    use crate::services::tui_o::writer::agy_delivery::wait_for_channel_writers;
     if let Ok(Some(stop)) = ChannelStop::judge(shared, provider, channel, None).await
         && !stop.refused()
         && !stop.token().is_completion_cleanup()
@@ -206,7 +203,7 @@ pub(super) async fn close_agy_journal(
     execution: Option<&str>,
 ) -> Result<(), String> {
     use crate::services::agy_acp::dialect::Dialect;
-    use crate::services::tui_o::{cutover, writer::agy_delivery};
+    use crate::services::{discord::agy_delivery, tui_o::cutover};
     if Dialect::named(provider.as_str()).is_none() {
         return Ok(());
     }
@@ -351,7 +348,8 @@ pub(super) async fn end_hosted(
         _ => return unconfirmed(report),
     };
     if parent.is_none() && (record.direct || record.state == HostedState::Retired) {
-        use crate::services::tui_o::writer::agy_delivery;
+        use crate::services::discord::agy_delivery;
+        use crate::services::hosted_launch::retire::Scope;
         use crate::services::turn_host::expected_owner;
         if record.direct
             && expected_owner(provider, channel, Some(key)).as_ref() != Some(&record.owner)
@@ -360,7 +358,9 @@ pub(super) async fn end_hosted(
         }
         if record.state != HostedState::Retired {
             agy_delivery::autonomous::stop(channel).await;
-            if let Err(error) = agy_delivery::retire_recorded(pool, &row, record).await {
+            if let Err(error) =
+                agy_delivery::retire_recorded(pool, &row, record, Scope::Ended).await
+            {
                 report.fail("agy_relay_end", &error);
                 return unconfirmed(report);
             }
@@ -478,7 +478,7 @@ pub(super) async fn stop_released_turn(
     let Some(token) = token else {
         return true;
     };
-    let target = StopTarget::for_token(provider, &token);
+    let target = StopTarget::for_token(&token);
     #[cfg(unix)]
     let hosted = {
         use super::super::super::turn_stop::{hosted_marked, stop_host::StopRefusal};

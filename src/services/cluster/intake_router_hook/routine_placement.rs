@@ -74,7 +74,7 @@ pub async fn command_target(
     pool: &PgPool,
     provider: &str,
     gateway: Option<String>,
-    [channel, policy]: [poise::serenity_prelude::ChannelId; 2],
+    [channel, policy]: [crate::domain::ids::ChannelId; 2],
     [hosted, chosen, home]: [Option<String>; 3],
 ) -> Result<Option<String>, IntakeBlockedReason> {
     let enforced = effective_intake_routing_config().mode_is_enforce();

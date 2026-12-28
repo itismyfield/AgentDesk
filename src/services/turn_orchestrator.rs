@@ -3,9 +3,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 
+use crate::domain::ids::{ChannelId, MessageId, UserId};
 use chrono::{DateTime, Utc};
-use poise::serenity_prelude as serenity;
-use serenity::{ChannelId, MessageId, UserId};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::services::provider::cancel_token_claude_interrupt::StopCancel;
@@ -95,6 +94,10 @@ pub use queued_head::{
 };
 pub mod restart_operation;
 pub type OwnerFront = (Option<String>, PendingQueueItem);
+pub type ResetStart<'a> = (
+    &'a tokio::sync::OwnedMutexGuard<()>,
+    Option<&'a Arc<CancelToken>>,
+);
 pub use recovery_kickoff::RecoveryKickoffResult;
 use recovery_kickoff::kickoff_refusal;
 pub use reply_results::{
@@ -710,12 +713,14 @@ impl ChannelMailboxState {
         let provider = persistence
             .or(self.last_persistence.as_ref())
             .map(|context| &context.provider);
-        crate::services::tui_prompt_dedupe::terminal_sources::terminal(
-            provider,
-            message,
-            Instant::now(),
-        )
-        .is_some()
+        let joined = crate::services::discord::runtime_store::dispatched::joined;
+        match provider {
+            Some(provider) => joined(provider, message),
+            None => crate::domain::provider::provider_catalog()
+                .iter()
+                .filter_map(|entry| entry.kind())
+                .any(|provider| joined(&provider, message)),
+        }
     }
 
     pub(super) fn record_claim(&mut self) {
@@ -2404,7 +2409,7 @@ mod persistence_tests {
 mod purge_queue_tests {
     use std::sync::Arc;
 
-    use poise::serenity_prelude::{ChannelId, MessageId, UserId};
+    use crate::domain::ids::{ChannelId, MessageId, UserId};
 
     use crate::services::provider::ProviderKind;
     use crate::services::turn_orchestrator::{
@@ -2484,7 +2489,7 @@ mod purge_queue_tests {
 mod finish_cancelled_turn_tests {
     use std::sync::Arc;
 
-    use poise::serenity_prelude::{ChannelId, MessageId, UserId};
+    use crate::domain::ids::{ChannelId, MessageId, UserId};
 
     use crate::services::provider::ProviderKind;
     use crate::services::turn_orchestrator::test_support::TEST_ENV_LOCK;

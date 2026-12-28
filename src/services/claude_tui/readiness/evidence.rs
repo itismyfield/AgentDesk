@@ -187,10 +187,7 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
                 tail.empty = false;
             }
             Kind::StopSummary => {
-                tail.continues = record["preventedContinuation"] == false
-                    && record["hookAdditionalContext"]
-                        .as_array()
-                        .is_some_and(|context| !context.is_empty());
+                tail.continues = row.continuing_stop_summary();
                 tail.end = End::Summary;
                 tail.terminal = offset;
                 tail.empty = false;

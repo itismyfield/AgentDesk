@@ -239,19 +239,14 @@ pub(crate) async fn resolve_intake_worker_runtime(
 ) -> Result<IntakeWorkerRuntime<SharedData>, String> {
     let registry = super::registry_for(claimant)
         .ok_or_else(|| "runner runtime registry unavailable".to_string())?;
-    let (http, shared) =
-        resolve_direct_channel_runtime(&registry, channel_id, &claimant.provider).await?;
+    let shared = resolve_direct_channel_shared(&registry, channel_id, &claimant.provider).await?;
     let token = shared
         .http
         .cached_bot_token
         .get()
         .cloned()
         .ok_or_else(|| "channel owner Discord REST credentials unavailable".to_string())?;
-    Ok(IntakeWorkerRuntime {
-        http,
-        shared,
-        token,
-    })
+    Ok(IntakeWorkerRuntime { shared, token })
 }
 
 pub(super) async fn find_waiting_channel_shared(

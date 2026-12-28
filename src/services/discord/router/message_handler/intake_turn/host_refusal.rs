@@ -12,9 +12,7 @@ pub(super) async fn admitted_owner_uploads(
     use super::super::headless_turn::planned_session_key;
     use crate::services::discord::session_runtime::is_actual_thread_kind;
     use crate::services::turn_host::HostedRefusal;
-    let refusal = if agy_ready == Some(false) {
-        Some(HostedRefusal::OWriterNotReady)
-    } else {
+    let refusal = {
         let channel_name = match channel {
             Some(serenity::Channel::Guild(guild)) if !is_actual_thread_kind(guild.kind) => {
                 Some(guild.name.as_str())
@@ -30,9 +28,12 @@ pub(super) async fn admitted_owner_uploads(
             session_key,
         )
         .await
-        .filter(|refusal| {
-            agy_ready != Some(true) || !matches!(refusal, HostedRefusal::ProviderUnsupported { .. })
-        })
+    };
+    let refusal = match (refusal, agy_ready) {
+        (Some(reason @ HostedRefusal::HostedUnconfigured { state: Some(_) }), _) => Some(reason),
+        (_, Some(false)) => Some(HostedRefusal::OWriterNotReady),
+        (Some(HostedRefusal::ProviderUnsupported { .. }), Some(true)) => None,
+        (reason, _) => reason,
     };
     let Some(refusal) = refusal else {
         return Ok(Some(uploads));
@@ -42,11 +43,15 @@ pub(super) async fn admitted_owner_uploads(
         owner.refused(refusal.clone());
     }
     tracing::warn!(channel_id = channel_id.get(), "{refusal}");
-    let restore = super::super::super::super::admin_host_guard::return_intake_input;
     if owner.is_some() {
         return Err(refusal.to_string().into());
     }
-    let notice = if *provider == ProviderKind::Antigravity
+    let notice = if matches!(
+        refusal,
+        HostedRefusal::HostedUnconfigured { state: Some(_) }
+    ) {
+        crate::services::discord::queue_io::retained_notice::HOST_CHANGE
+    } else if *provider == ProviderKind::Antigravity
         && matches!(refusal, HostedRefusal::ProviderUnsupported { .. })
     {
         "이 채널에서 agy를 사용하려면 관리자에게 ACP 채널 등록을 요청해 주세요."
@@ -59,7 +64,7 @@ pub(super) async fn admitted_owner_uploads(
     let (mut taken, cleared) = take(shared, original_channel_id).await;
     taken.extend(uploads);
     let input = (taken, Some(cleared));
-    if !restore(shared, original_channel_id, input).await {
+    if !shared.return_intake_input(original_channel_id, input).await {
         return Err(notice.into());
     }
     Ok(None)

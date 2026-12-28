@@ -27,7 +27,6 @@ async fn posts(pool: &sqlx::PgPool, channel: u64) -> Vec<String> {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_batch_over_a_submitted_source_asks_only_for_its_new_part_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let root = crate::services::discord::runtime_store::discord_pending_queue_root().unwrap();

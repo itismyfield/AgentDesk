@@ -113,7 +113,7 @@ impl Pane {
             serde_json::json!({"hooks":{"SessionStart":[{"hooks":[{"command":format!("adk hook --session-id {a}")}]}]}}).to_string()).unwrap();
         modified(Path::new(&script), 1800);
         if pending {
-            let mut binding = crate::services::discord::tui_prompt_relay::launch_script::claude_tui_rehydrated_binding(&a, &path);
+            let mut binding = crate::services::discord::recovery_engine::hosted_attach::claude_tui_rehydrated_binding(&a, &path);
             binding.output_path = root.join("not-written.jsonl").display().to_string();
             dedupe::register_tmux_runtime_binding(&tmux, binding);
             dedupe::register_tmux_channel(&tmux, channel);
@@ -126,7 +126,7 @@ impl Pane {
             .unwrap();
             modified(&path, 1200);
             let binding =
-            crate::services::discord::tui_prompt_relay::launch_script::claude_tui_rehydrated_binding(&a, &path);
+            crate::services::discord::recovery_engine::hosted_attach::claude_tui_rehydrated_binding(&a, &path);
             assert!(dedupe::register_rehydrated_tmux_runtime_binding(
                 "claude", &tmux, channel, binding
             ));
@@ -299,8 +299,9 @@ impl Fixture {
         let path = self.pane.b_path();
         std::fs::write(&path, bytes).unwrap();
         let mut binding =
-            crate::services::discord::tui_prompt_relay::launch_script::claude_tui_rehydrated_binding(
-                &self.pane.b, &path,
+            crate::services::discord::recovery_engine::hosted_attach::claude_tui_rehydrated_binding(
+                &self.pane.b,
+                &path,
             );
         binding.last_offset = bytes.len() as u64;
         assert!(dedupe::register_rehydrated_tmux_runtime_binding(

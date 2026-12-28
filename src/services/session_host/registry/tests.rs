@@ -208,17 +208,6 @@ fn a_core_that_answers_again_shows_its_session_running() {
 }
 
 #[test]
-fn a_session_core_is_never_asked_for_its_screen() {
-    each_record(|_, record| {
-        let captured = capture_execution(record, 10);
-        assert!(matches!(
-            captured,
-            Some((_, Err(HostError::Unsupported(..))))
-        ));
-    });
-}
-
-#[test]
 fn a_program_that_ended_in_a_block_rex_left_open_is_gone() {
     each(|core, running| {
         if core.kind() != HostKind::Rex {

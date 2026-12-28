@@ -117,7 +117,6 @@ pub(super) mod scope_key {
 pub(super) async fn execute_before_effects<S, T: From<WorkerTurn>>(
     row: &IntakeOutboxRow,
     execute: ExecuteIntakeTurn<S, T>,
-    http: &Arc<serenity::http::Http>,
     shared: &Arc<S>,
     token: &str,
     request: IntakeRequest,
@@ -126,7 +125,6 @@ pub(super) async fn execute_before_effects<S, T: From<WorkerTurn>>(
     #[cfg(not(unix))]
     let _ = row;
     execute(
-        http,
         shared,
         token,
         WorkerTurn {

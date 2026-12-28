@@ -22,25 +22,42 @@ async fn family(
     runtime: IdleClear<'_>,
     parent: u64,
 ) -> Result<Vec<u64>> {
+    use crate::services::discord::http::is_missing_message_or_channel;
+    use crate::services::discord::session_runtime::read_thread_parent;
     use crate::services::session_host::surface_policy::{Relation, known_thread_parent, relation};
     ensure!(relation(parent) == Relation::NotChild);
     let threads =
         cutover::with_boot_channels(|boot| boot.map(|b| b.thread_relations())).unwrap_or_default();
     let mut children = std::collections::BTreeMap::new();
-    let routed = sqlx::query_as::<_, (String, bool)>(
-        "SELECT channel_id, bool_or(policy=$2) FROM (
-           SELECT channel_id, routing_plan #>> '{home_proof,policy_channel}' AS policy FROM intake_outbox WHERE provider=$1
-           UNION ALL SELECT channel_id, hosted_execution #>> '{ownership,external_owned,parent_channel_id}' FROM sessions WHERE provider=$1
-         ) routes WHERE channel_id<>policy AND policy ~ '^[1-9][0-9]*$'
-           AND (policy=$2 OR channel_id=ANY($3)) GROUP BY channel_id",
+    let routed = sqlx::query_as::<_, (String, Option<bool>)>(
+        "SELECT channel_id, bool_or(policy=$2) FILTER (WHERE channel_id<>policy) FROM (
+           SELECT channel_id, routing_plan #>> '{home_proof,policy_channel}' AS policy, FALSE AS external FROM intake_outbox WHERE provider=$1
+           UNION ALL SELECT s.channel_id, s.hosted_execution #>> '{ownership,external_owned,parent_channel_id}',
+             COALESCE(s.discord_token_hash=$4 AND (e.bind_state='registered' OR e.bind_state='managed' AND e.release_requested), FALSE)
+             FROM sessions s LEFT JOIN external_threads e ON e.thread_id=s.channel_id WHERE s.provider=$1
+         ) routes WHERE external OR (channel_id<>policy AND policy ~ '^[1-9][0-9]*$'
+           AND (policy=$2 OR channel_id=ANY($3))) GROUP BY channel_id",
     )
     .bind(runtime.1.provider.as_str())
     .bind(parent.to_string())
     .bind(threads.iter().map(|(id, ..)| id.to_string()).collect::<Vec<_>>())
+    .bind(&runtime.1.token_hash)
     .fetch_all(&mut *db)
     .await?;
     for (id, ours) in routed {
-        children.insert(id.parse::<std::num::NonZeroU64>()?.get(), ours);
+        let id = id.parse::<std::num::NonZeroU64>()?.get();
+        let known = match relation(id) {
+            Relation::Child { parent } => Some(parent),
+            _ => known_thread_parent(id.into()),
+        };
+        let ours = match ours.or(known.map(|p| p == parent)) {
+            Some(ours) => ours,
+            None => match read_thread_parent(runtime.0, id.into()).await {
+                Err(error) if is_missing_message_or_channel(&error) => false,
+                found => found?.context(UNRESOLVED)? == serenity::ChannelId::new(parent),
+            },
+        };
+        children.insert(id, ours);
     }
     for (id, state, recorded) in threads {
         if state == Relation::Unresolved {
@@ -48,15 +65,15 @@ async fn family(
             let parent_id = recorded
                 .filter(|&p| p != 0 && p != id)
                 .or_else(|| known_thread_parent(id.into()));
-            match parent_id.map(|p| p == parent).or(routed) {
-                Some(true) => anyhow::bail!(Blocked {
+            match (parent_id.map(|p| p == parent), routed) {
+                (Some(true), _) | (_, Some(true)) => anyhow::bail!(Blocked {
                     channel: id,
                     reason: UNRESOLVED
                 }),
-                None => {
+                (None, None) => {
                     check_idle(db, runtime, id, None, false).await?;
                 }
-                Some(false) => {}
+                _ => {}
             }
         } else if let Relation::Child { parent: p } = state {
             children.insert(id, p == parent);
@@ -240,11 +257,12 @@ pub(super) async fn apply(
         );
     }
     let mut tx = pool.begin().await?;
+    let id = &OwnerIdentity::new(provider, &parent.to_string());
+    custody::lock(&mut tx, id).await?;
     let channels = family(&mut tx, runtime, parent).await?;
-    for channel in &channels {
+    for channel in &channels[1..] {
         custody::lock(&mut tx, &OwnerIdentity::new(provider, &channel.to_string())).await?;
     }
-    let id = &OwnerIdentity::new(provider, &parent.to_string());
     let owner = read_latest_owner_in_tx(&mut tx, id).await?;
     let home = homes::read(&mut *tx, id).await?;
     if home.as_ref().map_or(0, |h| h.revision) != pick.revision {

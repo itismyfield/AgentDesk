@@ -1,7 +1,7 @@
 use crate::db::dispatched_sessions::termination::KillExecution;
 use std::sync::Arc;
 
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 
 use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
 use crate::services::discord::health::health_port::{
@@ -426,7 +426,7 @@ pub fn cleanup_policy_observability_surface(cleanup_policy: TmuxCleanupPolicy) -
 mod policy_observability_tests {
     #[test]
     fn force_kill_channel_matches_rejects_mismatched_stored_channel() {
-        let ch_a = serenity::model::id::ChannelId::new(100);
+        let ch_a = crate::domain::ids::ChannelId::new(100);
         let a = "100".to_string();
         let b = "200".to_string();
         assert!(!super::force_kill_channel_matches(ch_a, Some(&a), Some(&b)));

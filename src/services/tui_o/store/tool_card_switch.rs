@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 
+use crate::domain::ids::ChannelId;
 use chrono::{DateTime, Utc};
-use poise::serenity_prelude::ChannelId;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
@@ -136,11 +136,6 @@ impl ToolCardSwitch {
             || crate::config_live_reload::current()
                 .and_then(|config| config.tui_o.as_ref().map(|o| o.tool_cards.enabled))
                 .unwrap_or(true)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn for_channel_for_test(channel: u64) -> Arc<dyn Fn() -> bool + Send + Sync> {
-        Self::Tool.for_channel(channel)
     }
 
     pub(crate) fn for_channel(self, channel: u64) -> Arc<dyn Fn() -> bool + Send + Sync> {

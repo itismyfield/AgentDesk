@@ -2,7 +2,6 @@ use crate::services::discord::health::state::EngineRuntime;
 use adk_discord::services::discord::adk_session;
 pub(crate) mod admin_host_guard;
 pub(crate) mod agent_handoff;
-pub(crate) use adk_discord::services::discord::agentdesk_config;
 pub(crate) use adk_discord::services::discord::command_audit;
 #[cfg(unix)]
 pub(crate) use adk_discord::services::discord::external_adopt;
@@ -10,6 +9,7 @@ use adk_discord::services::discord::previous_provider_session;
 pub(crate) use adk_discord::services::discord::session_locator;
 #[cfg(unix)]
 pub(crate) use adk_discord::services::discord::session_termination;
+pub(crate) use adk_discord::services::discord::{agentdesk_config, agy_delivery};
 mod catch_up;
 #[cfg(all(test, unix))]
 pub(crate) mod session_locator_fixture_test_support;
@@ -22,6 +22,7 @@ pub(crate) mod decision_forums;
 pub(crate) mod decisions;
 pub(crate) mod delegation_card;
 use adk_discord::services::discord::discord_io;
+use adk_discord::services::discord::e2e_channels;
 pub(crate) use adk_discord::services::discord::turn_admission;
 pub(crate) mod e2e_control;
 pub(crate) use adk_discord::services::discord::formatting;
@@ -36,9 +37,8 @@ pub(crate) use adk_discord::services::discord::host_teardown_gate;
 pub(crate) use adk_discord::services::discord::http;
 use adk_discord::services::discord::mailbox_finish;
 use adk_discord::services::discord::mailbox_probe;
-pub(crate) use adk_engine::services::discord::inject_disposition;
+pub(crate) use adk_discord::services::discord::model_catalog;
 pub(crate) use adk_engine::services::discord::internal_api;
-pub(crate) mod model_catalog;
 mod model_picker_interaction;
 pub(crate) use adk_runtime::services::discord::org_schema;
 #[cfg(test)]
@@ -62,14 +62,16 @@ pub(crate) use adk_runtime::services::discord::response_sanitizer;
 mod sidecar_interaction;
 pub(crate) use adk_discord::services::discord::pg_wakeup;
 use adk_discord::services::discord::receipt_settle;
-use adk_discord::services::discord::recovery_engine;
+pub(crate) use adk_discord::services::discord::recovery_engine;
 #[cfg(test)]
 pub(crate) use receipt_settle::settle_v2_drops;
 mod gateway_holder;
 pub(crate) mod restart_report;
+pub(crate) mod restart_terminal_proof;
 mod router;
 pub(crate) mod runtime_bootstrap;
 mod safety_refusal;
+pub(crate) mod startup_doctor;
 use adk_discord::services::discord::safety_refusal_card;
 use adk_discord::services::discord::skills_scan;
 use adk_discord::services::discord::turn_presence;
@@ -82,7 +84,6 @@ mod session_choice;
 pub(crate) mod session_identity;
 use adk_discord::services::discord::session_idle_cleanup;
 use adk_discord::services::discord::session_runtime;
-use adk_discord::services::discord::session_status_hook;
 pub(crate) use adk_discord::services::discord::settings;
 pub(super) use adk_runtime::services::discord::session_transition;
 pub(crate) mod shared_memory;
@@ -209,7 +210,6 @@ use prompt_builder::build_system_prompt_with_manifest;
 pub(in crate::services::discord) use prompt_builder::load_channel_recent_context;
 pub(in crate::services::discord) use queue_dispatch::MailboxEnqueueOutcome;
 use serenity::{ChannelId, MessageId, UserId};
-use session_status_hook::post_channel_turn as post_adk_session_status_for_channel;
 use settings::{channel_upload_dir, cleanup_old_uploads, direct_role_binding, load_bot_settings};
 pub(super) use skills_scan::scan_skills;
 

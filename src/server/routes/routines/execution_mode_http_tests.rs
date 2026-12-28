@@ -1533,8 +1533,7 @@ async fn automations_isolate_requesters_and_stop_leaves_nothing_live_pg() {
     };
     use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
-    let root = tempfile::tempdir().unwrap();
-    let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
+    let root = crate::config::runtime_root().unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     sqlx::query(
@@ -1547,7 +1546,7 @@ async fn automations_isolate_requesters_and_stop_leaves_nothing_live_pg() {
     let shared = make_shared_data_for_tests();
     let registry = HealthRegistry::new();
     registry.register("claude".into(), shared.clone()).await;
-    let mut state = conditional_state(pool.clone(), root.path());
+    let mut state = conditional_state(pool.clone(), &root);
     state.health_registry = Some(Arc::new(registry));
     let app = conditional_router(state.clone());
     let call = async |method: &str, path: &str, body: Value| {
@@ -1796,14 +1795,11 @@ struct StopFixture {
     state: AppState,
     pool: sqlx::PgPool,
     db: TestPostgresDb,
-    _env: crate::config::TestEnvVarGuard,
-    _root: tempfile::TempDir,
 }
 
 impl StopFixture {
     async fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
-        let env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
+        let root = crate::config::runtime_root().unwrap();
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         sqlx::query(
@@ -1814,11 +1810,9 @@ impl StopFixture {
         .await
         .unwrap();
         Self {
-            state: conditional_state(pool.clone(), root.path()),
+            state: conditional_state(pool.clone(), &root),
             pool,
             db,
-            _env: env,
-            _root: root,
         }
     }
 

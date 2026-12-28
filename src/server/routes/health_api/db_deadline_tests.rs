@@ -443,7 +443,6 @@ fn mailboxes(test: u64) -> [u64; 3] {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn health_handler_parallel_db_preserves_complete_results() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = Db::start(Duration::ZERO, 10).await;
     db.seed_blocks().await;
     db.warm(8).await;
@@ -481,7 +480,6 @@ async fn health_handler_parallel_db_preserves_complete_results() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn health_handler_db_deadline_covers_late_queries() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let registry = registry_with_mailboxes(&mailboxes(2)).await;
 
     let db = Db::start(Duration::ZERO, 1).await;
@@ -547,7 +545,6 @@ async fn health_handler_db_deadline_covers_late_queries() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn health_handler_select1_timeout_is_unhealthy() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = Db::start(Duration::ZERO, 8).await;
     db.proxy.stall("SELECT 1");
     let check = |status: u16, body: &Value, elapsed: Duration| {
@@ -607,7 +604,6 @@ fn health_handler_timeout_drops_all_db_guards() {
 }
 
 async fn health_handler_timeout_drops_all_db_guards_body() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = Db::start(Duration::ZERO, 8).await;
     db.seed_blocks().await;
     let registry = registry_with_mailboxes(&mailboxes(4)).await;

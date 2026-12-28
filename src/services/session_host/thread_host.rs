@@ -95,6 +95,15 @@ pub enum RecordedSeat {
     Direct,
 }
 
+impl RecordedSeat {
+    pub fn core(&self) -> Option<&ChannelEndpoint> {
+        match self {
+            Self::Core(endpoint) => Some(endpoint),
+            Self::Direct => None,
+        }
+    }
+}
+
 pub fn recorded_seat(channel: u64, logical: u64) -> Option<RecordedSeat> {
     let policy = policy_for(
         channel,
@@ -126,7 +135,7 @@ pub fn recorded_seat(channel: u64, logical: u64) -> Option<RecordedSeat> {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) static DIRECT_FOR_TEST: std::sync::Mutex<std::collections::BTreeSet<u64>> =
+pub static DIRECT_FOR_TEST: std::sync::Mutex<std::collections::BTreeSet<u64>> =
     std::sync::Mutex::new(std::collections::BTreeSet::new());
 
 pub(crate) fn allows_direct(_channel: u64) -> bool {

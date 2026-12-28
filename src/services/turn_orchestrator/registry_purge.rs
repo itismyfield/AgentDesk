@@ -1,8 +1,8 @@
 use std::future::Future;
 use std::sync::Arc;
 
+use crate::domain::ids::ChannelId;
 use dashmap::mapref::entry::Entry;
-use poise::serenity_prelude::ChannelId;
 use tokio::sync::OwnedRwLockWriteGuard;
 
 pub use super::closed_verdict::MailboxRefusal;
@@ -210,7 +210,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Instant;
 
-    use poise::serenity_prelude::{ChannelId, MessageId, UserId};
+    use crate::domain::ids::{ChannelId, MessageId, UserId};
 
     use super::super::test_support::{AGENTDESK_ROOT_DIR_ENV, lock_test_env};
     use super::super::{ChannelMailboxRegistry, Intervention, QueuePersistenceContext};

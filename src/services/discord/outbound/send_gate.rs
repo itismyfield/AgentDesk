@@ -3,7 +3,7 @@ use poise::serenity_prelude as serenity;
 use serenity::ChannelId;
 use sqlx::PgPool;
 
-use super::bot_http::resolve_bot_http;
+use super::bot_http::{ChannelRuntimeHttp, provider_http, resolve_bot_http};
 use super::manual_delivery::{
     ManualNotification, ManualOutboundDeliveryId, ResolvedManualMessage,
     SerenityManualOutboundClient, send_authorized_manual_message,
@@ -14,7 +14,6 @@ use super::send_target::{
 };
 use crate::domain::bot_role::UtilityBotRole;
 use crate::services::discord::outbound::shared_outbound_deduper;
-use crate::services::discord::session_notice::ChannelRuntimeHttp;
 use crate::services::discord::session_runtime::timed_channel_read;
 use crate::services::discord::shared_state::health_ports::RuntimeHealth;
 use crate::services::provider::ProviderKind;
@@ -52,11 +51,9 @@ pub async fn resolve_manual_bot_http(
     options: &ManualOutboundOptions,
 ) -> Result<std::sync::Arc<serenity::Http>, (&'static str, String)> {
     if let Some(provider) = options.channel_owner_provider.as_ref() {
-        return crate::services::discord::session_notice::provider_http(
-            registry, provider, channel_id,
-        )
-        .await
-        .map_err(|error| ("503 Service Unavailable", error));
+        return provider_http(registry, provider, channel_id)
+            .await
+            .map_err(|error| ("503 Service Unavailable", error));
     }
     resolve_bot_http(bot, |role| registry.utility_bot_http_clone(role), async {
         registry.provider_bot_http(bot).await
@@ -198,30 +195,34 @@ pub async fn resolve_original_bot_http(
     .map_err(|_| unavailable("mailbox destination lookup timed out"))?
 }
 
-#[allow(clippy::too_many_arguments)]
-pub async fn send_message_with_backends_and_delivery_options(
-    registry: &(impl RuntimeHealth + ChannelRuntimeHttp),
-    pg_pool: Option<&PgPool>,
-    target: &str,
-    content: &str,
-    source: &str,
-    bot: &str,
-    summary: Option<&str>,
-    delivery_id: Option<ManualOutboundDeliveryId<'_>>,
-    options: ManualOutboundOptions,
-) -> (&'static str, String) {
-    attempt_manual_delivery(
-        registry,
-        pg_pool,
-        (target, content, source, bot),
-        (summary, delivery_id),
-        options,
-    )
-    .await
-    .unwrap_or_else(std::convert::identity)
+pub type ManualDeliveryAttempt = Result<(&'static str, String), (&'static str, String)>;
+
+pub enum ManualSend {
+    BeforePost(&'static str, String),
+    BotUnavailable(&'static str, String),
+    Answered(&'static str, String),
+    DiscordFailed(&'static str, String),
 }
 
-pub type ManualDeliveryAttempt = Result<(&'static str, String), (&'static str, String)>;
+impl ManualSend {
+    pub fn attempt(self) -> ManualDeliveryAttempt {
+        match self {
+            Self::BeforePost(status, body) | Self::BotUnavailable(status, body) => {
+                Err((status, body))
+            }
+            Self::Answered(status, body) => Ok((status, body)),
+            Self::DiscordFailed(status, detail) => {
+                let error = format!("Discord send failed: {detail}");
+                let body = serde_json::json!({"ok": false, "error": error});
+                Ok((status, body.to_string()))
+            }
+        }
+    }
+
+    pub fn reply(self) -> (&'static str, String) {
+        self.attempt().unwrap_or_else(std::convert::identity)
+    }
+}
 
 pub async fn attempt_manual_delivery<'a>(
     registry: &(impl RuntimeHealth + ChannelRuntimeHttp),
@@ -230,19 +231,18 @@ pub async fn attempt_manual_delivery<'a>(
     (summary, delivery_id): (Option<&'a str>, Option<ManualOutboundDeliveryId<'a>>),
     options: ManualOutboundOptions,
 ) -> ManualDeliveryAttempt {
-    send_message_with_backends_and_delivery_options_for_caller(
+    let text = (target, content, source, bot);
+    let caller = SendCallerClass::LoopbackInternal;
+    send_manual_message(
         registry,
         pg_pool,
-        target,
-        content,
-        source,
-        bot,
-        summary,
-        delivery_id,
+        text,
+        (summary, delivery_id),
         options,
-        SendCallerClass::LoopbackInternal,
+        caller,
     )
     .await
+    .attempt()
 }
 
 fn rejects_untrusted_message_outbox_delivery_id(
@@ -258,20 +258,14 @@ fn rejects_untrusted_message_outbox_delivery_id(
         })
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn send_message_with_backends_and_delivery_options_for_caller(
+async fn authorize_manual_send(
     registry: &(impl RuntimeHealth + ChannelRuntimeHttp),
     pg_pool: Option<&PgPool>,
-    target: &str,
-    content: &str,
-    source: &str,
-    bot: &str,
-    summary: Option<&str>,
+    (target, content, source, bot): (&str, &str, &str, &str),
     delivery_id: Option<ManualOutboundDeliveryId<'_>>,
-    options: ManualOutboundOptions,
+    options: &ManualOutboundOptions,
     caller_class: SendCallerClass,
-) -> ManualDeliveryAttempt {
-    let bot = UtilityBotRole::canonical_alias(bot);
+) -> Result<(ChannelId, Option<ChannelId>), (&'static str, String)> {
     if rejects_untrusted_message_outbox_delivery_id(delivery_id, options.trusted_internal_outbox) {
         return Err((
             "400 Bad Request",
@@ -338,7 +332,7 @@ pub(super) async fn send_message_with_backends_and_delivery_options_for_caller(
                     .starts_with("message_outbox:routine-runtime:routine_input:")
             });
         let mut target_read_error = None;
-        let http = resolve_manual_bot_http(registry, bot, channel_id, &options).await;
+        let http = resolve_manual_bot_http(registry, bot, channel_id, options).await;
         if let Ok(http) = &http {
             let channel_info = timed_channel_read(http, channel_id, "send_http_target").await;
             if options.trusted_internal_outbox
@@ -437,22 +431,44 @@ pub(super) async fn send_message_with_backends_and_delivery_options_for_caller(
         }
     }
 
-    let http = resolve_manual_bot_http(registry, bot, channel_id, &options).await?;
+    Ok((channel_id, preview_parent))
+}
+
+pub async fn send_manual_message<'a>(
+    registry: &(impl RuntimeHealth + ChannelRuntimeHttp),
+    pg_pool: Option<&PgPool>,
+    (target, content, source, bot): (&'a str, &'a str, &'a str, &'a str),
+    (summary, delivery_id): (Option<&'a str>, Option<ManualOutboundDeliveryId<'a>>),
+    options: ManualOutboundOptions,
+    caller: SendCallerClass,
+) -> ManualSend {
+    let bot = UtilityBotRole::canonical_alias(bot);
+    let text = (target, content, source, bot);
+    let authorized =
+        authorize_manual_send(registry, pg_pool, text, delivery_id, &options, caller).await;
+    let (channel_id, preview_parent) = match authorized {
+        Ok(authorized) => authorized,
+        Err((status, body)) => return ManualSend::BeforePost(status, body),
+    };
+    let http = match resolve_manual_bot_http(registry, bot, channel_id, &options).await {
+        Ok(http) => http,
+        Err((status, body)) => return ManualSend::BotUnavailable(status, body),
+    };
     let outbound_client = SerenityManualOutboundClient {
         preview_parent,
         ..production_manual_outbound_client(http)
     };
-    Ok(send_authorized_manual_message(
+    send_authorized_manual_message(
         &outbound_client,
         shared_outbound_deduper(),
         ResolvedManualMessage {
-            channel_id_raw,
+            channel_id_raw: channel_id.get(),
             target,
             pg_pool,
             record_transcript: options.record_transcript,
             transcript_source_label: options.transcript_source_label.as_deref(),
             notification: ManualNotification {
-                channel_id: &channel_id_raw.to_string(),
+                channel_id: &channel_id.to_string(),
                 content,
                 bot,
                 source,
@@ -464,7 +480,7 @@ pub(super) async fn send_message_with_backends_and_delivery_options_for_caller(
         },
         &options,
     )
-    .await)
+    .await
 }
 
 pub fn is_allowed_send_source_for(source: &str, caller: SendCallerClass) -> bool {
@@ -812,7 +828,8 @@ pub(in crate::services::discord::outbound) mod wire_support {
             },
             &options,
         )
-        .await;
+        .await
+        .reply();
         let payloads = wire.payloads.lock().unwrap().clone();
         task.abort();
         (status, body, payloads)

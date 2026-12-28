@@ -1,12 +1,13 @@
 #[path = "recorded_output.rs"]
 mod recorded;
+pub(crate) use recorded::UNSENT;
 pub(super) use recorded::{
     AUTONOMOUS_STOP, PermissionFrames, PromptReader, session_start_intent, system_intent, timer_key,
 };
 pub use recorded::{
     RecordedPrompt, RecordedTerminal, prompt_action, prompt_intent, recorded_prompt,
 };
-pub(crate) use recorded::{Segments, UNSENT, pending_timer};
+pub use recorded::{Segments, pending_timer};
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, btree_map};
@@ -70,7 +71,7 @@ pub(crate) struct ToolEnd {
 
 #[derive(Debug, Default)]
 pub struct Tool {
-    pub(crate) images: Vec<crate::services::tui_o::writer::tool_images::ToolImage>,
+    pub images: Vec<crate::services::tui_o::writer::tool_images::ToolImage>,
     pub title: Option<String>,
     pub name: Option<String>,
     pub kind: Option<String>,
@@ -256,7 +257,7 @@ impl Tool {
         })
     }
 
-    pub(crate) fn visible(&self) -> bool {
+    pub fn visible(&self) -> bool {
         !(self.name.is_none() && self.steps_only
             || self
                 .card_name()
@@ -303,7 +304,7 @@ impl Tool {
         input.to_string()
     }
 
-    pub(crate) fn image_summary(&self) -> Option<String> {
+    pub fn image_summary(&self) -> Option<String> {
         let name = self.card_name()?;
         safe_tool_summary(name, &self.summary_input(), self.cwd.as_deref())
     }
@@ -363,7 +364,7 @@ pub struct TurnOutput {
     pub(super) progress: u64,
     pub(super) step: Step,
     pub(super) open_tools: BTreeSet<String>,
-    pub(crate) dialect: Dialect,
+    pub dialect: Dialect,
     pub(super) message: Option<String>,
     pub(super) reply_breaks: Vec<usize>,
     pub(super) plan: String,
@@ -395,7 +396,7 @@ fn plan_card(entries: &Value) -> Option<String> {
 }
 
 impl TurnOutput {
-    pub(crate) fn recorded_tool_spans(&self, started_ms: Option<i64>) -> Vec<RecordedToolSpan> {
+    pub fn recorded_tool_spans(&self, started_ms: Option<i64>) -> Vec<RecordedToolSpan> {
         if self.dialect != Dialect::Agy {
             return Vec::new();
         }
@@ -411,7 +412,7 @@ impl TurnOutput {
             .collect()
     }
 
-    pub(crate) fn recorded_thoughts(&self) -> Vec<usize> {
+    pub fn recorded_thoughts(&self) -> Vec<usize> {
         if self.dialect != Dialect::Agy {
             return Vec::new();
         }
@@ -427,7 +428,7 @@ impl TurnOutput {
         thoughts
     }
 
-    pub(crate) fn token_usage(&self) -> Option<crate::domain::token_usage::TurnTokenUsage> {
+    pub fn token_usage(&self) -> Option<crate::domain::token_usage::TurnTokenUsage> {
         use crate::domain::token_usage::TurnTokenUsage;
         let mut total = None::<TurnTokenUsage>;
         for (_, usage) in self.responses.values() {
@@ -482,7 +483,7 @@ impl TurnOutput {
         !self.open_tools.is_empty()
     }
 
-    pub(crate) fn reply_text(&self, start: usize, end: usize) -> Cow<'_, str> {
+    pub fn reply_text(&self, start: usize, end: usize) -> Cow<'_, str> {
         let first = self.reply_breaks.partition_point(|offset| *offset < start);
         let mut cursor = start;
         let mut text = String::new();

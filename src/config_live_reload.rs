@@ -44,7 +44,7 @@ pub fn current() -> Option<Arc<Config>> {
     })
 }
 
-pub(crate) fn thinking_translate_endpoint() -> Option<String> {
+pub fn thinking_translate_endpoint() -> Option<String> {
     current()?.agy_acp.thinking_translate_endpoint.clone()
 }
 

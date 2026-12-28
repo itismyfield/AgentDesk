@@ -1,4 +1,4 @@
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 use sqlx::PgPool;
 
 use crate::db::relay_dead_letter::{RelayDeadLetterRecord, record_detached_reporting};
@@ -341,7 +341,7 @@ async fn dead_letter(
 fn report(target: &TurnLifecycleTarget, outcome: &CancelQueueLoss, reason: &'static str) {
     let channel_id = target
         .channel_id
-        .map(poise::serenity_prelude::ChannelId::get)
+        .map(crate::domain::ids::ChannelId::get)
         .unwrap_or(0);
     if !outcome.unpreserved_message_ids.is_empty() {
         tracing::error!(
@@ -457,7 +457,7 @@ mod tests {
         };
         #[cfg(not(unix))]
         let (receipt, depth) = {
-            use poise::serenity_prelude::MessageId;
+            use crate::domain::ids::MessageId;
             let refused = handle.try_purge_queue(ctx.clone(), false).await.unwrap();
             assert!(refused.queued_head_refused);
             assert_eq!(refused.queue_len_after, 1);

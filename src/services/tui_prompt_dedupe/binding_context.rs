@@ -220,39 +220,6 @@ pub fn execution_context(provider: &str, nonce: &str) -> Result<BindingContext, 
     Ok(ctx)
 }
 
-pub(crate) fn context_names_execution(
-    provider: &str,
-    nonce: &str,
-    env_path: &Path,
-) -> Result<BindingContext, String> {
-    let own = context_path(provider, nonce).map_err(|error| error.to_string())?;
-    if env_path != own {
-        return Err(format!(
-            "{} is not this execution's context",
-            env_path.display()
-        ));
-    }
-    execution_context(provider, nonce)
-}
-
-pub fn context_of_env_path(env_path: &Path) -> Result<Option<BindingContext>, String> {
-    let root = crate::config::runtime_root().ok_or("runtime root unavailable")?;
-    let named = || {
-        let nonce = env_path.file_name()?.to_str()?.strip_suffix(".json")?;
-        let provider = env_path.parent()?.file_name()?.to_str()?;
-        let own = context_path(provider, nonce).ok()?;
-        let placed = env_path.is_absolute() && env_path.ends_with(own.strip_prefix(&root).ok()?);
-        placed.then_some((provider, nonce, env_path.ancestors().nth(4)?))
-    };
-    let (provider, nonce, env_root) =
-        named().ok_or_else(|| format!("{} is no context path", env_path.display()))?;
-    let real = |root: &Path| fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    if real(env_root) != real(&root) {
-        return Ok(None);
-    }
-    context_names_execution(provider, nonce, env_path).map(Some)
-}
-
 #[allow(dead_code)]
 pub(crate) fn decode_binding_header(header: &str) -> Result<HookBindingEnvelope, String> {
     if header.len() > HEADER_LIMIT {

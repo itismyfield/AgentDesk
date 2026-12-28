@@ -17,7 +17,7 @@ use super::super::{
 pub(super) mod hosted;
 
 #[cfg(unix)]
-pub(in crate::services::discord) use hosted::{SeedBlocked, seed_permit as hosted_seed_permit};
+pub(in crate::services::discord) use hosted::seed_permit as hosted_seed_permit;
 
 #[cfg(unix)]
 use crate::services::discord::queue_io::input_owner::restart_seed::PROMPT as RESTART_SEED_PROMPT;
@@ -455,7 +455,6 @@ mod host_guard_tests {
 
     #[tokio::test]
     async fn restart_keeps_the_turn_and_process_of_a_refused_session_pg() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let (db, pool) = postgres().await;
         let shared = shared_on(&pool).await;
         let (provider, http) = (ProviderKind::Claude, Arc::new(serenity::Http::new("")));

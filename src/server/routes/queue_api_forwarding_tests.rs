@@ -99,7 +99,6 @@ async fn waiting_input_cancel_refuses_the_non_owner_node_pg() {
     use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
     use poise::serenity_prelude::{ChannelId, MessageId};
 
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = ChannelId::new(7_849_847);

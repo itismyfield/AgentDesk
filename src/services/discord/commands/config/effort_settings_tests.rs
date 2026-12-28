@@ -18,7 +18,6 @@ async fn last_session_path_uses_scoped_pool_without_bridge_pg() {
     use crate::services::discord::internal_api::with_scoped_for_tests;
     use crate::services::discord::make_shared_data_for_tests_with_storage;
 
-    let _root = TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let public = db.connect_and_migrate().await;
     let local = db.connect_and_migrate_with_max_connections(1).await;
@@ -168,6 +167,96 @@ fn capability_false_or_unknown_has_zero_save_stop() {
             );
             assert!(home.join("models_cache.json").is_file());
         })
+    });
+}
+
+#[test]
+fn codex_fast_requires_advertised_priority_and_launch_requests_the_selected_tier() {
+    use crate::services::codex::{CodexLaunchOptions, build_codex_tui_args};
+    use crate::services::discord::commands::fast_save_notice;
+
+    fixture(|shared, channel, home| {
+        let _hosted = on_hosted(channel);
+        codex_channel(channel, LUNA, "low");
+        std::fs::write(
+            home.join("models_cache.json"),
+            serde_json::json!({"models": [
+                {"slug": ASTRA, "service_tiers": []},
+                {"slug": LUNA, "service_tiers": [{"id": "priority"}]},
+                {"slug": SOL},
+                {"slug": "malformed", "service_tiers": [{}]}
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        runtime().block_on(async {
+            let provider = ProviderKind::Codex;
+            let toggle = || fast_save_notice(shared, TOKEN, channel, &provider, async { channel });
+            for (model, notice) in [
+                (ASTRA, "이 모델에서는 빠른 모드를 켤 수 없어요."),
+                (SOL, "현재 모델의 빠른 모드 지원 여부를 확인하지 못했어요."),
+                (
+                    "absent",
+                    "현재 모델의 빠른 모드 지원 여부를 확인하지 못했어요.",
+                ),
+                (
+                    "malformed",
+                    "현재 모델의 빠른 모드 지원 여부를 확인하지 못했어요.",
+                ),
+            ] {
+                shared
+                    .overrides
+                    .model_overrides
+                    .insert(channel, model.into());
+                assert_eq!(toggle().await.unwrap(), notice);
+                assert_eq!(shared.channel_fast_mode_setting(channel).await, None);
+                assert!(
+                    !crate::services::discord::runtime_store::bot_settings_path()
+                        .unwrap()
+                        .exists()
+                );
+            }
+            shared
+                .overrides
+                .model_overrides
+                .insert(channel, LUNA.into());
+            assert!(toggle().await.unwrap().contains("저장했습니다"));
+            assert_eq!(shared.channel_fast_mode_setting(channel).await, Some(true));
+            std::fs::remove_file(home.join("models_cache.json")).unwrap();
+            assert!(toggle().await.unwrap().contains("저장했습니다"));
+            assert_eq!(shared.channel_fast_mode_setting(channel).await, Some(false));
+        });
+
+        for (fast, tier) in [
+            (Some(true), Some("fast")),
+            (Some(false), Some("default")),
+            (None, None),
+        ] {
+            let options = CodexLaunchOptions::new("fixture")
+                .with_model(Some(LUNA))
+                .with_fast_mode_enabled(fast);
+            let resumed = options
+                .clone()
+                .with_resume_session_id(Some("fixture-session"));
+            for (options, resume) in [(options, false), (resumed, true)] {
+                let args = build_codex_tui_args(&options);
+                assert_eq!(args.first().map(String::as_str) == Some("resume"), resume);
+                let found = args
+                    .windows(2)
+                    .find(|pair| pair[0] == "-c" && pair[1].starts_with("service_tier="));
+                assert_eq!(
+                    found.map(|pair| pair[1].clone()),
+                    tier.map(|tier| format!("service_tier={tier:?}"))
+                );
+                let feature = args
+                    .windows(2)
+                    .find(|pair| pair[0] == "-c" && pair[1].starts_with("features.fast_mode="));
+                assert_eq!(
+                    feature.map(|pair| pair[1].clone()),
+                    (fast == Some(true)).then(|| "features.fast_mode=true".to_string())
+                );
+            }
+        }
     });
 }
 
@@ -737,10 +826,10 @@ fn a_thread_launches_with_its_own_then_its_parents_then_the_yaml_model_and_effor
                     .unwrap();
             }
             assert_eq!(launched().await, (ASTRA.into(), "ultra".into()));
-            assert_eq!(channel_fast_mode_setting(shared, thread).await, Some(true));
+            assert_eq!(shared.channel_fast_mode_setting(thread).await, Some(true));
             assert!(fast(thread, false).await.unwrap());
-            assert_eq!(channel_fast_mode_setting(shared, thread).await, Some(false));
-            assert_eq!(channel_fast_mode_setting(shared, parent).await, Some(true));
+            assert_eq!(shared.channel_fast_mode_setting(thread).await, Some(false));
+            assert_eq!(shared.channel_fast_mode_setting(parent).await, Some(true));
             let picker = effective_model_snapshot(shared, thread).await;
             assert_eq!(picker.override_model, None);
             assert_eq!(picker.default_model, ASTRA);

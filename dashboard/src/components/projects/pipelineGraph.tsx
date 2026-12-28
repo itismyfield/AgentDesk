@@ -17,7 +17,7 @@ function condition(g: Gate, s: Stage, options: PipelineOptions) {
 export function summary(s: Stage, options: PipelineOptions) {
   if (s.pass?.length) return s.pass.map(g => condition(g, s, options)).join(" · ");
   if (s.criteria === "acceptance") return "일감의 완료 기준을 모두 충족해요.";
-  if (Array.isArray(s.criteria)) return `심사 기준 ${s.criteria.length}개를 모두 통과해요.`;
+  if (Array.isArray(s.criteria)) return `리뷰 기준 ${s.criteria.length}개를 모두 통과해요.`;
   if (s.run?.decision) return s.run.decision.ask;
   if (s.run?.agent) return Object.values(s.outputs ?? {}).includes("commit") ? "바꾼 코드를 저장해요." : "작업 결과를 제출해요.";
   return workOf(s, options)?.description ?? "작업을 마치면 다음으로 넘어가요.";

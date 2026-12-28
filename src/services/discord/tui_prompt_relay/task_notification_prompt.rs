@@ -157,6 +157,7 @@ pub(super) async fn channel_provider_http(
     let registry = crate::services::discord::health::registry_for(shared)?;
     let provider = ProviderKind::from_str_or_unsupported(provider);
     Some(
-        super::super::session_notice::provider_http(registry.as_ref(), &provider, channel_id).await,
+        super::super::outbound::bot_http::provider_http(registry.as_ref(), &provider, channel_id)
+            .await,
     )
 }

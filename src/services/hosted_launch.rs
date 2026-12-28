@@ -4,7 +4,7 @@ use child_permit::{Ready, WriterPolicy, writer_kind};
 pub mod clear_epoch;
 #[cfg(unix)]
 mod codex_resume;
-pub(crate) mod direct;
+pub mod direct;
 #[cfg(unix)]
 pub use codex_resume::operator_codex_start;
 
@@ -112,7 +112,7 @@ pub struct HostedLaunchRequest {
 }
 
 impl HostedLaunchRequest {
-    pub(crate) fn recorded(owner: &HostedOwner, endpoint: Option<HostedLaunchEndpoint>) -> Self {
+    pub fn recorded(owner: &HostedOwner, endpoint: Option<HostedLaunchEndpoint>) -> Self {
         Self {
             child: None,
             endpoint,
@@ -132,7 +132,7 @@ pub struct HostedLaunchCommand {
 }
 
 impl HostedLaunchCommand {
-    pub(crate) fn relay(relay: &RelayLaunch) -> Self {
+    pub fn relay(relay: &RelayLaunch) -> Self {
         Self {
             cwd: relay.cwd().to_owned(),
             command: relay.command().to_owned(),
@@ -268,12 +268,12 @@ pub(crate) fn launch_command_eligible(cwd: &Path, command: &str) -> Result<(), S
     Ok(())
 }
 
-pub(crate) type Prepare<'a> = Box<
+pub type Prepare<'a> = Box<
     dyn FnOnce(&PreparedIncarnation, &HostedRecord) -> Result<HostedLaunchCommand, String> + 'a,
 >;
 
 #[cfg(unix)]
-pub(crate) type Start<'a> = dyn Fn(
+pub type Start<'a> = dyn Fn(
         HostedLaunchRequest,
         Prepare<'_>,
         Option<ResumePreparation>,
@@ -285,7 +285,7 @@ pub(crate) type Launcher<'a> = &'a dyn Fn() -> Result<Box<Start<'a>>, String>;
 
 type ResumeRecheck = Box<dyn Fn(Option<&str>) -> bool + Send + Sync>;
 
-pub(crate) struct ResumePreparation {
+pub struct ResumePreparation {
     pub observed: HostedObservation,
     pub plan: resume_plan::Preparation,
     pub recheck: ResumeRecheck,
@@ -605,7 +605,7 @@ pub async fn retire_own_pending(
     retire_own_pending_as(pool, (owner, CHANNEL_OWNER), nonce, placed).await
 }
 
-pub(crate) fn relay_spec(record: &HostedExecution) -> Option<Spec> {
+pub fn relay_spec(record: &HostedExecution) -> Option<Spec> {
     let owner = &record.owner;
     let identity = (
         owner.runtime_root.as_str(),

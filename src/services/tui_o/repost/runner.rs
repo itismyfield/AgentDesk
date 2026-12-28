@@ -14,13 +14,13 @@ use super::admission::{
     Admitter, AdoptError, ApprovedRejected, Candidate, OriginalGate, PriorBudget, classify,
 };
 use super::dispatch::{self, Admission, DispatchPermit, GuardReason, RepostWriter};
-use super::io::probe::evidence::{EvidenceScope, NotFoundEvidence, RunScope};
-use super::io::probe::matcher::AttributionSnapshot;
-use super::io::probe::{ProbeRead, ProbeSession, Progress};
 use super::o_piece_attempts::{self, GrantOutcome, GrantRequest, Intent};
 use super::o_piece_delivery::{
     self, AdmitOutcome, Failure, LedgerError, PieceKey, ReceiptOutcome, kind_name, provider_name,
 };
+use super::probe::evidence::{EvidenceScope, NotFoundEvidence, RunScope};
+use super::probe::matcher::AttributionSnapshot;
+use super::probe::{ProbeRead, ProbeSession, Progress};
 use super::projection::ReceiptOverlay;
 use super::provenance::{ProvenanceEntry, ProvenanceLog};
 use super::send::BoundedTransport;

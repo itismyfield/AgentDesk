@@ -6,6 +6,7 @@ use crate::services::cluster::{intake_router_hook::command_target, node_registry
 use crate::services::discord::{gateway_holder, host_defer_gate, sidecar_interaction, text_reply};
 use crate::services::session_host::host_decision::HostDecision;
 use crate::services::tui_o::cutover;
+use adk_discord::services::discord::id_bridge::channel_info;
 use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude::{CreateInteractionResponse as Response, Interaction};
 use std::sync::atomic::AtomicBool;
@@ -142,7 +143,7 @@ async fn gateway_client(
     intents: serenity::GatewayIntents,
     framework: impl serenity::Framework + 'static,
 ) -> Result<serenity::Client, serenity::Error> {
-    let http = adk_runtime::services::discord_http::build_serenity_http(token);
+    let http = crate::services::discord::outbound::rest::build_serenity_http(token);
     let loopback = http.proxy.is_some();
     let client = serenity::ClientBuilder::new_with_http(http, intents)
         .framework(framework)
@@ -181,7 +182,9 @@ impl serenity::Framework for CommandBot {
                 if Some(data_about_bot.application.id) == ctx.http.application_id() =>
             {
                 match admitted(ctx.http.get_channels(self.guild)).await {
-                    Ok(channels) => channels.iter().for_each(remember_channel_identity),
+                    Ok(channels) => channels
+                        .iter()
+                        .for_each(|channel| remember_channel_identity(&channel_info(channel))),
                     Err(_) => tracing::warn!("Command gateway channel names unavailable"),
                 }
                 if self.leader() {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::discord::restart_terminal_proof::{self, TerminalProof, persisted_proof};
 
 #[cfg(unix)]
 #[tokio::test]
@@ -75,8 +76,8 @@ async fn official_restart_records_one_handoff_for_its_turn_and_generation() {
         assert_eq!(report.generation, generation);
         assert_eq!(report.current_msg_id, message);
         assert_eq!(
-            crate::cli::restart_terminal_proof::terminal_proof(root, &nonce),
-            crate::cli::restart_terminal_proof::RestartTerminalProof::Persisted,
+            restart_terminal_proof::terminal_proof(root, &nonce),
+            restart_terminal_proof::RestartTerminalProof::Persisted,
         );
     }
 }
@@ -395,7 +396,7 @@ fn a_commit_under_another_nonce_forbids_this_ones_rollback() {
     );
     assert_ne!(committed_nonce().as_deref(), Some(nonce));
     assert_eq!(
-        terminal_proof(root.path(), nonce),
+        persisted_proof(root.path(), nonce),
         TerminalProof::Absent,
         "this request published no identity artifact of its own"
     );
@@ -495,14 +496,14 @@ async fn intake_worker_processes_waiting_input_after_a_cancelled_restart_pg() {
     use crate::test_support::wait::{WAIT_CAP, poll_within};
 
     fn execute<'a>(
-        http: &'a Arc<serenity::http::Http>,
         shared: &'a Arc<SharedData>,
         token: &'a str,
         turn: WorkerTurn,
         uploads: PendingUploads,
     ) -> IntakeTurnFuture<'a> {
         Box::pin(async move {
-            execute_intake_turn_core(http, shared, token, turn.into_request()?, uploads).await
+            let http = shared.serenity_http_or_token_fallback().unwrap();
+            execute_intake_turn_core(&http, shared, token, turn.into_request()?, uploads).await
         })
     }
 

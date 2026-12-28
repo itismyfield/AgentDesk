@@ -7,30 +7,16 @@ This smoke is the physical MacBook + Mac mini runtime check.
 ## Physical Smoke
 
 Run this only against a release runtime against the shared PostgreSQL instance.
-Do not stop `AgentDesk-*` tmux work sessions unless the operator explicitly asks.
+Do not stop hc or rex work sessions unless the operator explicitly asks.
 
-1. Start Mac mini as the configured leader:
+1. On each node set `cluster.enabled: true`, a distinct `cluster.instance_id` and
+   `cluster.role` (Mac mini `leader`, MacBook `worker`) in `agentdesk.yaml`, then
+   run `scripts/deploy-release.sh`.
 
-```bash
-AGENTDESK_CLUSTER_ENABLED=true \
-AGENTDESK_CLUSTER_INSTANCE_ID=mac-mini-release \
-AGENTDESK_CLUSTER_ROLE=leader \
-scripts/deploy-release.sh
-```
-
-2. Start MacBook as worker:
+2. Verify node registry and role split:
 
 ```bash
-AGENTDESK_CLUSTER_ENABLED=true \
-AGENTDESK_CLUSTER_INSTANCE_ID=mac-book-release \
-AGENTDESK_CLUSTER_ROLE=worker \
-scripts/deploy-release.sh
-```
-
-3. Verify node registry and role split:
-
-```bash
-curl http://localhost:8787/api/cluster/nodes
+curl http://localhost:8791/api/cluster/nodes
 ```
 
 Expected:

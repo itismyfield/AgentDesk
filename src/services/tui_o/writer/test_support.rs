@@ -424,9 +424,8 @@ impl Harness {
         if let Some((parent, kind)) = child {
             use crate::services::session_host::surface_policy::{InitScope, VerifiedSurface};
             use crate::services::tui_o::store::InitOrigin;
-            let thread = serde_json::from_value(serde_json::json!({
-                "id": self.channel_id.to_string(), "parent_id": parent.to_string(), "type": 11, "name": "test"
-            })).unwrap();
+            let thread =
+                crate::domain::channel::ChannelInfo::thread_for_test(self.channel_id, parent);
             let verified = VerifiedSurface::from_discord_for_test(&thread, kind).unwrap();
             let scope = InitScope::from_boot(&[parent].into(), &[(parent, kind)].into());
             self.store

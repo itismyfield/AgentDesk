@@ -11,7 +11,7 @@ use uuid::Uuid;
 use super::{SessionOutput, StopReason, TurnOutput};
 pub(in super::super) type PermissionFrames = BTreeMap<u64, (Value, String, Value)>;
 use crate::services::agy_acp::relay::{
-    Controller, Direction, Entry, Header, Prefix, Record, invalid,
+    Controller, Direction, Entry, Header, Prefix, Record, invalid, journal,
     steering::{Steered, steered},
 };
 use crate::services::agy_acp::{
@@ -53,11 +53,17 @@ pub(in crate::services::agy_acp::relay) fn session_start_intent(
 pub(in crate::services::agy_acp::relay) fn system_intent(
     body: &Value,
 ) -> Option<(TurnKey, blake3::Hash)> {
+    let mut body = body.clone();
+    take_baseline(&mut body);
     let hash = blake3::Hash::from_hex(body.get("system_hash")?.as_str()?).ok()?;
     let key = serde_json::from_value(body.clone()).ok()?;
     let mut expected = prompt_intent(key);
     expected["system_hash"] = hash.to_string().into();
-    (*body == expected).then_some((key, hash))
+    (body == expected).then_some((key, hash))
+}
+
+fn take_baseline(body: &mut Value) -> Option<PromptBaseline> {
+    serde_json::from_value(body.as_object_mut()?.remove("baseline")?).ok()
 }
 
 pub(crate) const UNSENT: &str = "prompt_unsent";
@@ -81,24 +87,25 @@ pub enum RecordedTerminal {
 pub struct RecordedPrompt {
     eligible: bool,
     rpc_error: Option<rpc::RpcError>,
-    pub(crate) failure: Option<TurnFailure>,
-    pub(crate) followup: bool,
-    pub(crate) compact: bool,
+    baseline: Option<PromptBaseline>,
+    pub failure: Option<TurnFailure>,
+    pub followup: bool,
+    pub compact: bool,
     pub conversation: Uuid,
     pub start: u64,
     pub(in crate::services::agy_acp::relay) rpc_id: u64,
-    pub(in crate::services::agy_acp::relay) session: String,
+    pub session: String,
     pub terminal: Option<(u64, RecordedTerminal)>,
-    pub(crate) terminal_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub terminal_at: Option<chrono::DateTime<chrono::Utc>>,
     pub output: TurnOutput,
     pub text: String,
     pub steered: BTreeSet<u64>,
     pub unproven: BTreeMap<u64, String>,
     pub declined: BTreeMap<u64, String>,
     pub accepted_ms: Option<i64>,
-    pub(crate) unconfirmed: bool,
-    pub(crate) context_lost: bool,
-    pub(crate) recovery_pairs: usize,
+    pub unconfirmed: bool,
+    pub context_lost: bool,
+    pub recovery_pairs: usize,
     key: TurnKey,
     execution_nonce: Uuid,
 }
@@ -112,6 +119,7 @@ impl RecordedPrompt {
         Self {
             eligible: false,
             rpc_error: None,
+            baseline: None,
             failure: None,
             followup: false,
             compact: false,
@@ -144,7 +152,7 @@ impl RecordedPrompt {
         body
     }
 
-    fn classify(&mut self, baseline: Option<&PromptBaseline>) {
+    fn classify(&mut self) {
         let result = match (&self.terminal, &self.rpc_error) {
             (Some((_, RecordedTerminal::Stop(stop))), _) if !self.output.dialect.streams() => {
                 Ok(stop)
@@ -152,7 +160,7 @@ impl RecordedPrompt {
             (Some((_, RecordedTerminal::Refused)), Some(error)) => Err(error),
             _ => return,
         };
-        self.failure = prompt_failure(baseline, result, self.terminal_at);
+        self.failure = prompt_failure(self.baseline.as_ref(), result, self.terminal_at);
     }
 
     fn recovery_intent(&self) -> Option<Value> {
@@ -172,16 +180,17 @@ impl RecordedPrompt {
         matches!(&self.terminal, Some((_, RecordedTerminal::Stop(stop))) if stop.completed())
     }
 
-    pub(crate) fn read_for_recovery(
+    pub fn read_for_recovery(
         dir: &Path,
         header: &Header,
         key: TurnKey,
         relay_ended: bool,
     ) -> std::io::Result<(Option<Self>, bool)> {
-        Ok(PromptReader::read(None, dir, header, key, relay_ended)?.into_result())
+        let ended = relay_ended && journal::exited(dir)?;
+        Ok(PromptReader::read(None, dir, header, key, ended)?.into_result())
     }
 
-    pub(crate) async fn hold_if_unadmitted(
+    pub async fn hold_if_unadmitted(
         dir: &Path,
         header: &Header,
         key: TurnKey,
@@ -226,6 +235,7 @@ pub(in crate::services::agy_acp::relay) struct PromptReader {
     intent: Option<(u64, u64, TurnKey)>,
     session_start: Option<(u64, u64, bool, usize)>,
     media_intent: Option<(u64, u64)>,
+    baseline: Option<PromptBaseline>,
     recovered: bool,
     active: Option<(RecordedPrompt, Fold)>,
     exited: bool,
@@ -259,6 +269,7 @@ impl PromptReader {
                 intent: None,
                 session_start: None,
                 media_intent: None,
+                baseline: None,
                 recovered: false,
                 active: None,
                 exited: false,
@@ -270,7 +281,11 @@ impl PromptReader {
         reader.swap_output();
         let action_key = prompt_action(key);
         let media_key = format!("{action_key}:media");
-        while let Some(entry) = reader.prefix.next_until(end)? {
+        while let Some(mut entry) = reader.prefix.next_until(end)? {
+            let baseline = match &mut entry.record {
+                Record::Intent { body, .. } => take_baseline(body),
+                _ => None,
+            };
             match &entry.record {
                 Record::Intent { epoch, body }
                     if reader.active.as_ref().is_some_and(|(p, _)| {
@@ -293,6 +308,7 @@ impl PromptReader {
                     {
                         return Err(invalid("invalid media recovery intent"));
                     }
+                    reader.baseline = baseline;
                 }
                 Record::Intent { epoch, body }
                     if matches!(
@@ -306,6 +322,9 @@ impl PromptReader {
                         continue;
                     };
                     if (owner.destination, owner.nonce) != (key.destination, key.nonce) {
+                        if let Some((prompt, _)) = &mut reader.active {
+                            prompt.baseline = None;
+                        }
                         continue;
                     }
                     let pairs = body["recovery_pairs"]
@@ -331,6 +350,7 @@ impl PromptReader {
                     {
                         return Err(invalid("duplicate agy prompt intent"));
                     }
+                    reader.baseline = baseline;
                 }
                 Record::Accepted { epoch, action }
                     if action.key == media_key
@@ -385,6 +405,7 @@ impl PromptReader {
                     let mut prompt = RecordedPrompt {
                         text: prompt_text(&params),
                         accepted_ms: entry.observed_ms,
+                        baseline: reader.baseline.take(),
                         compact: params["prompt"] == json!([{"type": "text", "text": "/compact"}]),
                         context_lost: recovery.is_some_and(|(_, _, lost, _)| lost),
                         recovery_pairs: recovery.map_or(0, |(.., pairs)| pairs),
@@ -426,6 +447,7 @@ impl PromptReader {
                             fold.finish(entry.span.end);
                         } else {
                             prompt.key = next;
+                            prompt.baseline = None;
                             prompt.followup = true;
                             prompt.steered.clear();
                             prompt.context_lost = false;
@@ -446,7 +468,7 @@ impl PromptReader {
         if let Some((prompt, fold)) = &mut reader.active {
             let ended = fold
                 .ended
-                .or_else(|| (fold.exited && relay_ended).then_some(end));
+                .or((relay_ended && fold.listening()).then_some(end));
             prompt.terminal = match (fold.foreground.clone(), ended) {
                 (Some((seq, stop)), Some(ended)) => Some((seq.max(ended), stop)),
                 (terminal, None) if !fold.members.values().any(Steering::open) => terminal,
@@ -474,18 +496,13 @@ impl PromptReader {
         }
         reader.swap_output();
         if let Some((prompt, _)) = &mut reader.active {
-            prompt.classify(None);
+            prompt.classify();
         }
         Ok(reader)
     }
 
-    pub(in crate::services::agy_acp::relay) fn classify(
-        &mut self,
-        baseline: Option<&PromptBaseline>,
-    ) -> Option<Value> {
-        let (prompt, _) = self.active.as_mut()?;
-        prompt.classify(baseline);
-        prompt.recovery_intent()
+    pub(in crate::services::agy_acp::relay) fn recovery_intent(&self) -> Option<Value> {
+        self.active.as_ref()?.0.recovery_intent()
     }
 
     fn swap_output(&mut self) {
@@ -823,23 +840,23 @@ impl Steering {
 pub(in crate::services::agy_acp::relay) const AUTONOMOUS_STOP: &str = "autonomous_stop";
 const OVER: RecordedTerminal = RecordedTerminal::Stop(StopReason::EndTurn);
 
-pub(crate) struct Segments {
+pub struct Segments {
     prefix: Prefix,
     destination: NonZeroU64,
     execution: Uuid,
     session: SessionOutput<'static>,
-    pub(crate) requests: BTreeSet<u64>,
+    pub requests: BTreeSet<u64>,
     turn_task: bool,
     stopping: bool,
-    pub(crate) unanswered: PermissionFrames,
-    pub(crate) foreground: Option<(String, u64)>,
-    pub(crate) current: Option<RecordedPrompt>,
-    pub(crate) closed: VecDeque<RecordedPrompt>,
-    pub(crate) ended: bool,
+    pub unanswered: PermissionFrames,
+    pub foreground: Option<(String, u64)>,
+    pub current: Option<RecordedPrompt>,
+    pub closed: VecDeque<RecordedPrompt>,
+    pub ended: bool,
 }
 
 impl Segments {
-    pub(crate) fn open(dir: &Path, header: &Header) -> std::io::Result<Self> {
+    pub fn open(dir: &Path, header: &Header) -> std::io::Result<Self> {
         Ok(Self {
             prefix: Prefix::open(dir, header)?,
             destination: NonZeroU64::new(header.destination)
@@ -861,11 +878,11 @@ impl Segments {
         &self.session.session
     }
 
-    pub(crate) fn position(&self) -> u64 {
+    pub fn position(&self) -> u64 {
         self.prefix.position()
     }
 
-    pub(crate) fn advance(&mut self, relay_gone: bool) -> std::io::Result<()> {
+    pub fn advance(&mut self, relay_gone: bool) -> std::io::Result<()> {
         let end = self.prefix.durable_end()?;
         self.swap_output();
         while let Some(entry) = self.prefix.next_until(end)? {
@@ -1039,7 +1056,7 @@ fn timer_segments(dir: &Path, header: &Header) -> std::io::Result<Vec<TurnKey>> 
 
 type CachedTimers = (Uuid, u64, Vec<TurnKey>);
 
-pub(crate) fn pending_timer(
+pub fn pending_timer(
     root: &Path,
     dir: &Path,
     header: &Header,

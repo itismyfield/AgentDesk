@@ -1,0 +1,1 @@
+agentdesk src/services/discord/model_catalog/claude.rs services::discord::model_catalog::claude::tests::model_catalog_observation_concurrent_writes_preserve_aliases_and_complete_json adk-discord src/services/discord/model_catalog/claude_tests.rs services::discord::model_catalog::claude::tests::model_catalog_observation_concurrent_writes_preserve_aliases_and_complete_json

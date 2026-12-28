@@ -4,8 +4,8 @@ use crate::services::channel_roles::config_projection::{
     channel_name, remember_channel_name, remember_thread_parent,
 };
 use crate::services::discord::commands::autocomplete::{mark_routed, query_deadline, routed_name};
+use crate::services::discord::outbound::rest::channel as fetch_channel;
 use crate::services::discord::text_reply;
-use adk_runtime::services::discord_http::channel as fetch_channel;
 
 struct ChannelPolicy {
     binding: ChannelId,

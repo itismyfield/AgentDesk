@@ -43,11 +43,8 @@ fn boot_for(selected: u64) -> BootChannels {
         .unwrap()
 }
 
-fn thread_for(channel: u64, parent: u64) -> poise::serenity_prelude::GuildChannel {
-    serde_json::from_value(serde_json::json!({
-        "id": channel.to_string(), "parent_id": parent.to_string(), "type": 11, "name": "test"
-    }))
-    .unwrap()
+fn thread_for(channel: u64, parent: u64) -> crate::domain::channel::ChannelInfo {
+    crate::domain::channel::ChannelInfo::thread_for_test(channel, parent)
 }
 
 fn record(value: serde_json::Value) -> Vec<u8> {
@@ -297,7 +294,7 @@ fn reservation(
 }
 
 fn reserved_adoption(channel: u64) -> Adoption {
-    test_override::with_channels(|boot| {
+    cutover::with_boot_channels(|boot| {
         boot.unwrap()
             .output_candidate_for_test(channel)
             .unwrap()

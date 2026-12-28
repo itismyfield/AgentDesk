@@ -155,7 +155,10 @@ async fn ready_thread_writer(f: &mut Fixture) -> serenity::ChannelId {
         unreachable!()
     };
     let _writer = select(&ProviderKind::Claude, f.channel, "mac-a", "mac-a");
-    assert!(cutover::record_thread_child(&guild, false));
+    assert!(cutover::record_thread_child(
+        &adk_discord::services::discord::id_bridge::channel_info(&guild),
+        false
+    ));
     let channels = cutover::boot_ownership()
         .into_iter()
         .filter(|(id, _, _)| *id == thread.get())
@@ -564,7 +567,7 @@ async fn ready_writer_keeps_first_input_until_worker_placement_ready_pg() {
                         "boot-placement-worker",
                         &|| false,
                         IntakeTurnPort {
-                            execute: |_, _, _, _, _| panic!("an empty intake poll cannot execute"),
+                            execute: |_, _, _, _| panic!("an empty intake poll cannot execute"),
                             resolve_runtime: |_, _| panic!("an empty intake poll has no runtime"),
                         },
                     )

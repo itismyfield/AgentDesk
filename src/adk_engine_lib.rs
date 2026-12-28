@@ -153,7 +153,6 @@ pub mod services {
         pub(crate) use adk_runtime::services::discord::runtime_store;
         pub(crate) use adk_runtime::services::discord::session_transition;
 
-        pub mod inject_disposition;
         pub mod health {
             pub mod health_port;
             pub mod relay_state;

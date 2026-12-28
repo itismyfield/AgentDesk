@@ -2,8 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use poise::serenity_prelude::{ChannelId, GuildChannel, Timestamp};
+use chrono::{DateTime, Utc};
 
+use crate::domain::channel::ChannelInfo;
+use crate::domain::ids::ChannelId;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::session_host::surface_policy::{VerifiedSurface, remember_thread_parent};
 use crate::services::tui_o::alarm::AlarmRouter;
@@ -21,7 +23,7 @@ pub(super) struct AgySelection {
 #[derive(Clone, Copy, Debug)]
 struct AgyThread {
     parent: u64,
-    created: Option<Timestamp>,
+    created: Option<DateTime<Utc>>,
 }
 
 impl AgySelection {
@@ -132,11 +134,11 @@ impl BootChannels {
             .filter(|thread| self.agy_selected(thread.parent))
     }
 
-    pub fn agy_thread_created_at(&self, destination: u64) -> Option<Timestamp> {
+    pub fn agy_thread_created_at(&self, destination: u64) -> Option<DateTime<Utc>> {
         self.agy_thread(destination)?.created
     }
 
-    pub fn record_agy_thread(&self, channel: &GuildChannel) -> bool {
+    pub fn record_agy_thread(&self, channel: &ChannelInfo) -> bool {
         let destination = channel.id.get();
         if self.configured_binding(destination) || self.child(destination).is_some() {
             return false;
@@ -147,10 +149,7 @@ impl BootChannels {
             self.resolve_child(destination, parent, None, false);
             remember_thread_parent(channel.id, ChannelId::new(parent));
         }
-        let created = channel
-            .thread_metadata
-            .as_ref()
-            .and_then(|meta| meta.create_timestamp);
+        let created = channel.thread_created;
         let mut children = self
             .agy
             .children

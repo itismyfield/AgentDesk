@@ -7,7 +7,7 @@ use crate::services::discord::{
 
 #[cfg(windows)]
 async fn relay_ready(provider: &str) -> bool {
-    use crate::services::tui_o::{cutover, writer::agy_delivery::idle_scan_complete};
+    use crate::services::{discord::agy_delivery::idle_scan_complete, tui_o::cutover};
     use adk_discord::services::discord::shared_state::WINDOWS_RELAY;
     let (Some(relay), Some(boot)) = (WINDOWS_RELAY.get(), cutover::boot_snapshot()) else {
         return false;
@@ -93,10 +93,11 @@ pub(super) fn run_bot_maybe_spawn_intake_worker(shared: &Arc<SharedData>, provid
                     resolved_claim_owner,
                     (IntakeWorkerConfig::default(), wakeups),
                     IntakeTurnPort {
-                        execute: |http, shared, token, turn: WorkerTurn, uploads| {
+                        execute: |shared, token, turn: WorkerTurn, uploads| {
                             Box::pin(async move {
+                                let http = shared.http.owner_bot()?;
                                 let request = turn.into_request()?;
-                                execute_intake_turn_core(http, shared, token, request, uploads)
+                                execute_intake_turn_core(&http, shared, token, request, uploads)
                                     .await
                             })
                         },

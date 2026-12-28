@@ -9,7 +9,7 @@ mod tools;
 mod transcript;
 
 use crate::services::cluster::stream_relay::SourceFileIdentity;
-use crate::services::session_host::{self, Osc7501State, TmuxSourceAuthority};
+use crate::services::session_host::{self, Osc7501State};
 use chrono::{DateTime, Utc};
 pub(super) use hooks::observe_hook;
 #[cfg(any(test, feature = "test-support"))]
@@ -229,30 +229,26 @@ impl Snapshot {
             release_stop: None,
         }
     }
-    pub fn current(&self) -> bool {
-        let Some(source) = &self.source else {
-            return false;
-        };
-        if self
-            .expires
-            .is_some_and(|until| clock(&source.session) >= until)
-        {
-            return false;
-        }
-        if Source::current(&source.session).as_ref() != Some(source)
-            || source.stamp() != self.stamp
-            || !self.release_stop_current()
-        {
-            return false;
-        }
-        ledger()
+    fn valid_at(&self, source: &Source) -> bool {
+        self.expires
+            .is_none_or(|until| clock(&source.session) < until)
+            && source.stamp() == self.stamp
+            && self.release_stop_current()
+    }
+
+    fn matches_entry(&self, state: &Ledger, source: &Source) -> bool {
+        state
             .entries
             .get(source)
             .is_some_and(|entry| entry.revision == self.revision && entry.turn == self.turn)
     }
 
-    pub fn try_current(&self) -> bool {
-        self.try_current_with(|_| true)
+    pub fn current(&self) -> bool {
+        self.source.as_ref().is_some_and(|source| {
+            Source::current(&source.session).as_ref() == Some(source)
+                && self.valid_at(source)
+                && self.matches_entry(&ledger(), source)
+        })
     }
 
     pub fn foreground_matches(
@@ -285,21 +281,12 @@ impl Snapshot {
         self.source == other.source && self.turn == other.turn
     }
 
-    fn try_current_with(
-        &self,
-        matches_read: impl FnOnce(&TmuxSourceAuthority<'_>) -> bool,
-    ) -> bool {
+    pub fn try_current(&self) -> bool {
         let Some(source) = &self.source else {
             return false;
         };
         session_host::try_with_tmux_source_authority(&source.session, |authority| {
-            if self
-                .expires
-                .is_some_and(|until| clock(&source.session) >= until)
-                || Source::current_under(authority).as_ref() != Some(source)
-                || source.stamp() != self.stamp
-                || !self.release_stop_current()
-            {
+            if Source::current_under(authority).as_ref() != Some(source) || !self.valid_at(source) {
                 return false;
             }
             let state = match LEDGER.try_lock() {
@@ -307,11 +294,7 @@ impl Snapshot {
                 Err(std::sync::TryLockError::Poisoned(poison)) => poison.into_inner(),
                 Err(std::sync::TryLockError::WouldBlock) => return false,
             };
-            state
-                .entries
-                .get(source)
-                .is_some_and(|entry| entry.revision == self.revision && entry.turn == self.turn)
-                && matches_read(authority)
+            self.matches_entry(&state, source)
         })
         .unwrap_or(false)
     }
@@ -443,12 +426,17 @@ fn recorded(binding: &RecordedBinding<'_>) -> Option<Snapshot> {
 #[cfg(unix)]
 pub(crate) fn background_for_idle_cleanup(session: &str) -> Background {
     poll::start();
-    observe_with(session, clock(session), false, None, read_caught_up).background
+    observe_with(session, clock(session), false, None, read_caught_up)
+        .map_or(Background::Unknown, |snapshot| snapshot.background)
 }
+
+#[cfg(any(test, feature = "test-support"))]
+pub static FINAL_HOOK_DURING_STOP: Mutex<Option<String>> = Mutex::new(None);
 
 pub fn observe_for_stop(session: &str, reported: Option<Osc7501State>) -> Snapshot {
     poll::start();
     observe_with(session, clock(session), true, reported, read_caught_up)
+        .unwrap_or_else(Snapshot::unknown)
 }
 
 fn clock(_session: &str) -> DateTime<Utc> {
@@ -477,7 +465,7 @@ pub fn advance_clock_for_tests(session: &str, by: chrono::Duration) {
         .or_insert_with(chrono::Duration::zero) += by;
 }
 fn observe_at(session: &str, now: DateTime<Utc>) -> Snapshot {
-    observe_with(session, now, false, None, read_source)
+    observe_with(session, now, false, None, read_source).unwrap_or_else(Snapshot::unknown)
 }
 
 fn observe_with(
@@ -486,39 +474,46 @@ fn observe_with(
     explicit_stop: bool,
     reported: Option<Osc7501State>,
     read: impl FnOnce(&Source) -> Option<Frame>,
-) -> Snapshot {
-    let Some(source) = Source::current(session) else {
-        return Snapshot::unknown();
-    };
-    let Some(frame) = read(&source) else {
-        return Snapshot::unknown();
-    };
+) -> Option<Snapshot> {
+    let source = Source::current(session)?;
+    let frame = read(&source)?;
     let mut state = ledger();
     if Source::current(session).as_ref() != Some(&source) {
-        return Snapshot::unknown();
+        return None;
     }
     let Ledger {
         entries,
         pending_prompts,
     } = &mut *state;
-    let Some(entry) = entry(entries, &source) else {
-        return Snapshot::unknown();
-    };
+    let entry = entry(entries, &source)?;
     if !installable(entry, &source, &frame) {
-        return Snapshot::unknown();
+        return None;
     }
     let before = entry.clone();
     fold(entry, pending_prompts, &source, &frame);
     if *entry != before {
         entry.revision += 1;
     }
-    let snapshot = make_snapshot(source, entry, now, explicit_stop, reported);
     drop(state);
-    if snapshot.current() {
-        snapshot
-    } else {
-        Snapshot::unknown()
+    #[cfg(any(test, feature = "test-support"))]
+    if explicit_stop
+        && FINAL_HOOK_DURING_STOP
+            .lock()
+            .unwrap()
+            .take_if(|s| s == session)
+            .is_some()
+    {
+        deliver_hook_for_tests(session, super::hook_server::HookEventKind::Stop, None);
     }
+    let current = Source::current(session).filter(|s| s == &source)?;
+    let state = ledger();
+    let entry = state
+        .entries
+        .get(&source)
+        .filter(|e| e.turn == frame.turn)?;
+    let snapshot = make_snapshot(current, entry, now, explicit_stop, reported);
+    (snapshot.stamp.as_ref() == Some(&frame.stamp) && snapshot.valid_at(&source))
+        .then_some(snapshot)
 }
 
 fn make_snapshot(

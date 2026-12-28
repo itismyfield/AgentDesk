@@ -392,7 +392,6 @@ mod channel_clear_api {
 
     #[tokio::test]
     async fn http_clear_runs_the_text_clear_path_on_running_and_idle_channels_pg() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let _hosting = ForcedHosting::non_terminal("claude");
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;

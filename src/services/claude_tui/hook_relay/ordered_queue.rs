@@ -726,7 +726,7 @@ fn process_ordered_hook_relay_request(
     match result {
         Ok(_) => Ok(OrderedHookRelayProcessOutcome::Completed),
         Err(error) => {
-            if super::transport_retry::retries(&request.provider, &request.event, &error) {
+            if super::transport_retry::retries(&request.event, &error) {
                 return Ok(OrderedHookRelayProcessOutcome::Retry);
             }
             record_request_failure(&request, &error.to_string())?;

@@ -106,8 +106,9 @@ pub struct InputFacts {
     open_range: Option<(u64, u64)>,
     pub last_closed_at: Option<chrono::DateTime<chrono::Utc>>,
     local: bool,
+    compacting: Option<bool>,
+    pub compact_ends: Vec<(u64, chrono::DateTime<chrono::Utc>, &'static str)>,
     pub question_pending: bool,
-    compact_pending: bool,
     queued: queued::QueuedInputs,
     open_after: Option<u64>,
     assistant_only_from: Option<u64>,
@@ -183,8 +184,9 @@ impl InputFacts {
             open_range: None,
             last_closed_at: None,
             local: false,
+            compacting: None,
+            compact_ends: Vec::new(),
             question_pending: false,
-            compact_pending: false,
             queued: queued::QueuedInputs::default(),
             open_after: None,
             assistant_only_from: None,
@@ -646,6 +648,13 @@ impl InputFacts {
             let row = row_key(&value);
             let was_open = matches!(self.state, TurnState::Open { .. });
             let range = (record.start, record.end);
+            if value["type"] == "compacted" {
+                self.compacting = self.compacting.map(|_| true);
+            }
+            let payload = &value["payload"];
+            if payload["type"] == "user_message" || payload["item"]["type"] == "UserMessage" {
+                self.compacting = None;
+            }
             #[cfg(all(any(test, feature = "test-support"), unix))]
             let event_start = self.events.len();
             let facts = scoped_facts(
@@ -704,6 +713,12 @@ impl InputFacts {
                     }
                 }
                 let local = local_row(self.binding.provider, &fact);
+                if self.local
+                    && self.local_command.pending()
+                    && matches!(fact, RecordFact::Prompt(true, _))
+                {
+                    self.tracker = TurnTracker::starting_at(0);
+                }
                 let event = self.tracker.observe(&fact, row.as_ref());
                 let (next, closed) = match event {
                     TurnEvent::Opened(id) => (
@@ -749,15 +764,35 @@ impl InputFacts {
                     self.mark(next, range, closed, &value);
                 }
                 let open = matches!(self.state, TurnState::Open { .. });
-                self.compact_pending = open
-                    && matches!(local, Some(LocalRow::Compact(_)))
-                    && (first || self.local || self.compact_pending);
+                let closing = self.compacting.filter(|_| was_open && !open && !self.local);
+                self.compacting = match self.binding.provider {
+                    ShadowProvider::Codex if matches!(fact, RecordFact::TurnStart(_)) => {
+                        Some(false)
+                    }
+                    ShadowProvider::Codex => self.compacting.filter(|_| open),
+                    ShadowProvider::Claude => (open
+                        && matches!(local, Some(LocalRow::Compact(_)))
+                        && (first || self.local || self.compacting.is_some()))
+                    .then_some(false),
+                };
                 self.local = open
                     && match local {
-                        Some(LocalRow::Compact(done)) => done && self.compact_pending,
+                        Some(LocalRow::Compact(done)) => done && self.compacting.is_some(),
                         Some(LocalRow::Setting(s)) => (opens && s) || (!opens && self.local),
                         _ => false,
                     };
+                let done = self.local && matches!(local, Some(LocalRow::Compact(true)));
+                let end = closing.or(done.then_some(true)).map(|done| {
+                    match (done, self.last_close_aborted) {
+                        (true, _) => "압축을 마쳤어요.",
+                        (_, Some(true)) => "압축이 취소됐어요.",
+                        _ => "압축하지 못했어요.",
+                    }
+                });
+                let at = value["timestamp"].as_str().and_then(|s| s.parse().ok());
+                if let Some((at, end)) = at.zip(end) {
+                    self.compact_ends.push((record.end, at, end));
+                }
             }
             let open = matches!(self.state, TurnState::Open { .. });
             let provider = self.binding.provider;
@@ -896,10 +931,11 @@ fn scoped_facts(
     if binding.provider == ShadowProvider::Claude {
         let row = ClaudeRecord::new(value);
         let local = command.observe(value, first);
-        if row
-            .session_id()
-            .is_some_and(|id| id != binding.source.session_id)
-        {
+        if row.continuing_stop_summary() {
+            return (Vec::new(), None);
+        }
+        let session = binding.source.session_id.as_str();
+        if row.session_id().is_some_and(|id| id != session) {
             return (classify(binding.provider, value), None);
         }
         if local {
@@ -917,10 +953,7 @@ fn scoped_facts(
         }
         if let Some(target) = prompts.refused(row) {
             return match prompts.first() {
-                Some(next) => (
-                    vec![RecordFact::TurnStart(Some(next.to_owned()))],
-                    Some(target),
-                ),
+                Some(next) => (vec![RecordFact::TurnStart(Some(next.into()))], Some(target)),
                 None => (vec![RecordFact::Idle(Some(target))], None),
             };
         }
@@ -929,12 +962,14 @@ fn scoped_facts(
 }
 
 fn aborted(provider: ShadowProvider, value: &Value) -> bool {
-    match provider {
-        ShadowProvider::Claude => value["type"] == "user" || ClaudeRecord::new(value).refusal(),
-        ShadowProvider::Codex => {
-            value["type"] == "event_msg" && value["payload"]["type"] == "turn_aborted"
+    let canceled = value["content"].to_string().contains("Compaction canceled");
+    canceled
+        || match provider {
+            ShadowProvider::Claude => value["type"] == "user" || ClaudeRecord::new(value).refusal(),
+            ShadowProvider::Codex => {
+                value["type"] == "event_msg" && value["payload"]["type"] == "turn_aborted"
+            }
         }
-    }
 }
 
 #[cfg(test)]

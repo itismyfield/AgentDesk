@@ -220,6 +220,40 @@ async fn an_old_rollout_legacy_left_quiet_is_taken_at_its_end_after_the_stall() 
 }
 
 #[tokio::test(start_paused = true)]
+async fn codex_takeover_reports_the_final_refusal_instead_of_the_wait() {
+    const CODEX: u64 = 61_828;
+    let Takeover {
+        harness,
+        io,
+        tasks,
+        _reserved,
+    } = hosted_over_old(CODEX).await;
+    let candidate =
+        cutover::with_boot_channels(|boot| boot?.output_candidate_for_test(CODEX)).unwrap();
+    assert!(candidate.late_adoption_reason().is_some());
+    *io.facts.lock().unwrap() = Ok(ActivationFacts {
+        runner_sessions: 1,
+        ..Default::default()
+    });
+    let old = harness._runtime.path().join("rollout-old.jsonl");
+    append(
+        &old,
+        &codex_line(
+            serde_json::json!({"type":"event_msg", "timestamp": Utc::now(),
+        "payload": {"type":"task_complete", "turn_id":"t1"}}),
+        ),
+    );
+    polls(3).await;
+    assert_eq!(candidate.peek(), Adoption::Released);
+    assert_eq!(
+        candidate.late_adoption_reason(),
+        Some("sessions on another node")
+    );
+    assert!(!harness.store.has_channel_dir(CODEX));
+    abort(tasks);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_clear_in_progress_holds_codex_takeover_until_it_ends() {
     const CODEX: u64 = 61_827;
     let Takeover {
@@ -259,7 +293,7 @@ async fn fresh_codex_thread_prelaunch_commits_empty_o_init_before_first_key_and_
         let boot = booted(parent, |_, _| {
             Ok(BTreeMap::from([(parent, Adoption::Pending)]))
         });
-        let thread = serde_json::from_value(serde_json::json!({"id":channel.to_string(),"parent_id":parent.to_string(),"type":11,"name":"test"})).unwrap();
+        let thread = crate::domain::channel::ChannelInfo::thread_for_test(channel, parent);
         boot.reserve_boot_children(&[(channel, parent)]);
         assert!(boot.resolve_child_for_test(
             channel,

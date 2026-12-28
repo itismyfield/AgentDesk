@@ -7,7 +7,6 @@
 mod enum_label_macros;
 
 pub mod domain {
-    pub mod conversation;
     pub mod fix_safety;
     pub mod host_observation;
     pub mod lifecycle;

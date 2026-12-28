@@ -459,7 +459,9 @@ async fn adopt_on(
     channel: ChannelId,
     handle: &ChannelMailboxHandle,
 ) -> Result<bool, String> {
-    if !takes_start(provider, channel.get()) {
+    use super::origin::Execution::{Acp, LocalTui};
+    let execution = execution(provider, channel.get());
+    if !matches!(execution, LocalTui | Acp) {
         return Ok(false);
     }
     let persistence = shared.queue_persistence_context(provider);

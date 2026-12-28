@@ -20,7 +20,6 @@ pub(crate) mod doctor;
 pub(crate) mod guide;
 pub(crate) mod init;
 pub(crate) mod project;
-pub(crate) mod restart_terminal_proof;
 pub(crate) mod run;
 pub(crate) mod utils;
 

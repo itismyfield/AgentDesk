@@ -5,8 +5,8 @@ use poise::serenity_prelude::ChannelId;
 
 use super::super::channel_settings::{SettingOutcome::*, SettingResult};
 use super::super::tui_passthrough::effort_saved;
-use super::intent;
-use super::intent::{Step, cancel_pending};
+use super::intent::{self, Step, cancel_pending};
+use crate::services::discord::queue_io::resume_intent::{record_hosted, stored};
 #[derive(Debug, PartialEq, Eq)]
 pub(in crate::services::discord) enum Restart {
     Restarted { continues: bool, told: bool },
@@ -176,7 +176,7 @@ async fn restart(
     if idle_only && turn.is_some() {
         return kept("진행 중인 턴이 끝난 뒤 다시 시도해 주세요".into());
     }
-    if intent::stored(shared, channel)
+    if stored(shared, channel)
         .await
         .is_some_and(|intent| intent.pending().is_some())
     {
@@ -200,15 +200,14 @@ async fn restart(
         },
         None => None,
     };
-    let operation =
-        match intent::record_hosted(shared, channel, &target.record, native, episode).await {
-            Ok(operation) => operation,
-            Err(reason) => {
-                return kept(format!(
-                    "자동 이어하기를 미리 기록하지 못했습니다({reason})"
-                ));
-            }
-        };
+    let operation = match record_hosted(shared, channel, &target.record, native, episode).await {
+        Ok(operation) => operation,
+        Err(reason) => {
+            return kept(format!(
+                "자동 이어하기를 미리 기록하지 못했습니다({reason})"
+            ));
+        }
+    };
     let Some(registry) = shared.health_registry() else {
         cancel_pending(shared, channel, &operation).await;
         return kept("종료 경로를 사용할 수 없습니다".into());
@@ -256,20 +255,4 @@ async fn restart(
         Step::Refused(reason) => Restart::Unfinished(reason),
     };
     (restart, Some(saved))
-}
-
-pub(super) async fn ended(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel: ChannelId,
-    nonce: &str,
-) -> Option<bool> {
-    use super::super::restart::hosted::{Selected, select};
-    match select(shared, provider, channel).await {
-        Selected::Target(target) => Some(
-            target.record.execution_nonce == nonce && target.record.state == HostedState::Retired,
-        ),
-        Selected::Vacant => Some(false),
-        Selected::External | Selected::Refused(_) | Selected::Unread => None,
-    }
 }

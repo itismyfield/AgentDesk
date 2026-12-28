@@ -465,7 +465,6 @@ fn pass_signals() -> (Settled, tokio::sync::mpsc::UnboundedReceiver<()>) {
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn a_front_held_behind_a_persons_screen_is_never_timed_by_its_watch() {
     use crate::services::claude_tui::busy_inject::Screen;
-    let _root = TestRuntimeRootGuard::new();
     let registry = ChannelMailboxRegistry::default();
     let channel = 7_272_795;
     let _on = owner_input::force_pre_key_hold_for_test(channel);
@@ -635,7 +634,6 @@ fn patches(calls: &Mutex<Vec<Request>>) -> Vec<u64> {
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn delay_notices_update_one_message_and_never_repeat_a_stage() {
-    let _root = TestRuntimeRootGuard::new();
     let registry = ChannelMailboxRegistry::default();
     let start = NOTICE_START;
 
@@ -1366,7 +1364,6 @@ async fn a_global_stop_outlasting_the_readiness_cap_keeps_the_front_and_resume_d
 #[tokio::test]
 async fn a_completed_input_gets_no_delay_notice_pg() {
     use crate::db::turns::{TerminalOutcome, TurnReceipt, discord_turn_id, record_turn_receipt};
-    let _root = TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let registry = ChannelMailboxRegistry::default();
@@ -1443,7 +1440,6 @@ async fn a_completed_input_gets_no_delay_notice_pg() {
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn only_confirmed_missing_replaces_bound_busy_notice_4888() {
-    let _root = TestRuntimeRootGuard::new();
     let registry = ChannelMailboxRegistry::default();
     let channel = 7_272_899;
     let _on = owner_input::force_pre_key_hold_for_test(channel);

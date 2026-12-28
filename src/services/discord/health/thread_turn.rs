@@ -49,6 +49,7 @@ impl ThreadTurnRuntime {
             return Err("Discord runtime provider differs from the binding".into());
         }
         use crate::services::session_host::surface_policy::VerifiedSurface;
+        use adk_discord::services::discord::id_bridge::{channel_info, checked_read};
         use poise::serenity_prelude::Channel;
         let read = timed_channel_read(&http, channel, "turn_http_thread")
             .await
@@ -56,7 +57,7 @@ impl ThreadTurnRuntime {
         let mut archived_or_locked = false;
         let observed = match &read {
             Channel::Guild(guild) if guild.id == channel => {
-                let parent_read = VerifiedSurface::checked_parent(guild);
+                let parent_read = VerifiedSurface::checked_parent(&channel_info(guild));
                 if parent_read == Some(parent.get()) {
                     archived_or_locked = guild
                         .thread_metadata
@@ -64,7 +65,7 @@ impl ThreadTurnRuntime {
                         .is_some_and(|info| info.archived || info.locked);
                     crate::services::tui_o::cutover::record_discord_channel_read(
                         channel.get(),
-                        Ok(&read),
+                        checked_read(channel, Ok(&read)),
                     )?;
                 }
                 parent_read

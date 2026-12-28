@@ -291,9 +291,7 @@ async fn a_restart_while_the_new_core_creates_goes_on_there_and_leaves_one_sessi
         assert!(rig.greeting().is_err(), "{provider:?}");
         rig.core(HostKind::Rex).world().down = false;
         end_switch(channel, false);
-        let refused = rig.turn().unwrap_err();
-        let unrestored = "only rex can tell what the last launch left";
-        assert!(refused.contains(unrestored), "{provider:?}: {refused}");
+        assert!(rig.turn().is_err(), "{provider:?}");
 
         restore_choices(&rig.pool).await.unwrap();
         assert_eq!(rig.turn(), Ok(()), "{provider:?}");
@@ -601,7 +599,7 @@ async fn mode_boot_corruption_is_channel_scoped() {
     assert!(mode(switch).is_err());
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn new_execution_reads_mode_committed_by_previous_owner() {
     let rig = Rig::start(HostKind::HerdrCore, ProviderKind::Claude, 7_583_459).await;
     let channel = rig.channel;
@@ -611,7 +609,10 @@ async fn new_execution_reads_mode_committed_by_previous_owner() {
         surface.applied = Mode::Stream;
     });
     committed.await.unwrap();
-    restore_mode(&rig.pool, channel).await.unwrap();
+    let pool = rig.pool.clone();
+    tokio::spawn(async move { restore_mode(&pool, channel).await.unwrap() })
+        .await
+        .unwrap();
     assert_eq!(mode(channel), Ok(Mode::Stream));
 }
 

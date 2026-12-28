@@ -62,7 +62,7 @@ fn hosted_delivery_sends_once_for_both_providers() {
         );
         assert_eq!(next, HostedDelivery::NotSent(HostedNotSent::Duplicate));
         assert_eq!(case.escapes(), 1);
-        assert!(!StopTarget::for_token(&ProviderKind::Codex, &case.token).reaches_legacy_host());
+        assert!(!StopTarget::for_token(&case.token).reaches_legacy_host());
         assert!(!case.token.cancelled.load(Ordering::SeqCst));
     });
 }
@@ -684,7 +684,7 @@ fn stop_restarted_turns(surfaces: &[&str]) {
                 let stored = StoredRuntime::at(settlement.path());
                 let mut before = stored.restart(case.shared.clone()).await;
                 if case.provider == ProviderKind::Claude && matches!(surface, "cancel" | "agent") {
-                    use crate::services::discord::dl_turn_finalizer_unix_test_host::native_input_tests::native_receipt_tests::restarted_stop_tests::record_reply;
+                    use crate::services::discord::dl_turn_finalizer_unix_test_host::native_root_tests::restarted_stop_tests::record_reply;
                     Arc::get_mut(&mut before).unwrap().restart.current_generation = 1;
                     record_reply(&before, case, settlement.path(), &case.record, 0).await;
                 } else if surface != "unrecorded" {

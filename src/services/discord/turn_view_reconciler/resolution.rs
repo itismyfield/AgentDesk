@@ -210,11 +210,7 @@ impl TurnViewReconciler {
 
         if desired.is_queue_marker()
             && target.kind == TurnViewTargetKind::IntakeUserMessage
-            && super::super::inject_disposition::terminal(
-                Some(&shared.provider),
-                target.message_id,
-                time::Instant::now(),
-            ) == Some(super::super::inject_disposition::InjectionOutcome::Observed)
+            && runtime_store::dispatched::joined(&shared.provider, target.message_id)
         {
             display_result(target, desired, "already_injected");
             return (TurnViewDelivery::Delivered, None);

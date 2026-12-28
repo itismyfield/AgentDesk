@@ -200,6 +200,8 @@ P0-C2는 기존 mixed coord map의 단일 entry 생성 경로와 바깥 Arc를 D
 
 ## 3. P1: 대화 키와 메시지 참조
 
+> #11788에서 바뀜: 아래 `ConversationId`와 `MessageRef`는 지웠다. 번호 이름은 `src/domain/ids.rs`의 `ChannelId`, `MessageId`, `UserId`를 쓴다. 지금은 serenity 타입을 다시 내보내고, 뒤 조각에서 정의만 바꾼다.
+
 새 vocabulary 값은 `domain::conversation::ConversationId(u64)`와 `MessageRef { conversation: ConversationId, raw: String }`로 정한다. ConversationId는 내부 키이고 Discord snowflake라는 의미를 부여하지 않는다. `new/get`, Copy/Eq/Hash/Ord/Debug를 제공한다. 기존 raw u64의 0 sentinel은 기존 경로에 그대로 두며, 신규 송신 경계에서는 유효 대화 키를 검사해 0을 transport에 보내지 않는다. ConversationId 자체의 생성은 내부 값 표현이므로 0을 저장할 수 있고 송신 가능 여부와 구분한다. 신규 serde는 transparent u64 숫자, MessageRef는 두 필드의 신규 값 표현으로만 정의한다. 기존 snowflake string serde와 SQL Type impl은 교체하지 않는다. MessageRef는 문자열 ts·opaque ID를 parse_u64 없이 보존한다. Discord adapter에서만 MessageId/OutboundMessageId와의 fallible 변환을 한다. 요청 conversation과 서버가 반환한 conversation/message를 구별한 receipt를 잃지 않는다.
 
 **ChannelId를 새 타입의 별칭으로 교체하지 않고 변환으로 잇는다.** Discord 아래 `id_bridge`에 명시적 함수 `conversation_from_discord(ChannelId) -> ConversationId`와 nonzero 검증을 포함한 `discord_channel_from_conversation(ConversationId) -> Result<ChannelId, IdError>`를 둔다. SDK에 새 From/TryFrom impl을 추가하지 않아 기존 generic `.into()`의 후보 집합도 그대로 둔다. u64 동등 mapping은 기존 Discord 경로에서만 identity다. domain에서 Serenity를 import하지 않는다. 기존 OutboundChannelId/OutboundMessageId는 `src/domain/outbound/ids.rs:8`의 snowflake wire 계약을 계속 소유한다.

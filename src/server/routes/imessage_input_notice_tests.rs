@@ -337,8 +337,9 @@ async fn announce_audit_records_verified_actor_once_pg() {
     use crate::domain::outbound::key::ManualOutboundDeliveryId;
     use crate::services::discord::command_audit::CommandActor;
     use crate::services::discord::outbound::send_gate::{
-        ManualOutboundOptions, send_message_with_backends_and_delivery_options,
+        ManualOutboundOptions, send_manual_message,
     };
+    use crate::services::message_outbox::source_registry::SendCallerClass;
 
     const CHANNEL: u64 = 7_811_346;
     const TOKEN: &str = "announce-audit-fixture-bearer";
@@ -445,25 +446,22 @@ async fn announce_audit_records_verified_actor_once_pg() {
         semantic_event_id: "duplicate",
     };
     let send = |actor| {
-        send_message_with_backends_and_delivery_options(
+        send_manual_message(
             f.registry.as_ref(),
             Some(&f.pool),
-            &target,
-            MESSAGE,
-            "imessage-sender",
-            "announce",
-            None,
-            Some(delivery_id),
+            (&target, MESSAGE, "imessage-sender", "announce"),
+            (None, Some(delivery_id)),
             ManualOutboundOptions {
                 command_audit_actor: Some(actor),
                 ..Default::default()
             },
+            SendCallerClass::LoopbackInternal,
         )
     };
-    let (status, posted) = send(CommandActor::Loopback).await;
+    let (status, posted) = send(CommandActor::Loopback).await.reply();
     assert_eq!(status, "200 OK", "{posted}");
     let posted: Value = serde_json::from_str(&posted).unwrap();
-    let (status, duplicate) = send(CommandActor::ServerAdmin).await;
+    let (status, duplicate) = send(CommandActor::ServerAdmin).await.reply();
     assert_eq!(status, "200 OK", "{duplicate}");
     let duplicate: Value = serde_json::from_str(&duplicate).unwrap();
     assert_eq!(duplicate["delivery"], "duplicate");
@@ -689,7 +687,6 @@ async fn imessage_start_echoes_one_input_notice_line_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn imessage_deliver_unconfirmed_still_echoes_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let f = Fixture::new(7_811_308, true).await;
     let line = super::imessage_input_notice::notice_line(Some("imessage"), ENVELOPE);
     let unconfirmed = Ok(
@@ -714,7 +711,6 @@ async fn imessage_deliver_unconfirmed_still_echoes_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn imessage_handoff_echoes_one_input_notice_line_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let f = Fixture::new(7_811_310, false).await;
     let (status, body) = f
         .call(
@@ -746,7 +742,6 @@ pub(super) fn record_delivery_for_test(result: &BackendResult) {
 #[tokio::test(flavor = "current_thread")]
 async fn imessage_echo_enqueue_failure_preserves_result_pg() {
     use crate::services::discord::health::HumanInputDelivery;
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let f = Fixture::new(7_811_315, false).await;
     sqlx::raw_sql("CREATE FUNCTION reject_imessage_notice() RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN IF NEW.source = 'imessage_input_notice' THEN RAISE EXCEPTION 'forced echo INSERT failure'; END IF;
@@ -803,7 +798,6 @@ async fn imessage_echo_enqueue_failure_preserves_result_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn imessage_owner_origin_conflict_echoes_nothing_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let f = Fixture::new(7_811_326, false).await;
     let request = input(ENVELOPE, Some("owner-ticket-conflict"));
     assert_eq!(
@@ -882,7 +876,6 @@ async fn imessage_deliver_concurrent_origin_has_one_backend_and_enqueue_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn decision_source_in_a_request_body_reaches_no_backend_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let f = Fixture::new(7_811_340, false).await;
     const DECISION_ORIGIN: &str = "decision:7b0c8a52-3f0e-4c57-9a4e-0d0a5b6c7d8e";
     let forged = json!({"human_input": {"source": "decision", "origin_id": DECISION_ORIGIN}});

@@ -3,10 +3,10 @@ use crate::db::replay_disposition::write::CanonicalInput;
 use crate::domain::agent_handoff::InterruptPolicy;
 use crate::domain::human_input::ExternalHold;
 use crate::services::agy_acp::recorded_steering::SteeringOffer;
-use crate::services::discord::health::turn_deliver;
 use crate::services::discord::router::intake_dispatch::replay_admission::{
     self as admission, ReplayPreflight, StartStop,
 };
+use crate::services::discord::turn_presence::activity::external_turn_hold;
 use crate::services::turn_host::{ExecutionMode, HostedRefusal};
 
 pub(super) struct Request<'a> {
@@ -83,7 +83,7 @@ impl Request<'_> {
     pub(super) async fn offer_busy(
         &self,
     ) -> Result<Option<HeadlessTurnStartOutcome>, HeadlessTurnStartError> {
-        if turn_deliver::external_turn_hold(self.shared, self.provider, self.channel)
+        if external_turn_hold(self.shared, self.provider, self.channel)
             .await
             .is_some()
         {
@@ -153,6 +153,7 @@ impl Request<'_> {
             && match &refusal {
                 None | Some(HostedRefusal::ProviderUnsupported { .. }) => true,
                 Some(HostedRefusal::HostedRowUnreadable { .. }) => false,
+                Some(HostedRefusal::HostedUnconfigured { state: Some(_) }) => false,
                 _ => !self.reservation.http_input,
             }
             && super::super::agy_recorded::expects_recorded_writer(
@@ -283,6 +284,6 @@ impl HeadlessTurnReservation {
         {
             return Some(ExternalHold::Busy);
         }
-        turn_deliver::external_turn_hold(shared, &shared.provider, channel).await
+        external_turn_hold(shared, &shared.provider, channel).await
     }
 }

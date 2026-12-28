@@ -9,7 +9,8 @@ use crate::services::discord::turn_presence::activity::tests::{
 use crate::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
 use crate::services::discord::turn_presence::activity::{
     Activity, CHUNK_BUDGET, LivePorts, MAX_TRANSCRIPT_BYTES, Outcome, Ports, Reading,
-    STALE_OPEN_AFTER, Target, WATCHES, activity_now, judge, lock, reading_now, tail,
+    STALE_OPEN_AFTER, Target, WATCHES, activity_now, external_turn_hold, judge, lock, reading_now,
+    tail,
 };
 use crate::services::provider::ProviderKind;
 use crate::services::provider::session_probe::SessionLiveness;
@@ -761,9 +762,7 @@ fn broken_records_read_facts_halted_on_first_read_restart_and_after_a_closed_tur
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_channel_outside_turn_mode_never_reaches_the_probe() {
-    use crate::services::discord::health::{
-        HealthRegistry, register_inject_runtime, turn_deliver::external_turn_hold,
-    };
+    use crate::services::discord::health::{HealthRegistry, register_inject_runtime};
     let root = tempfile::tempdir().unwrap();
     let _binding = BindingRoot::enter(root.path());
     let channel = 6_100_041_u64;

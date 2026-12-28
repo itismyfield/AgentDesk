@@ -79,10 +79,7 @@ fn an_agy_thread_found_after_a_restart_follows_its_parents_switch() {
     .unwrap();
     let boot = BootChannels::validate(&config).unwrap();
     crate::config_live_reload::install(config);
-    let read = serde_json::from_value(serde_json::json!({
-        "id": thread.to_string(), "parent_id": parent.to_string(), "type": 11, "name": "fixture"
-    }))
-    .unwrap();
+    let read = crate::domain::channel::ChannelInfo::thread_for_test(thread, parent);
     assert!(boot.record_agy_thread(&read));
     for kind in [ToolCardSwitch::Tool, ToolCardSwitch::Thinking] {
         let root = tempfile::tempdir().unwrap();

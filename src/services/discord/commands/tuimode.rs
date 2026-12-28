@@ -1,10 +1,5 @@
 use super::super::{Context, Error, check_auth};
-#[cfg(unix)]
-use crate::services::discord::health::is_e2e_cell;
 use crate::services::discord::text_reply;
-
-#[cfg(unix)]
-const NOT_READY: &str = "답변 방식을 바꾸는 기능은 아직 준비 중이에요. 지금 방식 그대로 써 주세요.";
 
 #[derive(Debug, Clone, Copy, poise::ChoiceParameter)]
 pub(in crate::services::discord) enum TuiMode {
@@ -35,9 +30,6 @@ pub(in crate::services::discord) async fn cmd_tuimode(
             TuiMode::On => native::Mode::Tui,
             TuiMode::Off => native::Mode::Stream,
         });
-        if matches!(mode, Some(TuiMode::Off)) && !is_e2e_cell(ctx.channel_id().get()) {
-            return say(NOT_READY.into()).await;
-        }
         native::answer(data, at, &id, wanted, say).await
     }
     #[cfg(not(unix))]
@@ -57,12 +49,12 @@ pub(in crate::services::discord) mod native {
     use super::super::config::provider_settings::ProviderSettingsExt;
     use super::super::restart::{hosted::select, known_conversation, run_switch};
     use crate::domain::provider::ProviderKind;
+    use crate::services::discord::agy_delivery::official_ready;
     use crate::services::discord::official_range;
     use crate::services::session_host::surface_policy::{Relation, mode, relation};
     pub(super) use crate::services::session_host::terminal_choice::Mode;
     use crate::services::session_host::terminal_choice::{saved_mode, switch_mode};
     use crate::services::session_host::terminal_switch::Switch;
-    use crate::services::tui_o::writer::agy_delivery::official_ready;
 
     const ALWAYS_OFFICIAL: &str = "이 채널은 늘 공식 통신 방식을 써요.";
     pub(in crate::services::discord::commands) const STOPS_ANSWER: &str =
