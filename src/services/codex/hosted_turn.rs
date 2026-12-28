@@ -1,7 +1,7 @@
 #[cfg(unix)]
 pub mod busy;
 mod first_input;
-use crate::services::codex_tui::busy_inject::{NativeEnd, latest_snapshot};
+use crate::services::codex_tui::busy_inject::{NativeEnd, STALE_OPEN_AFTER, latest_snapshot};
 mod replacement;
 pub use replacement::ChangedOptions;
 use replacement::TurnSettings;

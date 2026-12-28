@@ -13,6 +13,7 @@ use poise::serenity_prelude::ChannelId;
 use tracing::Instrument as _;
 
 use crate::domain::human_input::ExternalHold;
+pub use crate::services::codex_tui::busy_inject::STALE_OPEN_AFTER;
 use crate::services::discord::SharedData;
 use crate::services::provider::ProviderKind;
 use crate::services::provider::session_probe::SessionLiveness;
@@ -21,7 +22,6 @@ use crate::services::tui_o::shadow::{ShadowProvider, SourceBinding};
 use crate::services::tui_o::writer::adoption::{Hold, logged};
 use crate::services::tui_o::writer::binding::{BindingEvent, BindingEvents, ChannelBindingLog};
 use crate::services::tui_o::writer::input_facts::{InputFacts, Resume, TurnState};
-pub use crate::services::tui_turn_state::STALE_OPEN_AFTER;
 pub(in crate::services::discord) mod claude_activity;
 
 pub mod notice_identity;

@@ -4,11 +4,9 @@ use serde_json::Value;
 
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::HostedObservation;
-use crate::services::codex_tui::execution_end::hosted::bound_source;
 use crate::services::codex_tui::input::try_with_composer_mutation_lock;
 use crate::services::codex_tui::warm_followup::evidence::LaunchOptionsMismatch;
 use crate::services::termination_audit::host_terminate::{CloseAuthority, RetireFailure};
-use crate::services::tui_turn_state::STALE_OPEN_AFTER;
 
 const SWITCH_WAIT: Duration = Duration::from_secs(5);
 
@@ -18,9 +16,9 @@ pub(super) struct Replacement<'a> {
 }
 
 pub(super) fn turn_open(turn: &CodexHostedTurn<'_>, record: &HostedExecution) -> bool {
-    bound_source(turn.channel_id, record)
+    restart_intent::live_source(turn.channel_id, record)
         .ok()
-        .and_then(|bound| latest_snapshot(&bound.source.path))
+        .and_then(|(_, source)| latest_snapshot(&source.path))
         .is_some_and(|(file, read)| {
             let quiet = file.modified().ok().and_then(|at| at.elapsed().ok());
             read.is_some_and(|read| read.end == NativeEnd::Open)
