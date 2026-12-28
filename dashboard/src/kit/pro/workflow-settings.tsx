@@ -1,3 +1,4 @@
+// Copyright (c) 2026 itismyfield. Clean-room implementation written from public preview specs (itismyfield/agentdesk-ui-kit@d8a98a95382dfeed2a9dc5ae97da88ddd7ca9379); holds no affectUI Pro source.
 import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 import type { WorkflowNode } from './workflow-canvas';
