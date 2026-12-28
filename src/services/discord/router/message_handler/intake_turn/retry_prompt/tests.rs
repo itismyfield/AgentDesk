@@ -42,7 +42,8 @@ async fn a_borrowed_reminder_survives_six_requeues_and_a_disk_restart_pg() {
     let local = db.connect_and_migrate_with_max_connections(1).await;
     sqlx::query(
         "CREATE TEMP TABLE kv_meta AS
-         SELECT key, 'local:' || value AS value, expires_at FROM public.kv_meta",
+         SELECT key, setting_name, scope_key, 'local:' || value AS value, expires_at
+         FROM public.kv_meta",
     )
     .execute(&local)
     .await
