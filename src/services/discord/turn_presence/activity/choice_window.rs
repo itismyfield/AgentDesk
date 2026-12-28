@@ -1,5 +1,7 @@
 use super::*;
-use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedLocation, HostedOwner, HostedState};
+use crate::db::dispatched_sessions::hosted_execution::{
+    HostedExecution, HostedLocation, HostedOwner, HostedState,
+};
 use tokio::sync::watch;
 
 pub static CHOICE_WINDOWS: LazyLock<watch::Sender<HashMap<u64, Option<ChoiceWindow>>>> =

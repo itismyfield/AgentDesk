@@ -282,7 +282,7 @@ pub fn attach_command(at: &HostedLocation) -> Option<String> {
     let host = registered(HostKind::from_persisted(&at.host)?)?;
     let attach = host.attach?;
     let socket = (host.default_socket)()?;
-    (socket == Path::new(&at.socket_addr)).then_some(())?;
+    (socket.is_absolute() && socket.as_path() == Path::new(&at.socket_addr)).then_some(())?;
     attach(&at.pane_id)
 }
 
