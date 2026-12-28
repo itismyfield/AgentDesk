@@ -48,6 +48,86 @@ fn shared_for(rig: &Rig) -> Arc<crate::services::discord::SharedData> {
     shared
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resend_after_host_change_thread_socket_pg() {
+    resend_after_exit(
+        ProviderKind::Claude,
+        HostKind::HerdrCore,
+        75832320,
+        Some(75832321),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resend_after_host_change_removed_engine_pg() {
+    resend_after_exit(ProviderKind::Claude, HostKind::Rex, 75832322, None).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resend_after_move_pending_codex_pg() {
+    resend_after_exit(ProviderKind::Codex, HostKind::HerdrCore, 75832323, None).await;
+}
+
+async fn resend_after_exit(
+    provider: ProviderKind,
+    old: HostKind,
+    channel: u64,
+    parent: Option<u64>,
+) {
+    use crate::config::session_hosts::force_config_for_test;
+    use crate::services::session_host::hosted_turn_launch::tests::NODE;
+    use crate::services::session_host::registry::session_core_rig_tests::{FakeCore, boot_config};
+    use crate::services::turn_host::{for_turn, recheck_cold_dispatch};
+
+    let pending = provider == ProviderKind::Codex;
+    let mut rig = Rig::open(old, provider, channel, parent).await;
+    let _writer = rig.ready_writer();
+    rig.answers();
+    if pending {
+        rig.stop_before_the_prompt(old);
+    } else {
+        rig.turn().unwrap();
+    }
+    rig.prompt = "다시 보낸 글";
+    let next = FakeCore::start(HostKind::HerdrCore);
+    next.world().pid = Some(std::process::id());
+    rig.answers_on(&next);
+    let mut cores = vec![&next];
+    if parent.is_some() {
+        cores.push(rig.core(HostKind::Rex));
+    }
+    let registered = parent.unwrap_or(channel).to_string();
+    let config = boot_config((NODE, &registered, &rig.provider), next.kind(), &cores);
+    let _changed = force_config_for_test(&config);
+    let shared = shared_for(&rig);
+    let reconnect = || {
+        tokio::task::block_in_place(|| {
+            reconnect_restarted_sessions_with_shared(&shared, &rig.provider)
+        })
+    };
+    reconnect();
+    assert!(rig.turn().is_err());
+    assert!(next.world().sessions.is_empty());
+    let prior = rig.core(old);
+    assert!(prior.world().sessions[0].live);
+    prior.world().sessions[0].end(Some(0));
+    prior.world().down = true;
+    reconnect();
+    assert!(rig.turn().is_err());
+    prior.world().down = false;
+    reconnect();
+    assert_eq!(rig.record().state, HostedState::Retired);
+    let pool = Some(&rig.pool);
+    let key = rig.session_key();
+    let host = for_turn(pool, &rig.provider, channel, Some(&key)).await;
+    let current = recheck_cold_dispatch(&host, pool, &rig.provider, channel, Some(&key)).await;
+    assert_eq!(rig.turn(), Ok(()), "{host:?}");
+    assert!(current, "{host:?}");
+    assert_eq!(prior.world().sessions[0].typed.len(), usize::from(!pending));
+    assert_eq!(next.world().sessions[0].typed, [rig.prompt]);
+}
+
 fn fresh_launch(rig: &Rig, old: &str, forced: bool) {
     if forced {
         rig.turn_selecting(old).unwrap();

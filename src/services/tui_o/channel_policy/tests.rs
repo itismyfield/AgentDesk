@@ -1,6 +1,7 @@
 #![cfg(unix)]
 
 use super::*;
+use crate::services::tui_o::cutover::with_boot_channels;
 
 #[test]
 fn boot_membership_survives_reload_until_restart() {
@@ -83,7 +84,7 @@ fn a_deferred_adoption_survives_legacy_bodies_and_placements_until_its_host_rele
     use crate::services::tui_o::cutover::{self, test_override};
     use RuntimeHandoffKind::ClaudeTui;
     let _candidates = test_override::force_candidates(&[(41, ClaudeTui)]);
-    let candidate = test_override::with_channels(|boot| boot.unwrap().candidate(41).cloned());
+    let candidate = with_boot_channels(|boot| boot.unwrap().candidate(41).cloned());
     let candidate = candidate.unwrap();
     assert!(candidate.defer(41));
     assert!(candidate.defer(41), "a deferred adoption stays deferred");
@@ -99,7 +100,7 @@ fn a_deferred_adoption_survives_legacy_bodies_and_placements_until_its_host_rele
     assert_eq!(candidate.peek(), Adoption::Deferred);
 
     let _candidates = test_override::force_candidates(&[(41, ClaudeTui)]);
-    let candidate = test_override::with_channels(|boot| boot.unwrap().candidate(41).cloned());
+    let candidate = with_boot_channels(|boot| boot.unwrap().candidate(41).cloned());
     let candidate = candidate.unwrap();
     assert!(candidate.defer(41));
     candidate.release(41);
@@ -116,8 +117,7 @@ fn a_placement_releases_a_pending_adoption_and_keeps_a_deferred_one() {
     use crate::services::tui_o::cutover::test_override;
     use RuntimeHandoffKind::ClaudeTui;
     let _candidates = test_override::force_candidates(&[(41, ClaudeTui), (42, ClaudeTui)]);
-    let candidate =
-        |channel| test_override::with_channels(|boot| boot?.candidate(channel).cloned()).unwrap();
+    let candidate = |channel| with_boot_channels(|boot| boot?.candidate(channel).cloned()).unwrap();
     let (pending, deferred) = (candidate(41), candidate(42));
     assert!(deferred.defer(42));
     for _ in 0..3 {

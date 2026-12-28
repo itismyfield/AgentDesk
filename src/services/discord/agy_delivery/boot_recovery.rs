@@ -81,16 +81,14 @@ fn relay_source(record: &HostedExecution) -> Option<(u64, uuid::Uuid, PathBuf)> 
     ))
 }
 
-fn recover(record: &HostedExecution) -> Option<crate::services::session_host::HostRecovery> {
-    use crate::services::session_host::{HostRecovery, registry};
-    if record.state == HostedState::Retired {
-        return Some(HostRecovery::Gone);
-    }
-    let reader = registry::reader_of(record)?;
-    Some(crate::services::session_host::recover(
-        record,
-        reader.as_ref(),
-    ))
+fn moved(snapshot: &BootChannels, channel: u64, record: &HostedExecution) -> bool {
+    use crate::services::session_host::{
+        thread_host::recorded_channel_endpoint, thread_launch::placed_elsewhere,
+    };
+    snapshot.relay_target(channel).is_some_and(|target| {
+        let endpoint = recorded_channel_endpoint(channel, target.logical_channel());
+        placed_elsewhere(record, endpoint.as_ref())
+    })
 }
 
 fn fence(
@@ -188,6 +186,8 @@ where
     M: Future<Output = Result<bool, String>> + Send,
 {
     use super::{finish_recorded, recover_custody, recovery::sealed_plans};
+    use crate::services::agy_acp::relay::output::pending_timer;
+    use crate::services::session_host::{HostRecovery, recover, registry};
     use crate::services::tui_o::store::agy_delivery::journal_channels;
 
     let RecoveryScope {
@@ -242,6 +242,8 @@ where
         if !streams && !selected_destination(&snapshot, channel).await {
             continue;
         }
+        let moved = moved(&snapshot, channel, &record);
+        let reader = registry::reader_of(&record);
         let scope_root = root.to_owned();
         let candidate = tokio::task::spawn_blocking(move || {
             let within = dir
@@ -257,18 +259,15 @@ where
                 return None;
             }
             let timer = if !streams && super::idle_clear(&scope_root, channel, nonce) {
-                Some(
-                    crate::services::agy_acp::relay::output::pending_timer(
-                        &scope_root,
-                        &dir,
-                        &header,
-                    )
-                    .ok()??,
-                )
+                let timer = pending_timer(&scope_root, &dir, &header).ok()?;
+                if timer.is_none() && !moved {
+                    return None;
+                }
+                timer
             } else {
                 None
             };
-            let host = recover(&record);
+            let host = reader.map(|reader| recover(&record, reader.as_ref()));
             Some((dir, header, host, record, timer))
         })
         .await
@@ -277,14 +276,17 @@ where
         let Some((dir, header, host, record, timer)) = candidate else {
             continue;
         };
-        let transition = if timer.is_some() {
+        let retiring = moved
+            && timer.is_none()
+            && matches!(host, Some(HostRecovery::Gone))
+            && super::producer::can_reattach(root, channel, nonce, false, &record);
+        let transition = if timer.is_some() || retiring {
             let Ok(Some(hold)) = permit(channel) else {
                 continue;
             };
             if !matches!(mailbox_active(channel).await, Ok(false))
                 || !super::unfinished(root, channel).is_ok_and(|v| v.is_empty())
-                || crate::services::agy_acp::relay::output::pending_timer(root, &dir, &header)
-                    != Ok(timer)
+                || !streams && pending_timer(root, &dir, &header) != Ok(timer)
             {
                 continue;
             }
@@ -306,6 +308,15 @@ where
                 continue;
             }
             _ => continue,
+        }
+        if retiring && let Some(host) = transition {
+            let resolved = super::producer::recover_execution(pool, record, (&gate, epoch), host);
+            checked(
+                resolved.await,
+                Some(channel),
+                "moved recorded execution is still held",
+            );
+            continue;
         }
         if let Some(timer) = timer
             && super::LiveReplay::reserve_recorded(
@@ -483,12 +494,15 @@ async fn take_over_pending<M>(
         {
             continue;
         }
-        let pending = record.clone();
-        let live = tokio::task::spawn_blocking(move || {
-            crate::services::hosted_launch::relay_inactive(&pending).is_ok_and(|ended| !ended)
-        });
-        if !live.await.unwrap_or(false) {
-            continue;
+        let displaced = moved(snapshot, channel, &record);
+        if !displaced {
+            let pending = record.clone();
+            let live = tokio::task::spawn_blocking(move || {
+                crate::services::hosted_launch::relay_inactive(&pending).is_ok_and(|ended| !ended)
+            });
+            if !live.await.unwrap_or(false) {
+                continue;
+            }
         }
         let Some((gate, epoch)) = fence(snapshot, scope.provider, channel) else {
             continue;
@@ -496,10 +510,12 @@ async fn take_over_pending<M>(
         let Ok(Some(host)) = permit(channel) else {
             continue;
         };
-        if !matches!(mailbox_active(channel).await, Ok(false)) {
+        if !matches!(mailbox_active(channel).await, Ok(false))
+            || displaced && !super::unfinished(scope.root, channel).is_ok_and(|v| v.is_empty())
+        {
             continue;
         }
-        let resolved = super::producer::resolve_pending(scope.pool, record, (&gate, epoch), host);
+        let resolved = super::producer::recover_execution(scope.pool, record, (&gate, epoch), host);
         checked(
             resolved.await,
             Some(channel),
@@ -786,7 +802,8 @@ where
         let Some(host) = permit(channel)? else {
             return Ok(());
         };
-        let resolved = super::producer::resolve_pending(scope.pool, *record, (&gate, epoch), host);
+        let resolved =
+            super::producer::recover_execution(scope.pool, *record, (&gate, epoch), host);
         if resolved.await? != HostedState::Retired {
             return Ok(());
         }

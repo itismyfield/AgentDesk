@@ -1,6 +1,7 @@
 use super::*;
 
 use super::discord_units_tests::MockManualOutboundClient;
+use super::resolved::origin_tests::send_resolved_manual_message;
 
 #[test]
 fn synthetic_routine_pair_is_complete_and_message_id_deterministic() {
