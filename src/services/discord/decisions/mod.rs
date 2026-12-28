@@ -7,6 +7,7 @@ pub(crate) mod publication;
 mod recommendation;
 pub(crate) mod requester;
 pub(crate) mod runtime;
+mod work_result;
 pub(crate) mod worker;
 
 use serde::Deserialize;

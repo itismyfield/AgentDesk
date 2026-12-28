@@ -1,0 +1,11 @@
+[
+  "column:remote_agent_requests.work_owner",
+  "column:remote_agent_requests.work_decision",
+  "column:remote_agent_requests.work_provider",
+  "column:remote_agent_requests.work_link",
+  "column:remote_agent_requests.work_reads",
+  "column:remote_agent_requests.collected_at",
+  "validated_constraint:remote_agent_requests:remote_agent_origin_check",
+  "validated_constraint:remote_agent_requests:remote_agent_outbox_check",
+  "index:remote_agent_open_work"
+]
