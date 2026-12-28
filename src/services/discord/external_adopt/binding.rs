@@ -49,19 +49,17 @@ impl Window {
     }
 
     async fn mark(mut self, db: impl sqlx::PgExecutor<'_>, id: u64) -> Result<(), String> {
+        use crate::db::postgres::shared_config::put_kv_meta;
+        use crate::services::codex_tui::session::checkpoint;
         let end = match self.path.metadata() {
             Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
-            result => result.map_err(problem)?.len(),
+            Ok(meta) => checkpoint::at(&self.path, meta.len()).map_err(problem)?,
+            Err(e) => return Err(problem(e)),
         };
         self.edges.push(end);
         let value = serde_json::to_string(&self).map_err(problem)?;
-        crate::db::postgres::shared_config::put_kv_meta(
-            db,
-            &plan::agy_window_key(&id.to_string()),
-            &value,
-        )
-        .await
-        .map_err(problem)
+        let key = plan::agy_window_key(&id.to_string());
+        put_kv_meta(db, &key, &value).await.map_err(problem)
     }
 
     fn direct(&self, sent: &std::collections::HashSet<u64>) -> io::Result<bool> {
@@ -372,7 +370,7 @@ async fn finish(
     pool: &PgPool,
     provider: &ProviderKind,
     id: u64,
-    notice: &str,
+    mut notice: &str,
     record: &HostedRecord,
 ) -> Result<(), String> {
     use crate::services::cluster::intake_router_hook::owner_record::OwnerIdentity;
@@ -384,7 +382,23 @@ async fn finish(
             if !agy && answering(provider, id, &r.owner.logical_key).await? {
                 return Err("the window is still answering".into());
             }
-            close_input(r).await.map_err(|e| e.detail)?
+            let fence = close_input(r).await.map_err(|e| e.detail)?;
+            if agy && r.is_recorded() {
+                use crate::services::agy_acp::{IdleRelay, end_relay, leave_quiet};
+                use io::ErrorKind::{ConnectionRefused, NotFound};
+                match leave_quiet(r).await {
+                    Ok(true) => {}
+                    Err(e) if matches!(e.kind(), NotFound | ConnectionRefused) => {}
+                    Ok(false) => return Err("agy relay is still busy".into()),
+                    Err(e) => return Err(problem(e)),
+                }
+                let ended = tokio::time::timeout(LOCK_WAIT, end_relay(r, true)).await;
+                if ended.map_err(problem)?.map_err(problem)? != IdleRelay::Sealed {
+                    return Err("awaiting agy relay seal".into());
+                }
+                notice = "이 스레드와의 연결을 해제했습니다. 같은 대화를 다시 연결하려면 `agy --conversation <번호>`로 열고 `agentdesk bind`를 실행하세요.";
+            }
+            fence
         }
         HostedRecord::Unknown(_) => return Err("execution unreadable".into()),
         _ => ClosingInput(None),
