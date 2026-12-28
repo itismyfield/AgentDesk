@@ -543,7 +543,16 @@ if tool == "get_window_state":
         assert args["full_output"] and args["tree_format"] == "elements" and "query" not in args
         assert "--screenshot-out-file" not in sys.argv
         tree = Path(__file__).with_name("tree.json")
-        print(tree.read_text() if tree.exists() else '{"truncated":false,"elements":[{"role":"AXButton","element_index":0}]}')
+        result = json.loads(tree.read_text()) if tree.exists() else {"truncated":False,"elements":[{"role":"AXButton","element_index":0,"depth":0}]}
+        rows = result.get("structuredContent", result)["elements"]
+        rows[:] = [row for row in rows if (row.get("depth") or 0) <= args.get("max_depth", 25)]
+        if rows and rows[0]["role"] == "AXWindow":
+            if tree.with_suffix(".sharing").exists():
+                rows.append(dict(role="AXMenuButton", depth=1, parent_index=0, element_index=len(rows)))
+            else:
+                for sub in ("AXCloseButton", "AXMinimizeButton", "AXFullScreenButton"):
+                    rows.append(dict(role="AXButton", subrole=sub, depth=1, parent_index=0, element_index=len(rows)))
+        print(json.dumps(result))
         sys.exit(0)
     assert args["max_image_dimension"] == 0 and args["include_accessibility_tree"] is False
     Path(sys.argv[sys.argv.index("--screenshot-out-file") + 1]).write_bytes(b"discard")
@@ -869,16 +878,32 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         .await;
         let tree = |elements: Value| json!({"structuredContent":{"elements_complete":false,"truncated":false,"elements":elements}});
         let mut rows = (0..31)
-            .map(|index| json!({"role":"AXButton","element_index":index}))
+            .map(|index| json!({"role":"AXButton","element_index":index,"depth":1}))
             .collect::<Vec<_>>();
         let toolbar = tree(json!(rows));
         rows.extend([
-            json!({"role":"AXWebArea","element_index":31}),
-            json!({"role":"AXGroup","element_index":32,"parent_index":31}),
-            json!({"role":"AXTextField","element_index":33,"parent_index":32,
+            json!({"role":"AXWebArea","element_index":31,"depth":1}),
+            json!({"role":"AXGroup","element_index":32,"parent_index":31,"depth":2}),
+            json!({"role":"AXTextField","element_index":33,"parent_index":32,"depth":3,
                 "label":"private label","value":"private value"}),
         ]);
         let page = tree(json!(rows));
+        let mut first = page.clone();
+        first["structuredContent"]["elements"][0] =
+            json!({"role":"AXWindow","element_index":0,"depth":0});
+        let deep = |depth: usize, role: &str| {
+            let mut list = rows[..32].to_vec();
+            for d in 2..=depth {
+                let node = if d == depth { role } else { "AXList" };
+                list.push(json!({"role":node,"depth":d,"element_index":d+30,"parent_index":d+29}));
+            }
+            tree(json!(list))
+        };
+        let text = deep(32, "AXStaticText");
+        let secret = deep(32, "AXSecureTextField");
+        let limit = deep(101, "AXSecureTextField");
+        let mut unknown = page.clone();
+        unknown["structuredContent"]["elements"][32]["depth"] = Value::Null;
         let mut secure = page.clone();
         secure["structuredContent"]["elements"][33]["subrole"] = json!("AXSecureTextField");
         let mut password = page.clone();
@@ -892,6 +917,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         denied["isError"] = json!(true);
         #[derive(Debug, PartialEq)]
         enum Window {
+            FirstShare,
             Browser,
             Native,
             Hidden,
@@ -899,7 +925,13 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             Repaint,
         }
         use Window::*;
+        let mut mismatches = Vec::new();
         for (case, (kind, before, after, attach)) in [
+            (FirstShare, &first, &first, true),
+            (Browser, &text, &text, true),
+            (Browser, &secret, &secret, false),
+            (Browser, &limit, &limit, false),
+            (Browser, &page, &unknown, false),
             (Browser, &page, &page, true),
             (Native, &toolbar, &toolbar, true),
             (Hidden, &page, &page, false),
@@ -956,7 +988,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             };
             let mut request = json!({"agent_id":"handoff-agent","provider":"claude","pid":41,"window_id":93,
                 "task":"버튼을 눌러 주세요","no_thumbnail":hide,"resume_prompt":"private instructions"});
-            if attach {
+            if attach && kind != FirstShare {
                 assert_eq!(post(request.clone()).await.status(), StatusCode::CREATED);
                 assert!(bot.every_write().is_empty());
             }
@@ -982,14 +1014,17 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             assert!(card.contains("버튼을 눌러 주세요") && card.contains("ExampleApp"));
             assert!(card.contains("KST") && !card.contains("private instructions"));
             assert!(!card.contains("private label") && !card.contains("private value"));
-            assert_eq!(card.contains("window.jpg"), attach, "case {case} {kind:?}");
-            assert_eq!(card.contains("filename="), attach);
+            let actual = (card.contains("window.jpg"), card.contains("filename="));
+            if actual != (attach, attach) {
+                mismatches.push(format!("{case} {kind:?} expected {attach}, got {actual:?}"));
+            }
             drop(app);
             let _next = serve();
             wait_for_closed_card(&bot, "다시 시작").await;
         }
         pool.close().await;
         db.drop().await;
+        assert!(mismatches.is_empty(), "{mismatches:?}");
     }
 
     #[tokio::test]
