@@ -468,6 +468,25 @@ mod movement_tests {
             let thread = crate::domain::channel::ChannelInfo::thread_for_test(child, parent);
             assert!(boot.record_agy_thread(&thread));
             let _boot = force_boot(boot);
+            if here == B {
+                use crate::services::agy_acp::relay::steering_tests::enable;
+                use crate::services::discord::runtime_bootstrap::owner_execution;
+                let enabled = enable();
+                owner_execution::prepare(&provider, Some(&pool)).await;
+                drop(enabled);
+                for channel in [parent, child] {
+                    let installed = boot_snapshot().unwrap().execution(channel);
+                    let read = execution::read_observation(&pool, provider.as_str(), channel, B);
+                    let expected = read.await.ok().flatten().unwrap();
+                    let permit = installed
+                        .expect("assigned agy channel must have an execution view")
+                        .permit
+                        .unwrap();
+                    assert_eq!(permit.executor, B);
+                    assert_eq!(permit.generation, expected.generation);
+                    assert!(permit.gate().current().epoch().is_some());
+                }
+            }
             let mut cleared = false;
             if here == NODE {
                 drop(core.take_over_stored(&pool, &mut bound(), &[]).await);
