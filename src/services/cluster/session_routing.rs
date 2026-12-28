@@ -35,7 +35,6 @@ pub(crate) fn cluster_capabilities_with_worker_api(config: &ClusterConfig) -> Va
         metadata.insert("cancel_forwarding_v1".to_string(), Value::Bool(true));
         #[cfg(unix)]
         metadata.insert("recorded_acp_cancel_v1".to_string(), Value::Bool(true));
-        metadata.insert("session_output_v1".to_string(), Value::Bool(true));
         metadata.insert("node_probe_v1".to_string(), Value::Bool(true));
         capabilities.insert("agentdesk_api".to_string(), Value::Object(metadata));
     }
