@@ -56,10 +56,12 @@ impl Capture {
         let mut frames = self.frames.subscribe();
         let frame = frames.borrow_and_update().clone().map_err(|_| "frame")?;
         let bytes = backend.thumbnail(frame).ok_or("encoding")?;
-        if after.await? != count || !matches!(frames.has_changed(), Ok(false)) {
-            return Err("changed");
+        match (after.await? != count, frames.has_changed().unwrap_or(true)) {
+            (false, false) => Ok(bytes),
+            (true, false) => Err("elements_changed"),
+            (false, true) => Err("frame_changed"),
+            (true, true) => Err("elements_and_frame_changed"),
         }
-        Ok(bytes)
     }
 
     pub fn stop(&mut self, reason: HandoffError) {

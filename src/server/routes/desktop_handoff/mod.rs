@@ -315,34 +315,25 @@ async fn create(
     let url = format!("{}/handoff/{id}", base.as_str().trim_end_matches('/'));
     let (app, browser) = sessions.backend.window_info(pid).await?;
     let created = tokio::spawn(async move {
-        let driver = format!("handoff-{hash}");
-        let tree = json!({
-            "session": driver, "pid": pid, "window_id": window_id,
-            "include_screenshot": false, "full_output": true, "tree_format": "elements",
-        });
-        let inspect = || driver::inspect(&sessions.driver_bin, &tree, browser);
-        let show = request.as_ref().is_some_and(|r| !r.no_thumbnail);
-        let before = if show { inspect().await } else { Err("hidden") };
-        let capture = match sessions.backend.check_window(pid, window_id).await {
-            Ok(capture) => capture,
-            Err(error) => {
-                if show {
-                    driver::close(&sessions.driver_bin, &driver).await;
-                }
-                return Err(error);
-            }
-        };
         let mut session = Session {
             card: None,
-            driver,
+            driver: format!("handoff-{hash}"),
             pid,
             window_id,
             viewer: None,
-            capture,
+            capture: sessions.backend.check_window(pid, window_id).await?,
             active_stream: None,
             resume: Some(resume),
         };
         let activate = async {
+            let tree = json!({
+                "session": session.driver, "pid": pid, "window_id": window_id,
+                "include_screenshot": false, "full_output": true,
+                "tree_format": "elements", "max_depth": driver::INSPECTION_DEPTH,
+            });
+            let inspect = || driver::inspect(&sessions.driver_bin, &tree, browser);
+            let show = request.as_ref().is_some_and(|r| !r.no_thumbnail);
+            let before = if show { inspect().await } else { Err("hidden") };
             drop(permit_creation(&state, &sessions).await?);
             let mut preview = session
                 .capture
