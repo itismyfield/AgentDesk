@@ -1,34 +1,28 @@
+use super::dispatched::record_joined;
 use super::{BusyOffer, Data, LiveText, body, offerable, readiness};
 use crate::services::agy_acp::recorded_steering;
+use crate::services::discord::queue_io::input_owner::restart_gate::inflight;
 use crate::services::session_host::surface_policy::uses_relay;
 
 pub(super) async fn offer(data: &Data, live: &LiveText<'_>) -> Option<BusyOffer> {
     use recorded_steering::SteeringOffer::{Held, Joined, Queue};
     let shared = &data.shared;
-    if !uses_relay(&data.provider, live.channel_id.get())
-        || !offerable(live, shared)
-        || readiness(live).is_some()
+    let (channel, message) = (live.channel_id.get(), live.message_id.get());
+    if !uses_relay(&data.provider, channel) || !offerable(live, shared) || readiness(live).is_some()
     {
         return None;
     }
-    let result = offer_body(
-        shared,
-        live.channel_id.get(),
-        live.message_id.get(),
-        live.text,
-        async {
-            let uploads = super::super::super::input_payload::prepare_busy_uploads(
-                live.channel_id,
-                live.uploads,
-                shared.pg_pool.as_ref(),
-            )
-            .await
-            .ok()?;
-            offerable(live, shared).then(|| body(live, &uploads))
-        },
-    )
-    .await?;
-    match result {
+    let content = async {
+        let uploads = super::super::super::input_payload::prepare_busy_uploads(
+            live.channel_id,
+            live.uploads,
+            shared.pg_pool.as_ref(),
+        )
+        .await
+        .ok()?;
+        offerable(live, shared).then(|| body(live, &uploads))
+    };
+    match offer_body(shared, channel, message, live.text, content).await? {
         Queue => None,
         Joined => Some(BusyOffer::Joined),
         Held => Some(BusyOffer::Held),
@@ -45,20 +39,18 @@ pub(in crate::services::discord::router) fn steerable(
 
 pub(in crate::services::discord) async fn offer_seat(
     shared: &super::SharedData,
-    seat: &recorded_steering::Active,
+    (channel, seat): (u64, &recorded_steering::Active),
     pool: &sqlx::PgPool,
     message: u64,
     input: String,
 ) -> recorded_steering::SteeringOffer {
-    seat.offer(
-        pool,
-        &shared.token_hash,
-        message,
-        input,
-        |action| shared.restart.input_grants.unless_stopped(action).is_some(),
-        super::dispatched::record_joined,
-    )
-    .await
+    let token = &shared.token_hash;
+    let admit = |action: &mut dyn FnMut()| {
+        !inflight(shared.provider.as_str(), token, channel)
+            && shared.restart.input_grants.unless_stopped(action).is_some()
+    };
+    seat.offer(pool, token, message, input, admit, record_joined)
+        .await
 }
 
 pub(in crate::services::discord::router) async fn offer_body(
@@ -79,9 +71,8 @@ pub(in crate::services::discord::router) async fn offer_body(
         return Some(Held);
     };
     if let Some(seat) = recorded_steering::active(channel) {
-        return Some(offer_seat(shared, &seat, pool, message, content.await?).await);
+        return Some(offer_seat(shared, (channel, &seat), pool, message, content.await?).await);
     }
-    let record = super::dispatched::record_joined;
     let provider = shared.provider.clone();
-    Some(recorded_steering::prior_offer(pool, channel, message, provider, record).await)
+    Some(recorded_steering::prior_offer(pool, channel, message, provider, record_joined).await)
 }
