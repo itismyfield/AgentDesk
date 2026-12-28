@@ -10,7 +10,7 @@ const fresh = 'created > voice_now() - 2592000'
 
 export function prune(db: DatabaseSync) {
   db.exec(`DELETE FROM voice_requests WHERE NOT (${fresh});
-    DELETE FROM voice_log WHERE NOT (${fresh}); DELETE FROM voice_timing WHERE NOT (${fresh})`)
+    DELETE FROM voice_log WHERE NOT (${fresh}); DELETE FROM voice_answers WHERE NOT (${fresh})`)
   db.prepare('DELETE FROM identifies WHERE at<=?').run(Date.now() - 86_400_000)
 }
 
@@ -38,8 +38,9 @@ export function openVoiceDb(dir: string, exclusive = false) {
       CREATE TABLE IF NOT EXISTS voice_requests(
         ref TEXT PRIMARY KEY, owner TEXT, channel TEXT, agent TEXT, content TEXT, decision TEXT UNIQUE,
         state TEXT, message TEXT, created INTEGER DEFAULT (voice_now())) STRICT;
-      CREATE TABLE IF NOT EXISTS voice_timing(
-        ref TEXT PRIMARY KEY, first_text_ms REAL, first_clip_ms REAL, requests INTEGER, rejected INTEGER, created INTEGER DEFAULT (voice_now())) STRICT;
+      DROP TABLE IF EXISTS voice_timing;
+      CREATE TABLE IF NOT EXISTS voice_answers(
+        ref TEXT PRIMARY KEY, first_text_ms REAL, first_clip_ms REAL, requests INTEGER, rejected INTEGER, audio TEXT, created INTEGER DEFAULT (voice_now())) STRICT;
       CREATE TABLE IF NOT EXISTS voice_clips(text TEXT PRIMARY KEY, settings TEXT, pcm BLOB) STRICT;
       CREATE VIEW IF NOT EXISTS recent_voice_log AS SELECT * FROM voice_log WHERE ${fresh};
       CREATE VIEW IF NOT EXISTS recent_voice_requests AS SELECT * FROM voice_requests WHERE ${fresh}`)

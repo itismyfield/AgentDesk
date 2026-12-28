@@ -1,10 +1,11 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempDisposableSync } from 'node:fs'
+import { chmodSync, mkdtempDisposableSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
 import { randomUUID } from 'node:crypto'
+import { DatabaseSync } from 'node:sqlite'
 import { openVoiceDb, prune, VoiceBudget } from '../src/budget.ts'
 import { connectVoice } from '../src/connect.ts'
 import { modelConfig, ttsFrameBytes } from '../src/model_config.ts'
@@ -16,16 +17,17 @@ const owner = snow(1), channel = snow(2), parent = snow(3), message = snow(4)
 const turn = (id: string) => `discord:${channel}:${id}`
 const origin = (id: string) => `dlg:${turn(id)}#delivered`
 
-async function room(t: TestContext) {
+async function room(t: TestContext, prepare?: (file: string) => void) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.UTC(2026, 11, 10) })
   const dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
   t.after(() => dir.remove())
+  prepare?.(join(dir.path, 'voice.sqlite'))
   const posts: { bot: string; content: string; channel_id: string }[] = [], spoken: string[] = []
   const cancels: unknown[] = [], closed: string[] = [], classified: string[] = [], played: string[] = []
   const state = {
     allowed: true, answer: 'research', confidence: 1, text: '', asr: 1 as number | null, ended: true, active: '', background: false,
     decision: {} as Record<string, unknown>, failedSend: '', pending: false, approvals: 0,
-    reply: '테스트 대답.', voice: 'Kore', chatTtsFailure: false, answerStatus: 0, ttsStatus: 0, rejectTtsFor: '', rejection: Promise.resolve(), decisionFailure: false, changeDuringClassification: '', results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
+    reply: '테스트 대답.', voice: 'Kore', chatTtsFailure: false, answerStatus: 0, ttsStatus: 0, rejectTtsFor: '', rejection: Promise.resolve(), posting: Promise.resolve(), asked: [] as string[], decisionFailure: false, changeDuringClassification: '', results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
   }
   let key = '', playing = 0
   async function api(path: string, init: RequestInit) {
@@ -39,6 +41,7 @@ async function room(t: TestContext) {
     }
     if (path === '/api/discord/send') {
       posts.push(body)
+      await state.posting
       if (state.failedSend === body.bot) throw new Error()
       return Response.json({ ok: true, ...body, message_id: message })
     }
@@ -84,7 +87,7 @@ async function room(t: TestContext) {
       async *interaction(path, body, signal) {
         const failure = body.response_format.type === 'text' ? state.answerStatus : state.ttsStatus
         if (failure) return yield* voiceTransport(async () => new Response(null, { status: failure })).interaction(path, body, signal)
-        if (body.response_format.type === 'text') yield { type: 'text', text: state.reply }
+        if (body.response_format.type === 'text') { state.asked.push(JSON.parse(body.input).request); yield { type: 'text', text: state.reply } }
         else {
           spoken.push(body.input)
           if (body.input === state.rejectTtsFor) {
@@ -116,12 +119,13 @@ async function room(t: TestContext) {
   return {
     db, state, posts, cancels, closed, classified, spoken, played, commands: () => posts.filter(x => x.bot === 'command'),
     async say(text: string, userId = owner, interrupt = false) {
-      while (playing && !interrupt) { await this.progress(playing); await this.finishClip() }
+      if (!interrupt) await this.drain()
       state.text = text
       await session.receive({ type: 'frame', userId, generation: 1, pcm16: Buffer.alloc(640, 12) })
       t.mock.timers.tick(1000)
       await setImmediate()
     },
+    async drain() { while (playing) { await this.progress(playing); await this.finishClip() } },
     async poll() { await session.poll(); await setImmediate() },
     async arrival() {
       await session.receive({ type: 'participant', generation: 1, userId: snow(10), present: true })
@@ -453,14 +457,17 @@ test('voice_rejected_synthesis_leaves_the_whole_answer_in_the_room_once_and_is_n
     const f = await room(child)
     Object.assign(f.state, { answer: 'chat', reply }, setup)
     const before = f.spoken.length
-    await f.say('새 질문')
+    await f.drain()
     f.played.length = 0
+    await f.say('새 질문')
     f.state.active = ''
     for (let i = 0; i < 2; i++) { child.mock.timers.tick(1000); await setImmediate() }
+    await f.drain()
     assert.deepEqual(f.spoken.slice(before), requested)
+    assert.deepEqual(f.played, heard)
     assert.deepEqual(f.posts, posted.map(content => ({ bot: 'notify', channel_id: channel, content })))
     if (setup.rejectTtsFor !== running)
-      assert.deepEqual(f.db.prepare('SELECT requests, rejected FROM voice_timing').all().map(row => ({ ...row })), [{ requests: requested.length, rejected: 1 }])
+      assert.deepEqual(f.db.prepare('SELECT requests, rejected, audio FROM voice_answers').all().map(row => ({ ...row })), [{ requests: requested.length, rejected: 1, audio: 'rate-limit' }])
     assert.equal(f.db.prepare('SELECT sum(micros) AS cost FROM voice_usage WHERE limited=1').get()!.cost, 0)
   })
 })
@@ -474,6 +481,38 @@ test('voice_rejected_result_that_is_already_in_the_room_is_not_posted_again', as
   for (let i = 0; i < 2; i++) { await f.poll(); t.mock.timers.tick(1000); await setImmediate() }
   assert.equal(f.spoken.filter(x => x === '조회 완료.').length, 1)
   assert.equal(f.posts.length, before)
+})
+
+test('voice_rejected_progress_notice_is_not_posted', async t => {
+  const f = await room(t)
+  Object.assign(f.state, { active: message, rejectTtsFor: '지금 작업이 돌고 있어.' })
+  await f.drain()
+  for (let i = 0; i < 2; i++) { t.mock.timers.tick(31_000); await f.poll() }
+  assert.equal(f.spoken.filter(x => x === f.state.rejectTtsFor).length, 2)
+  assert.deepEqual(f.posts, [])
+})
+
+test('voice_question_during_the_note_does_not_ask_the_written_answer_again', async t => {
+  const f = await room(t), posting = Promise.withResolvers<void>()
+  Object.assign(f.state, { answer: 'chat', rejectTtsFor: f.state.reply, posting: posting.promise })
+  await f.say('첫 질문')
+  f.state.reply = '둘째 답.'
+  await f.say('둘째 질문')
+  posting.resolve()
+  await setImmediate()
+  assert.deepEqual(f.state.asked, ['첫 질문', '둘째 질문'])
+  assert.deepEqual(f.posts.map(x => x.content), ['테스트 대답.'])
+})
+
+test('voice_state_written_by_the_previous_version_still_opens_a_call', async t => {
+  const f = await room(t, file => {
+    using old = new DatabaseSync(file)
+    old.exec('CREATE TABLE voice_timing(ref TEXT PRIMARY KEY, first_text_ms REAL, first_clip_ms REAL, created INTEGER) STRICT')
+    chmodSync(file, 0o600)
+  })
+  f.state.answer = 'chat'
+  await f.say('안녕')
+  assert.equal(f.db.prepare('SELECT requests FROM voice_answers').get()?.requests, 1)
 })
 
 test('voice_answer_is_read_in_one_piece_when_short_or_when_one_synthesis_is_left_this_minute', async t => {
