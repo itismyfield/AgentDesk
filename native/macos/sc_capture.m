@@ -1,3 +1,5 @@
+#import <AppKit/AppKit.h>
+#import <ApplicationServices/ApplicationServices.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <CoreImage/CoreImage.h>
 #import <ImageIO/ImageIO.h>
@@ -136,5 +138,82 @@ void adk_capture_stop(void *handle) {
             ADKCapture *capture = (__bridge_transfer ADKCapture *)handle;
             [capture stop];
         }
+    }
+}
+
+extern AXError _AXUIElementGetWindow(AXUIElementRef, CGWindowID *) __attribute__((weak_import));
+
+static id attribute(AXUIElementRef element, CFStringRef key, AXError *error) {
+    CFTypeRef value = NULL;
+    *error = AXUIElementCopyAttributeValue(element, key, &value);
+    return CFBridgingRelease(value);
+}
+
+static int passwordField(AXUIElementRef element, double deadline, int depth) {
+    if (depth > 64 || NSProcessInfo.processInfo.systemUptime >= deadline) return -1;
+    AXError error;
+    NSString *role = attribute(element, kAXRoleAttribute, &error);
+    if (error || ![role isKindOfClass:NSString.class] || !role.length || [role isEqual:@"AXUnknown"]) return -1;
+    if ([role isEqual:@"AXSecureTextField"]) return 1;
+    NSString *sub = attribute(element, kAXSubroleAttribute, &error);
+    if ([sub isEqual:@"AXSecureTextField"]) return 1;
+    if (error && error != kAXErrorAttributeUnsupported && error != kAXErrorNoValue) return -1;
+    if ([role isEqual:@"AXTextField"] && ![sub isKindOfClass:NSString.class]) return -1;
+    BOOL container = !depth || [role isEqual:@"AXWebArea"] || [role isEqual:@"AXGroup"] ||
+        [role isEqual:@"AXScrollArea"] || [role isEqual:@"AXSheet"] || [role isEqual:@"AXDialog"];
+    NSArray *children = attribute(element, kAXChildrenAttribute, &error);
+    if (error == kAXErrorAttributeUnsupported && !container) return 0;
+    if (error || ![children isKindOfClass:NSArray.class] || (container && !children.count)) return -1;
+    for (id child in children) {
+        if (CFGetTypeID((__bridge CFTypeRef)child) != AXUIElementGetTypeID()) return -1;
+        int result = passwordField((__bridge AXUIElementRef)child, deadline, depth + 1);
+        if (result) return result;
+    }
+    return 0;
+}
+
+int adk_window_info(pid_t pid, CGWindowID wid, char *name, size_t cap) {
+    @autoreleasepool {
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        [app.localizedName getCString:name maxLength:cap encoding:NSUTF8StringEncoding];
+        if (!_AXUIElementGetWindow || !AXIsProcessTrusted()) return -1;
+        AXUIElementRef owner = AXUIElementCreateApplication(pid);
+        if (!owner) return -1;
+        AXUIElementSetMessagingTimeout(owner, 0.3);
+        AXError error;
+        NSArray *windows = attribute(owner, kAXWindowsAttribute, &error);
+        CFRelease(owner);
+        if (error || ![windows isKindOfClass:NSArray.class]) return -1;
+        for (id item in windows) {
+            if (CFGetTypeID((__bridge CFTypeRef)item) != AXUIElementGetTypeID()) return -1;
+            AXUIElementRef window = (__bridge AXUIElementRef)item;
+            CGWindowID candidate = 0;
+            if (_AXUIElementGetWindow(window, &candidate) == kAXErrorSuccess && candidate == wid)
+                return passwordField(window, NSProcessInfo.processInfo.systemUptime + 2, 0);
+        }
+        return -1;
+    }
+}
+
+size_t adk_thumbnail(const uint8_t *bytes, size_t len, uint8_t *dst, size_t cap) {
+    @autoreleasepool {
+        NSData *jpeg = [NSData dataWithBytesNoCopy:(void *)bytes length:len freeWhenDone:NO];
+        CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)jpeg, NULL);
+        if (!src) return 0;
+        NSDictionary *options = @{(__bridge NSString *)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
+                                  (__bridge NSString *)kCGImageSourceThumbnailMaxPixelSize: @360};
+        CGImageRef image = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)options);
+        CFRelease(src);
+        if (!image) return 0;
+        NSMutableData *data = [NSMutableData data];
+        CGImageDestinationRef dest = CGImageDestinationCreateWithData((__bridge CFMutableDataRef)data, CFSTR("public.jpeg"), 1, NULL);
+        if (dest) CGImageDestinationAddImage(dest, image, NULL);
+        CGImageRelease(image);
+        if (!dest) return 0;
+        bool ok = CGImageDestinationFinalize(dest);
+        CFRelease(dest);
+        if (!ok || data.length > cap) return 0;
+        memcpy(dst, data.bytes, data.length);
+        return data.length;
     }
 }

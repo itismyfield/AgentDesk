@@ -447,6 +447,40 @@ features:
       실행을 증명하지 않으므로 실제 campaign 진행 관측은 pending이다.
     input_sources:
     - human
+- feature_id: screen-handoff
+  title: 막힌 맥 창을 폰으로 넘겨받기
+  visible_contract: 사람만 할 수 있는 일에 명령을 호출하면 지정한 채널이나 스레드에 할 일과 폰 링크, 만료 시각을 올린다. 암호 칸이 없다고 확인해야 썸네일을 붙인다. 완료·만료·재시작 때 링크와 첨부를 거두고 완료했을 때만 작업을 이어 간다.
+  verification: 맥 시험 채널에서 창 선택과 새 터미널, 공개 제한 및 카드 종료를 확인한다. Codex와 agy의 등록 폴더 및 워크트리, 미등록 폴더, Claude의 기존 등록 폴더 동작을 대조한다.
+  owner: src/server/routes/desktop_handoff
+  chart: '해당 없음. 기존 세션의 열림과 닫힘을 따른다.'
+  needs_live: true
+  test_names:
+  - src/services/codex/startup_update_tests.rs::project_trust_requires_registered_roots_or_their_git_worktrees
+  - src/services/claude/tui_session_launch.rs::a_launch_trusts_only_registered_workspaces_and_keeps_other_settings
+  - src/services/agy_acp/request.rs::agy_launch_trust_is_session_only_and_never_applies_to_claude
+  - src/services/agy_acp/relay/launch.rs::reopened_relay_delivers_once_across_controller_restart
+  - src/cli/args.rs::screen_handoff_sends_only_the_selected_window_and_public_task
+  - src/server/routes/agent_input_tests.rs::desktop_handoff_card_visibility_and_restart_pg
+  - src/server/routes/agent_input_tests.rs::handoff_codex_local_completion_queues_exactly_one_input_pg
+  - src/server/routes/agent_input_tests.rs::desktop_handoff_link_drives_one_window_resumes_once_and_closes_pg
+  applicable:
+  - host: hc
+    provider: claude
+    surface: channel
+    state: idle
+    qualifiers: {turn_origin: managed, output_path: unspecified, input_source: human}
+    required_assertion_ids: [screen_handoff_observed]
+  - host: hc
+    provider: codex
+    surface: channel
+    state: idle
+    qualifiers: {turn_origin: managed, output_path: unspecified, input_source: human}
+    required_assertion_ids: [screen_handoff_observed]
+  pending_assertions:
+  - assertion_id: screen_handoff_observed
+    issue: '#12337'
+    reason: 실제 맥 창, 폰 조작과 Discord 첨부 제거는 배포 뒤 확인한다.
+    input_sources: [human]
 - feature_id: project-decisions
   title: 프로젝트 물음과 처리 결과
   visible_contract: 사람을 기다리는 물음 글을 project status로 찾고, 고른 글에 처리 결과를 적는다. 처음 점검할 때 이미 하루가 지난 선택은 건너뛴다. 이후 하루 동안 결과가 없으면 요청한 세션이나 부모 채널에 한 번 알린다.
@@ -1071,6 +1105,13 @@ host_parity:
     owner: 'Herdr Codex effort 진입과 적용 #8109'
     evidence: '`src/services/discord/commands/config/effort.rs:122,142,167,219`, `src/services/discord/commands/tui_passthrough.rs:341`.
       설정 소비 `src/services/discord/commands/control.rs:225`'
+  - feature_id: screen-handoff
+    scope: 창 캡처와 카드 수명
+    tmux: 맥의 창 번호와 프로세스 번호로 대상 확인
+    herdr: 맥의 창 번호와 프로세스 번호로 대상 확인
+    verdict: 같음
+    owner: '#12337'
+    evidence: src/server/routes/desktop_handoff/mod.rs의 공통 생성 경로. 실제 호스트별 확인은 남아 있다.
   - feature_id: campaigns
     scope: 캠페인 진행·승인·실행 투영
     tmux: 원장 노드의 작업·실패·대기 상태 표시

@@ -46,6 +46,25 @@ impl Capture {
         }
     }
 
+    pub async fn preview(
+        &self,
+        backend: &dyn CaptureBackend,
+        pid: i32,
+        window: u64,
+        hide: bool,
+    ) -> Result<(String, Option<Vec<u8>>), HandoffError> {
+        let frames = self.frames.subscribe();
+        let frame = frames.borrow().clone()?;
+        let (app, password) = backend.inspect(pid, window).await;
+        let preview =
+            if !hide && password == Some(false) && matches!(frames.has_changed(), Ok(false)) {
+                backend.thumbnail(frame)
+            } else {
+                None
+            };
+        Ok((app, preview))
+    }
+
     pub fn stop(&mut self, reason: HandoffError) {
         let _ = self.frames.send_replace(Err(reason));
         #[cfg(target_os = "macos")]
@@ -62,6 +81,12 @@ impl Drop for Capture {
 #[async_trait::async_trait]
 pub(super) trait CaptureBackend: Send + Sync {
     async fn check_window(&self, pid: i32, window: u64) -> Result<Capture, HandoffError>;
+    async fn inspect(&self, _pid: i32, _window: u64) -> (String, Option<bool>) {
+        ("앱".into(), None)
+    }
+    fn thumbnail(&self, frame: Frame) -> Option<Vec<u8>> {
+        Some(frame.jpeg.to_vec())
+    }
 }
 
 pub(super) struct ScreenCaptureKit;
@@ -159,6 +184,8 @@ mod mac {
     unsafe extern "C" {
         fn adk_capture_start(pid: i32, window: u32, sender: *mut c_void) -> *mut c_void;
         fn adk_capture_stop(handle: *mut c_void);
+        fn adk_window_info(pid: i32, window: u32, name: *mut u8, cap: usize) -> i32;
+        fn adk_thumbnail(src: *const u8, len: usize, dst: *mut u8, cap: usize) -> usize;
     }
 
     pub(super) struct Handle(usize);
@@ -198,6 +225,43 @@ mod mac {
 
     #[async_trait::async_trait]
     impl CaptureBackend for ScreenCaptureKit {
+        async fn inspect(&self, pid: i32, window: u64) -> (String, Option<bool>) {
+            tokio::task::spawn_blocking(move || {
+                let mut name = [0u8; 256];
+                let result =
+                    unsafe { adk_window_info(pid, window as u32, name.as_mut_ptr(), name.len()) };
+                let app = std::ffi::CStr::from_bytes_until_nul(&name)
+                    .ok()
+                    .and_then(|n| n.to_str().ok())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("앱");
+                (
+                    app.to_owned(),
+                    match result {
+                        0 => Some(false),
+                        1 => Some(true),
+                        _ => None,
+                    },
+                )
+            })
+            .await
+            .unwrap_or_else(|_| ("앱".into(), None))
+        }
+
+        fn thumbnail(&self, frame: Frame) -> Option<Vec<u8>> {
+            let mut bytes = vec![0; 256 * 1024];
+            let len = unsafe {
+                adk_thumbnail(
+                    frame.jpeg.as_ptr(),
+                    frame.jpeg.len(),
+                    bytes.as_mut_ptr(),
+                    bytes.len(),
+                )
+            };
+            bytes.truncate(len);
+            (len != 0).then_some(bytes)
+        }
+
         async fn check_window(&self, pid: i32, window: u64) -> Result<Capture, HandoffError> {
             let window = u32::try_from(window).map_err(|_| HandoffError::BadRequest)?;
             let mut capture = Capture::new();

@@ -499,7 +499,10 @@ pub(super) mod desktop_handoff {
     use super::super::desktop_handoff::tests::fixture::Fake;
     use super::*;
     use crate::db::test_postgres_db::TestPostgresDb;
+    use crate::domain::bot_role::UtilityBotRole;
     use crate::services::discord::health::{HealthRegistry, register_inject_runtime};
+    use crate::services::discord::test_fixtures::discord_http::MockDiscord;
+
     use crate::test_support::wait::{WAIT_CAP, await_within};
     use axum::extract::ConnectInfo;
     use axum::http::header;
@@ -546,6 +549,35 @@ if tool == "end_session":
     context.unlink(missing_ok=True)
 print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "drag") else "confirmed"}))
 "#;
+
+    async fn card_bot(registry: &HealthRegistry) -> MockDiscord {
+        let mock = MockDiscord::start().await;
+        registry
+            .set_utility_bot_http_for_tests(UtilityBotRole::Notify, mock.http.clone())
+            .await;
+        mock
+    }
+
+    async fn wait_for_closed_card(bot: &MockDiscord, reason: &str) {
+        crate::test_support::wait::poll_within(
+            async || {
+                let writes = bot.every_write();
+                let Some(request) = writes.last().filter(|w| w.contains(reason)) else {
+                    return Err("card still open".into());
+                };
+                assert!(request.starts_with("PATCH ") && request.contains("/messages/900001 "));
+                let closed: Value =
+                    serde_json::from_str(request.splitn(3, ' ').nth(2).unwrap()).unwrap();
+                assert_eq!(closed["attachments"], json!([]));
+                assert!(!closed.to_string().contains("/handoff/"));
+                Ok(())
+            },
+            WAIT_CAP,
+            "remove card link and attachment",
+        )
+        .await
+        .unwrap();
+    }
 
     async fn driver_call(listener: &tokio::net::UnixListener) -> tokio::net::UnixStream {
         await_within(listener.accept(), std::time::Duration::from_secs(1))
@@ -710,9 +742,88 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         }
     }
 
+    #[tokio::test]
+    async fn desktop_handoff_refuses_restart_and_held_deploy_before_capture() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = Arc::new(HealthRegistry::new());
+        let runtime = register_inject_runtime(&registry, &[], None).await;
+        let app = handoff_app(root.path(), None, Some(registry), SERVING, Fake::default());
+        let auth = [("authorization", BEARER)];
+        let request = || send(&app, "POST", "/api/handoffs", LOCAL, &auth, json!({}));
+        let refused = |response: axum::response::Response| async move {
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let body = json_body(response).await;
+            assert_eq!(body["error"], "handoff_restart_pending");
+            assert!(body["message"].as_str().unwrap().contains("다시 요청"));
+            assert!(body.get("url").is_none());
+        };
+        let pending = root.path().join("restart_pending");
+        std::fs::write(&pending, b"nonce=fixture\n").unwrap();
+        refused(request().await).await;
+        std::fs::write(
+            root.path().join("restart_cancelled.fixture"),
+            b"nonce=fixture\n",
+        )
+        .unwrap();
+        assert_eq!(request().await.status(), StatusCode::BAD_REQUEST);
+        std::fs::remove_file(&pending).unwrap();
+
+        use std::sync::atomic::Ordering;
+        runtime
+            .restart
+            .restart_pending
+            .store(true, Ordering::Release);
+        refused(request().await).await;
+        runtime
+            .restart
+            .restart_pending
+            .store(false, Ordering::Release);
+        runtime.restart.shutting_down.store(true, Ordering::Release);
+        refused(request().await).await;
+        runtime
+            .restart
+            .shutting_down
+            .store(false, Ordering::Release);
+
+        let runtime_dir = root.path().join("runtime");
+        std::fs::create_dir(&runtime_dir).unwrap();
+        let file = std::fs::File::create(runtime_dir.join("deploy-release.lock")).unwrap();
+        file.try_lock().unwrap();
+        refused(request().await).await;
+        drop(file);
+        assert_eq!(request().await.status(), StatusCode::BAD_REQUEST);
+        let lock_dir = runtime_dir.join("deploy-release.lock.d");
+        std::fs::create_dir(&lock_dir).unwrap();
+        refused(request().await).await;
+        std::fs::remove_dir(lock_dir).unwrap();
+        assert_eq!(request().await.status(), StatusCode::BAD_REQUEST);
+        assert!(!root.path().join("driver.log").exists());
+        assert_eq!(
+            json_body(
+                send(
+                    &app,
+                    "GET",
+                    "/api/handoffs",
+                    LOCAL,
+                    &[("authorization", BEARER)],
+                    Value::Null
+                )
+                .await
+            )
+            .await["active"],
+            0
+        );
+    }
+
     async fn pg_app(
         root: &std::path::Path,
-    ) -> (Router, sqlx::PgPool, TestPostgresDb, Fake, impl Sized) {
+    ) -> (
+        Router,
+        sqlx::PgPool,
+        TestPostgresDb,
+        Fake,
+        (impl Sized, MockDiscord),
+    ) {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         crate::db::agents::insert_agent_channels_for_tests(
@@ -724,7 +835,8 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         .await;
         let registry = Arc::new(HealthRegistry::new());
         let runtime = register_inject_runtime(&registry, &[7_896_451], Some(pool.clone())).await;
-        let capture = Fake::default();
+        let capture = Fake::window(Some(false));
+        let bot = card_bot(&registry).await;
         let app = handoff_app(
             root,
             Some(pool.clone()),
@@ -732,7 +844,132 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             SERVING,
             capture.clone(),
         );
-        (app, pool, db, capture, runtime)
+        (app, pool, db, capture, (runtime, bot))
+    }
+
+    #[tokio::test]
+    async fn desktop_handoff_card_visibility_and_restart_pg() {
+        use crate::services::discord::turn_admission::is_allowed_turn_sender;
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let channel = 7_896_451;
+        let destination = channel.to_string();
+        crate::db::agents::insert_agent_channels_for_tests(
+            &pool,
+            "handoff-agent",
+            Some(&destination),
+            None,
+        )
+        .await;
+        for (password, hide, attach) in [
+            (Some(false), false, true),
+            (Some(true), false, false),
+            (None, false, false),
+            (Some(false), true, false),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let registry = Arc::new(HealthRegistry::new());
+            let bot = card_bot(&registry).await;
+            let dispatch = MockDiscord::start().await;
+            registry
+                .set_utility_bot_http_for_tests(UtilityBotRole::Command, dispatch.http.clone())
+                .await;
+            let serve = || {
+                handoff_app(
+                    root.path(),
+                    Some(pool.clone()),
+                    Some(registry.clone()),
+                    SERVING,
+                    Fake::window(password),
+                )
+            };
+            let app = serve();
+            let post = |body| {
+                send(
+                    &app,
+                    "POST",
+                    "/api/handoffs",
+                    LOCAL,
+                    &[("authorization", BEARER)],
+                    body,
+                )
+            };
+            let mut request = json!({"agent_id":"handoff-agent","provider":"claude","pid":41,"window_id":93,
+                "task":"버튼을 눌러 주세요","no_thumbnail":hide,"resume_prompt":"private instructions"});
+            if attach {
+                assert_eq!(post(request.clone()).await.status(), StatusCode::CREATED);
+                assert!(bot.every_write().is_empty());
+            }
+            request["channel_id"] = json!(destination);
+            let response = post(request).await;
+            assert_eq!(response.status(), StatusCode::CREATED);
+            let body = json_body(response).await;
+            let url = body["url"].as_str().unwrap();
+            let id = u64::from(dispatch.port);
+            let sender = [&dispatch, &bot]
+                .into_iter()
+                .find(|b| !b.every_write().is_empty())
+                .unwrap();
+            let author = u64::from(sender.port);
+            let post = sender.every_write().remove(0);
+            let body: Value = serde_json::from_str(post.splitn(3, ' ').nth(2).unwrap()).unwrap();
+            let text = body["content"].as_str().unwrap();
+            assert!(!is_allowed_turn_sender(&[id], Some(id), author, true, text));
+            assert!(dispatch.every_write().is_empty());
+            let writes = bot.requests_for(channel);
+            assert!(writes == bot.every_write());
+            let card = writes.iter().find(|w| w.contains(url)).unwrap();
+            assert!(card.contains("버튼을 눌러 주세요") && card.contains("ExampleApp"));
+            assert!(!card.contains("private instructions"));
+            assert_eq!(card.contains("window.jpg"), attach);
+            assert_eq!(card.contains("filename="), attach);
+            drop(app);
+            let _next = serve();
+            wait_for_closed_card(&bot, "다시 시작").await;
+        }
+        pool.close().await;
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn desktop_handoff_removes_exposure_after_edit_failure_pg() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        for persistent in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let (app, pool, db, _, guards) = pg_app(root.path()).await;
+            issue(&app).await;
+            drop((app, guards));
+            let registry = Arc::new(HealthRegistry::new());
+            let first = AtomicBool::new(true);
+            let mock = MockDiscord::start_with(Arc::new(move |method, _| {
+                (*method == axum::http::Method::PATCH
+                    && (persistent || first.swap(false, Ordering::Relaxed)))
+                .then(|| (403, json!({"code":50013,"message":"no access"})))
+            }))
+            .await;
+            registry
+                .set_utility_bot_http_for_tests(UtilityBotRole::Notify, mock.http.clone())
+                .await;
+            let _next = handoff_app(root.path(), None, Some(registry), SERVING, Fake::default());
+            let result = crate::test_support::wait::poll_within(
+                async || {
+                    mock.successful_requests_for(7_896_451)
+                        .pop()
+                        .ok_or_else(|| "card still exposed".into())
+                },
+                WAIT_CAP,
+                "recover after card edit failure",
+            )
+            .await
+            .unwrap();
+            if persistent {
+                assert!(result.starts_with("DELETE ") && result.contains("/messages/900001 "));
+            } else {
+                wait_for_closed_card(&mock, "다시 시작").await;
+            }
+            pool.close().await;
+            db.drop().await;
+        }
     }
 
     struct ScreenFixture {
@@ -1148,6 +1385,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         expected: &str,
     ) {
         let root = tempfile::tempdir().unwrap();
+        let _bot = card_bot(state.health_registry.as_deref().unwrap()).await;
         let app = with_driver(root.path(), state, SERVING, Fake::default());
         let create = json!({"agent_id":"agent","channel_id":channel.to_string(),"provider":"claude",
             "pid":41,"window_id":93,"resume_prompt":"continue"});
@@ -1171,11 +1409,64 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn desktop_handoff_restart_during_capture_never_publishes_link_pg() {
+        let root = tempfile::tempdir().unwrap();
+        let (app, pool, db, _, runtime) = pg_app(root.path()).await;
+        let address = root.path().join("get_window_state.sock");
+        let listener = tokio::net::UnixListener::bind(&address).unwrap();
+        let request = create_link(&app);
+        let restart = async {
+            use tokio::io::AsyncWriteExt;
+            let mut gate = driver_call(&listener).await;
+            std::fs::write(root.path().join("restart_pending"), b"nonce=fixture\n").unwrap();
+            gate.write_all(b"+").await.unwrap();
+        };
+        let (response, ()) = tokio::join!(request, restart);
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = json_body(response).await;
+        assert_eq!(body["error"], "handoff_restart_pending");
+        assert!(body.get("url").is_none());
+        let calls: Vec<Value> = std::fs::read_to_string(root.path().join("driver.log"))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(
+            calls
+                .iter()
+                .map(|call| call[0].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["get_window_state", "end_session"]
+        );
+        assert_eq!(calls[0][1]["session"], calls[1][1]["session"]);
+        assert_eq!(
+            json_body(
+                send(
+                    &app,
+                    "GET",
+                    "/api/handoffs",
+                    LOCAL,
+                    &[("authorization", BEARER)],
+                    Value::Null
+                )
+                .await
+            )
+            .await["active"],
+            0
+        );
+        drop(app);
+        drop(runtime);
+        pool.close().await;
+        db.drop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn handoff_codex_local_completion_queues_exactly_one_input_pg() {
         use crate::services::discord::health::{
             hold_busy_channel, queue_texts, register_inject_runtime_for_provider,
         };
         use crate::services::provider::ProviderKind;
+        use std::sync::atomic::{AtomicBool, Ordering};
 
         let root = tempfile::tempdir().unwrap();
         let db = TestPostgresDb::create().await;
@@ -1198,6 +1489,21 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         )
         .await;
         let busy = hold_busy_channel(&runtime, channel).await;
+        let (release, paused) = std::sync::mpsc::channel();
+        let paused = std::sync::Mutex::new(paused);
+        let published = AtomicBool::new(false);
+        let bot = MockDiscord::start_with(Arc::new(move |method, _| {
+            if *method == axum::http::Method::PATCH && published.swap(true, Ordering::Relaxed) {
+                tokio::task::block_in_place(|| {
+                    paused.lock().unwrap().recv_timeout(WAIT_CAP).unwrap()
+                });
+            }
+            None
+        }))
+        .await;
+        registry
+            .set_utility_bot_http_for_tests(UtilityBotRole::Notify, bot.http.clone())
+            .await;
         let app = handoff_app(
             root.path(),
             Some(pool.clone()),
@@ -1207,7 +1513,16 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         );
         let create = json!({"agent_id":"handoff-agent","channel_id":destination,"provider":"codex","pid":41,"window_id":93,"resume_prompt":"continue exact channel"});
         complete(&app, create, &[("authorization", BEARER)], "delivered").await;
+        let writes = bot.requests_for(channel);
+        assert!(
+            writes
+                .iter()
+                .any(|w| w.contains("/handoff/") && w.contains("KST"))
+        );
+        assert!(writes.iter().all(|w| !w.contains("continue exact channel")));
         let messages = queue_texts(&runtime, channel).await;
+        release.send(()).unwrap();
+        wait_for_closed_card(&bot, "끝났").await;
         assert_eq!(
             messages.as_slice(),
             [
@@ -1637,6 +1952,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         )
         .await
         .unwrap();
+        wait_for_closed_card(&guards.1, "시간이 지나").await;
         drop((app, restarted, guards));
         pool.close().await;
         db.drop().await;

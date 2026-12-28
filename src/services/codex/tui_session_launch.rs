@@ -1,5 +1,4 @@
 pub mod launch_policy;
-mod project_trust;
 #[cfg(unix)]
 pub use launch_policy::{prepare_codex_hosted_launch, validate_hosted_fresh_argv};
 

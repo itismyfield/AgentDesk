@@ -122,11 +122,16 @@ pub(in crate::server::routes) mod fixture {
     type Publisher = watch::Sender<Result<Frame, HandoffError>>;
 
     #[derive(Default, Clone)]
-    pub struct Fake(Arc<Mutex<Option<Publisher>>>);
+    pub struct Fake(Arc<Mutex<Option<Publisher>>>, Option<bool>);
 
     impl Fake {
+        pub fn window(password: Option<bool>) -> Self {
+            Self(Arc::default(), password)
+        }
+
         pub fn router(&self, state: AppState, driver: PathBuf) -> ApiRouter {
-            router_with_capture(state, driver, Arc::new(self.clone()))
+            let root = driver.parent().map(FsPath::to_path_buf);
+            router_with_capture(state, driver, Arc::new(self.clone()), root, None)
         }
 
         pub fn resize(&self, width: u32) {
@@ -146,6 +151,10 @@ pub(in crate::server::routes) mod fixture {
 
     #[async_trait::async_trait]
     impl capture::CaptureBackend for Fake {
+        async fn inspect(&self, _: i32, _: u64) -> (String, Option<bool>) {
+            ("ExampleApp".into(), self.1)
+        }
+
         async fn check_window(&self, pid: i32, window: u64) -> Result<Capture, HandoffError> {
             assert_eq!((pid, window), (41, 93));
             let capture = Capture::new();

@@ -3,11 +3,11 @@
 - 시간 지정 `agentdesk api POST /api/routines '{"agent_id":"{{#if agent.id}}{{agent.id}}{{else}}ID{{/if}}","requester_channel_id":"{{channel_id}}","prompt":"새 글 확인","schedule":"0 9 * * *"}'` 1회는 schedule 대신 `"next_due_at":"2027-01-15T09:00:00+09:00"`. 전달 대상·웹 변경·빌드·메일·파일 감시는 `agentdesk guide automation`.
 - 선택 요청 `agentdesk decision ask --json-file ask.json` 필수 항목 `agentdesk guide decisions`.
 - Discord 글로 연 턴에서만(세션 창 직접 입력 제외) 내 자동 작업 조회 `agentdesk api GET '/api/automations?requester=me&caller_channel_id={{channel_id}}'` ID로 중지 `agentdesk api POST /api/automations/control '{"action":"stop","scope":"item","id":"ID","caller_channel_id":"{{channel_id}}"}'`. 다른 턴은 `agentdesk guide automation`.
-- 다른 에이전트 채널·하위 스레드 읽기 `agentdesk discord read ID`.
-- 다른 에이전트 작업 `agentdesk api GET /api/agents` → `agentdesk api GET /api/agents/ID/turn`.
+- 다른 에이전트 채널·스레드 읽기 `agentdesk discord read ID`, 작업 `agentdesk api GET /api/agents` → `agentdesk api GET /api/agents/ID/turn`.
 
 ## API
 - `agentdesk guide` 목록, `agentdesk guide <topic>` 상세.
+- 캡차·본인 확인·결제 승인·Claude 폴더 신뢰처럼 사람만 답할 창은 `agentdesk screen-handoff --agent {{#if agent.id}}{{agent.id}}{{else}}ID{{/if}} --channel {{channel_id}} --title "창 제목" --task "직접 할 일" --no-thumbnail`으로 요청한다. 대신 누르지 말고 완료 글을 기다린다.
 - 대기열 `agentdesk guide queue`, 세션 `agentdesk guide commands`, 프로젝트 `agentdesk guide projects`, 설정 `agentdesk guide settings`, 상태 점검·운영 `agentdesk guide ops`, 외부 에이전트 질문 `agentdesk guide ask-external`.
 - 일정은 연결된 일반 캘린더에만 넣는다. 대시보드에도 보이므로 AgentDesk 달력은 자동으로 많이 생기는 기록에만 쓴다.
 
