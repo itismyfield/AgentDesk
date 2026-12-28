@@ -51,6 +51,10 @@ pub fn requested() -> bool {
 }
 
 pub fn initialize() -> Result<(), String> {
+    initialize_with_cli(|| false)
+}
+
+pub fn initialize_with_cli(is_cli: impl FnOnce() -> bool) -> Result<(), String> {
     if !requested() {
         return Ok(());
     }
@@ -66,6 +70,29 @@ pub fn initialize() -> Result<(), String> {
                 &env_path("AGENTDESK_ROOT_DIR")?,
                 &env_path("AGENTDESK_CONFIG")?,
             )?;
+            #[cfg(not(unix))]
+            let _ = is_cli;
+            #[cfg(unix)]
+            {
+                let required = &instance.environment.required;
+                let differs = |key: &str| std::env::var(key).as_ref() != Ok(&required[key]);
+                if (differs("HOME") || differs("PATH")) && is_cli() {
+                    use std::os::unix::process::CommandExt;
+                    let path = std::env::var("PATH").map_err(|_| rejected("environment.path"))?;
+                    let mut entries = path.split(':');
+                    let mut dirs = required["PATH"].split(':');
+                    if dirs.all(|dir| entries.any(|p| p == dir)) {
+                        let exe =
+                            std::env::current_exe().map_err(|_| rejected("environment.exe"))?;
+                        return Err(Command::new(exe)
+                            .args(std::env::args_os().skip(1))
+                            .env("HOME", &required["HOME"])
+                            .env("PATH", &required["PATH"])
+                            .exec()
+                            .to_string());
+                    }
+                }
+            }
             instance.environment.verify()?;
             crate::domain::provider::naming::install_test_prefix(&instance.tmux.prefix)?;
             Ok(instance)

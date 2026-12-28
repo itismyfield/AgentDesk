@@ -282,15 +282,17 @@ impl Automations {
             .filter_map(|channel| resolved(&channel))
             .collect();
         let channel = resolved(channel).filter(|id| *id != 0);
-        let channel = channel.filter(|id| {
-            let parent = (self.thread_parent)(*id);
-            owned.contains(id) || parent.is_some_and(|parent| owned.contains(&parent))
+        let registered = channel.and_then(|id| {
+            let own = [Some(id), (self.thread_parent)(id)];
+            own.into_iter().flatten().find(|id| owned.contains(id))
         });
-        let channel = channel.ok_or_else(|| forbidden("requester_channel_not_of_agent"))?;
+        let (channel, registered) =
+            (channel.zip(registered)).ok_or_else(|| forbidden("requester_channel_not_of_agent"))?;
         Ok(RoutineRequester {
             user_id: self.channel_user(channel).await,
             agent_id: Some(agent.to_string()),
             channel_id: Some(channel.to_string()),
+            registered_channel: Some(registered),
         })
     }
 
