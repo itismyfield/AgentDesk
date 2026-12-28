@@ -61,7 +61,7 @@ function SecretaryAnswerFields({ agent, change, tr }: SecretaryAnswerFieldsProps
     <fieldset disabled={!answers} className="m-0 grid min-w-0 grid-cols-1 gap-2 border-0 p-0 pb-4 sm:grid-cols-2">
       <legend className="mb-2 p-0"><Cap>{answers
         ? tr("비서가 답하는 방식이에요. 비워 둬도 돼요.", "How the secretary responds. You can leave these empty.")
-        : tr("저장한 답을 읽지 못해 지금은 바꿀 수 없어요. 종류를 다시 골라 보고, 역할 프롬프트에서 직접 고친 구역이면 그곳에서 바꿔 주세요.", "The saved answers could not be read, so they cannot be changed now. Choose the kind again, or edit the role prompt if you changed this section by hand.")}</Cap></legend>
+        : tr("저장한 답을 읽지 못해 지금은 바꿀 수 없어요. 종류를 다시 골라 주세요. 역할 프롬프트 파일을 직접 고쳤다면 그 파일에서 바꿔 주세요.", "The saved answers could not be read, so they cannot be changed now. Choose the kind again, or edit the role prompt if you changed this section by hand.")}</Cap></legend>
       {questions.map(([open, ko, exampleKo, en, exampleEn], index) => (
         <label key={open} className="flex min-w-0 flex-col gap-1">
           <Cap>{tr(ko, en)}</Cap>

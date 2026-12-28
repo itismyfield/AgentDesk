@@ -318,7 +318,7 @@ pub fn verify_dcserver_ready_since(start_offset: u64, timeout: Duration) -> Resu
 
         if recent.contains("Bot connected — Registered commands")
             || recent.contains("✓ Bot connected")
-            || recent.contains("continuing in onboarding mode")
+            || recent.contains("아직 봇이 없어 설정 화면만 켰어요.")
         {
             return Ok(());
         }

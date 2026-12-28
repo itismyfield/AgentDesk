@@ -1913,10 +1913,6 @@ async fn save_completion(
         .iter()
         .filter(|mapping| mapping.resolution == ChannelResolutionKind::CreatedChannel)
         .count();
-    let checkpoint_reused = resolved_channels
-        .iter()
-        .filter(|mapping| mapping.resolution == ChannelResolutionKind::Checkpoint)
-        .count();
     let checkpoint_stage = |stage, partial| checkpoint(stage, partial, &resolved_channels);
     let mut completion_state = checkpoint_stage(OnboardingCompletionStage::ChannelsResolved, true)?;
     if channels_created > 0 {
@@ -1948,23 +1944,20 @@ async fn save_completion(
         OnboardingCompletionChecklistItem {
             key: "channels",
             ok: true,
-            label: "Discord channels ready",
+            label: "Discord 채널 준비 완료",
             detail: format!(
-                "{} channel mappings resolved ({} created, {} reused, {} checkpointed)",
+                "채널 {}개를 연결했어요(새로 만든 채널 {}개, 있던 채널 {}개).",
                 resolved_channels.len(),
                 channels_created,
-                resolved_channels
-                    .len()
-                    .saturating_sub(channels_created + checkpoint_reused),
-                checkpoint_reused,
+                resolved_channels.len().saturating_sub(channels_created),
             ),
         },
         OnboardingCompletionChecklistItem {
             key: "settings",
             ok: true,
-            label: "Settings persisted",
+            label: "설정 저장 완료",
             detail: format!(
-                "agentdesk config, credentials, and {} workspaces verified",
+                "설정 파일, 인증 정보, 작업 폴더 {}개를 확인했어요.",
                 resolved_channels.len()
             ),
         },
