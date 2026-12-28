@@ -9,13 +9,13 @@ import { useNow } from "../../lib/useNow";
 import type { Agent } from "../../types";
 import { useWorkspaceAgentsRetry } from "../../contexts/WorkspaceContext";
 import { SectionErrorRetry } from "../agent-manager/AgentInfoCardSections";
-import AgentPersona, { type PersonaState } from "../AgentPersona";
+import AgentPersona from "../AgentPersona";
 import {
 Cap, CardNote, CardSkeleton, Chip, HeaderLink, InspSection, KeyValue, KitCard, RowButton, RowLink, SectionCard, StatusDot, cn,
 } from "../common/KitPrimitives";
 import { formatClock } from "../dashboard/routineModel";
 import {
-AGENT_STATES, agentLine, agentName, agentStateLabel, buildSystemRows, describeHealthReasons, monitorView,
+AGENT_STATES, agentLine, agentName, agentStateLabel, buildSystemRows, describeHealthReasons, homePersonaState, monitorView,
 systemNeedsAttention, todoHeaderLink, todoStatus, unlinkedMonitorView,
 type HomeAgent, type HomeAgentState, type HomeHealth, type HomeMementoStatus, type HomeTone, type HomeTurn, type MonitorView,
 type SourceState, type TodoItem, type Tr, type TriageAlert,
@@ -337,14 +337,13 @@ export function HomeSystemCard({ healthState: health, mementoState: memento, tr,
   );
 }
 
-const PERSONA: Record<HomeAgentState, PersonaState> = { working: "working", background: "waiting", resting: "idle", noSession: "idle", unknown: "offline" };
 const LEGEND_TONE: Record<HomeAgentState, HomeTone> = { working: "info", background: "neutral", resting: "neutral", noSession: "neutral", unknown: "neutral" };
 
 function AgentCell({ entry, tr, isKo, onOpen }: { entry: HomeAgent; tr: Tr; isKo: boolean; onOpen: (entry: HomeAgent) => void }) {
   const line = agentLine(entry, tr, isKo);
   return (
     <RowButton className="min-h-14 gap-2.5 py-2.5 sm:py-3" onClick={() => onOpen(entry)}>
-      <span aria-hidden className="flex"><AgentPersona agent={entry.agent} state={PERSONA[entry.state]} size={32} /></span>
+      <span aria-hidden className="flex"><AgentPersona agent={entry.agent} state={homePersonaState(entry)} size={32} /></span>
       <span className="min-w-0 flex-1">
         <span className="block truncate text-sm leading-5 font-medium">{agentName(entry.agent, isKo)}</span>
         <Cap className="mt-0.5 block truncate" title={line}>{line}</Cap>
@@ -380,7 +379,7 @@ function WorkingAgents({ items, tr, isKo, onOpen, onStopTurn }: {
         return (
           <li key={entry.agent.id} data-testid={`home-agent-monitor-${entry.agent.id}`} className="flex min-w-0 items-center border-t border-[var(--line-soft)] first:border-t-0">
             <RowButton className="min-h-14 min-w-0 flex-1 gap-2.5 py-2.5" onClick={() => onOpen(entry)}>
-              <span aria-hidden className="flex"><AgentPersona agent={entry.agent} state="working" size={32} /></span>
+              <span aria-hidden className="flex"><AgentPersona agent={entry.agent} state={homePersonaState(entry)} size={32} /></span>
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-sm leading-5 font-medium">{name}</span>
                 <Cap className="mt-0.5 block truncate" title={view.label}>{view.label}</Cap>
