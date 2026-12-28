@@ -297,8 +297,7 @@ async fn fresh_codex_thread_prelaunch_commits_empty_o_init_before_first_key_and_
         boot.reserve_boot_children(&[(channel, parent)]);
         assert!(boot.resolve_child_for_test(
             channel,
-            VerifiedSurface::from_discord_for_test(&thread, CodexTui).unwrap(),
-            false
+            VerifiedSurface::from_discord_for_test(&thread, CodexTui).unwrap()
         ));
         let _reserved = test_override::force_boot(boot);
         if saved {

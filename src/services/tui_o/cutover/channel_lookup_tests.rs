@@ -123,7 +123,7 @@ async fn checked_thread_relation_is_independent_of_writer_selection() {
 
     for (channel, parent, has_writer) in [(82, 80, false), (83, 81, true)] {
         assert_eq!(
-            record_thread_child(&ChannelInfo::thread_for_test(channel, parent), false),
+            record_thread_child(&ChannelInfo::thread_for_test(channel, parent)),
             has_writer
         );
         assert_eq!(relation(channel), Relation::Child { parent });
@@ -131,7 +131,7 @@ async fn checked_thread_relation_is_independent_of_writer_selection() {
         assert_eq!(claude_thread::launch_policy(channel).is_some(), has_writer);
         let mut missing_parent = ChannelInfo::thread_for_test(channel, parent);
         missing_parent.parent_id = None;
-        assert!(!record_thread_child(&missing_parent, false));
+        assert!(!record_thread_child(&missing_parent));
         assert_eq!(relation(channel), Relation::Child { parent });
         assert_eq!(boot.hosts_output(channel), has_writer);
     }
@@ -147,7 +147,7 @@ async fn checked_thread_relation_is_independent_of_writer_selection() {
     boot.reserve_boot_children(&[(86, 81)]);
     let mut text = ChannelInfo::thread_for_test(85, 81);
     text.kind = ChannelKind::Other;
-    assert!(!record_thread_child(&text, false));
+    assert!(!record_thread_child(&text));
     assert!(record_thread_child_by_id(85, 81).await.is_err());
     assert!(record_thread_child_by_id(81, 81).await.is_err());
     for channel in [81, 85, 86] {
@@ -156,10 +156,7 @@ async fn checked_thread_relation_is_independent_of_writer_selection() {
     }
 
     assert!(record_thread_child_by_id(84, 81).await.is_err());
-    assert!(!record_thread_child(
-        &ChannelInfo::thread_for_test(82, 81),
-        false
-    ));
+    assert!(!record_thread_child(&ChannelInfo::thread_for_test(82, 81)));
     for channel in [82, 84] {
         assert_eq!(relation(channel), Relation::Unresolved);
         assert!(matches!(parent_policy(channel), PolicyHost::Unknown(_)));

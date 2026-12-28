@@ -1,14 +1,11 @@
 use super::{Error, PgPool, Utc, Uuid, store};
 use crate::db::decisions::requests::{self, NewRequest, RequestRow};
+use crate::db::decisions::work::{WORK_TITLE, digest, target};
+pub use crate::db::decisions::work::{allowed, input};
 use crate::domain::decision_options::{OptionRow, fits};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Transaction};
-
-fn digest(text: &str) -> String {
-    hex::encode(Sha256::digest(text.as_bytes()))
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,45 +31,13 @@ enum Action {
     },
 }
 
-async fn target(tx: &mut Transaction<'_, Postgres>, agent: &str) -> Result<(u64, String), Error> {
-    let bindings = crate::db::agents::load_agent_channel_bindings_on(&mut **tx, agent)
-        .await?
-        .ok_or(Error::Denied)?;
-    let resolve = crate::config::channel_snowflake;
-    let channel = bindings
-        .primary_channel()
-        .as_deref()
-        .and_then(resolve)
-        .filter(|c| !crate::config::remote_agents::blocks_local(*c, None))
-        .ok_or(Error::Denied)?;
-    let provider = bindings
-        .provider_for_channel(|id| resolve(id) == Some(channel))
-        .ok_or(Error::Denied)?;
-    Ok((channel, provider.as_str().to_string()))
-}
-
-pub fn allowed(owner: &str, agent: &str) -> bool {
-    crate::config::snapshot().is_some_and(|c| {
-        c.remote_agents
-            .inbound
-            .get(owner)
-            .is_some_and(|ids| ids.iter().any(|id| id == agent))
-    })
-}
-
 pub async fn handle(pool: &PgPool, Work { principal, action }: Work) -> Result<Value, Error> {
     let config = crate::config::snapshot().ok_or(Error::Denied)?;
     let remote = &config.remote_agents;
-    let mailbox = remote
-        .mailbox
-        .as_ref()
-        .filter(|_| {
-            remote
-                .inbound
-                .get(&principal)
-                .is_some_and(|a| !a.is_empty())
-        })
-        .ok_or(Error::Denied)?;
+    if remote.inbound.get(&principal).is_none_or(Vec::is_empty) {
+        return Err(Error::Denied);
+    }
+    let mailbox = remote.mailbox.as_ref().ok_or(Error::Denied)?;
     let (id, submit, result) = match action {
         Action::Probe {} => return Ok(json!({"state":"waiting"})),
         Action::SubmitWork {
@@ -123,11 +88,9 @@ pub async fn handle(pool: &PgPool, Work { principal, action }: Work) -> Result<V
         });
     }
     let (agent, text) = submit.ok_or(Error::Denied)?;
-    if !allowed(&principal, &agent) {
-        return Err(Error::Denied);
-    }
-    let (channel, provider) = target(&mut tx, &agent).await?;
-    let title = "외부 요청 · Claude 웹";
+    let (channel, provider) = target(&mut tx, &principal, &agent)
+        .await?
+        .ok_or(Error::Denied)?;
     let key = id.to_string();
     let options = ["시작", "거절"].map(|label| OptionRow {
         label: label.into(),
@@ -144,7 +107,7 @@ pub async fn handle(pool: &PgPool, Work { principal, action }: Work) -> Result<V
         || text.trim() != text
         || text.len() > 8192
         || hidden.is_match(&text.replace('\n', ""))
-        || !fits([title, &agent, &key, &display], &options)
+        || !fits([WORK_TITLE, &agent, &key, &display], &options)
         || crate::utils::redact::redact_known_secrets(&text) != text
     {
         return Err(Error::InvalidInput);
@@ -167,7 +130,7 @@ pub async fn handle(pool: &PgPool, Work { principal, action }: Work) -> Result<V
         idempotency_key: &key,
         payload_sha256: &digest,
         capability_sha256: "",
-        title,
+        title: WORK_TITLE,
         context: "",
         images: &[],
         uploads: &[],
@@ -184,7 +147,7 @@ pub async fn handle(pool: &PgPool, Work { principal, action }: Work) -> Result<V
         .ok_or(Error::Conflict)?;
     sqlx::query("INSERT INTO remote_agent_requests
         (request_id,service,home_node,mailbox,request_text,input_digest,accepted_at,deadline_at,work_owner,work_decision,work_provider)
-        VALUES ($1,'claude-web',$2,$3,$4,$5,clock_timestamp(),$6,$7,$8,$9)")
+        VALUES ($1,'gemini',$2,$3,$4,$5,clock_timestamp(),$6,$7,$8,$9)")
         .bind(id).bind(&mailbox.home_node).bind(store::endpoint(mailbox)).bind(text).bind(digest)
         .bind(due).bind(principal).bind(decision).bind(provider).execute(&mut *tx).await?;
     tx.commit().await?;
@@ -200,8 +163,7 @@ pub async fn announce(pool: &PgPool, request: &RequestRow) -> Result<(), Error> 
          WHERE w.work_decision=$1 AND w.work_link IS NULL AND p.state='disabled' FOR UPDATE OF w")
         .bind(id).fetch_optional(&mut *tx).await?;
     if let Some((guild, thread, bot)) = row {
-        let link =
-            format!("외부 요청 · Claude 웹 · <https://discord.com/channels/{guild}/{thread}>");
+        let link = format!("{WORK_TITLE} · <https://discord.com/channels/{guild}/{thread}>");
         let outbox = store::queue(
             &mut tx,
             (&request.logical_channel_id, &bot),
@@ -222,54 +184,6 @@ pub async fn announce(pool: &PgPool, request: &RequestRow) -> Result<(), Error> 
 
 pub fn display(text: &str) -> String {
     format!("```\n{text}\n```")
-}
-
-pub fn input(text: &str) -> String {
-    format!("[외부 요청 · Claude 웹]\n{text}")
-}
-
-pub async fn choose(
-    tx: &mut Transaction<'_, Postgres>,
-    request: &RequestRow,
-    picks: Option<&[i16]>,
-    text: &str,
-) -> Result<bool, sqlx::Error> {
-    let start = match picks {
-        Some([1]) if text == input(&request.context) => true,
-        Some([2]) => false,
-        _ => return Ok(false),
-    };
-    if start {
-        let Some(owner) = &request.work_owner else {
-            return Ok(false);
-        };
-        if !allowed(owner, &request.agent_id) {
-            return Ok(false);
-        }
-        let Ok((channel, provider)) = target(tx, &request.agent_id).await else {
-            return Ok(false);
-        };
-        if request.logical_channel_id != channel.to_string()
-            || request.target_channel_id != request.logical_channel_id
-            || request.work_provider.as_ref() != Some(&provider)
-        {
-            return Ok(false);
-        }
-    }
-    let id = request.request_id;
-    let changed=sqlx::query("UPDATE remote_agent_requests w SET
-        state=CASE WHEN $2 THEN 'progress' ELSE 'registration_failed' END,
-        settled_at=CASE WHEN $2 THEN NULL ELSE clock_timestamp() END,
-        terminal_digest=CASE WHEN $2 THEN NULL ELSE 'declined' END
-        FROM decision_requests r WHERE w.work_decision=$1 AND r.request_id=$1 AND w.state='registered'
-        AND w.deadline_at>clock_timestamp() AND r.expires_at>clock_timestamp()
-        AND w.request_text=$3 AND w.input_digest=$4 AND r.payload_sha256=$4
-        AND w.work_owner=$5 AND w.work_provider=$6 AND r.requester_agent_id=$7
-        AND r.logical_channel_id=$8 AND r.target_channel_id=$8")
-        .bind(id).bind(start).bind(&request.context).bind(digest(&request.context))
-        .bind(&request.work_owner).bind(&request.work_provider).bind(&request.agent_id)
-        .bind(&request.logical_channel_id).execute(&mut **tx).await?;
-    Ok(changed.rows_affected() == 1)
 }
 
 pub type Pending = (Uuid, String, String, String, Option<String>, Option<String>);

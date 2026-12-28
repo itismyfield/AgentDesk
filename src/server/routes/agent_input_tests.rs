@@ -539,6 +539,12 @@ if marker.exists():
     sys.exit(1)
 context = Path(__file__).with_name(args["session"])
 if tool == "get_window_state":
+    if args.get("include_screenshot") is False:
+        assert args["full_output"] and args["tree_format"] == "elements" and "query" not in args
+        assert "--screenshot-out-file" not in sys.argv
+        tree = Path(__file__).with_name("tree.json")
+        print(tree.read_text() if tree.exists() else '{"truncated":false,"elements":[{"role":"AXButton","element_index":0}]}')
+        sys.exit(0)
     assert args["max_image_dimension"] == 0 and args["include_accessibility_tree"] is False
     Path(sys.argv[sys.argv.index("--screenshot-out-file") + 1]).write_bytes(b"discard")
     context.touch()
@@ -835,7 +841,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         .await;
         let registry = Arc::new(HealthRegistry::new());
         let runtime = register_inject_runtime(&registry, &[7_896_451], Some(pool.clone())).await;
-        let capture = Fake::window(Some(false));
+        let capture = Fake::default();
         let bot = card_bot(&registry).await;
         let app = handoff_app(
             root,
@@ -861,13 +867,64 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             None,
         )
         .await;
-        for (password, hide, attach) in [
-            (Some(false), false, true),
-            (Some(true), false, false),
-            (None, false, false),
-            (Some(false), true, false),
-        ] {
+        let tree = |elements: Value| json!({"structuredContent":{"elements_complete":false,"truncated":false,"elements":elements}});
+        let mut rows = (0..31)
+            .map(|index| json!({"role":"AXButton","element_index":index}))
+            .collect::<Vec<_>>();
+        let toolbar = tree(json!(rows));
+        rows.extend([
+            json!({"role":"AXWebArea","element_index":31}),
+            json!({"role":"AXGroup","element_index":32,"parent_index":31}),
+            json!({"role":"AXTextField","element_index":33,"parent_index":32,
+                "label":"private label","value":"private value"}),
+        ]);
+        let page = tree(json!(rows));
+        let mut secure = page.clone();
+        secure["structuredContent"]["elements"][33]["subrole"] = json!("AXSecureTextField");
+        let mut password = page.clone();
+        password["structuredContent"]["elements"][33]["role"] = json!("AXSecureTextField");
+        let mut orphan = page.clone();
+        orphan["structuredContent"]["elements"][32]["parent_index"] = json!(0);
+        let empty = tree(json!([]));
+        let mut truncated = page.clone();
+        truncated["structuredContent"]["truncated"] = json!(true);
+        let mut denied = page.clone();
+        denied["isError"] = json!(true);
+        #[derive(Debug, PartialEq)]
+        enum Window {
+            Browser,
+            Native,
+            Hidden,
+            Missing,
+            Repaint,
+        }
+        use Window::*;
+        for (case, (kind, before, after, attach)) in [
+            (Browser, &page, &page, true),
+            (Native, &toolbar, &toolbar, true),
+            (Hidden, &page, &page, false),
+            (Missing, &page, &page, false),
+            (Repaint, &page, &page, false),
+            (Browser, &secure, &page, false),
+            (Browser, &page, &secure, false),
+            (Native, &page, &password, false),
+            (Browser, &toolbar, &toolbar, false),
+            (Browser, &toolbar, &page, false),
+            (Browser, &page, &orphan, false),
+            (Native, &orphan, &orphan, false),
+            (Native, &toolbar, &page, false),
+            (Native, &empty, &empty, false),
+            (Browser, &page, &truncated, false),
+            (Browser, &denied, &page, false),
+            (Native, &json!({"elements":rows}), &page, false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let root = tempfile::tempdir().unwrap();
+            let hide = kind == Hidden;
+            let path = root.path().join("tree.json");
+            std::fs::write(&path, before.to_string()).unwrap();
             let registry = Arc::new(HealthRegistry::new());
             let bot = card_bot(&registry).await;
             let dispatch = MockDiscord::start().await;
@@ -880,10 +937,13 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
                     Some(pool.clone()),
                     Some(registry.clone()),
                     SERVING,
-                    Fake::window(password),
+                    Fake::window(kind != Native, path.clone(), after.clone(), kind == Repaint),
                 )
             };
             let app = serve();
+            if kind == Missing {
+                std::fs::remove_file(root.path().join("fake-cua")).unwrap();
+            }
             let post = |body| {
                 send(
                     &app,
@@ -920,8 +980,9 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             assert!(writes == bot.every_write());
             let card = writes.iter().find(|w| w.contains(url)).unwrap();
             assert!(card.contains("버튼을 눌러 주세요") && card.contains("ExampleApp"));
-            assert!(!card.contains("private instructions"));
-            assert_eq!(card.contains("window.jpg"), attach);
+            assert!(card.contains("KST") && !card.contains("private instructions"));
+            assert!(!card.contains("private label") && !card.contains("private value"));
+            assert_eq!(card.contains("window.jpg"), attach, "case {case} {kind:?}");
             assert_eq!(card.contains("filename="), attach);
             drop(app);
             let _next = serve();

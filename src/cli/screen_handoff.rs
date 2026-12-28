@@ -110,22 +110,42 @@ fn terminal(_: &std::path::Path, _: &str) -> Result<(tempfile::TempDir, String),
     Err("Terminal requires macOS".into())
 }
 
-fn select(
-    title: Option<&str>,
-    window_id: Option<u64>,
-    launch: Option<(&std::path::Path, &str)>,
-) -> Result<(i32, u64), String> {
-    let launched = launch
+fn select(args: &mut Args) -> Result<(i32, u64), String> {
+    let launched = args
+        .dir
+        .as_deref()
+        .zip(args.command.as_deref())
         .map(|(dir, command)| terminal(dir, command))
         .transpose()?;
-    let title = launched.as_ref().map(|(_, tag)| tag.as_str()).or(title);
+    let title = launched
+        .as_ref()
+        .map(|(_, tag)| tag.as_str())
+        .or(args.title.as_deref());
     let until = Instant::now() + Duration::from_secs(10);
     loop {
         let reply = windows(if launched.is_some() {
             json!({"app":"com.apple.Terminal"})
         } else {
             json!({})
-        })?;
+        });
+        #[cfg(target_os = "macos")]
+        let reply = reply.or_else(|error| {
+            unsafe extern "C" {
+                fn adk_window_list(terminal: bool, titles: bool) -> *mut libc::c_char;
+            }
+            if args.channel.is_none() {
+                return Err(error);
+            }
+            args.no_thumbnail = true;
+            let raw = unsafe { adk_window_list(launched.is_some(), title.is_some()) };
+            if raw.is_null() {
+                return Err(error);
+            }
+            let rows = serde_json::from_slice(unsafe { std::ffi::CStr::from_ptr(raw) }.to_bytes());
+            unsafe { libc::free(raw.cast()) };
+            rows.map_err(|_| error)
+        });
+        let reply = reply?;
         let rows = reply
             .get("windows")
             .unwrap_or(&reply)
@@ -143,7 +163,7 @@ fn select(
             {
                 return None;
             }
-            (window_id == Some(id)
+            (args.window_id == Some(id)
                 || title.is_some_and(|text| {
                     !text.trim().is_empty()
                         && row["title"].as_str().is_some_and(|t| t.contains(text))
@@ -173,15 +193,11 @@ fn select(
     }
 }
 
-pub(super) fn run(args: Args) -> Result<(), String> {
+pub(super) fn run(mut args: Args) -> Result<(), String> {
     if args.channel.is_some() && args.task.as_ref().is_none_or(|s| s.trim().is_empty()) {
         return Err("--channel requires --task".into());
     }
-    let (pid, window) = select(
-        args.title.as_deref(),
-        args.window_id,
-        args.dir.as_deref().zip(args.command.as_deref()),
-    )?;
+    let (pid, window) = select(&mut args)?;
     let body = json!({"agent_id":args.agent,"channel_id":args.channel,"task":args.task,
         "pid":pid,"window_id":window,"no_thumbnail":args.no_thumbnail,"resume_prompt":args.resume_prompt});
     let (status, reply) =

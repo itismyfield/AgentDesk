@@ -2574,7 +2574,8 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             .await
             .unwrap();
         let (shown, disabled) = rig.starter();
-        assert!(shown.contains("Claude") && shown.contains(payload) && !shown.contains("추천"));
+        assert!(shown.contains("외부 요청 · Gemini"));
+        assert!(shown.contains(payload) && !shown.contains("추천"));
         assert_eq!(disabled, [false, false]);
         let link: String = sqlx::query_scalar(
             "SELECT content FROM message_outbox WHERE reason_code='decision.external'",
@@ -2583,7 +2584,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         .await
         .unwrap();
         assert!(
-            link.starts_with("외부 요청 · Claude 웹 · <https://discord.com/channels/")
+            link.starts_with("외부 요청 · Gemini · <https://discord.com/channels/")
                 && !link.contains("첫 줄")
         );
         let request = requests::of_thread(pool, 800).await.unwrap().unwrap();
@@ -2710,6 +2711,23 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             ));
         } else {
             let start = pressed(OWNER, 0);
+            if case == "start" {
+                sqlx::query("ALTER TABLE decision_input_events ADD CONSTRAINT reject_selection CHECK (kind <> 'selection') NOT VALID")
+                    .execute(pool).await.unwrap();
+                let error = discussion::select(&start, &rig.shared).await.unwrap_err();
+                assert_eq!(
+                    error
+                        .downcast_ref::<sqlx::Error>()
+                        .and_then(sqlx::Error::as_database_error)
+                        .and_then(|db| db.constraint()),
+                    Some("reject_selection")
+                );
+                assert_eq!(send().await.unwrap(), json!({"state":"waiting"}));
+                sqlx::query("ALTER TABLE decision_input_events DROP CONSTRAINT reject_selection")
+                    .execute(pool)
+                    .await
+                    .unwrap();
+            }
             let (x, y) = tokio::join!(
                 discussion::select(&start, &rig.shared),
                 discussion::select(&start, &rig.shared)
@@ -2770,7 +2788,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                 .unwrap();
             assert_eq!(
                 *before.delivered.lock().unwrap(),
-                [format!("[외부 요청 · Claude 웹]\n{payload}")]
+                [format!("[외부 요청 · Gemini]\n{payload}")]
             );
             send().await.unwrap();
             let final_text = if case == "unsafe" {

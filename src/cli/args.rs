@@ -261,12 +261,6 @@ pub(crate) enum ReportProvider {
     Codex,
 }
 
-#[allow(clippy::large_enum_variant)]
-pub(crate) enum ParseOutcome {
-    RunServer,
-    Command { command: Commands, json: bool },
-}
-
 fn rewrite_legacy_args(mut args: Vec<String>) -> Vec<String> {
     if args.get(1).map(String::as_str) == Some("--emit-launchd-plist") {
         let mut rewritten = Vec::with_capacity(args.len() + 1);
@@ -317,18 +311,12 @@ pub(super) fn finish((code, reply): crate::services::onboarding::steps::Reply) -
     std::process::exit(code)
 }
 
-pub(crate) fn parse() -> ParseOutcome {
+pub(crate) fn parse<I: Iterator<Item = String>>(args: impl Fn() -> I) -> Option<(Commands, bool)> {
     match root_command()
-        .try_get_matches_from(rewrite_legacy_args(std::env::args().collect()))
+        .try_get_matches_from(rewrite_legacy_args(args().collect()))
         .and_then(|matches| Cli::from_arg_matches(&matches))
     {
-        Ok(cli) => match cli.command {
-            Some(command) => ParseOutcome::Command {
-                command,
-                json: cli.json,
-            },
-            None => ParseOutcome::RunServer,
-        },
+        Ok(cli) => cli.command.map(|command| (command, cli.json)),
         Err(error) => {
             if error.kind() == clap::error::ErrorKind::DisplayHelp
                 || error.kind() == clap::error::ErrorKind::DisplayVersion
@@ -336,20 +324,15 @@ pub(crate) fn parse() -> ParseOutcome {
                 error.print().ok();
                 std::process::exit(0);
             }
-            let has_args = std::env::args().count() > 1;
-            if has_args {
-                if std::env::args_os()
-                    .skip(1)
-                    .find(|v| v != "--json")
-                    .is_some_and(|v| v == "onboarding")
-                {
-                    reject_input();
-                }
-                super::dev_instance::reject_argument_error();
-                error.print().ok();
-                std::process::exit(1);
+            if args().count() <= 1 {
+                return None;
             }
-            ParseOutcome::RunServer
+            if args().skip(1).find(|v| v != "--json").as_deref() == Some("onboarding") {
+                reject_input();
+            }
+            super::dev_instance::reject_argument_error(args());
+            error.print().ok();
+            std::process::exit(1);
         }
     }
 }
@@ -392,14 +375,7 @@ mod tests {
     fn guide_runs_without_a_server_or_runtime_in_an_empty_directory() {
         if let Ok(input) = std::env::var("ADK_OFFLINE_GUIDE_ARGS") {
             let args: Vec<String> = serde_json::from_str(&input).unwrap();
-            let cli = Cli::try_parse_from(args).unwrap();
-            crate::TEST_PARSE_OUTCOME.with(|slot| {
-                slot.replace(Some(ParseOutcome::Command {
-                    command: cli.command.unwrap(),
-                    json: cli.json,
-                }));
-            });
-            crate::run_from_args().unwrap();
+            crate::run_with_args(|| args.iter().cloned()).unwrap();
             std::process::exit(0);
         }
         let root = tempfile::tempdir().unwrap();

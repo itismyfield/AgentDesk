@@ -162,7 +162,7 @@ async fn new_thread_inheriting_off_gateway_labels_waits_until_placement_recovers
         O.parse().unwrap(),
     );
     assert!(crate::services::tui_o::cutover::record_thread_child(
-        &thread, true
+        &thread
     ));
     let _ready = test_probe::answer_with(|_| true);
     let mut input = ctx_for_channel(IntakeRoutingMode::Enforce, child);
