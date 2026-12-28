@@ -243,6 +243,20 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
                 break;
             }
         }
+        let handoff = match super::super::http::original_handoff(
+            api.discord_http().map(|http| http.as_ref()),
+            msg,
+            bots.command.user_id(),
+        )
+        .await
+        {
+            Ok(original) => original,
+            Err(_) => {
+                pass.defer(context, channel_id, mid, &history, Block::Deferred);
+                break;
+            }
+        };
+        let msg = handoff.as_deref().unwrap_or(msg);
         let (rejection, deferred_human_rejection) = classification::catch_up_turn_rejection(
             msg,
             current_bot,

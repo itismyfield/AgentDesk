@@ -1,4 +1,4 @@
-use super::super::formatting::send_long_message_reply_ctx;
+use super::super::a2ui::command::reply;
 use super::super::{Context, Error};
 use crate::receipt;
 
@@ -15,7 +15,7 @@ enum UsagePeriod {
 #[poise::command(slash_command, rename = "usage")]
 pub(in crate::services::discord) async fn cmd_usage(
     ctx: Context<'_>,
-    #[description = "Period: ratelimit (default) or month"] period: Option<UsagePeriod>,
+    #[description = "집계 기간 · 한도 기준 또는 최근 30일"] period: Option<UsagePeriod>,
 ) -> Result<(), Error> {
     authorize_command!(ctx, "/usage");
 
@@ -23,7 +23,7 @@ pub(in crate::services::discord) async fn cmd_usage(
 
     let now = chrono::Utc::now();
     let (start, label) = match period.unwrap_or_default() {
-        UsagePeriod::Month => (now - chrono::Duration::days(30), "Last 30 Days"),
+        UsagePeriod::Month => (now - chrono::Duration::days(30), "최근 30일"),
         UsagePeriod::Ratelimit => {
             let window_start = match ctx.data().shared.pg_pool.as_ref() {
                 Some(pg_pool) => receipt::ratelimit_window_start_pg(pg_pool).await,
@@ -31,7 +31,11 @@ pub(in crate::services::discord) async fn cmd_usage(
             };
             (
                 window_start.unwrap_or_else(|| now - chrono::Duration::days(7)),
-                "Rate Limit Window",
+                if window_start.is_some() {
+                    "현재 한도 기간"
+                } else {
+                    "최근 7일 · 한도 기간 확인 불가"
+                },
             )
         }
     };
@@ -39,9 +43,9 @@ pub(in crate::services::discord) async fn cmd_usage(
     let label_owned = label.to_string();
     let data = tokio::task::spawn_blocking(move || receipt::collect(start, now, &label_owned))
         .await
-        .map_err(|e| format!("usage collection failed: {e}"))?;
+        .map_err(|e| format!("사용량을 집계하지 못했어요. {e}"))?;
 
-    send_long_message_reply_ctx(ctx, &build_usage_report(&data)).await?;
+    reply(ctx, &build_usage_report(&data), None, vec![]).await?;
     Ok(())
 }
 
@@ -66,46 +70,44 @@ fn usage_fmt_tokens(tokens: u64) -> String {
 
 fn build_usage_report(data: &receipt::ReceiptData) -> String {
     let total_tokens: u64 = data.models.iter().map(|model| model.total_tokens).sum();
-    let unpriced: Vec<&str> = data
+    let priced = data
         .models
         .iter()
-        .filter(|model| model.cost.is_none())
-        .map(|model| model.display_name.as_str())
-        .collect();
-    let estimated = if !unpriced.is_empty() && unpriced.len() == data.models.len() {
-        "no listed price".to_string()
+        .filter(|model| model.cost.is_some())
+        .count();
+    let estimated = if priced == 0 && !data.models.is_empty() {
+        "예상 비용 · 가격 미공개".to_owned()
     } else {
-        receipt_fmt_cost(data.total)
+        let note = if priced < data.models.len() {
+            " (가격 미공개 모델 제외)"
+        } else {
+            ""
+        };
+        format!(
+            "예상 비용 {}{note} · 캐시 절감액 {}",
+            receipt_fmt_cost(data.total),
+            receipt_fmt_cost(data.cache_discount)
+        )
     };
     let mut lines = vec![
         format!(
-            "**Usage ({})** — {} to {}",
+            "## 사용량 · {}\n{} ~ {}",
             data.period_label, data.period_start, data.period_end
         ),
         format!(
-            "Tokens: {} total across {} message(s) / {} session(s)",
+            "**{} 토큰** · 글 {}개 · 세션 {}개",
             usage_fmt_tokens(total_tokens),
             data.stats.total_messages,
             data.stats.total_sessions
         ),
-        format!(
-            "Estimated cost: {} (cache saved {})",
-            estimated,
-            receipt_fmt_cost(data.cache_discount)
-        ),
+        estimated,
     ];
-    if !unpriced.is_empty() {
-        lines.push(format!(
-            "Not in the estimate (no listed price): {}",
-            unpriced.join(", ")
-        ));
-    }
 
     if !data.providers.is_empty() {
-        lines.push("Providers:".to_string());
-        for provider in data.providers.iter().take(3) {
+        lines.push("**AI별 사용량**".to_string());
+        for provider in data.providers.iter() {
             lines.push(format!(
-                "- {}: {} tokens ({:.1}%)",
+                "- {}: {} 토큰 ({:.1}%)",
                 provider.provider,
                 usage_fmt_tokens(provider.tokens),
                 provider.percentage
@@ -114,21 +116,20 @@ fn build_usage_report(data: &receipt::ReceiptData) -> String {
     }
 
     if !data.models.is_empty() {
-        lines.push("Top models:".to_string());
-        for model in data.models.iter().take(3) {
+        lines.push("**모델별 사용량**".to_string());
+        for model in data.models.iter() {
             lines.push(format!(
-                "- {} ({}): {} tokens, {}",
+                "- {} ({}): {} 토큰, {}",
                 model.display_name,
                 model.provider,
                 usage_fmt_tokens(model.total_tokens),
                 model
                     .cost
-                    .map_or_else(|| "no listed price".to_string(), receipt_fmt_cost)
+                    .map_or_else(|| "가격 미공개".to_string(), receipt_fmt_cost)
             ));
         }
     }
 
-    lines.push("`/usage` summarizes provider token/rate-limit usage.".to_string());
     lines.join("\n")
 }
 
@@ -152,15 +153,14 @@ mod tests {
             home.path(),
             "2026-10-01T00:00:00Z".parse().unwrap(),
             "2026-10-30T00:00:00Z".parse().unwrap(),
-            "Last 30 Days",
+            "최근 30일",
         );
 
         let report = build_usage_report(&data);
         for line in [
-            "Estimated cost: no listed price",
-            "Not in the estimate (no listed price): Gemini 4 Neon High",
-            "- Antigravity: 1.5K tokens (100.0%)",
-            "- Gemini 4 Neon High (Antigravity): 1.5K tokens, no listed price",
+            "예상 비용 · 가격 미공개",
+            "- Antigravity: 1.5K 토큰 (100.0%)",
+            "- Gemini 4 Neon High (Antigravity): 1.5K 토큰, 가격 미공개",
         ] {
             assert!(report.contains(line), "{line} missing in {report}");
         }

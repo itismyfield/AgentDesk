@@ -519,6 +519,20 @@ pub async fn send_agent_handoff(
         (None, delivery_id),
         ManualOutboundOptions {
             command_audit_actor: Some(audit_actor),
+            handoff_summary: (content.encode_utf16().count() > 400).then(|| {
+                let short = |s: &str, n| {
+                    super::formatting::truncate_chars(
+                        &s.split_whitespace().collect::<Vec<_>>().join(" "),
+                        n,
+                    )
+                };
+                format!(
+                    "## 에이전트 요청\n**{} → {}**\n{}\n-# 아래를 눌러 전문 보기",
+                    short(from_agent_id, 40),
+                    short(to_agent_id, 40),
+                    short(message, 150)
+                )
+            }),
             ..Default::default()
         },
         SendCallerClass::LoopbackInternal,

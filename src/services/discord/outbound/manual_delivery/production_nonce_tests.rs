@@ -496,3 +496,35 @@ async fn lost_text_receipt_retries_with_same_nonce_and_reservation() {
     assert_eq!(state.messages.lock().unwrap().len(), 1);
     task.abort();
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn folded_handoff_restores_exact_command_text_for_the_receiver() {
+    use crate::services::discord::{http::original_handoff, test_fixtures::recorder::Recorder};
+    use poise::serenity_prelude as discord;
+    let api = Recorder::start().await;
+    let mut client = production_manual_outbound_client(api.http.clone());
+    client.handoff_summary = Some("에이전트 요청".into());
+    let body = "원문\n> 줄바꿈과 ||기호||  그대로\n".repeat(40);
+    client.post_message("123", &body).await.unwrap();
+    let calls = api.take();
+    let posted: Value = serde_json::from_str(calls[0].splitn(3, ' ').nth(2).unwrap()).unwrap();
+    assert_eq!(posted["components"][1]["spoiler"], true);
+    let api = Recorder::start_with(Arc::new(move |_, _| Some(posted.clone()))).await;
+    let mut incoming = discord::Message::default();
+    incoming.author.bot = true;
+    incoming.author.id = discord::UserId::new(44);
+    incoming.channel_id = discord::ChannelId::new(123);
+    incoming.id = discord::MessageId::new(900001);
+    assert!(
+        original_handoff(Some(&api.http), &incoming, Some(45))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let received = original_handoff(Some(&api.http), &incoming, Some(44))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(received.content, body);
+}

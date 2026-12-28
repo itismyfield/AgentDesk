@@ -137,6 +137,7 @@ pub(super) struct SerenityManualOutboundClient {
     pub(super) http: Arc<serenity::Http>,
     pub(super) untrusted_text: bool,
     pub(super) preview_parent: Option<ChannelId>,
+    pub(super) handoff_summary: Option<String>,
 }
 
 impl DiscordOutboundClient for SerenityManualOutboundClient {
@@ -145,6 +146,11 @@ impl DiscordOutboundClient for SerenityManualOutboundClient {
         target_channel: &str,
         content: &str,
     ) -> Result<String, DispatchMessagePostError> {
+        if let Some(summary) = &self.handoff_summary {
+            return self
+                .post_handoff(target_channel, summary, content, None, None)
+                .await;
+        }
         self.post(target_channel, CreateMessage::new().content(content), false)
             .await
     }
@@ -155,6 +161,11 @@ impl DiscordOutboundClient for SerenityManualOutboundClient {
         content: &str,
         nonce: &str,
     ) -> Result<String, DispatchMessagePostError> {
+        if let Some(summary) = &self.handoff_summary {
+            return self
+                .post_handoff(target_channel, summary, content, None, Some(nonce))
+                .await;
+        }
         let message = CreateMessage::new()
             .content(content)
             .nonce(serenity::model::channel::Nonce::String(nonce.to_string()))
@@ -171,6 +182,11 @@ impl DiscordOutboundClient for SerenityManualOutboundClient {
         nonce: Option<&str>,
     ) -> Result<String, DispatchMessagePostError> {
         let (inline, attachment) = build_long_message_attachment(content, summary);
+        if let Some(summary) = &self.handoff_summary {
+            return self
+                .post_handoff(target_channel, summary, &inline, Some(attachment), nonce)
+                .await;
+        }
         let mut message = CreateMessage::new().content(inline).add_file(attachment);
         if let Some(nonce) = nonce {
             message = message
@@ -421,6 +437,58 @@ async fn deliver_oversize<C: DiscordOutboundClient>(
 mod manual_v3_delivery_tests;
 
 impl SerenityManualOutboundClient {
+    async fn post_handoff(
+        &self,
+        target: &str,
+        summary: &str,
+        inline: &str,
+        file: Option<serenity::CreateAttachment>,
+        nonce: Option<&str>,
+    ) -> Result<String, DispatchMessagePostError> {
+        use crate::services::discord::{
+            a2ui::DiscordMessage,
+            http::{HANDOFF_BODY, relay_allowed_mentions},
+            id_bridge,
+        };
+        use adk_runtime::services::discord_http::rest_admission::admitted;
+        use serde_json::json;
+        let channel = id_bridge::sdk_channel(parse_channel_id(target)?);
+        let mut body = vec![json!({"type":10,"content":inline})];
+        if let Some(file) = &file {
+            body.push(json!({"type":13,"file":{"url":format!("attachment://{}",file.filename)}}));
+        }
+        let files: Vec<_> = file.into_iter().collect();
+        let mut card = json!(DiscordMessage::container(
+            body,
+            json!(relay_allowed_mentions())
+        ));
+        let mut hidden = card["components"][0].take();
+        hidden["id"] = HANDOFF_BODY.into();
+        hidden["spoiler"] = true.into();
+        card["components"] = json!([{"type":10,"content":summary},hidden]);
+        let generated = uuid::Uuid::new_v4().simple().to_string();
+        let nonce = nonce.unwrap_or(&generated[..24]);
+        card["nonce"] = json!(nonce);
+        card["enforce_nonce"] = true.into();
+        card["attachments"] = json!(files);
+        let sent = admitted(
+            "post",
+            self.http.send_message(channel, files.clone(), &card),
+        )
+        .await;
+        match sent {
+            Ok(message) => Ok(message.id.to_string()),
+            Err(_) => {
+                let text = CreateMessage::new()
+                    .content(inline)
+                    .files(files)
+                    .nonce(serenity::model::channel::Nonce::String(nonce.to_string()))
+                    .enforce_nonce(true);
+                self.post(target, text, false).await
+            }
+        }
+    }
+
     async fn post(
         &self,
         target_channel: &str,
