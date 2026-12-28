@@ -1524,3 +1524,136 @@ fn a_screen_waiting_for_trust_delivers_its_first_input_once_pg() {
         );
     });
 }
+
+#[test]
+fn a_missing_screen_input_does_not_hide_the_next_confirmed_answer_pg() {
+    use crate::services::agy_acp::recorded_steering::{SteeringOffer, active};
+    use crate::services::discord::{
+        make_shared_data_for_tests_with_storage, outbound::o_writer_io::agy::AgyProjection,
+    };
+    use std::io::Write;
+
+    let parent = CHANNEL - 1;
+    let _thread = force_relation_for_test(CHANNEL, Relation::Child { parent });
+    begin_move(parent, HostKind::HerdrCore, None, Some(Mode::Tui));
+    end_switch(parent, true);
+    for (lost_ack, landed, second) in [
+        (true, false, "bravo"),
+        (true, true, "bravo"),
+        (true, false, "alphabet"),
+        (false, false, "bravo"),
+    ] {
+        settled_turn(Dialect::Agy, "one", async |rig: &mut Rig, log: Log| {
+            let _home = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                "HOME", &rig.root,
+            );
+            let request = rig.request("start");
+            let screen = prepared_screen(rig, &log, &request).await;
+            rig.gate = ownership::gate(rig.dialect.id());
+            rig.epoch = rig.gate.acquired();
+            let logs = rig
+                .root
+                .join(".gemini/antigravity-cli/brain")
+                .join(screen.selector.as_ref().unwrap())
+                .join(".system_generated/logs");
+            std::fs::create_dir_all(&logs).unwrap();
+            let mut log = std::fs::File::create(logs.join("transcript_full.jsonl")).unwrap();
+            let mut step = move |index: u64, kind: &str, text: &str| {
+                let mut row = serde_json::json!({"step_index":index,"type":kind,"content":text,"status":"DONE"});
+                if index == 1 {
+                    row["tool_calls"] =
+                        serde_json::json!([{"name":"read_file","args":{"Path":"example.txt"}}]);
+                }
+                writeln!(log, "{row}").unwrap();
+            };
+            rig.world.lock().unwrap().program(
+                |screen| screen.report("idle"),
+                move |screen| match screen.typed.last().unwrap().as_str() {
+                    "start" => {
+                        step(0, "USER_INPUT", "<USER_REQUEST>start</USER_REQUEST>");
+                        step(1, "PLANNER_RESPONSE", "first card");
+                        screen.report("working");
+                    }
+                    "alpha" if landed => {
+                        step(2, "USER_INPUT", "<USER_REQUEST>alpha</USER_REQUEST>");
+                        step(3, "PLANNER_RESPONSE", "answer A");
+                    }
+                    "alpha" => {}
+                    text => {
+                        let context = if lost_ack { "context" } else { "alpha" };
+                        step(
+                            4,
+                            "USER_INPUT",
+                            &format!("{context}\n<USER_REQUEST>\n{text}\n</USER_REQUEST>"),
+                        );
+                        step(5, "PLANNER_RESPONSE", "answer B");
+                        screen.report("done");
+                    }
+                },
+            );
+            let mut shared = make_shared_data_for_tests_with_storage(Some(rig.pool.clone()));
+            Arc::get_mut(&mut shared).unwrap().provider = rig.dialect.provider();
+            let projection = AgyProjection(shared);
+            let run = rig.produce_with(&request, screen, CHANNEL + 11, &projection);
+            tokio::pin!(run);
+            tokio::select! {
+                result = &mut run => panic!("{result:?}"),
+                () = rig.posted("first card") => {}
+            }
+            let seat = active(CHANNEL).unwrap();
+            {
+                let mut world = rig.world.lock().unwrap();
+                world.lose_reply = lost_ack;
+                world.starting = usize::from(lost_ack && !landed);
+            }
+            let offer = async {
+                for (message, text) in [(CHANNEL + 12, "alpha"), (CHANNEL + 13, second)] {
+                    let result = seat
+                        .offer(
+                            &rig.pool,
+                            &rig.owner.discord_token_hash,
+                            message,
+                            text.to_owned(),
+                            |send| {
+                                send();
+                                true
+                            },
+                            |_, _, _| Ok(()),
+                        )
+                        .await;
+                    assert_eq!(result, SteeringOffer::Joined);
+                }
+            };
+            let (plan, ()) = tokio::join!(run, offer);
+            assert!(rig.finish(&plan.unwrap()).await);
+            note_live(CHANNEL, None);
+            let typed = rig
+                .world
+                .lock()
+                .unwrap()
+                .sessions
+                .last()
+                .unwrap()
+                .typed
+                .clone();
+            let expected = if lost_ack && !landed {
+                vec!["start", second]
+            } else {
+                vec!["start", "alpha", second]
+            };
+            assert_eq!(typed, expected);
+            let counts = ["answer A", "answer B", "자동으로 다시 보내지 않았습니다."]
+                .map(|text| posts_of(rig, text));
+            assert_eq!(
+                counts,
+                [
+                    usize::from(landed),
+                    usize::from(lost_ack),
+                    usize::from(!landed)
+                ],
+                "{:?}",
+                contents(&rig.wire)
+            );
+        });
+    }
+}

@@ -29,7 +29,7 @@ static ACTIVE: LazyLock<Mutex<HashMap<u64, Arc<Active>>>> = LazyLock::new(Defaul
 pub(crate) struct ScreenInputs {
     pub ready: bool,
     pub tool: Option<(PathBuf, u64)>,
-    pub accepted: Vec<(u64, String)>,
+    pub accepted: Vec<(u64, String, bool)>,
 }
 
 enum Target {
@@ -313,11 +313,14 @@ impl Active {
                 }
                 Target::Screen(screen, inputs) => {
                     let mut inputs = inputs.lock().unwrap_or_else(PoisonError::into_inner);
-                    if !inputs.ready || !screen.steer(&original, inputs.tool.as_ref()) {
-                        return Ok(false);
+                    if inputs.ready
+                        && let Some(confirmed) = screen.steer(&original, inputs.tool.as_ref())
+                    {
+                        inputs.accepted.push((message, original, confirmed));
+                        Ok(true)
+                    } else {
+                        Ok(false)
                     }
-                    inputs.accepted.push((message, original));
-                    Ok(true)
                 }
             }
         });

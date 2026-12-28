@@ -394,7 +394,8 @@ struct ScreenTurn {
     answered: bool,
     over: bool,
     last: u64,
-    pending: VecDeque<(u64, String)>,
+    pending: VecDeque<(u64, String, bool)>,
+    skipped: Vec<u64>,
     consumed: Vec<u64>,
     tools: VecDeque<String>,
     notices: VecDeque<(usize, usize, String)>,
@@ -402,28 +403,26 @@ struct ScreenTurn {
 }
 
 impl ScreenTurn {
-    fn accept(&mut self, inputs: Vec<(u64, String)>) {
-        self.pending
-            .extend(inputs.into_iter().map(|(id, text)| (id, squash(&text))));
-    }
-
     fn consume(&mut self, content: &str) -> bool {
-        let text = squash(content);
-        let mut rest = text.as_str();
-        let mut matched = std::collections::BTreeSet::new();
-        while let Some((_, wanted)) = self.pending.front() {
-            if wanted.is_empty() || matched.contains(wanted) {
+        let Some((body, _)) = content
+            .split_once("<USER_REQUEST>")
+            .and_then(|(_, rest)| rest.rsplit_once("</USER_REQUEST>"))
+        else {
+            return false;
+        };
+        while let Some((id, wanted, confirmed)) = self.pending.front() {
+            if body.trim() == wanted.trim() {
+                self.consumed.push(*id);
+                self.pending.pop_front();
+                return true;
+            }
+            if *confirmed {
                 break;
             }
-            let Some((_, remaining)) = rest.split_once(wanted.as_str()) else {
-                break;
-            };
-            rest = remaining;
-            let (id, found) = self.pending.pop_front().unwrap();
-            self.consumed.push(id);
-            matched.insert(found);
+            self.skipped.push(*id);
+            self.pending.pop_front();
         }
-        !matched.is_empty()
+        false
     }
 
     fn restore_notices(&mut self, answer: &mut output::TurnOutput) {
@@ -649,13 +648,16 @@ impl Screen {
         }
         let log = Log::of(folder, id).ok_or("invalid agy screen conversation")?;
         let conversation = uuid::Uuid::parse_str(id).map_err(error)?;
-        let mut turn = ScreenTurn {
+        let turn = ScreenTurn {
             wanted: squash(user),
             after: Some(start),
+            pending: inputs
+                .into_iter()
+                .map(|(id, text)| (id, text, true))
+                .collect(),
             notices: notices.into(),
             ..ScreenTurn::default()
         };
-        turn.accept(inputs);
         let owner = (key, header.execution_nonce);
         let prompt = output::RecordedPrompt::begun(owner, (conversation, id.to_owned()), (1, 0));
         begin_display((Path::new(""), header, key), authority, false);
@@ -691,7 +693,7 @@ impl Screen {
             let seen = self.status().await?;
             let accepted = std::mem::take(&mut seat.screen_inputs().accepted);
             let joined = !accepted.is_empty();
-            turn.accept(accepted);
+            turn.pending.extend(accepted);
             let read = screen::read(log.clone()).await;
             let readable = read.is_ok();
             let mut changed = false;
@@ -757,7 +759,9 @@ impl Screen {
             };
             if let Some(terminal) = terminal {
                 *open = false;
-                prompt.screen_pending = Some(turn.pending.iter().map(|(id, _)| *id).collect());
+                turn.skipped
+                    .extend(turn.pending.drain(..).map(|(id, ..)| id));
+                prompt.screen_pending = Some(std::mem::take(&mut turn.skipped));
                 prompt.terminal = Some((turn.last.saturating_add(1), terminal));
                 prompt.terminal_at = Some(chrono::Utc::now());
             }

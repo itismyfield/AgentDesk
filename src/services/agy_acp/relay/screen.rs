@@ -25,14 +25,14 @@ impl Screen {
         text == UNREAD || crate::services::session_host::model::is_agy_question(text)
     }
 
-    pub(crate) fn steer(&self, text: &str, tool: Option<&(PathBuf, u64)>) -> bool {
+    pub(crate) fn steer(&self, text: &str, tool: Option<&(PathBuf, u64)>) -> Option<bool> {
         let working = || matches!(self.0.status(), HostStatusObservation::Reported(now) if now.state == Osc7501State::Working);
         if is_command(text) || squash(text).is_empty() || !working() {
-            return false;
+            return None;
         }
         match self.0.submit(text) {
-            HostMutation::Refused(_) => false,
-            HostMutation::Indeterminate(_) => true,
+            HostMutation::Refused(_) => None,
+            HostMutation::Indeterminate(_) => Some(false),
             HostMutation::Confirmed => {
                 if let Some((path, end)) = tool
                     && working()
@@ -40,7 +40,7 @@ impl Screen {
                 {
                     self.0.merge();
                 }
-                true
+                Some(true)
             }
         }
     }

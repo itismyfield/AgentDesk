@@ -1112,7 +1112,7 @@ mod screen_turns {
             }
             terminal.write(&[
                 (3, "PLANNER_RESPONSE", "first answer", 0),
-                (4, "USER_INPUT", "follow up", 0),
+                (4, "USER_INPUT", "<USER_REQUEST>follow up</USER_REQUEST>", 0),
                 (5, "PLANNER_RESPONSE", "second answer", 0),
             ]);
             *terminal.state.lock().unwrap() = "done";
