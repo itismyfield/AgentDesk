@@ -10,7 +10,6 @@ require "time"
 SHARED = %w[agents session_hosts agy_acp discord].freeze
 SECRET_KEY = /(?:\A|[_-])(?:token|secret|password|passwd|credentials?|(?:api|access|private|auth)[_-]?key)\z/i.freeze
 URL_USERINFO = %r{://[^/\s]*@}.freeze
-CORES = %w[herdr_core rex].freeze
 N = Psych::Nodes
 
 class SyncError < StandardError; end
@@ -164,7 +163,7 @@ class Merge
 
   def node_owned?(path, value)
     group, core, setting, name = path
-    return false unless group == "session_hosts" && CORES.include?(core)
+    return false unless group == "session_hosts"
 
     (setting == "endpoints" && path.size == 4 && local_endpoint?(core, name)) ||
       (setting == "default_endpoint" && path.size == 3 && value.is_a?(N::Scalar) && local_endpoint?(core, value.value))
