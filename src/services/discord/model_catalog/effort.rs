@@ -14,6 +14,7 @@ struct Cache {
 struct Model {
     slug: String,
     supported_reasoning_levels: Option<Vec<Effort>>,
+    service_tiers: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -25,6 +26,22 @@ pub(in crate::services::discord) fn codex_supported_efforts(
     model: Option<&str>,
     codex_home: Option<&Path>,
 ) -> Result<Vec<String>, String> {
+    read_codex_cache(model, codex_home)?.map_or(Ok(Vec::new()), levels)
+}
+
+pub fn codex_supports_fast(model: Option<&str>, home: Option<&Path>) -> Option<bool> {
+    let tiers = read_codex_cache(model, home).ok()??.service_tiers?;
+    let tiers = tiers.as_array()?;
+    if tiers.iter().any(|tier| !tier["id"].is_string()) {
+        return None;
+    }
+    Some(tiers.iter().any(|tier| tier["id"] == "priority"))
+}
+
+fn read_codex_cache(
+    model: Option<&str>,
+    codex_home: Option<&Path>,
+) -> Result<Option<Model>, String> {
     let home = codex_home
         .map(Path::to_path_buf)
         .or_else(crate::services::codex_tui::rollout_tail::default_codex_home)
@@ -42,7 +59,7 @@ pub(in crate::services::discord) fn codex_supported_efforts(
         .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok());
         let Some(model) = exact_model(config.as_ref().and_then(|doc| doc.get("model")?.as_str()))
         else {
-            return Ok(Vec::new());
+            return Ok(None);
         };
         model
     };
@@ -51,7 +68,7 @@ pub(in crate::services::discord) fn codex_supported_efforts(
         MAX_CACHE_BYTES,
     )
     .ok_or_else(|| "Codex 모델별 effort metadata를 읽지 못했습니다.".to_string())?;
-    from_cache(&raw, model)
+    cached_model(&raw, model).map(Some)
 }
 
 pub(in crate::services::discord) fn agy_supported_efforts(
@@ -89,7 +106,7 @@ fn exact_model(model: Option<&str>) -> Option<&str> {
         .filter(|model| !model.is_empty() && !model.eq_ignore_ascii_case("default"))
 }
 
-fn from_cache(raw: &[u8], model: &str) -> Result<Vec<String>, String> {
+fn cached_model(raw: &[u8], model: &str) -> Result<Model, String> {
     let cache: Cache = serde_json::from_slice(raw)
         .map_err(|_| "Codex effort metadata 형식을 확인하지 못했습니다.".to_string())?;
     let mut matches = cache.models.into_iter().filter(|entry| entry.slug == model);
@@ -99,7 +116,11 @@ fn from_cache(raw: &[u8], model: &str) -> Result<Vec<String>, String> {
     if matches.next().is_some() {
         return Err("현재 Codex 모델의 effort metadata가 중복됩니다.".into());
     }
-    let entries = matched
+    Ok(matched)
+}
+
+fn levels(model: Model) -> Result<Vec<String>, String> {
+    let entries = model
         .supported_reasoning_levels
         .ok_or_else(|| "현재 Codex 모델의 지원 effort가 확인되지 않았습니다.".to_string())?;
     let levels: Vec<String> = LEVELS
@@ -116,6 +137,10 @@ fn from_cache(raw: &[u8], model: &str) -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn from_cache(raw: &[u8], model: &str) -> Result<Vec<String>, String> {
+        cached_model(raw, model).and_then(levels)
+    }
 
     fn metadata(models: &[(&str, &[&str])]) -> Vec<u8> {
         serde_json::to_vec(&serde_json::json!({"models": models.iter().map(|(model, efforts)| {
