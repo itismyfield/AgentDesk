@@ -4,9 +4,12 @@ use std::sync::Arc;
 
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::domain::outbound::{DeliveryResult, OutboundOperationKey};
+use crate::domain::provider::ProviderKind;
 
 use super::drive::{Drive, arm_deadline};
 use crate::services::discord::SharedData;
+#[cfg(unix)]
+use crate::services::discord::external_adopt::binding::window_wait;
 use crate::services::turn_orchestrator::queued_head::v2::hold_notice::{
     HoldNoticeAnswer, HoldNoticeRequest,
 };
@@ -42,21 +45,22 @@ pub(crate) type Sender = Arc<
 #[derive(Clone)]
 pub struct DelayNotice {
     send: Sender,
-    pool: Option<sqlx::PgPool>,
+    source: Option<(sqlx::PgPool, ProviderKind)>,
 }
 
 impl DelayNotice {
-    pub(crate) fn new(send: Sender, pool: Option<sqlx::PgPool>) -> Self {
-        Self { send, pool }
+    pub(crate) fn new(send: Sender, source: Option<(sqlx::PgPool, ProviderKind)>) -> Self {
+        Self { send, source }
     }
 
     pub fn discord(shared: Arc<SharedData>) -> Self {
         let pool = shared.pg_pool.clone();
+        let source = pool.map(|pool| (pool, shared.provider.clone()));
         let send: Sender = Arc::new(move |request| {
             let shared = shared.clone();
             Box::pin(async move { discord(shared, request).await })
         });
-        Self::new(send, pool)
+        Self::new(send, source)
     }
 }
 
@@ -114,21 +118,23 @@ async fn send_notice(
     channel: u64,
     claimed: &HoldNoticeRequest,
 ) -> Option<HoldNoticeAnswer> {
+    use crate::domain::outbound::alert_origin::prepend_operational_alert_origin as alert;
     if !claimed.delivered
         && let Some(input) = claimed.reply_to.filter(|id| *id != 0)
-        && let Some(pool) = &notice.pool
+        && let Some((pool, _)) = &notice.source
     {
         let turn = crate::db::turns::discord_turn_id(channel, input);
         if crate::db::turns::turn_completed(pool, &turn).await.ok()? {
             return Some(HoldNoticeAnswer::Completed);
         }
     }
-    let content = if claimed.delivered {
-        crate::domain::outbound::alert_origin::prepend_operational_alert_origin(
-            "✅ 대기 중이던 입력을 세션에 전달했습니다.",
-        )
-    } else {
-        text(claimed.stage)
+    let content = match &notice.source {
+        _ if claimed.delivered => alert("✅ 대기 중이던 입력을 세션에 전달했습니다."),
+        #[cfg(unix)]
+        Some((pool, provider)) if window_wait(pool, channel, provider).await => {
+            alert("⏳ 원래 창을 닫으면 이 입력을 자동으로 전달합니다.")
+        }
+        _ => text(claimed.stage),
     };
     let request = match claimed.edit {
         Some(message) => Request::Patch {

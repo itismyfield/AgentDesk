@@ -153,6 +153,9 @@ pub(super) async fn bind(
     {
         return Err(ProbeRefusal::ManagedPane.into());
     }
+    external::check_session(pool, provider.as_str(), &intent.native_session)
+        .await
+        .map_err(unavailable)??;
     let cwd = &original.cwd;
     let asked = named(&request.parent_channel_id);
     let local = crate::config::session_hosts::local_cores();
@@ -283,22 +286,57 @@ pub async fn request(pool: &PgPool, thread: &str) -> Option<Result<Value, Refusa
     Some(state.map(|state| json!({"ok":true,"thread_id":thread,"state":state,"release_requested":true})).map_err(unavailable))
 }
 
-pub async fn waiting(pool: &PgPool, channel: u64, provider: &ProviderKind) -> bool {
+pub(crate) enum Wait {
+    Registration,
+    Other,
+}
+
+pub(crate) async fn waiting(pool: &PgPool, channel: u64, provider: &ProviderKind) -> Option<Wait> {
     let state=sqlx::query_as::<_,(bool,bool)>("SELECT e.release_requested AND e.bind_state<>'released',e.bind_state='registered' AND COALESCE(s.hosted_execution->>'state','retired')='retired'
         FROM external_threads e LEFT JOIN sessions s ON s.channel_id=e.thread_id
         WHERE e.thread_id=$1 AND e.bind_state IS NOT NULL")
         .bind(channel.to_string()).fetch_optional(pool).await;
     match state {
-        Ok(None | Some((false, false))) => false,
+        Ok(None | Some((false, false))) => None,
         Ok(Some((false, true))) => {
             let name = provider.as_str();
             let remote = cutover::intake_route::remote_writer(name, channel)
                 .zip(cutover::intake_route::routed_home(name, channel))
                 .is_some_and(|(writer, (_, home))| writer.owner == home);
-            !remote && !external_probe::available(channel, name).await
+            (!remote && !external_probe::available(channel, name).await)
+                .then_some(Wait::Registration)
         }
-        _ => true,
+        _ => Some(Wait::Other),
     }
+}
+
+pub(crate) async fn window_wait(pool: &PgPool, id: u64, provider: &ProviderKind) -> bool {
+    if thread_host::registration(id).is_none() {
+        return false;
+    }
+    let Some(Wait::Registration) = waiting(pool, id, provider).await else {
+        return false;
+    };
+    let name = provider.as_str().to_owned();
+    tokio::task::spawn_blocking(move || external_probe::original_matches(id, &name))
+        .await
+        .is_ok_and(|same| same == Some(true))
+}
+
+async fn settle_deleted(shared: &Arc<SharedData>, channel: ChannelId) -> Result<(), String> {
+    use crate::services::discord::agy_delivery::{self, projection::AgyProjection};
+    let root = crate::config::runtime_root().ok_or("runtime root is missing")?;
+    let id = channel.get();
+    if agy_delivery::has_clear_work(&root, id).map_err(problem)?
+        && let Some(io) = shared.turn_io()
+        && let Ok(Err(error)) =
+            tokio::time::timeout(LOCK_WAIT, (io.read)(channel, ReadMode::Direct)).await
+        && error.missing
+    {
+        let projection = AgyProjection(shared.clone());
+        agy_delivery::boot_recovery::settle_deleted_thread(&root, id, &projection).await?;
+    }
+    Ok(())
 }
 
 pub async fn settle_ended(shared: &Arc<SharedData>, pool: &PgPool, provider: &ProviderKind) {
@@ -319,7 +357,7 @@ pub async fn settle_ended(shared: &Arc<SharedData>, pool: &PgPool, provider: &Pr
         let Ok(id) = thread.parse::<u64>() else {
             continue;
         };
-        let moved = external_probe::changed(id, provider.as_str());
+        let moved = external_probe::original_matches(id, provider.as_str()) == Some(false);
         if !requested && !(moved && matches!(request(pool, &thread).await, Some(Ok(_)))) {
             continue;
         }
@@ -333,23 +371,28 @@ pub async fn settle_ended(shared: &Arc<SharedData>, pool: &PgPool, provider: &Pr
             tracing::warn!(id, ?recovery, "binding release waiting for blocked writer");
             continue;
         }
+        if *provider == ProviderKind::Antigravity
+            && let Err(error) = settle_deleted(shared, channel).await
+        {
+            tracing::warn!(id, error, "agy binding release held");
+            continue;
+        }
         if mailbox_probe::mailbox_has_active_turn_or_unreachable(shared, channel).await
             || mailbox_probe::settlement_holds_turn_or_unreadable(shared, channel).await
         {
             continue;
         }
-        let raw = sqlx::query_scalar::<_, Option<Value>>(
-            "SELECT hosted_execution FROM sessions WHERE channel_id=$1 AND provider=$2",
+        let raw = sqlx::query_as::<_, (Option<Value>, Option<String>)>(
+            "SELECT hosted_execution, COALESCE(raw_provider_session_id, claude_session_id)
+             FROM sessions WHERE channel_id=$1 AND provider=$2",
         )
         .bind(&thread)
         .bind(provider.as_str())
         .fetch_one(pool)
         .await;
-        let Ok(raw) = raw else { continue };
-        let notice = if moved { MOVED } else { UNBOUND };
-        let output = HostedRecord::decode(raw.as_ref());
+        let Ok(session) = raw else { continue };
         let owners = shared.restart.native_channel_owners.get();
-        if let Err(error) = finish(owners, pool, provider, id, notice, &output).await {
+        if let Err(error) = finish(owners, pool, provider, id, moved, session).await {
             tracing::warn!(id, error, "binding release held");
         }
     }
@@ -370,13 +413,15 @@ async fn finish(
     pool: &PgPool,
     provider: &ProviderKind,
     id: u64,
-    mut notice: &str,
-    record: &HostedRecord,
+    moved: bool,
+    (raw, native): (Option<Value>, Option<String>),
 ) -> Result<(), String> {
     use crate::services::cluster::intake_router_hook::owner_record::OwnerIdentity;
     let owner = OwnerIdentity::new(provider.as_str(), &id.to_string());
     let agy = *provider == ProviderKind::Antigravity;
     let direct = agy && agy_notice(pool, id).await?;
+    let record = &HostedRecord::decode(raw.as_ref());
+    let mut notice = if moved { MOVED } else { UNBOUND }.to_owned();
     let mut closing = match record {
         HostedRecord::Known(r) if r.state == HostedState::Bound => {
             if !agy && answering(provider, id, &r.owner.logical_key).await? {
@@ -396,7 +441,13 @@ async fn finish(
                 if ended.map_err(problem)?.map_err(problem)? != IdleRelay::Sealed {
                     return Err("awaiting agy relay seal".into());
                 }
-                notice = "이 스레드와의 연결을 해제했습니다. 같은 대화를 다시 연결하려면 `agy --conversation <번호>`로 열고 `agentdesk bind`를 실행하세요.";
+                let conversation = native
+                    .as_deref()
+                    .filter(|id| crate::services::agy_acp::session_files::is_native_session_id(id))
+                    .unwrap_or("<번호>");
+                notice = format!(
+                    "이 스레드와의 연결을 해제했습니다. 같은 대화를 다시 연결하려면 `agy --conversation {conversation}`로 열고 `agentdesk bind`를 실행하세요."
+                );
             }
             fence
         }
@@ -414,7 +465,7 @@ async fn finish(
             Some(0) if direct => format!(
                 "{notice} 창에서 직접 나눈 대화는 여기에 올라오지 않았어요. 창에서 볼 수 있어요."
             ),
-            Some(0) => notice.to_owned(),
+            Some(0) => notice,
             Some(count) => {
                 format!("{notice} 이 스레드에서 게시하지 못한 조각 {count}개.")
             }

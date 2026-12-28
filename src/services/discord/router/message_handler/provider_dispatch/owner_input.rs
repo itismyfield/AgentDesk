@@ -182,6 +182,7 @@ pub fn owner_drive(
                     pool, channel, &provider,
                 )
                 .await
+                .is_some()
             {
                 hold_start(&mailbox, ChannelId::new(channel), &front).await;
                 return Err(Failure::veto(NoKey::new(Cause::WriterBoot, "binding_wait")));
