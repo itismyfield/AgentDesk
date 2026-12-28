@@ -62,12 +62,6 @@ impl PieceRecord {
             .checked_add_signed(chrono::Duration::from_std(delay).ok()?)?;
         Some(self.retry_at.map_or(due, |at| at.max(due)))
     }
-
-    pub(in crate::services::tui_o::store) fn release_posted_payload(&mut self) {
-        self.posted_payload_nonblank = self.has_nonblank_payload();
-        self.posted_payload_thinking = self.has_thinking_label();
-        self.payload = String::new();
-    }
 }
 
 impl super::LedgerState {

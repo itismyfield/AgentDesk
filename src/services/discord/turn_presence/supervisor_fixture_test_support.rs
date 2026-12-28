@@ -339,6 +339,10 @@ pub async fn tick_settled(supervisor: &Supervisor<Fake>, channel: u64) {
     owner.settled_for_tests().await;
 }
 
+pub fn forget(channel: u64) {
+    lock(&PRESENCE).remove(&channel);
+}
+
 pub struct NoticeProbe {
     fake: Arc<Fake>,
     inner: Supervisor<Fake>,
