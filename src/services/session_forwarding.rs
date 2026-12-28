@@ -122,6 +122,15 @@ impl ForwardCallerContext {
     pub(crate) fn pg_pool_ref(&self) -> Option<&PgPool> {
         self.pg_pool.as_ref()
     }
+
+    fn cancel_owner_pool(&self, operation: &str) -> ServiceResult<&PgPool> {
+        self.pg_pool_ref().ok_or_else(|| {
+            ServiceError::internal(format!(
+                "postgres pool unavailable for cancel owner {operation}"
+            ))
+            .with_code(ErrorCode::Database)
+        })
+    }
 }
 
 pub fn is_forwarded_request(headers: &HeaderMap) -> bool {
@@ -185,6 +194,10 @@ pub fn enforce_receiver_fence(
     ))
 }
 
+fn trimmed_instance_id(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|id| !id.is_empty())
+}
+
 async fn resolve_forward_target_from_nodes(
     state: &ForwardCallerContext,
     owner_instance_id: Option<&str>,
@@ -192,17 +205,10 @@ async fn resolve_forward_target_from_nodes(
     worker_nodes: &[Value],
     required_capability: &str,
 ) -> ForwardResolution {
-    let owner_instance_id = owner_instance_id
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    let local_instance_id = local_instance_id
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-
-    let Some(owner) = owner_instance_id else {
+    let Some(owner) = trimmed_instance_id(owner_instance_id) else {
         return ForwardResolution::Local;
     };
-    let Some(local) = local_instance_id else {
+    let Some(local) = trimmed_instance_id(local_instance_id) else {
         return ForwardResolution::Local;
     };
     if !valid_instance_id(owner) {
@@ -271,14 +277,14 @@ fn unavailable_target_error(error: TrustedTargetError, owner: &str) -> ForwardRe
     unavailable(error.code(), error.message(), Some(owner))
 }
 
+fn owner_error(code: &str, message: &str, owner: Option<&str>) -> Value {
+    json!({ "error": message, "code": code, "owner_instance_id": owner })
+}
+
 fn unavailable(code: &str, message: &str, owner: Option<&str>) -> ForwardResolution {
     ForwardResolution::Unavailable {
         status: StatusCode::SERVICE_UNAVAILABLE,
-        body: json!({
-            "error": message,
-            "code": code,
-            "owner_instance_id": owner,
-        }),
+        body: owner_error(code, message, owner),
     }
 }
 
@@ -313,14 +319,8 @@ async fn resolve_forward_target_with_capability(
     pool: &PgPool,
     required_capability: &str,
 ) -> ForwardResolution {
-    let owner_instance_id = owner_instance_id
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    let local_instance_id = state
-        .cluster_instance_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
+    let owner_instance_id = trimmed_instance_id(owner_instance_id);
+    let local_instance_id = trimmed_instance_id(state.cluster_instance_id.as_deref());
 
     if owner_instance_id.is_none()
         || local_instance_id.is_none()
@@ -361,6 +361,21 @@ async fn resolve_forward_target_with_capability(
     .await
 }
 
+async fn post_session(
+    state: &ForwardCallerContext,
+    target: &TrustedForwardTarget,
+    session_key: &str,
+    operation: &str,
+    prepare: impl FnOnce(RequestBuilder) -> RequestBuilder,
+) -> (StatusCode, Json<Value>) {
+    let key = encode_path_segment(session_key);
+    let endpoint = format!("/api/sessions/{key}/{operation}");
+    match trusted_request(state, target, reqwest::Method::POST, &endpoint) {
+        Ok(request) => forward_json_response(prepare(request), operation, target).await,
+        Err(response) => response,
+    }
+}
+
 pub async fn forward_force_kill(
     state: &ForwardCallerContext,
     target: &TrustedForwardTarget,
@@ -368,16 +383,10 @@ pub async fn forward_force_kill(
     reason: &str,
     caller: &AuditCaller,
 ) -> (StatusCode, Json<Value>) {
-    let endpoint = format!(
-        "/api/sessions/{}/force-kill",
-        encode_path_segment(session_key)
-    );
-    let body = json!({ "reason": reason });
-    let request = match trusted_request(state, target, reqwest::Method::POST, &endpoint) {
-        Ok(request) => caller.forward(request).json(&body),
-        Err(response) => return response,
-    };
-    forward_json_response(request, "force-kill", target).await
+    post_session(state, target, session_key, "force-kill", |request| {
+        caller.forward(request).json(&json!({ "reason": reason }))
+    })
+    .await
 }
 
 pub async fn forward_idle_cleanup(
@@ -387,17 +396,10 @@ pub async fn forward_idle_cleanup(
     reason: &str,
     minimum_idle_minutes: Option<u64>,
 ) -> (StatusCode, Json<Value>) {
-    let endpoint = format!(
-        "/api/sessions/{}/idle-cleanup",
-        encode_path_segment(session_key)
-    );
-    let request = match trusted_request(state, target, reqwest::Method::POST, &endpoint) {
-        Ok(request) => {
-            request.json(&json!({ "reason": reason, "minimum_idle_minutes": minimum_idle_minutes }))
-        }
-        Err(response) => return response,
-    };
-    forward_json_response(request, "idle-cleanup", target).await
+    post_session(state, target, session_key, "idle-cleanup", |request| {
+        request.json(&json!({ "reason": reason, "minimum_idle_minutes": minimum_idle_minutes }))
+    })
+    .await
 }
 
 pub async fn forward_resume_previous(
@@ -407,15 +409,10 @@ pub async fn forward_resume_previous(
     session_id: Option<&str>,
     cwd: Option<&str>,
 ) -> (StatusCode, Json<Value>) {
-    let endpoint = format!(
-        "/api/sessions/{}/resume-previous",
-        encode_path_segment(session_key)
-    );
-    let request = match trusted_request(state, target, reqwest::Method::POST, &endpoint) {
-        Ok(request) => request.json(&json!({ "session_id": session_id, "cwd": cwd })),
-        Err(response) => return response,
-    };
-    forward_json_response(request, "resume-previous", target).await
+    post_session(state, target, session_key, "resume-previous", |request| {
+        request.json(&json!({ "session_id": session_id, "cwd": cwd }))
+    })
+    .await
 }
 
 pub(crate) async fn forward_cancel_turn(
@@ -484,10 +481,7 @@ pub(crate) async fn forward_cancel_with_owner_retry(
         CancelRetryDecision::RetryOwner => {}
     }
 
-    let pool = state.pg_pool_ref().ok_or_else(|| {
-        ServiceError::internal("postgres pool unavailable for cancel owner retry")
-            .with_code(ErrorCode::Database)
-    })?;
+    let pool = state.cancel_owner_pool("retry")?;
     let owner = load_cancel_owner(pool, channel_id).await?;
     let resolution = resolve_cancel_forward_target(state, owner.as_deref(), pool).await;
     let retry_target = match resolution {
@@ -519,10 +513,7 @@ pub async fn forward_remote_cancel_if_needed(
     channel_id: &str,
     command: &Value,
 ) -> ServiceResult<Option<Value>> {
-    let pool = state.pg_pool_ref().ok_or_else(|| {
-        ServiceError::internal("postgres pool unavailable for cancel owner lookup")
-            .with_code(ErrorCode::Database)
-    })?;
+    let pool = state.cancel_owner_pool("lookup")?;
     let owner = load_cancel_owner(pool, channel_id).await?;
     let resolution = resolve_cancel_forward_target(state, owner.as_deref(), pool).await;
 
@@ -566,10 +557,7 @@ pub async fn revalidate_local_cancel_owner(
     channel_id: &str,
     expected_session_key: Option<&str>,
 ) -> ServiceResult<()> {
-    let pool = state.pg_pool_ref().ok_or_else(|| {
-        ServiceError::internal("postgres pool unavailable for cancel owner revalidation")
-            .with_code(ErrorCode::Database)
-    })?;
+    let pool = state.cancel_owner_pool("revalidation")?;
     let selected = load_cancel_turn_session(pool, channel_id).await?;
     let owner = selected
         .as_ref()
@@ -625,34 +613,31 @@ pub fn trusted_request(
     method: reqwest::Method,
     endpoint: &str,
 ) -> Result<RequestBuilder, (StatusCode, Json<Value>)> {
+    let owner = target.owner_instance_id();
     let request = target.request(method, endpoint).map_err(|error| {
         tracing::error!(
-            owner_instance_id = target.owner_instance_id(),
+            owner_instance_id = owner,
             category = error.code(),
             "[session-forwarding] trusted endpoint construction failed"
         );
         (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({
-                "error": error.message(),
-                "code": error.code(),
-                "owner_instance_id": target.owner_instance_id(),
-            })),
+            Json(owner_error(error.code(), error.message(), Some(owner))),
         )
     })?;
     apply_node_headers(state, target, request).map_err(|error| {
         tracing::error!(
-            owner_instance_id = target.owner_instance_id(),
+            owner_instance_id = owner,
             category = "session_forward_headers_invalid",
             "[session-forwarding] validated target rejected forwarding headers"
         );
         (
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({
-                "error": error,
-                "code": "session_forward_headers_invalid",
-                "owner_instance_id": target.owner_instance_id(),
-            })),
+            Json(owner_error(
+                "session_forward_headers_invalid",
+                error,
+                Some(owner),
+            )),
         )
     })
 }
@@ -725,11 +710,11 @@ pub async fn forward_json_response(
             category = "session_forward_invalid_response",
             "[session-forwarding] peer returned a non-JSON response"
         );
-        json!({
-            "error": "session forwarding returned a non-JSON response",
-            "code": "session_forward_invalid_response",
-            "owner_instance_id": target.owner_instance_id(),
-        })
+        owner_error(
+            "session_forward_invalid_response",
+            "session forwarding returned a non-JSON response",
+            Some(target.owner_instance_id()),
+        )
     });
     (status, Json(body))
 }

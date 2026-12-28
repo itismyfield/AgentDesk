@@ -34,13 +34,33 @@ pub struct TokenAnalyticsQuery {
     fresh: Option<String>,
 }
 
-const TOKEN_ANALYTICS_CACHE_TTL: StdDuration = StdDuration::from_secs(10 * 60);
+const CACHE_TTL: StdDuration = StdDuration::from_secs(10 * 60);
 
-struct CachedAnalytics {
+struct Cached<T, V> {
     cached_at: Instant,
-    refresh_generation: u64,
-    data: Arc<TokenAnalyticsData>,
+    version: V,
+    data: Arc<T>,
 }
+
+impl<T, V> Cached<T, V> {
+    fn new(version: V, data: Arc<T>) -> Self {
+        Self {
+            cached_at: Instant::now(),
+            version,
+            data,
+        }
+    }
+
+    fn read(&self) -> (Arc<T>, bool) {
+        (
+            Arc::clone(&self.data),
+            self.cached_at.elapsed() <= CACHE_TTL,
+        )
+    }
+}
+
+type CachedAnalytics = Cached<TokenAnalyticsData, u64>;
+type CachedReceipt = Cached<ReceiptData, i64>;
 
 static TOKEN_ANALYTICS_CACHE: LazyLock<Mutex<HashMap<String, CachedAnalytics>>> =
     LazyLock::new(Default::default);
@@ -72,35 +92,24 @@ pub(crate) struct TokenAnalyticsCacheResult {
     pub(crate) cache_state: CacheState,
 }
 
-fn read_cached_token_analytics(period: &str) -> Option<(Arc<TokenAnalyticsData>, bool)> {
+fn read_cached_token_analytics(
+    period: &str,
+    after: Option<u64>,
+) -> Option<(Arc<TokenAnalyticsData>, bool)> {
     let cache = TOKEN_ANALYTICS_CACHE.lock().ok()?;
     let entry = cache.get(period)?;
-    Some((
-        Arc::clone(&entry.data),
-        entry.cached_at.elapsed() <= TOKEN_ANALYTICS_CACHE_TTL,
-    ))
+    if after.is_some_and(|generation| entry.version <= generation) {
+        return None;
+    }
+    Some(entry.read())
 }
 
 fn cached_token_analytics_refresh_generation(period: &str) -> u64 {
     TOKEN_ANALYTICS_CACHE
         .lock()
         .ok()
-        .and_then(|cache| cache.get(period).map(|entry| entry.refresh_generation))
+        .and_then(|cache| cache.get(period).map(|entry| entry.version))
         .unwrap_or(0)
-}
-
-fn read_cached_token_analytics_refreshed_after(
-    period: &str,
-    refresh_generation: u64,
-) -> Option<Arc<TokenAnalyticsData>> {
-    let cache = TOKEN_ANALYTICS_CACHE.lock().ok()?;
-    let entry = cache.get(period)?;
-    if entry.refresh_generation <= refresh_generation
-        || entry.cached_at.elapsed() > TOKEN_ANALYTICS_CACHE_TTL
-    {
-        return None;
-    }
-    Some(Arc::clone(&entry.data))
 }
 
 fn write_cached_token_analytics(period: &str, data: Arc<TokenAnalyticsData>, refreshed: bool) {
@@ -110,14 +119,7 @@ fn write_cached_token_analytics(period: &str, data: Arc<TokenAnalyticsData>, ref
         } else {
             0
         };
-        cache.insert(
-            period.to_string(),
-            CachedAnalytics {
-                cached_at: Instant::now(),
-                refresh_generation,
-                data,
-            },
-        );
+        cache.insert(period.to_string(), Cached::new(refresh_generation, data));
     }
 }
 
@@ -141,7 +143,7 @@ async fn collect_token_analytics_with_lock_using(
     let stale = if bypass_cache {
         None
     } else {
-        match read_cached_token_analytics(period_id) {
+        match read_cached_token_analytics(period_id, None) {
             Some((data, true)) => {
                 return Some(TokenAnalyticsCacheResult {
                     data,
@@ -151,17 +153,13 @@ async fn collect_token_analytics_with_lock_using(
             entry => entry.map(|(data, _)| data),
         }
     };
-    let refresh_generation_before_wait = if bypass_cache {
-        cached_token_analytics_refresh_generation(period_id)
-    } else {
-        0
-    };
+    let refresh_generation_before_wait =
+        bypass_cache.then(|| cached_token_analytics_refresh_generation(period_id));
     let work = collect_token_analytics_under_lock(
         period_id.to_string(),
         days,
         label.to_string(),
         now,
-        bypass_cache,
         refresh_generation_before_wait,
         collect,
     );
@@ -205,20 +203,15 @@ async fn collect_token_analytics_under_lock(
     days: i64,
     label: String,
     now: UtcTime,
-    bypass_cache: bool,
-    refresh_generation_before_wait: u64,
+    refresh_generation_before_wait: Option<u64>,
     collect: impl FnOnce(UtcTime, UtcTime, String, String) -> TokenAnalyticsData + Send + 'static,
 ) -> Option<TokenAnalyticsCacheResult> {
-    let cached = if bypass_cache {
-        read_cached_token_analytics_refreshed_after(&period_id, refresh_generation_before_wait)
-    } else {
-        read_cached_token_analytics(&period_id)
-            .filter(|(_, fresh)| *fresh)
-            .map(|(data, _)| data)
-    };
-    if let Some(cached) = cached {
+    let bypass_cache = refresh_generation_before_wait.is_some();
+    if let Some((data, true)) =
+        read_cached_token_analytics(&period_id, refresh_generation_before_wait)
+    {
         return Some(TokenAnalyticsCacheResult {
-            data: cached,
+            data,
             cache_state: if bypass_cache {
                 CacheState::Bypass
             } else {
@@ -289,7 +282,9 @@ async fn prewarm_token_analytics_cache_with(
 
     let missing: Vec<(String, String, UtcTime)> = periods
         .iter()
-        .filter(|(period, _, _)| !matches!(read_cached_token_analytics(period), Some((_, true))))
+        .filter(|(period, _, _)| {
+            !matches!(read_cached_token_analytics(period, None), Some((_, true)))
+        })
         .map(|(period, days, label)| {
             (
                 (*period).to_string(),
@@ -338,14 +333,6 @@ async fn prewarm_token_analytics_cache_with(
     drop(guards);
 }
 
-const RECEIPT_CACHE_TTL: StdDuration = StdDuration::from_secs(10 * 60);
-
-struct CachedReceipt {
-    window: i64,
-    cached_at: Instant,
-    data: Arc<ReceiptData>,
-}
-
 static RECEIPT_CACHE: LazyLock<Mutex<HashMap<&'static str, CachedReceipt>>> =
     LazyLock::new(Default::default);
 static RECEIPT_COLLECT_LOCKS: LazyLock<KeyedLocks> = LazyLock::new(KeyedLocks::default);
@@ -358,23 +345,13 @@ fn read_cached_receipt(period_id: &str, window: i64) -> Option<(Arc<ReceiptData>
     let cache = RECEIPT_CACHE.lock().ok()?;
     let entry = cache
         .get(period_id)
-        .filter(|entry| entry.window == window)?;
-    Some((
-        Arc::clone(&entry.data),
-        entry.cached_at.elapsed() <= RECEIPT_CACHE_TTL,
-    ))
+        .filter(|entry| entry.version == window)?;
+    Some(entry.read())
 }
 
 fn write_cached_receipt(period_id: &'static str, window: i64, data: Arc<ReceiptData>) {
     if let Ok(mut cache) = RECEIPT_CACHE.lock() {
-        cache.insert(
-            period_id,
-            CachedReceipt {
-                window,
-                cached_at: Instant::now(),
-                data,
-            },
-        );
+        cache.insert(period_id, Cached::new(window, data));
     }
 }
 
@@ -738,9 +715,7 @@ mod tests {
 
     fn expired_instant() -> Instant {
         Instant::now()
-            .checked_sub(
-                TOKEN_ANALYTICS_CACHE_TTL.max(RECEIPT_CACHE_TTL) + StdDuration::from_secs(1),
-            )
+            .checked_sub(CACHE_TTL + StdDuration::from_secs(1))
             .expect("expired instant")
     }
 
@@ -828,7 +803,7 @@ mod tests {
         RECEIPT_CACHE.lock().unwrap().insert(
             period,
             CachedReceipt {
-                window,
+                version: window,
                 cached_at: expired_instant(),
                 data: Arc::new(empty_receipt_data("stale")),
             },
