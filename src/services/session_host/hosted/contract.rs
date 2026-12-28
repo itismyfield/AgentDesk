@@ -1,5 +1,5 @@
 use super::observe::RestoreUnverified;
-use super::provenance::StartIdentity;
+use crate::utils::process_image::provenance::StartIdentity;
 use std::path::PathBuf;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ServerWitness {

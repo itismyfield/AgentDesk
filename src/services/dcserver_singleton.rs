@@ -8,7 +8,7 @@ use crate::domain::replay_evidence::recovery::root::{OwnedRuntimeRoot, issuer};
 pub(crate) mod issuer_key;
 
 pub fn matches_instance(pid: u32) -> bool {
-    use crate::services::session_host::hosted::provenance::{process_argv, process_environ};
+    use crate::utils::process_image::provenance::{process_argv, process_environ};
     let Ok(argv) = process_argv(pid) else {
         return false;
     };
