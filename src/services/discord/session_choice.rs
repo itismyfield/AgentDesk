@@ -141,6 +141,55 @@ fn whole(text: &str) -> (String, bool) {
     (shown, whole)
 }
 
+fn trust_window_text(window: &ChoiceWindow, trust: &str) -> String {
+    let safe = |value: &str| {
+        (!value.is_empty()
+            && value.len() <= 128
+            && value
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.' | b':'))
+            && whole(value).1)
+            .then(|| format!("`{value}`"))
+    };
+    let node = safe(&window.owner.owner_node).unwrap_or_else(|| "AgentDesk가 도는 컴퓨터".into());
+    let session = safe(&window.owner.logical_key).unwrap_or_else(|| "이 채널의 Claude".into());
+    let location = window.location.as_ref().filter(|at| {
+        window
+            .owner
+            .channel_id
+            .parse()
+            .ok()
+            .and_then(crate::services::session_host::thread_host::reattach_route)
+            .is_some_and(|route| {
+                at.execution_node == window.owner.owner_node
+                    && at.is_at(
+                        route.endpoint.location_fields(),
+                        &route.endpoint.session_name,
+                    )
+            })
+    });
+    let open = location
+        .and_then(|at| {
+            if let Some(cmd) = crate::services::session_host::registry::attach_command(at) {
+                return Some(format!("같은 엔진 서버에 연결된 터미널에서 `{cmd}`로 열고"));
+            }
+            let engine = crate::services::session_host::HostKind::from_persisted(&at.host)?.label();
+            let ids = at
+                .pane_id
+                .splitn(2, '|')
+                .map(safe)
+                .collect::<Option<Vec<_>>>()?;
+            Some(format!(
+                "같은 {engine} 서버의 터미널 목록에서 {}을 찾아 열고",
+                ids.join(" / ")
+            ))
+        })
+        .unwrap_or_else(|| "터미널 목록에서 열고".into());
+    format!(
+        "폴더 신뢰 확인에서 멈췄어요. {node}에서 {session} 세션을 {open} 창에 표시된 폴더를 본 뒤 직접 답해 주세요. {trust}"
+    )
+}
+
 fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
     use BlockedKind::*;
     let record = &window.record;
@@ -154,11 +203,11 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
         None => "확인 요청",
     };
     let provider = if claude { "Claude" } else { "Codex" };
+    let trust = "이 폴더를 신뢰할지 확인해 주세요.";
     let mut prompt = Prompt {
         title: format!("{provider} {kind}"),
         waiting: project.then(|| {
             let msg = whole(record.message()).0;
-            let trust = "이 폴더를 신뢰할지 확인해 주세요.";
             let tool = msg.strip_prefix("approve ").and_then(|s| s.split_once(':'));
             let msg = match (record.kind, msg.as_str(), tool) {
                 (Some(Permission), "trust this folder", _) => trust.into(),
@@ -171,7 +220,15 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
                 "{kind} · {msg} 터미널 목록에서 이 스레드의 {provider} 세션을 열어 답해 주세요."
             )
         }),
-        text: "터미널에서 답해 주세요. 어떤 요청인지 확인되면 여기에 버튼이 생겨요.".into(),
+        text: if claude
+            && !project
+            && record.kind == Some(Permission)
+            && record.message() == "trust this folder"
+        {
+            trust_window_text(window, trust)
+        } else {
+            "터미널에서 답해 주세요. 어떤 요청인지 확인되면 여기에 버튼이 생겨요.".into()
+        },
         note: None,
         request: None,
         reported_at: window.record.reported_at,
