@@ -221,22 +221,44 @@ test('voice_gateway_quiet_recovery_resets_only_stable_connections', async t => {
     assert.deepEqual(fatal(f), [{ type: 'error', stage: 'reconnect', fatal: true, generation: 4 }])
     assert.equal(identified(f), 1)
   })
-  await t.test('an error cancels stability without clearing the recovery limit', child => {
-    const f = fixture(child, false), call = f.connect()
-    f.connecting()
-    f.ready()
-    assert.equal(call.play({ userId: 'one', generation: 2, pcm16: Buffer.alloc(ttsFrameBytes) }), true)
-    child.mock.timers.tick(20)
-    assert.ok(f.events.some(e => e.type === 'error' && e.stage === 'send' && !e.fatal))
-    child.mock.timers.tick(20_001)
-    for (let i = 0; i < 2; i++) {
-      f.connecting()
+  await t.test('send failures preserve the quiet recovery limit', async child => {
+    await child.test('five stable recoveries survive send failures', test => {
+      const f = fixture(test, false), call = f.connect()
+      for (let i = 0; i < 5; i++) {
+        if (i % 2 === 0) f.connecting()
+        else f.serverReconnect()
+        f.ready()
+        assert.equal(joined(f).length, i + 2)
+        const generation = joined(f).at(-1)!.generation
+        assert.equal(call.play({ userId: 'one', generation, pcm16: Buffer.alloc(ttsFrameBytes) }), true)
+        test.mock.timers.tick(20)
+        assert.equal(f.events.filter(e => e.type === 'error' && e.stage === 'send' && !e.fatal && e.generation === generation).length, 1)
+        test.mock.timers.tick(20_001)
+        assert.deepEqual(fatal(f), [])
+      }
+      assert.equal(identified(f), 1)
+      assert.equal(f.events.filter(e => e.type === 'frame').length, 0)
+      call.leave()
+    })
+    await child.test('rapid reconnects with send failures still stop after three', test => {
+      const f = fixture(test, false), call = f.connect()
+      for (let i = 0; i < 3; i++) {
+        f.connecting()
+        f.ready()
+        assert.equal(joined(f).length, i + 2)
+        const generation = joined(f).at(-1)!.generation
+        assert.equal(call.play({ userId: 'one', generation, pcm16: Buffer.alloc(ttsFrameBytes) }), true)
+        test.mock.timers.tick(20)
+        assert.equal(f.events.filter(e => e.type === 'error' && e.stage === 'send' && !e.fatal && e.generation === generation).length, 1)
+        test.mock.timers.tick(10_000)
+        assert.deepEqual(fatal(f), [])
+      }
+      f.serverReconnect()
       f.ready()
-    }
-    f.connecting()
-    assert.equal(joined(f).length, 4)
-    assert.deepEqual(fatal(f), [{ type: 'error', stage: 'reconnect', fatal: true, generation: 4 }])
-    assert.equal(identified(f), 1)
+      assert.equal(joined(f).length, 4)
+      assert.deepEqual(fatal(f), [{ type: 'error', stage: 'reconnect', fatal: true, generation: 4 }])
+      assert.equal(identified(f), 1)
+    })
   })
   await t.test('leaving before stability prevents late events', child => {
     const f = fixture(child), call = f.connect()
