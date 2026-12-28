@@ -671,6 +671,24 @@ sys.exit({exit_code})
         self.assertEqual(result.returncode, 5, result.stderr)
         self.assertEqual(json.loads(result.stdout), {"status": "DEFERRED_BUSY", "live_ready": False})
 
+    def test_second_long_up_explains_short_run_and_releases_priority(self):
+        digest = self.binary_fixture()
+
+        def run(seconds):
+            result = self.fixture.cli("up", "--instance", self.fixture.instance_id,
+                                      "--head", self.manifest["head"], "--binary-sha256", digest,
+                                      "--wall-timeout", seconds, "--stop-grace", "0.1")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["status"], "STOPPED")
+            return result.stderr
+
+        with lease.acquire_bots(self.fixture.base, BotLeaseTests.OTHER, SECOND, {}, long_run=True):
+            notice = run(601)
+            self.assertIn("장시간 시험", notice)
+            self.assertIn("600초", notice)
+            self.assertNotIn("600초", run(600))
+        self.assertNotIn("600초", run(5400))
+
     def test_gateways_of_one_bot_start_five_seconds_apart_after_slow_preparation(self):
         digest, second, starts = self.binary_fixture(), str(uuid.uuid4()), []
         selected = declarations.profile()

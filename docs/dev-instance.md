@@ -247,6 +247,10 @@ resources JSON은 `postgres_bin`, `initdb_bin`, `psql_bin`, `hc_bin`의 안전�
 `max_aux`는 인스턴스 PATH에서 tmux를 찾으면 3(PG·hc·tmux), 없으면 2(PG·hc)다.
 `manifest.resource_plan(child_environment(manifest, {}))`이 반환한 첫 값과 다르면 기동을 거절한다.
 `--wall-timeout`은 필수이며 상한은 `up` 5400초, `measure` 600초다.
+600초를 넘기는 `up`은 두 자리 중 한 곳에서만 허용한다. 합치기 전 검증을 위해
+다른 자리가 이미 장시간 시험 중이면 사유를 표준 오류에 알리고 이번 기동을 처음부터
+600초로 제한한다. 공유 자리 관리 프로세스가 기존 풀 디렉터리를 잠그므로 새 상태 파일은
+생기지 않는다. Gateway만 재시작해도 이 잠금과 시간 제한은 유지된다.
 `startup_timeout` 상한은 600초다. `--stop-grace`는 30초 이내로 resources의 `stop_grace`와 일치해야 한다.
 stdin 첫 줄에 아래 형식의 비밀 없는 admission JSON을 미리 넣어 live 검증을 명시한다.
 네 application ID는 서로 달라야 하고 준비한 시험 앱과 일치해야 한다.

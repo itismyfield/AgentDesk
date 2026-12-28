@@ -287,8 +287,14 @@ def supervise(base, instance_id, ambient, *, binary_sha256, head, wall_timeout,
                      else _acquire_instance(manifest, stop_grace))
         with authority as owner, ExitStack() as held:
             admit_memory(owner)
-            bots = (held.enter_context(acquire_bots(root.parent, manifest["profile"]["bots"], channels, ambient))
+            short_limit = keeper.MAX_WALL_SECONDS["measure"]
+            bots = (held.enter_context(acquire_bots(root.parent, manifest["profile"]["bots"], channels, ambient,
+                                                    long_run=wall_timeout > short_limit))
                     if measurement is None else None)
+            if bots is not None and bots.shortened:
+                wall_timeout = short_limit
+                print(f"다른 자리에서 장시간 시험 중입니다. 합치기 전 검증을 위해 이번 기동을 {short_limit}초로 제한합니다.",
+                      file=sys.stderr, flush=True)
             if bots is not None and resources is None:
                 spawn = bots.staggered(spawn, started + wall_timeout)
             check_port(manifest["api"]["port"], API_PORTS)
