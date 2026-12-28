@@ -187,6 +187,14 @@ impl Transport for GatewayPort {
 }
 
 impl crate::services::discord::agy_delivery::LiveTransport for GatewayPort {
+    async fn typing(&self, channel: u64) {
+        crate::services::discord::turn_presence::typing_indicator::resume_recorded(
+            self.http.clone(),
+            ChannelId::new(channel),
+        )
+        .await;
+    }
+
     async fn activity(&self, channel: u64, id: NonZeroU64) -> Result<Option<Evidence>, String> {
         use super::http_status;
         match admitted(
