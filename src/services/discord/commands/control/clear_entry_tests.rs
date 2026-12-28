@@ -2216,7 +2216,7 @@ async fn local_active_owner_ignores_configured_remote_but_not_recorded_execution
             assert!(
                 settings.is_ok()
                     && replies.len() == 1
-                    && replies[0].contains("대화는 초기화했어요.")
+                    && replies[0].starts_with(SESSION_CLEARED_RESPONSE)
                     && selector.is_none(),
                 "settings: {settings:?}, clear: {replies:?}, selector: {selector:?}"
             );
