@@ -44,6 +44,7 @@ fn headless_status_and_turn_identity_pass_through_the_handoff_response() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn thread_worker_dispatch_and_recursion_guard_pg() {
+    use crate::domain::ids::{ChannelId, MessageId, UserId};
     use crate::server::routes::{AppState, agents::agent_handoff};
     use crate::services::discord::admin_host_guard::tests::api_child;
     use crate::services::discord::health::test_support::{HeadlessHost, admit_child_thread};
@@ -53,7 +54,6 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
     use crate::services::provider::CancelToken;
     use axum::Json;
     use axum::extract::{Path, State};
-    use poise::serenity_prelude::{ChannelId, MessageId, UserId};
     use std::sync::{Arc, atomic::Ordering};
 
     if !api_child(concat!(

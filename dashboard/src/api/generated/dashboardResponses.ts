@@ -267,9 +267,6 @@ export type RoutineDiscordLogStatus = { status: string, warning_code?: string, w
 export type RoutineLifecycleResult = { ok: boolean, routine_id: string, discord_log: RoutineDiscordLogStatus, };
 export type RoutineListItem = { last_run: RoutineRunRecord | null, id: string, agent_id: string | null, script_ref: string | null, name: string, description: string | null, script_description: string | null, is_test: boolean, schedule_timezone: string, status: string, schedule: string | null, next_due_at: string | null, last_run_at: string | null, last_result: string | null, checkpoint: JsonValue | null, discord_thread_id: string | null, in_flight_run_id: string | null, pause_reason: string | null, post_prompt: boolean, source_message_url: string | null, wake_on_check: boolean, one_shot: boolean, expires_at: string | null, created_at: string, updated_at: string, } & Partial<ExecutionProjection>;
 export type RoutineListResponse = { routines: Array<RoutineListItem>, };
-export type RoutineMetrics = { routines_total: number, routines_enabled: number, routines_paused: number, routines_detached: number, runs_total: number, runs_running: number, runs_succeeded: number, runs_failed: number, runs_skipped: number, runs_paused: number, runs_interrupted: number, runs_error: number, avg_latency_ms: number | null, };
-export type RoutineMetricsQuery = { agent_id: string | null, since: string | null, };
-export type RoutineMetricsResponse = { metrics: RoutineMetrics, filters: RoutineMetricsQuery, };
 export type RoutineRunArchive = { timezone: string, from: string, to: string, days: Array<RoutineRunDayCounts>, date: string | null, limit: number, runs: Array<RoutineRunSearchRecord>, };
 export type RoutineRunDayCounts = { date: string, total: number, succeeded: number, failed: number, interrupted: number, paused: number, };
 export type RoutineRunRecord = { id: string, routine_id: string, status: string, action: string | null, turn_id: string | null, lease_expires_at: string | null, retry_count: number, next_retry_at: string | null, attempts: JsonValue, result_json: JsonValue | null, error: string | null, discord_log_status: string | null, discord_log_error: string | null, discord_message_id: string | null, discord_log_sections: JsonValue, run_spec: JsonValue | null, started_at: string, finished_at: string | null, created_at: string, updated_at: string, failure_incident: string | null, routine_wait?: JsonValue, };
@@ -350,7 +347,6 @@ export interface DashboardResponses {
   CampaignDetailResponse: CampaignDetailResponse;
   PublicHealthResponse: PublicHealthResponse;
   RoutineListResponse: RoutineListResponse;
-  RoutineMetricsResponse: RoutineMetricsResponse;
   RoutineRunsResponse: RoutineRunsResponse;
   RoutineRunArchive: RoutineRunArchive;
   RoutineLifecycleResult: RoutineLifecycleResult;

@@ -4,8 +4,6 @@ pub mod hosted {
     pub mod external_probe;
     pub mod observe;
     pub mod pane_probe;
-    pub mod policy;
-    pub mod provenance;
     #[cfg(unix)]
     pub mod server_env;
 }
@@ -41,7 +39,6 @@ pub use recover::{
     HostedPaneReading, NoHostedEndpoint, recover,
 };
 pub mod registry;
-mod resolve;
 mod rex;
 #[cfg(all(unix, any(test, feature = "test-support")))]
 pub use registry::session_core_rig_tests::session_fixture_tests;
@@ -63,11 +60,8 @@ pub use host_action_gate::{
 };
 pub use hosted::contract::ServerWitness;
 pub use hosted::observe::RestoreUnverified;
+pub(crate) use hosted::observe::process_stamp;
 pub use hosted::pane_probe::START_SLACK;
-pub use hosted::policy;
-#[cfg(unix)]
-pub use hosted::provenance::StartIdentity;
-pub(crate) use hosted::provenance::process_stamp;
 pub use idle_cleanup::IdleWorkspaceSweep;
 pub use model::{
     CreateError, CreateSpec, CreatedSession, HostCapabilities, HostError, HostKey, HostKind,
@@ -77,8 +71,7 @@ pub use model::{
     SettingApplied, SettingError, SettingRequest, SubmitAck, TerminateOutcome,
 };
 pub use pane_state::{HostKindMarker, SessionPresence, read_host_kind_marker};
-pub use resolve::{HostWitness, SessionTargetEvidence};
-pub use session_record::session_record_witness;
+pub use session_record::{HostWitness, session_record_witness};
 pub(crate) use source_fence::session_temp_prefix;
 pub use source_fence::{
     CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT, TmuxSourceAuthority, agentdesk_temp_dir,

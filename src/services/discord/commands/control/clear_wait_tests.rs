@@ -1,8 +1,8 @@
 use crate::services::discord::health::test_support::queued_at_generation;
 use std::sync::Arc;
 
+use crate::domain::ids::{ChannelId, MessageId, UserId};
 use poise::serenity_prelude as serenity;
-use serenity::{ChannelId, MessageId, UserId};
 
 use super::clear_channel_session_state;
 use super::clear_persist_failure_tests::{queue_len, seed_session};

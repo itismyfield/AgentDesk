@@ -1,11 +1,16 @@
 use super::*;
+use crate::domain::ids::UserId;
+use crate::services::discord::id_bridge;
 use crate::services::discord::queue_io::input_admission::AdmissionTicket;
 use crate::services::discord::queue_io::input_owner::ingress::{self, Hold, Original};
 
 fn notice(channel_id: ChannelId, message_id: MessageId, to: MessageId) -> serenity::Message {
     let text = Hold::RestartRecovery.notice();
     let mut notice = discord_message(channel_id, message_id, CURRENT_BOT_ID, true, &text);
-    notice.message_reference = Some(serenity::MessageReference::from((channel_id, to)));
+    notice.message_reference = Some(serenity::MessageReference::from((
+        id_bridge::sdk_channel(channel_id),
+        id_bridge::sdk_message(to),
+    )));
     notice
 }
 
@@ -699,7 +704,7 @@ async fn boot_promotes_live_human_during_scan_without_replaying_queue_or_promoti
                 assert!(ingress::restart_held(&shared, channel));
                 let mut request = live_request(channel, live, None);
                 if channel == bot {
-                    request.request_owner = serenity::UserId::new(INFO_BOT_ID);
+                    request.request_owner = UserId::new(INFO_BOT_ID);
                 }
                 assert_eq!(
                     ingress::intake(

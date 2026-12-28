@@ -1,5 +1,4 @@
 use super::*;
-use crate::domain::outbound::ids::OutboundMessageId;
 use crate::domain::outbound::intent::direct_intent;
 use crate::domain::outbound::key::OutboundOperationKey;
 use crate::domain::outbound::result::delivery_raw_message_id;
@@ -311,7 +310,7 @@ impl TurnViewReconciler {
         let mut intent = direct_intent(target.channel_id, "", false);
         intent.idempotency.correlation_id = source.into();
         intent.operation = OutboundOperationKey::React {
-            message_id: OutboundMessageId::new(target.message_id.get()),
+            message_id: target.message_id,
             emoji,
             add,
             observe,

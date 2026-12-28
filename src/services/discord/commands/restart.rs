@@ -1,3 +1,5 @@
+use crate::domain::ids::ChannelId;
+use crate::services::discord::id_bridge;
 use crate::services::discord::text_reply;
 use poise::serenity_prelude as serenity;
 #[cfg(all(test, unix))]
@@ -26,7 +28,7 @@ const RESTART_SEED_PROMPT: &str = "안녕하세요. 세션 재시작 완료.";
 async fn start_restart_seed_turn(
     serenity_ctx: &serenity::Context,
     data: &Data,
-    channel_id: serenity::ChannelId,
+    channel_id: ChannelId,
     command_name: &'static str,
 ) -> RestartSeedStatus {
     let channel_name_hint = {
@@ -60,7 +62,7 @@ async fn start_restart_seed_turn(
 #[poise::command(slash_command, rename = "restart")]
 pub(in crate::services::discord) async fn cmd_restart(ctx: Context<'_>) -> Result<(), Error> {
     let command_name = "/restart";
-    let user_id = ctx.author().id;
+    let user_id = id_bridge::user_id(ctx.author().id);
     let user_name = &ctx.author().name;
     if !check_auth(user_id, user_name, &ctx.data().shared, &ctx.data().token).await {
         return Ok(());
@@ -70,10 +72,17 @@ pub(in crate::services::discord) async fn cmd_restart(ctx: Context<'_>) -> Resul
     restart_channel(
         &ctx.data().shared.provider_http(serenity_ctx),
         ctx.data(),
-        ctx.channel_id(),
+        id_bridge::channel_id(ctx.channel_id()),
         (user_name, command_name, ctx.id()),
         say,
-        || start_restart_seed_turn(serenity_ctx, ctx.data(), ctx.channel_id(), command_name),
+        || {
+            start_restart_seed_turn(
+                serenity_ctx,
+                ctx.data(),
+                id_bridge::channel_id(ctx.channel_id()),
+                command_name,
+            )
+        },
     )
     .await
 }
@@ -82,7 +91,7 @@ pub(super) async fn run_text_restart(
     ctx: &serenity::Context,
     msg: &serenity::Message,
     data: &Data,
-    channel_id: serenity::ChannelId,
+    channel_id: ChannelId,
 ) -> Result<(), Error> {
     let say = |text: String| async move {
         crate::services::discord::http::send_channel_message_reply(&ctx.http, msg, text)
@@ -132,7 +141,14 @@ async fn terminal(ctx: Context<'_>, engine: usize) -> Result<(), Error> {
     #[cfg(unix)]
     let by = (&*ctx.id().to_string(), ctx.author().name.as_str());
     #[cfg(unix)]
-    let switched = switch_terminal(ctx.data(), ctx.channel_id(), engine, by, say).await;
+    let switched = switch_terminal(
+        ctx.data(),
+        id_bridge::channel_id(ctx.channel_id()),
+        engine,
+        by,
+        say,
+    )
+    .await;
     #[cfg(not(unix))]
     let switched = say(format!("이 플랫폼에는 {engine}이(가) 없어요.")).await;
     switched
@@ -159,7 +175,7 @@ mod host_guard_tests {
         let (provider, http) = (ProviderKind::Claude, Arc::new(serenity::Http::new("")));
         use crate::services::discord::host_teardown_gate::test_support::Stored;
         use crate::services::hosted_admission::{Admission, force_for_test};
-        let channel = serenity::ChannelId::new(1_479_671_303_173_000_000);
+        let channel = ChannelId::new(1_479_671_303_173_000_000);
         let name = provider.build_tmux_session_name("p9b1-restart");
         map_channel(&shared, channel, "p9b1-restart").await;
         Case::Stored(Stored::Hosted)
@@ -211,7 +227,7 @@ pub(in crate::services::discord) use hosted::{
 pub(in crate::services::discord) async fn restart_channel_for_tests(
     http: &Arc<serenity::Http>,
     data: &Data,
-    channel: serenity::ChannelId,
+    channel: ChannelId,
     identity: (&str, &'static str, u64),
 ) -> Result<Vec<String>, Error> {
     let quiet: SayProbe = Arc::new(|_| Box::pin(async {}));
@@ -221,7 +237,7 @@ pub(in crate::services::discord) async fn restart_channel_for_tests(
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) async fn switch_terminal_for_tests(
     data: &Data,
-    channel: serenity::ChannelId,
+    channel: ChannelId,
     engine: &str,
     id: &str,
 ) -> Result<Vec<String>, Error> {
@@ -237,7 +253,7 @@ pub(in crate::services::discord) async fn switch_terminal_for_tests(
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) async fn switch_mode_for_tests(
     data: &Data,
-    channel: serenity::ChannelId,
+    channel: ChannelId,
     id: &str,
     open: crate::services::session_host::terminal_switch::Opener,
 ) -> Result<Vec<String>, Error> {
@@ -253,7 +269,10 @@ pub(in crate::services::discord) async fn switch_mode_for_tests(
     };
     let loses = super::tuimode::native::STOPS_ANSWER;
     let by = (id, "/tuimode", "mode-fixture");
-    run_switch(data, channel, switch, by, loses, say).await?;
+    let gate = crate::services::discord::queue_io::input_owner::restart_gate::Gate::begin(
+        shared, channel, true,
+    );
+    run_switch(data, channel, (switch, gate), by, loses, say).await?;
     Ok(replies.into_inner().unwrap())
 }
 
@@ -265,7 +284,7 @@ pub(in crate::services::discord) type SayProbe =
 pub(in crate::services::discord) async fn restart_channel_probed_for_tests(
     http: &Arc<serenity::Http>,
     data: &Data,
-    channel: serenity::ChannelId,
+    channel: ChannelId,
     identity: (&str, &'static str, u64),
     probe: SayProbe,
 ) -> Result<Vec<String>, Error> {

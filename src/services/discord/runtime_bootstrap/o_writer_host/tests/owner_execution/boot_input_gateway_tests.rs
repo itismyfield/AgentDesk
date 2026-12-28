@@ -1,4 +1,6 @@
 use super::*;
+use crate::domain::ids::{ChannelId, MessageId, UserId};
+use crate::services::discord::id_bridge;
 use crate::services::discord::router;
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use axum::response::IntoResponse;
@@ -7,7 +9,7 @@ use axum::response::IntoResponse;
 mod unbound_gateway_tests;
 
 async fn prepare_gateway(f: &Fixture) {
-    let channel = serenity::ChannelId::new(f.channel);
+    let channel = ChannelId::new(f.channel);
     {
         let mut settings = f.shared.settings.write().await;
         settings.owner_user_id = Some(7);
@@ -42,13 +44,8 @@ async fn prepare_gateway(f: &Fixture) {
         crate::services::discord::RuntimeChannelBindingStatus::Owned
     );
     assert!(
-        crate::services::discord::check_auth(
-            serenity::UserId::new(7),
-            "boot-user",
-            &f.shared,
-            "test-token",
-        )
-        .await,
+        crate::services::discord::check_auth(UserId::new(7), "boot-user", &f.shared, "test-token",)
+            .await,
         "a missing authorization setup must not turn recovery into a zero-selection pass"
     );
     assert!(f.shared.restart.reconcile_done.load(Ordering::SeqCst));
@@ -66,8 +63,8 @@ async fn prepare_gateway(f: &Fixture) {
 fn gateway_message(f: &Fixture) -> serenity::FullEvent {
     let request = f.request();
     let mut message = discord_mock::user_message(f.message, &request.user_text);
-    message.channel_id = request.channel_id;
-    message.author.id = request.request_owner;
+    message.channel_id = id_bridge::sdk_channel(request.channel_id);
+    message.author.id = id_bridge::sdk_user(request.request_owner);
     message.author.name = request.request_owner_name;
     serenity::FullEvent::Message {
         new_message: message,
@@ -143,15 +140,15 @@ async fn ready_gateway(f: &Fixture) -> impl Sized + use<> {
     hosts
 }
 
-async fn ready_thread_writer(f: &mut Fixture) -> serenity::ChannelId {
-    let thread = serenity::ChannelId::new(f.channel * 10_000_000 + 1);
+async fn ready_thread_writer(f: &mut Fixture) -> ChannelId {
+    let thread = ChannelId::new(f.channel * 10_000_000 + 1);
     f.gateway_posts.add_thread(thread.get(), f.channel);
     let ctx = f.shared.http.cached_serenity_ctx.get().unwrap();
-    let serenity::Channel::Guild(guild) =
-        adk_runtime::services::discord_http::admitted(thread.to_channel(&ctx.http))
-            .await
-            .unwrap()
-    else {
+    let serenity::Channel::Guild(guild) = adk_runtime::services::discord_http::admitted(
+        id_bridge::sdk_channel(thread).to_channel(&ctx.http),
+    )
+    .await
+    .unwrap() else {
         unreachable!()
     };
     let _writer = select(&ProviderKind::Claude, f.channel, "mac-a", "mac-a");
@@ -213,7 +210,7 @@ async fn check_stall(f: &mut Fixture, stall: Stall) {
     if !matches!(stall, Stall::Direct(_)) {
         let thread = ready_thread_writer(f).await;
         let ctx = f.shared.http.cached_serenity_ctx.get().unwrap();
-        new_message.channel_id = thread;
+        new_message.channel_id = id_bridge::sdk_channel(thread);
         if matches!(stall, Stall::Cold) {
             assert!(session_runtime::known_thread_parent(thread).is_none());
             assert!(
@@ -376,7 +373,7 @@ async fn cold_thread_recovery_preserves_gateway_order_pg() {
                 let serenity::FullEvent::Message { mut new_message } = gateway_message(f) else {
                     unreachable!()
                 };
-                new_message.channel_id = thread;
+                new_message.channel_id = id_bridge::sdk_channel(thread);
                 let first = serenity::FullEvent::Message {
                     new_message: new_message.clone(),
                 };
@@ -517,7 +514,7 @@ async fn ready_writer_keeps_first_input_until_worker_placement_ready_pg() {
 
                 let _generation =
                     runtime_store::allocate_and_publish_process_generation_for_tests(true);
-                let channel = serenity::ChannelId::new(f.channel);
+                let channel = ChannelId::new(f.channel);
                 assert_eq!(
                     ingress::adopt(&f.shared, &ProviderKind::Claude, channel).await,
                     Ok(true),
@@ -712,7 +709,7 @@ async fn deferred_writer_needs_local_custody_at_commit_pg() {
 
 async fn assert_pending_without_effect(f: &Fixture) {
     use crate::services::turn_orchestrator::queued_head::v2_types::InputLocation;
-    let mailbox = f.shared.mailbox(serenity::ChannelId::new(f.channel));
+    let mailbox = f.shared.mailbox(ChannelId::new(f.channel));
     assert!(
         matches!(
             mailbox.v2_input_location(f.message).await,
@@ -762,7 +759,7 @@ async fn boot_input_recovery_clears_writer_starting_notice_pg() {
                 let journal = pending_queue_file_path(
                     &ProviderKind::Claude,
                     &f.shared.token_hash,
-                    serenity::ChannelId::new(channel),
+                    ChannelId::new(channel),
                 )
                 .unwrap()
                 .with_extension("custody-notices")
@@ -836,8 +833,7 @@ async fn boot_input_recovery_clears_writer_starting_notice_pg() {
 async fn boot_input_recovery_keeps_writer_after_lease_socket_eof_pg() {
     use crate::services::discord::runtime_bootstrap::GatewayHandbackBreaker;
     use crate::services::discord::runtime_bootstrap::gateway_lease::{
-        request_gateway_release, run_bot_spawn_gateway_lease_keepalive,
-        try_acquire_discord_gateway_lease,
+        run_bot_spawn_gateway_lease_keepalive, try_acquire_discord_gateway_lease,
     };
     use crate::services::discord::shared_state::gateway_lease_diagnostics::LeaseResult;
     use crate::test_support::wait::{await_within, poll_within};
@@ -891,10 +887,11 @@ async fn boot_input_recovery_keeps_writer_after_lease_socket_eof_pg() {
                 tokio::time::advance(Duration::from_secs(15)).await;
                 tokio::time::resume();
                 poll_within(async || {
-                    (diagnostics.projection().last_result == Some(LeaseResult::Held))
+                    let observed = diagnostics.projection();
+                    (observed.last_result == Some(LeaseResult::Held)
+                        && observed.holder.and_then(|holder| holder.pid) == Some(pid))
                         .then_some(()).ok_or_else(|| "the disconnected backend still holds the lease".into())
                 }, Duration::from_secs(6), "real PostgreSQL refuses the first reacquire").await.unwrap();
-                let _ = await_within(request_gateway_release(&provider), Duration::from_secs(6)).await;
                 let root = crate::config::runtime_root().unwrap();
                 proxy.abort();
                 let _ = await_within(proxy, Duration::from_secs(5)).await;
@@ -1155,7 +1152,7 @@ async fn writer_boot_startup_custody_refuses_damaged_store_pg() {
                     std::fs::remove_file(store.join(ERA_FILE)).unwrap();
                 }
                 let event = gateway_message(f);
-                let channel = serenity::ChannelId::new(f.channel);
+                let channel = ChannelId::new(f.channel);
                 use crate::services::discord::{queue_io::input_owner::ingress, runtime_store};
                 let _generation =
                     runtime_store::allocate_and_publish_process_generation_for_tests(true);
@@ -1178,7 +1175,7 @@ async fn writer_boot_startup_custody_refuses_damaged_store_pg() {
                 );
                 let posted = {
                     use crate::services::turn_orchestrator::pending_queue_file_path;
-                    let input = serenity::MessageId::new(f.message);
+                    let input = MessageId::new(f.message);
                     if let Some(watch) =
                         router::abort_transient_watch_for_test(&f.shared, channel, input)
                     {
@@ -1483,13 +1480,13 @@ async fn foreign_o_input_recovers_once_after_handback_pg() {
                 let _trace = tracing::subscriber::set_default(subscriber);
                 prepare_gateway(f).await;
                 let provider = ProviderKind::Claude;
-                let channel = serenity::ChannelId::new(f.channel);
+                let channel = ChannelId::new(f.channel);
                 let checkpoint = f.message - 1;
                 advance_last_message_checkpoint(
                     &f.shared,
                     &provider,
                     channel,
-                    serenity::MessageId::new(checkpoint),
+                    MessageId::new(checkpoint),
                 );
                 let history = HistoryHttp::start(f).await;
                 history.state.release.add_permits(1);
@@ -1591,8 +1588,8 @@ async fn writer_boot_native_gateway_and_inflight_catchup_keep_one_original_pg() 
             prepare_gateway(f).await;
             let history = HistoryHttp::start(f).await;
             crate::services::discord::advance_last_message_checkpoint(
-                &f.shared, &ProviderKind::Claude, serenity::ChannelId::new(f.channel),
-                serenity::MessageId::new(f.message - 1),
+                &f.shared, &ProviderKind::Claude, ChannelId::new(f.channel),
+                MessageId::new(f.message - 1),
             );
             let (http, shared) = (history.http.clone(), f.shared.clone());
             let mut catchup = CatchUpTask(tokio::spawn(async move {
@@ -1663,8 +1660,8 @@ async fn restored_custody_notice_reservation_reconciles_discord_history_pg() {
                     .execute(&mut *lock)
                     .await
                     .unwrap();
-                let channel = serenity::ChannelId::new(f.channel);
-                let message = serenity::MessageId::new(f.message);
+                let channel = ChannelId::new(f.channel);
+                let message = MessageId::new(f.message);
                 let (old_probe, old_handoffs) = install_root_recovery_drive_probe(channel);
                 async {
                         assert_eq!(

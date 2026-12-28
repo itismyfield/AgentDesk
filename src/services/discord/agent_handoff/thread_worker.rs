@@ -1,4 +1,4 @@
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 use sqlx::{PgPool, Postgres, Transaction};
 
 use super::{

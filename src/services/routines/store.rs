@@ -10,13 +10,23 @@ macro_rules! display_name {
     };
 }
 
+macro_rules! requester_scope {
+    () => {
+        " ($1::text IS NULL OR (requester_channel_id=$1 AND requester_agent_id=$2 AND agent_id=$2
+                               AND requester_user_id IS NOT DISTINCT FROM $3)) "
+    };
+}
+
 macro_rules! routine_select {
     () => {
         concat!(
             "SELECT id, agent_id, script_ref, ", display_name!(),
             " AS name, d.value::jsonb->>'description' AS description,
              COALESCE(d.value::jsonb->'is_test' = 'true'::jsonb, false) AS is_test,
-             status, execution_strategy, schedule, next_due_at,
+             status, execution_strategy, execution_mode, schedule, next_due_at,
+             CASE WHEN requester_channel_id = runner #>> '{$adk,input_thread_id}'
+                       OR runner #>> '{$adk,requested_in_thread}' = 'true'
+                  THEN requester_channel_id END AS requester_thread_id,
              last_run_at, last_result, checkpoint, discord_thread_id, timeout_secs, fallback_agent_id,
              max_retries, in_flight_run_id, pause_reason, post_prompt, wake_on_check, one_shot,
              r.expires_at, created_at, updated_at, source_message_url FROM routines r",
@@ -70,8 +80,8 @@ use observation_values::{
 };
 pub(super) use records::CloseOutcome;
 pub use records::{
-    RoutineLifecycle, RoutineMetrics, RoutineRecord, RoutineRequester, RoutineRunDayCounts,
-    RoutineRunRecord, RoutineRunSearchRecord,
+    RoutineLifecycle, RoutineRecord, RoutineRequester, RoutineRunDayCounts, RoutineRunRecord,
+    RoutineRunSearchRecord,
 };
 pub use run_history::RUNS_STARTED_BETWEEN_SQL;
 use serde::Deserialize;
@@ -93,10 +103,6 @@ pub(super) const ROUTINE_HISTORY_GUIDANCE: &str =
 pub const PAUSE_REASON_FAILURE: &str = "failure";
 pub const PAUSE_REASON_MANUAL: &str = "manual";
 pub const PAUSE_REASON_DECISION: &str = "decision";
-
-pub(crate) fn terminal_failure_should_pause(pause_on_terminal_failure: bool) -> bool {
-    pause_on_terminal_failure
-}
 
 #[derive(Debug, thiserror::Error)]
 #[error("next_due_at required to resume schedule-less routine")]
@@ -443,56 +449,10 @@ struct CloseRun<'a> {
     last_result: Option<&'a str>,
     next_due_at: Option<Option<DateTime<Utc>>>,
     preserve_due: bool,
+    consume_failed_due: bool,
     pause_routine: bool,
     pause_reason: Option<&'a str>,
     decision: Option<&'a NewRequest<'a>>,
-}
-
-impl RoutineStore {
-    pub async fn metrics(
-        &self,
-        agent_id: Option<&str>,
-        since: Option<DateTime<Utc>>,
-    ) -> Result<RoutineMetrics> {
-        sqlx::query_as(
-            r#"
-            SELECT *
-            FROM (
-                SELECT
-                    COUNT(*)::BIGINT AS routines_total,
-                    COUNT(*) FILTER (WHERE status = 'enabled')::BIGINT AS routines_enabled,
-                    COUNT(*) FILTER (WHERE status = 'paused')::BIGINT AS routines_paused,
-                    COUNT(*) FILTER (WHERE status = 'detached')::BIGINT AS routines_detached
-                FROM routines
-                WHERE ($1::text IS NULL OR agent_id = $1)
-            ) definitions
-            CROSS JOIN (
-                SELECT
-                    COUNT(rr.id)::BIGINT AS runs_total,
-                    COUNT(rr.id) FILTER (WHERE rr.status = 'running')::BIGINT AS runs_running,
-                    COUNT(rr.id) FILTER (WHERE rr.status = 'succeeded')::BIGINT AS runs_succeeded,
-                    COUNT(rr.id) FILTER (WHERE rr.status = 'failed')::BIGINT AS runs_failed,
-                    COUNT(rr.id) FILTER (WHERE rr.status = 'skipped')::BIGINT AS runs_skipped,
-                    COUNT(rr.id) FILTER (WHERE rr.status = 'paused')::BIGINT AS runs_paused,
-                    COUNT(rr.id) FILTER (WHERE rr.status = 'interrupted')::BIGINT AS runs_interrupted,
-                    COUNT(rr.id) FILTER (
-                        WHERE rr.status IN ('failed', 'interrupted') OR rr.error IS NOT NULL
-                    )::BIGINT AS runs_error,
-                    AVG(EXTRACT(EPOCH FROM (rr.finished_at - rr.started_at)) * 1000.0)
-                        FILTER (WHERE rr.finished_at IS NOT NULL)::DOUBLE PRECISION AS avg_latency_ms
-                FROM routine_runs rr
-                JOIN routines r ON r.id = rr.routine_id
-                WHERE ($1::text IS NULL OR r.agent_id = $1)
-                  AND ($2::timestamptz IS NULL OR rr.created_at >= $2)
-            ) runs
-            "#,
-        )
-        .bind(agent_id)
-        .bind(since)
-        .fetch_one(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("load routine metrics: {e}"))
-    }
 }
 
 impl RoutineStore {

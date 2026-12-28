@@ -2,8 +2,6 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use poise::serenity_prelude as serenity;
-
 use super::*;
 
 fn visible(content: &str) -> std::borrow::Cow<'_, str> {
@@ -306,10 +304,7 @@ impl TaskCardTransport for FakeTransport {
 }
 
 fn clients() -> CardDeliveryClients {
-    CardDeliveryClients::new([CardBot::new(
-        "notify",
-        Arc::new(serenity::Http::new("test-token")),
-    )])
+    CardDeliveryClients::new([CardBot::new("notify")])
 }
 
 fn event(task_id: &str) -> TaskCardEvent {
@@ -445,13 +440,8 @@ async fn summary_first_edit_then_new_completion_preserves_original_replay_hash_p
         return;
     };
     let pool = pg_db.connect_and_migrate().await;
-    let clients = CardDeliveryClients::new([
-        CardBot::new("notify", Arc::new(serenity::Http::new("notify-test-token"))),
-        CardBot::new(
-            "provider:claude",
-            Arc::new(serenity::Http::new("provider-test-token")),
-        ),
-    ]);
+    let clients =
+        CardDeliveryClients::new([CardBot::new("notify"), CardBot::new("provider:claude")]);
     let transport = FakeTransport::new();
     let session_key = "AgentDesk-claude-4295-promotion-edit-replay";
     let task_id = "promotion-edit-replay-task";
@@ -787,10 +777,7 @@ async fn unavailable_pinned_bot_releases_lease_for_immediate_retry_pg() {
                 .expect("release only the original fixture lease for immediate retry");
         }
 
-        let provider_only = CardDeliveryClients::new([CardBot::new(
-            "provider:claude",
-            Arc::new(serenity::Http::new("provider-test-token")),
-        )]);
+        let provider_only = CardDeliveryClients::new([CardBot::new("provider:claude")]);
         let post_calls = transport.post_calls.load(Ordering::Acquire);
         assert!(
             ensure_card(Some(&pool), &provider_only, &transport, &event,)
@@ -827,13 +814,7 @@ async fn unavailable_pinned_bot_releases_lease_for_immediate_retry_pg() {
     store::mark_failure(&pool, &claim, "fixture never crossed the POST boundary")
         .await
         .expect("release the provider-pinned body before notify becomes available");
-    let both = CardDeliveryClients::new([
-        CardBot::new("notify", Arc::new(serenity::Http::new("notify-test-token"))),
-        CardBot::new(
-            "provider:claude",
-            Arc::new(serenity::Http::new("provider-test-token")),
-        ),
-    ]);
+    let both = CardDeliveryClients::new([CardBot::new("notify"), CardBot::new("provider:claude")]);
     let created = ensure_card(Some(&pool), &both, &transport, &event)
         .await
         .expect("the available pinned body bot must send without legacy reconciliation");

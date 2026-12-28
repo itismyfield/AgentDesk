@@ -97,15 +97,13 @@ fn verified_pin(ticket: &Ticket, events: &[BindingEvent]) -> Result<PreKeyPin, N
         }
         (offset, file)
     };
-    if target["host"] == "tmux"
-        && ticket.owning_episode.is_some()
-        && (target["root"] != context.owner_runtime_root
-            || context.owner_runtime_root != session_host::current_tmux_owner_marker()
-            || context.host != binding_context::stable_host_identity()
-            || event.tmux_session.is_empty()
-            || binding_context::observe_spawn_nonce_marker(&event.tmux_session)
-                != binding_context::SpawnNonceMarker::Known(event.execution_nonce.clone()))
-    {
+    if !ticket.matches_owner(&context.owner_runtime_root, || {
+        context.owner_runtime_root == session_host::current_tmux_owner_marker()
+            && context.host == binding_context::stable_host_identity()
+            && !event.tmux_session.is_empty()
+            && binding_context::observe_spawn_nonce_marker(&event.tmux_session)
+                == binding_context::SpawnNonceMarker::Known(event.execution_nonce.clone())
+    }) {
         return Err("native tmux target changed".into());
     }
     let pin = PreKeyPin {

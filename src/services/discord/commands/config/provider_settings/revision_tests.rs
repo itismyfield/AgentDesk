@@ -1,5 +1,6 @@
 #[cfg(unix)]
 use super::*;
+use crate::domain::ids::ChannelId;
 
 #[cfg(unix)]
 pub(super) async fn seed_worker(pool: &sqlx::PgPool, instance: &str, status: &str) {
@@ -16,10 +17,7 @@ pub(super) async fn seed_worker(pool: &sqlx::PgPool, instance: &str, status: &st
 }
 
 #[cfg(unix)]
-async fn refused_fast_save(
-    shared: &Arc<SharedData>,
-    channel: serenity::ChannelId,
-) -> std::io::Error {
+async fn refused_fast_save(shared: &Arc<SharedData>, channel: ChannelId) -> std::io::Error {
     let provider = &ProviderKind::Codex;
     let save = update_channel_fast_mode(shared, "test-token", channel, provider, true, channel);
     let error = save.await.unwrap_err();
@@ -45,7 +43,7 @@ async fn truthful_offline_idle_owner_is_stale_and_does_not_override_local_owner_
         .execute(&pool).await.unwrap();
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    let channel = serenity::ChannelId::new(648670);
+    let channel = ChannelId::new(648670);
     let error = refused_fast_save(&shared, channel).await;
     let notice = error.to_string();
     assert!(notice.contains("정리되지 않은 소유 기록"), "{notice}");
@@ -76,7 +74,7 @@ async fn truthful_active_intake_owner_without_session_is_refused_pg() {
         .execute(&pool).await.unwrap();
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    let channel = serenity::ChannelId::new(648671);
+    let channel = ChannelId::new(648671);
     let error = refused_fast_save(&shared, channel).await;
     assert!(
         error.to_string().contains("노드 `intake-only-owner` 소유"),

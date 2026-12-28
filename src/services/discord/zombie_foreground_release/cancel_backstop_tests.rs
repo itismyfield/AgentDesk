@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use poise::serenity_prelude::{ChannelId, MessageId, UserId};
+use crate::domain::ids::{ChannelId, MessageId, UserId};
 
 use super::cancel_backstop_test_support as release_support;
 use super::{ZombieForegroundVerdict, release_zombie_foreground_turn};

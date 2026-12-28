@@ -1,6 +1,6 @@
+use crate::domain::ids::ChannelId;
 use crate::services::discord::make_shared_data_for_tests;
 use crate::services::discord::session_transition::*;
-use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
 
 #[test]

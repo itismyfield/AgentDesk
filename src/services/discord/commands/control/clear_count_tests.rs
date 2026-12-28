@@ -1,7 +1,8 @@
 use crate::services::discord::health::test_support::queued_for_process;
 use std::sync::Arc;
 
-use poise::serenity_prelude::{self as serenity, ChannelId, MessageId, UserId};
+use crate::domain::ids::{ChannelId, MessageId, UserId};
+use poise::serenity_prelude as serenity;
 
 use super::super::clear_persist_failure_tests::seed_session;
 use super::super::{ClearReport, clear_channel_session_state};
@@ -631,7 +632,7 @@ async fn actual_user_default_clear_waiting(retired: bool) {
         HostedExecution, HostedOwner, HostedState, SourceRef,
     };
     use crate::db::test_postgres_db::TestPostgresDb;
-    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
+    let _root = crate::config::TestRuntimeRootGuard::new();
     let _boot = session_hosts::force_for_test(Some("node"), &[(CHANNEL, "node")]);
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;

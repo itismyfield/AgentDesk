@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::ids::MessageId;
 use crate::services::cluster::attachment_transfer::{self as transfer, uploads::Upload};
 use crate::services::turn_orchestrator::PendingQueueItem;
 
@@ -39,8 +40,8 @@ async fn writer_boot_restores_absorbed_sources_reply_and_prepared_upload_bytes_p
             let uploads = vec![Upload::Local(local_record.clone()), Upload::Bundle(reference.clone())];
             let mut request = f.request();
             request.user_text = "  원문 _WIP_\r\n첨부를 읽어 주세요.\n".into();
-            request.source_message_ids = vec![serenity::MessageId::new(f.message - 2),
-                serenity::MessageId::new(f.message - 1)];
+            request.source_message_ids = vec![MessageId::new(f.message - 2),
+                MessageId::new(f.message - 1)];
             request.reply_context = Some("인용 원문\r\n> keep _this_ exactly\n".into());
             request.has_reply_boundary = true;
             let original_request = request.clone();

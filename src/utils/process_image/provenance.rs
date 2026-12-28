@@ -1,8 +1,12 @@
 use std::time::Duration;
 use std::time::SystemTime;
 
-use super::observe::RestoreUnverified;
-use crate::db::dispatched_sessions::hosted_execution::ProcessStamp;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestoreUnverified {
+    NoPeer,
+    PlatformUnsupported,
+    ProcessUnreadable,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StartIdentity {
@@ -21,18 +25,13 @@ pub struct ProcessStart {
     pub wall_clock: SystemTime,
 }
 
-pub(super) fn start_text(start: StartIdentity) -> String {
+pub(crate) fn start_text(start: StartIdentity) -> String {
     match start {
         StartIdentity::Darwin { seconds, micros } => format!("darwin:{seconds}.{micros:06}"),
         StartIdentity::LinuxTicks(ticks) => format!("linux-ticks:{ticks}"),
         #[cfg(windows)]
         StartIdentity::WindowsFileTime(ticks) => format!("windows-filetime:{ticks}"),
     }
-}
-
-pub(crate) fn process_stamp(pid: u32) -> Result<ProcessStamp, RestoreUnverified> {
-    let start = start_text(process_start(pid)?.identity);
-    Ok(ProcessStamp { pid, start })
 }
 
 #[cfg(target_os = "macos")]

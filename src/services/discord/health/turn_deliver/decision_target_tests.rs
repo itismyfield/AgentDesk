@@ -247,10 +247,10 @@ async fn decision_reaches_a_thread_whose_idle_store_was_retired_pg() {
 #[cfg(unix)]
 async fn cold_thread_starts_once(retired: bool) {
     use super::super::inject::test_hook;
+    use crate::domain::ids::ChannelId;
     use crate::services::discord::{
         self, health::ThreadTurnRuntime, tui_prompt_relay::relay_e2e::discord_mock,
     };
-    use poise::serenity_prelude::ChannelId;
     let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let pg = Pg::new().await;
     let parent = ChannelId::new(8211000901);

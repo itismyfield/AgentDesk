@@ -171,12 +171,13 @@ async fn start_channel_name(
     };
     use adk_runtime::services::discord_http::admitted;
     let ctx = shared.http.cached_serenity_ctx.get();
+    let sdk_channel = crate::services::discord::id_bridge::sdk_channel(channel);
     let cached = || {
         let cache = &ctx?.cache;
         cache.guilds().into_iter().find_map(|guild| {
             let guild = cache.guild(guild)?;
-            let thread = || guild.threads.iter().find(|thread| thread.id == channel);
-            let found = guild.channels.get(&channel).or_else(thread)?;
+            let thread = || guild.threads.iter().find(|thread| thread.id == sdk_channel);
+            let found = guild.channels.get(&sdk_channel).or_else(thread)?;
             Some(found.name.clone())
         })
     };
@@ -184,7 +185,7 @@ async fn start_channel_name(
         return Ok(Some(name));
     }
     let looked_up = match ctx {
-        Some(ctx) => match admitted(channel.to_channel(&ctx.http)).await {
+        Some(ctx) => match admitted(sdk_channel.to_channel(&ctx.http)).await {
             Ok(channel) => Ok(channel.guild().map(|channel| channel.name)),
             Err(_) => Err(Unnamed),
         },

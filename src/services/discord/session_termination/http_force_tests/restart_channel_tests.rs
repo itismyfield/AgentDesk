@@ -1,11 +1,13 @@
 use super::*;
 use crate::domain::host_observation::EffortResume;
+use crate::domain::ids::MessageId;
 use crate::services::discord::commands::{SayProbe, restart_channel_probed_for_tests};
 use crate::services::discord::commands::{
     clear_channel_session_state, probe_restart_seed_admitted_for_tests,
     probe_restart_seed_for_tests, restart_channel_for_tests, switch_mode_for_tests,
     switch_terminal_for_tests,
 };
+use crate::services::discord::id_bridge;
 use crate::services::discord::previous_provider_session;
 use crate::services::discord::queue_io::cancel_backstop_test_support as wake_probe;
 
@@ -1078,7 +1080,7 @@ async fn text_clear(node: &Node) -> Vec<String> {
     crate::services::discord::ready_gateway_for_test(&node.shared, context.clone());
     let mut message = serenity::Message::default();
     message.id = serenity::MessageId::new(CHANNEL + 2);
-    message.channel_id = channel();
+    message.channel_id = id_bridge::sdk_channel(channel());
     message.author.id = serenity::UserId::new(1);
     message.author.name = "clear-fixture".into();
     message.content = "!clear".into();
@@ -2262,7 +2264,7 @@ async fn steer_inputs(
             crate::services::discord::turn_view_reconciler::note_intake_turn_started_current(
                 &node.shared,
                 channel(),
-                serenity::MessageId::new(CHANNEL + 3),
+                MessageId::new(CHANNEL + 3),
                 "restart_fixture",
             )
             .await
@@ -2361,7 +2363,7 @@ fn complete_marked_launches(
     let guard = install_root_recovery_launch(
         channel(),
         Box::new(move |owner, text| {
-            let message = serenity::MessageId::new(owner.front().1.message_id);
+            let message = MessageId::new(owner.front().1.message_id);
             let shared = runtime.lock().unwrap().upgrade().unwrap();
             complete_marked_launches(launched.clone(), runtime);
             let text = text.to_owned();
@@ -3000,7 +3002,7 @@ fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
         let cold = TurnViewReconciler::default();
         for message in [CHANNEL + 3, CHANNEL + 4] {
             let view = if message == CHANNEL + 3 { &node.shared.turn_view_reconciler } else { &cold };
-            let id = serenity::MessageId::new(message);
+            let id = MessageId::new(message);
             assert!(
                 view.note_turn_started(
                     &node.shared, TurnViewTarget::intake_user_message(channel(), id),

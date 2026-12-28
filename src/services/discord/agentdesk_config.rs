@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 
 use super::DispatchProfile;
 use super::settings::PeerAgentInfo;
@@ -509,7 +509,7 @@ pub use crate::config::test_env::write_bindings_for_test;
 mod worktree_isolation_policy_tests {
     use std::fs;
 
-    use poise::serenity_prelude::ChannelId;
+    use crate::domain::ids::ChannelId;
     use tempfile::TempDir;
 
     use super::*;

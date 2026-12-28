@@ -164,6 +164,21 @@ pub fn expect_compact_end(channel: u64, sent_at: DateTime<Utc>) {
     lock(&presence).compact.push(sent_at);
 }
 
+#[cfg(unix)]
+pub fn compact_pending(channel: u64, nonce: &str) -> bool {
+    let since =
+        crate::services::tui_prompt_dedupe::binding_context::execution_context("codex", nonce)
+            .ok()
+            .map(|context| context.created_at);
+    let presence = lock(&PRESENCE).get(&channel).cloned();
+    presence.is_some_and(|p| {
+        lock(&p)
+            .compact
+            .iter()
+            .any(|sent| since.is_none_or(|since| *sent >= since))
+    })
+}
+
 pub fn snapshot() -> serde_json::Value {
     let mut channels = adk_runtime::services::agy_acp::relay::launch::recorded_channels();
     channels.extend(lock(&PRESENCE).keys().copied());
@@ -193,10 +208,6 @@ fn query<T>(channel: u64, read: impl FnOnce(&Presence) -> T) -> Option<T> {
         output::{RecordedTerminal::Stop, StopReason},
     };
     let turn = recorded_state(channel)?;
-    if adk_runtime::services::session_host::execution_closing(&turn.execution.simple().to_string())
-    {
-        return None;
-    }
     let observed = match turn.terminal {
         None if turn.permission_pending => observed(Activity::Busy, "permission_pending"),
         None => observed(Activity::Busy, "working"),

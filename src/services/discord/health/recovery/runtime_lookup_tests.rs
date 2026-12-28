@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 
 use super::{
     HardStopRuntimeResult, stop_providerless_runtime_turn_preserving_watcher_strict_ownership,

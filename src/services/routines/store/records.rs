@@ -21,6 +21,10 @@ pub struct RoutineRecord {
     pub last_result: Option<String>,
     pub checkpoint: Option<Value>,
     pub discord_thread_id: Option<String>,
+    #[serde(skip)]
+    pub requester_thread_id: Option<String>,
+    #[serde(skip)]
+    pub execution_mode: Option<String>,
     pub source_message_url: Option<String>,
     pub timeout_secs: Option<i32>,
     pub in_flight_run_id: Option<String>,
@@ -91,24 +95,6 @@ pub struct RoutineRunDayCounts {
     pub failed: i64,
     pub interrupted: i64,
     pub paused: i64,
-}
-
-#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
-#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
-pub struct RoutineMetrics {
-    pub routines_total: i64,
-    pub routines_enabled: i64,
-    pub routines_paused: i64,
-    pub routines_detached: i64,
-    pub runs_total: i64,
-    pub runs_running: i64,
-    pub runs_succeeded: i64,
-    pub runs_failed: i64,
-    pub runs_skipped: i64,
-    pub runs_paused: i64,
-    pub runs_interrupted: i64,
-    pub runs_error: i64,
-    pub avg_latency_ms: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, sqlx::FromRow)]

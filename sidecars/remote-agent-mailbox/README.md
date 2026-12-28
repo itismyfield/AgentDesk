@@ -28,7 +28,7 @@ Inject secret values from an OS secret manager; do not commit an environment fil
 
 ## HTTP and delivery
 
-Only authenticated `POST /mcp` is an MCP endpoint. `GET /.well-known/oauth-protected-resource/mcp` advertises the resource and issuer. The resource checks introspection, subject, audience, time and scope on every call. `mailbox:read` permits `read_request`; `mailbox:write` permits `reply` and `report_progress`; `mailbox:events` permits subscription management. Request IDs never choose a channel or destination. A valid grant for another subject cannot see whether an ID exists.
+Only authenticated `POST /mcp` is an MCP endpoint. `GET /.well-known/oauth-protected-resource/mcp` advertises the resource, issuer and three scopes. The resource checks introspection, subject, audience, time and scope on every call. `mailbox:read` permits `read_request`. `mailbox:write` permits `reply`, `report_progress` and, when enabled, `publish_message`. `mailbox:events` permits subscription management. Request IDs never choose a channel or destination. A valid grant for another subject cannot see whether an ID exists.
 
 The sidecar does not distinguish OAuth clients of the same subject: any client granted this resource for `ADK_MAILBOX_OWNER` acts as Dot. The IdP must enforce that boundary. Before starting the sidecar, revoke this subject's grants for the resource held by any client other than Dot, including a former GrokBot client, and block that client from obtaining new ones.
 
@@ -36,7 +36,7 @@ Subscribe to `mailbox.requested` with empty arguments. The sidecar verifies the 
 
 ## Independent publication
 
-Only `mailbox:publish` grants `publish_message`. The server must also confirm the shared credential and a configured [Dot binding](../../docs/remote-agent-mailbox.md#optional-publication-by-dot). Pass only `publication_id` (a UUID) and `text`. Reuse that UUID for retries. A 202 records a pending encrypted intent. A 204 acknowledges the AgentDesk commit. Neither confirms Discord display. An immediate 429 refuses the whole publication. If AgentDesk returns 429 after a 202, the sidecar keeps the encrypted text and retries the same ID after an hour. No subscription or open question is needed.
+Dot can use its existing write grant once the server confirms the shared credential and a configured [Dot binding](../../docs/remote-agent-mailbox.md#optional-publication-by-dot). Pass only `publication_id` (a UUID) and `text`. Reuse that UUID for retries. A 202 records a pending encrypted intent. A 204 acknowledges the AgentDesk commit. Neither confirms Discord display. Each part counts toward the rolling limit of 60 Discord messages per hour. An immediate 429 refuses the whole publication. If AgentDesk returns 429 after a 202, the sidecar keeps the encrypted text and retries the same ID after an hour. No subscription or open question is needed.
 
 The sidecar queries the fixed loopback `/capabilities` endpoint. A legacy or unavailable server leaves replies at 1,600 UTF-16 units with no publication tool. A compatible server allows 8,000 units, even without publication. New long writes, their ordered successors and publications use separate SQLite storage. An old sidecar cannot dispatch them as short replies. Restore both upgraded components to resume pending work. Request deadlines still apply. A pending publication can survive downtime without a request deadline.
 

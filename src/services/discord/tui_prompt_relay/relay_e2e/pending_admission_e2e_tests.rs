@@ -1,6 +1,7 @@
 use super::{CHANNEL_ID, RelayE2eHarness, discord_mock::USER_ID};
+use crate::domain::ids::ChannelId;
+use crate::domain::ids::MessageId;
 use crate::services::discord::{self, SharedData};
-use poise::serenity_prelude::MessageId;
 use std::sync::{
     Arc, Mutex, Weak,
     atomic::{AtomicBool, Ordering},
@@ -32,10 +33,7 @@ impl EffectProbe {
     pub(super) async fn observe(&self, method: &axum::http::Method, path: &str) {
         if path.contains("/reactions") {
             let shared = self.shared.upgrade().expect("live fixture");
-            let snapshot = shared
-                .mailbox(super::serenity::ChannelId::new(CHANNEL_ID))
-                .snapshot()
-                .await;
+            let snapshot = shared.mailbox(ChannelId::new(CHANNEL_ID)).snapshot().await;
             self.history.lock().unwrap().push(Effect {
                 method: method.clone(),
                 path: path.into(),

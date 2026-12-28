@@ -70,6 +70,6 @@ export function config(env: NodeJS.ProcessEnv) {
 }
 
 export type Config = ReturnType<typeof config>
-export const scopes = ['mailbox:read', 'mailbox:write', 'mailbox:events', 'mailbox:publish']
+export const scopes = ['mailbox:read', 'mailbox:write', 'mailbox:events']
 export const limit = 600_000
 export const timeout = 4_000

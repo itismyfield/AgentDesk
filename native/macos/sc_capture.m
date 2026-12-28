@@ -1,3 +1,5 @@
+#import <AppKit/AppKit.h>
+#import <ApplicationServices/ApplicationServices.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <CoreImage/CoreImage.h>
 #import <ImageIO/ImageIO.h>
@@ -13,6 +15,7 @@ API_AVAILABLE(macos(12.3))
 @property(nonatomic, strong) SCStream *stream;
 @property(nonatomic, strong) CIContext *context;
 @property(nonatomic) BOOL stopped;
+@property(nonatomic, strong) NSObject *lastTap;
 @end
 
 @implementation ADKCapture
@@ -41,6 +44,19 @@ API_AVAILABLE(macos(12.3))
     [self failed:YES];
 }
 
+- (SCStreamConfiguration *)configuration:(int32_t)fps {
+    SCStreamConfiguration *config = [SCStreamConfiguration new];
+    config.width = 1280;
+    config.height = 1280;
+    config.minimumFrameInterval = CMTimeMake(1, fps);
+    config.queueDepth = 3;
+    config.showsCursor = NO;
+    config.scalesToFit = YES;
+    config.pixelFormat = kCVPixelFormatType_32BGRA;
+    if (@available(macOS 14.0, *)) config.ignoreShadowsSingleWindow = YES;
+    return config;
+}
+
 - (void)start:(pid_t)pid windowID:(CGWindowID)windowID {
     if (!CGPreflightScreenCaptureAccess()) {
         [self failed:NO];
@@ -54,17 +70,8 @@ API_AVAILABLE(macos(12.3))
             @synchronized (self) {
                 if (self.stopped) return;
                 SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:window];
-                SCStreamConfiguration *config = [SCStreamConfiguration new];
-                config.width = 1280;
-                config.height = 1280;
-                config.minimumFrameInterval = CMTimeMake(1, 30);
-                config.queueDepth = 3;
-                config.showsCursor = NO;
-                config.scalesToFit = YES;
-                config.pixelFormat = kCVPixelFormatType_32BGRA;
-                if (@available(macOS 14.0, *)) config.ignoreShadowsSingleWindow = YES;
                 self.context = [CIContext contextWithOptions:nil];
-                self.stream = [[SCStream alloc] initWithFilter:filter configuration:config delegate:self];
+                self.stream = [[SCStream alloc] initWithFilter:filter configuration:[self configuration:30] delegate:self];
                 dispatch_queue_t queue = dispatch_queue_create("adk.handoff.capture", DISPATCH_QUEUE_SERIAL);
                 if (![self.stream addStreamOutput:self type:SCStreamOutputTypeScreen
                                sampleHandlerQueue:queue error:NULL]) {
@@ -130,11 +137,112 @@ void *adk_capture_start(pid_t pid, CGWindowID windowID, void *sender) {
     }
 }
 
+API_AVAILABLE(macos(12.3))
+void adk_capture_tap(void *handle) {
+    @autoreleasepool {
+        ADKCapture *capture = (__bridge ADKCapture *)handle;
+        NSObject *tap = [NSObject new];
+        @synchronized (capture) {
+            if (!capture.lastTap) {
+                [capture.stream updateConfiguration:[capture configuration:60] completionHandler:nil];
+            }
+            capture.lastTap = tap;
+        }
+        __weak ADKCapture *target = capture;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2),
+                       dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            ADKCapture *current = target;
+            @synchronized (current) {
+                if (current.lastTap != tap) return;
+                current.lastTap = nil;
+                [current.stream updateConfiguration:[current configuration:30] completionHandler:nil];
+            }
+        });
+    }
+}
+
 void adk_capture_stop(void *handle) {
     @autoreleasepool {
         if (@available(macOS 12.3, *)) {
             ADKCapture *capture = (__bridge_transfer ADKCapture *)handle;
             [capture stop];
         }
+    }
+}
+
+extern AXError _AXUIElementGetWindow(AXUIElementRef, CGWindowID *) __attribute__((weak_import));
+
+static id attribute(AXUIElementRef element, CFStringRef key, AXError *error) {
+    CFTypeRef value = NULL;
+    *error = AXUIElementCopyAttributeValue(element, key, &value);
+    return CFBridgingRelease(value);
+}
+
+static int passwordField(AXUIElementRef element, double deadline, int depth) {
+    if (depth > 64 || NSProcessInfo.processInfo.systemUptime >= deadline) return -1;
+    AXError error;
+    NSString *role = attribute(element, kAXRoleAttribute, &error);
+    if (error || ![role isKindOfClass:NSString.class] || !role.length || [role isEqual:@"AXUnknown"]) return -1;
+    if ([role isEqual:@"AXSecureTextField"]) return 1;
+    NSString *sub = attribute(element, kAXSubroleAttribute, &error);
+    if ([sub isEqual:@"AXSecureTextField"]) return 1;
+    if (error && error != kAXErrorAttributeUnsupported && error != kAXErrorNoValue) return -1;
+    if ([role isEqual:@"AXTextField"] && ![sub isKindOfClass:NSString.class]) return -1;
+    BOOL container = !depth || [role isEqual:@"AXWebArea"] || [role isEqual:@"AXGroup"] ||
+        [role isEqual:@"AXScrollArea"] || [role isEqual:@"AXSheet"] || [role isEqual:@"AXDialog"];
+    NSArray *children = attribute(element, kAXChildrenAttribute, &error);
+    if (error == kAXErrorAttributeUnsupported && !container) return 0;
+    if (error || ![children isKindOfClass:NSArray.class] || (container && !children.count)) return -1;
+    for (id child in children) {
+        if (CFGetTypeID((__bridge CFTypeRef)child) != AXUIElementGetTypeID()) return -1;
+        int result = passwordField((__bridge AXUIElementRef)child, deadline, depth + 1);
+        if (result) return result;
+    }
+    return 0;
+}
+
+int adk_window_info(pid_t pid, CGWindowID wid, char *name, size_t cap) {
+    @autoreleasepool {
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        [app.localizedName getCString:name maxLength:cap encoding:NSUTF8StringEncoding];
+        if (!_AXUIElementGetWindow || !AXIsProcessTrusted()) return -1;
+        AXUIElementRef owner = AXUIElementCreateApplication(pid);
+        if (!owner) return -1;
+        AXUIElementSetMessagingTimeout(owner, 0.3);
+        AXError error;
+        NSArray *windows = attribute(owner, kAXWindowsAttribute, &error);
+        CFRelease(owner);
+        if (error || ![windows isKindOfClass:NSArray.class]) return -1;
+        for (id item in windows) {
+            if (CFGetTypeID((__bridge CFTypeRef)item) != AXUIElementGetTypeID()) return -1;
+            AXUIElementRef window = (__bridge AXUIElementRef)item;
+            CGWindowID candidate = 0;
+            if (_AXUIElementGetWindow(window, &candidate) == kAXErrorSuccess && candidate == wid)
+                return passwordField(window, NSProcessInfo.processInfo.systemUptime + 2, 0);
+        }
+        return -1;
+    }
+}
+
+size_t adk_thumbnail(const uint8_t *bytes, size_t len, uint8_t *dst, size_t cap) {
+    @autoreleasepool {
+        NSData *jpeg = [NSData dataWithBytesNoCopy:(void *)bytes length:len freeWhenDone:NO];
+        CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)jpeg, NULL);
+        if (!src) return 0;
+        NSDictionary *options = @{(__bridge NSString *)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
+                                  (__bridge NSString *)kCGImageSourceThumbnailMaxPixelSize: @360};
+        CGImageRef image = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)options);
+        CFRelease(src);
+        if (!image) return 0;
+        NSMutableData *data = [NSMutableData data];
+        CGImageDestinationRef dest = CGImageDestinationCreateWithData((__bridge CFMutableDataRef)data, CFSTR("public.jpeg"), 1, NULL);
+        if (dest) CGImageDestinationAddImage(dest, image, NULL);
+        CGImageRelease(image);
+        if (!dest) return 0;
+        bool ok = CGImageDestinationFinalize(dest);
+        CFRelease(dest);
+        if (!ok || data.length > cap) return 0;
+        memcpy(dst, data.bytes, data.length);
+        return data.length;
     }
 }

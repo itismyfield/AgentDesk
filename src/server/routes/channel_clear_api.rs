@@ -61,7 +61,7 @@ pub async fn clear_channel(
     let provider = body.provider.as_deref();
     if let Some(ids) = body.idle_family {
         use crate::services::discord::commands::node::movement::verify_family;
-        use adk_discord::services::discord::shared_state::IdleClear;
+        use adk_discord::services::discord::outbound::ports::IdleClear;
         if ids.first() != Some(&channel_id.get()) || body.discord_actor.is_some() {
             return refusal(StatusCode::CONFLICT, "unverified idle clear");
         }

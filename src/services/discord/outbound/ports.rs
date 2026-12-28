@@ -10,8 +10,11 @@ use super::transport::{SerenityOutboundClient, channel_unavailable};
 use crate::domain::channel::{ChannelInfo, ChannelMessage, MarkedMessage};
 use crate::domain::ids::{ChannelId, MessageId, UserId};
 use crate::domain::outbound::OutboundDelivery;
-use crate::services::discord::id_bridge::checked_read;
-use crate::services::discord::shared_state::{PortFuture, RuntimeHttpCache};
+use crate::services::discord::id_bridge::{
+    channel_id, checked_read, message_id, sdk_channel, sdk_message, sdk_user, user_id,
+};
+use crate::services::discord::outbound::bot_http::RuntimeHttpCache;
+use crate::services::discord::shared_state::PortFuture;
 use crate::services::discord::{SharedData, safety_refusal_card, settings, thread_api};
 
 fn bot(cache: &RuntimeHttpCache) -> Result<Arc<Http>, String> {
@@ -35,13 +38,24 @@ pub fn outbound(
     )))
 }
 
+pub async fn discard_post(http: Arc<Http>, channel: ChannelId, message_id: MessageId) -> bool {
+    use crate::domain::outbound::{DeliveryResult, OutboundOperationKey, intent::direct_intent};
+    let intent = direct_intent(channel, "", false)
+        .with_operation(OutboundOperationKey::Delete { message_id });
+    let client = SerenityOutboundClient::new(http, Arc::default());
+    matches!(
+        client.deliver(intent).await,
+        DeliveryResult::Sent { .. } | DeliveryResult::ConfirmedMissing { .. }
+    )
+}
+
 pub fn channel(
     cache: &RuntimeHttpCache,
     channel: ChannelId,
 ) -> PortFuture<'_, Result<Option<ChannelInfo>, String>> {
     Box::pin(async move {
         let http = bot(cache)?;
-        let read = admitted(channel.to_channel(&http)).await;
+        let read = admitted(sdk_channel(channel).to_channel(&http)).await;
         checked_read(channel, read.as_ref().map_err(ToString::to_string))
     })
 }
@@ -52,13 +66,13 @@ pub fn message(
 ) -> PortFuture<'_, Result<ChannelMessage, String>> {
     Box::pin(async move {
         let http = bot(cache)?;
-        let read = admitted(channel.message(&http, message)).await;
+        let read = admitted(sdk_channel(channel).message(&http, sdk_message(message))).await;
         let read = read.map_err(|error| error.to_string())?;
         Ok(ChannelMessage {
-            id: read.id,
-            channel_id: read.channel_id,
+            id: message_id(read.id),
+            channel_id: channel_id(read.channel_id),
             guild_id: read.guild_id.map(|guild| guild.get()),
-            author_id: read.author.id,
+            author_id: user_id(read.author.id),
             author_is_bot: read.author.bot,
             content: read.content,
         })
@@ -81,10 +95,10 @@ async fn find_marked(
     wanted: &MarkedMessage,
 ) -> serenity::Result<Option<MessageId>> {
     let bot_id = admitted(http.get_current_user()).await?.id;
-    let mut cursor = wanted.after;
+    let mut cursor = sdk_message(wanted.after);
     loop {
         let page = serenity::GetMessages::new().after(cursor).limit(100);
-        let messages = admitted(wanted.channel.messages(http, page)).await?;
+        let messages = admitted(sdk_channel(wanted.channel).messages(http, page)).await?;
         if let Some(posted) = messages.iter().find(|message| {
             message.author.id == bot_id
                 && wanted.texts.contains(&message.content.as_str())
@@ -95,7 +109,7 @@ async fn find_marked(
                         .is_some_and(|footer| footer.text == wanted.footer)
                 })
         }) {
-            return Ok(Some(posted.id));
+            return Ok(Some(message_id(posted.id)));
         }
         if messages.len() < 100 {
             return Ok(None);
@@ -114,7 +128,7 @@ async fn find_marked(
 pub fn user_name(cache: &RuntimeHttpCache, user: UserId) -> PortFuture<'_, Option<String>> {
     Box::pin(async move {
         let http = bot(cache).ok()?;
-        let read = admitted(user.to_user(&http)).await;
+        let read = admitted(sdk_user(user).to_user(&http)).await;
         read.ok().map(|user| user.name)
     })
 }
@@ -150,9 +164,9 @@ pub fn open_thread(
         let builder = CreateThread::new(name)
             .kind(ChannelType::PublicThread)
             .auto_archive_duration(AutoArchiveDuration::OneWeek);
-        admitted(parent.create_thread(&bot(cache)?, builder))
+        admitted(sdk_channel(parent).create_thread(&bot(cache)?, builder))
             .await
-            .map(|thread| thread.id)
+            .map(|thread| channel_id(thread.id))
             .map_err(|error| error.to_string())
     })
 }
@@ -163,9 +177,78 @@ pub fn close_thread(
 ) -> PortFuture<'_, Result<(), String>> {
     Box::pin(async move {
         let closed = EditThread::new().archived(true).locked(true);
-        admitted(thread.edit_thread(&bot(cache)?, closed))
+        admitted(sdk_channel(thread).edit_thread(&bot(cache)?, closed))
             .await
             .map(drop)
             .map_err(|error| error.to_string())
     })
+}
+
+pub async fn report_managed_reset(
+    reset: &crate::services::discord::shared_state::ManagedReset,
+    http: &poise::serenity_prelude::Http,
+    channel_id: ChannelId,
+    command: &str,
+) -> bool {
+    let crate::services::discord::shared_state::ManagedReset::Refused(reason) = reset else {
+        return false;
+    };
+    let notice = format!("{command}을(를) 적용하지 않았어요: {reason}");
+    if let Err(error) =
+        crate::services::discord::http::send_channel_message(http, channel_id, &notice).await
+    {
+        tracing::warn!(channel_id = channel_id.get(), %error, "refusal notice failed");
+    }
+    true
+}
+
+impl SharedData {
+    pub fn provider_http(&self, ctx: &serenity::Context) -> Arc<serenity::Http> {
+        self.serenity_http_or_token_fallback()
+            .unwrap_or_else(|| ctx.http.clone())
+    }
+
+    pub fn serenity_http_or_token_fallback(&self) -> Option<Arc<serenity::http::Http>> {
+        self.http.bot()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct IdleClear<'a>(
+    pub &'a Arc<poise::serenity_prelude::Http>,
+    pub &'a Arc<SharedData>,
+);
+
+#[cfg(unix)]
+impl IdleClear<'_> {
+    pub async fn run(
+        self,
+        channels: &[u64],
+        actor: &str,
+    ) -> crate::services::discord::native_owners::IdleResult {
+        let owners = self.1.restart.native_channel_owners.get().ok_or(false)?;
+        (owners.clear_ports().ok_or(false)?.idle)(self.0, self.1, channels, actor).await
+    }
+}
+
+#[cfg(windows)]
+type IdleResult = Result<
+    Vec<Option<crate::services::turn_orchestrator::native_settlement::ClearHostTarget>>,
+    bool,
+>;
+
+#[cfg(windows)]
+pub struct WindowsRelay {
+    pub ready: for<'a> fn(&'a str) -> PortFuture<'a, bool>,
+    pub idle: for<'a> fn(IdleClear<'a>, &'a [u64], &'a str) -> PortFuture<'a, IdleResult>,
+}
+
+#[cfg(windows)]
+pub static WINDOWS_RELAY: std::sync::OnceLock<WindowsRelay> = std::sync::OnceLock::new();
+
+#[cfg(windows)]
+impl IdleClear<'_> {
+    pub async fn run(self, channels: &[u64], actor: &str) -> IdleResult {
+        (WINDOWS_RELAY.get().ok_or(false)?.idle)(self, channels, actor).await
+    }
 }

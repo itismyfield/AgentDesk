@@ -226,6 +226,16 @@ pub(super) async fn recover(
                         Ok(None)
                     }
                 };
+                let typing = follow.is_some()
+                    && crate::services::tui_input::input_key::is_discord_key(key.id.get());
+                let read = async move {
+                    tokio::pin!(read);
+                    tokio::select! {
+                        biased;
+                        result = &mut read => result,
+                        () = port.typing(channel), if typing => read.await,
+                    }
+                };
                 let (recovered, delivered) = tokio::join!(
                     read,
                     deliver_resumed(&mut activity, observed, port, delivery)

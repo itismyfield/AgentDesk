@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
 use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
 
@@ -20,10 +21,9 @@ async fn an_undecided_threads_restart_is_refused_and_runs_no_host() {
         (child, "현재 실행 미확인: no database"),
     ] {
         let identity = ("restart-hold", "!restart", 8_118_433);
-        let replies =
-            restart_channel_for_tests(&http, &data, serenity::ChannelId::new(channel), identity)
-                .await
-                .unwrap();
+        let replies = restart_channel_for_tests(&http, &data, ChannelId::new(channel), identity)
+            .await
+            .unwrap();
         assert_eq!(
             replies,
             [

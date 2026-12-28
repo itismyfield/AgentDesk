@@ -1110,8 +1110,8 @@ async fn native_effects_db_wait_and_late_ack_isolated_pg() {
         mailbox
             .restore_active_turn(
                 at_latch_actor,
-                serenity::model::id::UserId::new(7),
-                serenity::model::id::MessageId::new(initial_channel + 1),
+                crate::domain::ids::UserId::new(7),
+                crate::domain::ids::MessageId::new(initial_channel + 1),
             )
             .await;
         enqueue_waiting(at_latch_shared, initial_channel, queued_id).await;
@@ -1272,13 +1272,13 @@ async fn confirm_step(
 }
 
 async fn replay_released_leases(pool: &sqlx::PgPool) {
+    use crate::domain::ids::{MessageId, UserId};
     use crate::services::discord::{
         queue_persistence_context,
         runtime_store::durable_probe::{Plan, Step, Watch},
         turn_finalizer::native_effects::NativeEffectPorts,
     };
     use crate::services::turn_orchestrator::native_settlement::{EffectConfirmation, EffectStep};
-    use serenity::model::id::{MessageId, UserId};
     use std::sync::atomic::Ordering;
 
     for (index, case) in [

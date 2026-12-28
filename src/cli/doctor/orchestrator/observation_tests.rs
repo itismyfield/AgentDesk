@@ -93,8 +93,7 @@ fn unavailable_cases() -> Vec<(Value, String)> {
 #[test]
 fn disk_usage_excludes_only_root_workspaces_and_worktrees() {
     use std::fs;
-    let temp = tempfile::tempdir().unwrap();
-    let _guard = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
+    let temp = crate::config::TestRuntimeRootGuard::new();
     for (dir, size) in [
         ("runtime", 1),
         ("runtime/a/b", 3),
@@ -468,7 +467,7 @@ async fn doctor_session_lookup_timeout_never_posts_repair() {
     let channel = 6_871_300_001u64;
     crate::services::discord::host_teardown_gate::test_support::nameless_turn(
         &shared,
-        poise::serenity_prelude::ChannelId::new(channel),
+        crate::domain::ids::ChannelId::new(channel),
     )
     .await;
     let body = health_detail(registry, &pool).await;
@@ -651,7 +650,7 @@ fn session_lookup_not_started_is_a_warning_without_repair() {
 #[test]
 fn doctor_stalled_actor_leaves_answered_rows_a_warning_without_repair() {
     use crate::db::pg_wire_proxy::PgWireProxy;
-    use poise::serenity_prelude::ChannelId;
+    use crate::domain::ids::ChannelId;
     let main = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
         .enable_all()

@@ -1,6 +1,7 @@
+use super::id_bridge::{self, sdk_channel, sdk_message};
+use crate::domain::ids::{ChannelId, MessageId};
 use crate::services::discord::outbound::rest::{channel, discord_request};
 use poise::serenity_prelude as serenity;
-use serenity::ChannelId;
 use serenity::http::{LightMethod, Request, Route};
 
 use crate::logging::intake_stage::{Reaction, defer_reaction};
@@ -102,7 +103,7 @@ impl ReactionRequest<'_> {
 
     fn record(
         self,
-        at: (ChannelId, ChannelId, serenity::MessageId),
+        at: (ChannelId, ChannelId, MessageId),
         stage: &'static str,
         result: &'static str,
         started: Option<Instant>,
@@ -136,7 +137,7 @@ fn failure_class(error: &ReactionLifecycleError) -> &'static str {
 
 pub(in crate::services::discord) async fn try_reaction_raw_once_on_channel_detailed(
     http: &serenity::Http,
-    at: (ChannelId, ChannelId, serenity::MessageId),
+    at: (ChannelId, ChannelId, MessageId),
     request: ReactionRequest<'_>,
 ) -> Result<(), ReactionLifecycleError> {
     let (_, channel_id, message_id) = at;
@@ -154,8 +155,8 @@ pub(in crate::services::discord) async fn try_reaction_raw_once_on_channel_detai
     request.record(at, "reaction_attempt", "started", None);
     let started = request.observe.then(Instant::now);
     let route = Route::ChannelMessageReactionMe {
-        channel_id,
-        message_id,
+        channel_id: sdk_channel(channel_id),
+        message_id: sdk_message(message_id),
         reaction: &reaction.as_data(),
     };
     let method = if request.add {
@@ -195,16 +196,17 @@ async fn thread_parent_channel_from_http(
 ) -> Option<ChannelId> {
     let channel = channel(http, channel_id, "read").await.ok()?.guild()?;
     let is_thread = super::session_runtime::is_actual_thread_kind(channel.kind);
-    (channel.id == channel_id && is_thread)
+    (id_bridge::channel_id(channel.id) == channel_id && is_thread)
         .then_some(channel.parent_id)
         .flatten()
+        .map(id_bridge::channel_id)
         .filter(|parent| *parent != channel_id)
 }
 
 pub(in crate::services::discord) async fn try_reaction_raw_on_channel_detailed(
     http: &serenity::Http,
     channel_id: ChannelId,
-    message_id: serenity::MessageId,
+    message_id: MessageId,
     request: ReactionRequest<'_>,
 ) -> Result<(), ReactionLifecycleError> {
     match try_reaction_raw_once_on_channel_detailed(
@@ -258,7 +260,7 @@ pub(in crate::services::discord) async fn try_reaction_raw_on_channel_detailed(
 pub(in crate::services::discord) async fn try_add_reaction_raw_detailed(
     http: &serenity::Http,
     channel_id: ChannelId,
-    message_id: serenity::MessageId,
+    message_id: MessageId,
     emoji: char,
     source: &'static str,
 ) -> Result<(), ReactionLifecycleError> {
@@ -276,7 +278,7 @@ pub(in crate::services::discord) async fn try_add_reaction_raw_detailed(
 
 #[cfg(test)]
 mod tests {
-    use poise::serenity_prelude::{ChannelId, MessageId};
+    use crate::domain::ids::{ChannelId, MessageId};
 
     #[tokio::test]
     async fn intake_start_retries_the_verified_discord_thread_parent() {

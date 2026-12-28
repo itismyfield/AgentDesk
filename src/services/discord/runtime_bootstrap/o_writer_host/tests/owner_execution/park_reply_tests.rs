@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::ids::ChannelId;
 use crate::services::session_host;
 use crate::services::tui_o::cutover::intake_route::for_claimed_input;
 use crate::services::tui_o::store::ledger::PieceOutcome;
@@ -61,7 +62,7 @@ async fn reply_after_restart() {
     let (_registry, shared) = runtime(&pool, ProviderKind::Claude, channel, "gateway").await;
     crate::services::discord::host_defer_gate::tests::map_channel(
         &shared,
-        serenity::ChannelId::new(channel),
+        ChannelId::new(channel),
         &name,
     )
     .await;

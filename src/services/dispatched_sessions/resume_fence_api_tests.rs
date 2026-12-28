@@ -219,7 +219,7 @@ async fn selector_get_hides_fenced_ids_and_returns_the_new_id_after_release_pg()
 async fn o_home_move_starts_fresh_instead_of_resuming_the_previous_node_pg() {
     use crate::services::tui_o::{channel_policy::BootChannels, cutover::test_override};
 
-    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
+    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let key = "codex/discord_0123456789abcdef/fixture:AgentDesk-codex-home";

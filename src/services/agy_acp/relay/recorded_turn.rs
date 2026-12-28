@@ -18,6 +18,8 @@ use super::super::{
     Action, Controller, Direction, Header, Prefix, Record, output, transport::PromptControl,
 };
 use super::RelayLaunch;
+use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
+use crate::services::agent_protocol::choice::{CHOICE_REQUESTS, ChoiceRequest};
 use crate::services::agy_acp::{
     dialect::Dialect,
     model::ModelOptions,
@@ -158,6 +160,10 @@ pub async fn prompt_on(
         let (setup_done, mut setup) = tokio::sync::oneshot::channel();
         let handed_off = &mut handed_off;
         let forward = async {
+            if !request.prompt.is_empty() {
+                let source = (launch.dir(), launch.header(), request.key);
+                begin_display(source, authority, Some(&launch.plan().owner));
+            }
             match screen {
                 Some(screen) => {
                     let at = (launch, screen);
@@ -215,6 +221,9 @@ pub struct TurnDisplay {
     pub since: Option<chrono::DateTime<chrono::Utc>>,
     pub state_since: Option<chrono::DateTime<chrono::Utc>>,
     pub permission_pending: bool,
+    pub owner: Option<HostedOwner>,
+    pub question: Option<(u64, String, ChoiceRequest)>,
+    picked: Arc<std::sync::OnceLock<String>>,
 }
 
 static DISPLAYS: LazyLock<Mutex<BTreeMap<u64, TurnDisplay>>> = LazyLock::new(Default::default);
@@ -229,10 +238,17 @@ pub fn recorded_state(channel: u64) -> Option<TurnDisplay> {
     current.gateway.has_changed().ok()?;
     let owned = current.gateway.borrow().epoch() == Some(current.epoch);
     let kept = current.log.as_os_str().is_empty() || current.log.is_file();
-    (owned && current.since.is_some() && kept).then_some(current)
+    let closing =
+        crate::services::session_host::execution_closing(&current.execution.simple().to_string());
+    (owned && current.since.is_some() && kept && !closing).then_some(current)
 }
 
-fn begin_display((dir, header, key): Source<'_>, (gate, epoch): Authority<'_>, fresh: bool) {
+fn begin_display(
+    (dir, header, key): Source<'_>,
+    (gate, epoch): Authority<'_>,
+    source: Option<&HostedOwner>,
+) {
+    let fresh = source.is_some();
     let owner = (key, header.execution_nonce);
     let gateway = gate.subscribe();
     let mut entries = DISPLAYS.lock().unwrap_or_else(|e| e.into_inner());
@@ -249,22 +265,83 @@ fn begin_display((dir, header, key): Source<'_>, (gate, epoch): Authority<'_>, f
         execution: header.execution_nonce,
         gateway,
         epoch,
-        log: match dir.as_os_str().is_empty() {
-            true => dir.to_owned(),
-            false => dir.join(LOG),
+        log: if dir.as_os_str().is_empty() {
+            dir.into()
+        } else {
+            dir.join(LOG)
         },
         terminal: None,
         failed: false,
         since: None,
         state_since: fresh.then(chrono::Utc::now),
         permission_pending: false,
+        owner: source.filter(|o| o.provider == "codex").cloned(),
+        question: None,
+        picked: Default::default(),
     };
-    entries.insert(header.destination, display);
+    let prior = entries.insert(header.destination, display);
+    if prior.is_some_and(|old| old.question.is_some()) {
+        CHOICE_REQUESTS.send_modify(|n| *n += 1);
+    }
+}
+
+impl TurnDisplay {
+    pub fn pick(&self, label: String) -> bool {
+        self.picked.set(label).is_ok()
+    }
+
+    fn form(source: (&Header, u64), cause: u64, p: &Value, active: bool) -> Option<Option<Value>> {
+        let (header, epoch) = source;
+        let mut entries = DISPLAYS.lock().ok()?;
+        let turn = entries.get_mut(&header.destination)?;
+        turn.owner.as_ref()?;
+        let current = (turn.execution, turn.epoch) == (header.execution_nonce, epoch);
+        if !current || turn.question.as_ref().is_some_and(|q| q.0 != cause) {
+            return None;
+        }
+        let meta = &p["_meta"]["codex"];
+        let asynchronous = meta["delivery"] == "async";
+        let completed =
+            matches!(&turn.terminal, Some(output::RecordedTerminal::Stop(s)) if s.completed());
+        let live = active && !turn.failed && (turn.terminal.is_none() || asynchronous && completed);
+        if live && turn.question.is_some() && turn.picked.get().is_none() {
+            return Some(None);
+        }
+        if !live || turn.question.is_some() {
+            let (_, key, _) = turn.question.take()?;
+            CHOICE_REQUESTS.send_modify(|n| *n += 1);
+            let label = turn.picked.get().filter(|_| live)?;
+            return Some(Some(json!({"action":"accept","content":{(key):label}})));
+        }
+        let schema = &p["requestedSchema"];
+        let fields = schema["properties"].as_object()?;
+        let mut choices = fields
+            .iter()
+            .filter(|(_, q)| q["_meta"]["codex"]["role"] != "user_note");
+        let (key, q) = choices.next()?;
+        let asynchronous = asynchronous && key == "question_0";
+        let synchronous = p["toolCallId"].is_string()
+            && meta.get("autoResolutionMs") == Some(&Value::Null)
+            && schema["required"] == json!([key]);
+        if !(asynchronous || synchronous)
+            || p["mode"] != "form"
+            || choices.next().is_some()
+            || q["_meta"]["codex"]["isSecret"] != false
+        {
+            return None;
+        }
+        let request = ChoiceRequest::question(q, "oneOf", "const")?;
+        turn.since.get_or_insert_with(chrono::Utc::now);
+        turn.question = Some((cause, key.clone(), request));
+        turn.picked = Default::default();
+        CHOICE_REQUESTS.send_modify(|n| *n += 1);
+        Some(None)
+    }
 }
 
 impl output::RecordedPrompt {
     pub fn recover_display(&self, dir: &Path, header: &Header, authority: Authority<'_>) {
-        begin_display((dir, header, self.ownership().0), authority, false);
+        begin_display((dir, header, self.ownership().0), authority, None);
         self.display(authority.1);
     }
 
@@ -534,13 +611,6 @@ async fn drive_screen(
     setup_done: tokio::sync::oneshot::Sender<()>,
 ) -> Result<(), PromptFailure> {
     let opening = request.prompt.is_empty();
-    if !opening {
-        begin_display(
-            (launch.dir(), launch.header(), request.key),
-            authority,
-            true,
-        );
-    }
     let id = request.resume.ok_or("agy screen has no conversation")?;
     let conversation = uuid::Uuid::parse_str(id).map_err(error)?;
     let log = launch.profile.as_deref().and_then(|at| Log::of(at, id));
@@ -660,7 +730,7 @@ impl Screen {
         };
         let owner = (key, header.execution_nonce);
         let prompt = output::RecordedPrompt::begun(owner, (conversation, id.to_owned()), (1, 0));
-        begin_display((Path::new(""), header, key), authority, false);
+        begin_display((Path::new(""), header, key), authority, None);
         let stop = recovery_cancel(cancel);
         let seat = SteeringSeat::on_screen(self, header, key, authority, Some(stop.clone()));
         let input = (turn, log, prompt);
@@ -862,9 +932,6 @@ async fn drive(
     let steering = observer.steering_enabled() && request.prompt != "/compact";
     let relay = (launch.dir(), launch.header(), request.key);
     let opening = request.prompt.is_empty();
-    if !opening {
-        begin_display(relay, authority, true);
-    }
     let controller = launch
         .attach_for_turn(Duration::from_secs(10), steering)
         .await
@@ -1308,7 +1375,7 @@ async fn reattach_prompt(
     if current.terminal.is_some() {
         return Ok(reader.into_result().0);
     }
-    let (pending, cancelling) = reader.commands();
+    let (mut pending, cancelling, _) = reader.commands();
     let control = controller.prompt_control(relay.1, prompt.rpc_id, output::prompt_action(key));
     let mut driver = Driver {
         controller,
@@ -1325,7 +1392,7 @@ async fn reattach_prompt(
     if let Some(gate) = authority.0.handle()
         && let Some(seat) = driver.seat(relay, Some(stop.clone()))
     {
-        driver.reply_pending(pending).await?;
+        driver.reply_pending(None, &mut pending).await?;
         let gateway = authority.1;
         let updates = recovery_watch((&gate, gateway))?;
         let (advanced, progress) = watch::channel(());
@@ -1351,7 +1418,7 @@ async fn reattach_prompt(
         return observe_recovered(relay, progress, authority.1, observer).await;
     }
     let forward = async {
-        driver.reply_pending(pending).await?;
+        driver.reply_pending(None, &mut pending).await?;
         let seat = driver.seat(relay, cancel.cloned());
         driver
             .follow_recovered(relay, seat.as_ref(), observer)
@@ -1672,9 +1739,7 @@ async fn settle(
             Readiness::Blocked(reason) => reason,
             Readiness::Handover if unanswered > 0 => {
                 driver.session.clone_from(&scan.setup.session);
-                driver
-                    .reply_pending(std::mem::take(&mut scan.asked))
-                    .await?;
+                driver.reply_pending(None, &mut scan.asked).await?;
                 answered = true;
                 "activity_not_quiet"
             }
@@ -1726,8 +1791,12 @@ impl Controller {
             cancel: None,
             authority,
         };
-        driver.reply_pending(segments.unanswered.clone()).await?;
-        segments.unanswered.clear();
+        driver
+            .reply_pending(
+                Some((header, segments.last_input)),
+                &mut segments.unanswered,
+            )
+            .await?;
         Ok(driver.controller)
     }
 
@@ -1962,8 +2031,10 @@ impl Driver<'_> {
                         *open = false;
                     }
                 }
-            } else {
+            } else if reader.commands().0.is_empty() {
                 progress = self.controller.after(at).await.map(drop).map_err(error);
+            } else {
+                tokio::time::sleep(POLL).await;
             }
         }
         let mut reader = read_prompt(self.prompt_reader.take(), relay).await?;
@@ -1983,10 +2054,11 @@ impl Driver<'_> {
             self.prompt_reader = Some(reader);
         } else {
             progress?;
-            let (pending, cancelling) = reader.commands();
+            let (mut pending, cancelling, after) = reader.commands();
             self.prompt_reader = Some(reader);
             self.cancelling |= cancelling;
-            self.reply_pending(pending).await?;
+            self.reply_pending(Some((relay.1, after)), &mut pending)
+                .await?;
         }
         Ok(self.prompt())
     }
@@ -1995,9 +2067,15 @@ impl Driver<'_> {
         self.prompt_reader.as_ref()?.prompt()
     }
 
-    async fn reply_pending(&mut self, pending: output::PermissionFrames) -> Result<(), String> {
-        for (cause, (id, method, params)) in pending {
-            self.reply(cause, &id, &method, &params).await?;
+    async fn reply_pending(
+        &mut self,
+        header: Option<(&Header, u64)>,
+        pending: &mut output::PermissionFrames,
+    ) -> Result<(), String> {
+        for (cause, (id, method, params)) in pending.clone() {
+            if self.reply(cause, &id, &method, &params, header).await? {
+                pending.remove(&cause);
+            }
         }
         Ok(())
     }
@@ -2008,18 +2086,32 @@ impl Driver<'_> {
         id: &Value,
         method: &str,
         params: &Value,
-    ) -> Result<(), String> {
+        header: Option<(&Header, u64)>,
+    ) -> Result<bool, String> {
         let permission = method == "session/request_permission";
         let session = self.session.as_deref();
-        let for_session = permission && session.is_some_and(|s| params["sessionId"] == s);
+        let matches = session.is_some_and(|s| params["sessionId"] == s);
+        let active = matches && !self.cancelling && !cancel_requested(self.cancel);
         let _pending = self
             .prompt()
-            .filter(|_| for_session)
+            .filter(|_| permission && matches)
             .map(|prompt| permission_wait(prompt.ownership(), self.authority.1));
-        let mut grant = for_session && !self.cancelling && !cancel_requested(self.cancel);
+        let mut grant = permission && active;
+        let reply = match (method, header) {
+            ("elicitation/create", Some((h, after))) => {
+                let source = (h, self.authority.1);
+                TurnDisplay::form(source, cause, params, active && cause > after)
+            }
+            _ => None,
+        };
+        if reply == Some(None) {
+            return Ok(false);
+        }
         loop {
             let reply = if permission {
                 rpc::response(id, wire::permission_outcome(params, !grant))
+            } else if let Some(Some(answer)) = &reply {
+                rpc::response(id, answer.clone())
             } else {
                 rpc::error_response(id, rpc::METHOD_NOT_FOUND, "not supported by AgentDesk")
             };
@@ -2034,7 +2126,7 @@ impl Driver<'_> {
                 )
                 .await;
             if !grant || started || !cancel_requested(self.cancel) {
-                return sent;
+                return sent.map(|()| true);
             }
             grant = false;
         }
@@ -2053,7 +2145,8 @@ impl Driver<'_> {
             Record::Inbound { raw, .. } => {
                 let inbound = rpc::parse(&raw);
                 if let Some(Inbound::Request { id, method, params }) = &inbound {
-                    self.reply(entry.span.start, id, method, params).await?;
+                    self.reply(entry.span.start, id, method, params, None)
+                        .await?;
                     return Ok(None);
                 }
                 Ok(inbound)

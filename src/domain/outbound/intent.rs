@@ -1,7 +1,6 @@
-use super::ids::{OutboundChannelId, OutboundMessageId};
 use super::key::{OutboundDeliveryId, OutboundOperationKey, OutboundTargetKey};
 use super::policy::DiscordOutboundPolicy;
-use crate::domain::ids::ChannelId;
+use crate::domain::ids::{ChannelId, MessageId};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutboundIntent {
@@ -9,7 +8,7 @@ pub struct OutboundIntent {
     pub content: String,
     pub target: OutboundTargetKey,
     pub operation: OutboundOperationKey,
-    pub reference: Option<(OutboundChannelId, OutboundMessageId)>,
+    pub reference: Option<(ChannelId, MessageId)>,
     pub nonce: Option<String>,
     pub footer: Option<String>,
     pub policy: DiscordOutboundPolicy,

@@ -151,7 +151,9 @@ pub(in crate::services::discord) async fn prepare(
     while let Some((channel, result)) = reads.next().await {
         if let Err(error) = &result {
             record_hold(provider.as_str(), channel);
-            tracing::warn!(provider=provider.as_str(),channel_id=channel,reason=%error.reason,"execution restore held");
+            if error.remote_owner.is_none() {
+                tracing::warn!(provider=provider.as_str(),channel_id=channel,reason=%error.reason,"execution restore held");
+            }
         }
         snapshot.install_execution_observation(channel, result);
     }
@@ -459,7 +461,7 @@ pub(in crate::services::discord) async fn refresh_on<F: Future<Output = ()>>(
                     .execution(channel)
                     .and_then(|view| view.permit.err());
                 let changed_owner = held.as_deref() != Some(error.reason.as_str());
-                if changed_owner {
+                if changed_owner && error.remote_owner.is_none() {
                     tracing::warn!(
                         provider = provider.as_str(),
                         channel_id = channel,

@@ -161,6 +161,7 @@ impl Fixture {
 
 #[derive(Default)]
 pub(crate) struct Wire {
+    typing: Arc<AtomicU64>,
     attachments: Mutex<Vec<Vec<u8>>>,
     replies: Mutex<Vec<(String, u64)>>,
     alarms: Option<crate::services::tui_o::alarm::AlarmRouter>,
@@ -317,6 +318,10 @@ impl Transport for Wire {
 }
 
 impl LiveTransport for Wire {
+    async fn typing(&self, channel: u64) {
+        self.typing.store(channel, Ordering::Relaxed);
+    }
+
     async fn activity(&self, channel: u64, id: NonZeroU64) -> Result<Option<Evidence>, String> {
         let unavailable = *self.unavailable.lock().unwrap();
         match unavailable {
@@ -4431,6 +4436,7 @@ mod pending {
         HostedExecution, HostedLookup, HostedOwner, HostedRecord, HostedState,
         load_hosted_execution_pg, test_support,
     };
+    use crate::domain::ids::ChannelId;
     use crate::services::agy_acp::{self, plan::RecordedStdio, relay::launch::RelayLaunch};
     use crate::services::discord::session_transition::{
         SessionTransitionHost, SessionTransitionLocks, UnplacedLease,
@@ -4446,7 +4452,6 @@ mod pending {
         thread_host::{RecordedSeat, recorded_seat},
     };
     use crate::services::tui_o::ownership::OwnershipGate;
-    use poise::serenity_prelude::ChannelId;
     use std::path::Path;
     use std::sync::Arc;
     use std::time::Duration;

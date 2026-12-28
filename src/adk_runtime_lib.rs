@@ -117,6 +117,7 @@ pub mod services {
     pub mod platform;
     pub mod process;
     pub mod process_boot;
+    mod project_trust;
     #[allow(dead_code)]
     pub mod provider;
     pub mod provider_auth;

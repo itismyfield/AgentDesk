@@ -1,11 +1,10 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-use crate::domain::host_observation::hosts_sessions;
+use crate::domain::host_observation::{RETIRED_HOST, hosts_sessions};
 use std::path::Path;
 
 pub const HOSTED_EXECUTION_SCHEMA: u32 = 1;
-pub const RETIRED_HOST: &str = "herdr";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -61,6 +60,10 @@ pub struct HostedLaunch {
 }
 
 impl HostedLaunch {
+    pub fn on_endpoint(&self, host: &str, key: &str, socket: &str) -> bool {
+        self.host == host && self.endpoint_config_key == key && self.socket_addr == socket
+    }
+
     pub fn starts_ultra(&self) -> bool {
         self.effort.as_deref() == Some("ultra")
     }

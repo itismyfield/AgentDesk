@@ -1,10 +1,10 @@
+use crate::domain::ids::{ChannelId, UserId};
 use crate::services::discord::commands::cancel_backstop_tests::{
     ActionTransport, invoke_real_slash_action_with_options,
 };
 use crate::services::discord::commands::registration::slash_commands;
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::provider::ProviderKind;
-use poise::serenity_prelude as serenity;
 
 const MANAGED_CONFIG: &[u8] = b"server: {}\ndiscord:\n  bots:\n    main:\n      token: test-token\n      provider: claude\n      auth: {allow_all_users: true}\n";
 
@@ -35,14 +35,14 @@ fn allowall_status_reports_without_changing_public_access() {
         .expect("allowall action runtime");
     runtime.block_on(async {
         let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
-        let owner = serenity::UserId::new(42);
+        let owner = UserId::new(42);
         shared.settings.write().await.owner_user_id = Some(owner.get());
         let data = crate::services::discord::Data {
             shared,
             token: "test-token".into(),
             provider: ProviderKind::Claude,
         };
-        let channel = serenity::ChannelId::new(discord_mock::CHANNEL_ID);
+        let channel = ChannelId::new(discord_mock::CHANNEL_ID);
         let transport = ActionTransport::new(discord_mock::DiscordMockState::new()).await;
         for (before, choice, after) in [(true, 2, true), (false, 2, false), (true, 1, false)] {
             data.shared.settings.write().await.allow_all_users = before;

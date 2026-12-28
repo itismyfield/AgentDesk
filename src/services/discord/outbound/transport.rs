@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::delivery::{deliver_outbound, post_failure_result};
-use super::message::{DiscordOutboundMessage, outbound_channel_id};
+use super::message::DiscordOutboundMessage;
 use super::raw_output::RequestError;
 use crate::services::discord::http::{
     delete_channel_message, dispatch_channel_edit, dispatch_channel_message, is_unknown_message,
@@ -14,6 +14,7 @@ use futures::future::BoxFuture;
 use poise::serenity_prelude as serenity;
 use tokio::sync::Notify;
 
+use super::super::id_bridge::{sdk_channel, sdk_message};
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::domain::outbound::intent::OutboundIntent;
 use crate::domain::outbound::key::OutboundOperationKey;
@@ -186,7 +187,7 @@ impl SerenityOutboundClient {
             source,
             observe,
         };
-        let (channel, id) = (message.target, MessageId::new(message_id.get()));
+        let (channel, id) = (message.target, message_id);
         let result = if parent_retry {
             try_reaction_raw_on_channel_detailed(&self.http, channel, id, request).await
         } else {
@@ -219,10 +220,7 @@ impl SerenityOutboundClient {
                 let id = posted.id.get().to_string();
                 sent(
                     message,
-                    vec![DeliveredMessage::single_raw(
-                        outbound_channel_id(message.target),
-                        id,
-                    )],
+                    vec![DeliveredMessage::single_raw(message.target, id)],
                 )
             }
             Err(error) => post_failure_result(classify_discord_post_error(error)),
@@ -250,8 +248,11 @@ impl SerenityOutboundClient {
         }
         if let Some((reference_channel, reference_message)) = reference {
             message = message.reference_message(
-                serenity::MessageReference::from((reference_channel, reference_message))
-                    .fail_if_not_exists(self.reply_required),
+                serenity::MessageReference::from((
+                    sdk_channel(reference_channel),
+                    sdk_message(reference_message),
+                ))
+                .fail_if_not_exists(self.reply_required),
             );
         }
         self.pace(channel_id).await;
@@ -346,9 +347,7 @@ impl OutboundDelivery for SerenityOutboundClient {
             let message = DiscordOutboundMessage::from(intent);
             match (message.operation, footer) {
                 (OutboundOperationKey::Delete { message_id }, _) => {
-                    client
-                        .delete(&message, MessageId::new(message_id.get()))
-                        .await
+                    client.delete(&message, message_id).await
                 }
                 (OutboundOperationKey::React { .. }, _) => client.react(&message).await,
                 (_, Some(footer)) => client.post_with_footer(&message, &footer).await,

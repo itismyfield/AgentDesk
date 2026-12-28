@@ -2,13 +2,12 @@ pub mod recovery;
 use std::num::NonZeroU64;
 
 use super::{DiscordPort, GatewayPort, PostOutcome, confirm, serenity};
+use crate::domain::ids::ChannelId;
 use crate::services::cluster::intake_router_hook::owner_record::output::{Artifact, Scope};
+use crate::services::discord::agy_delivery::projection::execution_of;
 use crate::services::discord::agy_delivery::{Evidence, Piece, Post, Transport, hash, hash_echo};
-use crate::services::tui_o::cutover::with_boot_channels;
 use adk_runtime::services::discord_http::admitted;
-use serenity::{
-    Channel, ChannelId, ChannelType, CreateMessage, GetMessages, Nonce, Permissions, UserId,
-};
+use serenity::{Channel, ChannelType, CreateMessage, GetMessages, Nonce, Permissions};
 
 #[derive(Clone)]
 pub(super) struct Correlation {
@@ -59,11 +58,6 @@ fn evidence(message: serenity::Message) -> Evidence {
         bot: message.author.id.get(),
         content: message.content,
     }
-}
-
-pub fn execution_of(channel: u64) -> Option<(String, i64)> {
-    let permit = with_boot_channels(|boot| boot?.execution(channel)?.permit.ok())?;
-    Some((permit.executor.clone(), permit.generation))
 }
 
 impl GatewayPort {
@@ -148,7 +142,7 @@ impl Transport for GatewayPort {
         if let Some(before) = before {
             page = page.before(before);
         }
-        let messages = admitted(ChannelId::new(channel).messages(&*self.http, page))
+        let messages = admitted(serenity::ChannelId::new(channel).messages(&*self.http, page))
             .await
             .map_err(|error| error.to_string())?;
         Ok(messages.into_iter().map(evidence).collect())
@@ -156,7 +150,7 @@ impl Transport for GatewayPort {
 
     async fn check_history_access(&self, channel: u64) -> Result<(), String> {
         let http = &*self.http;
-        let mut channel = match admitted(http.get_channel(ChannelId::new(channel)))
+        let mut channel = match admitted(http.get_channel(serenity::ChannelId::new(channel)))
             .await
             .map_err(|error| error.to_string())?
         {
@@ -178,9 +172,10 @@ impl Transport for GatewayPort {
         let guild = admitted(http.get_guild(channel.guild_id))
             .await
             .map_err(|error| error.to_string())?;
-        let member = admitted(http.get_member(channel.guild_id, UserId::new(self.bot_id)))
-            .await
-            .map_err(|error| error.to_string())?;
+        let member =
+            admitted(http.get_member(channel.guild_id, serenity::UserId::new(self.bot_id)))
+                .await
+                .map_err(|error| error.to_string())?;
         if !guild
             .user_permissions_in(&channel, &member)
             .contains(Permissions::VIEW_CHANNEL | Permissions::READ_MESSAGE_HISTORY)
@@ -192,9 +187,22 @@ impl Transport for GatewayPort {
 }
 
 impl crate::services::discord::agy_delivery::LiveTransport for GatewayPort {
+    async fn typing(&self, channel: u64) {
+        crate::services::discord::turn_presence::typing_indicator::resume_recorded(
+            self.http.clone(),
+            ChannelId::new(channel),
+        )
+        .await;
+    }
+
     async fn activity(&self, channel: u64, id: NonZeroU64) -> Result<Option<Evidence>, String> {
         use super::http_status;
-        match admitted(self.http.get_message(ChannelId::new(channel), id.into())).await {
+        match admitted(
+            self.http
+                .get_message(serenity::ChannelId::new(channel), id.into()),
+        )
+        .await
+        {
             Ok(message) => Ok(Some(evidence(message))),
             Err(error) if http_status(&error) == Some(404) => Ok(None),
             Err(error) => Err(error.to_string()),
@@ -253,555 +261,15 @@ impl crate::services::discord::agy_delivery::LiveTransport for GatewayPort {
     }
 }
 
-pub use projection::AgyProjection;
-
-pub mod projection {
-    use std::collections::{BTreeMap, BTreeSet};
-    use std::sync::Arc;
-    use std::time::Instant;
-
-    use super::serenity::ChannelId;
-    use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
-    use crate::services::agy_acp::{relay::output::RecordedPrompt, steering};
-    use crate::services::discord::agy_delivery::{
-        Effect, Entry, EntryPlace, Projection, QueueEvidence, SteeredInputs, TranscriptMetadata,
-        TranscriptSource, TurnLease,
-    };
-    use crate::services::discord::runtime_store::channel_prefs::settle_move;
-    use crate::services::discord::turn_finalizer::execution_context::ExecutionContext;
-    use crate::services::discord::{self, SharedData};
-    use crate::services::provider::ProviderKind;
-    use crate::services::tui_o::cutover::with_boot_channels;
-    use crate::services::turn_orchestrator::QueuePersistenceContext;
-
-    pub struct AgyProjection(pub Arc<SharedData>);
-
-    impl AgyProjection {
-        async fn landed(
-            &self,
-            prompt: &RecordedPrompt,
-            sent: &BTreeMap<u64, String>,
-        ) -> Option<BTreeSet<u64>> {
-            let accepted_ms = prompt.accepted_ms?;
-            let (provider, id) = (self.0.provider.clone(), prompt.conversation.to_string());
-            let channel = prompt.ownership().0.destination.get();
-            let (opening, sent) = (prompt.text.clone(), sent.clone());
-            let read = tokio::task::spawn_blocking(move || {
-                let find = discord::previous_provider_session::channel_transcript;
-                let path = find(&provider, channel, &id, None)?;
-                let turn = (accepted_ms, opening.as_str());
-                crate::services::codex_tui::busy_inject::landed(&path, turn, &sent)
-            });
-            read.await.ok()?
-        }
-
-        async fn requeue(
-            &self,
-            channel: impl Into<ChannelId>,
-            message: u64,
-            framed: &str,
-        ) -> Result<bool, String> {
-            use crate::services::turn_orchestrator::EnqueueRefusalReason::{
-                ClaimedSinceObservation, SourceIdAlreadyQueued, SupersededByClear,
-            };
-            use discord::mailbox_ops::{mailbox_enqueue_intervention, soft_input};
-            use discord::runtime_store::dispatched;
-            let shared = &self.0;
-            let Some((author, body)) =
-                crate::services::tui_input::human_frame::author_and_body(framed)
-            else {
-                return Ok(false);
-            };
-            let (id, author_id) = (message.into(), author.into());
-            let mut input = soft_input(id, author_id, body.into(), None, None, None);
-            let settings = shared.settings.read().await;
-            input.author_is_bot = settings.allowed_bot_ids.contains(&author.get());
-            drop(settings);
-            let (provider, channel) = (&shared.provider, channel.into());
-            dispatched::return_to_queue(provider, channel, id)?;
-            let outcome = mailbox_enqueue_intervention(shared, provider, channel, input).await;
-            if let Some(error) = outcome.persistence_error {
-                return Err(error);
-            }
-            match outcome.refusal_reason {
-                None | Some(SourceIdAlreadyQueued | ClaimedSinceObservation) => Ok(true),
-                Some(SupersededByClear) => Ok(false),
-                Some(refused) => Err(refused.as_str().into()),
-            }
-        }
-
-        async fn give_back(
-            &self,
-            pool: &sqlx::PgPool,
-            prompt: &RecordedPrompt,
-            message: u64,
-            framed: &str,
-        ) -> Result<bool, String> {
-            let (key, execution) = prompt.ownership();
-            if !self.requeue(key.destination, message, framed).await? {
-                return Ok(false);
-            }
-            let retracted = steering::retract(pool, key, execution, message).await;
-            retracted.map(|_| true).map_err(|error| error.to_string())
-        }
-
-        pub async fn note_released(&self, lease: TurnLease) {
-            let shared = &self.0;
-            let channel = ChannelId::from(lease.key.destination);
-            let id = lease.key.id.get();
-            if !crate::services::tui_o::cutover::owns_output(channel.get())
-                && crate::domain::human_input::is_real_discord_message_id_value(id)
-            {
-                discord::turn_view_reconciler::note_intake_turn_cleared(
-                    shared,
-                    channel,
-                    lease.key.id.into(),
-                    shared.restart.current_generation,
-                    "agy_recorded_release",
-                )
-                .await;
-            }
-        }
-    }
-
-    async fn completed_turn(
-        pool: &sqlx::PgPool,
-        (provider, token_hash): (&ProviderKind, &str),
-        lease: TurnLease,
-        execution: uuid::Uuid,
-        source: &TranscriptSource,
-    ) -> ExecutionContext {
-        let channel = lease.key.destination.get();
-        let workspace = sqlx::query_scalar::<_, Option<String>>(
-            "SELECT cwd FROM sessions
-              WHERE provider=$4 AND identity_kind='discord_channel'
-                AND channel_id=$1 AND discord_token_hash=$2
-                AND hosted_execution->>'execution_nonce'=$3",
-        )
-        .bind(channel.to_string())
-        .bind(token_hash)
-        .bind(execution.simple().to_string())
-        .bind(provider.as_str())
-        .fetch_optional(pool)
-        .await
-        .unwrap_or_else(|error| {
-            tracing::warn!(channel, %error, "agy completion workspace unavailable");
-            None
-        });
-        let id = lease.key.id.get();
-        ExecutionContext {
-            session_key: Some(source.session_key.clone()),
-            channel_name: source.channel_name.clone(),
-            worktree_path: workspace.flatten(),
-            followup_reply_context: source.prompt_context.clone(),
-            ..ExecutionContext::new(provider.clone(), channel, 0, id, source.user_text.clone())
-        }
-    }
-
-    impl Projection for AgyProjection {
-        fn usage_pool(&self) -> Option<&sqlx::PgPool> {
-            self.0.pg_pool.as_ref()
-        }
-
-        async fn enter_conversation(
-            &self,
-            record: &HostedExecution,
-            conversation: &str,
-            place: EntryPlace<'_>,
-            entry: Entry,
-        ) -> Result<(), String> {
-            let provider = &self.0.provider;
-            if *provider == ProviderKind::Antigravity {
-                return Ok(());
-            }
-            let pool = self
-                .0
-                .pg_pool
-                .as_ref()
-                .ok_or("channel mode pool is missing")?;
-            let channel = record.owner.channel_id.parse::<u64>();
-            let channel = channel.map_err(|error| error.to_string())?;
-            let at = (provider, channel);
-            discord::official_range::enter(pool, at, conversation, place, entry).await
-        }
-
-        async fn conversation_ready(&self, record: &HostedExecution) -> Result<(), String> {
-            use crate::services::session_host::terminal_choice::{Mode, switch_mode};
-            use crate::services::session_host::thread_host::switching;
-            let channel = record.owner.channel_id.parse::<u64>();
-            let channel = channel.map_err(|error| error.to_string())?;
-            let here = record.location.as_ref().map(|at| at.host.as_str());
-            let arrived = switching(channel).filter(|host| here == Some(host.as_str()));
-            let recorded = self.0.provider != ProviderKind::Antigravity || record.is_recorded();
-            let ready = Mode::running(recorded);
-            match (arrived, self.0.pg_pool.as_ref()) {
-                (Some(host), Some(pool)) if switch_mode(channel).is_none_or(|to| to == ready) => {
-                    settle_move(pool, channel, Some(host.as_str())).await
-                }
-                _ => Ok(()),
-            }
-        }
-
-        fn recorded_prompt_ended(&self, lease: TurnLease) {
-            self.0.signal_recorded_prompt_ended(lease.key);
-        }
-
-        async fn steering(&self, prompt: &RecordedPrompt) -> Result<SteeredInputs, String> {
-            let ((key, execution), completed) = (prompt.ownership(), prompt.completed());
-            let pool = self.0.pg_pool.as_ref();
-            let pool = pool.ok_or("agy steering pool is missing")?;
-            let members = steering::members(pool, key, execution).await;
-            let mut members = members.map_err(|error| error.to_string())?;
-            for (message, text) in &prompt.declined {
-                if members.contains(&message.to_string())
-                    && self.give_back(pool, prompt, *message, text).await?
-                {
-                    members.retain(|id| *id != message.to_string());
-                }
-            }
-            let member = |id: &u64| members.contains(&id.to_string());
-            let mut joined: BTreeSet<u64> = prompt.steered.iter().copied().filter(member).collect();
-            let streams = self.0.provider != ProviderKind::Antigravity;
-            let mut unread = streams && !completed && !joined.is_empty();
-            let mut sent = prompt.unproven.clone();
-            sent.retain(|id, _| member(id));
-            joined.extend(sent.keys());
-            let refused = joined.len() < members.len();
-            let landed = match sent.is_empty() {
-                true => None,
-                false => self.landed(prompt, &sent).await,
-            };
-            for (message, text) in &sent {
-                if landed.as_ref().is_some_and(|ids| ids.contains(message)) {
-                    continue;
-                }
-                if completed
-                    && landed.is_some()
-                    && self.give_back(pool, prompt, *message, text).await?
-                {
-                    joined.remove(message);
-                } else {
-                    unread = true;
-                }
-            }
-            Ok(SteeredInputs {
-                joined,
-                refused,
-                unread,
-            })
-        }
-
-        async fn confirm_delivery(
-            &self,
-            lease: TurnLease,
-            (execution, inputs, source): (uuid::Uuid, &[String], Option<&TranscriptSource>),
-            outcome: crate::db::turns::TerminalOutcome,
-            body: Option<&str>,
-            (steered, fingerprint): (&[u64], [u8; 32]),
-            (usage, metadata): (
-                Option<crate::db::turns::TurnTokenUsage>,
-                TranscriptMetadata<'_>,
-            ),
-        ) -> Result<(), String> {
-            use super::serenity::MessageId;
-            use crate::db::session_transcripts::{
-                NativeTranscriptWrite, PersistSessionTranscript,
-                capture_native_transcript_revision, discord_message_started_at_millis,
-                persist_native_completion_cas_db,
-            };
-            use crate::services::api_friction::{
-                ApiFrictionRecordContext, extract_api_friction_reports, store_api_friction_reports,
-            };
-            use crate::services::discord::turn_finalizer::terminal_handler::writer_completion::{
-                measure_completion, note_last_turn, record_completion, record_effects, turn_role,
-            };
-            let channel = lease.key.destination.get();
-            let id = lease.key.id.get();
-            let provider = self.0.provider.as_str();
-            let pool = self
-                .0
-                .pg_pool
-                .as_ref()
-                .ok_or("agy completion pool is missing")?;
-            let (session_key, logical, started) = if let Some(source) = source {
-                (
-                    Some(source.session_key.clone()),
-                    source.logical_channel,
-                    Some(source.started_at.clone()),
-                )
-            } else {
-                let session_key: Option<String> = sqlx::query_scalar(
-                    "SELECT session_key FROM sessions
-                  WHERE provider=$3 AND identity_kind='discord_channel'
-                    AND channel_id=$1 AND discord_token_hash=$2",
-                )
-                .bind(channel.to_string())
-                .bind(&self.0.token_hash)
-                .bind(provider)
-                .fetch_optional(pool)
-                .await
-                .map_err(|error| error.to_string())?;
-                let logical = with_boot_channels(|boot| boot?.relay_target(channel))
-                    .map_or(channel, |target| target.logical_channel());
-                let started = crate::services::tui_input::input_key::is_discord_key(id)
-                    .then(|| {
-                        chrono::DateTime::from_timestamp_millis(
-                            ((id >> 22) + 1_420_070_400_000) as i64,
-                        )
-                    })
-                    .flatten()
-                    .map(|instant| instant.to_rfc3339());
-                (session_key, logical, started)
-            };
-            let confirmed_at = chrono::Utc::now();
-            let started = started.unwrap_or_else(|| confirmed_at.to_rfc3339());
-            let logical = logical.to_string();
-            let turn = crate::db::turns::discord_turn_id(channel, id);
-            let receipt = crate::db::turns::TurnReceipt {
-                turn_id: &turn,
-                channel_id: &logical,
-                agent_id: None,
-                provider,
-                session_key: session_key.as_deref(),
-                started_at: Some(&started),
-                consumed_origin_ids: inputs,
-                outcome,
-                confirmed_at,
-            };
-            let stopped = outcome == crate::db::turns::TerminalOutcome::Cancelled;
-            let friction = extract_api_friction_reports(body.unwrap_or_default());
-            let body = match friction.cleaned_response.as_str() {
-                _ if friction.reports.is_empty() => body,
-                "" => Some("NO_REPLY"),
-                cleaned => Some(cleaned),
-            };
-            let events = metadata.events(outcome, body);
-            let sourced = match source {
-                Some(row) => {
-                    let name = row.channel_name.as_deref();
-                    let key = Some(row.session_key.as_str());
-                    Some((
-                        row,
-                        turn_role(Some(pool), ChannelId::new(channel), name, key).await,
-                    ))
-                }
-                None => None,
-            };
-            if let Some((row, role)) = &sourced
-                && let Some(events) = &events
-            {
-                let channel_text = channel.to_string();
-                let expected = capture_native_transcript_revision(pool, &turn, &channel_text)
-                    .await
-                    .map_err(|error| error.to_string())?;
-                let stored = persist_native_completion_cas_db(
-                    Some(pool),
-                    PersistSessionTranscript {
-                        turn_id: &turn,
-                        session_key: Some(&row.session_key),
-                        channel_id: Some(&channel_text),
-                        agent_id: role.agent_id.as_deref(),
-                        provider: Some(provider),
-                        user_message: &row.user_text,
-                        assistant_message: body.unwrap_or_default(),
-                        events,
-                        duration_ms: None,
-                        turn_started_at_millis: discord_message_started_at_millis(Some(
-                            MessageId::new(id),
-                        )),
-                    },
-                    &[],
-                    row.channel_context,
-                    &expected,
-                )
-                .await
-                .map_err(|error| error.to_string())?;
-                if stored != NativeTranscriptWrite::Committed {
-                    return Err("agy completion transcript was not stored".into());
-                }
-            }
-            let messages = std::iter::once(id)
-                .chain(steered.iter().copied())
-                .filter(|id| {
-                    (self.0.provider != ProviderKind::Antigravity
-                        || stopped
-                        || outcome == crate::db::turns::TerminalOutcome::Completed)
-                        && crate::domain::human_input::is_real_discord_message_id_value(*id)
-                })
-                .collect();
-            let delivery = crate::services::turn_orchestrator::native_settlement::Delivery {
-                channel,
-                primary: id,
-                execution: execution.to_string(),
-                evidence: format!("{}:{fingerprint:?}", lease.key.nonce),
-                messages,
-                stopped,
-            };
-            #[cfg(unix)]
-            let owners = (self.0.restart.native_channel_owners.get())
-                .ok_or("native delivery owner missing")?;
-            #[cfg(unix)]
-            let (owner, awaits_receipt) = owners.import_delivery(&self.0, &delivery).await?;
-            for &message in &delivery.messages {
-                if message != id {
-                    use discord::runtime_store::dispatched::record_joined;
-                    record_joined(&self.0.provider, channel, message)?;
-                    self.0
-                        .turn_view_reconciler
-                        .confirm_joined(&self.0, channel, message)
-                        .await;
-                }
-            }
-            let completed = match sourced {
-                Some((row, role)) => {
-                    let scope = (&self.0.provider, self.0.token_hash.as_str());
-                    let ended = completed_turn(pool, scope, lease, execution, row).await;
-                    Some((ended, role))
-                }
-                None => None,
-            };
-            let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
-            steering::delivered(&mut tx, lease.key, execution, &receipt, usage)
-                .await
-                .map_err(|error| error.to_string())?;
-            let mut pending = Vec::new();
-            let (mut measured, mut recorded) = (None, None);
-            if let Some((ended, role)) = &completed {
-                let context = ApiFrictionRecordContext {
-                    channel_id: channel,
-                    session_key: ended.session_key.as_deref(),
-                    provider,
-                    turn_id: Some(&turn),
-                };
-                pending = store_api_friction_reports(&mut tx, &context, &friction.reports).await?;
-                if !stopped {
-                    measured = crate::db::turns::measure_turn_receipt(&mut tx, &receipt)
-                        .await
-                        .map_err(|error| error.to_string())?;
-                }
-                if let Some(measured) = measured.filter(|measured| measured.first) {
-                    let finished = (outcome, measured.duration_ms);
-                    recorded = Some(
-                        record_completion(&mut tx, &self.0.provider, ended, role, finished).await?,
-                    );
-                }
-            }
-            tx.commit().await.map_err(|error| error.to_string())?;
-            if let Some(recorded) = recorded {
-                recorded.show();
-            }
-            if let Some(measured) = measured {
-                note_last_turn(&self.0, measured.finished_at);
-            }
-            #[cfg(windows)]
-            let settled = {
-                use crate::services::discord::turn_view_reconciler::TurnViewState;
-                let state = match delivery.stopped {
-                    true => TurnViewState::Stopped,
-                    false => TurnViewState::Completed,
-                };
-                let view = &self.0.turn_view_reconciler;
-                for &message in &delivery.messages {
-                    let at = (ChannelId::new(channel), MessageId::new(message));
-                    view.native_marker(&self.0, at.0, at.1, state).await;
-                }
-                Ok(())
-            };
-            #[cfg(unix)]
-            let settled = owner
-                .receipt_committed(&self.0, awaits_receipt.then_some(delivery))
-                .await;
-            if let Some((ended, role)) = completed {
-                let memory = Box::pin(record_effects(
-                    &self.0,
-                    &ended,
-                    &role,
-                    None,
-                    (friction, pending),
-                    events.as_deref().unwrap_or_default(),
-                ))
-                .await;
-                if let Some(measured) = measured {
-                    let tokens = (usage.unwrap_or_default(), memory);
-                    measure_completion(&self.0, &ended, tokens, measured);
-                }
-            }
-            settled
-        }
-
-        async fn apply(&self, lease: TurnLease, effect: Effect) -> Result<(), String> {
-            let shared = &self.0;
-            let channel = ChannelId::from(lease.key.destination);
-            let id = lease.key.id.get();
-            let nonce = lease.key.nonce.to_string();
-            match effect {
-                Effect::SettleSession(execution, usage) => {
-                    let pool = shared
-                        .pg_pool
-                        .as_ref()
-                        .ok_or("agy completion pool is missing")?;
-                    lease
-                        .settle_session(pool, &shared.token_hash, execution, usage)
-                        .await
-                }
-                Effect::ReleaseLease => {
-                    let cutoff = Instant::now();
-                    let Some(mailbox) = shared.mailboxes.peek(channel) else {
-                        return Ok(());
-                    };
-                    let snapshot = mailbox.snapshot().await;
-                    if snapshot.active_user_message_id.map(|id| id.get()) != Some(id)
-                        || snapshot.active_turn_nonce.as_deref() != Some(&nonce)
-                        || snapshot.cancel_token.is_none()
-                    {
-                        return Ok(());
-                    }
-                    let released = discord::mailbox_finish::mailbox_finish_turn_if_matches_episode_started_before_with_actor_without_completion(
-                        shared, &shared.provider, channel, lease.key.id.into(), Some(nonce.clone()), cutoff,
-                        snapshot.cancel_token,
-                    ).await;
-                    if released.removed_token.is_none() || released.persistence_error.is_some() {
-                        return Err("agy mailbox release did not confirm the turn".into());
-                    }
-                    discord::saturating_decrement_global_active(shared);
-                    let projection = AgyProjection(shared.clone());
-                    tokio::spawn(async move {
-                        projection.note_released(lease).await;
-                    });
-                    Ok(())
-                }
-            }
-        }
-
-        async fn wake_queue(&self, lease: TurnLease) -> Result<QueueEvidence, String> {
-            let shared = &self.0;
-            let provider = &shared.provider;
-            let channel = ChannelId::from(lease.key.destination);
-            let (mailbox, adopted) =
-                discord::queue_io::waiting_inputs::adopt_waiting_queue(shared, provider, channel)
-                    .await?;
-            if adopted {
-                discord::schedule_deferred_idle_queue_kickoff(
-                    shared.clone(),
-                    provider.clone(),
-                    channel,
-                    "agy_done",
-                );
-            }
-            let persistence = QueuePersistenceContext::new(provider, &shared.token_hash, None);
-            mailbox.agy_queue_evidence(persistence).await
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::ids::{MessageId, UserId};
     use crate::services::discord;
+    use crate::services::discord::agy_delivery::projection::AgyProjection;
     use crate::services::discord::agy_delivery::{Projection, TurnLease};
     use crate::services::provider::{CancelToken, ProviderKind};
     use crate::services::tui_o::store::agy_delivery::TurnKey;
-    use poise::serenity_prelude::{MessageId, UserId};
     use std::sync::Arc;
 
     #[cfg(unix)]
@@ -1000,8 +468,8 @@ mod tests {
         };
         let expected = Correlation::from(&piece);
         let mut message = serenity::Message::default();
-        message.channel_id = ChannelId::new(7);
-        message.author.id = UserId::new(9);
+        message.channel_id = serenity::ChannelId::new(7);
+        message.author.id = serenity::UserId::new(9);
         message.content = payload.into();
         assert!(expected.matches(&message, 7, 9));
         message.content = payload.trim().into();

@@ -1,5 +1,6 @@
 #[cfg(unix)]
 use super::super::config::provider_settings::feature_settings_parent;
+use crate::domain::ids::ChannelId;
 use crate::services::discord::{
     DiscordBotSettings, SharedData, adk_session,
     admin_host_guard::{ManagedReset, host_decision_of},
@@ -10,7 +11,7 @@ use crate::services::discord::{
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::surface_policy::uses_relay;
 use crate::services::turn_orchestrator::ResetStart;
-use poise::serenity_prelude::{self as serenity, ChannelId};
+use poise::serenity_prelude as serenity;
 use std::sync::Arc;
 
 const SETTINGS_CHANGE: &str = "세션 설정 변경";
@@ -95,7 +96,14 @@ pub(in crate::services::discord) async fn reset_provider_session_if_pending(
         return None;
     }
     let reset = reset_channel_provider_state(http, shared, provider, channel_id, true, start).await;
-    if reset.report(http, channel_id, SETTINGS_CHANGE).await {
+    if crate::services::discord::outbound::ports::report_managed_reset(
+        &reset,
+        http,
+        channel_id,
+        SETTINGS_CHANGE,
+    )
+    .await
+    {
         return Some(reset);
     }
     if model {
@@ -254,7 +262,8 @@ pub(in crate::services::discord) async fn reset_channel_provider_state(
         let finish = crate::services::discord::adk_session::finish_provider_reset;
         if let Some(key) = key {
             match finish(shared.pg_pool.as_ref(), shared.api_port, &key, false).await {
-                Ok(previous) => shared.archive_replaced_session(
+                Ok(previous) => crate::services::discord::thread_api::archive_replaced_session(
+                    &shared.http,
                     provider,
                     channel_id,
                     (previous.as_deref(), None),
