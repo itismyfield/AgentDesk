@@ -104,7 +104,9 @@ pub async fn prepare(
                     .await
                     .map_err(|e| e.to_string())?
             }
-            Upload::Staged(reference) => super::staged::load(reference.clone()).await?,
+            Upload::Staged(reference) => super::staged::load(reference.clone())
+                .await
+                .map_err(|e| e.to_string())?,
         };
         total += bundle.as_bundle().byte_len();
         if total > super::store::MAX_BUNDLE_BYTES {

@@ -3,17 +3,19 @@ use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
 
-use super::{IntakeSubmission, message_handler};
+use super::{IntakeSubmission, SourceDisposition, message_handler};
+use crate::domain::ids::{ChannelId, MessageId};
 use crate::domain::outbound::intent::direct_intent;
+use crate::domain::provider::ProviderKind;
 use crate::services::cluster::intake_router_hook::IntakeBlockedReason;
 use crate::services::discord::SharedData;
-use crate::services::discord::outbound::completed_turn_ledger::settle_without_turn;
+use crate::services::discord::outbound::completed_turn_ledger::{read_ledger, settle_without_turn};
 
-const UNBOUND: (&str, &str) = (
+pub(super) const UNBOUND: (&str, &str) = (
     "external_session_unbound",
-    "⛔ 이 스레드에 연결했던 외부 세션은 해제됐습니다. `agentdesk bind`로 새 스레드에 다시 연결하세요.",
+    "⛔ 이 스레드와 세션의 연결이 끊겨 글을 전달하지 못했어요. 채널에 다시 쓰거나 세션을 새 스레드에 연결한 뒤 그곳에 써 주세요.",
 );
-const START_FAILED: (&str, &str) = (
+pub(super) const START_FAILED: (&str, &str) = (
     "startup_failed",
     "⛔ 세션을 준비하지 못해 보관해 둔 글을 처리하지 못했어요.",
 );
@@ -41,180 +43,160 @@ pub(super) enum BlockedNotice {
     Refused(Option<&'static str>),
 }
 
-fn replays(submission: &IntakeSubmission) -> bool {
-    submission.origin == super::IntakeOrigin::LiveMessage
-        && submission.attachments.is_empty()
-        && submission.preloaded_uploads.is_empty()
-}
-
-fn resend_guidance(submission: &IntakeSubmission, reason: &IntakeBlockedReason) -> &'static str {
-    match (super::queue_discards(reason), replays(submission)) {
-        (true, _) => "",
-        (false, true) => {
-            " 조건이 풀리면 서버가 자동으로 실행하니 다시 보내지 않으셔도 됩니다. clear로 이 입력을 지웠을 때만 다시 보내 주세요."
-        }
-        (false, false) => " 확인한 뒤 다시 보내 주세요.",
-    }
-}
-
 pub(super) async fn notify_blocked_intake(
     deps: &message_handler::IntakeDeps<'_>,
     submission: &IntakeSubmission,
     reason: &IntakeBlockedReason,
     notice: BlockedNotice,
-) {
+) -> SourceDisposition {
+    let permanent = super::permanent_refusal(reason);
+    if !permanent && matches!(submission.origin, super::IntakeOrigin::QueuedDrain(_)) {
+        return SourceDisposition::LeaveUnread;
+    }
     let channel = submission.request.channel_id;
     let provider = submission.provider.as_str();
+    let replays = submission.origin == super::IntakeOrigin::LiveMessage
+        && submission.attachments.is_empty()
+        && submission.preloaded_uploads.is_empty();
     let (cause, held) = match notice {
-        BlockedNotice::Held => (None, replays(submission)),
+        BlockedNotice::Held => (None, replays),
         BlockedNotice::Refused(cause) => (cause, false),
     };
-    let explain = |code: &'static str, detail: String, recovery: &str| {
-        let content = if held {
-            format!(
+    let owner = |detail: String| {
+        if held {
+            return format!(
                 "⏳ 입력을 보관했고 준비되면 실행합니다. 다시 보내지 않으셔도 됩니다. {detail} clear로 이 입력을 지웠을 때만 다시 보내 주세요."
-            )
+            );
+        }
+        let guidance = if replays {
+            "조건이 풀리면 서버가 자동으로 실행하니 다시 보내지 않으셔도 됩니다. clear로 이 입력을 지웠을 때만 다시 보내 주세요."
         } else {
-            format!(
-                "⛔ {detail} {recovery}{}",
-                resend_guidance(submission, reason)
-            )
+            "확인한 뒤 다시 보내 주세요."
         };
-        (code, content)
+        format!("⛔ {detail} 기존 세션을 stop/clear하면 풀립니다. {guidance}")
     };
-    let (code, content) = match reason {
-        IntakeBlockedReason::Transient(_) | IntakeBlockedReason::RemoteOWriter { .. } => return,
-        IntakeBlockedReason::NonPortableAttachmentForeignOwner { owner_instance_id } => explain(
-            "non_portable_attachment_foreign_owner",
-            format!(
-                "기존 세션 owner `{owner_instance_id}`는 다른 노드에 있고 첨부파일 경로는 현재 노드 전용입니다."
-            ),
-            "원본 파일을 새 메시지로 다시 첨부하면 지원하는 노드에 전송할 수 있습니다.",
+    let content = match reason {
+        IntakeBlockedReason::Transient(_) | IntakeBlockedReason::RemoteOWriter { .. } => {
+            return SourceDisposition::LeaveUnread;
+        }
+        IntakeBlockedReason::NonPortableAttachmentForeignOwner {
+            owner_instance_id: target,
+        }
+        | IntakeBlockedReason::NonPortableAttachmentRoutedTarget {
+            target_instance_id: target,
+        } => format!(
+            "⛔ 서버 `{target}`로 이 첨부파일을 보낼 수 없습니다. 원본 파일을 새 메시지로 다시 첨부하세요."
         ),
-        IntakeBlockedReason::NonPortableAttachmentRoutedTarget { target_instance_id } => explain(
-            "non_portable_attachment_routed_target",
-            format!(
-                "새 routed target `{target_instance_id}`는 현재 노드 전용 첨부파일 경로를 받을 수 없습니다."
-            ),
-            "원본 파일을 새 메시지로 다시 첨부하면 지원하는 노드에 전송할 수 있습니다.",
+        IntakeBlockedReason::ExternalSessionUnbound => UNBOUND.1.to_owned(),
+        IntakeBlockedReason::WriterStartupFailed => {
+            "⛔ 세션을 시작할 수 없어 이 글을 처리하지 못했어요.".to_owned()
+        }
+        IntakeBlockedReason::AttachmentPending { detail } => {
+            tracing::warn!(provider, channel_id = channel.get(), %detail, "attachment preparation deferred");
+            "⏳ 지금은 첨부파일을 가져올 수 없어 이 글의 처리를 보류했어요.".to_owned()
+        }
+        IntakeBlockedReason::AttachmentUnavailable { detail } => format!(
+            "⛔ 첨부파일을 완전하게 준비할 수 없습니다. {detail} 보관 기한과 파일 크기를 확인하고 원본 파일을 새 메시지로 다시 첨부하세요."
         ),
-        IntakeBlockedReason::ExternalSessionUnbound => (UNBOUND.0, UNBOUND.1.to_owned()),
-        IntakeBlockedReason::AttachmentUnavailable { detail } => explain(
-            "attachment_unavailable",
-            format!("첨부파일을 완전하게 준비할 수 없습니다: {detail}"),
-            "보관 기한과 파일 크기를 확인하고 원본 파일을 새 메시지로 다시 첨부하세요.",
-        ),
-        IntakeBlockedReason::StaleSessionOwners { instance_ids } => explain(
-            "stale_session_owners",
-            format!(
-                "기존 세션 owner 상태를 확인할 수 없습니다: `{}`.",
-                instance_ids.join(", ")
-            ),
-            "기존 세션을 stop/clear하면 풀립니다.",
-        ),
-        IntakeBlockedReason::ConflictingLiveSessionOwners { instance_ids } => explain(
-            "conflicting_live_session_owners",
-            format!(
-                "여러 live 세션 owner가 충돌합니다: `{}`.",
-                instance_ids.join(", ")
-            ),
-            "기존 세션을 stop/clear하면 풀립니다.",
-        ),
-        IntakeBlockedReason::OwnerProtocolIncompatible { instance_id } => explain(
-            "owner_protocol_incompatible",
-            format!(
-                "기존 세션 owner `{instance_id}`가 이 turn의 intake protocol을 지원하지 않습니다."
-            ),
-            "기존 세션을 stop/clear하면 풀립니다.",
-        ),
-        IntakeBlockedReason::OverrideUnavailable { target_instance_id } => explain(
-            "override_unavailable",
-            format!(
-                "선택한 `/node` 대상 `{target_instance_id}`가 현재 이 provider의 intake를 받을 수 없습니다."
-            ),
-            "기존 세션을 stop/clear하면 풀립니다.",
-        ),
+        IntakeBlockedReason::StaleSessionOwners { instance_ids } => owner(format!(
+            "기존 세션 owner 상태를 확인할 수 없습니다. `{}`",
+            instance_ids.join(", ")
+        )),
+        IntakeBlockedReason::ConflictingLiveSessionOwners { instance_ids } => owner(format!(
+            "여러 live 세션 owner가 충돌합니다. `{}`",
+            instance_ids.join(", ")
+        )),
+        IntakeBlockedReason::OwnerProtocolIncompatible { instance_id } => owner(format!(
+            "기존 세션 owner `{instance_id}`가 이 turn의 intake protocol을 지원하지 않습니다."
+        )),
+        IntakeBlockedReason::OverrideUnavailable { target_instance_id } => owner(format!(
+            "선택한 `/node` 대상 `{target_instance_id}`가 현재 이 provider의 intake를 받을 수 없습니다."
+        )),
         IntakeBlockedReason::RoutingDependencyFailed { detail } => {
             tracing::warn!(provider, channel_id = channel.get(), %detail, "intake routing dependency failed");
-            let text = if held {
-                "⏳ 이미 처리한 글인지 확인할 수 없어 처리를 잠시 보류했어요."
+            if held {
+                "⏳ 이미 처리한 글인지 확인할 수 없어 처리를 잠시 보류했어요.".to_owned()
             } else {
-                "⛔ 세션을 시작할 수 없어 이 글을 처리하지 못했어요."
-            };
-            ("routing_dependency_failed", text.to_owned())
-        }
-        IntakeBlockedReason::OwnerLookupFailed { .. } => explain(
-            "owner_lookup_failed",
-            "세션 owner를 안전하게 확인하지 못했습니다.".to_string(),
-            "기존 세션을 stop/clear하면 풀립니다.",
-        ),
-    };
-    let discarded = super::queue_discards(reason);
-    if !discarded
-        && !claim_blocked_notice_slot((provider.to_owned(), channel.get()), Instant::now())
-    {
-        return;
-    }
-    let (reason_class, notice_kind) = if held {
-        ("transient", "held")
-    } else {
-        ("permanent", "blocked")
-    };
-    let notice = direct_intent(channel, &content, false);
-    match deps.shared.deliver(notice).await {
-        Ok(posted) => {
-            tracing::info!(
-                provider,
-                channel_id = channel.get(),
-                input_id = submission.request.user_msg_id.get(),
-                notice_id = posted.map(|id| id.get()),
-                reason = cause.unwrap_or(code),
-                reason_class,
-                notice_kind,
-                "intake_notice_posted"
-            );
-            if discarded {
-                settle_refused(submission);
+                "⛔ 지금은 세션을 시작할 수 없어 이 글의 처리를 보류했어요.".to_owned()
             }
         }
-        Err(error) => {
-            tracing::warn!(%error, "[intake_dispatch] failed to send blocked-intake notice")
+        IntakeBlockedReason::OwnerLookupFailed { .. } => {
+            owner("세션 owner를 안전하게 확인하지 못했습니다.".into())
+        }
+    };
+    let code = crate::services::cluster::intake_routing_telemetry::blocked_reason_code(reason);
+    let request = &submission.request;
+    if permanent {
+        if let Err(error) = notify_refusal(
+            deps.shared,
+            &submission.provider,
+            channel,
+            request.user_msg_id,
+            request.source_message_ids.iter().map(|id| id.get()),
+            (code, &content),
+        )
+        .await
+        {
+            tracing::warn!(%error, "refusal not posted; preserving input");
+            return SourceDisposition::LeaveUnread;
+        }
+        return SourceDisposition::Refused;
+    }
+    if claim_blocked_notice_slot((provider.to_owned(), channel.get()), Instant::now()) {
+        let notice = direct_intent(channel, &content, false);
+        match deps.shared.deliver(notice).await {
+            Ok(posted) => tracing::info!(
+                provider,
+                channel_id = channel.get(),
+                input_id = request.user_msg_id.get(),
+                notice_id = posted.map(|id| id.get()),
+                reason = cause.unwrap_or(code),
+                reason_class = "transient",
+                notice_kind = if held { "held" } else { "blocked" },
+                "intake_notice_posted"
+            ),
+            Err(error) => {
+                tracing::warn!(%error, "[intake_dispatch] failed to send blocked-intake notice")
+            }
         }
     }
+    SourceDisposition::LeaveUnread
 }
 
-fn settle_refused(submission: &IntakeSubmission) {
-    let request = &submission.request;
-    let ids = std::iter::once(request.user_msg_id)
-        .chain(request.source_message_ids.iter().copied())
-        .map(|id| id.get());
-    let channel_id = request.channel_id.get();
-    if let Err(error) = settle_without_turn(&submission.provider, channel_id, ids) {
-        tracing::warn!(channel_id, input_id = request.user_msg_id.get(), %error,
-            "refused input is not settled; catch-up may recover it");
-    }
-}
-
-pub(super) async fn notify_failed_writer_custody(
+pub(super) async fn notify_refusal(
     shared: &SharedData,
-    provider: &str,
-    channel: crate::domain::ids::ChannelId,
-    input: crate::domain::ids::MessageId,
-    released: bool,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    input: MessageId,
+    sources: impl Iterator<Item = u64> + Clone,
+    (reason, text): (&str, &str),
 ) -> Result<(), String> {
-    let (reason, text) = if released { UNBOUND } else { START_FAILED };
+    let ids = std::iter::once(input.get()).chain(sources);
+    if read_ledger(provider, channel.get()).is_some_and(|ledger| {
+        ids.clone()
+            .all(|id| ledger.cancelled_at_ms.contains_key(&id))
+    }) {
+        return Ok(());
+    }
     let mut notice = direct_intent(channel, text, false);
     notice.nonce = Some(format!("fail-{input}"));
-    let posted = shared.deliver(notice).await?;
+    let posted = shared
+        .deliver(notice)
+        .await?
+        .ok_or("refusal notice not posted")?;
     tracing::info!(
-        provider,
+        provider = provider.as_str(),
         channel_id = channel.get(),
         input_id = input.get(),
-        notice_id = posted.map(|id| id.get()),
+        notice_id = posted.get(),
         reason,
         reason_class = "permanent",
         notice_kind = "blocked",
         "intake_notice_posted"
     );
+    if let Err(error) = settle_without_turn(provider, channel.get(), ids) {
+        tracing::warn!(channel_id = channel.get(), input_id = input.get(), %error,
+            "refused input is not settled; catch-up may recover it");
+    }
     Ok(())
 }

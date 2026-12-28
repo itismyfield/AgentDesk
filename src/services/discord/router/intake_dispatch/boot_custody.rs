@@ -1037,7 +1037,7 @@ enum Custody {
     Local(queue_io::EnqueueCustody),
     Foreign,
     Unconfirmed,
-    Refused(String),
+    Refused(IntakeBlockedReason),
 }
 
 async fn custody_authority(
@@ -1120,7 +1120,7 @@ async fn custody_authority(
     }
     if host::channel_startup_failure(channel).is_some() {
         fence.transaction.rollback().await?;
-        return Ok(Custody::Refused("local writer startup failed".into()));
+        return Ok(Custody::Refused(IntakeBlockedReason::WriterStartupFailed));
     }
     Ok(Custody::Local(fence))
 }
@@ -1128,7 +1128,7 @@ async fn custody_authority(
 pub(super) async fn retain(
     deps: &IntakeDeps<'_>,
     submission: IntakeSubmission,
-    prepared: Result<PendingUploads, String>,
+    prepared: Result<PendingUploads, IntakeBlockedReason>,
 ) -> Result<SourceDisposition, crate::services::discord::Error> {
     let provider = submission.provider.clone();
     let channel = submission.request.channel_id;
@@ -1168,7 +1168,7 @@ pub(super) async fn retain_transient(
             &submission.attachments,
         )
         .await
-        .map_err(|error| error.to_string())
+        .map_err(super::admission::attachment_failure)
     };
     let provider = submission.provider.clone();
     let source = (
@@ -1176,7 +1176,7 @@ pub(super) async fn retain_transient(
         submission.request.user_msg_id,
     );
     let result = commit_writer_custody(deps, submission, prepared, Some(reason)).await?;
-    if result == SourceDisposition::LeaveUnread {
+    if result != SourceDisposition::Checkpoint {
         return Ok(result);
     }
     if let Some(generation) = priority {
@@ -1193,7 +1193,7 @@ pub(super) async fn retain_transient(
 async fn commit_writer_custody(
     deps: &IntakeDeps<'_>,
     mut submission: IntakeSubmission,
-    prepared: Result<PendingUploads, String>,
+    prepared: Result<PendingUploads, IntakeBlockedReason>,
     reason: Option<TransientIntake>,
 ) -> Result<SourceDisposition, crate::services::discord::Error> {
     use super::SourceDisposition::{Checkpoint, LeaveUnread};
@@ -1207,7 +1207,7 @@ async fn commit_writer_custody(
         Ok(Custody::Ordinary) => None,
         Ok(Custody::Local(tx)) => Some(tx),
         Ok(Custody::Foreign | Custody::Unconfirmed) => return Ok(LeaveUnread),
-        Ok(Custody::Refused(detail)) => return refuse(deps, &submission, detail).await,
+        Ok(Custody::Refused(reason)) => return refuse(deps, &submission, reason).await,
         Err(error) => {
             tracing::warn!(channel, %error, "writer custody unconfirmed; leaving input unread");
             return Ok(LeaveUnread);
@@ -1215,12 +1215,12 @@ async fn commit_writer_custody(
     };
     match prepared {
         Ok(uploads) => submission.preloaded_uploads.extend(uploads),
-        Err(detail) => {
+        Err(reason) => {
             if let Some(tx) = custody {
                 tx.transaction.rollback().await?;
-                return refuse(deps, &submission, detail).await;
+                return refuse(deps, &submission, reason).await;
             }
-            return Err(detail.into());
+            return Err(format!("{reason:?}").into());
         }
     }
     submission.attachments.clear();
@@ -1297,14 +1297,10 @@ async fn durable_original(
 async fn refuse(
     deps: &IntakeDeps<'_>,
     submission: &IntakeSubmission,
-    detail: String,
+    reason: IntakeBlockedReason,
 ) -> Result<SourceDisposition, crate::services::discord::Error> {
-    let reason = IntakeBlockedReason::RoutingDependencyFailed {
-        detail: detail.clone(),
-    };
     let notice = super::BlockedNotice::Refused(None);
-    super::notify_blocked_intake(deps, submission, &reason, notice).await;
-    Err(detail.into())
+    Ok(super::notify_blocked_intake(deps, submission, &reason, notice).await)
 }
 
 #[cfg(any(test, feature = "test-support"))]

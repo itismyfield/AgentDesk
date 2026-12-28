@@ -10,7 +10,7 @@ pub(super) async fn route(
     ctx: &IntakeRouterContext<'_>,
 ) -> Option<IntakeRouterDecision> {
     let id = OwnerIdentity::new(ctx.provider, ctx.channel_id);
-    match external_unbound(pool, &id).await {
+    match external::detached(pool, id.raw_channel_id()).await {
         Ok(true) => {
             return Some(IntakeRouterDecision::Blocked {
                 reason: IntakeBlockedReason::ExternalSessionUnbound,
@@ -52,11 +52,6 @@ pub(super) async fn route(
     }
 }
 
-async fn external_unbound(pool: &PgPool, id: &OwnerIdentity) -> Result<bool, sqlx::Error> {
-    Ok(external::detached(pool, id.raw_channel_id()).await?
-        || external::has_external_session_pg(pool, id.raw_channel_id()).await?)
-}
-
 async fn placements(
     pool: &PgPool,
     id: &OwnerIdentity,
@@ -95,7 +90,7 @@ pub(crate) async fn routine_target(
     new_thread: bool,
 ) -> Result<Option<Option<String>>, sqlx::Error> {
     let id = OwnerIdentity::new(provider, channel);
-    if external_unbound(pool, &id).await? {
+    if external::detached(pool, id.raw_channel_id()).await? {
         return Ok(Some(None));
     }
     let Some((policy, pair, fixed)) =
