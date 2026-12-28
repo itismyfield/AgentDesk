@@ -2144,6 +2144,86 @@ async fn hold_execution_on_foreign_node(
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn local_active_owner_ignores_configured_remote_but_not_recorded_execution_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::HostedState;
+    use crate::services::discord::commands::config::provider_settings::ProviderSettingsExt;
+    use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+    let rig = Rig::start_with_api(Recorder::start().await, ProviderKind::Claude).await;
+    let provider = &rig.data.provider;
+    let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+    let configured = "clear-configured-remote";
+    sqlx::query("INSERT INTO worker_nodes (instance_id, status, last_heartbeat_at) VALUES ($1, 'online', NOW())")
+        .bind(configured).execute(&rig.pool).await.unwrap();
+    for (n, active, recorded, current) in [
+        (106, true, false, true),
+        (107, false, false, true),
+        (108, true, true, true),
+        (109, true, false, false),
+    ] {
+        let (channel, _) = rig.channel(n, Fault::Clean).await;
+        if active {
+            sqlx::query("INSERT INTO intake_session_owners (provider, raw_channel_id, owner_instance_id, generation) VALUES ($1, $2, $3, 0)")
+                .bind(provider.as_str()).bind(channel.to_string()).bind(&local)
+                .execute(&rig.pool).await.unwrap();
+        }
+        if !current {
+            sqlx::query("INSERT INTO intake_session_owners (provider, raw_channel_id, owner_instance_id, generation, status) VALUES ($1, $2, $3, 1, 'released')")
+                .bind(provider.as_str()).bind(channel.to_string()).bind(&local)
+                .execute(&rig.pool).await.unwrap();
+        }
+        if recorded {
+            hold_execution_on_foreign_node(&rig, channel, HostedState::Bound).await;
+        }
+        let _hosts = crate::config::session_hosts::force_for_test(
+            Some(&local),
+            &[(channel.get(), configured)],
+        );
+        let _relation = force_relation_for_test(channel.get(), Relation::NotChild);
+        let settings = rig.shared().check_settings_owner(provider, channel).await;
+        let replies = rig.clear(Entry::Text, channel).await;
+        let selector = rig.stored_selector(channel).await;
+        if active && current && !recorded {
+            assert!(
+                settings.is_ok()
+                    && replies.len() == 1
+                    && replies[0].contains("대화는 초기화했어요.")
+                    && selector.is_none(),
+                "settings: {settings:?}, clear: {replies:?}, selector: {selector:?}"
+            );
+        } else {
+            let foreign = if recorded {
+                "held-foreign-owner"
+            } else {
+                configured
+            };
+            assert!(
+                settings.unwrap_err().to_string().contains(foreign)
+                    && replies.len() == 1
+                    && replies[0].contains(foreign)
+                    && selector.as_deref() == Some("sid"),
+                "clear: {replies:?}, selector: {selector:?}"
+            );
+            if recorded {
+                sqlx::query("UPDATE worker_nodes SET status='offline' WHERE instance_id=$1")
+                    .bind(foreign)
+                    .execute(&rig.pool)
+                    .await
+                    .unwrap();
+                assert!(
+                    rig.shared()
+                        .check_settings_owner(provider, channel)
+                        .await
+                        .unwrap_err()
+                        .to_string()
+                        .contains(foreign)
+                );
+            }
+        }
+    }
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn clear_ignores_retired_execution_of_an_online_former_node_pg() {
     use crate::db::dispatched_sessions::hosted_execution::HostedState;
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
