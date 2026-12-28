@@ -812,6 +812,29 @@ fn recorded_close_requires_owned_children_gone_pg() {
 }
 
 #[test]
+fn official_open_distinguishes_refusal_from_changed_placement_pg() {
+    use crate::services::hosted_admission::{Admission, force_for_test};
+
+    settled_turn(Dialect::Claude, "one", async |rig: &mut Rig, log: Log| {
+        rig.end(&log).await;
+        let request = rig.request("two");
+        let attempt = async |rig: &Rig| match rig.prepare(&request).await {
+            Err(ProduceFailure::Unsent(reason)) => reason,
+            _ => panic!("expected the opening to be refused before start"),
+        };
+        let refused = {
+            let _stop = force_for_test(Admission::new(false, None));
+            attempt(rig).await
+        };
+        rig.owner.owner_node.push_str("-previous");
+        let changed = attempt(rig).await;
+        assert_eq!(changed, "agy recorded placement changed before approval");
+        assert_eq!(refused, "admission_stopped");
+        assert_eq!(rig.received(), ["one"]);
+    });
+}
+
+#[test]
 fn prepare_recorded_hands_over_a_pending_permission_without_a_watcher_pg() {
     after_a_settled_turn("asks-later", async |rig: &Rig, log: Log| {
         log.holds("request_permission").await;
