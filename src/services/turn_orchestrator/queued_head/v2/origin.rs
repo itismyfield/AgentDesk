@@ -2,7 +2,7 @@ use super::super::compat::read;
 use super::super::v2_types::{AdmissionBind, BindAt, InputAttempt, OwedDrop, SnapshotV2};
 use super::Owner;
 use crate::db::turns::TerminalOutcome;
-use crate::domain::agent_handoff::InterruptPolicy;
+use crate::domain::agent_handoff::{InterruptPolicy, ROUTINE_SOURCE, is_ops_origin};
 use crate::services::agents::origin_metadata::metadata_receipt_origins;
 
 pub(super) fn now_ms() -> u64 {
@@ -16,7 +16,33 @@ fn origins_of(bind: &AdmissionBind) -> impl Iterator<Item = String> {
     metadata_receipt_origins(metadata)
 }
 
+fn ops_only<'a>(mut binds: impl Iterator<Item = &'a AdmissionBind>) -> bool {
+    let Some(bind) = binds.next() else {
+        return false;
+    };
+    binds.next().is_none()
+        && bind
+            .execution()
+            .is_some_and(|ctx| ctx["origin"] == "headless" && ctx["source"] == ROUTINE_SOURCE)
+        && origins_of(bind).any(|id| is_ops_origin(&id))
+}
+
 impl SnapshotV2 {
+    pub(super) fn ops_queued(&self, index: usize) -> bool {
+        ops_only(self.queued_binds(index))
+    }
+
+    pub(super) fn ops_attempt(&self, input: &InputAttempt) -> bool {
+        input.members().count() == 1
+            && input.attempt.as_ref().is_some_and(|attempt| {
+                ops_only(
+                    self.admission_binds
+                        .iter()
+                        .filter(|bind| bind.for_attempt(attempt)),
+                )
+            })
+    }
+
     pub(super) fn owe_queued(
         &mut self,
         removed: impl IntoIterator<Item = usize>,
