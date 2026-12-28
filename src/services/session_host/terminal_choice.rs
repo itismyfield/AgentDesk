@@ -1,5 +1,4 @@
 use crate::domain::host_observation::{EffortResume, HostKind};
-use crate::domain::provider::ProviderKind;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, PoisonError};
@@ -20,8 +19,8 @@ impl Mode {
         }
     }
 
-    pub(super) fn running(provider: &str, recorded: bool) -> Self {
-        match recorded && provider != ProviderKind::Antigravity.as_str() {
+    pub fn running(recorded: bool) -> Self {
+        match recorded {
             true => Self::Stream,
             false => Self::Tui,
         }

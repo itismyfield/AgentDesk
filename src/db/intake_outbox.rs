@@ -16,6 +16,7 @@ pub struct IntakeOutboxRow {
     pub channel_id: String,
     pub user_msg_id: String,
     pub replay_source_message_ids: Option<Vec<String>>,
+    pub verified_human: Option<bool>,
     pub request_owner_id: String,
     pub request_owner_name: Option<String>,
     pub user_text: String,
@@ -53,6 +54,7 @@ pub struct InsertPendingPayload {
     pub channel_id: String,
     pub user_msg_id: String,
     pub replay_source_message_ids: Option<Vec<String>>,
+    pub verified_human: Option<bool>,
     pub request_owner_id: String,
     pub request_owner_name: Option<String>,
     pub user_text: String,
@@ -77,7 +79,7 @@ const INSERT_PENDING_SQL: &str = r#"
             merge_consecutive, reply_to_user_message, defer_watcher_resume,
             wait_for_completion, preserve_on_cancel, agent_id, provider,
             status, attempt_no, parent_outbox_id, execution_requirements, attachment_refs,
-            replay_source_message_ids
+            replay_source_message_ids, verified_human
         ) VALUES (
             $1, $2, $3,
             $4, $5, $6, $7,
@@ -85,7 +87,7 @@ const INSERT_PENDING_SQL: &str = r#"
             $13, $14, $15,
             $16, $17, $18, $19,
             $20, $21, $22, $23, $24,
-            $25
+            $25, $26
         )
         RETURNING id
         "#;
@@ -122,6 +124,7 @@ pub async fn insert_pending(
         .bind(&payload.execution_requirements)
         .bind(&payload.attachment_refs)
         .bind(payload.replay_source_message_ids.as_deref())
+        .bind(payload.verified_human)
         .fetch_one(pool)
         .await?;
     Ok(id)

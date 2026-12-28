@@ -14,6 +14,7 @@ fn payload(channel: &str, message: &str, gateway: &str) -> outbox::InsertPending
         channel_id: channel.into(),
         user_msg_id: message.into(),
         replay_source_message_ids: Some(vec![message.into()]),
+        verified_human: None,
         request_owner_id: "100".into(),
         request_owner_name: Some("operator".into()),
         user_text: format!("original {message}"),

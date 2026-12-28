@@ -147,9 +147,9 @@ impl Node {
         let mut shared =
             crate::services::discord::host_teardown_fixture_test_host::shared_on(&pool).await;
         let registry = Arc::new(HealthRegistry::new());
-        if *provider == ProviderKind::Codex {
-            Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Codex;
-            shared.settings.write().await.provider = ProviderKind::Codex;
+        if *provider != ProviderKind::Claude {
+            Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
+            shared.settings.write().await.provider = provider.clone();
         }
         let own = Arc::get_mut(&mut shared).unwrap();
         own.health_registry = (&registry).into();

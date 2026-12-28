@@ -622,6 +622,89 @@ async fn missing_workspace_notifies_once_then_starts_the_next_message_pg() {
 }
 
 #[tokio::test]
+async fn late_routed_message_runs_before_a_newer_waiting_message_pg() {
+    use crate::services::cluster::intake_router_hook::owner_record::{custody, output};
+
+    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let mut starts = discord::router::boot_probe::observe_turn_starts();
+    for (index, verified) in [Some(true), Some(false), None].into_iter().enumerate() {
+        let f = Fixture::new(8_092_810 + index as u64).await;
+        let _generation =
+            discord::runtime_store::allocate_and_publish_process_generation_for_tests(true);
+        let generation = discord::runtime_store::process_generation();
+        let first = 100_000_008_092_800;
+        let late = first + 1;
+        let newer = first + 2;
+        for message in [first, newer] {
+            let mut raw = item(message);
+            raw.author_id = UserId::new(100);
+            raw.queued_generation = generation;
+            raw.source_message_queued_generations[0].queued_generation = generation;
+            f.enqueue(raw.with_verified_human_origin(true)).await;
+        }
+        let pool = f.shared.pg_pool.as_ref().unwrap();
+        sqlx::query("INSERT INTO agents(id,name,provider) VALUES('custody-agent','fixture',$1)")
+            .bind(f.provider.as_str())
+            .execute(pool)
+            .await
+            .unwrap();
+        let mut payload =
+            output::tests::payload(&f.channel.to_string(), &late.to_string(), "sender");
+        payload.provider = f.provider.as_str().into();
+        payload.verified_human = verified;
+        let id = custody::stage(
+            pool,
+            custody::StageRequest {
+                payload: &payload,
+                home_revision: 0,
+                wait_generation: None,
+                grace_seconds: 0,
+            },
+        )
+        .await
+        .unwrap();
+        let row = promote_and_receive(&f, id).await;
+        assert_eq!(row.verified_human, verified);
+        let order = if verified == Some(true) {
+            [first, late, newer]
+        } else {
+            [first, newer, late]
+        };
+        let queued: Vec<_> = f
+            .items()
+            .await
+            .iter()
+            .map(|item| item.message_id.get())
+            .collect();
+        assert_eq!(queued, order);
+        assert!(starts.try_recv().is_err());
+        for message in order {
+            let next = f.items().await.remove(0);
+            let (owner, settled) = OwnerTurn::claimed_for_test(&f.shared, f.channel).await;
+            let at = (f.provider.clone(), f.channel);
+            assert_eq!(
+                start_owner_front(&f.deps(), at, &next, "operator".into(), owner).await,
+                Ok(IntakeExecution::Executed)
+            );
+            assert_eq!(settled.await.unwrap(), Ok(()));
+            assert_eq!(
+                starts.try_recv().ok(),
+                Some((f.channel.get(), message, true))
+            );
+            discord::mailbox_finish_turn(&f.shared, &f.provider, f.channel).await;
+        }
+        assert!(f.items().await.is_empty());
+        assert!(starts.try_recv().is_err());
+        assert_eq!(
+            run_worker(&f, &row).await,
+            IntakeExecution::ConsumedProtected
+        );
+        assert!(f.items().await.is_empty());
+        f.shared.mailboxes.remove_fixture_for_test(f.channel);
+    }
+}
+
+#[tokio::test]
 async fn routed_owner_starts_once_despite_catch_up_and_a_second_reader_pg() {
     let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let mut f = Fixture::new(8_092_800).await;
