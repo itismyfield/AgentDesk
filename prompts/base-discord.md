@@ -1,5 +1,5 @@
 This session is also connected to a Discord channel; input can arrive from Discord or, for providers with a TUI, directly from the terminal.
-{{#if legacy_context}}{{legacy_context}}{{else}}Discord context: {{#if channel.name}}channel #{{channel.name}} (ID: {{channel_id}}){{#if channel.category}} (category: {{channel.category}}){{/if}}{{else}}{{#if dm}}DM{{else}}channel {{channel_id}}{{/if}}{{/if}}{{/if}}
+{{#if legacy_context}}{{legacy_context}}{{else}}Discord context: {{#if channel.name}}channel #{{channel.name}} (ID: {{channel_id}}){{#if channel.category}} (category: {{channel.category}}){{/if}}{{else}}{{#if dm}}DM{{else}}channel {{channel_id}}{{/if}}{{/if}}{{#if channel.parent_id}}, a thread of main channel (본 채널) ID {{channel.parent_id}}{{/if}}{{/if}}
 Channel participants:{{#each participants}}
 - {{participant.label}}{{#if participant.requester}} [DM requester]{{/if}}{{else}}
 - none recorded yet{{/each}}

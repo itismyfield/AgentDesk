@@ -54,6 +54,9 @@ fn job_table(
     registry: Option<Arc<crate::services::discord::health::HealthRegistry>>,
     node: String,
 ) -> Vec<MaintenanceJob> {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    let leader_disabled = Arc::new(AtomicBool::new(false));
+    let local_disabled = Arc::new(AtomicBool::new(false));
     vec![
         job(
             "maintenance.noop_heartbeat",
@@ -188,18 +191,22 @@ fn job_table(
         ),
         MaintenanceJob {
             persist_runs: false,
-            ..job(
-                "workspace_ops_alerts",
-                MINUTE,
-                0,
-                LeaderOnly,
-                |pool| async move {
-                    let Some(config) = crate::config::snapshot() else {
+            ..job("workspace_ops_alerts", MINUTE, 0, LeaderOnly, move |pool| {
+                let disabled = leader_disabled.clone();
+                async move {
+                    use crate::services::project_engine::ops_alerts;
+                    let Some(config) = crate::config::snapshot()
+                        .filter(|config| ops_alerts::enabled(config).is_some())
+                    else {
+                        disabled.store(true, Relaxed);
                         return Ok(());
                     };
-                    crate::services::project_engine::ops_alerts::retained(&pool, &config).await
-                },
-            )
+                    if ops_alerts::retained(&pool, &config, disabled.load(Relaxed)).await? {
+                        disabled.store(false, Relaxed);
+                    }
+                    Ok(())
+                }
+            })
         },
         MaintenanceJob {
             persist_runs: false,
@@ -211,6 +218,7 @@ fn job_table(
                 move |pool| {
                     let registry = registry.clone();
                     let node = node.clone();
+                    let disabled = local_disabled.clone();
                     async move {
                         use crate::services::project_engine::ops_alerts::{self, Sample};
                         let config = crate::config::snapshot();
@@ -219,21 +227,23 @@ fn job_table(
                             .is_some_and(|config| ops_alerts::enabled(config).is_some());
                         let counts = crate::logging::ops_error_counts(enabled);
                         let Some(config) = config.filter(|_| enabled) else {
+                            disabled.store(true, Relaxed);
                             return Ok(());
                         };
-                        let Some(registry) = registry else {
-                            return Ok(());
+                        let (channels, reasons, complete) = match registry {
+                            Some(registry) => {
+                                crate::services::discord::health::build_health_snapshot(&registry)
+                                    .await
+                                    .ops_alert_sample()
+                            }
+                            None => Default::default(),
                         };
-                        let snapshot =
-                            crate::services::discord::health::build_health_snapshot(&registry)
-                                .await;
-                        let (channels, reasons, complete) = snapshot.ops_alert_sample();
                         if crate::config::snapshot()
                             .is_none_or(|current| !Arc::ptr_eq(&current, &config))
                         {
                             return Ok(());
                         }
-                        ops_alerts::local(
+                        if ops_alerts::local(
                             &pool,
                             &config,
                             &node,
@@ -241,10 +251,15 @@ fn job_table(
                                 channels,
                                 reasons,
                                 complete,
+                                reset_baseline: disabled.load(Relaxed),
                                 errors: Some(counts),
                             },
                         )
-                        .await
+                        .await?
+                        {
+                            disabled.store(false, Relaxed);
+                        }
+                        Ok(())
                     }
                 },
             )

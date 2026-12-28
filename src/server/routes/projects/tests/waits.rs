@@ -2099,7 +2099,7 @@ async fn workspace_ops_alerts_are_opt_in_scoped_and_durable_pg() {
         .execute(pool)
         .await
         .unwrap();
-    ops_alerts::retained(pool, &config).await.unwrap();
+    ops_alerts::retained(pool, &config, false).await.unwrap();
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
             "SELECT COUNT(*) FROM kv_meta WHERE starts_with(key,'workspace_ops:')"
@@ -2111,7 +2111,7 @@ async fn workspace_ops_alerts_are_opt_in_scoped_and_durable_pg() {
     );
     config.workspaces.get_mut("lab").unwrap().ops_alerts = true;
     install(config.clone());
-    ops_alerts::retained(pool, &config).await.unwrap();
+    ops_alerts::retained(pool, &config, false).await.unwrap();
     assert!(
         sqlx::query_as::<_, (String, String)>(alerts)
             .fetch_all(pool)
@@ -2130,7 +2130,7 @@ async fn workspace_ops_alerts_are_opt_in_scoped_and_durable_pg() {
         .await
         .unwrap();
     for _ in 0..2 {
-        ops_alerts::retained(pool, &config).await.unwrap();
+        ops_alerts::retained(pool, &config, false).await.unwrap();
     }
     let saved = sqlx::query_as::<_, (String, String)>(alerts)
         .fetch_all(pool)
@@ -2155,7 +2155,7 @@ async fn workspace_ops_alerts_are_opt_in_scoped_and_durable_pg() {
         .execute(pool)
         .await
         .unwrap();
-    ops_alerts::retained(pool, &config).await.unwrap();
+    ops_alerts::retained(pool, &config, false).await.unwrap();
     assert!(
         sqlx::query_as::<_, (String, String)>(alerts)
             .fetch_all(pool)
@@ -2234,12 +2234,36 @@ async fn workspace_ops_alerts_are_opt_in_scoped_and_durable_pg() {
         .execute(pool)
         .await
         .unwrap();
-    ops_alerts::retained(pool, &config).await.unwrap();
+    ops_alerts::retained(pool, &config, false).await.unwrap();
     assert!(
         sqlx::query_as::<_, (String, String)>(alerts)
             .fetch_all(pool)
             .await
             .unwrap()
             .is_empty()
+    );
+    config.workspaces.get_mut("lab").unwrap().ops_alerts = true;
+    install(config.clone());
+    ops_alerts::retained(pool, &config, true).await.unwrap();
+    assert!(
+        sqlx::query_as::<_, (String, String)>(alerts)
+            .fetch_all(pool)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    sqlx::query(notice)
+        .bind("channel:4242")
+        .execute(pool)
+        .await
+        .unwrap();
+    ops_alerts::retained(pool, &config, false).await.unwrap();
+    assert_eq!(
+        sqlx::query_as::<_, (String, String)>(alerts)
+            .fetch_all(pool)
+            .await
+            .unwrap()
+            .len(),
+        1
     );
 }

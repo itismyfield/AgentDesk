@@ -19,6 +19,7 @@ pub struct Sample {
     pub channels: Vec<(String, u64, bool)>,
     pub reasons: BTreeSet<String>,
     pub complete: bool,
+    pub reset_baseline: bool,
     pub errors: Option<(uuid::Uuid, u64, [u64; 2])>,
 }
 
@@ -211,23 +212,24 @@ async fn threads(tx: &mut Tx, target: &Target) -> Result<BTreeMap<Channel, Strin
         .collect())
 }
 
-pub async fn retained(pool: &PgPool, config: &Config) -> Result<()> {
+pub async fn retained(pool: &PgPool, config: &Config, reset_baseline: bool) -> Result<bool> {
     if enabled(config).is_none() {
-        return Ok(());
+        return Ok(false);
     }
     let mut tx = pool.begin().await?;
     let Some(target) = target(&mut tx, config).await? else {
-        return Ok(());
+        return Ok(false);
     };
     let key = format!("workspace_ops:retained:{}", target.key());
     lock(&mut tx, &key).await?;
-    let Some(since) = get::<chrono::DateTime<chrono::Utc>>(&mut tx, &key).await? else {
+    let previous = get::<chrono::DateTime<chrono::Utc>>(&mut tx, &key).await?;
+    let Some(since) = previous.filter(|_| !reset_baseline) else {
         let now: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&mut *tx)
             .await?;
         put(&mut tx, &key, &now).await?;
         tx.commit().await?;
-        return Ok(());
+        return Ok(true);
     };
     let mut allowed: Vec<_> = threads(&mut tx, &target)
         .await?
@@ -276,7 +278,7 @@ pub async fn retained(pool: &PgPool, config: &Config) -> Result<()> {
         .await?;
     }
     tx.commit().await?;
-    Ok(())
+    Ok(true)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -318,10 +320,11 @@ async fn error_alerts(
     tx: &mut Tx,
     key: &str,
     now: i64,
+    reset_baseline: bool,
     (boot, uptime, totals): (uuid::Uuid, u64, [u64; 2]),
 ) -> Result<Vec<(String, String)>> {
     let previous = get::<ErrorHistory>(tx, key).await?;
-    let fresh = previous.is_none();
+    let fresh = previous.is_none() || reset_baseline;
     let mut history = previous.unwrap_or(ErrorHistory {
         boot,
         observed: now,
@@ -339,7 +342,7 @@ async fn error_alerts(
             total.saturating_sub(state.counter)
         };
         state.counter = total;
-        if restarted || now.saturating_sub(history.observed) > 120 {
+        if fresh || restarted || now.saturating_sub(history.observed) > 120 {
             state.minutes.clear();
             state.burst = false;
         }
@@ -381,19 +384,24 @@ async fn error_alerts(
     Ok(alerts)
 }
 
-pub async fn local(pool: &PgPool, config: &Config, node: &str, sample: Sample) -> Result<()> {
+pub async fn local(pool: &PgPool, config: &Config, node: &str, sample: Sample) -> Result<bool> {
     if enabled(config).is_none() || node.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let mut tx = pool.begin().await?;
     let Some(target) = target(&mut tx, config).await? else {
-        return Ok(());
+        return Ok(false);
     };
     let key = format!("workspace_ops:health:{}", target.key());
     lock(&mut tx, &key).await?;
     let mut health: Health = get(&mut tx, &key).await?.unwrap_or_default();
+    if sample.reset_baseline {
+        health.channels.retain(|_, episode| episode.alerted);
+    }
     let reasons_key = format!("{key}:reasons:{}", crate::domain::pipeline::digest(&node));
-    let previous: Option<BTreeSet<String>> = get(&mut tx, &reasons_key).await?;
+    let previous = get::<Option<BTreeSet<String>>>(&mut tx, &reasons_key)
+        .await?
+        .flatten();
     let allowed = threads(&mut tx, &target).await?;
     let now = chrono::Utc::now().timestamp();
     let mut alerts = Vec::new();
@@ -434,7 +442,7 @@ pub async fn local(pool: &PgPool, config: &Config, node: &str, sample: Sample) -
             last: now,
             alerted: false,
         });
-        if !episode.alerted && now.saturating_sub(episode.last) > 120 {
+        if !episode.alerted && (sample.reset_baseline || now.saturating_sub(episode.last) > 120) {
             episode.since = now;
         }
         episode.last = now;
@@ -447,7 +455,7 @@ pub async fn local(pool: &PgPool, config: &Config, node: &str, sample: Sample) -
         }
     }
     if sample.complete {
-        if let Some(previous) = previous {
+        if let Some(previous) = previous.filter(|_| !sample.reset_baseline) {
             for reason in sample.reasons.difference(&previous) {
                 alerts.push((
                     format!(
@@ -459,13 +467,16 @@ pub async fn local(pool: &PgPool, config: &Config, node: &str, sample: Sample) -
             }
         }
         put(&mut tx, &reasons_key, &sample.reasons).await?;
+    } else if sample.reset_baseline {
+        put(&mut tx, &reasons_key, &Option::<BTreeSet<String>>::None).await?;
     }
     if let Some(counts) = sample.errors {
         let errors_key = format!("{key}:errors:{}", crate::domain::pipeline::digest(&node));
-        alerts.extend(error_alerts(&mut tx, &errors_key, now, counts).await?);
+        alerts
+            .extend(error_alerts(&mut tx, &errors_key, now, sample.reset_baseline, counts).await?);
     }
     put(&mut tx, &key, &health).await?;
     emit(&mut tx, &target, &alerts).await?;
     tx.commit().await?;
-    Ok(())
+    Ok(true)
 }

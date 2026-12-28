@@ -116,7 +116,6 @@ impl DiscordHealthSnapshot {
                         "tmux_alive_relay_dead"
                             | "stale_thread_proof"
                             | "orphan_pending_token"
-                            | "unpaired_active_token"
                             | "queue_blocked"
                     );
                 (mailbox.provider.clone(), mailbox.channel_id, stalled)
