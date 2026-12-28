@@ -28,6 +28,7 @@ use crate::services::turn_orchestrator::{
 };
 use adk_runtime::services::session_host::EXTERNAL_OWNED;
 use adk_runtime::services::session_host::TerminationFence;
+use adk_runtime::services::session_host::host_action_gate::hold_bound_capture::IdleCleanupRefusal;
 use adk_runtime::services::session_host::idle_cleanup::HostedIdleGuard;
 use adk_runtime::services::session_host::registry::{
     CoreExecution, NotEnded, end_reader, execution_ended, execution_host,
@@ -1357,11 +1358,15 @@ impl Logged {
         let elapsed_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let (session_key, execution_nonce, reason) = (&self.key, &self.nonce, &self.reason);
 
-        if self.idle && *result == TerminationResult::Retired {
-            tracing::info!(target: "agentdesk::session_termination", %session_key, %execution_nonce,
-                %reason, result = %"terminated", %detail, elapsed_ms,
+        if self.idle
+            && matches!(result, TerminationResult::Refused(_))
+            && detail == IdleCleanupRefusal::TooRecent.as_str()
+        {
+            tracing::debug!(target: "agentdesk::session_termination", %session_key, %execution_nonce,
+                %reason, result = name, %detail, elapsed_ms,
                 "hosted terminate finished");
         } else if *result == TerminationResult::Retired {
+            let name = if self.idle { "terminated" } else { name };
             tracing::info!(target: "agentdesk::session_termination", %session_key, %execution_nonce,
                 %reason, result = name, %detail, elapsed_ms,
                 "hosted terminate finished");
