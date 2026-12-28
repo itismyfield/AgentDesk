@@ -209,9 +209,8 @@ fn project_trust_requires_registered_roots_or_their_git_worktrees() {
             unset_env: vec![],
         };
         agy.on_screen(None, &(None, None));
-        agy.prepare_workspace(&crate::domain::provider::ProviderKind::Antigravity);
         let inline = agy
-            .args
+            .screen_args("antigravity")
             .windows(2)
             .find(|pair| pair[0] == "--settings")
             .map(|pair| serde_json::from_str::<serde_json::Value>(&pair[1]).unwrap());

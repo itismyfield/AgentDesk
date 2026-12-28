@@ -706,20 +706,9 @@ pub async fn prepare_recorded(
     };
     let root = root.join("ar");
     let (launch_request, launch_context) = (request.clone(), context.clone());
-    let screen = choice.as_ref().is_some_and(Choice::opens);
-    let folder = choice.as_ref().map(|choice| choice.folder);
-    let (selected, options) = (selector.clone(), settings.clone());
     let mut provider_launch = tokio::task::spawn_blocking(move || {
         crate::services::platform::with_provider_execution_context(launch_context, || {
-            agy_acp::installed(&launch_request, channel).map(|mut launch| {
-                if screen {
-                    launch.on_screen(selected.as_deref(), &options)
-                } else if let Some(folder) = folder {
-                    launch.open_in(folder)
-                }
-                launch.prepare_workspace(&launch_request.provider);
-                launch
-            })
+            agy_acp::installed(&launch_request, channel)
         })
     })
     .await
@@ -731,6 +720,12 @@ pub async fn prepare_recorded(
             false => "cli_launch_failed".into(),
         }
     })?;
+    let screen = choice.as_ref().is_some_and(Choice::opens);
+    match &choice {
+        Some(_) if screen => provider_launch.on_screen(selector.as_deref(), &settings),
+        Some(choice) => provider_launch.open_in(choice.folder),
+        None => {}
+    }
     let mut place = RecordedStdio {
         logical_channel,
         core,

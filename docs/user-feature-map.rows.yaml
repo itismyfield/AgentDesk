@@ -448,14 +448,15 @@ features:
 - feature_id: screen-handoff
   title: 막힌 맥 창을 폰으로 넘겨받기
   visible_contract: 사람만 할 수 있는 일에 명령을 호출하면 지정한 채널이나 스레드에 할 일과 폰 링크, 만료 시각을 올린다. 암호 칸이 없다고 확인해야 썸네일을 붙인다. 완료·만료·재시작 때 링크와 첨부를 거두고 완료했을 때만 작업을 이어 간다.
-  verification: 맥 시험 채널에서 창 선택과 새 터미널, 공개 제한 및 카드 종료를 확인한다. Codex와 agy의 등록 폴더 및 워크트리, 미등록 폴더, Claude의 수동 신뢰 안내를 대조한다.
+  verification: 맥 시험 채널에서 창 선택과 새 터미널, 공개 제한 및 카드 종료를 확인한다. Codex와 agy의 등록 폴더 및 워크트리, 미등록 폴더, Claude의 기존 등록 폴더 동작을 대조한다.
   owner: src/server/routes/desktop_handoff
   chart: '해당 없음. 기존 세션의 열림과 닫힘을 따른다.'
   needs_live: true
   test_names:
   - src/services/codex/startup_update_tests.rs::project_trust_requires_registered_roots_or_their_git_worktrees
-  - src/services/claude/tui_session_launch.rs::claude_launch_leaves_folder_trust_to_the_user
+  - src/services/claude/tui_session_launch.rs::a_launch_trusts_only_registered_workspaces_and_keeps_other_settings
   - src/services/agy_acp/request.rs::agy_launch_trust_is_session_only_and_never_applies_to_claude
+  - src/services/agy_acp/relay/launch.rs::reopened_relay_delivers_once_across_controller_restart
   - src/cli/args.rs::screen_handoff_sends_only_the_selected_window_and_public_task
   - src/server/routes/agent_input_tests.rs::desktop_handoff_card_visibility_and_restart_pg
   - src/server/routes/agent_input_tests.rs::handoff_codex_local_completion_queues_exactly_one_input_pg

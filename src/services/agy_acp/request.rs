@@ -149,8 +149,7 @@ mod tests {
             if provider == ProviderKind::Antigravity {
                 cmd.on_screen(None, &(None, None));
             }
-            cmd.prepare_workspace(&provider);
-            cmd.args
+            cmd.screen_args(provider.as_str())
         };
         assert!(launch(&cwd, ProviderKind::Claude).is_empty());
         assert!(

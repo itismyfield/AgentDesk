@@ -494,6 +494,7 @@ pub(super) mod desktop_handoff {
     use super::super::desktop_handoff::tests::fixture::Fake;
     use super::*;
     use crate::db::test_postgres_db::TestPostgresDb;
+    use crate::domain::bot_role::UtilityBotRole;
     use crate::services::discord::health::{HealthRegistry, register_inject_runtime};
     use crate::services::discord::test_fixtures::discord_http::MockDiscord;
 
@@ -547,10 +548,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
     async fn card_bot(registry: &HealthRegistry) -> MockDiscord {
         let mock = MockDiscord::start().await;
         registry
-            .set_utility_bot_http_for_tests(
-                crate::domain::bot_role::UtilityBotRole::Command,
-                mock.http.clone(),
-            )
+            .set_utility_bot_http_for_tests(UtilityBotRole::Notify, mock.http.clone())
             .await;
         mock
     }
@@ -846,6 +844,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
 
     #[tokio::test]
     async fn desktop_handoff_card_visibility_and_restart_pg() {
+        use crate::services::discord::turn_admission::is_allowed_turn_sender;
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let channel = 7_896_451;
@@ -866,6 +865,10 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             let root = tempfile::tempdir().unwrap();
             let registry = Arc::new(HealthRegistry::new());
             let bot = card_bot(&registry).await;
+            let dispatch = MockDiscord::start().await;
+            registry
+                .set_utility_bot_http_for_tests(UtilityBotRole::Command, dispatch.http.clone())
+                .await;
             let serve = || {
                 handoff_app(
                     root.path(),
@@ -897,6 +900,17 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             assert_eq!(response.status(), StatusCode::CREATED);
             let body = json_body(response).await;
             let url = body["url"].as_str().unwrap();
+            let id = u64::from(dispatch.port);
+            let sender = [&dispatch, &bot]
+                .into_iter()
+                .find(|b| !b.every_write().is_empty())
+                .unwrap();
+            let author = u64::from(sender.port);
+            let post = sender.every_write().remove(0);
+            let body: Value = serde_json::from_str(post.splitn(3, ' ').nth(2).unwrap()).unwrap();
+            let text = body["content"].as_str().unwrap();
+            assert!(!is_allowed_turn_sender(&[id], Some(id), author, true, text));
+            assert!(dispatch.every_write().is_empty());
             let writes = bot.requests_for(channel);
             assert!(writes == bot.every_write());
             let card = writes.iter().find(|w| w.contains(url)).unwrap();
@@ -929,10 +943,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             }))
             .await;
             registry
-                .set_utility_bot_http_for_tests(
-                    crate::domain::bot_role::UtilityBotRole::Command,
-                    mock.http.clone(),
-                )
+                .set_utility_bot_http_for_tests(UtilityBotRole::Notify, mock.http.clone())
                 .await;
             let _next = handoff_app(root.path(), None, Some(registry), SERVING, Fake::default());
             let result = crate::test_support::wait::poll_within(
@@ -1444,12 +1455,13 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         db.drop().await;
     }
 
-    #[tokio::test(flavor = "current_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn handoff_codex_local_completion_queues_exactly_one_input_pg() {
         use crate::services::discord::health::{
             hold_busy_channel, queue_texts, register_inject_runtime_for_provider,
         };
         use crate::services::provider::ProviderKind;
+        use std::sync::atomic::{AtomicBool, Ordering};
 
         let root = tempfile::tempdir().unwrap();
         let db = TestPostgresDb::create().await;
@@ -1472,7 +1484,21 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         )
         .await;
         let busy = hold_busy_channel(&runtime, channel).await;
-        let bot = card_bot(&registry).await;
+        let (release, paused) = std::sync::mpsc::channel();
+        let paused = std::sync::Mutex::new(paused);
+        let published = AtomicBool::new(false);
+        let bot = MockDiscord::start_with(Arc::new(move |method, _| {
+            if *method == axum::http::Method::PATCH && published.swap(true, Ordering::Relaxed) {
+                tokio::task::block_in_place(|| {
+                    paused.lock().unwrap().recv_timeout(WAIT_CAP).unwrap()
+                });
+            }
+            None
+        }))
+        .await;
+        registry
+            .set_utility_bot_http_for_tests(UtilityBotRole::Notify, bot.http.clone())
+            .await;
         let app = handoff_app(
             root.path(),
             Some(pool.clone()),
@@ -1489,8 +1515,9 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
                 .any(|w| w.contains("/handoff/") && w.contains("KST"))
         );
         assert!(writes.iter().all(|w| !w.contains("continue exact channel")));
-        wait_for_closed_card(&bot, "끝났").await;
         let messages = queue_texts(&runtime, channel).await;
+        release.send(()).unwrap();
+        wait_for_closed_card(&bot, "끝났").await;
         assert_eq!(
             messages.as_slice(),
             [

@@ -24,14 +24,12 @@ pub(super) struct Session {
 }
 
 impl Session {
-    pub async fn finish(&mut self, bin: &std::path::Path, reason: &str) {
+    pub async fn finish(&mut self, bin: &std::path::Path, reason: &'static str) {
         self.capture.stop(HandoffError::Closed);
-        let close = super::driver::close(bin, &self.driver);
         if let Some(card) = self.card.take() {
-            tokio::join!(close, card.close(reason));
-        } else {
-            close.await;
+            tokio::spawn(card.close(reason));
         }
+        super::driver::close(bin, &self.driver).await;
     }
 }
 

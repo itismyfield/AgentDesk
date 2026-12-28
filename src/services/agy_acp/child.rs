@@ -22,14 +22,17 @@ impl Launch {
         Ok(command)
     }
 
-    pub fn prepare_workspace(&mut self, provider: &crate::domain::provider::ProviderKind) {
-        if let Some(settings) = crate::services::project_trust::overrides(provider, &self.cwd) {
-            if matches!(provider, crate::domain::provider::ProviderKind::Antigravity) {
-                self.args.splice(0..0, settings);
-            } else {
-                self.args.extend(settings)
-            }
-        }
+    pub(crate) fn workspace_args(&self, provider: &str) -> Option<[String; 2]> {
+        let kind = super::Dialect::named(provider)?.provider();
+        crate::services::project_trust::overrides(&kind, &self.cwd)
+    }
+
+    pub(crate) fn screen_args(&self, provider: &str) -> Vec<String> {
+        self.workspace_args(provider)
+            .into_iter()
+            .flatten()
+            .chain(self.args.iter().cloned())
+            .collect()
     }
 
     pub fn open_in(&mut self, folder: Folder) {
@@ -56,11 +59,7 @@ impl Launch {
     }
 
     pub(super) fn data_folder(&self) -> Option<PathBuf> {
-        let args = match self.args.as_slice() {
-            [flag, _, rest @ ..] if flag == "--settings" => rest,
-            args => args,
-        };
-        let folder = match args {
+        let folder = match self.args.as_slice() {
             [first, ..] if first == SCREEN_ARGS[0] => Folder::Shared,
             [acp @ .., name] if acp == &super::ACP_ARGS[..3] => Folder::named(name)?,
             _ => return None,

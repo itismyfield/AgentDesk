@@ -29,7 +29,7 @@ pub(super) struct Card {
 fn bot(registry: Option<&HealthRegistry>) -> Option<Arc<Http>> {
     registry?
         .bots
-        .resolve_utility_bot_http(UtilityBotRole::Command)
+        .resolve_utility_bot_http(UtilityBotRole::Notify)
         .ok()
 }
 
