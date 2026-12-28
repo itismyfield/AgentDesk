@@ -221,3 +221,192 @@ fn recorded_storage_rejects_another_owner_and_junctions() {
     );
     assert!(std::fs::read_dir(outside.path()).unwrap().next().is_none());
 }
+
+#[cfg(windows)]
+#[test]
+fn relay_started_without_a_terminal() {
+    if let Some(served) = crate::services::agy_acp::relay::launch::run_from_env(|_, _| {}) {
+        served.unwrap();
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_launch_answers_ends_and_launches_again_pg() {
+    const ROLE: &str = "ADK_TEST_DIRECT_SERVER";
+    if std::env::var_os(ROLE).is_none() {
+        let name = format!(
+            "{}::windows_launch_answers_ends_and_launches_again_pg",
+            module_path!().split_once("::").unwrap().1
+        );
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let server = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &name, "--nocapture"])
+            .env(ROLE, "1")
+            .stdout(std::process::Stdio::null())
+            .stderr(log.reopen().unwrap())
+            .status()
+            .unwrap();
+        let printed = std::fs::read_to_string(log.path()).unwrap();
+        assert!(server.success(), "{printed}");
+        return;
+    }
+    crate::services::platform::windows_job::own_runtime_children().unwrap();
+    let named = || crate::config::session_hosts::force_for_test(Some("test-node"), &[]);
+    let _named = named();
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .on_thread_start(move || std::mem::forget(named()))
+        .build()
+        .unwrap()
+        .block_on(launch_twice_per_provider());
+}
+
+#[cfg(windows)]
+async fn launch_twice_per_provider() {
+    use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedLookup, HostedRecord, HostedState, load_hosted_execution_pg, test_support,
+    };
+    use crate::services::agy_acp::plan::RecordedStdio;
+    use crate::services::agy_acp::relay::launch::RelayLaunch;
+    use crate::services::agy_acp::relay::{Action, Direction, Prefix, Record};
+    use crate::services::hosted_launch::{direct, runtime_marker};
+    use crate::test_support::wait::{WAIT_CAP, poll_within};
+
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let gate = std::sync::Arc::new(OwnershipGate::default());
+    let epoch = gate.acquired();
+    for (channel, provider) in [(11_360_001, "claude"), (11_360_002, "codex")] {
+        let root = tempfile::tempdir().unwrap();
+        let mut owner = test_support::owner(&channel.to_string());
+        owner.provider = provider.into();
+        owner.logical_key = format!("AgentDesk-{provider}-hosted");
+        owner.runtime_root = root.path().display().to_string();
+        sqlx::query(
+            "INSERT INTO sessions (session_key, provider, status, identity_kind,
+                 discord_token_hash, channel_id, instance_id)
+             VALUES ($1, $2, 'idle', 'discord_channel', $3, $4, $5)",
+        )
+        .bind(format!(
+            "{provider}/{}/{}:{}",
+            owner.discord_token_hash, owner.owner_node, owner.logical_key
+        ))
+        .bind(provider)
+        .bind(&owner.discord_token_hash)
+        .bind(&owner.channel_id)
+        .bind(&owner.owner_node)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let echo = crate::services::agy_acp::Launch {
+            program: "powershell.exe".into(),
+            resolution: None,
+            args: [
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "[Console]::WriteLine('answer to ' + [Console]::ReadLine())",
+            ]
+            .map(String::from)
+            .to_vec(),
+            cwd: root.path().into(),
+            env: vec![],
+            unset_env: vec![],
+        };
+        let bound = async || {
+            let key = super::producer::lookup(&owner, SessionIdentityKind::DiscordChannel);
+            let HostedLookup::Found(row) = load_hosted_execution_pg(&pool, key).await else {
+                panic!("session row disappeared");
+            };
+            let HostedRecord::Known(record) = row.record else {
+                panic!("execution was not recorded");
+            };
+            *record
+        };
+        for text in ["one", "two"] {
+            let plan = RecordedStdio {
+                logical_channel: channel,
+                core: None,
+                owner: owner.clone(),
+                identity: SessionIdentityKind::DiscordChannel,
+                execution_nonce: Uuid::new_v4(),
+            };
+            let relay = RelayLaunch::prepare(
+                &root.path().join("ar"),
+                plan,
+                &echo,
+                "fixture".into(),
+                &std::env::current_exe().unwrap(),
+            )
+            .unwrap();
+            let relay = std::sync::Arc::new(relay);
+            super::producer::launch_bound(&pool, channel, &relay, &gate, epoch)
+                .await
+                .unwrap();
+            let record = bound().await;
+            assert_eq!(record.state, HostedState::Bound);
+            assert!(record.direct && record.location.is_none());
+            let mut turn = relay.attach(WAIT_CAP).await.unwrap();
+            let cause = turn.intent(serde_json::json!({"turn": 1})).await.unwrap();
+            turn.accept(Action {
+                key: text.into(),
+                cause: cause.start,
+                members: vec![],
+                direction: Direction::Notification,
+                rpc_id: None,
+                raw: format!("{text}\n").into_bytes(),
+            })
+            .await
+            .unwrap();
+            let settled = poll_within(
+                async || match direct::settle(&pool, &record, Ok(())).await {
+                    Ok(HostedState::Retired) => Ok(()),
+                    other => Err(format!("{other:?}")),
+                },
+                WAIT_CAP,
+                "the relay to end",
+            );
+            settled.await.unwrap();
+            let mut log = Prefix::open(relay.dir(), relay.header()).unwrap();
+            let end = log.durable_end().unwrap();
+            let mut answers = Vec::new();
+            while let Some(entry) = log.next_until(end).unwrap() {
+                if let Record::Inbound { raw, .. } = entry.record {
+                    answers.push(String::from_utf8(raw).unwrap().trim().to_owned());
+                }
+            }
+            assert_eq!(answers, [format!("answer to {text}")]);
+            let cleared = runtime_marker::clear_retired(&bound().await).await;
+            assert_eq!(cleared, Ok(false));
+        }
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[cfg(windows)]
+#[test]
+fn recorded_storage_accepts_administrators_and_system_but_no_other_owner() {
+    use crate::services::platform::open_owned;
+    let root = tempfile::tempdir().unwrap();
+    for (sid, accepted) in [
+        ("S-1-5-32-544", true),
+        ("S-1-5-18", true),
+        ("S-1-5-32-545", false),
+    ] {
+        let dir = root.path().join(sid);
+        std::fs::create_dir(&dir).unwrap();
+        let status = std::process::Command::new("icacls.exe")
+            .arg(&dir)
+            .args(["/setowner", &format!("*{sid}")])
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(open_owned(&dir, false, false).is_ok(), accepted, "{sid}");
+        assert!(open_owned(&dir, true, false).is_err(), "{sid}");
+        assert_eq!(scan_recorded_custody(&dir).is_ok(), accepted, "{sid}");
+    }
+}

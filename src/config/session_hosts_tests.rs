@@ -255,3 +255,17 @@ fn refused_configuration_does_not_route_to_the_old_approved_endpoint() {
         PolicyHost::Unknown(_)
     ));
 }
+
+#[test]
+fn onboarding_without_an_engine_names_the_node_only_where_relays_run_directly() {
+    let mut config = Config::default();
+    let name = |config: &mut Config| {
+        configure_onboarding_core(config, None, |_, _| None).unwrap();
+        config.cluster.instance_id.clone()
+    };
+    let named = name(&mut config);
+    assert_eq!(named.as_deref(), cfg!(windows).then_some("single-node"));
+    assert_eq!(config.session_hosts, Default::default());
+    config.cluster.instance_id = Some("kept".into());
+    assert_eq!(name(&mut config).as_deref(), Some("kept"));
+}
