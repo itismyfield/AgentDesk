@@ -342,7 +342,7 @@ async fn recover_live(
     assert_eq!(
         offer_seat(
             shared,
-            &seat,
+            (channel, &seat),
             shared.pg_pool.as_ref().unwrap(),
             key.id.get(),
             "original".into(),
@@ -3248,8 +3248,9 @@ async fn clear_active_prompt(
         )
         .await
         .unwrap();
+        let target = (channel.get(), seat.as_ref());
         assert_eq!(
-            offer_seat(shared, &seat, pool, joined.get(), "joined input".into()).await,
+            offer_seat(shared, target, pool, joined.get(), "joined input".into()).await,
             SteeringOffer::Joined
         );
         shared

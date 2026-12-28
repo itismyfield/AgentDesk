@@ -182,9 +182,13 @@ pub(in crate::services::discord::router) async fn steer_bot(
     let mailbox = shared.mailbox(channel);
     let queue = || mailbox.v2_request(|slot| slot.as_ref().map(|owner| owner.json()).transpose());
     let before = queue().await.unwrap();
-    for _ in 0..2 {
-        assert!(offered(&data, &input).await);
-    }
+    assert!(offered(&data, &input).await);
+    use crate::services::discord::queue_io::input_owner::restart_gate;
+    let switching = restart_gate::Gate::begin(shared, channel, true).unwrap();
+    let next = message(channel.get(), "first after switch", 0);
+    assert!(!offered(&data, &live(&next, &[])).await);
+    assert!(offered(&data, &input).await);
+    drop(switching);
     assert_eq!(queue().await.unwrap(), before);
     assert!(mock.written_texts().is_empty());
     settle(&data, &input, BusyOffer::Held).await;
