@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use crate::cluster_join::{PostgresTarget, RunnerJoin, tailnet_origin, valid_id};
 use crate::config::{
-    BotConfig, ClusterIntakeRoutingMode, ClusterNodeConfig, ClusterRole, Config, RuntimeProfile,
+    ClusterIntakeRoutingMode, ClusterNodeConfig, ClusterRole, Config, RuntimeProfile,
 };
 use crate::server::routes::AppState;
 use crate::services::cluster::node_registry;
@@ -21,8 +21,6 @@ where
 }
 
 const RUNNER_PROVIDERS: [&str; 3] = ["claude", "codex", "antigravity"];
-const RUNNER_POOL_MAX: u32 = 8;
-const RUNNER_FOREGROUND_RESERVE: u32 = 2;
 
 impl RunnerJoin {
     pub(crate) fn prepare(&self) -> Result<Config, &'static str> {
@@ -38,18 +36,13 @@ impl RunnerJoin {
         config.database.host.clone_from(&self.postgres.host);
         config.database.port = self.postgres.port;
         config.database.dbname.clone_from(&self.postgres.database);
-        config.database.pool_max = RUNNER_POOL_MAX;
-        config.database.foreground_reserve = RUNNER_FOREGROUND_RESERVE;
+        config.database.pool_max = 8;
+        config.database.foreground_reserve = 2;
         config.agy_acp.enabled = true;
-        config.discord.bots = RUNNER_PROVIDERS
-            .map(|provider| {
-                let bot = BotConfig {
-                    provider: Some(provider.into()),
-                    ..Default::default()
-                };
-                (provider.into(), bot)
-            })
-            .into();
+        for provider in RUNNER_PROVIDERS {
+            let bot = config.discord.bots.entry(provider.into()).or_default();
+            bot.provider = Some(provider.into());
+        }
         config.cluster.enabled = true;
         config.cluster.instance_id = Some(self.runner_id.clone());
         config.cluster.api_base_url = Some(runner);
@@ -163,16 +156,15 @@ pub(super) fn prepare_runner(
 
 fn require_bot_credentials() -> Result<(), String> {
     let root = crate::config::runtime_root().ok_or("cannot locate the runner's runtime root")?;
-    let files = RUNNER_PROVIDERS.map(|name| {
-        let path = crate::runtime_layout::credential_token_path(&root, name);
-        (path, crate::credential::read_bot_token(name))
-    });
-    let rejected: Vec<_> = files
+    let tokens = RUNNER_PROVIDERS.map(crate::credential::read_bot_token);
+    let rejected: Vec<_> = RUNNER_PROVIDERS
         .iter()
+        .zip(&tokens)
         .filter(|(_, token)| {
-            token.is_none() || files.iter().filter(|(_, other)| other == token).count() > 1
+            token.is_none() || tokens.iter().filter(|other| other == token).count() > 1
         })
-        .map(|(path, _)| path.display().to_string())
+        .map(|(name, _)| crate::runtime_layout::credential_token_path(&root, name))
+        .map(|path| path.display().to_string())
         .collect();
     if rejected.is_empty() {
         return Ok(());

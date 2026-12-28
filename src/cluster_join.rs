@@ -74,22 +74,6 @@ pub(crate) struct PostgresTunnel {
     pub(crate) autostart_command: String,
 }
 
-impl PostgresTunnel {
-    const LOCAL_PORT: u16 = 15433;
-
-    fn to(remote_host: &str, remote_port: u16) -> Self {
-        let local_port = Self::LOCAL_PORT;
-        Self {
-            open_command: format!(
-                "ssh -N -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -L '127.0.0.1:{local_port}:{remote_host}:{remote_port}' <database-ssh-alias>"
-            ),
-            autostart_command: format!(
-                ".\\scripts\\install-windows-runtime-task.ps1 -DatabaseSshAlias <database-ssh-alias> -DatabaseLocalPort {local_port} -DatabaseRemoteHost '{remote_host}' -DatabaseRemotePort {remote_port} -Start"
-            ),
-        }
-    }
-}
-
 fn is_loopback(host: &str) -> bool {
     host.parse::<IpAddr>().map_or_else(
         |_| matches!(host, "localhost" | "localhost."),
@@ -154,8 +138,17 @@ impl PostgresTarget {
             _ if host.contains(':') => Some(format!("[{host}]")),
             _ => Some(host.to_owned()),
         })?;
-        let target = Self::new("127.0.0.1", PostgresTunnel::LOCAL_PORT, database, true)?;
-        Some((target, Some(PostgresTunnel::to(&remote, port))))
+        let local_port = 15433;
+        let target = Self::new("127.0.0.1", local_port, database, true)?;
+        let tunnel = PostgresTunnel {
+            open_command: format!(
+                "ssh -N -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -L '127.0.0.1:{local_port}:{remote}:{port}' <database-ssh-alias>"
+            ),
+            autostart_command: format!(
+                ".\\scripts\\install-windows-runtime-task.ps1 -DatabaseSshAlias <database-ssh-alias> -DatabaseLocalPort {local_port} -DatabaseRemoteHost '{remote}' -DatabaseRemotePort {port} -Start"
+            ),
+        };
+        Some((target, Some(tunnel)))
     }
 }
 

@@ -1,6 +1,6 @@
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
-import { useId, useState } from "react";
+import { Fragment, useId, useState } from "react";
 import { type ClusterJoinInstructions, clusterJoinId, clusterJoinOrigin, getClusterJoinInstructions } from "../../api/clusterNodes";
 import type { SettingsTr } from "./SettingsPanelTypes";
 import { SettingsAction, SettingsNotice, SettingsTextField } from "./SettingsPrimitives";
@@ -41,6 +41,14 @@ export function MachineJoinGuide({ tr }: { tr: SettingsTr }) {
       "pg-database": ready.postgres.database,
     }).map(([name, value]) => `'--${name}=${value}'`), ...(ready.postgres_tunnel ? ["--pg-tunnel"] : [])].join(" ") : null;
 
+  const tunnel = ready?.postgres_tunnel;
+  const steps = command && node.success && origin.success ? [
+    ...(tunnel ? [[tr("먼저 새 컴퓨터에서 DB 터널을 열고 합류하는 동안 켜 두세요.", "First open the database tunnel on the new device and keep it open while joining."), tunnel.open_command]] : []),
+    [tr("이 명령은 파일을 둔 Claude·Codex·agy 봇으로 러너를 시작해요. 이미 있는 설정 파일은 덮어쓰지 않아요.", "This command starts a runner with the Claude, Codex and agy bots from those files. It will not overwrite an existing configuration."), command],
+    ...(tunnel ? [[tr("노드가 온라인이 되면 러너와 터널을 끄고, Windows에서는 이 명령으로 둘 다 자동 기동에 등록해요.", "Once the node is online, stop the runner and tunnel. On Windows, register both for automatic startup with this command."), tunnel.autostart_command]] : []),
+    [tr("허브 운영자가 확인하고 적용할 설정이에요. 위 명령만으로는 허브의 신뢰 목록이 바뀌지 않아요.", "Forwarding draft for the hub operator to review and apply. Joining does not change the hub's trust list."), `cluster:\n  nodes:\n    ${JSON.stringify(node.data)}:\n      trusted_forward_origin: ${origin.data}\n      allow_private_forwarding: true`],
+  ] : [];
+
   return (
     <div className="pt-3">
       <SettingsAction variant="ghost" className="-ml-2.5" icon={<Plus />} aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
@@ -62,26 +70,12 @@ export function MachineJoinGuide({ tr }: { tr: SettingsTr }) {
                 <p className="m-0 text-[var(--fg-dim)]">{tr("승인받은 봇 열쇠 파일 세 개를 새 컴퓨터의 런타임 폴더에 직접 두세요: ", "Place the three approved bot credential files in the new device's runtime root yourself: ")}<code>credential/claude_bot_token</code>, <code>credential/codex_bot_token</code>, <code>credential/antigravity_bot_token</code>. {ready.postgres_tunnel
                   ? tr("저장한 설정과 파일로만 시작하니 사용자 환경 변수 AGENTDESK_TOKEN과 DATABASE_URL을 지워 주세요.", "The runner starts only from saved settings and files, so remove AGENTDESK_TOKEN and DATABASE_URL from the user environment.")
                   : tr("DB 로그인 정보는 새 컴퓨터의 DATABASE_URL 환경 변수로만 넘겨요. AGENTDESK_TOKEN을 주면 파일 없이 그 봇 하나로만 시작하니, 셋을 붙이려면 지워 주세요.", "Supply the database login only through DATABASE_URL on the new device. If AGENTDESK_TOKEN is set, the runner starts that one bot without the files; remove it to start all three.")}</p>
-                {command && node.success && origin.success ? (
-                  <>
-                    {ready.postgres_tunnel ? (
-                      <>
-                        <p className="m-0">{tr("먼저 새 컴퓨터에서 DB 터널을 열고 합류하는 동안 켜 두세요.", "First open the database tunnel on the new device and keep it open while joining.")}</p>
-                        <pre className={CODE_CLASS}>{ready.postgres_tunnel.open_command}</pre>
-                      </>
-                    ) : null}
-                    <p className="m-0">{tr("이 명령은 파일을 둔 Claude·Codex·agy 봇으로 러너를 시작해요. 이미 있는 설정 파일은 덮어쓰지 않아요.", "This command starts a runner with the Claude, Codex and agy bots from those files. It will not overwrite an existing configuration.")}</p>
-                    <pre className={CODE_CLASS}>{command}</pre>
-                    {ready.postgres_tunnel ? (
-                      <>
-                        <p className="m-0">{tr("노드가 온라인이 되면 러너와 터널을 끄고, Windows에서는 이 명령으로 둘 다 자동 기동에 등록해요.", "Once the node is online, stop the runner and tunnel. On Windows, register both for automatic startup with this command.")}</p>
-                        <pre className={CODE_CLASS}>{ready.postgres_tunnel.autostart_command}</pre>
-                      </>
-                    ) : null}
-                    <p className="m-0">{tr("허브 운영자가 확인하고 적용할 설정이에요. 위 명령만으로는 허브의 신뢰 목록이 바뀌지 않아요.", "Forwarding draft for the hub operator to review and apply. Joining does not change the hub's trust list.")}</p>
-                    <pre className={CODE_CLASS}>{`cluster:\n  nodes:\n    ${JSON.stringify(node.data)}:\n      trusted_forward_origin: ${origin.data}\n      allow_private_forwarding: true`}</pre>
-                  </>
-                ) : null}
+                {steps.map(([text, code]) => (
+                  <Fragment key={text}>
+                    <p className="m-0">{text}</p>
+                    <pre className={CODE_CLASS}>{code}</pre>
+                  </Fragment>
+                ))}
               </>
             )}
         </section>
