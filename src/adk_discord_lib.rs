@@ -356,7 +356,6 @@ pub mod services {
         pub(crate) use shared_data::SharedData;
         pub(in crate::services) use shared_state::DispatchRoutingState;
         pub(in crate::services) use shared_state::RestartLifecycle;
-        pub(in crate::services::discord) use shared_state::RuntimeHttpCache;
         pub(in crate::services) use shared_state::SessionOverrideState;
         use std::collections::HashMap;
         #[cfg(any(test, feature = "test-support"))]

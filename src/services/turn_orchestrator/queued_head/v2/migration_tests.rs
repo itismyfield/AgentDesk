@@ -6,7 +6,7 @@ fn seed(channel: u64, raw: &str) -> PathBuf {
     let file = crate::services::turn_orchestrator::queued_head::pending_queue_file_path(
         &crate::services::provider::ProviderKind::Claude,
         "v2-migration",
-        poise::serenity_prelude::ChannelId::new(channel),
+        crate::domain::ids::ChannelId::new(channel),
     )
     .unwrap();
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();

@@ -1,3 +1,4 @@
+use crate::services::discord::id_bridge;
 use crate::services::discord::text_reply;
 
 use poise::CreateReply;
@@ -12,13 +13,13 @@ use super::config::{
 /// /model — Open the interactive model picker for this channel
 #[poise::command(slash_command, rename = "model")]
 pub(in crate::services::discord) async fn cmd_model(ctx: Context<'_>) -> Result<(), Error> {
-    let user_id = ctx.author().id;
+    let user_id = id_bridge::user_id(ctx.author().id);
     let user_name = &ctx.author().name;
     if !check_auth(user_id, user_name, &ctx.data().shared, &ctx.data().token).await {
         return Ok(());
     }
 
-    let channel_id = ctx.channel_id();
+    let channel_id = id_bridge::channel_id(ctx.channel_id());
     let provider = &ctx.data().provider;
 
     if !provider_supports_model_override(provider) {
@@ -65,6 +66,12 @@ pub(in crate::services::discord) async fn cmd_model(ctx: Context<'_>) -> Result<
         .await?
         .into_message()
         .await?;
-    remember_model_picker_pending(shared, posted.id, user_id, channel_id, override_model);
+    remember_model_picker_pending(
+        shared,
+        id_bridge::message_id(posted.id),
+        user_id,
+        channel_id,
+        override_model,
+    );
     Ok(())
 }

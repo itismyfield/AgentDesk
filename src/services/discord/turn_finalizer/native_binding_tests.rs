@@ -692,11 +692,7 @@ async fn native_8148_coldsource_pending_successor_is_untouched() {
     let id = f.ticket.owning_episode.as_ref().unwrap().user_message_id + 1;
     f.shared
         .mailbox(ChannelId::new(f.ticket.channel_id))
-        .restore_active_turn(
-            actor.clone(),
-            poise::serenity_prelude::UserId::new(7),
-            id.into(),
-        )
+        .restore_active_turn(actor.clone(), crate::domain::ids::UserId::new(7), id.into())
         .await;
     let runtime_before = dedupe::runtime_binding_for_tmux_session(&f.logical)
         .map(|b| (b.session_id, b.output_path, b.last_offset));
@@ -835,7 +831,7 @@ async fn a_front_that_may_have_been_sent_is_never_listed_or_cancelled_as_waiting
         let listed = waiting_inputs::list_waiting_inputs(&mailbox).await.unwrap();
         assert_eq!(listed.iter().map(|i| i.message_id).collect::<Vec<_>>(), [2]);
 
-        let front = poise::serenity_prelude::MessageId::new(f.key.identity.primary);
+        let front = crate::domain::ids::MessageId::new(f.key.identity.primary);
         let provider = ProviderKind::Claude;
         let single =
             mailbox_cancel_queued_primary_message(&f.shared, &provider, channel, front).await;

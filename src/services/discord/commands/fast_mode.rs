@@ -1,4 +1,6 @@
+use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
+use crate::services::discord::id_bridge;
 use crate::services::discord::text_reply;
 use crate::services::session_host::surface_policy::uses_relay;
 
@@ -37,7 +39,7 @@ pub(super) fn feature_scope_notice(shared_with_parent: bool) -> &'static str {
 pub(in crate::services::discord) async fn cmd_fast(ctx: Context<'_>) -> Result<(), Error> {
     authorize_command!(ctx, "/fast");
 
-    let channel_id = ctx.channel_id();
+    let channel_id = id_bridge::channel_id(ctx.channel_id());
     let (effective_provider, _) = feature_target(ctx).await;
     if let Err(reason) = effective_provider.session_feature(|f| f.fast) {
         text_reply::say(ctx, reason).await?;
@@ -67,9 +69,9 @@ pub(in crate::services::discord) async fn cmd_fast(ctx: Context<'_>) -> Result<(
 pub(in crate::services::discord) async fn fast_save_notice(
     shared: &std::sync::Arc<super::super::SharedData>,
     token: &str,
-    channel_id: poise::serenity_prelude::ChannelId,
+    channel_id: ChannelId,
     effective_provider: &ProviderKind,
-    settings_channel: impl std::future::Future<Output = poise::serenity_prelude::ChannelId>,
+    settings_channel: impl std::future::Future<Output = ChannelId>,
 ) -> std::io::Result<String> {
     use super::tui_passthrough::hosted_settings;
     let method = effective_provider

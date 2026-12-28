@@ -1,10 +1,36 @@
 use std::num::NonZeroU64;
 
-use poise::serenity_prelude::{Channel, ChannelType, GuildChannel, Message, MessageType};
+use poise::serenity_prelude::{
+    self as serenity, Channel, ChannelType, GuildChannel, Message, MessageType,
+};
 
 use crate::domain::channel::{ChannelInfo, ChannelKind};
-use crate::domain::ids::{ChannelId, MessageId};
+use crate::domain::ids::{ChannelId, MessageId, UserId};
 use crate::services::cluster::intake_turn::IntakePromptOrigin;
+
+pub fn channel_id(id: serenity::ChannelId) -> ChannelId {
+    ChannelId::new(id.get())
+}
+
+pub fn message_id(id: serenity::MessageId) -> MessageId {
+    MessageId::new(id.get())
+}
+
+pub fn user_id(id: serenity::UserId) -> UserId {
+    UserId::new(id.get())
+}
+
+pub fn sdk_channel(id: ChannelId) -> serenity::ChannelId {
+    serenity::ChannelId::new(id.get())
+}
+
+pub fn sdk_message(id: MessageId) -> serenity::MessageId {
+    serenity::MessageId::new(id.get())
+}
+
+pub fn sdk_user(id: UserId) -> serenity::UserId {
+    serenity::UserId::new(id.get())
+}
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum IdError {
@@ -16,21 +42,21 @@ pub(crate) enum IdError {
 
 pub(crate) fn channel_from_raw(raw: u64) -> Result<ChannelId, IdError> {
     let raw = NonZeroU64::new(raw).ok_or(IdError::InvalidConversation)?;
-    Ok(ChannelId::new(raw.get()))
+    Ok(ChannelId::from(raw))
 }
 
 pub(crate) fn message_from_raw(raw: &str) -> Result<MessageId, IdError> {
     raw.parse::<NonZeroU64>()
-        .map(|id| MessageId::new(id.get()))
+        .map(MessageId::from)
         .map_err(|error| IdError::InvalidMessage(format!("{raw}: {error}")))
 }
 
 pub fn channel_info(channel: &GuildChannel) -> ChannelInfo {
     ChannelInfo {
-        id: channel.id,
+        id: channel_id(channel.id),
         guild_id: channel.guild_id.get(),
         name: channel.name.clone(),
-        parent_id: channel.parent_id,
+        parent_id: channel.parent_id.map(channel_id),
         kind: match channel.kind {
             ChannelType::PublicThread | ChannelType::PrivateThread | ChannelType::NewsThread => {
                 ChannelKind::Thread
@@ -57,7 +83,7 @@ pub fn checked_read(
 ) -> Result<Option<ChannelInfo>, String> {
     match read? {
         Channel::Guild(guild) => Ok(Some(channel_info(guild))),
-        other if other.id() == channel => Ok(None),
+        other if other.id() == sdk_channel(channel) => Ok(None),
         other => Err(format!(
             "Discord returned channel {} for {channel}",
             other.id()

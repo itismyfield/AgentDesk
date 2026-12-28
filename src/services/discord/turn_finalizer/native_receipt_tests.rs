@@ -1696,7 +1696,7 @@ pub(super) async fn note_accepted(shared: &SharedData, channel: u64, message: u6
     let target =
         crate::services::discord::turn_view_reconciler::TurnViewTarget::intake_user_message(
             ChannelId::new(channel),
-            poise::serenity_prelude::MessageId::new(message),
+            crate::domain::ids::MessageId::new(message),
         );
     assert!(
         shared

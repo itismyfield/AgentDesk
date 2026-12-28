@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::ids::{ChannelId, MessageId, UserId};
 use crate::services::tui_o::ownership::OwnershipGate;
 use std::pin::Pin;
 
@@ -24,16 +25,16 @@ impl Fixture {
         }
     }
     fn checkpoint(&self) -> Option<u64> {
-        let id = serenity::ChannelId::new(self.channel);
+        let id = ChannelId::new(self.channel);
         self.shared.last_message_ids.get(&id).map(|v| *v)
     }
     fn request(&self) -> IntakeRequest {
         IntakeRequest {
             intake_outbox_id: None,
-            channel_id: serenity::ChannelId::new(self.channel),
-            user_msg_id: serenity::MessageId::new(self.message),
+            channel_id: ChannelId::new(self.channel),
+            user_msg_id: MessageId::new(self.message),
             source_message_ids: vec![],
-            request_owner: serenity::UserId::new(7),
+            request_owner: UserId::new(7),
             request_owner_name: "boot-user".into(),
             user_text: "one boot original".into(),
             reply_to_user_message: false,
@@ -73,7 +74,7 @@ impl Fixture {
         crate::services::turn_orchestrator::read_channel_queue(
             &self.shared.provider,
             &self.shared.token_hash,
-            serenity::ChannelId::new(self.channel),
+            ChannelId::new(self.channel),
         )
         .unwrap()
         .map(|snapshot| snapshot.into_items())

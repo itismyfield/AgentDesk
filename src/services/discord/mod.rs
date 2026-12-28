@@ -5,6 +5,7 @@ pub(crate) mod agent_handoff;
 pub(crate) use adk_discord::services::discord::command_audit;
 #[cfg(unix)]
 pub(crate) use adk_discord::services::discord::external_adopt;
+pub(crate) use adk_discord::services::discord::id_bridge;
 use adk_discord::services::discord::previous_provider_session;
 pub(crate) use adk_discord::services::discord::session_locator;
 #[cfg(unix)]
@@ -166,6 +167,7 @@ pub(in crate::services::discord) use mailbox_probe::{
     channel_runs_turn, mailbox_has_blocking_active_turn_or_unreachable, observed_channel_turn,
     settled_turn_channels, settled_turn_channels_by, settlement_holds_turn_or_unreadable,
 };
+pub(in crate::services::discord) use outbound::bot_http::RuntimeHttpCache;
 pub(crate) use queue_io::decision_drain;
 pub(crate) use queue_io::input_owner::ingress::takes_start as owner_takes_start;
 #[cfg(all(test, unix))]
@@ -187,7 +189,6 @@ pub(crate) use router::TurnKind;
 pub(crate) use router::execute_intake_turn_core;
 pub(in crate::services) use shared_state::DispatchRoutingState;
 pub(in crate::services) use shared_state::RestartLifecycle;
-pub(in crate::services::discord) use shared_state::RuntimeHttpCache;
 pub(in crate::services) use shared_state::SessionOverrideState;
 use std::collections::HashMap;
 use std::fs;
@@ -201,6 +202,7 @@ use std::time::Instant;
 
 use tokio::sync::Mutex;
 
+use crate::domain::ids::{ChannelId, MessageId, UserId};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::ui::ai_screen::{HistoryItem, HistoryType};
 use adk_session::{build_adk_session_key, derive_adk_session_info};
@@ -209,7 +211,6 @@ use poise::serenity_prelude as serenity;
 use prompt_builder::build_system_prompt_with_manifest;
 pub(in crate::services::discord) use prompt_builder::load_channel_recent_context;
 pub(in crate::services::discord) use queue_dispatch::MailboxEnqueueOutcome;
-use serenity::{ChannelId, MessageId, UserId};
 use settings::{channel_upload_dir, cleanup_old_uploads, direct_role_binding, load_bot_settings};
 pub(super) use skills_scan::scan_skills;
 

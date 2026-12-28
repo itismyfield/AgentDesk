@@ -8,8 +8,8 @@ type MessageDigests = dashmap::DashMap<String, DuplicateStamp>;
 
 pub(super) struct IntakePosition<'a> {
     dispatch: &'a DispatchRoutingState,
-    key: (serenity::UserId, serenity::ChannelId),
-    message: serenity::MessageId,
+    key: (UserId, ChannelId),
+    message: MessageId,
     done: watch::Sender<()>,
 }
 
@@ -36,17 +36,21 @@ impl<'a> IntakePosition<'a> {
             return None;
         }
         let dispatch = &data.shared.dispatch;
-        let key = (ctx.cache.current_user().id, message.channel_id);
+        let key = (
+            id_bridge::user_id(ctx.cache.current_user().id),
+            id_bridge::channel_id(message.channel_id),
+        );
+        let message_id = id_bridge::message_id(message.id);
         let (done, _) = watch::channel(());
         dispatch
             .live_intakes
             .entry(key)
             .or_default()
-            .push((message.id, done.clone()));
+            .push((message_id, done.clone()));
         Some(Self {
             dispatch,
             key,
-            message: message.id,
+            message: message_id,
             done,
         })
     }
@@ -137,8 +141,8 @@ fn begin_arrival(
 pub(super) async fn admit_message_id(
     entries: &MessageDigests,
     provider: &ProviderKind,
-    message: serenity::MessageId,
-    parent: Option<serenity::ChannelId>,
+    message: MessageId,
+    parent: Option<ChannelId>,
     now: std::time::Instant,
     parent_owns: impl std::future::Future<Output = bool>,
 ) -> Arrival {
@@ -168,8 +172,8 @@ pub(super) async fn admit_message_id(
 
 pub(super) async fn parent_owns_message(
     shared: &SharedData,
-    parent: Option<serenity::ChannelId>,
-    message: serenity::MessageId,
+    parent: Option<ChannelId>,
+    message: MessageId,
 ) -> bool {
     let Some(parent) = parent else { return false };
     let read = crate::logging::intake_stage::Span::start(message.get(), "dedup_actor");
@@ -178,11 +182,7 @@ pub(super) async fn parent_owns_message(
     owns
 }
 
-async fn parent_holds(
-    shared: &SharedData,
-    parent: serenity::ChannelId,
-    message: serenity::MessageId,
-) -> bool {
+async fn parent_holds(shared: &SharedData, parent: ChannelId, message: MessageId) -> bool {
     use crate::services::turn_orchestrator::queued_head::v2_types::InputLocation;
     if let Some(mailbox) = shared.mailbox_peek(parent) {
         let running = mailbox.snapshot().await;
@@ -350,7 +350,7 @@ pub(in crate::services::discord) fn forwarded_message(
 
 pub(in crate::services::discord) fn should_skip_for_missing_required_mention(
     settings: &DiscordBotSettings,
-    effective_channel_id: serenity::ChannelId,
+    effective_channel_id: ChannelId,
     content: &str,
     bot_user_id: impl Into<Option<serenity::UserId>>,
 ) -> bool {

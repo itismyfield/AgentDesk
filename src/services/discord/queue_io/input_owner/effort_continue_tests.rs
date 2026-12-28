@@ -18,7 +18,7 @@ async fn owner(registry: &ChannelMailboxRegistry) -> (ChannelMailboxHandle, std:
         .join("effort-s3");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(format!("{CHANNEL}.json"));
-    let handle = registry.handle(poise::serenity_prelude::ChannelId::new(CHANNEL));
+    let handle = registry.handle(crate::domain::ids::ChannelId::new(CHANNEL));
     handle
         .v2_adopt(path.clone(), "effort-s3".into())
         .await
@@ -70,7 +70,7 @@ async fn snapshot(handle: &ChannelMailboxHandle) -> Value {
         .unwrap()
 }
 
-fn boot_channels() -> Vec<poise::serenity_prelude::ChannelId> {
+fn boot_channels() -> Vec<crate::domain::ids::ChannelId> {
     crate::services::turn_orchestrator::v2_channels(
         &crate::services::provider::ProviderKind::Claude,
         "effort-s3",
@@ -93,7 +93,7 @@ async fn pending_continuation_is_held_and_in_boot_catalog() {
     );
     assert_eq!(
         boot_channels(),
-        [poise::serenity_prelude::ChannelId::new(CHANNEL)],
+        [crate::domain::ids::ChannelId::new(CHANNEL)],
         "the C-only intent must be re-adopted without a new user input"
     );
     assert!(

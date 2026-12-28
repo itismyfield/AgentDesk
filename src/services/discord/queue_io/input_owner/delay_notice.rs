@@ -3,7 +3,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::domain::ids::{ChannelId, MessageId};
-use crate::domain::outbound::{DeliveryResult, OutboundMessageId, OutboundOperationKey};
+use crate::domain::outbound::{DeliveryResult, OutboundOperationKey};
 
 use super::drive::{Drive, arm_deadline};
 use crate::services::discord::SharedData;
@@ -86,7 +86,7 @@ async fn discord(
             use crate::domain::outbound::intent::direct_intent;
             use crate::domain::outbound::result::delivery_message_id;
             let edit = OutboundOperationKey::Edit {
-                message_id: OutboundMessageId::new(message),
+                message_id: MessageId::new(message),
             };
             let intent = direct_intent(ChannelId::new(channel), &content, false);
             let outbound = shared.outbound().map_err(|_| SendFailure::Other)?;

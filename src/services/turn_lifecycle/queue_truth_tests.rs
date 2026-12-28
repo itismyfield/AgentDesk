@@ -1,6 +1,6 @@
+use crate::domain::ids::ChannelId;
 use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
 use crate::services::provider::ProviderKind;
-use poise::serenity_prelude::ChannelId;
 
 #[tokio::test]
 async fn queue_truth_lost_actor_is_not_a_measured_empty_queue() {
@@ -133,7 +133,7 @@ fn compute_queue_preserved_detects_disk_and_memory_loss() {
 pub(crate) mod policy_observability {
     use std::sync::Arc;
 
-    use poise::serenity_prelude::ChannelId;
+    use crate::domain::ids::ChannelId;
 
     use crate::services::turn_lifecycle::{
         TurnLifecycleTarget, stop_turn_preserving_queue_without_cancel_event,

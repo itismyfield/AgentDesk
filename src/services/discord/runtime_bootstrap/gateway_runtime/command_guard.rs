@@ -4,6 +4,7 @@ use crate::services::channel_roles::config_projection::{
     channel_name, remember_channel_name, remember_thread_parent,
 };
 use crate::services::discord::commands::autocomplete::{mark_routed, query_deadline, routed_name};
+use crate::services::discord::id_bridge;
 use crate::services::discord::outbound::rest::channel as fetch_channel;
 use crate::services::discord::text_reply;
 
@@ -36,7 +37,7 @@ pub(super) async fn check(ctx: Context<'_>) -> Result<bool, Error> {
             ctx.serenity_context(),
             &ctx.data().provider,
             &settings,
-            ctx.channel_id(),
+            id_bridge::channel_id(ctx.channel_id()),
         )
         .await);
     };
@@ -54,10 +55,11 @@ pub(super) async fn check(ctx: Context<'_>) -> Result<bool, Error> {
     tracing::info!(channel_id = %ctx.channel_id(), provider = ctx.data().provider.as_str(), command = %ctx.command().name, "CMD-GUARD: rejecting slash command");
     let binding = match &route {
         Route::Rejected(channel) => channel.binding,
-        _ => {
-            session_runtime::interaction_binding(ctx.channel_id(), app.interaction.channel.as_ref())
-                .unwrap_or(ctx.channel_id())
-        }
+        _ => session_runtime::interaction_binding(
+            id_bridge::channel_id(ctx.channel_id()),
+            app.interaction.channel.as_ref(),
+        )
+        .unwrap_or(id_bridge::channel_id(ctx.channel_id())),
     };
     if !settings::bot_settings_allow_channel(&*ctx.data().shared.settings.read().await, binding) {
         return Ok(false);
@@ -94,7 +96,7 @@ async fn route(ctx: Context<'_>, interaction: &serenity::CommandInteraction) -> 
     let Ok(channel) = channel_policy(
         ctx.serenity_context(),
         interaction.guild_id,
-        interaction.channel_id,
+        id_bridge::channel_id(interaction.channel_id),
         interaction.channel.as_ref(),
         &interaction.data.name,
         None,
@@ -106,10 +108,13 @@ async fn route(ctx: Context<'_>, interaction: &serenity::CommandInteraction) -> 
     let settings = ctx.data().shared.settings.read().await.clone();
     if validates(&settings, &ctx.data().provider, &channel) {
         Route::Allowed(channel.provider_name.map(|name| {
-            if channel.binding == ctx.channel_id() {
+            if channel.binding == id_bridge::channel_id(ctx.channel_id()) {
                 name
             } else {
-                session_runtime::synthetic_thread_channel_name(&name, ctx.channel_id())
+                session_runtime::synthetic_thread_channel_name(
+                    &name,
+                    id_bridge::channel_id(ctx.channel_id()),
+                )
             }
         }))
     } else {
@@ -155,13 +160,13 @@ async fn channel_info(
     payload: Option<&serenity::PartialChannel>,
 ) -> Result<ChannelInfo, ()> {
     if let Some(channel) = payload {
-        if channel.id != id {
+        if id_bridge::channel_id(channel.id) != id {
             return Err(());
         }
         let info = ChannelInfo {
             name: channel.name.clone(),
             kind: channel.kind,
-            parent: channel.parent_id.or_else(|| {
+            parent: channel.parent_id.map(id_bridge::channel_id).or_else(|| {
                 (providers.is_some() && is_thread(channel.kind))
                     .then(|| session_runtime::interaction_binding(id, payload))
                     .flatten()
@@ -179,12 +184,17 @@ async fn channel_info(
             let guild = source.cache.guild(guild_id?)?;
             guild
                 .channels
-                .get(&id)
-                .or_else(|| guild.threads.iter().find(|thread| thread.id == id))
+                .get(&id_bridge::sdk_channel(id))
+                .or_else(|| {
+                    guild
+                        .threads
+                        .iter()
+                        .find(|thread| id_bridge::channel_id(thread.id) == id)
+                })
                 .map(|channel| ChannelInfo {
                     name: Some(channel.name.clone()),
                     kind: channel.kind,
-                    parent: channel.parent_id,
+                    parent: channel.parent_id.map(id_bridge::channel_id),
                 })
         });
     if let Some(channel) = cached.filter(ChannelInfo::complete) {
@@ -198,7 +208,7 @@ async fn channel_info(
         serenity::Channel::Guild(channel) => ChannelInfo {
             name: Some(channel.name),
             kind: channel.kind,
-            parent: channel.parent_id,
+            parent: channel.parent_id.map(id_bridge::channel_id),
         },
         serenity::Channel::Private(_) => ChannelInfo {
             name: None,

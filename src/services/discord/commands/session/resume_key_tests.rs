@@ -1,15 +1,15 @@
+use crate::domain::ids::{ChannelId, UserId};
 use crate::services::discord::commands::cancel_backstop_tests::{
     ActionTransport, invoke_real_slash_action,
 };
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::provider::ProviderKind;
-use poise::serenity_prelude as serenity;
 
 #[test]
 fn resume_without_a_channel_name_does_not_blame_the_workspace() {
     let (root, workspace) = workspace_fixture();
     let _env = crate::config::set_agentdesk_root_for_test(root.path());
-    let channel = serenity::ChannelId::new(discord_mock::CHANNEL_ID);
+    let channel = ChannelId::new(discord_mock::CHANNEL_ID);
     assert!(
         crate::services::discord::settings::resolve_workspace(channel, None).as_deref()
             == workspace.to_str(),
@@ -22,7 +22,7 @@ fn resume_without_a_channel_name_does_not_blame_the_workspace() {
         .expect("resume action runtime");
     runtime.block_on(async {
         let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
-        let owner = serenity::UserId::new(42);
+        let owner = UserId::new(42);
         shared.settings.write().await.owner_user_id = Some(owner.get());
         let data = crate::services::discord::Data {
             shared,

@@ -1,3 +1,4 @@
+use crate::domain::ids::UserId;
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 
@@ -76,7 +77,10 @@ impl StrictApi {
     }
 
     fn arriving_at(mut self, fetch_call: usize, message: serenity::Message) -> Self {
-        let entries = self.channels.entry(message.channel_id).or_default();
+        let entries = self
+            .channels
+            .entry(id_bridge::channel_id(message.channel_id))
+            .or_default();
         entries.push((message, fetch_call));
         self
     }
@@ -489,7 +493,7 @@ async fn t9c_clear_that_fails_to_persist_drops_the_retry_and_advances_the_checkp
     fx.seed_checkpoint(channel_id, checkpoint);
     fx.queue(channel_id, m).await;
     let token = Arc::new(crate::services::provider::CancelToken::new());
-    let owner = serenity::UserId::new(HUMAN_ID);
+    let owner = UserId::new(HUMAN_ID);
     assert!(discord::mailbox_try_start_turn(&fx.shared, channel_id, token, owner, active).await);
     let retry = new_retry_state(checkpoint.get());
     fx.shared.catch_up_retry_pending.insert(channel_id, retry);

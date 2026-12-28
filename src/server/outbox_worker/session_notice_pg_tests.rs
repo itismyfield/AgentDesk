@@ -213,7 +213,7 @@ async fn eligible_lifecycle_notice_pins_provider_display_and_deduplicates_after_
     .await;
     let resolved = crate::services::discord::session_notice_delivery::channel_provider(
         &registry,
-        poise::serenity_prelude::ChannelId::new(CHANNEL),
+        crate::domain::ids::ChannelId::new(CHANNEL),
         None,
     )
     .await
@@ -222,7 +222,7 @@ async fn eligible_lifecycle_notice_pins_provider_display_and_deduplicates_after_
     assert!(
         crate::services::discord::session_notice_delivery::channel_provider(
             &registry,
-            poise::serenity_prelude::ChannelId::new(CHANNEL + 1),
+            crate::domain::ids::ChannelId::new(CHANNEL + 1),
             None,
         )
         .await
@@ -252,7 +252,7 @@ async fn eligible_lifecycle_notice_pins_provider_display_and_deduplicates_after_
         assert!(
             crate::services::discord::session_notice_delivery::channel_provider(
                 &ambiguous,
-                poise::serenity_prelude::ChannelId::new(CHANNEL),
+                crate::domain::ids::ChannelId::new(CHANNEL),
                 None,
             )
             .await

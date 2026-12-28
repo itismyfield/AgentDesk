@@ -2,8 +2,8 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use crate::domain::ids::{ChannelId, MessageId, UserId};
 use futures::FutureExt;
-use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
 use crate::services::discord::health::test_support::FollowUp;
 use crate::services::discord::{self as discord, SharedData};

@@ -78,17 +78,19 @@ impl Forums {
 fn cached_parent(
     ctx: &serenity::Context,
     message: &serenity::Message,
-) -> Option<serenity::ChannelId> {
+) -> Option<crate::domain::ids::ChannelId> {
     let guild = ctx.cache.guild(message.guild_id?)?;
     let thread = (guild.threads.iter()).find(|thread| thread.id == message.channel_id)?;
-    thread.parent_id
+    thread
+        .parent_id
+        .map(crate::services::discord::id_bridge::channel_id)
 }
 
 pub(in crate::services::discord) async fn consumes(
     ctx: &serenity::Context,
     pool: Option<&PgPool>,
     message: &serenity::Message,
-    parent: Option<serenity::ChannelId>,
+    parent: Option<crate::domain::ids::ChannelId>,
 ) -> bool {
     let Some(parent) = parent.or_else(|| cached_parent(ctx, message)) else {
         return false;

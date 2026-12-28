@@ -515,7 +515,7 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
             let closes = || core.world().calls.iter().filter(|m| *m == "terminal.kill").count();
             let mut scan = crate::services::dispatched_sessions::IdleCleanupScan::default();
             let ctx = (&state).into();
-            let channel = poise::serenity_prelude::ChannelId::new(channel_id);
+            let channel = crate::domain::ids::ChannelId::new(channel_id);
             let read_row = || {
                 sqlx::query_as::<_, (String, String, String)>(
                     "SELECT status, hosted_execution->>'state', claude_session_id FROM sessions WHERE id = $1",
@@ -805,7 +805,7 @@ async fn audited_process_force_kills() {
     {
         let channel = 864_600_000_000_000_100 + index as u64;
         let key = format!("fixture:AgentDesk-claude-audit-{index}");
-        let turn = poise::serenity_prelude::ChannelId::new(channel);
+        let turn = crate::domain::ids::ChannelId::new(channel);
         let token = host::nameless_turn(&shared, turn).await;
         sqlx::query(
             "INSERT INTO sessions (session_key, provider, status, active_turn_nonce,
@@ -1025,7 +1025,7 @@ async fn resume_keeps_selector_if_named_host_cannot_be_verified_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (_, registry) = host_runtime::runtime(&pool).await;
-    let channel = poise::serenity_prelude::ChannelId::new(812980);
+    let channel = crate::domain::ids::ChannelId::new(812980);
     for (case, proof) in [
         ("absent", None),
         (
@@ -1082,7 +1082,7 @@ async fn resume_refuses_a_session_whose_runtime_runs_another_session_pg() {
     let (shared, registry) = host_runtime::runtime(&pool).await;
     let logical = "AgentDesk-claude-other-episode";
     let key = format!("fixture:{logical}");
-    let channel = poise::serenity_prelude::ChannelId::new(812981);
+    let channel = crate::domain::ids::ChannelId::new(812981);
     sqlx::query("INSERT INTO sessions (session_key, provider, status, claude_session_id, raw_provider_session_id)
                  VALUES ($1, 'claude', 'idle', 'saved', 'raw-saved')")
         .bind(&key).execute(&pool).await.unwrap();

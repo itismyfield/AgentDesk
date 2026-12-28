@@ -7,7 +7,7 @@ use crate::services::session_forwarding::{
 use crate::services::tui_o::cutover;
 use crate::services::turn_orchestrator::native_settlement::ClearHostTarget;
 type IdleResult = Result<Vec<Option<ClearHostTarget>>, bool>;
-use adk_discord::services::discord::shared_state::IdleClear;
+use adk_discord::services::discord::outbound::ports::IdleClear;
 use anyhow::{Context as _, Result, ensure};
 
 const ANSWERING: &str = "지금 답이 끝난 뒤에 다시 골라 주세요.";

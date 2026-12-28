@@ -1,4 +1,5 @@
 use super::super::{Context, check_auth};
+use crate::services::discord::id_bridge;
 use poise::serenity_prelude::{AutocompleteChoice, CreateAutocompleteResponse};
 use std::{
     collections::HashSet,
@@ -56,7 +57,7 @@ pub(in crate::services::discord) async fn mark_routed(ctx: Context<'_>, name: Op
 pub(super) async fn authorized(ctx: Context<'_>) -> bool {
     let deadline = query_deadline(ctx).await;
     let check = check_auth(
-        ctx.author().id,
+        id_bridge::user_id(ctx.author().id),
         &ctx.author().name,
         &ctx.data().shared,
         &ctx.data().token,

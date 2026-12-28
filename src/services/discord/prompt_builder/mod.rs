@@ -138,7 +138,7 @@ impl PromptProfiles {
 
     pub fn for_intake(
         dispatch: DispatchProfile,
-        message: poise::serenity_prelude::MessageId,
+        message: crate::domain::ids::MessageId,
         human: bool,
     ) -> Self {
         Self {

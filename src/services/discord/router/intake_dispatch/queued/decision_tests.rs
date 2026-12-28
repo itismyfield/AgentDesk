@@ -1,16 +1,17 @@
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
+use crate::domain::ids::{ChannelId, MessageId, UserId};
 use crate::services::turn_orchestrator::{InterventionMode, SourceMessageQueuedGeneration};
 use poise::serenity_prelude as serenity;
 
 const ACTOR: u64 = 7;
 
 fn entry(message: u64, origin: Option<String>, (actor, text): (u64, &str)) -> Intervention {
-    let message = serenity::MessageId::new(message);
+    let message = MessageId::new(message);
     let mut source = SourceMessageQueuedGeneration::user_instruction(message, 1);
     source.origin_id = origin;
     Intervention {
-        author_id: serenity::UserId::new(actor),
+        author_id: UserId::new(actor),
         author_is_bot: false,
         message_id: message,
         queued_generation: 1,
@@ -53,7 +54,7 @@ async fn held_input_wakes_when_its_blocked_route_changes_pg() {
         shared: &shared,
         token: "blocked-route-test",
     };
-    let channel = serenity::ChannelId::new(1_500_000_000_008_997);
+    let channel = ChannelId::new(1_500_000_000_008_997);
     let input = 1_500_000_000_008_998;
     sqlx::query(
         "INSERT INTO remote_agent_requests (request_id, discord_message_id, origin_guild_id,

@@ -468,7 +468,7 @@ async fn doctor_session_lookup_timeout_never_posts_repair() {
     let channel = 6_871_300_001u64;
     crate::services::discord::host_teardown_gate::test_support::nameless_turn(
         &shared,
-        poise::serenity_prelude::ChannelId::new(channel),
+        crate::domain::ids::ChannelId::new(channel),
     )
     .await;
     let body = health_detail(registry, &pool).await;
@@ -651,7 +651,7 @@ fn session_lookup_not_started_is_a_warning_without_repair() {
 #[test]
 fn doctor_stalled_actor_leaves_answered_rows_a_warning_without_repair() {
     use crate::db::pg_wire_proxy::PgWireProxy;
-    use poise::serenity_prelude::ChannelId;
+    use crate::domain::ids::ChannelId;
     let main = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
         .enable_all()

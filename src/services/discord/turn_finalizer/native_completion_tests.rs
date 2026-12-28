@@ -10,8 +10,8 @@ use serde_json::json;
 
 mod work_dispatch {
     use super::*;
+    use crate::domain::ids::MessageId;
     use crate::services::discord::turn_view_reconciler::TurnViewTarget;
-    use poise::serenity_prelude::MessageId;
 
     #[tokio::test]
     async fn native_classifier_cleanup_retries_after_restart_but_never_clears_a_successor() {

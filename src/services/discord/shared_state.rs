@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use crate::domain::channel::{ChannelInfo, ChannelMessage, MarkedMessage};
 use crate::domain::ids::{ChannelId, MessageId, UserId};
 use crate::domain::outbound::OutboundDelivery;
-use poise::serenity_prelude as serenity;
+use crate::services::discord::outbound::bot_http::RuntimeHttpCache;
 
 use crate::domain::provider::ProviderKind;
 
@@ -25,53 +25,10 @@ use super::turn_finalizer::execution_context::ExecutionContext;
 use super::{ModelPickerPendingState, SharedData};
 use crate::services::turn_host::TurnHost;
 
-type CatchUpRetrySweep = for<'a> fn(
-    &'a Arc<serenity::Http>,
-    &'a Arc<SharedData>,
-    &'a ProviderKind,
-    &'a std::collections::HashMap<ChannelId, catch_up_retry::CatchUpRetryState>,
-) -> PortFuture<'a, ()>;
-
 #[cfg(unix)]
 pub type ChannelOwners = super::native_owners::ChannelOwners<SharedData>;
 #[cfg(unix)]
 pub type NativeClearPorts = super::native_owners::NativeClearPorts<SharedData>;
-
-#[derive(Clone, Copy)]
-pub struct IdleClear<'a>(
-    pub &'a Arc<poise::serenity_prelude::Http>,
-    pub &'a Arc<SharedData>,
-);
-
-#[cfg(unix)]
-impl IdleClear<'_> {
-    pub async fn run(self, channels: &[u64], actor: &str) -> super::native_owners::IdleResult {
-        let owners = self.1.restart.native_channel_owners.get().ok_or(false)?;
-        (owners.clear_ports().ok_or(false)?.idle)(self.0, self.1, channels, actor).await
-    }
-}
-
-#[cfg(windows)]
-type IdleResult = Result<
-    Vec<Option<crate::services::turn_orchestrator::native_settlement::ClearHostTarget>>,
-    bool,
->;
-
-#[cfg(windows)]
-pub struct WindowsRelay {
-    pub ready: for<'a> fn(&'a str) -> PortFuture<'a, bool>,
-    pub idle: for<'a> fn(IdleClear<'a>, &'a [u64], &'a str) -> PortFuture<'a, IdleResult>,
-}
-
-#[cfg(windows)]
-pub static WINDOWS_RELAY: std::sync::OnceLock<WindowsRelay> = std::sync::OnceLock::new();
-
-#[cfg(windows)]
-impl IdleClear<'_> {
-    pub async fn run(self, channels: &[u64], actor: &str) -> IdleResult {
-        (WINDOWS_RELAY.get().ok_or(false)?.idle)(self, channels, actor).await
-    }
-}
 
 type BotPort<A, T> = for<'a> fn(&'a RuntimeHttpCache, A) -> PortFuture<'a, T>;
 type OutboundPort = fn(&SharedData, Option<&str>) -> Option<Arc<dyn OutboundDelivery>>;
@@ -94,48 +51,8 @@ pub struct RuntimePorts {
         String,
     ) -> PortFuture<'a, Result<ChannelId, String>>,
     pub close_thread: BotPort<ChannelId, Result<(), String>>,
-    pub catch_up_retry_sweep: CatchUpRetrySweep,
     #[cfg(unix)]
     pub consent_endpoint: fn(u64) -> Option<crate::services::hosted_launch::HostedLaunchEndpoint>,
-}
-
-pub struct RuntimeHttpCache {
-    pub cached_serenity_ctx: tokio::sync::OnceCell<serenity::Context>,
-    pub cached_bot_token: tokio::sync::OnceCell<String>,
-}
-
-impl SharedData {
-    pub fn provider_http(&self, ctx: &serenity::Context) -> Arc<serenity::Http> {
-        self.serenity_http_or_token_fallback()
-            .unwrap_or_else(|| ctx.http.clone())
-    }
-
-    pub fn serenity_http_or_token_fallback(&self) -> Option<Arc<serenity::http::Http>> {
-        self.http.bot()
-    }
-}
-
-impl RuntimeHttpCache {
-    pub fn bot(&self) -> Option<Arc<serenity::http::Http>> {
-        #[cfg(any(test, feature = "test-support"))]
-        if let Some(http) = test_rest::current() {
-            return Some(http);
-        }
-        if let Some(ctx) = self.cached_serenity_ctx.get() {
-            return Some(ctx.http.clone());
-        }
-        if let Some(token) = self.cached_bot_token.get() {
-            return Some(Arc::new(
-                crate::services::discord::outbound::rest::build_serenity_http(token),
-            ));
-        }
-        None
-    }
-
-    pub fn owner_bot(&self) -> Result<Arc<serenity::http::Http>, String> {
-        self.bot()
-            .ok_or_else(|| "channel owner Discord REST credentials unavailable".to_string())
-    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -143,7 +60,7 @@ impl RuntimeHttpCache {
 mod shared_state_rest_hook_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_rest {
-    pub(super) use super::shared_state_rest_hook_tests::current;
+    pub(in crate::services::discord) use super::shared_state_rest_hook_tests::current;
     pub use super::shared_state_rest_hook_tests::{Guard, install, recording_mock};
 }
 

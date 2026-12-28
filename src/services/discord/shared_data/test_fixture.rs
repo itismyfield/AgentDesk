@@ -42,7 +42,6 @@ pub(in crate::services::discord) const RUNTIME_PORTS: RuntimePorts = RuntimePort
     turn_typing: start_launched_turn,
     open_thread: ports::open_thread,
     close_thread: ports::close_thread,
-    catch_up_retry_sweep: |_, _, _, _| unexpected_port("catch_up_retry_sweep"),
     #[cfg(unix)]
     consent_endpoint: super::super::recovery_engine::consent_endpoint::endpoint,
 };

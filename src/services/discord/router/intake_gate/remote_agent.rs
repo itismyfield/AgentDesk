@@ -9,7 +9,7 @@ pub(super) async fn consumes(
     message: &serenity::Message,
     observation: &session_runtime::IntakeChannelObservation,
 ) -> Result<bool, Error> {
-    let channel = message.channel_id;
+    let channel = id_bridge::channel_id(message.channel_id);
     let effective = observation.effective_channel_id();
     let Some(binding) = remote_agents::binding(channel.get()) else {
         return Ok(channel != effective && remote_agents::binding(effective.get()).is_some());
@@ -67,7 +67,7 @@ pub(super) async fn consumes(
         else {
             return Ok(true);
         };
-        if verified.id != channel
+        if id_bridge::channel_id(verified.id) != channel
             || verified.guild_id != guild
             || verified.kind != serenity::ChannelType::Text
             || direct_role_binding(channel, Some(&verified.name)).is_some()

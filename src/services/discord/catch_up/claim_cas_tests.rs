@@ -1,5 +1,6 @@
 use super::absorbed_active_tests::absorb_and_claim;
 use super::*;
+use crate::domain::ids::UserId;
 use crate::services::turn_orchestrator::registry_purge::MailboxPurgeOutcome;
 
 const CLAIMED: Option<EnqueueRefusalReason> = Some(EnqueueRefusalReason::ClaimedSinceObservation);
@@ -115,7 +116,7 @@ async fn no_actor_observation_refuses_across_a_purge() {
             &fx.shared,
             channel_id,
             Arc::new(crate::services::provider::CancelToken::new()),
-            serenity::UserId::new(HUMAN_ID),
+            UserId::new(HUMAN_ID),
             p
         )
         .await

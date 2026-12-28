@@ -2,8 +2,8 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use crate::domain::ids::{ChannelId, MessageId, UserId};
 use futures::FutureExt;
-use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
 use super::super::{
     ChannelMailboxHandle, ChannelMailboxRegistry, Intervention, QueuePersistenceContext,

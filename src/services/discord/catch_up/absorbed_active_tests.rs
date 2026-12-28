@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::ids::UserId;
 
 pub(super) async fn absorb_and_claim(
     shared: &Arc<SharedData>,
@@ -31,7 +32,7 @@ pub(super) async fn absorb_and_claim(
     let token = Arc::new(crate::services::provider::CancelToken::new());
     let turn_nonce = token.turn_nonce().expect("live claim nonce").to_owned();
     let start = discord::queue_io::mailbox_try_start_turn_behind_queue;
-    let owner = serenity::UserId::new(HUMAN_ID);
+    let owner = UserId::new(HUMAN_ID);
     assert!(start(shared, channel_id, token, owner, primary, Some(front)).await);
     turn_nonce
 }

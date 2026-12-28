@@ -521,13 +521,13 @@ mod greeting {
         use crate::db::session_transcripts::{
             RecentContextBoundary, RecentContextBoundaryKind, record_recent_context_boundary,
         };
+        use crate::domain::ids::ChannelId;
         use crate::services::discord::prompt_builder::{
             DispatchProfile, PromptProfiles, build_system_prompt_with_manifest,
             load_channel_recent_context,
         };
         use crate::services::provider::{CancelToken, ProviderKind, session_prompt};
         use dedupe::binding_context;
-        use poise::serenity_prelude::ChannelId;
         use std::io::Write;
         use std::sync::Arc;
 

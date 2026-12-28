@@ -932,7 +932,7 @@ mod worktree_reuse_channel_isolation_tests {
             &provider.build_tmux_session_name("scoped-reconcile-chan"),
         );
         seed_session(&pool, &scoped_key, Some(&channel_id.to_string()), phantom).await;
-        use poise::serenity_prelude::ChannelId;
+        use crate::domain::ids::ChannelId;
         let selector = uuid::Uuid::new_v4().to_string();
         sqlx::query("UPDATE sessions SET claude_session_id = $1 WHERE session_key = $2")
             .bind(&selector)

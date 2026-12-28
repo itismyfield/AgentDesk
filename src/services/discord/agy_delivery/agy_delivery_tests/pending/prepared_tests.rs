@@ -12,6 +12,9 @@ use crate::services::agy_acp::relay::{
 use crate::services::agy_acp::{ProviderTurnRequest, ToolPolicy};
 use crate::services::claude_command::ClaudeBinary;
 use crate::services::discord::runtime_store::channel_prefs::{change_surface, restore_direct_mode};
+use crate::services::discord::{
+    agy_delivery::projection::AgyProjection, make_shared_data_for_tests_with_storage,
+};
 use crate::services::hosted_launch::retire;
 use crate::services::provider_cli::ProviderExecutionContext;
 use crate::services::session_host::registry::{
@@ -1353,10 +1356,7 @@ fn answer_screen(
 
 #[test]
 fn switching_an_agy_screen_to_rex_delivers_input_and_answer_once_pg() {
-    use crate::services::discord::{
-        make_shared_data_for_tests_with_storage, outbound::o_writer_io::agy::AgyProjection,
-        runtime_store::channel_prefs::terminals,
-    };
+    use crate::services::discord::runtime_store::channel_prefs::terminals;
     use crate::services::session_host::{surface_policy::current_mode, terminal_switch::Switch};
     let channel = CHANNEL + 2000;
     let parent = channel - 1;
@@ -1443,9 +1443,6 @@ fn switching_an_agy_screen_to_rex_delivers_input_and_answer_once_pg() {
 
 #[test]
 fn a_screen_waiting_for_trust_delivers_its_first_input_once_pg() {
-    use crate::services::discord::{
-        make_shared_data_for_tests_with_storage, outbound::o_writer_io::agy::AgyProjection,
-    };
     use crate::services::session_host::{terminal_switch::Switch, thread_host::reattach_route};
     let parent = CHANNEL - 1;
     let _thread = force_relation_for_test(CHANNEL, Relation::Child { parent });
@@ -1523,9 +1520,6 @@ fn a_screen_waiting_for_trust_delivers_its_first_input_once_pg() {
 #[test]
 fn a_missing_screen_input_does_not_hide_the_next_confirmed_answer_pg() {
     use crate::services::agy_acp::recorded_steering::{SteeringOffer, active};
-    use crate::services::discord::{
-        make_shared_data_for_tests_with_storage, outbound::o_writer_io::agy::AgyProjection,
-    };
     use std::io::Write;
 
     let parent = CHANNEL - 1;

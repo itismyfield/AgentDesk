@@ -424,7 +424,14 @@ pub(super) async fn handle_sidecar_interaction(
 ) -> Result<(), Error> {
     let user_id = component.user.id;
     let user_name = &component.user.name;
-    if !check_auth(user_id, user_name, &data.shared, &data.token).await {
+    if !check_auth(
+        super::id_bridge::user_id(user_id),
+        user_name,
+        &data.shared,
+        &data.token,
+    )
+    .await
+    {
         return ephemeral_reply(ctx, component, "Not authorized for this bot.").await;
     }
 

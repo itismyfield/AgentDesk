@@ -656,7 +656,12 @@ mod tests {
         let channel_id = ChannelId::new(22);
         let budget = Duration::from_secs(2);
         if limited {
-            let req = Request::new(Route::Channel { channel_id }, LightMethod::Get);
+            let req = Request::new(
+                Route::Channel {
+                    channel_id: crate::services::discord::id_bridge::sdk_channel(channel_id),
+                },
+                LightMethod::Get,
+            );
             let build = || {
                 client
                     .get(format!("{base}/api/v10/channels/22"))

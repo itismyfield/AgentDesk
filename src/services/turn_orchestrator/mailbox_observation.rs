@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
-use super::{ChannelId, ChannelMailboxRegistry, ChannelMailboxSnapshot};
+use super::{ChannelMailboxRegistry, ChannelMailboxSnapshot};
+use crate::domain::ids::ChannelId;
 
 enum_labels!(
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]

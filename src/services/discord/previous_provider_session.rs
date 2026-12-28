@@ -3,7 +3,7 @@ use crate::services::session_host::{current_tmux_owner_marker, with_tmux_source_
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 
 use super::session_canonical_identity::lookup_hosted;
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedObservation};
@@ -648,7 +648,13 @@ pub async fn expire_before_resume(
         }
         session.clear_provider_session();
     }
-    shared.archive_replaced_session(provider, channel, (Some(&turn.id), None), None);
+    crate::services::discord::thread_api::archive_replaced_session(
+        &shared.http,
+        provider,
+        channel,
+        (Some(&turn.id), None),
+        None,
+    );
     *session_id = None;
     *memento_context_loaded = false;
     *reason = EXPIRED;

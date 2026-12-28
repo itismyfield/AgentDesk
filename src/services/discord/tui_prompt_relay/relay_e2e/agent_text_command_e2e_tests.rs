@@ -1,3 +1,4 @@
+use crate::domain::ids::ChannelId;
 use std::sync::atomic::Ordering;
 
 use poise::serenity_prelude as serenity;
@@ -32,7 +33,7 @@ async fn from_announce(harness: &RelayE2eHarness, message: u64, text: &str) {
 
 async fn session_id(harness: &RelayE2eHarness) -> Option<String> {
     let core = harness.shared.core.lock().await;
-    let channel = serenity::ChannelId::new(super::CHANNEL_ID);
+    let channel = ChannelId::new(super::CHANNEL_ID);
     core.sessions.get(&channel)?.session_id.clone()
 }
 

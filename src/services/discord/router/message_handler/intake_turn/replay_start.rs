@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::discord::agy_delivery::SettledInput;
+use crate::services::discord::agy_delivery::recovery_ports::ReplayIo;
 use crate::services::discord::queue_io::QueueReleaseWatch;
 use crate::services::discord::queue_io::kick_after_transition;
 use crate::services::discord::router::intake_dispatch::replay_admission::{
@@ -122,7 +123,7 @@ impl From<SetupError> for HeadlessTurnStartError {
 }
 
 pub(in crate::services::discord::router::message_handler) async fn stop_unowned_setup(
-    http: &Arc<serenity::Http>,
+    replay: &ReplayIo,
     shared: &Arc<SharedData>,
     state: &ExecutionContext,
     cancel: &Arc<CancelToken>,
@@ -135,16 +136,11 @@ pub(in crate::services::discord::router::message_handler) async fn stop_unowned_
             Ok(IntakeExecution::ConsumedProtected)
         }
         SetupError::AlreadySettled(SettledInput::Cleared) => {
-            crate::services::discord::http::send_channel_message(http, channel, CLEARED_INPUT)
-                .await?;
+            (replay.send)(channel, CLEARED_INPUT).await?;
             Ok(IntakeExecution::ConsumedProtected)
         }
         SetupError::TimerWoken => {
-            crate::services::discord::outbound::o_writer_io::agy::recovery::wake_timer(
-                http,
-                shared,
-                channel.get(),
-            );
+            (replay.wake)(shared, channel.get());
             Err(error.to_string().into())
         }
         _ => Err(error.to_string().into()),
@@ -154,7 +150,7 @@ pub(in crate::services::discord::router::message_handler) async fn stop_unowned_
 pub(in crate::services::discord::router::message_handler) async fn settle_owner_setup<
     O: OwnedInput,
 >(
-    http: &Arc<serenity::Http>,
+    replay: &ReplayIo,
     shared: &Arc<SharedData>,
     state: &ExecutionContext,
     cancel: &Arc<CancelToken>,
@@ -174,8 +170,7 @@ pub(in crate::services::discord::router::message_handler) async fn settle_owner_
         }
         SetupError::AlreadySettled(SettledInput::Cleared) => {
             owner.settle(OwnedEnd::Cancelled).await;
-            let send = crate::services::discord::http::send_channel_message;
-            if let Err(error) = send(http, channel, CLEARED_INPUT).await {
+            if let Err(error) = (replay.send)(channel, CLEARED_INPUT).await {
                 tracing::warn!(channel_id = channel.get(), %error, "cleared input notice failed");
             }
             return;
@@ -184,11 +179,7 @@ pub(in crate::services::discord::router::message_handler) async fn settle_owner_
         SetupError::PreviousTurnOpen => owner.settle(OwnedEnd::NextTurn).await,
         SetupError::TimerWoken => {
             owner.settle(OwnedEnd::NextTurn).await;
-            crate::services::discord::outbound::o_writer_io::agy::recovery::wake_timer(
-                http,
-                shared,
-                channel.get(),
-            );
+            (replay.wake)(shared, channel.get());
         }
         SetupError::Failed(why) if why == TRANSITION_BUSY => {
             owner.settle(OwnedEnd::NextTurn).await;

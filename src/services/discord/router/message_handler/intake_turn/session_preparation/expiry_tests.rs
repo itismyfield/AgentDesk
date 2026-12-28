@@ -1,8 +1,8 @@
 #[tokio::test]
 async fn expiry_accepts_only_its_current_uncancelled_token() {
+    use crate::domain::ids::{ChannelId, MessageId, UserId};
     use crate::services::provider::CancelToken;
     use crate::services::turn_orchestrator::ChannelMailboxRegistry;
-    use poise::serenity_prelude::{ChannelId, MessageId, UserId};
     use std::sync::{Arc, atomic::Ordering};
     let mailbox = ChannelMailboxRegistry::default().handle(ChannelId::new(42));
     let current = Arc::new(CancelToken::new());
@@ -92,8 +92,8 @@ fn expired_live_hosted_cannot_close_or_retire_without_terminate_opt_in() {
 #[tokio::test]
 async fn expiry_preparation_expires_only_old_native_sessions() {
     use super::{EXPIRED, ExpiryTarget, expire_before_resume};
+    use crate::domain::ids::ChannelId;
     use crate::services::provider::ProviderKind;
-    use poise::serenity_prelude::ChannelId;
     use std::fs::{self, File};
     use std::time::{Duration, SystemTime};
 
@@ -470,7 +470,7 @@ fn live_expiry_needs_exact_old_source_and_idle_host_evidence() {
                 provider.clone(),
                 vec![cwd.display().to_string()],
                 native.clone(),
-                poise::serenity_prelude::ChannelId::new(channel),
+                crate::domain::ids::ChannelId::new(channel),
                 logical.clone(),
             )
         };
@@ -498,11 +498,7 @@ fn live_expiry_needs_exact_old_source_and_idle_host_evidence() {
             let (row, provider) = (bound(nonce), provider.clone());
             async move {
                 evidence
-                    .bound_idle(
-                        &row,
-                        provider,
-                        poise::serenity_prelude::ChannelId::new(channel),
-                    )
+                    .bound_idle(&row, provider, crate::domain::ids::ChannelId::new(channel))
                     .await
             }
         };
@@ -628,11 +624,11 @@ async fn an_expired_direct_stream_is_not_resumed_in_interactive_mode_pg() -> any
 async fn an_old_agy_conversation_is_handed_over_and_never_resumed_pg() -> anyhow::Result<()> {
     use super::{EXPIRED, ExpiryTarget, Selection, expire_before_resume, for_channel};
     use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+    use crate::domain::ids::ChannelId;
     use crate::services::discord::agy_delivery::recorded_resume_selector;
     use crate::services::discord::{adk_session, make_shared_data_for_tests_with_storage};
     use crate::services::provider::ProviderKind;
     use crate::services::tui_input::human_frame::history::v2::transcript_evidence::MAX_IDLE;
-    use poise::serenity_prelude::ChannelId;
     use std::time::{Duration, SystemTime};
 
     let host = crate::config::pin_runtime_host_for_test();
@@ -780,10 +776,10 @@ async fn an_old_agy_conversation_is_handed_over_and_never_resumed_pg() -> anyhow
 async fn expiry_hands_the_ended_session_to_the_next_first_prompt_pg() -> anyhow::Result<()> {
     use super::{ExpiryTarget, expire_before_resume};
     use crate::db::session_transcripts::{PersistSessionTranscript, persist_turn_db};
+    use crate::domain::ids::ChannelId;
     use crate::services::discord::prompt_builder::{DispatchProfile, load_channel_recent_context};
     use crate::services::discord::{adk_session, make_shared_data_for_tests_with_storage};
     use crate::services::provider::ProviderKind;
-    use poise::serenity_prelude::ChannelId;
     use std::time::{Duration, SystemTime};
 
     let homes = crate::config::pin_runtime_host_for_test();

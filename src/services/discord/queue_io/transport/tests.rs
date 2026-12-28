@@ -416,7 +416,7 @@ async fn rest_queue_routing_uses_fresh_policy_with_empty_or_stale_gateway_cache(
         serde_json::from_value(guild).unwrap();
     populated.update(&mut event);
     assert_eq!(
-        populated.guild(42000_u64).unwrap().channels[&ChannelId::new(42002)].name,
+        populated.guild(42000_u64).unwrap().channels[&serenity::ChannelId::new(42002)].name,
         "stale-codex"
     );
     let (http, count, server) = mock_discord().await;

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 use tokio::sync::Notify;
 
 use crate::services::turn_orchestrator::TokenFinish;

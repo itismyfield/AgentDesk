@@ -15,7 +15,7 @@ use std::sync::atomic::Ordering;
 use crate::db::decisions::EventKind;
 use crate::db::decisions::test_support::{insert_event, row as pg_row};
 use crate::db::test_postgres_db::TestPostgresDb;
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 use serde_json::json;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;

@@ -119,11 +119,11 @@ async fn a_restarted_hosted_channel_drains_its_queue_only_after_the_restart_pass
     assert!(wrong.is_empty(), "{wrong:?}");
 }
 
+use crate::domain::ids::ChannelId;
 use crate::services::session_host::surface_policy::{
     ForcedRelation, Relation, force_relation_for_test,
 };
 use crate::services::tui_o::turn_mode::TestConfirmation;
-use poise::serenity_prelude::ChannelId;
 
 async fn retired_child(id: u64, named: bool) -> (Rig, ForcedRelation, TestConfirmation) {
     let parent = id + 1000;

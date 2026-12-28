@@ -6,23 +6,20 @@ use std::future::Future;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use crate::domain::ids::{ChannelId, MessageId};
 use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude as serenity;
-use serenity::{ChannelId, GetMessages, MessageId};
+use serenity::GetMessages;
 use tokio::time::Instant;
 
-use super::super::SharedData;
-use super::super::health::relay_state::lease::{DeliveryLeaseCell, LeaseToken};
+use super::super::agy_delivery::recovery_ports::O_LEASE_TTL;
 use crate::services::discord::outbound::o_writer_repost_io::{
     RepostHttp, UNSENT_LIMIT, Unsupported, acquire_output, create_message, wire_client,
 };
 use crate::services::tui_o::repost::send::{AttemptGuard, WireOutcome};
 use crate::services::tui_o::writer::deliver::POST_TIMEOUT;
-use crate::services::tui_o::writer::{
-    DeliveryLease, DiscordPort, PostOutcome, SeenMessage, confirm,
-};
+use crate::services::tui_o::writer::{DiscordPort, PostOutcome, SeenMessage, confirm};
 
-const O_LEASE_TTL: Duration = Duration::from_secs(180);
 const _: () = assert!(UNSENT_LIMIT.as_millis() < POST_TIMEOUT.as_millis());
 const _: () = assert!(
     POST_TIMEOUT.as_millis() + confirm::SETTLE_DEADLINE.as_millis() < O_LEASE_TTL.as_millis()
@@ -60,6 +57,17 @@ impl GatewayPort {
             #[cfg(any(test, feature = "test-support"))]
             settlement_look_delays: (confirm::FIRST_LOOK, confirm::LAST_LOOK),
         }
+    }
+
+    pub async fn for_recorded_turn(
+        http: &Arc<serenity::Http>,
+        scope: output::Scope,
+    ) -> Result<Self, String> {
+        let bot = tokio::time::timeout(Duration::from_secs(5), admitted(http.get_current_user()))
+            .await
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())?;
+        Ok(Self::new(http.clone(), bot.id.get()).with_owner_scope(scope))
     }
 
     pub fn with_owner_scope(mut self, scope: output::Scope) -> Self {
@@ -258,8 +266,11 @@ impl DiscordPort for GatewayPort {
                 .allowed_mentions(crate::services::discord::http::relay_allowed_mentions());
             let message = match reply_to {
                 Some(id) => message.reference_message(
-                    serenity::MessageReference::from((ChannelId::new(channel), MessageId::new(id)))
-                        .fail_if_not_exists(false),
+                    serenity::MessageReference::from((
+                        serenity::ChannelId::new(channel),
+                        serenity::MessageId::new(id),
+                    ))
+                    .fail_if_not_exists(false),
                 ),
                 None => message,
             };
@@ -381,9 +392,9 @@ impl DiscordPort for GatewayPort {
         async move {
             let limit = u8::try_from(confirm::HISTORY_PAGE).unwrap_or(u8::MAX);
             let page = GetMessages::new()
-                .after(MessageId::new(after.max(1)))
+                .after(serenity::MessageId::new(after.max(1)))
                 .limit(limit);
-            let messages = admitted(ChannelId::new(channel).messages(&*http, page)).await;
+            let messages = admitted(serenity::ChannelId::new(channel).messages(&*http, page)).await;
             Ok(messages
                 .map_err(|error| error.to_string())?
                 .into_iter()
@@ -402,45 +413,12 @@ impl DiscordPort for GatewayPort {
             let Some(id) = std::num::NonZeroU64::new(id) else {
                 return Ok(None);
             };
-            match admitted(http.get_message(ChannelId::new(channel), id.into())).await {
+            match admitted(http.get_message(serenity::ChannelId::new(channel), id.into())).await {
                 Ok(message) => Ok(Some(seen(message))),
                 Err(error) if http_status(&error) == Some(404) => Ok(None),
                 Err(error) => Err(error.to_string()),
             }
         }
-    }
-}
-
-pub struct ChannelLeases {
-    cell_for: Box<dyn Fn(ChannelId) -> Arc<DeliveryLeaseCell> + Send + Sync>,
-}
-
-impl ChannelLeases {
-    pub fn from_shared(shared: Arc<SharedData>) -> Self {
-        Self {
-            cell_for: Box::new(move |channel| shared.delivery_lease(channel)),
-        }
-    }
-}
-
-pub struct OLeaseHold {
-    cell: Arc<DeliveryLeaseCell>,
-    token: LeaseToken,
-}
-
-impl Drop for OLeaseHold {
-    fn drop(&mut self) {
-        self.cell.release(self.token);
-    }
-}
-
-impl DeliveryLease for ChannelLeases {
-    type Held = OLeaseHold;
-
-    fn try_acquire(&self, channel: u64, _serial: u64) -> Option<OLeaseHold> {
-        let cell = (self.cell_for)(ChannelId::new(channel));
-        let token = cell.acquire(O_LEASE_TTL)?;
-        Some(OLeaseHold { cell, token })
     }
 }
 
@@ -583,6 +561,9 @@ mod tests {
 
     #[test]
     fn one_piece_holds_the_channel_lease_until_its_hold_drops() {
+        use crate::services::discord::agy_delivery::recovery_ports::ChannelLeases;
+        use crate::services::discord::health::relay_state::lease::DeliveryLeaseCell;
+        use crate::services::tui_o::writer::DeliveryLease;
         let cell = Arc::new(DeliveryLeaseCell::default());
         let shared_cell = Arc::clone(&cell);
         let leases = ChannelLeases {
@@ -599,7 +580,7 @@ mod tests {
 mod relay_state_contract_refs {
     #[test]
     fn contract_symbols_exist() {
-        let _ = super::ChannelLeases::from_shared;
+        let _ = crate::services::discord::agy_delivery::recovery_ports::ChannelLeases::from_shared;
         let _ = crate::services::tui_o::cutover::owns_output;
         let _ = crate::services::tui_o::cutover::cleanup_reach;
         let _ = crate::services::tui_o::writer::PostOutcome::Created;
