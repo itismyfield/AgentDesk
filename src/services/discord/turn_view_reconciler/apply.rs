@@ -87,10 +87,10 @@ impl TurnViewReconciler {
             };
             let desired = reaction_set::for_state(state)[0];
             let reactions: &[char] = match state {
-                TurnViewState::Joined => &['➕', '📬', '⏳', '🔄'],
-                TurnViewState::Stopped => &['🛑', '📬', '⏳', '➕', '🔄'],
+                TurnViewState::Joined => &['➕', '📬', '⏳', '🔄', '❓'],
+                TurnViewState::Stopped => &['🛑', '📬', '⏳', '➕', '🔄', '❓'],
                 TurnViewState::Queued => &['⏳', '➕', '🔄', '📬'],
-                _ => &['✅', '📬', '⏳', '➕', '🔄'],
+                _ => &['✅', '📬', '⏳', '➕', '🔄', '❓'],
             };
             for &emoji in reactions {
                 let delivery = self

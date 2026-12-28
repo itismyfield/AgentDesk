@@ -988,7 +988,7 @@ async fn native_effects_db_wait_and_late_ack_isolated_pg() {
     use crate::services::turn_orchestrator::native_settlement::{
         EffectClaim, EffectConfirmation, Refusal, StoreError,
     };
-    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let runtime = crate::config::TestRuntimeRootGuard::with_env_lock();
     let root = runtime.path().canonicalize().unwrap();
     let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;

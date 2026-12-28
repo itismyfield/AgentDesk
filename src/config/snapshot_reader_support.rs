@@ -41,7 +41,7 @@ impl Default for Fixture {
 impl Fixture {
     pub fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
-        let root_env = crate::config::set_agentdesk_root_for_test(root.path());
+        let root_env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
         let path = root.path().join("config/agentdesk.yaml");
         std::env::set_current_dir(root.path()).unwrap();
         unsafe {

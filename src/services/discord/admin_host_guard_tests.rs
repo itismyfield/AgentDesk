@@ -496,7 +496,7 @@ async fn intake_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
     if !api_child(test) {
         return;
     }
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let _clis = stub_provider_clis(&root);
     let (db, pool) = postgres().await;
     let shared = shared_on(&pool).await;
@@ -570,7 +570,7 @@ async fn a_configured_channel_refuses_a_turn_before_any_change_pg() {
     if !api_child(test) {
         return;
     }
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let _clis = stub_provider_clis(&root);
     let (db, pool) = postgres().await;
     let shared = shared_on(&pool).await;
@@ -631,7 +631,7 @@ async fn headless_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
     if !api_child(test) {
         return;
     }
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let _clis = stub_provider_clis(&root);
     let (db, pool) = postgres().await;
     let shared = shared_on(&pool).await;
@@ -854,7 +854,7 @@ async fn a_configured_thread_refuses_bootstrap_pg() {
     if !api_child(test) {
         return;
     }
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let _clis = stub_provider_clis(&root);
     let (db, pool) = postgres().await;
     let shared = shared_on(&pool).await;

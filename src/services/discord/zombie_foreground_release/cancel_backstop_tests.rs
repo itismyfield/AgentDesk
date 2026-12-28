@@ -45,7 +45,7 @@ fn preserved_queue_item(message: u64) -> Intervention {
 
 async fn stale_cancel_probe_preserves_successor(cancelled_successor: bool) {
     let temp = tempfile::tempdir().expect("isolated runtime root");
-    let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
+    let _root = crate::config::set_agentdesk_root_for_test(temp.path());
     let provider = ProviderKind::Claude;
     let channel = ChannelId::new(if cancelled_successor {
         6_016_142
@@ -202,7 +202,7 @@ async fn stale_cancel_probe_preserves_cancelled_successor() {
 #[tokio::test]
 async fn zombie_release_answers_report_the_v2_owner_waiting_depth() {
     let temp = tempfile::tempdir().expect("isolated runtime root");
-    let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
+    let _root = crate::config::set_agentdesk_root_for_test(temp.path());
     let provider = ProviderKind::Claude;
     let shared = discord::make_shared_data_for_tests();
     let seed = discord::test_fixtures::v2_attempted_front;

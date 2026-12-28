@@ -873,7 +873,7 @@ mod profile_filter_tests {
         use crate::services::session_host::registry::use_core_binary_for_test;
         use std::os::unix::fs::PermissionsExt;
 
-        let root = crate::config::TestRuntimeRootGuard::new();
+        let root = crate::config::TestRuntimeRootGuard::with_env_lock();
         let config = crate::config::Config::default();
         let initial = super::core_engine_checks(&config);
         assert_eq!(initial.len(), 2);
@@ -960,7 +960,7 @@ mod profile_filter_tests {
         use crate::services::session_host::registry::use_core_binary_for_test;
         use std::os::unix::fs::PermissionsExt;
 
-        let root = crate::config::TestRuntimeRootGuard::new();
+        let root = crate::config::TestRuntimeRootGuard::with_env_lock();
         let _hc = root.set_value("HC_SOCKET", "/tmp/ambient-core.sock");
         let _rex = root.set_value("REX_SERVER", "unix:///tmp/ambient-rex.sock");
         let _state = root.set_value("XDG_STATE_HOME", "/tmp/engine-state");

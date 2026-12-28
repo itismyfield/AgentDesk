@@ -88,7 +88,6 @@ pub fn begin_clear(provider: &str, token_hash: &str, channel: u64) -> ClearGuard
 }
 
 impl ClearGuard {
-    #[cfg(any(unix, test))]
     pub fn overlapped_startup(&self) -> bool {
         self.0
             .state

@@ -6,7 +6,6 @@ use crate::services::discord::decision_drain;
 use crate::services::turn_host::ExecutionMode;
 
 mod admission;
-#[cfg(unix)]
 use admission::owner_start;
 mod replay_start;
 
@@ -242,7 +241,6 @@ async fn start_reserved_headless_turn_admitted(
             None => {}
         }
     }
-    #[cfg(unix)]
     if owner.is_none()
         && !reservation.inputless()
         && let Some(outcome) = owner_start(

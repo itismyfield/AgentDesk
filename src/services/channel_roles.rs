@@ -486,7 +486,7 @@ agents:
     #[test]
     fn memory_backend_availability_is_observed_again_for_each_resolution() {
         isolated(|| {
-            let runtime = crate::config::TestRuntimeRootGuard::new();
+            let runtime = crate::config::TestRuntimeRootGuard::with_env_lock();
             let path = crate::runtime_layout::memory_backend_path(runtime.path());
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, serde_json::json!({

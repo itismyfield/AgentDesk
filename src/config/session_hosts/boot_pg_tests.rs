@@ -175,7 +175,7 @@ fn boot_entries_install_configured_hosts_pg() {
         });
         return;
     };
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let root = crate::config::runtime_root().unwrap();
     let (entry, rest) = cell.split_once(':').unwrap();
     let (scenario, database) = rest.split_once(':').unwrap();

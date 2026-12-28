@@ -144,7 +144,7 @@ fn check_fresh_child_permit() {
     };
     use crate::services::session_host::surface_policy::force_relation_for_test;
     use crate::services::tui_o::cutover::claude_thread::launch_policy;
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let hosts = force_for_test(Some("test-node"), &[(42, "test-node"), (44, "test-node")]);
     let relation = force_relation_for_test(48, Relation::Child { parent: 42 });
     let writer = force_writer_accepts(Some(true));
@@ -320,7 +320,7 @@ fn child_record_refresh_reads_replacements_and_errors_but_reuses_unchanged_metad
 #[test]
 fn thread_children_retirement_yields_to_any_input_and_survives_only_as_a_readable_mark() {
     let config = config();
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::TestRuntimeRootGuard::with_env_lock();
     store(root.path(), &init(43, Some(42)));
     let boot = || {
         let validated = BootChannels::validate(&config).unwrap();

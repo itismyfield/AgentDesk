@@ -251,7 +251,7 @@ async fn cold_thread_starts_once(retired: bool) {
         self, health::ThreadTurnRuntime, tui_prompt_relay::relay_e2e::discord_mock,
     };
     use poise::serenity_prelude::ChannelId;
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let pg = Pg::new().await;
     let parent = ChannelId::new(8211000901);
     let child = ChannelId::new(8211000902);

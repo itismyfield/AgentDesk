@@ -41,7 +41,7 @@ fn s1_unbound_registration_reads_preserve_precedence_and_permissions() {
 
 #[test]
 fn unbound_registrations_read_only_the_resolved_config_file() {
-    let _root = TestRuntimeRootGuard::new();
+    let _root = TestRuntimeRootGuard::with_env_lock();
     let root = crate::config::runtime_root().unwrap();
     let canonical = crate::runtime_layout::config_file_path(&root);
     let legacy = root.join("agentdesk.yaml");

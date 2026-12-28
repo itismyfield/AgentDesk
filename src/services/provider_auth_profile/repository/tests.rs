@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn repository_preserves_org_extensions_and_rejects_unknown_profiles_without_writing() {
-    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let runtime = crate::config::TestRuntimeRootGuard::with_env_lock();
     let directory = tempfile::tempdir().unwrap();
     let home_guard = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
         "HOME",

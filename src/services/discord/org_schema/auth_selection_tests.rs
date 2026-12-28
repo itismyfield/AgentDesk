@@ -12,7 +12,7 @@ use std::collections::HashMap;
 
 #[test]
 fn normalized_selection_inputs_preserve_launch_and_fallback_results() {
-    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let runtime = crate::config::TestRuntimeRootGuard::with_env_lock();
     let home = tempfile::tempdir().unwrap();
     let home_path = std::fs::canonicalize(home.path()).unwrap();
     let home_guard =

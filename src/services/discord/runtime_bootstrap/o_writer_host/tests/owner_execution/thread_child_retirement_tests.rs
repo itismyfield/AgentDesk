@@ -321,7 +321,7 @@ async fn thread_without_a_session_row_is_not_rewatched_until_its_first_input_pg(
     }
     use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
     use crate::services::dispatched_sessions::hosted_cleanup::thread_gc::gc_stale_thread_sessions_pg;
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (parent, child) = (73_369_671, 733_696_720_000_001_u64);
@@ -465,7 +465,7 @@ async fn routine_gc_reply() {
     use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
     use crate::services::dispatched_sessions::hosted_cleanup::thread_gc::gc_stale_thread_sessions_pg;
     const SID: &str = "84840000-0000-4000-8000-000000000001";
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let (parent, child) = (73_369_661, 733_696_620_000_001_u64);
     let fixture = Fixture::new(&parent.to_string()).await;
     let pool = fixture.pool.clone();
@@ -692,7 +692,7 @@ async fn unbind_finishes_after_gc_retired_the_ended_childs_writer_pg() {
     use crate::services::discord::{external_adopt::binding, mailbox_snapshot, queue_dispatch};
     use crate::services::dispatched_sessions::hosted_cleanup::thread_gc::gc_stale_thread_sessions_pg;
     use crate::test_support::wait::poll_within;
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let _hosts = crate::config::session_hosts::force_for_test(Some("mac-a"), &[]);
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -1069,7 +1069,7 @@ async fn restart_attached_threads() {
     };
     use crate::services::session_host::{adopted, terminal_switch::restore_choices};
     use crate::services::tui_o::store::InitSource;
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let _binding =
         crate::services::discord::turn_presence::activity::tests::BindingRoot::enter(root.path());
     let log = tempfile::NamedTempFile::new().unwrap();

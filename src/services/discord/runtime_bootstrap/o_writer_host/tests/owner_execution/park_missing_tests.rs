@@ -122,7 +122,7 @@ async fn accepts(channel: u64) {
 }
 
 async fn scenario(cleanup_first: bool) {
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let _binding =
         crate::services::discord::turn_presence::activity::tests::BindingRoot::enter(root.path());
     let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
@@ -289,7 +289,7 @@ async fn restarted_rowless_claude_thread_without_its_transcript_takes_input_pg()
     use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
     use crate::services::discord::turn_presence::activity::tests::{BindingRoot, settled_reason};
     use crate::services::discord::turn_presence::activity::unbound::live::marker_path;
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let _binding = BindingRoot::enter(root.path());
     let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
     let _pane = crate::config::TestEnvVarGuard::remove_after_shared_test_env_lock("TMUX");
