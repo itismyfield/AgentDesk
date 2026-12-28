@@ -10,7 +10,8 @@ use crate::db::session_transcripts::{
     PreviousProviderSession, RecentContextBoundary, RecentContextBoundaryKind,
     record_recent_context_boundary,
 };
-use crate::services::provider::{CancelToken, ProviderKind};
+use crate::domain::provider::ProviderKind;
+use crate::services::provider::CancelToken;
 
 #[cfg(unix)]
 pub mod clear_end_record;

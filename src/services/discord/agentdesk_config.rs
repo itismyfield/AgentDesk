@@ -7,9 +7,9 @@ use super::DispatchProfile;
 use super::settings::PeerAgentInfo;
 use crate::config::config_path::load_agent_setup_config;
 use crate::config::{AgentChannelConfig, AgentChannels, AgentDef, Config};
+use crate::domain::provider::ProviderKind;
 use crate::services::agent_identity::{identity_from_parts, identity_label};
 use crate::services::channel_roles::config_projection::find_channel_binding;
-use crate::services::provider::ProviderKind;
 use crate::utils::format::expand_tilde_string as expand_tilde;
 
 #[derive(Clone, Debug)]
@@ -367,7 +367,7 @@ pub(super) fn resolve_discord_bot_configs(config: &Config) -> Vec<ResolvedDiscor
                 provider: bot
                     .provider
                     .as_deref()
-                    .and_then(crate::services::provider::ProviderKind::from_str),
+                    .and_then(crate::domain::provider::ProviderKind::from_str),
                 agent: bot.agent.clone(),
                 auth: bot.auth.clone(),
                 owner_id,

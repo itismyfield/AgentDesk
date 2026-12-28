@@ -1,6 +1,6 @@
 use crate::domain::ids::ChannelId;
+use crate::domain::provider::ProviderKind;
 use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
-use crate::services::provider::ProviderKind;
 
 #[tokio::test]
 async fn queue_truth_lost_actor_is_not_a_measured_empty_queue() {
@@ -147,7 +147,7 @@ pub(crate) mod policy_observability {
             crate::services::observability::init_observability(None);
 
             let target = TurnLifecycleTarget {
-                provider: Some(crate::services::provider::ProviderKind::Codex),
+                provider: Some(crate::domain::provider::ProviderKind::Codex),
                 channel_id: None,
                 tmux_name: format!(
                     "AgentDesk-missing-noop-cancel-observability-{}",

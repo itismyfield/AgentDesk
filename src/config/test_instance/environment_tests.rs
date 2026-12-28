@@ -249,7 +249,7 @@ fn claude_login_contract_and_operating_golden() {
                 )
                 .is_err()
             );
-            use crate::services::provider::ProviderKind;
+            use crate::domain::provider::ProviderKind;
             let overlay = crate::services::provider_auth_profile::resolve(
                 ProviderKind::Claude,
                 Some("test-claude"),
@@ -1326,8 +1326,8 @@ fn claude_login_username_comes_from_effective_user_only() {
 }
 
 fn check_combined_codex_slot(name: &str) {
+    use crate::domain::provider::ProviderKind;
     use crate::services::platform::binary_resolver::resolve_provider_binary;
-    use crate::services::provider::ProviderKind;
     use crate::services::provider_auth_profile::ProviderAuthOverlay;
 
     const CHILD: &str = "ADK_TEST_COMBINED_SLOT_CHILD";

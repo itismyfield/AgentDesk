@@ -191,10 +191,10 @@ fn pending_create_and_rename_failures_refuse_yield_and_settlement_retries_origin
 }
 
 use super::super::gateway_lease::{SelfFenceReason, self_fence_gateway};
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
 use crate::services::discord::catch_up::classification_order_tests::injected_catch_up_tests as sweep;
 use crate::services::discord::catch_up::tenure_gate::{self, system_sample};
-use crate::services::provider::ProviderKind;
 use crate::services::tui_o::ownership::release_gateway;
 use poise::serenity_prelude as serenity;
 use serde_json::json;

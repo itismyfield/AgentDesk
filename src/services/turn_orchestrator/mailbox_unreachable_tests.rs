@@ -6,7 +6,7 @@ use super::test_support::closed_handle;
 use super::test_support::{admit_v2_fixture, make_intervention};
 use super::{ChannelMailboxHandle, MailboxUnreachable, RecoveryDoneSignal, spawn_channel_mailbox};
 use crate::domain::ids::ChannelId;
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 
 async fn assert_turn_queries_unreachable(handle: &ChannelMailboxHandle) {
     assert_eq!(handle.has_active_turn().await, Err(MailboxUnreachable));

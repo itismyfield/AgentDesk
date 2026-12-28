@@ -1,5 +1,5 @@
 use crate::domain::ids::ChannelId;
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use crate::services::turn_orchestrator::pending_queue_persistence::{
     PendingQueueItem, pending_queue_file_path,
 };

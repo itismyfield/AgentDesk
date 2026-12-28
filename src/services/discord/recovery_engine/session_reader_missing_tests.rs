@@ -1,6 +1,6 @@
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookupKey, load_hosted_execution_pg};
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 
 fn check(missing: bool, provider: ProviderKind) {
     let runtime = tokio::runtime::Builder::new_multi_thread()

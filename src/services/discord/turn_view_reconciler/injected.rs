@@ -131,7 +131,7 @@ impl TurnViewReconciler {
     pub async fn note_confirmed_injection(
         &self,
         shared: &SharedData,
-        provider: &crate::services::provider::ProviderKind,
+        provider: &crate::domain::provider::ProviderKind,
         target: TurnViewTarget,
         identity: TurnViewIdentity,
     ) {

@@ -17,7 +17,7 @@ fn agent_channel_for_provider<'a>(
         .channels
         .get(provider)
         .or_else(|| {
-            crate::services::provider::supported_provider_ids()
+            crate::services::provider::registry::supported_provider_ids()
                 .into_iter()
                 .find_map(|id| agent.channels.get(id))
         })

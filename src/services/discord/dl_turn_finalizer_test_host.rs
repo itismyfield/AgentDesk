@@ -5,6 +5,7 @@ mod decision_drain_tests;
 mod idle_queue_backlog_tests {
     use crate::domain::ids::ChannelId;
     use crate::domain::ids::{MessageId, UserId};
+    use crate::domain::provider::ProviderKind;
     use crate::services::discord::make_shared_data_for_tests;
     use crate::services::discord::queue_io::schedule_deferred_idle_queue_kickoff_immediate;
     use crate::services::discord::queue_io::{
@@ -15,7 +16,6 @@ mod idle_queue_backlog_tests {
     };
     use crate::services::discord::{mailbox_finish_turn, mailbox_try_start_turn};
     use crate::services::provider::CancelToken;
-    use crate::services::provider::ProviderKind;
     use crate::services::turn_orchestrator::{PendingQueueItem, v2_queue};
     use std::sync::Arc;
     use std::time::Duration;

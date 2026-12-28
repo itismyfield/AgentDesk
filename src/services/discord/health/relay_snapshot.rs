@@ -6,7 +6,7 @@ use crate::services::discord::relay_health::{
 use crate::services::discord::turn_presence::activity::observed_alive;
 use crate::services::turn_orchestrator::ChannelMailboxSnapshot;
 #[cfg(unix)]
-use crate::services::{provider::ProviderKind, session_host::surface_policy::uses_relay};
+use crate::{domain::provider::ProviderKind, services::session_host::surface_policy::uses_relay};
 
 pub fn build_relay_health_snapshot(
     provider: &str,

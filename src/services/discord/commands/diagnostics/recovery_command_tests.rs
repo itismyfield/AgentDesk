@@ -1,7 +1,7 @@
 use super::*;
 use crate::domain::ids::ChannelId;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::DiscordSession;
-use crate::services::provider::ProviderKind;
 
 #[tokio::test]
 async fn status_shows_complete_session_cwd_and_missing_transcript() {

@@ -82,7 +82,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn writer_readiness_reports_terminal_choice_over_boot_host() {
-        use crate::services::provider::ProviderKind;
+        use crate::domain::provider::ProviderKind;
         use crate::services::session_host::registry::session_core_rig_tests::{
             FakeCore, boot_config,
         };

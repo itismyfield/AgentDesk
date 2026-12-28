@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 use crate::domain::ids::{ChannelId, MessageId, UserId};
 use futures::FutureExt;
 
+use crate::domain::provider::ProviderKind;
 use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::health::recovery::{
@@ -12,7 +13,7 @@ use crate::services::discord::health::recovery::{
     stop_result::FINISH_UNOBSERVED_PATH, stop_runtime_turn_preserving_watcher,
 };
 use crate::services::discord::{self as discord, SharedData};
-use crate::services::provider::{CancelToken, ProviderKind};
+use crate::services::provider::CancelToken;
 use crate::services::turn_lifecycle::TurnLifecycleTarget;
 use crate::services::turn_orchestrator::ChannelMailboxRegistry;
 

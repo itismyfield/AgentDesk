@@ -27,6 +27,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLookup, HostedOwner, HostedRecord, HostedState, resume_plan,
 };
 use crate::domain::host_observation::EffortResume;
+use crate::domain::provider::ProviderKind;
 use crate::services::agent_protocol::{RuntimeHandoff, RuntimeHandoffKind, StreamMessage};
 use crate::services::claude::hosted_turn::first_input::before_payload;
 use crate::services::claude::hosted_turn::{
@@ -49,7 +50,7 @@ use crate::services::provider::cancel_token_claude_interrupt::{
     HostedTurnStart, hosted_stop_settlement_available,
 };
 use crate::services::provider::{
-    CancelToken, ProviderKind, ReadOutputResult, cancel_requested, is_readonly_tool_policy,
+    CancelToken, ReadOutputResult, cancel_requested, is_readonly_tool_policy,
 };
 use crate::services::session_transition::UnplacedLease;
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;

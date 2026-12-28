@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::services::provider::{ProviderKind, parse_provider_and_channel_from_tmux_name};
+use crate::domain::provider::ProviderKind;
+use crate::domain::session_identity::naming::parse_provider_and_channel_from_tmux_name;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ReceiptRuntime {

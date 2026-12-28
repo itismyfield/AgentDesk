@@ -12,7 +12,7 @@ pub(crate) fn original(id: u64, text: &str) -> PendingQueueItem {
 
 pub(crate) fn fixture_path(channel: u64) -> std::path::PathBuf {
     crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path(
-        &crate::services::provider::ProviderKind::Claude,
+        &crate::domain::provider::ProviderKind::Claude,
         "s3b",
         ChannelId::new(channel),
     )

@@ -7,10 +7,10 @@ use crate::domain::ids::{ChannelId, MessageId};
 use super::RelayE2eHarness;
 use super::discord_mock::{CHANNEL_ID, USER_ID};
 use crate::db::test_postgres_db::TestPostgresDb;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::router::busy_inject_support as hook;
 use crate::services::discord::runtime_store::dispatched;
 use crate::services::provider::CancelToken;
-use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::ActiveTurnKind;
 
 fn fresh_id() -> u64 {

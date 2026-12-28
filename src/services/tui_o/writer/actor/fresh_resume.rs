@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::provider::ProviderRuntimeExt;
+use crate::services::provider::runtime::ProviderRuntimeExt;
 pub(super) fn configured_writer_deriver<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
     writer: &mut ChannelWriter<P, L, A>,
     provider: ShadowProvider,
@@ -25,7 +25,7 @@ pub(in crate::services::tui_o::writer) fn configured_deriver(
         turn_marks: ledger.summary_turn_marks(),
         disposed: ledger.disposed_unit_hashes(),
         context_window: (provider == ShadowProvider::Claude)
-            .then(|| crate::services::provider::ProviderKind::Claude.resolve_context_window(None)),
+            .then(|| crate::domain::provider::ProviderKind::Claude.resolve_context_window(None)),
     };
     UnitDeriver::new(channel, provider)
         .with_input_notices(super::super::input_notices::Projection::for_provider(

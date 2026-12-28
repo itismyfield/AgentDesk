@@ -1,9 +1,9 @@
 use super::super::prompt_builder::system_prompt_audit;
 use super::super::{Context, Error, check_auth};
 use crate::db::provider_session_prompts;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::id_bridge;
 use crate::services::discord::text_reply;
-use crate::services::provider::ProviderKind;
 
 pub mod reconstruct;
 

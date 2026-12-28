@@ -278,10 +278,10 @@ pub fn or_idle(
 mod tests {
     use super::*;
     use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+    use crate::domain::provider::ProviderKind;
     use crate::services::claude::hosted_turn::composer::when_idle;
     use crate::services::claude_tui::host_input::HostedPane;
     use crate::services::claude_tui::host_input::InputRun;
-    use crate::services::provider::ProviderKind;
     use crate::services::session_host::session_temp_path;
     use crate::services::session_host::{
         HostKind,

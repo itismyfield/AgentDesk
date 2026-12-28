@@ -2,12 +2,12 @@ use std::sync::Arc;
 
 use crate::domain::ids::{ChannelId, MessageId, UserId};
 
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::queue_io::{
     mailbox_cancel_all_waiting, mailbox_cancel_queued_primary_message,
 };
 use crate::services::discord::{SharedData, queue_persistence_context};
-use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::QueuedCancelTarget;
 
 mod waiting_input_cancel {

@@ -1,8 +1,9 @@
 use crate::domain::ids::ChannelId;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
 use crate::services::discord::turn_finalizer::TurnKey;
 use crate::services::discord::turn_finalizer::test_support::native_turn::*;
-use crate::services::provider::{CancelToken, ProviderKind};
+use crate::services::provider::CancelToken;
 use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
 use std::sync::Arc;
 

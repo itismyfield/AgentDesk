@@ -10,7 +10,9 @@ pub(super) fn tail_with_clock<L: Into<HostLiveness>>(
 ) -> Result<ReadOutputResult, String> {
     let (token, logical) = cancel_token
         .and_then(|token| {
-            let logical = crate::services::provider::hosted_provider_terminal_only(Some(&token))?;
+            let logical = crate::services::provider::output_reader::hosted_provider_terminal_only(
+                Some(&token),
+            )?;
             Some((token, logical))
         })
         .ok_or("Codex rollout tail refused: the turn holds no stop state")?;

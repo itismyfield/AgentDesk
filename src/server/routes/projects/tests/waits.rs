@@ -497,13 +497,14 @@ async fn an_open_limit_follows_the_current_owner_and_channel_pg() {
 #[tokio::test]
 async fn project_limit_waits_for_its_own_turn_pg() {
     use crate::domain::ids::{ChannelId, MessageId, UserId};
+    use crate::domain::provider::ProviderKind;
     use crate::services::discord::queue_io::input_owner::{
         admission::{Admission as OwnerAdmission, admit_with_context},
         drive::grant_stalled_for_tests,
         start::original,
     };
     use crate::services::discord::runtime_store::allocate_and_publish_process_generation_for_tests;
-    use crate::services::provider::{CancelToken, ProviderKind};
+    use crate::services::provider::CancelToken;
     use crate::services::routines::discord_port::RoutineTurnStartRequest;
     use crate::services::turn_orchestrator::{ChannelMailboxRegistry, QueuePersistenceContext};
 
@@ -2215,7 +2216,7 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
     let mailbox = shared.mailbox(channel);
     let persistence = adk_discord::services::discord::queue_dispatch::persistence_context(
         &shared,
-        &crate::services::provider::ProviderKind::Claude,
+        &crate::domain::provider::ProviderKind::Claude,
         channel,
     );
     let enqueue = async |id| {
@@ -2341,13 +2342,13 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
 
 #[tokio::test]
 async fn workspace_ops_alerts_wait_for_the_parent_and_survive_restart_pg() {
+    use crate::domain::provider::ProviderKind;
     use crate::server::maintenance::check_ops_alerts;
     use crate::services::cluster::node_registry::ClusterRuntime;
     use crate::services::discord::health::{
         HealthRegistry, end_turn, hold_busy_channel, register_inject_runtime_for_provider,
     };
     use crate::services::discord::queue_io::retained_notice::provider_exit;
-    use crate::services::provider::ProviderKind;
     use tokio::time;
 
     for id in [4343, 4344, 4345] {
@@ -2542,11 +2543,8 @@ async fn workspace_ops_alerts_retry_rejections_without_repeating_notices_pg() {
 
     let mailboxes = ChannelMailboxRegistry::default();
     let handle = mailboxes.handle(channel);
-    let storage = QueuePersistenceContext::new(
-        &crate::services::provider::ProviderKind::Claude,
-        "ops",
-        None,
-    );
+    let storage =
+        QueuePersistenceContext::new(&crate::domain::provider::ProviderKind::Claude, "ops", None);
     handle.v2_ensure_channel(&storage, channel).await.unwrap();
     let source = crate::services::routines::discord_port::RoutineTurnStartRequest::SOURCE;
     let (id, ticket) = input_owner::origin::InputOrigin::stable_identity(

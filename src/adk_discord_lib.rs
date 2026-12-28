@@ -420,7 +420,6 @@ pub mod services {
         use crate::services::agent_protocol::DEFAULT_ALLOWED_TOOLS;
         use crate::services::discord::health::state::EngineRuntime;
         pub use crate::services::discord::health::state::session::CoreState;
-        use crate::services::provider::{CancelToken, ProviderKind};
         use crate::services::turn_orchestrator::ChannelMailboxHandle;
         pub use crate::services::turn_orchestrator::ChannelMailboxRegistry;
         use crate::services::turn_orchestrator::HasPendingSoftQueueResult;
@@ -430,6 +429,7 @@ pub mod services {
             ChannelMailboxSnapshot, QueueExitEvent, QueueExitKind,
         };
         pub use crate::ui::ai_screen::{HistoryItem, HistoryType};
+        use crate::{domain::provider::ProviderKind, services::provider::CancelToken};
         pub use bot_runtime::Data;
         pub use bot_runtime::advance_last_message_checkpoint;
         #[cfg(any(test, feature = "test-support"))]

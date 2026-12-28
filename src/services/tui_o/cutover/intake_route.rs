@@ -154,7 +154,7 @@ pub fn worker_required(provider: &str) -> bool {
 }
 
 pub(crate) fn agy_home_instance(provider: &str, channel: &str, leader: &str) -> Option<String> {
-    if provider != crate::services::provider::ProviderKind::Antigravity.as_str() {
+    if provider != crate::domain::provider::ProviderKind::Antigravity.as_str() {
         return None;
     }
     super::with_boot_channels(|boot| {
@@ -194,7 +194,7 @@ pub(super) fn remote_in(
     provider: &str,
     channel: u64,
 ) -> Option<RemoteWriter> {
-    let agy = provider == crate::services::provider::ProviderKind::Antigravity.as_str()
+    let agy = provider == crate::domain::provider::ProviderKind::Antigravity.as_str()
         && snapshot.agy_acp_enabled()
         && snapshot.kind(channel).is_none();
     if !agy && snapshot.kind(channel)? != provider_kind(provider)? {
@@ -419,7 +419,7 @@ fn judge_with(
             "O channel {channel} is {kind:?}, not provider {provider}"
         ));
     }
-    let kind = crate::services::provider::ProviderKind::from_str_or_unsupported(provider);
+    let kind = crate::domain::provider::ProviderKind::from_str_or_unsupported(provider);
     match super::mode(&kind, channel) {
         Ok(super::Mode::Tui) => accept(),
         Ok(super::Mode::Stream) if relay_admits(provider, channel) => IntakeRoute::Gateway,
