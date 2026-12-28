@@ -1048,7 +1048,8 @@ async fn independent_items_progress_but_only_a_landed_predecessor_releases_one_t
     assert!(world.quiet());
     world.lift("land-a.hold");
     let b = world.turn().await;
-    assert_eq!(world.write(&b).await["item"]["id"], "b");
+    let written = world.write(&b).await;
+    assert_eq!(written["item"]["id"], "b");
     world.status("graph", "b", "done").await;
     let proof = world.runs(&a).await;
     let landed = proof.iter().find(|r| r["stage_id"] == "land").unwrap();
@@ -1060,15 +1061,16 @@ async fn independent_items_progress_but_only_a_landed_predecessor_releases_one_t
     let probe = world.turn().await;
     assert_eq!(world.write(&probe).await["item"]["id"], "witness");
     world.status("graph", "witness", "done").await;
-    assert_eq!(
-        world
-            .runs(&waiting)
-            .await
-            .iter()
-            .filter(|r| r["stage_id"] == "make")
-            .count(),
-        1
-    );
+    let runs = world.runs(&waiting).await;
+    let make = runs.iter().filter(|r| r["stage_id"] == "make");
+    let (questions, work): (Vec<_>, Vec<_>) =
+        make.partition(|r| r["kind"] == "ask" && r["executor"]["type"] == "decision");
+    assert!(questions.len() <= 1);
+    assert!(questions.iter().all(|r| r["outcome"] == "superseded"));
+    assert_eq!(work.len(), 1);
+    assert_eq!(work[0]["kind"], "work");
+    assert_eq!(work[0]["executor"]["type"], "agent");
+    assert_eq!(work[0]["id"], written["run_id"]);
     assert!(world.quiet());
     world.close(server).await;
 }
