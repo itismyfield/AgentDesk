@@ -1570,7 +1570,13 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             (right, left)
         };
         assert_eq!(refused.status(), StatusCode::GONE);
-        assert_eq!(json_body(accepted).await["resume_status"], expected);
+        assert_eq!(accepted.status(), StatusCode::OK);
+        let result = json_body(accepted).await;
+        assert_eq!(
+            result["resume_status"], expected,
+            "{}",
+            result["resume_error"]
+        );
     }
 
     async fn issue(app: &Router) -> String {

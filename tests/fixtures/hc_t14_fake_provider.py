@@ -98,7 +98,8 @@ if PROVIDER == "antigravity":
         bucket = {"id": "gemini-5h", "remaining_fraction": 1}
         print(json.dumps({"command": {"data": {"groups": [{"buckets": [bucket]}]}}}))
         raise SystemExit(0)
-    assert sys.argv[1] == "acp"
+    assert pathlib.Path.cwd() == ROOT / "work"
+    assert sys.argv[1] == "acp", f"unexpected agy argument before acp: {sys.argv[1]}"
     executable = pathlib.Path(sys.argv[0]).resolve()
     assert executable == ROOT / "bin/agy"
     import sqlite3
