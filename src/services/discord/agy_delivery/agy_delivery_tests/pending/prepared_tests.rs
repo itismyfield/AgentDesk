@@ -1241,7 +1241,7 @@ fn only_a_channel_that_chose_the_screen_leaves_its_old_agy_conversation_pg() {
         let _home =
             crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &rig.root);
         let conversation = Uuid::new_v4().to_string();
-        let logs = register_agy(rig, &conversation).await;
+        let logs = register_agy(rig, &conversation, false).await;
         let _child = force_relation_for_test(rig.channel, Relation::Child { parent: CHANNEL });
         begin_move(CHANNEL, HostKind::HerdrCore, None, Some(Mode::Stream));
         let selected = rig.selector().await;
@@ -1261,7 +1261,7 @@ fn only_a_channel_that_chose_the_screen_leaves_its_old_agy_conversation_pg() {
     });
 }
 
-async fn register_agy(rig: &mut Rig, conversation: &str) -> PathBuf {
+async fn register_agy(rig: &mut Rig, conversation: &str, live: bool) -> PathBuf {
     use crate::db::dispatched_sessions::hosted_execution::external;
     use crate::domain::host_observation::{EffortResume, OriginalSession, ProcessStamp};
     let logs = rig
@@ -1297,11 +1297,18 @@ async fn register_agy(rig: &mut Rig, conversation: &str) -> PathBuf {
     .await
     .unwrap();
     tx.commit().await.unwrap();
+    let pid = std::process::id();
+    let start = if live {
+        use crate::utils::process_image::provenance::{StartIdentity, process_start_for_test};
+        match process_start_for_test(pid).unwrap().identity {
+            StartIdentity::LinuxTicks(n) => format!("linux-ticks:{n}"),
+            StartIdentity::Darwin { seconds, micros } => format!("darwin:{seconds}.{micros:06}"),
+        }
+    } else {
+        "previous".into()
+    };
     let original = OriginalSession {
-        process: ProcessStamp {
-            pid: std::process::id(),
-            start: "previous".into(),
-        },
+        process: ProcessStamp { pid, start },
         path,
         cwd: rig.root.clone(),
         home: Some(rig.root.join(".gemini")),
@@ -1327,7 +1334,7 @@ fn unbinding_an_official_agy_relay_frees_the_conversation_for_another_thread_pg(
             crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &rig.root);
         let conversation = Uuid::new_v4().to_string();
         begin_move(CHANNEL, HostKind::HerdrCore, None, Some(Mode::Stream));
-        register_agy(rig, &conversation).await;
+        register_agy(rig, &conversation, false).await;
         let _child = force_relation_for_test(rig.channel, Relation::Child { parent: CHANNEL });
         let placement = rig.prepare(&rig.request("thread")).await.unwrap();
         assert_eq!(placement.selector.as_ref(), Some(&conversation));
@@ -1363,10 +1370,317 @@ fn unbinding_an_official_agy_relay_frees_the_conversation_for_another_thread_pg(
         );
         let sealed = relay.sealed();
         end_switch(CHANNEL, false);
-        register_agy(rig, &conversation).await;
+        register_agy(rig, &conversation, false).await;
         let free = external_probe::available(rig.channel, rig.dialect.id()).await;
         end_switch(rig.channel, false);
         assert_eq!((sealed, free), (true, true));
+    });
+}
+
+#[test]
+fn agy_typed_screen_resumes_an_input_with_a_split_reply_once_pg() {
+    typed_screen(TypedCase::Restart);
+}
+
+#[test]
+fn agy_typed_screen_excludes_the_discord_exchange_pg() {
+    typed_screen(TypedCase::Discord);
+}
+
+#[test]
+fn agy_typed_screen_allows_the_next_prompt_after_exit_pg() {
+    typed_screen(TypedCase::Exit);
+}
+
+#[test]
+fn agy_typed_screen_delivers_the_reply_before_external_unbind_pg() {
+    typed_screen(TypedCase::Unbind);
+}
+
+#[test]
+fn agy_typed_screen_accepts_the_next_input_after_a_background_cancel_pg() {
+    typed_screen(TypedCase::Canceled);
+}
+
+#[test]
+fn agy_typed_screen_recovers_an_unread_input_when_launch_precedes_restore_pg() {
+    typed_screen(TypedCase::Offline);
+}
+
+#[test]
+fn agy_typed_screen_posts_the_late_command_reply_as_a_new_turn_pg() {
+    typed_screen(TypedCase::Followup);
+}
+
+#[tokio::test]
+async fn agy_typed_screen_settles_with_or_without_a_task_result() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("transcript_full.jsonl");
+    let a = screen_rows("A65");
+    let b = screen_rows("QZH8");
+    let mut final_step: serde_json::Value = serde_json::from_str(b[3]).unwrap();
+    final_step["step_index"] = serde_json::json!(67);
+    let reply = format!("{final_step}\n");
+    let next = serde_json::json!({"step_index":68, "type":"USER_INPUT", "status":"DONE", "content":"<USER_REQUEST>\nnext\n</USER_REQUEST>"});
+    let source = (
+        std::num::NonZeroU64::new(CHANNEL).unwrap(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    for (name, notice, answer, timeout, gone) in [
+        ("exit code", b[6], true, false, false),
+        ("canceled", a[4], true, false, false),
+        ("restart notice", a[5], true, false, false),
+        ("still running", "", true, false, false),
+        ("Esc", a[4], false, true, false),
+        ("no result", "", false, true, false),
+        ("no answer", "", false, true, false),
+        ("window exit", "", false, false, true),
+        ("release timeout", "", true, true, false),
+    ] {
+        let rows = if name == "exit code" { &b } else { &a };
+        let output = if answer { reply.as_str() } else { "" };
+        let prefix = if name == "no answer" {
+            &rows[..1]
+        } else {
+            &rows[..3]
+        };
+        let log = [prefix.concat(), notice.into(), output.into()].concat();
+        std::fs::write(&path, &log).unwrap();
+        let read = async |signals| {
+            Screen::typed((path.clone(), 0), source, &Default::default(), signals)
+                .await
+                .unwrap()
+                .2
+        };
+        let busy = read((false, false, false)).await;
+        assert!(busy[0].terminal.is_none(), "{name}");
+        let done = read((!gone, timeout, gone)).await;
+        assert!(done[0].terminal.is_some(), "{name}");
+        assert_eq!(
+            done[0].output.body.contains("실행 중입니다."),
+            answer,
+            "{name}"
+        );
+        std::fs::write(&path, format!("{log}{next}\n")).unwrap();
+        let continued = read((false, false, false)).await;
+        assert!(
+            continued[0].terminal.is_some() && continued[1].output.body.contains("next"),
+            "{name}"
+        );
+    }
+}
+
+enum TypedCase {
+    Followup,
+    Offline,
+    Canceled,
+    Unbind,
+    Restart,
+    Discord,
+    Exit,
+}
+
+fn typed_screen(case: TypedCase) {
+    use crate::services::discord::shared_state::ChannelOwners;
+    use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
+    use std::io::Write;
+
+    let parent = CHANNEL - 1;
+    let _thread = force_relation_for_test(CHANNEL, Relation::Child { parent });
+    begin_move(parent, HostKind::HerdrCore, None, Some(Mode::Tui));
+    end_switch(parent, true);
+    settled_turn(Dialect::Agy, "one", async |rig: &mut Rig, log: Log| {
+        let _home =
+            crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &rig.root);
+        let path = if matches!(case, TypedCase::Unbind) {
+            rig.end(&log).await;
+            let logs = register_agy(rig, &Uuid::new_v4().to_string(), true).await;
+            let path = logs.join("transcript_full.jsonl");
+            std::fs::write(&path, "").unwrap();
+            path
+        } else {
+            let request = rig.request("<USER_REQUEST>\nfrom discord\n</USER_REQUEST>");
+            let screen = prepared_screen(rig, &log, &request).await;
+            let id = screen.selector.as_deref().unwrap();
+            let path = rig
+                .root
+                .join(".gemini/antigravity-cli/brain")
+                .join(id)
+                .join(".system_generated/logs/transcript_full.jsonl");
+            answer_screen(
+                rig,
+                &mut rig.world.lock().unwrap(),
+                id,
+                |s| s.report("idle"),
+                "discord answer",
+            );
+            rig.deliver(&request, screen, CHANNEL + 11).await;
+            path
+        };
+        let channel = rig.channel;
+        let config = serde_json::from_value(serde_json::json!({
+            "server": {}, "agents": [{"id":"test","name":"Test","channels":{"antigravity":{"id":channel.to_string(),"runtime":"tui"}}}],
+            "tui_o":{"writer":{"channels":[channel],"all_tui":false}}
+        })).unwrap();
+        let _boot = test_override::force_boot(BootChannels::validate(&config).unwrap());
+        let gate = ownership::gate(rig.dialect.id());
+        let root = rig.root.canonicalize().unwrap();
+        let authority =
+            adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+        let namespace = format!("antigravity/{}", rig.owner.discord_token_hash);
+        let active = ActivationRoot::activate(&authority, &root, &namespace).unwrap();
+        let mut shared = make_shared_data_for_tests_with_storage(Some(rig.pool.clone()));
+        let inner = Arc::get_mut(&mut shared).unwrap();
+        inner.provider = rig.dialect.provider();
+        inner.set_token_hash_for_test(&rig.owner.discord_token_hash);
+        assert!(
+            shared
+                .restart
+                .native_channel_owners
+                .set(ChannelOwners::new(active).unwrap())
+                .is_ok()
+        );
+        let resume = async || {
+            gate.acquired();
+            let connect = std::future::ready(Some(recovery_tests::share(&rig.wire)));
+            recovery_ports::recover_channels(&shared, None, connect).await;
+        };
+        if !matches!(case, TypedCase::Offline) {
+            resume().await;
+        }
+        let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+        let input = serde_json::json!({"type":"USER_INPUT","step_index":2,"status":"DONE","content":"<USER_REQUEST>\nfrom terminal\n</USER_REQUEST>"});
+        let answer = serde_json::json!({"type":"PLANNER_RESPONSE","step_index":3,"status":"DONE","content":"terminal answer"}).to_string();
+        writeln!(file, "{input}").unwrap();
+        let expect = async |text: &str| {
+            tokio::time::timeout(Duration::from_secs(5), rig.posted(text))
+                .await
+                .unwrap_or_else(|_| panic!("missing {text}: {:?}", contents(&rig.wire)));
+        };
+        if matches!(case, TypedCase::Unbind) {
+            use crate::services::discord::external_adopt::binding;
+            expect("from terminal").await;
+            binding::request(&rig.pool, &rig.owner.channel_id)
+                .await
+                .unwrap()
+                .unwrap();
+            let step = serde_json::json!({"type":"PLANNER_RESPONSE","step_index":3,"status":"DONE","content":"unbinding now","tool_calls":[{"name":"run_command","args":{}}]});
+            writeln!(file, "{step}").unwrap();
+            expect("unbinding now").await;
+            let result =
+                serde_json::json!({"type":"GENERIC","step_index":4,"status":"DONE","exit_code":0});
+            let reply = serde_json::json!({"type":"PLANNER_RESPONSE","step_index":5,"status":"DONE","content":"unbind reserved"});
+            writeln!(file, "{result}\n{reply}").unwrap();
+            expect("unbind reserved").await;
+            assert_eq!(posts_of(rig, "unbind reserved"), 1);
+            gate.lost();
+            end_switch(channel, false);
+            return;
+        }
+        if matches!(
+            case,
+            TypedCase::Exit | TypedCase::Canceled | TypedCase::Followup
+        ) {
+            use crate::services::discord::external_adopt::binding::agy_notice;
+            use crate::test_support::wait::poll_within;
+            expect("from terminal").await;
+            if matches!(case, TypedCase::Followup) {
+                let rows = screen_rows("QZH8");
+                file.write_all(rows[1..4].concat().as_bytes()).unwrap();
+                expect("sleep 60 실행 중입니다.").await;
+                let settled = async || {
+                    poll_within(
+                        async || agy_notice(&rig.pool, CHANNEL).await,
+                        Duration::from_secs(5),
+                        "direct reply with a running command",
+                    )
+                    .await
+                    .unwrap()
+                };
+                assert!(!settled().await);
+                file.write_all(rows[6].as_bytes()).unwrap();
+                gate.lost();
+                resume().await;
+                file.write_all(rows[7].as_bytes()).unwrap();
+                expect("QZH8END").await;
+                assert!(!settled().await);
+                assert_eq!(posts_of(rig, "QZH8END"), 1);
+                assert_eq!(posts_of(rig, "⌨️ tui direct input"), 1);
+            } else if matches!(case, TypedCase::Canceled) {
+                let rows = screen_rows("A65");
+                for index in [1, 2, 4] {
+                    file.write_all(rows[index].as_bytes()).unwrap();
+                }
+                let reply = serde_json::json!({"type":"PLANNER_RESPONSE","step_index":66,"status":"DONE","content":"server stopped"});
+                writeln!(file, "{reply}").unwrap();
+                expect("server stopped").await;
+            } else {
+                rig.world
+                    .lock()
+                    .unwrap()
+                    .sessions
+                    .last_mut()
+                    .unwrap()
+                    .end(None);
+                gate.lost();
+                resume().await;
+            }
+            let missing = poll_within(
+                async || agy_notice(&rig.pool, CHANNEL).await,
+                Duration::from_secs(5),
+                "direct turn after cancellation or window exit",
+            )
+            .await
+            .unwrap();
+            assert!(!missing);
+            if matches!(case, TypedCase::Exit) {
+                let transition = shared
+                    .session_transition_locks
+                    .lock(ChannelId::new(channel));
+                let _closed = transition.lock_owned().await;
+                let private = serde_json::json!({"type":"USER_INPUT","step_index":3,"status":"DONE","content":"<USER_REQUEST>\nprivate after exit\n</USER_REQUEST>"});
+                writeln!(file, "{private}").unwrap();
+                assert!(!agy_notice(&rig.pool, CHANNEL).await.unwrap());
+            }
+            assert_eq!(posts_of(rig, "from terminal"), 1);
+            rig.prepare(&rig.request("next")).await.unwrap();
+            gate.lost();
+            return;
+        }
+        if matches!(case, TypedCase::Offline) {
+            use crate::services::discord::external_adopt::binding::switch_window;
+            switch_window(&rig.pool, channel, true).await.unwrap();
+            resume().await;
+        }
+        write!(file, "{}", &answer[..20]).unwrap();
+        if matches!(case, TypedCase::Restart) {
+            expect("from terminal").await;
+            gate.lost();
+            resume().await;
+            assert_eq!(posts_of(rig, "terminal answer"), 0);
+        }
+        writeln!(file, "{}", &answer[20..]).unwrap();
+        expect("terminal answer").await;
+        let posts = contents(&rig.wire);
+        assert_eq!(
+            posts
+                .iter()
+                .filter(|p| p.contains("⌨️ tui direct input") && p.contains("from terminal"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            [
+                "from discord",
+                "discord answer",
+                "from terminal",
+                "terminal answer"
+            ]
+            .map(|s| posts_of(rig, s)),
+            [0, 1, 1, 1]
+        );
+        gate.lost();
     });
 }
 
