@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use super::{Engine, agent, decision::asker};
+use super::{DecisionConclusion, Engine, agent, decision::asker};
 use crate::config::{Config, WorkspaceConfig};
 use crate::db::projects::pipelines::{proposals, save_locked};
 use crate::db::projects::{self, Project, ProjectError, evals, events, invalid, pipelines};
@@ -70,8 +70,23 @@ impl Engine {
                 answer["revision"] = json!(p.pipeline_revision);
             }
             events::record(&mut tx, project.at(), kind, &actor, answer).await?;
-            if let Some(id) = posted.filter(|_| !deferred && !selected) {
-                return (self.close_decision)(tx, id, stale).await;
+            if let Some(id) = posted.filter(|_| !deferred) {
+                let conclusion = match (selected, stale) {
+                    (true, true) => DecisionConclusion::Result(
+                        "단계 정의가 이미 바뀌어 선택한 안을 적용하지 않았어요.",
+                    ),
+                    (true, false) if project.pipeline_revision != rev => {
+                        DecisionConclusion::Result("선택한 안을 새 단계 정의로 저장했어요.")
+                    }
+                    (true, false) => DecisionConclusion::Result("기존 단계 정의를 유지했어요."),
+                    (false, true) => DecisionConclusion::Unanswered(
+                        "그사이 단계 정의가 바뀌어 이전 설명 수정안은 더 묻지 않습니다.",
+                    ),
+                    (false, false) => DecisionConclusion::Unanswered(
+                        "지난 실행과 설명 수정안을 비교하지 못해 현재 판을 유지합니다.",
+                    ),
+                };
+                return (self.close_decision)(tx, id, conclusion).await;
             }
             return Ok(tx.commit().await?);
         }

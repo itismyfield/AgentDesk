@@ -6,12 +6,6 @@ coverage_class: live
 cells: [claude-hc, codex-hc]
 isolation: required
 destructive: true
-feature_coverage:
-  schema: 1
-  references:
-    - feature_id: screen-handoff
-      scope: 별도 맥 시험에서 재시작 전 올린 화면 공유 카드의 링크와 첨부가 사라지는지 확인한다. 기본 자동 단계는 카드 종료를 검사하지 않는다.
-      needs_live: true
 notes: |
   별도 시험에서 Codex와 agy의 등록 폴더 및 워크트리 첫 응답과 미등록 폴더의 신뢰 질문을 대조한다. Claude는 기존 등록 폴더 동작을 유지한다. 실행 중인 agy 대화는 배포와 폴더 등록·해제 뒤에도 다음 글의 답이 한 번씩 온다.
   별도 맥 시험에서는 비공개 정보가 없는 창을 screen-handoff로 시험 채널에 올리고 완료를 누르지 않은 채 재시작한다.

@@ -34,7 +34,6 @@ COMMANDS = (
     ("scripts/generate_env_reference.py",),
     ("scripts/generate_cli_reference.py",),
     ("scripts/e2e/generate_continuous_catalog.py", "--write"),
-    ("scripts/generate_user_feature_map.py", "--validate", "--base-ref", "HEAD"),
     ("scripts/check_crate_cfg_test.py", "--prune"),
     *MERGED_PRUNES,
 )

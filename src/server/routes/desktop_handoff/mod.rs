@@ -546,17 +546,17 @@ async fn input(
 ) -> Result<Response, HandoffError> {
     let (_, mut session) = open(&sessions, &id, &headers, peer, false).await?;
     let Json(input) = body.map_err(|_| HandoffError::BadRequest)?;
-    session
-        .capture
-        .frames
-        .borrow()
-        .as_ref()
-        .map_err(|err| *err)?;
-    let (tool, mut args) = input.command(*session.capture.displayed.borrow())?;
+    let capture = &session.capture;
+    capture.frames.borrow().as_ref().map_err(|err| *err)?;
+    let (tool, mut args) = input.command(*capture.displayed.borrow())?;
     args["session"] = json!(session.driver);
     args["pid"] = json!(session.pid);
     args["window_id"] = json!(session.window_id);
-    let frames = session.capture.frames.subscribe();
+    let frames = capture.frames.subscribe();
+    #[cfg(target_os = "macos")]
+    if tool == "click" {
+        capture.tap();
+    }
     let result = driver::input(&sessions.driver_bin, tool, args, frames).await;
     if matches!(result, Err(HandoffError::WindowClosed)) {
         session.capture.stop(HandoffError::WindowClosed);

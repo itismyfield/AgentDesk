@@ -15,6 +15,7 @@ API_AVAILABLE(macos(12.3))
 @property(nonatomic, strong) SCStream *stream;
 @property(nonatomic, strong) CIContext *context;
 @property(nonatomic) BOOL stopped;
+@property(nonatomic, strong) NSObject *lastTap;
 @end
 
 @implementation ADKCapture
@@ -43,6 +44,19 @@ API_AVAILABLE(macos(12.3))
     [self failed:YES];
 }
 
+- (SCStreamConfiguration *)configuration:(int32_t)fps {
+    SCStreamConfiguration *config = [SCStreamConfiguration new];
+    config.width = 1280;
+    config.height = 1280;
+    config.minimumFrameInterval = CMTimeMake(1, fps);
+    config.queueDepth = 3;
+    config.showsCursor = NO;
+    config.scalesToFit = YES;
+    config.pixelFormat = kCVPixelFormatType_32BGRA;
+    if (@available(macOS 14.0, *)) config.ignoreShadowsSingleWindow = YES;
+    return config;
+}
+
 - (void)start:(pid_t)pid windowID:(CGWindowID)windowID {
     if (!CGPreflightScreenCaptureAccess()) {
         [self failed:NO];
@@ -56,17 +70,8 @@ API_AVAILABLE(macos(12.3))
             @synchronized (self) {
                 if (self.stopped) return;
                 SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:window];
-                SCStreamConfiguration *config = [SCStreamConfiguration new];
-                config.width = 1280;
-                config.height = 1280;
-                config.minimumFrameInterval = CMTimeMake(1, 30);
-                config.queueDepth = 3;
-                config.showsCursor = NO;
-                config.scalesToFit = YES;
-                config.pixelFormat = kCVPixelFormatType_32BGRA;
-                if (@available(macOS 14.0, *)) config.ignoreShadowsSingleWindow = YES;
                 self.context = [CIContext contextWithOptions:nil];
-                self.stream = [[SCStream alloc] initWithFilter:filter configuration:config delegate:self];
+                self.stream = [[SCStream alloc] initWithFilter:filter configuration:[self configuration:30] delegate:self];
                 dispatch_queue_t queue = dispatch_queue_create("adk.handoff.capture", DISPATCH_QUEUE_SERIAL);
                 if (![self.stream addStreamOutput:self type:SCStreamOutputTypeScreen
                                sampleHandlerQueue:queue error:NULL]) {
@@ -129,6 +134,30 @@ void *adk_capture_start(pid_t pid, CGWindowID windowID, void *sender) {
         }
         adk_capture_release(sender);
         return NULL;
+    }
+}
+
+API_AVAILABLE(macos(12.3))
+void adk_capture_tap(void *handle) {
+    @autoreleasepool {
+        ADKCapture *capture = (__bridge ADKCapture *)handle;
+        NSObject *tap = [NSObject new];
+        @synchronized (capture) {
+            if (!capture.lastTap) {
+                [capture.stream updateConfiguration:[capture configuration:60] completionHandler:nil];
+            }
+            capture.lastTap = tap;
+        }
+        __weak ADKCapture *target = capture;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2),
+                       dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            ADKCapture *current = target;
+            @synchronized (current) {
+                if (current.lastTap != tap) return;
+                current.lastTap = nil;
+                [current.stream updateConfiguration:[current configuration:30] completionHandler:nil];
+            }
+        });
     }
 }
 
