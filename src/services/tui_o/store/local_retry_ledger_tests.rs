@@ -416,7 +416,7 @@ fn exclusion_key_storage_preserves_replay() {
     };
     append(&path, at, &posted).unwrap();
 
-    let replay = recover(&path, 100).unwrap();
+    let mut replay = recover(&path, 100).unwrap();
     assert_eq!(replay.violation(), None);
     for (key, reason) in &legacy {
         assert_eq!(replay.excluded(key), Some(reason.as_str()), "{key:?}");
@@ -460,4 +460,24 @@ fn exclusion_key_storage_preserves_replay() {
         posted_receipts([replay.piece(0).unwrap()], &admitted),
         vec![(receipt, 101)]
     );
+
+    let committed = replay.committed_tool_results(7, Claude);
+    assert!(committed.contains("shared"));
+    assert!(!replay.committed_tool_results(7, Codex).contains("shared"));
+    assert!(!replay.committed_tool_results(8, Claude).contains("shared"));
+    for call in ["shared", "later"] {
+        let result = key(7, Claude, ToolResult, call);
+        let entry = LedgerEntry::Excluded {
+            unit_key: result.clone(),
+            reason: "tool_result_internal".into(),
+            settled_coord: None,
+        };
+        append(&path, at, &entry).unwrap();
+        replay.apply(at, entry);
+        assert_eq!(replay.excluded(&result), Some("tool_result_internal"));
+    }
+    assert!(!committed.contains("later"));
+    let reopened = recover(&path, 100).unwrap();
+    assert!(reopened.committed_tool_results(7, Claude).contains("later"));
+    assert_eq!(reopened, replay);
 }
