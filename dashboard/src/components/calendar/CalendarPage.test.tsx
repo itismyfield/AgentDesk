@@ -151,3 +151,32 @@ it("keeps one pairing request while the task list refetches, then shows how each
   await act(async () => [...document.querySelectorAll("button")].find((item) => item.textContent?.includes("준비물"))!.click());
   expect(document.querySelector("textarea")!.value).toBe("sync:2026-12-23:2\n준비물 챙기기");
 });
+
+it("closes only the open list or confirmation on Escape and keeps what was typed", async () => {
+  await render("/my-tasks", <MyTasksPage isKo wsConnected />);
+  await shown("준비물 챙기기");
+  await act(async () => [...document.querySelectorAll("button")].find((item) => item.textContent?.includes("준비물"))!.click());
+  const notes = document.querySelector("textarea")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(notes, "우유도 사기");
+    notes.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const escape = () => act(async () => {
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  const list = document.querySelector<HTMLElement>('[role="combobox"]')!;
+  list.focus();
+  await act(async () => list.click());
+  expect(document.querySelector('[role="listbox"]')).not.toBeNull();
+  await escape();
+  expect(document.querySelector('[role="listbox"]')).toBeNull();
+  await press("삭제");
+  expect(document.querySelector("dialog[open]")).not.toBeNull();
+  await escape();
+  await until(() => expect(document.querySelector("dialog")).toBeNull());
+  expect(document.querySelector("textarea")).toBe(notes);
+  expect(notes.value).toBe("우유도 사기");
+  await escape();
+  await until(() => expect(document.querySelector("textarea")).toBeNull());
+  expect(writes).toEqual([]);
+});
