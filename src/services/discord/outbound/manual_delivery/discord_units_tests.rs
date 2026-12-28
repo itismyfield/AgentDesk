@@ -70,7 +70,6 @@ async fn send(
             summary: None,
             delivery_id: None,
             headless_nonce_enabled: false,
-            attachment: None,
         },
     )
     .await

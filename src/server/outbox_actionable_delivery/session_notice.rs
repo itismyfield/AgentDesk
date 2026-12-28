@@ -76,15 +76,10 @@ async fn deliver_marked(
         Ok(provider) => provider,
         Err(error) => return unavailable(error),
     };
-    let attachment = match row.attachment.clone() {
-        Ok(attachment) => attachment,
-        Err(error) => return Err(("400 Bad Request", error.into())),
-    };
     let options = ManualOutboundOptions {
         allow_unbound_internal_channel: true,
         trusted_internal_outbox: true,
         channel_owner_provider: Some(provider.clone()),
-        image_attachment: attachment,
         ..Default::default()
     };
     let content = if crate::services::message_outbox::is_non_turn_operational_alert(
