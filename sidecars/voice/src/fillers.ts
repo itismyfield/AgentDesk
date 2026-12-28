@@ -62,7 +62,7 @@ export async function preparePhrases(budget: VoiceBudget, config: ModelConfig, i
           await wait(60_000)
         }
         if (!budget.remaining() || budget.spareSyntheses() <= 0 || budget.ttsModel(config.tts) !== config.tts) break prepare
-        const result = await synthesize(scope, { userId: 'phrases', generation: 0, text, confidence: 1 }, config, text, io)
+        const result = await synthesize(scope, { userId: 'phrases', generation: 0, text, confidence: 1 }, config, text, io, { allowSwitch: false })
         if (!('clip' in result) || result.clip.model !== config.tts) break prepare
         const heard = await transcribe(resample(result.clip.pcm16))
         if (normalize(heard.text) !== normalize(text)) { mismatched++; continue }
