@@ -286,10 +286,7 @@ struct Reasons {
 }
 
 async fn get<T: serde::de::DeserializeOwned>(tx: &mut Tx, key: &str) -> Result<Option<T>> {
-    let value: Option<String> = sqlx::query_scalar("SELECT value FROM kv_meta WHERE key=$1")
-        .bind(key)
-        .fetch_optional(&mut **tx)
-        .await?;
+    let value = shared_config::value(&mut **tx, key).await?;
     value
         .map(|value| serde_json::from_str(&value).map_err(Into::into))
         .transpose()
@@ -373,7 +370,7 @@ async fn retained(
             Some(Ok(true)) => continue,
             Some(Err(missing)) if (now - created).num_seconds() < 300 => {
                 unknown.insert(missing);
-                deferred.push(format!("workspace_ops:retained:{id}"));
+                deferred.push(id.to_string());
                 continue;
             }
             _ => {}
@@ -385,10 +382,7 @@ async fn retained(
         ));
     }
     if !deferred.is_empty() {
-        let keys: Vec<_> = deferred.iter().map(String::as_str).collect();
-        shared_config::delete_kv_meta(&mut **tx, &keys)
-            .await
-            .map_err(anyhow::Error::msg)?;
+        shared_config::defer_retained(tx, &deferred).await?;
     }
     Ok(())
 }
@@ -669,10 +663,16 @@ pub async fn check(
     }
     let mut batch = Batch::take(activation.0);
     if let Some(batch) = &batch {
-        let key = format!("workspace_ops:errors:{node}");
-        let mut history = get::<History>(&mut tx, &key).await?.unwrap_or_default();
+        let key = shared_config::Setting("workspace_ops:errors", node);
+        let mut history = key
+            .read(&mut *tx)
+            .await?
+            .map(|raw| serde_json::from_str::<History>(&raw))
+            .transpose()?
+            .unwrap_or_default();
         errors(&mut history, batch, node, &mut alerts);
-        put(&mut tx, &key, &history).await?;
+        key.put(&mut *tx, &serde_json::to_string(&history)?, false)
+            .await?;
     }
     let input = prepare(&mut tx, key, recipient, ready, node, alerts, now).await?;
     ensure!(

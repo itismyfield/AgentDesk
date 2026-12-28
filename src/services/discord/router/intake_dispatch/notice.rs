@@ -6,6 +6,7 @@ use dashmap::DashMap;
 use super::{IntakeDeps, IntakeSubmission, SourceDisposition};
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::domain::outbound::intent::direct_intent;
+use crate::domain::outbound::result::{DeliveryResult, delivery_message_id};
 use crate::domain::provider::ProviderKind;
 use crate::services::cluster::intake_router_hook::IntakeBlockedReason;
 use crate::services::discord::SharedData;
@@ -180,10 +181,11 @@ pub(super) async fn notify_refusal(
     }
     let mut notice = direct_intent(channel, text, false);
     notice.nonce = Some(format!("fail-{input}"));
-    let posted = shared
-        .deliver(notice)
-        .await?
-        .ok_or("refusal notice not posted")?;
+    let result = shared.outbound()?.deliver(notice).await;
+    if matches!(result, DeliveryResult::ConfirmedMissing { .. }) {
+        return settle_without_turn(provider, channel.get(), ids);
+    }
+    let posted = delivery_message_id(result)?.ok_or("refusal notice not posted")?;
     tracing::info!(
         provider = provider.as_str(),
         channel_id = channel.get(),
