@@ -117,6 +117,7 @@ impl CodexLaunchOptions {
         self
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn with_add_dirs(mut self, values: &[&str]) -> Self {
         self.add_dirs = values
             .iter()
