@@ -1,4 +1,3 @@
-#[cfg(unix)]
 use super::*;
 #[cfg(unix)]
 impl HeadlessTurnReservation {
@@ -29,7 +28,6 @@ impl HeadlessTurnReservation {
     }
 }
 
-#[cfg(unix)]
 pub(super) async fn owner_start(
     (shared, channel, reservation): (&Arc<SharedData>, ChannelId, &HeadlessTurnReservation),
     prompt: &str,

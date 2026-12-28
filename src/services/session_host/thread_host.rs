@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::sync::LazyLock;
 use std::sync::{Mutex, PoisonError};
 
-use super::surface_policy::{Relation, policy_channel, relation};
+use super::surface_policy::{Relation, policy_channel, relation, relayed};
 use crate::config::session_hosts::boot::{
     ChannelEndpoint, assignment_held as held, core_endpoint, local_cores, local_node,
 };
@@ -83,7 +83,11 @@ pub(crate) fn selected_home(channel: u64) -> Option<String> {
 }
 
 pub fn parent_policy(channel: u64) -> PolicyHost {
-    policy_for(channel, || relation(channel))
+    policy_for(channel, || relation(channel), true)
+}
+
+pub fn configured_policy(channel: u64) -> PolicyHost {
+    policy_for(channel, || relation(channel), false)
 }
 
 pub enum RecordedSeat {
@@ -101,13 +105,17 @@ impl RecordedSeat {
 }
 
 pub fn recorded_seat(channel: u64, logical: u64) -> Option<RecordedSeat> {
-    let policy = policy_for(channel, || {
-        if channel == logical {
-            relation(channel)
-        } else {
-            Relation::Child { parent: logical }
-        }
-    });
+    let policy = policy_for(
+        channel,
+        || {
+            if channel == logical {
+                relation(channel)
+            } else {
+                Relation::Child { parent: logical }
+            }
+        },
+        true,
+    );
     let node = local_node()?;
     match policy {
         PolicyHost::Hosted { endpoint, .. } => {
@@ -138,7 +146,7 @@ pub(crate) fn allows_direct(_channel: u64) -> bool {
     cfg!(windows)
 }
 
-fn policy_for(channel: u64, relation: impl FnOnce() -> Relation) -> PolicyHost {
+fn policy_for(channel: u64, relation: impl FnOnce() -> Relation, selected: bool) -> PolicyHost {
     let (configured, via_parent) = match core_endpoint(channel) {
         Some(endpoint) => (Some(endpoint), None),
         None => match relation() {
@@ -150,10 +158,13 @@ fn policy_for(channel: u64, relation: impl FnOnce() -> Relation) -> PolicyHost {
     if held(channel) || via_parent.is_some_and(held) {
         return PolicyHost::Unknown("session host assignment withheld");
     }
-    let selected = selected_home(via_parent.unwrap_or(channel));
+    let selected = selected
+        .then(|| selected_home(via_parent.unwrap_or(channel)))
+        .flatten();
     let configured = match (&configured, selected) {
         (Some(base), Some(node)) => match base.on_node(&node) {
             Some(endpoint) => Some(endpoint),
+            None if relayed(channel) => return PolicyHost::Unconfigured,
             None => return PolicyHost::Unknown("selected node has no matching endpoint"),
         },
         _ => configured,
