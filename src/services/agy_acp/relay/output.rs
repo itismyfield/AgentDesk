@@ -359,6 +359,7 @@ pub struct TurnOutput {
     pub activity: Vec<(usize, Activity)>,
     pub tools: BTreeMap<String, Tool>,
     pub usage: Option<ContextUsage>,
+    claude_quota: Quota,
     pub responses: BTreeMap<u64, (StopReason, Option<TokenUsage>)>,
     pub model: Option<SelectedModel>,
     pub(super) progress: u64,
@@ -499,6 +500,7 @@ impl TurnOutput {
             tools: std::mem::take(&mut self.tools),
             open_tools: std::mem::take(&mut self.open_tools),
             model,
+            claude_quota: self.claude_quota,
             dialect: self.dialect,
             ..Default::default()
         };
@@ -646,6 +648,20 @@ impl TurnOutput {
             rendered.extend(say(self.activity.len(), spoken, self.body.len()));
         }
         rendered
+    }
+
+    pub fn stream_quota(
+        &self,
+        (provider, profile): (&str, Option<&str>),
+        channel: u64,
+        now: DateTime<Utc>,
+    ) -> Option<Quota> {
+        if provider == Dialect::Claude.id()
+            && let Some(quota) = self.claude_quota.current(now)
+        {
+            return Some(quota);
+        }
+        turn_summary_line::quota::for_profile((provider, profile?), channel, now)
     }
 
     pub fn summary_footer(
@@ -876,6 +892,15 @@ impl<'a> SessionOutput<'a> {
                     .then(|| params["value"].as_str().map(str::to_owned))
                     .flatten();
                 self.pending.insert(id, (method, model));
+            }
+            Some(Notification { method, params })
+                if !sent
+                    && method == "quota/status_update"
+                    && self.turn.dialect == Dialect::Claude =>
+            {
+                if let Some(quota) = Quota::from_claude_status(&params, Utc::now()) {
+                    self.turn.claude_quota = quota;
+                }
             }
             Some(Notification { method, params })
                 if !sent
