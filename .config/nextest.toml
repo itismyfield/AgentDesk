@@ -64,34 +64,13 @@ filter = '''
 not test(/_pg$/) & not (
     (binary_id(=adk-base) & test(/^domain::(conversation|dispatch_summary|fix_safety|lifecycle|memory)::/)) |
     (binary_id(=adk-runtime) & (
-        test(/^(credential|domain|eventbus|receipt|utils)::/) |
-        test(/^services::(claude|claude_tui|codex_tui|cswap|hosted_launch|provider|provider_hosting|provider_usage)::/) |
-        test(/^services::(release_source|session_backend|session_forwarding|task_completion_v1|turn_host)::/) |
-        test(/^services::(tui_input|tui_o|tui_prompt_control|tui_prompt_dedupe|tui_turn_state)::/) |
-        test(/^services::discord::(org_schema|session_notice|session_transition|tui_task_card)::/) |
+        test(/^(domain|eventbus|receipt|utils::(dag|github_links|input_validation|redact|secret_file)|services::(provider_hosting|provider_usage|task_completion_v1|tui_input|tui_prompt_control|tui_turn_state))::/) |
+        test(/^services::(claude::hosted_turn::provider_terminal_tests|codex_tui::(busy_inject|rollout_tail)|session_forwarding::(tests|trusted_target)|tui_o::(alarm|shadow|writer::(adoption|tests::tool_card_replay)))::/) |
         test(=config::config_path::tests::config_file_paths_are_built_only_by_the_resolver)
-    ) & not (
-        test(/^services::claude::(hosted_turn::(first_input|handoff)|hosted_unanswered_stop|tui_session_launch)::/) |
-        test(/^services::claude_tui::(hook_bundle|hook_relay|session)::/) |
-        test(/^services::provider::channel_rules::/) |
-        test(/^services::tui_o::(channel_policy|store::input_notice_store_tests)::/) |
-        test(/^services::tui_o::writer::(input_facts|reply_anchor|rotation|tests::actor::rotation)::/)
     )) |
-    (binary_id(=adk-engine) &
-        test(/^services::(agents|dispatched_sessions|scheduling|session_selector_validity|turn_cancel_queue_guard|turn_orchestrator)::/) &
-        not test(/::(finish_cancelled_turn_tests|recorded_custody_tests)::/)) |
-    (binary_id(=adk-discord) & (
-        test(/^services::discord::(a2ui|formatting|gateway|host_liveness|queue_io|queue_marker|session_termination)::/) |
-        test(/^services::discord::(shared_state|turn_admission|turn_finalizer|turn_stop|turn_view_reconciler)::/) |
-        test(/^services::discord::(krx_tui_o_test_host|outbound)::/)
-    ) & not test(/::(effect|native_supply|host_start|notice_work|o_writer_io::agy)::/)) |
-    (binary_id(=agentdesk) &
-        test(/^services::discord::(agent_handoff|commands|health|runtime_bootstrap|stall_recovery)::/) & not (
-        test(/^services::discord::commands::(cancel_backstop_tests|config|control|diagnostics|stop)::/) |
-        test(/::(self_watchdog|health_observation|o_verdict_tests|db_retention_record_caps_reader_pg)::/) |
-        test(/::runtime_bootstrap::(gateway_handback_integration_tests|gateway_runtime|o_writer_host|owner_execution)::/) |
-        test(/::runtime_bootstrap::(queued_recovery|spawns)::/)
-    ))
+    (binary_id(=adk-engine) & test(/^services::(agents|dispatched_sessions|session_selector_validity|turn_cancel_queue_guard|turn_orchestrator::(native_settlement|queued_head::v2::(readiness_hold|source_admission)))::/)) |
+    (binary_id(=adk-discord) & test(/^services::discord::(a2ui|formatting|gateway|queue_marker|turn_admission|turn_view_reconciler|krx_tui_o_test_host::ledger_input_notices)::/)) |
+    (binary_id(=agentdesk) & test(/^services::discord::(agent_handoff|stall_recovery::ke_queue_tests::hang_forensics)::/))
 )
 '''
 test-group = "serial-other"
