@@ -74,12 +74,16 @@ pub(crate) async fn check_ops_alerts(
         let started = tokio::time::Instant::now();
         let config =
             crate::config::snapshot().ok_or_else(|| anyhow::anyhow!("missing live settings"))?;
-        let workspace = config
+        let (name, workspace) = config
             .workspaces
-            .values()
-            .find(|space| space.ops_alerts)
+            .iter()
+            .find(|(_, space)| space.ops_alerts)
             .ok_or_else(|| anyhow::anyhow!("ops alerts disabled"))?;
         let agent = &workspace.decision_agent;
+        let key = format!(
+            "workspace_ops:input:{}",
+            crate::domain::pipeline::digest(&(name, agent))
+        );
         let route = parent_of(pool, agent, None).await;
         let recipient = route.as_ref().map_or(0, |(_, id)| *id);
         let sample = match runtime {
@@ -111,18 +115,14 @@ pub(crate) async fn check_ops_alerts(
                 }
             }
             let target = bots.input_target(provider, *parent, false).await.ok()?;
-            Some((bots, target, (agent.as_str(), provider.as_str(), *parent)))
+            Some((bots, target))
         }
         .await;
         let (input, unknown) = ops_alerts::check(
             pool,
             cluster.instance_id(),
             || cluster.leader_epoch(),
-            (
-                &config,
-                recipient,
-                target.as_ref().map(|(_, _, route)| *route),
-            ),
+            (&config, &key, recipient, target.is_some()),
             activation,
             sample,
             clock(),
@@ -137,7 +137,7 @@ pub(crate) async fn check_ops_alerts(
             )
             .await;
         }
-        let (Some(input), Some((bots, target, _))) = (input, target) else {
+        let (Some(input), Some((bots, target))) = (input, target) else {
             return Ok(());
         };
         let (provider, parent) = route?;
@@ -146,16 +146,14 @@ pub(crate) async fn check_ops_alerts(
             agent.clone(),
             provider.clone(),
             config.clone(),
-            input.clone(),
         );
         let admission = RoutineInputClaim::new(move || {
-            let (db, agent, expected, settings, input) = owner.clone();
+            let (db, agent, expected, settings) = owner.clone();
             Box::pin(async move {
                 Ok(crate::db::global_stop::current(&db).await?.is_none()
                     && parent_of(&db, &agent, None).await? == (expected, parent)
                     && crate::config::snapshot().is_some_and(|live| Arc::ptr_eq(&live, &settings))
-                    && crate::config_live_reload::ops_alerts_since() == Some(activation)
-                    && input.claim(&db).await?)
+                    && crate::config_live_reload::ops_alerts_since() == Some(activation))
             })
         });
         bots.start_agent_turn(
@@ -167,11 +165,11 @@ pub(crate) async fn check_ops_alerts(
                 parent_channel_id: parent,
                 channel_id: parent,
                 prompt: input.prompt(),
-                origin_id: input.origin().to_owned(),
+                origin_id: input.origin_id.clone(),
             },
         )
         .await?;
-        input.accepted(pool).await
+        input.accepted(pool, &key).await
     })
     .await
 }

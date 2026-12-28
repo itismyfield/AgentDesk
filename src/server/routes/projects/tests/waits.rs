@@ -2497,7 +2497,7 @@ async fn workspace_ops_alerts_wait_for_the_parent_and_survive_restart_pg() {
 }
 
 #[tokio::test]
-async fn workspace_ops_alerts_follow_the_new_owner_without_replaying_an_admitted_turn_pg() {
+async fn workspace_ops_alerts_retry_rejections_without_repeating_notices_pg() {
     use crate::domain::ids::ChannelId;
     use crate::server::maintenance::check_ops_alerts;
     use crate::services::channel_roles::config_projection::remember_channel_name;
@@ -2516,12 +2516,12 @@ async fn workspace_ops_alerts_follow_the_new_owner_without_replaying_an_admitted
     let bots = world.bots();
     let pool = &world.site.pool.clone();
     let registry = HealthRegistry::new();
-    let tick = async |node: &str| {
+    let tick = async |at: DateTime<Utc>| {
         check_ops_alerts(
             pool,
             Some((&registry, bots.as_ref())),
-            &ClusterRuntime::test_node(node, true),
-            Utc::now,
+            &ClusterRuntime::test_node("local", true),
+            || at,
         )
         .await
         .unwrap();
@@ -2536,46 +2536,9 @@ async fn workspace_ops_alerts_follow_the_new_owner_without_replaying_an_admitted
     retained_notice::pending_unproven(pool, 4347, "person")
         .await
         .unwrap();
-    world.stalled.send_replace(true);
-    let first = tokio::select! {
-        () = tick("first") => panic!("expected a suspended admission"),
-        turn = world.turn() => turn,
-    };
+    tick(Utc::now()).await;
+    let first = world.turn().await;
     assert!(first.prompt.contains("<#4347>") && !first.prompt.contains("<#4242>"));
-    world.stalled.send_replace(false);
-    tick("other").await;
-    assert!(world.quiet());
-    retained_notice::provider_exit(pool, "claude", 4346, "waiting")
-        .await
-        .unwrap();
-    check_ops_alerts(
-        pool,
-        None,
-        &ClusterRuntime::test_node("first", true),
-        Utc::now,
-    )
-    .await
-    .unwrap();
-    let mut config = (*world.site.config).clone();
-    let mut space = config.workspaces.remove("lab").unwrap();
-    space.decision_agent = "loose".into();
-    config.workspaces.insert("renamed".into(), space);
-    install(config.clone());
-    tick("other").await;
-    let second = world.turn().await;
-    assert_eq!(second.channel, 4343);
-    assert!(second.prompt.contains("<#4346>") && !second.prompt.contains("<#4347>"));
-    finish_turn(
-        pool,
-        &second,
-        TerminalOutcome::Completed,
-        "loose",
-        Utc::now(),
-    )
-    .await
-    .unwrap();
-    tick("other").await;
-    assert!(world.quiet());
 
     let mailboxes = ChannelMailboxRegistry::default();
     let handle = mailboxes.handle(channel);
@@ -2626,56 +2589,38 @@ async fn workspace_ops_alerts_follow_the_new_owner_without_replaying_an_admitted
         input_owner::notice::drain_synchronously_for_tests(pool, &handle, "claude", channel.get())
             .await
             .unwrap();
-    assert_eq!(notices, 1);
-    install((*world.site.config).clone());
-    check_ops_alerts(
-        pool,
-        None,
-        &ClusterRuntime::test_node("first", true),
-        Utc::now,
-    )
-    .await
-    .unwrap();
-    install(config);
-    tick("other").await;
+    assert_eq!(notices, 0);
+    let at = Utc::now();
+    tick(at).await;
     let retry = world.turn().await;
     assert_ne!(retry.origin, first.origin);
-    assert_eq!(retry.channel, 4343);
     assert_eq!(retry.prompt, first.prompt);
-    let at = Utc::now();
-    finish_turn(pool, &retry, TerminalOutcome::Failed, "loose", at)
+    let denied = at + TimeDelta::minutes(1);
+    finish_turn(pool, &retry, TerminalOutcome::Failed, "lab-agent", denied)
         .await
         .unwrap();
-    tick("other").await;
+    tick(denied).await;
+    tick(denied + TimeDelta::seconds(599)).await;
     assert!(world.quiet());
-    check_ops_alerts(
-        pool,
-        Some((&registry, bots.as_ref())),
-        &ClusterRuntime::test_node("other", true),
-        || at + TimeDelta::minutes(2),
-    )
-    .await
-    .unwrap();
+    tick(denied + TimeDelta::minutes(10)).await;
     let delayed = world.turn().await;
     assert_ne!(delayed.origin, retry.origin);
     assert_eq!(delayed.prompt, first.prompt);
-    finish_turn(pool, &delayed, TerminalOutcome::Failed, "loose", Utc::now())
+    let next = denied + TimeDelta::minutes(11);
+    finish_turn(pool, &delayed, TerminalOutcome::Failed, "lab-agent", next)
         .await
         .unwrap();
-    tick("other").await;
+    tick(next).await;
     assert!(world.quiet());
     retained_notice::provider_exit(pool, "claude", 4346, "new")
         .await
         .unwrap();
-    tick("other").await;
+    tick(next + TimeDelta::minutes(1)).await;
     let done = world.turn().await;
     assert_ne!(done.origin, delayed.origin);
     assert!(done.prompt.contains("<#4346>") && done.prompt.contains("<#4347>"));
-    finish_turn(pool, &done, TerminalOutcome::Completed, "loose", Utc::now())
-        .await
-        .unwrap();
-    install((*world.site.config).clone());
-    tick("first").await;
+    world.leave(&done).await;
+    tick(next + TimeDelta::minutes(11)).await;
     assert!(world.quiet());
     world.site.close().await;
 }
