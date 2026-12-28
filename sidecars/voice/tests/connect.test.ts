@@ -30,7 +30,7 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
   const posts: { bot: string; content: string; channel_id: string }[] = [], spoken: string[] = []
   const cancels: unknown[] = [], closed: string[] = [], classified: string[] = [], played: string[] = []
   const state = {
-    allowed: true, answer: 'research', confidence: 1, text: '', asr: 1 as number | null, ended: true, active: '', background: false,
+    allowed: true, phrases: true, answer: 'research', confidence: 1, text: '', asr: 1 as number | null, ended: true, active: '', background: false,
     decision: {} as Record<string, unknown>, failedSend: '', pending: false, approvals: 0, daily: false, watcherWait: Promise.resolve(),
     reply: '테스트 대답.', replyWait: Promise.resolve(), exhaustAfter: '', voice: 'Kore', chatTtsFailure: false, answerStatus: 0, ttsStatus: 0, rejectTtsFor: '', rejection: Promise.resolve(), posting: Promise.resolve(), asked: [] as string[], contexts: [] as { request: string; tasks: Task[]; conversation: { role: string; text: string }[]; uncertain_intent?: string }[], decisionFailure: false, changeDuringClassification: '', classificationWait: Promise.resolve(), asrMs: 0, classifyMs: 0, scenes: [] as { recent: { role: string; text: string }[] }[], classificationSignals: [] as (AbortSignal | null | undefined)[], askedAt: [] as number[], results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
   }
@@ -94,6 +94,7 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
     const session: ReturnType<typeof connectVoice> = connectVoice({ callId: randomUUID(), ownerId: owner, generation: 1, channelId: channel,
       parentId: parent, guildId: snow(6), agentId: 'agent', ownerVerified: true, externalConsent: true }, {
       api, config: modelConfig({ voice: state.voice }), budget: new VoiceBudget(db), authorized: () => state.allowed,
+      phrasesAuthorized: () => state.phrases,
       failed() { state.failures++ },
       call: { leave() {}, stopPlayback() {
         if (playing !== undefined) { playing = undefined; void session.receive({ type: 'playbackStopped', generation: 1, userId: owner, reason: 'interrupted' }) }
@@ -967,7 +968,7 @@ test('voice_speculative_classification_cannot_dispatch_after_continuation_or_los
   assert.deepEqual([f.posts, f.cancels, f.state.approvals, f.state.asked.length], [[], [], 0, answered])
 })
 
-test('voice_reply_survives_a_murmur_a_cough_and_side_talk_and_resumes_where_it_paused', async () => {
+test('voice_reply_survives_a_murmur_a_cough_and_side_talk_and_resumes_where_it_paused', async t => {
   const long = '간식은 사과로 정했고 같이 먹을 우유와 물도 챙겨 두면 좋겠어.'
   for (const [text, intent, limit] of [['알았어.', 'not_for_me', 1300], ['', 'not_for_me', 1300], ['민수야, 너는 남문에서 기다릴래?', 'not_for_me', 1600]] as const) {
     for (const at of [6, 9]) {
@@ -979,6 +980,10 @@ test('voice_reply_survives_a_murmur_a_cough_and_side_talk_and_resumes_where_it_p
       assert.deepEqual([r.posts, r.cancels, r.decisions], [[], [], []])
     }
   }
+  const f = await room(t)
+  Object.assign(f.state, { answer: 'chat', phrases: false, decisionFailure: true })
+  await f.say('오늘 저녁 뭐 먹을까')
+  assert.deepEqual(f.state.asked, ['오늘 저녁 뭐 먹을까'])
 })
 
 test('voice_question_before_the_reply_is_heard_keeps_both_answers_in_order', async () => {
