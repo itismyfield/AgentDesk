@@ -549,7 +549,7 @@ async fn resume_agy(
         Some(id) => agy_delivery::keeps_own_conversation(&target.pool, &id).await,
         None => false,
     };
-    let now = surface_policy::current_mode(&shared.provider, request.channel.get(), old);
+    let now = surface_policy::current_mode(&request.provider, request.channel.get(), old);
     if now == Ok(Mode::Tui) {
         let why = "화면 모드에서는 예전 대화를 열 수 없어요. `/tuimode off` 뒤에 다시 해 주세요";
         return Err(HostedResumeError::HostUnsupported(why.into()));

@@ -48,8 +48,6 @@ use crate::services::hosted_launch::{
 };
 use crate::services::hosted_launch::{direct, relay_spec, retire::Scope, unplaced};
 use crate::services::provider::ProviderKind;
-#[cfg(unix)]
-use crate::services::session_host::{hosted_turn_launch::Place, terminal_switch::forget_conversation};
 use crate::services::session_host::{
     HostLiveness, HostMutation, HostStatusObservation,
     model::InterruptOutcome,
@@ -58,6 +56,10 @@ use crate::services::session_host::{
     terminal_choice::{Mode, switch_mode, switch_resume},
     thread_host::{RecordedSeat, recorded_seat},
     thread_launch::placed_elsewhere,
+};
+#[cfg(unix)]
+use crate::services::session_host::{
+    hosted_turn_launch::Place, terminal_switch::forget_conversation,
 };
 use crate::services::tui_o::store::agy_delivery::{Journal, TranscriptSource, TurnKey, TurnLease};
 use crate::services::tui_o::{ownership::OwnershipGate, writer::DeliveryLease};

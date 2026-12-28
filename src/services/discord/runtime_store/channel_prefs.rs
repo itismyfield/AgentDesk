@@ -122,7 +122,8 @@ pub async fn restore_direct_choices(pool: &PgPool) -> Result<(), String> {
 
 pub async fn restore_direct_mode(pool: &PgPool, channel: u64) -> Result<(), String> {
     restore_direct_choices(pool).await?;
-    crate::services::session_host::surface_policy::mode(channel).map(drop)
+    let claude = crate::services::provider::ProviderKind::Claude;
+    crate::services::session_host::surface_policy::mode(&claude, channel).map(drop)
 }
 
 pub(crate) async fn restore_surfaces<F: Future<Output = Result<Restored, String>> + Send>(
