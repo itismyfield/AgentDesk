@@ -514,7 +514,9 @@ impl BootChannels {
             .lock()
             .iter()
             .filter(|(_, entry)| {
-                entry.candidate.is_some() || entry.relation() == Relation::Unresolved
+                entry.candidate.is_some()
+                    || entry.parent.is_some_and(|id| self.agy_selected(id))
+                    || entry.relation() == Relation::Unresolved
             })
             .map(|(&id, entry)| (id, entry.relation(), entry.parent))
             .collect()
@@ -537,7 +539,9 @@ impl BootChannels {
     pub fn writer_policy_channel(&self, channel: u64) -> u64 {
         match self.execution_child(channel) {
             Some(Ok(child)) => child.parent,
-            _ => channel,
+            _ => self
+                .agy_target(channel)
+                .map_or(channel, |target| target.logical_channel()),
         }
     }
 
