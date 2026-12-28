@@ -479,6 +479,11 @@ features:
     reason: 재시작 뒤 같은 요청 스레드에 안내가 한 번만 도착하고 처리 결과가 달린 글이 닫히는지 실환경 확인이 남았다.
     input_sources:
     - human
+  - assertion_id: surface_thread_observed
+    issue: '#7438'
+    reason: 안내가 물음을 올린 스레드에 도착하는 것을 확인하는 자동 관측이 아직 없다.
+    input_sources:
+    - human
 removal_reasons:
 - key: 'applicable:busy-input:{"host":"herdr","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"busy","surface":"channel"}'
   reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
