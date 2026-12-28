@@ -692,7 +692,11 @@ pub async fn prepare_recorded(
     while !dialect.streams() && choice.is_none() {
         let found = chosen(pool, channel, known.as_deref(), selector.clone()).await?;
         let asked = (request.model.clone(), request.effort.clone());
-        settings = found.settings((root.into(), channel), asked).await?;
+        settings = if found.opens() && context.project_model_specified {
+            asked
+        } else {
+            found.settings((root.into(), channel), asked).await?
+        };
         match known.as_deref().filter(|_| running) {
             Some(record) if !found.fits(record, &settings) => {
                 current = match record.is_recorded() {

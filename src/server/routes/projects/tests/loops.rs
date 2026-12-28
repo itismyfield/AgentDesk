@@ -302,6 +302,181 @@ fn claude() -> Value {
 }
 
 #[tokio::test]
+async fn project_thread_runs_on_its_registered_node_with_the_selected_model_pg() {
+    use crate::services::cluster::node_registry::register_boot_for_tests;
+    use crate::services::codex::{CodexLaunchOptions, build_codex_tui_args};
+    let agy = json!({"agent":"lab-agent","provider":"antigravity","model":"gemini-pro"});
+    for (node, writer) in [
+        ("wsl", codex()),
+        ("mac", codex()),
+        ("wsl", claude()),
+        ("mac", claude()),
+        ("wsl", agy),
+    ] {
+        let mut world = World::with(|s| s["workspaces"]["lab"]["nodes"] = json!([node])).await;
+        let repo = world.repository();
+        world
+            .channels(json!({"codex":"4343", "antigravity":"4444"}))
+            .await;
+        world.shaped("code", writer, world::commits).await;
+        world.add("code", "fix", "초안").await;
+        let leader = tick_engine(&world, Some(world.bots()));
+        let mut config = (*world.site.config).clone();
+        config.cluster.enabled = true;
+        config.cluster.instance_id = Some(node.into());
+        install(config.clone());
+        leader.tick(&config).await.unwrap();
+        leader.tick(&config).await.unwrap();
+        assert!(world.quiet(), "an unregistered node must wait");
+        register_boot_for_tests(
+            &world.site.pool,
+            &config,
+            crate::config::ClusterRole::Runner,
+        )
+        .await
+        .unwrap();
+        leader.tick(&config).await.unwrap();
+        assert!(
+            world.quiet(),
+            "the planner cannot start the worker's thread"
+        );
+        world.node = node;
+        let worker = world.serve_node(SOON, false);
+        let turn = world.turn().await;
+        let run = world
+            .until(&turn.run(), "run", |run| run["state"] == "started")
+            .await;
+        assert_eq!(run["node_id"], node);
+        let stage = turn.session.as_ref().unwrap();
+        let (model, effort) = stage.launch_settings((Some("other".into()), Some("low".into())));
+        let has = |args: &[String], key: &str, value: &str| {
+            args.windows(2).any(|pair| pair == [key, value])
+        };
+        match turn.provider.as_str() {
+            "codex" => {
+                let args = build_codex_tui_args(
+                    &CodexLaunchOptions::new("")
+                        .with_model(model.as_deref())
+                        .with_reasoning_effort(effort.as_deref()),
+                );
+                assert!(has(&args, "-m", "gpt-6.3-astra"));
+                assert!(has(&args, "-c", r#"model_reasoning_effort="high""#));
+            }
+            "claude" => {
+                use crate::services::claude_tui::session::{
+                    ClaudeTuiLaunchConfig, launch_args_for_test,
+                };
+                use adk_runtime::services::claude_command::ClaudeBinary;
+                let launch = ClaudeTuiLaunchConfig {
+                    tmux_session_name: turn.channel.to_string(),
+                    working_dir: stage.cwd.as_deref().unwrap().into(),
+                    claude_bin: ClaudeBinary::from_fixture_path("claude"),
+                    agentdesk_exe: "agentdesk".into(),
+                    hook_endpoint: String::new(),
+                    session_id: turn.origin.clone(),
+                    system_prompt: None,
+                    model,
+                    resume: false,
+                };
+                let args = launch_args_for_test(&launch, effort.as_deref()).unwrap();
+                assert!(has(&args, "--model", "claude-opus-5-6"));
+                assert!(has(&args, "--effort", "max"));
+            }
+            "antigravity" => {
+                let mut launch = crate::services::agy_acp::Launch {
+                    program: "agy".into(),
+                    cwd: stage.cwd.as_deref().unwrap().into(),
+                    resolution: None,
+                    args: vec![],
+                    env: vec![],
+                    unset_env: vec![],
+                };
+                launch.on_screen(None, &(model, effort));
+                assert!(has(&launch.args, "--model", "gemini-pro"));
+                assert!(has(&launch.args, "--effort", "low"));
+            }
+            provider => panic!("unexpected provider {provider}"),
+        }
+        drop(worker);
+        let restarted = world.serve_node(SOON, false);
+        world.leave(&turn).await;
+        leader.tick(&config).await.unwrap();
+        let follow_up = world.turn().await;
+        assert_eq!(follow_up.channel, turn.channel);
+        assert_eq!(follow_up.origin, format!("{}:1", turn.origin));
+        assert!(world.quiet());
+        drop(repo);
+        world.close(restarted).await;
+    }
+}
+
+#[tokio::test]
+async fn project_thread_launch_prefers_the_most_remaining_signed_in_profile_pg() {
+    use crate::domain::provider::ProviderKind;
+    use crate::services::discord::org_schema::overlay_from_tmux_session;
+    use crate::services::discord::runtime_store::org_schema_path;
+    use crate::services::platform::with_provider_execution_context;
+    let world = World::open().await;
+    let home = world.tools.path().canonicalize().unwrap();
+    let _home = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &home);
+    let org = org_schema_path().unwrap();
+    std::fs::create_dir_all(org.parent().unwrap()).unwrap();
+    let ids = [0, 1, 2].map(|_| format!("p{}", uuid::Uuid::new_v4().simple()));
+    let mut schema = json!({
+        "version":1,"agents":{"lab-agent":{"display_name":"Lab","provider":"codex"}},
+        "channels":{"by_id":{"4343":{"agent":"lab-agent","auth_profile":ids[0]}}},
+        "provider_auth_fallbacks":{"codex":{"enabled":true,"priority":ids[1..]}}
+    });
+    for (index, id) in ids.iter().enumerate() {
+        let dir = home.join(".adk/profiles/codex").join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        if index != 1 {
+            File::create(dir.join("auth.json")).unwrap();
+        }
+        schema["provider_auth_profiles"][id] = json!({"provider":"codex","home":dir});
+    }
+    std::fs::write(org, serde_yaml::to_string(&schema).unwrap()).unwrap();
+    let launch = || {
+        let ctx = crate::services::provider_cli::ProviderExecutionContext {
+            provider: "codex".into(),
+            agent_id: Some("lab-agent".into()),
+            channel_id: Some("5000".into()),
+            project_parent: Some(4343),
+            ..Default::default()
+        };
+        with_provider_execution_context(ctx, || {
+            overlay_from_tmux_session(ProviderKind::Codex, "project")
+                .unwrap()
+                .profile_id
+        })
+    };
+    let pool = &world.site.pool;
+    let sample = async |index: usize, used: u64| {
+        let data =
+            json!({"buckets":[{"name":"5h","utilization":used},{"name":"7d","utilization":10}]});
+        sqlx::query(
+            "INSERT INTO rate_limit_cache (provider, profile_id, data, fetched_at)
+            VALUES ('codex',$1,$2,EXTRACT(EPOCH FROM NOW())::BIGINT)
+            ON CONFLICT (provider, profile_id) DO UPDATE SET data=EXCLUDED.data",
+        )
+        .bind(&ids[index])
+        .bind(data.to_string())
+        .execute(pool)
+        .await
+        .unwrap();
+        refresh_provider_pressure_from_db(pool).await;
+    };
+    assert!(launch() == ids[0]);
+    sample(0, 80).await;
+    sample(1, 5).await;
+    sample(2, 40).await;
+    assert!(launch() == ids[2]);
+    sample(0, 20).await;
+    assert!(launch() == ids[0]);
+    world.site.close().await;
+}
+
+#[tokio::test]
 async fn ready_item_starts_implementation_within_600_seconds_pg() {
     let mut world = World::open().await;
     let _repo = world.repository();
@@ -320,7 +495,11 @@ async fn ready_item_starts_implementation_within_600_seconds_pg() {
         "acceptance":[{"id":"done","text":"고친다"}]});
     world.site.done("POST", "/projects/code/items", item).await;
     let turn = world.turn().await;
-    assert!(turn.session.is_some());
+    assert!(
+        turn.session
+            .as_ref()
+            .is_some_and(|stage| stage.cwd.is_some())
+    );
     let run = world
         .until(&turn.run(), "run", |r| r["state"] == "started")
         .await;
@@ -374,7 +553,7 @@ async fn commit_threads_resume_once_and_review_the_submitted_tree_pg() {
     assert_eq!((&*first.provider, first.parent), ("codex", 4343));
     assert_eq!(writer.model.as_deref(), Some("gpt-6.3-astra"));
     assert_eq!(writer.effort.as_deref(), Some("high"));
-    let tree = &writer.cwd;
+    let tree = writer.cwd.as_ref().unwrap();
     assert_eq!(
         git(tree, "branch --show-current"),
         world.work(&first).await["item"]["branch"].as_str().unwrap()
@@ -386,14 +565,14 @@ async fn commit_threads_resume_once_and_review_the_submitted_tree_pg() {
         ("lab-agent", &first.provider),
     )
     .await;
-    assert!(matches!(answer, Ok(Some(session)) if &session.cwd == tree));
+    assert!(matches!(answer, Ok(Some(session)) if session.cwd.as_ref() == Some(tree)));
     let server = world.serve(SOON);
     world.report(&first, pending(Value::Null)).await;
     world.leave(&first).await;
     let again = world.turn().await;
     assert_eq!(again.channel, first.channel);
     assert_eq!(again.origin, format!("{}:1", first.origin));
-    assert_eq!(&again.session.as_ref().unwrap().cwd, tree);
+    assert_eq!(again.session.as_ref().unwrap().cwd.as_ref().unwrap(), tree);
     assert!(world.quiet());
     let mut turn = again;
     let report_on = async |world: &World,
@@ -439,26 +618,27 @@ async fn commit_threads_resume_once_and_review_the_submitted_tree_pg() {
         assert_eq!(judge.model.as_deref(), Some("claude-opus-5-6"));
         assert_eq!(judge.effort.as_deref(), Some("max"));
         assert_ne!(review.channel, first.channel);
-        assert_ne!(&judge.cwd, tree);
-        assert_eq!(git(&judge.cwd, "branch --show-current"), "");
-        assert_eq!(git(&judge.cwd, "rev-parse HEAD"), head);
+        let reviewed = judge.cwd.as_ref().unwrap();
+        assert_ne!(reviewed, tree);
+        assert_eq!(git(reviewed, "branch --show-current"), "");
+        assert_eq!(git(reviewed, "rev-parse HEAD"), head);
         let kept = fetch_resumable_cwds(&world.site.pool).await.unwrap();
         let root = crate::config::runtime_root().unwrap().join("worktrees");
         let swept = sweep_with_owners(&root, Default::default(), &kept, Some(Default::default()))
             .await
             .unwrap();
         assert_eq!(swept.preserved["database_owner"], 2);
-        assert!(std::path::Path::new(tree).is_dir() && std::path::Path::new(&judge.cwd).is_dir());
+        assert!(std::path::Path::new(tree).is_dir() && std::path::Path::new(reviewed).is_dir());
         if let Some(previous) = previous {
             assert_eq!(review.channel, previous);
         }
         let result =
             json!({"status":"ok","criteria":[{"id":"done","pass":pass,"reason":"검사 결과"}]});
         if !pass {
-            let extra = std::path::Path::new(&judge.cwd).join("extra");
+            let extra = std::path::Path::new(reviewed).join("extra");
             std::fs::write(&extra, "edit").unwrap();
             assert_eq!(world.submit(&review, &result).await.0, 409);
-            git(&judge.cwd, "add extra");
+            git(reviewed, "add extra");
             std::fs::write(extra.with_extension("json"), "left").unwrap();
             let stop = json!({"mode":"immediate","reason":"심사 중단"});
             world.site.done("POST", "/projects/code/stop", stop).await;
@@ -472,7 +652,7 @@ async fn commit_threads_resume_once_and_review_the_submitted_tree_pg() {
                 .await;
             let next = world.turn().await;
             assert_eq!(next.channel, review.channel);
-            let retried = &next.session.as_ref().unwrap().cwd;
+            let retried = next.session.as_ref().unwrap().cwd.as_ref().unwrap();
             assert_eq!(git(retried, "rev-parse HEAD"), head);
             assert_eq!(git(retried, "status --porcelain"), "");
             review = next;
@@ -489,7 +669,7 @@ async fn commit_threads_resume_once_and_review_the_submitted_tree_pg() {
             previous = Some(review.channel);
             turn = world.turn().await;
             assert_eq!(turn.channel, first.channel);
-            assert_eq!(&turn.session.as_ref().unwrap().cwd, tree);
+            assert_eq!(turn.session.as_ref().unwrap().cwd.as_ref().unwrap(), tree);
         }
     }
     world.status("code", "fix", "done").await;
@@ -520,7 +700,7 @@ async fn a_commit_cannot_be_reviewed_by_another_agent_of_its_provider_pg() {
     let turn = world.turn().await;
     let mut report = world::built();
     report["outputs"]["commit"] = json!(world::git(
-        &turn.session.as_ref().unwrap().cwd,
+        turn.session.as_ref().unwrap().cwd.as_ref().unwrap(),
         "rev-parse HEAD"
     ));
     world.report(&turn, report).await;
@@ -1061,8 +1241,15 @@ async fn thread_handoff_waits_for_all_channel_accounts_and_then_for_reset_pg() {
     let second = world.turn().await;
     assert_eq!(second.provider, "claude");
     assert_eq!(
-        first.session.unwrap().cwd,
-        second.session.as_ref().unwrap().cwd
+        first.session.unwrap().cwd.unwrap(),
+        second
+            .session
+            .as_ref()
+            .unwrap()
+            .cwd
+            .as_ref()
+            .unwrap()
+            .as_str()
     );
     world.until(&second.run(), "run", started).await;
     spend("claude", "default").await;
@@ -1149,7 +1336,7 @@ async fn at_the_weekly_work_line_a_model_still_judges_but_makes_nothing_new_pg()
     let made = world.turn().await;
     assert_eq!(made.provider, "claude");
     let mut report = world::built();
-    let tree = &made.session.as_ref().unwrap().cwd;
+    let tree = made.session.as_ref().unwrap().cwd.as_ref().unwrap();
     report["outputs"]["commit"] = json!(world::git(tree, "rev-parse HEAD"));
     world.report(&made, report).await;
     assert_eq!(world.turn().await.provider, "codex");
@@ -1669,7 +1856,11 @@ async fn repository_wait_tracks_the_mapping_and_starts_the_same_run_pg() {
     tick().await;
     let turn = world.turn().await;
     assert_eq!(world.site.get(&turn.run()).await["run"]["id"], run);
-    assert!(turn.session.is_some());
+    assert!(
+        turn.session
+            .as_ref()
+            .is_some_and(|stage| stage.cwd.is_some())
+    );
     assert!(world.site.get(path).await["item"]["pending"].is_null());
     assert!(world.quiet());
     world.site.close().await;

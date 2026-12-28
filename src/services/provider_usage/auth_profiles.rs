@@ -20,3 +20,20 @@ pub fn profile_reset(provider: &str, profile: &str, danger: u64, now: i64) -> Op
     let key = account_key(provider, profile);
     with_pressure(|map| map.get(&key)?.reset(danger, stale_sec(), now))
 }
+
+pub(crate) fn least_used<'a>(provider: &str, profiles: &'a [String]) -> Option<&'a str> {
+    let now = chrono::Utc::now().timestamp();
+    let stale = stale_sec();
+    with_pressure(|map| {
+        profiles
+            .iter()
+            .filter_map(|id| {
+                let used = map
+                    .get(&account_key(provider, id))?
+                    .utilization(stale, now)?;
+                Some((id.as_str(), used))
+            })
+            .min_by_key(|(_, used)| *used)
+            .map(|(id, _)| id)
+    })
+}

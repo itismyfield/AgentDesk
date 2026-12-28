@@ -380,18 +380,19 @@ impl SupervisedWorkerRegistry {
                 let woken = |pool: &PgPool| {
                     pg_wakeup::subscribe(pool, pg_wakeup::Topic::ProjectEngine).into_stream()
                 };
+                let engine = Engine {
+                    agent_ports: crate::server::worker_registry::project_agent_ports(),
+                    close_decision: crate::services::discord::decisions::project::conclude,
+                    pool: pool.clone(),
+                    node: self.cluster_runtime.instance_id().to_owned(),
+                    bots: self
+                        .health_registry
+                        .clone()
+                        .map(|by| by as Arc<dyn RoutineBotHttpPort>),
+                };
                 if spec.id == ServerWorkerId::ProjectPlanner {
-                    let registry = self.health_registry.clone();
-                    let node = self.cluster_runtime.instance_id().to_owned();
                     self.register_tokio(spec, move || {
-                        let engine = Engine {
-                            agent_ports: crate::server::worker_registry::project_agent_ports(),
-                            close_decision: crate::services::discord::decisions::project::conclude,
-                            pool: pool.clone(),
-                            node: node.clone(),
-                            bots: registry.clone().map(|by| by as Arc<dyn RoutineBotHttpPort>),
-                        };
-                        planner_loop(engine, woken(&pool), pg_wakeup::FALLBACK)
+                        planner_loop(engine.clone(), woken(&pool), pg_wakeup::FALLBACK)
                     });
                 } else {
                     let Some(root) = crate::config::runtime_root() else {
@@ -400,7 +401,7 @@ impl SupervisedWorkerRegistry {
                     };
                     let runner = Arc::new(Runner {
                         pool,
-                        node: self.cluster_runtime.instance_id().to_owned(),
+                        node: engine.node.clone(),
                         dir: root.join("project-runs"),
                         api: self.config.server.local_base_url(),
                         cancelled: Default::default(),
@@ -409,7 +410,7 @@ impl SupervisedWorkerRegistry {
                     });
                     self.register_tokio(spec, move || {
                         let wakeups = woken(&runner.pool);
-                        runner_loop(runner.clone(), wakeups, pg_wakeup::FALLBACK)
+                        runner_loop(runner.clone(), engine.clone(), wakeups, pg_wakeup::FALLBACK)
                     });
                 }
             }
