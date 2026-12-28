@@ -55,7 +55,7 @@ mod receipt;
 pub(super) mod registration;
 mod restart;
 mod session;
-mod session_owner;
+use adk_discord::services::discord::commands::session_owner;
 mod sidecar;
 mod skill;
 pub(in crate::services::discord) mod stop;
@@ -119,7 +119,8 @@ pub(super) const STOPPING_RESPONSE: &str = "중지하고 있어요...";
 pub(super) const ALREADY_STOPPING_RESPONSE: &str = "이미 중지 중이에요.";
 pub(super) const HOST_REFUSED_STOP_RESPONSE: &str =
     "지금 멈출 턴을 찾지 못했어요. 방금 끝났거나 곧 시작할 수 있으니, 계속 돌면 다시 눌러 주세요.";
-pub(super) const SESSION_CLEARED_RESPONSE: &str = "세션을 초기화했어요.";
+#[cfg(test)]
+pub(super) use adk_discord::services::discord::commands::SESSION_CLEARED_RESPONSE;
 
 pub(in crate::services::discord) use command_policy::risk_tier_summary_for_help;
 pub(in crate::services::discord) use text_command_match::is_text_command;
@@ -131,9 +132,9 @@ pub(super) use config::cmd_allowall;
 pub(in crate::services::discord) use config::provider_settings::ProviderSettingsExt;
 pub(in crate::services::discord) use config::{
     ModelPickerAction, build_model_picker_components_from_snapshot,
-    build_model_picker_embed_from_snapshot, clear_model_picker_pending, current_working_dir,
-    effective_model_snapshot, model_grade_replaces_configured_effort,
-    model_picker_pending_to_override, parse_model_picker_custom_id, update_channel_model_override,
+    build_model_picker_embed_from_snapshot, clear_model_picker_pending, effective_model_snapshot,
+    model_grade_replaces_configured_effort, model_picker_pending_to_override,
+    parse_model_picker_custom_id, update_channel_model_override,
 };
 #[cfg(test)]
 pub(in crate::services::discord) use config::{channel_model_and_effort, update_channel_effort};

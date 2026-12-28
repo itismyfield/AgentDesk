@@ -1,16 +1,16 @@
 use std::time::{Duration, Instant};
 
 mod driver;
-mod policy;
+pub mod policy;
 #[cfg(test)]
 mod tests;
 
-pub(crate) const CHECK_INTERVAL: Duration = Duration::from_secs(30);
-pub(crate) const TCP_TIMEOUT: Duration = Duration::from_secs(5);
-pub(crate) const MAX_FAILURES: u32 = 3;
-pub(crate) const STARTUP_GRACE: Duration = Duration::from_secs(30);
-pub(crate) const BLACKOUT_LIMIT: Duration = Duration::from_secs(300);
-pub(crate) const DUMP_TIMEOUT: Duration = Duration::from_secs(5);
+pub const CHECK_INTERVAL: Duration = Duration::from_secs(30);
+pub const TCP_TIMEOUT: Duration = Duration::from_secs(5);
+pub const MAX_FAILURES: u32 = 3;
+pub const STARTUP_GRACE: Duration = Duration::from_secs(30);
+pub const BLACKOUT_LIMIT: Duration = Duration::from_secs(300);
+pub const DUMP_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WatchdogMode {

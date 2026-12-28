@@ -3,7 +3,7 @@ use crate::services::cluster::agent_execution_node;
 
 const POLICY_LOOKUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-pub(super) async fn resolve(
+pub async fn resolve(
     deps: &IntakeDeps<'_>,
     pool: &sqlx::PgPool,
     channel: crate::domain::ids::ChannelId,
@@ -191,12 +191,15 @@ mod tests {
                     "binding={binding_kind}, YAML={configured:?}, legacy={legacy_value}"
                 );
                 let parent_metadata =
-                    crate::services::discord::resolve_thread_parent(&(&http).into(), child)
-                        .await
-                        .unwrap();
+                    crate::services::discord::session_runtime::resolve_thread_parent(
+                        &(&http).into(),
+                        child,
+                    )
+                    .await
+                    .unwrap();
                 assert_eq!(parent_metadata, (parent, Some("parent".to_owned())));
                 let (has_role, inherited_workspace, memory_channel) =
-                    super::super::super::message_handler::thread_inheritance_for_tests(
+                    super::super::super::message_handler::provider_isolation::thread_inheritance_for_tests(
                         child,
                         Some("inherit-thread"),
                         &parent_metadata,
@@ -224,7 +227,11 @@ mod tests {
                 Err(IntakeBlockedReason::RoutingDependencyFailed { detail })
                     if detail.starts_with("Discord channel policy lookup failed:")));
         assert_eq!(
-            crate::services::discord::resolve_thread_parent(&(&http).into(), child).await,
+            crate::services::discord::session_runtime::resolve_thread_parent(
+                &(&http).into(),
+                child
+            )
+            .await,
             Some((parent, None)),
             "best-effort parent lookup keeps its error behavior"
         );

@@ -7,7 +7,14 @@ use crate::services::discord::{self as discord, SharedData};
 use crate::services::provider::ProviderKind;
 
 use super::HealthRegistry;
-pub(crate) mod self_watchdog;
+#[path = "recovery/self_watchdog"]
+pub(crate) mod self_watchdog {
+    pub use adk_discord::services::discord::health::recovery::self_watchdog::*;
+    #[cfg(all(test, unix))]
+    mod tests {
+        mod health_response;
+    }
+}
 
 pub use self_watchdog::spawn_watchdog;
 

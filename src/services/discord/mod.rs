@@ -1,6 +1,12 @@
 use crate::services::discord::health::state::EngineRuntime;
 use adk_discord::services::discord::adk_session;
-pub(crate) mod admin_host_guard;
+#[path = "."]
+pub(crate) mod admin_host_guard {
+    pub(crate) use adk_discord::services::discord::admin_host_guard::*;
+    #[cfg(all(test, unix))]
+    #[path = "admin_host_guard_tests.rs"]
+    pub(crate) mod tests;
+}
 pub(crate) mod agent_handoff;
 pub(crate) use adk_discord::services::discord::command_audit;
 #[cfg(unix)]
@@ -61,20 +67,26 @@ use adk_discord::services::discord::relay_health;
 use adk_engine::services::discord::recovery_known_ids;
 pub(crate) use adk_runtime::services::response_sanitizer;
 mod sidecar_interaction;
+use adk_discord::services::discord::gateway_holder;
 pub(crate) use adk_discord::services::discord::pg_wakeup;
 use adk_discord::services::discord::receipt_settle;
 pub(crate) use adk_discord::services::discord::recovery_engine;
 #[cfg(test)]
 pub(crate) use receipt_settle::settle_v2_drops;
-mod gateway_holder;
-pub(crate) mod restart_report;
-pub(crate) mod restart_terminal_proof;
+#[path = "."]
+pub(crate) mod restart_report {
+    pub(crate) use adk_discord::services::discord::restart_report::*;
+    #[cfg(test)]
+    #[path = "restart_report_tests.rs"]
+    mod tests;
+}
+pub(crate) use adk_discord::services::discord::restart_terminal_proof;
 mod router;
 pub(crate) mod runtime_bootstrap;
 mod safety_refusal;
-pub(crate) mod startup_doctor;
 use adk_discord::services::discord::safety_refusal_card;
 use adk_discord::services::discord::skills_scan;
+pub(crate) use adk_discord::services::discord::startup_doctor;
 use adk_discord::services::discord::turn_presence;
 mod user_pairing;
 pub use adk_runtime::services::runtime_store;
@@ -82,13 +94,12 @@ pub use adk_runtime::services::runtime_store;
 pub(crate) use runtime_bootstrap::routine_gateway_for_test;
 #[cfg(unix)]
 mod session_choice;
-pub(crate) mod session_identity;
+pub(crate) use adk_discord::services::discord::session_identity;
 use adk_discord::services::discord::session_idle_cleanup;
 use adk_discord::services::discord::session_runtime;
 pub(crate) use adk_discord::services::discord::settings;
-pub(super) use adk_runtime::services::session_transition;
-pub(crate) mod shared_memory;
 use adk_discord::services::discord::shared_state;
+pub(super) use adk_runtime::services::session_transition;
 #[cfg(test)]
 mod stall_recovery {
     mod ke_queue_tests;
@@ -112,6 +123,7 @@ pub(crate) use test_fixtures::{
 };
 
 use adk_discord::services::discord::turn_completion_events;
+#[cfg(all(test, unix))]
 use adk_discord::services::discord::turn_end_wip_warning;
 
 #[cfg(test)]
@@ -164,8 +176,8 @@ pub(in crate::services::discord) use mailbox_finish::{
     mailbox_finish_cancelled_turn_on, mailbox_finish_judged_turn, unavailable_finish_turn_result,
 };
 pub(in crate::services::discord) use mailbox_probe::{
-    channel_runs_turn, mailbox_has_blocking_active_turn_or_unreachable, observed_channel_turn,
-    settled_turn_channels, settled_turn_channels_by, settlement_holds_turn_or_unreadable,
+    channel_runs_turn, mailbox_has_blocking_active_turn_or_unreachable, settled_turn_channels,
+    settled_turn_channels_by, settlement_holds_turn_or_unreadable,
 };
 pub(in crate::services::discord) use outbound::bot_http::RuntimeHttpCache;
 pub(crate) use queue_io::decision_drain;
@@ -260,12 +272,14 @@ pub(in crate::services::discord) use queue_io::{
 #[cfg(test)]
 pub(crate) use session_runtime::resume_launch_state_for_tests;
 
+#[cfg(test)]
+use session_runtime::rebind_channel_session;
 use session_runtime::{
     DiscordSession, RuntimeChannelBindingStatus, WorktreeInfo, auto_restore_session,
     auto_restore_session_force, bootstrap_thread_session, create_git_worktree,
-    detect_worktree_conflict, provider_handles_channel, rebind_channel_session,
-    resolve_channel_category, resolve_is_dm_channel, resolve_reusable_worktree,
-    resolve_runtime_channel_binding_status, resolve_thread_parent, synthetic_thread_channel_name,
+    detect_worktree_conflict, provider_handles_channel, resolve_channel_category,
+    resolve_is_dm_channel, resolve_reusable_worktree, resolve_runtime_channel_binding_status,
+    resolve_thread_parent, synthetic_thread_channel_name,
 };
 
 use adk_discord::services::discord::bot_settings_state;
@@ -288,7 +302,6 @@ use queue_dispatch::persistence_context as queue_persistence_context;
 
 use adk_discord::services::discord::mailbox_ops;
 use mailbox_ops::mailbox_enqueue_intervention;
-use mailbox_ops::mailbox_queue_snapshots;
 use mailbox_ops::mailbox_restart_drain_all;
 use mailbox_ops::mailbox_snapshot;
 use mailbox_ops::mailbox_try_start_turn;

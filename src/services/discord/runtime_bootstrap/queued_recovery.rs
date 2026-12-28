@@ -2,16 +2,28 @@ use super::super::session_runtime::resolve_queued_channel_binding_status;
 use super::*;
 use crate::services::discord::shared_state::RestartWork;
 use std::collections::HashSet;
-#[path = "native_input.rs"]
-mod native_input;
+#[path = "."]
+mod native_input {
+    pub(in crate::services::discord) use adk_discord::services::discord::runtime_bootstrap::native_input::*;
+    #[cfg(all(test, unix))]
+    #[path = "native_input_tests.rs"]
+    mod tests;
+}
 pub(super) use native_input::prepare_native_boot;
 
 #[cfg(test)]
 #[path = "queued_recovery_s2a_tests.rs"]
 mod s2a_tests;
 
-#[path = "queued_recovery_held.rs"]
-mod held;
+#[path = "."]
+mod held {
+    #[cfg(test)]
+    use super::*;
+    pub(super) use adk_discord::services::discord::runtime_bootstrap::queued_recovery_held::standby_channel_owned;
+    #[cfg(test)]
+    #[path = "queued_recovery_held_tests.rs"]
+    mod tests;
+}
 
 fn owner_channels(_shared: &SharedData, files: Vec<ChannelId>) -> Vec<ChannelId> {
     #[cfg(unix)]

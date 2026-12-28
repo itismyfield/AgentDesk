@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) async fn bootstrap_claimed_turn<F>(
+pub async fn bootstrap_claimed_turn<F>(
     shared: &Arc<SharedData>,
     started: bool,
     channel_id: ChannelId,

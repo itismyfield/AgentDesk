@@ -5,7 +5,7 @@ use crate::services::turn_orchestrator::Intervention;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 #[cfg(unix)]
 pub(crate) use crate::services::discord::router::message_handler::HeadlessHost;
@@ -107,28 +107,6 @@ pub(crate) async fn gateway_ready_for_tests(
             .is_ok()
     );
     ReadyGatewayForTests { server }
-}
-
-#[derive(Clone, Default)]
-pub(super) struct LogSink(pub(super) Arc<Mutex<Vec<u8>>>);
-
-impl std::io::Write for LogSink {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogSink {
-    type Writer = Self;
-
-    fn make_writer(&'a self) -> Self::Writer {
-        self.clone()
-    }
 }
 
 pub(super) struct WakeHook(pub(super) ChannelId);

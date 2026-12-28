@@ -12,6 +12,7 @@ path = "../../src/adk_discord_lib.rs"
 workspace = true
 
 [features]
+dashboard-ts = ["dep:ts-rs"]
 test-support = [
     "adk-base/test-support",
     "adk-engine/test-support",
@@ -45,6 +46,7 @@ filetime = { version = "0.2", optional = true }
 futures = "0.3"
 handlebars = "6.4.4"
 hex = "0.4"
+jpeg-decoder = { version = "0.3", default-features = false }
 libc = "0.2"
 notify = "7"
 poise = { version = "0.7", default-features = false, features = ["cache", "chrono", "handle_panics"] }
@@ -67,6 +69,7 @@ toml_edit = { version = "=0.25.17", default-features = false, features = ["parse
 tower = { version = "0.5", features = ["util"], optional = true }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
+ts-rs = { version = "=12.0.1", optional = true, features = ["chrono-impl", "serde-json-impl", "uuid-impl"] }
 url = { version = "2", optional = true }
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
 zstd = { version = "=0.13.4", default-features = false, optional = true }
@@ -83,5 +86,6 @@ tokio = { version = "1", features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["fs", "cors", "compression-gzip"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ts-rs = { version = "=12.0.1", features = ["chrono-impl", "serde-json-impl", "uuid-impl"] }
 url = "2"
 zstd = { version = "=0.13.4", default-features = false }

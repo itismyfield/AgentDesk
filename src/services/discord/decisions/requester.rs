@@ -6,29 +6,29 @@ use sqlx::PgPool;
 use super::runtime;
 use crate::db::decisions::{discussion, requests::RequestRow};
 use crate::domain::provider::ProviderKind;
-use crate::services::discord::Error;
+use crate::services::discord::bot_runtime::Error;
 use crate::services::routines::discord_port::{RoutineInputClaim, RoutineTurnStartRequest};
 
-pub(crate) const HEADER: &str = "x-agentdesk-decision-owner";
+pub const HEADER: &str = "x-agentdesk-decision-owner";
 
-pub(crate) fn well_formed(text: &str) -> bool {
+pub fn well_formed(text: &str) -> bool {
     text.len() == 64
         && text
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-pub(crate) fn hash(presented: &str) -> Option<String> {
+pub fn hash(presented: &str) -> Option<String> {
     well_formed(presented).then(|| hex::encode(Sha256::digest(presented.as_bytes())))
 }
 
-pub(super) struct Route {
+pub struct Route {
     pub parent: ChannelId,
     pub provider: ProviderKind,
     channel: Option<ChannelId>,
 }
 
-pub(super) async fn route(pool: &PgPool, request: &RequestRow) -> Result<Route, Error> {
+pub async fn route(pool: &PgPool, request: &RequestRow) -> Result<Route, Error> {
     let caller = discussion::requester(pool, request.request_id).await?;
     if let Some((parent, provider)) = runtime::registered(pool, request).await? {
         let channel = caller.channel.and_then(|id| id.parse().ok());
@@ -73,10 +73,10 @@ impl Route {
     ) -> Result<Option<RoutineTurnStartRequest>, Error> {
         use crate::domain::channel::ChannelKind;
         use crate::services::discord::agentdesk_config::thread_inheritance_enabled;
+        use crate::services::discord::id_bridge::channel_info;
         use crate::services::discord::session_runtime::timed_channel_read;
         use crate::services::session_host::surface_policy::VerifiedSurface;
         use crate::services::tui_o::cutover::writer_policy_channel;
-        use adk_discord::services::discord::id_bridge::channel_info;
 
         let parent = self.parent.get();
         let read = |id| timed_channel_read(http, id, "decision_target");

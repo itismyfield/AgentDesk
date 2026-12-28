@@ -22,6 +22,7 @@ pub(crate) mod reminders;
 pub use adk_engine::services::discord_config_audit;
 pub use adk_engine::services::dispatched_sessions;
 pub use adk_engine::services::github_issue_creation;
+#[cfg(test)]
 pub(crate) use adk_engine::services::hang_forensics;
 pub use adk_engine::services::health_diagnostics;
 pub(crate) use adk_engine::services::imsg_reply;

@@ -7,13 +7,13 @@ use crate::services::channel_roles::config_projection::known_thread_parent;
 
 use super::super::session_owner::check_settings_row_owner;
 
-pub(in crate::services::discord::commands) fn feature_settings_parent(
+pub fn feature_settings_parent(
     channel: crate::domain::ids::ChannelId,
 ) -> Option<crate::domain::ids::ChannelId> {
     known_thread_parent(channel).map(crate::domain::ids::ChannelId::new)
 }
 
-pub(in crate::services::discord::commands) async fn settings_store_channel(
+pub async fn settings_store_channel(
     channel: crate::domain::ids::ChannelId,
     settings_channel: impl std::future::Future<Output = crate::domain::ids::ChannelId>,
 ) -> crate::domain::ids::ChannelId {
@@ -26,7 +26,7 @@ pub(in crate::services::discord::commands) async fn settings_store_channel(
 
 type ResumeParent = (crate::domain::ids::ChannelId, Option<String>);
 
-pub(in crate::services::discord::commands) fn inherited_launch_role(
+pub fn inherited_launch_role(
     channel: crate::domain::ids::ChannelId,
     channel_name: Option<&str>,
     parent: Option<ResumeParent>,
@@ -39,7 +39,7 @@ pub(in crate::services::discord::commands) fn inherited_launch_role(
     ))
 }
 
-pub(in crate::services::discord::commands) async fn resume_channel_labels(
+pub async fn resume_channel_labels(
     shared: &SharedData,
     channel: crate::domain::ids::ChannelId,
 ) -> Result<(Option<String>, Option<ResumeParent>, bool), String> {
@@ -110,7 +110,7 @@ pub(in crate::services::discord::commands) async fn resume_channel_labels(
     .map_err(|_| refuse())?
 }
 
-pub(in crate::services::discord) trait ProviderSettingsExt {
+pub trait ProviderSettingsExt {
     fn settings_provider(
         self: &Arc<Self>,
         channel: crate::domain::ids::ChannelId,
@@ -144,9 +144,10 @@ impl ProviderSettingsExt for SharedData {
         io: &crate::services::discord::shared_state::TurnIo,
         channel_id: crate::domain::ids::ChannelId,
     ) -> crate::domain::ids::ChannelId {
-        let parent = super::super::super::resolve_thread_parent(io, channel_id)
-            .await
-            .map(|(parent, _)| parent);
+        let parent =
+            crate::services::discord::session_runtime::resolve_thread_parent(io, channel_id)
+                .await
+                .map(|(parent, _)| parent);
         self.feature_settings_channel_id(channel_id, parent).await
     }
 
@@ -172,7 +173,7 @@ impl ProviderSettingsExt for SharedData {
     }
 }
 
-pub(in crate::services::discord) async fn session_endpoint(
+pub async fn session_endpoint(
     shared: &SharedData,
     provider: &ProviderKind,
     channel: crate::domain::ids::ChannelId,
@@ -182,11 +183,11 @@ pub(in crate::services::discord) async fn session_endpoint(
 }
 
 #[derive(Debug)]
-pub(in crate::services::discord) struct ModelChange {
-    pub(in crate::services::discord) effort_reset: bool,
+pub struct ModelChange {
+    pub effort_reset: bool,
 }
 
-pub(in crate::services::discord) async fn update_channel_model_override(
+pub async fn update_channel_model_override(
     shared: &Arc<SharedData>,
     token: &str,
     channel_id: crate::domain::ids::ChannelId,
@@ -262,7 +263,7 @@ pub(in crate::services::discord) async fn update_channel_model_override(
     Ok(Some(ModelChange { effort_reset }))
 }
 
-pub(in crate::services::discord) async fn update_channel_fast_mode(
+pub async fn update_channel_fast_mode(
     shared: &Arc<SharedData>,
     token: &str,
     mut channel_id: crate::domain::ids::ChannelId,
@@ -311,102 +312,3 @@ pub(in crate::services::discord) async fn update_channel_fast_mode(
     *settings = candidate;
     Ok(true)
 }
-
-#[cfg(test)]
-mod truthful_tests {
-    use super::super::session_override_cluster_characterization_tests::{
-        isolate_persistence, test_rt,
-    };
-    use super::*;
-    use crate::services::discord::make_shared_data_for_tests;
-
-    #[test]
-    fn truthful_failed_fast_save_never_publishes_or_resets() {
-        let _lock = crate::services::turn_orchestrator::test_support::lock_test_env();
-        let root = tempfile::tempdir().unwrap();
-        let _env = isolate_persistence(root.path());
-        std::fs::create_dir_all(root.path().join("config/bot_settings.json")).unwrap();
-        let shared = make_shared_data_for_tests();
-        let rt = test_rt();
-        let [fast, channel] = [648611, 6486].map(crate::domain::ids::ChannelId::new);
-        let provider = ProviderKind::Codex;
-        let save = update_channel_fast_mode(&shared, "test-token", fast, &provider, true, fast);
-        assert!(rt.block_on(save).is_err());
-        let current = shared.channel_fast_mode_setting(fast);
-        assert!(rt.block_on(current).is_none());
-
-        let result = rt.block_on(update_channel_model_override(
-            &shared,
-            "test-token",
-            channel,
-            &ProviderKind::Codex,
-            Some("model-a".into()),
-        ));
-        assert!(result.is_err());
-        assert!(!shared.overrides.model_overrides.contains_key(&channel));
-        #[cfg(unix)]
-        rt.block_on(async {
-            let discord =
-                crate::services::discord::admin_host_guard::tests::Recorder::start().await;
-            let _rest =
-                crate::services::discord::shared_state::test_rest::install(discord.http.clone());
-            let reset = crate::services::discord::commands::reset_provider_session_if_pending;
-            for id in [fast, channel] {
-                assert!(
-                    reset((&discord.http).into(), &shared, &provider, id, id, None)
-                        .await
-                        .is_none()
-                );
-            }
-            assert!(discord.take().is_empty());
-        });
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn truthful_foreign_database_owner_is_named_and_blocks_before_save_pg() {
-        let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
-        let _hosts = crate::config::session_hosts::force_for_test(Some("gateway"), &[]);
-        let config_root = tempfile::tempdir().unwrap();
-        let _config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_CONFIG",
-            &config_root.path().join("missing.yaml"),
-        );
-        let (db, pool) = crate::services::discord::host_defer_gate::tests::postgres().await;
-        super::revision_tests::seed_worker(&pool, "remote-owner", "online").await;
-        sqlx::query("INSERT INTO sessions (session_key, provider, channel_id, instance_id, status, last_heartbeat) VALUES ('settings-owner', 'codex', '648640', 'remote-owner', 'idle', NOW())")
-            .execute(&pool).await.unwrap();
-        let shared =
-            crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-        let channel = crate::domain::ids::ChannelId::new(648640);
-        let error = update_channel_model_override(
-            &shared,
-            "test-token",
-            channel,
-            &ProviderKind::Codex,
-            Some("model-a".into()),
-        )
-        .await
-        .unwrap_err();
-        assert!(
-            error.to_string().contains("노드 `remote-owner` 소유"),
-            "{error}"
-        );
-        assert!(!shared.overrides.model_overrides.contains_key(&channel));
-        let saved = crate::services::discord::settings::load_bot_settings("test-token");
-        assert!(saved.channel_model_overrides.is_empty());
-        pool.close().await;
-        db.drop().await;
-    }
-}
-
-#[cfg(test)]
-mod revision_tests;
-
-#[cfg(test)]
-#[path = "provider_settings_snapshot_tests.rs"]
-mod snapshot_tests;
-
-#[cfg(test)]
-#[path = "provider_settings_thread_owner_tests.rs"]
-mod thread_owner_tests;

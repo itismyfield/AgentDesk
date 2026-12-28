@@ -8,7 +8,7 @@ use crate::services::hosted_launch::retire::{self, RetireRefusal};
 use crate::services::session_host::{PaneReading, registry};
 use crate::services::turn_host::HostedRefusal;
 
-pub(in crate::services::discord) fn record(host: &TurnHost) -> Option<&HostedExecution> {
+pub fn record(host: &TurnHost) -> Option<&HostedExecution> {
     let TurnHost::Hosted(plan) = host else {
         return None;
     };
@@ -18,27 +18,25 @@ pub(in crate::services::discord) fn record(host: &TurnHost) -> Option<&HostedExe
     }
 }
 
-pub(in crate::services::discord) fn execution_alive(
-    host: &TurnHost,
-) -> Option<impl Fn() -> bool + Send + use<>> {
+pub fn execution_alive(host: &TurnHost) -> Option<impl Fn() -> bool + Send + use<>> {
     crate::services::discord::router::message_handler::live_tui_binding::bound_execution_probe(
         record(host)?,
     )
 }
 
-pub(in crate::services::discord) enum DeadBound {
+pub enum DeadBound {
     Reobserve(String),
     Retry(String),
     Refused(String),
 }
 
-pub(in crate::services::discord) enum LeaseRef<'a> {
+pub enum LeaseRef<'a> {
     Acquire,
     Borrow(&'a tokio::sync::OwnedMutexGuard<()>),
 }
 
-pub(in crate::services::discord) async fn recover(
-    shared: &Shared,
+pub async fn recover(
+    shared: &std::sync::Arc<crate::services::discord::SharedData>,
     (provider, channel, key, logical): (&ProviderKind, ChannelId, Option<&str>, &str),
     host: &TurnHost,
     mailbox: &ChannelMailboxHandle,
@@ -141,7 +139,7 @@ fn owner_differs(
 }
 
 fn exclusion<'a>(
-    shared: &'a Shared,
+    shared: &'a std::sync::Arc<crate::services::discord::SharedData>,
     channel: ChannelId,
     lease: LeaseRef<'a>,
 ) -> Result<SessionTransitionLease<'a, crate::services::discord::SharedData>, DeadBound> {

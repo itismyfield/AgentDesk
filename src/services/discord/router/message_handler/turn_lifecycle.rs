@@ -56,7 +56,7 @@ async fn release_delivery_marker(
     }
 }
 
-pub(in crate::services::discord) async fn mailbox_try_start_turn_with_terminal_marker_cleanup(
+pub async fn mailbox_try_start_turn_with_terminal_marker_cleanup(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
     cancel_token: Arc<CancelToken>,
@@ -83,7 +83,7 @@ pub(in crate::services::discord) async fn mailbox_try_start_turn_with_terminal_m
     started
 }
 
-pub(super) async fn cleanup_terminal_delivery_marker_after_turn_start(
+pub async fn cleanup_terminal_delivery_marker_after_turn_start(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
     session_key: Option<&str>,
@@ -93,7 +93,7 @@ pub(super) async fn cleanup_terminal_delivery_marker_after_turn_start(
     }
 }
 
-pub(super) async fn token_released(
+pub async fn token_released(
     shared: &SharedData,
     channel: ChannelId,
     mailbox: &crate::services::turn_orchestrator::ChannelMailboxHandle,

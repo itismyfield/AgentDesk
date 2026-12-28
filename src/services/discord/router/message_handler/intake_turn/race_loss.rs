@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) async fn restore_uploads(
+pub async fn restore_uploads(
     shared: &SharedData,
     channel: ChannelId,
     uploads: &mut crate::services::cluster::attachment_transfer::uploads::PendingUploads,
@@ -21,10 +21,3 @@ pub(super) async fn restore_uploads(
         Err("could not restore session uploads after deferred intake".into())
     }
 }
-
-#[cfg(test)]
-#[path = "race_loss/requeue_tests.rs"]
-mod race_loss_requeue_tests;
-
-#[cfg(test)]
-mod mailbox_reaction_tests;

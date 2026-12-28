@@ -7,7 +7,7 @@ use crate::services::session_forwarding::{
 use crate::services::tui_o::cutover;
 use crate::services::turn_orchestrator::native_settlement::ClearHostTarget;
 type IdleResult = Result<Vec<Option<ClearHostTarget>>, bool>;
-use adk_discord::services::discord::outbound::ports::IdleClear;
+use crate::services::discord::outbound::ports::IdleClear;
 use anyhow::{Context as _, Result, ensure};
 
 const ANSWERING: &str = "지금 답이 끝난 뒤에 다시 골라 주세요.";
@@ -86,13 +86,13 @@ async fn family(
 const ATTACHED: &str = "SELECT EXISTS(SELECT 1 FROM sessions WHERE provider=$1 AND channel_id=$2
            AND (hosted_execution IS NOT NULL OR active_dispatch_id IS NOT NULL OR raw_provider_session_id IS NOT NULL OR claude_session_id IS NOT NULL))";
 
-pub(crate) struct IdleTargets {
+pub struct IdleTargets {
     rows: Vec<(u64, OwnerIdentity, Option<i64>)>,
     clear: Vec<u64>,
 }
 
 impl IdleTargets {
-    pub(crate) async fn run(&self, runtime: IdleClear<'_>, actor: &str) -> IdleResult {
+    pub async fn run(&self, runtime: IdleClear<'_>, actor: &str) -> IdleResult {
         let ended = runtime.run(&self.clear, actor).await?;
         if ended.len() != self.clear.len() {
             return Err(true);
@@ -186,7 +186,7 @@ async fn idle_targets(
 }
 
 #[tracing::instrument(skip(runtime, local), err(level = "warn"))]
-pub(crate) async fn verify_family(
+pub async fn verify_family(
     runtime: IdleClear<'_>,
     ids: &[u64],
     local: &str,
@@ -230,7 +230,7 @@ async fn clear(
     }
 }
 
-pub(super) async fn apply(
+pub async fn apply(
     runtime: IdleClear<'_>,
     pick: &NodePickerPending,
     next: Option<&str>,

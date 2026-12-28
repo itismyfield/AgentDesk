@@ -12,7 +12,7 @@ use super::super::{Context, Data, Error, check_auth};
 
 mod channel;
 #[cfg(unix)]
-pub(super) mod hosted;
+pub(super) use adk_discord::services::discord::commands::restart::hosted;
 use channel::*;
 #[cfg(unix)]
 pub(super) use channel::{keeps_old, known_conversation, run_switch};

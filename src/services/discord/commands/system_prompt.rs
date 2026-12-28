@@ -5,7 +5,7 @@ use crate::services::discord::id_bridge;
 use crate::services::discord::text_reply;
 use crate::services::provider::ProviderKind;
 
-mod reconstruct;
+use adk_discord::services::discord::commands::system_prompt::reconstruct;
 
 async fn inspection_binding(
     pool: Option<&sqlx::PgPool>,

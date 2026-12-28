@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-pub(crate) fn file_nonce(path: &Path) -> Option<String> {
+pub fn file_nonce(path: &Path) -> Option<String> {
     std::fs::read_to_string(path).ok().and_then(|request| {
         request
             .lines()
@@ -19,18 +19,18 @@ fn nonce_is_path_safe(nonce: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
-pub(crate) fn request_artifact_path(root: &Path, name: &str, nonce: &str) -> Option<PathBuf> {
+pub fn request_artifact_path(root: &Path, name: &str, nonce: &str) -> Option<PathBuf> {
     nonce_is_path_safe(nonce).then(|| root.join(format!("{name}.{nonce}")))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TerminalProof {
+pub enum TerminalProof {
     Proven,
     LegacyIndexOnly,
     Absent,
 }
 
-pub(crate) fn artifact_proof(root: &Path, name: &str, nonce: &str) -> TerminalProof {
+pub fn artifact_proof(root: &Path, name: &str, nonce: &str) -> TerminalProof {
     let Some(identity) = request_artifact_path(root, name, nonce) else {
         tracing::warn!(
             root = %root.display(),
@@ -48,12 +48,12 @@ pub(crate) fn artifact_proof(root: &Path, name: &str, nonce: &str) -> TerminalPr
     TerminalProof::Absent
 }
 
-pub(crate) fn persisted_proof(root: &Path, nonce: &str) -> TerminalProof {
+pub fn persisted_proof(root: &Path, nonce: &str) -> TerminalProof {
     artifact_proof(root, "restart_persisted", nonce)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RestartTerminalProof {
+pub enum RestartTerminalProof {
     Persisted,
     Cancelled,
     Pending,
@@ -80,7 +80,7 @@ fn terminal_proof_with_readers(
     }
 }
 
-pub(crate) fn terminal_proof(root: &Path, nonce: &str) -> RestartTerminalProof {
+pub fn terminal_proof(root: &Path, nonce: &str) -> RestartTerminalProof {
     terminal_proof_with_readers(
         || persisted_proof(root, nonce),
         || artifact_proof(root, "restart_cancelled", nonce),

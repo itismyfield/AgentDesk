@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 const SETTINGS_CHANGE: &str = "세션 설정 변경";
 
-pub(super) async fn resolve_session_key_for_clear(
+pub async fn resolve_session_key_for_clear(
     io: &TurnIo,
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
@@ -42,7 +42,7 @@ pub(super) async fn resolve_session_key_for_clear(
     None
 }
 
-pub(super) fn build_fallback_session_key_for_clear(
+pub fn build_fallback_session_key_for_clear(
     token_hash: &str,
     provider: &ProviderKind,
     channel_name: &str,
@@ -51,7 +51,7 @@ pub(super) fn build_fallback_session_key_for_clear(
     adk_session::build_namespaced_session_key(token_hash, provider, &tmux_name)
 }
 
-pub(in crate::services::discord) async fn reset_provider_session_if_pending(
+pub async fn reset_provider_session_if_pending(
     io: TurnIo,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -142,7 +142,7 @@ async fn defer_session_settings(
     ) || model
 }
 
-pub(super) fn consume_saved_settings(
+pub fn consume_saved_settings(
     shared: &SharedData,
     settings: &mut DiscordBotSettings,
     fast_channel: Option<ChannelId>,
@@ -161,7 +161,7 @@ pub(super) fn consume_saved_settings(
 }
 
 #[cfg(unix)]
-pub(in crate::services::discord::commands) async fn consume_reflected(
+pub async fn consume_reflected(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -186,7 +186,7 @@ pub(in crate::services::discord::commands) async fn consume_reflected(
     );
 }
 
-pub(in crate::services::discord) async fn reset_channel_provider_state(
+pub async fn reset_channel_provider_state(
     io: TurnIo,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,

@@ -94,7 +94,6 @@ pub mod services {
     #[cfg(any(test, feature = "test-support"))]
     pub use adk_engine::services::discord_config_audit;
     pub(crate) use adk_engine::services::dispatched_sessions;
-    #[cfg(any(test, feature = "test-support"))]
     pub use adk_engine::services::hang_forensics;
     pub(crate) use adk_engine::services::imsg_reply;
     pub(crate) use adk_engine::services::queue;
@@ -104,6 +103,7 @@ pub mod services {
     #[cfg(any(test, feature = "test-support"))]
     pub use adk_engine::services::turn_lifecycle;
     pub(crate) use adk_engine::services::turn_orchestrator;
+    pub(crate) use adk_engine::services::{decision_gate, project_engine, routines};
     pub(crate) use adk_runtime::services::agent_identity;
     pub(crate) use adk_runtime::services::agent_protocol;
     pub(crate) use adk_runtime::services::agy_acp;
@@ -111,6 +111,8 @@ pub mod services {
     pub(crate) use adk_runtime::services::claude;
     #[cfg(any(test, feature = "test-support"))]
     pub use adk_runtime::services::claude_command;
+    pub(crate) use adk_runtime::services::mcp_config;
+    pub(crate) use adk_runtime::services::session_forwarding;
 
     pub(crate) use adk_runtime::services::claude_tui;
     pub(crate) use adk_runtime::services::cluster;
@@ -130,7 +132,6 @@ pub mod services {
     pub(crate) mod provider_stream;
     #[cfg(any(test, feature = "test-support"))]
     pub use adk_runtime::services::provider_auth_profile;
-    #[cfg(any(test, feature = "test-support"))]
     pub use adk_runtime::services::provider_cli;
     pub(crate) use adk_runtime::services::provider_hosting;
     pub(crate) use adk_runtime::services::session_backend;
@@ -151,12 +152,12 @@ pub mod services {
     pub(crate) use adk_runtime::services::turn_summary_line;
 
     pub mod discord {
-        pub(crate) use adk_engine::services::discord::health;
+
         pub(crate) use adk_engine::services::discord::internal_api;
         use adk_engine::services::discord::recovery_known_ids;
         use adk_engine::services::discord::synthetic_headless_message_id;
         use adk_engine::services::discord::tmux_error_detect;
-        pub(in crate::services::discord) use adk_runtime::domain::session_identity;
+        pub mod session_identity;
         pub(crate) use adk_runtime::services::org_schema;
         pub(crate) use adk_runtime::services::response_sanitizer;
         pub use adk_runtime::services::runtime_store;
@@ -169,6 +170,222 @@ pub mod services {
         };
 
         pub mod a2ui;
+        pub mod admin_host_guard;
+        pub mod commands {
+            use super::model_catalog::effort_capability;
+            pub const SESSION_CLEARED_RESPONSE: &str = "세션을 초기화했어요.";
+            pub mod config {
+                use super::super::model_catalog::launch::{
+                    replaces_own_effort, resolve_model_for_turn, same_model_override,
+                };
+                use super::super::{ProviderKind, SharedData};
+                use channel::{channel_target, session_reset_required_for_model_change};
+                use std::sync::Arc;
+                pub mod channel;
+                pub mod effort;
+                pub mod provider_settings;
+            }
+            pub mod control {
+                use clear_report::ClearReport;
+                use provider_reset::resolve_session_key_for_clear;
+                pub mod clear_report;
+                pub mod clear_teardown {
+                    #[cfg(unix)]
+                    pub mod clear_end_record;
+                    pub mod execution_cleanup;
+                    #[cfg(unix)]
+                    pub mod resume_fence;
+                }
+                #[cfg(unix)]
+                pub mod native {
+                    #[cfg(any(test, feature = "test-support"))]
+                    tokio::task_local! {
+                        pub static AFTER_CLEAR_CAPTURE: std::cell::Cell<Option<futures::future::BoxFuture<'static, ()>>>;
+                    }
+                    pub mod settlement;
+                }
+                pub mod provider_reset;
+            }
+            pub mod diagnostics {
+                pub mod reports;
+                mod session_details;
+            }
+            #[cfg(unix)]
+            pub mod effort_restart {
+                pub mod intent;
+                pub mod notice;
+            }
+            pub mod node {
+                use crate::db::channel_home_preferences::{self as homes, WriteOutcome};
+                use crate::domain::provider::ProviderKind;
+                use choice::*;
+                pub mod choice;
+                pub mod movement;
+            }
+            #[cfg(unix)]
+            pub mod restart {
+                use super::super::bot_runtime::Error;
+                pub mod hosted;
+            }
+            pub mod session {
+                pub mod resume_key;
+            }
+            pub mod session_owner;
+            pub mod system_prompt {
+                use super::super::{ProviderKind, bot_runtime::Error};
+                pub mod reconstruct;
+            }
+            pub mod tui_passthrough {
+                use super::super::{ProviderKind, SharedData};
+                pub const COMPACT: &str = "/compact";
+                pub fn prompt_ready_timeout_notice(provider: &ProviderKind) -> String {
+                    let name = COMPACT;
+                    let provider = provider.display_name();
+                    format!(
+                        "{name} 명령을 전달하지 않았습니다. {provider}의 입력 준비를 기다리다 시간이 초과됐습니다. 자동 재시도하지 않으니 현재 작업이 끝난 뒤 {name} 명령을 다시 실행해 주세요."
+                    )
+                }
+
+                pub fn live_session_required_notice(provider: &ProviderKind) -> String {
+                    let provider = provider.display_name();
+                    let name = COMPACT;
+                    format!(
+                        "{name} needs a live {provider} session for this channel. Start or resume the {provider} session first."
+                    )
+                }
+
+                #[cfg(unix)]
+                pub mod compact;
+                pub mod hosted_settings;
+            }
+        }
+        pub mod decisions {
+            pub mod images;
+            pub mod recommendation;
+            pub mod requester;
+            pub mod runtime;
+        }
+        pub mod gateway_holder;
+        pub mod health {
+            pub(crate) use adk_engine::services::discord::health::*;
+            pub mod boot_hold;
+            pub mod e2e_cells;
+            pub mod provider_reasons;
+            pub mod recovery {
+                pub mod self_watchdog;
+            }
+            pub mod redaction;
+            pub mod relay_snapshot;
+            pub mod role_expected;
+            pub mod session_enrichment;
+            pub mod snapshot {
+                pub mod status;
+            }
+            pub mod transcript_binding_stall;
+            pub mod turn_deliver {
+                use super::super::{ProviderKind, SharedData};
+                pub mod preflight;
+            }
+        }
+        pub mod restart_report;
+        pub mod restart_terminal_proof;
+        pub mod router {
+            pub mod enqueue_loss;
+            pub mod intake_dispatch {
+                use crate::services::cluster::intake_router_hook::{
+                    IntakeBlockedReason, TransientIntake,
+                };
+                use crate::services::discord::queue_io::transport::IntakeDeps;
+                pub mod custody_notice_delay;
+                pub mod policy_channel;
+                pub mod replay_admission;
+            }
+            pub mod intake_queue_transaction;
+            pub mod message_handler {
+                use super::super::adk_session::build_adk_session_key;
+                use super::super::session_runtime::resolve_channel_category;
+                use super::super::session_runtime::{
+                    WorktreeInfo, create_git_worktree, detect_worktree_conflict,
+                };
+                use super::super::shared_state::{ChannelCache, TurnIo};
+                use super::super::turn_finalizer::execution_context::ExecutionContext;
+                use super::super::*;
+                use super::response_format::{
+                    build_race_requeued_intervention, wrap_user_prompt_with_author,
+                };
+                use crate::services::agent_protocol::RuntimeHandoffKind;
+                use std::sync::mpsc;
+                pub mod attachments {
+                    use super::super::super::settings::channel_upload_dir;
+                    use crate::services::cluster::attachment_transfer::uploads::Upload;
+                    pub mod busy_inject;
+                }
+                pub mod input_payload;
+                pub mod intake_turn {
+                    use super::super::super::bot_runtime::Error;
+                    use super::provider_isolation::restore_live_tui_provider_session_from_binding;
+                    use super::*;
+                    pub mod claim_bootstrap;
+                    #[cfg(unix)]
+                    pub mod owned_busy {
+                        use crate::domain::ids::ChannelId;
+                        use crate::services::claude_tui::busy_inject::Screen;
+                        use crate::services::discord::queue_io::input_owner::{
+                            drive::Front, effect,
+                        };
+                        use crate::services::provider::ProviderKind;
+                        use crate::services::turn_host::TurnHost;
+                        use crate::services::turn_orchestrator::ChannelMailboxHandle;
+                        pub mod dead_bound;
+                        pub mod missing_watch;
+                    }
+                    pub mod race_loss;
+                    pub mod replay_start;
+                    pub mod retry_prompt;
+                    pub mod session_preparation;
+                }
+                pub mod latency_spans;
+                #[cfg(unix)]
+                pub mod live_tui_binding;
+                pub mod provider_dispatch {
+                    pub mod owner_input {
+                        #[cfg(unix)]
+                        pub mod busy_source;
+                        #[cfg(unix)]
+                        pub mod pending_attached;
+                    }
+                }
+                pub mod provider_isolation;
+                pub mod recorded_admission;
+                pub mod tui_followup;
+                pub mod turn_context;
+                pub mod turn_lifecycle;
+                pub mod unverified_thread_resume;
+                pub mod writer_turn;
+            }
+            pub mod response_format;
+        }
+        pub mod runtime_bootstrap {
+            pub mod boot_sigterm;
+            pub mod commit_latch;
+            pub mod instance;
+            pub mod intake_delivery_sweep;
+            pub mod native_input;
+            pub mod orphan_recovery;
+            pub mod queued_recovery_held;
+            pub mod restored_state;
+            pub mod session_gc;
+        }
+        pub mod shared_memory;
+        pub mod startup_doctor;
+        pub mod tui_prompt_relay {
+            use super::session_notice::injected_prompt_policy;
+            pub mod hook_observer;
+            pub mod scheduled_prompt;
+            #[cfg(unix)]
+            pub mod session_rotation_settle;
+            pub mod slash_command_output;
+        }
         pub mod adk_session;
         pub mod agentdesk_config;
         pub mod agy_delivery;

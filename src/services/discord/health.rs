@@ -21,10 +21,10 @@ use crate::services::provider::ProviderKind;
 
 pub(crate) use adk_engine::services::discord::health::state;
 
-pub(in crate::services::discord) mod boot_hold;
+pub(in crate::services::discord) use adk_discord::services::discord::health::boot_hold;
 mod channel_clear;
 mod consumer_ports;
-mod e2e_cells;
+use adk_discord::services::discord::health::e2e_cells;
 pub(super) use consumer_ports::registry_for;
 pub(crate) use consumer_ports::resume_ports;
 #[cfg(unix)]
@@ -32,24 +32,24 @@ pub(in crate::services::discord) use e2e_cells::is_e2e_cell;
 mod headless_turn;
 pub(in crate::services::discord) mod mailbox;
 mod provider_probe;
-mod provider_reasons;
+use adk_discord::services::discord::health::provider_reasons;
 pub(crate) use provider_reasons::{PROVIDER_BARE_REASONS, PROVIDER_COUNTED_REASONS};
 mod recovery;
-mod redaction;
+use adk_discord::services::discord::health::redaction;
 mod reply_bots;
-pub(crate) mod role_expected;
+pub(crate) use adk_discord::services::discord::health::role_expected;
 pub(crate) mod runtime_registry;
 pub(crate) use channel_clear::ChannelClearError;
 mod runtime_resolve;
-mod session_enrichment;
+use adk_discord::services::discord::health::session_enrichment;
 mod snapshot;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod thread_turn;
-mod transcript_binding_stall;
+use adk_discord::services::discord::health::transcript_binding_stall;
 pub(crate) mod waiting_inputs;
+use adk_discord::services::discord::health::relay_snapshot;
 pub(crate) use thread_turn::ThreadTurnRuntime;
-mod relay_snapshot;
 pub(in crate::services) mod turn_deliver;
 mod unbound_owners;
 pub(in crate::services::discord) use super::shared_state::health_ports::UnboundRuntimeSnapshot;

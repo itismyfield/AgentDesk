@@ -1,4 +1,17 @@
-pub(in crate::services::discord) mod execution_cleanup;
+#[path = "clear_teardown/execution_cleanup"]
+pub(in crate::services::discord) mod execution_cleanup {
+    pub(crate) use adk_discord::services::discord::commands::control::clear_teardown::execution_cleanup::*;
+    #[cfg(test)]
+    use crate::domain::ids::ChannelId;
+    #[cfg(test)]
+    use crate::services::cluster::intake_router_hook::owner_record::cleanup::{self, Response};
+    #[cfg(test)]
+    use crate::services::discord::{self as discord, SharedData};
+    #[cfg(test)]
+    use std::sync::Arc;
+    #[cfg(test)]
+    pub(crate) mod tests;
+}
 
 use std::sync::Arc;
 
@@ -13,13 +26,13 @@ use crate::db::session_transcripts::{
 use crate::services::provider::{CancelToken, ProviderKind};
 
 #[cfg(unix)]
-mod clear_end_record;
+use adk_discord::services::discord::commands::control::clear_teardown::clear_end_record;
 #[cfg(unix)]
 pub(super) use clear_end_record::record_hosted_clear;
 #[cfg(all(test, unix))]
 mod clear_end_record_tests;
 #[cfg(unix)]
-pub(super) mod resume_fence;
+pub(super) use adk_discord::services::discord::commands::control::clear_teardown::resume_fence;
 
 pub(super) async fn finish(
     shared: &SharedData,

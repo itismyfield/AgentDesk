@@ -5,18 +5,18 @@ use crate::services::hang_forensics::{
 };
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct WatchdogPolicy {
-    pub(crate) check_interval: Duration,
-    pub(crate) probe_limit: Duration,
-    pub(crate) blackout_limit: Duration,
-    pub(crate) dump_limit: Duration,
-    pub(crate) max_failures: u32,
-    pub(crate) db_recent_limit_ms: u64,
-    pub(crate) runtime_stale_limit_ms: u64,
+pub struct WatchdogPolicy {
+    pub check_interval: Duration,
+    pub probe_limit: Duration,
+    pub blackout_limit: Duration,
+    pub dump_limit: Duration,
+    pub max_failures: u32,
+    pub db_recent_limit_ms: u64,
+    pub runtime_stale_limit_ms: u64,
 }
 
 impl WatchdogPolicy {
-    pub(crate) const DEFAULT: Self = Self {
+    pub const DEFAULT: Self = Self {
         check_interval: super::CHECK_INTERVAL,
         probe_limit: super::TCP_TIMEOUT,
         blackout_limit: super::BLACKOUT_LIMIT,
@@ -28,16 +28,16 @@ impl WatchdogPolicy {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct WatchdogState {
-    pub(crate) observed_failures: u32,
-    pub(crate) fast_failures: u32,
-    pub(crate) monitoring_started_at: Instant,
-    pub(crate) last_response_at: Option<Instant>,
-    pub(crate) previous: Option<Breadcrumbs>,
+pub struct WatchdogState {
+    pub observed_failures: u32,
+    pub fast_failures: u32,
+    pub monitoring_started_at: Instant,
+    pub last_response_at: Option<Instant>,
+    pub previous: Option<Breadcrumbs>,
 }
 
 impl WatchdogState {
-    pub(crate) fn new(monitoring_started_at: Instant) -> Self {
+    pub fn new(monitoring_started_at: Instant) -> Self {
         Self {
             observed_failures: 0,
             fast_failures: 0,
@@ -47,18 +47,18 @@ impl WatchdogState {
         }
     }
 
-    pub(crate) fn deadline(&self, policy: &WatchdogPolicy) -> Instant {
+    pub fn deadline(&self, policy: &WatchdogPolicy) -> Instant {
         self.last_response_at.unwrap_or(self.monitoring_started_at) + policy.blackout_limit
     }
 
-    pub(crate) fn blackout_at(&self, observed_at: Instant) -> Duration {
+    pub fn blackout_at(&self, observed_at: Instant) -> Duration {
         observed_at
             .saturating_duration_since(self.last_response_at.unwrap_or(self.monitoring_started_at))
     }
 }
 
 #[derive(Debug)]
-pub(crate) enum WatchdogEvent {
+pub enum WatchdogEvent {
     ProbeFinished {
         outcome: HealthProbeOutcome,
         observed_at: Instant,
@@ -71,7 +71,7 @@ pub(crate) enum WatchdogEvent {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Reason {
+pub enum Reason {
     Responsive,
     RuntimeStalled,
     ListenerGone,
@@ -83,7 +83,7 @@ pub(crate) enum Reason {
 }
 
 impl Reason {
-    pub(crate) fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::Responsive => "responsive",
             Self::RuntimeStalled => "runtime_stalled_3",
@@ -98,14 +98,14 @@ impl Reason {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Decision {
+pub enum Decision {
     Continue(Reason),
     Warn(Reason),
     Exit(Reason),
 }
 
 impl Decision {
-    pub(crate) fn action(self) -> &'static str {
+    pub fn action(self) -> &'static str {
         match self {
             Self::Continue(_) => "continue",
             Self::Warn(_) => "warn",
@@ -113,14 +113,14 @@ impl Decision {
         }
     }
 
-    pub(crate) fn reason(self) -> Reason {
+    pub fn reason(self) -> Reason {
         match self {
             Self::Continue(reason) | Self::Warn(reason) | Self::Exit(reason) => reason,
         }
     }
 }
 
-pub(crate) fn db_progress(
+pub fn db_progress(
     previous: Option<&Breadcrumbs>,
     current: &Breadcrumbs,
     recent_limit_ms: u64,
@@ -131,7 +131,7 @@ pub(crate) fn db_progress(
             .is_some_and(|age| age <= recent_limit_ms)
 }
 
-pub(crate) fn reduce(
+pub fn reduce(
     policy: &WatchdogPolicy,
     mut state: WatchdogState,
     event: WatchdogEvent,

@@ -16,15 +16,27 @@ use crate::services::turn_orchestrator::ResetStart;
 
 mod adk_thread;
 use super::agy_recorded;
-mod claim_bootstrap;
+use adk_discord::services::discord::router::message_handler::intake_turn::claim_bootstrap;
 mod host_refusal;
-pub(super) mod race_loss;
-pub(super) mod replay_start;
-mod retry_prompt;
+#[path = "intake_turn"]
+pub(super) mod race_loss {
+    pub(crate) use adk_discord::services::discord::router::message_handler::intake_turn::race_loss::*;
+#[cfg(test)]
+use super::*;
+    #[cfg(test)]
+    #[path = "race_loss/requeue_tests.rs"]
+    mod race_loss_requeue_tests;
+
+    #[cfg(test)]
+    #[path = "race_loss/mailbox_reaction_tests.rs"]
+    mod mailbox_reaction_tests;
+}
+pub(super) use adk_discord::services::discord::router::message_handler::intake_turn::replay_start;
+use adk_discord::services::discord::router::message_handler::intake_turn::retry_prompt;
 use crate::services::cluster::intake_router_hook::owner_record::output::Scope;
 use crate::services::discord::agy_delivery::{LatePort, recovery_ports::ReplayIo};
 use replay_start::SetupError;
-pub(in crate::services::discord) mod session_preparation;
+pub(in crate::services::discord) use adk_discord::services::discord::router::message_handler::intake_turn::session_preparation;
 pub(super) mod worker_entry;
 
 pub(crate) use {

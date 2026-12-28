@@ -1,22 +1,22 @@
-pub(in crate::services::discord) const BOUND_TRANSCRIPT_FROZEN_ALERT_SECS: u64 = 5 * 60;
+pub const BOUND_TRANSCRIPT_FROZEN_ALERT_SECS: u64 = 5 * 60;
 
 const ALERT_REASON_FRESH: std::time::Duration = std::time::Duration::from_secs(120);
 
 mod o_witness;
 mod transition_log;
 
-pub(in crate::services::discord) use o_witness::{OWitness, classify_relay_stall};
-pub(in crate::services::discord) use transition_log::{Transition, TransitionLog};
+pub use o_witness::{OWitness, classify_relay_stall};
+pub use transition_log::{Transition, TransitionLog};
 
 static STALL_LOG: std::sync::LazyLock<TransitionLog> =
     std::sync::LazyLock::new(TransitionLog::default);
 
-pub(in crate::services::discord) fn health_reasons() -> Vec<String> {
+pub fn health_reasons() -> Vec<String> {
     STALL_LOG.reasons(ALERT_REASON_FRESH, tokio::time::Instant::now())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub(in crate::services::discord) struct TranscriptBindingStallView {
+pub struct TranscriptBindingStallView {
     pub relay_attached: bool,
     pub tmux_alive: bool,
     pub bound_transcript_idle_secs: Option<u64>,
@@ -29,7 +29,7 @@ pub(in crate::services::discord) struct TranscriptBindingStallView {
 
 enum_labels!(
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub(in crate::services::discord) enum TranscriptBindingStall {
+    pub enum TranscriptBindingStall {
         None => "none",
         FrozenAfterSessionRotation => "frozen_after_session_rotation",
         FrozenWithLiveTurn => "frozen_with_live_turn",
@@ -37,7 +37,7 @@ enum_labels!(
         ODrainedTurnOpen => "o_drained_turn_open",
         OUnwitnessed => "o_unwitnessed",
     }
-    pub(in crate::services::discord) const fn as_str(self) -> &'static str
+    pub const fn as_str(self) -> &'static str
 );
 
 impl TranscriptBindingStall {
@@ -61,12 +61,12 @@ impl TranscriptBindingStall {
         }
     }
 
-    pub(in crate::services::discord) const fn is_alerting(self) -> bool {
+    pub const fn is_alerting(self) -> bool {
         !matches!(self, Self::None)
     }
 }
 
-pub(in crate::services::discord) fn classify_transcript_binding_stall(
+pub fn classify_transcript_binding_stall(
     view: TranscriptBindingStallView,
 ) -> TranscriptBindingStall {
     if !view.tmux_alive {
@@ -127,14 +127,14 @@ fn classify_o_turn(
     }
 }
 
-#[cfg(all(test, unix))]
-pub(crate) fn o_verdict_for_tests(channel: u64, turn_age_secs: u64) -> &'static str {
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub fn o_verdict_for_tests(channel: u64, turn_age_secs: u64) -> &'static str {
     let position = crate::services::tui_o::writer::progress::read(channel);
     let witness = o_witness::witness_for_tests(channel, position, tokio::time::Instant::now());
     classify_o_turn(witness, true, Some(turn_age_secs), Some(u64::MAX)).as_str()
 }
 
-pub(in crate::services::discord) fn resolve_bound_selector(
+pub fn resolve_bound_selector(
     watcher_output_path: Option<&str>,
     binding: Option<&crate::services::tui_prompt_dedupe::TuiRuntimeBinding>,
 ) -> (Option<String>, Option<String>) {
@@ -152,7 +152,7 @@ pub(in crate::services::discord) fn resolve_bound_selector(
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-pub(in crate::services::discord) struct TurnFacts {
+pub struct TurnFacts {
     pub channel_id: u64,
     pub relay_attached: bool,
     pub turn_open: bool,
@@ -160,7 +160,7 @@ pub(in crate::services::discord) struct TurnFacts {
 }
 
 impl TurnFacts {
-    pub(in crate::services::discord) fn new(
+    pub fn new(
         channel_id: u64,
         mailbox: &crate::services::turn_orchestrator::ChannelMailboxSnapshot,
         session: &super::session_enrichment::SessionEnrichment,
@@ -174,7 +174,7 @@ impl TurnFacts {
     }
 }
 
-pub(in crate::services::discord) fn turn_age_secs(
+pub fn turn_age_secs(
     mailbox: &crate::services::turn_orchestrator::ChannelMailboxSnapshot,
 ) -> Option<u64> {
     let started = mailbox.turn_started_at?.timestamp();
@@ -186,7 +186,7 @@ pub(in crate::services::discord) fn turn_age_secs(
     )
 }
 
-pub(in crate::services::discord) fn resolve_transcript_binding_stall(
+pub fn resolve_transcript_binding_stall(
     provider_name: &str,
     tmux_session: Option<&str>,
     bound_output_path: Option<&str>,

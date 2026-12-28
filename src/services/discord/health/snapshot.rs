@@ -19,7 +19,7 @@ use crate::services::discord::relay_health::{RelayHealthSnapshot, RelayStallStat
 use crate::services::discord::{self, SharedData};
 use crate::services::provider::ProviderKind;
 
-mod status;
+use adk_discord::services::discord::health::snapshot::status;
 pub use status::HealthStatus;
 
 #[derive(Clone, Serialize)]

@@ -1,7 +1,7 @@
 use crate::services::discord::id_bridge;
 use crate::services::discord::text_reply;
 mod autocomplete;
-mod resume_key;
+use adk_discord::services::discord::commands::session::resume_key;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use autocomplete::session_choices;
 use autocomplete::{autocomplete_cwd, autocomplete_session};

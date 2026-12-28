@@ -3,8 +3,8 @@ use super::startup_doctor::StartupDoctorEffects;
 use super::{health, *};
 use crate::services::cluster::node_registry::GatewayWaiterGuard;
 
-mod boot_sigterm;
-mod commit_latch;
+use adk_discord::services::discord::runtime_bootstrap::boot_sigterm;
+use adk_discord::services::discord::runtime_bootstrap::commit_latch;
 pub(super) use commit_latch::{committed_nonce, latch_commit};
 mod deferred_restart;
 mod gateway_handback_breaker;
@@ -15,11 +15,11 @@ mod gateway_lease_recovery;
 #[cfg(test)]
 mod gateway_lease_recovery_tests;
 mod gateway_runtime;
-mod instance;
+use adk_discord::services::discord::runtime_bootstrap::instance;
 mod intake;
-mod intake_delivery_sweep;
+use adk_discord::services::discord::runtime_bootstrap::intake_delivery_sweep;
 mod o_writer_host;
-mod orphan_recovery;
+use adk_discord::services::discord::runtime_bootstrap::orphan_recovery;
 mod owner_cleanup;
 pub(super) mod owner_execution;
 mod queued_recovery;
@@ -32,8 +32,8 @@ pub(in crate::services::discord) use queued_recovery::{
 };
 
 mod recovery_flush;
-mod restored_state;
-mod session_gc;
+use adk_discord::services::discord::runtime_bootstrap::restored_state;
+use adk_discord::services::discord::runtime_bootstrap::session_gc;
 mod shared_data;
 mod shutdown;
 mod spawns;

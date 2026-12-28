@@ -1,7 +1,7 @@
 use super::*;
 use crate::services::turn_host::{ExecutionMode, TurnHost, for_observation_in_mode};
 
-pub(in crate::services::discord) async fn hosted_tui_promote_readiness_blocked(
+pub async fn hosted_tui_promote_readiness_blocked(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: crate::domain::ids::ChannelId,

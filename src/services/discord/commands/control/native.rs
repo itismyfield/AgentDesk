@@ -39,12 +39,9 @@ pub(super) async fn clear_session_memory(
 }
 
 #[cfg(all(test, unix))]
-tokio::task_local! {
-    pub(crate) static AFTER_CLEAR_CAPTURE: std::cell::Cell<Option<futures::future::BoxFuture<'static, ()>>>;
-}
-
+pub(crate) use adk_discord::services::discord::commands::control::native::AFTER_CLEAR_CAPTURE;
 #[cfg(unix)]
-pub(super) mod settlement;
+pub(super) use adk_discord::services::discord::commands::control::native::settlement;
 
 #[cfg(unix)]
 pub(crate) fn clear_ports() -> adk_discord::services::discord::shared_state::NativeClearPorts {

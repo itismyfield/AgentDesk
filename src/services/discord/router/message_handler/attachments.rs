@@ -1,9 +1,7 @@
 use super::*;
-use crate::services::cluster::attachment_transfer::uploads::{PendingUploads, Upload};
+use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 
-mod busy_inject;
 mod download;
-pub(in crate::services::discord) use busy_inject::prepare_busy_uploads;
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use download::TEST_DOWNLOADS;
 pub(in crate::services::discord::router) use download::{

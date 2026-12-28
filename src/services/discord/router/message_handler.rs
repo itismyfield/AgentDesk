@@ -1,7 +1,9 @@
 use super::super::*;
+#[cfg(all(test, unix))]
+use super::response_format::build_race_requeued_intervention;
 use super::response_format::{
-    build_headless_trigger_context, build_memory_injection_plan, build_race_requeued_intervention,
-    build_system_discord_context, dispatch_profile_label, wrap_user_prompt_with_author,
+    build_headless_trigger_context, build_memory_injection_plan, build_system_discord_context,
+    dispatch_profile_label,
 };
 pub(in crate::services::discord) use super::turn_start::reserve_headless_turn;
 pub(crate) use super::turn_start::{
@@ -11,7 +13,6 @@ use super::turn_start::{
     emit_planned_session_strategy, log_session_strategy_diagnostic,
     try_intake_runtime_transition_after_redirect,
 };
-use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::cluster::intake_turn::IntakeExecution;
 use crate::services::discord::session_runtime::load_session_runtime_state;
 use crate::services::discord::shared_state::{ChannelCache, TurnIo};
@@ -24,15 +25,15 @@ pub(super) mod attachments;
 pub(in crate::services::discord) use attachments::TEST_DOWNLOADS;
 mod busy_retry;
 mod headless_turn;
+pub(in crate::services::discord) use adk_discord::services::discord::router::message_handler::input_payload;
 #[cfg(all(test, unix))]
 pub(crate) use headless_turn::replay_start_tests::Host as HeadlessHost;
-pub(in crate::services::discord) mod input_payload;
 mod intake_turn;
-mod recorded_admission;
+use adk_discord::services::discord::router::message_handler::latency_spans;
+use adk_discord::services::discord::router::message_handler::recorded_admission;
 #[cfg(test)]
 pub(in crate::services::discord) use intake_turn::worker_entry::worker_replay_admission;
 use intake_turn::{PromptContext, Running, Selection, TurnStart, Unprepared};
-mod latency_spans;
 mod pre_admission_control;
 mod provider_dispatch;
 #[cfg(all(any(test, feature = "test-support"), unix))]
@@ -66,13 +67,25 @@ mod agy_claim {
             && state.input_origin_ids.contains(&claim.guid)
     }
 }
-#[cfg(unix)]
-mod live_tui_binding;
-mod provider_isolation;
-mod tui_followup;
-mod turn_lifecycle;
-mod unverified_thread_resume;
-mod writer_turn;
+#[path = "message_handler"]
+mod provider_isolation {
+    #[cfg(all(test, unix))]
+    use super::*;
+    pub(super) use adk_discord::services::discord::router::message_handler::provider_isolation::*;
+    #[cfg(all(test, unix))]
+    #[path = "provider_isolation_host_tests.rs"]
+    mod host_tests;
+}
+use adk_discord::services::discord::router::message_handler::tui_followup;
+use adk_discord::services::discord::router::message_handler::turn_lifecycle;
+#[path = "message_handler"]
+mod unverified_thread_resume {
+    pub(super) use adk_discord::services::discord::router::message_handler::unverified_thread_resume::*;
+    #[cfg(all(test, unix))]
+    #[path = "unverified_thread_resume_tests.rs"]
+    pub(super) mod tests;
+}
+use adk_discord::services::discord::router::message_handler::writer_turn;
 
 pub(in crate::services::discord) use self::provider_dispatch::OwnerTurn;
 #[cfg(unix)]
@@ -84,19 +97,6 @@ pub(in crate::services::discord) use self::provider_dispatch::{
 pub(in crate::services::discord) use self::provider_dispatch::{owner_recover, owner_wake};
 use self::provider_isolation::*;
 
-#[cfg(test)]
-pub(in crate::services::discord) fn thread_inheritance_for_tests(
-    child: ChannelId,
-    child_name: Option<&str>,
-    parent: &(ChannelId, Option<String>),
-) -> (bool, Option<String>, ChannelId) {
-    let role = resolve_thread_role_binding(child, child_name, Some(parent));
-    (
-        role.role_binding.is_some(),
-        resolve_thread_workspace(child, child_name, Some(parent)),
-        role.memory_channel_id(child),
-    )
-}
 use self::turn_lifecycle::cleanup_terminal_delivery_marker_after_turn_start;
 pub(in crate::services::discord) use self::turn_lifecycle::mailbox_try_start_turn_with_terminal_marker_cleanup;
 
@@ -155,7 +155,7 @@ pub(super) async fn finish_admitted_local(
 #[cfg(test)]
 mod session_strategy_lifecycle_tests;
 
-mod turn_context;
+use adk_discord::services::discord::router::message_handler::turn_context;
 use input_payload::TurnContext;
 pub(super) use turn_context::render_input_chunks;
 pub(in crate::services::discord) use turn_context::retired_dm_target;

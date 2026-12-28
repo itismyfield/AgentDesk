@@ -13,31 +13,29 @@ use crate::services::cluster::intake_router_hook::{
 use crate::services::cluster::node_registry::node_supports_intake_provider;
 use crate::services::discord::SharedData;
 
-pub(super) const NODE_PICKER_MAX_OPTIONS: usize = 25;
+pub const NODE_PICKER_MAX_OPTIONS: usize = 25;
 
 #[derive(Clone)]
-pub(super) struct NodePickerPending {
-    pub(super) owner: UserId,
-    pub(super) target_channel_id: ChannelId,
-    pub(super) updated_at: Instant,
-    pub(super) revision: i64,
-    pub(super) operation: Uuid,
-    pub(super) provider: String,
+pub struct NodePickerPending {
+    pub owner: UserId,
+    pub target_channel_id: ChannelId,
+    pub updated_at: Instant,
+    pub revision: i64,
+    pub operation: Uuid,
+    pub provider: String,
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct NodeChoice {
-    pub(super) instance_id: String,
-    pub(super) hostname: Option<String>,
-    pub(super) status: String,
-    pub(super) session_api_routable: bool,
-    pub(super) labels: Vec<String>,
-    pub(super) direct: bool,
+pub struct NodeChoice {
+    pub instance_id: String,
+    pub hostname: Option<String>,
+    pub status: String,
+    pub session_api_routable: bool,
+    pub labels: Vec<String>,
+    pub direct: bool,
 }
 
-pub(super) fn intake_routing_unavailable_message(
-    effective: &EffectiveIntakeRoutingConfig,
-) -> String {
+pub fn intake_routing_unavailable_message(effective: &EffectiveIntakeRoutingConfig) -> String {
     format!(
         "`/node`는 현재 사용할 수 없습니다. 현재 intake routing mode는 `{}` (source: `{}`)입니다. \
          `cluster.intake_routing.enabled=true` 및 `mode=enforce`로 설정하거나 \
@@ -47,7 +45,7 @@ pub(super) fn intake_routing_unavailable_message(
     )
 }
 
-pub(in crate::services::discord) async fn channel_node_override(
+pub async fn channel_node_override(
     pool: &sqlx::PgPool,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -64,15 +62,15 @@ pub(in crate::services::discord) async fn channel_node_override(
 
 #[derive(Debug, thiserror::Error)]
 #[error("{reason} (channel {channel})")]
-pub(super) struct Blocked {
-    pub(super) channel: u64,
-    pub(super) reason: &'static str,
+pub struct Blocked {
+    pub channel: u64,
+    pub reason: &'static str,
 }
 
-pub(super) const STREAM_REQUIRED: &str = "Windows에서는 화면 모드를 실행할 수 없어요. /tuimode에서 공식 통신 방식을 선택한 뒤 다시 시도해 주세요.";
-pub(super) const UNCLEAR: &str = "현재 컴퓨터에서 대화를 안전하게 종료할 수 있는지 확인하지 못했어요. 연결과 대기 중인 글을 확인한 뒤 다시 시도해 주세요.";
+pub const STREAM_REQUIRED: &str = "Windows에서는 화면 모드를 실행할 수 없어요. /tuimode에서 공식 통신 방식을 선택한 뒤 다시 시도해 주세요.";
+pub const UNCLEAR: &str = "현재 컴퓨터에서 대화를 안전하게 종료할 수 있는지 확인하지 못했어요. 연결과 대기 중인 글을 확인한 뒤 다시 시도해 주세요.";
 
-pub(super) fn home_write_note(outcome: &WriteOutcome) -> &'static str {
+pub fn home_write_note(outcome: &WriteOutcome) -> &'static str {
     match outcome {
         WriteOutcome::Applied(_) | WriteOutcome::Reused(_) => "저장했습니다",
         WriteOutcome::Conflict(_) => {
@@ -81,7 +79,7 @@ pub(super) fn home_write_note(outcome: &WriteOutcome) -> &'static str {
     }
 }
 
-pub(super) fn node_choice_from_json(node: &serde_json::Value) -> Option<NodeChoice> {
+pub fn node_choice_from_json(node: &serde_json::Value) -> Option<NodeChoice> {
     let instance_id = node["instance_id"].as_str()?.trim();
     if instance_id.is_empty() || instance_id.len() > 100 {
         return None;
@@ -101,7 +99,7 @@ pub(super) fn node_choice_from_json(node: &serde_json::Value) -> Option<NodeChoi
     })
 }
 
-pub(super) async fn list_online_node_choices(
+pub async fn list_online_node_choices(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
 ) -> Result<Vec<NodeChoice>, String> {
@@ -126,13 +124,13 @@ pub(super) async fn list_online_node_choices(
     Ok(choices)
 }
 
-pub(super) fn default_home(channel: u64) -> Option<String> {
+pub fn default_home(channel: u64) -> Option<String> {
     crate::services::tui_o::cutover::with_boot_channels(|boot| boot?.configured_home(channel))
         .map(|(_, home, _)| home)
         .or_else(crate::config::session_hosts::local_node)
 }
 
-pub(super) fn node_selection_rejection(
+pub fn node_selection_rejection(
     node: &NodeChoice,
     provider: &ProviderKind,
     channel: u64,

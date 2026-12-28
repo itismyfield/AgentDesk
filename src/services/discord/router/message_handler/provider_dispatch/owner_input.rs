@@ -47,7 +47,9 @@ use native_input::submit;
 
 mod acp_input;
 #[cfg(unix)]
-mod busy_source;
+use adk_discord::services::discord::router::message_handler::provider_dispatch::owner_input::busy_source;
+#[cfg(unix)]
+use busy_source::RunningTarget;
 #[cfg(unix)]
 pub(super) mod held_effects;
 #[cfg(unix)]
@@ -391,15 +393,6 @@ async fn front_context(
         }
         None => Ok(None),
     }
-}
-
-#[cfg(unix)]
-#[derive(Clone)]
-struct RunningTarget {
-    channel: u64,
-    session: String,
-    key: Option<String>,
-    token: Option<Arc<CancelToken>>,
 }
 
 #[cfg(unix)]
@@ -872,7 +865,7 @@ pub(in crate::services::discord) async fn recover(shared: &Shared, channel: Chan
 }
 
 #[cfg(unix)]
-mod pending_attached;
+use adk_discord::services::discord::router::message_handler::provider_dispatch::owner_input::pending_attached;
 #[cfg(unix)]
 #[path = "owner_input_start_wait.rs"]
 mod start_wait;

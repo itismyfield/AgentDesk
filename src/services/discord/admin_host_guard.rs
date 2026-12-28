@@ -3,10 +3,10 @@ use crate::domain::ids::ChannelId;
 use super::SharedData;
 use crate::domain::provider::ProviderKind;
 
-pub(crate) use super::host_defer_gate::host_decision_of;
+pub use super::host_defer_gate::host_decision_of;
 use crate::services::session_host::host_decision::HostDecision;
 
-pub(super) async fn diagnostic_pane(
+pub async fn diagnostic_pane(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -51,9 +51,9 @@ pub(super) async fn diagnostic_pane(
     .unwrap_or(("probe-failed", None))
 }
 
-pub(crate) use super::shared_state::ManagedReset;
+pub use super::shared_state::ManagedReset;
 
-pub(super) async fn managed_reset_refusal(
+pub async fn managed_reset_refusal(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -91,7 +91,3 @@ pub(super) async fn managed_reset_refusal(
     }
     None
 }
-
-#[cfg(all(test, unix))]
-#[path = "admin_host_guard_tests.rs"]
-pub(crate) mod tests;

@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 
 const TEXT: &str = "⚠️ effort 변경을 적용하려고 진행 중이던 작업을 중단했습니다. 같은 세션을 다시 시작한 뒤 자동으로 이어갑니다.";
 
-pub(super) async fn interrupted(
+pub async fn interrupted(
     pool: &sqlx::PgPool,
     provider: &str,
     channel: u64,

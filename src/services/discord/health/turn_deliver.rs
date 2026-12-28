@@ -12,7 +12,7 @@ pub(in crate::services) mod inject {
 mod inject_codex_tests;
 #[cfg(all(test, unix))]
 pub(crate) mod inject_tests;
-mod preflight;
+use adk_discord::services::discord::health::turn_deliver::preflight;
 mod prepared;
 #[cfg(test)]
 mod start_outcome_tests;

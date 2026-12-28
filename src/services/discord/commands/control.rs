@@ -11,7 +11,13 @@ pub(super) mod cancel_queued;
 use super::super::{SharedData, saturating_decrement_global_active};
 use clear_teardown::stop_released_turn;
 pub(super) mod clear_audit;
-mod clear_report;
+#[path = "control"]
+mod clear_report {
+    pub(in crate::services::discord) use adk_discord::services::discord::commands::control::clear_report::*;
+    #[cfg(test)]
+    #[path = "clear_count_tests.rs"]
+    mod clear_count_tests;
+}
 mod clear_teardown;
 pub(in crate::services::discord) use clear_teardown::execution_cleanup;
 #[cfg(unix)]
@@ -27,7 +33,7 @@ mod clear_wait_tests;
 pub(in crate::services::discord) mod codex_clear_relaunch_tests;
 
 #[allow(clippy::too_many_arguments)]
-mod provider_reset;
+use adk_discord::services::discord::commands::control::provider_reset;
 #[cfg(all(test, unix))]
 use provider_reset::build_fallback_session_key_for_clear;
 #[cfg(unix)]

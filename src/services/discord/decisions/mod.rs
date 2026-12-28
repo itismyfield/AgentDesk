@@ -1,12 +1,12 @@
 pub(crate) mod discussion;
 pub(crate) mod followup;
-pub(crate) mod images;
+pub(crate) use adk_discord::services::discord::decisions::images;
 pub(crate) mod ingress;
 pub(crate) mod project;
 pub(crate) mod publication;
-mod recommendation;
-pub(crate) mod requester;
-pub(crate) mod runtime;
+use adk_discord::services::discord::decisions::recommendation;
+pub(crate) use adk_discord::services::discord::decisions::requester;
+pub(crate) use adk_discord::services::discord::decisions::runtime;
 mod work_result;
 pub(crate) mod worker;
 

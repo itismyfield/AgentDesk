@@ -1,5 +1,5 @@
 use super::SharedData;
-pub(crate) use super::outbound::restart_report_types::{
+pub use super::outbound::restart_report_types::{
     RestartAttempt, RestartCompletionReport, RestartFailure, RestartReportContext,
     RestartReportState,
 };
@@ -27,16 +27,16 @@ mod request;
 use crate::services::provider::restart_report_env::{
     RESTART_REPORT_CHANNEL_ENV, RESTART_REPORT_PROVIDER_ENV,
 };
-pub(super) use request::prepare_handoff;
-pub(crate) type RestartReportError = String;
+pub use request::prepare_handoff;
+pub type RestartReportError = String;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SettleOutcome {
+pub enum SettleOutcome {
     Settled,
     Absent,
     Stale,
     AlreadyTerminal,
 }
-pub(crate) fn restart_report_context_from_env() -> Option<RestartReportContext> {
+pub fn restart_report_context_from_env() -> Option<RestartReportContext> {
     let provider = ProviderKind::from_str(&std::env::var(RESTART_REPORT_PROVIDER_ENV).ok()?)?;
     let channel_id = std::env::var(RESTART_REPORT_CHANNEL_ENV)
         .ok()?
@@ -52,15 +52,11 @@ pub(crate) fn restart_report_context_from_env() -> Option<RestartReportContext> 
 fn restart_provider_dir(root: &Path, provider: &ProviderKind) -> PathBuf {
     root.join(provider.as_str())
 }
-pub(super) fn restart_report_path(
-    root: &Path,
-    provider: &ProviderKind,
-    channel_id: u64,
-) -> PathBuf {
+pub fn restart_report_path(root: &Path, provider: &ProviderKind, channel_id: u64) -> PathBuf {
     restart_provider_dir(root, provider).join(format!("{channel_id}.json"))
 }
-#[cfg(test)]
-pub(super) fn restart_attempt_report_path(
+#[cfg(any(test, feature = "test-support"))]
+pub fn restart_attempt_report_path(
     root: &Path,
     context: &RestartReportContext,
     attempt: &RestartAttempt,
@@ -71,7 +67,7 @@ pub(super) fn restart_attempt_report_path(
         attempt.as_str()
     ))
 }
-fn save_report(path: &Path, report: &RestartCompletionReport) -> Result<(), String> {
+pub fn save_report(path: &Path, report: &RestartCompletionReport) -> Result<(), String> {
     let json = serde_json::to_string_pretty(report).map_err(|error| error.to_string())?;
     atomic_write(path, &json)?;
     fsync_parent_dir(path).map_err(|error| error.to_string())
@@ -83,7 +79,7 @@ struct LegacyRestartReport {
     #[serde(default)] current_msg_id: Option<u64>, #[serde(default)] channel_name: Option<String>, #[serde(default)] user_msg_id: Option<u64>, #[serde(default)] generation: u64, #[serde(default)] doctor_summary: Option<serde_json::Value>,
 }
 #[rustfmt::skip]
-fn load_report(path: &Path) -> Result<Option<RestartCompletionReport>, String> {
+pub fn load_report(path: &Path) -> Result<Option<RestartCompletionReport>, String> {
     let raw = match fs::read_to_string(path) { Ok(raw) => raw, Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None), Err(error) => return Err(error.to_string()) };
     if let Ok(report) = serde_json::from_str::<RestartCompletionReport>(&raw) && report.version == RESTART_REPORT_VERSION { return Ok(Some(report)); }
     if let Ok(old) = serde_json::from_str::<LegacyRestartReport>(&raw) && old.version == 1 {
@@ -96,8 +92,8 @@ fn load_report(path: &Path) -> Result<Option<RestartCompletionReport>, String> {
     if fs::rename(path, &quarantine).is_ok() { tracing::warn!("quarantined corrupt or unsupported restart report {}", path.display()); }
     Ok(None)
 }
-#[cfg(test)]
-pub(super) fn prepare_restart_handoff_in_root(
+#[cfg(any(test, feature = "test-support"))]
+pub fn prepare_restart_handoff_in_root(
     reports: &Path,
     runtime: &Path,
     context: &RestartReportContext,
@@ -123,8 +119,8 @@ pub(super) fn prepare_restart_handoff_in_root(
         adopted.map(|report| report.attempt.clone()),
     )
 }
-#[cfg(test)]
-pub(super) fn announce_restart_in_root(
+#[cfg(any(test, feature = "test-support"))]
+pub fn announce_restart_in_root(
     root: &Path,
     context: &RestartReportContext,
 ) -> Result<RestartAttempt, RestartReportError> {
@@ -173,8 +169,8 @@ fn write_restart_report(
     save_report(path, &report)?;
     Ok(attempt.clone())
 }
-#[cfg(test)]
-pub(super) fn restart_claim_for_context_in_root(
+#[cfg(any(test, feature = "test-support"))]
+pub fn restart_claim_for_context_in_root(
     root: &Path,
     runtime_root: &Path,
     context: &RestartReportContext,
@@ -193,8 +189,8 @@ pub(super) fn restart_claim_for_context_in_root(
     }
     None
 }
-#[cfg(test)]
-pub(super) fn settle_restart_in_root(
+#[cfg(any(test, feature = "test-support"))]
+pub fn settle_restart_in_root(
     root: &Path,
     context: &RestartReportContext,
     attempt: &RestartAttempt,
@@ -232,8 +228,8 @@ fn bound_path(provider: &ProviderKind, channel: u64, attempt: &str) -> Option<Pa
         .map(|path| path.with_added_extension("json"))
 }
 
-#[cfg(test)]
-pub(crate) fn load_restart_report(
+#[cfg(any(test, feature = "test-support"))]
+pub fn load_restart_report(
     provider: &ProviderKind,
     channel_id: u64,
 ) -> Option<RestartCompletionReport> {
@@ -245,7 +241,7 @@ pub(crate) fn load_restart_report(
         .flatten()
         .filter(|report| report.provider_kind().as_ref() == Some(provider))
 }
-pub(super) fn compare_delete(
+pub fn compare_delete(
     path: &Path,
     attempt: &RestartAttempt,
 ) -> Result<SettleOutcome, RestartReportError> {
@@ -260,7 +256,7 @@ pub(super) fn compare_delete(
     Ok(SettleOutcome::Settled)
 }
 
-pub(super) fn load_restart_reports_in_root(
+pub fn load_restart_reports_in_root(
     root: &Path,
     provider: &ProviderKind,
 ) -> Vec<(PathBuf, RestartCompletionReport)> {
@@ -288,7 +284,7 @@ fn load_restart_reports(provider: &ProviderKind) -> Vec<(PathBuf, RestartComplet
         .map(|root| load_restart_reports_in_root(&root, provider))
         .unwrap_or_default()
 }
-pub(super) fn restart_terminal_state(
+pub fn restart_terminal_state(
     runtime_root: &Path,
     attempt: &RestartAttempt,
 ) -> Option<RestartReportState> {
@@ -305,14 +301,14 @@ fn awaiting_report_expired_at(report: &RestartCompletionReport, now: NaiveDateTi
     chrono::NaiveDateTime::parse_from_str(&report.created_at, "%Y-%m-%d %H:%M:%S").map(|created_at| now.signed_duration_since(created_at) >= AWAITING_REPORT_MAX_AGE).unwrap_or(true)
 }
 #[rustfmt::skip]
-fn settle_awaiting_for_flush(path: &Path, report: &mut RestartCompletionReport, runtime_root: Option<&Path>, now: NaiveDateTime) -> bool {
+pub fn settle_awaiting_for_flush(path: &Path, report: &mut RestartCompletionReport, runtime_root: Option<&Path>, now: NaiveDateTime) -> bool {
     if !matches!(report.state, RestartReportState::Awaiting) { return true; }
     let terminal = runtime_root.and_then(|root| restart_terminal_state(root, &report.attempt)).or_else(|| awaiting_report_expired_at(report, now).then_some(RestartReportState::Failed(RestartFailure::Unverified)));
     let Some(terminal) = terminal else { return false; };
     if !matches!(settle_restart_path(path, &report.attempt, terminal.clone()), Ok(SettleOutcome::Settled)) { return false; }
     report.state = terminal; true
 }
-pub(super) async fn flush_restart_reports(shared: &Arc<SharedData>, provider: &ProviderKind) {
+pub async fn flush_restart_reports(shared: &Arc<SharedData>, provider: &ProviderKind) {
     let runtime_root = super::runtime_store::agentdesk_root();
     let mut reports = load_restart_reports(provider);
     let predecessors: HashSet<_> = reports
@@ -396,6 +392,3 @@ pub(super) async fn flush_restart_reports(shared: &Arc<SharedData>, provider: &P
         }
     }
 }
-#[cfg(test)]
-#[path = "restart_report_tests.rs"]
-mod tests;

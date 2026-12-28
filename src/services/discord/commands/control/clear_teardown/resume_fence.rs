@@ -10,7 +10,7 @@ use crate::db::dispatched_sessions::provider_resume_fence;
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
 
-pub(in crate::services::discord) async fn set_channel(
+pub async fn set_channel(
     io: &TurnIo,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,

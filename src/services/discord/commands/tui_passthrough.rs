@@ -5,15 +5,19 @@ use crate::services::provider::ProviderKind;
 use crate::services::session_host::surface_policy::uses_relay;
 
 #[cfg(unix)]
-mod compact;
+use adk_discord::services::discord::commands::tui_passthrough::compact;
 mod effort;
-pub(super) mod hosted_settings;
+pub(super) use adk_discord::services::discord::commands::tui_passthrough::hosted_settings;
+#[cfg(test)]
+use adk_discord::services::discord::commands::tui_passthrough::prompt_ready_timeout_notice;
+use adk_discord::services::discord::commands::tui_passthrough::{
+    COMPACT, live_session_required_notice,
+};
 pub(super) use effort::effort_save_notice;
-#[cfg(any(unix, test))]
-use effort::prompt_ready_timeout_notice;
-use effort::{COMPACT, live_session_required_notice};
 
-use super::super::{Context, Error, SharedData};
+#[cfg(all(test, unix))]
+use super::super::SharedData;
+use super::super::{Context, Error};
 use super::config::feature_target;
 use super::effort_capability::DEFAULT_EFFORT;
 

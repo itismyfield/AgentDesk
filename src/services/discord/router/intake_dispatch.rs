@@ -19,17 +19,17 @@ mod attachment;
 pub(in crate::services::discord::router) mod boot_custody;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) mod boot_probe;
+use adk_discord::services::discord::router::intake_dispatch::custody_notice_delay;
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use boot_custody::abort_transient_watch_for_test;
-mod custody_notice_delay;
 mod local_turn;
 mod notice;
-mod policy_channel;
+use adk_discord::services::discord::router::intake_dispatch::policy_channel;
 mod queued;
 mod writer_hold;
+pub(crate) use adk_discord::services::discord::router::intake_dispatch::replay_admission;
 #[cfg(any(test, feature = "test-support"))]
 pub(super) use upload_take::after_upload_take;
-pub(crate) mod replay_admission;
 mod skill;
 fn mark_forwarded_recv(admission: &IntakeAdmission, submission: &IntakeSubmission) {
     if matches!(admission, IntakeAdmission::Forwarded { .. }) {

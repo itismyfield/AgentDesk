@@ -3,11 +3,10 @@ use crate::services::claude_tui::host_input::busy::{BusyObservation, BusyProbe, 
 use crate::services::discord::queue_io::input_owner::{claude_handoff, held_watch};
 use adk_discord::services::discord::grant_fence::GrantFence;
 
-#[path = "owned_busy/missing_watch.rs"]
-mod missing_watch;
+use adk_discord::services::discord::router::message_handler::intake_turn::owned_busy::missing_watch;
 pub(super) use missing_watch::guard as watch_guard;
-#[path = "owned_busy/dead_bound.rs"]
-pub(in crate::services::discord) mod dead_bound;
+use missing_watch::same_front;
+pub(in crate::services::discord) use adk_discord::services::discord::router::message_handler::intake_turn::owned_busy::dead_bound;
 
 const SOURCE_HELD: &str = "busy_target_identity_unavailable";
 
@@ -610,14 +609,6 @@ fn recovery_probe(
         }
         screen
     }))
-}
-
-fn same_front(expected: &Front, current: Option<&Front>) -> bool {
-    current.is_some_and(|current| {
-        current.0 == expected.0
-            && current.1.message_id == expected.1.message_id
-            && current.1.queued_generation == expected.1.queued_generation
-    })
 }
 
 fn held_front(mut read: BusyProbe, mailbox: ChannelMailboxHandle, expected: Front) -> BusyProbe {

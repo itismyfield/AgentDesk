@@ -1,4 +1,4 @@
-use crate::services::discord::commands::control::clear_teardown::record_hosted_clear;
+use crate::services::discord::commands::control::clear_teardown::clear_end_record::record_hosted_clear;
 use crate::services::discord::host_defer_gate::host_decision_of;
 use std::sync::Arc;
 
@@ -6,13 +6,7 @@ use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecor
 use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
 use crate::services::codex_tui::execution_end::hosted as codex_end;
-use crate::services::session_host::surface_policy::uses_relay;
-use crate::services::turn_orchestrator::native_settlement::{
-    AttemptPhase, Attribution, ChannelStore, ClearAck, ClearEpisode, ClearEvent, ClearFence,
-    ClearHostResult, ClearHostTarget, ClearProgress, ClearTargets, Control, SelectorExpectation,
-    SelectorResult,
-};
-use adk_discord::services::discord::{
+use crate::services::discord::{
     native_owners::ChannelOwner,
     previous_provider_session::for_hosted_execution,
     shared_data::SharedData,
@@ -24,20 +18,26 @@ use adk_discord::services::discord::{
         native_effects::NativeEffectPorts,
     },
 };
+use crate::services::session_host::surface_policy::uses_relay;
+use crate::services::turn_orchestrator::native_settlement::{
+    AttemptPhase, Attribution, ChannelStore, ClearAck, ClearEpisode, ClearEvent, ClearFence,
+    ClearHostResult, ClearHostTarget, ClearProgress, ClearTargets, Control, SelectorExpectation,
+    SelectorResult,
+};
 use tracing::warn;
 
-pub(in super::super) trait Checkpoint: Send {
+pub trait Checkpoint: Send {
     fn checkpoint<'a>(&'a mut self, target: Option<(i64, Option<&'a str>)>) -> PortFuture<'a, ()>;
 }
 
-pub(in super::super) type ApplyMemory = for<'a> fn(
+pub type ApplyMemory = for<'a> fn(
     &'a Arc<SharedData>,
     ChannelId,
     std::collections::BTreeSet<u64>,
     bool,
 ) -> PortFuture<'a, Result<(), String>>;
 
-pub(in super::super) async fn route_clear(
+pub async fn route_clear(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
@@ -179,7 +179,7 @@ fn targets_input(
         || host.is_some_and(|h| h.execution.holds_target(&serde_json::json!(target)))
 }
 
-pub(super) async fn commit_verified_clear_host(
+pub async fn commit_verified_clear_host(
     shared: &Arc<SharedData>,
     channel: ChannelId,
     owner: &ChannelOwner,
@@ -301,7 +301,7 @@ fn exact_audit_target(fence: &ClearFence) -> Result<Option<(i64, Option<&str>)>,
     Ok(row.map(|row| (row, fence.host.as_ref().map(|host| host.locator.as_str()))))
 }
 
-pub(in super::super) async fn settle(
+pub async fn settle(
     shared: &Arc<SharedData>,
     channel: ChannelId,
     owner: &ChannelOwner,
@@ -481,7 +481,7 @@ pub(in super::super) async fn settle(
             return Err("native clear requires session termination permission".into());
         }
         drop(state);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Ok(Some(receipt)) = super::AFTER_CLEAR_CAPTURE.try_with(std::cell::Cell::take) {
             receipt.await;
         }
@@ -643,7 +643,7 @@ pub(in super::super) async fn settle(
         drop(transition);
     } else if let Some(host) = fence.host {
         drop(transition);
-        use adk_discord::services::discord::session_termination::{
+        use crate::services::discord::session_termination::{
             OperatorTerminate, TerminationResult, terminate_explicit_session,
         };
 

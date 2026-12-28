@@ -17,19 +17,19 @@ use self::injected_prompt_policy::{
     format_system_continuation_note, injected_prompt_suppresses_user_turn_lifecycle,
 };
 use super::session_notice::injected_prompt_policy;
-mod hook_observer;
+use adk_discord::services::discord::tui_prompt_relay::hook_observer;
 mod notice_gateway;
 mod task_notification_prompt;
 #[cfg(test)]
 use self::hook_observer::HookObserverProbe;
 use self::hook_observer::spawn_tui_prompt_relay_observer;
 
-mod scheduled_prompt;
-mod slash_command_output;
 use self::observed_prompt_decision::{
     RelayObservedPromptInjectionDecision, relay_observed_prompt_injected_prompt_decision,
 };
 use super::session_notice::observed_prompt_decision;
+use adk_discord::services::discord::tui_prompt_relay::scheduled_prompt;
+use adk_discord::services::discord::tui_prompt_relay::slash_command_output;
 
 pub(super) fn install_observer_publication() {
     #[cfg(unix)]
@@ -66,7 +66,17 @@ type NoticeSender = Box<
 #[cfg(unix)]
 mod claude_idle_runtime;
 #[cfg(unix)]
-mod session_rotation_settle;
+#[path = "tui_prompt_relay"]
+mod session_rotation_settle {
+    #[cfg(test)]
+    use super::*;
+    #[cfg(test)]
+    use crate::services::discord::recovery_engine::rotation_selector::follow_hosted_rotation_selector;
+    pub(super) use adk_discord::services::discord::tui_prompt_relay::session_rotation_settle::*;
+    #[cfg(all(test, unix))]
+    #[path = "session_rotation_settle/selector_tests.rs"]
+    mod selector_tests;
+}
 #[cfg(unix)]
 mod source_tick;
 #[cfg(unix)]
@@ -104,7 +114,6 @@ pub(super) fn spawn_tui_prompt_relay(shared: Arc<SharedData>, provider: Provider
         provider.as_str().to_string(),
         subscribe_hook_events(),
         relay,
-        #[cfg(test)]
         None,
     );
 }
