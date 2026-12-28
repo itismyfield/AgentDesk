@@ -113,6 +113,18 @@ impl DiscordHealthSnapshot {
             if id == 0 || id == recipient {
                 continue;
             }
+            let stalled = mailbox.agent_turn_status == "idle" && mailbox.queue_depth > 0
+                || matches!(
+                    mailbox.relay_stall_state.as_str(),
+                    "tmux_alive_relay_dead"
+                        | "stale_thread_proof"
+                        | "orphan_pending_token"
+                        | "unpaired_active_token"
+                        | "queue_blocked"
+                );
+            if !stalled {
+                continue;
+            }
             let channel = ChannelId::new(id);
             let name = channel_name(id);
             let binding = find_channel_binding(config, channel, name.as_deref()).or_else(|| {
@@ -128,21 +140,10 @@ impl DiscordHealthSnapshot {
             }) {
                 continue;
             }
-            let stalled = mailbox.agent_turn_status == "idle" && mailbox.queue_depth > 0
-                || matches!(
-                    mailbox.relay_stall_state.as_str(),
-                    "tmux_alive_relay_dead"
-                        | "stale_thread_proof"
-                        | "orphan_pending_token"
-                        | "unpaired_active_token"
-                        | "queue_blocked"
-                );
-            if stalled {
-                let label = name.unwrap_or_else(|| format!("<#{id}>"));
-                sample
-                    .blocked
-                    .insert((mailbox.provider, id.to_string()), label);
-            }
+            let label = name.unwrap_or_else(|| format!("<#{id}>"));
+            sample
+                .blocked
+                .insert((mailbox.provider, id.to_string()), label);
         }
         sample
     }

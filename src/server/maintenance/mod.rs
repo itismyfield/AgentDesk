@@ -228,8 +228,20 @@ fn job_table(
             WorkerLocal,
             crate::services::project_engine::retention::sweep,
         ),
+        job(
+            "campaign.land_node_prune",
+            HOUR,
+            0,
+            LeaderOnly,
+            |pool| async move {
+                crate::db::campaigns::land_prune::sweep(&pool)
+                    .await
+                    .map_err(Into::into)
+            },
+        ),
         MaintenanceJob {
             persist_runs: false,
+            startup_stagger: None,
             ..job(
                 "workspace_ops_alerts",
                 MINUTE,
@@ -242,17 +254,6 @@ fn job_table(
                 },
             )
         },
-        job(
-            "campaign.land_node_prune",
-            HOUR,
-            0,
-            LeaderOnly,
-            |pool| async move {
-                crate::db::campaigns::land_prune::sweep(&pool)
-                    .await
-                    .map_err(Into::into)
-            },
-        ),
     ]
 }
 
