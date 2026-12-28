@@ -5,12 +5,9 @@ use std::sync::Arc;
 
 use crate::domain::ids::ChannelId;
 
-use crate::db::dispatched_session_canonical_identity::{
-    CanonicalSessionIdentity, SessionIdentityKind,
-};
-use crate::db::dispatched_sessions::hosted_execution::{
-    self as hosted, HostedLookup, HostedLookupKey, HostedObservation,
-};
+use super::session_canonical_identity::lookup_hosted;
+use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedObservation};
+
 pub async fn canonical_lookup(
     pool: &sqlx::PgPool,
     token_hash: &str,
@@ -18,15 +15,7 @@ pub async fn canonical_lookup(
     channel: ChannelId,
 ) -> HostedLookup {
     let channel = channel.get().to_string();
-    let key = HostedLookupKey::Canonical {
-        provider: provider.as_str(),
-        identity: CanonicalSessionIdentity {
-            kind: SessionIdentityKind::DiscordChannel,
-            discord_token_hash: token_hash,
-            channel_id: &channel,
-        },
-    };
-    hosted::load_hosted_execution_pg(pool, key).await
+    lookup_hosted(pool, token_hash, provider.as_str(), &channel).await
 }
 
 use super::{SharedData, session_identity::SessionIdentity, session_locator};

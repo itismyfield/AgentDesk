@@ -10,17 +10,13 @@ use super::super::super::Context;
 use super::super::autocomplete::{authorized, complete, query_deadline};
 use super::resume_key::resume_key;
 #[cfg(unix)]
-use crate::db::dispatched_session_canonical_identity::{
-    CanonicalSessionIdentity, SessionIdentityKind,
-};
-#[cfg(unix)]
-use crate::db::dispatched_sessions::hosted_execution::{
-    HostedLookup, HostedLookupKey, HostedRecord, load_hosted_execution_pg,
-};
+use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord};
 use crate::db::dispatched_sessions::{
     load_live_bound_session_ids_pg, load_session_rebind_context_pg,
 };
 use crate::services::discord::SharedData;
+#[cfg(unix)]
+use crate::services::discord::previous_provider_session::canonical_lookup;
 use crate::services::provider::ProviderKind;
 use crate::services::session_resume::catalog;
 use adk_engine::services::session_selector_validity::agy_transcript;
@@ -116,16 +112,9 @@ async fn agy_recorded(
     use crate::services::discord::agy_delivery::recorded_conversation;
     let provider = ProviderKind::Antigravity;
     let pool = shared.pg_pool.as_ref()?;
-    let channel_id = channel.get().to_string();
-    let key = HostedLookupKey::Canonical {
-        provider: provider.as_str(),
-        identity: CanonicalSessionIdentity {
-            kind: SessionIdentityKind::DiscordChannel,
-            discord_token_hash: &shared.token_hash,
-            channel_id: &channel_id,
-        },
-    };
-    let HostedLookup::Found(row) = load_hosted_execution_pg(pool, key).await else {
+    let HostedLookup::Found(row) =
+        canonical_lookup(pool, &shared.token_hash, &provider, channel).await
+    else {
         return None;
     };
     let key = row.session_key()?.to_owned();

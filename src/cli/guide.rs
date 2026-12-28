@@ -55,9 +55,9 @@ fn operation(topic: &str) -> Option<String> {
     let body = match topic {
         "onboarding" => include_str!("../../docs/onboarding.md"),
         "automation" => {
-            r#"사람이 나중에 한 번 알려 달라거나 반복 알림·조건 변경 감시를 부탁하면, 도구 이름을 말하지 않아도 몇 분 뒤라도 `agentdesk api POST /api/routines`로 세션 종료 뒤 계속되는 AgentDesk 루틴을 등록한다. 다른 예약 도구로 만든 것은 이 채널에 오지 않는다. "N분 뒤"는 먼저 `date`로 현재 시각을 확인해 계산한다.
+            r#"알림(1회·반복)과 조건 감시는 도구 이름 없이 부탁해도 셸에서 `agentdesk api POST /api/routines`로 즉시 등록한다. 이 루틴은 세션이 끝나도 실행된다. "N분 뒤 알려 줘"는 기다리지 말고 `date`로 현재 시각을 확인해 계산한다. "이 주소가 바뀌면 알려 줘"는 아래 웹 변경 감시 예를 쓴다. 다른 예약 도구로 만든 것은 이 채널에 오지 않는다.
 
-요청한 작업·시간·조건·종료 시점·전달 대상 범위만 등록하고, 성공 응답의 루틴 ID를 확인해 알려 준다. 등록이 막히면 못 했음을 알리고 제한을 우회하지 않는다. `requester_channel_id`에는 현재 에이전트의 실제 채널이나 스레드 ID를 넣는다. `channel` 방식은 부탁받은 그 채널이나 스레드에 전달하고, provider를 생략하면 그 채널의 provider를 쓴다. 본 채널처럼 다른 곳에 알려 달라면 `delivery_channel_id`에 그 채널이나 스레드 ID를 더 넣는다. provider를 따로 지정했는데 부탁받은 곳이 그 provider의 채널이 아니면 지정한 provider의 등록 채널로 간다. `thread` 방식은 등록 채널 아래에 새 스레드를 연다.
+요청한 작업·시간·조건·종료 시점·전달 대상 범위만 등록하고, 성공 응답의 루틴 ID를 확인해 알려 준다. 등록이 막히면 못 했음을 알리고 제한을 우회하지 않는다. `requester_channel_id`에는 현재 에이전트의 실제 채널이나 스레드 ID를 넣는다. `channel` 방식은 부탁받은 그 채널이나 스레드에 전달하고, provider를 생략하면 그 채널의 provider를 쓴다. 다른 곳에 알릴 때만 `delivery_channel_id`를 추가한다. 예를 들어 스레드에서 본 채널에 알려 달라면 `requester_channel_id`는 스레드 ID로 두고 `delivery_channel_id`에 본 채널 ID를 넣는다. provider를 따로 지정했는데 부탁받은 곳이 그 provider의 채널이 아니면 지정한 provider의 등록 채널로 간다. `thread` 방식은 등록 채널 아래에 새 스레드를 연다.
 
 시간이 정해진 자연어 작업은 `prompt`로 등록한다. `agentdesk routine add`는 설치된 스크립트용이다. 예의 ID·내용·시각은 요청에 맞게 바꾸고, 1회는 `next_due_at`만, 반복은 `schedule`을 쓴다. cron은 루틴 시간대(기본 KST)를 따른다.
 - 1회 `agentdesk api POST /api/routines '{"agent_id":"ID","requester_channel_id":"123","prompt":"날씨를 확인해 알려 줘","next_due_at":"2027-01-15T09:00:00+09:00"}'`

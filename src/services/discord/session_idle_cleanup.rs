@@ -1,6 +1,7 @@
 use super::{SharedData, session_transition::SessionTransitionLease};
 use crate::db::dispatched_sessions::termination;
 use crate::domain::ids::ChannelId;
+use crate::services::discord::session_canonical_identity::lookup_hosted;
 use sqlx::PgPool;
 use std::sync::Arc;
 
@@ -293,21 +294,14 @@ async fn retire_idle_agy(
     candidate_nonce: &str,
 ) -> Result<(), String> {
     use crate::db::dispatched_sessions::hosted_execution::{
-        self, HostedCasOutcome, HostedLookup, HostedLookupKey, HostedRecord, HostedState,
+        self, HostedCasOutcome, HostedLookup, HostedRecord, HostedState,
     };
     use crate::domain::intake_identity::OwnerIdentity;
     use crate::services::agy_acp::IdleRelay;
 
     let raw = channel.get().to_string();
-    let identity = super::session_canonical_identity::channel_identity(&shared.token_hash, &raw);
-    let HostedLookup::Found(row) = hosted_execution::load_hosted_execution_pg(
-        pool,
-        HostedLookupKey::Canonical {
-            provider: dialect.id(),
-            identity,
-        },
-    )
-    .await
+    let HostedLookup::Found(row) =
+        lookup_hosted(pool, &shared.token_hash, dialect.id(), &raw).await
     else {
         return Ok(());
     };

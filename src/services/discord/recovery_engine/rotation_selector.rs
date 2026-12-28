@@ -1,12 +1,8 @@
-use crate::db::dispatched_session_canonical_identity::{
-    CanonicalSessionIdentity, SessionIdentityKind,
-};
-use crate::db::dispatched_sessions::hosted_execution::{
-    HostedLookup, HostedLookupKey, HostedRecord, load_hosted_execution_pg,
-};
+use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord};
 use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
+use crate::services::discord::session_canonical_identity::lookup_hosted;
 use crate::services::tui_prompt_dedupe::{self as dedupe, ClaudeSessionRotation};
 use std::sync::Arc;
 
@@ -52,16 +48,14 @@ async fn channel_row(
     channel_id: ChannelId,
 ) -> Result<Option<(i64, HostedRecord)>, String> {
     let channel = channel_id.get().to_string();
-    let identity = CanonicalSessionIdentity {
-        kind: SessionIdentityKind::DiscordChannel,
-        discord_token_hash: &shared.token_hash,
-        channel_id: &channel,
-    };
-    let key = HostedLookupKey::Canonical {
-        provider: ProviderKind::Claude.as_str(),
-        identity,
-    };
-    match load_hosted_execution_pg(pool, key).await {
+    match lookup_hosted(
+        pool,
+        &shared.token_hash,
+        ProviderKind::Claude.as_str(),
+        &channel,
+    )
+    .await
+    {
         HostedLookup::Found(found) => Ok(Some((found.session_id(), found.record))),
         HostedLookup::Missing => Ok(None),
         HostedLookup::Unknown(error) => Err(error),
