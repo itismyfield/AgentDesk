@@ -72,17 +72,9 @@ async fn clear_channel_session_state_with_audit(
     }
     let first_pause = crate::services::tui_o::cutover::pause_codex_first(channel_id.get());
     #[cfg(unix)]
-    if let Some(result) = native::settlement::route_clear(
-        shared,
-        provider,
-        channel_id,
-        false,
-        audit
-            .as_deref_mut()
-            .map(|audit| audit as &mut dyn native::settlement::Checkpoint),
-        native::APPLY,
-    )
-    .await
+    if let Some(result) =
+        native::settlement::route_clear(shared, provider, channel_id, false, audit.as_deref_mut())
+            .await
     {
         let report = match result {
             Ok(progress) => ClearReport {
@@ -236,19 +228,33 @@ mod clear_persist_failure_tests;
 mod relaunch_tests;
 
 #[cfg(unix)]
-impl native::settlement::Checkpoint for clear_audit::ClearAudit<'_> {
-    fn checkpoint<'a>(
-        &'a mut self,
-        target: Option<(i64, Option<&'a str>)>,
-    ) -> crate::services::discord::shared_state::PortFuture<'a, ()> {
+impl clear_audit::ClearAudit<'_> {
+    async fn checkpoint_target(&mut self, target: Option<(i64, Option<&str>)>) {
         match target {
-            Some((row, locator)) => Box::pin(self.checkpoint_hosted(row, locator)),
-            None => Box::pin(self.checkpoint(None)),
+            Some((row, locator)) => self.checkpoint_hosted(row, locator).await,
+            None => self.checkpoint(None).await,
         }
     }
 }
 
 use crate::services::turn_orchestrator::native_settlement::{IdleBlock, IdleFailure, IdleResult};
+
+impl crate::services::discord::outbound::ports::IdleClear<'_> {
+    pub async fn run(self, channels: &[u64], actor: &str) -> IdleResult {
+        #[cfg(unix)]
+        {
+            let owners = self.1.restart.native_channel_owners.get().ok_or(false)?;
+            if !owners.clear_ready {
+                return Err(false.into());
+            }
+        }
+        #[cfg(windows)]
+        crate::services::discord::outbound::ports::WINDOWS_RELAY
+            .get()
+            .ok_or(false)?;
+        clear_idle(self.1, channels, actor).await
+    }
+}
 
 fn blocked(channel: u64, reason: &'static str) -> IdleFailure {
     IdleFailure::Blocked(IdleBlock::new(channel, reason))
@@ -297,7 +303,7 @@ async fn clear_idle(shared: &Arc<SharedData>, channels: &[u64], actor: &str) -> 
         let partial = !ended.is_empty();
         let (_order, _driver, ready) = held.remove(&id).ok_or(partial)?;
         let mut audit = ClearAudit::new(pool, channel, actor, "/node");
-        let clear = settle(ready, Some(&mut audit), native::APPLY);
+        let clear = settle(ready, Some(&mut audit));
         let progress = Box::pin(clear).await.map_err(|error| {
             tracing::warn!(channel_id = id, reason = error.0, "idle clear failed");
             partial

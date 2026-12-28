@@ -466,7 +466,7 @@ async fn store_event(shared: &SharedData, channel: ChannelId, event: SettlementE
 #[tokio::test(flavor = "current_thread")]
 async fn a_restarted_runtime_counts_its_stored_turn_until_it_settles() {
     use crate::services::discord::commands::{build_health_report, build_status_report};
-    use crate::services::discord::health::channel_has_active_turn;
+    use crate::services::discord::health::recovery::channel_has_active_turn;
     use crate::services::discord::router::test_fixture::StoredRuntime;
     use crate::services::turn_orchestrator::native_settlement::Command;
 

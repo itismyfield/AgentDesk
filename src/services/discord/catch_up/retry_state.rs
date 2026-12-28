@@ -416,7 +416,7 @@ pub(super) fn hold_utility_resolution(
 }
 
 pub(super) async fn record_exhausted_hold_expiry<A: super::api::CatchUpDiscordApi + ?Sized>(
-    api: &A,
+    _api: &A,
     shared: &SharedData,
     prior: Option<CatchUpRetryState>,
     message: &poise::serenity_prelude::Message,
@@ -433,19 +433,21 @@ pub(super) async fn record_exhausted_hold_expiry<A: super::api::CatchUpDiscordAp
     if !claimed() {
         return None;
     }
-    let recorded = api
-        .record_too_old_dead_letter(
-            shared.pg_pool.as_ref(),
-            crate::db::relay_dead_letter::RelayDeadLetterRecord {
-                kind: crate::db::relay_dead_letter::KIND_CATCH_UP_TOO_OLD.to_string(),
-                channel_id: message.channel_id.to_string(),
-                author_id: Some(message.author.id.get().to_string()),
-                message_id: Some(message.id.to_string()),
-                content: message.content.trim().to_string(),
-                reason: "exhausted catch-up hold expired at 24h TTL".to_string(),
-            },
-        )
+    let record = crate::db::relay_dead_letter::RelayDeadLetterRecord {
+        kind: crate::db::relay_dead_letter::KIND_CATCH_UP_TOO_OLD.to_string(),
+        channel_id: message.channel_id.to_string(),
+        author_id: Some(message.author.id.get().to_string()),
+        message_id: Some(message.id.to_string()),
+        content: message.content.trim().to_string(),
+        reason: "exhausted catch-up hold expired at 24h TTL".to_string(),
+    };
+    #[cfg(any(test, feature = "test-support"))]
+    let recorded = _api
+        .record_too_old_dead_letter(shared.pg_pool.as_ref(), record)
         .await?;
+    #[cfg(not(any(test, feature = "test-support")))]
+    let recorded =
+        crate::db::relay_dead_letter::record_too_old(shared.pg_pool.as_ref(), record).await?;
     if !claimed() {
         return None;
     }

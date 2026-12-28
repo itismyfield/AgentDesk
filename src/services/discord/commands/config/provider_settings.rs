@@ -2,13 +2,12 @@ use super::channel::session_reset_required_for_model_change;
 use super::*;
 use crate::services::discord::model_catalog::launch::{replaces_own_effort, same_model_override};
 pub use access::{
-    ProviderSettingsExt, feature_settings_parent, inherited_launch_role, resume_channel_labels,
-    session_endpoint, settings_store_channel,
+    feature_settings_parent, inherited_launch_role, resume_channel_labels, session_endpoint,
+    settings_store_channel,
 };
 use std::io;
 mod access {
     use super::super::{ProviderKind, SharedData, channel_target};
-    use std::future::Future;
     use std::io;
     use std::sync::Arc;
 
@@ -121,28 +120,8 @@ mod access {
         .map_err(|_| refuse())?
     }
 
-    pub trait ProviderSettingsExt {
-        fn settings_provider(
-            self: &Arc<Self>,
-            channel: crate::domain::ids::ChannelId,
-            provider: &ProviderKind,
-        ) -> impl Future<Output = ProviderKind> + Send;
-
-        fn feature_command_channel_id(
-            self: &Arc<Self>,
-            io: &crate::services::discord::shared_state::TurnIo,
-            channel_id: crate::domain::ids::ChannelId,
-        ) -> impl Future<Output = crate::domain::ids::ChannelId> + Send;
-
-        fn check_settings_owner(
-            &self,
-            provider: &ProviderKind,
-            channel_id: crate::domain::ids::ChannelId,
-        ) -> impl Future<Output = io::Result<()>> + Send;
-    }
-
-    impl ProviderSettingsExt for SharedData {
-        async fn settings_provider(
+    impl SharedData {
+        pub(in crate::services::discord) async fn settings_provider(
             self: &Arc<Self>,
             channel: crate::domain::ids::ChannelId,
             provider: &ProviderKind,
@@ -150,7 +129,7 @@ mod access {
             channel_target(self, channel, provider, None).await.0
         }
 
-        async fn feature_command_channel_id(
+        pub(in crate::services::discord) async fn feature_command_channel_id(
             self: &Arc<Self>,
             io: &crate::services::discord::shared_state::TurnIo,
             channel_id: crate::domain::ids::ChannelId,
@@ -162,7 +141,7 @@ mod access {
             self.feature_settings_channel_id(channel_id, parent).await
         }
 
-        async fn check_settings_owner(
+        pub(in crate::services::discord) async fn check_settings_owner(
             &self,
             provider: &ProviderKind,
             channel_id: crate::domain::ids::ChannelId,

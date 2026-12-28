@@ -32,8 +32,7 @@ pub(super) async fn start_primary(f: &Fixture) -> Arc<CancelToken> {
 #[tokio::test]
 async fn tmux_cancel_retires_only_the_execution_pinned_before_the_first_key_pg() {
     use crate::services::discord::turn_finalizer::{
-        TurnKey, native_control::cancel_owned, native_effects::NativeEffectPorts,
-        native_prepare::prepare_channel_input,
+        TurnKey, native_prepare::prepare_channel_input,
     };
 
     let root = crate::config::TestRuntimeRootGuard::new();
@@ -67,8 +66,8 @@ async fn tmux_cancel_retires_only_the_execution_pinned_before_the_first_key_pg()
     f.keyed().await;
     assert!(f.mailbox().snapshot().await.cancel_token.is_some());
 
-    cancel_owned(&f.owner, &f.id).await.unwrap();
-    let effects = NativeEffectPorts::new(&f.shared);
+    f.owner.cancel_owned(&f.id).await.unwrap();
+    let effects = f.shared.native_effects();
     assert!(
         await_within(effects.drive(&f.owner, &f.id), WAIT_CAP)
             .await

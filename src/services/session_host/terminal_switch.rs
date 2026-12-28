@@ -13,8 +13,8 @@ use super::registry::{CoreExecution, core_host, hosted_kinds};
 use super::surface_policy::{current_mode, mode};
 use super::terminal_choice::{Mode, Moving as Pending, Restored, changing, choices, switch_mode};
 use super::thread_host::{
-    PolicyHost, begin_move, install_choices, note_live, order, parent_policy, registration,
-    switch_resume, switching,
+    PolicyHost, begin_move, install_choices, local_child_executor, note_live, order, parent_policy,
+    registration, switch_resume, switching,
 };
 use super::thread_launch::{host_of, running_mode};
 use super::{HostKind, HostResumeObservation};
@@ -231,9 +231,7 @@ impl Switch {
         lookup: impl Future<Output = HostedLookup>,
     ) -> Result<bool, String> {
         let _order = order(channel).await;
-        if super::thread_host::local_child_executor(channel).is_none()
-            || switching(channel).is_some()
-        {
+        if local_child_executor(channel).is_none() || switching(channel).is_some() {
             return Ok(false);
         }
         match lookup.await {

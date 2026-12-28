@@ -13,7 +13,7 @@ use sqlx::PgPool;
 use super::SharedData;
 use super::adk_session::build_namespaced_session_key;
 
-use super::shared_state::health_ports::RuntimeHealth;
+use super::health::HealthRegistry;
 use crate::db::dispatched_sessions::hosted_execution::external::{self, AdoptRefusal};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedOwner, HostedRecord, HostedState,
@@ -146,7 +146,7 @@ async fn guild_channel(
 }
 
 async fn place(
-    health: &dyn RuntimeHealth,
+    health: &HealthRegistry,
     provider: &ProviderKind,
     parent: ChannelId,
     cwd: &std::path::Path,
@@ -267,7 +267,7 @@ pub(super) fn destination(
 }
 
 pub async fn adopt(
-    health: &dyn RuntimeHealth,
+    health: &HealthRegistry,
     pool: &PgPool,
     request: AdoptRequest,
 ) -> Result<Value, Refusal> {

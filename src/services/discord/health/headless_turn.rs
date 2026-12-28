@@ -278,7 +278,7 @@ impl HttpStart {
             .and_then(|thread| thread.start_name)
             .or(self.channel_name_hint);
         let (ctx, token) = &self.runtime;
-        let outcome = router::start_reserved_headless_turn_with_owner(
+        let outcome = router::message_handler::start_reserved_headless_turn_with_owner(
             ctx,
             self.channel,
             &prompt,

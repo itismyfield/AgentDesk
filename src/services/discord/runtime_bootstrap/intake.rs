@@ -2,7 +2,7 @@ use super::*;
 use crate::services::cluster::intake_worker::{IntakeTurnPort, IntakeWorkerConfig, WorkerTurn};
 use crate::services::cluster::node_registry::register_intake_worker_provider;
 use crate::services::discord::{
-    health::resolve_intake_worker_runtime, router::execute_intake_turn_core,
+    health::resolve_intake_worker_runtime, router::message_handler::execute_intake_turn_core,
 };
 
 #[cfg(windows)]
@@ -149,7 +149,7 @@ mod tests {
         );
         let data = Arc::get_mut(&mut shared).unwrap();
         data.provider = ProviderKind::Antigravity;
-        data.router_ports.owner_wake = |_, _| {};
+        data.owner_wake = |_, _| {};
         let channel = ChannelId::new(723415);
         let offer = async |id: u64, source| {
             let request = IntakeRequest {

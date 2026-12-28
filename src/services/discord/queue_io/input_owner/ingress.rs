@@ -453,15 +453,14 @@ pub async fn command_thread(io: &TurnIo, channel: ChannelId) -> anyhow::Result<(
 }
 
 pub async fn adopt_command(shared: &SharedData, channel: ChannelId) -> Result<bool, String> {
-    if matches!(relation(channel.get()), Relation::Child { .. }) {
-        return adopt(shared, &shared.provider, channel)
-            .await
-            .map_err(|why| {
-                tracing::warn!(%channel, why, "command input owner unavailable");
-                "입력 대기열을 열지 못했어요".into()
-            });
+    if !matches!(relation(channel.get()), Relation::Child { .. }) {
+        return Ok(false);
     }
-    Ok(false)
+    let adopted = adopt(shared, &shared.provider, channel).await;
+    adopted.map_err(|why| {
+        tracing::warn!(%channel, why, "command input owner unavailable");
+        "입력 대기열을 열지 못했어요".into()
+    })
 }
 
 pub async fn adopt(
@@ -535,7 +534,12 @@ pub async fn intake(
             ),
         ),
     };
-    let raw = (shared.router_ports.owned_original)(request, bot, uploads, durable_context);
+    let raw = crate::services::discord::router::input_payload::owned_original(
+        request,
+        bot,
+        uploads,
+        durable_context,
+    );
     admit_raw(
         shared,
         provider,
@@ -624,7 +628,7 @@ async fn admit_raw(
         }
         if idle_head || queued.is_none() || !super::drive::notify_follower(channel.get(), &mailbox)
         {
-            (shared.router_ports.owner_wake)(shared, channel);
+            shared.owner_wake(channel);
         }
     }
     Some((intake, location))

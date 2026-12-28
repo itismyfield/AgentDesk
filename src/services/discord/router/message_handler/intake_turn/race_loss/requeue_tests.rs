@@ -1,6 +1,6 @@
 use super::*;
 #[cfg(unix)]
-use crate::services::discord::router::message_handler::OwnerTurn;
+use crate::services::discord::router::message_handler::provider_dispatch::OwnerTurn;
 
 fn user_intervention(id: u64, text: &str) -> Intervention {
     use crate::services::turn_orchestrator::test_support::queue_input;
@@ -37,14 +37,14 @@ async fn owner_return_preserves_marker_rejects_wrong_lease_and_runs_once() {
     #[cfg(unix)]
     {
         let (old, old_result) = OwnerTurn::claimed_for_test(&shared, channel).await;
-        let previous = old.front().clone();
+        let previous = old.claim().front().clone();
         let front = previous.clone();
         handle
             .v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front))
             .await
             .unwrap();
         let (current, result) = OwnerTurn::claimed_for_test(&shared, channel).await;
-        let granted = current.front().clone();
+        let granted = current.claim().front().clone();
         old.hold_before_submit("stale_claim").await;
         assert!(old_result.await.unwrap().unwrap_err().proof().no_key());
         assert_eq!(granted.1.message_id, previous.1.message_id);

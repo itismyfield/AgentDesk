@@ -3,7 +3,9 @@ use crate::domain::provider::ProviderKind;
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 use crate::services::cluster::intake_turn::IntakeExecution;
 use crate::services::discord::Error;
-use crate::services::discord::router::message_handler::{IntakeDeps, IntakeRequest};
+use crate::services::discord::{
+    queue_io::transport::IntakeDeps, router::message_handler::IntakeRequest,
+};
 use std::sync::Arc;
 
 type Preflight = Box<dyn FnMut(&IntakeSubmission) -> futures::future::BoxFuture<'static, ()>>;

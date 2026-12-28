@@ -173,7 +173,7 @@ async fn watched_queue(channel: u64) -> ((std::path::PathBuf, String), u64) {
     test_clock::pin(channel, 10_000);
     let id = ChannelId::new(channel);
     let mut shared = make_shared_data_for_tests();
-    Arc::get_mut(&mut shared).unwrap().router_ports.owner_wake = |_, id| {
+    Arc::get_mut(&mut shared).unwrap().owner_wake = |_, id| {
         let drive = lane(id.get()).request().as_ref().unwrap().drive.clone();
         wake(drive);
     };

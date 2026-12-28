@@ -1,14 +1,11 @@
 use crate::domain::ids::ChannelId;
-use std::{future::Future, pin::Pin, sync::Arc};
+use std::sync::Arc;
 
 use crate::services::turn_orchestrator::native_settlement::{
-    AttemptId, ChannelStore, ClearHostResult, ClearHostTarget, IdleResult, SourceSeal, StoreError,
-    boot::ActivationRoot,
+    ChannelStore, ClearHostResult, ClearHostTarget, SourceSeal, StoreError, boot::ActivationRoot,
 };
 
 pub(in crate::services::discord) mod control;
-
-type PortFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 type Channel = Arc<ChannelOwner>;
 
@@ -40,14 +37,6 @@ impl ChannelOwner {
         self.store.try_lock()
     }
 }
-type CommitClearHost<C> = for<'a> fn(
-    &'a Arc<C>,
-    ChannelId,
-    &'a ChannelOwner,
-    uuid::Uuid,
-    ClearHostResult,
-) -> PortFuture<'a, Result<(), String>>;
-
 pub fn ended_host(
     clear: &crate::services::turn_orchestrator::native_settlement::ClearProgress,
 ) -> Result<Option<ClearHostTarget>, &'static str> {
@@ -64,76 +53,27 @@ pub fn ended_host(
     }
 }
 
-type ClearIdle<C> = for<'a> fn(&'a Arc<C>, &'a [u64], &'a str) -> PortFuture<'a, IdleResult>;
-pub struct NativeClearPorts<C> {
-    pub idle: ClearIdle<C>,
-    pub resume: for<'a> fn(&'a Arc<C>, ChannelId) -> PortFuture<'a, ()>,
-    pub commit_host: CommitClearHost<C>,
-}
-
-type Drive<C> =
-    for<'a> fn(&'a Arc<C>, &'a ChannelOwner, &'a AttemptId) -> PortFuture<'a, Result<bool, String>>;
-
-type Cancel = for<'a> fn(&'a ChannelOwner, &'a AttemptId) -> PortFuture<'a, Result<(), String>>;
-
-pub(in crate::services::discord) struct Effects<C> {
-    pub(in crate::services::discord) drive: Drive<C>,
-    pub(in crate::services::discord) cancel: Cancel,
-}
-
-pub struct ChannelOwners<C> {
+pub struct ChannelOwners {
     root: ActivationRoot,
     channels: dashmap::DashMap<u64, Arc<tokio::sync::OnceCell<Channel>>>,
     recovered: std::collections::BTreeSet<u64>,
-    clear_ports: Option<NativeClearPorts<C>>,
-    effects: Effects<C>,
+    pub(in crate::services::discord) clear_ready: bool,
 }
 
-impl<C> ChannelOwners<C> {
-    pub(in crate::services::discord) fn with_effects(
-        root: ActivationRoot,
-        effects: Effects<C>,
-    ) -> Result<Self, StoreError> {
+impl ChannelOwners {
+    pub fn new(root: ActivationRoot) -> Result<Self, StoreError> {
         let recovered = root.channels()?.into_iter().collect();
         Ok(Self {
             root,
             channels: Default::default(),
             recovered,
-            clear_ports: None,
-            effects,
+            clear_ready: false,
         })
     }
 
-    pub fn with_clear_ports(mut self, ports: NativeClearPorts<C>) -> Self {
-        self.clear_ports = Some(ports);
+    pub fn enable_clear(mut self) -> Self {
+        self.clear_ready = true;
         self
-    }
-
-    pub(in crate::services::discord) fn clear_ports(&self) -> Option<&NativeClearPorts<C>> {
-        self.clear_ports.as_ref()
-    }
-
-    pub(in crate::services::discord) async fn confirm_ended_host(
-        &self,
-        shared: &Arc<C>,
-        channel: ChannelId,
-        owner: &ChannelOwner,
-        request: uuid::Uuid,
-        host: ClearHostTarget,
-    ) -> Result<(), String> {
-        let ports = self.clear_ports().ok_or("native clear port unavailable")?;
-        (ports.commit_host)(
-            shared,
-            channel,
-            owner,
-            request,
-            ClearHostResult::ExactEnd(Box::new(host)),
-        )
-        .await
-    }
-
-    pub(in crate::services::discord) fn effects(&self) -> &Effects<C> {
-        &self.effects
     }
 
     pub async fn existing(&self, channel: u64) -> Result<Option<Channel>, String> {

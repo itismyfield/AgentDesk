@@ -3,7 +3,7 @@ use crate::domain::ids::ChannelId;
 #[cfg(unix)]
 use crate::domain::provider::ProviderKind;
 #[cfg(unix)]
-use crate::services::discord::health::is_e2e_cell;
+use crate::services::discord::health::e2e_cells::E2eCells;
 use crate::services::discord::id_bridge;
 #[cfg(unix)]
 use crate::services::discord::queue_io::input_owner::{ingress, restart_gate::Gate};
@@ -72,7 +72,7 @@ pub(super) async fn answer<F: Future<Output = Result<(), Error>>>(
             TuiMode::Off => Mode::Stream,
         });
         let agy = data.provider == ProviderKind::Antigravity;
-        if agy && wanted == Some(Mode::Tui) && !is_e2e_cell(at.1.get()) {
+        if agy && wanted == Some(Mode::Tui) && !E2eCells::is_configured_cell(at.1.get()) {
             return say(NOT_READY.into()).await;
         }
         let old = agy && super::restart::keeps_old(data, at.1).await;
@@ -112,7 +112,6 @@ pub(super) async fn answer<F: Future<Output = Result<(), Error>>>(
 pub(in crate::services::discord) mod native {
     use std::sync::Arc;
 
-    use super::super::config::provider_settings::ProviderSettingsExt;
     use super::super::restart::{hosted::select, known_conversation};
     use super::{ChannelId, Data, ProviderKind, id_bridge, ingress, serenity};
     use crate::services::discord::agy_delivery::official_ready;
@@ -174,7 +173,7 @@ pub(in crate::services::discord) mod native {
             }
         }
         let at = (shared.pg_pool.as_ref(), provider, channel.get());
-        let (io, user) = (ctx.into(), user.clone());
+        let (ctx, user) = (ctx.clone(), user.clone());
         let (shared, token) = (Arc::clone(shared), data.token.clone());
         let opener = Box::new(move || {
             Box::pin(async move {
@@ -182,9 +181,26 @@ pub(in crate::services::discord) mod native {
                 let id = channel.get();
                 let pool = (shared.pg_pool.as_ref()).ok_or("database unavailable")?;
                 let before = official_range::conversation(selected().await, id).await;
-                let open = shared.router_ports.open_conversation;
-                let actor = (user.name.as_str(), id_bridge::user_id(user.id));
-                if let Err(error) = open(&io, &shared, &token, channel, actor).await {
+                use crate::services::discord::router::{
+                    HeadlessTurnReservation,
+                    message_handler::start_reserved_headless_turn_with_owner,
+                };
+                if let Err(error) = start_reserved_headless_turn_with_owner(
+                    &(&ctx).into(),
+                    channel,
+                    "",
+                    &user.name,
+                    id_bridge::user_id(user.id),
+                    &shared,
+                    &token,
+                    None,
+                    None,
+                    None,
+                    None,
+                    HeadlessTurnReservation::opening(),
+                )
+                .await
+                {
                     official_range::abandon(pool, selected().await, id).await;
                     return Err(error.to_string());
                 }

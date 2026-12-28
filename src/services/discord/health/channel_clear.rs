@@ -2,7 +2,7 @@ use super::runtime_resolve::resolve_direct_channel_runtime;
 use super::{ChannelId, HealthRegistry, ProviderKind};
 use crate::domain::outbound::intent::direct_intent;
 use crate::services::discord::commands::{
-    ClearCommand, ProviderSettingsExt,
+    ClearCommand,
     channel_settings::{ChannelSetting, SettingResult, Target},
 };
 use crate::services::discord::model_picker_interaction::set_model;
@@ -178,13 +178,7 @@ impl HealthRegistry {
             }
         };
         if !cleared {
-            tracing::warn!(
-                channel_id = channel_id.get(),
-                refused,
-                ?failed,
-                reason = reason.as_deref().unwrap_or_default(),
-                "channel clear not confirmed"
-            );
+            tracing::warn!(%channel_id, refused, ?failed, ?reason, "channel clear not confirmed");
         }
         let posted = if forwarded.is_some() {
             None

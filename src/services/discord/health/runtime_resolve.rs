@@ -192,7 +192,8 @@ pub async fn resolve_intake_worker_runtime(
     claimant: &SharedData,
     channel_id: ChannelId,
 ) -> Result<IntakeWorkerRuntime<SharedData>, String> {
-    let registry = super::registry_for(claimant)
+    let registry = claimant
+        .health_registry()
         .ok_or_else(|| "runner runtime registry unavailable".to_string())?;
     let shared = resolve_direct_channel_shared(&registry, channel_id, &claimant.provider).await?;
     let token = shared
@@ -304,7 +305,8 @@ mod direct_channel_candidate_tests {
         for owner_has_credentials in [true, false] {
             let registry = Arc::new(HealthRegistry::new());
             let mut claimant = make_shared_data_for_tests();
-            Arc::get_mut(&mut claimant).unwrap().health_registry = (&registry).into();
+            Arc::get_mut(&mut claimant).unwrap().health_registry =
+                std::sync::Arc::downgrade(&registry);
             let owner = make_shared_data_for_tests();
             claimant.settings.write().await.allowed_channel_ids = vec![41];
             owner.settings.write().await.allowed_channel_ids = vec![42];
@@ -362,7 +364,7 @@ pub mod owner_runtime_for_tests {
         let mut shared = make_shared_data_for_tests();
         let data = Arc::get_mut(&mut shared).unwrap();
         data.provider = ProviderKind::from_str_or_unsupported(provider);
-        data.health_registry = (&registry).into();
+        data.health_registry = std::sync::Arc::downgrade(&registry);
         shared
             .http
             .cached_bot_token

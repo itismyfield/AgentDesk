@@ -2,9 +2,7 @@ use super::*;
 use crate::domain::retry_wait::RetryCause;
 use crate::services::agy_acp::recorded_steering::active;
 use crate::services::discord::agy_delivery::unfinished;
-use crate::services::discord::router::message_handler::intake_turn::replay_start::{
-    OwnedEnd, OwnedInput,
-};
+use crate::services::discord::router::message_handler::intake_turn::replay_start::OwnedEnd;
 use crate::services::imsg_reply::agy_input::{ClaimedInput, bound_row, restore_bound};
 
 async fn hold(mailbox: &ChannelMailboxHandle, front: Front, claim: Option<u64>) -> Attempt {
@@ -95,9 +93,9 @@ pub(super) async fn settle_recorded(
     }
 }
 
-impl OwnedInput for OwnerTurn {
-    async fn settle(self, end: OwnedEnd) {
-        let (front, number) = (self.front().clone(), self.claim.number());
+impl OwnerTurn {
+    pub async fn settle(self, end: OwnedEnd) {
+        let (front, number) = (self.claim.front().clone(), self.claim.number());
         let result = match end {
             OwnedEnd::NextTurn => hold(&self.mailbox, front, Some(number)).await,
             OwnedEnd::Deferred(reason) => Err(Failure::before_key(reason)),
@@ -112,7 +110,7 @@ impl OwnedInput for OwnerTurn {
                     owner.enter_retry_wait_claimed((&front, number), RetryCause::AcpSetup, now)
                 });
                 if let Err(error) = entered.await {
-                    tracing::warn!(message_id = self.front().1.message_id, %error, "agy setup retry not recorded");
+                    tracing::warn!(message_id = self.claim.front().1.message_id, %error, "agy setup retry not recorded");
                 }
                 Err(Failure::veto(NoKey::new(Cause::AcpSetup, reason)))
             }
