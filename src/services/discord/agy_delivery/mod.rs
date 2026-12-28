@@ -9,8 +9,9 @@ pub use live::{LatePort, LiveReplay, LiveTransport};
 mod producer;
 pub use producer::{
     ApprovedTurn, Placement, ProduceFailure, PromptHandedOff, can_reattach, footer_quota,
-    for_discord_turn, official_ready, open_recorded, prepare_recorded, produce_recorded,
-    recorded_conversation, recorded_resume_selector, replace_quiet, retire_recorded,
+    for_discord_turn, keeps_own_conversation, number_conversation, official_ready, open_recorded,
+    prepare_recorded, produce_recorded, recorded_conversation, recorded_resume_selector,
+    replace_quiet, retire_recorded, stop_screen,
 };
 
 mod recovery;
