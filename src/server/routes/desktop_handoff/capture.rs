@@ -158,7 +158,16 @@ mod mac {
     type Sender = watch::Sender<Latest>;
     unsafe extern "C" {
         fn adk_capture_start(pid: i32, window: u32, sender: *mut c_void) -> *mut c_void;
+        fn adk_capture_tap(handle: *mut c_void);
         fn adk_capture_stop(handle: *mut c_void);
+    }
+
+    impl Capture {
+        pub fn tap(&self) {
+            if let Some(handle) = &self.owner {
+                unsafe { adk_capture_tap(handle.0 as *mut c_void) };
+            }
+        }
     }
 
     pub(super) struct Handle(usize);

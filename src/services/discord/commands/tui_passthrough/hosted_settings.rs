@@ -193,27 +193,27 @@ pub(super) async fn target_at(
     Ok(((**record).clone(), logical, native))
 }
 
-pub(in crate::services::discord::commands) struct Command<'a> {
-    shared: &'a Arc<SharedData>,
-    channel: ChannelId,
+pub(in crate::services::discord::commands) struct Command {
+    pub(in crate::services::discord::commands) shared: Arc<SharedData>,
+    pub(in crate::services::discord::commands) channel: ChannelId,
     order: Option<tokio::sync::OwnedMutexGuard<()>>,
 }
 
-impl Drop for Command<'_> {
+impl Drop for Command {
     fn drop(&mut self) {
         drop(self.order.take());
         #[cfg(unix)]
-        (self.shared.router_ports.owner_wake)(self.shared, self.channel);
+        (self.shared.router_ports.owner_wake)(&self.shared, self.channel);
     }
 }
 
-impl<'a> Command<'a> {
+impl Command {
     pub(in crate::services::discord::commands) async fn begin(
-        shared: &'a Arc<SharedData>,
+        shared: &Arc<SharedData>,
         channel: ChannelId,
     ) -> Self {
         Self {
-            shared,
+            shared: shared.clone(),
             channel,
             order: Some(
                 shared
@@ -232,7 +232,7 @@ impl<'a> Command<'a> {
         (setting, model): (LiveSetting, Option<String>),
         save: impl FnOnce(LiveSetting, &mut crate::services::discord::DiscordBotSettings),
     ) -> Result<SettingApplied, SettingError> {
-        let (shared, channel) = (self.shared, self.channel);
+        let (shared, channel) = (&self.shared, self.channel);
         let transition = shared.session_transition_locks.lock(channel);
         let reader = shared.clone();
         let timeout = command_wait();
