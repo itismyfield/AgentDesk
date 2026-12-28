@@ -164,7 +164,7 @@ fn hosted_resume_rejects_eight_day_id_and_skips_to_six_day_source() {
             requested_id,
             requested_cwd: Some(cwd.display().to_string()),
         };
-        find_resume_target(request, current.clone(), (0, None), None)
+        find_resume_target(request, current.clone(), (0, None), None, None)
             .map(|target| target.source.session_id)
     };
     assert_eq!(select(Some(recent.clone())).unwrap(), recent);
