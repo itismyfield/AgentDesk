@@ -557,10 +557,10 @@ async fn restart_forwards_registered_thread_history_once_in_order_pg() {
             "tui_o":{"writer":{"all_tui":true}}
         })).unwrap();
         let _boot = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
-        assert!(cutover::record_thread_child(
-            &ChannelInfo::thread_for_test(channel.get(), parent),
-            false
-        ));
+        assert!(cutover::record_thread_child(&ChannelInfo::thread_for_test(
+            channel.get(),
+            parent
+        )));
         let discover = || {
             owner_execution::refresh_on(&fx.provider, Some(pool), |channel| {
                 discord::queue_io::input_owner::closed::wake_waiting_owner(&fx.shared, channel)
@@ -682,7 +682,7 @@ async fn permanently_refused_input_is_told_once_and_not_recovered_pg() {
     let parent = 8_620_100;
     let boot = cutover::test_override::force_channels(&[(parent, ClaudeTui)]);
     let thread = ChannelInfo::thread_for_test(unbound.get(), parent);
-    assert!(cutover::record_thread_child(&thread, false));
+    assert!(cutover::record_thread_child(&thread));
     let observation = execution::read_observation(&pool, "claude", unbound.get(), "local").await;
     cutover::boot_snapshot()
         .unwrap()

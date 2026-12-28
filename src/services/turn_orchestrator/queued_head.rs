@@ -88,6 +88,26 @@ impl NativeQueueClear {
     }
 }
 
+pub fn idle_clear_block(
+    queue: Option<(usize, bool)>,
+    cancel: bool,
+    episode: bool,
+    originals: bool,
+    markers: bool,
+    reservations: bool,
+) -> Option<&'static str> {
+    [
+        (cancel, "cancel_token"),
+        (queue != Some((0, false)), "v2_queue"),
+        (episode, "episode"),
+        (originals, "originals"),
+        (markers, "markers"),
+        (reservations, "reservations"),
+    ]
+    .into_iter()
+    .find_map(|(blocked, reason)| blocked.then_some(reason))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HeadPhase {

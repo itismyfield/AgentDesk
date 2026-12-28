@@ -302,9 +302,7 @@ mod movement_tests {
 
     fn register_thread(parent: u64, id: u64) {
         let other = crate::domain::channel::ChannelInfo::thread_for_test(id, parent);
-        assert!(crate::services::tui_o::cutover::record_thread_child(
-            &other, true
-        ));
+        assert!(crate::services::tui_o::cutover::record_thread_child(&other));
     }
 
     async fn assert_only_parent_cleared(pool: &sqlx::PgPool, parent: u64) {
@@ -649,7 +647,7 @@ mod movement_tests {
                 let surface =
                     VerifiedSurface::from_discord_for_test(&guild, RuntimeHandoffKind::ClaudeTui)
                         .unwrap();
-                assert!(boot.resolve_child_for_test(child, surface, true));
+                assert!(boot.resolve_child_for_test(child, surface));
             }
             (force_config_for_test(config), force_boot(boot))
         };
@@ -741,8 +739,13 @@ mod movement_tests {
         let first = rig.record();
         let persistence = shared.queue_persistence_context(&provider);
         let mailbox = shared.mailbox(channel.into());
-        mailbox.v2_ensure_channel(&persistence, channel.into()).await.unwrap();
-        let (queue, _) = crate::services::turn_orchestrator::queued_head::v2_queue(&persistence, channel.into()).unwrap();
+        mailbox
+            .v2_ensure_channel(&persistence, channel.into())
+            .await
+            .unwrap();
+        let (queue, _) =
+            crate::services::turn_orchestrator::queued_head::v2_queue(&persistence, channel.into())
+                .unwrap();
         let marker = queue.with_extension("dispatch");
         std::fs::write(&marker, "fixture").unwrap();
         assert_eq!(refused(&shared, &pick).await, Some(channel));

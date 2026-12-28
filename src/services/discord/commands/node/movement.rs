@@ -5,7 +5,9 @@ use crate::services::session_forwarding::{
     self as forward, ForwardCallerContext, ForwardResolution,
 };
 use crate::services::tui_o::cutover;
-use crate::services::turn_orchestrator::native_settlement::{ClearHostTarget, ClearTargets};
+use crate::services::turn_orchestrator::{
+    native_settlement::ClearHostTarget, queued_head::idle_clear_block,
+};
 type IdleResult = Result<Vec<Option<ClearHostTarget>>, bool>;
 use adk_discord::services::discord::outbound::ports::IdleClear;
 use anyhow::{Context as _, Result, ensure};
@@ -153,20 +155,16 @@ async fn check_idle(
         .await
         .map_err(|_| anyhow::anyhow!("mailbox unavailable for {channel}"))?;
     let (queue_status, cancelled) = (current.v2_queue, current.cancel_token.is_some());
-    let mut reason = ClearTargets::default().idle_block(queue_status, cancelled, false);
+    let mut reason = idle_clear_block(queue_status, cancelled, false, false, false, false);
     if reason.is_none() && cfg!(unix) && authoritative && moving && (first || attached) {
-        reason = mailbox.v2_request(move |slot| {
-            let Some(owner) = slot.as_ref() else {
-                return Ok(Some("v2_queue"));
-            };
-            Ok(match owner.inspect_native_clear(&persistence, channel, |_| true) {
-                Ok((queue, _)) => {
-                    let targets = ClearTargets { originals: queue.originals(), markers: queue.markers(), ..Default::default() };
-                    targets.idle_block(queue_status, cancelled, false).or_else(|| queue.reservation().is_some().then_some("reservations"))
-                }
-                Err((reason, _)) => Some(reason),
+        reason = mailbox
+            .v2_request(move |slot| {
+                Ok(slot.as_ref().map_or(Some("v2_queue"), |owner| {
+                    owner.idle_clear_block(&persistence, channel)
+                }))
             })
-        }).await.unwrap_or(Some("v2_queue"));
+            .await
+            .unwrap_or(Some("v2_queue"));
     }
     if let Some(reason) = reason {
         tracing::warn!(channel_id = channel.get(), reason, "idle clear blocked");
@@ -200,7 +198,16 @@ async fn idle_targets(
         let moving = owner
             .as_ref()
             .is_none_or(|o| o.status == "active" && o.owner_instance_id == old);
-        let attached = check_idle(tx, runtime, channel, Some(old), moving, rows.is_empty(), authoritative).await?;
+        let attached = check_idle(
+            tx,
+            runtime,
+            channel,
+            Some(old),
+            moving,
+            rows.is_empty(),
+            authoritative,
+        )
+        .await?;
         if moving {
             if rows.is_empty() || attached {
                 clear.push(channel);
@@ -334,8 +341,14 @@ pub(super) async fn apply(
             inherited = Some(Mode::Stream);
         }
     }
-    let targets = idle_targets(&mut tx, runtime, &channels, old,
-        old == crate::services::cluster::node_registry::resolve_self_instance_id_without_config()).await?;
+    let targets = idle_targets(
+        &mut tx,
+        runtime,
+        &channels,
+        old,
+        old == crate::services::cluster::node_registry::resolve_self_instance_id_without_config(),
+    )
+    .await?;
     let proofs = clear(runtime, old, &targets, pick.owner)
         .await
         .map_err(|partial| {

@@ -277,10 +277,31 @@ impl Owner {
         inactive: impl Fn(&OriginalGroup) -> bool,
     ) -> Result<(NativeQueueClear, BTreeSet<String>), String> {
         self.recover()?;
-        self.inspect_native_clear(persistence, channel, inactive).map_err(|(_, error)| error)
+        self.inspect_native_clear(persistence, channel, inactive)
+            .map_err(|(_, error)| error)
     }
 
-    pub fn inspect_native_clear(
+    pub fn idle_clear_block(
+        &self,
+        persistence: &QueuePersistenceContext,
+        channel: ChannelId,
+    ) -> Option<&'static str> {
+        let queue_status = Some((self.waiting(), self.snapshot.holds_input()));
+        let (queue, _) = match self.inspect_native_clear(persistence, channel, |_| true) {
+            Ok(capture) => capture,
+            Err((reason, _)) => return Some(reason),
+        };
+        super::super::idle_clear_block(
+            queue_status,
+            false,
+            false,
+            queue.sources(true).next().is_some(),
+            queue.marker.is_some(),
+            queue.reservation().is_some(),
+        )
+    }
+
+    fn inspect_native_clear(
         &self,
         persistence: &QueuePersistenceContext,
         channel: ChannelId,
@@ -295,7 +316,10 @@ impl Owner {
             .as_ref()
             .is_some_and(|intent| intent.pending().is_some())
         {
-            return Err(("originals", "native clear cannot capture a pending effort-restart original".into()));
+            return Err((
+                "originals",
+                "native clear cannot capture a pending effort-restart original".into(),
+            ));
         }
         let head = self.snapshot.head_injection.as_ref();
         let key = |input: &InputAttempt| {
@@ -306,7 +330,12 @@ impl Owner {
         };
         let reservation = head
             .filter(|input| input.phase == HeadPhase::Reserved)
-            .map(|input| key(input).ok_or(("reservations", "native clear reserved attempt unconfirmed".into())))
+            .map(|input| {
+                key(input).ok_or((
+                    "reservations",
+                    "native clear reserved attempt unconfirmed".into(),
+                ))
+            })
             .transpose()?;
         let protected = head
             .filter(|_| reservation.is_none())
@@ -319,12 +348,16 @@ impl Owner {
             match &entry.disposition {
                 Some(RetainedDisposition::NativeHeld) => {
                     let group = (
-                        key(input).ok_or(("originals", "native clear held attempt missing".into()))?,
+                        key(input)
+                            .ok_or(("originals", "native clear held attempt missing".into()))?,
                         members,
                     );
                     if inactive(&group) {
                         if !settled.insert(group.0.attempt.nonce.clone()) {
-                            return Err(("originals", "native clear held original is ambiguous".into()));
+                            return Err((
+                                "originals",
+                                "native clear held original is ambiguous".into(),
+                            ));
                         }
                         retained.push(group);
                     }
@@ -336,10 +369,16 @@ impl Owner {
                         None => unattempted.push((input.identity.clone(), members)),
                     }
                 }
-                _ => return Err(("originals", "native clear cannot discard an unconfirmed retained input".into())),
+                _ => {
+                    return Err((
+                        "originals",
+                        "native clear cannot discard an unconfirmed retained input".into(),
+                    ));
+                }
             }
         }
-        let (path, _) = actor::v2_queue(persistence, channel).map_err(|error| ("v2_queue", error))?;
+        let (path, _) =
+            actor::v2_queue(persistence, channel).map_err(|error| ("v2_queue", error))?;
         refuse_dispatch_marker(&path).map_err(|error| ("markers", error))?;
         Ok((
             NativeQueueClear {

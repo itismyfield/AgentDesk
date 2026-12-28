@@ -484,48 +484,68 @@ fn a_cleared_input_owes_nothing_and_frees_its_number_a_day_later() {
 #[test]
 fn idle_clear_accepts_terminal_receipts_but_refuses_retained_retry_originals() {
     use crate::services::claude_tui::owner_input::{capture_scope, vetoed};
-    use crate::services::turn_orchestrator::native_settlement::{AttemptId, ClearTargets};
-    for (index, reason) in ["cancel_token", "v2_queue", "episode", "originals", "markers", "reservations"].into_iter().enumerate() {
-        let mut targets = ClearTargets::default();
-        if index == 3 { targets.originals.insert(301); }
-        if index == 4 { targets.markers.insert(301); }
-        if index == 5 { targets.reservations.insert(AttemptId { namespace: "fixture".into(), key: "reservation".into() }); }
-        let queue = (index != 1).then_some((0, false));
-        assert_eq!(targets.idle_block(queue, index == 0, index == 2), Some(reason));
+    use crate::services::turn_orchestrator::queued_head::idle_clear_block;
+    for (index, reason) in [
+        "cancel_token",
+        "v2_queue",
+        "episode",
+        "originals",
+        "markers",
+        "reservations",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(
+            idle_clear_block(
+                (index != 1).then_some((0, false)),
+                index == 0,
+                index == 2,
+                index == 3,
+                index == 4,
+                index == 5
+            ),
+            Some(reason)
+        );
     }
     run(async {
         let channel = ChannelId::new(7_272_839);
         let handle = queued(channel, vec![item(300)]).await;
-        handle.v2_request(move |slot| {
-            let owner = slot.as_mut().ok_or("no owner")?;
-            let key = owner.reserve(attempt(300), unit())?;
-            drop(owner.arm(&key, 0)?);
-            owner.settle_native(&key, std::slice::from_ref(&key.identity), 1)?;
-            owner.ack_native_terminal(&key, std::slice::from_ref(&key.identity))?;
-            let check = |owner: &Owner| {
-                let current = Some((owner.waiting(), owner.snapshot.holds_input()));
-                let before = owner.json()?;
-                let (queue, settled) = owner.inspect_native_clear(&ctx(), channel, |_| true)
-                    .map_err(|(_, error)| error)?;
-                let targets = ClearTargets { originals: queue.originals(), markers: queue.markers(), settled, ..Default::default() };
-                assert_eq!(owner.json()?, before);
-                Ok::<_, String>((current, targets.idle_block(current, false, false)))
-            };
-            assert_eq!(check(owner)?, (Some((0, false)), None));
-            owner.enqueue_fixture(&item(301)).map_err(String::from)?;
-            let key = owner.reserve(attempt(301), unit())?;
-            drop(owner.arm(&key, 0)?);
-            let (_, proof) = capture_scope(
-                "claude".into(), json!({"host":"none","_attempt":key}), channel.get(),
-                Arc::new(|_| Ok(())), Arc::new(|_, _| Ok(())), Arc::new(|_| Ok(())),
-                || vetoed("pane_busy"),
-            );
-            owner.retain_not_sent(&key, proof.ok_or("no proof")?)?;
-            owner.notice_enqueued(&key)?;
-            owner.ack_owed_drops(&owner.owed_drops())?;
-            assert_eq!(check(owner)?, (Some((0, false)), Some("originals")));
-            Ok(())
-        }).await.unwrap();
+        handle
+            .v2_request(move |slot| {
+                let owner = slot.as_mut().ok_or("no owner")?;
+                let key = owner.reserve(attempt(300), unit())?;
+                drop(owner.arm(&key, 0)?);
+                owner.settle_native(&key, std::slice::from_ref(&key.identity), 1)?;
+                owner.ack_native_terminal(&key, std::slice::from_ref(&key.identity))?;
+                let check = |owner: &Owner| {
+                    let current = Some((owner.waiting(), owner.snapshot.holds_input()));
+                    let before = owner.json()?;
+                    let reason = owner.idle_clear_block(&ctx(), channel);
+                    assert_eq!(owner.json()?, before);
+                    Ok::<_, String>((current, reason))
+                };
+                assert_eq!(check(owner)?, (Some((0, false)), None));
+                owner.enqueue_fixture(&item(301)).map_err(String::from)?;
+                let key = owner.reserve(attempt(301), unit())?;
+                drop(owner.arm(&key, 0)?);
+                let (_, proof) = capture_scope(
+                    "claude".into(),
+                    json!({"host":"none","_attempt":key}),
+                    channel.get(),
+                    Arc::new(|_| Ok(())),
+                    Arc::new(|_, _| Ok(())),
+                    Arc::new(|_| Ok(())),
+                    || vetoed("pane_busy"),
+                );
+                owner.retain_not_sent(&key, proof.ok_or("no proof")?)?;
+                owner.notice_enqueued(&key)?;
+                owner.ack_owed_drops(&owner.owed_drops())?;
+                assert_eq!(check(owner)?, (Some((0, false)), Some("originals")));
+                Ok(())
+            })
+            .await
+            .unwrap();
     });
 }
 
