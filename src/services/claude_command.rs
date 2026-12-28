@@ -1,6 +1,7 @@
 use std::ffi::{OsStr, OsString};
 use std::process::Command;
 
+use crate::config::test_instance::environment;
 use crate::services::platform::BinaryResolution;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -61,8 +62,16 @@ enum ExecutionPurpose {
 }
 
 impl ExecutionPurpose {
-    fn allowed_in_opt_in(self) -> bool {
-        matches!(self, Self::VersionProbe)
+    fn allowed_in_opt_in(self, command: &Command) -> Result<bool, String> {
+        if self != Self::Agents {
+            return Ok(self == Self::VersionProbe);
+        }
+        let Some(home) = environment::provider_home("claude")? else {
+            return Ok(false);
+        };
+        Ok(command
+            .get_envs()
+            .any(|(key, value)| key == "CLAUDE_CONFIG_DIR" && value == Some(home.as_os_str())))
     }
 }
 
@@ -115,8 +124,8 @@ impl ClaudeCommandBuilder {
     }
 
     pub fn into_command(self) -> Result<Command, String> {
-        if crate::config::test_instance::environment::claude_login_enabled_checked()?
-            && !self.purpose.allowed_in_opt_in()
+        if environment::claude_login_enabled_checked()?
+            && !self.purpose.allowed_in_opt_in(&self.command)?
         {
             return Err("test instance Claude execution purpose rejected".into());
         }
@@ -126,13 +135,18 @@ impl ClaudeCommandBuilder {
 
 #[cfg(test)]
 mod tests {
-    use super::ExecutionPurpose;
+    use super::{Command, ExecutionPurpose};
 
     #[test]
     fn opt_in_allowlist_denies_a_future_purpose() {
-        assert!(ExecutionPurpose::VersionProbe.allowed_in_opt_in());
+        let command = Command::new("claude");
+        assert!(
+            ExecutionPurpose::VersionProbe
+                .allowed_in_opt_in(&command)
+                .unwrap()
+        );
         for purpose in [ExecutionPurpose::Simple, ExecutionPurpose::Agents] {
-            assert!(!purpose.allowed_in_opt_in(), "{purpose:?}");
+            assert!(!purpose.allowed_in_opt_in(&command).unwrap(), "{purpose:?}");
         }
     }
 }
