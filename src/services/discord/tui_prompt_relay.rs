@@ -3,8 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
-use poise::serenity_prelude as serenity;
-use serenity::ChannelId;
+use crate::domain::ids::ChannelId;
 
 use super::SharedData;
 use crate::domain::provider::ProviderKind;
@@ -19,6 +18,7 @@ use self::injected_prompt_policy::{
 };
 use super::session_notice::injected_prompt_policy;
 mod hook_observer;
+mod notice_gateway;
 mod task_notification_prompt;
 #[cfg(test)]
 use self::hook_observer::HookObserverProbe;
@@ -52,6 +52,16 @@ mod codex_idle_rollout;
 use self::codex_idle_rollout::spawn_codex_idle_rollout_relay;
 
 mod synthetic_start_wiring;
+
+type NoticeSender = Box<
+    dyn Fn(
+            ChannelId,
+            String,
+        )
+            -> futures::future::BoxFuture<'static, Result<crate::domain::ids::MessageId, String>>
+        + Send
+        + Sync,
+>;
 
 #[cfg(unix)]
 mod claude_idle_runtime;
@@ -165,7 +175,7 @@ async fn relay_local_only_control(
         );
         return;
     };
-    let Some(notify_http) = shared.serenity_http_or_token_fallback() else {
+    let Some(post) = notice_gateway::fallback_notice_sender(shared) else {
         tracing::warn!(
             provider = %prompt.provider,
             channel_id = channel_id.get(),
@@ -175,14 +185,8 @@ async fn relay_local_only_control(
         );
         return;
     };
-    match super::http::dispatch_channel_message(
-        &notify_http,
-        channel_id,
-        serenity::CreateMessage::new().content(note),
-    )
-    .await
-    {
-        Ok(message) => {
+    match post(channel_id, note).await {
+        Ok(message_id) => {
             crate::services::tui_prompt_dedupe::record_local_only_entry_id_after_note_delivery(
                 prompt,
             );
@@ -191,7 +195,7 @@ async fn relay_local_only_control(
                 channel_id = channel_id.get(),
                 tmux_session_name = %prompt.tmux_session_name,
                 slash_command_kind = %kind,
-                note_message_id = message.id.get(),
+                note_message_id = message_id.get(),
                 "rendered local-only slash command without relay lease, anchor, or synthetic lifecycle"
             );
         }
