@@ -894,10 +894,12 @@ async fn agent_sync_and_worker_listing_do_not_require_retired_tables_pg() {
         .await
         .expect("remove retired tables from fixture");
     insert_stale_agent_for_sync(&pool, "gone-agent").await;
-    sqlx::query("INSERT INTO worker_nodes(instance_id,last_heartbeat_at) VALUES ('fixture-node',NOW())")
-        .execute(&pool)
-        .await
-        .expect("register fixture node");
+    sqlx::query(
+        "INSERT INTO worker_nodes(instance_id,last_heartbeat_at) VALUES ('fixture-node',NOW())",
+    )
+    .execute(&pool)
+    .await
+    .expect("register fixture node");
 
     let sync = sync_agents_from_config_pg(&pool, &config.agents).await;
     let nodes = crate::services::cluster::node_registry::list_worker_nodes(&pool, 60).await;
@@ -907,7 +909,10 @@ async fn agent_sync_and_worker_listing_do_not_require_retired_tables_pg() {
         .expect("close postgres pool");
     test_db.drop().await;
 
-    assert!(sync.is_ok() && nodes.is_ok(), "sync={sync:?}, nodes={nodes:?}");
+    assert!(
+        sync.is_ok() && nodes.is_ok(),
+        "sync={sync:?}, nodes={nodes:?}"
+    );
     assert_eq!(sync.unwrap(), config.agents.len());
     assert_eq!(ids, ["pg-agent"]);
     let nodes = nodes.unwrap();
