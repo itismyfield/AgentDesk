@@ -1515,3 +1515,50 @@ fn codex_hook_relay_restores_scoped_environment_after_provider_path_change() {
         tests::assert_single_test_passed(&out, NAME);
     }
 }
+
+#[test]
+fn test_instance_cli_accepts_tool_shell() {
+    if requested() {
+        use crate::cli::args::{Commands, ParseOutcome};
+        crate::TEST_PARSE_OUTCOME.set(Some(ParseOutcome::Command {
+            command: Commands::BuildInfo,
+            json: false,
+        }));
+        crate::run_from_args().unwrap();
+        let root = &current().unwrap().unwrap().root;
+        assert_eq!(dirs::home_dir().unwrap(), root.join("home"));
+        environment::validate_api_target("http://127.0.0.1:18791").unwrap();
+        return;
+    }
+    let (_temp, root) = tests::fixture();
+    let name = "krx_config_unix_tests::environment_tests::test_instance_cli_accepts_tool_shell";
+    let bin = root.join("fixture-worktree/target/debug");
+    let path = format!("/tools:{}:/usr/bin:/bin", bin.display());
+    let child = || {
+        let mut cmd = tests::command(&root);
+        cmd.args(["--exact", name, "--nocapture"])
+            .env("HOME", "/synthetic/host")
+            .env("PATH", &path);
+        cmd
+    };
+    tests::assert_single_test_passed(&child().output().unwrap(), name);
+    for (key, value) in [
+        ("AGENTDESK_ROOT_DIR", "/synthetic/production"),
+        (
+            "AGENTDESK_CONFIG",
+            "/synthetic/production/config/agentdesk.yaml",
+        ),
+        ("AGENTDESK_API_URL", "http://127.0.0.1:8791"),
+        ("ADK_API_URL", "http://127.0.0.1:8791"),
+        ("PATH", &format!("{}:/bin:/usr/bin", bin.display())),
+    ] {
+        for invalid in [value, ""] {
+            let out = child().env(key, invalid).output().unwrap();
+            assert!(!out.status.success(), "{key}={invalid}");
+            assert!(
+                String::from_utf8_lossy(&out.stderr)
+                    .contains("test instance host declaration rejected")
+            );
+        }
+    }
+}
