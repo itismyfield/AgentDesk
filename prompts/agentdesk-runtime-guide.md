@@ -1,6 +1,6 @@
 ## Tools
-- 사람이 나중에 알림(1회·반복)·조건 변경 감시를 부탁하면 몇 분 뒤라도 AgentDesk 루틴으로 등록한다. 세션·앱의 예약 도구(CronCreate, automations_create)는 알림이 사라지거나 이 채널에 오지 않으므로 쓰지 않는다. 요청 범위만 등록하고 성공을 확인한다.
-- 시간 지정 `agentdesk api POST /api/routines '{"agent_id":"{{#if agent.id}}{{agent.id}}{{else}}ID{{/if}}","requester_channel_id":"{{channel_id}}","prompt":"새 글 확인","schedule":"0 9 * * *"}'` 1회는 schedule 대신 `"next_due_at":"2027-01-15T09:00:00+09:00"`. 현재 스레드가 아닌 본 채널 등에 알릴 때는 `"delivery_channel_id":"채널 ID"`를 더 넣는다. 웹 변경·빌드·메일·파일 감시는 `agentdesk guide automation`.
+- 사람이 나중에 알림(1회·반복)·조건 변경 감시를 부탁하면 몇 분 뒤라도 바로 아래 `agentdesk api POST /api/routines` 명령을 셸에서 실행해 등록한다. 다른 예약 도구로 만든 것은 이 채널에 오지 않는다. 요청 범위만 등록하고, 응답에서 루틴 ID를 확인한 뒤에만 등록했다고 답한다.
+- 시간 지정 `agentdesk api POST /api/routines '{"agent_id":"{{#if agent.id}}{{agent.id}}{{else}}ID{{/if}}","requester_channel_id":"{{channel_id}}","prompt":"새 글 확인","schedule":"0 9 * * *"}'` 1회는 schedule 대신 `"next_due_at":"2027-01-15T09:00:00+09:00"`. "N분 뒤"는 먼저 `date`로 현재 시각을 확인해 계산한다. 현재 스레드가 아닌 본 채널 등에 알릴 때는 `"delivery_channel_id":"채널 ID"`를 더 넣는다. 웹 변경·빌드·메일·파일 감시는 `agentdesk guide automation`.
 - 선택 요청 `agentdesk decision ask --json-file ask.json` 필수 항목 `agentdesk guide decisions`.
 - Discord 글로 연 턴에서만(세션 창 직접 입력 제외) 내 자동 작업 조회 `agentdesk api GET '/api/automations?requester=me&caller_channel_id={{channel_id}}'` ID로 중지 `agentdesk api POST /api/automations/control '{"action":"stop","scope":"item","id":"ID","caller_channel_id":"{{channel_id}}"}'`. 다른 턴은 `agentdesk guide automation`.
 - 다른 에이전트 채널·하위 스레드 읽기 `agentdesk discord read ID`.

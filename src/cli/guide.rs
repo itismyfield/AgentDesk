@@ -55,7 +55,7 @@ fn operation(topic: &str) -> Option<String> {
     let body = match topic {
         "onboarding" => include_str!("../../docs/onboarding.md"),
         "automation" => {
-            r#"사람이 나중에 한 번 알려 달라거나 반복 알림·조건 변경 감시를 부탁하면, 도구 이름을 말하지 않아도 몇 분 뒤라도 `agentdesk api POST /api/routines`로 세션 종료 뒤 계속되는 AgentDesk 루틴을 등록한다. 세션·앱의 예약 도구(CronCreate, automations_create)는 알림이 사라지거나 이 채널에 오지 않으므로 쓰지 않는다.
+            r#"사람이 나중에 한 번 알려 달라거나 반복 알림·조건 변경 감시를 부탁하면, 도구 이름을 말하지 않아도 몇 분 뒤라도 `agentdesk api POST /api/routines`로 세션 종료 뒤 계속되는 AgentDesk 루틴을 등록한다. 다른 예약 도구로 만든 것은 이 채널에 오지 않는다. "N분 뒤"는 먼저 `date`로 현재 시각을 확인해 계산한다.
 
 요청한 작업·시간·조건·종료 시점·전달 대상 범위만 등록하고, 성공 응답의 루틴 ID를 확인해 알려 준다. 등록이 막히면 못 했음을 알리고 제한을 우회하지 않는다. `requester_channel_id`에는 현재 에이전트의 실제 채널이나 스레드 ID를 넣는다. `channel` 방식은 부탁받은 그 채널이나 스레드에 전달하고, provider를 생략하면 그 채널의 provider를 쓴다. 본 채널처럼 다른 곳에 알려 달라면 `delivery_channel_id`에 그 채널이나 스레드 ID를 더 넣는다. provider를 따로 지정했는데 부탁받은 곳이 그 provider의 채널이 아니면 지정한 provider의 등록 채널로 간다. `thread` 방식은 등록 채널 아래에 새 스레드를 연다.
 
