@@ -4,7 +4,7 @@ use std::time::Instant;
 use serde::de::Visitor;
 
 use super::super::durable;
-use super::*;
+use super::{LedgerEntry, *};
 use crate::services::tui_o::shadow::THINKING_LABEL;
 
 #[derive(Deserialize)]
