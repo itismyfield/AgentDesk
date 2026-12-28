@@ -101,7 +101,6 @@ async fn manual_delivery_reports_missing_access_as_a_permanent_refusal() {
             summary: None,
             delivery_id: None,
             headless_nonce_enabled: false,
-            attachment: None,
         },
     };
     let (status, body) = await_within(
@@ -159,7 +158,6 @@ async fn oversize_manual_delivery_distinguishes_discord_refusal_from_retry() {
                             summary: None,
                             delivery_id: None,
                             headless_nonce_enabled: false,
-                            attachment: None,
                         },
                     },
                 ),
@@ -228,7 +226,6 @@ async fn production_serenity_inline_path_serializes_canonical_durable_row_nonces
                     semantic_event_id: &semantic_event_id,
                 }),
                 headless_nonce_enabled: enabled,
-                attachment: None,
             },
         };
         let result = send_resolved_manual_message(client, &dedup, request).await;
@@ -341,7 +338,6 @@ async fn oversize_routine_incident_attachment_and_chunked_delivery_carry_durable
                             summary: None,
                             delivery_id: Some(delivery_id),
                             headless_nonce_enabled: false,
-                            attachment: None,
                         },
                     },
                     &options,
@@ -388,4 +384,115 @@ async fn oversize_routine_incident_attachment_and_chunked_delivery_carry_durable
         assert!(payload.get("nonce").is_none());
         assert_eq!(payload["enforce_nonce"], false);
     }
+}
+
+use super::{ManualNotification, ResolvedManualMessage};
+use crate::services::discord::outbound::send_gate::wire_support::{WirePayload, client};
+const MENTION_CONTENT: &str = "<@1234> @everyone @here <@&5678> 한국어";
+
+fn assert_user_only_mentions(payload: &Value) {
+    assert_eq!(
+        payload["allowed_mentions"]["parse"],
+        serde_json::json!(["users"])
+    );
+    assert!(payload["content"].as_str().unwrap().contains("<@1234>"));
+}
+
+async fn text_mentions_on_wire(
+    content: &str,
+    bot: &str,
+    summary: Option<&str>,
+    nonce: bool,
+) -> Vec<WirePayload> {
+    let (state, client, task) = client().await;
+    let (status, body) = send_resolved_manual_message(
+        &client,
+        &OutboundDeduper::new(),
+        ResolvedManualMessage {
+            channel_id_raw: 7001,
+            target: "channel:7001",
+            pg_pool: None,
+            record_transcript: false,
+            transcript_source_label: None,
+            notification: ManualNotification {
+                channel_id: "7001",
+                content,
+                bot,
+                source: "headless_turn",
+                summary,
+                delivery_id: nonce.then_some(ManualOutboundDeliveryId {
+                    correlation_id: "message_outbox:headless_turn:test:channel:7001",
+                    semantic_event_id: "message_outbox:41:deliver",
+                }),
+                headless_nonce_enabled: nonce,
+            },
+        },
+    )
+    .await;
+    assert_eq!(status, "200 OK", "wire delivery failed: {body}");
+    let payloads = state.payloads.lock().unwrap().clone();
+    task.abort();
+    payloads
+}
+
+#[tokio::test]
+async fn chunked_wire_allowed_mentions_preserve_users_in_every_request() {
+    let content = format!("{MENTION_CONTENT}\n").repeat(100);
+    let payloads = text_mentions_on_wire(&content, "notify", None, false).await;
+    let expected = crate::domain::message_split::split_message(&content);
+    assert!(payloads.len() > 1);
+    assert_eq!(payloads.len(), expected.len());
+    for ((payload, _), chunk) in payloads.iter().zip(expected) {
+        assert_eq!(payload["content"], chunk);
+        assert_user_only_mentions(payload);
+    }
+}
+
+#[tokio::test]
+async fn lost_text_receipt_retries_with_same_nonce_and_reservation() {
+    let (state, client, task) = client().await;
+    state
+        .lose_next_receipt
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let dedup = OutboundDeduper::new();
+    let send = |content| {
+        send_resolved_manual_message(
+            &client,
+            &dedup,
+            ResolvedManualMessage {
+                channel_id_raw: CHANNEL_ID,
+                target: "channel:7001",
+                pg_pool: None,
+                record_transcript: false,
+                transcript_source_label: None,
+                notification: ManualNotification {
+                    channel_id: "7001",
+                    content,
+                    bot: "notify",
+                    source: "headless_turn",
+                    summary: None,
+                    delivery_id: Some(ManualOutboundDeliveryId {
+                        correlation_id: "message_outbox:headless_turn:retry:channel:7001",
+                        semantic_event_id: "message_outbox:99:deliver",
+                    }),
+                    headless_nonce_enabled: true,
+                },
+            },
+        )
+    };
+    assert_eq!(send("fixed text").await.0, "500 Internal Server Error");
+    assert_eq!(send("changed text").await.0, "409 Conflict");
+    assert_eq!(send("fixed text").await.0, "200 OK");
+    let payloads = state.payloads.lock().unwrap();
+    assert_eq!(payloads.len(), 2);
+    assert_eq!(payloads[0].0["content"], "fixed text");
+    assert_eq!(
+        payloads[0].0["nonce"],
+        outbound_fingerprint(&["headless-message-outbox-delivery", "99"])
+    );
+    assert_eq!(payloads[0].0["nonce"], payloads[1].0["nonce"]);
+    assert_eq!(payloads[0].0["enforce_nonce"], true);
+    assert_eq!(payloads[1].0["enforce_nonce"], true);
+    assert_eq!(state.messages.lock().unwrap().len(), 1);
+    task.abort();
 }

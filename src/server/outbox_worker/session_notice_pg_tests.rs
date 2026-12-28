@@ -690,3 +690,134 @@ async fn i10742_a_stall_notice_made_while_discord_blocks_arrives_with_the_time_i
         "{made}"
     );
 }
+
+#[tokio::test]
+async fn text_claims_skip_historical_images_and_preserve_order_and_lease_pg() {
+    use super::claim::{
+        claim_pending_message_outbox_batch_pg, holds_claim_lease_pg, next_wakeup_delay,
+    };
+    use super::settle::settle_outbox_lease_pg;
+    use std::time::Duration;
+    let db = DispatchPostgresTestDb::create(
+        "agentdesk_text_outbox",
+        "text claim with historical images",
+    )
+    .await;
+    let pool = db.connect_and_migrate_with_max_connections(4).await;
+    let image = |status: &'static str, key: &'static str| {
+        let pool = &pool;
+        async move {
+            sqlx::query_scalar::<_, i64>(
+            "INSERT INTO message_outbox (target, content, bot, source, session_key, status, claim_owner, claimed_at, attachment_filename, attachment_content_type, attachment_data)
+             VALUES ('channel:7001', 'historical', 'notify', 'headless_turn', $1, $2,
+                     CASE WHEN $2='processing' THEN 'historical-owner' END,
+                     CASE WHEN $2='processing' THEN NOW()-INTERVAL '1 day' END,
+                     'fixture.png', 'image/png', $3) RETURNING id"
+        ).bind(key).bind(status).bind(b"historical-bytes".as_slice()).fetch_one(pool).await.unwrap()
+        }
+    };
+    let text = |content: &'static str, key: &'static str| OutboxMessage {
+        target: "channel:7001",
+        content,
+        bot: "notify",
+        source: "system",
+        reason_code: None,
+        session_key: Some(key),
+    };
+    let pending_image = image("pending", "remote-request:r1:image-pending").await;
+    let first_message = text("first text", "remote-request:r1:first");
+    let first =
+        message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe(&pool, first_message)
+            .await
+            .unwrap();
+    let stale_image = image("processing", "remote-request:r1:image-stale").await;
+    let second = message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe(
+        &pool,
+        text("second text", "remote-request:r1:second"),
+    )
+    .await
+    .unwrap();
+    let independent = message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe(
+        &pool,
+        text("independent text", "independent"),
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE message_outbox SET status='processing', claim_owner='old-text', claimed_at=NOW()-INTERVAL '1 day', retry_count=2 WHERE id=$1")
+        .bind(second).execute(&pool).await.unwrap();
+
+    let images = || async {
+        sqlx::query_as::<_, (i64, String, Option<String>, Option<chrono::DateTime<chrono::Utc>>, Vec<u8>)>(
+            "SELECT id, status, claim_owner, claimed_at, attachment_data FROM message_outbox WHERE id=ANY($1) ORDER BY id"
+        ).bind(vec![pending_image, stale_image]).fetch_all(&pool).await.unwrap()
+    };
+    let original = images().await;
+    assert_eq!(original.len(), 2);
+    assert_eq!(
+        (&original[0].1, &original[1].1),
+        (&"pending".to_string(), &"processing".to_string())
+    );
+    assert!(
+        original
+            .iter()
+            .all(|row| row.4.as_slice() == b"historical-bytes")
+    );
+    let refused = sqlx::query("UPDATE message_outbox SET status='processing', claim_owner='unqualified', claimed_at=NOW() WHERE id=$1")
+        .bind(pending_image).execute(&pool).await.unwrap_err();
+    assert_eq!(
+        refused
+            .as_database_error()
+            .and_then(|error| error.code())
+            .as_deref(),
+        Some("55000")
+    );
+
+    let batch = claim_pending_message_outbox_batch_pg(&pool, "text-before").await;
+    assert_eq!(
+        batch.iter().map(|row| row.id).collect::<Vec<_>>(),
+        [first, independent]
+    );
+    let delivery = batch[0].delivery_ids();
+    assert!(holds_claim_lease_pg(&pool, &batch[0]).await.unwrap());
+    assert!(settle_outbox_lease_pg(&pool, &batch[1], None).await);
+    sqlx::query("UPDATE message_outbox SET claimed_at=NOW()-INTERVAL '1 day' WHERE id=$1")
+        .bind(first)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let reclaimed = claim_pending_message_outbox_batch_pg(&pool, "text-after").await;
+    assert_eq!(
+        reclaimed.iter().map(|row| row.id).collect::<Vec<_>>(),
+        [first]
+    );
+    assert_eq!(reclaimed[0].delivery_ids(), delivery);
+    assert!(!holds_claim_lease_pg(&pool, &batch[0]).await.unwrap());
+    assert!(!settle_outbox_lease_pg(&pool, &batch[0], None).await);
+    assert!(settle_outbox_lease_pg(&pool, &reclaimed[0], None).await);
+    let next = claim_pending_message_outbox_batch_pg(&pool, "text-next").await;
+    assert_eq!(next.iter().map(|row| row.id).collect::<Vec<_>>(), [second]);
+    assert_eq!(next[0].retry_count, 2);
+    assert!(settle_outbox_lease_pg(&pool, &next[0], None).await);
+    assert_eq!(
+        message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe(&pool, first_message)
+            .await
+            .unwrap(),
+        first
+    );
+    assert!(
+        claim_pending_message_outbox_batch_pg(&pool, "text-final")
+            .await
+            .is_empty()
+    );
+    assert_eq!(
+        next_wakeup_delay(&pool, Duration::from_secs(60), Duration::from_millis(500))
+            .await
+            .unwrap(),
+        Duration::from_secs(60)
+    );
+    assert_eq!(images().await, original);
+    assert!(sqlx::query_scalar::<_, bool>("SELECT bool_and(attachment_filename IS NULL AND attachment_content_type IS NULL AND attachment_data IS NULL AND status='sent') FROM message_outbox WHERE id=ANY($1)")
+        .bind(vec![first,second,independent]).fetch_one(&pool).await.unwrap());
+    pool.close().await;
+    db.drop().await;
+}
