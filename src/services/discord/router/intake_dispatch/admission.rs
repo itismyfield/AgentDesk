@@ -282,6 +282,9 @@ pub(super) async fn admit_after_remote_check(
         policy_channel_id: &policy_channel_id,
         user_msg_id: &user_msg_id,
         replay_source_message_ids: None,
+        verified_human: request.prompt_origin.verified_human()
+            && (request.source_message_ids.is_empty()
+                || request.source_message_ids.as_slice() == [request.user_msg_id]),
         request_owner_id: &request_owner_id,
         request_owner_name: Some(&request.request_owner_name),
         user_text: &request.user_text,

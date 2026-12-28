@@ -612,6 +612,7 @@ pub mod pg_tests {
             policy_channel_id: channel,
             user_msg_id: "9999",
             replay_source_message_ids: None,
+            verified_human: false,
             request_owner_id: "100",
             request_owner_name: Some("Tester"),
             user_text: "hello",
