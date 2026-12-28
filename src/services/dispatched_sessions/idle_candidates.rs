@@ -16,7 +16,7 @@ use tokio::time::{Instant, timeout_at};
 use crate::app_state::AppState;
 use crate::db::dispatched_sessions as dispatched_sessions_db;
 use crate::db::dispatched_sessions::hosted_execution::{
-    CleanupRow, idle_cleanup_minutes_sql, load_idle_cleanup_rows_pg,
+    CleanupRow, idle_cleanup_policy_sql, load_idle_cleanup_rows_pg,
 };
 use crate::services::cluster::node_registry::list_worker_nodes;
 use crate::services::session_forwarding::{
@@ -61,9 +61,9 @@ impl Decision {
         }
     }
 
-    fn for_row(row: &CleanupRow, eligible: &[(i64, i64, chrono::DateTime<chrono::Utc>)]) -> Self {
+    fn for_row(row: &CleanupRow, eligible: bool) -> Self {
         match idle_cleanup_support(row, HOSTED_IDLE_POLICY.local_execution_enabled) {
-            Ok(()) if eligible.iter().any(|(id, ..)| *id == row.id) => Self {
+            Ok(()) if eligible => Self {
                 supported: true,
                 reason: None,
             },
@@ -171,7 +171,7 @@ async fn local_decisions(
     rows.into_iter()
         .filter_map(|(row, owner)| {
             let decision = if enforce_receiver_fence(headers, owner.as_deref(), local_id).is_ok() {
-                Decision::for_row(&row, &eligible)
+                Decision::for_row(&row, eligible.iter().any(|(id, ..)| *id == row.id))
             } else {
                 Decision::refused("session_forward_owner_conflict")
             };
@@ -511,7 +511,7 @@ async fn read_scan_page(
     let query = format!(
         "SELECT s.session_key, latest.seen, s.id, latest.minutes::bigint
            FROM sessions s
-           CROSS JOIN LATERAL (SELECT COALESCE(s.last_heartbeat, s.created_at) AS seen, {} AS minutes) latest
+           {}
           WHERE s.status = 'idle'
             AND s.provider IN ('claude', 'codex')
             AND s.hosted_execution->>'state' = 'bound'
@@ -522,7 +522,7 @@ async fn read_scan_page(
             AND ($4::timestamptz IS NULL OR (latest.seen, s.id) > ($4, $5))
           ORDER BY latest.seen, s.id
           LIMIT $6",
-        idle_cleanup_minutes_sql(),
+        idle_cleanup_policy_sql(),
     );
     sqlx::query_as(sqlx::AssertSqlSafe(query))
         .bind((HOSTED_IDLE_POLICY.minimum_idle_minutes)().to_string())

@@ -108,7 +108,7 @@ M7은 Herdr에서 잰 값이라 `기준 동작` 칸에만 쓴다. hc와 rex의 �
 | 31 | 주기적 유휴 정리 | 지정 시간이 지난 실행만 끝내고 대화 선택자를 보존한다 | 같음(시험) | 같음(시험) | `hosted_idle_six_hour_scan_rechecks_occupancy_before_disconnect_pg`, `hc_idle_ordinary_thread_pg`, `rex_idle_ordinary_thread_pg` |
 | 32 | 배포 직후 초기화 점검 | 시험 채널에서 연속 두 턴과 비운 뒤의 답을 확인한다 | 같음(시험) | 같음(실측) · Claude·Codex 각 1/1 M28. 자동 점검 대상 밖 | `test_clean_codex_run_passes_with_expected_session_lineage`, `test_claude_body_withheld_after_clear_fails_with_zero_deliveries`. 시험 스레드의 restart는 대체 근거가 아니다 |
 | 33 | 예약·채널·새 스레드 입력과 후속 답장 | 루틴 글로 채널이나 스레드의 턴을 연다 | 같음(코드) | 같음(코드) | `routine_source_message_is_pinned_for_channel_and_thread_input_pg` |
-| 34 | 루틴 스레드 유휴 정리 | 1시간 쉬면 끝낸다 | 같음(코드) | 같음(시험) | `hosted_idle_scan_retires_routine_threads_after_one_hour_pg`, `rex_idle_claude_routine_pg` |
+| 34 | 루틴 스레드 유휴 정리 | 루틴 답을 다 게시하면 다음 정리 때 끝낸다. 턴 종료나 대화 복구 정보를 확인하지 못했거나 다른 턴이 있으면 1시간 기준을 유지한다 | 같음(코드) | 같음(시험) | `hosted_idle_scan_retires_routine_threads_after_one_hour_pg`, `rex_idle_claude_routine_pg` |
 | 35 | 스레드의 preferred node | 부모 설정을 상속하는 스레드는 부모가 고른 노드로 간다 | 같음(코드) | 같음(코드) | `a_thread_shows_the_node_it_inherits_from_its_parent_pg`는 상속 설정, `thread_launch_decision_table_pg`와 `red_hosted_turn_and_child_thread_launch_uses_registry`는 기동 경계. 노드 간 실측은 68–71번 |
 | 36 | 스레드의 엔진과 답 | 부모가 지정한 엔진에서 첫 글에 답한다 | 같음(실측) · M3·M22 | 같음(실측) · M5·M23 | 부모가 이동해도 이미 열린 스레드가 끝날 때까지 남는 동작은 `a_live_thread_stays_on_its_core_when_its_parent_moves_and_follows_once_it_ended`에서만 확인 |
 | 37 | API로 실행 중인 스레드에 글 보내기 | 지정한 스레드에 바로 넣는다 | 같음(코드) | 같음(코드) | `src/services/discord/health/thread_turn.rs:30`, `concurrent_channel_and_thread_turns_both_listed_pg`는 대상 구분 |

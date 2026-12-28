@@ -596,7 +596,10 @@ async fn terminate_with_scope(
     if matches!(&proof, ExplicitProof::Idle(_)) && record.state != HostedState::Bound {
         return Err(Refused("idle cleanup requires a bound execution".into()));
     }
-    if never_started.is_some() && turn.is_some() {
+    if turn.is_some()
+        && (never_started.is_some()
+            || matches!(&proof, ExplicitProof::Idle(guard) if guard.finished_routine()))
+    {
         return Err(Refused("turn active".into()));
     }
     #[cfg(any(test, feature = "test-support"))]
