@@ -8,10 +8,8 @@ mod owner_input;
 #[cfg(unix)]
 pub(in crate::services::discord) mod start_failure;
 use crate::services::turn_host::recheck_cold_dispatch;
-#[cfg(unix)]
-pub(in crate::services::discord) use owner_input::admit_start as owner_admit_start;
 pub(in crate::services::discord) use owner_input::{
-    OwnerTurn, recover as owner_recover, wake as owner_wake,
+    OwnerTurn, admit_start as owner_admit_start, recover as owner_recover, wake as owner_wake,
 };
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) use owner_input::{
