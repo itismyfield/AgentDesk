@@ -106,6 +106,23 @@ async fn thread_child_store_retires_only_after_its_rows_gc_delete_and_its_next_i
     assert_eq!((ready.hosted_by(child), mark()), (Some(first), None));
     heartbeat(2).await;
 
+    let reassign = |thread: u64| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query("UPDATE sessions SET thread_channel_id = $1")
+                .bind(thread.to_string())
+                .execute(&pool)
+                .await
+                .unwrap();
+            SessionPresence::Missing
+        }
+    };
+    let kept =
+        gc_stale_thread_sessions_retiring_pg(&pool, |_| reassign(child + 1), &children).await;
+    assert!(kept.is_empty());
+    assert_eq!((ready.hosted_by(child), mark()), (Some(first), None));
+    reassign(child).await;
+
     let pinned = children.pin(child).expect("an active hosted child pins");
     assert_eq!(
         for_input_placement("claude", child).await,
@@ -368,6 +385,57 @@ async fn thread_without_a_session_row_is_not_rewatched_until_its_first_input_pg(
     assert!(hosted(&shared, child).await);
     collect().await;
     assert!(host::channel_accepts(child));
+    use crate::db::dispatched_sessions::hosted_execution::{
+        self as hosted, test_support as fixture,
+    };
+    use crate::services::discord::{
+        session_termination::retire_confirmed, turn_presence::supervisor,
+        turn_retirement::confirm_at_boot,
+    };
+    use crate::services::dispatched_sessions::hosted_cleanup::delete_session_by_key_pg;
+
+    let config = super::thread_child_tests::config(parent);
+    let provider = &shared.provider;
+    supervisor::register(provider, &confirm_at_boot(provider, config.tui_o.as_ref()));
+    let watching = || {
+        (
+            ready.is_hosted(child),
+            supervisor::registered(provider).contains(&child),
+        )
+    };
+    for fresh in [true, false] {
+        let key = format!("test-host:AgentDesk-claude-end-{fresh}-t{child}");
+        let bound = fixture::record(
+            &fixture::owner(&child.to_string()),
+            &key,
+            hosted::HostedState::Bound,
+        );
+        stale_thread_row(&pool, &key, child).await;
+        sqlx::query("UPDATE sessions SET hosted_execution=$2 WHERE session_key=$1")
+            .bind(&key)
+            .bind(fixture::wire(&bound))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let lookup =
+            || hosted::load_hosted_execution_pg(&pool, hosted::HostedLookupKey::SessionKey(&key));
+        let hosted::HostedLookup::Found(row) = lookup().await else {
+            panic!("missing bound row")
+        };
+        retire_confirmed(&pool, &row, &bound).await.unwrap();
+        assert!(matches!(lookup().await, hosted::HostedLookup::Found(_)));
+        assert_eq!(
+            delete_session_by_key_pg(&pool, &key).await.unwrap().deleted,
+            1
+        );
+        assert_eq!(lookup().await, hosted::HostedLookup::Missing);
+        assert_eq!(watching(), (true, true));
+        if fresh {
+            for_input_placement("claude", child).await;
+        }
+        collect().await;
+        assert_eq!(watching(), (fresh, fresh));
+    }
     pool.close().await;
 }
 
@@ -454,11 +522,21 @@ async fn retired_routine_thread_is_not_rewatched_on_reboot_and_resumes_its_reply
         module_path!(),
         "::retired_routine_thread_is_not_rewatched_on_reboot_and_resumes_its_reply_once_pg"
     )) {
-        routine_gc_reply().await;
+        routine_gc_reply(true).await;
     }
 }
 
-async fn routine_gc_reply() {
+#[tokio::test]
+async fn retained_thread_without_a_thread_suffix_resumes_its_reply_once_pg() {
+    if cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::retained_thread_without_a_thread_suffix_resumes_its_reply_once_pg"
+    )) {
+        routine_gc_reply(false).await;
+    }
+}
+
+async fn routine_gc_reply(thread_suffix: bool) {
     use crate::db::dispatched_sessions::load_provider_session_ids_pg;
     use crate::services::cluster::intake_router_hook::owner_record::snapshot::tests::Fixture;
     use crate::services::cluster::intake_worker::{
@@ -502,7 +580,11 @@ async fn routine_gc_reply() {
     assert!(matches!(answer, PostOutcome::Created(_)));
     assert_eq!(watched(), (true, true));
     api.close_thread(child, false);
-    let key = format!("test-host:AgentDesk-claude-routine-t{child}");
+    let key = if thread_suffix {
+        format!("test-host:AgentDesk-claude-routine-t{child}")
+    } else {
+        "test-host:AgentDesk-claude-i8484-archived".to_owned()
+    };
     stale_thread_row(&pool, &key, child).await;
     sqlx::query("UPDATE sessions SET agent_id='custody-agent', claude_session_id=$2, raw_provider_session_id=$2 WHERE session_key=$1")
         .bind(&key).bind(SID).execute(&pool).await.unwrap();
@@ -533,11 +615,47 @@ async fn routine_gc_reply() {
         .bind(child.to_string()).fetch_one(&pool).await.unwrap();
     assert!(collect().await.is_empty());
     assert!(host::channel_accepts(child));
+    assert_eq!(watched(), (true, true));
     sqlx::query("DELETE FROM sessions WHERE id=$1")
         .bind(successor)
         .execute(&pool)
         .await
         .unwrap();
+    if !thread_suffix {
+        use crate::services::session_host::{HostKind, thread_host};
+        thread_host::begin_switch(child, HostKind::Rex, None);
+        assert!(collect().await.is_empty());
+        assert_eq!(watched(), (true, true));
+        thread_host::end_switch(child, false);
+
+        sqlx::query(
+            "INSERT INTO external_threads(thread_id, bind_state) VALUES ($1, 'registered')",
+        )
+        .bind(child.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(collect().await.is_empty());
+        assert_eq!(watched(), (true, true));
+        sqlx::query("DELETE FROM external_threads WHERE thread_id=$1")
+            .bind(child.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let pending = sqlx::query_scalar::<_, i64>(
+            "INSERT INTO intake_outbox (target_instance_id, forwarded_by_instance_id, required_labels,
+                channel_id, user_msg_id, request_owner_id, user_text, turn_kind, agent_id, provider, status, attempt_no)
+             VALUES ('mac-a','mac-b','[]'::jsonb,$1,'90101','user','waiting','standard','custody-agent','claude','pending',1) RETURNING id")
+            .bind(child.to_string()).fetch_one(&pool).await.unwrap();
+        assert!(collect().await.is_empty());
+        assert_eq!(watched(), (true, true));
+        sqlx::query("DELETE FROM intake_outbox WHERE id=$1")
+            .bind(pending)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
     assert!(collect().await.is_empty());
     assert!(!ready.is_hosted(child));
     assert_eq!(watched(), (false, false));

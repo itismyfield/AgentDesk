@@ -5,7 +5,6 @@ use crate::db::dispatched_sessions::{
     child_retirement_is_current_pg, delete_stale_thread_cleanup_row_pg,
     load_stale_thread_cleanup_rows_pg,
 };
-use crate::db::session_agent_resolution::parse_thread_channel_id_from_session_key;
 #[cfg(any(test, feature = "test-support"))]
 use crate::services::session_host::SessionPresence;
 use crate::services::tui_o::store::thread_children::ChildStore;
@@ -33,15 +32,11 @@ where
     F: Fn(String) -> Fut,
     Fut: std::future::Future<Output = SessionPresence>,
 {
-    collect(
-        pool,
-        |key| {
-            let result = probe(key);
-            async move { result.await == SessionPresence::Missing }
-        },
-        children,
-    )
-    .await
+    let missing = |key| {
+        let result = probe(key);
+        async move { result.await == SessionPresence::Missing }
+    };
+    collect(pool, missing, children).await
 }
 
 async fn collect<F, Fut>(pool: &PgPool, witness: F, children: &impl ChildStore) -> Vec<String>
@@ -60,28 +55,26 @@ where
     };
     let mut deleted = Vec::new();
     for (row, retained) in candidates {
-        let Some(key) = row.session_key.as_deref() else {
+        let (Some(key), Some(thread)) = (&row.session_key, &row.thread_channel_id) else {
             continue;
         };
-        let pinned = parse_thread_channel_id_from_session_key(key)
-            .and_then(|thread| Some((children.pin(thread.parse().ok()?)?, thread)));
-        if (retained && pinned.is_none())
-            || !row.record_deletable()
-            || !witness(key.to_owned()).await
+        let pinned = thread
+            .parse::<u64>()
+            .ok()
+            .filter(|_| !thread.starts_with(['0', '+']))
+            .and_then(|id| children.pin(id));
+        if (retained && pinned.is_none()) || !row.record_deletable() || !witness(key.clone()).await
         {
             continue;
         }
         if !retained {
-            if !delete_stale_thread_cleanup_row_pg(pool, &row)
-                .await
-                .unwrap_or(false)
-            {
-                continue;
+            match delete_stale_thread_cleanup_row_pg(pool, &row).await {
+                Ok(true) => deleted.push(key.clone()),
+                _ => continue,
             }
-            deleted.push(key.to_owned());
         }
-        if let Some((pinned, thread)) = pinned {
-            retire_child_store(pool, children, &thread, pinned, retained.then_some(&row)).await;
+        if let Some(pinned) = pinned {
+            retire_child_store(pool, children, thread, pinned, retained.then_some(&row)).await;
         }
     }
     for (thread, pinned) in children.pin_unused() {
@@ -98,7 +91,7 @@ async fn retire_child_store<C: ChildStore>(
     retained: Option<&CleanupRow>,
 ) {
     let current = || child_retirement_is_current_pg(pool, thread, retained);
-    if !current().await.unwrap_or(false) {
+    if !current().await.unwrap_or(false) || children.busy(&pinned).await {
         return;
     }
     let successor = Box::pin(async {

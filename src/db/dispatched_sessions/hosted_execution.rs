@@ -616,6 +616,7 @@ async fn compare_and_set_pg<'e>(
 pub struct CleanupRow {
     pub id: i64,
     pub session_key: Option<String>,
+    pub thread_channel_id: Option<String>,
     identity: [Option<String>; 4],
     raw: Option<Value>,
     aliases: Vec<String>,
@@ -624,6 +625,7 @@ pub struct CleanupRow {
 impl CleanupRow {
     pub(crate) fn read(row: &PgRow) -> Result<Self, sqlx::Error> {
         Ok(Self {
+            thread_channel_id: row.try_get("thread_channel_id")?,
             aliases: row.try_get("aliases")?,
             ..Self::read_base(row)?
         })
@@ -643,6 +645,7 @@ impl CleanupRow {
         Ok(Self {
             id: row.try_get("id")?,
             session_key: row.try_get("session_key")?,
+            thread_channel_id: None,
             identity: [
                 row.try_get("provider")?,
                 row.try_get("identity_kind")?,
@@ -700,7 +703,7 @@ pub async fn load_cleanup_row_pg<'e>(
 ) -> Result<Option<CleanupRow>, String> {
     let row = sqlx::query(
         "SELECT s.id, s.session_key, s.provider, s.identity_kind, s.discord_token_hash,
-                s.channel_id, s.hosted_execution,
+                s.channel_id, s.thread_channel_id, s.hosted_execution,
                 ARRAY(SELECT a.session_key FROM session_key_aliases a
                       WHERE a.session_id = s.id ORDER BY a.session_key) AS aliases
          FROM sessions s WHERE s.id = $1",
@@ -721,7 +724,7 @@ pub async fn load_idle_cleanup_rows_pg(
 ) -> Result<Vec<(CleanupRow, Option<String>)>, sqlx::Error> {
     let rows = sqlx::query(
         "SELECT s.id, s.session_key, s.provider, s.identity_kind, s.discord_token_hash,
-                s.channel_id, s.hosted_execution, s.instance_id AS owner,
+                s.channel_id, s.thread_channel_id, s.hosted_execution, s.instance_id AS owner,
                 ARRAY(SELECT a.session_key FROM session_key_aliases a
                       WHERE a.session_id = s.id ORDER BY a.session_key) AS aliases
          FROM sessions s WHERE s.session_key = ANY($1)
