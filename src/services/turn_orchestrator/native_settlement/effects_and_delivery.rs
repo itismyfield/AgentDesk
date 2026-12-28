@@ -302,13 +302,15 @@ impl State {
             .iter()
             .filter_map(|(id, input)| Some((id, input.phase.effect()?)))
     }
+
+    pub(super) fn pending_effects(&self) -> impl Iterator<Item = (&AttemptId, &EffectDebt)> {
+        self.effects().filter(|(_, debt)| debt.next().is_some())
+    }
 }
 
 impl ChannelSettlement {
     pub fn pending_effects(&self) -> impl Iterator<Item = (&AttemptId, &EffectDebt)> {
-        self.committed
-            .effects()
-            .filter(|(_, debt)| debt.next.is_some())
+        self.committed.pending_effects()
     }
 
     pub(super) fn apply_effect(
@@ -561,29 +563,26 @@ impl ChannelSettlement {
             (_, _, true) => EffectStep::TerminalReceipt,
             _ => EffectStep::ObserveAck,
         };
+        let input = next
+            .attempts
+            .get_mut(&attempt)
+            .ok_or(Refusal::UnknownAttempt)?;
         if let Some(range) = absorbed_membership
-            && let Some(live) = next
-                .attempts
-                .get_mut(&attempt)
-                .and_then(|input| input.attribution.as_mut())
+            && let Some(live) = input.attribution.as_mut()
         {
             live.absorbed_membership = Some(range);
         }
-        next.attempts
-            .get_mut(&attempt)
-            .ok_or(Refusal::UnknownAttempt)?
-            .phase
-            .set_effect(EffectDebt {
-                capture_digest: capture_digest(&capture)?,
-                reason: capture.reason.clone(),
-                primary,
-                capture: Some(capture),
-                outcome,
-                outcome_revision: revision,
-                next: Some(first),
-                claim: None,
-                superseded: false,
-            })?;
+        input.phase.set_effect(EffectDebt {
+            capture_digest: capture_digest(&capture)?,
+            reason: capture.reason.clone(),
+            primary,
+            capture: Some(capture),
+            outcome,
+            outcome_revision: revision,
+            next: Some(first),
+            claim: None,
+            superseded: false,
+        })?;
         Ok(true)
     }
 
