@@ -367,23 +367,6 @@ pub async fn install_pending_pg(
     compare_and_set_pg(pool, observed, &next, None).await
 }
 
-pub(crate) async fn record_pane_location_pg(
-    pool: &PgPool,
-    observed: &HostedObservation,
-    owner: &HostedOwner,
-    execution_nonce: &str,
-    location: HostedLocation,
-) -> Result<HostedCasOutcome, HostedTransitionError> {
-    let next = plan_fill(
-        &observed.record,
-        owner,
-        execution_nonce,
-        Some(location),
-        None,
-    )?;
-    compare_and_set_pg(pool, observed, &next, None).await
-}
-
 pub async fn record_launch_evidence_pg(
     pool: &PgPool,
     observed: &HostedObservation,
@@ -392,13 +375,16 @@ pub async fn record_launch_evidence_pg(
     location: impl Into<Option<HostedLocation>>,
     expected: ExpectedExecution,
 ) -> Result<HostedCasOutcome, HostedTransitionError> {
-    let next = plan_fill(
-        &observed.record,
-        owner,
-        execution_nonce,
-        location.into(),
-        Some(expected),
-    )?;
+    let location = location.into();
+    let current = same_execution(&observed.record, owner, execution_nonce)?;
+    if current.state != HostedState::Pending {
+        return Err(HostedTransitionError::NotAllowed(Some(current.state)));
+    }
+    let mut next = current.clone();
+    if let Some(location) = location {
+        fill_once(&mut next.location, location)?;
+    }
+    fill_once(&mut next.expected, expected)?;
     compare_and_set_pg(pool, observed, &next, None).await
 }
 
@@ -539,27 +525,6 @@ fn same_execution<'a>(
         return Err(HostedTransitionError::NonceMismatch);
     }
     Ok(current)
-}
-
-fn plan_fill(
-    current: &HostedRecord,
-    owner: &HostedOwner,
-    execution_nonce: &str,
-    location: Option<HostedLocation>,
-    expected: Option<ExpectedExecution>,
-) -> Result<HostedExecution, HostedTransitionError> {
-    let current = same_execution(current, owner, execution_nonce)?;
-    if current.state != HostedState::Pending {
-        return Err(HostedTransitionError::NotAllowed(Some(current.state)));
-    }
-    let mut next = current.clone();
-    if let Some(location) = location {
-        fill_once(&mut next.location, location)?;
-    }
-    if let Some(expected) = expected {
-        fill_once(&mut next.expected, expected)?;
-    }
-    Ok(next)
 }
 
 fn fill_once<T: PartialEq>(slot: &mut Option<T>, value: T) -> Result<(), HostedTransitionError> {

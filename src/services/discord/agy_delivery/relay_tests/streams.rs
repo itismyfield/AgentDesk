@@ -690,6 +690,8 @@ async fn steering_waits_for_the_recorded_outcome() {
                     steering_outcome(source, 405, Duration::ZERO).await.unwrap(),
                     Steered::Absent
                 );
+                agent.say("answer").await;
+                agent.end(prompt).await;
                 match answer {
                     Some(outcome) => agent.reply(id, json!({"outcome": outcome})).await,
                     None => {
@@ -704,10 +706,12 @@ async fn steering_waits_for_the_recorded_outcome() {
                         .unwrap(),
                     expected
                 );
-                agent.say("answer").await;
-                agent.end(prompt).await;
             });
             done.unwrap();
+            let status =
+                crate::services::discord::turn_presence::supervisor::status(CHANNEL).unwrap();
+            assert_eq!(status["reason"], "done");
+            assert!(status["activity_since"].is_string(), "{answer:?}");
             let prompt = snapshot(relay, relay.key);
             assert_eq!(prompt.output.body, "answer");
             assert_eq!(
