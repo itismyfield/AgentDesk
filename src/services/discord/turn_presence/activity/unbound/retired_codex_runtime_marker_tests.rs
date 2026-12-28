@@ -440,9 +440,9 @@ async fn unplaced_retired_first_discord_input_starts_on_hc_pg() {
     boot_probe::dispatch_boot_with_provider_for_tests(&deps, ProviderKind::Codex, input, || {})
         .await
         .unwrap();
-    let first = tokio::time::timeout(std::time::Duration::from_secs(10), starts.recv())
-        .await
-        .unwrap();
+    let first =
+        crate::test_support::wait::await_within(starts.recv(), std::time::Duration::from_secs(10))
+            .await;
     assert_eq!(first, Some((id, message, true)));
     end_switch(id, false);
 }
