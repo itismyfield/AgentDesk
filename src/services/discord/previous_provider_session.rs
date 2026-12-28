@@ -228,7 +228,7 @@ pub(super) async fn project_profile(
         ProviderKind::Codex => tokio::task::spawn_blocking(move || {
             let context =
                 execution_context(&ProviderKind::Codex, channel, &logical, Some(&nonce)).ok()??;
-            crate::services::provider_auth_profile::codex_profile_for_sessions(
+            adk_runtime::services::provider_auth_profile::codex_profile_for_sessions(
                 context.provider_root.as_deref()?,
             )
         })
