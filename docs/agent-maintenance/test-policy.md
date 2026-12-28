@@ -71,8 +71,5 @@ Source-text guards kept on purpose are listed in
 `scripts/ci/source_text_guard_allowlist.txt`, and the same script fails added test
 lines that read Rust source outside a listed guard. The lexer in
 `src/test_support.rs` is a rule 8 exception that stays only for those guards.
-Existing process-global environment dependencies (raw counts in `src/`: about
-350 lines containing `set_var(` and 980 containing `shared_test_env_lock()`) are
-cleaned up in #7819.
 Existing tests are cleaned up in the #7344 slices; do not bulk-rewrite them outside
 that work.
