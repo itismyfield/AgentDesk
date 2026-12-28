@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_yaml::Value;
 
 use crate::domain::provider_auth_profile::ProviderAuthProfileDef;
-use crate::services::discord::runtime_store::org_schema_path_for_root;
+use crate::services::runtime_store::org_schema_path_for_root;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct OrgDocument {

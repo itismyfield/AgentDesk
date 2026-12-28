@@ -89,7 +89,7 @@ fn fingerprint(parts: &[&str]) -> String {
         .collect()
 }
 
-pub(in crate::services::discord) fn is_subagent_notification(prompt: &str) -> bool {
+pub(in crate::services) fn is_subagent_notification(prompt: &str) -> bool {
     let normalized = normalized_start_anchored_injection(prompt);
     starts_with_xmlish_tag(&normalized, "subagent_notification")
 }

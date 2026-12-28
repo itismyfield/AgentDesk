@@ -546,7 +546,7 @@ async fn claude_read_of_a_resized_mid_turn_upload_is_not_reposted() {
         dev: 1,
         ino: 1,
     };
-    let uploads = crate::services::discord::runtime_store::discord_uploads_root().unwrap();
+    let uploads = crate::services::runtime_store::discord_uploads_root().unwrap();
     let uploaded = uploads.join(CHANNEL.to_string()).join("1_photo.png");
     let elsewhere = uploads.join("1").join("1_photo.jpeg");
     let read = |id: &str, path: &std::path::Path| {

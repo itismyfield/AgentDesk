@@ -363,7 +363,7 @@ class DriverTests(unittest.TestCase):
                 fixture_json(root, transcript, dict(type='user', sessionId='native-session', message={'content':text}))
                 records[:] = [{'provider':'claude','channel_id':channel,'turn_id':f'discord:{channel}:900009',
                                'session_key':'claude/fixture/node:thread','user_message':self.marker,'assistant_message':self.marker}]
-                if 'progress update' not in text:
+                if 'before any tool call' not in text:
                     with transcript.open('a') as output:
                         output.write('\n' + json.dumps(dict(type='assistant', sessionId='native-session',
                             message=dict(stop_reason='end_turn', content=self.marker))))

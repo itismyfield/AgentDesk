@@ -9,7 +9,7 @@ use super::{
     Intervention, InterventionMode, SourceMessageQueuedGeneration, SourceMessageTextSegment,
 };
 use crate::domain::provider::ProviderKind;
-use crate::services::discord::runtime_store::discord_pending_queue_root as pending_queue_root;
+use crate::services::runtime_store::discord_pending_queue_root as pending_queue_root;
 
 pub(super) mod queue_store;
 pub(super) mod queued_recovery;
@@ -355,7 +355,7 @@ pub fn pending_queue_item_to_intervention(
         source_message_ids.push(MessageId::new(item.message_id));
     }
     let queued_generation = if item.queued_generation == 0 {
-        crate::services::discord::runtime_store::process_generation()
+        crate::services::runtime_store::process_generation()
     } else {
         item.queued_generation
     };

@@ -31,14 +31,11 @@ use crate::services::claude_tui::owner_input::{CreatedSubmit, install_launch};
 use crate::services::claude_tui::readiness;
 use crate::services::claude_tui::transcript_tail::claude_transcript_path;
 use crate::services::codex::hosted_turn::restart_intent;
-use crate::services::discord::runtime_store::channel_prefs::terminals;
-use crate::services::discord::session_transition::{
-    SessionTransitionHost, SessionTransitionLocks, UnplacedLease,
-};
 use crate::services::hosted_admission::{Admission, ForcedAdmission, force_for_test};
 use crate::services::hosted_launch::{
     OwnerPort, force_writer_accepts, o_store_for_test, o_writer_ready,
 };
+use crate::services::runtime_store::channel_prefs::terminals;
 use crate::services::session_host::hosted::pane_probe::{HostOs, ProcessOs};
 use crate::services::session_host::registry::session_core_rig_tests::{
     CoreSession, FakeCore, World, boot_config,
@@ -51,6 +48,9 @@ use crate::services::session_host::thread_host::{
 };
 use crate::services::session_host::{
     HostStatusObservation, session_temp_path, with_tmux_source_authority,
+};
+use crate::services::session_transition::{
+    SessionTransitionHost, SessionTransitionLocks, UnplacedLease,
 };
 use crate::services::tui_o::cutover::test_override::force_channels;
 use crate::services::tui_o::shadow::capture::file_identity;
@@ -322,7 +322,7 @@ impl Rig {
 
     pub async fn talks_officially(&self, id: &str) -> EffortResume {
         use crate::db::dispatched_sessions::hosted_execution::test_support::{pending, wire};
-        use crate::services::discord::runtime_store::channel_prefs::change_surface;
+        use crate::services::runtime_store::channel_prefs::change_surface;
         use crate::services::session_host::terminal_choice::Range;
 
         let path = self.transcript(id);
@@ -1788,9 +1788,7 @@ async fn the_queue_owner_submits_the_first_prompt_of_the_session_its_turn_create
 
 mod bind_resume {
     use super::*;
-    use crate::services::discord::runtime_store::channel_prefs::{
-        TerminalMove, begin_terminal_move,
-    };
+    use crate::services::runtime_store::channel_prefs::{TerminalMove, begin_terminal_move};
     use crate::services::session_host::hosted::external_probe;
     use crate::services::session_host::terminal_switch::{Switch, restore_choices};
     use crate::services::tui_o::cutover::test_override::{

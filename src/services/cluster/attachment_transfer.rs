@@ -2,7 +2,7 @@ pub mod materialize;
 pub mod store;
 pub mod staged {
     use super::{AttachmentBundleV1, ValidatedAttachmentBundle, store, uploads::StagedBundle};
-    use crate::services::discord::runtime_store::{
+    use crate::services::runtime_store::{
         AtomicWriteContext,
         durable_publish::{FlushStatus, critical_publish_status},
     };
