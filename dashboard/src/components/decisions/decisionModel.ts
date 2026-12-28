@@ -42,6 +42,7 @@ export function decisionStatus(decision: Decision, tr: Tr): { tone: DotTone; lab
   if (lifecycle === "open") {
     if (discord.publication === "post_failed") return { tone: "err", label: tr("Discord에 올리지 못해 아직 고를 수 없어요", "Not posted to Discord, so it cannot be answered yet") };
     if (discord.publication !== "published") return { tone: "neutral", label: tr("Discord에 올리는 중이에요", "Being posted to Discord") };
+    if (decision.not_selectable_reason === "forum_only") return { tone: "info", label: tr("Decision 포럼에서만 선택할 수 있어요", "Choose in the Decision forum only") };
     return { tone: "warn", label: tr("답을 기다리고 있어요", "Waiting for your answer") };
   }
   if (!selection) return { tone: "neutral", label: tr("고르지 않고 닫혔어요", "Closed without a choice") };

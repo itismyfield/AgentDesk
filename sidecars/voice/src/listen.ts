@@ -76,11 +76,11 @@ function echo(text: string, history: string[], playing: string) {
   return row.some(distance => distance <= a.length * 0.2)
 }
 
-const pauseMs = 1000
+const pauseMs = 1000, earlyMs = 300, maxSpeechBytes = 960_000, silenceBytes = 32 * 1024
 
 type Speech = {
   chunks: Buffer[]; bytes: number; voiced: number; playing: string[]; utterance: number
-  timer?: NodeJS.Timeout
+  timer?: NodeJS.Timeout; speculative?: AbortController
   settle?: Settle
 }
 
@@ -88,65 +88,84 @@ export function listen<T>(owner: string, hooks: {
   playing(): string
   speech(userId: string): void | Settle
   record(turn: Turn): void
-  classify(text: string, turn: Turn, settle: Settle): Promise<T>
-  accept(turn: Turn, intent: T, settle: Settle): void
+  classify(text: string, turn: Turn, signal: AbortSignal): Promise<T>
+  accept(turn: Turn, intent: T, settle: Settle, signal: AbortSignal): void | Promise<void>
   failed(): void
 }, open: () => Models = localModels) {
   const active = new Map<string, Speech>()
-  const lastFrame = new Map<string, number>()
+  const lastFrame = new Map<string, number>(), detecting = new Map<string, Promise<unknown>>()
   let generation = 0, serial = 0
   let models: Models | undefined
-  let ready: Promise<unknown>
+  let ready: Promise<unknown>, confirmed = Promise.resolve()
 
   function reset() {
-    for (const s of active.values()) clearTimeout(s.timer)
+    for (const s of active.values()) { clearTimeout(s.timer); s.speculative?.abort() }
+    confirmed = Promise.resolve()
     active.clear()
     lastFrame.clear()
+    detecting.clear()
     models?.close()
     models = undefined
   }
 
-  async function classify(turn: Turn, settle: Settle) {
-    try { return await hooks.classify(turn.text, turn, settle) } catch { return null }
-  }
-
-  async function pause(userId: string, s: Speech, local: Models) {
+  async function pause(userId: string, s: Speech, local: Models, at: number) {
     const utterance = s.utterance = ++serial
-    const source = generation
+    const source = generation, controller = s.speculative = new AbortController()
     const current = () => models === local && source === generation && s.utterance === utterance
     const settle: Settle = decision => { s.settle?.(decision); s.settle = undefined }
+    const until = async (ms: number) => {
+      const delay = at + ms - Date.now()
+      if (delay > 0) await new Promise<void>(resolve => setTimeout(resolve, delay))
+    }
+    const isOwner = !!owner && userId === owner
+    let release: (() => void) | undefined
     try {
       await ready
       if (!current()) return
-      if (s.bytes > 960_000) throw new Error('speech too long')
-      const pcm = Buffer.concat(s.chunks.slice(0, s.voiced))
-      const isOwner = !!owner && userId === owner
-      const [, result] = await Promise.all([
-        local.end(pcm).then(async ended => {
-          if (!ended && current()) await new Promise<void>(resolve => { s.timer = setTimeout(resolve, 1000) })
-          if (current()) active.delete(userId)
-        }),
-        local.transcribe(pcm).then(transcript => {
-          if (!current() || !transcript.text.trim() || echo(transcript.text, s.playing, hooks.playing())) return
-          const turn = { ...transcript, userId, generation, utterance }
-          return { turn, intent: isOwner ? classify(turn, settle) : undefined }
-        }),
-      ])
+      if (s.bytes > maxSpeechBytes - silenceBytes) await until(pauseMs)
       if (!current()) return
-      if (result) hooks.record(result.turn)
-      if (!result?.intent) return settle()
+      const pcm = Buffer.concat(s.chunks.slice(0, s.voiced))
+      const ending = s.bytes <= maxSpeechBytes ? local.end(pcm).catch(() => null) : Promise.resolve(null)
+      const transcription = s.bytes <= maxSpeechBytes ? local.transcribe(pcm).then(transcript => {
+        if (!current() || !transcript.text.trim()) return
+        const turn = { ...transcript, userId, generation: source, utterance }
+        const playing = hooks.playing()
+        const intent = isOwner && !echo(turn.text, s.playing, playing)
+          ? Promise.resolve().then(() => current() ? hooks.classify(turn.text, turn, controller.signal) : null).catch(() => null) : undefined
+        return { turn, intent, playing }
+      }).catch(() => null) : Promise.resolve(null)
+      const [ended] = await Promise.all([ending, until(pauseMs)])
+      if (!current()) return
+      if (ended === false) await new Promise<void>(resolve => setTimeout(resolve, pauseMs))
+      await detecting.get(userId)
+      if (!current()) return
+      active.delete(userId)
+      const playing = hooks.playing(), previous = confirmed
+      if (isOwner) confirmed = new Promise<void>(resolve => { release = resolve })
+      const result = await transcription
+      if (!current()) return
+      const failed = ended === null || result === null || s.bytes > maxSpeechBytes
+      if (result?.playing && result.playing !== s.playing.at(-1)) s.playing.push(result.playing)
+      const audible = result && !echo(result.turn.text, s.playing, playing)
+      if (!failed && audible) hooks.record(result.turn)
+      else controller.abort()
+      if (isOwner) await previous
+      if (!current()) return
+      if (failed) { settle(); return hooks.failed() }
+      if (!audible || !result.intent) return settle()
       const intent = await result.intent
       if (!current()) return
-      if (intent !== null) return hooks.accept(result.turn, intent, settle)
+      if (intent !== null) return await hooks.accept(result.turn, intent, settle, controller.signal)
       settle()
       hooks.failed()
     } catch {
+      await until(pauseMs)
       if (!current()) return
       if (active.get(userId) === s) active.delete(userId)
       s.utterance = 0
       settle()
       hooks.failed()
-    }
+    } finally { controller.abort(); release?.() }
   }
 
   return async (event: VoiceEvent) => {
@@ -175,6 +194,10 @@ export function listen<T>(owner: string, hooks: {
     const at = event.type === 'frame' ? Date.now() : lastFrame.get(userId) ?? Date.now()
     if (event.type === 'frame') lastFrame.set(userId, at)
     else lastFrame.delete(userId)
+    const detected = Promise.withResolvers<void>()
+    const through = Promise.all([detecting.get(userId), detected.promise])
+    detecting.set(userId, through)
+    void through.then(() => { if (detecting.get(userId) === through) detecting.delete(userId) })
     try {
       const frames = await local.detect(event.type === 'frame' ? event.pcm16 : Buffer.alloc(0), userId)
       if (models !== local || event.generation !== generation) return
@@ -183,7 +206,7 @@ export function listen<T>(owner: string, hooks: {
       if (models !== local) return
       reset()
       throw error
-    }
+    } finally { detected.resolve() }
   }
 
   function append(local: Models, userId: string, pcm16: Buffer, voiced: boolean, playing: string, at: number) {
@@ -195,11 +218,12 @@ export function listen<T>(owner: string, hooks: {
     if (voiced) s.settle ??= hooks.speech(userId) || undefined
     if (!voiced && (s.chunks.length - s.voiced) * 32 >= pauseMs) return
     s.bytes += pcm16.length
-    if (s.bytes <= 960_000) s.chunks.push(pcm16)
+    if (s.bytes <= maxSpeechBytes) s.chunks.push(pcm16)
     if (!voiced) return
     s.voiced = s.chunks.length
     s.utterance = 0
+    s.speculative?.abort()
     clearTimeout(s.timer)
-    s.timer = setTimeout(pause, Math.max(0, at + pauseMs - Date.now()), userId, s, local)
+    s.timer = setTimeout(pause, Math.max(0, at + earlyMs - Date.now()), userId, s, local, at)
   }
 }

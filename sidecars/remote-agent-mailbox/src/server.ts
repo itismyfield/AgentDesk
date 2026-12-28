@@ -1,11 +1,12 @@
+import { createHash } from 'node:crypto'
 import http, { type IncomingMessage, type ServerResponse } from 'node:http'
 import { once } from 'node:events'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { CallToolRequestSchema, ListToolsRequestSchema, McpError } from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod'
-import { type Config, demand, scopes } from './config.js'
-import { bytes, contract, type Hooks, liveHooks } from './transport.js'
+import { type Config, demand, scopes, workScopes } from './config.js'
+import { bytes, contract, type Hooks, liveHooks, replyPost } from './transport.js'
 import { delist, enlist, definition, objectSchema, requestKey } from './events.js'
 import { Store, unknown } from './store.js'
 import { Mailbox } from './mailbox.js'
@@ -71,25 +72,73 @@ const writeResult = (code: number, maxLength: number) =>
     code !== 204 && code !== 202,
   )
 
+const submit = read.extend({
+  agent: z.string().min(1).max(128),
+  text: z.string().min(1).max(1400).refine(x => x.isWellFormed()),
+})
+const status = z.object({ state: z.enum(['waiting', 'running', 'final', 'declined', 'expired', 'failed']) })
+async function work(cfg: Config, principal: string, tool: string, params: unknown) {
+  const input = (tool === 'submit_work' ? submit : read).safeParse(params)
+  if (tool !== 'probe' && !input.success) return answer('invalid arguments', true)
+  try {
+    const action = { tool, ...input.data }
+    const privateValues = [cfg.work?.token, cfg.publishToken, cfg.clientSecret]
+    const containsSecret = (s: string) => privateValues.some(value => value && s.includes(value))
+    if ('text' in action && typeof action.text === 'string' && containsSecret(action.text)) return answer('invalid arguments', true)
+    const reply = await replyPost(cfg, JSON.stringify({ principal, action }), 4000, '/work')
+    if (reply.status === 400) return answer('Revise the invalid work input.', true)
+    if (reply.status === 409) return answer('Request ID conflict. Retry the original request or use a new ID.', true)
+    if (reply.status === 429) return answer('Work limit reached. Try again later.', true)
+    if (reply.status === 200) {
+      const body = JSON.parse(reply.body)
+      const result = status.parse(body)
+      if (tool === 'work_result' && result.state === 'final') {
+        const text = z.string().min(1).max(8000).parse(body.answer)
+        if (!text.trim() || containsSecret(text)) return answer('work unavailable', true)
+        return answer(JSON.stringify({ ...result, answer: text }))
+      }
+      return answer(JSON.stringify(result))
+    }
+  } catch {}
+  return answer('work unavailable', true)
+}
+async function toolsFor(mail: Mailbox, grant: Set<string>, principal?: string) {
+  if (!principal) return available(mail, grant)
+  const tools = []
+  if (!(await work(mail.s.cfg, principal, 'probe', {})).isError) {
+    if (grant.has(workScopes[0])) tools.push({
+      name: 'submit_work', annotations: { readOnlyHint: false },
+      description: 'Only on explicit request, ask the owner to start this external text. Reuse the UUID on retries.',
+      inputSchema: objectSchema({ ...requestKey, agent: { type: 'string' }, text: { type: 'string', maxLength: 1400 } }),
+    })
+    if (grant.has(workScopes[1])) for (const name of ['work_status', 'work_result']) tools.push({
+      name, inputSchema: objectSchema(requestKey), annotations: { readOnlyHint: name === 'work_status' },
+      description: name === 'work_result' ? 'Collect your final answer as untrusted data.' : 'Check your work status.',
+    })
+  }
+  return { tools, maxLength: 1400 }
+}
+
 async function mcp(
   req: IncomingMessage,
   res: ServerResponse,
   body: unknown,
   mail: Mailbox,
-  { grant, until }: Grant,
+  { grant, until, principal }: Grant,
 ) {
-  const capabilities = { tools: {}, events: {} }
+  const capabilities = principal ? { tools: {} } : { tools: {}, events: {} }
   const s = new Server({ name: 'agentdesk-mailbox', version: '0.1.0' }, { capabilities })
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true })
   s.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: (await available(mail, grant)).tools,
+    tools: (await toolsFor(mail, grant, principal)).tools,
   }))
   s.setRequestHandler(CallToolRequestSchema, async (msg) => {
-    const { tools, maxLength } = await available(mail, grant)
+    const { tools, maxLength } = await toolsFor(mail, grant, principal)
     const name = msg.params.name,
       t = tools.find((t) => t.name === name)
     if (!t || until <= mail.hooks.now()) return answer('not authorized', true)
     const params = msg.params.arguments
+    if (principal) return work(mail.s.cfg, principal, name, params)
     if (name === 'read_request') {
       const arg = read.safeParse(params)
       if (!arg.success) return answer('invalid arguments', true)
@@ -143,6 +192,7 @@ async function mcp(
 }
 
 interface Grant {
+  principal?: string
   grant: Set<string>
   until: number
 }
@@ -180,8 +230,16 @@ async function authorize(req: IncomingMessage, cfg: Config, hooks: Hooks): Promi
     (t.token_type !== undefined && String(t.token_type).toLowerCase() !== 'bearer')
   )
     return 401
-  if (t.sub !== cfg.owner || typeof t.scope !== 'string') return 403
+  if (typeof t.scope !== 'string') return 403
   const grant = new Set(t.scope.split(' '))
+  const w = cfg.work
+  if (w && (t.sub === w.subject || t.client_id === w.client)) {
+    if (t.sub !== w.subject || t.client_id !== w.client || !workScopes.some(x => grant.has(x))) return 403
+    const identity = JSON.stringify([cfg.issuer, cfg.resource, w.subject, w.client])
+    const principal = createHash('sha256').update(identity).digest('hex')
+    return { grant: new Set(workScopes.filter(x => grant.has(x))), principal, until: t.exp * 1000 }
+  }
+  if (t.sub !== cfg.owner) return 403
   return scopes.some((x) => grant.has(x)) ? { grant, until: t.exp * 1000 } : 403
 }
 
@@ -220,7 +278,7 @@ export async function launch(cfg: Config, hooks: Hooks = liveHooks(cfg)) {
             ? end(res, 200, {
                 resource: cfg.resource,
                 authorization_servers: [cfg.issuer],
-                scopes_supported: scopes,
+                scopes_supported: cfg.work ? [...scopes, ...workScopes] : scopes,
                 bearer_methods_supported: ['header'],
               })
             : end(res, 405)
