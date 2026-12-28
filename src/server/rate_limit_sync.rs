@@ -844,6 +844,7 @@ mod tests {
     async fn agy_footer_shows_collected_gemini_quota_only_when_usage_footer_on_pg() {
         use super::cache_antigravity_usage;
         use crate::db::test_postgres_db::TestPostgresDb;
+        use crate::services::agy_acp::relay::output::{SelectedModel, TurnOutput};
         use crate::services::discord::agy_delivery::footer_quota;
         use crate::services::discord::runtime_store::usage_footer;
         use crate::services::provider::ProviderKind;
@@ -865,6 +866,12 @@ mod tests {
         let default = ProviderAuthOverlay::default_for(ProviderKind::Antigravity);
         let mut named = default.clone();
         named.profile_id = "agy-second".into();
+        let mut output = TurnOutput::default();
+        output.model = Some(SelectedModel {
+            id: "gemini-3.8-pro".into(),
+            name: None,
+            effort: None,
+        });
         for (enabled, overlay, shown) in [
             (true, &default, true),
             (false, &default, false),
@@ -873,14 +880,7 @@ mod tests {
             usage_footer::update(Some(&pool), CHANNEL, Some(enabled))
                 .await
                 .unwrap();
-            let quota = footer_quota(
-                &pool,
-                CHANNEL,
-                overlay,
-                Some("gemini-3.8-pro"),
-                chrono::Utc::now(),
-            )
-            .await;
+            let quota = footer_quota(&pool, CHANNEL, overlay, &output, chrono::Utc::now()).await;
             let footer = render(
                 Outcome::Completed,
                 Footer {

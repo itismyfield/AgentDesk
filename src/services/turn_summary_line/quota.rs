@@ -85,7 +85,38 @@ impl Quota {
         }
     }
 
-    fn current(mut self, now: DateTime<Utc>) -> Option<Self> {
+    pub(crate) fn from_claude_status(params: &Value, now: DateTime<Utc>) -> Option<Self> {
+        let pools = params["pools"].as_array()?;
+        if pools.is_empty() {
+            return Some(Self::default());
+        }
+        let window = |pool_id: &str, meter_id: &str| {
+            pools
+                .iter()
+                .filter(|pool| pool["poolId"] == pool_id)
+                .filter_map(|pool| pool["meters"].as_array())
+                .flatten()
+                .filter(|meter| meter["meterId"] == meter_id)
+                .find_map(|meter| {
+                    Window::new(
+                        meter["usedPercent"].as_f64()?,
+                        DateTime::parse_from_rfc3339(meter["resetsAt"].as_str()?)
+                            .ok()?
+                            .to_utc(),
+                        now,
+                    )
+                })
+        };
+        Self {
+            five_hour: window("plan", "five_hour"),
+            seven_day: window("plan", "seven_day"),
+            fable_seven_day: window("seven_day_fable", "seven_day"),
+            ..Self::default()
+        }
+        .current(now)
+    }
+
+    pub(crate) fn current(mut self, now: DateTime<Utc>) -> Option<Self> {
         self.five_hour = self.five_hour.filter(|window| window.reset > now);
         self.seven_day = self.seven_day.filter(|window| window.reset > now);
         self.fable_seven_day = self.fable_seven_day.filter(|window| window.reset > now);
