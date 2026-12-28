@@ -286,6 +286,7 @@ pub async fn pending(pool: &PgPool, id: Uuid) -> Result<Vec<(Uuid, String)>, sql
 #[derive(Clone, Copy, Debug)]
 pub enum Source {
     Discord(u64),
+    Button(u64),
     Dashboard { idempotency_key: Option<Uuid> },
 }
 
@@ -309,7 +310,9 @@ pub async fn admit(
     let event = Uuid::new_v4();
     let digest = hex::encode(Sha256::digest(text.as_bytes()));
     let (name, message) = match source {
-        Source::Discord(message) => ("discord", Some(message.to_string())),
+        Source::Discord(message) | Source::Button(message) => {
+            ("discord", Some(message.to_string()))
+        }
         Source::Dashboard { .. } => ("dashboard", None),
     };
     let (kind, key, origin) = match (picks, source) {
@@ -318,6 +321,7 @@ pub async fn admit(
             format!("selection:{id}"),
             format!("decision:{event}"),
         ),
+        (None, Source::Button(_)) => return Ok(Admission::Closed),
         (None, Source::Discord(message)) => (
             "opinion",
             format!("opinion:{message}"),
@@ -364,6 +368,17 @@ pub async fn admit(
     }
     if !published {
         return Ok(Admission::NotPublished);
+    }
+    if request.work_digest.is_some()
+        && (!matches!(source, Source::Button(_))
+            || !crate::services::remote_agent_mailbox::work::choose(&mut tx, request, picks, text)
+                .await?)
+    {
+        return Ok(Admission::Closed);
+    }
+    if request.work_digest.is_some() && picks == Some(&[2][..]) {
+        sqlx::query("UPDATE decision_requests SET record_only=true,closed_at=now(),conclusion='거절' WHERE request_id=$1")
+            .bind(id).execute(&mut *tx).await?;
     }
     sqlx::query(
         "WITH admitted AS (

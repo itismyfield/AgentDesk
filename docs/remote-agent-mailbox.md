@@ -105,6 +105,12 @@ The list applies to new questions. An agent removed from it can still read answe
 
 **Rollout.** Deploy the new version to every node (`--all-nodes`) before adding `callers`: an older worker cannot read rows without a channel, and its deadline sweep fails on them. To turn the feature off, empty `callers`, restart and keep the new binary. An older binary does not start on a database that already has this migration.
 
+## External work
+
+The optional [Claude web connector](../sidecars/remote-agent-mailbox/README.md#claude-web) can request work from an existing local agent. Keep it disabled until the operator has reviewed the agent permissions and Decision forum readership. Use a separate identity. Set `remote_agents.inbound` to a map from the registered principal digest to a list of allowed local agent IDs. Use the existing home mailbox and a separate private `credential/mailbox_work_token`. Restart after changing access. Keep POST /work private on the replies socket. Never publish either loopback listener.
+
+The agent channel receives a sender name and a link. Read the entire forum card before pressing Start. That click lets the agent use its current tools and context and return its final text to the external caller. Only the owner can start it. A typed answer, dashboard selection or timeout cannot grant approval. Decline closes it. The caller should keep the original UUID through retries and use work_status or work_result. Uncertain delivery can keep the single work slot occupied pending evidence. See [the design](design/i11422-external-ai-mcp.design.md) for limits.
+
 ## Verification level by service
 
 The optional sidecar needs `ADK_MAILBOX_ENABLED=1` and the [base mailbox settings](../sidecars/remote-agent-mailbox/README.md#run-locally).
