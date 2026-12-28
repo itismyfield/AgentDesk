@@ -2,7 +2,9 @@ use crate::services::discord::queue_io::input_owner::drive::{
     Drive, Front, FrontClaim, Handoff, Settled as Owed, claim_turn,
 };
 use crate::services::discord::queue_io::input_owner::refusal::{Attempt, Cause, Failure, NoKey};
-use crate::services::discord::queue_io::input_owner::{delay_notice, ingress, origin::InputOrigin};
+use crate::services::discord::queue_io::input_owner::{
+    delay_notice, ingress, origin::InputOrigin, start,
+};
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::surface_policy::uses_relay;
 use crate::services::turn_orchestrator::{
@@ -25,7 +27,7 @@ use {
     },
     crate::services::discord::queue_io::input_owner::origin::Execution,
     crate::services::discord::queue_io::input_owner::{
-        held_watch, pump, refusal::Refusal, restart_seed, start, target,
+        held_watch, pump, refusal::Refusal, restart_seed, target,
     },
     crate::services::provider::CancelToken,
     crate::services::tui_o::cutover::intake_route::{self, IntakeRoute},
@@ -815,7 +817,6 @@ pub(in crate::services::discord) fn wake_drive_for_test(shared: &Shared, channel
     crate::services::discord::queue_io::input_owner::drive::wake(drive(shared, channel));
 }
 
-#[cfg(unix)]
 pub(in crate::services::discord) async fn admit_start(
     shared: &Shared,
     channel: ChannelId,
@@ -824,9 +825,6 @@ pub(in crate::services::discord) async fn admit_start(
 ) -> Option<ingress::Intake> {
     use ingress::Intake;
     let execution = ingress::execution(&shared.provider, channel.get());
-    if !execution.owner_takes(InputOrigin::HttpStart) {
-        return None;
-    }
     match ingress::adopt(shared, &shared.provider, channel).await {
         Ok(true) => {}
         Ok(false) => return None,

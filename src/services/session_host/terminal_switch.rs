@@ -240,10 +240,7 @@ impl Switch {
             return Err(format!("{provider} 채널은 터미널 엔진을 쓰지 않아요"));
         }
         let (engine, chosen, wanted) = match goal {
-            Goal::Engine(engine, core) => {
-                let missing = || format!("이 노드에 {engine} 소켓이 설정되어 있지 않아요");
-                (engine, Some(core.ok_or_else(missing)?), None)
-            }
+            Goal::Engine(engine, core) => (engine, core, None),
             Goal::Mode(wanted) => ("", None, Some(wanted)),
         };
         let _order = order(channel).await;
@@ -252,6 +249,13 @@ impl Switch {
             PolicyHost::Unconfigured => return Err("이 채널에는 세션 호스트가 없어요".into()),
             PolicyHost::Unknown(why) => return Err(format!("현재 호스트를 알 수 없어요({why})")),
         };
+        let here = chosen.as_ref().map(|core| core.execution_node.clone());
+        if here.or_else(local_node).as_ref() != Some(&now.execution_node) {
+            return Err(format!("이 채널은 {}에서 실행해요", now.execution_node));
+        }
+        if wanted.is_none() && chosen.is_none() {
+            return Err(format!("이 노드에 {engine} 소켓이 설정되어 있지 않아요"));
+        }
         match (wanted, &chosen) {
             (_, Some(core)) if now.host == core.host => {
                 return Err(format!("이미 {engine}에서 실행해요"));
@@ -266,10 +270,6 @@ impl Switch {
                 return Err(format!("이미 {}예요", wanted.label()));
             }
             _ => {}
-        }
-        let here = chosen.as_ref().map(|core| core.execution_node.clone());
-        if here.or_else(local_node).as_ref() != Some(&now.execution_node) {
-            return Err(format!("이 채널은 {}에서 실행해요", now.execution_node));
         }
         let core = chosen.unwrap_or(now);
         let pool = pool.ok_or("저장소를 열 수 없어요")?;

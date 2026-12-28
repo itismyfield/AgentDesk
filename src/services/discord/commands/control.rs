@@ -462,9 +462,7 @@ fn discard_native_cleared(
     );
 }
 
-#[cfg(unix)]
 use crate::services::turn_orchestrator::native_settlement::ClearHostTarget;
-#[cfg(unix)]
 use adk_discord::services::discord::shared_state::IdleClear;
 #[cfg(unix)]
 async fn clear_idle(
@@ -482,7 +480,7 @@ async fn clear_idle(
     let pool = shared.pg_pool.as_ref().ok_or(false)?;
     let owners = shared.restart.native_channel_owners.get().ok_or(false)?;
     let provider = &shared.provider;
-    if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
+    if crate::services::agy_acp::dialect::Dialect::named(provider.as_str()).is_none() {
         return Err(false);
     }
     let mut family = Vec::new();
@@ -558,4 +556,175 @@ async fn clear_idle(
         ended.push(host);
     }
     Ok(ended)
+}
+
+#[cfg(windows)]
+pub(crate) use clear_idle_direct as clear_idle;
+
+#[cfg(any(windows, test))]
+pub(crate) async fn clear_idle_direct(
+    IdleClear(http, shared): IdleClear<'_>,
+    channels: &[u64],
+    actor: &str,
+) -> Result<Vec<Option<ClearHostTarget>>, bool> {
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedCasOutcome, HostedLookup, HostedRecord, HostedState, retire_pg,
+    };
+    use crate::db::dispatched_sessions::rotation_selector::{
+        SelectorClear, capture_selector_pg, clear_absent_selector_pg, clear_selector_pg,
+    };
+    use crate::services::discord::previous_provider_session::canonical_lookup;
+    use crate::services::discord::session_idle_cleanup as idle;
+    use crate::services::{
+        agy_acp::{IdleRelay, dialect::Dialect},
+        hosted_launch,
+        session_host::registry,
+    };
+    use clear_audit::ClearAudit;
+    use serenity::ChannelId;
+    let pool = shared.pg_pool.as_ref().ok_or(false)?;
+    let provider = shared.provider.as_str();
+    let hash = &shared.token_hash;
+    let node = crate::config::session_hosts::local_node().ok_or(false)?;
+    let root = crate::config::runtime_root().ok_or(false)?;
+    Dialect::named(provider).ok_or(false)?;
+    let mut ordered = channels.to_vec();
+    ordered.sort_unstable();
+    let mut held = std::collections::HashMap::new();
+    for id in ordered {
+        let channel = ChannelId::new(id);
+        let epoch = hosted_launch::clear_epoch::begin_clear(provider, hash, id);
+        let transition = shared
+            .session_transition_locks
+            .lock(channel)
+            .try_lock_owned()
+            .map_err(|_| false)?;
+        if epoch.overlapped_startup()
+            || !idle::agy_delivery_idle(shared, channel)
+            || shared.has_active_recorded_mailbox(id).await.unwrap_or(true)
+        {
+            return Err(false);
+        }
+        let row = match canonical_lookup(pool, hash, &shared.provider, channel).await {
+            HostedLookup::Missing => None,
+            HostedLookup::Found(row) => Some(row),
+            HostedLookup::Unknown(_) | HostedLookup::Conflict(_) => return Err(false),
+        };
+        let mut setup = None;
+        if let Some(row) = &row {
+            if row.session_key().is_none() || !matches!(row.turn_nonce(pool).await, Ok(None)) {
+                return Err(false);
+            }
+            match &row.record {
+                HostedRecord::Legacy => {}
+                HostedRecord::Known(record)
+                    if record.direct
+                        && record.is_recorded()
+                        && record.owner.owner_node == node
+                        && record.owner.discord_token_hash == *hash
+                        && record.owner.channel_id == id.to_string()
+                        && record.owner.provider == provider
+                        && std::path::Path::new(&record.owner.runtime_root) == root =>
+                {
+                    match (record.state, record.expected.is_some()) {
+                        (HostedState::Bound, true) => {
+                            let Ok(Some(ids)) = row.provider_session_ids(pool).await else {
+                                return Err(false);
+                            };
+                            let setup_only = ids.raw_provider_session_id.is_none();
+                            if !idle::agy_custody_settled(record, setup_only).await {
+                                return Err(false);
+                            }
+                            setup = Some(setup_only);
+                        }
+                        (HostedState::Retired, false)
+                            if matches!(hosted_launch::relay_inactive(record), Ok(true)) => {}
+                        (HostedState::Retired, true) if registry::agy_process_ended(record) => {}
+                        _ => return Err(false),
+                    }
+                }
+                _ => return Err(false),
+            }
+        }
+        held.insert(id, (epoch, transition, row, setup));
+    }
+    let mut results = Vec::new();
+    for &id in channels {
+        let partial = !results.is_empty();
+        let channel = ChannelId::new(id);
+        let (_, _, row, setup) = &held[&id];
+        let mut audit = ClearAudit::new(pool, channel, actor, "/node");
+        let key = row.as_ref().and_then(|row| row.session_key());
+        audit.checkpoint(key).await;
+        let proof = if let Some(row) = row
+            && let HostedRecord::Known(record) = &row.record
+        {
+            if let Some(setup_only) = setup {
+                match idle::end_agy_relay(record, *setup_only).await {
+                    Ok(IdleRelay::Pending) | Err(_) => return Err(partial),
+                    Ok(IdleRelay::Retiring) => return Err(true),
+                    Ok(IdleRelay::Sealed) => {}
+                }
+                if !idle::agy_delivery_idle(shared, channel)
+                    || !matches!(
+                        retire_pg(pool, row, &record.owner, &record.execution_nonce).await,
+                        Ok(HostedCasOutcome::Written)
+                    )
+                {
+                    return Err(true);
+                }
+                hosted_launch::note_ended(&record.owner);
+            }
+            let mut execution = (**record).clone();
+            execution.state = HostedState::Retired;
+            Some(ClearHostTarget {
+                locator: key.ok_or(partial)?.into(),
+                row: row.session_id(),
+                execution,
+            })
+        } else {
+            None
+        };
+        let nonce = proof
+            .as_ref()
+            .map(|target| target.execution.execution_nonce.as_str());
+        clear_teardown::close_agy_journal(shared, &shared.provider, id, nonce)
+            .await
+            .map_err(|_| partial || row.is_some())?;
+        let request = uuid::Uuid::new_v4();
+        if let Some(row) = row {
+            let expected = nonce.map(|n| (n, None));
+            let channel_id = id.to_string();
+            let session = row.session_id();
+            let capture = capture_selector_pg(pool, session, provider, hash, &channel_id, expected);
+            let snapshot = capture.await.map_err(|_| true)?.ok_or(true)?;
+            let cleared = clear_selector_pg(pool, &snapshot, request).await;
+            if !matches!(cleared, Ok(SelectorClear::Cleared)) {
+                return Err(true);
+            }
+        } else if !matches!(
+            clear_absent_selector_pg(pool, provider, hash, id, request).await,
+            Ok(true)
+        ) {
+            return Err(partial);
+        }
+        native::clear_session_memory(shared, channel)
+            .await
+            .map_err(|_| true)?;
+        let report = ClearReport {
+            channel_id: id,
+            conversation_reset: true,
+            discarded: Some(Default::default()),
+            ..Default::default()
+        };
+        let report = clear_teardown::finish(http, shared, &shared.provider, channel, report)
+            .await
+            .map_err(|_| true)?;
+        audit.finish(&report).await;
+        if !report.confirmed() {
+            return Err(true);
+        }
+        results.push(proof);
+    }
+    Ok(results)
 }
