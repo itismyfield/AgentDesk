@@ -101,6 +101,32 @@ async fn deliver_with_bot(
         Ok(options) => options,
         Err(error) => return Err(("400 Bad Request", error.to_string())),
     };
+    if row.source == "system" && row.reason_code.as_deref() == Some("workspace_ops_alert") {
+        let route = crate::services::project_engine::ops_alerts::delivery_provider(
+            pg_pool,
+            &row.target,
+            row.session_key.as_deref(),
+        )
+        .await;
+        match route {
+            Ok(Some(provider))
+                if bot == crate::domain::bot_role::UtilityBotRole::Notify.alias()
+                    && crate::services::provider::ProviderKind::from_str(&provider).is_some() => {}
+            Ok(_) => {
+                return Err((
+                    "403 Forbidden",
+                    "ops alert recipient no longer authorized".into(),
+                ));
+            }
+            Err(_) => {
+                return Err((
+                    "503 Service Unavailable",
+                    "ops alert recipient unavailable".into(),
+                ));
+            }
+        }
+        options.allow_unbound_internal_channel = false;
+    }
     if row.source == "headless_turn" {
         let stored = sqlx::query_scalar::<_, Option<serde_json::Value>>(
             "SELECT output_origin FROM message_outbox WHERE id=$1 AND target=$2 AND content=$3",

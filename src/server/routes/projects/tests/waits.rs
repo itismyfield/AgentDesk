@@ -2078,3 +2078,110 @@ async fn an_agent_stores_a_file_and_asks_first_from_the_command_line_pg() {
     assert_eq!(reasons(&calls[0]["runs"][0]), ["둘째"]);
     world.close(server).await;
 }
+
+#[tokio::test]
+async fn workspace_ops_alerts_are_opt_in_scoped_and_durable_pg() {
+    use crate::services::project_engine::ops_alerts;
+    let world = World::open().await;
+    let pool = &world.site.pool;
+    let mut config = (*world.site.config).clone();
+    config.agents = serde_json::from_value(json!([{
+        "id":"lab-agent", "name":"Lab", "provider":"claude",
+        "channels":{"claude":{"id":"4242"}}
+    }]))
+    .unwrap();
+    let notice = "INSERT INTO message_outbox(target, content, bot, source)
+                  VALUES ($1, 'private test input', 'claude', 'retained_input_notice')";
+    let alerts = "SELECT content,session_key FROM message_outbox
+                  WHERE reason_code='workspace_ops_alert' ORDER BY id";
+    sqlx::query(notice)
+        .bind("channel:4242")
+        .execute(pool)
+        .await
+        .unwrap();
+    ops_alerts::retained(pool, &config).await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM kv_meta WHERE starts_with(key,'workspace_ops:')"
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap(),
+        0
+    );
+    config.workspaces.get_mut("lab").unwrap().ops_alerts = true;
+    install(config.clone());
+    ops_alerts::retained(pool, &config).await.unwrap();
+    assert!(
+        sqlx::query_as::<_, (String, String)>(alerts)
+            .fetch_all(pool)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    sqlx::query(notice)
+        .bind("channel:4242")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(notice)
+        .bind("channel:4343")
+        .execute(pool)
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        ops_alerts::retained(pool, &config).await.unwrap();
+    }
+    let saved = sqlx::query_as::<_, (String, String)>(alerts)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+    assert_eq!(saved.len(), 1);
+    assert!(!saved[0].0.contains("private test input"));
+    assert!(!saved[0].0.contains("4242"));
+    assert_eq!(
+        ops_alerts::delivery_provider(pool, "channel:4242", Some(&saved[0].1))
+            .await
+            .unwrap(),
+        Some("claude".into())
+    );
+    assert_eq!(
+        ops_alerts::delivery_provider(pool, "channel:4343", Some(&saved[0].1))
+            .await
+            .unwrap(),
+        None
+    );
+    sqlx::query("DELETE FROM message_outbox WHERE reason_code='workspace_ops_alert'")
+        .execute(pool)
+        .await
+        .unwrap();
+    ops_alerts::retained(pool, &config).await.unwrap();
+    assert!(
+        sqlx::query_as::<_, (String, String)>(alerts)
+            .fetch_all(pool)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    config.workspaces.get_mut("lab").unwrap().ops_alerts = false;
+    install(config.clone());
+    assert_eq!(
+        ops_alerts::delivery_provider(pool, "channel:4242", Some(&saved[0].1))
+            .await
+            .unwrap(),
+        None
+    );
+    sqlx::query(notice)
+        .bind("channel:4242")
+        .execute(pool)
+        .await
+        .unwrap();
+    ops_alerts::retained(pool, &config).await.unwrap();
+    assert!(
+        sqlx::query_as::<_, (String, String)>(alerts)
+            .fetch_all(pool)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}

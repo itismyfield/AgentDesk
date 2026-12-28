@@ -227,6 +227,8 @@ pub struct WorkspaceConfig {
     #[serde(default)]
     pub pause_safe_tools: BTreeSet<String>,
     pub landing_rules: Option<LandingRules>,
+    #[serde(default)]
+    pub ops_alerts: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

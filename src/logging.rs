@@ -118,6 +118,39 @@ pub fn init_tracing() -> Result<()> {
         .map_err(|error| anyhow::anyhow!(error.clone()))
 }
 
+static OPS_ERRORS_ENABLED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static OPS_ERRORS: [std::sync::atomic::AtomicU64; 2] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+static OPS_BOOT: std::sync::LazyLock<(uuid::Uuid, std::time::Instant)> =
+    std::sync::LazyLock::new(|| (uuid::Uuid::new_v4(), std::time::Instant::now()));
+
+pub fn ops_error_counts(enabled: bool) -> (uuid::Uuid, u64, [u64; 2]) {
+    use std::sync::atomic::Ordering::Relaxed;
+    OPS_ERRORS_ENABLED.store(enabled, Relaxed);
+    (
+        OPS_BOOT.0,
+        OPS_BOOT.1.elapsed().as_secs(),
+        OPS_ERRORS.each_ref().map(|count| count.load(Relaxed)),
+    )
+}
+
+struct OpsErrors;
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for OpsErrors {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if !OPS_ERRORS_ENABLED.load(Relaxed) || *event.metadata().level() != tracing::Level::ERROR {
+            return;
+        }
+        let index = match event.metadata().target() {
+            "adk_runtime::services::resident_loops" => 0,
+            "agentdesk::global_active" => 1,
+            _ => return,
+        };
+        OPS_ERRORS[index].fetch_add(1, Relaxed);
+    }
+}
+
 fn init_dcserver_tracing_once() -> Result<()> {
     crate::utils::redact::register_common_env_secrets();
     let root = crate::config::runtime_root()
@@ -131,6 +164,7 @@ fn init_dcserver_tracing_once() -> Result<()> {
     use tracing_subscriber::util::SubscriberInitExt as _;
     let filter = tracing_env_filter(EnvFilter::from_default_env())?;
     let log_max = log_level(filter.max_level_hint());
+    std::sync::LazyLock::force(&OPS_BOOT);
     tracing_subscriber::registry()
         .with(
             tracing_subscriber::fmt::layer()
@@ -139,6 +173,7 @@ fn init_dcserver_tracing_once() -> Result<()> {
         )
         .with(intake_timing::layer())
         .with(pg_census::layer())
+        .with(OpsErrors)
         .try_init()
         .map_err(|error| {
             anyhow::anyhow!("Failed to initialize dcserver tracing subscriber: {error}")

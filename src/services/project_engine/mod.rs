@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod decision;
+pub mod ops_alerts;
 pub mod planner;
 pub mod retention;
 pub mod rules;

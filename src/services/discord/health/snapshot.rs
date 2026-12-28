@@ -94,6 +94,70 @@ pub struct DiscordHealthSnapshot {
     persisted_queues: PersistedQueues,
 }
 
+impl DiscordHealthSnapshot {
+    pub fn ops_alert_sample(
+        &self,
+    ) -> (
+        Vec<(String, u64, bool)>,
+        std::collections::BTreeSet<String>,
+        bool,
+    ) {
+        use super::provider_reasons::{PROVIDER_BARE_REASONS, PROVIDER_COUNTED_REASONS};
+        let channels = self
+            .mailboxes
+            .iter()
+            .filter(|mailbox| !self.e2e_cells.contains(ChannelId::new(mailbox.channel_id)))
+            .filter(|mailbox| mailbox.channel_id != 0)
+            .filter(|_| self.mailbox_observation_failures.is_empty())
+            .map(|mailbox| {
+                let stalled = mailbox.agent_turn_status == "idle" && mailbox.queue_depth > 0
+                    || matches!(
+                        mailbox.relay_stall_state.as_str(),
+                        "tmux_alive_relay_dead"
+                            | "stale_thread_proof"
+                            | "orphan_pending_token"
+                            | "unpaired_active_token"
+                            | "queue_blocked"
+                    );
+                (mailbox.provider.clone(), mailbox.channel_id, stalled)
+            })
+            .collect();
+        let reasons = self
+            .degraded_reasons
+            .iter()
+            .filter_map(|reason| {
+                if reason.starts_with("global_active_counter_out_of_bounds:") {
+                    return Some("global_active_counter_out_of_bounds".into());
+                }
+                if reason == "mailbox_snapshot_unavailable" {
+                    return Some("mailbox_snapshot_unavailable".into());
+                }
+                let mut fields = reason.split(':');
+                if fields.next()? != "provider" {
+                    return None;
+                }
+                let provider = fields.next()?;
+                if !matches!(provider, "claude" | "codex" | "antigravity") {
+                    return None;
+                }
+                let kind = fields.next()?;
+                let bare = PROVIDER_BARE_REASONS.contains(&kind) && fields.next().is_none();
+                let counted = PROVIDER_COUNTED_REASONS.contains(&kind)
+                    && fields
+                        .next()
+                        .is_some_and(|value| value.parse::<u64>().is_ok())
+                    && fields.next().is_none();
+                (bare || counted).then(|| format!("provider:{provider}:{kind}"))
+            })
+            .collect();
+        (
+            channels,
+            reasons,
+            !self.providers.is_empty() && self.mailbox_observation_failures.is_empty(),
+        )
+    }
+}
+
 fn trace_relay_health_classification(
     relay_health: &RelayHealthSnapshot,
     relay_stall_state: RelayStallState,

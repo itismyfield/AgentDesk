@@ -49,7 +49,11 @@ where
     }
 }
 
-fn job_table(retention: crate::config::PromptManifestRetentionConfig) -> Vec<MaintenanceJob> {
+fn job_table(
+    retention: crate::config::PromptManifestRetentionConfig,
+    registry: Option<Arc<crate::services::discord::health::HealthRegistry>>,
+    node: String,
+) -> Vec<MaintenanceJob> {
     vec![
         job(
             "maintenance.noop_heartbeat",
@@ -182,6 +186,69 @@ fn job_table(retention: crate::config::PromptManifestRetentionConfig) -> Vec<Mai
                     .map_err(Into::into)
             },
         ),
+        MaintenanceJob {
+            persist_runs: false,
+            ..job(
+                "workspace_ops_alerts",
+                MINUTE,
+                0,
+                LeaderOnly,
+                |pool| async move {
+                    let Some(config) = crate::config::snapshot() else {
+                        return Ok(());
+                    };
+                    crate::services::project_engine::ops_alerts::retained(&pool, &config).await
+                },
+            )
+        },
+        MaintenanceJob {
+            persist_runs: false,
+            ..job(
+                "workspace_ops_alerts_local",
+                MINUTE,
+                0,
+                WorkerLocal,
+                move |pool| {
+                    let registry = registry.clone();
+                    let node = node.clone();
+                    async move {
+                        use crate::services::project_engine::ops_alerts::{self, Sample};
+                        let config = crate::config::snapshot();
+                        let enabled = config
+                            .as_ref()
+                            .is_some_and(|config| ops_alerts::enabled(config).is_some());
+                        let counts = crate::logging::ops_error_counts(enabled);
+                        let Some(config) = config.filter(|_| enabled) else {
+                            return Ok(());
+                        };
+                        let Some(registry) = registry else {
+                            return Ok(());
+                        };
+                        let snapshot =
+                            crate::services::discord::health::build_health_snapshot(&registry)
+                                .await;
+                        let (channels, reasons, complete) = snapshot.ops_alert_sample();
+                        if crate::config::snapshot()
+                            .is_none_or(|current| !Arc::ptr_eq(&current, &config))
+                        {
+                            return Ok(());
+                        }
+                        ops_alerts::local(
+                            &pool,
+                            &config,
+                            &node,
+                            Sample {
+                                channels,
+                                reasons,
+                                complete,
+                                errors: Some(counts),
+                            },
+                        )
+                        .await
+                    }
+                },
+            )
+        },
     ]
 }
 
@@ -277,8 +344,10 @@ pub(crate) async fn scheduler_loop(
     pg_pool: Arc<PgPool>,
     prompt_manifest_retention: crate::config::PromptManifestRetentionConfig,
     scope: WorkerExecutionScope,
+    registry: Option<Arc<crate::services::discord::health::HealthRegistry>>,
+    instance: String,
 ) {
-    let table = job_table(prompt_manifest_retention);
+    let table = job_table(prompt_manifest_retention, registry, instance);
     tracing::info!(
         scope = scope.as_doc_str(),
         job_count = jobs_in(&table, scope).count(),
@@ -631,7 +700,7 @@ mod registry_membership_tests {
 
     #[test]
     fn only_node_local_file_sweeps_run_outside_the_leader() {
-        let table = job_table(Default::default());
+        let table = job_table(Default::default(), None, String::new());
         assert_eq!(
             jobs_in(&table, WorkerLocal)
                 .map(|(_, job)| job.name)
@@ -644,6 +713,7 @@ mod registry_membership_tests {
                 "tui_o_nightly_replay",
                 "rate_limit.codex_footer_quota",
                 "storage.project_files",
+                "workspace_ops_alerts_local",
             ]
         );
     }
