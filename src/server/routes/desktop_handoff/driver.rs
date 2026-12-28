@@ -108,7 +108,8 @@ pub(super) async fn inspect(bin: &Path, args: &Value, browser: bool) -> Inspecti
         return Err("incomplete");
     }
     let mut has_content = !browser;
-    for row in elements.iter().chain(observations) {
+    let mut count = elements.len();
+    for (position, row) in elements.iter().chain(observations).enumerate() {
         let role = row["role"].as_str().ok_or("invalid")?;
         let sub = &row["subrole"];
         if role.is_empty() || !(sub.is_null() || sub.is_string()) {
@@ -117,8 +118,17 @@ pub(super) async fn inspect(bin: &Path, args: &Value, browser: bool) -> Inspecti
         if role == "AXSecureTextField" || sub == "AXSecureTextField" {
             return Err("password");
         }
-        if row["depth"].as_u64().is_none_or(|d| d >= INSPECTION_DEPTH) {
+        let depth = row["depth"].as_u64().ok_or("depth")?;
+        if depth >= INSPECTION_DEPTH {
             return Err("depth");
+        }
+        let window_button = role == "AXButton"
+            && matches!(
+                sub.as_str(),
+                Some("AXCloseButton" | "AXMinimizeButton" | "AXFullScreenButton")
+            );
+        if position < elements.len() && depth == 1 && (window_button || role == "AXMenuButton") {
+            count -= 1;
         }
         if role == "AXWebArea" {
             let index = row["element_index"].as_u64().ok_or("invalid")?;
@@ -129,7 +139,7 @@ pub(super) async fn inspect(bin: &Path, args: &Value, browser: bool) -> Inspecti
             has_content = true;
         }
     }
-    has_content.then_some(elements.len()).ok_or("browser")
+    has_content.then_some(count).ok_or("browser")
 }
 
 pub(super) async fn input<T>(
