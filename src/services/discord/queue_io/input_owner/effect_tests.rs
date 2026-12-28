@@ -489,13 +489,8 @@ fn a_session_core_takes_a_busy_claude_input_once_also_while_it_asks() {
             }
         };
         assert_eq!(
-            completion,
-            Ok(expected),
-            "{kind:?} live={live} admitted={admitted}"
-        );
-        assert_eq!(
-            core.world().sessions[0].typed,
-            typed,
+            (completion, &core.world().sessions[0].typed),
+            (Ok(expected), &typed),
             "{kind:?} live={live} admitted={admitted}"
         );
     }
