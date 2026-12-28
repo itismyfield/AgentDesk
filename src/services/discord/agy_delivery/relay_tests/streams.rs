@@ -902,7 +902,7 @@ async fn output_after_the_terminal_is_published_once_across_restart() {
 #[tokio::test]
 async fn consecutive_autonomous_turns_are_each_published_once_pg() {
     use crate::services::discord;
-    use crate::services::discord::outbound::o_writer_io::agy::AgyProjection;
+    use crate::services::discord::agy_delivery::projection::AgyProjection;
     use crate::services::discord::shared_state::ChannelOwners;
     use crate::services::provider::ProviderKind;
     use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;

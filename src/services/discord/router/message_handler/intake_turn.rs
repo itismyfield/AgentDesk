@@ -21,6 +21,11 @@ mod host_refusal;
 pub(super) mod race_loss;
 pub(super) mod replay_start;
 mod retry_prompt;
+use crate::services::cluster::intake_router_hook::owner_record::output::Scope;
+use crate::services::discord::{
+    agy_delivery::{LatePort, recovery_ports::ReplayIo},
+    outbound::o_writer_io::GatewayPort,
+};
 use replay_start::SetupError;
 pub(in crate::services::discord) mod session_preparation;
 pub(super) mod worker_entry;
@@ -600,18 +605,19 @@ pub(super) async fn handle_text_message(
             }
             return stopped;
         }
-        let running = match start.launch(prepared, wait_for_completion).await {
+        let replay_io = GatewayPort::replay_io(http);
+        let running = match start.launch(prepared, wait_for_completion, (|scope| GatewayPort::for_recorded_turn(http, scope), replay_io.clone())).await {
             Ok(running) => running,
             Err(refused) => {
                 let SetupRefused { turn, error, owner } = refused;
                 let deferred = match owner {
                     Some(owner) => {
                         replay_start::settle_owner_setup(
-                            http, shared, &turn, &cancel_token, owner, error,
+                            &replay_io, shared, &turn, &cancel_token, owner, error,
                         ).await;
                         Ok(IntakeExecution::Deferred)
                     }
-                    None => replay_start::stop_unowned_setup(http, shared, &turn, &cancel_token, error).await,
+                    None => replay_start::stop_unowned_setup(&replay_io, shared, &turn, &cancel_token, error).await,
                 };
                 if recorded_selected {
                     clear_view("agy_recorded_preflight").await;
@@ -885,8 +891,8 @@ pub(super) enum Unprepared {
     NoConversation,
 }
 
-pub(super) enum Running {
-    Recorded(Box<RecordedTurn>),
+pub(super) enum Running<P> {
+    Recorded(Box<RecordedTurn<P>>),
     Opened,
     Streaming(tokio::task::JoinHandle<Result<(), String>>),
 }
@@ -896,15 +902,15 @@ pub(super) struct SetupRefused {
     pub error: SetupError,
     pub owner: Option<OwnerTurn>,
 }
-pub(super) struct RecordedTurn {
+pub(super) struct RecordedTurn<P> {
     channel: ChannelId,
-    handoff: agy_recorded::Handoff,
+    handoff: agy_recorded::Handoff<P>,
     owner: Option<OwnerTurn>,
     uploads: materialize::MaterializedUploads,
     shared: Arc<SharedData>,
 }
 
-impl RecordedTurn {
+impl<P: LatePort> RecordedTurn<P> {
     pub(super) async fn run(
         self,
         entry: agy_recorded::Start,
@@ -1165,13 +1171,13 @@ impl TurnStart<'_> {
         })
     }
 
-    pub(super) async fn launch(
+    pub(super) async fn launch<P: LatePort, F: Future<Output = Result<P, String>> + Send>(
         self,
         prepared: Prepared,
         wait_for_completion: bool,
-    ) -> Result<Running, SetupRefused> {
+        io: (impl FnOnce(Scope) -> F + Send, ReplayIo),
+    ) -> Result<Running<P>, SetupRefused> {
         let Self {
-            http,
             shared,
             provider,
             channel,
@@ -1231,7 +1237,7 @@ impl TurnStart<'_> {
                         cancel: &cancel,
                         context: &execution,
                     };
-                    candidate.prepare(http, shared, &turn, input).await
+                    candidate.prepare(io, shared, &turn, input).await
                 }
                 None => Err("agy recorded writer is not ready".into()),
             };
