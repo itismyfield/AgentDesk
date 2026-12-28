@@ -463,7 +463,7 @@ def observe_input(admitted, provider, deadline, client_factory, input_target, bu
             marker = 'ADK_INSTANCE_'+uuid.uuid4().hex
             prompt = reply_prompt(marker, instance_id)
             if busy_wake:
-                prompt = f'DISPATCH:{instance_id}\nPost {marker} as a progress update, then run a 20 second timer with a tool before finishing.'
+                prompt = f'DISPATCH:{instance_id}\nWrite {marker} as plain reply text before any tool call, then run a 20 second timer with a tool before finishing.'
                 second = 'ADK_WAKE_'+uuid.uuid4().hex
             offset = log_end(manifest)
             summary['transmission_attempts'] += 1
