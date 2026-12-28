@@ -564,7 +564,15 @@ pub async fn serve(spec_path: &Path, on_tool_result: super::ToolResultObserver) 
         return relay.fail_before_spawn(io::Error::other(error)).await;
     }
     #[cfg(unix)]
-    tree::mark_tools(&mut command, relay.header.destination);
+    if let Some(instance) = crate::config::test_instance::current().map_err(io::Error::other)? {
+        let name = format!("agentdesk-{}", relay.header.destination);
+        match super::journal::instance_tmp_dir(&instance.root, &name) {
+            Ok(path) => command.env("CLAUDE_CODE_TMPDIR", path),
+            Err(error) => return relay.fail_before_spawn(error).await,
+        };
+    } else {
+        tree::mark_tools(&mut command, relay.header.destination);
+    }
     let mut args = spec.args;
     if let Some(settings) = spec.workspace {
         let index = if settings[0] == "-c" { args.len() } else { 0 };

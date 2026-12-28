@@ -66,8 +66,9 @@ mod command_policy_tests {
     #[test]
     fn only_exact_command_words_are_text_commands() {
         use super::super::text_command_match::{
-            TextCommand, TextCommandMatch::*, match_text_command,
+            TextCommand, TextCommandMatch::*, match_text_command, match_text_command_for,
         };
+        use super::super::tuimode::TuiMode;
         let cases = [
             ("!clear", Some(Kept(TextCommand::Clear))),
             ("  !clear  ", Some(Kept(TextCommand::Clear))),
@@ -94,6 +95,24 @@ mod command_policy_tests {
         ];
         for (text, expected) in cases {
             assert_eq!(match_text_command(text), expected, "{text:?}");
+        }
+        for (text, expected) in [
+            ("!tuimode", Some(Kept(TextCommand::TuiMode(None)))),
+            (
+                "!tuimode on",
+                Some(Kept(TextCommand::TuiMode(Some(TuiMode::On)))),
+            ),
+            (
+                "!tuimode off",
+                Some(Kept(TextCommand::TuiMode(Some(TuiMode::Off)))),
+            ),
+            ("!tuimode on-new", None),
+            ("!tuimode 왜 안 돼?", None),
+            ("!tuimode off\n이어서", None),
+            ("!tuimode on now", None),
+        ] {
+            assert_eq!(match_text_command_for(text, false), None, "{text:?}");
+            assert_eq!(match_text_command_for(text, true), expected, "{text:?}");
         }
         assert!(!crate::services::discord::commands::is_text_command(
             "<@1> !hosted consent return"
