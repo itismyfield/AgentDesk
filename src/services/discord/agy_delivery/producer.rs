@@ -53,7 +53,7 @@ use crate::services::session_host::{
     model::InterruptOutcome,
     registry,
     surface_policy::current_mode,
-    terminal_choice::{Mode, switch_mode, switch_resume},
+    terminal_choice::{Mode, registration, switch_mode, switch_resume},
     thread_host::{RecordedSeat, recorded_seat},
     thread_launch::placed_elsewhere,
 };
@@ -199,6 +199,30 @@ async fn chosen(
     selector: Option<String>,
 ) -> Result<Choice, String> {
     let provider = &ProviderKind::Antigravity;
+    if let Some(intent) = registration(channel) {
+        let id = intent.native_session;
+        let profile = agy_profile().ok_or("agy profile unavailable")?;
+        let folders = homes(&profile, &id);
+        let [folder] = folders.as_slice() else {
+            return Err("agy conversation folder unavailable".into());
+        };
+        let path = agy_acp::session_files::transcript_path(&profile, &id);
+        if !intent
+            .original
+            .is_some_and(|at| at.path.is_file() && Some(at.path) == path)
+        {
+            return Err("agy bound conversation unavailable".into());
+        }
+        let screen = current_mode(provider, channel, false)? == Mode::Tui;
+        if screen && *folder != Folder::Shared {
+            return Err("agy screen cannot resume this conversation".into());
+        }
+        return Ok(Choice {
+            selector: Some(id),
+            folder: *folder,
+            screen,
+        });
+    }
     let home = match &selector {
         Some(id) => home_of(pool, id).await?,
         None => None,
@@ -543,20 +567,21 @@ pub async fn recorded_resume_selector(
     else {
         return None;
     };
-    let HostedRecord::Known(record) = &current.record else {
-        return None;
+    let (record, selector) = match &current.record {
+        HostedRecord::Known(record) if record.owner == owner => {
+            let saved = current.provider_session_ids(pool).await.ok()??;
+            let selector = moved_selector(dialect, channel)
+                .or(saved.raw_provider_session_id)
+                .filter(|id| dialect.is_session_id(id));
+            (Some(record.as_ref()), selector)
+        }
+        HostedRecord::Legacy if dialect == Dialect::Agy => (None, None),
+        _ => return None,
     };
-    if record.owner != owner {
-        return None;
-    }
-    let saved = current.provider_session_ids(pool).await.ok()??;
-    let selector = moved_selector(dialect, channel)
-        .or(saved.raw_provider_session_id)
-        .filter(|id| dialect.is_session_id(id));
     if dialect.streams() {
         return selector;
     }
-    let choice = chosen(pool, channel, Some(record), selector).await;
+    let choice = chosen(pool, channel, record, selector).await;
     choice.ok()?.selector
 }
 
@@ -990,6 +1015,15 @@ pub(super) async fn launch_bound(
     let plan = relay.plan();
     let owner = &plan.owner;
     let create = async {
+        #[cfg(unix)]
+        if owner.provider == "antigravity" {
+            crate::services::discord::external_adopt::binding::switch_window(
+                pool,
+                channel,
+                relay.screen(),
+            )
+            .await?;
+        }
         let seat = recorded_seat(channel, plan.logical_channel)
             .ok_or("agy recorded endpoint is not local")?;
         let (db, relay, gate) = (pool.clone(), relay.clone(), gate.clone());
@@ -1279,6 +1313,12 @@ impl<J: Projection + Sync> Selected<'_, J> {
 
 impl<J: Projection + Sync> RecordedObserver for Selected<'_, J> {
     async fn discard(&mut self, selector: &str) -> Result<(), String> {
+        let owner = &self.record.owner;
+        if owner.provider == "antigravity" && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM external_threads WHERE thread_id=$1 AND bind_state IN ('registered','managed'))"
+        ).bind(&owner.channel_id).fetch_one(self.pool).await.map_err(problem)? {
+            return Err("agy cannot discard a bound conversation".into());
+        }
         let nonce = self.turn_nonce.as_deref();
         let discard = self.record.discard_selector_pg(self.pool, selector, nonce);
         if !discard.await.map_err(problem)? {

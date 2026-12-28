@@ -72,11 +72,18 @@ impl Rig {
                 axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
                     let recorded = recorded.clone();
                     async move {
+                        use axum::response::IntoResponse;
                         recorded.lock().unwrap().push(body);
                         if network.reject_ack {
-                            axum::http::StatusCode::NOT_FOUND
+                            (
+                                axum::http::StatusCode::NOT_FOUND,
+                                axum::Json(
+                                    json!({"code": 10062, "message": "Unknown interaction"}),
+                                ),
+                            )
+                                .into_response()
                         } else {
-                            axum::http::StatusCode::NO_CONTENT
+                            axum::http::StatusCode::NO_CONTENT.into_response()
                         }
                     }
                 }),
@@ -422,6 +429,36 @@ fn wrong_provider_command_explains_which_bot_to_choose_once_ephemerally() {
         let allowed = rig.invoke(&data(ProviderKind::Claude), "model", None).await;
         assert_eq!(allowed["allowed"], true);
         assert_eq!(allowed["replies"], json!([]));
+    });
+}
+
+#[poise::command(slash_command, rename = "fixture-defer")]
+async fn deferred_command(ctx: Context<'_>) -> Result<(), Error> {
+    ctx.defer().await?;
+    Ok(())
+}
+
+#[test]
+fn expired_interaction_gets_no_second_callback() {
+    isolated(async {
+        for (provider, name, thread) in [
+            (ProviderKind::Claude, "example-cc", false),
+            (ProviderKind::Codex, "example-cdx", false),
+            (ProviderKind::Antigravity, "example-ag", true),
+        ] {
+            let network = Network {
+                reject_ack: true,
+                thread,
+                payload: true,
+                ..Default::default()
+            };
+            let mut rig = Rig::network(name, network).await;
+            rig.extra = Some(deferred_command);
+            let result = rig.invoke(&data(provider), "fixture-defer", None).await;
+            let replies = result["replies"].as_array().unwrap();
+            assert_eq!(replies[0]["type"], 5);
+            assert_eq!(replies.len(), 1, "{name}: {replies:?}");
+        }
     });
 }
 

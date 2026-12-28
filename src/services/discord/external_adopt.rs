@@ -162,10 +162,18 @@ async fn place(
         .ok_or_else(|| unavailable("the provider bot is not connected"))?;
     let (parent, kind) = guild_channel(&io, parent).await?;
     if cutover::boot_snapshot().is_none_or(|snapshot| {
-        !snapshot.tui_bound(parent.id.get())
-            || snapshot.configured_id().is_none()
-            || snapshot.kind(parent.id.get())
-                != cutover::intake_route::provider_kind(provider.as_str())
+        let id = parent.id.get();
+        snapshot.configured_id().is_none()
+            || match provider {
+                ProviderKind::Antigravity => {
+                    !snapshot.agy_acp_enabled() || !snapshot.agy_channels().contains(&id)
+                }
+                _ => {
+                    !snapshot.tui_bound(id)
+                        || snapshot.kind(id)
+                            != cutover::intake_route::provider_kind(provider.as_str())
+                }
+            }
     }) {
         return Err(unserved(parent.id));
     }
