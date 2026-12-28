@@ -447,8 +447,9 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
                     .bind(json!({"reason":"input_enqueued", "provider":"claude", "agent_id":"other-agent", "input_thread_id":channel_id.to_string()}))
                     .execute(&pool).await.unwrap();
                 assert!(!supported().await);
-                sqlx::query("UPDATE routine_runs SET result_json = $1 WHERE id = 'run'")
+                sqlx::query("UPDATE routine_runs SET result_json = $1, turn_id = $2 WHERE id = 'run'")
                     .bind(json!({"reason":"input_enqueued", "provider":"claude", "agent_id":"routine-owner", "input_thread_id":channel_id.to_string()}))
+                    .bind(crate::db::turns::discord_turn_id(channel_id, 81))
                     .execute(&pool).await.unwrap();
             }
             assert!(supported().await);
@@ -492,7 +493,8 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
                 projects.join("project").join(format!("{SID}.jsonl"))
             };
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            let at = chrono::Utc::now() - chrono::Duration::minutes(i64::from(idle_minutes + 1));
+            let age = if case == IdleScanCase::RoutineThread { 0 } else { idle_minutes + 1 };
+            let at = chrono::Utc::now() - chrono::Duration::minutes(i64::from(age));
             let user = json!({"type":"user","uuid":"idle-user","sessionId":SID,"timestamp":at,"message":{"role":"user","content":"done"}});
             let end = json!({"type":"system","subtype":"turn_duration","sessionId":SID,"timestamp":at});
             let runtime_kind = if codex {
@@ -524,6 +526,7 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
                 .fetch_one(&pool)
             };
             let preserved = || ("idle".to_owned(), "bound".to_owned(), SID.to_owned());
+            let posting;
             match case {
                 IdleScanCase::PendingInput => {
                     use crate::services::turn_orchestrator::queued_head::root_test_support::{human, queue};
@@ -567,7 +570,51 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
                         world.lock().unwrap().sessions[0].block_label = json!("renamed");
                     })));
                 }
-                IdleScanCase::External | IdleScanCase::Codex | IdleScanCase::RoutineThread
+                IdleScanCase::RoutineThread => {
+                    use crate::db::turns::{self, TerminalOutcome, TurnReceipt};
+                    use crate::services::discord::session_termination::test_turn;
+                    use crate::services::tui_o::writer::{actor::Undelivered, host::{OwedView, process_readiness}};
+                    let hook = async |status: &str, start: bool| {
+                        let body = json!({"session_key":key, "provider":provider, "status":status, "instance_id":NODE,
+                            "channel_id":owner.channel_id, "turn_start_nonce":start.then_some("routine")});
+                        let query = super::HookSessionQuery { expected_turn_nonce: (!start).then(|| "routine".into()) };
+                        let reply = super::hook_session(State(state.clone()), axum::extract::Query(query), Json(serde_json::from_value(body).unwrap()));
+                        assert_eq!(reply.await.unwrap().0, StatusCode::OK);
+                    };
+                    hook("turn_active", true).await;
+                    let receipt = TurnReceipt {
+                        turn_id: &turns::discord_turn_id(channel_id, 81), channel_id: "812806", agent_id: None,
+                        provider, session_key: Some(&key), started_at: Some(&at.to_rfc3339()), consumed_origin_ids: &[],
+                        outcome: TerminalOutcome::Completed, confirmed_at: chrono::Utc::now(),
+                    };
+                    turns::record_native_turn_receipt(&pool, &receipt, None, Some(channel_id)).await.unwrap();
+                    assert!(!supported().await);
+                    hook("idle", false).await;
+                    scan.set_hosted_port(Some(registry));
+                    let pending;
+                    (posting, pending) = tokio::sync::watch::channel(1);
+                    let (writer, published) = tokio::sync::watch::channel(None);
+                    let view = OwedView { published, demand: Default::default() };
+                    let demand = view.demand.clone();
+                    process_readiness().track_owed_for_test(channel_id, view);
+                    tokio::spawn(async move {
+                        while pending.has_changed().is_ok() {
+                            if demand.wanted() {
+                                writer.send_replace(Some(Undelivered { asked: demand.asked(), posting: *pending.borrow(), ..Default::default() }));
+                            }
+                            tokio::task::yield_now().await;
+                        }
+                    });
+                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                    assert_eq!(read_row().await.unwrap(), preserved());
+                    posting.send_replace(0);
+                    assert!(supported().await);
+                    let token = test_turn::start(&shared, channel, 82, "followup").await;
+                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                    assert_eq!(read_row().await.unwrap(), preserved());
+                    test_turn::finish_naturally(&shared, channel, 82, "followup", &token).await;
+                }
+                IdleScanCase::External | IdleScanCase::Codex
                 | IdleScanCase::OrdinaryThread | IdleScanCase::LeftOpenBackgroundRow
                 | IdleScanCase::Budget => scan.set_hosted_port(Some(registry)),
                 IdleScanCase::RepeatedRefusal => {
