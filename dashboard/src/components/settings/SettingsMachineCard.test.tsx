@@ -52,6 +52,8 @@ it("never offers healthy execution readiness on offline, expired, or stale nodes
 
 it("keeps failed session summaries unknown", () => {
   expect(render(node, false, true)).toMatch(/Active sessions<\/dt><dd[^>]*>Unknown<\/dd>/);
+  expect(render({ ...node, active_session_count: 2 })).toMatch(/Active sessions<\/dt><dd[^>]*>2<\/dd>/);
+  expect(render()).not.toContain("Dispatches in transit");
 });
 
 it("prefers the check over the raw heartbeat when both were taken at the same moment", () => {

@@ -10,18 +10,18 @@
 <!-- doc-path-refs: removed policies/lib/auto-queue-dispatch.js policies/lib/auto-queue-phase-gate.js -->
 # 삭제 모듈의 표와 보존 경계
 
-Refs #9307 · [#9023 1차 조사](https://github.com/itismyfield/AgentDesk/issues/9023) `0afcd8d40b` → `origin/main 31658ab936`
+Refs #9307 · [#9023 1차 조사](https://github.com/itismyfield/AgentDesk/issues/9023) `0afcd8d40b` → `origin/main 31658ab936` → `8142c55216` 이후 판정 확정
 
 원본 `i9023-survey/table-judgement.tsv`의 헤더 다음부터 1~33번을 매겼다. **삭제 22건은 표 19개와 공유 표의 키 묶음 3개**다. 보존 11개를 합하면 물리 표는 30개와 공유 `kv_meta` 하나다. 아래 번호로 원표 순서를 복원할 수 있다.
 
-| 원판정 | migration에서 삭제됨 | 삭제 후보 | 판단 보류 | 합계 |
+| 원판정 | migration에서 삭제됨 | 삭제 후보 | 보존 | 합계 |
 |---|---:|---:|---:|---:|
-| 표 삭제 | 8 | 9 | 2 | 19 |
-| 키 삭제 | 0 | 1 | 2 | 3 |
-| 기간 보존 | 0 | 7 | 4 | 11 |
-| 합계 | 8 | 17 | 8 | 33 |
+| 표 삭제 | 8 | 11 | 0 | 19 |
+| 키 삭제 | 0 | 2 | 1 | 3 |
+| 기간 보존 | 0 | 9 | 2 | 11 |
+| 합계 | 8 | 22 | 3 | 33 |
 
-삭제 후보는 현행 쓰기·독자가 끊긴 항목이다. 이력은 아래 기간을 채우고 검증을 마친 뒤에만 삭제 후보가 된다. **현재 잡이 원표 11개에 적용하는 상한은 0개**다. `944e3bad05`에서 옛 청소를 제거했다. 원표의 일수는 후속 조각의 검증 기준이며 지금도 자동 만료된다는 뜻이 아니다. 인덱스 0187~0189와 과거 잡의 예외 술어도 만료를 보장하지 않는다.
+삭제 후보는 현행 쓰기·독자가 끊겼거나 남은 의존을 제거할 선행 조건이 확인된 항목이다. 보존 기간과 선행 조건, 운영 데이터 대조를 마치기 전에는 삭제하지 않는다. 모든 컴퓨터에 독자가 제거된 코드부터 배포한 뒤에만 실제 표·키 삭제를 별도 조각으로 진행한다. 이번 조각은 DROP TABLE이나 키 삭제 migration을 추가하지 않는다. **현재 잡이 원표 11개에 적용하는 상한은 0개**다. `944e3bad05`에서 옛 청소를 제거했다. 원표의 일수는 후속 조각의 검증 기준이며 지금도 자동 만료된다는 뜻이 아니다. 인덱스 0187~0189와 과거 잡의 예외 술어도 만료를 보장하지 않는다.
 
 번호는 `migrations/postgres` 정방향 생성 버전과 주요 후속 버전이다. 0059의 down은 제외했다. 키는 기본 키다. 경로는 `src/` 기준이며 ‘옛’은 조사 시점에 확인한 마지막 용도의 근거다. 현재 쓰기·독자 없음은 제품 SQL과 남은 함수·트리거에서 해당 용도를 찾지 못했다는 뜻이다. 모든 행의 실제 마지막 쓰기 시각·외부 독자·배포 버전·전후 건수·최소/최대 시각·고아 수는 **미확인**이다.
 
@@ -63,20 +63,20 @@ Refs #9307 · [#9023 1차 조사](https://github.com/itismyfield/AgentDesk/issue
 | 15 | `auto_queue_entry_transitions` | 0001 | id | `db/auto_queue/entries.rs:1492,1583` 기록·조회 | P6 삭제 후보. 전이 분석 created_at 90일, entry_id FK 없음 |
 | 19 | `dispatch_delivery_events` | 0046 | id | `db/dispatches/delivery_events.rs:78` → 세션 목록 | P6 삭제 후보. 중복 게시 분석 created_at 90일, 최신 시도·전달 결과 대조 |
 
-## 판단 보류 6개 표
+## 보존 2개와 삭제 후보 4개 표의 확정
 
-원표의 삭제 일정만으로 제거할 수 없다. 다음 의존이 해소될 때까지 삭제 대상에서 제외한다. 일수는 원안이다.
+삭제 후보에도 아래 선행 조건은 적용한다. 운영 데이터 수는 미확인이다.
 
-| 번호 | 표 | migration | 키 | 마지막 쓰기 | 현재 독자·보류 이유 |
+| 번호 | 표 | migration | 키 | 마지막 쓰기 | 판정과 현재 근거 |
 |---|---|---|---|---|---|
-| 1 | `kanban_cards` | 0001·0175 | id | 신규 등록은 옛 `db/kanban_cards/crud.rs:75`. 현재 `db/postgres/agent_sync.rs:75–77` 참조 해제 | `db/agent_read.rs:10` 완료 수, `db/campaigns.rs:706`, `services/analytics.rs:76`. updated_at 90일 원안과 [영구 이력 명시](../storage-retention.md)가 충돌해 정책 결정 필요 |
-| 2 | `task_dispatches` | 0001·0136·0213·20261224160138 | id | 0136:221–234 intake 재실행 상태 투영 | `services/transcript_view.rs:236` 및 `replay_dispatch_blocked`. completed_at 90일 원안은 취소·실패까지 포함. 재실행 차단과 전사 조회 대체 전 보류 |
-| 3 | `pipeline_stages` | 0001·0076 | id | `db/postgres/agent_sync.rs:74` agent_override_id 해제 | 옛 pipeline 정책 독자는 사라졌으나 에이전트 동기화 SQL이 표를 요구해 E2 삭제 보류 |
-| 7 | `dispatch_outbox` | 0001·0136·0225 | id | 옛 `db/dispatched_sessions.rs:572`. 현재 발행 없음, 0136:340–345 재점유 검사 | `services/cluster/node_registry.rs:489`가 claimed·processing을 노드별로 집계. 빈 표도 쿼리에 필요해 E2 삭제 보류 |
-| 13 | `auto_queue_entries` | 0001·0136·0225 | id | 옛 `policies/lib/auto-queue-dispatch.js:52`. 현재 신규 쓰기 없음 | 0136:251,297–325 재실행 검사와 변경·삭제 트리거. completed_at 30일 원안, 실행·배정 소속 보호 |
-| 16 | `auto_queue_entry_dispatch_history` | 0001·0136 | id, 별도 유일쌍 entry_id·dispatch_id | 옛 `db/auto_queue/entries.rs:1202`. 현재 부모 양쪽 삭제 시 CASCADE | 0136:109,300,359,374 이력 검사. 항목과 30일 원안, 연쇄 삭제만으로 기간을 보장할 수 없음 |
+| 1 | `kanban_cards` | 0001·0175 | id | 신규 등록은 옛 `db/kanban_cards/crud.rs:75`. 현재 `db/postgres/agent_sync.rs:74–76` 참조 해제 | **보존, 상한 없음.** [영구 이력 정책](../storage-retention.md) 87행. `db/agent_read.rs:10` 완료 수, `db/campaigns.rs:673`, `services/analytics.rs:76` 독자 유지 |
+| 2 | `task_dispatches` | 0001·0136·0213·20261224160138 | id | 0136:221–234 intake 재실행 상태 투영 | **보존.** 20261224160138:1–18의 `replay_dispatch_blocked` 및 세션 갱신 재실행 방지, `services/transcript_view.rs:236` 조회 유지. 이 의존을 끊은 뒤에만 completed_at 90일 원안을 다시 검토 |
+| 3 | `pipeline_stages` | 0001·0076 | id | 옛 `db/postgres/agent_sync.rs` 참조 해제 종료 | **삭제 후보.** `db/postgres/agent_sync.rs:71–81`은 현행 참조만 해제. 제품 표 참조 0. 모든 컴퓨터에 이 코드 배포 후 삭제 검토 |
+| 7 | `dispatch_outbox` | 0001·0136·0225 | id | 옛 `db/dispatched_sessions.rs:572`. 현재 발행 없음, 0136:328–352 재실행 검사 보존 | **삭제 후보.** `services/cluster/node_registry.rs:467–495`는 worker_nodes만 조회. 제품 표 참조 0. 모든 컴퓨터에 이 코드 배포하고 종료되지 않은 옛 발송 행 수 0을 확인하기 전에는 삭제하지 않음 |
+| 13 | `auto_queue_entries` | 0001·0136·0225 | id | 옛 `policies/lib/auto-queue-dispatch.js:52`. 현재 신규 쓰기 없음 | **삭제 후보.** 0136:250–252·284–294의 task_dispatches 트리거 의존 제거 및 보류 항목 0 확인 후 16번과 함께 삭제. completed_at 30일 원안의 이력 검증 유지 |
+| 16 | `auto_queue_entry_dispatch_history` | 0001·0136 | id, 별도 유일쌍 entry_id·dispatch_id | 옛 `db/auto_queue/entries.rs:1202`. 현재 부모 양쪽 삭제 시 CASCADE | **삭제 후보.** 0136:109,300,359,374 이력 검사 및 13번과 쌍을 이루는 관계 보존. task_dispatches 트리거 의존 제거·보류 항목 0 확인 뒤 13번과 함께 삭제 |
 
-0136의 세션 트리거(419)까지 의존을 추적한다. 20261224160138:1–18은 NULL 입력을 건너뛰지만 유효한 dispatch_id에서는 여전히 조회한다. 표가 비어도 함수 호출이 안전한지 따로 확인해야 한다.
+0136의 세션 트리거(419)까지 의존을 유지한다. 20261224160138:1–18은 NULL 입력을 건너뛰지만 유효한 dispatch_id에서는 여전히 조회한다. 표가 비어도 함수 호출이 안전한지 별도로 확인해야 한다. 이번 조각에서 이 트리거와 조회를 변경하지 않는다.
 
 ## 공유 표의 행 판정
 
@@ -84,14 +84,14 @@ Refs #9307 · [#9023 1차 조사](https://github.com/itismyfield/AgentDesk/issue
 
 | 번호·조각 | 대상 | 마지막 쓰기·독자와 판정 |
 |---|---|---|
-| 31 E2 보류 | 원표 17종 중 아래 14종 | 옛 배정·리뷰·정책 표식. 기존 `services/queue.rs:238`, `supervisor/orphan_recovery/boot.rs:110` 청소 및 상태 보고 독자 종료. 현행 전용 쓰기·독자 없음. 해당 키만 삭제 후보 |
-| 31 E2 보류 | `deadlock_check:*`, `deadlock_history:*` | 신규 기록 경로 미발견. `services/stale_turn_reconciler/policy_io.rs:57,128,144`에서 정상화·비활성 세션 카운터와 숫자 시각 꼬리의 7일 초과 이력을 정리한다. 이 소유자가 남아 일괄 삭제 보류 |
-| 31 E2 보류 | `last_tick_<policy labels>` | 옛 `server/policy_tick_logging.rs:95–98`의 정책 라벨만 후보. 정확한 라벨 집합 미확인. `server/github_sync.rs:56,108` → `server/mod.rs:231–237`의 github_sync는 ms·status·duration_ms 각 1행 갱신, 제외 |
+| 31 E2 삭제 후보 | 원표 17종 중 아래 14종 | 옛 배정·리뷰·정책 표식. 기존 `services/queue.rs:238`, `supervisor/orphan_recovery/boot.rs:110` 청소 및 상태 보고 독자 종료. 현행 전용 쓰기·독자 없음. 해당 키만 삭제 후보 |
+| 31 E2 삭제 후보 | `deadlock_check:*`, `deadlock_history:*` | 현행 쓰기·독자 없음. 옛 세 청소 질의 제거. `services/stale_turn_reconciler/policy_maintenance.rs:25–52`의 오래 멈춘 세션 경고 조회 두 개는 유지. 모든 컴퓨터 배포 뒤 해당 키만 삭제 후보 |
+| 31 E2 삭제 후보 | `last_tick_<label>_<suffix>` | `e7cd90cf22^`의 `server/policy_tick.rs:37,45,70,86–87`에서 label은 `30s`, `1min`, `5min`, `legacy`로 확정. 같은 커밋의 `server/policy_tick_logging.rs:95–98`에서 suffix는 `ms`, `status`, `duration_ms`, `skip_ms`. 이 조합만 삭제 후보. 현행 `server/mod.rs:238–240`의 `last_tick_github_sync_*` 세 키는 보존 |
 | 32 L12-2 삭제 후보 | `recovery_handled_channel:*`, `auto_compact_cooldown:*` | 옛 `watchers/lifecycle/restore_support.rs:206` 복구 표식과 `tmux_watcher/terminal_token_update.rs:70,128` 압축 억제 상태. 현행 전용 쓰기·독자 없음 |
-| 33 TB-2 보류 | `session_retry_context:*` | 옛 `turn_bridge/recovery_text.rs:27,641` → 재시도 문맥. 현행 해당 접두사 쓰기·독자 없음. 분리 삭제 후보 |
-| 33 TB-2 보류 | `turn_end_wip_warning:*` | **유지**. provider·channel당 1행. `discord/turn_finalizer/writer_completion.rs:457,466` → `discord/turn_end_wip_warning.rs:9–42` 덮어쓰기·값 일치 시 소비. `intake_turn/retry_prompt.rs:27–28`가 재시도 때 읽는다. expires_at은 NULL |
+| 33 TB-2 삭제 후보 | `session_retry_context:*` | 옛 `turn_bridge/recovery_text.rs:27,641` → 재시도 문맥. 현행 해당 접두사 쓰기·독자 없음. 분리 삭제 후보 |
+| 33 TB-2 보존 | `turn_end_wip_warning:*` | **유지**. provider·channel당 1행. `discord/turn_finalizer/writer_completion.rs:435,444` → `discord/turn_end_wip_warning.rs:9–38` 덮어쓰기·값 일치 시 소비. `intake_turn/retry_prompt.rs:27–28`가 재시도 때 읽는다. expires_at은 NULL |
 
-31번의 14종은 `dispatch_notified:*`, `dispatch_reserving:*`, `reconcile_dispatch:*`, `review_tuning_guidance`, `review_tuning_last_aggregated_rowid`, `pm_pending:*`, `pm_decision_sent:*`, `runtime_supervisor:orphan_confirm:*`, `loop_guard:*`, `ci:*`, `phase_gate_failure:*`, `phase_gate_verdict_alert:*`, `pipeline_override_health_report`, `server_boot_at`이다. 31·33번은 일부 키만 후보이므로 원표 합계에서 각각 보류 한 건으로 센다.
+31번의 14종은 `dispatch_notified:*`, `dispatch_reserving:*`, `reconcile_dispatch:*`, `review_tuning_guidance`, `review_tuning_last_aggregated_rowid`, `pm_pending:*`, `pm_decision_sent:*`, `runtime_supervisor:orphan_confirm:*`, `loop_guard:*`, `ci:*`, `phase_gate_failure:*`, `phase_gate_verdict_alert:*`, `pipeline_override_health_report`, `server_boot_at`이다. 31번은 지정 키 전부를 삭제 후보 한 건으로, 33번은 경고 키의 보존이 필요하므로 원표 합계에서 보존 한 건으로 센다. 문맥 키만 분리 삭제 후보이며 경고 키와 섞지 않는다.
 
 ## 현재 유지하는 기록과 시험 범위
 
@@ -126,10 +126,10 @@ Refs #9307 · [#9023 1차 조사](https://github.com/itismyfield/AgentDesk/issue
 |---|---|---|
 | i8710-s1 | 24–27, 기능 종료 | 예약·회차·외부 발송·문맥 키 수 → 0230 이후 표 부재. scheduled_delivery_id → 회차, scheduled_message_id → 예약, context_snapshot_id → 문맥 누락과 미발송 수 확인 |
 | i8705-del-x2 | 28–30, 기능 종료 | 단위·블록·조각 수 → 20261222183715 이후 구표 부재. unit_key와 복합 부모 키 누락 확인. 새 discord_chat_cards와 자동 일대일 대응 가정 금지 |
-| i8705-del-e2 | 3,5–7,10,14,17,18,20–23,31 | 20만 0255 이후 부재. 나머지는 위 후보·보류를 분리해 키별 증감 대조. 22의 24시간, 31의 7일 예외 확인. 점유·실패·미발송, 슬롯 assigned_run_id와 정리 배열 run_ids·dispatch_ids 확인 |
+| i8705-del-e2 | 3,5–7,10,14,17,18,20–23,31 | 20만 0255 이후 부재. 나머지는 위 확정 판정대로 분리해 키별 증감 대조. 22의 24시간 계약 확인. 3·7·31은 전 컴퓨터 코드 배포 후에만 삭제 검토. 점유·실패·미발송, 슬롯 assigned_run_id와 정리 배열 run_ids·dispatch_ids 확인 |
 | i8705-del-l12-2 | 32, 기능 종료 | 접두사별 키 수 → 승인된 폐기분만 감소. 채널별 다른 키와 값 불변 |
 | i8705-del-tb-2 | 33, 경고 1행/제공자·채널 | 두 접두사 별도 집계. 문맥 폐기분과 경고 소비·교체를 분리하고 재시도에서 같은 경고가 선택되는지 확인 |
-| E2 → P6 | 12,13,16 30일 및 1,2,4,9,11,15,19 90일 | 기한 내 키와 보류 키 유실 0. 모든 의존 해소 후 잔여 0행을 따로 입증해야 최종 삭제 검토 가능 |
+| E2 → P6 | 12,13,16 30일 및 4,9,11,15,19 90일; 1,2 보존 | 기한 내 키와 보존 키 유실 0. 13·16은 task_dispatches 트리거 의존 해소 및 보류 항목 0을 확인한 뒤 함께 삭제 검토. 1은 영구 보존, 2는 재실행 및 전사 조회 의존 제거 전 보존 |
 | P8b | 8 180일 | 카드별 전이 키와 시각 대조. 카드가 먼저 사라진 감사 이력은 별도 집계, 기한 전 유실 0 |
 | 현행 잡 | 위 10개 | 실행 전 만료 키 집합과 보고서 delete 수·실제 소실 키 일치. archive 유입과 이벤트 청소 뒤 이슈 재판정을 반영 |
 

@@ -168,9 +168,6 @@ Stop uses the owner-fenced `POST /api/sessions/{session_key}/force-kill` with
 `retry:false` after an inline confirmation. AgentDesk does not read terminal
 screens, so no API returns session output.
 
-The node panel labels `active_dispatch_count` as dispatch deliveries in progress.
-It does not present that counter as the number of executing provider turns.
-
 ## Stopping a session
 
 The dashboard and authenticated API clients use `POST /api/sessions/{session_key}/force-kill`
