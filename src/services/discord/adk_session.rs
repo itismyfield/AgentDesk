@@ -503,20 +503,17 @@ fn resolve_codex_compact_percent(
 
 async fn load_codex_compact_rows(pg_pool: Option<&sqlx::PgPool>) -> Result<ContextRows, String> {
     let pool = pg_pool.ok_or_else(|| "no postgres pool".to_string())?;
-    let keys = vec![crate::services::settings::CONTEXT_COMPACT_PERCENT_CODEX.kv_key()];
-    let query = sqlx::query_as::<_, (String, Option<String>)>(
-        "SELECT key, value FROM kv_meta WHERE key = ANY($1)",
-    )
-    .bind(keys)
-    .fetch_all(pool);
-    let rows = tokio::time::timeout(CONTEXT_KV_READ_TIMEOUT, query)
+    let keys = [crate::services::settings::CONTEXT_COMPACT_PERCENT_CODEX.kv_key()];
+    let query = crate::db::postgres::shared_config::values::<Option<String>>(pool, &keys);
+    tokio::time::timeout(CONTEXT_KV_READ_TIMEOUT, query)
         .await
         .map_err(|_| format!("timed out after {CONTEXT_KV_READ_TIMEOUT:?}"))?
-        .map_err(|error| error.to_string())?;
-    Ok(rows
-        .into_iter()
-        .filter_map(|(key, value)| Some((key, value?)))
-        .collect())
+        .map(|rows| {
+            rows.into_iter()
+                .filter_map(|(key, value)| Some((key, value?)))
+                .collect()
+        })
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

@@ -398,6 +398,11 @@ async fn onboarding_has_agents_pg(pool: &sqlx::PgPool) -> Result<bool, String> {
         .map_err(|error| format!("check postgres onboarding agents: {error}"))
 }
 
+const GUILD_KEY: &str = "onboarding_guild_id";
+const OWNER_KEY: &str = "onboarding_owner_id";
+const PROVIDER_KEY: &str = "onboarding_provider";
+const SECOND_PROVIDER_KEY: &str = "onboarding_provider_provider_2";
+
 async fn status_pg(pool: &sqlx::PgPool) -> Result<OnboardingConnectionStatus, String> {
     use crate::db::agents::AgentChannelBindings;
     use sqlx::Row;
@@ -417,29 +422,19 @@ async fn status_pg(pool: &sqlx::PgPool) -> Result<OnboardingConnectionStatus, St
     .fetch_all(pool)
     .await
     .map_err(|error| format!("load postgres onboarding agents: {error}"))?;
-    let mut saved: std::collections::HashMap<String, String> =
-        sqlx::query_as("SELECT key, value FROM kv_meta WHERE key = ANY($1)")
-            .bind(
-                &[
-                    "onboarding_guild_id",
-                    "onboarding_owner_id",
-                    "onboarding_provider",
-                    "onboarding_provider_provider_2",
-                ][..],
-            )
-            .fetch_all(pool)
-            .await
-            .map_err(|error| format!("load postgres onboarding kv_meta: {error}"))?
-            .into_iter()
-            .collect();
+    let keys = [GUILD_KEY, OWNER_KEY, PROVIDER_KEY, SECOND_PROVIDER_KEY];
+    let rows = shared_config::values::<String>(pool, &keys)
+        .await
+        .map_err(|error| format!("load postgres onboarding kv_meta: {error}"))?;
+    let mut saved: std::collections::HashMap<_, _> = rows.into_iter().collect();
     Ok(connection_status(
         !agents.is_empty(),
         agents,
-        saved.remove("onboarding_guild_id"),
-        sanitize_owner_id(saved.remove("onboarding_owner_id").as_deref()),
+        saved.remove(GUILD_KEY),
+        sanitize_owner_id(saved.remove(OWNER_KEY).as_deref()),
         BotProviders {
-            provider: saved.remove("onboarding_provider"),
-            provider2: saved.remove("onboarding_provider_provider_2"),
+            provider: saved.remove(PROVIDER_KEY),
+            provider2: saved.remove(SECOND_PROVIDER_KEY),
         },
     ))
 }
@@ -1382,21 +1377,14 @@ async fn persist_onboarding_pg(
         .await
         .map_err(|error| format!("failed to clear postgres onboarding token keys: {error}"))?;
 
+    let owner = normalized_optional_text(body.owner_id.as_deref());
+    let second = normalized_optional_text(body.provider_provider_2.as_deref());
     let settings = [
         ("onboarding_command_provider_2", None),
-        (
-            "onboarding_guild_id",
-            Some(body.guild_id.trim().to_string()),
-        ),
-        ("onboarding_provider", Some(provider.to_string())),
-        (
-            "onboarding_owner_id",
-            normalized_optional_text(body.owner_id.as_deref()),
-        ),
-        (
-            "onboarding_provider_provider_2",
-            normalized_optional_text(body.provider_provider_2.as_deref()),
-        ),
+        (GUILD_KEY, Some(body.guild_id.trim().to_string())),
+        (PROVIDER_KEY, Some(provider.to_string())),
+        (OWNER_KEY, owner),
+        (SECOND_PROVIDER_KEY, second),
         ("onboarding_complete", Some("true".to_string())),
     ];
     let (keys, values): (Vec<_>, Vec<_>) = settings.into_iter().unzip();
