@@ -116,6 +116,8 @@ pub struct RoutineRequester {
     pub user_id: Option<String>,
     pub agent_id: Option<String>,
     pub channel_id: Option<String>,
+    #[sqlx(skip)]
+    pub registered_channel: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default)]
