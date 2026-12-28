@@ -10,6 +10,7 @@ pub mod recovery;
 
 pub const CANCELLED_MARK: &str = "-# ⏹ 중단";
 pub const FAILED_MARK: &str = "-# ⚠️ 오류";
+pub const CLAUDE_MODEL_NOTICE: &str = "모델을 찾지 못했어요. `/model`에서 모델을 확인해 주세요.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -170,7 +171,11 @@ pub fn render(outcome: Outcome, footer: Footer<'_>) -> String {
     {
         quota.append(&mut line);
     }
-    if let Some((cause, action)) = provider_error_presentation::cause_and_action(outcome.cause()) {
+    if outcome == Outcome::ModelUnavailable {
+        line.push_str(&format!("\n{CLAUDE_MODEL_NOTICE}"));
+    } else if let Some((cause, action)) =
+        provider_error_presentation::cause_and_action(outcome.cause())
+    {
         line.push_str(&format!("\n{cause} {action}"));
     }
     line
