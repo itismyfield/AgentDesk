@@ -28,7 +28,7 @@ impl From<String> for RelayFailure {
     }
 }
 
-pub(super) fn retries(provider: &str, event: &str, error: &RelayFailure) -> bool {
+pub(super) fn retries(event: &str, error: &RelayFailure) -> bool {
     let transport = matches!(
         error,
         RelayFailure::Status(502..=504) | RelayFailure::Transport(_)
@@ -37,7 +37,7 @@ pub(super) fn retries(provider: &str, event: &str, error: &RelayFailure) -> bool
         HookEventKind::from_path(event),
         HookEventKind::SessionStart | HookEventKind::SessionState | HookEventKind::StopFailure
     );
-    if !(provider == "claude" && evidence && transport) {
+    if !(evidence && transport) {
         return false;
     }
     std::thread::sleep(TRANSPORT_RETRY_BACKOFF);
