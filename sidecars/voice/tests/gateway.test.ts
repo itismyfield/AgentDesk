@@ -186,6 +186,7 @@ test('voice_gateway_quiet_recovery_resets_only_stable_connections', async t => {
       assert.deepEqual(fatal(f), [])
     }
     assert.equal(identified(f), 1)
+    assert.equal(f.events.filter(e => e.type === 'frame').length, 0)
     call.leave()
   })
   await t.test('rapid reconnects still stop after three', child => {
@@ -299,6 +300,7 @@ test('voice_gateway_decoded_rejoins_reset_the_limit', async t => {
     f.quiet('one')
   }
   assert.deepEqual(f.events.filter(e => e.type === 'frame').map(e => e.generation), [2, 3, 4, 5])
+  assert.equal(f.requests.filter(request => request === 2).length, 1)
 })
 
 test('voice_gateway_opt_in_and_rolling_identify_limit', t => {
