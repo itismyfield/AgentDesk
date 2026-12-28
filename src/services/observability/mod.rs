@@ -10,6 +10,7 @@ use tokio::sync::mpsc;
 
 pub mod events;
 pub mod metrics;
+pub mod ops_alerts;
 pub mod session_inventory;
 pub mod turn_lifecycle;
 
