@@ -38,7 +38,7 @@ fn root() -> AppResult<std::path::PathBuf> {
 pub async fn put(
     State(site): State<Site>,
     scope: Scope,
-    Author(_): Author,
+    Author(..): Author,
     Query(named): Query<Named>,
     headers: HeaderMap,
     body: Body,

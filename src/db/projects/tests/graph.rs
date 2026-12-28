@@ -183,6 +183,7 @@ async fn a_predecessor_moved_along_stays_attached_in_either_uid_order_pg() {
                 to_project: to.clone(),
                 with: vec!["a".to_owned()],
                 depends_on: vec!["extra".to_owned()],
+                required_results: Default::default(),
                 expected_revision: Some(2),
                 reason: "시험".to_owned(),
                 dry_run,

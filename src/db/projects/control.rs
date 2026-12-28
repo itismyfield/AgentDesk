@@ -1,20 +1,20 @@
 use serde_json::{Map, Value, json};
-use sqlx::types::Json;
 use sqlx::{Acquire, PgConnection, PgPool, Postgres};
 use uuid::Uuid;
 
 use super::board::DONE;
 use super::error::Result;
-use super::events::{Place, record};
+use super::events::record;
 use super::items::Item;
 use super::runs::{Open, ask_person, busy, change_open, close_down, open};
-use super::waiting::validate;
+use super::waiting::{reconsider, validate, write_hold};
 use super::{
     Control, Project, Workspaces, conflict, find, fresh, invalid, items, lock, missing, overlaid,
     write_transition,
 };
 use crate::domain::pipeline::{
-    Action, Command, Condition, Hold, ItemInput, ItemStatus, ItemVersion, Plan, Run, StopMode,
+    Action, Command, Condition, Hold, ItemInput, ItemStatus, ItemVersion, Outcome, Plan, Run,
+    StopMode,
 };
 
 impl Command {
@@ -235,6 +235,16 @@ pub async fn act_at<'a>(
         action.apply(open)
     };
     let (cancel, plan) = change_open(&mut tx, &mut opened, actor, apply).await?;
+    if matches!(action, Action::Reopen { .. }) {
+        let restored =
+            |r: &&Run| r.ended(Outcome::Stopped) && r.revoked_at == Some(opened.case.now);
+        if let Some(run) = opened.case.runs.iter().find(restored) {
+            let hold = &run.evidence["hold_review"]["hold"];
+            if hold.is_object() {
+                write_hold(&mut tx, &opened.item, json!({"to":hold}), actor).await?;
+            }
+        }
+    }
     tx.commit().await?;
     Ok([cancel, plan.cancel].concat())
 }
@@ -305,15 +315,6 @@ pub async fn answer(
     Ok(change_open(conn, &mut open, actor, choose).await?.0)
 }
 
-type HeldRow = (
-    Uuid,
-    i64,
-    String,
-    Option<String>,
-    Option<String>,
-    Option<Json<Condition>>,
-);
-
 pub async fn hold(
     pool: &PgPool,
     workspaces: &Workspaces,
@@ -337,46 +338,53 @@ pub async fn hold(
         .map(|hold| hold.text);
     let mut tx = pool.begin().await?;
     lock(&mut tx, project).await?;
-    let row: Option<HeldRow> = sqlx::query_as(
-        "SELECT uid, revision, board_stage, hold_reason, hold_text, hold_condition FROM project_items
-         WHERE project_id = $1 AND id = $2 AND eval IS NULL FOR UPDATE",
-    )
-    .bind(project)
-    .bind(item)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let (uid, revision, stage, reason, text, condition) =
-        row.ok_or_else(|| missing("item", item))?;
-    let held = reason.zip(text).map(|(reason, text)| Hold {
-        reason,
-        text,
-        condition: condition.map(|by| by.0),
+    let uid = items::uid(&mut tx, project, item).await?;
+    let mut opened = open(&mut tx, uid, true, workspaces).await?;
+    let row = &opened.item;
+    if row.eval.is_some() {
+        return Err(missing("item", item));
+    }
+    let held = row.hold_reason.as_ref().map(|reason| Hold {
+        reason: reason.clone(),
+        text: row.hold_text.clone().unwrap_or_default(),
+        condition: row.hold_condition.clone(),
     });
-    if held == wanted && asked.is_none() {
+    if let Some(Condition::After { pending, .. }) =
+        wanted.as_mut().and_then(|h| h.condition.as_mut())
+        && let Some(Condition::After { pending: old, .. }) = &row.hold_condition
+    {
+        *pending = *old;
+    }
+    if asked.is_none() && held == wanted {
         return Ok(());
     }
-    if stage == DONE {
+    if row.board_stage == DONE {
         return Err(conflict("item_finished", "끝난 일감에는 적지 않습니다."));
     }
-    fresh("item", expected, revision)?;
-    if let Some(hold) = wanted.as_ref()
-        && let Some(condition) = hold.condition.as_ref()
+    fresh("item", expected, row.revision)?;
+    let mut timed = false;
+    if let Some(hold) = wanted.as_mut()
+        && let Some(condition) = hold.condition.as_mut()
     {
         validate(&mut tx, project, uid, condition, &hold.text).await?;
-    }
-    if wanted.is_some() || asked.is_some() {
-        let running: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM stage_runs WHERE item_uid=$1 AND state <> 'settled')",
-        )
-        .bind(uid)
-        .fetch_one(&mut *tx)
-        .await?;
-        if running {
-            return Err(conflict(
-                "item_running",
-                "이미 시작한 실행은 먼저 끝내거나 기존 중단 절차를 따르세요.",
-            ));
+        if let Condition::After { pending, .. } = condition {
+            *pending = Some(true);
+            timed = true;
         }
+    }
+    if asked.is_none() && held.is_some() {
+        let reviews = |r: &&Run| r.open() && r.evidence["hold_review"].is_object();
+        if let Some(run) = opened.case.runs.iter().find(reviews) {
+            opened
+                .case
+                .end(run.id, Outcome::Superseded, "보류가 바뀌었습니다.")?;
+        }
+    }
+    if (wanted.is_some() || asked.is_some()) && opened.case.runs.iter().any(Run::open) {
+        return Err(conflict(
+            "item_running",
+            "이미 시작한 실행은 먼저 끝내거나 기존 중단 절차를 따르세요.",
+        ));
     }
     if let Some(question) = asked {
         ask_person(&mut tx, workspaces, uid, question, actor).await?;
@@ -386,32 +394,21 @@ pub async fn hold(
             "풀릴 조건이 없어 적지 않고 사람에게 물었습니다.",
         ));
     }
-    let change = json!({"from": held, "to": wanted});
-    let condition = wanted
-        .as_ref()
-        .and_then(|hold| hold.condition.as_ref())
-        .map(Json);
-    let (reason, text) = wanted
-        .as_ref()
-        .map(|hold| (&hold.reason, &hold.text))
-        .unzip();
-    sqlx::query(
-        "UPDATE project_items SET hold_reason = $2, hold_text = $3, hold_condition=$4,
-           stage_entered_at = CASE WHEN (hold_reason,hold_condition) IS DISTINCT FROM ($2,$4)
-               THEN NOW() ELSE stage_entered_at END,
-           revision = revision + 1 WHERE uid = $1",
-    )
-    .bind(uid)
-    .bind(reason)
-    .bind(text)
-    .bind(condition)
-    .execute(&mut *tx)
-    .await?;
-    let at = Place {
-        project,
-        item: Some(uid),
-        run: None,
-    };
-    record(&mut tx, at, "item_waiting", actor, change).await?;
+    let change = json!({"from":held,"to":wanted});
+    write_hold(&mut tx, &opened.item, change, actor).await?;
+    let row = &mut opened.item;
+    row.hold_condition = wanted.and_then(|h| h.condition);
+    row.revision += 1;
+    if timed {
+        if !opened.project.live() || opened.blocked || row.over() || row.status == ItemStatus::Draft
+        {
+            return Err(conflict(
+                "stage_not_ready",
+                "준비된 일감에서 시각을 제안하세요.",
+            ));
+        }
+        reconsider(&mut tx, row, &mut opened.case, false, true).await?;
+    }
+    opened.save(&mut tx, actor).await?;
     Ok(tx.commit().await?)
 }
