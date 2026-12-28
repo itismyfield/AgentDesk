@@ -133,7 +133,9 @@ pub(in crate::services::discord) fn cmd_terminal() -> poise::Command<Data, Error
 
 #[poise::command(slash_command)]
 async fn terminal(ctx: Context<'_>, engine: usize) -> Result<(), Error> {
-    let kind = hosted_kinds().nth(engine).ok_or("unknown engine")?;
+    let kind = hosted_kinds()
+        .nth(engine)
+        .ok_or("선택한 터미널을 찾지 못했어요.")?;
     let engine = kind.label();
     authorize_command!(ctx, "/terminal");
     ctx.defer().await?;

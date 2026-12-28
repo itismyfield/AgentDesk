@@ -1820,7 +1820,10 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             .await;
         rig.sweep().await;
         let controls = rig.controls();
-        let none = controls.iter().find(|c| c["label"] == "모두 제외").unwrap();
+        let none = controls
+            .iter()
+            .find(|c| c["label"] == "하나도 고르지 않기")
+            .unwrap();
         let pressed = click(
             &rig.read(id).await,
             OWNER,
@@ -1839,7 +1842,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         rig.sweep().await;
         assert_eq!(rig.drain().await[0].0, "200 OK");
         assert!(
-            followup::result(&rig.pool, (id, CAPABILITY), "모두 제외했습니다.")
+            followup::result(&rig.pool, (id, CAPABILITY), "하나도 고르지 않았습니다.")
                 .await
                 .unwrap()
         );
@@ -2296,7 +2299,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         assert!(text.contains("\n**25. 후보 25**\n"), "{text}");
         let controls = rig.controls();
         let labels: Vec<_> = controls[1..].iter().map(|part| &part["label"]).collect();
-        assert_eq!(labels, ["이대로 결정", "추천대로", "모두 제외"]);
+        assert_eq!(labels, ["이대로 결정", "추천대로", "하나도 고르지 않기"]);
         assert_eq!(controls[0]["max_values"], 25);
         assert_eq!(controls[0]["options"].as_array().unwrap().len(), 25);
         let parts = rig.mock.lock().unwrap().starter["components"][0]["components"].clone();
@@ -2370,7 +2373,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         let mut open = rig.read(id).await;
         for (answer, picks, names) in [
             ("추천대로", json!([1, 3]), "1. 가, 3. 다"),
-            ("모두 제외", json!([]), "모두 제외"),
+            ("하나도 고르지 않기", json!([]), "하나도 고르지 않음"),
             ("1,3,5", json!([1, 3, 5]), "1. 가, 3. 다, 5. 마"),
             ("5번, 나, 5", json!([2, 5]), "2. 나, 5. 마"),
         ] {
@@ -2403,7 +2406,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             }
             rig.sweep().await;
         }
-        for opinion in ["1,9", "1,", "모두 제외"] {
+        for opinion in ["1,9", "1,", "하나도 고르지 않기"] {
             assert_eq!(discussion::classify(&open, opinion), None, "{opinion}");
         }
         open.multiple = false;

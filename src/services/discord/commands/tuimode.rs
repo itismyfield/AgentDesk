@@ -155,7 +155,7 @@ pub(in crate::services::discord) mod native {
             Box::pin(async move {
                 let selected = || select(&shared, &shared.provider, channel);
                 let id = channel.get();
-                let pool = (shared.pg_pool.as_ref()).ok_or("database unavailable")?;
+                let pool = (shared.pg_pool.as_ref()).ok_or("데이터베이스에 연결할 수 없어요")?;
                 let before = official_range::conversation(selected().await, id).await;
                 let open = shared.router_ports.open_conversation;
                 if let Err(error) = open(

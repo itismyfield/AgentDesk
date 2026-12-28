@@ -27,11 +27,13 @@ pub(super) fn production_manual_outbound_client(
         http,
         untrusted_text: false,
         preview_parent: None,
+        handoff_summary: None,
     }
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct ManualOutboundOptions {
+    pub handoff_summary: Option<String>,
     pub command_audit_actor: Option<crate::services::discord::command_audit::CommandActor>,
     pub output_origin:
         Option<crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
@@ -447,6 +449,7 @@ pub async fn send_manual_message<'a>(
     };
     let outbound_client = SerenityManualOutboundClient {
         preview_parent,
+        handoff_summary: options.handoff_summary.clone(),
         ..production_manual_outbound_client(http)
     };
     send_authorized_manual_message(

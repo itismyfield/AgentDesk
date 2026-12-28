@@ -169,7 +169,7 @@ function DecisionBody({ decision, agent, isKo, tr }: { decision: Decision; agent
       <section className="grid min-w-0 gap-3">
         <h3 className={HEADING}>{decision.selectable ? tr("무엇으로 할까요?", "Which one?") : tr("선택지", "Options")}</h3>
         <Options decision={decision} picked={picked} onPick={pick} busy={busy} tr={tr} />
-        {decision.selection?.ordinals.length === 0 ? <Cap>{tr("모두 제외했어요", "None was chosen")}</Cap> : null}
+        {decision.selection?.ordinals.length === 0 ? <Cap>{tr("하나도 고르지 않았어요", "None was chosen")}</Cap> : null}
         {decision.selectable ? (
           <Button
             size="lg"
@@ -184,7 +184,7 @@ function DecisionBody({ decision, agent, isKo, tr }: { decision: Decision; agent
         {decision.selectable && decision.multiple ? (
           <div className="flex flex-wrap gap-2">
             {recommended.length ? <Button variant="secondary" size="lg" disabled={busy} onClick={() => answer({ ordinals: recommended })}>{tr("추천대로", "As recommended")}</Button> : null}
-            <Button variant="secondary" size="lg" disabled={busy} onClick={() => answer({ ordinals: [] })}>{tr("모두 제외", "None of them")}</Button>
+            <Button variant="secondary" size="lg" disabled={busy} onClick={() => answer({ ordinals: [] })}>{tr("하나도 고르지 않기", "Choose none")}</Button>
           </div>
         ) : null}
         {problem ? <p role="alert" className="m-0 text-[13px] leading-5 text-[var(--err-fg)]">{problem}</p> : null}

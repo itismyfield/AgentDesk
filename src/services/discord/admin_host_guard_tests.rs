@@ -199,10 +199,7 @@ async fn reports_name_a_kept_host_without_probing_tmux_pg() {
         let status = build_status_report(&shared, &provider, channel).await;
         let health = build_health_report(&shared, &provider, channel).await;
         assert!(status.contains("- pane: `확인 불가`"), "{case:?}: {status}");
-        assert!(
-            health.contains("- pane: `unsupported-host`"),
-            "{case:?}: {health}"
-        );
+        assert!(!health.contains("- pane:"), "{case:?}: {health}");
     }
     db.drop().await;
 }

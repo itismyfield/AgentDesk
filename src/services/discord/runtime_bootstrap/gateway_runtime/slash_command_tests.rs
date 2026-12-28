@@ -1849,7 +1849,7 @@ fn command_bot_allowall_runs_on_the_node_that_takes_the_text_pg() {
                 let rig = command_rig(node, false).await;
                 let response = rig.invoke_inner(&data, "allowall", status, false).await;
                 assert_eq!(response["replies"][0]["type"], expected, "{owner:?} {node}");
-                let shown = response["messages"].to_string().contains("Public access");
+                let shown = response["messages"].to_string().contains("공개 접근이");
                 assert_eq!(shown, expected == 5, "{owner:?} {node}");
             }
         }

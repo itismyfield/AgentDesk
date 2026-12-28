@@ -36,7 +36,7 @@ function DecisionRow({ decision, agent, selected, onOpen, isKo, tr }: {
   const settled = decision.lifecycle !== "open";
   const at = decision.selection?.selected_at ?? decision.closed_at ?? decision.created_at;
   const detail = [
-    settled ? decision.selection?.label ?? (decision.selection ? tr("모두 제외", "None chosen") : status.label) : null,
+    settled ? (decision.selection?.ordinals.length === 0 ? tr("하나도 고르지 않음", "None chosen") : decision.selection?.label ?? status.label) : null,
     agent ? agentName(agent, isKo) : decision.agent_id,
     formatRelativeTime(Date.parse(at), isKo),
   ].filter(Boolean).join(" · ");

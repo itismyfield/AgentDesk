@@ -511,9 +511,8 @@ async fn a_restarted_runtime_counts_its_stored_turn_until_it_settles() {
                 let health = build_health_report(&shared, &provider, running).await;
                 let status = build_status_report(&shared, &provider, running).await;
                 std::fs::rename(&hidden, &file).unwrap();
-                for report in [health, status] {
-                    assert!(report.contains("- state: `unknown`"), "{report}");
-                }
+                assert!(status.contains("- state: `unknown`"), "{status}");
+                assert!(health.contains("작업 중인 채널 확인 불가"), "{health}");
                 let complete =
                     provider_entry(&json, provider.as_str())["runtime_state_complete"].as_bool();
                 assert_eq!((complete, guarded), (Some(false), true));

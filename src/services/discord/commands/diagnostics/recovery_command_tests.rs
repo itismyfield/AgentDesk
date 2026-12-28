@@ -105,15 +105,28 @@ async fn status_never_probes_tmux_by_name_without_a_stored_execution_pg() {
         token: "status-test".into(),
         provider,
     };
-    let status = deferred_report(&api, &data, channel, false, false).await;
+    let status = deferred_report(&api, &data, channel, "status").await;
+    for field in ["채널 상태", "쉬는 중", "실행 컴퓨터", "자세히"] {
+        assert!(status.contains(field), "{status}");
+    }
+    for hidden in [
+        "namespace",
+        "session_id",
+        "Channel Status",
+        "pane:",
+        "session_key",
+    ] {
+        assert!(!status.contains(hidden), "{status}");
+    }
+    let details = build_status_report(&data.shared, &data.provider, channel).await;
     assert!(
-        status.contains("- 실행 노드: `실행 중인 세션 없음`"),
-        "{status}"
+        details.contains("- 실행 노드: `실행 중인 세션 없음`"),
+        "{details}"
     );
-    assert!(!status.contains("unsupported-host"), "{status}");
-    assert!(status.contains("- cwd: `없음`"), "{status}");
+    assert!(!details.contains("unsupported-host"), "{details}");
+    assert!(details.contains("- cwd: `없음`"), "{details}");
     let health = build_health_report(&data.shared, &data.provider, channel).await;
-    assert!(health.contains("- pane: `unsupported-host`"), "{health}");
+    assert!(!health.contains("- pane:"), "{health}");
     db.drop().await;
 }
 
@@ -122,8 +135,7 @@ async fn deferred_report(
     api: &crate::services::discord::admin_host_guard::tests::Recorder,
     data: &crate::services::discord::Data,
     channel: ChannelId,
-    via_skill: bool,
-    health: bool,
+    name: &str,
 ) -> String {
     use crate::domain::ids::UserId;
     use crate::services::discord::commands::cancel_backstop_tests::invoke_real_slash_action_with_options;
@@ -134,19 +146,9 @@ async fn deferred_report(
         discord_mock::start(discord_mock::DiscordMockState::new()).await;
     let ctx =
         discord_mock::serenity_context(format!("http://127.0.0.1:{}", api.port), gateway_url).await;
-    let report = if health { "health" } else { "status" };
-    let (command, name, options) = if via_skill {
-        (
-            super::super::skill::cmd_skill(),
-            "skill",
-            json!([{"name":"skill","type":3,"value":report}]),
-        )
-    } else {
-        (
-            if health { cmd_health() } else { cmd_status() },
-            report,
-            json!([]),
-        )
+    let command = match name {
+        "node" => super::super::cmd_node(),
+        _ => cmd_status(),
     };
     assert!(
         invoke_real_slash_action_with_options(
@@ -156,11 +158,10 @@ async fn deferred_report(
             UserId::new(1),
             command,
             name,
-            options,
+            json!([]),
         )
         .await
     );
-    gateway.abort();
     let calls = api.take();
     let mut responses = calls
         .iter()
@@ -172,17 +173,118 @@ async fn deferred_report(
         5,
         "{calls:?}"
     );
-    if !health && !via_skill {
+    if name == "status" {
         let ack: Value = serde_json::from_str(body).unwrap();
         assert_eq!(ack["data"]["flags"].as_u64().unwrap_or_default() & 64, 0);
     }
-    let followup = responses.next().expect("status followup");
+    let followup = responses.next_back().expect("report response");
     assert!(followup.contains("/webhooks/"), "{calls:?}");
     let body = followup.splitn(3, ' ').nth(2).unwrap();
-    serde_json::from_str::<Value>(body).unwrap()["content"]
+    if name == "status" {
+        let card: Value = serde_json::from_str(body).unwrap();
+        let button = &card["components"][0]["components"][1]["components"][0];
+        for (user, id) in [(2, 900001), (1, 900002), (1, 900001)] {
+            let mut message = discord_mock::user_message(id, "");
+            message.channel_id = id_bridge::sdk_channel(channel);
+            let mut actor = message.author.clone();
+            actor.id = poise::serenity_prelude::UserId::new(user);
+            let click = serde_json::from_value(json!({
+                "id":"940487400000042","application_id":"940487400000003",
+                "data":{"custom_id":button["custom_id"],"component_type":2},
+                "guild_id":message.guild_id, "channel_id":channel.to_string(),
+                "token":"test-token","version":1,"message":message,"locale":"ko",
+                "entitlements":[],"attachment_size_limit":10485760,"user":actor
+            }))
+            .unwrap();
+            crate::services::discord::router::handle_command_panel(&ctx, &click, data, "status")
+                .await
+                .unwrap();
+            let calls = api.take();
+            let payload = calls
+                .iter()
+                .find_map(|c| c.split_once("/callback "))
+                .unwrap()
+                .1;
+            let answer: Value = serde_json::from_str(payload).unwrap();
+            let private = &answer["data"];
+            assert_ne!(private["flags"].as_u64().unwrap() & 64, 0);
+            let text = private["content"].as_str().unwrap();
+            if user != 1 || id != 900001 {
+                assert!(!text.contains("namespace") && !text.contains("session_id"));
+            } else {
+                for field in [
+                    "provider:",
+                    "실행 노드:",
+                    "namespace:",
+                    "state:",
+                    "cwd:",
+                    "session_id:",
+                    "transcript:",
+                    "raw_provider_session_id:",
+                    "session_key:",
+                    "pane:",
+                    "owner:",
+                    "interventions",
+                    "uploads",
+                    "items",
+                    "cleared",
+                ] {
+                    assert!(text.contains(field), "{field}: {text}");
+                }
+            }
+        }
+    }
+    gateway.abort();
+    body.to_owned()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn thread_node_reports_execution_and_keeps_the_same_text_when_cards_fail() {
+    use crate::services::discord::{
+        Data, admin_host_guard::tests::Recorder, make_shared_data_for_tests,
+    };
+    let data = Data {
+        shared: make_shared_data_for_tests(),
+        token: "test".into(),
+        provider: ProviderKind::Codex,
+    };
+    data.shared.settings.write().await.owner_user_id = Some(1);
+    let thread = ChannelId::new(1479671303940000998);
+    crate::services::channel_roles::config_projection::remember_thread_parent(
+        thread,
+        ChannelId::new(1479671303940000997),
+    );
+    let card = deferred_report(&Recorder::start().await, &data, thread, "node").await;
+    let refused = Recorder::start_with_status(std::sync::Arc::new(|method, _| {
+        (method.as_str() == "PATCH").then(|| {
+            (
+                axum::http::StatusCode::BAD_REQUEST,
+                serde_json::json!({"code":50035,"message":"Invalid Form Body"}),
+            )
+        })
+    }))
+    .await;
+    let plain = deferred_report(&refused, &data, thread, "node").await;
+    let card: serde_json::Value = serde_json::from_str(&card).unwrap();
+    let plain: serde_json::Value = serde_json::from_str(&plain).unwrap();
+    let front = card["components"][0]["components"][0]["content"]
         .as_str()
-        .expect("status text")
-        .to_owned()
+        .unwrap();
+    for text in [front, plain["content"].as_str().unwrap()] {
+        assert!(
+            text.contains("실행 컴퓨터")
+                && text.contains("확인 불가")
+                && text.contains("부모 채널"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("fallback")
+                && !text.contains("labels:")
+                && !text.contains("147967130394")
+        );
+    }
+    assert!(!card.to_string().contains("node-picker"));
 }
 
 #[cfg(unix)]
@@ -247,8 +349,10 @@ async fn reports_after_a_restart_show_the_stored_session_of_the_thread_pg() {
         );
         assert!(status.contains("- 실행 노드: `node-b`"), "{status}");
         assert!(status.contains("- cwd: `/stored/thread`"), "{status}");
-        for report in [status, health] {
-            let key = crate::services::discord::formatting::truncate_str(&keys[1], 96);
+        assert!(!health.contains("session_key") && !health.contains("/stored/"));
+        {
+            let report = status;
+            let key = &keys[1];
             assert!(
                 report.contains(&format!("- session_key: `{key}`")),
                 "{report}"

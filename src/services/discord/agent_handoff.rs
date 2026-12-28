@@ -5,6 +5,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 
 use super::health::{self, HealthRegistry};
 use super::router::{HeadlessTurnStartError, HeadlessTurnStartOutcome};
+use super::{http::channel_message_value, id_bridge};
 use crate::db::agents::AgentChannelBindings;
 use crate::domain::agent_handoff::{AgentHandoffChannelKind, HandoffMessageKind, InterruptPolicy};
 use crate::domain::bot_role::UtilityBotRole;
@@ -16,6 +17,7 @@ use crate::services::discord::outbound::send_gate::{
     ManualOutboundOptions, ManualSend, send_manual_message,
 };
 use crate::services::message_outbox::source_registry::SendCallerClass;
+use poise::serenity_prelude as discord;
 
 mod thread_worker;
 
@@ -519,6 +521,20 @@ pub async fn send_agent_handoff(
         (None, delivery_id),
         ManualOutboundOptions {
             command_audit_actor: Some(audit_actor),
+            handoff_summary: (content.encode_utf16().count() > 400).then(|| {
+                let short = |s: &str, n| {
+                    super::formatting::truncate_chars(
+                        &s.split_whitespace().collect::<Vec<_>>().join(" "),
+                        n,
+                    )
+                };
+                format!(
+                    "## 에이전트 요청\n**{} → {}**\n{}\n-# 아래를 눌러 전문 보기",
+                    short(from_agent_id, 40),
+                    short(to_agent_id, 40),
+                    short(message, 150)
+                )
+            }),
             ..Default::default()
         },
         SendCallerClass::LoopbackInternal,
@@ -539,6 +555,40 @@ pub async fn send_agent_handoff(
         prefixed: prefix,
     })
 }
+
+pub(super) async fn original_message(
+    http: Option<&discord::Http>,
+    message: &discord::Message,
+    command: Option<u64>,
+) -> discord::Result<Option<Box<discord::Message>>> {
+    if !message.content.is_empty()
+        || !message.author.bot
+        || message.webhook_id.is_some()
+        || message.interaction_metadata.is_some()
+        || command != Some(message.author.id.get())
+    {
+        return Ok(None);
+    }
+    let Some(http) = http else { return Ok(None) };
+    let raw = channel_message_value(
+        http,
+        id_bridge::channel_id(message.channel_id),
+        id_bridge::message_id(message.id),
+    )
+    .await?;
+    let body = &raw["components"][1];
+    if body["type"] != 17 || body["spoiler"] != true || body["id"] != HANDOFF_BODY {
+        return Ok(None);
+    }
+    let original = body["components"][0]["content"]
+        .as_str()
+        .ok_or(discord::Error::Other("요청 본문을 읽지 못했어요."))?;
+    let mut restored = Box::new(message.clone());
+    restored.content = original.to_owned();
+    Ok(Some(restored))
+}
+
+pub(super) const HANDOFF_BODY: u32 = 0x41444b;
 
 fn channel_for_kind(
     bindings: &AgentChannelBindings,

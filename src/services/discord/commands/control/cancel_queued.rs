@@ -13,8 +13,19 @@ use poise::serenity_prelude::{CreateAutocompleteResponse, UserId};
 pub(in crate::services::discord::commands) fn parse_queued_message_id(
     raw: &str,
 ) -> Option<MessageId> {
-    raw.trim()
-        .parse::<u64>()
+    let raw = raw.trim();
+    let id = if let Some(path) = raw.strip_prefix("https://discord.com/channels/") {
+        let [guild, channel, message]: [&str; 3] =
+            path.split('/').collect::<Vec<_>>().try_into().ok()?;
+        if guild != "@me" {
+            guild.parse::<std::num::NonZeroU64>().ok()?;
+        }
+        channel.parse::<std::num::NonZeroU64>().ok()?;
+        message
+    } else {
+        raw
+    };
+    id.parse::<u64>()
         .ok()
         .filter(|id| *id != 0)
         .map(MessageId::new)
@@ -26,7 +37,7 @@ pub(in crate::services::discord::commands) fn parse_queued_message_id(
 #[poise::command(slash_command, rename = "cancel-queued")]
 pub(in crate::services::discord) async fn cmd_cancel_queued(
     ctx: Context<'_>,
-    #[description = "Waiting input ID; omit to clear all waiting inputs"]
+    #[description = "대기 중인 글 또는 원문 링크 · 생략하면 모두 취소"]
     #[autocomplete = "autocomplete_cancel_queued"]
     message_id: Option<String>,
 ) -> Result<(), Error> {
@@ -55,7 +66,7 @@ pub(in crate::services::discord) async fn cmd_cancel_queued(
         .await;
     };
     let Some(message_id) = parse_queued_message_id(&raw) else {
-        text_reply::say(ctx, "유효한 큐 메시지 ID를 입력해 주세요.").await?;
+        text_reply::say(ctx, "목록에서 글을 고르거나 원문 링크를 붙여 넣어 주세요.").await?;
         return Ok(());
     };
     let result = mailbox_cancel_queued_primary_message(
@@ -68,28 +79,13 @@ pub(in crate::services::discord) async fn cmd_cancel_queued(
     if let Some(error) = result.persistence_error {
         text_reply::say(
             ctx,
-            format!(
-                "큐 메시지 `{}`의 취소 저장 완료를 확인하지 못했어요. {}",
-                message_id.get(),
-                error
-            ),
+            format!("취소 결과를 저장했는지 확인하지 못했어요. {error}"),
         )
         .await?;
     } else if result.removed.is_some() {
-        text_reply::say(
-            ctx,
-            format!("큐 메시지 `{}`를 취소했어요.", message_id.get()),
-        )
-        .await?;
+        text_reply::say(ctx, "대기 중인 글을 취소했어요.").await?;
     } else {
-        text_reply::say(
-            ctx,
-            format!(
-                "큐 메시지 `{}`는 이미 처리됐거나 현재 채널의 대기열에 없어요.",
-                message_id.get()
-            ),
-        )
-        .await?;
+        text_reply::say(ctx, "이미 처리했거나 현재 채널의 대기열에 없는 글이에요.").await?;
     }
     Ok(())
 }
@@ -137,13 +133,13 @@ fn label(
     retained: bool,
 ) -> String {
     let author = if author <= 1 {
-        "합성 입력".into()
+        "자동 요청".into()
     } else {
         ctx.serenity_context()
             .cache
             .user(UserId::new(author))
             .map(|user| user.display_name().to_owned())
-            .unwrap_or_else(|| format!("user:{author}"))
+            .unwrap_or_else(|| "작성자 확인 불가".into())
     };
     let at = at
         .and_then(|at| i64::try_from(at).ok())
@@ -199,5 +195,5 @@ fn excerpt(item: &CancelledInput) -> String {
         .map(|c| if c.is_control() { ' ' } else { c })
         .take(100)
         .collect();
-    format!("• user:{} · {} · {}", item.author, item.id, text)
+    format!("• {text}")
 }
