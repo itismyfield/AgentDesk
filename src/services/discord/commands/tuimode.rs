@@ -21,6 +21,10 @@ const NOT_READY: &str = "agy의 화면 모드는 아직 준비 중이에요. 지
 #[cfg(unix)]
 const STARTS_NEW: &str = "이 채널의 agy 대화는 예전 폴더에 있어서 화면 모드에서는 이어지지 않아요. 켜면 새 대화로 시작하고, 새 대화는 개인 agy 목록에도 보여요. 그래도 켜려면 `/tuimode on-new`를 골라 주세요. 지금 대화를 계속하려면 그대로 두면 돼요.";
 
+#[cfg(not(unix))]
+const OFFICIAL_ONLY: &str =
+    "Windows에서는 화면 모드를 실행할 수 없어서 공식 통신 방식으로만 답해요.";
+
 #[doc = "채널이 화면(on)으로 답할지 공식 통신 방식(off)으로 답할지 정합니다"]
 #[poise::command(slash_command, rename = "tuimode")]
 pub(in crate::services::discord) async fn cmd_tuimode(
@@ -55,7 +59,7 @@ pub(in crate::services::discord) async fn cmd_tuimode(
     #[cfg(not(unix))]
     {
         let _ = mode;
-        say("이 기기에서는 화면 모드만 쓸 수 있어요.".into()).await
+        say(OFFICIAL_ONLY.into()).await
     }
 }
 
@@ -156,4 +160,11 @@ pub(in crate::services::discord) mod native {
         let by = (id, "/tuimode", at.2.name.as_str());
         run_switch(data, at.1, switch, by, STOPS_ANSWER, say).await
     }
+}
+
+#[cfg(all(test, not(unix)))]
+#[test]
+fn the_refusal_names_the_mode_that_runs_here() {
+    assert!(!OFFICIAL_ONLY.contains("화면 모드만"));
+    assert!(OFFICIAL_ONLY.contains("공식 통신 방식"));
 }

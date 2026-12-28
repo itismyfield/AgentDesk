@@ -475,6 +475,14 @@ fn late_owner_host_confirms_turns_by_the_boot_selection_not_the_live_config() {
             "tui_o":{"writer":{"channels":[channel]},"turn":{"all_owned":all_owned}}})).unwrap()
     };
     for (channel, boot_on) in [(63_761_801, false), (63_761_802, true)] {
+        use crate::services::session_host::thread_host::{Mode, begin_move, end_switch};
+        begin_move(
+            channel,
+            crate::domain::host_observation::HostKind::HerdrCore,
+            None,
+            Some(Mode::Tui),
+        );
+        end_switch(channel, true);
         let _boot = cutover::test_override::force_boot(
             BootChannels::validate(&config(channel, boot_on)).unwrap(),
         );

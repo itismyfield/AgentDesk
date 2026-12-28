@@ -1,3 +1,4 @@
+use crate::config::session_hosts::core_endpoint;
 use crate::domain::ids::ChannelId;
 
 use super::terminal_choice::{Mode, choices, saved_mode, switch_mode};
@@ -5,11 +6,19 @@ use crate::domain::provider::ProviderKind;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 
 pub fn mode(provider: &ProviderKind, channel: u64) -> Result<Mode, String> {
+    let relation = relation(channel);
+    let hosted = || {
+        let parent = match relation {
+            Relation::Child { parent } => core_endpoint(parent),
+            Relation::NotChild | Relation::Unresolved => None,
+        };
+        core_endpoint(channel).or(parent).is_some()
+    };
     let unset = match provider {
         ProviderKind::Antigravity => Mode::Stream,
+        _ if cfg!(windows) && !hosted() => Mode::Stream,
         _ => Mode::default(),
     };
-    let relation = relation(channel);
     let choices = choices();
     if let Some(error) = &choices.unread {
         return Err(error.clone());

@@ -137,3 +137,12 @@ fn drain_commit_preserves_complete_recent_rows() {
     assert!(log.drain_unflushed().0.is_empty());
     assert_eq!(serde_json::to_value(log.recent(4)).unwrap(), before);
 }
+
+#[test]
+fn event_log_follows_the_runtime_root() {
+    let root = crate::config::TestRuntimeRootGuard::with_env_lock();
+    assert_eq!(
+        super::flush_target_path(),
+        root.path().join("logs").join("observability-events.jsonl")
+    );
+}
