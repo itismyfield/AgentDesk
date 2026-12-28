@@ -1,13 +1,13 @@
 use crate::domain::ids::ChannelId;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::make_shared_data_for_tests_with_storage as make;
+use crate::services::discord::turn_presence::activity::unbound::live::{
+    fixture_tests::Rig, marker_path,
+};
 use crate::services::discord::turn_presence::activity::{Activity, observed, reading_now};
 use crate::services::discord::{SharedData, adk_session};
 use crate::services::provider::ProviderKind;
 use crate::services::tui_o::turn_mode::TestConfirmation;
-use adk_discord::services::discord::turn_presence::activity::unbound::live::{
-    fixture_tests::Rig, marker_path,
-};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;

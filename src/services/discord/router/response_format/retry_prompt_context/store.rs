@@ -1,7 +1,7 @@
 use crate::services::discord::internal_api;
 use std::time::Instant;
 
-pub(in crate::services::discord) async fn read_before<T, E>(
+pub async fn read_before<T, E>(
     deadline: Option<Instant>,
     query: impl Future<Output = Result<T, E>>,
 ) -> Option<T> {
@@ -17,7 +17,7 @@ pub(in crate::services::discord) async fn read_before<T, E>(
     }
 }
 
-pub(in crate::services::discord) async fn peek(
+pub async fn peek(
     pool: Option<&sqlx::PgPool>,
     key: &str,
     deadline: Option<Instant>,

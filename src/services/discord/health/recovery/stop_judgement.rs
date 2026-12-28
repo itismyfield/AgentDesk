@@ -6,13 +6,35 @@ use crate::domain::ids::ChannelId;
 use super::{HardStopRuntimeResult, HealthRegistry, RuntimeTurnStopResult, shared_for_provider};
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::MailboxLookup::{Create, Peek};
+use crate::services::discord::SharedData;
 use crate::services::discord::turn_stop::{ChannelJudgement, ChannelStop, keeps_turn};
-use crate::services::discord::{self as discord, SharedData};
 use crate::services::runtime_ports::TurnStopJudgement;
 use crate::services::turn_orchestrator::{FinishTurnResult, TokenFinish, fenced_execution};
 
 #[cfg(test)]
 pub(super) mod judged_finish_tests;
+#[cfg(any(test, feature = "test-support"))]
+mod judge_probe {
+    use super::ChannelId;
+    use std::cell::RefCell;
+    use std::future::Future;
+    use std::pin::Pin;
+    pub(super) type Hook = Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
+
+    thread_local! {
+        pub(super) static HOOKS: RefCell<Vec<(ChannelId, Hook)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(super) async fn after_judge(channel: ChannelId) {
+        let hook = HOOKS.with_borrow_mut(|hooks| {
+            let at = hooks.iter().position(|(held, _)| *held == channel)?;
+            Some(hooks.remove(at).1)
+        });
+        if let Some(hook) = hook {
+            hook().await;
+        }
+    }
+}
 mod turn_stop_port;
 
 pub struct ProviderChannelStop(Option<JudgedChannel>);
@@ -53,7 +75,7 @@ impl TurnStopJudgement for ProviderChannelStop {
     }
 }
 
-pub(crate) async fn judge_provider_channel_stop(
+pub async fn judge_provider_channel_stop(
     registry: &HealthRegistry,
     provider_name: &str,
     channel: ChannelId,
@@ -74,7 +96,7 @@ pub(crate) async fn judge_provider_channel_stop(
     ProviderChannelStop(judged.await)
 }
 
-pub(crate) async fn stop_judged_provider_channel(
+pub async fn stop_judged_provider_channel(
     judged: ProviderChannelStop,
     reason: &str,
     cleanup_policy: crate::domain::tmux_cleanup::TmuxCleanupPolicy,
@@ -96,7 +118,7 @@ pub(crate) async fn stop_judged_provider_channel(
     Some(stop.await)
 }
 
-pub(crate) async fn stop_channel_runtime(
+pub async fn stop_channel_runtime(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -138,7 +160,7 @@ pub(super) async fn preserved(
     channel: ChannelId,
     kept: impl FnOnce(usize) -> RuntimeTurnStopResult,
 ) -> RuntimeTurnStopResult {
-    let snapshot = discord::mailbox_snapshot(shared, channel).await;
+    let snapshot = crate::services::discord::mailbox_snapshot(shared, channel).await;
     kept(snapshot.queue_depth())
 }
 
@@ -149,7 +171,7 @@ pub(super) async fn finish_judged_turn(
     (stop, judged_termination): (Option<&ChannelStop>, bool),
 ) -> Result<FinishTurnResult, RuntimeTurnStopResult> {
     let key = stop.map(ChannelStop::token);
-    let finish = discord::mailbox_finish::mailbox_finish_stopped_turn;
+    let finish = crate::services::discord::mailbox_finish::mailbox_finish_stopped_turn;
     let finish = finish(shared, provider, channel, key, Create);
     match finish.await {
         TokenFinish::Finished(finish) | TokenFinish::NoActiveTurn(finish) => Ok(finish),
@@ -158,7 +180,9 @@ pub(super) async fn finish_judged_turn(
                 |depth| RuntimeTurnStopResult::token_superseded(depth, judged_termination);
             Err(preserved(shared, channel, superseded).await)
         }
-        TokenFinish::Unavailable if key.is_none() => Ok(discord::unavailable_finish_turn_result()),
+        TokenFinish::Unavailable if key.is_none() => {
+            Ok(crate::services::discord::unavailable_finish_turn_result())
+        }
         TokenFinish::Unavailable | TokenFinish::NoMailbox => {
             Err(preserved(shared, channel, RuntimeTurnStopResult::finish_unobserved).await)
         }
@@ -171,16 +195,20 @@ pub(super) async fn finish_found_turn(
     channel: ChannelId,
     judged: &ChannelJudgement,
 ) -> Result<FinishTurnResult, HardStopRuntimeResult> {
-    #[cfg(test)]
-    judged_finish_tests::after_judge(channel).await;
+    #[cfg(any(test, feature = "test-support"))]
+    judge_probe::after_judge(channel).await;
     let Ok(stop) = judged else {
         return Err(HardStopRuntimeResult::finish_unobserved());
     };
     let key = stop.as_ref().map(ChannelStop::token);
-    match discord::mailbox_finish_judged_turn(shared, provider, channel, key, Peek).await {
+    match crate::services::discord::mailbox_finish_judged_turn(shared, provider, channel, key, Peek)
+        .await
+    {
         TokenFinish::Finished(finish) | TokenFinish::NoActiveTurn(finish) => Ok(finish),
-        TokenFinish::NoMailbox => Ok(discord::unavailable_finish_turn_result()),
-        TokenFinish::Unavailable if key.is_none() => Ok(discord::unavailable_finish_turn_result()),
+        TokenFinish::NoMailbox => Ok(crate::services::discord::unavailable_finish_turn_result()),
+        TokenFinish::Unavailable if key.is_none() => {
+            Ok(crate::services::discord::unavailable_finish_turn_result())
+        }
         TokenFinish::TokenMismatch { has_pending } => {
             Err(HardStopRuntimeResult::token_superseded(has_pending))
         }

@@ -7,11 +7,11 @@ use poise::serenity_prelude::{
 
 use super::rest::build_serenity_http;
 use super::transport::{SerenityOutboundClient, channel_unavailable};
-use crate::domain::channel::{ChannelInfo, ChannelMessage, MarkedMessage};
+use crate::domain::channel::{ChannelMessage, MarkedMessage};
 use crate::domain::ids::{ChannelId, MessageId, UserId};
 use crate::domain::outbound::OutboundDelivery;
 use crate::services::discord::id_bridge::{
-    channel_id, checked_read, message_id, sdk_channel, sdk_message, sdk_user, user_id,
+    channel_id, message_id, sdk_channel, sdk_message, sdk_user, user_id,
 };
 use crate::services::discord::outbound::bot_http::RuntimeHttpCache;
 use crate::services::discord::shared_state::PortFuture;
@@ -51,13 +51,13 @@ pub async fn discard_post(http: Arc<Http>, channel: ChannelId, message_id: Messa
 
 pub fn channel(
     cache: &RuntimeHttpCache,
-    channel: ChannelId,
-) -> PortFuture<'_, Result<Option<ChannelInfo>, String>> {
-    Box::pin(async move {
-        let http = bot(cache)?;
-        let read = admitted(sdk_channel(channel).to_channel(&http)).await;
-        checked_read(channel, read.as_ref().map_err(ToString::to_string))
-    })
+    gateway_only: bool,
+) -> Option<crate::services::discord::shared_state::TurnIo> {
+    if gateway_only {
+        cache.cached_serenity_ctx.get().map(Into::into)
+    } else {
+        cache.bot().as_ref().map(Into::into)
+    }
 }
 
 pub fn message(
@@ -184,24 +184,6 @@ pub fn close_thread(
     })
 }
 
-pub async fn report_managed_reset(
-    reset: &crate::services::discord::shared_state::ManagedReset,
-    http: &poise::serenity_prelude::Http,
-    channel_id: ChannelId,
-    command: &str,
-) -> bool {
-    let crate::services::discord::shared_state::ManagedReset::Refused(reason) = reset else {
-        return false;
-    };
-    let notice = format!("{command}을(를) 적용하지 않았어요: {reason}");
-    if let Err(error) =
-        crate::services::discord::http::send_channel_message(http, channel_id, &notice).await
-    {
-        tracing::warn!(channel_id = channel_id.get(), %error, "refusal notice failed");
-    }
-    true
-}
-
 impl SharedData {
     pub fn provider_http(&self, ctx: &serenity::Context) -> Arc<serenity::Http> {
         self.serenity_http_or_token_fallback()
@@ -215,7 +197,7 @@ impl SharedData {
 
 #[derive(Clone, Copy)]
 pub struct IdleClear<'a>(
-    pub &'a Arc<poise::serenity_prelude::Http>,
+    pub &'a crate::services::discord::shared_state::TurnIo,
     pub &'a Arc<SharedData>,
 );
 
@@ -244,14 +226,14 @@ impl IdleClear<'_> {
             (owners.clear_ports().ok_or(false)?.idle)(self.1, channels, actor).await
         }
         #[cfg(windows)]
-        (WINDOWS_RELAY.get().ok_or(false)?.idle)(self, channels, actor).await
+        (WINDOWS_RELAY.get().ok_or(false)?.idle)(self.1, channels, actor).await
     }
 }
 
 #[cfg(windows)]
 pub struct WindowsRelay {
     pub ready: for<'a> fn(&'a str) -> PortFuture<'a, bool>,
-    pub idle: for<'a> fn(IdleClear<'a>, &'a [u64], &'a str) -> PortFuture<'a, IdleResult>,
+    pub idle: for<'a> fn(&'a Arc<SharedData>, &'a [u64], &'a str) -> PortFuture<'a, IdleResult>,
 }
 
 #[cfg(windows)]

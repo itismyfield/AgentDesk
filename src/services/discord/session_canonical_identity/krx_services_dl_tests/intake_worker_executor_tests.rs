@@ -52,5 +52,6 @@ pub(crate) async fn execute_intake_turn_core(
         }
         return Ok(crate::services::cluster::intake_turn::IntakeExecution::Executed);
     }
-    crate::services::discord::execute_intake_turn_core(http, shared, token, request, uploads).await
+    crate::services::discord::execute_intake_turn_core(http.into(), shared, token, request, uploads)
+        .await
 }

@@ -69,7 +69,7 @@ async fn owner_front_reentry_rechecks_changed_requirements_pg() {
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let _rest = test_rest::install(http.clone());
     let deps = IntakeDeps {
-        http: &http,
+        io: (&http).into(),
         cache: None,
         ctx_for_chained_dispatch: None,
         shared: &shared,

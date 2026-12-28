@@ -7,7 +7,7 @@ use crate::services::tui_prompt_dedupe::{
     binding_context, binding_events::claude_fold::settled_pane_source,
 };
 
-pub(in super::super) fn record_hosted_clear(channel: u64, execution: &HostedExecution) {
+pub fn record_hosted_clear(channel: u64, execution: &HostedExecution) {
     let owner = &execution.owner;
     if owner.provider != "claude"
         || owner.channel_id != channel.to_string()

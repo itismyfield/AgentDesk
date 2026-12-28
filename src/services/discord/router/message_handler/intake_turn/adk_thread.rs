@@ -65,12 +65,12 @@ pub(super) async fn turn_binding(
 #[cfg(all(test, unix))]
 mod route_claim_tests {
     use super::*;
-    use crate::services::discord::admin_host_guard::tests::Recorder;
+    use crate::services::discord::test_fixtures::recorder::Recorder;
     use crate::test_support::wait::{WAIT_CAP, await_within};
 
     fn child(test: &str) -> bool {
         let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        crate::services::discord::admin_host_guard::tests::api_child(test)
+        crate::services::discord::test_fixtures::recorder::api_child(test, env!("CARGO_CRATE_NAME"))
     }
 
     async fn runtime(
@@ -143,14 +143,14 @@ mod route_claim_tests {
             crate::services::tui_o::channel_policy::install(&boot).unwrap();
             let channel = ChannelId::new(6_342_221);
             let alternate = ChannelId::new(6_342_222);
-            let _hosted = discord::health::HostedReadyChannel::codex(channel.get());
+            let _hosted = discord::test_fixtures::HostedReadyChannel::codex(channel.get());
             let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
             let (shared, api) = runtime(channel, alternate, root.path(), pool).await;
-            let _control = discord::e2e_control::TestControlGuard::set(true, [channel.get()]);
+            let _control = discord::e2e_channels::TestControlGuard::set(true, [channel.get()]);
             let _rest = discord::shared_state::test_rest::install(api.http.clone());
             let deps = IntakeDeps {
-                http: &api.http,
+                io: (&api.http).into(),
                 cache: None,
                 ctx_for_chained_dispatch: None,
                 shared: &shared,

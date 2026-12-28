@@ -7,6 +7,7 @@ use serenity::http::{LightMethod, Request, Route};
 use crate::logging::intake_stage::{Reaction, defer_reaction};
 use std::time::Instant;
 
+use super::placeholder_sweeper::is_permanent_message_gone_status;
 use crate::domain::human_input::is_real_discord_message_id_value;
 use crate::domain::outbound::result::DeliveryResult;
 
@@ -20,11 +21,11 @@ pub fn own_reactions(message: &serenity::Message) -> Vec<String> {
 }
 
 pub(in crate::services::discord) fn reaction_failure(
-    status: Option<u16>,
+    status: ReactionStatus,
     reason: String,
 ) -> DeliveryResult {
     let unsent = false;
-    if status.is_some_and(super::placeholder_sweeper::is_permanent_message_gone_status) {
+    if status.thread_archived || status.http.is_some_and(is_permanent_message_gone_status) {
         DeliveryResult::PermanentFailure { reason, unsent }
     } else {
         DeliveryResult::TransientFailure { reason, unsent }
@@ -39,38 +40,32 @@ pub(in crate::services::discord) struct ReactionRequest<'a> {
     pub observe: bool,
 }
 
-fn parent_retry_failure_status(
-    _initial_status: Option<u16>,
-    final_status: Option<u16>,
-) -> Option<u16> {
-    final_status
-}
-
-#[cfg(test)]
-pub(in crate::services::discord) fn test_parent_retry_failure_status(
-    initial_status: Option<u16>,
-    final_status: Option<u16>,
-) -> Option<u16> {
-    parent_retry_failure_status(initial_status, final_status)
+#[derive(Clone, Copy, Debug, Default)]
+pub(in crate::services::discord) struct ReactionStatus {
+    http: Option<u16>,
+    thread_archived: bool,
 }
 
 #[derive(Clone, Debug)]
 pub(in crate::services::discord) struct ReactionLifecycleError {
     message: String,
-    status: Option<u16>,
+    status: ReactionStatus,
 }
 
 impl ReactionLifecycleError {
-    pub(in crate::services::discord) fn status(&self) -> Option<u16> {
+    pub(in crate::services::discord) fn status(&self) -> ReactionStatus {
         self.status
     }
 
     pub(in crate::services::discord) fn from_serenity(error: serenity::Error) -> Self {
         let status = match &error {
             serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response)) => {
-                Some(response.status_code.as_u16())
+                ReactionStatus {
+                    http: Some(response.status_code.as_u16()),
+                    thread_archived: response.error.code == 50083,
+                }
             }
-            _ => None,
+            _ => ReactionStatus::default(),
         };
         Self {
             message: error.to_string(),
@@ -79,13 +74,12 @@ impl ReactionLifecycleError {
     }
 
     fn with_parent_retry_error(self, parent_channel_id: ChannelId, second: Self) -> Self {
-        let status = parent_retry_failure_status(self.status, second.status);
         Self {
             message: format!(
                 "{}; parent-channel retry in {} failed: {}",
                 self, parent_channel_id, second
             ),
-            status,
+            status: second.status,
         }
     }
 }
@@ -126,7 +120,7 @@ impl ReactionRequest<'_> {
 }
 
 fn failure_class(error: &ReactionLifecycleError) -> &'static str {
-    match error.status() {
+    match error.status.http {
         Some(403) => "forbidden",
         Some(404) => "not_found",
         Some(429) => "rate_limited",
@@ -184,7 +178,7 @@ pub(in crate::services::discord) async fn try_reaction_raw_once_on_channel_detai
         emoji = %request.emoji,
         action = request.label(),
         success = result.is_ok(),
-        status = result.as_ref().err().and_then(ReactionLifecycleError::status),
+        status = result.as_ref().err().and_then(|error| error.status.http),
         "discord reaction request"
     );
     result
@@ -217,6 +211,7 @@ pub(in crate::services::discord) async fn try_reaction_raw_on_channel_detailed(
     .await
     {
         Ok(()) => Ok(()),
+        Err(error) if error.status.thread_archived => Err(error),
         Err(first_error) => {
             let started = request.observe.then(Instant::now);
             let parent = thread_parent_channel_from_http(http, channel_id).await;
@@ -277,8 +272,23 @@ pub(in crate::services::discord) async fn try_add_reaction_raw_detailed(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
+    use super::{ReactionLifecycleError, ReactionStatus};
     use crate::domain::ids::{ChannelId, MessageId};
+
+    pub(in crate::services::discord) fn parent_transport_failure() -> super::DeliveryResult {
+        let denied = ReactionLifecycleError {
+            message: "Missing Permissions".into(),
+            status: ReactionStatus {
+                http: Some(403),
+                thread_archived: false,
+            },
+        };
+        let offline =
+            ReactionLifecycleError::from_serenity(super::serenity::Error::Other("offline"));
+        let error = denied.with_parent_retry_error(ChannelId::new(1), offline);
+        super::reaction_failure(error.status(), error.to_string())
+    }
 
     #[tokio::test]
     async fn intake_start_retries_the_verified_discord_thread_parent() {
@@ -288,27 +298,29 @@ mod tests {
             turn_view_reconciler::{TurnViewIdentity, TurnViewOwner, TurnViewTarget},
         };
         use crate::test_support::wait::{WAIT_CAP, await_within};
-        use std::sync::{Arc, Mutex};
+        use std::sync::Arc;
 
         let shared = make_shared_data_for_tests();
         let parent = ChannelId::new(940_000_000_009_106);
         let thread = ChannelId::new(parent.get() + 1);
         let message = MessageId::new(parent.get() + 2);
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let seen = calls.clone();
+        let archived = message.get() + 1;
+        let (seen, mut calls) = tokio::sync::mpsc::unbounded_channel();
         let discord = await_within(
             MockDiscord::start_with(Arc::new(move |method, path| {
-                seen.lock().unwrap().push(format!("{method} {path}"));
+                seen.send(format!("{method} {path}")).unwrap();
                 Some(if method == "GET" && path.ends_with(&format!("/channels/{thread}")) {
                     (
                         200,
                         serde_json::json!({"id":thread.to_string(),"guild_id":"1","type":11,"name":"test-thread","parent_id":parent.to_string()}),
                     )
-                } else if path.contains(&format!("/channels/{thread}/")) {
+                } else if path.contains(&format!("/channels/{thread}/messages/{message}/")) {
                     (
                         403,
                         serde_json::json!({"code": 50013, "message": "Missing Permissions"}),
                     )
+                } else if path.contains(&format!("/messages/{archived}/")) {
+                    (400, serde_json::json!({"code": 50083, "message": "Thread is archived"}))
                 } else {
                     (204, serde_json::Value::Null)
                 })
@@ -330,7 +342,7 @@ mod tests {
         )
         .await;
         assert_eq!(
-            *calls.lock().unwrap(),
+            std::iter::from_fn(|| calls.try_recv().ok()).collect::<Vec<_>>(),
             [
                 format!(
                     "PUT /api/v10/channels/{thread}/messages/{message}/reactions/%E2%8F%B3/@me"
@@ -342,6 +354,44 @@ mod tests {
             ]
         );
         assert!(delivered);
+
+        #[cfg(unix)]
+        {
+            use crate::services::discord::turn_finalizer::test_support::native_turn;
+            use crate::services::turn_orchestrator::native_settlement::Delivery;
+            let runtime = crate::config::TestRuntimeRootGuard::new();
+            let root = runtime.path().canonicalize().unwrap();
+            let authority =
+                adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+            let shared = native_turn::r3_shared(&root, &authority, None, 1);
+            let view = &shared.turn_view_reconciler;
+            view.use_test_reaction_http(discord.http.clone());
+            let channel = thread.get();
+            let base = format!("PUT /api/v10/channels/{thread}/messages");
+            let completed = |id| format!("{base}/{id}/reactions/%E2%9C%85/@me");
+            let owners = native_turn::r3_owners(&shared);
+            let reopened = archived + 1;
+            for primary in [archived, reopened] {
+                let delivery = Delivery {
+                    channel,
+                    primary,
+                    execution: "claude".into(),
+                    evidence: format!("answer-{primary}"),
+                    messages: [primary].into(),
+                    stopped: false,
+                };
+                let (owner, _) = owners.import_delivery(&shared, &delivery).await.unwrap();
+                let committed = owner.clone().receipt_committed(&shared, Some(delivery));
+                committed.await.unwrap();
+                let attempt = await_within(calls.recv(), WAIT_CAP).await.unwrap();
+                assert_eq!(attempt, completed(primary));
+                let _done = await_within(owner.reactions.lock(), WAIT_CAP).await;
+                let pending = owner.lock().await.has_pending_reactions();
+                assert!(!pending, "{attempt} still pending");
+            }
+            let accepted = discord.successful_requests_for(channel);
+            assert!(accepted.iter().any(|s| s.starts_with(&completed(reopened))));
+        }
     }
 
     #[test]

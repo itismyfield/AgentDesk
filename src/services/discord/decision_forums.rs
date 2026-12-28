@@ -9,14 +9,14 @@ use crate::db::postgres::PooledAdvisoryLock;
 const LOCK_NAMESPACE: &str = "decision_forum";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ResolvedForum {
+pub struct ResolvedForum {
     pub id: u64,
     pub name: String,
     pub created: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum ForumError {
+pub enum ForumError {
     #[error("forum_override_invalid: configured forum {0} is not a forum in this category")]
     OverrideInvalid(String),
     #[error("forum_ambiguous: {0} forums named {1:?} in this category")]
@@ -37,7 +37,7 @@ pub(crate) enum ForumError {
     Storage(#[from] sqlx::Error),
 }
 
-pub(crate) async fn resolve_or_create(
+pub async fn resolve_or_create(
     pool: &PgPool,
     http: &serenity::Http,
     config: &DecisionsConfig,
@@ -194,7 +194,3 @@ fn resolved(forum: &serenity::GuildChannel, created: bool) -> ResolvedForum {
         created,
     }
 }
-
-#[cfg(test)]
-#[path = "decision_forums_tests.rs"]
-mod tests;

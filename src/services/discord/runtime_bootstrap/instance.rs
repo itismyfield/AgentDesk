@@ -1,9 +1,6 @@
 use std::time::Duration;
 
-pub(super) async fn local_id(
-    configured: Option<&str>,
-    max_wait: Duration,
-) -> Result<String, String> {
+pub async fn local_id(configured: Option<&str>, max_wait: Duration) -> Result<String, String> {
     let published = crate::services::cluster::node_registry::SELF_INSTANCE_ID.get();
     match (configured, published) {
         (Some(configured), Some(published)) if configured != published => Err(format!(

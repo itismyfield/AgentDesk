@@ -93,7 +93,7 @@ async fn writer_boot_ready_before_last_recovery_part_releases_original_pg() {
                     (id, RestartWork::Owner),
                     (id, RestartWork::History),
                 ]);
-                let http = f
+                let _http = f
                     .shared
                     .http
                     .cached_serenity_ctx
@@ -101,8 +101,7 @@ async fn writer_boot_ready_before_last_recovery_part_releases_original_pg() {
                     .unwrap()
                     .http
                     .clone();
-                crate::services::discord::runtime_bootstrap::restore_queued_and_inflight_for_tests(
-                    &http,
+                crate::services::discord::runtime_bootstrap::restore_queued_work(
                     &f.shared,
                     &ProviderKind::Claude,
                 )

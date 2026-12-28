@@ -1,3 +1,4 @@
+use super::super::hook_observer::HookObserverProbe;
 use crate::domain::ids::ChannelId;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -58,7 +59,7 @@ async fn start_with_probe(
     sessions: &[&str],
     hooks: broadcast::Receiver<HookEvent>,
     setup: Setup,
-    probe: Option<Arc<super::super::HookObserverProbe>>,
+    probe: Option<Arc<HookObserverProbe>>,
 ) -> (RelayE2eHarness, Arc<AtomicUsize>) {
     let harness = RelayE2eHarness::start_with_health_registry().await;
     harness.cache_relay_transport();
@@ -78,7 +79,7 @@ async fn start_with_probe(
 fn observe_hooks(
     harness: &RelayE2eHarness,
     hooks: broadcast::Receiver<HookEvent>,
-    probe: Option<Arc<super::super::HookObserverProbe>>,
+    probe: Option<Arc<HookObserverProbe>>,
 ) -> Arc<AtomicUsize> {
     let shared = harness.shared.clone();
     let relayed = Arc::new(AtomicUsize::new(0));
@@ -238,7 +239,7 @@ async fn an_aliased_hook_broadcast_twice_is_announced_once() {
     let command = "5845e2e0-0000-0000-0000-0000000000c2";
     let payload = "5845e2e0-0000-0000-0000-0000000000c3";
     let hooks = HookServerState::new();
-    let probe = Arc::new(super::super::HookObserverProbe::default());
+    let probe = Arc::new(HookObserverProbe::default());
     probe.pause_after_first.store(true, Ordering::SeqCst);
     let (harness, relayed) = start_with_probe(
         tmux,

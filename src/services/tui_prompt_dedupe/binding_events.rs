@@ -203,9 +203,41 @@ struct PaneState {
     pinned_at: Option<DateTime<Utc>>,
     pending: Option<BindingEvent>,
     pending_published: Option<DateTime<Utc>>,
-    rejected: Option<(String, String)>,
+    rejected: Option<Logged>,
     nonce: Option<String>,
     claude: claude_fold::ClaudeFold,
+}
+
+impl PaneState {
+    fn follows_clear(&self, next: &BindingEvent, published: Option<DateTime<Utc>>) -> bool {
+        let (Some(start), BindingTarget::Source(source)) = (&self.rejected, &next.new) else {
+            return false;
+        };
+        let event = &start.event;
+        let nonce = next.execution_nonce.as_deref().filter(|id| !id.is_empty());
+        matches!(&event.new,
+            BindingTarget::Rejected { payload_session_id, payload_transcript_path, reason }
+                if reason == "unproven_start"
+                    && *payload_session_id == source.session_id
+                    && payload_transcript_path.as_deref().map(Path::new) == Some(source.path.as_path()))
+            && event.provider == "claude"
+            && event.provider == next.provider
+            && event.channel_id == next.channel_id
+            && nonce.is_some()
+            && event.execution_nonce.as_deref() == nonce
+            && event.cause == BindingCause::Clear
+            && event.evidence.hook_event.as_deref() == Some("session_start")
+            && matches!((start.published_at, published), (Some(at), Some(later)) if at < later)
+            && event.old.as_ref().is_some_and(|old| {
+                old.session_id != source.session_id
+                    && match next.cause {
+                        BindingCause::Unknown => next.old.as_ref() == Some(old),
+                        BindingCause::SameSessionVerified => next.old.as_ref() == Some(source),
+                        _ => false,
+                    }
+            })
+            && self.claude.history(nonce, false).complete
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -709,6 +741,17 @@ impl Writer {
             pane.claude
                 .apply(record, verified, published_at, step, tainted);
         }
+        if !verified
+            || record.cause != BindingCause::Unknown
+            || record
+                .evidence
+                .hook_event
+                .as_deref()
+                .is_none_or(|hook| hook == "session_start" || refreshes_source(hook))
+            || !pane.follows_clear(record, published_at)
+        {
+            pane.rejected = None;
+        }
         match &record.new {
             BindingTarget::Source(source) => {
                 if verified
@@ -727,17 +770,8 @@ impl Writer {
                 pane.verified = verified;
                 pane.pinned_at = Some(record.committed_at);
             }
-            BindingTarget::Pending {
-                payload_session_id, ..
-            } => {
+            BindingTarget::Pending { .. } => {
                 (pane.pending, pane.pending_published) = (Some(record.clone()), published_at);
-                if pane
-                    .rejected
-                    .as_ref()
-                    .is_some_and(|(session, _)| session == payload_session_id)
-                {
-                    pane.rejected = None;
-                }
             }
             BindingTarget::Resolved {
                 pending_seq,
@@ -750,11 +784,13 @@ impl Writer {
                     (pane.pending, pane.pending_published) = (None, None);
                 }
             }
-            BindingTarget::Rejected {
-                payload_session_id,
-                reason,
-                ..
-            } => pane.rejected = Some((payload_session_id.clone(), reason.clone())),
+            BindingTarget::Rejected { .. } => {
+                pane.rejected = Some(Logged {
+                    event: record.clone(),
+                    verified,
+                    published_at,
+                });
+            }
         }
         debug_assert!(
             record.provider != "claude" || pane.claude.awaits(pane.pending.as_ref()),
@@ -863,21 +899,7 @@ impl Writer {
         ) && pane.refreshed.as_ref() != pane.current.as_ref();
         let unsettled =
             matches!(mode, Plan::Verified(_)) && (!pane.verified || pending.is_some() || refresh);
-        let (new, inherited) = if let Plan::ForcePending = mode {
-            if pending.is_some() {
-                return Planned::Keep(Committed::Unchanged);
-            }
-            let payload_transcript_path = p.payload_path();
-            let new = BindingTarget::Pending {
-                payload_session_id,
-                payload_transcript_path,
-            };
-            (new, None)
-        } else if let Plan::Rejected(reason) = mode {
-            let judged = (payload_session_id.clone(), reason.to_owned());
-            if pane.rejected.as_ref() == Some(&judged) {
-                return Planned::Keep(Committed::Unchanged);
-            }
+        let (new, inherited) = if let Plan::Rejected(reason) = mode {
             let payload_transcript_path = p.payload_path();
             let reason = reason.to_owned();
             let new = BindingTarget::Rejected {
@@ -886,12 +908,13 @@ impl Writer {
                 reason,
             };
             (new, None)
-        } else if pane
-            .current
-            .as_ref()
-            .is_some_and(|current| same_source(current, session, p.path, file))
+        } else if !matches!(mode, Plan::ForcePending)
             && !unsettled
             && !reclaim
+            && pane
+                .current
+                .as_ref()
+                .is_some_and(|current| same_source(current, session, p.path, file))
             && !resumes_under_new_execution(p, pane.nonce.as_deref())
         {
             return Planned::Keep(Committed::Unchanged);
@@ -965,10 +988,19 @@ impl Writer {
                 (cause, parent)
             }
         };
+        if rejected.is_some()
+            && pane.rejected.as_ref().is_some_and(|last| {
+                last.event.new == new
+                    && last.event.cause == cause
+                    && last.event.execution_nonce == nonce
+            })
+        {
+            return Planned::Keep(Committed::Unchanged);
+        }
         let hook_event = p.hook.map(|hook| hook.event.clone());
         let received_at = p.hook.map_or_else(Utc::now, |hook| hook.received_at);
         let published_at = p.hook.and_then(|hook| hook.published_at);
-        let event = BindingEvent {
+        let mut event = BindingEvent {
             seq: self.last_seq + 1,
             channel_id: p.channel_id,
             provider: p.provider.to_owned(),
@@ -984,6 +1016,12 @@ impl Writer {
             },
             committed_at: Utc::now(),
         };
+        if verified
+            && event.evidence.hook_event.as_deref() == Some("user_prompt_submit")
+            && pane.follows_clear(&event, published_at)
+        {
+            event.cause = BindingCause::Clear;
+        }
         Planned::Append(event, verified, published_at)
     }
 

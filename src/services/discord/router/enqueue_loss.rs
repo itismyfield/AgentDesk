@@ -4,7 +4,7 @@ use crate::services::turn_orchestrator::EnqueueRefusalReason;
 const LOST_NOTICE: &str = "⚠️ 이 메시지는 큐에 넣지 못해 아직 실행하지 않았어요. 서버가 놓친 글을 다시 확인하니, 몇 분 뒤에도 시작되지 않을 때만 다시 보내 주세요.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord::router) enum EnqueueVerdict {
+pub enum EnqueueVerdict {
     Retained,
     Pending,
     Lost,
@@ -29,7 +29,7 @@ fn verdict(outcome: &MailboxEnqueueOutcome) -> EnqueueVerdict {
     }
 }
 
-pub(in crate::services::discord::router) async fn notify_if_lost(
+pub async fn notify_if_lost(
     shared: &SharedData,
     (channel_id, message_id): (crate::domain::ids::ChannelId, crate::domain::ids::MessageId),
     outcome: &MailboxEnqueueOutcome,

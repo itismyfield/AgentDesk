@@ -54,7 +54,7 @@ impl Fixture {
             crate::services::discord::shared_state::test_rest::install(self.discord.http.clone());
         let checkpoint = self.checkpoints.clone();
         let deps = crate::services::discord::router::IntakeDeps {
-            http: &self.discord.http,
+            io: (&self.discord.http).into(),
             cache: None,
             ctx_for_chained_dispatch: None,
             shared: &self.shared,

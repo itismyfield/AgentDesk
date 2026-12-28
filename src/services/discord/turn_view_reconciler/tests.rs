@@ -1466,12 +1466,8 @@ async fn thread_parent_retry_transient_keeps_persisted_pending_and_retries() {
         .await;
     assert!(persisted_exists(target));
 
-    let combined_status =
-        super::super::reaction_lifecycle::test_parent_retry_failure_status(Some(403), None);
-    let combined_delivery = TurnViewDelivery::from_reaction(&reaction_lifecycle::reaction_failure(
-        combined_status,
-        "test".into(),
-    ));
+    let failure = reaction_lifecycle::tests::parent_transport_failure();
+    let combined_delivery = TurnViewDelivery::from_reaction(&failure);
     assert_ne!(combined_delivery, TurnViewDelivery::FailedPermanent);
 
     let retrying = TurnViewReconciler::with_test_deliveries(vec![combined_delivery]);

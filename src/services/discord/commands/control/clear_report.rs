@@ -3,7 +3,7 @@ use std::future::Future;
 
 use crate::domain::ids::MessageId;
 
-use super::super::SESSION_CLEARED_RESPONSE;
+pub const SESSION_CLEARED_RESPONSE: &str = "세션을 초기화했어요.";
 use crate::services::turn_orchestrator::ClearChannelResult;
 
 const RETRY_FAILED: &str = "일부 저장을 한 번 재시도했지만 완료하지 못했어요. 재시작 후 버린 메시지나 이전 세션이 복원될 수 있어요.";
@@ -19,7 +19,7 @@ const COUNT_UNKNOWN: &str = "대기 메시지 수를 확인하지 못했어요."
 const QUEUE_READ_ONLY: &str = "입력 보관 파일은 읽기 전용이라 비우지 않았어요. 원문을 보존했으며 호환되는 복구 도구로 확인해야 해요.";
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum ExecutionCleanup {
+pub enum ExecutionCleanup {
     Held(String),
     Pending(String),
     Retired,
@@ -27,28 +27,28 @@ pub(super) enum ExecutionCleanup {
 }
 
 #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
-pub(super) struct RemoteClear {
-    pub(super) cleared: bool,
-    pub(super) refused: bool,
+pub struct RemoteClear {
+    pub cleared: bool,
+    pub refused: bool,
     notice: String,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(in crate::services::discord) struct ClearReport {
-    pub(super) remote: Option<RemoteClear>,
-    pub(super) channel_id: u64,
-    pub(super) execution: Option<ExecutionCleanup>,
-    pub(super) conversation_reset: bool,
-    pub(super) retried: Vec<&'static str>,
-    pub(super) failed: Vec<&'static str>,
-    pub(super) transition_busy: bool,
-    pub(super) turn_removed: bool,
-    pub(super) turn_continues: bool,
-    pub(super) stop_unconfirmed: bool,
-    pub(super) end_unconfirmed: bool,
-    pub(super) previous_session_unconfirmed: bool,
-    pub(super) discarded: Option<BTreeSet<MessageId>>,
-    pub(super) native_completion: Option<bool>,
+pub struct ClearReport {
+    pub remote: Option<RemoteClear>,
+    pub channel_id: u64,
+    pub execution: Option<ExecutionCleanup>,
+    pub conversation_reset: bool,
+    pub retried: Vec<&'static str>,
+    pub failed: Vec<&'static str>,
+    pub transition_busy: bool,
+    pub turn_removed: bool,
+    pub turn_continues: bool,
+    pub stop_unconfirmed: bool,
+    pub end_unconfirmed: bool,
+    pub previous_session_unconfirmed: bool,
+    pub discarded: Option<BTreeSet<MessageId>>,
+    pub native_completion: Option<bool>,
 }
 
 impl ClearReport {
@@ -73,19 +73,19 @@ impl ClearReport {
         }
     }
 
-    pub(in crate::services::discord) fn stopped_turn(&self) -> bool {
+    pub fn stopped_turn(&self) -> bool {
         self.turn_removed && !self.stop_unconfirmed
     }
 
-    pub(in crate::services::discord) fn failed_writes(&self) -> Vec<String> {
+    pub fn failed_writes(&self) -> Vec<String> {
         self.failed.iter().map(|what| what.to_string()).collect()
     }
 
-    pub(in crate::services::discord) fn discarded_count(&self) -> Option<usize> {
+    pub fn discarded_count(&self) -> Option<usize> {
         self.discarded.as_ref().map(BTreeSet::len)
     }
 
-    pub(in crate::services::discord) fn confirmed(&self) -> bool {
+    pub fn confirmed(&self) -> bool {
         if let Some(remote) = &self.remote {
             return remote.cleared;
         }
@@ -99,7 +99,7 @@ impl ClearReport {
             && matches!(self.execution, None | Some(ExecutionCleanup::Retired))
     }
 
-    pub(in crate::services::discord) fn warning(&self) -> Option<String> {
+    pub fn warning(&self) -> Option<String> {
         let kept = self
             .failed
             .contains(&"queue_read_only")
@@ -134,12 +134,12 @@ impl ClearReport {
         (!causes.is_empty()).then(|| format!("⚠️ {}", causes.join(" ")))
     }
 
-    pub(super) fn note_previous_session_error(&mut self, error: &str) {
+    pub fn note_previous_session_error(&mut self, error: &str) {
         tracing::warn!(%error, "clear could not capture the previous provider session");
         self.previous_session_unconfirmed = true;
     }
 
-    pub(in crate::services::discord) fn reply(&self) -> String {
+    pub fn reply(&self) -> String {
         if let Some(remote) = &self.remote {
             return remote.notice.clone();
         }
@@ -196,7 +196,7 @@ impl ClearReport {
         lines.join("\n")
     }
 
-    pub(super) fn absorb(&mut self, cleared: &ClearChannelResult) {
+    pub fn absorb(&mut self, cleared: &ClearChannelResult) {
         self.turn_removed = cleared.removed_token.is_some();
         self.retried.extend_from_slice(&cleared.persistence.retried);
         self.failed.extend_from_slice(&cleared.persistence.failed);
@@ -213,19 +213,19 @@ impl ClearReport {
         });
     }
 
-    pub(in crate::services::discord) fn excluding(mut self, command: MessageId) -> Self {
+    pub fn excluding(mut self, command: MessageId) -> Self {
         if let Some(ids) = self.discarded.as_mut() {
             ids.remove(&command);
         }
         self
     }
 
-    pub(super) fn fail(&mut self, what: &'static str, error: &str) {
+    pub fn fail(&mut self, what: &'static str, error: &str) {
         tracing::error!(channel_id = self.channel_id, what, %error, "clear write not landed");
         self.failed.push(what);
     }
 
-    pub(super) async fn attempt<T, F, Fut>(&mut self, what: &'static str, mut write: F) -> Option<T>
+    pub async fn attempt<T, F, Fut>(&mut self, what: &'static str, mut write: F) -> Option<T>
     where
         F: FnMut() -> Fut,
         Fut: Future<Output = anyhow::Result<T>>,
@@ -249,10 +249,6 @@ impl ClearReport {
 }
 
 #[cfg(test)]
-#[path = "clear_count_tests.rs"]
-mod clear_count_tests;
-
-#[cfg(test)]
 #[path = "hosted_report_tests.rs"]
 mod hosted_report_tests;
 
@@ -272,3 +268,7 @@ mod read_only_tests {
         assert!(report.reply().contains(STOP_UNCONFIRMED));
     }
 }
+
+#[cfg(test)]
+#[path = "clear_count_tests.rs"]
+mod clear_count_tests;

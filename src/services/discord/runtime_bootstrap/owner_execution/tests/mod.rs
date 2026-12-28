@@ -46,7 +46,9 @@ async fn owner_refresh_preserves_admission_when_runtime_pool_is_full_pg() {
     let refreshed = permit();
     let health =
         pg_census::health_json(Some(&pool), crate::db::postgres::pressure_snapshot, || {
-            crate::services::process_boot::initialize().id.as_str()
+            adk_runtime::services::process_boot::initialize()
+                .id
+                .as_str()
         });
 
     drop(checked_out);
@@ -166,7 +168,9 @@ async fn i8468_idle_owner_refresh_reads_once_per_tick_and_sees_new_admission_pg(
     let view = |channel| cutover::boot_snapshot().unwrap().execution(channel);
     let reads = || {
         pg_census::health_json(Some(&pool), crate::db::postgres::pressure_snapshot, || {
-            crate::services::process_boot::initialize().id.as_str()
+            adk_runtime::services::process_boot::initialize()
+                .id
+                .as_str()
         })["owner_refresh"]["attempts"]
             .as_u64()
     };

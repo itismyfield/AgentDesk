@@ -15,20 +15,20 @@ use std::{
 };
 
 #[derive(Clone)]
-pub(super) struct ReadyChannel {
-    pub(super) root: PathBuf,
-    pub(super) gate: Arc<OwnershipGate>,
-    pub(super) epoch: NonZeroU64,
-    pub(super) target: AgyTarget,
+pub struct ReadyChannel {
+    pub root: PathBuf,
+    pub gate: Arc<OwnershipGate>,
+    pub epoch: NonZeroU64,
+    pub target: AgyTarget,
 }
 
-pub(super) fn selected(provider: &ProviderKind, channel: ChannelId) -> bool {
+pub fn selected(provider: &ProviderKind, channel: ChannelId) -> bool {
     let enabled = &crate::services::agy_acp::ENABLED;
     (*provider != ProviderKind::Antigravity || enabled.load(Ordering::Relaxed))
         && uses_relay(provider, channel.get())
 }
 
-pub(super) fn ready_channel(
+pub fn ready_channel(
     shared: &SharedData,
     provider: &ProviderKind,
     destination: ChannelId,

@@ -13,7 +13,7 @@ use crate::services::discord::queue_io::input_owner::refusal::{
 use crate::services::message_outbox::recovery_refusal;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem, RetryWaitCause};
 
-pub(in crate::services::discord) use crate::services::turn_orchestrator::queued_head::v2_types::StartFailureKind as Kind;
+pub use crate::services::turn_orchestrator::queued_head::v2_types::StartFailureKind as Kind;
 pub(in crate::services::discord) fn confirmed(refusal: &HostedRefusal) -> Option<Kind> {
     use crate::db::dispatched_sessions::hosted_execution::HostedState;
     match refusal {
@@ -29,7 +29,7 @@ pub(in crate::services::discord) fn confirmed(refusal: &HostedRefusal) -> Option
 }
 type Shared = Arc<crate::services::discord::SharedData>;
 
-pub(super) async fn confirmed_front(
+pub async fn confirmed_front(
     refusal: &HostedRefusal,
     shared: &Shared,
     channel: crate::domain::ids::ChannelId,
@@ -57,19 +57,25 @@ pub(super) async fn confirmed_front(
 
 pub(super) const RECOVERY_REFUSED: &str = "hosted_recovery_refused";
 
-#[derive(Clone, Default)]
-pub(super) struct MissingRecovery(Arc<std::sync::atomic::AtomicBool>);
-impl MissingRecovery {
-    pub(super) fn repaired(&self) -> bool {
-        self.0.load(std::sync::atomic::Ordering::Acquire)
-    }
-    pub(super) fn mark(&self) {
-        self.0.store(true, std::sync::atomic::Ordering::Release);
+pub use recovery::MissingRecovery;
+mod recovery {
+    use std::sync::Arc;
+    #[derive(Clone, Default)]
+    pub struct MissingRecovery(Arc<std::sync::atomic::AtomicBool>);
+    impl MissingRecovery {
+        pub(in crate::services::discord::router::message_handler::provider_dispatch) fn repaired(
+            &self,
+        ) -> bool {
+            self.0.load(std::sync::atomic::Ordering::Acquire)
+        }
+        pub fn mark(&self) {
+            self.0.store(true, std::sync::atomic::Ordering::Release);
+        }
     }
 }
-
 #[derive(Clone)]
-pub(super) struct Failure {
+pub struct Failure {
+    wake: fn(&Shared, crate::domain::ids::ChannelId),
     mailbox: ChannelMailboxHandle,
     front: Front,
     number: u64,
@@ -78,8 +84,13 @@ pub(super) struct Failure {
     notice: Arc<tokio::sync::Mutex<Option<String>>>,
 }
 impl Failure {
-    pub(super) fn claimed(mailbox: &ChannelMailboxHandle, claim: &FrontClaim) -> Self {
+    pub(super) fn with_wake(
+        mailbox: &ChannelMailboxHandle,
+        claim: &FrontClaim,
+        wake: fn(&Shared, crate::domain::ids::ChannelId),
+    ) -> Self {
         Self {
+            wake,
             recovery: MissingRecovery::default(),
             notice: Arc::default(),
             mailbox: mailbox.clone(),
@@ -90,10 +101,10 @@ impl Failure {
                 .collect(),
         }
     }
-    pub(super) fn owner(owner: &OwnerTurn) -> Self {
+    pub fn owner(owner: &OwnerTurn) -> Self {
         Self::claimed(owner.mailbox(), owner.claim()).with_recovery(owner.recovery.clone())
     }
-    pub(super) fn with_recovery(mut self, recovery: MissingRecovery) -> Self {
+    pub fn with_recovery(mut self, recovery: MissingRecovery) -> Self {
         self.recovery = recovery;
         self
     }
@@ -150,7 +161,7 @@ impl Failure {
             .await
     }
 
-    pub(super) async fn fail(
+    pub async fn fail(
         self,
         shared: Option<Shared>,
         channel: crate::domain::ids::ChannelId,
@@ -247,7 +258,7 @@ impl Failure {
             }
         })
     }
-    pub(super) async fn commit(
+    pub async fn commit(
         self,
         kind: Kind,
         detail: String,
@@ -260,6 +271,7 @@ impl Failure {
         }
         let mailbox = self.mailbox.clone();
         let members = self.members.clone();
+        let wake = self.wake;
         let decision = mailbox
             .v2_request(move |slot| {
                 let owner = slot.as_mut().ok_or("missing owner")?;
@@ -311,7 +323,7 @@ impl Failure {
                     tracing::warn!(channel_id=channel.get(),%error,"failed episode remains closing");
                     return;
                 }
-                super::owner_input::wake(&shared, channel);
+                wake(&shared, channel);
             });
         }
         Ok(decision)
@@ -407,7 +419,7 @@ impl Failure {
             .is_ok()
     }
 
-    fn wait_for_retry(&self, channel: u64, cause: RetryWaitCause, mut read: CauseRead) {
+    pub fn wait_for_retry(&self, channel: u64, cause: RetryWaitCause, mut read: CauseRead) {
         let (front, number) = (self.front.clone(), self.number);
         let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
         use crate::services::session_host::hosted_run;
@@ -460,40 +472,9 @@ fn released(
     })
 }
 
-pub(super) fn run(
-    turn: StreamingTurn<'_>,
-    sender: Sender<StreamMessage>,
-    owner: Option<OwnerTurn>,
-) -> Result<(), String> {
-    let failure = owner.as_ref().map(Failure::owner);
-    if failure.is_none() {
-        return super::execute_inner(turn, sender, owner).map_err(String::from);
-    }
-    crate::services::claude::hosted_turn::take_owner_bound_failure();
-    let context = turn.clone();
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        super::execute_inner(turn, sender, owner)
-    }));
-    let result = match result {
-        Ok(result) => result,
-        Err(info) => match producer_panic("owner streaming", info) {
-            StreamMessage::Error { message, .. } => Err(message.into()),
-            _ => unreachable!(),
-        },
-    };
-    failure
-        .expect("owner failure context")
-        .finish_attempt(&context, result, None)
-        .map_err(String::from)
-}
-
 #[cfg(all(test, unix))]
 #[path = "start_failure_state_tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "start_failure_missing_tests.rs"]
-mod missing_tests;
 
 #[cfg(all(test, unix))]
 #[path = "start_failure_seed_tests.rs"]

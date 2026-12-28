@@ -7,8 +7,8 @@ use crate::services::discord::{
 
 #[cfg(windows)]
 async fn relay_ready(provider: &str) -> bool {
+    use crate::services::discord::outbound::ports::WINDOWS_RELAY;
     use crate::services::{discord::agy_delivery::idle_scan_complete, tui_o::cutover};
-    use adk_discord::services::discord::outbound::ports::WINDOWS_RELAY;
     let (Some(relay), Some(boot)) = (WINDOWS_RELAY.get(), cutover::boot_snapshot()) else {
         return false;
     };
@@ -95,10 +95,11 @@ pub(super) fn run_bot_maybe_spawn_intake_worker(shared: &Arc<SharedData>, provid
                     IntakeTurnPort {
                         execute: |shared, token, turn: WorkerTurn, uploads| {
                             Box::pin(async move {
-                                let http = shared.http.owner_bot()?;
+                                let io = shared
+                                    .turn_io()
+                                    .ok_or("channel owner Discord REST credentials unavailable")?;
                                 let request = turn.into_request()?;
-                                execute_intake_turn_core(&http, shared, token, request, uploads)
-                                    .await
+                                execute_intake_turn_core(io, shared, token, request, uploads).await
                             })
                         },
                         resolve_runtime: |claimant, channel| {
@@ -130,6 +131,7 @@ mod tests {
 
     #[tokio::test]
     async fn windows_handback_gateway_keeps_overlapping_inputs_after_reconcile() {
+        use super::super::shared_data::tests::shared_data_without_policy_for_tests;
         use crate::services::cluster::intake_turn::{IntakeRequest, TurnKind};
         use crate::services::discord::queue_io::input_owner::ingress::{
             Intake, IntakeSource, intake,
@@ -138,7 +140,7 @@ mod tests {
         let _root = crate::config::TestRuntimeRootGuard::new();
         let registry = health::runtime_registry::runtime_registry()
             .unwrap_or_else(|| Arc::new(health::HealthRegistry::new()));
-        let mut shared = super::super::shared_data::shared_data_without_policy_for_tests(
+        let mut shared = shared_data_without_policy_for_tests(
             &registry,
             None,
             Default::default(),

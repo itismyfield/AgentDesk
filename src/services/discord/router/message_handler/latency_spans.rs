@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 #[derive(Debug, Clone, Copy)]
-pub(super) struct IntakeLatencySpans {
+pub struct IntakeLatencySpans {
     accepted_at: Instant,
     prep_done_at: Option<Instant>,
     input_written_at: Option<Instant>,
@@ -9,7 +9,7 @@ pub(super) struct IntakeLatencySpans {
 
 impl IntakeLatencySpans {
     #[must_use]
-    pub(super) fn turn_claimed() -> Self {
+    pub fn turn_claimed() -> Self {
         crate::logging::intake_timing::mark(crate::logging::intake_timing::Stage::Claim);
         Self {
             accepted_at: Instant::now(),
@@ -18,17 +18,17 @@ impl IntakeLatencySpans {
         }
     }
 
-    pub(super) fn mark_prep_done(&mut self) {
+    pub fn mark_prep_done(&mut self) {
         crate::logging::intake_timing::mark(crate::logging::intake_timing::Stage::Prep);
         self.prep_done_at = Some(Instant::now());
     }
 
-    pub(super) fn mark_input_written(&mut self) {
+    pub fn mark_input_written(&mut self) {
         crate::logging::intake_timing::mark(crate::logging::intake_timing::Stage::Handoff);
         self.input_written_at = Some(Instant::now());
     }
 
-    pub(super) fn log(&self, channel_id: u64, provider_label: &str, outcome: &str) {
+    pub fn log(&self, channel_id: u64, provider_label: &str, outcome: &str) {
         let ms = |start: Option<Instant>, end: Option<Instant>| {
             u64::try_from(end?.saturating_duration_since(start?).as_millis()).ok()
         };

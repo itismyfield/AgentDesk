@@ -1,14 +1,14 @@
 use super::tuimode::TuiMode;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum TextCommand {
+pub enum TextCommand {
     Clear,
     Restart,
     Stop,
     TuiMode(Option<TuiMode>),
 }
 
-pub(super) const TEXT_COMMANDS: [(&str, TextCommand, &str); 3] = [
+pub const TEXT_COMMANDS: [(&str, TextCommand, &str); 3] = [
     (
         "!clear",
         TextCommand::Clear,
@@ -58,12 +58,12 @@ const RETIRED_TEXT_COMMANDS: &[(&str, Option<&str>)] = &[
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum TextCommandMatch {
+pub enum TextCommandMatch {
     Kept(TextCommand),
     Retired(&'static str, Option<&'static str>),
 }
 
-pub(in crate::services::discord) fn match_text_command(text: &str) -> Option<TextCommandMatch> {
+pub fn match_text_command(text: &str) -> Option<TextCommandMatch> {
     match_text_command_for(text, crate::config::test_instance::requested())
 }
 
@@ -94,7 +94,7 @@ pub(super) fn match_text_command_for(text: &str, test_instance: bool) -> Option<
     None
 }
 
-pub(in crate::services::discord) fn is_text_command(text: &str) -> bool {
+pub fn is_text_command(text: &str) -> bool {
     match_text_command(without_leading_mention(text)).is_some()
 }
 
