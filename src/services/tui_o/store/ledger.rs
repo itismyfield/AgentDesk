@@ -22,6 +22,7 @@ pub(in crate::services::tui_o) mod exclusion_reason;
 mod exclusions;
 pub mod input_notices;
 mod piece;
+pub(in crate::services::tui_o) use piece::PieceDetails;
 pub use piece::PieceRecord;
 mod replay;
 mod reply_to;
@@ -228,6 +229,20 @@ pub(in crate::services::tui_o) struct NativeExclusions {
     updates: ExclusionReasons,
 }
 
+#[derive(Clone, Debug, Default)]
+struct Latest {
+    serials: hashbrown::HashTable<u64>,
+    hasher: RandomState,
+}
+
+impl PartialEq for Latest {
+    fn eq(&self, other: &Self) -> bool {
+        self.serials.iter().collect::<BTreeSet<_>>() == other.serials.iter().collect()
+    }
+}
+
+impl Eq for Latest {}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LedgerState {
     anchor: u64,
@@ -241,7 +256,7 @@ pub struct LedgerState {
     output_origins:
         BTreeMap<u64, crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
     reply_tos: BTreeMap<u64, u64>,
-    latest: hashbrown::HashMap<(UnitKey, u32), u64, RandomState>,
+    latest: Latest,
     excluded: Exclusions,
     settled_replay: HashMap<SourceId, Box<settlement::SettledReplayProof>>,
     gc: HashMap<SourceId, Vec<(u64, u64)>>,
@@ -357,20 +372,66 @@ impl LedgerState {
         self.budget_roots.range(from..).copied()
     }
 
+    fn index_prepared(&mut self, serial: u64, piece: PieceRecord) {
+        let queued = piece.local_retry.is_none();
+        let hasher = &self.latest.hasher;
+        let serials = &mut self.latest.serials;
+        if let Some(old) = self.pieces.insert(serial, Box::new(piece))
+            && let Ok(entry) =
+                serials.find_entry(hasher.hash_one(old.identity()), |&id| id == serial)
+        {
+            entry.remove();
+        }
+        let key = self.pieces[&serial].identity();
+        let mut previous = None;
+        serials
+            .entry(
+                hasher.hash_one(key),
+                |id| self.pieces[id].identity() == key,
+                |id| hasher.hash_one(self.pieces[id].identity()),
+            )
+            .and_modify(|&mut id| previous = Some(id))
+            .insert(serial);
+        self.budget_roots.remove(&serial);
+        let previous = previous.and_then(|id| {
+            self.budget_roots.remove(&id);
+            self.pieces.get(&id).map(|piece| (id, &piece.outcome))
+        });
+        let resumes = match previous {
+            None => Some(None),
+            Some((id, Some(PieceOutcome::Rejected(_)))) => Some(self.approval(id).map(|_| id)),
+            Some((id, _)) => self.unsent_originals.remove(&id),
+        };
+        if queued && let Some(resumes) = resumes {
+            self.unsent_originals.insert(serial, resumes);
+        }
+    }
+
     pub fn latest_piece(
         &self,
         unit_key: &UnitKey,
         piece_index: u32,
     ) -> Option<(u64, &PieceRecord)> {
-        let hash = self.latest.hasher().hash_one((unit_key, piece_index));
-        let (_, serial) = self.latest.raw_entry().from_hash(hash, |(key, index)| {
-            *index == piece_index && key == unit_key
+        let key = (unit_key, piece_index);
+        let hash = self.latest.hasher.hash_one(key);
+        let mut found = None;
+        self.latest.serials.find(hash, |serial| {
+            let piece = self.pieces[serial].as_ref();
+            found = (piece.identity() == key).then_some((*serial, piece));
+            found.is_some()
         })?;
-        Some((*serial, self.pieces.get(serial)?.as_ref()))
+        found
+    }
+
+    fn latest_pieces(&self) -> impl Iterator<Item = &PieceRecord> {
+        self.latest
+            .serials
+            .iter()
+            .map(|serial| self.pieces[serial].as_ref())
     }
 
     pub fn excluded(&self, unit_key: &UnitKey) -> Option<&str> {
-        self.excluded.get(unit_key.into())
+        self.excluded.get(unit_key)
     }
 
     pub fn approval(&self, rejected_serial: u64) -> Option<&ResumeApproval> {
@@ -418,7 +479,9 @@ impl LedgerState {
         let posted = |key: &UnitKey, index| key.channel_id == channel && self.delivered(key, index);
         self.violation().is_none()
             && self.unresolved().is_none()
-            && self.latest.keys().all(|(key, index)| posted(key, *index))
+            && self
+                .latest_pieces()
+                .all(|piece| posted(&piece.unit_key, piece.piece_index))
             && self.tool_cards().all(|(key, _)| posted(key, 0))
             && self.input_notices.unresolved.is_empty()
             && self
@@ -622,25 +685,26 @@ impl LedgerState {
                         approval.consumed_serial = Some(serial);
                     }
                 }
-                self.index_prepared(serial, &unit_key, piece_index, local_retry.is_none());
                 let piece = PieceRecord {
-                    tool_card_members,
                     unit_key,
                     piece_index,
-                    payload,
                     posted_payload_nonblank,
                     posted_payload_thinking,
                     anchor_id,
                     epoch,
                     prepared_at: at,
                     outcome: None,
-                    nonce,
-                    local_retry,
-                    notice_origin,
                     outcome_at: None,
-                    retry_at: None,
+                    details: Arc::new(PieceDetails {
+                        tool_card_members,
+                        payload,
+                        nonce,
+                        local_retry,
+                        notice_origin,
+                        retry_at: None,
+                    }),
                 };
-                self.pieces.insert(serial, Box::new(piece));
+                self.index_prepared(serial, piece);
             }
             LedgerEntry::Posted {
                 serial,
@@ -688,10 +752,6 @@ impl LedgerState {
                     self.tool_cards.settle_membership(&unit_key);
                     tool_cards::excluded(self, &unit_key);
                 }
-                if reason == exclusion_reason::TOOL_CALL_CARD && self.excluded(&unit_key).is_none()
-                {
-                    self.tool_cards.observe_member(&unit_key);
-                }
                 self.record_exclusion(
                     unit_key,
                     exclusion_reason::ExclusionReason::from_owned(reason),
@@ -733,9 +793,7 @@ impl LedgerState {
         if let PieceOutcome::Posted(_) = outcome {
             piece.posted_payload_nonblank = piece.has_nonblank_payload();
             piece.posted_payload_thinking = piece.has_thinking_label();
-            piece.payload = String::new();
-            piece.tool_card_members = Vec::new();
-            piece.nonce = None;
+            piece.release_posted();
         }
         piece.outcome = Some(outcome);
         piece.outcome_at = Some(at);

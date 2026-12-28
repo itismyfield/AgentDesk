@@ -415,9 +415,64 @@ fn exclusion_key_storage_preserves_replay() {
         settled_coord: None,
     };
     append(&path, at, &posted).unwrap();
+    for serial in 1..=3 {
+        if let LedgerEntry::Prepared {
+            serial: id,
+            piece_index,
+            anchor_id,
+            ..
+        } = &mut prepare
+        {
+            *id = serial;
+            *piece_index = 1;
+            *anchor_id = 101;
+        }
+        append(&path, at, &prepare).unwrap();
+        if serial == 1 {
+            append(
+                &path,
+                at,
+                &LedgerEntry::Rejected {
+                    serial,
+                    status: 403,
+                },
+            )
+            .unwrap();
+            append(
+                &path,
+                at,
+                &LedgerEntry::OperatorResume {
+                    rejected_serial: serial,
+                    approval_id: uuid::Uuid::new_v4(),
+                    operator: "operator".into(),
+                    reason: "restored".into(),
+                    at,
+                },
+            )
+            .unwrap();
+        } else {
+            append(
+                &path,
+                at,
+                &LedgerEntry::NotSent {
+                    serial,
+                    retry_at: Some(at),
+                },
+            )
+            .unwrap();
+        }
+    }
 
     let mut replay = recover(&path, 100).unwrap();
     assert_eq!(replay.violation(), None);
+    assert_eq!(replay.latest_piece(&posted_key, 0).unwrap().0, 0);
+    assert_eq!(replay.latest_piece(&posted_key, 1).unwrap().0, 3);
+    assert_eq!(replay.unsent_original(&posted_key, 1).unwrap().0, 3);
+    assert_eq!(
+        replay.disposition(&posted_key, 1),
+        PieceDisposition::Authorized { rejected_serial: 1 }
+    );
+    assert!(replay.latest_piece(&posted_key, 2).is_none());
     for (key, reason) in &legacy {
         assert_eq!(replay.excluded(key), Some(reason.as_str()), "{key:?}");
     }
@@ -480,4 +535,42 @@ fn exclusion_key_storage_preserves_replay() {
     let reopened = recover(&path, 100).unwrap();
     assert!(reopened.committed_tool_results(7, Claude).contains("later"));
     assert_eq!(reopened, replay);
+
+    use tool_cards::{CardEntry, Row, ToolMeta, card_key};
+    let calls = ["before", "after", "legacy"].map(|name| key(7, Claude, Tool, name));
+    let exclude = |unit_key, reason: &str| LedgerEntry::Excluded {
+        unit_key,
+        reason: reason.into(),
+        settled_coord: None,
+    };
+    let closed = CardEntry::Closed {
+        rows: calls[..2]
+            .iter()
+            .map(|call| Row {
+                key: call.clone(),
+                meta: ToolMeta::default(),
+                status: '?',
+            })
+            .collect(),
+    };
+    for entry in [
+        exclude(calls[0].clone(), "tool_call_card"),
+        closed.into(),
+        exclude(calls[1].clone(), "tool_call_card"),
+        exclude(card_key(&calls[1]), "tool_card_empty"),
+        exclude(calls[2].clone(), "tool_call_card"),
+        exclude(card_key(&calls[2]), "tool_card_empty"),
+    ] {
+        append(&path, at, &entry).unwrap();
+    }
+    let reopened = recover(&path, 100).unwrap();
+    assert_eq!(reopened.violation(), None);
+    for call in &calls {
+        assert_eq!(reopened.excluded(call), Some("tool_call_card"));
+    }
+    for expected in [&calls[..2], &calls[2..]] {
+        let key = card_key(expected.last().unwrap());
+        let (_, group) = reopened.tool_cards().find(|(k, _)| **k == key).unwrap();
+        assert!(group.members.iter().map(AsRef::as_ref).eq(expected));
+    }
 }
