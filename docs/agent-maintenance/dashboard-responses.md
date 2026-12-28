@@ -29,6 +29,5 @@ export type RateLimitsInput = WireInput<typeof rateLimitsResponse, Wire.RateLimi
 | `GET /api/cluster/nodes` | 다른 노드 |
 | `POST /api/cluster/nodes/{id}/probe` | 다른 노드 |
 | `GET /api/cluster/machine-resources/history` | 다른 노드 |
-| `POST /api/sessions/{id}/kill-tmux` | 다른 노드 |
 | `POST /api/routines/{id}/run-now` | 다른 노드 |
 | `GET /api/claude-accounts`, `POST /api/claude-accounts/switch` | 외부 도구 `cswap` |
