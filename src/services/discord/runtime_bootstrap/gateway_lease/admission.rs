@@ -71,13 +71,8 @@ pub(super) async fn gateway_execution_available(
 pub(super) async fn resolve_self_instance_id_for_preference(
     cluster: &crate::config::ClusterConfig,
 ) -> String {
-    if let Some(configured) = cluster
-        .instance_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        return configured.to_string();
+    if let Some(configured) = cluster.node_name() {
+        return configured;
     }
     crate::services::cluster::node_registry::wait_for_self_instance_id(Duration::from_secs(10))
         .await

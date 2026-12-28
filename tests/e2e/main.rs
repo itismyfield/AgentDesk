@@ -57,6 +57,7 @@ mod scenario {
 
     const NOTIFY_BOT_ID: u64 = crate::mock_support::BOT_ID + 3;
     const THREAD_ID: u64 = CHANNEL_ID + 20;
+    const DEFAULT_HUB: &str = "scenario-hub";
     pub(crate) const FAKE_E2E_WAIT_CAP: Duration = Duration::from_secs(60);
     pub(crate) const FAKE_E2E_OUTER_CAP: Duration =
         Duration::from_secs(FAKE_E2E_WAIT_CAP.as_secs() * 2);
@@ -81,6 +82,7 @@ mod scenario {
         pub(crate) evidence: PathBuf,
         started: std::time::Instant,
         provider: &'static str,
+        instance_id: &'static str,
         channel: u64,
         first_sent: std::sync::OnceLock<chrono::DateTime<chrono::Utc>>,
         database: SmokeDatabase,
@@ -264,9 +266,15 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
             fs::write(r.join("prompt.md"), "Answer the current message.").unwrap();
             let port = get_free_port();
+            let default_node = name == "default-node";
+            let instance_id = if default_node {
+                DEFAULT_HUB
+            } else {
+                "single-node"
+            };
             let mut config = json!({
                 "server":{"port":port,"host":"127.0.0.1"},
-                "cluster":{"instance_id":"single-node"},
+                "cluster":{"instance_id":instance_id},
                 "discord":{"guild_id":GUILD_ID.to_string(),"owner_id":USER_ID,"bots":{
                     "provider":{"provider":"claude","token":"fake-claude"},
                     "provider_2":{"provider":"codex","token":"fake-codex"},
@@ -276,7 +284,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                     (kind):{"id":CHANNEL_ID.to_string(),"name":"scenario","workspace":r.join("work"),"prompt_file":r.join("prompt.md"),"runtime":"tui"}
                 }}],
                 "session_hosts":{"herdr_core":{"default_endpoint":"local","endpoints":{"local":{
-                    "execution_node":"single-node","socket_path":r.join("run/hc.sock")
+                    "execution_node":instance_id,"socket_path":r.join("run/hc.sock")
                 }}}},
                 "github":{"repos":[],"sync_interval_minutes":0},
                 "data":{"dir":r.join("data")},"database":{"enabled":true}
@@ -314,10 +322,12 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             if matches!(name, "clear" | "agy-clear" | "active-clear") {
                 config["runtime"]["session_terminate_enabled"] = json!(true);
             }
-            if name == "default-node" {
-                config["cluster"] = json!({"enabled":true,"role":"hub","instance_id":"single-node",
-                    "gateway_preferred_instance_id":"single-node",
-                    "intake_routing":{"enabled":true,"mode":"enforce"}});
+            if default_node {
+                let cluster = &mut config["cluster"];
+                cluster["enabled"] = json!(true);
+                cluster["role"] = json!("hub");
+                cluster["gateway_preferred_instance_id"] = json!(instance_id);
+                cluster["intake_routing"] = json!({"enabled":true,"mode":"enforce"});
                 fs::create_dir_all(r.join("home/.claude")).unwrap();
                 fs::write(
                     r.join("home/.claude/.credentials.json"),
@@ -378,6 +388,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             let mut test = Self {
                 started,
                 provider: kind,
+                instance_id,
                 channel: CHANNEL_ID,
                 first_sent: Default::default(),
                 root,
@@ -454,7 +465,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 .env("RUST_MIN_STACK", "8388608")
                 .env("AGENTDESK_CODEX_PATH", r.join("bin/codex"))
                 .env("AGENTDESK_CLAUDE_PATH", r.join("bin/claude"))
-                .env("AGENTDESK_INSTANCE_ID", "single-node")
+                .env("AGENTDESK_INSTANCE_ID", self.instance_id)
                 .env("AGENTDESK_CONFIG", r.join("agentdesk.yaml"))
                 .env("DATABASE_URL", &self.database.url)
                 .env("RUST_LOG", "info")
@@ -1617,12 +1628,12 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             )
             .await
             .unwrap();
-            assert_eq!(node["instance_id"], "single-node");
+            assert_eq!(node["instance_id"], DEFAULT_HUB);
             assert!(node["capabilities"]["execution_capacity"].is_null());
             let reply = client
                 .put(format!("{origin}/api/agents/scenario/execution-node"))
                 .header(reqwest::header::ORIGIN, origin)
-                .json(&json!({"default_node_id":"single-node"}))
+                .json(&json!({"default_node_id":node["instance_id"]}))
                 .send()
                 .await
                 .unwrap();
