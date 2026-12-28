@@ -551,7 +551,7 @@ mod agy_idle_tests {
             "INSERT INTO sessions(session_key,provider,identity_kind,channel_id,discord_token_hash,
                                   instance_id,status,raw_provider_session_id,cwd,last_heartbeat,hosted_execution)
              VALUES($1,'antigravity','discord_channel',$2,$3,$4,'idle',$5,'/workspace',
-                    NOW() - INTERVAL '5 hours 59 minutes',$6) RETURNING id",
+                    NOW() - INTERVAL '29 minutes',$6) RETURNING id",
         )
         .bind(key)
         .bind(&owned.channel_id)
@@ -573,7 +573,7 @@ mod agy_idle_tests {
             None
         );
         tx.rollback().await.unwrap();
-        sqlx::query("UPDATE sessions SET last_heartbeat=NOW()-INTERVAL '6 hours 1 minute', hosted_execution=$2 WHERE id=$1")
+        sqlx::query("UPDATE sessions SET last_heartbeat=NOW()-INTERVAL '31 minutes', hosted_execution=$2 WHERE id=$1")
             .bind(id).bind(sqlx::types::Json(&next)).execute(&pool).await.unwrap();
         let status =
             || sqlx::query_scalar::<_, String>("SELECT status FROM sessions WHERE id=$1").bind(id);
