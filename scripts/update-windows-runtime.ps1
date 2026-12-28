@@ -54,7 +54,7 @@ function Runtime {
         $origin = "http://127.0.0.1:$port"
         try {
             $health = Invoke-RestMethod "$origin/api/health/detail" -Headers @{ Origin = $origin } -TimeoutSec 3
-            if ($health.ok) { break }
+            if ($health.status -eq 'healthy') { break }
         } catch {}
     }
     [pscustomobject]@{ Process = $p; Listening = [bool]$ports; Health = $health }
@@ -68,7 +68,7 @@ function Install {
     $source = Get-Content "$built.source.json" -Raw | ConvertFrom-Json
     if ($source.source_sha -ne $Commit -or $source.sha256 -ne $digest) { throw 'build mismatch' }
     $running = (Runtime).Health
-    if ($running.ok -and $running.running_binary.binary_digest -eq $digest) { return }
+    if ($running.status -eq 'healthy' -and $running.running_binary.binary_digest -eq $digest) { return }
     $adapters = "$root\acp-agents"
     $set = "$adapters\sets\$((Get-FileHash sidecars\acp-agents\package-lock.json).Hash)"
     if (!(Test-Path $set)) {
@@ -112,7 +112,7 @@ function Install {
         $deadline = (Get-Date).AddSeconds(120)
         do {
             $health = (Runtime).Health
-            if ($health.ok -and $health.running_binary.binary_digest -eq $digest -and (Get-Date) -lt $deadline) {
+            if ($health.status -eq 'healthy' -and $health.running_binary.binary_digest -eq $digest -and (Get-Date) -lt $deadline) {
                 Remove-Item $old,"$old.source.json" -ErrorAction SilentlyContinue
                 return
             }
