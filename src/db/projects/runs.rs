@@ -392,6 +392,17 @@ impl Open {
             None
         };
         store(conn, &old, &new).await?;
+        let thread = |run: &Run| run.evidence["thread_id"].clone();
+        if old.iter().any(|run| thread(run) != thread(known[&run.id])) {
+            sqlx::query(
+                "SELECT adk_notify_dashboard('project_item', id, project_id, 'updated', revision,
+                     jsonb_build_object('board_stage', board_stage))
+                 FROM project_items WHERE uid = $1 AND eval IS NULL",
+            )
+            .bind(self.item.uid)
+            .execute(&mut *conn)
+            .await?;
+        }
         for run in old.into_iter().chain(new) {
             let at = Place {
                 run: Some(run.id),
