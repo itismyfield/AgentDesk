@@ -2,10 +2,10 @@ import type { VoiceCall, VoiceEvent } from './events.ts'
 import { fillerCycle, type FillerGroup } from './fillers.ts'
 import type { SpokenClip } from './tts.ts'
 export type SpeechDecision = 'continued' | 'stop' | 'backchannel' | 'cough'
-interface Clip extends SpokenClip { userId: string; offset: number; filler?: FillerGroup; reply?: number; done?: boolean }
+interface Clip extends SpokenClip { userId: string; offset: number; filler?: FillerGroup; onFirstFrame?(): void; reply?: number; done?: boolean }
 
 export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | undefined, delayMs = 1500, heard?: (text: string) => void) {
-  const pick = fillerCycle()
+  const pick = fillerCycle(cached)
   const pending = new Set<number>()
   const replies = new Map<number, { cut: AbortController; heard?: (text?: string) => void }>()
   let waiting: { id: number; userId: string; late: number; timer?: NodeJS.Timeout } | undefined
@@ -89,12 +89,9 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
 
   function filler(group: FillerGroup, id: number) {
     if (waiting?.id !== id) return
-    const clip = pick(group, text => {
-      const pcm16 = cached(text)
-      return pcm16?.length && pcm16.length % 2 === 0 ? pcm16 : undefined
-    })
+    const clip = pick(group)
     if (clip) {
-      queue.push({ text: clip.text, pcm16: clip.value, userId: waiting.userId, offset: 0, filler: group, reply: id })
+      queue.push({ ...clip, userId: waiting.userId, offset: 0, reply: id })
       pump()
     } else schedule(id)
   }
@@ -120,6 +117,7 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
     } else if (event.type === 'playbackProgress' && active?.userId === event.userId) {
       if (Number.isSafeInteger(event.acceptedBytes) && event.acceptedBytes % 2 === 0
         && event.acceptedBytes >= active.offset - base && event.acceptedBytes <= active.pcm16.length - base) {
+        if (!active.offset && event.acceptedBytes > 0) active.onFirstFrame?.()
         active.offset = base + event.acceptedBytes
         if (active.offset && !active.filler) audible = active.reply
       }

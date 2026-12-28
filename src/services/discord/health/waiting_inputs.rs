@@ -163,6 +163,8 @@ impl LiveInputs for HealthRegistry {
                         kind,
                         provider: provider.to_string(),
                         channel_id: channel.get(),
+                        parent_channel_id:
+                            crate::services::discord::session_runtime::known_thread_parent(channel),
                         message_id,
                         user_id,
                         origins: named.map(|(_, origin)| origin.clone()).collect(),

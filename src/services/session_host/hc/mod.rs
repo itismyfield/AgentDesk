@@ -30,6 +30,7 @@ pub(super) const ENGINE: Registered = Registered {
     list_args: &["ls"],
     #[cfg(unix)]
     list_env: Some("HC_SESSION"),
+    pane_ids: |id| vec![id],
     attach: Some(|handle| {
         let valid = regex::Regex::new("^t[0-9][0-9bcdfghjkmnpqrstvwxyz]{0,30}$").ok()?;
         (valid.is_match(handle) && crate::utils::redact::redact_known_secrets(handle) == handle)

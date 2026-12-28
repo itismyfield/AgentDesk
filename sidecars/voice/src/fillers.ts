@@ -10,15 +10,15 @@ export type FillerGroup = keyof typeof phrases
 export const goodbye = '음성 사용 한도에 닿아서 통화를 마칠게. 하던 일은 글방에서 봐 줘.'
 export const phraseList = Object.freeze([...Object.values(phrases).flat(), goodbye])
 
-export function fillerCycle() {
+export function fillerCycle(cached: (text: string) => Buffer | undefined) {
   const next = { check: 0, think: 0, work: 0, late: 0 }
-  return <T>(group: FillerGroup, cached: (text: string) => T | undefined) => {
+  return (group: FillerGroup) => {
     const list = phrases[group]
     for (let count = 0; count < list.length; count++) {
-      const text = list[next[group]]
-      next[group] = (next[group] + 1) % list.length
-      const value = cached(text)
-      if (value !== undefined) return { text, value }
+      const index = (next[group] + count) % list.length
+      const text = list[index], pcm16 = cached(text)
+      if (pcm16?.length && pcm16.length % 2 === 0)
+        return { text, pcm16, filler: group, onFirstFrame: () => { next[group] = (index + 1) % list.length } }
     }
   }
 }

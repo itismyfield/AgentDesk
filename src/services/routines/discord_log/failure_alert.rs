@@ -57,7 +57,15 @@ impl RoutineDiscordLogger {
         if threshold == 0 {
             return Ok(false);
         }
-        let attention = run_attention_target(store, &outcome.run_id).await?;
+        let routine = store.get_routine(&outcome.routine_id).await;
+        let Some(routine) = routine.map_err(|error| error.to_string())? else {
+            return Ok(false);
+        };
+        let mode = store
+            .run_execution_mode(&outcome.run_id)
+            .await
+            .map_err(|e| e.to_string())?;
+        let attention = attention_target(mode.as_deref(), routine.requester_thread_id.is_some());
         if attention == AttentionTarget::None {
             return Ok(false);
         }
@@ -74,10 +82,6 @@ impl RoutineDiscordLogger {
         if streak != threshold as usize {
             return Ok(false);
         }
-        let routine = store.get_routine(&outcome.routine_id).await;
-        let Some(routine) = routine.map_err(|error| error.to_string())? else {
-            return Ok(false);
-        };
         let subject = self
             .run_log_subject(store, &routine, &outcome.run_id, attention)
             .await?;

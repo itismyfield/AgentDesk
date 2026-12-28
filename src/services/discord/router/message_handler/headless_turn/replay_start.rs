@@ -184,6 +184,12 @@ impl Request<'_> {
             self.provider,
             (self.channel, self.reservation.user_msg_id()),
         );
+        if self.reservation.opening && candidate.is_none() {
+            let channel = self.channel.get();
+            let mode =
+                crate::services::session_host::surface_policy::mode(self.provider, channel).ok();
+            tracing::info!(channel, ?mode, "opening without a recorded writer");
+        }
         if candidate.is_none() && crate::services::imsg_reply::agy_input::claimed().is_some() {
             return Err(HeadlessTurnStartError::Conflict(
                 "agy recorded iMessage writer held".into(),

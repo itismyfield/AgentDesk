@@ -23,6 +23,7 @@ pub(super) enum InputOutcome {
         error: String,
         result: Value,
         claimed_input: bool,
+        retry_lookup: Option<bool>,
     },
     Inactive,
 }
@@ -37,6 +38,7 @@ pub(super) async fn deliver(
 ) -> InputOutcome {
     let mut result = json!({});
     let mut claimed_input = false;
+    let mut retry_lookup = None;
     let start = async {
         let (mode, post_prompt, source_message_url) =
             store.run_delivery_spec(&claimed.run_id).await?;
@@ -56,10 +58,14 @@ pub(super) async fn deliver(
             .and_then(channel_snowflake)
             .filter(|_| !thread);
         if let Some(id) = requested {
-            let owner = target.read_parent(id).await;
-            if !matches!(owner, Ok(Some(owner)) if owner == parent) {
-                tracing::warn!(routine_id=%claimed.routine_id, id, parent, ?owner, "requested routine thread is not usable; using the registered channel");
-                requested = None;
+            match target.read_parent(id).await {
+                Ok(Some(owner)) if owner == parent => {}
+                Ok(_) | Err((404, _)) => requested = None,
+                Err((status, _)) => {
+                    retry_lookup = Some(!(400..500).contains(&status));
+                    result["thread_lookup_retry"] = json!(retry_lookup);
+                    bail!("requested routine thread {id} lookup failed under {parent} (status {status})");
+                }
             }
         }
         if !store.claim_agent_input(&claimed.run_id).await? {
@@ -74,7 +80,7 @@ pub(super) async fn deliver(
         } else {
             requested.unwrap_or(parent)
         };
-        let origin_id = store
+        let (origin_id, one_shot) = store
             .input_origin(claimed, provider, parent, channel)
             .await?;
         let prompt = match source_message_url {
@@ -85,7 +91,11 @@ pub(super) async fn deliver(
             bot_http,
             &target,
             channel,
-            &claimed.display_name,
+            if !post_prompt && claimed.script_ref == super::execution_mode::PROMPT && one_shot {
+                "알림"
+            } else {
+                &claimed.display_name
+            },
             &prompt,
             post_prompt,
             detection,
@@ -133,6 +143,7 @@ pub(super) async fn deliver(
                 error,
                 result,
                 claimed_input,
+                retry_lookup,
             }
         }
     }

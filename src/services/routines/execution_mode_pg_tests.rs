@@ -1837,7 +1837,7 @@ async fn watch_once_restart_after_accept_opens_one_turn_pg() {
     std::fs::write(dir.path().join("detected"), "new result").unwrap();
     let claims = store.claim_due_runs(1).await.unwrap();
     assert_eq!(claims.len(), 1);
-    assert!(store.pause_routine(&id).await.unwrap());
+    assert!(store.pause_routine(&id, Default::default()).await.unwrap());
     let (_, paused) = crate::services::routines::execute_due_runs(
         &store,
         &loader,

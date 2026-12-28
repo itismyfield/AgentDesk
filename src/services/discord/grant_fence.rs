@@ -40,8 +40,12 @@ impl GrantGate {
         self.stopped.load(Ordering::SeqCst)
     }
 
+    pub(in crate::services::discord) fn lock_grants(&self) -> impl Drop + '_ {
+        self.terminal.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn unless_stopped<T>(&self, f: impl FnOnce() -> T) -> Option<T> {
-        let _publishing = self.terminal.lock().unwrap_or_else(|e| e.into_inner());
+        let _publishing = self.lock_grants();
         (!self.stopped()).then(f)
     }
 }

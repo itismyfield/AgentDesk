@@ -767,7 +767,12 @@ pub async fn prepare_recorded(
             let row = turn_host::read_row(Some(pool), Some(session_key)).await?;
             place.core.is_none() && row.as_ref() == Some(&current)
         }
-        TurnHost::Refused(reason) => return Err(reason.reason_code().into()),
+        TurnHost::Refused(reason) => {
+            if let turn_host::HostedRefusal::RecordedPlanHeld { detail } = reason {
+                tracing::warn!(channel, detail, "recorded plan held before launch");
+            }
+            return Err(reason.reason_code().into());
+        }
     };
     if !unchanged {
         return Err("agy recorded placement changed before approval".into());
