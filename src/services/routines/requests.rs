@@ -605,6 +605,14 @@ impl<'a> Routines<'a> {
         )
         .await
         .map_err(invalid)?;
+        if execution
+            .as_ref()
+            .is_some_and(|definition| definition.mode == RoutineExecutionMode::Channel)
+            && let Some(channel) = &lifecycle.requester.channel_id
+        {
+            lifecycle.check_state.get_or_insert_with(|| json!({}))["input_channel_id"] =
+                json!(channel);
+        }
         let name = body
             .name
             .unwrap_or_else(|| fallback_name(script_ref.as_deref().unwrap_or_default()));
