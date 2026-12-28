@@ -164,24 +164,32 @@ pub async fn no_debt(
 }
 
 pub async fn drained(channel: u64, limit: Duration) -> Result<Option<usize>, String> {
-    wait_for_drain(limit, async || no_debt(channel, &[]).await).await
+    wait_for_drain(channel, limit, DrainMode::Observe).await
 }
 
 pub async fn drain_for_release(channel: u64, limit: Duration) -> Result<Option<usize>, String> {
-    wait_for_drain(limit, async || {
-        process_readiness().clear_blocked(channel).await?;
-        no_debt(channel, &[]).await
-    })
-    .await
+    wait_for_drain(channel, limit, DrainMode::Release).await
+}
+
+enum DrainMode {
+    Observe,
+    Release,
 }
 
 async fn wait_for_drain(
+    channel: u64,
     limit: Duration,
-    attempt: impl AsyncFn() -> Result<Option<usize>, String>,
+    mode: DrainMode,
 ) -> Result<Option<usize>, String> {
     let deadline = tokio::time::Instant::now() + limit;
     loop {
-        match tokio::time::timeout_at(deadline, attempt())
+        let attempt = async {
+            if matches!(mode, DrainMode::Release) {
+                process_readiness().clear_blocked(channel).await?;
+            }
+            no_debt(channel, &[]).await
+        };
+        match tokio::time::timeout_at(deadline, attempt)
             .await
             .map_err(|_| "child writer drain timed out")?
         {
