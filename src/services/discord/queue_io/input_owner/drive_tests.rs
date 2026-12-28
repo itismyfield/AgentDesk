@@ -284,9 +284,9 @@ async fn cancelling_the_last_held_front_stops_its_watch_during_settlement() {
 
 async fn check_cancelled_hold_watch(block_settlement: bool) {
     use crate::domain::ids::MessageId;
+    use crate::domain::provider::ProviderKind;
     use crate::services::claude_tui::busy_inject::Screen;
     use crate::services::discord::queue_io::input_owner::held_watch;
-    use crate::services::provider::ProviderKind;
     use crate::services::turn_orchestrator::QueuePersistenceContext;
     use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
 
@@ -469,7 +469,7 @@ async fn a_new_hold_outlives_the_watch_of_the_front_it_replaced() {
         .await
         .expect("the first front's watch reads its pane");
     let ctx = crate::services::turn_orchestrator::QueuePersistenceContext::new(
-        &crate::services::provider::ProviderKind::Claude,
+        &crate::domain::provider::ProviderKind::Claude,
         "drive",
         None,
     );

@@ -15,10 +15,11 @@ use poise::serenity_prelude as serenity;
 use serde_json::{Value, json};
 
 use crate::domain::ids::{ChannelId, MessageId, UserId};
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::id_bridge;
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::discord::{Data, mailbox_snapshot, router, session_runtime as route};
-use crate::services::provider::{CancelToken, ProviderKind};
+use crate::services::provider::CancelToken;
 use crate::services::turn_orchestrator::{
     Intervention, InterventionMode, pending_queue_item_to_intervention,
     queued_head::{v2::Fault, v2_types::SnapshotV2},

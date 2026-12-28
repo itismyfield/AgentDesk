@@ -4,7 +4,7 @@ use super::dashboard_response::{PublicE2eCells, PublicHealthSummary, PublicTestI
 use crate::services::discord::health::{PROVIDER_BARE_REASONS, PROVIDER_COUNTED_REASONS};
 
 fn tui_output_gateway_channels(json: &Value) -> Vec<String> {
-    let supported = crate::services::provider::supported_provider_ids();
+    let supported = crate::services::provider::registry::supported_provider_ids();
     let providers = json.get("providers").and_then(serde_json::Value::as_array);
     providers
         .into_iter()
@@ -67,7 +67,7 @@ fn sanitize_public_degraded_reasons(reasons: Value) -> Vec<Value> {
     let Value::Array(items) = reasons else {
         return Vec::new();
     };
-    let supported = crate::services::provider::supported_provider_ids();
+    let supported = crate::services::provider::registry::supported_provider_ids();
     items
         .into_iter()
         .map(|item| {

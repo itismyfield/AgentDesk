@@ -23,7 +23,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedRecord, LIVE, list_local_rows_pg, list_local_unplaced_pg,
 };
 use crate::domain::host_observation::EffortResume;
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use crate::services::runtime_store::channel_prefs::{
     TerminalMove, begin_terminal_move, end_terminal_move, restore_surfaces, terminal_moves,
     terminals,

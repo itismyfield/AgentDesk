@@ -24,9 +24,9 @@ use serde_json::{Value, json};
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::discord::{Data, Error};
 #[cfg(test)]
-use crate::services::provider::{CancelToken, ProviderKind};
-#[cfg(test)]
 use crate::services::turn_orchestrator::Intervention;
+#[cfg(test)]
+use crate::{domain::provider::ProviderKind, services::provider::CancelToken};
 
 #[derive(Clone)]
 struct ActionProxyState {

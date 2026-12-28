@@ -1,9 +1,9 @@
 use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedOwner};
+use crate::domain::provider::ProviderKind;
 use crate::domain::provider_auth_profile::ProviderAuthOverlay;
 use crate::services::claude::hosted_turn::{AttachRequest, HostedTurn, HostedTurnPorts};
 use crate::services::claude_tui::hook_server::HookEvent;
 use crate::services::hosted_launch::HostedLaunchEndpoint;
-use crate::services::provider::ProviderKind;
 use std::sync::Arc;
 use tokio::sync::broadcast;
 

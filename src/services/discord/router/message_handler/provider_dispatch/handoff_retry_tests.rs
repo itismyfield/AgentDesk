@@ -2,10 +2,10 @@ mod held_once_tests {
     use super::super::super::super::owner_drive_for_test as owner_drive;
     use super::super::super::super::owner_input::held_effects::spy;
     use crate::domain::ids::{ChannelId, MessageId};
+    use crate::domain::provider::ProviderKind;
     use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
     use crate::services::discord::queue_io::input_owner::drive::{self, Front, Handoff};
     use crate::services::discord::queue_io::input_owner::refusal::{Cause, Failure, NoKey};
-    use crate::services::provider::ProviderKind;
     use crate::services::turn_orchestrator::{PendingQueueItem, QueuePersistenceContext};
     use crate::test_support::wait::{WAIT_CAP, await_within};
     use serde_json::json;

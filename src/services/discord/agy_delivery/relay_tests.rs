@@ -27,7 +27,8 @@ use uuid::Uuid;
 
 #[tokio::test]
 async fn recorded_resume_rejection_injects_previous_context_once() {
-    use crate::services::provider::{ProviderKind, session_prompt};
+    use crate::domain::provider::ProviderKind;
+    use crate::services::provider::session_prompt;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     const OLD: &str = "01234567-1234-4123-8123-0123456789ab";
@@ -284,7 +285,7 @@ done"#,
         crate::services::provider::session_prompt::arm(
             &cancel,
             None,
-            &crate::services::provider::ProviderKind::Antigravity,
+            &crate::domain::provider::ProviderKind::Antigravity,
             relay.key.destination.get(),
             "fixture-turn",
             vec![],
@@ -533,7 +534,7 @@ async fn recover_and_settle(expected_body: &str) {
             let epoch = gate.acquired();
             let cancel = CancelToken::new();
             crate::services::provider::session_prompt::arm(
-                &cancel, None, &crate::services::provider::ProviderKind::Antigravity,
+                &cancel, None, &crate::domain::provider::ProviderKind::Antigravity,
                 relay.key.destination.get(), "fixture-turn", vec![],
             );
             cancel.plan_recent_pairs(3);

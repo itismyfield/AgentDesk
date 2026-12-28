@@ -1,10 +1,10 @@
 use std::path::Path;
 
 use super::HostedExecution;
+use crate::domain::provider::ProviderKind;
 use crate::services::{
     agent_protocol::RuntimeHandoffKind,
     claude_tui::activity::{self, Background},
-    provider::ProviderKind,
     tui_prompt_dedupe::{binding_context, runtime_binding_for_tmux_session},
     tui_turn_state,
 };

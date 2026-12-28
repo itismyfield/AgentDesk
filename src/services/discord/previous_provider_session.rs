@@ -1,4 +1,4 @@
-use crate::domain::provider::SessionFile;
+use crate::domain::provider::{ProviderKind, SessionFile};
 use crate::services::session_host::{current_tmux_owner_marker, with_tmux_source_authority};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -25,7 +25,7 @@ use crate::db::session_transcripts::{
     record_recent_context_boundary,
 };
 use crate::services::agy_acp::session_files;
-use crate::services::provider::{CancelToken, ProviderKind};
+use crate::services::provider::CancelToken;
 use crate::services::session_host::surface_policy::uses_relay;
 use crate::services::tui_prompt_dedupe::{binding_context, hosted_source};
 #[cfg(unix)]

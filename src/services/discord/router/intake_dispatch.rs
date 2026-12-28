@@ -57,8 +57,8 @@ pub use submission::{
 mod submission {
     use super::super::message_handler::{AttachmentDescriptor, IntakeRequest, OwnerTurn};
     use super::{IntakeBlockedReason, TransientIntake, replay_admission};
+    use crate::domain::provider::ProviderKind;
     use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
-    use crate::services::provider::ProviderKind;
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum IntakeOrigin {
         LiveMessage,

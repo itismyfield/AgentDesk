@@ -10,9 +10,9 @@ use serde_json::json;
 
 use crate::db::decision_forums::{ForumState, store};
 use crate::db::test_postgres_db::TestPostgresDb;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::discord::{Data, router};
-use crate::services::provider::ProviderKind;
 
 const GUILD: u64 = 96_326_000_999;
 const FORUM: u64 = 940_821_100_000_001;

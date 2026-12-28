@@ -323,7 +323,7 @@ fn boot_entries_install_configured_hosts_pg() {
         let health = hosts_health(&candidate, &pool).await;
         assert_eq!(health["restart_required"], false);
         if scenario == "first" {
-            use crate::services::provider::ProviderKind::{Claude, Codex};
+            use crate::domain::provider::ProviderKind::{Claude, Codex};
             use crate::services::session_host::surface_policy::{
                 Relation, force_relation_for_test,
             };

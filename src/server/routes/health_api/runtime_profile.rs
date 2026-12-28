@@ -130,7 +130,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn health_names_each_local_hc_and_rex_endpoint_that_is_unreachable() {
-        use crate::services::provider::ProviderKind;
+        use crate::domain::provider::ProviderKind;
         use crate::services::session_host::HostKind;
         use crate::services::session_host::registry::session_core_rig_tests::{
             FakeCore, boot_config,

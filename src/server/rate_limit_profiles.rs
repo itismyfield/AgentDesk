@@ -57,11 +57,11 @@ pub(super) async fn sync_named_profile_rate_limits(pg_pool: &PgPool) {
             continue;
         };
         let result = match provider {
-            crate::services::provider::ProviderKind::Claude => {
+            crate::domain::provider::ProviderKind::Claude => {
                 crate::services::provider_auth::claude_oauth_token_from_home(home)
                     .ok_or_else(|| anyhow::anyhow!("no claude overlay token"))
             }
-            crate::services::provider::ProviderKind::Codex => {
+            crate::domain::provider::ProviderKind::Codex => {
                 crate::services::provider_auth::codex_access_token_from_home(home)
                     .ok_or_else(|| anyhow::anyhow!("no codex overlay token"))
             }
@@ -75,10 +75,10 @@ pub(super) async fn sync_named_profile_rate_limits(pg_pool: &PgPool) {
             }
         };
         let buckets = match provider {
-            crate::services::provider::ProviderKind::Claude => {
+            crate::domain::provider::ProviderKind::Claude => {
                 rate_limit_sync::fetch_claude_oauth_usage(&token).await
             }
-            crate::services::provider::ProviderKind::Codex => {
+            crate::domain::provider::ProviderKind::Codex => {
                 rate_limit_sync::fetch_codex_oauth_usage(&token).await
             }
             _ => continue,

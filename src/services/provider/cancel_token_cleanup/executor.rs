@@ -316,7 +316,7 @@ pub fn with_executor_dispatch_seam(test: impl FnOnce()) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::provider::ProviderKind;
+    use crate::domain::provider::ProviderKind;
 
     fn request(intent: TmuxCleanupIntent) -> CleanupRequest {
         CleanupRequest {

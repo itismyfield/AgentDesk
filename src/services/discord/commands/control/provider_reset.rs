@@ -1,6 +1,7 @@
 #[cfg(unix)]
 use super::super::config::provider_settings::feature_settings_parent;
 use crate::domain::ids::ChannelId;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::shared_state::TurnIo;
 use crate::services::discord::{
     DiscordBotSettings, SharedData, adk_session,
@@ -9,7 +10,6 @@ use crate::services::discord::{
     session_transition::SessionTransitionLease,
     settings::save_bot_settings,
 };
-use crate::services::provider::ProviderKind;
 use crate::services::session_host::surface_policy::uses_relay;
 use crate::services::turn_orchestrator::ResetStart;
 use std::sync::Arc;

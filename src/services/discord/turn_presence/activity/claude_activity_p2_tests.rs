@@ -141,7 +141,7 @@ async fn contended_collector_publication_yields_to_busy_source_then_recovers() {
             }))
         });
         source_busy(
-            &crate::services::provider::ProviderKind::Claude,
+            &crate::domain::provider::ProviderKind::Claude,
             channel,
             &session,
             &binding,
