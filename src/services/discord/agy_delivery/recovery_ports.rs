@@ -129,8 +129,18 @@ pub async fn recover_channels<P: LatePort>(
         provider: &shared.provider,
         token_hash: &shared.token_hash,
     };
-    let lease = ChannelLeases::from_shared(shared.clone());
-    let projection = AgyProjection(shared.clone());
+    let leases = || ChannelLeases::from_shared(shared.clone());
+    let ports = || (leases(), AgyProjection(shared.clone()));
+    #[cfg(unix)]
+    let connect = {
+        use futures::FutureExt;
+        let port = connect.map(|p| p.map(Arc::new)).shared();
+        if shared.provider == ProviderKind::Antigravity {
+            let _ = autonomous::screens::restore(&scope, ports, only, port.clone()).await;
+        }
+        async move { port.await.map(|p| p.late_port()) }
+    };
+    let (lease, projection) = ports();
     boot_recovery::recover_pending(
         scope,
         only,
