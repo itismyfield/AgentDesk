@@ -4,9 +4,10 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use super::{
-    AGY_POST, AlarmNotification, AlarmRouter, NotificationAttempt, READER_RETENTION_GRACE,
-    RESUME_PENDING, UnconfirmedPost, locked,
+    AGY_POST, AlarmNotification, AlarmRouter, NotificationAttempt, NotificationState,
+    READER_RETENTION_GRACE, RESUME_PENDING, UnconfirmedPost, locked,
 };
+use crate::services::tui_o::shadow::{SourceId, source_key};
 use crate::services::tui_o::store::STORE_DIR_NAME;
 use crate::services::tui_o::store::agy_delivery::TurnKey;
 use crate::services::tui_o::writer::{
@@ -106,8 +107,37 @@ impl AlarmRouter {
 }
 
 impl AlarmSink for AlarmRouter {
+    fn missed_output(
+        &self,
+        channel: u64,
+        source: &SourceId,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> bool {
+        let incident = source_key(source);
+        let key = format!("tui_o:missed_output:{channel}:{incident}");
+        if let Some(notifier) = &self.notifier
+            && let Some(attempt) = NotificationAttempt::begin(self.health.clone(), key.clone())
+        {
+            let when = at.with_timezone(&chrono_tz::Asia::Seoul);
+            notifier.notify(channel, AlarmNotification {
+                channel,
+                kind: "missed_output",
+                incident: Some(incident),
+                text: format!("{} 무렵의 답을 이 채널에 올리지 못했습니다. 이전 실행이 끝나 그 답은 다시 올리지 않습니다.", when.format("%m월 %d일 %H:%M")),
+            }, attempt);
+        }
+        matches!(
+            locked(&self.health.notifications).get(&key),
+            Some(NotificationState::Enqueued | NotificationState::Existing)
+        )
+    }
+
     fn raise(&self, channel: u64, alarm: WriterAlarm) {
         self.raise_at(channel, &alarm, Instant::now());
+    }
+
+    fn raise_halt(&self, channel: u64, alarm: WriterAlarm, position: (u64, u64)) {
+        self.route(channel, &alarm, Instant::now(), Some(position));
     }
 
     fn reconcile_reader_count(&self, channel: u64, count: usize) {
@@ -181,8 +211,21 @@ impl AlarmSink for AlarmRouter {
 }
 
 impl AlarmSink for Arc<AlarmRouter> {
+    fn missed_output(
+        &self,
+        channel: u64,
+        source: &SourceId,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> bool {
+        self.as_ref().missed_output(channel, source, at)
+    }
+
     fn raise(&self, channel: u64, alarm: WriterAlarm) {
         self.as_ref().raise(channel, alarm);
+    }
+
+    fn raise_halt(&self, channel: u64, alarm: WriterAlarm, position: (u64, u64)) {
+        self.as_ref().raise_halt(channel, alarm, position);
     }
 
     fn reconcile_reader_count(&self, channel: u64, count: usize) {

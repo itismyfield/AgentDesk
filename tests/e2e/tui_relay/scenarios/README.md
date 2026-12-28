@@ -37,14 +37,11 @@ mocked/local checks do not execute the live specifications.
 
 ## User-feature claims
 
-The [handwritten feature rows](../../../../docs/user-feature-map.rows.yaml) and
-scenario YAMLs are inputs to the [generated feature map](../../../../docs/user-feature-map.md)
-and [coverage JSON artifact](../../../../docs/e2e/multi-provider-e2e.md#user-feature-coverage-metadata).
-Edit the inputs and validate them from the repository root.
+Edit the [feature rows](../../../../docs/user-feature-map.rows.yaml) or the
+scenario claims and validate them from the repository root.
 
 ```bash
 python3 scripts/generate_user_feature_map.py --validate --base-ref origin/main
-python3 scripts/generate_user_feature_map.py --output-dir target/user-feature-map --base-ref origin/main
 ```
 
 `feature_coverage.schema: 1` contains `claims` keyed by `feature_id`, explicit
@@ -88,13 +85,6 @@ fill a feature cell.
 E-9 and E-19 require the same live hc terminal address, `adk_op` execution label
 and provider session ID across a confirmed dcserver restart. E-19 also checks
 recall in the first post-restart reply.
-
-The separate S0 catalog is absent from this main baseline. This change does
-not create a handwritten substitute for that catalog. When it lands, refresh
-it with its official generator, then regenerate and check the feature map
-using the commands above. Generated files must be refreshed by their owning
-generators; landing does not authorize editing counts or generated output by
-hand.
 
 Initial claims in `E-50`/`E-51` cover common message delivery only. Their
 `send_discord_prompt` step calls `DiscordClient.send` with `channel_id` and
@@ -207,7 +197,6 @@ conditionally selects these live specifications:
 | Scenario | Operational check and selection | Source function |
 | --- | --- | --- |
 | `E-1` | Headless relay round-trip on the configured relay cell (default `claude-hc`). | `_post_deploy_smoke_check_relay_round_trip`, `--filter E-1` |
-| `E-35` | Not applicable on hc. E-35 requires a durable receipt and frontier probe without an hc scenario. | `_post_deploy_smoke_check_durable_record`, `--filter E-35` |
 | `E-50` | Consecutive Claude turns, `!clear`, then a new-session turn; selected only for a `claude-*` relay cell. | `_post_deploy_smoke_check_turn_scenarios`, `_post_deploy_smoke_turn_attempt E-50` |
 | `E-51` | Consecutive Codex turns, `!clear`, then a new-session turn; configured Codex cell defaults to `codex-hc`. | `_post_deploy_smoke_check_turn_scenarios`, `_post_deploy_smoke_turn_attempt E-51` |
 | `E-65` | Consecutive Antigravity turns, `!clear`, then a new-session turn on the `adk-agy-e2e` channel named by the release config; an absent agent is skipped. | `_post_deploy_smoke_check_turn_scenarios`, `--filter E-65` |

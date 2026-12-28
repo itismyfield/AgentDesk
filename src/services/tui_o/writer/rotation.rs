@@ -45,9 +45,6 @@ mod clear_end;
 #[cfg(unix)]
 #[path = "rotation/codex_end.rs"]
 mod codex_end;
-#[cfg(unix)]
-#[path = "rotation/codex_fresh.rs"]
-mod codex_fresh;
 mod current;
 #[path = "fork_lineage.rs"]
 mod fork_lineage;
@@ -102,8 +99,6 @@ pub struct Sources<B> {
     lineage: HashMap<String, Lineage>,
     prefix_seen: HashSet<String>,
     refined: Vec<SourceId>,
-    #[cfg(unix)]
-    codex_fresh_tried: HashMap<String, u64>,
     dirty: bool,
     raised: Vec<WriterAlarm>,
     readers_alarmed: bool,
@@ -216,8 +211,6 @@ impl<B: BindingEvents> Sources<B> {
             lineage: HashMap::new(),
             prefix_seen: HashSet::new(),
             refined: Vec::new(),
-            #[cfg(unix)]
-            codex_fresh_tried: HashMap::new(),
             dirty: false,
             raised: Vec::new(),
             readers_alarmed: false,
@@ -255,6 +248,20 @@ impl<B: BindingEvents> Sources<B> {
     pub fn with_producer_absent(mut self, absent: bool) -> Self {
         self.producer_absent = absent;
         self
+    }
+
+    pub(super) async fn observe_pending_producer(
+        &mut self,
+        observe: impl FnOnce() -> futures::future::BoxFuture<'static, bool>,
+    ) {
+        if self.retention_caught_up()
+            && self.rotation.links.values().any(|link| {
+                matches!(link.boundary, Boundary::Pending { .. })
+                    && self.resume_selected(&link.source)
+            })
+        {
+            self.producer_absent = observe().await;
+        }
     }
 
     pub(super) fn torn_tail(&self, source: &SourceId, through: u64, len: u64) -> bool {
@@ -530,19 +537,6 @@ impl<B: BindingEvents> Sources<B> {
                     && store.cursor(parent).is_some()
             });
             let boundary = past_bind::first_boundary(cause, parent.is_some(), unread, handed_over);
-            #[cfg(unix)]
-            let boundary = if cause == BindingCause::Unknown
-                && parent.is_none()
-                && !unread
-                && codex_fresh::held(&boundary)
-                && log.as_deref().is_ok_and(|raw| {
-                    self.codex_fresh_start(store, &new, event.seq, raw, None)
-                        == codex_fresh::Fresh::Proven
-                }) {
-                Boundary::Owed { from: 0 }
-            } else {
-                boundary
-            };
             let link = SourceLink {
                 source: new.clone(),
                 seq: event.seq,
@@ -562,7 +556,9 @@ impl<B: BindingEvents> Sources<B> {
                 .map(|old| claude_boundary::candidate(event, old)),
                 boundary,
             };
-            if matches!(link.boundary, Boundary::Pending { .. }) {
+            if (!self.producer_absent || event.seq > self.view_tail)
+                && matches!(link.boundary, Boundary::Pending { .. })
+            {
                 writer.alarm(WriterAlarm::BoundaryPending {
                     source: new.clone(),
                 });
@@ -631,6 +627,9 @@ impl<B: BindingEvents> Sources<B> {
         };
         let reopened = changed.is_some() && !first;
         self.commit_event(writer, event, changed, refined, history)?;
+        if event.seq > self.view_tail {
+            self.producer_absent = false;
+        }
         self.current = Current::Known(new.clone());
         if was_refined {
             self.prefix_seen.remove(&key);
@@ -754,7 +753,9 @@ impl<B: BindingEvents> Sources<B> {
     }
 
     fn pend(&mut self, key: &str, at: u64) {
-        if let Some(link) = self.rotation.links.get(key) {
+        if !self.producer_absent
+            && let Some(link) = self.rotation.links.get(key)
+        {
             let source = link.source.clone();
             self.raised.push(WriterAlarm::BoundaryPending { source });
         }
@@ -784,30 +785,97 @@ impl<B: BindingEvents> Sources<B> {
     }
 
     fn reconcile_boundary_pending<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
-        &self,
+        &mut self,
         writer: &mut ChannelWriter<P, L, A>,
-    ) {
-        use crate::services::session_host::terminal_choice::stream_closed;
-        let store = writer.store();
-        let pending = self.rotation.links.iter().filter(|(key, link)| {
+        deriver: &mut UnitDeriver,
+        owed: &mut impl Owe,
+        boot: bool,
+    ) -> Result<(), WriterAlarm> {
+        let mut closed = Vec::new();
+        for (key, link) in &self.rotation.links {
             let source = &link.source;
-            if !self.resume_selected(source) {
-                return false;
+            if !self.resume_selected(source) || !matches!(link.boundary, Boundary::Pending { .. }) {
+                continue;
             }
-            if !matches!(link.boundary, Boundary::Pending { .. }) {
-                return self.retired_lineage_pending(store, key);
+            let Some(cursor) = writer.store().cursor(source) else {
+                continue;
+            };
+            let through = cursor.captured_through;
+            let current = matches!(&self.current, Current::Known(active) if active == source);
+            let replaced = self.current.historical(source)
+                && self
+                    .rotation
+                    .successors
+                    .get(key)
+                    .is_some_and(|next| next.proof.is_some() || next.replaced_by.is_some());
+            let absent = self.producer_absent && matches!(self.current, Current::Known(_));
+            let end = deriver.restart_projection().ended_prefix(cursor, link.seq);
+            if !self.retention_caught_up() || !(absent || replaced || end.is_some()) {
+                if boot && current && !cursor.retired && !self.producer_absent {
+                    writer.alarm(WriterAlarm::BoundaryPending {
+                        source: source.clone(),
+                    });
+                }
+                continue;
             }
-            let next = self.rotation.successors.get(*key);
-            !(self.retention_caught_up()
-                && self.current.historical(source)
-                && next.is_some_and(|n| n.proof.is_some())
-                && store.retired_output_settled(source, self.provider, |r| {
-                    let (name, path) = (&source.session_id, &source.path);
-                    stream_closed(self.channel, name, path, (r.start, r.end))
-                }))
-        });
-        let count = pending.count();
+            let from = if absent || replaced {
+                let drained = self.readers.iter().any(|reader| {
+                    reader.key == *key
+                        && reader.quiescent()
+                        && (cursor.retired
+                            || reader.parked
+                            || reader.backlog_end() == Some(through)
+                            || reader.dormant.is_some()
+                                && Fingerprint::path(source).is_ok_and(|fp| fp.len == through))
+                });
+                if !drained {
+                    continue;
+                }
+                through
+            } else if let Some(cut) = end {
+                cut
+            } else {
+                continue;
+            };
+            let std::task::Poll::Ready(missed) = writer
+                .store()
+                .first_missed_output(link, self.provider, from)
+                .map_err(halted("pending output"))?
+            else {
+                continue;
+            };
+            if let Some(at) = missed
+                && !writer.alarms.missed_output(self.channel, source, at)
+            {
+                continue;
+            }
+            writer
+                .store()
+                .close_ended_boundary(link, from)
+                .map_err(halted("ended boundary"))?;
+            closed.push((source.clone(), from < through));
+        }
+        if !closed.is_empty() {
+            self.rotation = writer.store().rotation().map_err(halted("rotation"))?;
+            for (source, replay) in closed {
+                if replay {
+                    self.replay_boundary(writer, deriver, owed, &source)?;
+                }
+            }
+        }
+        let store = writer.store();
+        let count = self
+            .rotation
+            .links
+            .iter()
+            .filter(|(key, link)| {
+                self.resume_selected(&link.source)
+                    && (matches!(link.boundary, Boundary::Pending { .. })
+                        || self.retired_lineage_pending(store, key))
+            })
+            .count();
         writer.reconcile_boundary_pending(count);
+        Ok(())
     }
 }
 #[cfg(any(test, feature = "test-support"))]

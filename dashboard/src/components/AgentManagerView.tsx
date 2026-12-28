@@ -9,8 +9,7 @@ import { Button } from "../kit/free/button-clean";
 import { IconButton } from "../kit/free/icon-button-clean";
 import { useIsMobile } from "./common/overlay/useBreakpoint";
 import AgentsTab from "./agent-manager/AgentsTab";
-import AgentFormModal from "./agent-manager/AgentFormModal";
-import AgentSetupWizard from "./agent-manager/AgentSetupWizard";
+import { lazyAgentOverlay } from "./agent-manager/AgentOverlay";
 import { AGENTS_NAV_PANEL_ID, AgentsNavTabs, type AgentsNavTab } from "./agent-manager/AgentsNavTabs";
 import { isStandIn } from "./agent-manager/agent-list-controls";
 import {
@@ -19,6 +18,8 @@ import {
 } from "./agent-manager/useAgentManagerController";
 
 const SkillCatalogView = lazy(() => import("./SkillCatalogView"));
+const AgentFormModal = lazyAgentOverlay(() => import("./agent-manager/AgentFormModal"));
+const AgentSetupWizard = lazyAgentOverlay(() => import("./agent-manager/AgentSetupWizard"));
 
 interface AgentManagerViewProps {
   agents: Agent[];
@@ -187,20 +188,22 @@ export default function AgentManagerView({
         />
       )}
 
-      <AgentSetupWizard
-        open={setupWizard.open}
-        mode={setupWizard.mode}
-        sourceAgent={setupWizard.sourceAgent}
-        pending={setupWizard.pending}
-        onRetry={() => openDuplicateAgent(setupWizard.sourceAgent!)}
-        locale={locale}
-        tr={tr}
-        onClose={() => setSetupWizard({ open: false, mode: "create", sourceAgent: null })}
-        onDone={() => {
-          setSetupWizard({ open: false, mode: "create", sourceAgent: null });
-          onAgentsChange();
-        }}
-      />
+      {setupWizard.open && (
+        <AgentSetupWizard
+          open
+          mode={setupWizard.mode}
+          sourceAgent={setupWizard.sourceAgent}
+          pending={setupWizard.pending}
+          onRetry={() => openDuplicateAgent(setupWizard.sourceAgent!)}
+          locale={locale}
+          tr={tr}
+          onClose={() => setSetupWizard({ open: false, mode: "create", sourceAgent: null })}
+          onDone={() => {
+            setSetupWizard({ open: false, mode: "create", sourceAgent: null });
+            onAgentsChange();
+          }}
+        />
+      )}
     </PageFrame>
   );
 }

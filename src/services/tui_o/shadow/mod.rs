@@ -86,6 +86,19 @@ pub struct SourceId {
     pub ino: u64,
 }
 
+#[cfg_attr(test, tracing::instrument(level = "trace", skip_all))]
+pub fn source_key(source: &SourceId) -> String {
+    use sha2::{Digest, Sha256};
+    let SourceId {
+        session_id,
+        path,
+        dev,
+        ino,
+    } = source;
+    let input = format!("{session_id}\0{}\0{dev}\0{ino}", path.to_string_lossy());
+    hex::encode(&Sha256::digest(input.as_bytes())[..16])
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceRange {
     pub source: SourceId,

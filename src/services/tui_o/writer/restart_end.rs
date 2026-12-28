@@ -578,6 +578,21 @@ impl Projection {
         window.last = Some(record.clone());
     }
 
+    pub(super) fn ended_prefix(&self, cursor: &Cursor, seq: u64) -> Option<u64> {
+        self.ends
+            .iter()
+            .rev()
+            .find(|end| {
+                end.source == cursor.source
+                    && end.binding_seq >= seq
+                    && end.failure.is_none()
+                    && end.tail.is_none()
+                    && end.cutoff <= cursor.captured_through
+                    && end.available(None)
+            })
+            .map(|end| end.cutoff)
+    }
+
     pub(super) fn failed_openers(&self) -> Vec<(SourceId, u64)> {
         self.ends
             .iter()

@@ -14,7 +14,7 @@ import { ActionMenu } from "../common/ActionMenu";
 import { KitCard } from "../common/KitPrimitives";
 import { AGENT_STATES, agentLine, agentStateLabel, monitorView, type HomeAgent } from "../home/homeModel";
 import { useAgentTurns } from "../home/useHomeData";
-import AgentInfoCard from "./AgentInfoCard";
+import { lazyAgentOverlay } from "./AgentOverlay";
 import AgentRow from "./AgentRow";
 import { AgentsAttentionCard, useAgentsAttention } from "./AgentsAttentionCard";
 import { AgentsUnlinkedSessions } from "./AgentsUnlinkedSessions";
@@ -50,6 +50,7 @@ interface AgentsTabProps {
   saving: boolean;
 }
 
+const AgentInfoCard = lazyAgentOverlay(() => import("./AgentInfoCard"));
 const LIST_PANEL_ID = "agents-list-panel";
 
 export default function AgentsTab({
