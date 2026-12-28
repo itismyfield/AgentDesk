@@ -22,7 +22,7 @@ fn reset_calls() {
 
 #[tokio::test(start_paused = true)]
 async fn missing_evidence_waits_across_polls_and_a_fresh_writer_until_a_real_change() {
-    let runtime_guard = crate::config::TestRuntimeRootGuard::new();
+    let runtime_guard = crate::config::TestRuntimeRootGuard::with_env_lock();
     let runtime = tempfile::tempdir().unwrap();
     let (o, evidence, binding) = rerender_fixture(runtime.path());
     let port = Arc::new(Port::default());
@@ -59,7 +59,7 @@ async fn posted_body_replay_keeps_the_notice_rotated_behind_it() {
     use crate::services::tui_o::shadow::{CaptureOutcome, CaptureSource, capture::SourceCapture};
     use crate::services::tui_o::store::{LEDGER_FILE, STORE_DIR_NAME};
 
-    let guard = crate::config::TestRuntimeRootGuard::new();
+    let guard = crate::config::TestRuntimeRootGuard::with_env_lock();
     let runtime = tempfile::tempdir().unwrap();
     let (o, evidence, binding) = rerender_fixture(runtime.path());
     let source = &evidence.record.source;
@@ -127,7 +127,7 @@ async fn posted_body_replay_keeps_the_notice_rotated_behind_it() {
 
 #[tokio::test(start_paused = true)]
 async fn missing_evidence_arrival_wakes_and_posts_exactly_once() {
-    let runtime_guard = crate::config::TestRuntimeRootGuard::new();
+    let runtime_guard = crate::config::TestRuntimeRootGuard::with_env_lock();
     let runtime = tempfile::tempdir().unwrap();
     let (o, evidence, binding) = rerender_fixture(runtime.path());
     let port = Arc::new(Port::default());
@@ -176,7 +176,7 @@ async fn missing_evidence_arrival_wakes_and_posts_exactly_once() {
 
 #[tokio::test(start_paused = true)]
 async fn proven_floor_replay_without_a_live_session_closes_and_clears_health() {
-    let runtime_guard = crate::config::TestRuntimeRootGuard::new();
+    let runtime_guard = crate::config::TestRuntimeRootGuard::with_env_lock();
     let runtime = tempfile::tempdir().unwrap();
     let (o, evidence, binding) = rerender_fixture(runtime.path());
     let port = Arc::new(Port::default());

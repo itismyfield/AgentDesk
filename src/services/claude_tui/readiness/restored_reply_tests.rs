@@ -85,7 +85,7 @@ fn candidate(r: &Rig) -> Option<Proof> {
 
 #[test]
 fn a_pinned_reply_with_matching_quiet_stop_reserves_once_after_resume() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let r = pinned();
     let mut reply = end_turn();
     reply["timestamp"] = json!(Utc::now());
@@ -128,7 +128,7 @@ fn restored_reply_recovers_without_start_or_new_activity_and_reserves_once() {
 
 #[test]
 fn pinned_reply_survives_unknown_rows_after_restart_but_not_streaming() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let r = pinned();
     for line in
         include_str!("../../../../tests/fixtures/claude_closed_bookkeeping_suffix.jsonl").lines()

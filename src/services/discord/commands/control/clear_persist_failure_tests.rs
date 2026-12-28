@@ -203,7 +203,7 @@ fn a_clear_whose_write_fails_stops_the_released_turn_once_and_keeps_the_waiting_
 fn persisted_clear_still_resets_the_session_and_arms_no_kick() {
     for (channel, failed_writes) in [(6_233_102, 0), (6_233_101, 2)] {
         let root = tempfile::tempdir().expect("scratch runtime root");
-        let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
+        let _env = crate::config::set_agentdesk_root_for_test(root.path());
         let provider = ProviderKind::Antigravity;
         let channel_id = ChannelId::new(channel);
         paused_runtime().block_on(async {

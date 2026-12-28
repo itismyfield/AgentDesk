@@ -149,7 +149,7 @@ fn run_scenario(scenario: &str) {
         current().is_none(),
         "each child starts without a live snapshot"
     );
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let root = crate::config::runtime_root().unwrap();
     let path = root.join("config.yaml");
     let _path = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(

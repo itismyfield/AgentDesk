@@ -32,7 +32,7 @@ async fn refused_fast_save(
 #[cfg(unix)]
 #[tokio::test]
 async fn truthful_offline_idle_owner_is_stale_and_does_not_override_local_owner_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let _hosts = crate::config::session_hosts::force_for_test(None, &[]);
     let scratch = tempfile::tempdir().unwrap();
     let _config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
@@ -64,7 +64,7 @@ async fn truthful_offline_idle_owner_is_stale_and_does_not_override_local_owner_
 #[cfg(unix)]
 #[tokio::test]
 async fn truthful_active_intake_owner_without_session_is_refused_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let _hosts = crate::config::session_hosts::force_for_test(None, &[]);
     let scratch = tempfile::tempdir().unwrap();
     let _config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(

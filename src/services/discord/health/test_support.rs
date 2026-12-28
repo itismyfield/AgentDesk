@@ -142,18 +142,8 @@ impl Drop for WakeHook {
 }
 
 #[must_use]
-pub(in crate::services::discord) fn isolated_runtime_root() -> (
-    crate::config::TestEnvVarGuard,
-    tempfile::TempDir,
-    crate::config::test_env_lock::SharedTestEnvLockGuard,
-) {
-    let lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let dir = tempfile::tempdir().expect("temp runtime root");
-    let env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_ROOT_DIR",
-        dir.path(),
-    );
-    (env, dir, lock)
+pub(in crate::services::discord) fn isolated_runtime_root() -> crate::config::TestRuntimeRootGuard {
+    crate::config::TestRuntimeRootGuard::new()
 }
 
 pub(in crate::services::discord) fn queued_for_process(message_id: u64) -> Intervention {

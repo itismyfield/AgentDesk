@@ -448,7 +448,7 @@ fn settled_turn(dialect: Dialect, first: &str, check: impl AsyncFnOnce(&mut Rig,
 }
 
 fn settled_on(dialect: Dialect, direct: bool, first: &str, check: impl AsyncFnOnce(&mut Rig, Log)) {
-    let runtime_root = crate::config::TestRuntimeRootGuard::new();
+    let runtime_root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let root = runtime_root.path().to_owned();
     let _enabled = steering_tests::enable();
     let provider = dialect.provider();

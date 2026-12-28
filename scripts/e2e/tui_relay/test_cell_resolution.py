@@ -228,10 +228,9 @@ class ScenarioFilter(unittest.TestCase):
             self.assertEqual(ids & expected, expected if cell.endswith("-hc") else set())
 
     def test_local_cron_replay_has_no_live_cell(self):
-        path = next(self.scenarios_dir.glob("E-24-*.yaml"))
-        spec = driver.yaml.safe_load(path.read_text())
-        self.assertTrue(driver.is_local_fixture_scenario(spec))
-        self.assertEqual(spec["cells"], [])
+        self.assertEqual(list(self.scenarios_dir.glob("E-24-*.yaml")), [])
+        with self.assertRaisesRegex(ValueError, "unknown scenario"):
+            driver.validate_scenario_filter("E-24", self.scenarios_dir)
         for cell in driver.SUPPORTED_CELLS:
             self.assertNotIn("E-24", {s["id"] for s in driver.load_scenarios(self.scenarios_dir, cell=cell)})
 

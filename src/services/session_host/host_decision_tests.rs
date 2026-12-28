@@ -35,6 +35,22 @@ async fn a_legacy_key_in_hand_decides_without_a_token_pg() {
 }
 
 #[tokio::test]
+async fn a_relayed_channel_moved_to_a_node_without_a_terminal_host_still_routes_commands() {
+    use crate::domain::host_observation::HostKind;
+    use thread_host::{Mode, begin_move, end_switch, observe_home};
+    let (relayed, screen) = (8_118_520, 8_118_521);
+    let _hosts = force_hosts(Some("mac"), &[(relayed, "mac"), (screen, "mac")]);
+    begin_move(relayed, HostKind::HerdrCore, None, Some(Mode::Stream));
+    end_switch(relayed, true);
+    for channel in [relayed, screen] {
+        observe_home(channel, 1, Some("win".into()));
+    }
+    let decide = |channel| host_decision(None, None, Some(&ProviderKind::Codex), channel);
+    assert_eq!(decide(relayed).await, HostDecision::Unconfigured);
+    assert!(held(&decide(screen).await));
+}
+
+#[tokio::test]
 async fn thread_launch_decision_table_pg() {
     use super::super::thread_launch::HostedLaunchKind;
     use crate::db::dispatched_sessions::hosted_execution::test_support::TOKEN;
@@ -49,7 +65,7 @@ async fn thread_launch_decision_table_pg() {
     }
     use Answer::*;
 
-    let _runtime = crate::config::TestRuntimeRootGuard::new();
+    let _runtime = crate::config::TestRuntimeRootGuard::with_env_lock();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (hosted_parent, nonhosted_parent) = (8_118_470, 8_118_480);
@@ -268,7 +284,7 @@ async fn set_up_launch_execution(
 async fn codex_fresh_thread_denies_tmux_and_own_pending_stays_on_hosted_pg() {
     use super::super::thread_launch::HostedLaunchKind;
     use crate::db::dispatched_sessions::hosted_execution::{list_local_unplaced_pg, test_support};
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (parent, child, other) = (8118510, 8118511, 8118512);

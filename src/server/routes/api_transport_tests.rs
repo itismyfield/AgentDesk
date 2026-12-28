@@ -541,7 +541,7 @@ async fn skill_catalog_sync_and_ranking_pg() {
     use serde_json::Value;
     use std::fs;
 
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let _home = root.set_value("HOME", root.path().to_str().unwrap());
     let _source = root.set_value("AGENTDESK_OBSIDIAN_SKILL_ROOT", "");
     let commands = root.path().join(".claude/commands");
@@ -1213,7 +1213,7 @@ mod pg_less_contracts {
     async fn continuous_e2e_latest_copies_results_and_names_missing_or_broken_files() {
         let base = tempfile::tempdir().unwrap();
         let release = base.path().join("release");
-        let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", &release);
+        let _root = crate::config::set_agentdesk_root_for_test(&release);
         let state = base.path().join("e2e-continuous/state");
         std::fs::create_dir_all(state.join("agy")).unwrap();
         let write = |file: &str, body: String| std::fs::write(state.join(file), body).unwrap();

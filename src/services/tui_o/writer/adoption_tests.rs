@@ -208,7 +208,7 @@ fn cold_prelaunch_recovers_after_an_absent_execution_without_a_pending_binding()
         }
     }
 
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let _namespace = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
         "TMUX_TMPDIR",
         root.path(),

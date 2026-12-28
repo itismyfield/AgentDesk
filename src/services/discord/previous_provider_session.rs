@@ -11,7 +11,7 @@ use crate::db::dispatched_session_canonical_identity::{
 use crate::db::dispatched_sessions::hosted_execution::{
     self as hosted, HostedLookup, HostedLookupKey, HostedObservation,
 };
-async fn canonical_lookup(
+pub async fn canonical_lookup(
     pool: &sqlx::PgPool,
     token_hash: &str,
     provider: &ProviderKind,

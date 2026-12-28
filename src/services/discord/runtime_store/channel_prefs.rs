@@ -126,6 +126,12 @@ pub async fn restore_direct_mode(pool: &PgPool, channel: u64) -> Result<(), Stri
     crate::services::session_host::surface_policy::mode(&claude, channel).map(drop)
 }
 
+pub async fn surfaces(pool: &PgPool) -> Result<HashMap<u64, Result<Surface, String>>, String> {
+    let saved = by_channel(pool, SURFACE).await?.into_iter();
+    let read = |(channel, value): (u64, String)| (channel, read_surface(&value));
+    Ok(saved.map(read).collect())
+}
+
 pub(crate) async fn restore_surfaces<F: Future<Output = Result<Restored, String>> + Send>(
     pool: &PgPool,
     update: impl Fn(Restored) -> F,
@@ -133,8 +139,8 @@ pub(crate) async fn restore_surfaces<F: Future<Output = Result<Restored, String>
     loop {
         let seen = changes();
         let mut saved = Restored::default();
-        for (channel, value) in by_channel(pool, SURFACE).await? {
-            let mode = read_surface(&value).map(|surface| {
+        for (channel, read) in surfaces(pool).await? {
+            let mode = read.map(|surface| {
                 saved.ranges.insert(channel, surface.ranges);
                 surface.mode
             });

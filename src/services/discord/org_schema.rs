@@ -554,7 +554,7 @@ mod tests {
 
     #[test]
     fn predicted_launch_home_is_promised_only_when_every_launch_agent_reads_the_same_home() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
+        let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
         let home = tempfile::tempdir().unwrap();
         let home_path = std::fs::canonicalize(home.path()).unwrap();
         let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
@@ -591,7 +591,7 @@ mod tests {
 
     #[test]
     fn channel_launch_profiles_respect_fallback_policy_for_quota() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
+        let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
         let home = tempfile::tempdir().unwrap();
         let home_path = home.path().canonicalize().unwrap();
         let _home =

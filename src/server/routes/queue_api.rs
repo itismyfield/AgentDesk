@@ -608,7 +608,7 @@ mod cancel_queue_preserve_pg_tests {
     #[tokio::test(flavor = "current_thread")]
     async fn a_sessionless_cancel_reaches_an_agy_queue_bound_only_by_provider_channels_pg() {
         let temp = tempfile::tempdir().expect("runtime root");
-        let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
+        let _root = crate::config::set_agentdesk_root_for_test(temp.path());
         let pg_db = TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         let agy = ProviderKind::Antigravity;

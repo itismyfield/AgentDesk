@@ -486,7 +486,8 @@ pub mod regression_tests {
         let boot = boot_config((NODE, "1", &ProviderKind::Claude), kind, &[&rig]);
         let registry_guard = crate::config::session_hosts::force_config_for_test(&boot);
         let root = tempfile::tempdir().unwrap();
-        let root_guard = crate::config::set_agentdesk_root_for_test(root.path());
+        let root_guard =
+            crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()

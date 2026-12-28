@@ -44,7 +44,7 @@ impl Default for Fixture {
 impl Fixture {
     pub fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
-        let env = crate::config::set_agentdesk_root_for_test(root.path());
+        let env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
         let state = dedupe::TEST_LOCK
             .lock()
             .unwrap_or_else(|error| error.into_inner());

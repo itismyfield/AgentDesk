@@ -8,7 +8,7 @@ directory. Reclassifying live scenarios as fixtures is separate work.
 
 ## Classification and CI evidence
 
-The current inventory is **35 active YAML files: 31 live, 1 fixture, 3 unsupported**.
+The current inventory is **26 active YAML files: 24 live, 0 fixture, 2 unsupported**.
 The [original audit in #6026](https://github.com/itismyfield/AgentDesk/issues/6026)
 predates this inventory. Manual specifications for removed runtimes belong in
 [retired/](retired/README.md), which is excluded from the active scan.
@@ -16,7 +16,7 @@ predates this inventory. Manual specifications for removed runtimes belong in
 | `coverage_class` | Meaning | CI execution |
 | --- | --- | --- |
 | `live` | A specification requiring live runtime/provider boundaries; all current rows declare `agent_mode: real_live`. An operator must select and run it with the required environment. | CI does not execute their steps. |
-| `fixture` | Deterministic local replay without Discord, tmux, dcserver or provider contact. `E-24` covers task notification parsing. | The Python harness unit tests load it. A fixture PASS cannot satisfy live relay acceptance. |
+| `fixture` | Historical deterministic local replay without Discord, dcserver or provider contact. | The driver rejects retired local replay; fixture evidence cannot satisfy live relay acceptance. |
 | `unsupported-known-gap` | An unimplemented boundary with acceptance criteria and a machine-readable `skip_reason` (`E-27`, `E-28`). | Excluded, never counted as passing live coverage. |
 
 `agent_mode` describes provider contact (`none`, `controlled`, `real_live`);

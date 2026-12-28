@@ -152,7 +152,7 @@ async fn direct_relay_restores_thread_mode_and_keeps_live_and_worker_inputs_pg()
     use crate::services::session_host::terminal_choice::Mode;
     use crate::services::turn_orchestrator::read_channel_queue;
 
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let _generation =
         crate::services::discord::runtime_store::allocate_and_publish_process_generation_for_tests(
             true,

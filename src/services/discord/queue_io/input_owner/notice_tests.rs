@@ -329,7 +329,7 @@ async fn expired_unattempted_input_leaves_boot_idle_and_the_next_input_delivers_
     use crate::services::provider::ProviderKind;
     use crate::services::turn_orchestrator::{QueuePersistenceContext, v2_channels, v2_queue};
 
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let _policy = crate::services::claude_tui::owner_input::force_pre_key_hold_for_test(CHANNEL);
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
