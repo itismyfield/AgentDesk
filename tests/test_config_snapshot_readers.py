@@ -441,6 +441,17 @@ class ConfigSnapshotReadersTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertTrue(guard.lexical_errors('src/case.rs', source))
 
+    def test_production_tokens_read_gated_closure_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'case.rs'
+            source = 'fn live() { let f = |#[cfg(test)] a: u8, b: u8| b; f(1); }'
+            path.write_text(source)
+            with patch.object(Path, 'read_text', autospec=True, side_effect=Path.read_text) as read:
+                tokens = guard.rust_test_sources.production_tokens(path)
+            self.assertEqual([t.value for t in tokens], 'fn live ( ) { let f = b : u8 b ; f ( ) ; }'.split())
+            self.assertEqual([call.args[0] for call in read.call_args_list].count(path), 1)
+            self.assertEqual(guard.rust_test_sources.production_tokens(path, raw=source), tokens)
+
     def test_production_sources_read_once_and_check_skipped_comments(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -45,7 +45,8 @@ except ModuleNotFoundError:
 TEST_SUPPORT_FEATURE = "test-support"
 _STRING_RE = re.compile(r'"(?:[^"\\]|\\.)*"')
 CFG_ATTR_START_RE = re.compile(r"#\s*!?\s*\[\s*(cfg|cfg_attr)\s*\(")
-ATTR_OPEN_RE = re.compile(r"#\s*!?\s*\[")
+ATTR_OR_DELIMITER_RE = re.compile(r"#\s*!?\s*\[|[()[\]{}]")
+MACRO_OPEN_RE = re.compile(r"!\s*(?:(?:r#)?\w+\s*)?[(\[{]")
 
 
 class _CfgNode:
@@ -615,30 +616,26 @@ def _active_cfg_attributes(
     code: str, source: str | None = None
 ) -> Iterator[tuple[CfgAttributeMatch, _CfgNode | None]]:
     """Every cfg/cfg_attr attribute outside strings, attributes, and macro token trees."""
-    stack: list[tuple[str, bool, bool]] = []  # opener, macro-token-tree, attribute
-    index = 0
-    while index < len(code):
+    if not CFG_ATTR_START_RE.search(code):
+        return
+    macros = {m.end() - 1 for m in MACRO_OPEN_RE.finditer(code)
+              if _macro_delimiter_precedes(code, m.end() - 1)}
+    stack: list[tuple[str, bool]] = []
+    for opening in ATTR_OR_DELIMITER_RE.finditer(code):
+        index = opening.start()
         char = code[index]
         if char == "#":
-            opening = ATTR_OPEN_RE.match(code, index)
-            if opening:
-                nested = any(is_macro or is_attribute for _, is_macro, is_attribute in stack)
-                if not nested:
-                    found = _attribute_gate(code, opening, source)
-                    if found is not None:
-                        yield found
-                bracket = code.find("[", index, opening.end())
-                stack.append(("[", False, True))
-                index = bracket + 1
-                continue
-        if char in "([{":
-            macro = _macro_delimiter_precedes(code, index)
-            stack.append((char, macro, False))
-        elif char in ")]}" and stack:
+            if not stack or not stack[-1][1]:
+                found = _attribute_gate(code, opening, source)
+                if found is not None:
+                    yield found
+            stack.append(("[", True))
+        elif char in "([{":
+            stack.append((char, index in macros or bool(stack and stack[-1][1])))
+        elif stack:
             expected = {")": "(", "]": "[", "}": "{"}[char]
             if stack[-1][0] == expected:
                 stack.pop()
-        index += 1
 
 
 def _macro_delimiter_precedes(code: str, index: int) -> bool:
