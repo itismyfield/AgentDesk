@@ -1238,6 +1238,7 @@ async fn requeued(mailbox: &ChannelMailboxHandle) -> usize {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn both_tickets_of_an_equal_copy_settle_with_the_attempt_that_submits_it() {
+    let _root = TestRuntimeRootGuard::new();
     let channel = 7_272_792;
     let (_registry, mailbox) = equal_copy(channel, false).await;
     assert_eq!(requeued(&mailbox).await, 1);
@@ -1272,6 +1273,7 @@ async fn both_tickets_of_an_equal_copy_settle_with_the_attempt_that_submits_it()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_told_inputs_equal_queued_copy_is_never_submitted() {
+    let _root = TestRuntimeRootGuard::new();
     let channel = 7_272_793;
     let (_registry, mailbox) = equal_copy(channel, true).await;
     assert_eq!(requeued(&mailbox).await, 0);
