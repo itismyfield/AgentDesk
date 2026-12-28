@@ -62,6 +62,11 @@ pub(in crate::services::discord) async fn sweep(
     let Some((bot, app)) = identity(shared) else {
         return Ok(());
     };
+    if crate::config::remote_agents::has_work()
+        && let Err(error) = super::work_result::settle(pool).await
+    {
+        tracing::warn!(%error,"external decision settlement deferred");
+    }
     for id in discussion::live_requests(pool, bot, app).await? {
         if let Err(error) = process(pool, registry, bots, shared, id).await {
             tracing::warn!(%id, %error, "decision forum item deferred");
@@ -159,7 +164,10 @@ async fn process_locked(
     if request.publication.publication != Disabled {
         return Ok(());
     }
-    if !request.post_deleted && request.scan_due {
+    if request.work_digest.is_some() && !request.post_deleted {
+        adk_runtime::services::remote_agent_mailbox::work::announce(pool, &request).await?;
+    }
+    if !request.post_deleted && request.scan_due && request.work_digest.is_none() {
         match replies::catch_up(pool, &ctx.http, &request, audience).await {
             Ok(()) => {
                 followup::remind_unanswered(pool, id).await?;
@@ -177,6 +185,9 @@ async fn process_locked(
     let request = load().await?;
     if request.post_deleted {
         return Ok(());
+    }
+    if request.work_digest.is_some() {
+        return publication::project(pool, bots, &ctx.http, &request, audience.recipient).await;
     }
     followup::notify_settled(pool, id).await?;
     if !shared.restart.input_grants.stopped()

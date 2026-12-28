@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 mod loopback;
 mod store;
+pub mod work;
 pub use loopback::{is_home, run, sweep};
 pub use store::{Destination, accept, answer, ask, destination};
 
@@ -90,14 +91,6 @@ enum WakeResult {
     Accepted,
     Rejected,
     Unknown,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(untagged, deny_unknown_fields)]
-enum Callback {
-    Reply(Reply),
-    Publish { publication_id: Uuid, text: String },
-    Capabilities {},
 }
 
 #[derive(serde::Deserialize)]

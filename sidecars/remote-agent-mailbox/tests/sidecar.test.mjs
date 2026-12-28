@@ -37,7 +37,7 @@ async function mailboxAddresses() {
     if (mcp) await stop(mcp)
   }
 }
-async function fixture(t, { version = '2025-11-25', verificationMs = 0, modern = false } = {}) {
+async function fixture(t, { work = false, version = '2025-11-25', verificationMs = 0, modern = false } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'adk-sidecar-'))
   let now = Date.now(),
     wire = [],
@@ -50,6 +50,15 @@ async function fixture(t, { version = '2025-11-25', verificationMs = 0, modern =
     const chunks = []
     for await (const c of req) chunks.push(c)
     const authenticated = !!cfg.publishToken && req.headers.authorization === 'Bearer ' + cfg.publishToken
+    if (req.url === '/work') {
+      assert.ok(work && req.headers.authorization === 'Bearer ' + env.ADK_MAILBOX_WORK_TOKEN)
+      const { principal, action } = JSON.parse(Buffer.concat(chunks))
+      assert.match(principal, /^[a-f0-9]{64}$/)
+      if (action.tool !== 'probe') wire.push(action)
+      if (action.tool !== 'probe' && mode >= 400) return res.writeHead(mode).end('private')
+      const result = action.tool === 'work_result' ? { state: 'final', answer: 'done' } : { state: 'waiting' }
+      return res.writeHead(200).end(JSON.stringify({ ...result, debug: 'private' }))
+    }
     if (req.url === '/capabilities') {
       if (!modern) return res.writeHead(404).end()
       return res.writeHead(200).end(JSON.stringify({ max_utf16: 8000, publish: authenticated }))
@@ -90,6 +99,11 @@ async function fixture(t, { version = '2025-11-25', verificationMs = 0, modern =
     ADK_MAILBOX_OWNER: 'test-subject',
     ADK_MAILBOX_CALLBACK_ORIGIN: 'https://events.example.invalid',
   }
+  if (work) Object.assign(env, {
+    ADK_MAILBOX_WORK_TOKEN: randomBytes(32).toString('hex'),
+    ADK_MAILBOX_WORK_SUBJECT: 'connector',
+    ADK_MAILBOX_WORK_CLIENT: 'web',
+  })
   const cfg = config(env)
   const secrets = new Map()
   const claims = {
@@ -1117,3 +1131,72 @@ test(
     assert.deepEqual([...accepted], [id])
   },
 )
+
+test('Claude web may only submit and collect work, even with all Dot scopes', async (t) => {
+  const f = await fixture(t, { work: true, modern: true })
+  const list = async () => (await (await f.rpc('tools/list')).json()).result.tools.map(x => x.name)
+  const dot = ['read_request', 'reply', 'report_progress', 'publish_message']
+  f.claims.scope += ' work:submit work:read'
+  assert.deepEqual(await list(), dot)
+  f.claims.client_id = 'web'
+  assert.equal((await f.rpc('tools/list')).status, 403)
+  f.claims.sub = 'connector'
+  const init = await f.rpc('initialize', {
+    protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'fake', version: '1' },
+  })
+  assert.equal((await init.json()).result.capabilities.events, undefined)
+  assert.deepEqual(await list(), ['submit_work', 'work_status', 'work_result'])
+  const arg = { request_id: randomUUID() }, job = { ...arg, agent: 'asker', text: '안녕하세요' }
+  for (const name of dot) assert.equal((await f.call(name, job)).isError, true)
+  assert.equal((await f.call('publish_message', { publication_id: randomUUID(), text: 'post' })).isError, true)
+  assert.equal((await f.call('submit_work', { ...job, text: f.cfg.work.token })).isError, true)
+  assert.ok((await (await f.rpc('events/list')).json()).error)
+  assert.equal((await f.call('submit_work', { ...job, channel: 'elsewhere' })).isError, true)
+  for (const [name, args] of [['submit_work', job], ['work_status', arg], ['work_result', arg]]) {
+    const result = await f.call(name, args)
+    assert.deepEqual(JSON.parse(result.content[0].text), name === 'work_result' ? { state: 'final', answer: 'done' } : { state: 'waiting' })
+  }
+  assert.deepEqual(f.wire.map(x => x.tool), ['submit_work', 'work_status', 'work_result'])
+  f.claims.scope = 'mailbox:write'
+  assert.equal((await f.rpc('tools/list')).status, 403)
+  f.claims.scope = 'work:read'
+  assert.deepEqual(await list(), ['work_status', 'work_result'])
+  delete f.claims.client_id
+  assert.equal((await f.rpc('tools/list')).status, 403)
+})
+
+test('Claude web accepts the verified access token issuer fallback only for its own grant', async (t) => {
+  const f = await fixture(t, { work: true })
+  Object.assign(f.claims, { sub: 'connector', client_id: 'web', scope: 'work:read' })
+  const bearer = signedAccess(f.cfg.issuer)
+  assert.equal(await introspectedStatus(f, bearer), 200)
+  assert.deepEqual((await (await f.rpc('tools/list', {}, bearer)).json()).result.tools.map(x => x.name), ['work_status', 'work_result'])
+  assert.equal(await introspectedStatus(f, bearer, { iss: f.cfg.resource }), 401)
+  assert.equal(await introspectedStatus(f, bearer, { client_id: 'other' }), 403)
+  assert.equal(await introspectedStatus(f, signedAccess(f.cfg.issuer, 'rt+jwt')), 401)
+})
+
+test('unauthenticated errors cannot exhaust the Dot or Claude web grant', async (t) => {
+  const f = await fixture(t, { work: true })
+  for (let n = 0; n < 120; n++) assert.equal((await f.rpc('tools/list', {}, '')).status, 401)
+  assert.equal((await f.rpc('tools/list')).status, 200)
+  Object.assign(f.claims, { sub: 'connector', client_id: 'web', scope: 'work:read' })
+  assert.equal((await f.rpc('tools/list')).status, 200)
+})
+
+test('work refusals distinguish invalid text, conflicts and limits while hiding private errors', async (t) => {
+  const f = await fixture(t, { work: true })
+  Object.assign(f.claims, { sub: 'connector', client_id: 'web', scope: 'work:submit' })
+  const job = { request_id: randomUUID(), agent: 'asker', text: 'hello' }
+  for (const [code, expected] of [
+    [400, 'Revise the invalid work input.'],
+    [409, 'Request ID conflict. Retry the original request or use a new ID.'],
+    [429, 'Work limit reached. Try again later.'],
+    [404, 'work unavailable'], [503, 'work unavailable'],
+  ]) {
+    f.setReply(code)
+    const reply = await f.call('submit_work', job)
+    assert.equal(reply.isError, true)
+    assert.equal(reply.content[0].text, expected)
+  }
+})

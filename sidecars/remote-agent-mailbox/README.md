@@ -1,6 +1,6 @@
 # AgentDesk remote mailbox sidecar
 
-An optional mailbox on the AgentDesk home node for one Dot account. This is a separate Node.js process with its own dependencies; installing or starting AgentDesk does not enable it. The only inputs to this independent design are the [sidecar cautions](../../docs/design/remote-agent-sidecar-cautions.md) (including its protocol references) and the [AgentDesk mailbox contract](../../docs/remote-agent-mailbox.md). No third-party relay is used.
+An optional mailbox on the AgentDesk home node for one Dot account and an optional Claude web connector. This is a separate Node.js process with its own dependencies; installing or starting AgentDesk does not enable it. The only inputs to this independent design are the [sidecar cautions](../../docs/design/remote-agent-sidecar-cautions.md) (including its protocol references) and the [AgentDesk mailbox contract](../../docs/remote-agent-mailbox.md). No third-party relay is used.
 
 ## Verification by service
 
@@ -28,11 +28,21 @@ Inject secret values from an OS secret manager; do not commit an environment fil
 
 ## HTTP and delivery
 
-Only authenticated `POST /mcp` is an MCP endpoint. `GET /.well-known/oauth-protected-resource/mcp` advertises the resource, issuer and three scopes. The resource checks introspection, subject, audience, time and scope on every call. `mailbox:read` permits `read_request`. `mailbox:write` permits `reply`, `report_progress` and, when enabled, `publish_message`. `mailbox:events` permits subscription management. Request IDs never choose a channel or destination. A valid grant for another subject cannot see whether an ID exists.
+Only authenticated `POST /mcp` is an MCP endpoint. `GET /.well-known/oauth-protected-resource/mcp` advertises the resource, issuer and supported scopes. The resource checks introspection, subject, audience, time and scope on every call. `mailbox:read` permits `read_request`. `mailbox:write` permits `reply`, `report_progress` and, when enabled, `publish_message`. `mailbox:events` permits subscription management. Request IDs never choose a channel or destination. A valid grant for another subject cannot see whether an ID exists.
 
-The sidecar does not distinguish OAuth clients of the same subject: any client granted this resource for `ADK_MAILBOX_OWNER` acts as Dot. The IdP must enforce that boundary. Before starting the sidecar, revoke this subject's grants for the resource held by any client other than Dot, including a former GrokBot client, and block that client from obtaining new ones.
+The existing Dot grant is subject based. With work enabled, the registered work client is excluded from Dot access. The IdP must enforce that boundary. Before starting the sidecar, revoke this subject's grants for the resource held by any client other than Dot, including a former GrokBot client, and block that client from obtaining new ones.
 
 Subscribe to `mailbox.requested` with empty arguments. The sidecar verifies the signed challenge and stores a lease no longer than the requested TTL, 24 hours or the authorizing access token’s remaining lifetime, whichever is shortest. An omitted or null TTL uses the latter two bounds. Renew through the client. A single verified webhook receives only an opaque request ID, not user text. The adapter only sends to a resolved public address on the configured origin, retains the original TLS name and does not follow redirects or use ambient proxies. Cursors are null (no subscription history replay). Muse does not have an adapter.
+
+## Claude web
+
+Leave `ADK_MAILBOX_WORK_SUBJECT` unset to disable the connector. Register a separate subject and a dedicated OAuth client with authorization code and PKCE S256, redirecting to `https://claude.ai/api/mcp/auth_callback`. Allow only `work:submit` and `work:read` for this subject and client. Require introspection to report the verified client_id. Keep the existing introspection account separate. If the introspection response omits the issuer, only an active access token of type `at+jwt` can supply it. Subject, client and scopes always come from introspection.
+
+Configure `ADK_MAILBOX_WORK_SUBJECT`, `ADK_MAILBOX_WORK_CLIENT` and `ADK_MAILBOX_WORK_TOKEN`. The last value must match the private work token on the home node. Use at least 32 random printable ASCII characters without whitespace and keep it distinct from the Dot publish token. Register the lower-case hex SHA-256 of UTF-8 `JSON.stringify([issuer, resource, subject, clientId])` in [the application allowlist](../../docs/remote-agent-mailbox.md#external-work). Use the exact same strings on both sides.
+
+Follow [Claude’s connector instructions](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp) with the public HTTPS MCP resource and your own OAuth client. A successful private probe is required to list the work tools. This grant has no Dot tools or event subscription. Verify with an innocuous request and review the forum card before starting it.
+
+Apply per-source rate limits at the public proxy. The sidecar does not block authenticated clients based on a shared count of HTTP errors. Invalid work input, a conflicting request ID and a busy or rate-limited mailbox each have a distinct fixed error. Other failures hide private details.
 
 ## Independent publication
 
