@@ -69,11 +69,11 @@ impl Host {
             .await
             .unwrap();
         assert!(version.contains("PostgreSQL"));
-        let broadcast_tx = crate::eventbus::new_broadcast();
+        let broadcast_tx = adk_runtime::eventbus::new_broadcast();
         let app_state = AppState::<health::HealthRegistry> {
             pg_pool: Some(pool.clone()),
             config: Arc::new(config),
-            batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
+            batch_buffer: adk_runtime::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
             broadcast_tx,
             health_registry: None,
             cluster_instance_id: None,

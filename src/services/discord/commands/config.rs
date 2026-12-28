@@ -11,8 +11,6 @@ pub(in crate::services::discord) use super::super::model_catalog::launch::{
     EffectiveModelSnapshot, effective_model_snapshot, model_grade_replaces_configured_effort,
     model_picker_pending_to_override, resolve_model_for_turn,
 };
-#[cfg(test)]
-use super::super::model_catalog::launch::{channel_effort_level, turn_launch_settings};
 use super::super::settings::save_bot_settings;
 use super::super::{Context, Error, SharedData, check_auth, check_owner};
 use super::model_ui::{
@@ -153,8 +151,6 @@ mod provider_settings_host {
     #[path = "provider_settings_thread_owner_tests.rs"]
     mod thread_owner_tests;
 }
-#[cfg(test)]
-use channel::current_working_dir;
 pub(in crate::services::discord) use channel::{channel_target, session_toggle_reset_line};
 #[cfg(any(test, feature = "test-support"))]
 pub use effort::channel_model_and_effort;
@@ -490,9 +486,6 @@ mod session_override_cluster_characterization_tests {
         assert!(saved.channel_fast_mode_reset_pending.is_empty());
     }
 }
-
-#[cfg(test)]
-pub(in crate::services::discord::commands) use session_override_cluster_characterization_tests::test_rt;
 
 #[cfg(test)]
 mod effort_settings_tests;

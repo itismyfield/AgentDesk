@@ -2,8 +2,6 @@ use axum::{Json, http::StatusCode};
 use serde_json::json;
 
 use crate::domain::agent_handoff::InterruptPolicy;
-#[cfg(test)]
-use crate::domain::provider::ProviderKind;
 use crate::services::agents::delegation::{HandoffOrigin, thread_worker::ThreadWorker};
 
 pub use crate::services::agents::delegation::{RequesterWake, RequesterWaker};
@@ -525,6 +523,7 @@ pub fn turn_presence(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::provider::ProviderKind;
 
     #[test]
     fn agent_turn_channel_override_selects_its_provider_and_rejects_mismatch() {

@@ -4,8 +4,6 @@ use std::sync::Arc;
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::surface_policy::uses_relay;
 
-#[cfg(all(test, unix))]
-use super::super::admin_host_guard::ManagedReset;
 use super::super::catch_up::scan_progress::clear_channel_discarding_catch_up_backlog;
 pub(super) mod cancel_queued;
 use super::super::{SharedData, saturating_decrement_global_active};
@@ -28,8 +26,6 @@ pub(in crate::services::discord) mod codex_clear_relaunch_tests;
 
 #[allow(clippy::too_many_arguments)]
 pub mod provider_reset;
-#[cfg(all(test, unix))]
-use provider_reset::build_fallback_session_key_for_clear;
 #[cfg(unix)]
 pub(super) use provider_reset::consume_reflected;
 use provider_reset::{consume_saved_settings, resolve_session_key_for_clear};

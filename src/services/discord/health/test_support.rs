@@ -106,18 +106,6 @@ pub async fn gateway_ready_for_tests(
     ReadyGatewayForTests { server }
 }
 
-#[cfg(test)]
-pub(super) struct WakeHook(pub(super) ChannelId);
-
-#[cfg(test)]
-impl Drop for WakeHook {
-    fn drop(&mut self) {
-        crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests(
-            self.0, None,
-        );
-    }
-}
-
 #[must_use]
 pub fn isolated_runtime_root() -> crate::config::TestRuntimeRootGuard {
     crate::config::TestRuntimeRootGuard::new()

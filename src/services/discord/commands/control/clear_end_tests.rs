@@ -113,7 +113,8 @@ impl Managed {
 
 #[tokio::test]
 async fn provider_reset_archives_subagent_threads_only_when_the_session_is_replaced_pg() {
-    use super::{ManagedReset, reset_channel_provider_state};
+    use super::reset_channel_provider_state;
+    use crate::services::discord::admin_host_guard::ManagedReset;
     use crate::services::discord::test_fixtures::archive_tests::ArchiveMock;
     let (db, pool) = postgres().await;
     let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
@@ -164,7 +165,8 @@ async fn provider_reset_archives_subagent_threads_only_when_the_session_is_repla
 
 #[tokio::test]
 async fn reset_preserves_session_link_without_confirmed_execution_end_pg() {
-    use super::{ManagedReset, reset_channel_provider_state};
+    use super::reset_channel_provider_state;
+    use crate::services::discord::admin_host_guard::ManagedReset;
 
     let (db, pool) = postgres().await;
     require_atomic_close(&pool).await;

@@ -17,7 +17,7 @@ pub(in crate::services::discord) mod i7441_tests;
 #[cfg(test)]
 use super::{
     CatchUpClassification, CatchUpMessageView, MessageId, catch_up_intervention_text,
-    classify_catch_up_message,
+    classification::classify_catch_up_message,
 };
 use super::{
     CatchUpDeps, CatchUpDiscordApi, ChannelId, ProviderKind, RuntimeChannelBindingStatus,
@@ -151,7 +151,8 @@ async fn finished_notice_is_not_recovered_by_the_sweep() {
         let provider = ProviderKind::Claude;
         let channel = ChannelId::new(8_714_001 + u64::from(phase2));
         #[cfg(unix)]
-        let _ready = crate::services::discord::catch_up::ready_for_recovery_tests(channel);
+        let _ready =
+            crate::services::discord::catch_up::fixtures::ready_for_recovery_tests(channel);
         let anchor = message_id_with_age(1, Duration::from_secs(3_700));
         let stale = message_id_with_age(2, Duration::from_secs(3_600));
         let fresh = message_id_with_age(3, Duration::from_secs(60));
@@ -469,7 +470,7 @@ async fn production_two_scan_retries_unavailable_announce_then_recovers() {
     let provider = ProviderKind::Claude;
     let channel_id = ChannelId::new(4_453_007);
     #[cfg(unix)]
-    let _ready = crate::services::discord::catch_up::ready_for_recovery_tests(channel_id);
+    let _ready = crate::services::discord::catch_up::fixtures::ready_for_recovery_tests(channel_id);
     let announce_message_id = message_id_with_age(1, Duration::from_secs(30));
     let initial_checkpoint = announce_message_id.get() - 1;
     write_checkpoint(root.path(), &provider, channel_id, initial_checkpoint);
@@ -502,7 +503,7 @@ async fn production_two_scan_retries_unavailable_announce_then_recovers() {
     assert_eq!(first_retry.checkpoint, initial_checkpoint);
     drop(first_retry);
     assert!(
-        crate::services::discord::catch_up::queued_items_for_tests(&shared, channel_id)
+        crate::services::discord::catch_up::fixtures::queued_items_for_tests(&shared, channel_id)
             .await
             .is_empty(),
         "the unavailable scan must neither lose nor prematurely enqueue the message"
@@ -521,7 +522,8 @@ async fn production_two_scan_retries_unavailable_announce_then_recovers() {
     .await;
 
     let mailbox =
-        crate::services::discord::catch_up::queued_items_for_tests(&shared, channel_id).await;
+        crate::services::discord::catch_up::fixtures::queued_items_for_tests(&shared, channel_id)
+            .await;
     assert_eq!(
         mailbox
             .iter()
@@ -544,7 +546,7 @@ async fn recent_partial_page_failure_preserves_gap_then_recovers_older_human() {
     let provider = ProviderKind::Claude;
     let channel_id = ChannelId::new(4_453_010);
     #[cfg(unix)]
-    let _ready = crate::services::discord::catch_up::ready_for_recovery_tests(channel_id);
+    let _ready = crate::services::discord::catch_up::fixtures::ready_for_recovery_tests(channel_id);
     write_role_map(root.path(), &provider, channel_id);
     {
         let mut settings = shared.settings.write().await;
@@ -590,7 +592,7 @@ async fn recent_partial_page_failure_preserves_gap_then_recovers_older_human() {
         "a newer terminal-only partial page must not create a durable frontier past the unknown gap"
     );
     assert!(
-        crate::services::discord::catch_up::queued_items_for_tests(&shared, channel_id)
+        crate::services::discord::catch_up::fixtures::queued_items_for_tests(&shared, channel_id)
             .await
             .is_empty(),
         "an incomplete Recent batch is retried as a whole rather than partially committed"
@@ -617,7 +619,8 @@ async fn recent_partial_page_failure_preserves_gap_then_recovers_older_human() {
     run_catch_up_sweep(CatchUpDeps::new(&second_api, &shared, &provider)).await;
 
     let mailbox =
-        crate::services::discord::catch_up::queued_items_for_tests(&shared, channel_id).await;
+        crate::services::discord::catch_up::fixtures::queued_items_for_tests(&shared, channel_id)
+            .await;
     assert_eq!(
         mailbox
             .iter()
@@ -642,7 +645,7 @@ async fn queued_sources(
     shared: &crate::services::discord::SharedData,
     channel_id: ChannelId,
 ) -> Vec<MessageId> {
-    crate::services::discord::catch_up::queued_items_for_tests(shared, channel_id)
+    crate::services::discord::catch_up::fixtures::queued_items_for_tests(shared, channel_id)
         .await
         .iter()
         .flat_map(|intervention| intervention.source_message_ids.clone())
@@ -668,7 +671,7 @@ async fn queue_membership_alone_does_not_advance_the_phase2_checkpoint() {
     let provider = ProviderKind::Claude;
     let channel_id = ChannelId::new(4_453_016);
     #[cfg(unix)]
-    let _ready = crate::services::discord::catch_up::ready_for_recovery_tests(channel_id);
+    let _ready = crate::services::discord::catch_up::fixtures::ready_for_recovery_tests(channel_id);
     {
         let mut settings = shared.settings.write().await;
         settings.owner_user_id = Some(OWNER_ID);
@@ -686,7 +689,7 @@ async fn queue_membership_alone_does_not_advance_the_phase2_checkpoint() {
         } else {
             MessageId::new(8_100_000_000_000_000_000 + index as u64)
         };
-        super::seed_queue_for_tests(
+        super::fixtures::seed_queue_for_tests(
             &shared,
             &provider,
             channel_id,
@@ -755,7 +758,8 @@ async fn phase1_unauthorized_human_is_not_enqueued() {
         let provider = ProviderKind::Claude;
         let channel_id = ChannelId::new(channel);
         #[cfg(unix)]
-        let _ready = crate::services::discord::catch_up::ready_for_recovery_tests(channel_id);
+        let _ready =
+            crate::services::discord::catch_up::fixtures::ready_for_recovery_tests(channel_id);
         let message_id = message_id_with_age(1, Duration::from_secs(age));
         write_checkpoint(root.path(), &provider, channel_id, message_id.get() - 1);
         let api = TestCatchUpApi::new(vec![discord_message(
@@ -770,9 +774,11 @@ async fn phase1_unauthorized_human_is_not_enqueued() {
         run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
 
         assert!(
-            crate::services::discord::catch_up::queued_items_for_tests(&shared, channel_id)
-                .await
-                .is_empty(),
+            crate::services::discord::catch_up::fixtures::queued_items_for_tests(
+                &shared, channel_id
+            )
+            .await
+            .is_empty(),
             "unauthorized input at age {age} must not become recovery work"
         );
         assert!(
@@ -795,7 +801,7 @@ async fn phase2_unauthorized_human_is_not_enqueued() {
     let provider = ProviderKind::Claude;
     let channel_id = ChannelId::new(4_604_204);
     #[cfg(unix)]
-    let _ready = crate::services::discord::catch_up::ready_for_recovery_tests(channel_id);
+    let _ready = crate::services::discord::catch_up::fixtures::ready_for_recovery_tests(channel_id);
     let bot_id = message_id_with_age(1, Duration::from_secs(300));
     let fresh_id = message_id_with_age(2, Duration::from_secs(30));
     write_checkpoint(root.path(), &provider, channel_id, bot_id.get());
@@ -825,7 +831,8 @@ async fn phase2_unauthorized_human_is_not_enqueued() {
         "phase 2 must have run its own fetch"
     );
     let mailbox =
-        crate::services::discord::catch_up::queued_items_for_tests(&shared, channel_id).await;
+        crate::services::discord::catch_up::fixtures::queued_items_for_tests(&shared, channel_id)
+            .await;
     assert!(
         mailbox.is_empty(),
         "phase 2 must keep refusing an unauthorized author"
@@ -844,7 +851,7 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
     let provider = ProviderKind::Claude;
     let channel = ChannelId::new(8_776_001 + u64::from(phase2));
     #[cfg(unix)]
-    let _ready = crate::services::discord::catch_up::ready_for_recovery_tests(channel);
+    let _ready = crate::services::discord::catch_up::fixtures::ready_for_recovery_tests(channel);
     let bot_anchor = message_id_with_age(1, Duration::from_secs(720));
     let aged_id = message_id_with_age(1, Duration::from_secs(660));
     let mention_id = message_id_with_age(1, Duration::from_secs(30));
@@ -922,7 +929,7 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
     );
     run_catch_up_sweep(CatchUpDeps::new(&unavailable, &shared, &provider)).await;
     assert!(
-        crate::services::discord::catch_up::queued_items_for_tests(&shared, channel)
+        crate::services::discord::catch_up::fixtures::queued_items_for_tests(&shared, channel)
             .await
             .is_empty()
     );
@@ -981,7 +988,8 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
     server.abort();
 
     let mailbox =
-        crate::services::discord::catch_up::queued_items_for_tests(&shared, channel).await;
+        crate::services::discord::catch_up::fixtures::queued_items_for_tests(&shared, channel)
+            .await;
     let queued: Vec<_> = mailbox
         .iter()
         .flat_map(|item| item.source_message_ids.iter().copied())
@@ -1060,7 +1068,7 @@ async fn phase1_owner_gate_sweep(
     let shared = super::super::make_shared_data_for_tests();
     let provider = ProviderKind::Claude;
     #[cfg(unix)]
-    let _ready = super::ready_for_recovery_tests(channel_id);
+    let _ready = super::fixtures::ready_for_recovery_tests(channel_id);
     let human_message_id = message_id_with_age(1, Duration::from_secs(30));
     write_checkpoint(
         root.path(),
@@ -1081,7 +1089,8 @@ async fn phase1_owner_gate_sweep(
     run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
 
     let mailbox =
-        crate::services::discord::catch_up::queued_items_for_tests(&shared, channel_id).await;
+        crate::services::discord::catch_up::fixtures::queued_items_for_tests(&shared, channel_id)
+            .await;
     OwnerGateSweep {
         human_message_id,
         queued: mailbox
@@ -1204,7 +1213,7 @@ async fn agy_handback_recovers_only_unanswered_and_notifies_expiry_once_pg() {
     let cancelled = message_id_with_age(5, Duration::from_secs(1800));
     let cleared = message_id_with_age(6, Duration::from_secs(1200));
     for id in [cancelled, cleared] {
-        super::seed_queue_for_tests(
+        super::fixtures::seed_queue_for_tests(
             &shared,
             &provider,
             channel,
@@ -1393,7 +1402,8 @@ async fn agy_active_thread_inherits_parent_and_recovers_attachment_only_input_pg
             .is_empty()
     );
     assert_eq!(queued_sources(&shared, thread).await, [old, mid]);
-    let mailbox = crate::services::discord::catch_up::queued_items_for_tests(&shared, thread).await;
+    let mailbox =
+        crate::services::discord::catch_up::fixtures::queued_items_for_tests(&shared, thread).await;
     assert_eq!(
         mailbox
             .iter()
@@ -1466,7 +1476,7 @@ async fn catch_up_requires_direct_mention_in_channel_and_thread() {
         ] {
             let root = scoped_runtime_root();
             #[cfg(unix)]
-            let _ready = super::ready_for_recovery_tests(channel);
+            let _ready = super::fixtures::ready_for_recovery_tests(channel);
             let mut shared = super::super::make_shared_data_for_tests();
             Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
             {
@@ -1538,7 +1548,7 @@ async fn forwarded_inputs_recovered_once_pg() {
     let provider = ProviderKind::Claude;
     let channel = ChannelId::new(8_113_930);
     #[cfg(unix)]
-    let _ready = crate::services::discord::catch_up::ready_for_recovery_tests(channel);
+    let _ready = crate::services::discord::catch_up::fixtures::ready_for_recovery_tests(channel);
     let bot = message_id_with_age(1, Duration::from_secs(120));
     write_checkpoint(root.path(), &provider, channel, bot.get());
     let messages = forwarded_inputs(discord_message(
@@ -1560,7 +1570,9 @@ async fn forwarded_inputs_recovered_once_pg() {
     for _ in 0..2 {
         run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
     }
-    let rows = crate::services::discord::catch_up::queued_items_for_tests(&shared, channel).await;
+    let rows =
+        crate::services::discord::catch_up::fixtures::queued_items_for_tests(&shared, channel)
+            .await;
     pool.close().await;
     db.drop().await;
     assert_eq!(rows.len(), 3);

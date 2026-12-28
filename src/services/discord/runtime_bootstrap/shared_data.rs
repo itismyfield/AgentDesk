@@ -121,42 +121,41 @@ pub(super) fn run_bot_build_shared_data(
 }
 
 #[cfg(test)]
-pub(crate) fn shared_data_without_policy_for_tests(
-    registry: &Arc<health::HealthRegistry>,
-    pg_pool: Option<sqlx::PgPool>,
-    settings: DiscordBotSettings,
-    #[cfg(unix)] owner_wake: Option<fn(&Arc<SharedData>, ChannelId)>,
-) -> Arc<SharedData> {
-    let models = restored_model_overrides(&settings);
-    let shared = run_bot_build_shared_data(
-        settings,
-        &ProviderKind::Claude,
-        RuntimeServices {
-            initial_skills: Vec::new(),
-            token_hash: "registry-bootstrap".to_owned(),
-            api_port: 9,
-            health_registry: registry.clone(),
-            pg_pool,
-        },
-        ProcessLifecycleCounters {
-            global_active: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            global_finalizing: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            shutdown_remaining: Arc::new(std::sync::atomic::AtomicUsize::new(1)),
-        },
-        &models,
-    );
-    #[cfg(unix)]
-    let mut shared = shared;
-    #[cfg(unix)]
-    if let Some(wake) = owner_wake {
-        Arc::get_mut(&mut shared).unwrap().router_ports.owner_wake = wake;
-    }
-    shared
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
+
+    fn shared_data_without_policy_for_tests(
+        registry: &Arc<health::HealthRegistry>,
+        pg_pool: Option<sqlx::PgPool>,
+        settings: DiscordBotSettings,
+        #[cfg(unix)] owner_wake: Option<fn(&Arc<SharedData>, ChannelId)>,
+    ) -> Arc<SharedData> {
+        let models = restored_model_overrides(&settings);
+        let shared = run_bot_build_shared_data(
+            settings,
+            &ProviderKind::Claude,
+            RuntimeServices {
+                initial_skills: Vec::new(),
+                token_hash: "registry-bootstrap".to_owned(),
+                api_port: 9,
+                health_registry: registry.clone(),
+                pg_pool,
+            },
+            ProcessLifecycleCounters {
+                global_active: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                global_finalizing: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                shutdown_remaining: Arc::new(std::sync::atomic::AtomicUsize::new(1)),
+            },
+            &models,
+        );
+        #[cfg(unix)]
+        let mut shared = shared;
+        #[cfg(unix)]
+        if let Some(wake) = owner_wake {
+            Arc::get_mut(&mut shared).unwrap().router_ports.owner_wake = wake;
+        }
+        shared
+    }
 
     struct RestoreRegistry(Option<Arc<health::HealthRegistry>>);
 

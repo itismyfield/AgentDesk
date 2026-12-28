@@ -199,7 +199,7 @@ mod tests {
                     .unwrap();
                 assert_eq!(parent_metadata, (parent, Some("parent".to_owned())));
                 let (has_role, inherited_workspace, memory_channel) =
-                    super::super::super::message_handler::provider_isolation::thread_inheritance_for_tests(
+                    super::super::super::message_handler::provider_isolation::thread_role_inheritance_tests::thread_inheritance_for_tests(
                         child,
                         Some("inherit-thread"),
                         &parent_metadata,

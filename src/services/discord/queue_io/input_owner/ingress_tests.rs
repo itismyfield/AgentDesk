@@ -366,8 +366,8 @@ async fn an_owner_channel_http_start_is_admitted_by_the_owner_pg() {
     )
     .await;
     let _held = hold_busy_channel(&shared, channel).await;
-    let broadcast = crate::eventbus::new_broadcast();
-    let buffer = crate::eventbus::spawn_batch_flusher(broadcast.clone());
+    let broadcast = adk_runtime::eventbus::new_broadcast();
+    let buffer = adk_runtime::eventbus::spawn_batch_flusher(broadcast.clone());
     let app = crate::server::routes::api_router_with_pg(
         crate::config::Config::default(),
         broadcast,

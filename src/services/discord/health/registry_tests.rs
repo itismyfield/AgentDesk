@@ -1011,7 +1011,7 @@ mod subagent_card_regressions {
         parent: &Path,
         at: chrono::DateTime<chrono::Utc>,
     ) -> bool {
-        use crate::services::discord::subagent_card::observe_for_tests;
+        use crate::services::discord::subagent_card::fixtures::observe_for_tests;
         if let Some(task) = observe_for_tests(owner, ChannelId::new(source), parent, at) {
             await_within(task, WAIT_CAP).await.unwrap();
             true
@@ -1026,7 +1026,7 @@ mod subagent_card_regressions {
         parent: &Path,
         card: u64,
     ) -> Arc<crate::services::discord::SharedData> {
-        use crate::services::discord::subagent_card::forget_observation_for_tests;
+        use crate::services::discord::subagent_card::fixtures::forget_observation_for_tests;
         let token = old.token_hash.clone();
         forget_observation_for_tests(
             ChannelId::new(source),
@@ -1090,7 +1090,7 @@ mod subagent_card_regressions {
         old_bot_failure: Option<&'static str>,
     ) -> (MockDiscord, String, tempfile::NamedTempFile) {
         use crate::services::discord::status_panel_orphan_store::subagent_cards;
-        use crate::services::discord::subagent_card::forget_observation_for_tests;
+        use crate::services::discord::subagent_card::fixtures::forget_observation_for_tests;
         use crate::services::discord::test_fixtures::rest_for_test;
 
         let old_bot = discord(channel, old_bot_failure).await;
@@ -1162,7 +1162,7 @@ mod subagent_card_regressions {
 
     async fn restarted_card_takes_its_late_notice(replace_parent: bool) {
         use crate::services::discord::status_panel_orphan_store as store;
-        use crate::services::discord::subagent_card::forget_observation_for_tests;
+        use crate::services::discord::subagent_card::fixtures::forget_observation_for_tests;
         use crate::services::discord::subagent_events::{Event, read_events};
         use crate::services::discord::test_fixtures::rest_for_test;
 

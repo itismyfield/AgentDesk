@@ -13,6 +13,28 @@ use crate::services::turn_orchestrator::{FinishTurnResult, TokenFinish, fenced_e
 
 #[cfg(test)]
 pub(super) mod judged_finish_tests;
+#[cfg(any(test, feature = "test-support"))]
+mod judge_probe {
+    use super::ChannelId;
+    use std::cell::RefCell;
+    use std::future::Future;
+    use std::pin::Pin;
+    pub(super) type Hook = Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
+
+    thread_local! {
+        pub(super) static HOOKS: RefCell<Vec<(ChannelId, Hook)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(super) async fn after_judge(channel: ChannelId) {
+        let hook = HOOKS.with_borrow_mut(|hooks| {
+            let at = hooks.iter().position(|(held, _)| *held == channel)?;
+            Some(hooks.remove(at).1)
+        });
+        if let Some(hook) = hook {
+            hook().await;
+        }
+    }
+}
 mod turn_stop_port;
 
 pub struct ProviderChannelStop(Option<JudgedChannel>);
@@ -173,8 +195,8 @@ pub(super) async fn finish_found_turn(
     channel: ChannelId,
     judged: &ChannelJudgement,
 ) -> Result<FinishTurnResult, HardStopRuntimeResult> {
-    #[cfg(test)]
-    judged_finish_tests::after_judge(channel).await;
+    #[cfg(any(test, feature = "test-support"))]
+    judge_probe::after_judge(channel).await;
     let Ok(stop) = judged else {
         return Err(HardStopRuntimeResult::finish_unobserved());
     };

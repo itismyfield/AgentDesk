@@ -546,8 +546,6 @@ pub(super) mod test_host {
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod fence_tests {
-    #[cfg(test)]
-    use super::*;
     static NON_ABSENT_PRODUCERS: std::sync::LazyLock<
         std::sync::Mutex<std::collections::BTreeSet<u64>>,
     > = std::sync::LazyLock::new(Default::default);
@@ -583,13 +581,12 @@ pub mod fence_tests {
     }
     #[cfg(all(test, unix))]
     pub(super) mod b1b_fresh_launch_tests;
-    #[cfg(test)]
-    use crate::db::test_postgres_db::TestPostgresDb;
-    #[cfg(test)]
-    use crate::services::tui_o::shadow::ShadowProvider::Claude;
 
     #[tokio::test]
     async fn gateway_intake_fence_keeps_fresh_facts_with_one_pool_connection_pg() {
+        use super::*;
+        use crate::db::test_postgres_db::TestPostgresDb;
+        use crate::services::tui_o::shadow::ShadowProvider::Claude;
         let fixture = TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate_with_max_connections(1).await;
         sqlx::query(

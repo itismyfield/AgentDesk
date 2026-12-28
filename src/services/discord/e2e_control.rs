@@ -1,8 +1,6 @@
 #[cfg(any(test, feature = "test-support"))]
 pub use super::e2e_channels::{BootConfig, TestControlGuard};
 pub use super::e2e_channels::{channel_is_allowed, enabled, is_e2e_channel};
-#[cfg(test)]
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
@@ -203,32 +201,32 @@ pub async fn delete_message(
 }
 
 #[cfg(test)]
-pub fn reset_for_tests() {
-    if let Some(root) = injection_root() {
-        let _ = std::fs::remove_dir_all(root);
-    }
-}
-
-#[cfg(test)]
-pub fn expire_for_tests(
-    provider: &ProviderKind,
-    channel_id: u64,
-    operation: DiscordFailureOperation,
-) {
-    let Some(path) = injection_path(provider, channel_id, operation) else {
-        return;
-    };
-    let payload = serde_json::to_string(&InjectionState {
-        remaining: 1,
-        expires_at_unix: chrono::Utc::now().timestamp() - 1,
-    })
-    .expect("serialize expired injection");
-    super::runtime_store::atomic_write(&path, &payload).expect("persist expired injection");
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::collections::HashSet;
+
+    fn reset_for_tests() {
+        if let Some(root) = injection_root() {
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
+
+    fn expire_for_tests(
+        provider: &ProviderKind,
+        channel_id: u64,
+        operation: DiscordFailureOperation,
+    ) {
+        let Some(path) = injection_path(provider, channel_id, operation) else {
+            return;
+        };
+        let payload = serde_json::to_string(&InjectionState {
+            remaining: 1,
+            expires_at_unix: chrono::Utc::now().timestamp() - 1,
+        })
+        .expect("serialize expired injection");
+        super::runtime_store::atomic_write(&path, &payload).expect("persist expired injection");
+    }
 
     fn isolate_runtime_root() -> (tempfile::TempDir, crate::config::TestEnvVarGuard) {
         let root = tempfile::tempdir().expect("runtime root");

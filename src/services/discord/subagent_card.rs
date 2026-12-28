@@ -194,25 +194,37 @@ static TAILS: LazyLock<DashMap<(ChannelId, PathBuf), SharedTail>> = LazyLock::ne
 static SINCE: OnceLock<DateTime<Utc>> = OnceLock::new();
 
 #[cfg(test)]
-pub(super) fn forget_observation_for_tests(
-    channel: ChannelId,
-    path: &Path,
-    message: MessageId,
-) -> (bool, bool) {
-    let card = CARDS.remove(&message).is_some();
-    let tail = TAILS.remove(&(channel, path.to_owned())).is_some();
-    (card, tail)
-}
+pub(super) mod fixtures {
+    use super::*;
 
-#[cfg(test)]
-pub(super) fn observe_for_tests(
-    owner: Arc<super::SharedData>,
-    channel: ChannelId,
-    path: &Path,
-    since: DateTime<Utc>,
-) -> Option<tokio::task::JoinHandle<()>> {
-    let tail = TAILS.entry((channel, path.to_owned())).or_default().clone();
-    observe_tail(tail, channel, path, since, async move { Some(owner) })
+    pub(in crate::services::discord) fn forget_observation_for_tests(
+        channel: ChannelId,
+        path: &Path,
+        message: MessageId,
+    ) -> (bool, bool) {
+        let card = CARDS.remove(&message).is_some();
+        let tail = TAILS.remove(&(channel, path.to_owned())).is_some();
+        (card, tail)
+    }
+
+    pub(in crate::services::discord) fn observe_for_tests(
+        owner: Arc<super::super::SharedData>,
+        channel: ChannelId,
+        path: &Path,
+        since: DateTime<Utc>,
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        let tail = TAILS.entry((channel, path.to_owned())).or_default().clone();
+        observe_tail(tail, channel, path, since, async move { Some(owner) })
+    }
+
+    impl Tail {
+        pub(in crate::services::discord) fn for_bot(token_hash: String) -> Self {
+            Self {
+                token_hash: Some(token_hash),
+                ..Self::default()
+            }
+        }
+    }
 }
 
 pub(super) fn is_output_thread(channel: ChannelId) -> bool {
@@ -379,14 +391,6 @@ struct Running {
 }
 
 impl Tail {
-    #[cfg(test)]
-    pub(super) fn for_bot(token_hash: String) -> Self {
-        Self {
-            token_hash: Some(token_hash),
-            ..Self::default()
-        }
-    }
-
     pub(super) async fn tick(
         &mut self,
         http: &Arc<serenity::Http>,

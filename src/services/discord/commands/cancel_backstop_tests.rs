@@ -550,7 +550,10 @@ async fn actual_stop_action_keeps_hold_and_queued_input_pg() {
             assert_eq!(replies.len(), 2);
             assert_eq!(replies[0]["type"], 5);
             assert_eq!(replies[1]["type"], "followup");
-            assert_eq!(replies[1]["data"]["content"], super::STOPPING_RESPONSE);
+            assert_eq!(
+                replies[1]["data"]["content"],
+                super::stop::STOPPING_RESPONSE
+            );
         }
         assert!(token.cancelled.load(Ordering::SeqCst));
         let held = mailbox.snapshot().await;

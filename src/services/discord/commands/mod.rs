@@ -35,9 +35,7 @@ macro_rules! log_info_event {
 
 pub(in crate::services::discord) mod autocomplete;
 #[cfg(all(any(test, feature = "test-support"), unix))]
-mod cancel_backstop_tests;
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) use cancel_backstop_tests::slash_clear_for_test;
+pub(super) mod cancel_backstop_tests;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use cancel_backstop_tests::{slash_skill_for_test, while_switching};
 mod command_policy;
@@ -45,8 +43,6 @@ pub mod config;
 pub mod control;
 pub mod diagnostics;
 mod fast_mode;
-#[cfg(test)]
-pub(in crate::services::discord) use fast_mode::fast_save_notice;
 mod help;
 mod model_picker;
 mod model_ui;
@@ -116,8 +112,6 @@ pub mod channel_settings {
 }
 
 pub use control::clear_report::SESSION_CLEARED_RESPONSE;
-#[cfg(test)]
-pub(super) use stop::STOPPING_RESPONSE;
 
 pub(in crate::services::discord) use command_policy::risk_tier_summary_for_help;
 pub(in crate::services::discord) use text_command_match::is_text_command;

@@ -176,7 +176,8 @@ async fn boot_checkpoint_holds_live_input_before_the_scan_and_recovers_older_inp
     assert_eq!(state["items"][0]["message_id"], missed.get());
     assert_eq!(state["items"][1]["message_id"], live.get());
     let queued =
-        crate::services::discord::catch_up::queued_items_for_tests(&fx.shared, legacy).await;
+        crate::services::discord::catch_up::fixtures::queued_items_for_tests(&fx.shared, legacy)
+            .await;
     assert_eq!(
         queued
             .iter()

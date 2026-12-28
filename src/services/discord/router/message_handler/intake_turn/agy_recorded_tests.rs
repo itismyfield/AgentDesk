@@ -110,11 +110,11 @@ async fn steer_http(shared: &Arc<SharedData>, channel: ChannelId, id: u64) {
         .register("antigravity".into(), shared.clone())
         .await;
     let _gateway = test_support::gateway_ready_for_tests(shared, &[channel.get()]).await;
-    let tx = crate::eventbus::new_broadcast();
+    let tx = adk_runtime::eventbus::new_broadcast();
     let app = crate::server::routes::api_router_with_pg(
         crate::config::Config::default(),
         tx.clone(),
-        crate::eventbus::spawn_batch_flusher(tx),
+        adk_runtime::eventbus::spawn_batch_flusher(tx),
         Some(registry),
         Some(pool.clone()),
     );
@@ -457,11 +457,11 @@ async fn stopped_join_inputs(
             .unwrap();
     }
 
-    let tx = crate::eventbus::new_broadcast();
+    let tx = adk_runtime::eventbus::new_broadcast();
     let app = crate::server::routes::api_router_with_pg(
         crate::config::Config::default(),
         tx.clone(),
-        crate::eventbus::spawn_batch_flusher(tx),
+        adk_runtime::eventbus::spawn_batch_flusher(tx),
         Some(registry.clone()),
         Some(pool.clone()),
     );

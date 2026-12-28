@@ -370,8 +370,21 @@ pub async fn reset_provider_session_after_worktree_isolation(
 }
 
 #[cfg(test)]
-mod thread_role_inheritance_tests {
+pub(in crate::services::discord) mod thread_role_inheritance_tests {
     use super::*;
+
+    pub(in crate::services::discord) fn thread_inheritance_for_tests(
+        child: ChannelId,
+        child_name: Option<&str>,
+        parent: &(ChannelId, Option<String>),
+    ) -> (bool, Option<String>, ChannelId) {
+        let role = resolve_thread_role_binding(child, child_name, Some(parent));
+        (
+            role.role_binding.is_some(),
+            resolve_thread_workspace(child, child_name, Some(parent)),
+            role.memory_channel_id(child),
+        )
+    }
 
     fn bind_parent(
         root: &std::path::Path,
@@ -499,22 +512,6 @@ mod thread_role_inheritance_tests {
     }
 }
 
-#[cfg(test)]
-pub(in crate::services::discord) fn thread_inheritance_for_tests(
-    child: ChannelId,
-    child_name: Option<&str>,
-    parent: &(ChannelId, Option<String>),
-) -> (bool, Option<String>, ChannelId) {
-    let role = resolve_thread_role_binding(child, child_name, Some(parent));
-    (
-        role.role_binding.is_some(),
-        resolve_thread_workspace(child, child_name, Some(parent)),
-        role.memory_channel_id(child),
-    )
-}
-
-#[cfg(all(test, unix))]
-use crate::services::discord::{build_adk_session_key, create_git_worktree};
 #[cfg(all(test, unix))]
 #[path = "provider_isolation_host_tests.rs"]
 mod host_tests;

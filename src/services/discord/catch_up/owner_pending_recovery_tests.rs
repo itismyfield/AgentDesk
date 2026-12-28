@@ -1,8 +1,8 @@
 use super::*;
 use crate::domain::ids::UserId;
 use crate::services::cluster::intake_turn::IntakeRequest;
-use crate::services::discord::TurnKind;
 use crate::services::discord::queue_io::input_owner::ingress::{self, Intake};
+use crate::services::discord::router::TurnKind;
 use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
 #[path = "queue_notice_reuse_tests.rs"]
 mod queue_notice_reuse_tests;

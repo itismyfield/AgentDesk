@@ -301,26 +301,6 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
     }
 }
 
-#[cfg(test)]
-pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
-    context: &SweepContext<'_, A>,
-    candidates: &BTreeMap<u64, CatchUpChannelCandidate>,
-    state: &mut SweepState,
-) {
-    let bots = SweepBotIds::resolve(context).await;
-    for candidate in candidates.values() {
-        let allowed = o_threads::candidate_allowed(
-            &*context.deps.shared.settings.read().await,
-            context.deps.provider,
-            candidate,
-            &context.foreign_channels,
-        );
-        if allowed {
-            scan_channel(context, candidate, state, &mut None, &bots).await;
-        }
-    }
-}
-
 async fn fetch_messages<A: CatchUpDiscordApi + ?Sized>(
     context: &SweepContext<'_, A>,
     candidate: &CatchUpChannelCandidate,

@@ -26,7 +26,9 @@ use crate::services::{
 };
 
 #[cfg(any(test, all(unix, feature = "test-support")))]
-pub mod tests;
+pub mod fixtures;
+#[cfg(test)]
+mod tests;
 
 fn binding(id: ChannelId) -> Option<(String, ProviderKind)> {
     let cfg = crate::config::runtime_config_optional()?;

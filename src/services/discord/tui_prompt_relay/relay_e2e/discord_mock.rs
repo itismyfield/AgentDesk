@@ -11,10 +11,10 @@ use axum::routing::any;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
-#[cfg(not(test))]
 pub use super::mock_support::*;
-#[cfg(test)]
-pub(crate) use super::mock_support::*;
+
+type AdmissionProbe =
+    dyn for<'a> Fn(&'a Method, &'a str) -> futures::future::BoxFuture<'a, ()> + Send + Sync;
 
 pub const CHANNEL_ID: u64 = 940_487_400_000_001;
 pub const USER_ID: u64 = 940_487_400_000_002;
@@ -113,8 +113,7 @@ pub struct DiscordMockState {
     pub(super) failing: Arc<Mutex<std::collections::HashSet<u64>>>,
     pub(super) failed_reads: Arc<AtomicUsize>,
     next_response_id: Arc<AtomicU64>,
-    #[cfg(test)]
-    pub(super) admission_probe: Arc<Mutex<Option<Arc<super::pending_admission_e2e::EffectProbe>>>>,
+    pub(super) admission_probe: Arc<Mutex<Option<Arc<AdmissionProbe>>>>,
 }
 
 impl DiscordMockState {
@@ -168,7 +167,6 @@ impl DiscordMockState {
             failing: Arc::new(Mutex::new(std::collections::HashSet::new())),
             failed_reads: Arc::new(AtomicUsize::new(0)),
             next_response_id: Arc::new(AtomicU64::new(FIRST_RESPONSE_MESSAGE_ID)),
-            #[cfg(test)]
             admission_probe: Arc::new(Mutex::new(None)),
         }
     }
@@ -621,15 +619,13 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
         eprintln!("DISCORD_MOCK_TRANSPORT_PROBE rejected={count}");
         return StatusCode::NOT_FOUND.into_response();
     }
-    #[cfg(test)]
     let probe = state
         .admission_probe
         .lock()
         .expect("admission probe")
         .clone();
-    #[cfg(test)]
     if let Some(probe) = probe {
-        probe.observe(&method, &path).await;
+        probe(&method, &path).await;
     }
     if method == Method::GET && path == "/api/v10/oauth2/applications/@me" {
         return Json(json!({"id":bot.to_string(),"name":"fixture","description":"","bot_public":false,

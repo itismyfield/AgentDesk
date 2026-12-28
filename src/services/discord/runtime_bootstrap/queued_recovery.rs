@@ -19,8 +19,6 @@ mod s2a_tests;
 mod held {
     pub(super) use super::super::queued_recovery_held::standby_channel_owned;
     #[cfg(test)]
-    use super::*;
-    #[cfg(test)]
     #[path = "queued_recovery_held_tests.rs"]
     mod tests;
 }

@@ -20,8 +20,6 @@ use super::session_notice::injected_prompt_policy;
 pub mod hook_observer;
 mod notice_gateway;
 mod task_notification_prompt;
-#[cfg(test)]
-use self::hook_observer::HookObserverProbe;
 use self::hook_observer::spawn_tui_prompt_relay_observer;
 
 use self::observed_prompt_decision::{
@@ -278,7 +276,6 @@ fn slash_command_control_turn_is_duplicate_external_replay(
 #[path = "tui_prompt_relay/local_model_queue_wake_e2e_tests.rs"]
 mod local_model_queue_wake_e2e;
 #[cfg(all(any(test, feature = "test-support"), unix))]
-#[path = "tui_prompt_relay/relay_e2e/relay_e2e_tests.rs"]
 pub mod relay_e2e;
 #[cfg(test)]
 mod tests;

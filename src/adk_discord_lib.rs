@@ -76,8 +76,6 @@ pub(crate) use adk_runtime::config;
 pub(crate) use adk_runtime::config_live_reload;
 pub(crate) use adk_runtime::db;
 pub(crate) use adk_runtime::domain;
-#[cfg(test)]
-pub(crate) use adk_runtime::eventbus;
 pub(crate) use adk_runtime::logging;
 pub(crate) use adk_runtime::runtime_layout;
 pub(crate) use adk_runtime::utils;
@@ -106,8 +104,6 @@ pub mod services {
     pub(crate) use adk_engine::services::runtime_ports;
     #[cfg(any(test, feature = "test-support"))]
     pub use adk_engine::services::session_activity;
-    #[cfg(test)]
-    pub(crate) use adk_engine::services::turn_cancel_queue_guard;
     #[cfg(any(test, feature = "test-support"))]
     pub use adk_engine::services::turn_lifecycle;
     pub(crate) use adk_engine::services::turn_orchestrator;
@@ -122,12 +118,8 @@ pub mod services {
     pub(crate) use adk_runtime::services::claude;
     #[cfg(any(test, feature = "test-support"))]
     pub use adk_runtime::services::claude_command;
-    #[cfg(all(test, unix))]
-    pub(crate) use adk_runtime::services::dcserver_singleton;
     pub(crate) use adk_runtime::services::mcp_config;
     pub(crate) use adk_runtime::services::resident_loops;
-    #[cfg(test)]
-    pub(crate) use adk_runtime::services::runtime_store;
     pub(crate) use adk_runtime::services::session_forwarding;
 
     pub(crate) use adk_runtime::services::claude_tui;
@@ -144,8 +136,6 @@ pub mod services {
     pub(crate) use adk_runtime::services::observability;
     pub(crate) use adk_runtime::services::platform;
     pub(crate) use adk_runtime::services::process;
-    #[cfg(test)]
-    pub(crate) use adk_runtime::services::process_boot;
     pub(crate) use adk_runtime::services::provider;
     pub(crate) mod provider_stream;
     #[cfg(any(test, feature = "test-support"))]
@@ -222,15 +212,11 @@ pub mod services {
         mod dl_turn_presence_test_host;
         #[cfg(all(test, unix))]
         mod dl_turn_presence_unix_test_host;
-        #[cfg(test)]
-        use crate::services::turn_orchestrator::QueuePersistenceContext;
         pub use crate::services::turn_orchestrator::{
             FinishTurnResult, HeadlessTurnStartError, InterventionMode,
         };
         pub use adk_engine::services::discord::internal_api;
         pub use adk_runtime::services::session_transition;
-        #[cfg(test)]
-        use adk_session::build_adk_session_key;
         use bot_runtime::{
             DEFERRED_RESTART_POLL_INTERVAL, RESTART_REPORT_FLUSH_INTERVAL, UPLOAD_CLEANUP_INTERVAL,
             UPLOAD_MAX_AGE, mark_reconcile_complete,
@@ -267,12 +253,8 @@ pub mod services {
         #[cfg(unix)]
         pub use recovery_engine::session_reader::local_reconnect_health as session_reconnect_health;
         use recovery_known_ids::recovery_known_arms_and_ids;
-        #[cfg(all(test, unix))]
-        use router::TurnKind;
         #[cfg(all(any(test, feature = "test-support"), unix))]
         pub use runtime_bootstrap::routine_gateway_for_test;
-        #[cfg(test)]
-        use session_runtime::create_git_worktree;
         #[cfg(any(test, feature = "test-support"))]
         use session_runtime::rebind_channel_session;
         #[cfg(any(test, feature = "test-support"))]

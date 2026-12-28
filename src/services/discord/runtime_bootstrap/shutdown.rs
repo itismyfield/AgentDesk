@@ -35,11 +35,11 @@ enum SigtermSource {
     Os(Option<tokio::signal::unix::Signal>),
     #[cfg(not(unix))]
     Os,
-    #[cfg(all(test, unix))]
+    #[cfg(all(any(test, feature = "test-support"), unix))]
     Test(SigtermForTest),
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(super) struct SigtermForTest {
     pub(super) signal: tokio::sync::oneshot::Receiver<()>,
     pub(super) before_final: Boundary,
@@ -47,7 +47,7 @@ pub(super) struct SigtermForTest {
 
 impl SigtermSource {
     fn take() -> Self {
-        #[cfg(all(test, unix))]
+        #[cfg(all(any(test, feature = "test-support"), unix))]
         if let Some(test) = SIGTERM_FOR_TEST.with(|slot| slot.borrow_mut().take()) {
             return Self::Test(test);
         }
@@ -79,7 +79,7 @@ impl SigtermSource {
                 }
                 Some(Box::new(|| {}))
             }
-            #[cfg(all(test, unix))]
+            #[cfg(all(any(test, feature = "test-support"), unix))]
             Self::Test(test) => {
                 test.signal.await.ok()?;
                 Some(test.before_final)
@@ -88,7 +88,7 @@ impl SigtermSource {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 thread_local! {
     pub(super) static SIGTERM_FOR_TEST: std::cell::RefCell<Option<SigtermForTest>> = const { std::cell::RefCell::new(None) };
 }
@@ -189,15 +189,15 @@ pub(super) async fn run_bot_run_gateway_backend(
     .await;
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "shutdown_sigterm_tests.rs"]
 mod sigterm_tests;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "home_lifecycle_tests.rs"]
 pub(super) mod home_lifecycle_tests;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod gateway_waiter_tests {
     use super::*;
 
