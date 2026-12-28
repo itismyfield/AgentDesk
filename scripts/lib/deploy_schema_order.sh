@@ -7,13 +7,10 @@ _schema_order_peers() {
 }
 
 _schema_order_refusal() {
-    local peers="$1" peer_count peer_list
-    peer_count="$(printf '%s\n' "$peers" | grep -c .)"
+    local peers="$1" peer_list
     peer_list="$(printf '%s\n' "$peers" | tr '\n' ' ')"
     if [ "$DEPLOY_ALL_NODES" != "1" ]; then
         echo "✗ [schema-order] this deploy advances the shared Postgres schema, but peer(s) ${peer_list}would keep a binary that cannot boot on it; rerun with --all-nodes"
-    elif [ "$peer_count" -gt 1 ]; then
-        echo "✗ [schema-order] a schema-advancing cluster deploy supports one peer; got $peer_count (${peer_list% })"
     else
         return 0
     fi
@@ -128,11 +125,11 @@ _run_peers_first() {
         return 0
     fi
     _schema_order_refusal "$peers" || return 1
-    echo "▸ [schema-order] the shared Postgres schema advances — deploying the peer before this node migrates or restarts"
+    echo "▸ [schema-order] the shared Postgres schema advances — deploying the peers before this node migrates or restarts"
     PEER_LEG_LAUNCHED=0
     PEER_VERDICT_MARKER="unknown"
     SCHEMA_PEERS_FIRST_STATE=running
-    if _deploy_to_all_peers "$@"; then
+    if PEERS_STOP_ON_FAILURE=1 _deploy_to_all_peers "$@"; then
         MIGRATION_FLOOR_ARMED=1
         SCHEMA_PEERS_FIRST_STATE=completed
         return 0

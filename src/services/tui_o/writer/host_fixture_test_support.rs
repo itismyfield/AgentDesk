@@ -9,9 +9,7 @@ use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::store::ledger::PieceRecord;
 use crate::services::tui_o::writer::activation::ActivationFacts;
 use crate::services::tui_o::writer::binding::ChannelBindingLog;
-use crate::services::tui_o::writer::host::{
-    Custody, HostIo, HostParts, Readiness, RepostTurn, start,
-};
+use crate::services::tui_o::writer::host::{HostIo, HostParts, Readiness, RepostTurn, start};
 use crate::services::tui_o::writer::test_support::{CHANNEL, FakeLease, FakePort, Harness};
 use crate::services::tui_o::writer::{AlarmSink, DeliveryLease, ProducerObservation, WriterAlarm};
 use crate::services::tui_prompt_dedupe::binding_events as p5;
@@ -88,7 +86,6 @@ pub struct TestIo {
     pub(super) alarms: Raised,
     pub(super) calls: Mutex<Vec<(&'static str, u64)>>,
     pub(super) facts: Mutex<Result<ActivationFacts, String>>,
-    pub custody: Mutex<Result<Custody, String>>,
     pub(super) producer: Mutex<ProducerObservation>,
     pub(super) queued_bodies: std::sync::atomic::AtomicI64,
     pub(super) intake_pool: Mutex<Option<sqlx::PgPool>>,
@@ -136,7 +133,6 @@ impl TestIo {
             alarms: Raised::default(),
             calls: Mutex::default(),
             facts: Mutex::new(Ok(ActivationFacts::default())),
-            custody: Mutex::new(Ok(Custody::Free)),
             producer: Mutex::default(),
             queued_bodies: Default::default(),
             intake_pool: Mutex::default(),
@@ -262,10 +258,6 @@ impl HostIo for TestIo {
                 queued_bodies,
             })
         }
-    }
-
-    fn local_custody(&self, _: u64, _: ShadowProvider) -> Result<Custody, String> {
-        self.custody.lock().unwrap().clone()
     }
 
     fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {

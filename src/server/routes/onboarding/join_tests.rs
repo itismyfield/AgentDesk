@@ -73,7 +73,8 @@ async fn reply(app: &Router, request: Request<Body>) -> (StatusCode, HeaderMap, 
 
 #[test]
 fn hub_address_requires_an_exact_operator_owned_tailnet_origin() {
-    let postgres = PostgresTarget::new("db.example.test", 5432, "agentdesk");
+    let postgres = PostgresTarget::new("db.example.test", 5432, "agentdesk", false)
+        .map(|target| (target, None));
     let guide = |config: &ClusterConfig, local: Option<&str>, nodes: &[Value]| {
         let mut settings = Config::default();
         settings.cluster = config.clone();
@@ -308,7 +309,16 @@ async fn join_instructions_never_export_secrets_and_new_runner_appears_pg() {
     let (status, headers, body) = reply(&router, admin(GUIDE)).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers[header::CACHE_CONTROL], "no-store");
-    assert_eq!(body, json!({"status":"postgres_target_unavailable"}));
+    assert_eq!(body["status"], "ready", "{body}");
+    assert_eq!(body["postgres"]["host"], "127.0.0.1");
+    let port: String = sqlx::query_scalar("SELECT current_setting('port')")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let local = format!("-L '127.0.0.1:{}:", body["postgres"]["port"]);
+    let open = body["postgres_tunnel"]["open_command"].as_str().unwrap();
+    assert!(open.contains(&local), "{open}");
+    assert!(open.contains(&format!(":{port}' ")), "{open}");
     assert!(!body.to_string().contains(TOKEN));
     assert!(!body.to_string().contains(PASSWORD));
 
@@ -320,7 +330,7 @@ async fn join_instructions_never_export_secrets_and_new_runner_appears_pg() {
         hub_origin: HUB_ORIGIN.into(),
         runner_id: "runner-a".into(),
         runner_origin: "https://100.64.0.11".into(),
-        postgres: PostgresTarget::new("100.64.0.8", 5432, "agentdesk").unwrap(),
+        postgres: PostgresTarget::new("100.64.0.8", 5432, "agentdesk", false).unwrap(),
     };
     runner
         .verify_registry(old["nodes"].as_array().unwrap())

@@ -21,7 +21,7 @@ use crate::services::tui_o::turn_mode::TurnConfig;
 use crate::services::tui_o::writer::activation::ActivationFacts;
 use crate::services::tui_o::writer::actor::POLL_INTERVAL;
 use crate::services::tui_o::writer::binding::ChannelBindingLog;
-use crate::services::tui_o::writer::host::{self, Custody, FencedFacts, HostIo};
+use crate::services::tui_o::writer::host::{self, FencedFacts, HostIo};
 
 const SELF_ID_WAIT: Duration = Duration::from_secs(10);
 
@@ -102,16 +102,6 @@ impl GatewayHost {
             queued_bodies,
         })
     }
-}
-
-pub(in crate::services::discord) fn local_custody(channel: u64) -> Result<Custody, String> {
-    #[cfg(test)]
-    {
-        use crate::services::tui_o::writer::activation::test_hook;
-        test_hook::run(channel, test_hook::Step::CustodyRead)?;
-    }
-    let _ = channel;
-    Ok(Custody::Free)
 }
 
 impl HostIo for GatewayHost {
@@ -347,10 +337,6 @@ impl HostIo for GatewayHost {
         _: ShadowProvider,
     ) -> Result<FencedFacts, String> {
         self.fence(channel, true).await
-    }
-
-    fn local_custody(&self, channel: u64, _provider: ShadowProvider) -> Result<Custody, String> {
-        local_custody(channel)
     }
 
     fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {

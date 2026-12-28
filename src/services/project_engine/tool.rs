@@ -18,7 +18,7 @@ use super::{WHY_LIMIT, end, submit, work};
 use crate::config::{Config, WorkspaceConfig};
 use crate::db::projects::Control;
 use crate::db::projects::runs::{self, Open};
-use crate::domain::pipeline::{Executor, Kind, Outcome, Owner, Run, Stage, State, TOOL_INTENT};
+use crate::domain::pipeline::{Executor, Kind, Outcome, Run, Stage, State, TOOL_INTENT};
 use crate::services::process::{GroupStop, capture_group_output, configure_child_process_group};
 use crate::utils::format::safe_suffix;
 
@@ -451,7 +451,7 @@ fn verify_landing(by: &WorkspaceConfig, open: &Open, run: &Run) -> Result<(), &'
         .filter(|proof| {
             proof.item_uid == run.item_uid
                 && proof.pipeline_revision_id == run.pipeline_revision_id
-                && proof.owner == Owner::Server
+                && proof.node_id.is_some()
                 && matches!(&proof.executor, Executor::Tool(call) if call.tool == rules.verifier)
                 && target(&proof.stage_id) == Some(stage)
                 && refs

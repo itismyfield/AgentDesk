@@ -10,7 +10,7 @@ use super::error::{ProjectError, Result};
 use super::events::{self, record};
 use super::items::{self, Item};
 use super::runs::{self, Open};
-use super::{Project, Workspaces, conflict, find, invalid, lock, pipelines};
+use super::{Project, Workspaces, conflict, invalid, lock, pipelines};
 use crate::domain::pipeline::{Candidate, Executor, ItemStatus, Kind, Outcome, Run, Stage};
 
 use crate::domain::pipeline::ItemInput;
@@ -324,34 +324,6 @@ pub async fn trusted(
     .fetch_all(pool)
     .await?;
     Ok(judges.into_iter().collect())
-}
-
-pub async fn proven(
-    pool: &PgPool,
-    min_samples: u32,
-    min_agreement: f64,
-    max_false_pass: f64,
-    project: &str,
-    stage: &str,
-) -> Result<()> {
-    let mut conn = pool.acquire().await?;
-    let project = find(&mut conn, project).await?;
-    let definition = pipelines::current(&mut conn, &project).await?;
-    let judge = definition.stage(stage);
-    let judge = judge.and_then(|stage| Some((stage, stage.role()?)));
-    let judge = judge.filter(|(stage, role)| !definition.judges_commit(stage, role));
-    let gates = judge.into_iter().flat_map(|(stage, role)| {
-        let pool = definition.roles.get(role).into_iter().flatten();
-        pool.filter_map(move |by| stage.gate(role, by))
-    });
-    let gates: BTreeSet<_> = gates.collect();
-    if gates.is_empty()
-        || !gates.is_disjoint(&trusted(pool, min_samples, min_agreement, max_false_pass).await?)
-    {
-        return Ok(());
-    }
-    let rule = "이 판정을 맡을 후보의 일치율 기록이 없거나 기준보다 낮습니다.";
-    Err(conflict("judge_not_evaluated", rule).with_context("stage", stage))
 }
 
 #[derive(Serialize)]

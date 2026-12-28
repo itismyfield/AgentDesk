@@ -17,8 +17,7 @@ macro_rules! listed {
                  SELECT i.*, w.waiting,
                      CASE WHEN i.status = 'failed' THEN COALESCE(f.stage_id, '$todo')
                           WHEN i.status IN ('running','needs_decision')
-                              THEN COALESCE(NULLIF(a.stage_id, '$budget'), run.stage_id,
-                                  CASE WHEN c.reason = 'coord' THEN c.stage END, i.board_stage)
+                              THEN COALESCE(NULLIF(a.stage_id, '$budget'), run.stage_id, i.board_stage)
                           ELSE i.board_stage END AS place,
                      GREATEST(i.stage_entered_at, a.created_at,
                          CASE WHEN i.status IN ('running','needs_decision') AND i.board_stage <> run.stage_id
@@ -46,7 +45,6 @@ macro_rules! listed {
                              WHEN 'needs' THEN '앞선 일감을 기다려요' || COALESCE(' · ' || needs.names, '')
                              WHEN 'planned' THEN '프로젝트를 켜면 시작해요'
                              WHEN 'stopped' THEN '프로젝트를 다시 켜면 이어서 해요'
-                             WHEN 'coord' THEN '코디의 확인을 기다려요'
                              WHEN 'review' THEN '담당 에이전트의 판단을 기다려요'
                              WHEN 'file_conflict' THEN '같은 파일을 고치는 일감이 끝나기를 기다려요'
                              WHEN 'judging' THEN '다른 판정이 끝나기를 기다려요'
@@ -119,12 +117,10 @@ macro_rules! listed {
                               AND r.evidence->>'error' IS NOT NULL AND r.evidence->>'error_at' IS NULL
                              THEN 'repo_unmapped'
                          WHEN r.state = 'reserved' AND r.evidence->'idle' = 'true' THEN 'no_node'
-                         WHEN stage.is_review AND r.owner = 'server'
+                         WHEN stage.is_review
                               AND (r.state = 'reserved' OR r.state = 'consumed' AND r.started_at IS NULL)
                              THEN 'seat'
                          WHEN r.state = 'reserved' THEN CASE
-                             WHEN stage.is_review THEN NULL
-                             WHEN r.owner = 'coord' OR p.stage_owners->>r.stage_id = 'coord' THEN 'coord'
                              WHEN r.stage_id = 'deploy' THEN 'deploy'
                              ELSE 'seat' END
                          WHEN r.state = 'started' AND (r.stage_id = 'ci' OR r.executor->>'tool' = 'ci_status')
@@ -177,9 +173,7 @@ macro_rules! listed {
                      WHEN i.status = 'waiting' THEN 'needs'
                      WHEN p.status = 'planned' THEN 'planned'
                      WHEN p.control <> 'running' THEN 'stopped'
-                     WHEN run.stage_id IS NULL AND p.stage_owners->>i.board_stage = 'coord' THEN 'coord'
                      ELSE COALESCE(run.why, i.status_reason->'waiting'->0->>'reason', CASE
-                         WHEN i.status_reason ? 'shadow' THEN 'coord'
                          WHEN i.status = 'ready' THEN 'seat'
                          WHEN EXISTS (SELECT 1 FROM stage_runs r
                                       WHERE r.item_uid = i.uid AND r.state <> 'settled'
@@ -187,9 +181,7 @@ macro_rules! listed {
                                         AND r.evidence->'limit_review'->>'escalation' IS NULL)
                              THEN 'review'
                          WHEN i.status = 'needs_decision' THEN 'asking' END) END AS reason,
-                     COALESCE(run.stage_id,
-                         CASE WHEN p.stage_owners->>i.board_stage = 'coord' THEN i.board_stage END,
-                         i.status_reason->'waiting'->0->>'stage', i.status_reason->'shadow'->0->>0) AS stage) c),
+                     COALESCE(run.stage_id, i.status_reason->'waiting'->0->>'stage') AS stage) c),
              listed AS (
                  SELECT placed.*, CASE WHEN pause IS NULL AND active IS NOT NULL THEN active
                      ELSE jsonb_build_array(jsonb_build_object(
