@@ -259,7 +259,7 @@ async fn fresh_codex_thread_prelaunch_commits_empty_o_init_before_first_key_and_
         let boot = booted(parent, |_, _| {
             Ok(BTreeMap::from([(parent, Adoption::Pending)]))
         });
-        let thread = serde_json::from_value(serde_json::json!({"id":channel.to_string(),"parent_id":parent.to_string(),"type":11,"name":"test"})).unwrap();
+        let thread = crate::domain::channel::ChannelInfo::thread_for_test(channel, parent);
         boot.reserve_boot_children(&[(channel, parent)]);
         assert!(boot.resolve_child_for_test(
             channel,

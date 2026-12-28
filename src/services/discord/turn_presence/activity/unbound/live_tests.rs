@@ -237,10 +237,7 @@ async fn pristine_thread_for(
         "tui_o": {"writer":{"channels":[parent]}}
     }))
     .unwrap();
-    let thread = serde_json::from_value(json!({
-        "id":child.to_string(),"parent_id":parent.to_string(),"type":11,"name":"fixture"
-    }))
-    .unwrap();
+    let thread = crate::domain::channel::ChannelInfo::thread_for_test(child, parent);
     let runtime = match provider {
         ProviderKind::Claude => ClaudeTui,
         ProviderKind::Codex => CodexTui,

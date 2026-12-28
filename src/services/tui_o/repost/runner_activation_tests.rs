@@ -11,9 +11,9 @@ use super::repost_probe::Fake;
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::repost::dispatch::{DispatchPermit, RepostWriter};
-use crate::services::tui_o::repost::io::probe::ProbeRead;
-use crate::services::tui_o::repost::io::probe::evidence::RunScope;
-use crate::services::tui_o::repost::io::probe::matcher::ObservedMessage;
+use crate::services::tui_o::repost::probe::ProbeRead;
+use crate::services::tui_o::repost::probe::evidence::RunScope;
+use crate::services::tui_o::repost::probe::matcher::ObservedMessage;
 use crate::services::tui_o::repost::provenance::ProvenanceLog;
 use crate::services::tui_o::repost::runner::{ChannelTurn, RepostHook, Runner, TurnWriter};
 use crate::services::tui_o::repost::send::{
@@ -205,7 +205,10 @@ impl BoundedTransport for Io {
     ) -> impl Future<Output = WireOutcome> + Send + 'static {
         let posts = Arc::clone(&self.posts);
         let body = serde_json::to_value(
-            envelope.message(poise::serenity_prelude::MessageFlags::SUPPRESS_EMBEDS),
+            crate::services::discord::outbound::o_writer_repost_io::repost_message(
+                envelope,
+                poise::serenity_prelude::MessageFlags::SUPPRESS_EMBEDS,
+            ),
         )
         .unwrap();
         let footer = crate::services::tui_o::repost::send::component_footer(

@@ -1,6 +1,7 @@
 pub mod agent_handoff;
 pub(crate) mod atomic_write;
 pub mod bot_role;
+pub mod channel;
 pub(crate) mod cluster_policy;
 pub mod decision_options;
 pub mod file_sync;

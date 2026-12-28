@@ -1,10 +1,10 @@
 use super::channel_policy::{self, BootChannels, Candidate, Site};
+use crate::domain::channel::{ChannelInfo, ChannelKind};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::session_host::{
     surface_policy::{mode, relayed},
     terminal_choice::Mode,
 };
-use poise::serenity_prelude::{Channel, ChannelType, GuildChannel};
 
 mod channel_gate;
 pub mod claude_thread;
@@ -105,7 +105,7 @@ pub(crate) fn thread_child(channel: u64) -> bool {
 }
 
 pub(crate) type ChannelLookup = std::sync::Arc<
-    dyn Fn(u64) -> futures::future::BoxFuture<'static, Result<Option<GuildChannel>, String>>
+    dyn Fn(u64) -> futures::future::BoxFuture<'static, Result<Option<ChannelInfo>, String>>
         + Send
         + Sync,
 >;
@@ -150,7 +150,7 @@ async fn resolve_reserved_with(channel: u64, lookup: Option<ChannelLookup>) -> R
     .map(|_| ())
 }
 
-pub fn record_thread_child(channel: &GuildChannel, fresh: bool) -> bool {
+pub fn record_thread_child(channel: &ChannelInfo, fresh: bool) -> bool {
     test_override::with_channels(|snapshot| {
         record_read(snapshot, channel.id.get(), Ok(Some(channel)), fresh).unwrap_or(false)
     })
@@ -158,16 +158,9 @@ pub fn record_thread_child(channel: &GuildChannel, fresh: bool) -> bool {
 
 pub fn record_discord_channel_read(
     channel: u64,
-    read: Result<&Channel, String>,
+    read: Result<Option<ChannelInfo>, String>,
 ) -> Result<bool, String> {
-    let read = read.and_then(|read| match read {
-        Channel::Guild(guild) => Ok(Some(guild)),
-        _ if read.id().get() == channel => Ok(None),
-        _ => Err(format!(
-            "Discord returned channel {} for {channel}",
-            read.id()
-        )),
-    });
+    let read = read.as_ref().map(Option::as_ref).map_err(Clone::clone);
     test_override::with_channels(|snapshot| record_read(snapshot, channel, read, false))
 }
 
@@ -210,7 +203,7 @@ pub(crate) async fn record_thread_child_by_id(
 fn record_read(
     snapshot: Option<&BootChannels>,
     channel: u64,
-    read: Result<Option<&GuildChannel>, String>,
+    read: Result<Option<&ChannelInfo>, String>,
     fresh: bool,
 ) -> Result<bool, String> {
     use crate::services::session_host::surface_policy::VerifiedSurface;
@@ -226,11 +219,9 @@ fn record_read(
             snapshot.record_agy_thread(read);
         }
         match read.kind {
-            ChannelType::PublicThread | ChannelType::PrivateThread | ChannelType::NewsThread => {
-                VerifiedSurface::checked_parent(read)
-                    .map(|parent| Some((read, parent)))
-                    .ok_or_else(|| format!("Discord thread {channel} has no valid parent"))
-            }
+            ChannelKind::Thread => VerifiedSurface::checked_parent(read)
+                .map(|parent| Some((read, parent)))
+                .ok_or_else(|| format!("Discord thread {channel} has no valid parent")),
             _ => Ok(None),
         }
     });

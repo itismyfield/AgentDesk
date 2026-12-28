@@ -621,10 +621,10 @@ mod tool_call_tests {
                 provider,
             };
             let thread = parent + 1;
-            let mut payload = discord_mock::guild_channel_json(thread, "child");
-            payload["type"] = json!(11);
-            payload["parent_id"] = json!(parent.to_string());
-            record_thread_child(&serde_json::from_value(payload).unwrap(), true);
+            record_thread_child(
+                &crate::domain::channel::ChannelInfo::thread_for_test(thread, parent),
+                true,
+            );
             data.shared.settings.write().await.owner_user_id = Some(42);
             for channel in [parent, thread] {
                 let call = async |action| {

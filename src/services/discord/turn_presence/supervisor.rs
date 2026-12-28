@@ -902,7 +902,7 @@ impl Effects for LiveEffects {
     }
 
     async fn typing(&self, channel: u64) -> Result<(), String> {
-        (self.shared.runtime_ports.typing)(&self.shared, ChannelId::new(channel)).await
+        (self.shared.runtime_ports.typing)(&self.shared.http, ChannelId::new(channel)).await
     }
 
     fn kickoff(&self, channel: u64) {

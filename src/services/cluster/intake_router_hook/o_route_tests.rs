@@ -157,10 +157,10 @@ async fn new_thread_inheriting_off_gateway_labels_waits_until_placement_recovers
         "features": ["preserve_on_cancel_v1"]}});
     seed_worker_node_with_capabilities(&pool, RUNNER, labels, "online", worker).await;
     let _selected = test_override::force_channels(&[(O.parse().unwrap(), ClaudeTui)]);
-    let thread = serde_json::from_value(json!({
-        "id": child, "parent_id": O, "type": 11, "name": "new-thread"
-    }))
-    .unwrap();
+    let thread = crate::domain::channel::ChannelInfo::thread_for_test(
+        child.parse().unwrap(),
+        O.parse().unwrap(),
+    );
     assert!(crate::services::tui_o::cutover::record_thread_child(
         &thread, true
     ));

@@ -10,12 +10,15 @@ mod image_format_tests;
 pub(crate) mod manual_delivery;
 pub mod message;
 pub mod o_writer_io;
+pub mod o_writer_repost_io;
 #[cfg(test)]
 mod outbound_delivery_port_tests;
 pub(crate) mod policy;
 pub mod ports;
+mod raw_message;
 pub mod raw_output;
 pub mod reaction_control;
+pub mod rest;
 pub mod restart_report_types;
 pub mod send_api;
 pub mod send_gate;
@@ -44,6 +47,7 @@ pub fn install_engine_ports() {
     adk_runtime::services::discord_http::install(
         transport::engine_http_deliver,
         transport::ENGINE_HTTP_EDIT,
+        rest::guild_channel_access,
     );
 }
 

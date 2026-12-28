@@ -389,11 +389,11 @@ async fn moved_channel_never_posts_what_an_earlier_execution_left_undelivered_pg
     use crate::services::cluster::intake_router_hook::owner_record as owner;
     use crate::services::discord::outbound::o_writer_io::GatewayPort;
     use crate::services::discord::test_fixtures::discord_http::serve_recording_rest;
-    use crate::services::tui_o::repost::io::probe::ProbeRead;
-    use crate::services::tui_o::repost::io::probe::evidence::{
+    use crate::services::tui_o::repost::o_piece_delivery::active_channels;
+    use crate::services::tui_o::repost::probe::ProbeRead;
+    use crate::services::tui_o::repost::probe::evidence::{
         FIRST_PASS_AFTER, RunScope, SECOND_PASS_AFTER,
     };
-    use crate::services::tui_o::repost::o_piece_delivery::active_channels;
     use crate::services::tui_o::repost::runner::{ChannelTurn, Runner};
     use crate::services::tui_o::writer::deliver::Step;
     use axum::Json;

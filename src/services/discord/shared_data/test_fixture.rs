@@ -28,7 +28,6 @@ pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
 };
 
 pub(in crate::services::discord) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
-    outbound: ports::outbound,
     typing: ports::typing,
     open_thread: ports::open_thread,
     close_thread: ports::close_thread,

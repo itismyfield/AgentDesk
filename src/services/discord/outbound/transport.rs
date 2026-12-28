@@ -175,7 +175,7 @@ impl SerenityOutboundClient {
             .transpose()?;
         let mut message = crate::services::discord::http::text_message(None)
             .content(content)
-            .allowed_mentions(crate::services::message_outbox::mentions::relay_allowed_mentions());
+            .allowed_mentions(crate::services::discord::http::relay_allowed_mentions());
         if let Some(nonce) = nonce {
             message = message
                 .nonce(serenity::model::channel::Nonce::String(nonce.to_string()))
@@ -260,7 +260,7 @@ impl DiscordOutboundClient for SerenityOutboundClient {
         let edit = serenity::EditMessage::new()
             .suppress_embeds(true)
             .content(content)
-            .allowed_mentions(crate::services::message_outbox::mentions::relay_allowed_mentions());
+            .allowed_mentions(crate::services::discord::http::relay_allowed_mentions());
         dispatch_channel_edit(&self.http, channel_id, message_id, edit)
             .await
             .map(|message| message.id.get().to_string())
@@ -526,7 +526,7 @@ impl DiscordOutboundClient for HttpOutboundClient {
         target_channel: &str,
         content: &str,
     ) -> Result<String, DispatchMessagePostError> {
-        adk_runtime::services::discord_http::raw_message::post_raw_message_once(
+        super::raw_message::post_raw_message_once(
             &self.client,
             &self.token,
             &self.discord_api_base,
@@ -543,7 +543,7 @@ impl DiscordOutboundClient for HttpOutboundClient {
         message_id: &str,
         content: &str,
     ) -> Result<String, DispatchMessagePostError> {
-        adk_runtime::services::discord_http::raw_message::edit_raw_message_once(
+        super::raw_message::edit_raw_message_once(
             &self.client,
             &self.token,
             &self.discord_api_base,

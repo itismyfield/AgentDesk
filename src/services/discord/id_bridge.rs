@@ -1,6 +1,10 @@
 use std::num::NonZeroU64;
 
+use poise::serenity_prelude::{Channel, ChannelType, GuildChannel, Message, MessageType};
+
+use crate::domain::channel::{ChannelInfo, ChannelKind};
 use crate::domain::ids::{ChannelId, MessageId};
+use crate::services::cluster::intake_turn::IntakePromptOrigin;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum IdError {
@@ -19,6 +23,61 @@ pub(crate) fn message_from_raw(raw: &str) -> Result<MessageId, IdError> {
     raw.parse::<NonZeroU64>()
         .map(|id| MessageId::new(id.get()))
         .map_err(|error| IdError::InvalidMessage(format!("{raw}: {error}")))
+}
+
+pub fn channel_info(channel: &GuildChannel) -> ChannelInfo {
+    ChannelInfo {
+        id: channel.id,
+        name: channel.name.clone(),
+        parent_id: channel.parent_id,
+        kind: match channel.kind {
+            ChannelType::PublicThread | ChannelType::PrivateThread | ChannelType::NewsThread => {
+                ChannelKind::Thread
+            }
+            ChannelType::Unknown(_) => ChannelKind::Unknown,
+            _ => ChannelKind::Other,
+        },
+        thread_created: channel
+            .thread_metadata
+            .as_ref()
+            .and_then(|meta| meta.create_timestamp)
+            .map(|at| *at),
+    }
+}
+
+pub fn checked_read(
+    channel: ChannelId,
+    read: Result<&Channel, String>,
+) -> Result<Option<ChannelInfo>, String> {
+    match read? {
+        Channel::Guild(guild) => Ok(Some(channel_info(guild))),
+        other if other.id() == channel => Ok(None),
+        other => Err(format!(
+            "Discord returned channel {} for {channel}",
+            other.id()
+        )),
+    }
+}
+
+pub fn prompt_origin(message: &Message) -> IntakePromptOrigin {
+    if crate::services::tui_input::input_key::is_real_discord_message_id_value(message.id.get())
+        && !message.author.bot
+        && !message.author.system
+        && message.webhook_id.is_none()
+        && matches!(
+            message.kind,
+            MessageType::Regular | MessageType::InlineReply
+        )
+    {
+        IntakePromptOrigin::DiscordHuman
+    } else {
+        IntakePromptOrigin::Unknown
+    }
+}
+
+pub fn candidate_message_id(message: &Message) -> Option<u64> {
+    (message.webhook_id.is_none() && message.message_reference.is_none())
+        .then_some(message.id.get())
 }
 
 #[cfg(test)]

@@ -190,7 +190,7 @@ fn record_mapped_channel(channel_id: ChannelId, info: Option<Value>) {
     {
         let _ = crate::services::tui_o::cutover::record_discord_channel_read(
             channel_id.get(),
-            Ok(&channel),
+            adk_discord::services::discord::id_bridge::checked_read(channel_id, Ok(&channel)),
         );
     }
 }
@@ -571,8 +571,9 @@ mod tests {
 
     async fn check_cross_channel_delivery(limited: bool) {
         use crate::services::discord::test_fixtures::discord_http as fake;
+        use adk_discord::services::discord::outbound::o_writer_repost_io::send_limited;
         use adk_discord::services::discord::{http, session_runtime::checked_thread_parent};
-        use adk_runtime::services::tui_o::repost::{io::send_limited, send::AttemptGuard};
+        use adk_runtime::services::tui_o::repost::send::AttemptGuard;
         use axum::response::IntoResponse;
         use poise::serenity_prelude::{
             HttpBuilder, InteractionId,

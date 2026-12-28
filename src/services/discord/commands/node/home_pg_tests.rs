@@ -298,10 +298,7 @@ mod movement_tests {
     }
 
     fn register_thread(parent: u64, id: u64) {
-        let other = serde_json::from_value(
-            json!({"id":id.to_string(),"name":"other","type":11,"parent_id":parent.to_string()}),
-        )
-        .unwrap();
+        let other = crate::domain::channel::ChannelInfo::thread_for_test(id, parent);
         assert!(crate::services::tui_o::cutover::record_thread_child(
             &other, true
         ));
@@ -437,7 +434,7 @@ mod movement_tests {
         let boot = |config: &crate::config::Config| {
             let boot = BootChannels::validate(config).unwrap();
             if let Some(child) = child {
-                let guild=serde_json::from_value(json!({"id":child.to_string(),"name":"thread","type":11,"parent_id":parent.to_string()})).unwrap();
+                let guild = crate::domain::channel::ChannelInfo::thread_for_test(child, parent);
                 let surface =
                     VerifiedSurface::from_discord_for_test(&guild, RuntimeHandoffKind::ClaudeTui)
                         .unwrap();

@@ -1,6 +1,7 @@
 use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePostErrorKind};
 
-use super::{discord_api_url, rest_admission::admitted};
+use crate::services::discord::http::relay_message_payload;
+use adk_runtime::services::discord_http::{discord_api_url, rest_admission::admitted};
 use poise::serenity_prelude::MessageFlags;
 
 const DISCORD_RATE_LIMIT_MAX_RETRIES: u32 = 3;
@@ -73,7 +74,7 @@ pub async fn post_raw_message_once(
     flags: MessageFlags,
 ) -> Result<String, DispatchMessagePostError> {
     let message_url = discord_api_url(base_url, &format!("/channels/{channel_id}/messages"));
-    let payload = crate::services::message_outbox::mentions::relay_message_payload(message, flags);
+    let payload = relay_message_payload(message, flags);
     let response = send_with_rate_limit_retry(|| {
         client
             .post(&message_url)

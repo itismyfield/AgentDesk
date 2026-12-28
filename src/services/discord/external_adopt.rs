@@ -9,6 +9,7 @@ use sqlx::PgPool;
 
 use super::SharedData;
 use super::adk_session::build_namespaced_session_key;
+use super::id_bridge::channel_info;
 use super::session_runtime::{is_actual_thread_kind, timed_channel_read};
 use super::shared_state::health_ports::RuntimeHealth;
 use crate::db::dispatched_sessions::hosted_execution::external::{self, AdoptRefusal};
@@ -161,7 +162,7 @@ async fn place(
     }
     let name = format!("{} {}", provider.as_str(), directory.to_string_lossy());
     let name = name.chars().take(100).collect();
-    let thread = (shared.runtime_ports.open_thread)(&shared, parent.id, name)
+    let thread = (shared.runtime_ports.open_thread)(&shared.http, parent.id, name)
         .await
         .map_err(|error| Refusal::new(502, "thread_create_failed", error))?;
     Ok(Place {
@@ -201,7 +202,8 @@ impl Place {
         if !matches!(
             thread.kind,
             ChannelType::PublicThread | ChannelType::PrivateThread
-        ) || VerifiedSurface::checked_parent(&thread) != Some(self.parent.id.get())
+        ) || VerifiedSurface::checked_parent(&channel_info(&thread))
+            != Some(self.parent.id.get())
         {
             return Err(AdoptRefusal::NotAThread);
         }
@@ -220,7 +222,7 @@ impl Place {
 
     async fn discard(self) {
         let close = self.shared.runtime_ports.close_thread;
-        if let Err(error) = close(&self.shared, self.thread).await {
+        if let Err(error) = close(&self.shared.http, self.thread).await {
             tracing::warn!(thread = %self.thread, %error, "unused adoption thread not archived");
         }
     }

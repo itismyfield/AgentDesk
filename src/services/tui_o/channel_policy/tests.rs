@@ -330,10 +330,7 @@ fn o_home_routes_channel_before_agent_then_gateway() {
             local == "agent-node"
         );
         assert!(intake_route::routed_home("codex", 41).is_none());
-        let thread = serde_json::from_value(serde_json::json!({
-            "id": "44", "parent_id": "41", "type": 11, "name": "thread"
-        }))
-        .unwrap();
+        let thread = crate::domain::channel::ChannelInfo::thread_for_test(44, 41);
         assert!(crate::services::tui_o::cutover::record_thread_child(
             &thread, true
         ));

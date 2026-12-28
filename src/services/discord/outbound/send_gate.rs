@@ -3,7 +3,7 @@ use poise::serenity_prelude as serenity;
 use serenity::ChannelId;
 use sqlx::PgPool;
 
-use super::bot_http::resolve_bot_http;
+use super::bot_http::{ChannelRuntimeHttp, provider_http, resolve_bot_http};
 use super::manual_delivery::{
     ManualNotification, ManualOutboundDeliveryId, ResolvedManualMessage,
     SerenityManualOutboundClient, send_authorized_manual_message,
@@ -14,7 +14,6 @@ use super::send_target::{
 };
 use crate::domain::bot_role::UtilityBotRole;
 use crate::services::discord::outbound::shared_outbound_deduper;
-use crate::services::discord::session_notice::ChannelRuntimeHttp;
 use crate::services::discord::session_runtime::timed_channel_read;
 use crate::services::discord::shared_state::health_ports::RuntimeHealth;
 use crate::services::provider::ProviderKind;
@@ -52,11 +51,9 @@ pub async fn resolve_manual_bot_http(
     options: &ManualOutboundOptions,
 ) -> Result<std::sync::Arc<serenity::Http>, (&'static str, String)> {
     if let Some(provider) = options.channel_owner_provider.as_ref() {
-        return crate::services::discord::session_notice::provider_http(
-            registry, provider, channel_id,
-        )
-        .await
-        .map_err(|error| ("503 Service Unavailable", error));
+        return provider_http(registry, provider, channel_id)
+            .await
+            .map_err(|error| ("503 Service Unavailable", error));
     }
     resolve_bot_http(bot, |role| registry.utility_bot_http_clone(role), async {
         registry.provider_bot_http(bot).await
