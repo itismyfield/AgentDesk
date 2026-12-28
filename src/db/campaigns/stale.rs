@@ -10,7 +10,7 @@ use super::{
     issue_identity,
 };
 
-pub const OPEN_ISSUES_REFRESHED_AT_KEY: &str = "github_sync.open_issues_refreshed_at:";
+pub const OPEN_ISSUES_REFRESHED_AT_KEY: &str = "github_sync.open_issues_refreshed_at";
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
@@ -329,7 +329,7 @@ async fn closed_issue_waits(
     let closed: Vec<i64> = sqlx::query_scalar(
         "SELECT k.idx FROM UNNEST($1::TEXT[], $2::BIGINT[], $3::TIMESTAMPTZ[])
              WITH ORDINALITY AS k(repo_id, issue_number, waited_at, idx)
-         JOIN kv_meta m ON m.key = $4 || k.repo_id
+         JOIN kv_meta m ON m.setting_name = $4 AND m.scope_key = k.repo_id
          WHERE m.value::TIMESTAMPTZ > k.waited_at
            AND NOT EXISTS (SELECT 1 FROM github_open_issues o
                            WHERE o.repo_id = k.repo_id AND o.issue_number = k.issue_number)",
@@ -382,7 +382,7 @@ pub async fn open_issues_without_node(
         "SELECT r.repo_id, m.value::TIMESTAMPTZ AS refreshed_at,
                 o.issue_number, o.title, o.url, o.observed_at
          FROM UNNEST($1::TEXT[]) AS r(repo_id)
-         LEFT JOIN kv_meta m ON m.key = $2 || r.repo_id
+         LEFT JOIN kv_meta m ON m.setting_name = $2 AND m.scope_key = r.repo_id
          LEFT JOIN github_open_issues o ON o.repo_id = r.repo_id
          ORDER BY r.repo_id, o.issue_number",
     )
