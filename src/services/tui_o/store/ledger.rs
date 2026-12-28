@@ -14,6 +14,7 @@ use self::{exclusions::Exclusions, input_notices::NoticeOrigin};
 use super::rotation::BoundaryEvidence;
 use super::{StoreError, damage};
 use crate::domain::file_sync::fsync_parent_dir;
+use crate::services::cluster::intake_router_hook::owner_record::output::Artifact;
 use crate::services::tui_o::shadow::{SourceId, UnitKey};
 
 mod byte_estimates;
@@ -69,7 +70,7 @@ pub enum LedgerEntry {
     },
     OutputOrigin {
         serial: u64,
-        artifact: crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
+        artifact: Artifact,
     },
     ReplyTo {
         serial: u64,
@@ -253,8 +254,7 @@ pub struct LedgerState {
     pieces: BTreeMap<u64, Box<PieceRecord>>,
     budget_roots: BTreeSet<u64>,
     unsent_originals: BTreeMap<u64, Option<u64>>,
-    output_origins:
-        BTreeMap<u64, crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
+    output_origins: Vec<(u64, Arc<Artifact>)>,
     reply_tos: BTreeMap<u64, u64>,
     latest: Latest,
     excluded: Exclusions,
@@ -331,11 +331,12 @@ impl LedgerState {
         }
     }
 
-    pub fn output_origin(
-        &self,
-        serial: u64,
-    ) -> Option<&crate::services::cluster::intake_router_hook::owner_record::output::Artifact> {
-        self.output_origins.get(&serial)
+    pub fn output_origin(&self, serial: u64) -> Option<&Artifact> {
+        let index = self
+            .output_origins
+            .binary_search_by_key(&serial, |(id, _)| *id)
+            .ok()?;
+        Some(self.output_origins[index].1.as_ref())
     }
 
     pub fn anchor(&self) -> u64 {
@@ -635,7 +636,15 @@ impl LedgerState {
                 if serial != self.next_serial || self.open_serial.is_some() {
                     self.violate("output origin must precede its own prepared serial".into());
                 } else {
-                    self.output_origins.insert(serial, artifact);
+                    let origins = &mut self.output_origins;
+                    if origins.last().is_some_and(|(id, _)| *id == serial) {
+                        origins.pop();
+                    }
+                    let shared = match origins.last() {
+                        Some((_, previous)) if **previous == artifact => Arc::clone(previous),
+                        _ => Arc::new(artifact),
+                    };
+                    origins.push((serial, shared));
                 }
             }
             LedgerEntry::Prepared {
