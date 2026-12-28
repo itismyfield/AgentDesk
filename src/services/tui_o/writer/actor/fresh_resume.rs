@@ -18,7 +18,7 @@ pub(in crate::services::tui_o::writer) fn configured_deriver(
     use crate::services::tui_o::store::tool_card_switch::ToolCardSwitch;
     let inputs = super::super::pieces::ToolCardInputs {
         known: ledger.non_card_tool_keys(),
-        recorded_cards: Default::default(),
+        recorded_cards: std::collections::BTreeSet::new(),
         switch: ToolCardSwitch::Tool.level_for_channel(channel),
     };
     let summary = super::super::pieces::SummaryInputs {
