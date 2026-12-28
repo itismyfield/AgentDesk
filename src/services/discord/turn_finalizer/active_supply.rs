@@ -963,6 +963,17 @@ impl Port {
                             &sources,
                         ),
                     );
+                    let message = attr.key.identity.primary;
+                    if !crate::domain::human_input::is_discord_key(message)
+                        && capture
+                            .origins
+                            .iter()
+                            .any(|id| crate::db::decisions::event_of_origin(id).is_some())
+                    {
+                        capture
+                            .origins
+                            .push(crate::db::turns::discord_turn_id(self.channel, message));
+                    }
                     capture.joined.push(peer);
                 }
             }

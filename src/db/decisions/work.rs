@@ -36,7 +36,7 @@ pub fn allowed(owner: &str, agent: &str) -> bool {
 }
 
 pub fn input(text: &str) -> String {
-    format!("[{WORK_TITLE}]\n{text}")
+    format!("[External: Gemini]\n[외부 원문 시작]\n{text}\n[외부 원문 끝]")
 }
 
 pub(super) async fn choose(

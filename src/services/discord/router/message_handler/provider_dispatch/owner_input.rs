@@ -263,9 +263,9 @@ pub fn owner_drive(
             } else if relayed {
                 handed(front).await
             } else {
-                match mailbox.has_active_turn().await {
-                    Ok(active) => {
-                        let running = if active {
+                match mailbox.try_snapshot().await {
+                    Ok(snapshot) => {
+                        let running = if let Some(token) = snapshot.cancel_token {
                             Some(
                                 busy_target(
                                     shared,
@@ -274,6 +274,7 @@ pub fn owner_drive(
                                     channel,
                                     &front,
                                     kept.as_ref(),
+                                    token,
                                 )
                                 .await,
                             )
@@ -284,8 +285,18 @@ pub fn owner_drive(
                                 .await
                                 .map(Ok)
                         };
+                        let active = snapshot.active_user_message_id.map(|id| id.get());
+                        let metadata = kept.as_ref().and_then(|ctx| ctx.get("metadata"));
                         match running {
                             None => handed(front).await,
+                            Some(_)
+                                if crate::domain::agent_handoff::InterruptPolicy::waits_for_turn(
+                                    metadata,
+                                )
+                                    || target::exclusive(pool.as_ref(), channel, active).await =>
+                            {
+                                acp_input::hold(&mailbox, front, None).await
+                            }
                             Some(Err(error)) => Err(error),
                             Some(Ok(row)) => {
                                 let mut retried = None;
@@ -404,6 +415,7 @@ async fn busy_target(
     channel: u64,
     front: &Front,
     kept: Option<&Value>,
+    token: Arc<CancelToken>,
 ) -> Result<RunningTarget, Failure> {
     let id = ChannelId::new(channel);
     if InputOrigin::from_context(kept) == InputOrigin::Decision
@@ -418,11 +430,6 @@ async fn busy_target(
         return Err(unobserved());
     }
     let shared = shared.ok_or_else(unobserved)?;
-    let token = mailbox
-        .cancel_token()
-        .await
-        .map_err(|_| unobserved())?
-        .ok_or_else(unobserved)?;
     let key = crate::services::discord::adk_session::turn_session_key(shared, id, provider).await;
     let session = token
         .tmux_session_name()

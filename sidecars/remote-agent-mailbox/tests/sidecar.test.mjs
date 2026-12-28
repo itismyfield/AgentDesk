@@ -362,10 +362,12 @@ test('only the fixed owner with current resource, issuer, grant and tool scope c
   ]) {
     Object.assign(f.claims, original, mutate)
     assert.equal((await f.rpc('tools/call', { name: 'read_request', arguments: { request_id: id } })).status, 401)
+    f.advance(5001)
     for (const k in mutate) if (!(k in original)) delete f.claims[k]
   }
   Object.assign(f.claims, original, { sub: 'another-owner' })
   assert.equal((await f.rpc('tools/list')).status, 403)
+  f.advance(5001)
   Object.assign(f.claims, original, { scope: 'mailbox:read' })
   assert.equal((await f.call('reply', { request_id: id, text: 'no' })).isError, true)
   assert.equal((await f.call('publish_message', { publication_id: randomUUID(), text: 'no' })).isError, true)
@@ -374,15 +376,16 @@ test('only the fixed owner with current resource, issuer, grant and tool scope c
   assert.equal(f.wire.length, 0)
 })
 
-function signedAccess(issuer, typ = 'at+jwt') {
+function signedAccess(issuer, typ = 'at+jwt', client_id) {
   const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url')
   const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' })
-  const input = encode({ alg: 'ES256', typ }) + '.' + encode({ iss: issuer })
+  const input = encode({ alg: 'ES256', typ }) + '.' + encode({ iss: issuer, client_id })
   const signature = sign('sha256', Buffer.from(input), { key: privateKey, dsaEncoding: 'ieee-p1363' })
   return input + '.' + signature.toString('base64url')
 }
 
 async function introspectedStatus(f, bearer, changes = {}) {
+  f.advance(5001)
   const { iss, ...metadata } = f.claims
   f.hooks.introspect = async (token) => (token === bearer ? { ...metadata, ...changes } : { active: false })
   return (await f.rpc('tools/list', {}, bearer)).status
@@ -1202,6 +1205,7 @@ test('Gemini may only submit and collect work, even with all Dot scopes', async 
   assert.deepEqual(await list(), dot.map(name => [name, undefined]))
   f.claims.client_id = 'web'
   assert.equal((await f.rpc('tools/list')).status, 403)
+  f.advance(5001)
   f.claims.sub = 'connector'
   const init = await f.rpc('initialize', {
     protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'fake', version: '1' },
@@ -1221,6 +1225,7 @@ test('Gemini may only submit and collect work, even with all Dot scopes', async 
   assert.deepEqual(f.wire.map(x => x.tool), ['submit_work', 'work_status', 'work_result'])
   f.claims.scope = 'mailbox:write'
   assert.equal((await f.rpc('tools/list')).status, 403)
+  f.advance(5001)
   f.claims.scope = 'work:read'
   assert.deepEqual(await list(), [['work_status', true], ['work_result', true]])
   delete f.claims.client_id
@@ -1236,6 +1241,52 @@ test('Gemini accepts the verified access token issuer fallback only for its own 
   assert.equal(await introspectedStatus(f, bearer, { iss: f.cfg.resource }), 401)
   assert.equal(await introspectedStatus(f, bearer, { client_id: 'other' }), 403)
   assert.equal(await introspectedStatus(f, signedAccess(f.cfg.issuer, 'rt+jwt')), 401)
+})
+
+test('Dot requires its registered app independently of the introspection client', async (t) => {
+  const f = await fixture(t, { work: true })
+  const cfg = config({ ...f.env, ADK_MAILBOX_DOT_CLIENT: 'dot-app' })
+  await f.restart(cfg)
+  const check = async client_id => {
+    f.hooks.introspect = async () => ({ ...f.claims, client_id })
+    return (await f.rpc('tools/list', {}, randomUUID())).status
+  }
+  for (const client of [undefined, cfg.client, 'other', 'web']) assert.equal(await check(client), 403)
+  assert.equal(await check('dot-app'), 200)
+})
+
+test('slow verification sheds excess calls, releases slots and briefly remembers only refusals', async (t) => {
+  const f = await fixture(t), full = Promise.withResolvers(), release = Promise.withResolvers()
+  const status = async token => (await f.rpc('tools/list', {}, token)).status
+  const dot = signedAccess(f.cfg.issuer, 'at+jwt', 'dot-app')
+  await f.restart({ dotClient: 'dot-app' })
+  f.claims.client_id = 'dot-app'
+  let calls = 0
+  f.hooks.introspect = async token => {
+    if (token === dot) return f.claims
+    if (++calls === 8) full.resolve()
+    if (calls <= 8) await release.promise
+    throw new Error('unavailable')
+  }
+  const batch = Array.from({ length: 8 }, () => status(randomUUID()))
+  try {
+    await full.promise
+    assert.equal(await status(f.token), 503)
+    assert.equal(calls, 8)
+    assert.equal(await status(dot), 200)
+  } finally {
+    release.resolve()
+    assert.deepEqual(await Promise.all(batch), Array(8).fill(503))
+  }
+  f.hooks.introspect = async () => f.claims
+  assert.equal(await status(f.token), 200)
+  f.hooks.introspect = async () => ({ active: false })
+  assert.equal(await status(f.token), 401)
+  f.hooks.introspect = async () => f.claims
+  assert.equal(await status(f.token), 401)
+  assert.equal(await status(randomUUID()), 200)
+  f.advance(5001)
+  assert.equal(await status(f.token), 200)
 })
 
 test('unauthenticated errors cannot exhaust the Dot or Gemini grant', async (t) => {

@@ -7,7 +7,11 @@ use crate::services::discord::router::message_handler::intake_turn::replay_start
 };
 use crate::services::imsg_reply::agy_input::{ClaimedInput, bound_row, restore_bound};
 
-async fn hold(mailbox: &ChannelMailboxHandle, front: Front, claim: Option<u64>) -> Attempt {
+pub(super) async fn hold(
+    mailbox: &ChannelMailboxHandle,
+    front: Front,
+    claim: Option<u64>,
+) -> Attempt {
     mailbox
         .v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("V2 not adopted")?;

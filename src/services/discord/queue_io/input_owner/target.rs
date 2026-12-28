@@ -1,7 +1,7 @@
-#![cfg(unix)]
 use super::origin::{Execution, InputOrigin};
 use super::refusal::{Cause, NoKey};
 
+#[cfg(unix)]
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct TargetKey {
     host: String,
@@ -9,6 +9,7 @@ pub(crate) struct TargetKey {
     pane: String,
 }
 
+#[cfg(unix)]
 impl TargetKey {
     pub(crate) fn of(attempt: &serde_json::Value) -> Result<Self, String> {
         let target = &attempt["target"];
@@ -41,6 +42,26 @@ pub enum Route {
     Cold,
     HostedIdle,
     Held(Cause),
+}
+
+pub async fn exclusive(pool: Option<&sqlx::PgPool>, channel: u64, active: Option<u64>) -> bool {
+    use crate::services::discord::decision_drain::message_of;
+    use adk_runtime::services::remote_agent_mailbox::work;
+    if active.is_some_and(crate::domain::human_input::is_discord_key) {
+        return false;
+    }
+    let Some(pool) = pool else {
+        return crate::config::snapshot().is_some_and(|cfg| !cfg.remote_agents.inbound.is_empty());
+    };
+    match work::pending(pool).await {
+        Ok(Some((_, _, target, _, Some(origin), state))) if target == channel.to_string() => active
+            .map_or_else(
+                || matches!(state.as_deref(), Some("may_have_sent" | "delivered")),
+                |id| id == message_of(channel, &origin),
+            ),
+        Err(_) => true,
+        _ => false,
+    }
 }
 
 pub fn route(
