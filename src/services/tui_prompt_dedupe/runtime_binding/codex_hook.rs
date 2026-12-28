@@ -404,6 +404,13 @@ fn observe_codex_hook_under_source_authority(
                 payload_session,
             );
         }
+        state.tmux_by_provider_session.insert(
+            PromptKey::new("codex", payload_session),
+            TimedValue {
+                value: authority.session().to_owned(),
+                recorded_at: Instant::now(),
+            },
+        );
         state.runtime_by_tmux.insert(
             authority.session().to_owned(),
             TimedValue {

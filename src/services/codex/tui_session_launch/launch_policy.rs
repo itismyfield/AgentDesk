@@ -176,7 +176,7 @@ pub fn prepare_codex_hosted_launch(
     env_lines.push_str("printf '\\033]0;\\007'\n");
     let mut args = codex_tui_option_args(launch_options);
     args.insert(0, "--no-daemon".to_string());
-    let mut overrides = prepare_codex_tui_hook_overrides(logical, None);
+    let mut overrides = prepare_codex_tui_hook_overrides(logical);
     if overrides.is_empty() {
         return Err("codex hosted launch: no hook overrides".into());
     }
