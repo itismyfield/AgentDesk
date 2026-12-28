@@ -10,7 +10,7 @@ import { openVoiceDb, prune, VoiceBudget } from '../src/budget.ts'
 import { connectVoice } from '../src/connect.ts'
 import phrases from '../config/phrases.ko.json' with { type: 'json' }
 import { startAssistant } from '../src/main.ts'
-import { modelConfig, ttsFrameBytes } from '../src/model_config.ts'
+import { modelConfig, ttsFrameBytes, ttsModels } from '../src/model_config.ts'
 import { voiceTransport } from '../src/transport.ts'
 import { lab, settings } from './assistant.ts'
 import { talk } from './talk.ts'
@@ -30,7 +30,7 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
   const state = {
     allowed: true, answer: 'research', confidence: 1, text: '', asr: 1 as number | null, ended: true, active: '', background: false,
     decision: {} as Record<string, unknown>, failedSend: '', pending: false, approvals: 0,
-    reply: '테스트 대답.', replyWait: Promise.resolve(), voice: 'Kore', chatTtsFailure: false, answerStatus: 0, ttsStatus: 0, rejectTtsFor: '', rejection: Promise.resolve(), posting: Promise.resolve(), asked: [] as string[], contexts: [] as { request: string; conversation: { role: string; text: string }[]; uncertain_intent?: string }[], decisionFailure: false, changeDuringClassification: '', results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
+    reply: '테스트 대답.', replyWait: Promise.resolve(), exhaustAfter: '', voice: 'Kore', chatTtsFailure: false, answerStatus: 0, ttsStatus: 0, rejectTtsFor: '', rejection: Promise.resolve(), posting: Promise.resolve(), asked: [] as string[], contexts: [] as { request: string; conversation: { role: string; text: string }[]; uncertain_intent?: string }[], decisionFailure: false, changeDuringClassification: '', results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
   }
   let key = '', playing: number | undefined
   async function api(path: string, init: RequestInit) {
@@ -95,6 +95,7 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
         if (body.response_format.type === 'text') { state.contexts.push(JSON.parse(body.input)); state.asked.push(state.contexts.at(-1)!.request); await state.replyWait; yield { type: 'text', text: state.reply } }
         else {
           spoken.push(body.input)
+          if (body.input === state.exhaustAfter) for (const model of ttsModels) new VoiceBudget(db).exhaust(model)
           if (body.input === state.rejectTtsFor) {
             await state.rejection
             yield { type: 'error', status: 429, rejected: true }
@@ -234,7 +235,7 @@ test('cutting a late filler keeps the pending decision and the latest answer', a
   await setImmediate()
   await f.drain()
   assert.ok(f.played.some(text => text.startsWith('방금 말한 일은 네가 골라 줘야 시작해.')))
-  assert.equal(f.played.filter(text => phrases.late.includes(text)).length, 1)
+  assert.equal(f.played.filter(text => phrases.late.includes(text)).length, 0)
   const already = f.played.length
   t.mock.timers.tick(1500)
   await f.drain()
@@ -494,6 +495,7 @@ test('voice conversational synthesis failure is counted once without replay or i
   await f.poll()
   assert.equal(f.spoken.filter(x => x === '테스트 대답.').length, 1)
   assert.deepEqual(f.posts.map(x => x.content), ['테스트 대답.'])
+  assert.deepEqual({ ...f.db.prepare('SELECT requests, rejected FROM voice_answers').get() }, { requests: 1, rejected: 0 })
 })
 
 test('voice_uncertain_intent_is_always_answered_aloud_and_never_posted', async t => {
@@ -580,6 +582,26 @@ test('voice_uncertain_work_stays_in_voice_on_failure', async t => {
     await f.say('초안 파일을 지워 줘')
     assert.deepEqual([f.posts, f.state.approvals, f.cancels, f.played.at(-1)], [[], 0, [], '지금은 답을 못 했어.'])
   })
+  await t.test('day reset replays only a saved clip for the same voice', async child => {
+    const f = await room(child), text = '지금은 답을 못 했어.'
+    await f.leave()
+    child.mock.timers.setTime(Date.UTC(2026, 11, 10, 7, 55))
+    new VoiceBudget(f.db).exhaust(ttsModels[0])
+    f.state.voice = 'Puck'
+    await f.restart()
+    await f.drain()
+    assert.equal(f.db.prepare('SELECT settings FROM voice_clips WHERE text=?').get(text)?.settings, JSON.stringify([ttsModels[1], 'Puck']))
+    child.mock.timers.setTime(Date.now() + 600_000)
+    Object.assign(f.state, { answer: 'work', confidence: 0.6, answerStatus: 503 })
+    const before = f.spoken.length
+    f.played.length = 0
+    await f.say('초안 파일을 지워 줘')
+    assert.deepEqual([f.played, f.posts, f.state.approvals, f.spoken.length], [[text], [], 0, before])
+    f.db.prepare('UPDATE voice_clips SET settings=? WHERE text=?').run(JSON.stringify([ttsModels[1], 'Kore']), text)
+    f.played.length = 0
+    await f.say('다시 알려 줘')
+    assert.deepEqual([f.played, f.posts, f.spoken.length], [[], [], before])
+  })
 })
 
 test('voice_rejected_synthesis_leaves_the_whole_answer_in_the_room_once_and_is_never_requested_again', async t => {
@@ -606,6 +628,20 @@ test('voice_rejected_synthesis_leaves_the_whole_answer_in_the_room_once_and_is_n
     if (setup.rejectTtsFor !== running)
       assert.deepEqual(f.db.prepare('SELECT requests, rejected, audio FROM voice_answers').all().map(row => ({ ...row })), [{ requests: requested.length, rejected: 1, audio: 'rate-limit' }])
     assert.equal(f.db.prepare('SELECT sum(micros) AS cost FROM voice_usage WHERE limited=1').get()!.cost, 0)
+  })
+  for (const sent of [false, true]) await t.test(sent ? 'second piece withheld by daily limit' : 'both models already exhausted', async child => {
+    const f = await room(child)
+    await f.drain()
+    if (!sent) for (const model of ttsModels) new VoiceBudget(f.db).exhaust(model)
+    Object.assign(f.state, { answer: 'chat', reply, exhaustAfter: sent ? first : '' })
+    const before = f.spoken.length
+    f.played.length = 0
+    await f.say('새 질문')
+    await f.drain()
+    assert.deepEqual(f.spoken.slice(before), sent ? [first] : [])
+    assert.deepEqual(f.played, sent ? [first, noted] : [noted])
+    assert.deepEqual(f.posts.map(x => x.content), [reply])
+    assert.deepEqual({ ...f.db.prepare('SELECT requests, rejected, audio FROM voice_answers').get() }, { requests: Number(sent), rejected: 0, audio: 'rate-limit' })
   })
 })
 
