@@ -65,7 +65,7 @@ async fn thread_launch_decision_table_pg() {
     }
     use Answer::*;
 
-    let _runtime = crate::config::TestRuntimeRootGuard::with_env_lock();
+    let _runtime = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (hosted_parent, nonhosted_parent) = (8_118_470, 8_118_480);
@@ -287,7 +287,7 @@ async fn set_up_launch_execution(
 async fn codex_fresh_thread_denies_tmux_and_own_pending_stays_on_hosted_pg() {
     use super::super::thread_launch::HostedLaunchKind;
     use crate::db::dispatched_sessions::hosted_execution::{list_local_unplaced_pg, test_support};
-    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
+    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (parent, child, other) = (8118510, 8118511, 8118512);

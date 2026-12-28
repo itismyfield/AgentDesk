@@ -87,6 +87,35 @@ pub use server_surface::{BrowserGuardMode, ServerConfig};
 pub mod workspaces;
 pub use workspaces::{JudgeEval, ProjectsConfig, WorkspaceConfig};
 
+pub fn default_workspace(role_id: &str) -> Option<String> {
+    let root = runtime_root()?;
+    Some(root.join("workspaces").join(role_id).display().to_string())
+}
+
+pub fn configured_workspaces() -> Vec<String> {
+    let Some(config) = runtime_config_optional() else {
+        return Vec::new();
+    };
+
+    let mut seen = std::collections::HashSet::new();
+    let mut workspaces = Vec::new();
+    for agent in &config.agents {
+        for (_provider_key, channel) in agent.channels.iter() {
+            let Some(workspace) = channel
+                .workspace()
+                .map(|value| crate::utils::format::expand_tilde_string(&value))
+                .or_else(|| default_workspace(&agent.id))
+            else {
+                continue;
+            };
+            if seen.insert(workspace.clone()) {
+                workspaces.push(workspace);
+            }
+        }
+    }
+    workspaces
+}
+
 pub fn snapshot() -> Option<std::sync::Arc<Config>> {
     crate::config_live_reload::current()
 }

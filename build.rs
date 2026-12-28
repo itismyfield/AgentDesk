@@ -13,6 +13,8 @@ fn main() {
         println!("cargo:rustc-link-lib=objc");
         for name in [
             "Foundation",
+            "ApplicationServices",
+            "AppKit",
             "CoreGraphics",
             "CoreVideo",
             "CoreMedia",

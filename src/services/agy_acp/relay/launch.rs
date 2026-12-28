@@ -41,6 +41,8 @@ pub struct Spec {
     dir: PathBuf,
     program: PathBuf,
     args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workspace: Option<[String; 2]>,
     cwd: PathBuf,
     env: Vec<(String, String)>,
     unset_env: Vec<String>,
@@ -182,7 +184,7 @@ fn run_detached() -> io::Result<()> {
     Ok(())
 }
 
-fn screen_command(provider: &Launch) -> io::Result<String> {
+fn screen_command(provider: &Launch, kind: &str) -> io::Result<String> {
     use crate::services::process::shell_escape;
     let isolated = crate::config::test_instance::environment::relay_shell_environment()
         .map_err(io::Error::other)?;
@@ -191,7 +193,8 @@ fn screen_command(provider: &Launch) -> io::Result<String> {
     let env = resolved_env(provider).into_iter();
     let env = env.map(|(key, value)| shell_escape(&format!("{key}={value}")));
     let program = provider.program.to_string_lossy();
-    let words = std::iter::once(&*program).chain(provider.args.iter().map(String::as_str));
+    let args = provider.screen_args(kind);
+    let words = std::iter::once(&*program).chain(args.iter().map(String::as_str));
     let run: Vec<_> = env.chain(words.map(shell_escape)).collect();
     let script = format!(
         "unset {}; {isolated}exec env {}",
@@ -214,13 +217,13 @@ impl RelayLaunch {
         let core = (plan.endpoint()).ok_or_else(|| invalid("screen has no session host"))?;
         Ok(Self {
             header: Header::new(destination, plan.execution_nonce, core.config_key.clone()),
-            plan,
             dir: PathBuf::new(),
             cwd: provider.cwd.clone(),
             command: match running {
                 true => String::new(),
-                false => screen_command(provider)?,
+                false => screen_command(provider, &plan.owner.provider)?,
             },
+            plan,
             profile: provider.data_folder(),
             screen: Some(settings),
         })
@@ -268,6 +271,7 @@ impl RelayLaunch {
             dir: base.join(RELAY),
             program: provider.program.clone(),
             args: provider.args.clone(),
+            workspace: provider.workspace_args(&plan.owner.provider),
             cwd: provider.cwd.clone(),
             env: resolved_env(provider),
             unset_env: provider.unset_env.clone(),
@@ -557,8 +561,13 @@ pub async fn serve(spec_path: &Path, on_tool_result: super::ToolResultObserver) 
     }
     #[cfg(unix)]
     tree::mark_tools(&mut command, relay.header.destination);
+    let mut args = spec.args;
+    if let Some(settings) = spec.workspace {
+        let index = if settings[0] == "-c" { args.len() } else { 0 };
+        args.splice(index..index, settings);
+    }
     command
-        .args(&spec.args)
+        .args(args)
         .current_dir(&spec.cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -709,6 +718,14 @@ mod recorded_tests {
 
     #[tokio::test]
     async fn reopened_relay_delivers_once_across_controller_restart() {
+        let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+        relay_round_trip(false).await;
+        #[cfg(unix)]
+        relay_round_trip(true).await;
+    }
+
+    async fn relay_round_trip(registered: bool) {
         use crate::services::agy_acp::relay::{Action, Controller, Direction, transport};
         use tokio::time::timeout;
         #[cfg(unix)]
@@ -717,11 +734,30 @@ mod recorded_tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("relay user's root");
         let plan = TestRelay::plan();
+        let register = |enabled| {
+            let mut config = crate::config::Config::default();
+            if enabled {
+                let agent = serde_json::json!({"id":"fixture","name":"Agent",
+                    "channels":{"antigravity":{"workspace":tmp.path()}}});
+                config.agents.push(serde_json::from_value(agent).unwrap());
+            }
+            crate::config_live_reload::install(config);
+        };
+        register(registered);
         #[cfg(unix)]
-        let (program, args) = ("/bin/sh", vec!["-c", "read a && read b && echo \"$a/$b\""]);
+        let (program, args) = {
+            use std::os::unix::fs::PermissionsExt;
+            let script = tmp.path().join("agy");
+            let flag = if registered { "--settings" } else { "acp" };
+            let body =
+                format!("#!/bin/sh\n[ \"$1\" = {flag} ] && read a && read b && echo \"$a/$b\"\n");
+            std::fs::write(&script, body).unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+            (script, crate::services::agy_acp::ACP_ARGS.to_vec())
+        };
         #[cfg(windows)]
         let (program, args) = (
-            "powershell.exe",
+            "powershell.exe".into(),
             vec![
                 "-NoProfile",
                 "-NonInteractive",
@@ -730,7 +766,7 @@ mod recorded_tests {
             ],
         );
         let provider = crate::services::agy_acp::Launch {
-            program: program.into(),
+            program,
             resolution: None,
             args: args.into_iter().map(str::to_owned).collect(),
             cwd: tmp.path().into(),
@@ -763,6 +799,7 @@ mod recorded_tests {
             let receipt = first.accept(action("first")).await.unwrap();
             drop(first);
             drop(launch);
+            register(!registered);
             let provider = crate::services::agy_acp::Launch {
                 env: vec![(
                     crate::services::agy_acp::AUTO_COMPACT_ENV.into(),

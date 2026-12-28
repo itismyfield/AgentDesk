@@ -55,14 +55,28 @@ impl MockDiscord {
     }
 
     pub async fn start_with(answer: Answer) -> Self {
-        Self::start_answering(answer, false).await
+        Self::start_with_request(move |method, uri, _| {
+            std::future::ready(answer(method, uri.path()))
+        })
+        .await
     }
 
     pub async fn start_with_query(answer: Answer) -> Self {
-        Self::start_answering(answer, true).await
+        Self::start_with_request(move |method, uri, _| {
+            let target = uri
+                .path_and_query()
+                .map_or(uri.path(), |path| path.as_str());
+            std::future::ready(answer(method, target))
+        })
+        .await
     }
 
-    async fn start_answering(answer: Answer, with_query: bool) -> Self {
+    pub async fn start_with_request<F>(
+        answer: impl Fn(&Method, &Uri, &[u8]) -> F + Clone + Send + Sync + 'static,
+    ) -> Self
+    where
+        F: Future<Output = Option<(u16, serde_json::Value)>> + Send + 'static,
+    {
         let calls: Arc<Mutex<Vec<String>>> = Arc::default();
         let requests: Arc<Mutex<Vec<String>>> = Arc::default();
         let successful_requests: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -84,11 +98,7 @@ impl MockDiscord {
                         .lock()
                         .unwrap_or_else(|poison| poison.into_inner())
                         .push(request.clone());
-                    let target = match uri.path_and_query() {
-                        Some(target) if with_query => target.as_str(),
-                        _ => uri.path(),
-                    };
-                    let (status, body) = match answer(&method, target) {
+                    let (status, body) = match answer(&method, &uri, &body).await {
                         Some(answer) => answer,
                         None if method == Method::DELETE => {
                             recorded_successes
