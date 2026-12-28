@@ -34,7 +34,7 @@ pub(super) async fn check(ctx: Context<'_>) -> Result<bool, Error> {
     let poise::Context::Application(app) = ctx else {
         let settings = ctx.data().shared.settings.read().await.clone();
         return Ok(provider_handles_channel(
-            ctx.serenity_context(),
+            &ctx.serenity_context().into(),
             &ctx.data().provider,
             &settings,
             id_bridge::channel_id(ctx.channel_id()),

@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) async fn restore_uploads(
+pub async fn restore_uploads(
     shared: &SharedData,
     channel: ChannelId,
     uploads: &mut crate::services::cluster::attachment_transfer::uploads::PendingUploads,
@@ -27,4 +27,5 @@ pub(super) async fn restore_uploads(
 mod race_loss_requeue_tests;
 
 #[cfg(test)]
+#[path = "race_loss/mailbox_reaction_tests.rs"]
 mod mailbox_reaction_tests;

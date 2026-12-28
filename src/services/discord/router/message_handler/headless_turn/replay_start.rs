@@ -266,11 +266,7 @@ impl Request<'_> {
 }
 
 impl HeadlessTurnReservation {
-    pub(in crate::services::discord) async fn hold(
-        &self,
-        shared: &Arc<SharedData>,
-        channel: ChannelId,
-    ) -> Option<ExternalHold> {
+    pub async fn hold(&self, shared: &Arc<SharedData>, channel: ChannelId) -> Option<ExternalHold> {
         use std::sync::atomic::Ordering::Acquire;
         let restart = &shared.restart;
         if !restart.reconcile_done.load(Acquire)

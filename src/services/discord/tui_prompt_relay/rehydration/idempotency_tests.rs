@@ -60,7 +60,11 @@ fn codex_cold_boot_starts_after_recorded_inputs_without_echoing_them() {
         let end = std::fs::metadata(&path).unwrap().len();
         let mut rx = dedupe::subscribe_observed_prompts();
         assert_eq!(
-            super::codex_marker::bootstrap(SESSION, &path, Some("append-cold-boot".into())),
+            crate::services::discord::recovery_engine::codex_marker::bootstrap(
+                SESSION,
+                &path,
+                Some("append-cold-boot".into())
+            ),
             Some(end)
         );
         let echoed = std::iter::from_fn(|| rx.try_recv().ok())

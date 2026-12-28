@@ -138,7 +138,18 @@ pub(in crate::services::discord) mod native {
                 let pool = (shared.pg_pool.as_ref()).ok_or("database unavailable")?;
                 let before = official_range::conversation(selected().await, id).await;
                 let open = shared.router_ports.open_conversation;
-                if let Err(error) = open(&ctx, &shared, &token, channel, &user).await {
+                if let Err(error) = open(
+                    &(&ctx).into(),
+                    &shared,
+                    &token,
+                    channel,
+                    (
+                        &user.name,
+                        crate::services::discord::id_bridge::user_id(user.id),
+                    ),
+                )
+                .await
+                {
                     official_range::abandon(pool, selected().await, id).await;
                     return Err(error.to_string());
                 }
@@ -176,7 +187,7 @@ pub(in crate::services::discord) mod native {
     }
 }
 
-#[cfg(all(test, not(unix)))]
+#[cfg(not(unix))]
 #[test]
 fn the_refusal_names_the_mode_that_runs_here() {
     assert!(!OFFICIAL_ONLY.contains("화면 모드만"));

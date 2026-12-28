@@ -68,7 +68,7 @@ impl<'a, A: CatchUpDiscordApi + ?Sized> CatchUpDeps<'a, A> {
             || self.shared.catch_up_scan_in_progress.contains_key(&channel)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, all(feature = "test-support", unix)))]
     pub(super) fn with_clock(mut self, clock: &'a dyn CatchUpClock) -> Self {
         self.clock = clock;
         self

@@ -8,7 +8,7 @@ async fn i7441_failed_dlq_preserves_frontier_and_retry() {
     let provider = ProviderKind::Claude;
     let channel = ChannelId::new(7_441_004);
     #[cfg(unix)]
-    let _ready = crate::services::discord::catch_up::ready_for_recovery_tests(channel);
+    let _ready = crate::services::discord::catch_up::fixtures::ready_for_recovery_tests(channel);
     let old = message_id_with_age(4, Duration::from_secs(86_401));
     let fresh = message_id_with_age(5, Duration::from_secs(30));
     write_checkpoint(root.path(), &provider, channel, old.get() - 1);
@@ -32,7 +32,7 @@ async fn i7441_failed_dlq_preserves_frontier_and_retry() {
             < old.get()
     );
     assert!(
-        crate::services::discord::catch_up::queued_items_for_tests(&shared, channel)
+        crate::services::discord::catch_up::fixtures::queued_items_for_tests(&shared, channel)
             .await
             .is_empty()
     );

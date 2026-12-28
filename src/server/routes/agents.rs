@@ -89,36 +89,6 @@ pub struct AgentHandoffBody {
     pub supersedes_origin_id: Option<String>,
 }
 
-fn resolve_channel_identifier(value: &str) -> Option<u64> {
-    crate::config::resolve_channel_alias(value).or_else(|| value.trim().parse::<u64>().ok())
-}
-
-pub(super) fn channel_identifier_matches(left: &str, right: &str) -> bool {
-    let left_trimmed = left.trim();
-    let right_trimmed = right.trim();
-    if left_trimmed.eq_ignore_ascii_case(right_trimmed) {
-        return true;
-    }
-
-    match (
-        resolve_channel_identifier(left_trimmed),
-        resolve_channel_identifier(right_trimmed),
-    ) {
-        (Some(left_id), Some(right_id)) => left_id == right_id,
-        _ => false,
-    }
-}
-
-pub(super) fn channel_override_is_allowed(
-    override_channel: &str,
-    bindings: &crate::db::agents::AgentChannelBindings,
-) -> bool {
-    bindings
-        .all_channels()
-        .into_iter()
-        .any(|channel| channel_identifier_matches(&channel, override_channel))
-}
-
 pub async fn agent_diag(
     State(state): State<AppState>,
     Path(identifier): Path<String>,

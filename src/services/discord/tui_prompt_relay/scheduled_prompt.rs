@@ -20,7 +20,7 @@ const ROW_WAIT_STEPS: usize = 12;
 static HOOK_TRANSCRIPTS: LazyLock<Mutex<VecDeque<(String, PathBuf)>>> =
     LazyLock::new(Default::default);
 
-pub(super) fn note_hook_transcript(provider: &str, prompt_id: Option<&str>, payload: &Value) {
+pub fn note_hook_transcript(provider: &str, prompt_id: Option<&str>, payload: &Value) {
     let path = payload
         .get("transcript_path")
         .and_then(Value::as_str)
@@ -49,14 +49,14 @@ fn hook_transcript(prompt_id: &str) -> Option<PathBuf> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Origin {
+pub enum Origin {
     Scheduled,
     Typed,
     Unwritten { dequeued: bool },
 }
 
 impl Origin {
-    pub(super) fn wait_steps(self) -> usize {
+    pub fn wait_steps(self) -> usize {
         match self {
             Origin::Scheduled | Origin::Typed => 0,
             Origin::Unwritten { dequeued: true } => ROW_WAIT_STEPS,
@@ -65,7 +65,7 @@ impl Origin {
     }
 }
 
-pub(super) fn origin_in_rows(rows: &str, prompt_id: &str, prompt: &str) -> Origin {
+pub fn origin_in_rows(rows: &str, prompt_id: &str, prompt: &str) -> Origin {
     let wanted = prompt.trim();
     let (mut enqueued, mut dequeued) = (false, false);
     let mut typed = false;
@@ -136,7 +136,7 @@ fn read_tail(path: &Path) -> Option<String> {
     Some(rows.to_string())
 }
 
-pub(super) async fn is_scheduled_fire(prompt: &ObservedTuiPrompt) -> bool {
+pub async fn is_scheduled_fire(prompt: &ObservedTuiPrompt) -> bool {
     if prompt.provider != "claude" {
         return false;
     }
@@ -159,7 +159,7 @@ pub(super) async fn is_scheduled_fire(prompt: &ObservedTuiPrompt) -> bool {
     }
 }
 
-pub(super) async fn direct_prompt_notice(prompt: &ObservedTuiPrompt) -> String {
+pub async fn direct_prompt_notice(prompt: &ObservedTuiPrompt) -> String {
     let class =
         classify_injected_prompt_with_origin(&prompt.prompt, is_scheduled_fire(prompt).await);
     format_direct_prompt_notification(

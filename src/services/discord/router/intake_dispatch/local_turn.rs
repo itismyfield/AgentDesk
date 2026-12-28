@@ -19,10 +19,73 @@ pub(super) fn run<'a>(
         IntakeOrigin::QueuedDrain((at, route)) => (Some(at), route),
         _ => (None, None),
     };
-    Box::pin(message_handler::finish_admitted_local(
-        deps,
+    Box::pin(deps.finish_admitted_local(
         submission.request,
         (queued_at, queued, submission.owner),
         submission.preloaded_uploads,
     ))
+}
+
+pub async fn finish_admitted_local(
+    deps: &IntakeDeps<'_>,
+    permit: LocalAdmissionPermit,
+    submission: IntakeSubmission,
+) -> Result<super::super::IntakeExecution, crate::services::discord::Error> {
+    use crate::services::discord::queue_io::input_owner::ingress::{self, IntakeSource};
+
+    if !permit.permits_submission(&submission) {
+        tracing::error!(
+            admitted_channel_id = permit.channel_id.get(),
+            submitted_channel_id = submission.request.channel_id.get(),
+            admitted_request_owner = permit.request_owner.get(),
+            submitted_request_owner = submission.request.request_owner.get(),
+            "local admission permit does not match intake submission"
+        );
+        return Ok(super::super::IntakeExecution::ConsumedProtected);
+    }
+    let source = match submission.origin {
+        IntakeOrigin::QueuedDrain(_) => IntakeSource::QueuedDrain,
+        _ => IntakeSource::Live,
+    };
+    if submission.owner.is_none()
+        && let Some(intake) = ingress::intake(
+            deps.shared,
+            &submission.provider,
+            &submission.request,
+            submission.preloaded_uploads.clone(),
+            source,
+        )
+        .await
+    {
+        use crate::services::turn_orchestrator::EnqueueRefusalReason;
+        let loss = match &intake {
+            ingress::Intake::Unpublished(reason) | ingress::Intake::Rejected(reason) => {
+                Some(crate::services::discord::MailboxEnqueueOutcome {
+                    persistence_error: Some(reason.clone()),
+                    ..Default::default()
+                })
+            }
+            ingress::Intake::Refused(EnqueueRefusalReason::RecoveryQueueFull) => {
+                Some(crate::services::discord::MailboxEnqueueOutcome {
+                    refusal_reason: Some(EnqueueRefusalReason::RecoveryQueueFull),
+                    ..Default::default()
+                })
+            }
+            _ => None,
+        };
+        if let Some(outcome) = loss {
+            super::super::enqueue_loss::notify_if_lost(
+                deps.shared,
+                (
+                    submission.request.channel_id,
+                    submission.request.user_msg_id,
+                ),
+                &outcome,
+                "owner_admission_unpublished",
+            )
+            .await;
+        }
+        return intake.live();
+    }
+    run(deps, submission).await
 }

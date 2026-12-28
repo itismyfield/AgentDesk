@@ -110,11 +110,11 @@ async fn steer_http(shared: &Arc<SharedData>, channel: ChannelId, id: u64) {
         .register("antigravity".into(), shared.clone())
         .await;
     let _gateway = test_support::gateway_ready_for_tests(shared, &[channel.get()]).await;
-    let tx = crate::eventbus::new_broadcast();
+    let tx = adk_runtime::eventbus::new_broadcast();
     let app = crate::server::routes::api_router_with_pg(
         crate::config::Config::default(),
         tx.clone(),
-        crate::eventbus::spawn_batch_flusher(tx),
+        adk_runtime::eventbus::spawn_batch_flusher(tx),
         Some(registry),
         Some(pool.clone()),
     );
@@ -457,11 +457,11 @@ async fn stopped_join_inputs(
             .unwrap();
     }
 
-    let tx = crate::eventbus::new_broadcast();
+    let tx = adk_runtime::eventbus::new_broadcast();
     let app = crate::server::routes::api_router_with_pg(
         crate::config::Config::default(),
         tx.clone(),
-        crate::eventbus::spawn_batch_flusher(tx),
+        adk_runtime::eventbus::spawn_batch_flusher(tx),
         Some(registry.clone()),
         Some(pool.clone()),
     );
@@ -2945,7 +2945,8 @@ async fn clear_after_footer(overlap: FooterOverlap) {
         }
         assert_eq!(wire.0.lock().unwrap().as_slice(), ["posted", DONE_FOOTER]);
         let http = offline_http();
-        let clear = clear_channel_session_state(&http, &shared, &provider, channel, "!clear");
+        let clear =
+            clear_channel_session_state((&http).into(), &shared, &provider, channel, "!clear");
         tokio::pin!(clear);
         if releases {
             tokio::select! {
@@ -3292,7 +3293,8 @@ async fn clear_active_prompt(
                 .any(|op| op.target.message_id == joined && op.emoji == '➕' && op.add)
         );
     };
-    let clear = || clear_channel_session_state(&http, shared, &shared.provider, channel, "!clear");
+    let clear =
+        || clear_channel_session_state((&http).into(), shared, &shared.provider, channel, "!clear");
     let cleared = if normal_first {
         await_within(Box::pin(async { tokio::join!(finish, join) }), WAIT_CAP).await;
         assert!(
@@ -3504,10 +3506,15 @@ async fn clear_during_reaction(
         )
         .await
         .unwrap();
-        let result =
-            clear_channel_session_state(&http, shared, &shared.provider, channel, "!clear")
-                .await
-                .unwrap();
+        let result = clear_channel_session_state(
+            (&http).into(),
+            shared,
+            &shared.provider,
+            channel,
+            "!clear",
+        )
+        .await
+        .unwrap();
         assert_eq!(result.reply(), "세션을 초기화했어요.");
     };
     await_within(

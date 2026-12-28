@@ -71,14 +71,14 @@ async fn note_busy_result_routed(
             continue;
         }
         let resolve = super::super::super::resolve_thread_parent;
-        let parent = match (result, parent, shared.http.cached_serenity_ctx.get()) {
+        let parent = match (result, parent, shared.gateway_io()) {
             (Err(_), None, Some(ctx))
                 if resolve_missing_parent
                     && !super::super::intake_gate::busy_inject::queued_head_covers(
                         channel, None,
                     ) =>
             {
-                resolve(&ctx.http, channel).await.map(|(id, _)| id)
+                resolve(&ctx, channel).await.map(|(id, _)| id)
             }
             (_, parent, _) => parent,
         };

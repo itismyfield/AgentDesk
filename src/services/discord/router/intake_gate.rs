@@ -7,16 +7,14 @@ use super::intake_queue_transaction::{
 use crate::db::dispatched_sessions::hosted_execution::external;
 use crate::logging::intake_stage::{self, Span};
 
-pub(super) mod busy_inject;
-mod busy_queue;
+pub mod busy_inject;
+pub mod busy_queue;
 mod component_events;
-#[cfg(all(test, unix))]
-mod decision_guard_tests;
 mod gate;
 #[cfg(all(test, unix))]
 mod live_entry_tests;
 mod queue_effects;
-mod remote_agent;
+pub mod remote_agent;
 mod reply_context;
 
 pub(in crate::services::discord) use gate::{
@@ -99,15 +97,15 @@ async fn can_route_unbound_direct_session(
         return true;
     }
 
-    auto_restore_session_force(&data.shared, channel_id, ctx).await;
+    auto_restore_session_force(&data.shared, channel_id, &ctx.into()).await;
     if effective_channel_id != channel_id {
-        auto_restore_session_force(&data.shared, effective_channel_id, ctx).await;
+        auto_restore_session_force(&data.shared, effective_channel_id, &ctx.into()).await;
     }
 
     has_direct_runtime_session(data, channel_id, effective_channel_id).await
 }
 
-pub(in crate::services::discord) async fn handle_command_panel(
+pub async fn handle_command_panel(
     ctx: &serenity::Context,
     component: &serenity::ComponentInteraction,
     data: &Data,
@@ -121,7 +119,7 @@ pub(in crate::services::discord) async fn handle_command_panel(
     }
 }
 
-pub(in crate::services::discord) async fn handle_event(
+pub async fn handle_event(
     ctx: &serenity::Context,
     event: &serenity::FullEvent,
     data: &Data,
@@ -173,7 +171,7 @@ pub(in crate::services::discord) async fn handle_event(
                 if super::super::commands::is_node_picker_custom_id(&component.data.custom_id) {
                     let settings_snapshot = { data.shared.settings.read().await.clone() };
                     if !super::super::provider_handles_channel(
-                        ctx,
+                        &ctx.into(),
                         &data.provider,
                         &settings_snapshot,
                         id_bridge::channel_id(component.channel_id),
@@ -213,14 +211,14 @@ pub(in crate::services::discord) async fn handle_event(
             let dedup = Span::start(message, "dedup");
             let thread_read = Span::start(message, "dedup_thread_http");
             let mut changes = data.shared.restart.grant_fence().changes();
-            let mut observation = session_runtime::observe_intake_channel(&ctx.http, channel_id).await;
+            let mut observation = session_runtime::observe_intake_channel(&(&ctx.http).into(), channel_id).await;
             loop {
                 let owned = settings::has_configured_channel_binding(observation.effective_channel_id(), None);
                 match observation.read_completed() {
                     Ok(true) => break,
                     _ if owned => break,
                     Err(_) if crate::config::remote_agents::binding(channel_id.get()).is_some() => break,
-                    Err(serenity::Error::Http(error)) if error.status_code().is_some_and(|status| matches!(status.as_u16(), 403 | 404)) => return Ok(()),
+                    Err(error) if matches!(error.status, Some(403 | 404)) => return Ok(()),
                     Ok(false) => return Ok(()),
                     _ => {}
                 }
@@ -233,7 +231,7 @@ pub(in crate::services::discord) async fn handle_event(
                     next = async {
                         tokio::time::sleep(super::intake_dispatch::boot_custody::RECHECK).await;
                         session_runtime::restart_intake_reads();
-                        session_runtime::observe_intake_channel(&ctx.http, channel_id).await
+                        session_runtime::observe_intake_channel(&(&ctx.http).into(), channel_id).await
                     } => observation = next
                 }
                 position = gate::IntakePosition::enter(ctx, data, event);
@@ -370,7 +368,7 @@ pub(in crate::services::discord) async fn handle_event(
             let mut deferred_attachment_unbound_check = false;
             let binding = Span::start(message, "policy_binding");
             let status = session_runtime::resolve_intake_channel_binding_status(
-                &ctx.http,
+                &(&ctx.http).into(),
                 &data.provider,
                 &observation,
             )
@@ -462,16 +460,16 @@ pub(in crate::services::discord) async fn handle_event(
             let prompt_origin = if is_allowed_bot_sender {
                 IntakePromptOrigin::Unknown
             } else {
-                adk_discord::services::discord::id_bridge::prompt_origin(new_message)
+                crate::services::discord::id_bridge::prompt_origin(new_message)
             };
             if gate::left_for_remote_writer(data, channel_id.get()) {
                 return Ok(());
             }
 
             let deps = super::message_handler::IntakeDeps {
-                http: &ctx.http,
-                cache: Some(&ctx.cache),
-                ctx_for_chained_dispatch: Some(ctx),
+                io: (&ctx.http).into(),
+                cache: Some((&ctx.cache).into()),
+                ctx_for_chained_dispatch: Some(ctx.into()),
                 shared: &data.shared,
                 token: &data.token,
             };
@@ -627,7 +625,7 @@ pub(in crate::services::discord) async fn handle_event(
             }
 
             let restore = Span::start(message, "restore");
-            super::intake_dispatch::restore_thread_session(&deps, ctx, channel_id, effective_channel_id).await;
+            super::intake_dispatch::restore_thread_session(&deps, &ctx.into(), channel_id, effective_channel_id).await;
 
             restore.finish("checked");
 

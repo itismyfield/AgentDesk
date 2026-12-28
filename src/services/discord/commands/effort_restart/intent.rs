@@ -6,7 +6,7 @@ use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
 use crate::services::discord::queue_io::resume_intent::cancel;
 
-pub(super) async fn owner_takes(
+pub async fn owner_takes(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
@@ -16,19 +16,7 @@ pub(super) async fn owner_takes(
         && matches!(ingress::adopt(shared, provider, channel).await, Ok(true))
 }
 
-pub(super) enum Step {
-    Admitted { told: bool },
-    Admitting { told: bool },
-    Unproven(String),
-    Cancelled,
-    Refused(String),
-}
-
-pub(super) async fn cancel_pending(
-    shared: &Arc<SharedData>,
-    channel: ChannelId,
-    operation: &str,
-) -> bool {
+pub async fn cancel_pending(shared: &Arc<SharedData>, channel: ChannelId, operation: &str) -> bool {
     match cancel(shared, channel, operation.to_owned()).await {
         Ok(cancelled) => cancelled,
         Err(error) => {

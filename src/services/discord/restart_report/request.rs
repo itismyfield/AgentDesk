@@ -8,10 +8,7 @@ fn field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     values.next().is_none().then_some(first)
 }
 
-pub(in crate::services::discord) fn prepare_handoff(
-    request: &str,
-    nonce: &str,
-) -> Result<String, RestartReportError> {
+pub fn prepare_handoff(request: &str, nonce: &str) -> Result<String, RestartReportError> {
     let field = |key| field(request, key);
     let generation = super::super::runtime_store::process_generation();
     if field("report_generation").and_then(|value| value.parse().ok()) != Some(generation) {

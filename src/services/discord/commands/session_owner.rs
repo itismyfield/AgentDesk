@@ -14,7 +14,7 @@ use crate::services::discord::shared_data::SharedData;
 const CLEAR_INSTRUCTION: &str = "세션을 초기화하세요";
 const CLEAR_SESSIONS_READ_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
 
-pub(super) async fn remote_clear_owner(
+pub async fn remote_clear_owner(
     shared: &SharedData,
     pool: &PgPool,
     provider: &ProviderKind,
@@ -106,7 +106,7 @@ async fn recorded_execution_nodes(
     }
 }
 
-pub(super) async fn check_settings_row_owner(
+pub async fn check_settings_row_owner(
     shared: &SharedData,
     provider: &ProviderKind,
     channel: crate::domain::ids::ChannelId,

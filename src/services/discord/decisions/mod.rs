@@ -1,14 +1,14 @@
-pub(crate) mod discussion;
-pub(crate) mod followup;
-pub(crate) mod images;
-pub(crate) mod ingress;
-pub(crate) mod project;
-pub(crate) mod publication;
-mod recommendation;
-pub(crate) mod requester;
-pub(crate) mod runtime;
-mod work_result;
-pub(crate) mod worker;
+pub mod discussion;
+pub mod followup;
+pub mod images;
+pub mod ingress;
+pub mod project;
+pub mod publication;
+pub mod recommendation;
+pub mod requester;
+pub mod runtime;
+pub mod work_result;
+pub mod worker;
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -20,33 +20,33 @@ use crate::db::decisions::requests::{self, CampaignWait, NewRequest, Publication
 use crate::domain::decision_options::{self, AskOption, OptionRow};
 
 #[derive(Debug, Deserialize)]
-pub(crate) struct Target {
+pub struct Target {
     pub channel_id: String,
 }
 
 #[derive(Debug, Default, Deserialize)]
-pub(crate) struct Ask {
+pub struct Ask {
     pub agent_id: String,
     #[serde(default)]
     pub target: Option<Target>,
     #[serde(default)]
     pub record_only: bool,
     #[serde(default)]
-    multiple: bool,
+    pub multiple: bool,
     #[serde(default)]
     pub provider_hint: Option<String>,
     #[serde(default)]
-    recipient: Option<String>,
+    pub recipient: Option<String>,
     #[serde(rename = "ref")]
-    request_ref: String,
+    pub request_ref: String,
     #[serde(default)]
-    idempotency_key: Option<String>,
-    title: String,
+    pub idempotency_key: Option<String>,
+    pub title: String,
     #[serde(default)]
-    context: String,
+    pub context: String,
     #[serde(default = "images::empty")]
-    images: serde_json::Value,
-    options: Vec<AskOption>,
+    pub images: serde_json::Value,
+    pub options: Vec<AskOption>,
     #[serde(default)]
     campaign_wait: Option<serde_json::Value>,
     #[serde(skip)]
@@ -54,12 +54,12 @@ pub(crate) struct Ask {
 }
 
 impl Ask {
-    pub(crate) fn recipient(&self) -> Option<&str> {
+    pub fn recipient(&self) -> Option<&str> {
         let recipient = self.recipient.as_deref().map(str::trim);
         recipient.filter(|id| !id.is_empty())
     }
 
-    fn fits(&self) -> bool {
+    pub fn fits(&self) -> bool {
         let texts = [
             self.title.as_str(),
             &self.context,
@@ -69,14 +69,14 @@ impl Ask {
         decision_options::fits(texts, &self.options)
     }
 
-    fn stored_options(&self) -> Result<Vec<OptionRow>, &'static str> {
+    pub fn stored_options(&self) -> Result<Vec<OptionRow>, &'static str> {
         if self.request_ref.trim().is_empty() || self.title.trim().is_empty() {
             return Err("ref_and_title_required");
         }
         decision_options::stored_options(&self.options, self.multiple)
     }
 
-    fn bound_wait(&self, options: &[OptionRow]) -> Result<Option<CampaignWait>, &'static str> {
+    pub fn bound_wait(&self, options: &[OptionRow]) -> Result<Option<CampaignWait>, &'static str> {
         let Some(asked) = &self.campaign_wait else {
             return Ok(None);
         };
@@ -99,13 +99,13 @@ impl Ask {
 }
 
 #[derive(Debug)]
-pub(crate) enum AskError {
+pub enum AskError {
     Invalid(&'static str),
     Conflict,
     Storage(sqlx::Error),
 }
 
-pub(crate) async fn store(
+pub async fn store(
     pool: &PgPool,
     ask: &Ask,
     scope: (u64, u64),
@@ -120,7 +120,7 @@ pub(crate) async fn store(
     Ok(stored)
 }
 
-async fn store_on(
+pub async fn store_on(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     ask: &Ask,
     (logical_channel_id, target_channel_id): (u64, u64),
@@ -195,7 +195,3 @@ async fn store_on(
         Err(error) => Err(AskError::Storage(error)),
     }
 }
-
-#[cfg(test)]
-#[path = "ask_tests.rs"]
-mod tests;

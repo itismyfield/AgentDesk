@@ -27,8 +27,8 @@ fn prune_node_picker_pending() {
     NODE_PICKER_PENDING.retain(|_, entry| entry.updated_at.elapsed() <= NODE_PICKER_TTL);
 }
 
-mod choice;
-pub(crate) mod movement;
+pub mod choice;
+pub mod movement;
 use crate::services::turn_orchestrator::native_settlement::IdleBlock;
 pub(in crate::services::discord) use choice::channel_node_override;
 use choice::*;
@@ -245,8 +245,8 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
 
     let mut cleared = false;
     let result = movement::apply(
-        adk_discord::services::discord::outbound::ports::IdleClear(
-            &data.shared.provider_http(ctx),
+        crate::services::discord::outbound::ports::IdleClear(
+            &(&data.shared.provider_http(ctx)).into(),
             &data.shared,
         ),
         &pending,
@@ -334,9 +334,6 @@ mod tests {
         assert_eq!(rejection("worker"), None);
     }
 }
-
-#[cfg(test)]
-mod home_pg_tests;
 
 #[cfg(test)]
 #[path = "node_snapshot_tests.rs"]

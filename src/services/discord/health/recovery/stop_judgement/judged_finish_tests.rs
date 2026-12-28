@@ -1,6 +1,4 @@
-use std::cell::RefCell;
 use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -18,11 +16,7 @@ use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_lifecycle::TurnLifecycleTarget;
 use crate::services::turn_orchestrator::ChannelMailboxRegistry;
 
-type Hook = Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
-
-thread_local! {
-    static HOOKS: RefCell<Vec<(ChannelId, Hook)>> = const { RefCell::new(Vec::new()) };
-}
+use super::judge_probe::{HOOKS, Hook};
 
 pub(crate) fn at<F>(channel: ChannelId, hook: impl FnOnce() -> F + Send + 'static)
 where
@@ -30,16 +24,6 @@ where
 {
     let hook: Hook = Box::new(move || Box::pin(hook()));
     HOOKS.with_borrow_mut(|hooks| hooks.push((channel, hook)));
-}
-
-pub(super) async fn after_judge(channel: ChannelId) {
-    let hook = HOOKS.with_borrow_mut(|hooks| {
-        let at = hooks.iter().position(|(held, _)| *held == channel)?;
-        Some(hooks.remove(at).1)
-    });
-    if let Some(hook) = hook {
-        hook().await;
-    }
 }
 
 pub(crate) struct Channel {

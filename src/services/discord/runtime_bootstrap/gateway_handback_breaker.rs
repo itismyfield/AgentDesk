@@ -38,7 +38,7 @@ pub struct GatewayHandbackBreaker {
 }
 
 impl GatewayHandbackBreaker {
-    pub(super) fn for_owner(provider: &str, token_hash: &str) -> Self {
+    pub fn for_owner(provider: &str, token_hash: &str) -> Self {
         Self::with_sources(
             provider,
             token_hash,

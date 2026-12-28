@@ -1,19 +1,18 @@
 use super::*;
-use crate::services::cluster::attachment_transfer::uploads::{PendingUploads, Upload};
+use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
+use std::path::Path;
 
-mod busy_inject;
+use crate::services::cluster::attachment_transfer::uploads::Upload;
+use crate::services::discord::settings::channel_upload_dir;
+pub mod busy_inject;
 mod download;
-pub(in crate::services::discord) use busy_inject::prepare_busy_uploads;
+pub use download::AttachmentDescriptor;
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) use download::TEST_DOWNLOADS;
-pub(in crate::services::discord::router) use download::{
-    AttachmentDescriptor, prepare_portable_attachments,
-};
+pub use download::TEST_DOWNLOADS;
+pub(in crate::services::discord::router) use download::prepare_portable_attachments;
 use download::{BUNDLE_DOWNLOAD_TIMEOUT, download_all};
 
-pub(in crate::services::discord::router) fn describe_attachments(
-    msg: &serenity::Message,
-) -> Vec<AttachmentDescriptor> {
+pub fn describe_attachments(msg: &serenity::Message) -> Vec<AttachmentDescriptor> {
     let describe = |attachment: &serenity::Attachment| AttachmentDescriptor {
         filename: attachment.filename.clone(),
         url: attachment.url.clone(),
@@ -41,7 +40,7 @@ fn persist_attachment(
         .unwrap_or_else(|| std::ffi::OsStr::new("uploaded_file"));
     let stamped_name = format!("{}_{}", timestamp_millis, safe_name.to_string_lossy());
     let dest = save_dir.join(stamped_name);
-    fs::write(&dest, bytes)?;
+    std::fs::write(&dest, bytes)?;
     let upload_record = format!(
         "[File uploaded] {} → {} ({} bytes)",
         descriptor.filename,
@@ -51,23 +50,8 @@ fn persist_attachment(
     Ok((dest, upload_record))
 }
 
-async fn post_status(
-    http: &Arc<serenity::http::Http>,
-    channel_id: ChannelId,
-    shared: &Arc<SharedData>,
-    text: String,
-) {
-    rate_limit_wait(&shared.api_timestamps, channel_id).await;
-    let _ = crate::services::discord::http::dispatch_channel_message(
-        http,
-        channel_id,
-        serenity::CreateMessage::new().content(text),
-    )
-    .await;
-}
-
 pub(in crate::services::discord::router) async fn prepare_admitted_local_attachment(
-    http: &Arc<serenity::http::Http>,
+    io: &TurnIo,
     channel_id: ChannelId,
     attachments: &[AttachmentDescriptor],
     shared: &Arc<SharedData>,
@@ -75,13 +59,13 @@ pub(in crate::services::discord::router) async fn prepare_admitted_local_attachm
 ) -> Result<PendingUploads, Error> {
     let Some(save_dir) = channel_upload_dir(channel_id) else {
         let text = "Cannot resolve upload directory.".to_string();
-        post_status(http, channel_id, shared, text).await;
+        (io.upload_status)(shared, channel_id, text).await;
         return Err("cannot resolve upload directory".into());
     };
 
-    if let Err(e) = fs::create_dir_all(&save_dir) {
+    if let Err(e) = std::fs::create_dir_all(&save_dir) {
         let text = format!("Failed to prepare upload directory: {}", e);
-        post_status(http, channel_id, shared, text).await;
+        (io.upload_status)(shared, channel_id, text).await;
         return Err(e.into());
     }
 
@@ -95,13 +79,13 @@ pub(in crate::services::discord::router) async fn prepare_admitted_local_attachm
                 Ok(saved) => saved,
                 Err(e) => {
                     let text = format!("Failed to save file: {}", e);
-                    post_status(http, channel_id, shared, text).await;
+                    (io.upload_status)(shared, channel_id, text).await;
                     return Err(e.into());
                 }
             };
 
         let text = format!("Saved: {}\n({} bytes)", dest.display(), entry.bytes.len());
-        post_status(http, channel_id, shared, text).await;
+        (io.upload_status)(shared, channel_id, text).await;
         upload_records.push(upload_record.into());
     }
 
@@ -113,7 +97,7 @@ mod attachment_tests {
 
     #[cfg(unix)]
     async fn attachment_status_on_wire(scenario: u64) -> serde_json::Value {
-        use crate::services::discord::admin_host_guard::tests::Recorder;
+        use crate::services::discord::test_fixtures::recorder::Recorder;
         let api = Recorder::start().await;
         let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
         let channel = crate::domain::ids::ChannelId::new(74_190_100 + scenario);
@@ -141,7 +125,7 @@ mod attachment_tests {
         let outcome = tokio::time::timeout(
             std::time::Duration::from_secs(5),
             super::prepare_admitted_local_attachment(
-                &api.http,
+                &(&api.http).into(),
                 channel,
                 &attachments,
                 &shared,

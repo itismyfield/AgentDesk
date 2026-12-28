@@ -17,19 +17,17 @@ use self::injected_prompt_policy::{
     format_system_continuation_note, injected_prompt_suppresses_user_turn_lifecycle,
 };
 use super::session_notice::injected_prompt_policy;
-mod hook_observer;
+pub mod hook_observer;
 mod notice_gateway;
 mod task_notification_prompt;
-#[cfg(test)]
-use self::hook_observer::HookObserverProbe;
 use self::hook_observer::spawn_tui_prompt_relay_observer;
 
-mod scheduled_prompt;
-mod slash_command_output;
 use self::observed_prompt_decision::{
     RelayObservedPromptInjectionDecision, relay_observed_prompt_injected_prompt_decision,
 };
 use super::session_notice::observed_prompt_decision;
+pub mod scheduled_prompt;
+pub mod slash_command_output;
 
 pub(super) fn install_observer_publication() {
     #[cfg(unix)]
@@ -66,7 +64,7 @@ type NoticeSender = Box<
 #[cfg(unix)]
 mod claude_idle_runtime;
 #[cfg(unix)]
-mod session_rotation_settle;
+pub mod session_rotation_settle;
 #[cfg(unix)]
 mod source_tick;
 #[cfg(unix)]
@@ -104,7 +102,6 @@ pub(super) fn spawn_tui_prompt_relay(shared: Arc<SharedData>, provider: Provider
         provider.as_str().to_string(),
         subscribe_hook_events(),
         relay,
-        #[cfg(test)]
         None,
     );
 }
@@ -278,9 +275,8 @@ fn slash_command_control_turn_is_duplicate_external_replay(
 #[cfg(all(test, unix))]
 #[path = "tui_prompt_relay/local_model_queue_wake_e2e_tests.rs"]
 mod local_model_queue_wake_e2e;
-#[cfg(all(test, unix))]
-#[path = "tui_prompt_relay/relay_e2e/relay_e2e_tests.rs"]
-pub(in crate::services::discord) mod relay_e2e;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub mod relay_e2e;
 #[cfg(test)]
 mod tests;
 #[cfg(all(test, unix))]

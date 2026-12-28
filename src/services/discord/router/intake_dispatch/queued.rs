@@ -6,7 +6,7 @@ use crate::services::discord::{Intervention, queue_io::QueueReleaseWatch};
 use crate::services::provider::ProviderKind;
 
 #[cfg(unix)]
-pub(in crate::services::discord) async fn fail_unstartable_front(
+pub async fn fail_unstartable_front(
     shared: Option<&std::sync::Arc<crate::services::discord::SharedData>>,
     mailbox: &crate::services::turn_orchestrator::ChannelMailboxHandle,
     provider: &ProviderKind,
@@ -77,7 +77,7 @@ pub(in crate::services::discord) async fn fail_unstartable_front(
     )
 }
 
-pub(crate) async fn start_owner_front(
+pub async fn start_owner_front(
     deps: &super::super::message_handler::IntakeDeps<'_>,
     (provider, channel_id): (ProviderKind, crate::domain::ids::ChannelId),
     intervention: &Intervention,

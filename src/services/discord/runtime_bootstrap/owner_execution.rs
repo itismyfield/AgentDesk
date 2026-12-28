@@ -109,10 +109,7 @@ async fn read_mode(
         .map_err(execution::ReadError::temporary)
 }
 
-pub(in crate::services::discord) async fn prepare(
-    provider: &ProviderKind,
-    pool: Option<&sqlx::PgPool>,
-) {
+pub async fn prepare(provider: &ProviderKind, pool: Option<&sqlx::PgPool>) {
     let Some(snapshot) = cutover::boot_snapshot() else {
         return;
     };
@@ -170,7 +167,7 @@ fn tui_kind(provider: &ProviderKind) -> Option<RuntimeHandoffKind> {
 #[cfg(test)]
 mod tests;
 
-pub(super) fn gateway_transport_lost(shared: &SharedData) {
+pub fn gateway_transport_lost(shared: &SharedData) {
     shared.restart.legacy_lease_lost();
 }
 
@@ -317,7 +314,7 @@ fn settled(
 }
 
 #[derive(Default)]
-pub(in crate::services::discord) struct Settled(std::collections::HashMap<u64, Authority>);
+pub struct Settled(std::collections::HashMap<u64, Authority>);
 
 fn local_channels(
     snapshot: &crate::services::tui_o::channel_policy::BootChannels,
@@ -387,11 +384,8 @@ impl Settled {
     }
 }
 
-#[cfg(test)]
-pub(super) async fn refresh(
-    provider: &ProviderKind,
-    pool: Option<&sqlx::PgPool>,
-) -> Option<Settled> {
+#[cfg(any(test, feature = "test-support"))]
+pub async fn refresh(provider: &ProviderKind, pool: Option<&sqlx::PgPool>) -> Option<Settled> {
     refresh_on(provider, pool, |_| std::future::ready(())).await
 }
 

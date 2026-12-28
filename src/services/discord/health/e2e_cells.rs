@@ -4,12 +4,12 @@ use std::num::NonZeroU64;
 use crate::domain::ids::ChannelId;
 use serde::Serialize;
 
-use super::HealthStatus;
+use super::snapshot::status::HealthStatus;
 use crate::config;
 use crate::services::{discord::session_runtime::known_thread_parent, tui_o::alarm};
 
 #[derive(Debug, Default, Serialize)]
-pub(super) struct E2eCells {
+pub struct E2eCells {
     #[serde(skip)]
     marked_channels: BTreeSet<u64>,
     alarms: Vec<CellAlarm>,
@@ -23,12 +23,12 @@ struct CellAlarm {
 }
 
 #[cfg(unix)]
-pub(in crate::services::discord) fn is_e2e_cell(channel_id: u64) -> bool {
+pub fn is_e2e_cell(channel_id: u64) -> bool {
     E2eCells::is_configured_cell(channel_id)
 }
 
 impl E2eCells {
-    pub(super) fn new() -> Self {
+    pub fn new() -> Self {
         let mut bindings = BTreeMap::new();
         if let Some(config) = config::snapshot() {
             for (_, channel) in config.agents.iter().flat_map(|agent| agent.channels.iter()) {
@@ -54,15 +54,15 @@ impl E2eCells {
         }
     }
 
-    pub(super) fn is_configured_cell(channel_id: u64) -> bool {
+    pub fn is_configured_cell(channel_id: u64) -> bool {
         channel_id != 0 && Self::new().contains(ChannelId::new(channel_id))
     }
 
-    pub(super) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.alarms.is_empty() && self.gateway_only_channels.is_empty()
     }
 
-    pub(super) fn contains(&self, channel: ChannelId) -> bool {
+    pub fn contains(&self, channel: ChannelId) -> bool {
         if self.marked_channels.is_empty() {
             return false;
         }
@@ -70,7 +70,7 @@ impl E2eCells {
         self.marked_channels.contains(&id)
     }
 
-    pub(super) fn record_gateway_only(&mut self, id: u64) -> bool {
+    pub fn record_gateway_only(&mut self, id: u64) -> bool {
         if id != 0 && self.contains(ChannelId::new(id)) {
             self.gateway_only_channels.insert(id);
             return true;
@@ -78,7 +78,7 @@ impl E2eCells {
         false
     }
 
-    pub(super) fn collect_alarms(
+    pub fn collect_alarms(
         &mut self,
         stalls: Vec<String>,
         status: &mut HealthStatus,
