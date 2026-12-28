@@ -11,13 +11,12 @@ enum Outcome {
     MayHaveSent,
 }
 
-const PRE_POST_REFUSALS: [&str; 6] = [
+const PRE_POST_REFUSALS: [&str; 5] = [
     "400 Bad Request",
     "403 Forbidden",
     "404 Not Found",
     "409 Conflict",
     "retired_source",
-    "invalid_attachment",
 ];
 
 fn outcome(status: &str, body: &str) -> Outcome {

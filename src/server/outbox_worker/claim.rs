@@ -17,7 +17,7 @@ pub(super) async fn next_wakeup_delay(
              END
          )
          FROM message_outbox
-         WHERE status IN ('pending', 'processing'){ORDERED}")),
+         WHERE attachment_data IS NULL AND status IN ('pending', 'processing'){ORDERED}")),
     )
     .bind(MESSAGE_OUTBOX_CLAIM_STALE_SECS)
     .bind(routing::SOURCE)
@@ -66,7 +66,6 @@ pub(in crate::server) async fn claim_pending_message_outbox_batch_pg(
                 reason_code: row.try_get::<Option<String>, _>("reason_code").ok()?,
                 session_key: row.try_get::<Option<String>, _>("session_key").ok()?,
                 retry_count: row.try_get::<i64, _>("retry_count").unwrap_or(0),
-                attachment: crate::services::message_outbox::decode_claimed_attachment(&row),
                 claim_owner: row.try_get::<String, _>("claim_owner").ok()?,
                 claimed_at: row
                     .try_get::<chrono::DateTime<chrono::Utc>, _>("claimed_at")

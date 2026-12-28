@@ -24,17 +24,6 @@ pub(super) fn headless_discord_nonce_enabled(authorized_outbox_path: bool) -> bo
     crate::utils::env_flag(HEADLESS_DISCORD_NONCE_FLAG, false) && authorized_outbox_path
 }
 
-pub(super) fn image_delivery_nonce(
-    source: &str,
-    delivery_id: ManualOutboundDeliveryId<'_>,
-) -> Option<String> {
-    let row_id = durable_headless_outbox_row_id(source, delivery_id)?;
-    Some(outbound_fingerprint(&[
-        "image-message-outbox-delivery",
-        &row_id.to_string(),
-    ]))
-}
-
 fn durable_headless_outbox_row_id(
     source: &str,
     delivery_id: ManualOutboundDeliveryId<'_>,
@@ -109,8 +98,8 @@ mod tests {
         );
         assert!(headless_delivery_nonce(true, "headless_turn", complete).is_some());
         let other = delivery_id("message_outbox:system:other", "message_outbox:41:deliver");
-        assert!(image_delivery_nonce("headless_turn", other).is_none());
-        assert!(image_delivery_nonce("system", other).is_none());
+        assert_eq!(headless_delivery_nonce(true, "headless_turn", other), None);
+        assert_eq!(headless_delivery_nonce(true, "system", other), None);
         assert_eq!(
             headless_delivery_nonce(false, "headless_turn", complete),
             None
