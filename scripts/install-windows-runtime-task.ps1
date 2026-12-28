@@ -7,10 +7,10 @@ param(
     [string]$DatabaseSshAlias,
     [ValidateRange(1024, 65535)]
     [int]$DatabaseLocalPort = 15433,
-    [ValidatePattern('^(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9][A-Za-z0-9.-]*)$')]
-    [string]$DatabaseRemoteHost = '127.0.0.1',
     [ValidateRange(1, 65535)]
     [int]$DatabaseRemotePort = 5432,
+    [ValidatePattern('^(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9][A-Za-z0-9.-]*)$')]
+    [string]$DatabaseRemoteHost = '127.0.0.1',
     [switch]$Start
 )
 

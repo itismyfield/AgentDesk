@@ -111,9 +111,8 @@ pub(super) fn prepare_runner(
     };
     let config = request.prepare()?;
     let token = token.filter(|value| !value.trim().is_empty());
-    let env_database =
-        crate::services::settings::startup::database_summary(&config) == "env:DATABASE_URL";
-    if pg_tunnel && (token.is_some() || env_database) {
+    let database = crate::services::settings::startup::database_summary(&config);
+    if pg_tunnel && (token.is_some() || database == "env:DATABASE_URL") {
         return Err("unset AGENTDESK_TOKEN and DATABASE_URL; a tunnel join starts only from its saved settings and credential files".into());
     }
     let path = path.ok_or("cannot locate the runner configuration under its runtime root")?;
@@ -124,6 +123,12 @@ pub(super) fn prepare_runner(
     }
     if token.is_none() {
         require_bot_credentials()?;
+    }
+    let options = crate::services::settings::startup::connect_options(&config)
+        .map_err(|_| "invalid local PostgreSQL connection settings")?
+        .ok_or("local PostgreSQL connection settings required")?;
+    if PostgresTarget::from_options(&options, pg_tunnel).as_ref() != Some(&request.postgres) {
+        return Err("local PostgreSQL connection does not match the hub's shared target".into());
     }
     #[cfg(windows)]
     run_async(async {
@@ -138,12 +143,6 @@ pub(super) fn prepare_runner(
         }
         Ok(())
     })?;
-    let options = crate::services::settings::startup::connect_options(&config)
-        .map_err(|_| "invalid local PostgreSQL connection settings")?
-        .ok_or("local PostgreSQL connection settings required")?;
-    if PostgresTarget::from_options(&options, pg_tunnel).as_ref() != Some(&request.postgres) {
-        return Err("local PostgreSQL connection does not match the hub's shared target".into());
-    }
     run_async(verify_runner_database(
         &request,
         options,
@@ -157,7 +156,7 @@ pub(super) fn prepare_runner(
 fn require_bot_credentials() -> Result<(), String> {
     let root = crate::config::runtime_root().ok_or("cannot locate the runner's runtime root")?;
     let tokens = RUNNER_PROVIDERS.map(crate::credential::read_bot_token);
-    let rejected: Vec<_> = RUNNER_PROVIDERS
+    let rejected = RUNNER_PROVIDERS
         .iter()
         .zip(&tokens)
         .filter(|(_, token)| {
@@ -165,13 +164,13 @@ fn require_bot_credentials() -> Result<(), String> {
         })
         .map(|(name, _)| crate::runtime_layout::credential_token_path(&root, name))
         .map(|path| path.display().to_string())
-        .collect();
+        .collect::<Vec<_>>()
+        .join(", ");
     if rejected.is_empty() {
         return Ok(());
     }
     Err(format!(
-        "place a separate approved credential file for each bot first; missing, empty, unreadable or duplicated: {}",
-        rejected.join(", ")
+        "place a separate approved credential file for each bot first; missing, empty, unreadable or duplicated: {rejected}"
     ))
 }
 

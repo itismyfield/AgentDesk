@@ -2,7 +2,7 @@ use axum::{Json, extract::State};
 use serde_json::Value;
 
 use super::{AppState, pg_pool, respond::Reply};
-use crate::cluster_join::{PostgresTarget, PostgresTunnel, tailnet_url, valid_id};
+use crate::cluster_join::{PostgresTarget, PostgresTunnel, SharedPostgres, tailnet_url, valid_id};
 use crate::error::{AppError, AppResult};
 use crate::services::cluster::{node_registry, session_routing::resolve_worker_api_base_url};
 use crate::services::onboarding as service;
@@ -134,11 +134,7 @@ pub(crate) async fn join_instructions(
     Ok(([(CACHE_CONTROL, "no-store")], Json(instructions)))
 }
 
-fn guide(
-    state: &AppState,
-    nodes: &[Value],
-    postgres: Option<(PostgresTarget, Option<PostgresTunnel>)>,
-) -> JoinInstructions {
+fn guide(state: &AppState, nodes: &[Value], postgres: Option<SharedPostgres>) -> JoinInstructions {
     let config = &state.config.cluster;
     let Some(hub) = node_registry::online_hub(nodes) else {
         return JoinInstructions::HubUnavailable;

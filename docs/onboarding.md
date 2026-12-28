@@ -152,22 +152,37 @@ Claude와 Codex에 서로 다른 임의의 낱말을 하나씩 저장하게 했�
 
 Windows 실행 노드는 직접 중계 실행과 노드 배정 지원이 모두 포함된 배포본에서 준비한다. [README의 Windows 해시 검사](../README.md#windows-and-linux-native-runtime)를 따른다. 공개 릴리스가 없으면 운영자가 같은 커밋의 Release 워크플로를 `publish=false`로 실행해 성공한 `agentdesk-x86_64-pc-windows-msvc` 산출물의 ZIP과 대응하는 `.sha256` 파일을 준비한다. 공개 릴리스의 `checksums.txt` 대신 그 파일에서 한 개의 정확한 ZIP 이름과 SHA-256 값을 대조한다. 산출물은 14일 보관되므로 만료됐거나 커밋이 다르면 다시 준비한다.
 
-WSL이나 별도 터미널 엔진을 설치하지 않는다. Node.js 22 이상과 세 제공자 CLI를 같은 Windows 사용자의 환경에 설치하고 로그인한다. `onboarding`의 필수 프로그램 목록에서 Node.js, Claude ACP, Codex ACP, ACP 초기화 상태를 확인한다. CLI의 로그인 확인과 어댑터 초기화 확인은 별개이며 어느 하나라도 실패하면 합류를 중단한다. 기존 허브에서 시험할 Claude·Codex 채널은 `/tuimode`의 공식 통신 방식으로 설정돼 있어야 한다. agy는 ACP가 활성화돼 있어야 한다.
+WSL이나 별도 터미널 엔진을 설치하지 않는다. Node.js 22 이상과 세 제공자 CLI를 같은 Windows 사용자의 환경에 설치하고 로그인한다. 기존 허브에서 시험할 Claude·Codex 채널은 `/tuimode`의 공식 통신 방식으로 설정돼 있어야 한다. agy는 ACP가 활성화돼 있어야 한다.
 
-검증한 AgentDesk 바이너리와 **같은 릴리스의 소스**에 있는 `sidecars/acp-agents` 파일을 새 빈 런타임에 준비한다. 합류할 러너의 런타임은 처음부터 `%USERPROFILE%\.adk\release`여야 한다. 자동 기동이 이 자리만 받는다. ZIP의 `agentdesk.exe`는 그 아래 `bin`에, 나머지 파일과 `scripts` 폴더는 그대로 루트에 두고, `acp-agents`와 `credential` 폴더를 루트에 만든다. 합류와 자동 기동 명령은 모두 PowerShell에서 이 루트로 이동해 실행한다. `AGENTDESK_ROOT_DIR`과 `AGENTDESK_CONFIG`는 지운다.
+합류할 러너의 런타임은 처음부터 `%USERPROFILE%\.adk\release`여야 한다. 자동 기동이 이 자리만 받는다. 이미 `.adk\release`가 있으면 여기서 멈추고 별도 백업 및 정리 여부를 운영자와 확인한다. 기존 파일이나 WSL의 런타임·설정은 덮어쓰지 않는다. 아래는 사용자가 직접 하는 준비 절차다. 순서대로 한다.
 
-```powershell
-Remove-Item Env:AGENTDESK_ROOT_DIR, Env:AGENTDESK_CONFIG -ErrorAction SilentlyContinue
-Set-Location "$env:USERPROFILE\.adk\release"
-.\bin\agentdesk.exe onboarding
-```
+1. **저장된 환경 변수.** PowerShell에서 아래 명령으로 이름만 확인한다. 자동 기동 등록도 사용자와 컴퓨터 범위에 저장된 값을 다시 읽으므로 지금 창에서만 지워서는 안 된다. 나온 이름이 있으면 무엇이 쓰는지 확인하고 운영자와 정리한 뒤 새 창을 연다. 아무것도 나오지 않아야 다음으로 간다. 직접 접속으로 합류하는 러너는 `DATABASE_URL`을 남긴다.
 
-이미 `.adk\release`가 있으면 기동·등록을 멈추고 별도 백업 및 정리 여부를 운영자와 확인한다. 기존 파일이나 WSL의 런타임·설정은 덮어쓰지 않는다. 아래는 사용자가 직접 하는 준비 절차다.
+   ```powershell
+   foreach ($scope in 'Process', 'User', 'Machine') {
+     foreach ($name in 'AGENTDESK_ROOT_DIR', 'AGENTDESK_CONFIG', 'AGENTDESK_TOKEN', 'DATABASE_URL') {
+       if ([Environment]::GetEnvironmentVariable($name, $scope)) { "$scope $name" }
+     }
+   }
+   ```
 
-- 같은 릴리스의 `package.json`, `package-lock.json`, `.npmrc`, `verify.mjs` 네 파일을 복사한다.
-- 해당 폴더에서 `npm ci --omit=dev --omit=optional --ignore-scripts --no-audit --no-fund`를 실행한다. 매니페스트와 잠금 파일은 Claude ACP 및 Codex ACP의 정확한 버전을 고정한다. 별도의 최신 버전을 가져오거나 어댑터에 딸린 CLI를 설치하지 않는다.
-- `node .\verify.mjs .`로 두 어댑터의 이름과 재개 기능을 포함한 초기화 응답을 확인한다. 이 검사는 모의 CLI로 초기화만 확인하며 실제 제공자 계정 로그인이나 답변 성공을 증명하지 않는다.
-- 초기화가 실패하거나 버전이 다르면 새 입력을 받기 전에 해결한다. `dev-instance.sh`는 Windows 네이티브를 지원하지 않는다. 실제 Windows 검사는 운영과 분리한 별도 시험 환경에서 진행한다.
+2. **배치.** 검증한 ZIP의 `agentdesk.exe`는 표준 루트 아래 `bin`에, 나머지 파일과 `scripts` 폴더는 그대로 루트에 둔다. `acp-agents`와 `credential` 폴더를 루트에 만든다. **같은 릴리스의 소스**에 있는 `sidecars/acp-agents`에서 `package.json`, `package-lock.json`, `.npmrc`, `verify.mjs` 네 파일을 `acp-agents`로 복사한다.
+3. **어댑터 설치와 확인.** 매니페스트와 잠금 파일은 Claude ACP 및 Codex ACP의 정확한 버전을 고정한다. 별도의 최신 버전을 가져오거나 어댑터에 딸린 CLI를 설치하지 않는다. `verify.mjs`는 모의 CLI로 두 어댑터의 이름과 재개 기능을 포함한 초기화 응답만 확인하며 실제 제공자 계정 로그인이나 답변 성공을 증명하지 않는다. 실패하거나 버전이 다르면 해결한 뒤 다음으로 간다.
+
+   ```powershell
+   Set-Location "$env:USERPROFILE\.adk\release\acp-agents"
+   npm ci --omit=dev --omit=optional --ignore-scripts --no-audit --no-fund
+   node .\verify.mjs .
+   ```
+
+4. **필수 프로그램 확인.** 루트로 돌아와 실행하고 `programs`에서 Node.js, Claude ACP, Codex ACP, ACP 초기화 상태를 읽는다. CLI의 로그인 확인과 어댑터 초기화 확인은 별개이며 어느 하나라도 실패하면 합류를 중단한다. 이후 합류와 자동 기동 명령도 모두 이 루트에서 실행한다.
+
+   ```powershell
+   Set-Location "$env:USERPROFILE\.adk\release"
+   .\bin\agentdesk.exe onboarding
+   ```
+
+`dev-instance.sh`는 Windows 네이티브를 지원하지 않는다. 실제 Windows 검사는 운영과 분리한 별도 시험 환경에서 진행한다.
 
 기존 묶음에 붙는 Windows 러너는 독립 허브 온보딩을 적용하지 않는다. [합류의 공통 신원 검사와 HTTPS 준비](operations/cluster-node-observability.md#adding-a-device)를 먼저 읽고 아래 순서로 진행한다.
 

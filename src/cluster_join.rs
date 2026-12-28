@@ -74,11 +74,13 @@ pub(crate) struct PostgresTunnel {
     pub(crate) autostart_command: String,
 }
 
+pub(crate) type SharedPostgres = (PostgresTarget, Option<PostgresTunnel>);
+
 fn is_loopback(host: &str) -> bool {
-    host.parse::<IpAddr>().map_or_else(
-        |_| matches!(host, "localhost" | "localhost."),
-        |ip| ip.to_canonical().is_loopback(),
-    )
+    match host.parse::<IpAddr>() {
+        Ok(ip) => ip.to_canonical().is_loopback(),
+        Err(_) => matches!(host, "localhost" | "localhost."),
+    }
 }
 
 impl PostgresTarget {
@@ -118,28 +120,30 @@ impl PostgresTarget {
         options: &PgConnectOptions,
         listen_addresses: &str,
         port: i32,
-    ) -> Option<(Self, Option<PostgresTunnel>)> {
+    ) -> Option<SharedPostgres> {
         if let Some(target) = Self::from_options(options, false) {
             return Some((target, None));
         }
         let port = u16::try_from(port).ok()?;
         let database = options.get_database()?;
         let listen_addresses = listen_addresses.to_ascii_lowercase();
-        let mut hosts = listen_addresses.split(',').map(str::trim);
+        let hosts = listen_addresses.split(',').map(str::trim);
         if let Some(host) = hosts.clone().find(|host| {
             host.parse()
                 .map_or_else(|_| is_tailnet_name(host), is_tailnet_ip)
         }) {
             return Some((Self::new(host, port, database, false)?, None));
         }
-        let remote = hosts.find_map(|host| match host {
-            "*" | "0.0.0.0" => Some("127.0.0.1".to_owned()),
-            _ if !is_loopback(host) => None,
-            _ if host.contains(':') => Some(format!("[{host}]")),
-            _ => Some(host.to_owned()),
-        })?;
+        let hub = options.get_host().trim_matches(['[', ']']);
+        let remote = hosts
+            .filter(|host| is_loopback(host) || matches!(*host, "*" | "0.0.0.0"))
+            .min_by_key(|host| (*host != hub, host.contains(':') != hub.contains(':')))?;
+        let remote = match remote {
+            "*" | "0.0.0.0" => "127.0.0.1".to_owned(),
+            host if host.contains(':') => format!("[{host}]"),
+            host => host.to_owned(),
+        };
         let local_port = 15433;
-        let target = Self::new("127.0.0.1", local_port, database, true)?;
         let tunnel = PostgresTunnel {
             open_command: format!(
                 "ssh -N -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -L '127.0.0.1:{local_port}:{remote}:{port}' <database-ssh-alias>"
@@ -148,7 +152,7 @@ impl PostgresTarget {
                 ".\\scripts\\install-windows-runtime-task.ps1 -DatabaseSshAlias <database-ssh-alias> -DatabaseLocalPort {local_port} -DatabaseRemoteHost '{remote}' -DatabaseRemotePort {port} -Start"
             ),
         };
-        Some((target, Some(tunnel)))
+        Self::new("127.0.0.1", local_port, database, true).map(|target| (target, Some(tunnel)))
     }
 }
 
@@ -189,6 +193,8 @@ fn postgres_target_accepts_loopback_only_for_a_declared_tunnel() {
         ("*", "127.0.0.1"),
         ("127.0.0.2", "127.0.0.2"),
         ("::1", "[::1]"),
+        ("::1,127.0.0.2,127.0.0.1", "127.0.0.1"),
+        ("::1,localhost", "localhost"),
     ] {
         let options = PgConnectOptions::new()
             .host("127.0.0.1")
