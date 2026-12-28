@@ -460,14 +460,13 @@ test('voice_uncertain_stop_still_silences_the_reply', async t => {
 })
 
 test('voice_stop_before_the_first_sound_does_not_ask_the_dropped_question_again', async t => {
-  const f = await room(t), rejection = Promise.withResolvers<void>()
-  Object.assign(f.state, { answer: 'chat', rejectTtsFor: f.state.reply, rejection: rejection.promise })
+  const f = await room(t)
+  Object.assign(f.state, { answer: 'chat', rejectTtsFor: f.state.reply, rejection: new Promise(() => {}) })
   await f.say('첫 질문')
   f.state.decisionFailure = true
   await f.say('멈춰', owner, true)
   assert.deepEqual(f.state.asked, ['첫 질문', '멈춰'])
   assert.equal(f.state.contexts[1].conversation.at(-1)?.text, '첫 질문')
-  rejection.resolve()
 })
 
 test('voice_uncertain_work_stays_in_voice_on_failure', async t => {
@@ -702,9 +701,8 @@ test('voice_server_restart_keeps_the_call_until_two_minutes_of_failed_checks_and
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.UTC(2026, 11, 10) })
   using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
   for (const refusal of [undefined, Response.json({}, { status: 403 }), Response.json({ users: [] })]) {
-    let broken = false
     const f = lab(dir.path)
-    let users: () => Promise<Response> | undefined = () => undefined
+    let broken = false, users: () => Promise<Response> | undefined = () => undefined
     const voice = await startAssistant(settings, f.gateway, async (url, init) =>
       broken && url.endsWith('/bindings') ? new Response(null, { status: 503 }) : await (url.endsWith('/api/users') ? users() : undefined) ?? f.http(url, init), f.models)
     f.join()
