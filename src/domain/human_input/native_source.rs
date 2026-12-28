@@ -82,7 +82,7 @@ impl<'a> Execution<'a> {
         }
     }
 
-    pub fn matches_row(self, row: &Value) -> bool {
+    pub fn matches_row(self, row: &Value, source: Option<&Source>) -> bool {
         let hosted = &row["hosted_execution_nonce"];
         let tmux = &row["tmux_execution_nonce"];
         (hosted.is_null() || hosted.is_string())
@@ -93,6 +93,21 @@ impl<'a> Execution<'a> {
                 row["tmux_session_name"].as_str(),
                 !row["hosted_record_id"].is_null() || !row["host_locator"].is_null(),
             ) == Some(self)
+            && match (self, source) {
+                (Self::Tmux { .. }, Some(source)) => {
+                    row["session_id"] == source.session_id
+                        && row["output_path"].as_str() == source.transcript.to_str()
+                }
+                _ => true,
+            }
+    }
+}
+
+impl Ticket {
+    pub fn matches_owner(&self, root: &str, current: impl FnOnce() -> bool) -> bool {
+        self.owning_episode.is_none()
+            || self.key.host() != Some("tmux")
+            || self.key.root() == Some(root) && current()
     }
 }
 

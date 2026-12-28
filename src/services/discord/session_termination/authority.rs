@@ -5,7 +5,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::ChannelId;
 use crate::services::discord::session_canonical_identity::{channel_identity, lookup_hosted};
-use adk_runtime::services::session_host::registry;
+use adk_runtime::services::session_host::{registry, thread_launch};
 use sqlx::PgPool;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -49,25 +49,7 @@ fn local_owner(
     if owner.discord_token_hash != token_hash
         || owner.owner_node != node
         || owner.runtime_root != root.display().to_string()
-        || match &record.location {
-            Some(at) => {
-                at.execution_node != node
-                    || at.pane_id.is_empty()
-                    || (record.state != HostedState::Retired
-                        && !at.is_at(endpoint.location_fields(), &endpoint.session_name))
-            }
-            None => {
-                record.state != HostedState::Retired
-                    || record.expected.is_some()
-                    || (!record.on_retired_host()
-                        && record.launch.as_ref().is_none_or(|launch| {
-                            launch.host != endpoint.host.as_str()
-                                || endpoint.execution_node != node
-                                || launch.endpoint_config_key != endpoint.key
-                                || launch.socket_addr != endpoint.socket_path.to_string_lossy()
-                        }))
-            }
-        }
+        || !thread_launch::local_for_recovery(record, &endpoint)
     {
         return Err("local owner or endpoint differs".into());
     }
