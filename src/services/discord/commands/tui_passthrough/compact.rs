@@ -69,7 +69,6 @@ pub(super) async fn prepare(
 impl Approved {
     pub(super) async fn send(self, order: hosted_settings::Command) -> Outcome {
         tokio::task::spawn_blocking(move || {
-            let order = order;
             let (shared, channel) = (&order.shared, order.channel);
             let runtime = tokio::runtime::Handle::current();
             let claude = match self.provider.session_feature(|f| f.compact) {
@@ -104,6 +103,7 @@ impl Approved {
             if sent == Outcome::Sent {
                 expect_compact_end(channel.get(), sent_at.get());
             }
+            drop(order);
             sent
         })
         .await
