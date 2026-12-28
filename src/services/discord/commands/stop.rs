@@ -1,6 +1,7 @@
 use super::super::{SharedData, turn_stop};
 use crate::domain::ids::ChannelId;
-use crate::services::provider::{CancelToken, ProviderKind};
+use crate::domain::provider::ProviderKind;
+use crate::services::provider::CancelToken;
 use crate::services::session_forwarding::{ForwardCallerContext, forward_remote_cancel_if_needed};
 use std::sync::Arc;
 use turn_stop::{ChannelStop, CommandStop};

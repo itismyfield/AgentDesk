@@ -114,7 +114,7 @@ async fn scoped_calls_with_group_change(
         );
         let request = |fresh| SessionAnchorRequest {
             settings: &binding.memory,
-            provider: &crate::services::provider::ProviderKind::Claude,
+            provider: &crate::domain::provider::ProviderKind::Claude,
             current_path: repo.to_str().unwrap(),
             channel_id: 4242,
             memory_scope_channel_id: 4242,

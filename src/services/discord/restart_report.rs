@@ -8,7 +8,7 @@ use super::runtime_store::record_lock::lock_record_path as lock_restart_report_p
 use super::runtime_store::{atomic_write, discord_restart_reports_root, fsync_parent_dir};
 use super::startup_doctor::latest_startup_doctor_health_json;
 use crate::domain::ids::{ChannelId, MessageId};
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use chrono::NaiveDateTime;
 use serde::Deserialize;
 use std::collections::HashSet;

@@ -82,7 +82,7 @@ async fn retired_provider_config_boots_with_one_warning_and_no_retired_bot() {
     .map(|bot| bot.provider)
     .collect();
     let expected = match provider.as_str() {
-        "claude" => vec![crate::services::provider::ProviderKind::Claude],
+        "claude" => vec![crate::domain::provider::ProviderKind::Claude],
         _ => Vec::new(),
     };
     assert_eq!(

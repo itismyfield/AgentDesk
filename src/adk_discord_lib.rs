@@ -279,11 +279,12 @@ pub mod services {
         pub mod turn_view_reconciler;
         pub mod zombie_foreground_release;
 
+        use crate::domain::provider::ProviderKind;
         use crate::services::agent_protocol::DEFAULT_ALLOWED_TOOLS;
         use crate::services::discord::health::state::EngineRuntime;
         #[cfg(any(test, feature = "test-support"))]
         pub(super) use crate::services::discord::health::state::session::CoreState;
-        use crate::services::provider::{CancelToken, ProviderKind};
+        use crate::services::provider::CancelToken;
         use crate::services::turn_orchestrator::ChannelMailboxHandle;
         #[cfg(any(test, feature = "test-support"))]
         pub(super) use crate::services::turn_orchestrator::ChannelMailboxRegistry;

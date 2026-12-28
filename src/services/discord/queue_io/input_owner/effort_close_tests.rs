@@ -2,7 +2,7 @@
 use super::*;
 use crate::config::TestRuntimeRootGuard;
 use crate::domain::ids::{ChannelId, MessageId};
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, ChannelMailboxRegistry, PendingQueueItem, QueuePersistenceContext,
 };

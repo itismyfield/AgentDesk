@@ -17,8 +17,8 @@ use crate::db::postgres::shared_config;
 use crate::db::turns::OriginReceipt;
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::outbound::outbox::OutboxMessage;
+use crate::domain::provider::ProviderKind;
 use crate::services::channel_roles::config_projection::channel_owner;
-use crate::services::provider::ProviderKind;
 
 pub mod thread_worker;
 

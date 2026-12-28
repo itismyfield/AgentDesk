@@ -19,8 +19,8 @@ async fn seed(pool: &sqlx::PgPool) {
 
 #[tokio::test]
 async fn session_evidence_ended_legacy_key_is_not_ambiguous_pg() {
+    use crate::domain::provider::ProviderKind;
     use crate::services::discord::{host_teardown_fixture_test_host::runtime, session_locator};
-    use crate::services::provider::ProviderKind;
 
     let root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let _claude_config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(

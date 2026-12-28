@@ -15,6 +15,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::db::dispatched_sessions::hosted_execution::{HostedLocation, HostedState, retire_pg};
 use crate::db::dispatched_sessions::load_provider_session_ids_pg;
+use crate::domain::provider::ProviderKind;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::claude::hosted_turn::load;
 use crate::services::claude_tui::hook_server::observation_ingress::tests::{Ingress, events, uuid};
@@ -22,7 +23,6 @@ use crate::services::discord::recovery_engine::{host_reconcile::HostReconcile, h
 use crate::services::hosted_launch::{
     HostedLaunchCommand, HostedLaunchEndpoint, HostedLaunchOutcome, HostedLaunchRequest,
 };
-use crate::services::provider::ProviderKind;
 use crate::services::session_host::HostedMismatch;
 use crate::services::session_host::HostedPaneEvidence;
 use crate::services::session_host::ServerWitness;

@@ -45,7 +45,7 @@ fn agents_command(
     tmux_name: &str,
     original: Option<Option<std::path::PathBuf>>,
 ) -> Result<tokio::process::Command, String> {
-    let claude = crate::services::provider::ProviderKind::Claude;
+    let claude = crate::domain::provider::ProviderKind::Claude;
     let home = match original {
         Some(home) => home,
         None => crate::services::org_schema::predicted_launch_home(claude, channel_id, tmux_name)?,

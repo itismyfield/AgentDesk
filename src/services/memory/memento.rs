@@ -493,8 +493,8 @@ fn extract_tool_result(payload: &Value, tool_name: &str) -> Result<ToolCallResul
 #[cfg(test)]
 mod backend_tests {
     use super::*;
+    use crate::domain::provider::ProviderKind;
     use crate::services::memory::CaptureRequest;
-    use crate::services::provider::ProviderKind;
 
     #[tokio::test]
     async fn automatic_turn_capture_never_reaches_memento_writers() {

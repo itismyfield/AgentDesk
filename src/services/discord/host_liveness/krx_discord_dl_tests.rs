@@ -4,8 +4,9 @@ mod runtime_store_durable_publish;
 mod session_transition;
 
 use super::{terminal_evidence_allows_mailbox_release, tui_structurally_idle};
+use crate::domain::provider::ProviderKind;
+use crate::services::provider::CancelToken;
 use crate::services::provider::cancel_token_cleanup::authority::TmuxBinding;
-use crate::services::provider::{CancelToken, ProviderKind};
 use std::sync::Arc;
 
 #[test]

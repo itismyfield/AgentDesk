@@ -72,7 +72,7 @@ async fn snapshot(handle: &ChannelMailboxHandle) -> Value {
 
 fn boot_channels() -> Vec<crate::domain::ids::ChannelId> {
     crate::services::turn_orchestrator::v2_channels(
-        &crate::services::provider::ProviderKind::Claude,
+        &crate::domain::provider::ProviderKind::Claude,
         "effort-s3",
     )
 }

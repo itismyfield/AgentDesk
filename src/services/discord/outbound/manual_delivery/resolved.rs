@@ -178,7 +178,7 @@ pub(super) mod origin_tests {
     use crate::services::cluster::intake_router_hook::owner_record::{
         OwnerIdentity, custody, output,
     };
-    use crate::services::provider::supported_provider_ids;
+    use crate::services::provider::registry::supported_provider_ids;
     use std::sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},

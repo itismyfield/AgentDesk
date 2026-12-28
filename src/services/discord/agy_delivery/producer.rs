@@ -22,6 +22,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedCasOutcome, HostedExecution, HostedLookup, HostedLookupKey, HostedObservation,
     HostedOwner, HostedRecord, HostedState, bind_pg, load_hosted_execution_pg,
 };
+use crate::domain::provider::ProviderKind;
 use crate::domain::provider_error::FailureCause;
 use crate::services::agy_acp::ProviderTurnRequest;
 #[cfg(unix)]
@@ -47,7 +48,6 @@ use crate::services::hosted_launch::{
     HostedLaunchCommand, HostedLaunchOutcome, HostedLaunchRequest,
 };
 use crate::services::hosted_launch::{direct, relay_spec, retire::Scope, unplaced};
-use crate::services::provider::ProviderKind;
 use crate::services::session_host::{
     HostLiveness, HostMutation, HostStatusObservation,
     model::InterruptOutcome,

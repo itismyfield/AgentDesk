@@ -1,4 +1,5 @@
-use super::super::{ProviderKind, parse_provider_and_channel_from_tmux_name};
+use crate::domain::provider::ProviderKind;
+use crate::domain::session_identity::naming::parse_provider_and_channel_from_tmux_name;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 

@@ -1,11 +1,11 @@
 use super::REASON;
 use crate::domain::ids::ChannelId;
 use crate::domain::ids::UserId;
+use crate::domain::provider::ProviderKind::{self, Claude, Codex};
 use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
 use crate::services::claude::fresh_notice;
 use crate::services::discord::prompt_builder::{DispatchProfile, load_channel_recent_context};
 use crate::services::discord::router::message_handler::intake_turn::session_preparation as prep;
-use crate::services::provider::ProviderKind::{self, Claude, Codex};
 use crate::services::session_host::surface_policy::VerifiedSurface;
 use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
 use crate::services::tui_o::cutover::{claude_thread, test_override};

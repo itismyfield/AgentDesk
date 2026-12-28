@@ -46,7 +46,7 @@ impl HostedTurn<'_> {
         session_key: Option<&str>,
     ) -> Result<Option<crate::services::hosted_launch::ChildLaunchPlan>, String> {
         use crate::services::hosted_launch::{self, ChildLaunchPlan};
-        let claude = &crate::services::provider::ProviderKind::Claude;
+        let claude = &crate::domain::provider::ProviderKind::Claude;
         self.endpoint.child_for_execution(
             &self.owner,
             (claude, self.channel_id, session_key),

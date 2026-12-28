@@ -1,12 +1,13 @@
 use crate::config::TestRuntimeRootGuard;
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::ids::{ChannelId, MessageId};
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
 use crate::services::discord::turn_finalizer::TurnKey;
 use crate::services::discord::turn_finalizer::active_supply::port;
 use crate::services::discord::turn_finalizer::execution_context::ExecutionContext;
 use crate::services::discord::turn_view_reconciler::TurnViewTarget;
-use crate::services::provider::{CancelToken, ProviderKind};
+use crate::services::provider::CancelToken;
 use crate::services::session_host::registry::session_core_rig_tests::FakeCore;
 use crate::services::session_host::session_fixture_tests::SessionFixture;
 use crate::services::tui_input::human_frame::history::v2::Registry;

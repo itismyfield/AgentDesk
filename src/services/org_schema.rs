@@ -3,11 +3,12 @@ use std::collections::HashMap;
 use crate::domain::ids::ChannelId;
 
 use super::runtime_store::org_schema_path;
+use crate::domain::provider::ProviderKind;
 use crate::domain::provider_auth_profile::FallbackPolicy;
+use crate::domain::session_identity::naming::parse_provider_and_channel_from_tmux_name;
 use crate::services::agent_identity::{self, identity_from_parts, identity_label};
 use crate::services::channel_roles::RegisteredChannelBinding;
 use crate::services::channel_roles::config_projection::org_role_binding;
-use crate::services::provider::ProviderKind;
 use crate::services::provider_auth_profile::ProviderAuthProfileDef;
 use crate::utils::format::expand_tilde_string as expand_tilde;
 
@@ -302,7 +303,7 @@ pub fn overlay_from_tmux_session(
         .and_then(|context| context.channel_id.as_deref())
         .and_then(|channel_id| channel_id.parse().ok())
         .or_else(|| {
-            crate::services::provider::parse_provider_and_channel_from_tmux_name(session_name)
+            parse_provider_and_channel_from_tmux_name(session_name)
                 .and_then(|(_, channel)| channel.parse().ok())
         });
     use crate::services::provider_auth_profile::{overlay_for_home, resolve};
@@ -356,7 +357,7 @@ fn launch_accounts(
     session_name: &str,
 ) -> Result<(Vec<Option<std::path::PathBuf>>, bool), String> {
     let channel_id = channel_id.or_else(|| {
-        crate::services::provider::parse_provider_and_channel_from_tmux_name(session_name)
+        parse_provider_and_channel_from_tmux_name(session_name)
             .and_then(|(_, channel)| channel.parse().ok())
     });
     let loaded = load_org_schema_for_auth()?;

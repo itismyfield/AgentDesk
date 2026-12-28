@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use crate::db::postgres::shared_config;
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use crate::utils::wip_detect::{WipWarning, check_wip_uncommitted_files};
 
 const WIP_WARNING_MARKER: &str = "⚠️ **턴을 완료하기 전에 커밋되지 않은 변경사항을 확인하세요.**";

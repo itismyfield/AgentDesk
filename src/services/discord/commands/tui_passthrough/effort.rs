@@ -3,8 +3,8 @@ use super::super::channel_settings::{SettingOutcome::*, SettingResult, Target};
 use super::super::effort_capability::DEFAULT_EFFORT;
 use super::hosted_settings;
 use crate::domain::ids::ChannelId;
+use crate::domain::provider::ProviderKind;
 use crate::domain::provider::{SettingMethod::*, TuiSetting::*};
-use crate::services::provider::ProviderKind;
 use crate::services::session_host::{SettingError, surface_policy::uses_relay};
 
 pub(super) const COMPACT: &str = "/compact";

@@ -41,7 +41,7 @@ use crate::domain::bot_role::UtilityBotRole;
 use crate::error::{AppError, AppResult};
 use std::fs;
 
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use crate::utils::discord::parse_owner_id;
 
 const DISCORD_API_BASE: &str = "https://discord.com/api/v10";

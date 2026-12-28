@@ -9,13 +9,14 @@ use poise::serenity_prelude as serenity;
 use super::super::SESSION_CLEARED_RESPONSE;
 use super::clear_channel_session_state;
 use super::clear_persist_failure_tests::{boundary_rows, queue_len, seed_backlog, session_state};
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::host_defer_gate::tests::{map_channel, postgres};
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::discord::{SharedData, make_shared_data_for_tests_with_storage};
+use crate::services::provider::CancelToken;
 use crate::services::provider::cancel_token_cleanup::executor::{
     TmuxCleanupIntent, take_requested_intents_for_test,
 };
-use crate::services::provider::{CancelToken, ProviderKind};
 
 const OLD_SESSION: &str = "provider-session-before-clear";
 const END_UNCONFIRMED: &str = "이전 세션 프로세스의 종료를 확인하지 못했어요.";

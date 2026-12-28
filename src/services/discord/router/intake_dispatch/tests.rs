@@ -6,9 +6,9 @@ use poise::serenity_prelude as serenity;
 
 use super::{IntakeAdmission, IntakeOrigin, IntakeSubmission};
 use crate::db::test_postgres_db::TestPostgresDb;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::router::TurnKind;
 use crate::services::discord::router::message_handler::{IntakeDeps, IntakeRequest};
-use crate::services::provider::ProviderKind;
 
 #[cfg(unix)]
 mod admission_policy_reentry_tests;

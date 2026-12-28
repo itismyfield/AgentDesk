@@ -6,8 +6,9 @@ use poise::serenity_prelude as serenity;
 
 use super::super::clear_persist_failure_tests::seed_session;
 use super::super::{ClearReport, clear_channel_session_state};
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::{SharedData, make_shared_data_for_tests};
-use crate::services::provider::{CancelToken, ProviderKind};
+use crate::services::provider::CancelToken;
 use crate::services::turn_orchestrator::{Intervention, QueuePersistenceContext};
 
 use crate::services::turn_orchestrator::test_support::admit_v2_fixture;

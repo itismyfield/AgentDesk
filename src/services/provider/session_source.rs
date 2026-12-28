@@ -1,4 +1,5 @@
-use super::ProviderKind;
+use crate::domain::provider::ProviderKind;
+use crate::domain::session_identity::naming::parse_provider_and_channel_from_tmux_name;
 use crate::domain::session_identity::naming::recorded_provider;
 
 pub fn session_provider(
@@ -10,5 +11,5 @@ pub fn session_provider(
 }
 
 pub fn tmux_session_provider(tmux_name: &str) -> Option<ProviderKind> {
-    super::parse_provider_and_channel_from_tmux_name(tmux_name).map(|(provider, _)| provider)
+    parse_provider_and_channel_from_tmux_name(tmux_name).map(|(provider, _)| provider)
 }

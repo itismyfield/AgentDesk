@@ -10,7 +10,8 @@ use super::super::{
     turn_finished_signal,
 };
 use super::MailboxPurgeOutcome;
-use crate::services::provider::{CancelToken, ProviderKind};
+use crate::domain::provider::ProviderKind;
+use crate::services::provider::CancelToken;
 
 const TOKEN_HASH: &str = "c3t0g-closed-gate";
 const QUEUED: u64 = 11;

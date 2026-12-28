@@ -157,7 +157,7 @@ fn record_for_test(
     operation: &str,
 ) -> Result<bool, String> {
     let bound = witness::bound(
-        &crate::services::provider::ProviderKind::Claude,
+        &crate::domain::provider::ProviderKind::Claude,
         channel,
         session,
     )?

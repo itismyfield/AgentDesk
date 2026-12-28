@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use tempfile::tempdir;
 
 fn context() -> RestartReportContext {
