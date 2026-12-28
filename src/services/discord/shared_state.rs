@@ -356,8 +356,6 @@ pub(in crate::services::discord) mod restart_lifecycle_tests {
 
     use std::sync::atomic::Ordering;
 
-    const AGENTDESK_ROOT_DIR_ENV: &str = "AGENTDESK_ROOT_DIR";
-
     #[tokio::test]
     async fn shutdown_reader_observes_live_writer_and_clone() {
         let shared = super::super::make_shared_data_for_tests();
@@ -408,24 +406,10 @@ pub(in crate::services::discord) mod restart_lifecycle_tests {
         }
     }
 
-    struct EnvGuard;
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            unsafe {
-                std::env::remove_var(AGENTDESK_ROOT_DIR_ENV);
-            }
-        }
-    }
-
     #[test]
     fn check_deferred_restart_fresh_token_decrements_once_without_exit() {
-        let _lock = crate::services::turn_orchestrator::test_support::lock_test_env();
         let tmp = tempfile::tempdir().unwrap();
-        unsafe {
-            std::env::set_var(AGENTDESK_ROOT_DIR_ENV, tmp.path().to_str().unwrap());
-        }
-        let _env_guard = EnvGuard;
+        let _root = crate::config::set_agentdesk_root_for_test(tmp.path());
 
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
