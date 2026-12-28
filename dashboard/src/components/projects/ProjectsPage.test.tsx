@@ -538,6 +538,9 @@ it.each([["wide", false], ["phone", true]])("focuses the close button and closes
     expect(document.querySelector('[data-testid="project-item"]')).toBeNull();
     expect(document.activeElement).toBe(opener);
   }
+  for (const id of ["a", "b"]) await click(container.querySelector<HTMLElement>(`[data-task-id="${id}"]`)!);
+  expect(document.querySelectorAll('[aria-label="상세 닫기"]')).toHaveLength(1);
+  expect(document.activeElement).toBe(button("상세 닫기"));
   vi.restoreAllMocks();
 });
 

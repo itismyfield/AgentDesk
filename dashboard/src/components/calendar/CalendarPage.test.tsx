@@ -165,11 +165,13 @@ it("closes only the open list or confirmation on Escape and keeps what was typed
     document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
   });
   const list = document.querySelector<HTMLElement>('[role="combobox"]')!;
-  list.focus();
-  await act(async () => list.click());
-  expect(document.querySelector('[role="listbox"]')).not.toBeNull();
-  await escape();
-  expect(document.querySelector('[role="listbox"]')).toBeNull();
+  for (const focused of [list, notes]) {
+    await act(async () => list.click());
+    focused.focus();
+    expect(document.querySelector('[role="listbox"]')).not.toBeNull();
+    await escape();
+    expect(document.querySelector('[role="listbox"]')).toBeNull();
+  }
   await press("삭제");
   expect(document.querySelector("dialog[open]")).not.toBeNull();
   await escape();

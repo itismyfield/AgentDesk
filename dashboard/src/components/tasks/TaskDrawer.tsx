@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent, type RefObject } from "react";
 import { createMyTask, deleteMyTask, updateMyTask, type MyTask, type MyTaskList } from "../../api/personal";
 import { Button } from "../../kit/free/button-clean";
 import { AlertDialog } from "../../kit/free/dialog-clean";
@@ -24,7 +24,7 @@ type Form = ReturnType<typeof initialForm>;
 
 const dueOf = (form: Form) => form.date ? seoulInstant(form.date, form.time || "09:00") : null;
 
-function TaskForm({ task, lists, tr, onDone }: { task?: MyTask; lists: readonly MyTaskList[]; tr: Tr; onDone: () => void }) {
+function TaskForm({ ref, task, lists, tr, onDone }: { ref: RefObject<HTMLFormElement | null>; task?: MyTask; lists: readonly MyTaskList[]; tr: Tr; onDone: () => void }) {
   const [initial] = useState(() => initialForm(task, lists));
   const [form, setForm] = useState(initial);
   const [revision, setRevision] = useState(task?.revision ?? 0);
@@ -62,7 +62,7 @@ function TaskForm({ task, lists, tr, onDone }: { task?: MyTask; lists: readonly 
   };
 
   return (
-    <form data-testid="my-task-form" onSubmit={submit} className="grid min-w-0 gap-4">
+    <form ref={ref} data-testid="my-task-form" onSubmit={submit} className="grid min-w-0 gap-4">
       {task ? <SyncNote task={task} tr={tr} /> : null}
       <TextField label={tr("할 일", "Task")} value={form.title} disabled={locked} onChange={(event) => set({ title: event.target.value })} autoFocus={!task} />
       <Select label={tr("목록", "List")} value={form.listId} disabled={locked} onChange={(listId) => set({ listId })} options={lists.map((list) => ({ value: list.id, label: list.name }))} />
@@ -96,15 +96,17 @@ function TaskForm({ task, lists, tr, onDone }: { task?: MyTask; lists: readonly 
 }
 
 export function TaskDrawer({ task, adding, lists, tr, onClose }: { task?: MyTask; adding: boolean; lists: readonly MyTaskList[]; tr: Tr; onClose: () => void }) {
+  const form = useRef<HTMLFormElement>(null);
   const close = () => {
-    const inner = document.querySelector("dialog[open]");
-    if (inner) inner.dispatchEvent(new Event("cancel", { cancelable: true }));
-    else if (!document.querySelector('[role="combobox"][aria-expanded="true"]')) onClose();
+    const inner = form.current?.querySelector<HTMLElement>('[role="combobox"][aria-expanded="true"], dialog[open]');
+    if (!inner) onClose();
+    else if (inner.matches("dialog")) inner.dispatchEvent(new Event("cancel", { cancelable: true }));
+    else inner.click();
   };
   const title = task ? tr("할 일 수정", "Edit task") : tr("할 일 추가", "Add a task");
   return (
     <Drawer open={Boolean(task) || adding} onClose={close} title={title} ariaLabel={title} width="min(480px, 100vw)">
-      <TaskForm key={task?.id ?? "new"} task={task} lists={lists} tr={tr} onDone={onClose} />
+      <TaskForm ref={form} key={task?.id ?? "new"} task={task} lists={lists} tr={tr} onDone={onClose} />
     </Drawer>
   );
 }
