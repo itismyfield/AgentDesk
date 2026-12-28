@@ -218,7 +218,7 @@ fn overlap(path: &str, orders: &[&str]) {
             .build()
             .unwrap();
         runtime.block_on(async {
-            let _root = crate::config::TestRuntimeRootGuard::new();
+            let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
             let idle = order == "clear-first";
             let close = |(method, _): &(String, String)| method == hosted::SINGLE_PANE_TERMINATION;
             let closed_before = rig.writes().iter().filter(|w| close(w)).count();

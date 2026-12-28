@@ -9,7 +9,7 @@ use crate::services::tui_prompt_dedupe::binding_events::{self as p5, BindingTarg
 
 #[tokio::test(start_paused = true)]
 async fn hosted_claude_clear_records_confirmed_clear_end_and_keeps_reader_count_bounded() {
-    use crate::config::{TestEnvVarGuard, set_agentdesk_root_for_test};
+    use crate::config::TestEnvVarGuard;
     use crate::db::dispatched_sessions::hosted_execution::{
         ExpectedExecution, HostedExecution, HostedLocation, HostedOwner, HostedState, ProcessStamp,
         SourceRef,
@@ -32,7 +32,7 @@ async fn hosted_claude_clear_records_confirmed_clear_end_and_keeps_reader_count_
     let channel = 1_479_671_305_342_000_000 + u64::from(uuid::Uuid::new_v4().as_fields().0);
     let (harness, _, initial) = switched_over_on(channel, &row("m0", "initial"));
     let root = harness._runtime.path();
-    let _runtime = set_agentdesk_root_for_test(root);
+    let _runtime = TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root);
     let _config = TestEnvVarGuard::set_path_after_shared_test_env_lock(
         "AGENTDESK_CONFIG",
         &root.join("fixture-config.yaml"),

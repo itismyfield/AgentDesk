@@ -1134,7 +1134,7 @@ mod tests {
         const A: &str = "footer-restart-bound";
         const B: &str = "footer-restart-configured";
         const EXPIRED: &str = "footer-restart-expired";
-        let root = TestRuntimeRootGuard::new();
+        let root = TestRuntimeRootGuard::with_env_lock();
         let _config = TestEnvVarGuard::remove_after_shared_test_env_lock("AGENTDESK_CONFIG");
         let home = root.path().canonicalize().unwrap();
         let _home = TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &home);

@@ -343,7 +343,7 @@ fn a_withheld_hosted_pane_switch_is_resent_through_the_relay_until_admitted() {
         return;
     }
     let root = tempfile::tempdir().unwrap();
-    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
     let _state = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let _rotations = lock_claude_session_rotations_for_tests();
     current_thread().block_on(async {

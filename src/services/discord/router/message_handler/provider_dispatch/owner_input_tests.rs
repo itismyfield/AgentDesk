@@ -238,7 +238,7 @@ async fn retained_host_refusal_clears_only_its_queued_generation() {
         }
     }
 
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     for (offset, newer) in [false, true].into_iter().enumerate() {
         let channel = ChannelId::new(100_000_009_785_101 + offset as u64 * 10);
         let original_id = channel.get() + 1;

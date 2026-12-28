@@ -22,7 +22,7 @@ fn queued(context: Option<String>, text: &str) -> Intervention {
 #[tokio::test(flavor = "current_thread")]
 async fn a_borrowed_reminder_survives_six_requeues_and_a_disk_restart_pg() {
     let root = tempfile::tempdir().unwrap();
-    let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
+    let _env = crate::config::set_agentdesk_root_for_test(root.path());
     let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "prelude_seven",
         "prelude borrowing and durable handback",

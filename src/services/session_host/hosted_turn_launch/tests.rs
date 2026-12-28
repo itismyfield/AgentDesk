@@ -134,7 +134,7 @@ impl Rig {
         parent: Option<u64>,
     ) -> Self {
         let configured = parent.unwrap_or(channel).to_string();
-        let root = TestRuntimeRootGuard::new();
+        let root = TestRuntimeRootGuard::with_env_lock();
         events::set_test_root(Some(root.path()));
         readiness::initialize();
         let home = root.path().join("home");

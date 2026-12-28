@@ -207,46 +207,9 @@ mod tests {
         .expect("write persisted v1 queue state");
     }
 
-    struct ScopedRuntimeRoot {
-        _lock: std::sync::MutexGuard<'static, ()>,
-        _temp: tempfile::TempDir,
-        prev: Option<std::ffi::OsString>,
-    }
-
-    impl Drop for ScopedRuntimeRoot {
-        fn drop(&mut self) {
-            unsafe {
-                match self.prev.take() {
-                    Some(value) => std::env::set_var("AGENTDESK_ROOT_DIR", value),
-                    None => std::env::remove_var("AGENTDESK_ROOT_DIR"),
-                }
-            }
-        }
-    }
-
-    #[must_use]
-    fn scoped_runtime_root() -> ScopedRuntimeRoot {
-        let lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let prev = std::env::var_os("AGENTDESK_ROOT_DIR");
-        let temp = tempfile::tempdir().expect("create temp runtime dir for queue marker test");
-        unsafe {
-            std::env::set_var(
-                "AGENTDESK_ROOT_DIR",
-                temp.path().to_str().expect("temp path must be valid utf-8"),
-            );
-        }
-        ScopedRuntimeRoot {
-            _lock: lock,
-            _temp: temp,
-            prev,
-        }
-    }
-
     #[tokio::test]
     async fn dispatch_drain_mailbox_marker_discards_persisted_queued_state() {
-        let _root = scoped_runtime_root();
+        let _root = crate::config::TestRuntimeRootGuard::new();
         let shared = crate::services::discord::make_shared_data_for_tests();
         let http = Arc::new(serenity::Http::new("Bot test-token"));
         let channel_id = ChannelId::new(100_000_000_000_171);
@@ -292,7 +255,7 @@ mod tests {
 
     #[tokio::test]
     async fn regression_4049_stale_dispatch_drain_generation_preserves_newer_queued_state() {
-        let _root = scoped_runtime_root();
+        let _root = crate::config::TestRuntimeRootGuard::new();
         let shared = crate::services::discord::make_shared_data_for_tests();
         let http = Arc::new(serenity::Http::new("Bot test-token"));
         let channel_id = ChannelId::new(100_000_000_000_181);
@@ -350,7 +313,7 @@ mod tests {
             SourceMessageQueuedGeneration::new(requeued, 61),
         ];
 
-        let _root = scoped_runtime_root();
+        let _root = crate::config::TestRuntimeRootGuard::new();
         let mut shared = crate::services::discord::make_shared_data_for_tests();
         Arc::get_mut(&mut shared)
             .unwrap()
@@ -404,7 +367,7 @@ mod tests {
 
     #[tokio::test]
     async fn regression_4049_dispatch_drain_promotes_anchor_before_merged_marker_cleanup() {
-        let _root = scoped_runtime_root();
+        let _root = crate::config::TestRuntimeRootGuard::new();
         let mut shared = crate::services::discord::make_shared_data_for_tests();
         Arc::get_mut(&mut shared)
             .unwrap()
@@ -511,7 +474,7 @@ mod tests {
 
     #[tokio::test]
     async fn persisted_v1_kickoff_promotion_clears_orphan_queue_marker() {
-        let _root = scoped_runtime_root();
+        let _root = crate::config::TestRuntimeRootGuard::new();
         let mut shared = crate::services::discord::make_shared_data_for_tests();
         const QUEUED_GENERATION: u64 = 63;
         const RESTARTED_GENERATION: u64 = 64;
@@ -570,7 +533,7 @@ mod tests {
 
     #[tokio::test]
     async fn regression_4049_merged_non_anchor_cancel_cleans_persisted_state() {
-        let _root = scoped_runtime_root();
+        let _root = crate::config::TestRuntimeRootGuard::new();
         let shared = crate::services::discord::make_shared_data_for_tests();
         let http = Arc::new(serenity::Http::new("Bot test-token"));
         let channel_id = ChannelId::new(100_000_000_000_201);
@@ -617,7 +580,7 @@ mod tests {
 
     #[tokio::test]
     async fn regression_4049_cross_generation_merged_source_exit_clears_each_owner() {
-        let _root = scoped_runtime_root();
+        let _root = crate::config::TestRuntimeRootGuard::new();
         let shared = crate::services::discord::make_shared_data_for_tests();
         let http = Arc::new(serenity::Http::new("Bot test-token"));
         let channel_id = ChannelId::new(100_000_000_000_211);

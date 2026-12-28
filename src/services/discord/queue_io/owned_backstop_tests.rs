@@ -66,7 +66,7 @@ async fn adopt_then_wake(
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn no_backstop_schedules_or_fires_a_kick_at_an_owned_queue() {
-    let _root = crate::services::discord::health::test_support::isolated_runtime_root();
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let (owned, plain) = (ChannelId::new(7_676_201), ChannelId::new(7_676_202));
     let provider = ProviderKind::Claude;
@@ -89,7 +89,7 @@ async fn no_backstop_schedules_or_fires_a_kick_at_an_owned_queue() {
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn a_schedule_coalesced_while_the_owner_check_answers_wakes_the_owner_once() {
-    let _root = crate::services::discord::health::test_support::isolated_runtime_root();
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let channel = ChannelId::new(7_676_205);
     let completion = cancel_backstop_test_support::KickoffCompletion::install(channel);
@@ -127,7 +127,7 @@ async fn a_schedule_coalesced_while_the_owner_check_answers_wakes_the_owner_once
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn a_coalesced_request_is_acknowledged_only_after_its_own_evaluation() {
     let channel = ChannelId::new(7_676_206);
-    let _root = crate::services::discord::health::test_support::isolated_runtime_root();
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let provider = ProviderKind::Claude;
     let completion = cancel_backstop_test_support::KickoffCompletion::install(channel);
@@ -186,7 +186,7 @@ async fn a_coalesced_request_is_acknowledged_only_after_its_own_evaluation() {
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn owner_wake_rechecks_request_arriving_during_slot_shutdown() {
-    let _root = crate::services::discord::health::test_support::isolated_runtime_root();
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let provider = ProviderKind::Claude;
     let channel = ChannelId::new(7_676_208);
@@ -229,7 +229,7 @@ async fn owner_wake_rechecks_request_arriving_during_slot_shutdown() {
 #[tokio::test]
 async fn held_input_wakes_when_its_hosted_execution_changes_pg() {
     use crate::services::discord::pg_wakeup;
-    let _root = crate::services::discord::health::test_support::isolated_runtime_root();
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let shared =
@@ -278,7 +278,7 @@ async fn held_input_wakes_when_its_hosted_execution_changes_pg() {
 #[tokio::test]
 async fn held_input_wakes_when_a_worker_becomes_runnable_again_pg() {
     use crate::services::discord::pg_wakeup;
-    let _root = crate::services::discord::health::test_support::isolated_runtime_root();
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let shared =

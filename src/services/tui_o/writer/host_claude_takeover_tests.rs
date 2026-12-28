@@ -361,7 +361,7 @@ fn verify_fixture_launch(f: &Reserved, source: &SourceId, nonce: &str) {
 async fn protected_thread_restart_needs_no_receipts_for_closed_legacy_sources_pg() {
     const CH: u64 = 8_118_138;
     const PARENT: u64 = 8_118_139;
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     exercise_protected_thread_restart(&pool, CH, PARENT, p5::BindingCause::Startup).await;
@@ -463,7 +463,7 @@ async fn protected_child_adopts_the_verified_session_after_clear_with_a_missing_
     const CH: u64 = 8_118_270;
     const PARENT: u64 = 8_118_271;
     const CURRENT: &str = "c1a0de00-0000-4000-8000-000000007627";
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     seed_resume_row(&pool, CH, &Binds::new(CH).tmux).await;
@@ -550,7 +550,7 @@ async fn protected_child_adopts_the_verified_session_after_clear_with_a_missing_
 async fn protected_pending_replaced_by_a_verified_launch_releases_only_an_absent_source_pg() {
     const CHANNEL: u64 = 8_118_260;
     const PARENT: u64 = 8_118_261;
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     exercise_replaced_pending(&pool, CHANNEL, PARENT, false).await;
@@ -786,7 +786,7 @@ async fn a_new_claude_thread_accepts_its_first_input_before_any_binding_and_post
     }
     const CH: u64 = 8_657_009;
     const PARENT: u64 = 8_657_010;
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     seed_resume_row(&pool, PARENT, &Binds::new(PARENT).tmux).await;
@@ -870,7 +870,7 @@ async fn a_new_claude_thread_accepts_its_first_input_before_any_binding_and_post
 async fn a_hosted_claude_root_restarted_after_ended_legacy_sessions_posts_only_new_output() {
     const CH: u64 = 8_657_002;
     const DEAD: &str = "dead0000-0000-4000-8000-000000008657";
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let (f, _hosts, old) = prelaunched(
         CH,
         |root, binds| {
@@ -927,7 +927,7 @@ async fn restarted_after_a_legacy_clear(ch: u64, legacy: Vec<u8>) {
         read_generation_file_mtime_ns, stamp_spawn_markers,
     };
     use crate::services::tui_o::cutover::intake_route;
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let tmux = Binds::new(ch).tmux;
     let (f, _hosts, old) = prelaunched(
         ch,
@@ -1176,7 +1176,7 @@ async fn unpublished_claude_turn_does_not_receive_its_successors_body_after_rest
     const CH: u64 = 7_651_625_300;
     const X: &str = "X OWN BODY";
     const Y: &str = "SUCCESSOR BODY";
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     for (channel, ended) in [(CH, false), (CH + 1, true)] {
         let (mut f, _hosts, _) = prelaunched(channel, |_, _| None, |_, _| ()).await;
         assert_prelaunch_init(&f, 0, &[]);

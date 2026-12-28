@@ -278,7 +278,7 @@ impl SettingsFixture {
         let lock = crate::services::provider_hosting::TEST_CONFIG_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let root = crate::config::TestRuntimeRootGuard::new();
+        let root = crate::config::TestRuntimeRootGuard::with_env_lock();
         let temp = fast.then(|| {
             crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
                 "TMPDIR",

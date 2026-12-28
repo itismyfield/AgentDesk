@@ -69,7 +69,7 @@ fn poll_watcher_handles_in_place_rename_rejection_and_same_content() {
     }
 
     assert!(current().is_none(), "the child must start without LIVE");
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let root = crate::config::runtime_root().unwrap();
     let path = root.join("config.yaml");
     let _path = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
