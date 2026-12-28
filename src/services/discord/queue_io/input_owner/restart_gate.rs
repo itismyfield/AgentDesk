@@ -146,7 +146,7 @@ impl Drop for Gate {
             );
         }
         CHANGED.notify_waiters();
-        (self.shared.router_ports.owner_wake)(&self.shared, self.channel);
+        self.shared.owner_wake(self.channel);
     }
 }
 

@@ -1,4 +1,3 @@
-pub use super::ports::ROUTER_PORTS;
 use crate::services::discord::SharedData;
 use crate::services::discord::catch_up::RUNTIME_PORTS;
 use crate::services::discord::shared_data::make_shared_data_for_tests_with_ports;
@@ -24,7 +23,7 @@ pub fn make_shared_data_for_tests_with_barrier(
     pg_pool: Option<sqlx::PgPool>,
     shutdown_remaining: Arc<AtomicUsize>,
 ) -> Arc<SharedData> {
-    make_shared_data_for_tests_with_ports(pg_pool, shutdown_remaining, ROUTER_PORTS, RUNTIME_PORTS)
+    make_shared_data_for_tests_with_ports(pg_pool, shutdown_remaining, RUNTIME_PORTS)
 }
 
 #[cfg(unix)]

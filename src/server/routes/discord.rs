@@ -294,7 +294,7 @@ fn live_command_token() -> Option<String> {
 }
 
 fn live_role_mapped(channel_id: ChannelId, channel_name: Option<&str>) -> bool {
-    crate::services::discord::direct_channel_role_binding(channel_id, channel_name).is_some()
+    crate::services::discord::settings::direct_role_binding(channel_id, channel_name).is_some()
 }
 
 async fn read_channel_messages(

@@ -9,18 +9,15 @@ use super::super::session_runtime::{
 use super::super::settings::direct_role_binding;
 use super::super::*;
 use super::response_format::{
-    build_headless_trigger_context, build_memory_injection_plan, build_system_discord_context,
-    dispatch_profile_label,
+    build_headless_trigger_context, build_memory_injection_plan, dispatch_profile_label,
 };
 use super::response_format::{build_race_requeued_intervention, wrap_user_prompt_with_author};
-pub use super::turn_start::reserve_headless_turn;
-pub use super::turn_start::{
-    HeadlessTurnReservation, HeadlessTurnStartError, HeadlessTurnStartOutcome,
-};
+pub use super::turn_start::{HeadlessTurnStartError, HeadlessTurnStartOutcome};
 use super::turn_start::{
     emit_planned_session_strategy, log_session_strategy_diagnostic,
     try_intake_runtime_transition_after_redirect,
 };
+use super::{HeadlessTurnReservation, reserve_headless_turn};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::cluster::intake_turn::IntakeExecution;
 use crate::services::discord::session_runtime::load_session_runtime_state;
@@ -45,7 +42,7 @@ pub mod recorded_admission;
 pub use intake_turn::worker_entry::worker_replay_admission;
 use intake_turn::{PromptContext, Running, Selection, TurnStart, Unprepared};
 mod pre_admission_control;
-mod provider_dispatch;
+pub(in crate::services::discord) mod provider_dispatch;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use self::provider_dispatch::{
     install_root_recovery_launch, owner_drive_for_test, start_idle_for_test, wake_drive_for_test,
@@ -83,12 +80,9 @@ pub mod turn_lifecycle;
 pub mod unverified_thread_resume;
 pub mod writer_turn;
 
-pub use self::provider_dispatch::OwnerTurn;
-#[cfg(unix)]
-pub use self::provider_dispatch::owner_admit_start;
+use self::provider_dispatch::OwnerTurn;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use self::provider_dispatch::{RootRecoveryDriveEvent, install_root_recovery_drive_probe};
-pub use self::provider_dispatch::{owner_recover, owner_wake};
 use self::provider_isolation::*;
 
 use self::turn_lifecycle::cleanup_terminal_delivery_marker_after_turn_start;
@@ -118,17 +112,15 @@ async fn try_start_intake_turn(
     started
 }
 
-pub use self::attachments::{AttachmentDescriptor, describe_attachments};
+pub use self::attachments::describe_attachments;
 pub(super) use self::attachments::{
     LocalAttachmentPreparationPermit, prepare_admitted_local_attachment,
-    prepare_portable_attachments,
 };
 #[cfg(unix)]
 pub use self::headless_turn::owner_start_session_key;
 pub use self::headless_turn::{start_headless_turn, start_reserved_headless_turn_with_owner};
-pub use self::intake_turn::IntakeDeps;
+use self::intake_turn::IntakeDeps;
 pub use self::intake_turn::{IntakeRequest, worker_entry::execute_intake_turn_core};
-pub use self::tui_followup::hosted_tui_promote_readiness_blocked;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod test_support {
     pub use super::agy_recorded::{

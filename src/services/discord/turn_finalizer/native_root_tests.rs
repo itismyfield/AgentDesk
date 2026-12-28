@@ -12,7 +12,6 @@ use crate::services::discord::runtime_store::durable_publish::flush_probe::{
 use crate::services::discord::turn_completion_events::subscribe_turn_completion_events;
 use crate::services::discord::turn_finalizer::TurnKey;
 use crate::services::discord::turn_finalizer::active_supply::port;
-use crate::services::discord::turn_finalizer::native_effects::NativeEffectPorts;
 use crate::services::discord::turn_finalizer::test_support::native_turn::{self, *};
 use crate::services::session_host::HostKind;
 use crate::services::session_host::registry::session_core_rig_tests::FakeCore;
@@ -42,7 +41,7 @@ use tokio::sync::oneshot;
 mod clear;
 
 fn with_root_routes(mut shared: Arc<SharedData>) -> Arc<SharedData> {
-    Arc::get_mut(&mut shared).unwrap().router_ports = discord::router::ROUTER_PORTS;
+    Arc::get_mut(&mut shared).unwrap().owner_wake = SharedData::wake_owner_drive;
     shared
 }
 
@@ -53,8 +52,7 @@ fn with_root_ports(shared: Arc<SharedData>) -> Arc<SharedData> {
         .restart
         .native_channel_owners;
     let owners = slot.take().unwrap();
-    let ports = discord::commands::control::native::clear_ports();
-    assert!(slot.set(owners.with_clear_ports(ports)).is_ok());
+    assert!(slot.set(owners.enable_clear()).is_ok());
     shared
 }
 
@@ -221,7 +219,7 @@ async fn restart_keyed_keeps_hourglass_and_notifies_once_without_resend_pg() {
     use crate::services::discord::{
         host_teardown_gate::test_support::ResumeOwnerWakeProbe,
         queue_io::input_owner::early_pending,
-        router::message_handler::owner_recover,
+        router::message_handler::test_support::owner_input::recover as owner_recover,
         turn_view_reconciler::{TurnViewTarget, recovered_reaction_cleanup},
     };
     use crate::services::turn_orchestrator::native_settlement::{
@@ -473,7 +471,7 @@ async fn upgrade_reuses_unacked_native_notice_pg() {
     use crate::services::discord::{
         host_teardown_gate::test_support::ResumeOwnerWakeProbe,
         queue_dispatch::persistence_context, queue_io::retained_notice::enqueue,
-        router::message_handler::owner_recover,
+        router::message_handler::test_support::owner_input::recover as owner_recover,
     };
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().canonicalize().unwrap();
@@ -540,7 +538,7 @@ async fn told_started_turn_recovers_transient_delete_pg() {
     use crate::domain::ids::MessageId;
     use crate::services::discord::{
         host_teardown_gate::test_support::ResumeOwnerWakeProbe,
-        router::message_handler::owner_recover,
+        router::message_handler::test_support::owner_input::recover as owner_recover,
         turn_view_reconciler::{
             TurnViewDelivery, TurnViewReconciler, note_intake_turn_started_current,
         },
@@ -678,7 +676,7 @@ async fn native_8148_fix1_boot_dynamic_channel_transcript_pg() {
         drop(shared);
         let shared = open(2);
         let owner = r3_channel(&shared, run.channel_id).await;
-        let driving = NativeEffectPorts::new(&shared);
+        let driving = shared.native_effects();
         assert!(
             tracing::instrument::WithSubscriber::with_subscriber(
                 driving.drive(&owner, &attempt),
@@ -967,9 +965,7 @@ async fn receipt_kickoff(dir: &Path, rig: &SessionFixture, refused: bool) {
     assert!(
         own.restart
             .native_channel_owners
-            .set(ChannelOwners::new(active).unwrap().with_clear_ports(
-                crate::services::discord::commands::control::native::clear_ports(),
-            ))
+            .set(ChannelOwners::new(active).unwrap().enable_clear())
             .is_ok()
     );
     shared.settings.write().await.provider = ProviderKind::Claude;
@@ -1256,7 +1252,6 @@ async fn complete_independent_cancel(
     root: &Path,
     channel: u64,
 ) -> TurnKey {
-    use crate::services::discord::turn_finalizer::native_effects::NativeEffectPorts;
     use crate::services::turn_orchestrator::native_settlement::{
         Command, Control, EffectCapture, EffectReason, NativeControlKind, NativeControlResult,
     };
@@ -1317,12 +1312,7 @@ async fn complete_independent_cancel(
         .await
         .unwrap();
     drop(state);
-    assert!(
-        NativeEffectPorts::new(shared)
-            .drive(&owner, &id)
-            .await
-            .unwrap()
-    );
+    assert!(shared.native_effects().drive(&owner, &id).await.unwrap());
     retired(&owner, &id, ResultKind::Cancelled).await;
     let terminal = receipts(shared.pg_pool.as_ref().unwrap(), key).await;
     assert_eq!(terminal.len(), 1);
@@ -1509,7 +1499,8 @@ async fn stopping_before_a_receipt_releases_the_thread_for_parent_node_selection
 async fn restart_mid_send_replays_only_an_absent_unstarted_input_before_its_followers_pg() {
     use crate::services::discord::{
         host_teardown_gate::test_support::ResumeOwnerWakeProbe,
-        router::message_handler::owner_recover, turn_finalizer::native_prepare::fixtures,
+        router::message_handler::test_support::owner_input::recover as owner_recover,
+        turn_finalizer::native_prepare::fixtures,
     };
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().canonicalize().unwrap();

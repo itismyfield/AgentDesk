@@ -20,7 +20,9 @@ pub async fn prepare_catch_up_uploads(
     provider: &crate::domain::provider::ProviderKind,
     message: &serenity::Message,
 ) -> Result<crate::services::cluster::attachment_transfer::uploads::PendingUploads, String> {
-    use super::super::message_handler::{describe_attachments, prepare_portable_attachments};
+    use super::super::message_handler::attachments::{
+        describe_attachments, prepare_portable_attachments,
+    };
     use crate::services::cluster::attachment_transfer::AttachmentMessageIdentity;
 
     let pool = shared
@@ -57,11 +59,11 @@ async fn record_upload_history(
 }
 
 pub async fn prepare_admitted_live_attachments(
-    deps: &super::super::message_handler::IntakeDeps<'_>,
+    deps: &crate::services::discord::queue_io::transport::IntakeDeps<'_>,
     local_permit: &LocalAdmissionPermit,
     channel_id: ChannelId,
     effective_channel_id: ChannelId,
-    attachments: &[super::super::message_handler::AttachmentDescriptor],
+    attachments: &[super::super::message_handler::attachments::AttachmentDescriptor],
 ) -> Result<
     crate::services::cluster::attachment_transfer::uploads::PendingUploads,
     super::super::super::Error,
@@ -94,7 +96,7 @@ pub async fn prepare_admitted_live_attachments(
 }
 
 pub async fn restore_thread_session(
-    deps: &super::super::message_handler::IntakeDeps<'_>,
+    deps: &crate::services::discord::queue_io::transport::IntakeDeps<'_>,
     ctx: &crate::services::discord::shared_state::TurnIo,
     channel_id: ChannelId,
     effective_channel_id: ChannelId,

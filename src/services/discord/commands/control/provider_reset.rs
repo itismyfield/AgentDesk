@@ -4,11 +4,9 @@ use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::shared_state::TurnIo;
 use crate::services::discord::{
-    DiscordBotSettings, SharedData, adk_session,
-    admin_host_guard::{ManagedReset, host_decision_of},
-    session_runtime,
-    session_transition::SessionTransitionLease,
-    settings::save_bot_settings,
+    DiscordBotSettings, SharedData, adk_session, admin_host_guard::host_decision_of,
+    session_runtime, session_transition::SessionTransitionLease, settings::save_bot_settings,
+    shared_state::ManagedReset,
 };
 use crate::services::session_host::surface_policy::uses_relay;
 use crate::services::turn_orchestrator::ResetStart;

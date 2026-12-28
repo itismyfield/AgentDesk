@@ -189,7 +189,7 @@ async fn placement_case(late: bool) {
                 intake_route::for_input_placement("claude", f.channel).await,
                 intake_route::IntakeRoute::Gateway
             );
-            crate::services::discord::router::message_handler::owner_wake(&f.shared, channel);
+            f.shared.wake_owner_drive(channel);
             assert!(
                 tokio::time::timeout(CAP, settled.recv())
                     .await

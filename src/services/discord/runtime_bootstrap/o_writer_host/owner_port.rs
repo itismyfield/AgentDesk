@@ -41,7 +41,7 @@ async fn identity(provider: &str, http: &serenity::Http) -> Result<u64, String> 
 }
 
 pub(in crate::services::discord::runtime_bootstrap) async fn prepare(shared: &SharedData) -> bool {
-    let Some(http) = shared.serenity_http_or_token_fallback() else {
+    let Some(http) = shared.http.bot() else {
         return false;
     };
     identity(shared.provider.as_str(), &http).await.is_ok()

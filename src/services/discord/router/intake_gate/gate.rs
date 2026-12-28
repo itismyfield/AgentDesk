@@ -245,7 +245,7 @@ impl LiveBotRoles {
     pub(super) async fn resolve(shared: &SharedData) -> Self {
         use crate::domain::bot_role::UtilityBotRole;
 
-        let Some(registry) = health::registry_for(shared) else {
+        let Some(registry) = shared.health_registry() else {
             return Self::default();
         };
         Self {

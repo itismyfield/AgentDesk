@@ -322,7 +322,7 @@ async fn a_stale_restart_row_cannot_leave_its_nonce_admitted_pg() {
     let mut shared = shared_for(&rig);
     let data = Arc::get_mut(&mut shared).unwrap();
     data.restart.current_generation = 1;
-    data.router_ports.attach_restarted_hosted_source = |pool, row, channel, reader| {
+    data.attach_restarted_hosted_source = Some(|pool, row, channel, reader| {
         Box::pin(async move {
             let attached = attach_restarted_hosted_source(pool, row, channel, reader).await;
             assert!(matches!(
@@ -336,7 +336,7 @@ async fn a_stale_restart_row_cannot_leave_its_nonce_admitted_pg() {
                 .unwrap();
             attached
         })
-    };
+    });
     tokio::task::block_in_place(|| {
         reconnect_restarted_sessions_with_shared(&shared, &rig.provider)
     });

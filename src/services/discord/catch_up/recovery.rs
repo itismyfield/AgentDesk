@@ -147,10 +147,14 @@ impl Scan {
                 content: msg.content.trim().to_owned(),
                 reason: format!("age_secs={age_secs} > max_age_secs={max_age_secs}"),
             };
-            let Some(recorded) = api
+            #[cfg(any(test, feature = "test-support"))]
+            let recorded = api
                 .record_too_old_dead_letter(shared.pg_pool.as_ref(), record)
-                .await
-            else {
+                .await;
+            #[cfg(not(any(test, feature = "test-support")))]
+            let recorded =
+                crate::db::relay_dead_letter::record_too_old(shared.pg_pool.as_ref(), record).await;
+            let Some(recorded) = recorded else {
                 preserve(&mut self.frontier);
                 return false;
             };
@@ -252,7 +256,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
             bots.notify,
         );
         if let Some(reason) = rejection {
-            use router::TurnMessageRejection::*;
+            use router::intake_gate::TurnMessageRejection::*;
             let outcome = match reason {
                 SystemKind => CatchUpClassification::SystemKind,
                 SelfAuthored => CatchUpClassification::SelfAuthored,
@@ -264,7 +268,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
             pass.stats.record(outcome);
             continue;
         }
-        if router::should_skip_for_missing_required_mention(
+        if router::intake_gate::should_skip_for_missing_required_mention(
             &*shared.settings.read().await,
             ChannelId::new(parent),
             &msg.content,
@@ -278,7 +282,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
             pass.stats.record(CatchUpClassification::NotAllowed);
             continue;
         }
-        let forwarded = router::forwarded_message(msg);
+        let forwarded = router::intake_gate::forwarded_message(msg);
         let msg = forwarded.as_deref().unwrap_or(msg);
         let age_reference =
             tenure_gate::credited_reference(shared, reference, *msg.id.created_at());

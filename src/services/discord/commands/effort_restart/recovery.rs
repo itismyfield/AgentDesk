@@ -10,9 +10,11 @@ use crate::services::discord::queue_io::input_owner::ingress::Intake;
 use crate::services::discord::queue_io::resume_intent::{Intent, record, stored};
 use crate::services::turn_orchestrator::effort_intent::{PROMPT, Request};
 
-pub(in crate::services::discord) async fn resume_owed(shared: Arc<SharedData>, channel: ChannelId) {
-    if resolve(&shared, channel).await {
-        (shared.router_ports.owner_wake)(&shared, channel);
+impl SharedData {
+    pub(in crate::services::discord) async fn resume_owed(self: Arc<Self>, channel: ChannelId) {
+        if resolve(&self, channel).await {
+            self.owner_wake(channel);
+        }
     }
 }
 
@@ -176,7 +178,8 @@ async fn admit(
     if matches!(provider, ProviderKind::Claude) {
         crate::services::claude_tui::session::expect_owner_first_submit(&intent.native_session);
     }
-    let start = crate::services::discord::router::message_handler::owner_admit_start;
+    let start =
+        crate::services::discord::router::message_handler::provider_dispatch::owner_admit_start;
     let turn = format!("effort:{}:{}", channel.get(), intent.operation);
     for wait_ms in [200, 800, 0] {
         match start(shared, channel, (&turn, PROMPT), intent.context()).await {
