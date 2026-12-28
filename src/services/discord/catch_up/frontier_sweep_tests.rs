@@ -469,7 +469,7 @@ async fn t9_m_discarded_by_clear_is_not_recovered() {
     let held = fx.pending(channel_id).expect("barrier kept a retry");
     assert_eq!(held.checkpoint, checkpoint.get());
 
-    let discard = super::super::retry_state::clear_channel_discarding_catch_up_backlog;
+    let discard = super::super::scan_progress::clear_channel_discarding_catch_up_backlog;
     discard(&fx.shared, &fx.provider, channel_id).await;
     assert_eq!(fx.pending(channel_id), None, "/clear drops the retry");
 
@@ -501,7 +501,7 @@ async fn t9c_clear_that_fails_to_persist_drops_the_retry_and_advances_the_checkp
     std::fs::remove_file(&queue_file).unwrap();
     std::fs::create_dir(&queue_file).unwrap();
 
-    let discard = super::super::retry_state::clear_channel_discarding_catch_up_backlog;
+    let discard = super::super::scan_progress::clear_channel_discarding_catch_up_backlog;
     let cleared = discard(&fx.shared, &fx.provider, channel_id).await;
 
     assert_eq!(cleared.persistence.failed, ["queue_publish"]);
@@ -1050,7 +1050,7 @@ pub(super) mod exhausted_recovery_tests {
             settings.allowed_user_ids.clear();
         }
         assert!(
-            !crate::services::discord::discord_io::author_authorized(&fx.shared, HUMAN_ID).await,
+            !crate::services::discord::settings::author_authorized(&fx.shared, HUMAN_ID).await,
             "B's sender loses authorization after the nine real persistence failures"
         );
         clock.advance(24 * 60 * 60 - 480);

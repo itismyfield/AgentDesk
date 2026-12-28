@@ -43,28 +43,32 @@ pub(super) async fn persist_model_picker_notice(
         .map_err(|(_, error)| error)
 }
 
-impl Target<'_> {
-    pub(super) async fn set_model(self, value: String) -> SettingResult {
-        let provider = &self.shared.provider;
-        if !super::commands::provider_supports_model_override(provider) {
-            return (
-                Refused,
-                "Model override is unavailable for this channel’s provider.".into(),
-            );
-        }
-        let model = if value.trim() == "default" {
-            None
-        } else {
-            match validated_model(provider.clone(), value).await {
-                Ok(Ok(model)) => Some(model),
-                Ok(Err(reason)) => return (Refused, reason),
-                Err(error) => return (Failed, error.to_string()),
-            }
-        };
-        let save = save_model(self.shared, self.token, self.channel, provider, Some(model));
-        save.await
-            .unwrap_or_else(|(outcome, error)| (outcome, error.to_string()))
+pub(super) async fn set_model(target: Target<'_>, value: String) -> SettingResult {
+    let provider = &target.shared.provider;
+    if !super::commands::provider_supports_model_override(provider) {
+        return (
+            Refused,
+            "Model override is unavailable for this channel’s provider.".into(),
+        );
     }
+    let model = if value.trim() == "default" {
+        None
+    } else {
+        match validated_model(provider.clone(), value).await {
+            Ok(Ok(model)) => Some(model),
+            Ok(Err(reason)) => return (Refused, reason),
+            Err(error) => return (Failed, error.to_string()),
+        }
+    };
+    let save = save_model(
+        target.shared,
+        target.token,
+        target.channel,
+        provider,
+        Some(model),
+    );
+    save.await
+        .unwrap_or_else(|(outcome, error)| (outcome, error.to_string()))
 }
 
 fn validated_model(
@@ -402,6 +406,8 @@ mod truthful_tests {
         )
         .await;
         let response = serde_json::to_value(model_picker_save_result_response(result)).unwrap();
+        let _rest =
+            crate::services::discord::shared_state::test_rest::install(discord.http.clone());
         for _ in 0..3 {
             reset_provider_session_if_pending(
                 &discord.http,

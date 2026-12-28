@@ -45,9 +45,11 @@ function worker<T>(name: string, limit = 12) {
   }
 }
 
+export const localTranscribe = () => worker<Transcript>('transcribe')
+
 function localModels() {
   const turn = worker<boolean>('end')
-  const asr = worker<Transcript>('transcribe')
+  const asr = localTranscribe()
   const vad = worker<[number, string][]>('vad', 256)
   return {
     end: turn.run, transcribe: asr.run,

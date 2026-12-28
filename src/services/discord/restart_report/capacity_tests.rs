@@ -43,6 +43,7 @@ mod tests {
     async fn flush_success_and_rollback_settle_without_discord_posts() {
         let root = TestRuntimeRootGuard::with_isolated_config();
         let (http, posts) = mock_discord().await;
+        let _rest = crate::services::discord::shared_state::test_rest::install(http);
         let shared = make_shared_data_for_tests();
         let reports = root.path().join("runtime/discord_restart_reports");
         for (channel_id, state) in [
@@ -77,7 +78,7 @@ mod tests {
                 settings.allowed_channel_ids = allowed;
                 settings.agent = agent;
             }
-            flush_restart_reports(&http, &sibling, &provider).await;
+            flush_restart_reports(&sibling, &provider).await;
             assert_eq!(
                 attempts(),
                 original,
@@ -86,7 +87,7 @@ mod tests {
             assert_eq!(posts.load(Ordering::SeqCst), 0);
         }
         shared.settings.write().await.allowed_channel_ids = vec![42, 43];
-        flush_restart_reports(&http, &shared, &provider).await;
+        flush_restart_reports(&shared, &provider).await;
         assert!(load_restart_reports(&provider).is_empty());
         assert_eq!(posts.load(Ordering::SeqCst), 0);
     }

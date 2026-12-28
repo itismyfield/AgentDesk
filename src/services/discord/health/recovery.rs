@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use poise::serenity_prelude::ChannelId;
+use crate::domain::ids::ChannelId;
 
 use crate::services::discord::{self as discord, SharedData};
 use crate::services::provider::ProviderKind;
@@ -101,7 +101,7 @@ mod hard_stop_completion_event_tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use poise::serenity_prelude::{ChannelId, MessageId, UserId};
+    use crate::domain::ids::{ChannelId, MessageId, UserId};
     use tracing_subscriber::fmt::MakeWriter;
 
     use super::super::HealthRegistry;
@@ -271,8 +271,8 @@ mod hard_stop_completion_event_tests {
 #[cfg(test)]
 mod owning_runtime_http_tests {
     use super::super::HealthRegistry;
+    use crate::domain::ids::ChannelId;
     use crate::services::provider::ProviderKind;
-    use poise::serenity_prelude::ChannelId;
 }
 
 #[cfg(test)]

@@ -14,7 +14,7 @@ pub(in crate::services::discord) async fn set_channel(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
-    channel: serenity::ChannelId,
+    channel: crate::domain::ids::ChannelId,
     report: &mut ClearReport,
 ) {
     let host = crate::services::discord::admin_host_guard::host_decision_of;

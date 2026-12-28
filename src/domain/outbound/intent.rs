@@ -1,6 +1,7 @@
 use super::ids::{OutboundChannelId, OutboundMessageId};
 use super::key::{OutboundDeliveryId, OutboundOperationKey, OutboundTargetKey};
 use super::policy::DiscordOutboundPolicy;
+use crate::domain::ids::ChannelId;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutboundIntent {
@@ -10,6 +11,7 @@ pub struct OutboundIntent {
     pub operation: OutboundOperationKey,
     pub reference: Option<(OutboundChannelId, OutboundMessageId)>,
     pub nonce: Option<String>,
+    pub footer: Option<String>,
     pub policy: DiscordOutboundPolicy,
 }
 
@@ -28,6 +30,7 @@ impl OutboundIntent {
             operation: OutboundOperationKey::Send,
             reference: None,
             nonce: None,
+            footer: None,
             policy,
         }
     }
@@ -36,4 +39,14 @@ impl OutboundIntent {
         self.operation = operation;
         self
     }
+}
+
+pub fn direct_intent(channel: ChannelId, content: &str, paced: bool) -> OutboundIntent {
+    OutboundIntent::new(
+        "direct",
+        "direct",
+        content,
+        OutboundTargetKey::channel(channel.get()),
+        DiscordOutboundPolicy::direct(paced),
+    )
 }

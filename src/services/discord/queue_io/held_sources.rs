@@ -2,7 +2,7 @@ use super::super::recovery_known_ids::RecoveryKnownIdArm;
 
 pub async fn merge_v2_held_sources(
     shared: &crate::services::discord::SharedData,
-    channel: poise::serenity_prelude::ChannelId,
+    channel: crate::domain::ids::ChannelId,
     arms: &mut std::collections::HashMap<u64, RecoveryKnownIdArm>,
     ids: &mut std::collections::HashSet<u64>,
 ) {

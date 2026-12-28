@@ -14,16 +14,6 @@ pub(crate) fn resolve_attachment_admission(admission: IntakeAdmission) -> Attach
     }
 }
 
-pub(super) fn mark_forwarded_recv(
-    admission: &IntakeAdmission,
-    submission: &super::IntakeSubmission,
-) {
-    if matches!(admission, IntakeAdmission::Forwarded { .. }) {
-        let message = submission.request.user_msg_id.get();
-        crate::logging::intake_stage::mark(message, "recv", None);
-    }
-}
-
 pub(in crate::services::discord) async fn prepare_catch_up_uploads(
     shared: &crate::services::discord::SharedData,
     provider: &crate::services::provider::ProviderKind,

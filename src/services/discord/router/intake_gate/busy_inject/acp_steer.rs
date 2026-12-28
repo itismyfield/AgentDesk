@@ -14,7 +14,7 @@ pub(super) async fn offer(data: &Data, live: &LiveText<'_>) -> Option<BusyOffer>
     let result = offer_body(
         shared,
         live.channel_id.get(),
-        live.message.id.get(),
+        live.message_id.get(),
         live.text,
         async {
             let uploads = super::super::super::input_payload::prepare_busy_uploads(

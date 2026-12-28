@@ -1,40 +1,8 @@
-use super::send_referenced_lifecycle_notice;
+use crate::domain::ids::{ChannelId, MessageId};
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::shared_state::health_ports::ChannelRuntimeLookup;
 use crate::services::message_outbox::forward_exhausted;
-#[cfg(unix)]
-use crate::services::message_outbox::{
-    OutboxMessage, enqueue_outbox_pg_returning_id_with_persistent_dedupe,
-};
-use poise::serenity_prelude::{ChannelId, MessageId};
-
-const SOURCE: &str = "lifecycle_notifier";
-const REASON: &str = "hosted.recovery_refusal";
-const CORRELATION: &str = "hosted-recovery-refusal";
-
-#[cfg(unix)]
-pub async fn enqueue(
-    pool: &sqlx::PgPool,
-    provider: &str,
-    channel: ChannelId,
-    anchor: MessageId,
-    claim: u64,
-    message: &str,
-) -> Result<i64, String> {
-    enqueue_outbox_pg_returning_id_with_persistent_dedupe(
-        pool,
-        OutboxMessage {
-            target: &format!("channel:{}", channel.get()),
-            content: message,
-            bot: provider,
-            source: SOURCE,
-            reason_code: Some(REASON),
-            session_key: Some(&format!("{CORRELATION}:{}:claim-{claim}", anchor.get())),
-        },
-    )
-    .await
-    .map_err(|error| error.to_string())
-}
+use crate::services::message_outbox::recovery_refusal::{CORRELATION, REASON, SOURCE};
 
 pub async fn deliver(
     registry: &impl ChannelRuntimeLookup,
@@ -69,20 +37,17 @@ pub async fn deliver(
             .shared_for_provider_on_channel(&provider, channel)
             .await
             .ok_or("refusal notice runtime unavailable or ambiguous")?;
-        let http = shared
-            .serenity_http_or_token_fallback()
-            .ok_or("refusal notice transport unavailable")?;
-        send_referenced_lifecycle_notice(
-            http,
-            shared,
-            channel,
-            MessageId::new(anchor),
-            content,
-            correlation.into(),
-            format!("claim-{claim}"),
-        )
-        .await?
-        .ok_or_else(|| "refusal notice has no delivery proof".to_string())
+        let event = format!("claim-{claim}");
+        shared
+            .lifecycle_notice(
+                channel,
+                Some(MessageId::new(anchor)),
+                content,
+                correlation.into(),
+                event,
+            )
+            .await?
+            .ok_or_else(|| "refusal notice has no delivery proof".to_string())
     }
     .await;
     Some(match result {

@@ -1,23 +1,18 @@
+use crate::services::discord::SharedData;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
-use poise::serenity_prelude::Http;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tokio::time::{Duration, Instant};
-
-pub type HttpSource<'a> = &'a (dyn Fn() -> Option<Arc<Http>> + Sync);
 
 pub async fn drain(
     pool: &sqlx::PgPool,
     handle: &ChannelMailboxHandle,
     provider: &str,
     channel: u64,
-    http: Option<HttpSource<'_>>,
+    runtime: Option<&Arc<SharedData>>,
 ) -> Result<usize, String> {
     let held = crate::services::discord::decision_drain::settle_channel(pool, handle, channel);
     let batch = owed(handle, held.await).await?;
-    let http = http
-        .filter(|_| !batch.1.is_empty())
-        .and_then(|source| source());
     if batch.1.iter().any(|entry| {
         entry["input"]["attempt"].is_null()
             && entry["reason"]["reason"]
@@ -25,16 +20,31 @@ pub async fn drain(
                 .is_some_and(|reason| reason.starts_with("start_rejected: "))
     }) {
         let (pool, handle, provider) = (pool.clone(), handle.clone(), provider.to_string());
-        let count = batch.1.len();
+        let (count, runtime) = (batch.1.len(), runtime.cloned());
         tokio::spawn(async move {
-            let work = finish(&pool, &handle, &provider, channel, &batch, http.as_deref());
+            let work = finish(
+                &pool,
+                &handle,
+                &provider,
+                channel,
+                &batch,
+                runtime.as_deref(),
+            );
             if let Err(error) = work.await {
                 tracing::warn!(channel_id=channel,%error,"start failure notice remains owed");
             }
         });
         return Ok(count);
     }
-    finish(pool, handle, provider, channel, &batch, http.as_deref()).await
+    finish(
+        pool,
+        handle,
+        provider,
+        channel,
+        &batch,
+        runtime.map(|r| &**r),
+    )
+    .await
 }
 
 async fn owed(
@@ -74,13 +84,13 @@ async fn finish(
     provider: &str,
     channel: u64,
     (namespace, owed): &(String, Vec<Value>),
-    http: Option<&Http>,
+    runtime: Option<&SharedData>,
 ) -> Result<usize, String> {
     let until = Instant::now() + Duration::from_secs(2);
     let result = async {
         let notice = crate::services::discord::queue_io::retained_notice::enqueue;
         for entry in owed {
-            let source = http.map(|http| (http, until));
+            let source = runtime.map(|runtime| (runtime, until));
             notice(pool, provider, channel, namespace, entry, source).await?;
             if entry["input"]["attempt"].is_null() {
                 let identity = serde_json::from_value(entry["input"]["identity"].clone())
@@ -106,7 +116,7 @@ async fn finish(
         Ok(owed.len())
     }
     .await;
-    let channel_id = poise::serenity_prelude::ChannelId::new(channel);
+    let channel_id = crate::domain::ids::ChannelId::new(channel);
     crate::services::discord::settle_v2_drops(Some(pool), handle, provider, channel_id).await;
     result
 }

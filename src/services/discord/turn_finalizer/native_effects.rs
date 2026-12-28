@@ -1,4 +1,4 @@
-use poise::serenity_prelude::MessageId;
+use crate::domain::ids::MessageId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tracing::Instrument;
@@ -12,9 +12,7 @@ use super::terminal_handler::withdrawal_notice_expired;
 use super::{Arc, ChannelId, SharedData, TurnKey};
 use crate::db::turns::TerminalOutcome;
 use crate::services::discord::native_owners::ChannelOwner;
-use crate::services::discord::{
-    receipt_settle, safety_refusal_card, turn_view_reconciler::TurnViewTarget,
-};
+use crate::services::discord::{receipt_settle, turn_view_reconciler::TurnViewTarget};
 use crate::services::tui_input::human_frame::history::v2::native::{
     Disposition as LegacyDisposition, proof::Evidence,
 };
@@ -362,7 +360,7 @@ impl<'a> NativeEffectPorts<'a> {
             if !ended
                 && can_receive
                 && claim.outcome().disposition == Disposition::Executed
-                && let Some(retire) = safety_refusal_card::reset(channel_id, None)
+                && let Some(retire) = (self.shared.runtime_ports.safety_reset)(channel_id)
             {
                 retire.await;
             }
@@ -454,10 +452,10 @@ impl<'a> NativeEffectPorts<'a> {
             }
             Step::CloseRefusal => {
                 let notice_key = self.close_refusal(claim).await?;
-                safety_refusal_card::refused(
+                (self.shared.runtime_ports.safety_refused)(
+                    &self.shared.http,
                     claim.channel(),
                     notice_key,
-                    self.shared.serenity_http_or_token_fallback(),
                 );
                 Ok(Confirm::Done)
             }
