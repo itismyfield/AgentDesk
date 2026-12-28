@@ -2,7 +2,7 @@
 
 The dashboard uses the existing API authentication for these read-only endpoints. Both successful responses set `Cache-Control: no-store`. Their examples appear at `GET /api/docs/agents/agents`.
 
-Both endpoints take a registered agent ID and an optional `provider=claude|codex` query parameter. Omitting the provider selects the agent's primary binding. An unknown agent returns 404, an unavailable binding returns a 4xx response, and an unavailable PostgreSQL pool returns 503.
+Both endpoints take a registered agent ID. Omit `provider` to use the primary binding, or select a bound provider from the [provider catalog](../src/domain/provider/catalog.rs). For example, `?provider=agy` selects `antigravity`. An unknown agent returns 404, an unavailable binding returns a 4xx response, and an unavailable PostgreSQL pool returns 503.
 
 ## GET /api/agents/{id}/prompt-audit
 

@@ -1174,13 +1174,10 @@ new binary runs there. The canonical redeploy regenerates the plist from
   ownership remains leader-only under the existing lease, while thread/session GC
   and queued-placeholder cleanup retain their previous worker-local/runtime-local
   assumptions.
-- #3038 run_bot S2/S3: setup/spawn/recovery/voice helpers moved into
-  `framework_setup.rs`, `spawns.rs`, `recovery_flush.rs`, and `voice.rs`; gateway
-  lease, shutdown/backend, and intake-worker helpers moved into
-  `gateway_lease.rs`, `shutdown.rs`, and `intake.rs`. This is a
-  **behavior-preserving module split**: the `run_bot` call order, gateway
-  acquisition before client startup, keepalive self-fence, SIGTERM
-  persist-before-I/O ordering, and standby intake-worker placement are unchanged.
+- #3038 run_bot S2/S3 split setup, spawn, recovery, voice, lease, shutdown and
+  intake helpers. The split preserved gateway acquisition before client startup,
+  keepalive fencing, SIGTERM persistence before I/O and standby worker placement.
+  See [runtime bootstrap](../../src/services/discord/runtime_bootstrap.rs).
   S4 (`run_bot_build_shared_data`) remains gated on the SharedData slice.
 - #3274 residual cleanup: `turn_finalizer.rs` now invokes a small
   `turn_finalizer/cleanup.rs` helper when a terminal loser receives

@@ -154,8 +154,7 @@ root credential은 같은 UID의 임의 파일읽기를 막는 sandbox가 아니
 | 네 앱 OAuth | `bot` 및 제품 slash 시험 대상 수신 앱의 `applications.commands` | 운영 앱 token·기존 운영 command 등록 경로 공유 |
 
 첫 기동에서 앱 ID와 slash 등록 대상 application ID를 기록한다.
-현재 `src/services/discord/runtime_bootstrap/framework_setup.rs:35`는 guild 등록을 호출한다.
-별도 앱의 command namespace인지 SDK 호출 경로와 실제 시험 앱의 command read-back으로 확인한다.
+[명령 등록 코드](../src/services/discord/commands/registration.rs)는 시험 인스턴스에서 길드 명령 동기화를 건너뛴다. 시험 앱의 명령을 읽어 별도 앱의 명령 공간인지 확인한다.
 운영 command 목록을 변경하거나 운영 API로 확인하지 않는다.
 앱의 guild 명령은 운영 채널에도 목록으로 보일 수 있다. 준비 때 Discord Integrations에서 **시험 앱 명령을 시험 category로 제한**한다.
 `src/services/discord/runtime_bootstrap/gateway_runtime/command_guard.rs:29`의 담당 채널 외 ephemeral 거절도 유지하고, 비허용 채널을 모사한 음성 시험에서 거절·시험 PG 변화0을 확인한다(운영 채널에 시험 명령을 보내지 않음).

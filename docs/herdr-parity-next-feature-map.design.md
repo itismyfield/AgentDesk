@@ -93,7 +93,7 @@ M7은 Herdr에서 잰 값이라 `기준 동작` 칸에만 쓴다. hc와 rex의 �
 | 28 | `reset-clear` / 강제 recovery·doctor (자동 큐 reset과 루틴 전용 session reset은 폐지) | 확인하지 못한 세션은 고치지 않고 거절한다 | 같음(코드) | 같음(코드) | 코드 `src/services/discord/health/recovery.rs:61`, `src/cli/doctor/orchestrator.rs:532` |
 | 29 | `reset-clear` / dcserver 부팅·재시작 뒤 실행 복원 | 떠 있는 세션에 다시 붙고, 끝난 세션은 정리한다 | 같음(실측) · 답 도중 재시작에도 답이 한 번 올라왔다(M4) | 같음(실측) · hc와 같다(M4) | 코드 `src/services/discord/recovery_engine/session_reader.rs:531`. 시험 `src/services/discord/router/message_handler/provider_dispatch_hosted_reconnect_tests.rs:11`가 양 FakeCore의 동일 실행 다시 붙기, 종료 기록 은퇴, 중복 입력 없음까지 본다. |
 | 30 | `reset-clear` / Herdr 서버 재시작 뒤 빈 셸 잔류 | 셸만 남은 창이 남을 수 있다 | 미확인 · 끝난 세션을 남기지 않게 만들지만(`keep:false`) 서버 재시작 뒤를 세지 않았다 | 같음(실측) · 세션이 모두 빈 셸로 남고, 다시 띄울 때마다 쌓인다(M9: 2개→2개, 4개→4개). 실행 기록을 정리하기 전에 그 셸을 끝내도록 고쳤다. 고친 쪽은 시험만 있다. 이미 끝난 실행의 `/restart`와 답하는 도중 끝난 실행은 아직 셸을 남긴다 | 코드 `src/services/session_host/hc/host.rs:90`, `src/services/session_host/rex/host.rs:229`, `src/services/session_host/registry.rs:476`. 시험 `src/services/session_host/hosted_turn_launch/tests.rs:1092` |
-| 31 | `reset-clear` / 5분 주기 정책의 idle 정리(기본 6시간) | 6시간 쉰 세션을 끝내고 대화는 남긴다 | 같음(시험) | 같음(시험) · 실행 표지가 맞는 블록만 닫는다 | 코드 `src/services/session_host/idle_cleanup.rs:20`, `src/services/discord/session_termination.rs:1185`. 시험 `src/server/routes/dispatched_sessions_tests.rs:560`, `src/server/routes/dispatched_sessions_tests.rs:605`. |
+| 31 | `reset-clear` / 정기 idle 정리 | 설정한 유휴 시간이 지나면 실행을 끝내고 대화는 남긴다 | 같음(시험) | 같음(시험) · 실행 표지가 맞는 블록만 닫는다 | [사용자 기능 지도](user-feature-map.md)의 정기 idle 정리 행과 `src/server/routes/dispatched_sessions_tests.rs`의 hosted idle 시험. |
 | 32 | `reset-clear` / 배포 후 smoke 초기화 | 배포 뒤 시험 채널에 글을 보내 답이 오는지 본다 | 같음(시험) · `claude-hc`와 `codex-hc`에서 연속 두 턴과 비운 뒤 새 세션의 답을 각각 한 번 확인한다 | 미확인 · 하루 순환은 agy 전용이다 | 코드 `scripts/deploy-release.sh:134`, 시험 `scripts/e2e/tui_relay/test_post_deploy_turn_smoke.py` |
 | 33 | `routines` / 예약·채널·새 스레드 입력과 후속 답장 | 정한 때에 채널이나 새 스레드로 글을 넣고 턴을 시작한다 | 같음(코드) | 같음(코드) | 코드 `src/services/discord/health/routine_delivery.rs:128` |
 | 34 | `routines` / 루틴이 만든 스레드의 유휴 세션 정리 | 1시간 쉬면 끝낸다 | 같음(코드) | 같음(시험) | 31번과 같은 판정을 지난다. 시험 `src/server/routes/dispatched_sessions_tests.rs:551` |
@@ -135,7 +135,7 @@ M7은 Herdr에서 잰 값이라 `기준 동작` 칸에만 쓴다. hc와 rex의 �
 | 70 | 지도에 없음 / 다른 노드: 답이 묶은 스레드에 한 번 올라온다 | 글마다 답이 한 번 올라온다(M7) | 미확인 | 미확인 | 68번과 같다 |
 | 71 | 지도에 없음 / 다른 노드: 부모 채널에는 답이 0건이다 | 부모 채널에는 올라오지 않는다(M7) | 미확인 | 미확인 | 68번과 같다 |
 | 72 | 지도에 없음 / AgentDesk 서버를 다시 띄운 뒤의 묶음(장비 재부팅 아님) | 묶음이 그대로 살아나고 다음 글이 들어간다. 프로세스가 바뀌었으면 거절한다 | 미확인 · 외부 묶음 복구 실측·직접 시험 없음 | 미확인 · hc와 같다 | 코드 `src/services/discord/external_adopt/binding.rs:106`–132, :159–171. 일반 hosted 복구 시험 `src/services/discord/router/message_handler/provider_dispatch_hosted_reconnect_tests.rs:11`은 외부 등록 전체의 서버 재시작 시험이 아니다. |
-| 73 | 지도에 없음 / 터미널 서버만 다시 뜬 뒤의 묶음 | 서버가 바뀌면 그 세션도 끝나므로 묶음을 정리한다 | 미확인 · 세션이 서버보다 오래 살아 묶음이 남아야 한다. 모델로만 확인했다 | 미확인 · 세션은 남지만 안에서 돌던 프로그램은 사라지고 빈 셸이 된다(M9). 묶은 Claude로는 보지 않았다 | 모델 [외부 세션 묶기](statecharts/session-lifecycle/herdr-external-adoption.report.md#session-cores-7583) |
+| 73 | 지도에 없음 / 터미널 서버만 다시 뜬 뒤의 묶음 | 서버가 바뀌면 그 세션도 끝나므로 묶음을 정리한다 | 미확인 · 세션이 서버보다 오래 살아 묶음이 남아야 한다. 모델로만 확인했다 | 미확인 · 세션은 남지만 안에서 돌던 프로그램은 사라지고 빈 셸이 된다(M9). 묶은 Claude로는 보지 않았다 | [외부 세션 묶기 설계](design/i11414-bind-session.design.md) · 재시작 실측 필요 |
 | 74 | 지도에 없음 / 사람이 띄운 Codex를 스레드에 묶기 | 같은 방식으로 묶는다 | 같음(코드) · Codex를 받는다. 이 표의 실물은 #11414에서 확인 | 같음(코드) · hc와 같다 | 코드 `src/services/session_host/hosted/external_probe.rs:133`의 provider 식별과 :47–56의 대화 기록 판독이 Claude·Codex를 구별한다. 동일 세션·프로세스 증거가 없으면 거절한다. |
 | 75 | 지도에 없음 / 사람이 띄운 agy를 스레드에 묶기 | 거절한다 | 같음(코드) | 같음(코드) | 코드 `src/services/session_host/hosted/external_probe.rs:21`·:133–137에서 Claude·Codex만 받으며 agy는 #11415 이후 지원한다. |
 | 76 | 지도에 없음 / agy 채널 | 터미널을 쓰지 않고 ACP로 대화한다. `/stop`, `/clear`, `/resume`, 설정은 ACP 연결에서 처리한다 | 해당 없음 · 터미널이 없다. `/terminal`은 거절한다 | 해당 없음 · hc와 같다 | 코드 `src/services/session_host/terminal_switch.rs:123`. agy를 터미널에서 돌리는 방식은 #11415에서 따로 정한다 |
@@ -163,7 +163,7 @@ M7은 Herdr에서 잰 값이라 `기준 동작` 칸에만 쓴다. hc와 rex의 �
 
 실물 확인이 남은 항목
 
-- 31·34·39·45번은 배포 뒤 hc와 rex에서 루틴 1시간, 일반 6시간이 지나면 해당 실행만 끝나고 대화가 남는지 확인한다.
+- 31·34·39·45번은 배포 뒤 hc와 rex에서 일반 세션과 루틴 스레드의 [각 유휴 기준](../src/db/dispatched_sessions/hosted_execution.rs)을 적용해 해당 실행만 끝나고 대화가 남는지 확인한다.
 - 54번: 고친 판을 배포한 뒤 hc와 rex에서 답하는 도중 글 하나를 보낸다. 답은 한 번씩, 안내는 0개다. 터미널에 직접 친 글의 안내는 그대로 1개다.
 - 63번: 배포한 뒤 hc에서 새로 뜬 세션과 비운 뒤의 세션의 WHERE에 한글 채널(스레드) 이름이 보이는지 확인한다. rex의 세션 이름은 기존대로 확인하며 창 제목 검증은 별도로 남긴다. 배포 전에 뜬 세션의 라벨은 바꾸지 않는다.
 - 59번: 부하가 낮을 때 hc와 rex에서 지어낸 작은 기록과 270MB 안팎 기록을 각각 세 번 열어, 시작부터 `SessionStart`까지의 시간과 그때 부하를 적는다. 09:10에 rex가 37초 안에 시작하지 못한 까닭이 기록 크기인지 부하인지는 아직 모른다.
