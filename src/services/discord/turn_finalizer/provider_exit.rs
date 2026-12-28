@@ -70,27 +70,33 @@ impl Exited<'_> {
         }
         let mut ended = Vec::new();
         let mut responding = false;
+        let mut notify = false;
         for (id, ticket) in self.attempts {
             if let Some(input) = settlement.attempt(&id)
                 && !settlement.native_control_ends(&id)
                 && state.native_ticket(&id) == Some(ticket)
             {
-                match input.phase {
-                    AttemptPhase::Receipted { .. } => responding = true,
-                    AttemptPhase::Keyed { .. } => (),
+                let replied = match input.phase {
+                    AttemptPhase::Receipted { .. } => true,
+                    AttemptPhase::Keyed { .. } => false,
                     _ => continue,
-                }
+                };
                 let attr = input
                     .attribution
                     .as_ref()
                     .ok_or("missing exit attribution")?;
+                if replied {
+                    responding = true;
+                    notify |= !attr.followers.is_empty()
+                        || !super::super::native_effects::ops_episode(attr.owning_episode.as_ref());
+                }
                 ended.push((id, attr.original_group()));
             }
         }
         if ended.is_empty() {
             return Ok(ended);
         }
-        if responding {
+        if notify {
             retained_notice::provider_exit(pool, provider, channel.get(), nonce).await?;
         }
         if let Some((row, record)) = live {
