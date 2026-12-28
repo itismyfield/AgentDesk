@@ -120,9 +120,9 @@ async fn refresh_typing(transport: &impl TypingTransport, channel_id: ChannelId)
                 target: "agentdesk::services::discord::router::message_handler::typing_indicator",
                 channel_id = channel_id.get(),
                 error = %error,
-                "Discord typing indicator broadcast failed; stopping refresh loop"
+                "Discord typing indicator broadcast failed; retrying refresh"
             );
-            break;
+            refresh.reset_after(super::supervisor::TYPING_RETRY);
         }
     }
 }
@@ -168,20 +168,26 @@ async fn run_native_typing_indicator<T: TypingTransport>(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use super::*;
 
+    #[derive(Default)]
     struct CountingTransport {
         calls: Arc<AtomicUsize>,
-        fail: bool,
+        fail: Arc<AtomicBool>,
+        supervised: Arc<AtomicBool>,
     }
 
     #[async_trait]
     impl TypingTransport for CountingTransport {
+        fn supervisor_owns_typing(&self, _channel: ChannelId) -> bool {
+            self.supervised.load(Ordering::SeqCst)
+        }
+
         async fn broadcast_typing(&self, _channel_id: ChannelId) -> Result<(), String> {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            if self.fail {
+            if self.fail.load(Ordering::SeqCst) {
                 Err("typing denied".to_owned())
             } else {
                 Ok(())
@@ -214,11 +220,13 @@ mod tests {
         let channel_id = ChannelId::new(4571);
         let turn_id = 11;
         let calls = Arc::new(AtomicUsize::new(0));
+        let fail = Arc::new(AtomicBool::new(true));
         let (finalize_tx, finalize_rx, _recorded_tx, recorded_rx) = test_receivers();
         let task = spawn_typing_indicator_task(
             CountingTransport {
                 calls: calls.clone(),
-                fail: false,
+                fail: fail.clone(),
+                ..Default::default()
             },
             channel_id,
             (turn_id, None),
@@ -230,13 +238,50 @@ mod tests {
         yield_until(|| calls.load(Ordering::SeqCst) == 1).await;
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
-        tokio::time::advance(Duration::from_secs(7)).await;
+        assert!(!task.is_finished());
+        tokio::time::advance(Duration::from_secs(29)).await;
         tokio::task::yield_now().await;
         assert_eq!(calls.load(Ordering::SeqCst), 1);
-
+        fail.store(false, Ordering::SeqCst);
         tokio::time::advance(Duration::from_secs(1)).await;
         yield_until(|| calls.load(Ordering::SeqCst) == 2).await;
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        tokio::time::advance(Duration::from_secs(7)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        tokio::time::advance(Duration::from_secs(1)).await;
+        yield_until(|| calls.load(Ordering::SeqCst) == 3).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+
+        fail.store(true, Ordering::SeqCst);
+        tokio::time::advance(Duration::from_secs(8)).await;
+        yield_until(|| calls.load(Ordering::SeqCst) == 4).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
+        tokio::time::advance(Duration::from_secs(29)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
+        tokio::time::advance(Duration::from_secs(1)).await;
+        yield_until(|| calls.load(Ordering::SeqCst) == 5).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 5);
+        assert!(!task.is_finished());
+
+        fail.store(false, Ordering::SeqCst);
+        tokio::time::advance(Duration::from_secs(29)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(calls.load(Ordering::SeqCst), 5);
+        tokio::time::advance(Duration::from_secs(1)).await;
+        yield_until(|| calls.load(Ordering::SeqCst) == 6).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 6);
+        tokio::time::advance(Duration::from_secs(8)).await;
+        yield_until(|| calls.load(Ordering::SeqCst) == 7).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 7);
+
+        fail.store(true, Ordering::SeqCst);
+        tokio::time::advance(Duration::from_secs(8)).await;
+        yield_until(|| calls.load(Ordering::SeqCst) == 8).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 8);
+        assert!(!task.is_finished());
 
         finalize_tx
             .send(TurnCompletionEvent::for_turn(channel_id, turn_id))
@@ -244,8 +289,49 @@ mod tests {
         yield_until(|| task.is_finished()).await;
         assert!(task.is_finished());
 
-        tokio::time::advance(Duration::from_secs(16)).await;
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        tokio::time::advance(Duration::from_secs(30)).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 8);
+
+        for takeover in [false, true] {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let supervised = Arc::new(AtomicBool::new(false));
+            let nonce = uuid::Uuid::new_v4();
+            let (_finalize_tx, finalize_rx, recorded_tx, recorded_rx) = test_receivers();
+            let task = spawn_typing_indicator_task(
+                CountingTransport {
+                    calls: calls.clone(),
+                    fail: Arc::new(AtomicBool::new(true)),
+                    supervised: supervised.clone(),
+                },
+                channel_id,
+                (turn_id, Some(nonce)),
+                TYPING_MAX_LIFETIME,
+                finalize_rx,
+                recorded_rx,
+            );
+            yield_until(|| calls.load(Ordering::SeqCst) == 1).await;
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            assert!(!task.is_finished());
+            if takeover {
+                supervised.store(true, Ordering::SeqCst);
+                tokio::time::advance(Duration::from_secs(29)).await;
+                assert_eq!(calls.load(Ordering::SeqCst), 1);
+                assert!(!task.is_finished());
+                tokio::time::advance(Duration::from_secs(1)).await;
+            } else {
+                recorded_tx
+                    .send(TurnKey {
+                        destination: channel_id.get().try_into().unwrap(),
+                        id: turn_id.try_into().unwrap(),
+                        nonce,
+                    })
+                    .unwrap();
+            }
+            yield_until(|| task.is_finished()).await;
+            assert!(task.is_finished());
+            tokio::time::advance(Duration::from_secs(30)).await;
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -258,7 +344,7 @@ mod tests {
             let task = spawn_typing_indicator_task(
                 CountingTransport {
                     calls: calls.clone(),
-                    fail: false,
+                    ..Default::default()
                 },
                 ChannelId::new(channel),
                 (turn, None),
@@ -352,7 +438,7 @@ mod tests {
         let task = spawn_typing_indicator_task(
             CountingTransport {
                 calls: calls.clone(),
-                fail: false,
+                ..Default::default()
             },
             channel_id,
             (31, None),
