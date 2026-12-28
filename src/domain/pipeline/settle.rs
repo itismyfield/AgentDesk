@@ -115,13 +115,12 @@ impl Case {
         let stopping = run.evidence["cancel"] == true;
         let wait = report.check_after_s.filter(|by| !stopping || *by < CHECK_S);
         let wait = Duration::seconds(wait.unwrap_or(CHECK_S).into());
-        run.check_after = Some(self.now + wait);
+        let before = run.check_after.replace(self.now + wait);
+        let more = wait - (before.unwrap_or(self.now) - self.now).max(Duration::zero());
+        if !stopping && (run.agent().is_some() || run.started_at.is_none()) {
+            run.deadline_at = run.deadline_at.map(|at| at + more.max(Duration::zero()));
+        }
         if report.started == Some(false) {
-            let unstarted = run.started_at.is_none() && run.handle.is_none();
-            let consumed_tool = run.state == State::Consumed && run.executor.tool().is_some();
-            if !stopping && !run.flagged() && unstarted && consumed_tool {
-                run.deadline_at = None;
-            }
             run.resource_held = false;
             run.batch_id = None;
             let idle = run.started_at.is_none() && run.evidence["released"] == true;

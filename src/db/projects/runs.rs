@@ -1206,12 +1206,10 @@ pub async fn consume(
     let stage = definition.stage(&lead.stage_id);
     let minutes = stage.and_then(|stage| stage.timeout_min).map(i64::from);
     for run in &mut runs {
-        if run.state == State::Reserved || run.started_at.is_none() && run.deadline_at.is_none() {
-            run.deadline_at = minutes.map(|minutes| now + Duration::minutes(minutes));
-        }
         if run.state == State::Reserved {
             run.state = State::Consumed;
             run.evidence[TOKEN] = json!(hex::encode(rand::random::<[u8; 32]>()));
+            run.deadline_at = minutes.map(|minutes| now + Duration::minutes(minutes));
         }
         run.node_id = Some(node.to_owned());
         run.check_after = None;
