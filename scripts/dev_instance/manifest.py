@@ -26,6 +26,7 @@ PG_PORTS = range(25432, 25448)
 MANIFEST_NAME = "manifest.json"
 RECEIPT_NAME = "receipt.json"
 HOST_DIRS = ("runtime/tmux", "runtime/hc", "hc-home")
+ACP_INSTALL_TIMEOUT = 180
 
 
 def reject_database_env(ambient):
@@ -226,6 +227,20 @@ def receipt_for(manifest):
         key: manifest[key] for key in ("claude_login", "codex_login") if key in manifest}
 
 
+def _acp_failure(error):
+    detail = error.stderr.decode("utf-8", "replace")
+    if "package.json and package-lock.json" in detail and "in sync" in detail:
+        return "package-lock.json is out of sync"
+    match = re.search(r"(?im)^npm (?:error|ERR!) code "
+                      r"(EAI_AGAIN|ENOTFOUND|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EINTEGRITY|EUSAGE|"
+                      r"EACCES|ENOSPC|ELOCKVERIFY|E[45][0-9]{2}|CERT_HAS_EXPIRED|UNABLE_TO_VERIFY_LEAF_SIGNATURE)\b",
+                      detail)
+    if not match:
+        match = re.search(r"\b((?:claude-agent-acp|codex-acp) (?:answered as another agent|"
+                          r"initialize (?:timed out|failed)|ended: (?:SIG[A-Z]{2,8}|[0-9]{1,3})))\b", detail)
+    return match[1] if match else f"exit {error.returncode}"
+
+
 def _install_acp_agents(root, manifest, ambient):
     path = ambient.get("PATH", os.defpath)
     node = shutil.which("node", path=path)
@@ -240,9 +255,13 @@ def _install_acp_agents(root, manifest, ambient):
     def run(stage, *command):
         try:
             return subprocess.run(command, cwd=directory, env=env, check=True, stdin=subprocess.DEVNULL,
-                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
-        except (OSError, subprocess.CalledProcessError):
-            raise InstanceError(f"ACP agents: {stage} failed") from None
+                                  capture_output=True, timeout=ACP_INSTALL_TIMEOUT).stdout
+        except subprocess.TimeoutExpired:
+            raise InstanceError(f"ACP agents: {stage} timed out after {ACP_INSTALL_TIMEOUT}s") from None
+        except subprocess.CalledProcessError as error:
+            raise InstanceError(f"ACP agents: {stage} failed: {_acp_failure(error)}") from None
+        except OSError as error:
+            raise InstanceError(f"ACP agents: {stage} failed: {error.strerror}") from None
 
     version = run("Node.js 22 version check", node, "--version")
     major = re.match(rb"v(\d+)\.", version)

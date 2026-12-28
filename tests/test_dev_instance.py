@@ -303,6 +303,7 @@ allowed_bot_ids: [900003]
             result = self.cli(*args, **env)
             self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
             self.assertIn(reason, json.loads(result.stdout)["reason"])
+            self.assertNotIn(SENTINEL, result.stdout + result.stderr)
             self.assertFalse(root.exists())
 
         rejected("Node.js 22")
@@ -310,8 +311,8 @@ allowed_bot_ids: [900003]
         rejected("Node.js 22")
         tool("node", "if sys.argv[1] == '--version': print('v22.0.0')\n"
                      "else: os.execv(sys.executable, [sys.executable, *sys.argv[1:]])")
-        tool("npm", "sys.exit(1)")
-        rejected("npm ci")
+        tool("npm", f"sys.exit('npm error code ENOTFOUND\\nnpm error fetch https://{SENTINEL}@example.invalid')")
+        rejected("npm ci failed: ENOTFOUND")
         agent = ("import json\nfrom pathlib import Path\nrequest = json.loads(input())\n"
                  "assert request['method'] == 'initialize'\n"
                  "print(json.dumps({'id': request['id'], 'result': Path(__file__).parents[1].name}))")
@@ -332,9 +333,9 @@ for name in ('claude-agent-acp', 'codex-acp'):
             self.assertEqual(json.loads(reply), {"id": 1, "result": name})
         self.assertEqual(self.cli("down", "--instance", self.instance_id).returncode, 0)
         self.assertFalse(root.exists())
-        (source / "verify.mjs").write_text("raise SystemExit(1)\n")
+        (source / "verify.mjs").write_text(f"raise SystemExit('codex-acp answered as another agent: {SENTINEL}')\n")
         self.git("commit", "-qam", "adapter failed to initialize")
-        rejected("verify.mjs")
+        rejected("verify.mjs failed: codex-acp answered as another agent")
 
     def codex_prepare_args(self):
         slot = self.home / ".adk/dev/codex-login/slot-1"
