@@ -465,6 +465,7 @@ async fn routine_gc_reply() {
         TickOutcome, run_intake_worker_tick, test_executor,
     };
     use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+    use crate::services::discord::{turn_presence::supervisor, turn_retirement::confirm_at_boot};
     use crate::services::dispatched_sessions::hosted_cleanup::thread_gc::gc_stale_thread_sessions_pg;
     const SID: &str = "84840000-0000-4000-8000-000000000001";
     let root = crate::config::TestRuntimeRootGuard::with_env_lock();
@@ -476,12 +477,31 @@ async fn routine_gc_reply() {
     let api = discord_mock::DiscordMockState::new();
     api.allow_guild_channel(parent, "routine");
     api.add_thread(child, parent);
-    let (proxy, gateway, _server) = discord_mock::start(api).await;
+    let (proxy, gateway, _server) = discord_mock::start(api.clone()).await;
     let ctx = discord_mock::serenity_context(proxy, gateway).await;
+    let port = GatewayPort::new(ctx.http.clone(), discord_mock::BOT_ID);
     assert!(shared.http.cached_serenity_ctx.set(ctx).is_ok());
     crate::services::tui_o::ownership::gate("claude").acquired();
     super::super::super::super::owner_execution::prepare(&ProviderKind::Claude, Some(&pool)).await;
     assert!(hosted(&shared, child).await);
+    let provider = &shared.provider;
+    let config = super::thread_child_tests::config(parent);
+    supervisor::register(provider, &confirm_at_boot(provider, config.tui_o.as_ref()));
+    supervisor::spawn(shared.clone(), provider.clone());
+    let watched = || {
+        (
+            supervisor::observes(provider, child),
+            supervisor::snapshot().get(child.to_string()).is_some(),
+        )
+    };
+    assert_eq!(
+        for_input_placement("claude", child).await,
+        IntakeRoute::Gateway
+    );
+    let answer = port.post(child, "routine complete".into()).await;
+    assert!(matches!(answer, PostOutcome::Created(_)));
+    assert_eq!(watched(), (true, true));
+    api.close_thread(child, false);
     let key = format!("test-host:AgentDesk-claude-routine-t{child}");
     stale_thread_row(&pool, &key, child).await;
     sqlx::query("UPDATE sessions SET agent_id='custody-agent', claude_session_id=$2, raw_provider_session_id=$2 WHERE session_key=$1")
@@ -502,6 +522,7 @@ async fn routine_gc_reply() {
             .unwrap();
         assert!(collect().await.is_empty());
         assert!(host::channel_accepts(child));
+        assert!(supervisor::observes(provider, child));
     }
     sqlx::query("UPDATE sessions SET status='idle' WHERE session_key=$1")
         .bind(&key)
@@ -519,12 +540,9 @@ async fn routine_gc_reply() {
         .unwrap();
     assert!(collect().await.is_empty());
     assert!(!ready.is_hosted(child));
+    assert_eq!(watched(), (false, false));
     let restart = cutover::test_override::force_boot(
-        BootChannels::reboot_from_store_for_test(
-            &super::thread_child_tests::config(parent),
-            root.path(),
-        )
-        .unwrap(),
+        BootChannels::reboot_from_store_for_test(&config, root.path()).unwrap(),
     );
     assert!(!ready.is_hosted(child));
     refresh(&shared).await;
@@ -543,6 +561,8 @@ async fn routine_gc_reply() {
             .as_deref(),
         Some(SID)
     );
+    assert_eq!(watched(), (false, false));
+    api.add_thread(child, parent);
     let reply = execution::tests::thread_admission(&fixture, child, "mac-a").await;
     assert!(matches!(
         for_input_placement("claude", child).await,
@@ -550,6 +570,7 @@ async fn routine_gc_reply() {
     ));
     super::super::super::super::owner_execution::prepare(&ProviderKind::Claude, Some(&pool)).await;
     assert!(hosted(&shared, child).await);
+    assert!(supervisor::observes(provider, child));
     assert_eq!(
         for_input_placement("claude", child).await,
         IntakeRoute::Gateway
