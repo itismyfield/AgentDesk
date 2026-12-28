@@ -1,0 +1,1 @@
+adk-runtime domain::outbound::ids::tests::snowflake_string_and_integer_fixtures_keep_legacy_wire | removed | i11788-turn-bundle-c-mm-2 (landing train): test removed by the item, justification row restored at assembly
