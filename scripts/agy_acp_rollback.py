@@ -160,10 +160,11 @@ def journal_versions(root, live):
                         or not number(footer["message"]) or not number(footer["bot"])
                         or row["attempt"] is not None):
                     raise ValueError("recorded ACP completion evidence is invalid")
-                if custody is None or all(card["pending"] is None for card in custody["cards"]):
-                    continue
-            elif stage not in (None, "Footer", "Inflight", "Release", "Queue"):
+            elif stage not in (None, "Footer", "Inflight", "Release", "Queue", "Cleared"):
                 raise ValueError("recorded ACP O journal stage is unknown")
+            if stage in ("Complete", "Cleared") and (
+                    custody is None or all(card["pending"] is None for card in custody["cards"])):
+                continue
             if execution is not None:
                 live.add(execution)
     return versions
