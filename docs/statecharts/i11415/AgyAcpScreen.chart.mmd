@@ -10,7 +10,8 @@ stateDiagram-v2
   Typed --> Typed: 재시작 후 같은 턴의 영수증 대조
   Awaiting --> Awaiting: 재시작, 작업 중 응답, 권한 확인 또는 외부 창의 무변경
   Awaiting --> Awaiting: 해제 요청을 저장하고 이어지는 답을 게시
-  Awaiting --> Ready: 관리 화면 휴지와 답 완료, 외부 답 뒤 조용한 구간, 해제 대기 만료 또는 다음 입력
+  Awaiting --> Ready: 남은 도구와 무관하게 답과 휴지, 무응답 만료 또는 다음 입력
+  Settled --> Awaiting: 작업 완료 뒤 다시 말하면 새 답으로 게시
   Awaiting --> Ended: 창 종료 확인
   Ended --> Ended: 재시작 후 미완 턴 복구
   Ready --> Settled: 답과 도구 정산

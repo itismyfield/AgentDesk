@@ -98,7 +98,14 @@ ReleaseWaits == [][(~releasing /\ releasing') => (phase' = "awaiting" /\ UNCHANG
 Unbind == /\ phase = "settled" /\ releasing /\ phase' = "detached"
           /\ UNCHANGED <<pending,taken,tool,ack,fresh,quiet,recovered,exited,owned>>
 Released == releasing ~> (phase = "detached")
-Advance == TypedExit \/ Provisional \/ TypedReady \/ Unbind
+TaskDoesNotBlock == (phase = "awaiting" /\ "job/1" \in tool /\ ~exited)
+                     => IF quiet THEN ENABLED FinishTyped ELSE ENABLED TypedReady
+LateReply == /\ phase = "settled" /\ ~exited /\ ~releasing /\ "job/1" \in tool
+             /\ phase' = "awaiting" /\ fresh' = TRUE /\ quiet' = FALSE
+             /\ tool' = tool \ {"job/1"}
+             /\ UNCHANGED <<pending,taken,ack,recovered,exited,owned>>
+ReplySettles == (phase = "awaiting" /\ fresh) ~> (phase = "settled")
+Advance == LateReply \/ TypedExit \/ Provisional \/ TypedReady \/ Unbind
            \/ Seal \/ Discover \/ PostInput \/ Restart \/ FinishTyped \/ Admit \/ IdleAgain \/ UNCHANGED turn
            \/ ((Version # "fixed" \/ ~BackgroundReady)
                /\ (Consume \/ Stop \/ Observe \/ Close \/ (Version = "fixed" /\ (Boundary \/ Retry))))

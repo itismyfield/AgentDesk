@@ -21,10 +21,8 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
     ports: impl Fn() -> (D, AgyProjection),
     only: Option<u64>,
     connect: impl Future<Output = Option<Arc<P>>> + Clone,
-) {
-    let Some(boot) = cutover::boot_snapshot() else {
-        return;
-    };
+) -> Option<()> {
+    let boot = cutover::boot_snapshot()?;
     let node = crate::config::session_hosts::local_node();
     type Row = (String, String, Option<serde_json::Value>, bool);
     let rows = sqlx::query_as::<_, Row>(
@@ -132,20 +130,19 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
                 let turns = survey(&watcher.root, channel).ok()?;
                 let mut sent = HashSet::new();
                 for state in turns {
-                    if !state.is_terminal() {
-                        if state.autonomous() {
-                            continue;
-                        }
-                        if !state.sealed() {
-                            continue 'wake;
-                        }
+                    if state.autonomous() && !state.is_terminal() {
+                        continue;
+                    }
+                    if !state.sealed() && !state.is_terminal() {
+                        continue 'wake;
                     }
                     let same = state.recorded_source().is_ok_and(|(seal, _)| {
                         matches!(seal.terminal, Terminal::Done { conversation: id, .. } if id == conversation)
                     });
-                    if let Some(live) = state.live
-                        && (same || live.execution_nonce == execution)
-                    {
+                    let live = state
+                        .live
+                        .filter(|t| same || t.execution_nonce == execution);
+                    if let Some(live) = live {
                         sent.extend(live.screen_inputs);
                     }
                 }
@@ -155,12 +152,12 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
                 let (end, evidence, prompts) = read.await.ok()?;
                 ready = evidence;
                 for prompt in prompts {
-                    let posted = watcher.post(&prompt, &mut shown).await.ok()?;
-                    posted.then_some(())?;
+                    let post = watcher.post(&prompt, &mut shown);
+                    post.await.ok()?.then_some(())?;
                     pending = prompt.terminal.is_none();
                 }
                 if gone {
-                    return Some(());
+                    return window.close(&pool, &id, end).await;
                 }
                 if !pending {
                     start = end;
@@ -189,7 +186,8 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
         });
         Some(())
     };
-    for row in rows.unwrap_or_default() {
+    for row in rows.ok()? {
         let _ = attach(row).await;
     }
+    Some(())
 }

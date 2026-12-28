@@ -9,6 +9,7 @@ use crate::services::session_host::{
     hosted::external_probe,
     thread_host::{self, PolicyHost},
 };
+use sqlx::PgExecutor;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -43,34 +44,42 @@ fn problem(error: impl std::fmt::Debug) -> String {
 
 impl Window {
     pub(crate) async fn load(pool: &PgPool, id: u64) -> Result<Option<Self>, String> {
-        let value = Setting("agy_window", &id.to_string())
-            .read(pool)
-            .await
-            .map_err(problem)?;
+        let key = id.to_string();
+        let setting = Setting("agy_window", &key);
+        let value = setting.read(pool).await.map_err(problem)?;
         let Some(value) = value else { return Ok(None) };
         let mut window: Self = serde_json::from_str(&value).map_err(problem)?;
         if window.start.is_none() {
-            window = window.mark(pool, id).await?;
+            window = window.mark(pool, id, false).await?;
         }
         Ok(Some(window))
     }
 
-    async fn mark(mut self, db: impl sqlx::PgExecutor<'_>, id: u64) -> Result<Self, String> {
+    async fn mark(mut self, db: impl PgExecutor<'_>, id: u64, renew: bool) -> Result<Self, String> {
         use crate::services::codex_tui::session::checkpoint;
         let end = match self.path.metadata() {
             Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
             Ok(meta) => checkpoint::at(&self.path, meta.len()).map_err(problem)?,
             Err(e) => return Err(problem(e)),
         };
-        if self.start.replace(end).is_some() {
+        if renew {
+            self.edges.extend([end, end]);
+        } else if self.start.replace(end).is_some() {
             self.edges.push(end);
         }
         let value = serde_json::to_string(&self).map_err(problem)?;
-        Setting("agy_window", &id.to_string())
-            .put(db, &value, false)
-            .await
-            .map_err(problem)?;
+        let key = id.to_string();
+        let setting = Setting("agy_window", &key);
+        setting.put(db, &value, false).await.map_err(problem)?;
         Ok(self)
+    }
+
+    pub(crate) async fn close(mut self, pool: &PgPool, id: &str, end: u64) -> Option<bool> {
+        let before = serde_json::to_string(&self).ok()?;
+        self.edges.push(end);
+        let after = serde_json::to_string(&self).ok()?;
+        let key = Setting("agy_window", id);
+        key.exchange(pool, &before, &after).await.ok()
     }
 }
 
@@ -84,7 +93,7 @@ pub(crate) async fn remember_window(
         edges: Vec::new(),
         start: Some(0),
     }
-    .mark(db, id)
+    .mark(db, id, false)
     .await
 }
 
@@ -104,13 +113,10 @@ pub(crate) async fn switch_window(pool: &PgPool, id: u64, screen: bool) -> Resul
     if !screen {
         crate::services::discord::agy_delivery::autonomous::signal_screen(id, false);
     }
-    if let Some(mut window) = Window::load(pool, id).await? {
+    if let Some(window) = Window::load(pool, id).await? {
         let open = window.edges.len() % 2 == 1;
-        if screen && open {
-            window.start = None;
-        }
         if screen || open {
-            window.mark(pool, id).await?;
+            window.mark(pool, id, screen && open).await?;
         }
     }
     Ok(())
@@ -125,11 +131,8 @@ pub(crate) async fn agy_notice(pool: &PgPool, id: u64) -> Result<bool, String> {
         if !turns.iter().all(Plan::delivered) {
             return Err("agy delivery is still pending".into());
         }
-        let sent = turns
-            .into_iter()
-            .filter_map(|turn| turn.live)
-            .flat_map(|live| live.screen_inputs)
-            .collect();
+        let logs = turns.into_iter().filter_map(|turn| turn.live);
+        let sent = logs.flat_map(|live| live.screen_inputs).collect();
         let Some(w) = window else { return Ok(false) };
         match Screen::missed(&w.path, &w.edges, &sent) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),

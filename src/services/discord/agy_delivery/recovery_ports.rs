@@ -136,7 +136,7 @@ pub async fn recover_channels<P: LatePort>(
         use futures::FutureExt;
         let port = connect.map(|p| p.map(Arc::new)).shared();
         if shared.provider == ProviderKind::Antigravity {
-            autonomous::screens::restore(&scope, ports, only, port.clone()).await;
+            let _ = autonomous::screens::restore(&scope, ports, only, port.clone()).await;
         }
         async move { port.await.map(|p| p.late_port()) }
     };

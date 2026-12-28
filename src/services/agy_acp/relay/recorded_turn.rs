@@ -3,7 +3,7 @@ mod screen;
 use screen::{CUT, ENDED, Log, STALLED, Step, UNREAD, is_command, squash};
 pub use screen::{Screen, ScreenHost};
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::future::{pending, poll_fn};
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -583,6 +583,9 @@ impl ScreenTurn {
         if self.over && !(self.stopping.is_some() && result && !self.tools.is_empty()) {
             return;
         }
+        if self.started && step.kind == "SYSTEM_MESSAGE" {
+            answer.screen_inputs.push(step.step_index);
+        }
         let time = step.timestamp();
         let millis = time.and_then(|seconds| seconds.checked_mul(1000));
         self.last = step.step_index;
@@ -889,11 +892,7 @@ impl Screen {
         Some(Log::of(folder, id)?.path)
     }
 
-    pub fn missed(
-        path: &Path,
-        edges: &[u64],
-        sent: &std::collections::HashSet<u64>,
-    ) -> std::io::Result<bool> {
+    pub fn missed(path: &Path, edges: &[u64], sent: &HashSet<u64>) -> std::io::Result<bool> {
         for pair in edges.chunks(2) {
             let mut log = Log::at(path.into(), pair[0]);
             let steps = log.take(pair.get(1).copied().unwrap_or(u64::MAX))?;
@@ -908,47 +907,54 @@ impl Screen {
     pub async fn typed(
         (path, read): (std::path::PathBuf, u64),
         (channel, execution, conversation): (std::num::NonZeroU64, uuid::Uuid, uuid::Uuid),
-        sent: &std::collections::HashSet<u64>,
+        sent: &HashSet<u64>,
         (rest, expired, gone): (bool, bool, bool),
     ) -> Result<(u64, Option<bool>, Vec<output::RecordedPrompt>), String> {
         use crate::services::session_notice::input_notice::input_notice_line;
-        use output::{RecordedPrompt, RecordedTerminal, StopReason};
+        use output::RecordedTerminal::{Refused, Stop};
+        use output::{RecordedPrompt, StopReason};
         let (log, steps) = screen::read(Log::at(path, read)).await?;
-        let mut prompts = Vec::new();
-        let mut ready = None;
+        let (mut prompts, mut ready) = (Vec::new(), None);
         let mut steps = steps.into_iter().peekable();
         while let Some(step) = steps.next() {
-            if step.kind != "USER_INPUT" || sent.contains(&step.step_index) {
+            if sent.contains(&step.step_index) {
                 continue;
             }
-            let Some(body) = request(&step.content).filter(|s| !s.trim().is_empty()) else {
+            let system = step.kind == "SYSTEM_MESSAGE" && step.source == "SYSTEM";
+            let body = request(&step.content).map(str::trim).unwrap_or_default();
+            if system && !gone && steps.peek().is_none() {
+                return Ok((read, ready, prompts));
+            }
+            let followup = system && steps.peek().is_some_and(|s| s.kind == "PLANNER_RESPONSE");
+            if !followup && (step.kind != "USER_INPUT" || body.is_empty()) {
                 continue;
-            };
-            let key = TurnKey::autonomous(channel, execution, step.step_index);
+            }
             let session = (conversation, conversation.to_string());
+            let key = TurnKey::autonomous(channel, execution, step.step_index);
             let mut prompt = RecordedPrompt::begun((key, execution), session, (1, 0));
+            prompt.followup = followup;
+            if !followup {
+                say(&mut prompt.output, &input_notice_line(body), true);
+            }
             prompt.output.screen_inputs.push(step.step_index);
-            say(&mut prompt.output, &input_notice_line(body.trim()), true);
             let mut turn = ScreenTurn {
                 started: true,
                 last: step.step_index,
                 ..Default::default()
             };
-            while let Some(row) = steps.next_if(|s| s.kind != "USER_INPUT") {
+            while let Some(row) = steps.next_if(|s| {
+                s.kind != "USER_INPUT" && !(turn.answered && s.kind == "SYSTEM_MESSAGE")
+            }) {
                 turn.apply(row, &mut prompt.output, &mut prompt.steered);
                 if turn.answered && unspoken(&prompt.output) {
                     say(&mut prompt.output, "", true);
                 }
             }
-            let background = turn.tools.iter().any(|tool| tool.task.is_some());
-            ready = (!log.partial && !background).then_some(turn.answered && turn.tools.is_empty());
-            let finished = rest && ready.is_some_and(|answered| answered || expired);
+            ready = (!log.partial).then_some(turn.answered);
+            let finished = rest && ready.is_some_and(|answer| answer || expired);
             if steps.peek().is_some() || gone || finished {
-                let end = if turn.answered {
-                    RecordedTerminal::Stop(StopReason::EndTurn)
-                } else {
-                    RecordedTerminal::Refused
-                };
+                let answered = Stop(StopReason::EndTurn);
+                let end = if turn.answered { answered } else { Refused };
                 prompt.terminal = Some((turn.last.saturating_add(1), end));
                 prompt.terminal_at = Some(chrono::Utc::now());
             }

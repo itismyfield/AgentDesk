@@ -20,7 +20,15 @@ notes: |
   Ask the original session to run agentdesk unbind. Check that the final reply
   arrives before the disconnect notice and that neither reports a missing prompt.
   Repeat with a background command finishing after the first response to the prompt.
-  Verify that both responses appear once and that only one footer appears.
+  Verify that the initial answer and a later answer after task completion each
+  appear once with their own footer and only the initial input carries a notice.
+  Cancel a background command and check that the next Discord prompt is accepted.
+  Request unbind with a server still running and verify that the final answer
+  precedes disconnection without waiting for that server to exit.
+  After the managed window closes, reopen the conversation privately, type a
+  distinct test prompt and verify that a restart does not post it to Discord.
+  In a separate trial, enter a prompt during downtime then resume with a queued
+  Discord message. Verify that the earlier prompt and its reply appear once.
   Close the managed window during a direct turn and send the next Discord prompt
   immediately. Repeat with a restart before sending it. Check that neither needs a clear.
   Type directly into the reopened screen and check that its reply still arrives.

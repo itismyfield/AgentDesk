@@ -141,23 +141,21 @@ fn seat(channel: u64, execution: Uuid, typed: Option<ScreenSignal>) -> Option<Re
         running: false,
         posting: typed.is_none(),
     });
-    {
-        let mut watches = watches();
-        if watches.get(&channel).is_some_and(|watch| {
-            watch.execution == execution
-                && watch.typed.as_ref().map(|t| t.0) == typed.as_ref().map(|t| t.0)
-        }) {
-            return None;
-        }
-        let watch = Watch {
-            execution,
-            typed,
-            stops: stops.clone(),
-            activity: progress,
-        };
-        if let Some((_, tx)) = watches.insert(channel, watch).and_then(|old| old.typed) {
-            tx.send_replace(false);
-        }
+    let mut watches = watches();
+    if watches.get(&channel).is_some_and(|watch| {
+        watch.execution == execution
+            && watch.typed.as_ref().map(|t| t.0) == typed.as_ref().map(|t| t.0)
+    }) {
+        return None;
+    }
+    let watch = Watch {
+        execution,
+        typed,
+        stops: stops.clone(),
+        activity: progress,
+    };
+    if let Some((_, tx)) = watches.insert(channel, watch).and_then(|old| old.typed) {
+        tx.send_replace(false);
     }
     Some((Seat { channel, stops }, requests, activity))
 }
@@ -169,10 +167,8 @@ struct Seat {
 
 impl Seat {
     fn release(&self, watches: &mut HashMap<u64, Watch>) {
-        if watches
-            .get(&self.channel)
-            .is_some_and(|watch| watch.stops.same_channel(&self.stops))
-        {
+        let current = watches.get(&self.channel);
+        if current.is_some_and(|watch| watch.stops.same_channel(&self.stops)) {
             watches.remove(&self.channel);
         }
     }
