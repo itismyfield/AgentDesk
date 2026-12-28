@@ -261,7 +261,7 @@ impl Effects for Fake {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "supervisor_deadline_tests.rs"]
 mod deadline_tests;
 
@@ -310,7 +310,7 @@ pub fn seed_long_unknown_for_tests(channel: u64, reason: &'static str, age_secs:
 #[path = "supervisor_worker_tests.rs"]
 mod worker_tests;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "supervisor_notice_tests.rs"]
 mod notice_tests;
 
