@@ -27,6 +27,13 @@ use crate::services::routines::discord_port::{
 use crate::services::routines::store::INPUT_LOCK;
 
 pub(crate) fn routine_http_target(http: Arc<Http>) -> RoutineInputTarget {
+    thread_target(http, true)
+}
+
+pub(in crate::services::discord) fn thread_target(
+    http: Arc<Http>,
+    unlock: bool,
+) -> RoutineInputTarget {
     let open = http.clone();
     let read = http.clone();
     let reopen = http.clone();
@@ -86,7 +93,8 @@ pub(crate) fn routine_http_target(http: Arc<Http>) -> RoutineInputTarget {
         move |thread| {
             let http = reopen.clone();
             Box::pin(async move {
-                let awake = EditThread::new().archived(false).locked(false);
+                let awake = EditThread::new().archived(false);
+                let awake = if unlock { awake.locked(false) } else { awake };
                 match adk_runtime::services::discord_http::admitted(
                     ChannelId::new(thread).edit_thread(&*http, awake),
                 )
@@ -195,7 +203,7 @@ impl RoutineBotHttpPort for HealthRegistry {
         target: &'a RoutineInputTarget,
         request: RoutineTurnStartRequest,
     ) -> BoxFuture<'a, Result<RoutineTurnStartOutcome>> {
-        Box::pin(start_routine_turn(self, target, request))
+        Box::pin(start_routine_turn(self, target, request, || {}))
     }
 }
 
@@ -241,10 +249,11 @@ fn ready_owner(owner: &SharedData) -> Result<(Arc<Http>, &PgPool)> {
     Ok((context.http.clone(), pool))
 }
 
-async fn start_routine_turn(
+pub(super) async fn start_routine_turn(
     registry: &HealthRegistry,
     target: &RoutineInputTarget,
     request: RoutineTurnStartRequest,
+    starting: impl FnOnce(),
 ) -> Result<RoutineTurnStartOutcome> {
     if request.channel_id == 0 || request.parent_channel_id == 0 {
         bail!("invalid routine input channel");
@@ -293,7 +302,9 @@ async fn start_routine_turn(
                         .admission
                         .check()
                         .await
-                        .map_err(|error| HeadlessTurnStartError::Conflict(error.to_string()))
+                        .map_err(|error| HeadlessTurnStartError::Conflict(error.to_string()))?;
+                    starting();
+                    Ok(())
                 })
                 .await?;
             (outcome.turn_id, outcome.status.as_str())

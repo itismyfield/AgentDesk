@@ -84,7 +84,7 @@ fn operation(topic: &str) -> Option<String> {
 
 `{"agent_id":"ID","target":{"channel_id":"123"},"ref":"report-format","title":"결과를 어떻게 받을까요?","options":[{"label":"표"},{"label":"요약문"}]}`
 
-`agentdesk decision ask --json-file ask.json`으로 보내면 CLI가 소유자 헤더를 관리한다. 같은 요청을 재시도할 때는 ref와 내용을 유지한다. 기본적으로 답은 세션으로 돌아오며 `agentdesk decision get report-format`으로도 확인할 수 있다."#
+`agentdesk decision ask --json-file ask.json`으로 보내면 CLI가 소유자 헤더를 관리한다. 같은 요청을 재시도할 때는 ref와 내용을 유지한다. 기본적으로 답은 세션으로 돌아오며 `agentdesk decision get report-format`으로도 확인할 수 있다. 선택한 결정을 처리한 뒤 같은 요청의 결과를 `agentdesk decision result report-format "처리를 완료했어요."`로 적으면 결과 한 줄을 남기고 닫는다. 여러 건은 요청과 결과를 한 쌍씩 이어 적는다. 오류가 나면 그 쌍에서 멈추고 같은 결과로 다시 실행해도 중복되지 않는다."#
         }
         "commands" | "session" => {
             "From an external Claude or Codex session, use `agentdesk bind [channel]` to resume in a new thread after exit without permission prompts. Use `agentdesk unbind [thread]` to disconnect after the current answer or `agentdesk bindings` to list registrations. Only suggest these controls in your own channel when the user requests them. Send `!clear` by itself to start fresh, `!restart` to restart the session, or `!stop` to stop the active turn. Use `/tool-call detail` (default) for existing cards, `/tool-call minimal` to hide inner REPL calls (REPL counts cover only calls in the same batch), `/tool-call off` to hide tool cards, and `/tool-call status` to see the current level. Do not offer to operate another agent's channel. To hand your work to a fresh session, `POST /api/agents/{id}/turn/start` with your `channel_id`, `new_session: true`, and the handoff as `prompt`; it starts after this answer ends.\n\nExample: “이 채널에서 새 대화를 시작하려면 `!clear`만 보내 주세요.”"

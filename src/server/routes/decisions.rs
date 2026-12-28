@@ -189,6 +189,27 @@ pub async fn close(
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResultBody {
+    body: String,
+}
+
+pub async fn result(
+    _caller: HumanInputCaller,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(said): Json<ResultBody>,
+) -> Reply {
+    match owned(&state, &headers, &id) {
+        Ok((pool, id, capability)) => {
+            answer(followup::result(pool, (id, &capability), &said.body).await)
+        }
+        Err(refused) => refused,
+    }
+}
+
 fn store_unavailable() -> Reply {
     fail(
         StatusCode::SERVICE_UNAVAILABLE,

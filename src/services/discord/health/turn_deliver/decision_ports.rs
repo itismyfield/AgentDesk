@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
+use crate::domain::ids::ChannelId;
 use futures::future::BoxFuture;
-use poise::serenity_prelude as discord;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -10,12 +10,12 @@ use super::decision_target::{FirstAttempt, first_attempt, request_of};
 use super::{HealthRegistry, ProviderKind, SharedData};
 use crate::db::decisions::DecisionProvenance;
 use crate::services::discord::Error;
-use crate::services::discord::decisions::runtime::DecisionRuntime;
+use crate::services::discord::decisions::runtime::{DecisionRuntime, Post};
 
 impl DecisionRuntime for HealthRegistry {
     fn bound<'a>(
         &'a self,
-        logical: discord::ChannelId,
+        logical: ChannelId,
         provider: &'a ProviderKind,
     ) -> BoxFuture<'a, Result<Arc<SharedData>, Error>> {
         Box::pin(async move {
@@ -24,10 +24,34 @@ impl DecisionRuntime for HealthRegistry {
         })
     }
 
+    fn remind(
+        &self,
+        request: crate::services::routines::discord_port::RoutineTurnStartRequest,
+    ) -> BoxFuture<'_, Result<String, Post>> {
+        use crate::services::routines::discord_port::RoutineBotHttpPort;
+        Box::pin(async move {
+            let parent = request.parent_channel_id;
+            let target = self
+                .input_target(&request.provider, parent, request.channel_id != parent)
+                .await?;
+            let mut started = false;
+            let turn =
+                super::super::routine_delivery::start_routine_turn(self, &target, request, || {
+                    started = true
+                })
+                .await;
+            match turn {
+                Ok(turn) => Ok(turn.turn_id),
+                Err(error) if started => Err(Post::Unconfirmed(error.into())),
+                Err(error) => Err(Post::NotSent(error.into())),
+            }
+        })
+    }
+
     fn deliver<'a>(
         &'a self,
         pool: &'a PgPool,
-        (logical, target): (discord::ChannelId, discord::ChannelId),
+        (logical, target): (ChannelId, ChannelId),
         provider: &'a ProviderKind,
         pending: Vec<(Uuid, String)>,
     ) -> BoxFuture<'a, Result<(), Error>> {

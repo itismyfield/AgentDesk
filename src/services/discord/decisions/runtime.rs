@@ -17,12 +17,31 @@ pub(super) fn wake() {
     WAKE.notify_waiters();
 }
 
+pub(crate) enum Post {
+    Deleted,
+    NotSent(Error),
+    Answered,
+    Replied(Option<u16>, String),
+    Unconfirmed(Error),
+}
+
+impl<E: Into<Error>> From<E> for Post {
+    fn from(error: E) -> Self {
+        Self::NotSent(error.into())
+    }
+}
+
 pub(crate) trait DecisionRuntime: Send + Sync {
     fn bound<'a>(
         &'a self,
         logical: crate::domain::ids::ChannelId,
         provider: &'a ProviderKind,
     ) -> BoxFuture<'a, Result<Arc<SharedData>, Error>>;
+
+    fn remind(
+        &self,
+        request: crate::services::routines::discord_port::RoutineTurnStartRequest,
+    ) -> BoxFuture<'_, Result<String, Post>>;
 
     fn deliver<'a>(
         &'a self,
@@ -37,6 +56,15 @@ pub(super) async fn binding(
     pool: &PgPool,
     request: &RequestRow,
 ) -> Result<(crate::domain::ids::ChannelId, ProviderKind), Error> {
+    registered(pool, request)
+        .await?
+        .ok_or_else(|| "decision target binding unavailable".into())
+}
+
+pub(super) async fn registered(
+    pool: &PgPool,
+    request: &RequestRow,
+) -> Result<Option<(crate::domain::ids::ChannelId, ProviderKind)>, Error> {
     let logical: crate::domain::ids::ChannelId = request.logical_channel_id.parse()?;
     let bindings =
         crate::db::agents::load_agent_channel_bindings_pg(pool, &request.agent_id).await?;
@@ -45,8 +73,5 @@ pub(super) async fn binding(
         channel == Some(logical.get())
     };
     let provider = bindings.and_then(|bindings| bindings.provider_for_channel(is_logical));
-    Ok((
-        logical,
-        provider.ok_or("decision target binding unavailable")?,
-    ))
+    Ok(provider.map(|kind| (logical, kind)))
 }

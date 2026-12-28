@@ -731,7 +731,7 @@ async fn unbind_finishes_after_gc_retired_the_ended_childs_writer_pg() {
             .await
             .unwrap();
     assert_eq!(kept, None, "the conversation can be bound to a new thread");
-    let ended = "⛔ 이 스레드에 연결했던 외부 세션은 해제됐습니다. `agentdesk bind`로 새 스레드에 다시 연결하세요.";
+    let ended = "⛔ 이 스레드와 세션의 연결이 끊겨 글을 전달하지 못했어요. 채널에 다시 쓰거나 세션을 새 스레드에 연결한 뒤 그곳에 써 주세요.";
     wake_drive_for_test(&shared, id);
     let settled = async || {
         let left = mailbox_snapshot(&shared, id).await.holds_input();

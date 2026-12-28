@@ -64,3 +64,132 @@ impl World {
         assert!(self.quiet());
     }
 }
+
+#[tokio::test]
+async fn project_status_reads_one_board_with_waiting_links_and_elapsed_time_pg() {
+    use super::thread;
+    use crate::cli::project::format_status;
+    use crate::db::decision_forums::{self, ForumState};
+
+    let world = World::open().await;
+    world
+        .shaped("code", thread(), |body| {
+            body["project"]["name"] = json!("진행표")
+        })
+        .await;
+    world.add("code", "ask", "고를 일").await;
+
+    world
+        .site
+        .done(
+            "POST",
+            "/projects/code/items/ask/ask",
+            json!({
+                "stage": "make", "question": "고르세요", "options": [
+                    {"key": "go", "label": "진행", "recommendation_percent":50},
+                    {"key": "no", "label": "아니요", "recommendation_percent":50}]
+            }),
+        )
+        .await;
+    super::super::tick_engine(&world, Some(world.bots()))
+        .tick(&world.site.config)
+        .await
+        .unwrap();
+    let question = world.question("code", "ask").await;
+    let request = world.request(&question).await.request_id;
+    let pool = &world.site.pool;
+    world.add("code", "next", "앞선 결정 뒤 시작").await;
+    let title = "긴 일감 ".repeat(17);
+    world.add("code", "plain", title.trim()).await;
+    let read = || world.cli("agentdesk project status 진행표 --json");
+    let (status, pending) = read().await;
+    assert_eq!(status, 200);
+    assert_eq!(pending["project"], json!({"id":"code","name":"진행표"}));
+    assert_eq!(pending["items"].as_array().unwrap().len(), 3);
+    assert_eq!(pending["items"][0]["decision_request_id"], json!(request));
+    assert!(pending["items"][0]["decision_url"].is_null());
+
+    decision_forums::store(pool, 1, 2, "시험", &ForumState::Ready("3".into()))
+        .await
+        .unwrap();
+    world.site.publish_question(request).await;
+    let revision = world.site.get("/projects/code/items/next").await["item"]["revision"].clone();
+    world
+        .site
+        .done(
+            "PUT",
+            "/projects/code/items/next/waiting",
+            json!({
+                "expected_item_revision":revision,
+                "waiting":{"reason":"blocked","text":"앞선 결정 대기",
+                    "condition":{"kind":"decision","request_id":request,"option":"go","owner_device":true}}
+            }),
+        )
+        .await;
+    sqlx::query(
+        "UPDATE project_items SET stage_entered_at=NOW()-INTERVAL '75 minutes'
+        WHERE project_id='code' AND id='plain'",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let (status, posted) = read().await;
+    assert_eq!(status, 200);
+    let link = format!(
+        "https://discord.com/channels/1/{}/7",
+        request.as_u64_pair().1
+    );
+    assert_eq!(posted["items"][0]["stage"], "make");
+    assert_eq!(posted["items"][0]["blocked_reason"], "고르세요");
+    assert_eq!(posted["items"][2]["title"], title.trim());
+    assert!(posted["items"][2]["elapsed_seconds"].as_u64().unwrap() >= 4500);
+    for index in [0, 1] {
+        assert_eq!(posted["items"][index]["decision_url"], link);
+        assert_eq!(
+            posted["items"][index]["decision_request_id"],
+            json!(request)
+        );
+    }
+    assert!(posted["items"][2]["decision_url"].is_null());
+    let plain = format_status(&posted).unwrap();
+    assert!(plain.contains("진행표 (code)") && plain.contains("고르세요") && plain.contains(&link));
+    assert!(plain.contains('…') && !plain.contains(title.trim()));
+
+    world
+        .shaped("other", thread(), |body| {
+            body["project"]["name"] = json!("진행표")
+        })
+        .await;
+    world.add("other", "other", "다른 프로젝트").await;
+    assert_eq!(read().await.0, 409);
+    let (status, exact) = world.cli("agentdesk project status code").await;
+    assert_eq!(status, 200);
+    assert_eq!(exact["items"].as_array().unwrap().len(), 3);
+    assert_eq!(world.cli("agentdesk project status missing").await.0, 404);
+
+    assert!(matches!(
+        world.choose(&question, "go").await,
+        crate::db::decisions::discussion::Admission::Recorded(_)
+    ));
+    let (_, selected) = world.cli("agentdesk project status code --json").await;
+    assert!(selected["items"][0]["decision_url"].is_null());
+    assert_eq!(selected["items"][1]["decision_url"], link);
+    assert!(selected["items"][2]["decision_url"].is_null());
+
+    use tower::ServiceExt;
+    let denied = world
+        .site
+        .app
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .uri("/projects/code/status")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), axum::http::StatusCode::UNAUTHORIZED);
+    world.site.close().await;
+}
