@@ -191,7 +191,8 @@ features:
     - human
 - feature_id: reset-clear
   title: reset·clear
-  visible_contract: clear acknowledgement와 새 세션 identity, 이후 첫 응답을 함께 확인한다. wait step과 marker만으로 ack 전체를 세지 않는다.
+  visible_contract: 다른 노드의 세션도 !clear와 /clear로 초기화할 수 있다. 실행 노드가 처리하고 명령을 받은 허브가 결과를 한 번 알린다.
+    clear acknowledgement와 새 세션 identity, 이후 첫 응답을 함께 확인한다. wait step과 marker만으로 ack 전체를 세지 않는다.
     이전 대화에서 빠진 답은 전환 확인 후 시각을 한 번 알리고 새 대화에 다시 올리지 않는다.
   verification: '독립 instance receipt 지정 E2E: reset-clear; 선언 검사: python3 scripts/generate_user_feature_map.py --validate
     --base-ref origin/main'
@@ -199,6 +200,7 @@ features:
   chart: '해당 없음: 이 행은 관측 계약이며 M1에 상태 전이 구현 없음'
   needs_live: true
   test_names:
+  - src/services/discord/commands/control/clear_entry_tests.rs::text_and_slash_clear_reach_the_remote_owner_and_reply_once_pg
   - src/services/tui_o/writer/rotation_tests.rs::i8834_a_proven_switch_reports_a_missing_reply_once
   - src/services/discord/commands/control/clear_end_tests.rs::a_held_hosted_threads_clear_ends_its_stored_row_not_a_guessed_tmux_pg
   - src/services/discord/commands/control/retired_clear_tests.rs::live_clear_forgets_the_retired_selector_pg
@@ -232,6 +234,7 @@ features:
   title: 새 스레드·host·출력
   visible_contract: preferred node ready·v1 slots 없음에서 새 thread 첫 입력이 시작된다. 실제 host·source binding·tui_o 출력·후속/취소를
     확인하고 source not bound를 실패로 본다. 부모의 소켓이나 endpoint 이름이 바뀌면 기존 실행의 종료를 확인한 뒤 새 주소에서 스레드를 시작한다.
+    재시작 뒤 등록된 스레드에서 복구한 글은 실행 노드가 확인되면 허브의 터미널 준비를 기다리지 않고 순서대로 한 번씩 넘긴다.
     세션과 연결이 끊긴 스레드의 글은 채널이나 새로 연결한 스레드에 쓰도록 한 번 안내하고 대기에서 뺀다. 재시작해도 같은 글을 다시 안내하지 않는다.
     실행이 끝난 스레드는 이전 답의 누락을 한 번 알린 뒤 재시작해도 같은 안내를 반복하지 않고 정리할 수 있다.
   verification: '독립 instance receipt 지정 E2E: threads; 선언 검사: python3 scripts/generate_user_feature_map.py --validate
@@ -240,6 +243,7 @@ features:
   chart: '해당 없음: 이 행은 관측 계약이며 M1에 상태 전이 구현 없음'
   needs_live: true
   test_names:
+  - src/services/discord/catch_up/frontier_sweep_tests/scanner_progress_tests.rs::restart_forwards_registered_thread_history_once_in_order_pg
   - src/services/discord/catch_up/frontier_sweep_tests/scanner_progress_tests.rs::permanently_refused_input_is_told_once_and_not_recovered_pg
   - src/services/tui_o/writer/boundary_pending_health_tests.rs::ended_pending_thread_restarts_three_times_and_retires_after_one_notice
   - tests/e2e/smoke_test.rs::fake_discord_default_node_new_thread_pg
@@ -461,14 +465,17 @@ features:
     - human
 - feature_id: project-decisions
   title: 프로젝트 물음과 처리 결과
-  visible_contract: 사람을 기다리는 물음 글을 project status로 찾고, 고른 글에 처리 결과를 적는다. 처음 점검할 때 이미 하루가 지난 선택은 건너뛴다. 이후 하루 동안 결과가 없으면 요청한 세션이나 부모 채널에 한 번 알린다.
-  verification: 프로젝트 상태와 결과 API 시험을 실행하고 실제 세션에서 결과 안내와 글 닫힘을 확인한다.
+  visible_contract: 사람을 기다리는 물음 글을 project status로 찾는다. 서버가 단계나 규칙 수정안의 선택을 처리하면 그 글에 결과를 한 줄 남기고 닫는다. 하루 동안 결과가 없으면 요청한 세션이나 부모 채널에 한 번 알린다. 첫 점검 때 이미 하루가 지난 선택은 안내에서 제외한다.
+  verification: 프로젝트 시험에서 선택 처리 뒤 원래 글에 결과 한 건을 예약하는지 확인한다. 실제 세션의 안내와 글 닫힘은 별도로 확인한다.
   owner: src/services/discord/decisions
   chart: 해당 없음. 기존 대기와 닫힘 상태의 진입 조건을 검사한다.
   needs_live: true
   test_names:
   - src/server/routes/projects/tests/board.rs::pending_report_cannot_create_a_person_wait_without_a_decision_pg
   - src/server/routes/projects/tests/world/cli.rs::project_status_reads_one_board_with_waiting_links_and_elapsed_time_pg
+  - src/server/routes/projects/tests/waits.rs::an_item_over_its_limit_asks_once_and_the_answer_is_followed_pg
+  - src/server/routes/projects/tests/rules.rs::self_rule_unsaved_proposals_ask_once_per_review_pg
+  - src/server/routes/projects/tests/rules.rs::self_rule_keep_releases_agent_save_pg
   - src/services/discord/decisions/ask_tests.rs::selected_decision_gets_one_overdue_notice_and_one_result_without_ping_pg
   - src/services/discord/decisions/ask_tests.rs::an_overdue_selection_before_the_first_sweep_only_gets_its_result_pg
   - src/services/discord/decisions/ask_tests.rs::a_selection_whose_delivery_ended_still_takes_its_result_pg
@@ -1101,7 +1108,7 @@ host_parity:
     herdr: 결정 요청과 선택 기록을 서버가 확인한다.
     verdict: 같음
     owner: '#7438'
-    evidence: src/db/projects/waiting.rs 및 src/services/discord/decisions/followup.rs의 공통 검사. 호스트별 실제 전달 관측은 남았다.
+    evidence: src/db/projects/waiting.rs에서 대기를 확인하고 src/services/project_engine의 단계와 규칙이 src/services/discord/decisions/followup.rs에서 결과를 예약한다. 호스트별 실제 전달 관측은 남았다.
   - feature_id: null
     scope: Claude `/compact`
     tmux: live 권한 확인 후 기존 Claude command 입력

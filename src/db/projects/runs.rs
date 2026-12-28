@@ -958,6 +958,7 @@ async fn ci_evidence(
     Ok(Some(checked))
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub async fn choose(
     pool: &PgPool,
     workspaces: &Workspaces,
