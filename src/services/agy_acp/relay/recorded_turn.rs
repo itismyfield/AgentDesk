@@ -474,9 +474,15 @@ struct ScreenTurn {
     inputs: Vec<(u64, String)>,
     stopping: Option<ScreenStop>,
     baseline: Option<i64>,
-    tools: VecDeque<String>,
+    tools: Vec<ScreenTool>,
     notices: VecDeque<(usize, usize, String)>,
     shown: Option<String>,
+}
+
+struct ScreenTool {
+    id: String,
+    result: u64,
+    task: Option<String>,
 }
 
 impl ScreenTurn {
@@ -487,6 +493,22 @@ impl ScreenTurn {
         else {
             return false;
         };
+        let mut rest = body;
+        let mut matched = Vec::new();
+        for (id, wanted) in self.inputs.iter().filter(|(id, _)| !steered.contains(id)) {
+            let Some(tail) = rest
+                .strip_prefix('\n')
+                .and_then(|s| s.strip_prefix(wanted.as_str()))
+            else {
+                break;
+            };
+            matched.push(*id);
+            if tail == "\n" {
+                steered.extend(matched);
+                return true;
+            }
+            rest = tail;
+        }
         self.inputs.iter().any(|(id, wanted)| {
             body.split_whitespace().eq(wanted.split_whitespace()) && steered.insert(*id)
         })
@@ -514,9 +536,8 @@ impl ScreenTurn {
     }
 
     fn apply(&mut self, step: Step, answer: &mut output::TurnOutput, steered: &mut BTreeSet<u64>) {
-        if self.over
-            && !(self.stopping.is_some() && step.kind == "GENERIC" && !self.tools.is_empty())
-        {
+        let result = matches!(step.kind.as_str(), "GENERIC" | "SYSTEM_MESSAGE");
+        if self.over && !(self.stopping.is_some() && result && !self.tools.is_empty()) {
             return;
         }
         let time = step.timestamp();
@@ -561,7 +582,11 @@ impl ScreenTurn {
                 for (index, call) in step.tool_calls.iter().enumerate() {
                     let id = format!("{}:{index}", step.step_index);
                     answer.screen_call(id.clone(), call, millis);
-                    self.tools.push_back(id);
+                    self.tools.push(ScreenTool {
+                        id,
+                        result: step.step_index.saturating_add(index as u64 + 1),
+                        task: None,
+                    });
                 }
                 if let Some(id) = step.model.filter(|id| !id.is_empty()) {
                     answer.model = Some(output::SelectedModel {
@@ -571,16 +596,40 @@ impl ScreenTurn {
                     });
                 }
             }
-            "GENERIC" => {
-                let status = match (step.status.as_str(), step.exit_code) {
+            "GENERIC" if step.status == "RUNNING" && step.exit_code.is_none() => {
+                if step.source == "MODEL"
+                    && let Some(task) = step
+                        .content
+                        .strip_prefix("Tool is running as a background task with task id: ")
+                        .and_then(|s| s.split_whitespace().next())
+                    && !self.tools.iter().any(|t| t.task.as_deref() == Some(task))
+                    && let Some(tool) = self.tools.iter_mut().find(|t| t.result == step.step_index)
+                    && tool.task.is_none()
+                    && answer.tools.get(&tool.id).and_then(|t| t.name.as_deref())
+                        == Some("run_command")
+                {
+                    tool.task = Some(task.to_owned());
+                }
+            }
+            "GENERIC" | "SYSTEM_MESSAGE" => {
+                let (task, exit) = if step.kind == "SYSTEM_MESSAGE" {
+                    let Some((task, code)) = step.command_exit() else {
+                        return;
+                    };
+                    (Some(task), Some(code))
+                } else {
+                    (None, step.exit_code)
+                };
+                let status = match (step.status.as_str(), exit) {
                     ("CANCELLED" | "CANCELED" | "ABORTED", _) => "cancelled",
                     ("ERROR" | "FAILED" | "REJECTED" | "DENIED", _) => "failed",
                     (_, Some(0)) | ("DONE", None) => "completed",
                     (_, Some(_)) => "failed",
                     _ => return,
                 };
-                if let Some(id) = self.tools.pop_front() {
-                    answer.screen_result(&id, step.exit_code, status, millis);
+                if let Some(index) = self.tools.iter().position(|t| t.task.as_deref() == task) {
+                    let tool = self.tools.remove(index);
+                    answer.screen_result(&tool.id, exit, status, millis);
                 }
             }
             _ => {}
