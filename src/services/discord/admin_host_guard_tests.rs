@@ -1,6 +1,6 @@
 use crate::domain::ids::{MessageId, UserId};
 use crate::services::session_host;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use crate::domain::ids::ChannelId;
 use crate::services::discord::{
@@ -15,111 +15,17 @@ use crate::services::discord::{
 };
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::{HostKind, registry::session_core_rig_tests::FakeCore};
-use axum::body::Bytes;
-use axum::http::{Method, StatusCode, Uri};
-use axum::response::IntoResponse;
-use poise::serenity_prelude::{Http, HttpBuilder};
+use axum::http::Method;
+use poise::serenity_prelude::Http;
 
 #[path = "admin_host_guard_http_tests.rs"]
 mod http;
 
-pub(crate) struct Recorder {
-    pub(crate) http: Arc<Http>,
-    pub(crate) port: u16,
-    calls: Arc<Mutex<Vec<String>>>,
-    server: tokio::task::AbortHandle,
-}
-
-type Answer = Arc<dyn Fn(&Method, &str) -> Option<serde_json::Value> + Send + Sync>;
-pub(crate) type StatusAnswer =
-    Arc<dyn Fn(&Method, &Uri) -> Option<(StatusCode, serde_json::Value)> + Send + Sync>;
-
-impl Recorder {
-    pub(crate) async fn start() -> Self {
-        Self::start_with(Arc::new(|_: &Method, _: &str| None)).await
-    }
-
-    pub(crate) async fn start_with(answer: Answer) -> Self {
-        Self::start_with_status(Arc::new(move |method, uri| {
-            answer(method, uri.path()).map(|body| (StatusCode::OK, body))
-        }))
-        .await
-    }
-
-    pub(crate) async fn start_with_status(answer: StatusAnswer) -> Self {
-        let calls: Arc<Mutex<Vec<String>>> = Arc::default();
-        let recorded = calls.clone();
-        let app = axum::Router::new().fallback(axum::routing::any(
-            move |method: Method, uri: Uri, body: Bytes| {
-                let (recorded, answer) = (recorded.clone(), answer.clone());
-                async move {
-                    let body = String::from_utf8_lossy(&body);
-                    let call = format!("{method} {} {body}", uri.path());
-                    recorded.lock().unwrap().push(call);
-                    if method == Method::DELETE {
-                        return StatusCode::NO_CONTENT.into_response();
-                    }
-                    if let Some((status, body)) = answer(&method, &uri) {
-                        return (status, axum::Json(body)).into_response();
-                    }
-                    axum::Json(serde_json::json!({
-                        "id": "900001", "channel_id": "1", "content": "",
-                        "author": {"id": "1", "username": "t", "discriminator": "0001", "avatar": null},
-                        "timestamp": "2026-10-02T00:00:00+00:00", "edited_timestamp": null,
-                        "tts": false, "mention_everyone": false, "mentions": [], "mention_roles": [],
-                        "attachments": [], "embeds": [], "pinned": false, "type": 0
-                    }))
-                    .into_response()
-                }
-            },
-        ));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let http = HttpBuilder::new("test-token")
-            .proxy(format!("http://127.0.0.1:{port}"))
-            .ratelimiter_disabled(true)
-            .build();
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let server = server.abort_handle();
-        let http = Arc::new(http);
-        Self {
-            http,
-            port,
-            calls,
-            server,
-        }
-    }
-
-    pub(crate) fn take(&self) -> Vec<String> {
-        std::mem::take(&mut *self.calls.lock().unwrap())
-    }
-}
-
-impl Drop for Recorder {
-    fn drop(&mut self) {
-        self.server.abort();
-    }
-}
+use crate::services::discord::test_fixtures::recorder::Answer;
+pub(crate) use crate::services::discord::test_fixtures::recorder::Recorder;
 
 pub(crate) fn api_child(test: &str) -> bool {
-    const CHILD: &str = "ADK_ADMIN_HOST_GUARD_API_CHILD";
-    if std::env::var_os(CHILD).is_some() {
-        return true;
-    }
-    let test = test
-        .strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::"))
-        .unwrap_or(test);
-    let exe = std::env::current_exe().expect("test binary");
-    let output = std::process::Command::new(exe)
-        .args(["--exact", test, "--nocapture"])
-        .env(CHILD, "1")
-        .output()
-        .expect("child test run");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let passed = output.status.success() && stdout.contains("1 passed");
-    assert!(passed, "{stderr}\n{stdout}");
-    false
+    crate::services::discord::test_fixtures::recorder::api_child(test, env!("CARGO_CRATE_NAME"))
 }
 
 pub(crate) async fn start_writer_session(

@@ -1,9 +1,9 @@
 use super::*;
 use std::sync::mpsc::{Receiver, Sender};
 
-pub(crate) type RootRecoveryLaunch = Box<dyn FnOnce(OwnerTurn, &str) -> Result<(), String>>;
+pub type RootRecoveryLaunch = Box<dyn FnOnce(OwnerTurn, &str) -> Result<(), String>>;
 
-pub(crate) enum RootRecoveryDriveEvent {
+pub enum RootRecoveryDriveEvent {
     Handoff(u64, Result<(), String>),
 }
 
@@ -12,7 +12,7 @@ type RootRecoveryDriveProbes = std::collections::HashMap<ChannelId, Sender<RootR
 static ROOT_RECOVERY_DRIVE_PROBES: std::sync::LazyLock<Mutex<RootRecoveryDriveProbes>> =
     std::sync::LazyLock::new(Default::default);
 
-pub(crate) struct RootRecoveryDriveProbe {
+pub struct RootRecoveryDriveProbe {
     channel: ChannelId,
 }
 
@@ -25,7 +25,7 @@ impl Drop for RootRecoveryDriveProbe {
     }
 }
 
-pub(crate) fn install_root_recovery_drive_probe(
+pub fn install_root_recovery_drive_probe(
     channel: ChannelId,
 ) -> (RootRecoveryDriveProbe, Receiver<RootRecoveryDriveEvent>) {
     let (sender, receiver) = std::sync::mpsc::channel();
@@ -39,11 +39,7 @@ pub(crate) fn install_root_recovery_drive_probe(
     (RootRecoveryDriveProbe { channel }, receiver)
 }
 
-pub(crate) fn observe_root_recovery_handoff(
-    channel: u64,
-    message: u64,
-    result: &Result<(), String>,
-) {
+pub fn observe_root_recovery_handoff(channel: u64, message: u64, result: &Result<(), String>) {
     if let Some(sender) = ROOT_RECOVERY_DRIVE_PROBES
         .lock()
         .unwrap()
@@ -58,7 +54,7 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-pub(crate) struct RootRecoveryLaunchGuard;
+pub struct RootRecoveryLaunchGuard;
 
 impl Drop for RootRecoveryLaunchGuard {
     fn drop(&mut self) {
@@ -66,7 +62,7 @@ impl Drop for RootRecoveryLaunchGuard {
     }
 }
 
-pub(crate) fn install_root_recovery_launch(
+pub fn install_root_recovery_launch(
     channel: ChannelId,
     launch: RootRecoveryLaunch,
 ) -> RootRecoveryLaunchGuard {
@@ -76,7 +72,7 @@ pub(crate) fn install_root_recovery_launch(
     RootRecoveryLaunchGuard
 }
 
-pub(crate) fn root_recovery_launch(
+pub fn root_recovery_launch(
     channel: ChannelId,
     owner: OwnerTurn,
     text: &str,

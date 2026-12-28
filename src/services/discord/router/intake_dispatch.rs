@@ -14,22 +14,22 @@ use crate::services::turn_orchestrator::retry_prompt_codec::RetryPromptContext;
 use crate::services::cluster::intake_router_hook::owner_record::input_start as routed;
 
 mod admission;
-pub(crate) use writer_hold::admit_text_intake;
+pub use writer_hold::admit_text_intake;
 mod attachment;
-pub(in crate::services::discord::router) mod boot_custody;
+pub mod boot_custody;
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub(in crate::services::discord) mod boot_probe;
-use adk_discord::services::discord::router::intake_dispatch::custody_notice_delay;
+pub mod boot_probe;
+pub mod custody_notice_delay;
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) use boot_custody::abort_transient_watch_for_test;
+pub use boot_custody::abort_transient_watch_for_test;
 mod local_turn;
 mod notice;
-use adk_discord::services::discord::router::intake_dispatch::policy_channel;
+pub mod policy_channel;
 mod queued;
+pub mod replay_admission;
 mod writer_hold;
-pub(crate) use adk_discord::services::discord::router::intake_dispatch::replay_admission;
 #[cfg(any(test, feature = "test-support"))]
-pub(super) use upload_take::after_upload_take;
+pub use upload_take::after_upload_take;
 mod skill;
 fn mark_forwarded_recv(admission: &IntakeAdmission, submission: &IntakeSubmission) {
     if matches!(admission, IntakeAdmission::Forwarded { .. }) {
@@ -38,25 +38,21 @@ fn mark_forwarded_recv(admission: &IntakeAdmission, submission: &IntakeSubmissio
     }
 }
 
-#[cfg(test)]
-mod tests;
 #[cfg(any(test, feature = "test-support"))]
-mod upload_take;
+pub mod upload_take;
 
-pub(in crate::services::discord) use attachment::prepare_catch_up_uploads;
-pub(crate) use attachment::resolve_attachment_admission;
-pub(in crate::services::discord::router) use attachment::{
-    prepare_admitted_live_attachments, restore_thread_session,
-};
+pub use attachment::prepare_catch_up_uploads;
+pub use attachment::resolve_attachment_admission;
+pub use attachment::{prepare_admitted_live_attachments, restore_thread_session};
 pub(in crate::services::discord) use boot_custody::{watch_notice_sources, writer_boot_held};
 use notice::{BlockedNotice, notify_blocked_intake};
 #[cfg(unix)]
-pub(in crate::services::discord) use queued::fail_unstartable_front;
-pub(crate) use queued::start_owner_front;
-pub(crate) use skill::dispatch_skill_intake;
+pub use queued::fail_unstartable_front;
+pub use queued::start_owner_front;
+pub use skill::dispatch_skill_intake;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum IntakeOrigin {
+pub enum IntakeOrigin {
     LiveMessage,
     QueuedDrain(
         (
@@ -79,19 +75,18 @@ fn permanent_refusal(reason: &IntakeBlockedReason) -> bool {
     )
 }
 
-pub(crate) struct IntakeSubmission {
-    pub(crate) provider: ProviderKind,
-    pub(crate) request: IntakeRequest,
-    pub(crate) origin: IntakeOrigin,
-    pub(crate) has_nonportable_uploads: bool,
-    pub(in crate::services::discord::router) attachments:
-        Vec<message_handler::AttachmentDescriptor>,
-    pub(crate) preloaded_uploads: PendingUploads,
-    pub(in crate::services::discord) owner: Option<message_handler::OwnerTurn>,
+pub struct IntakeSubmission {
+    pub provider: ProviderKind,
+    pub request: IntakeRequest,
+    pub origin: IntakeOrigin,
+    pub has_nonportable_uploads: bool,
+    pub attachments: Vec<message_handler::AttachmentDescriptor>,
+    pub preloaded_uploads: PendingUploads,
+    pub owner: Option<message_handler::OwnerTurn>,
 }
 
 #[derive(Debug)]
-pub(crate) struct LocalAdmissionPermit {
+pub struct LocalAdmissionPermit {
     delivery: Option<i64>,
     admission: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
     channel_id: crate::domain::ids::ChannelId,
@@ -117,7 +112,7 @@ impl LocalAdmissionPermit {
 }
 
 #[derive(Debug)]
-pub(crate) enum IntakeAdmission {
+pub enum IntakeAdmission {
     Local(LocalAdmissionPermit),
     DeferredWriterBoot(String, Result<PendingUploads, IntakeBlockedReason>),
     Transient(TransientIntake, PendingUploads),
@@ -141,7 +136,7 @@ pub(crate) enum IntakeAdmission {
     },
 }
 
-pub(crate) async fn dispatch_text_intake(
+pub async fn dispatch_text_intake(
     deps: &IntakeDeps<'_>,
     submission: IntakeSubmission,
 ) -> Result<SourceDisposition, super::super::Error> {
@@ -149,7 +144,7 @@ pub(crate) async fn dispatch_text_intake(
     finish_admission(deps, admission, submission).await
 }
 
-pub(crate) fn dispatch_live_text_intake<'a>(
+pub fn dispatch_live_text_intake<'a>(
     deps: &'a IntakeDeps<'_>,
     submission: IntakeSubmission,
     checkpoint: Box<dyn FnOnce() + Send + 'a>,
@@ -162,7 +157,7 @@ pub(crate) fn dispatch_live_text_intake<'a>(
     })
 }
 
-pub(crate) async fn finish_nonlocal_attachment_admission(
+pub async fn finish_nonlocal_attachment_admission(
     deps: &IntakeDeps<'_>,
     admission: IntakeAdmission,
     submission: IntakeSubmission,
@@ -192,7 +187,7 @@ pub(crate) async fn finish_nonlocal_attachment_admission(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SourceDisposition {
+pub enum SourceDisposition {
     Checkpoint,
     Refused,
     LeaveUnread,
@@ -272,7 +267,7 @@ async fn finish_admission(
     Ok(SourceDisposition::Checkpoint)
 }
 
-pub(crate) async fn finish_admitted_local(
+pub async fn finish_admitted_local(
     deps: &IntakeDeps<'_>,
     permit: LocalAdmissionPermit,
     submission: IntakeSubmission,
@@ -360,7 +355,7 @@ fn defer_with_all_sources<'a>(
     Box::pin(defer_live_submission(deps, submission, true))
 }
 
-pub(in crate::services::discord::router) async fn defer_live_submission(
+pub async fn defer_live_submission(
     deps: &IntakeDeps<'_>,
     submission: IntakeSubmission,
     all_sources: bool,

@@ -3,7 +3,7 @@ use super::*;
 use crate::services::cluster::intake_turn::IntakeRequest;
 use crate::services::discord::queue_io::input_owner::ingress::{self, IntakeSource};
 
-pub(crate) async fn execute_intake_turn_core(
+pub async fn execute_intake_turn_core(
     io: TurnIo,
     shared: &Arc<SharedData>,
     token: &str,
@@ -56,7 +56,7 @@ pub(crate) async fn execute_intake_turn_core(
     .await
 }
 
-pub(in crate::services::discord) async fn worker_replay_admission(
+pub async fn worker_replay_admission(
     shared: &Arc<SharedData>,
     request: &IntakeRequest,
     queued: bool,

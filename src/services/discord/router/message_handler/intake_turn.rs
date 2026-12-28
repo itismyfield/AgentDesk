@@ -16,35 +16,23 @@ use crate::services::turn_orchestrator::ResetStart;
 
 mod adk_thread;
 use super::agy_recorded;
-use adk_discord::services::discord::router::message_handler::intake_turn::claim_bootstrap;
+pub mod claim_bootstrap;
 mod host_refusal;
-#[path = "intake_turn"]
-pub(super) mod race_loss {
-    pub(crate) use adk_discord::services::discord::router::message_handler::intake_turn::race_loss::*;
-#[cfg(test)]
-use super::*;
-    #[cfg(test)]
-    #[path = "race_loss/requeue_tests.rs"]
-    mod race_loss_requeue_tests;
-
-    #[cfg(test)]
-    #[path = "race_loss/mailbox_reaction_tests.rs"]
-    mod mailbox_reaction_tests;
-}
-pub(super) use adk_discord::services::discord::router::message_handler::intake_turn::replay_start;
-use adk_discord::services::discord::router::message_handler::intake_turn::retry_prompt;
+pub mod race_loss;
+pub mod replay_start;
+pub mod retry_prompt;
 use crate::services::cluster::intake_router_hook::owner_record::output::Scope;
 use crate::services::discord::agy_delivery::{LatePort, recovery_ports::ReplayIo};
 use replay_start::SetupError;
-pub(in crate::services::discord) use adk_discord::services::discord::router::message_handler::intake_turn::session_preparation;
+pub mod session_preparation;
 pub(super) mod worker_entry;
 
-pub(crate) use {
+pub use {
     self::worker_entry::execute_intake_turn_core,
     crate::services::cluster::intake_turn::IntakeRequest,
 };
 
-pub(in crate::services::discord) use crate::services::discord::queue_io::transport::IntakeDeps;
+pub use crate::services::discord::queue_io::transport::IntakeDeps;
 
 pub(super) async fn handle_text_message(
     deps: &IntakeDeps<'_>,
@@ -539,7 +527,7 @@ pub(super) async fn handle_text_message(
             None
         };
 
-        #[cfg(all(test, unix))]
+        #[cfg(all(any(test, feature = "test-support"), unix))]
         if super::super::intake_dispatch::boot_probe::dispatched(channel_id.get(), user_msg_id.get(), owner.is_some()) {
             return pre_admission_control::handled_locally(owner).await;
         }
@@ -649,7 +637,7 @@ pub(super) async fn handle_text_message(
     .await
 }
 
-pub(super) struct Selection {
+pub struct Selection {
     project: Option<ThreadSession>,
     pub path: String,
     pub session_id: Option<String>,
@@ -681,7 +669,7 @@ impl Selection {
         thread_session(pool, (channel.get(), id.get()), who).await
     }
 
-    pub(super) async fn settle(
+    pub async fn settle(
         (io, shared, provider): (&TurnIo, &Arc<SharedData>, &ProviderKind),
         (channel, parent): (ChannelId, Option<&(ChannelId, Option<String>)>),
         project: Option<ThreadSession>,
@@ -776,7 +764,7 @@ impl Selection {
         self.reason = previous_provider_session::EXPIRED;
     }
 
-    pub(super) async fn resume(
+    pub async fn resume(
         &mut self,
         (shared, provider, channel): (&Arc<SharedData>, &ProviderKind, ChannelId),
         transition: &tokio::sync::OwnedMutexGuard<()>,

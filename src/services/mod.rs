@@ -8,6 +8,7 @@ pub use adk_runtime::services::agent_protocol;
 pub(crate) use adk_runtime::services::agy_acp;
 pub use adk_runtime::services::analytics;
 pub(crate) use adk_runtime::services::channel_roles;
+#[cfg(test)]
 pub use adk_runtime::services::claude;
 pub(crate) use adk_runtime::services::claude_command;
 pub use adk_runtime::services::claude_tui;
@@ -77,6 +78,7 @@ pub(crate) use adk_runtime::services::process_boot;
 pub use adk_runtime::services::provider;
 pub use adk_runtime::services::provider_auth;
 pub use adk_runtime::services::provider_auth_profile;
+#[cfg(test)]
 pub use adk_runtime::services::provider_cli;
 pub use adk_runtime::services::provider_hosting;
 #[cfg(test)]
@@ -99,6 +101,7 @@ pub use adk_engine::services::turn_cancel_queue_guard;
 pub use adk_engine::services::turn_lifecycle;
 pub use adk_engine::services::turn_orchestrator;
 pub use adk_runtime::services::tui_o;
+#[cfg(test)]
 pub(crate) use adk_runtime::services::tui_prompt_control;
 pub(crate) use adk_runtime::services::tui_prompt_dedupe;
 pub(crate) use adk_runtime::services::tui_turn_state;

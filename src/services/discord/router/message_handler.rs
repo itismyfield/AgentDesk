@@ -1,48 +1,58 @@
+use super::super::adk_session::{build_adk_session_key, derive_adk_session_info};
+use super::super::prompt_builder::{
+    PromptProfiles, build_system_prompt_with_manifest, load_channel_recent_context,
+};
+use super::super::session_runtime::{
+    WorktreeInfo, create_git_worktree, detect_worktree_conflict, resolve_channel_category,
+    resolve_reusable_worktree,
+};
+use super::super::settings::direct_role_binding;
 use super::super::*;
-#[cfg(all(test, unix))]
-use super::response_format::build_race_requeued_intervention;
 use super::response_format::{
     build_headless_trigger_context, build_memory_injection_plan, build_system_discord_context,
     dispatch_profile_label,
 };
-pub(in crate::services::discord) use super::turn_start::reserve_headless_turn;
-pub(crate) use super::turn_start::{
+use super::response_format::{build_race_requeued_intervention, wrap_user_prompt_with_author};
+pub use super::turn_start::reserve_headless_turn;
+pub use super::turn_start::{
     HeadlessTurnReservation, HeadlessTurnStartError, HeadlessTurnStartOutcome,
 };
 use super::turn_start::{
     emit_planned_session_strategy, log_session_strategy_diagnostic,
     try_intake_runtime_transition_after_redirect,
 };
+use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::cluster::intake_turn::IntakeExecution;
 use crate::services::discord::session_runtime::load_session_runtime_state;
 use crate::services::discord::shared_state::{ChannelCache, TurnIo};
 use crate::services::discord::turn_finalizer::execution_context::ExecutionContext;
 use crate::services::provider::CancelToken;
 use std::sync::Arc;
+use std::sync::mpsc;
 use url::Url;
-pub(super) mod attachments;
+pub mod attachments;
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) use attachments::TEST_DOWNLOADS;
+pub use attachments::TEST_DOWNLOADS;
 mod busy_retry;
 mod headless_turn;
-pub(in crate::services::discord) use adk_discord::services::discord::router::message_handler::input_payload;
-#[cfg(all(test, unix))]
-pub(crate) use headless_turn::replay_start_tests::Host as HeadlessHost;
+pub mod input_payload;
 mod intake_turn;
-use adk_discord::services::discord::router::message_handler::latency_spans;
-use adk_discord::services::discord::router::message_handler::recorded_admission;
-#[cfg(test)]
-pub(in crate::services::discord) use intake_turn::worker_entry::worker_replay_admission;
+pub mod latency_spans;
+#[cfg(unix)]
+pub mod live_tui_binding;
+pub mod recorded_admission;
+#[cfg(any(test, feature = "test-support"))]
+pub use intake_turn::worker_entry::worker_replay_admission;
 use intake_turn::{PromptContext, Running, Selection, TurnStart, Unprepared};
 mod pre_admission_control;
 mod provider_dispatch;
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub(in crate::services::discord) use self::provider_dispatch::{
+pub use self::provider_dispatch::{
     install_root_recovery_launch, owner_drive_for_test, start_idle_for_test, wake_drive_for_test,
 };
 #[path = "message_handler/intake_turn/agy_recorded.rs"]
 mod agy_recorded;
-pub(in crate::services::discord) use agy_recorded::agy_recorded_input_readiness;
+pub use agy_recorded::agy_recorded_input_readiness;
 mod agy_claim {
     use super::ExecutionContext;
     use crate::services::imsg_reply::agy_input;
@@ -67,38 +77,22 @@ mod agy_claim {
             && state.input_origin_ids.contains(&claim.guid)
     }
 }
-#[path = "message_handler"]
-mod provider_isolation {
-    #[cfg(all(test, unix))]
-    use super::*;
-    pub(super) use adk_discord::services::discord::router::message_handler::provider_isolation::*;
-    #[cfg(all(test, unix))]
-    #[path = "provider_isolation_host_tests.rs"]
-    mod host_tests;
-}
-use adk_discord::services::discord::router::message_handler::tui_followup;
-use adk_discord::services::discord::router::message_handler::turn_lifecycle;
-#[path = "message_handler"]
-mod unverified_thread_resume {
-    pub(super) use adk_discord::services::discord::router::message_handler::unverified_thread_resume::*;
-    #[cfg(all(test, unix))]
-    #[path = "unverified_thread_resume_tests.rs"]
-    pub(super) mod tests;
-}
-use adk_discord::services::discord::router::message_handler::writer_turn;
+pub mod provider_isolation;
+pub mod tui_followup;
+pub mod turn_lifecycle;
+pub mod unverified_thread_resume;
+pub mod writer_turn;
 
-pub(in crate::services::discord) use self::provider_dispatch::OwnerTurn;
+pub use self::provider_dispatch::OwnerTurn;
 #[cfg(unix)]
-pub(in crate::services::discord) use self::provider_dispatch::owner_admit_start;
+pub use self::provider_dispatch::owner_admit_start;
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub(in crate::services::discord) use self::provider_dispatch::{
-    RootRecoveryDriveEvent, install_root_recovery_drive_probe,
-};
-pub(in crate::services::discord) use self::provider_dispatch::{owner_recover, owner_wake};
+pub use self::provider_dispatch::{RootRecoveryDriveEvent, install_root_recovery_drive_probe};
+pub use self::provider_dispatch::{owner_recover, owner_wake};
 use self::provider_isolation::*;
 
 use self::turn_lifecycle::cleanup_terminal_delivery_marker_after_turn_start;
-pub(in crate::services::discord) use self::turn_lifecycle::mailbox_try_start_turn_with_terminal_marker_cleanup;
+pub use self::turn_lifecycle::mailbox_try_start_turn_with_terminal_marker_cleanup;
 
 async fn try_start_intake_turn(
     shared: &Arc<SharedData>,
@@ -124,20 +118,30 @@ async fn try_start_intake_turn(
     started
 }
 
+pub use self::attachments::{AttachmentDescriptor, describe_attachments};
 pub(super) use self::attachments::{
-    AttachmentDescriptor, LocalAttachmentPreparationPermit, describe_attachments,
-    prepare_admitted_local_attachment, prepare_portable_attachments,
+    LocalAttachmentPreparationPermit, prepare_admitted_local_attachment,
+    prepare_portable_attachments,
 };
 #[cfg(unix)]
-pub(in crate::services::discord) use self::headless_turn::owner_start_session_key;
-pub(in crate::services::discord) use self::headless_turn::{
-    start_headless_turn, start_reserved_headless_turn_with_owner,
-};
-pub(in crate::services::discord) use self::intake_turn::IntakeDeps;
-pub(crate) use self::intake_turn::{IntakeRequest, execute_intake_turn_core};
-pub(in crate::services::discord) use self::tui_followup::hosted_tui_promote_readiness_blocked;
+pub use self::headless_turn::owner_start_session_key;
+pub use self::headless_turn::{start_headless_turn, start_reserved_headless_turn_with_owner};
+pub use self::intake_turn::IntakeDeps;
+pub use self::intake_turn::{IntakeRequest, execute_intake_turn_core};
+pub use self::tui_followup::hosted_tui_promote_readiness_blocked;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub mod test_support {
+    pub use super::agy_recorded::{
+        Candidate, Handoff, Input, RestartHold, Start, candidate, recorded_failure,
+    };
+    pub use super::headless_turn::{
+        owner_start_pane, start_owner_headless, start_reserved_headless_turn_admitted,
+    };
+    pub use super::intake_turn::{Selection, replay_start, session_preparation};
+    pub use super::provider_dispatch::{owner_input, start_failure};
+}
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) use self::tui_followup::set_hosted_tui_promote_busy_for_tests;
+pub use self::tui_followup::set_hosted_tui_promote_busy_for_tests;
 
 pub(super) async fn finish_admitted_local(
     deps: &IntakeDeps<'_>,
@@ -152,10 +156,7 @@ pub(super) async fn finish_admitted_local(
     intake_turn::handle_text_message(deps, request, queued, preloaded_uploads, false).await
 }
 
-#[cfg(test)]
-mod session_strategy_lifecycle_tests;
-
-use adk_discord::services::discord::router::message_handler::turn_context;
+pub mod turn_context;
 use input_payload::TurnContext;
 pub(super) use turn_context::render_input_chunks;
-pub(in crate::services::discord) use turn_context::retired_dm_target;
+pub use turn_context::retired_dm_target;

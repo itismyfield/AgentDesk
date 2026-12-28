@@ -60,7 +60,7 @@ mod sidecar;
 mod skill;
 pub(in crate::services::discord) mod stop;
 mod system_prompt;
-mod text_command_match;
+use adk_discord::services::discord::commands::text_command_match;
 mod text_commands;
 mod tool_call;
 mod tui_passthrough;

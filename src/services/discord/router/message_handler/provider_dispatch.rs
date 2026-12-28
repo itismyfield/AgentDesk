@@ -4,15 +4,15 @@ use crate::services::agent_protocol::StreamMessage;
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_host::{HostedRefusal, HostedTurnPlan, TurnHost};
 
-mod owner_input;
+pub mod owner_input;
 #[cfg(unix)]
-pub(in crate::services::discord) mod start_failure;
+pub mod start_failure;
 use crate::services::turn_host::recheck_cold_dispatch;
-pub(in crate::services::discord) use owner_input::{
+pub use owner_input::{
     OwnerTurn, admit_start as owner_admit_start, recover as owner_recover, wake as owner_wake,
 };
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub(in crate::services::discord) use owner_input::{
+pub use owner_input::{
     RootRecoveryDriveEvent, install_root_recovery_drive_probe, install_root_recovery_launch,
     owner_drive as owner_drive_for_test, start_idle as start_idle_for_test, wake_drive_for_test,
 };
@@ -561,7 +561,3 @@ mod herdr {
         }
     }
 }
-
-#[cfg(all(test, unix))]
-#[path = "provider_dispatch_hosted_reconnect_tests.rs"]
-mod reconnect_tests;

@@ -10,10 +10,10 @@ use admission::owner_start;
 mod replay_start;
 
 mod entrypoints;
-pub(in crate::services::discord) use entrypoints::*;
+pub use entrypoints::*;
 
 #[allow(clippy::too_many_arguments)]
-async fn start_reserved_headless_turn_admitted(
+pub async fn start_reserved_headless_turn_admitted(
     gateway: &TurnIo,
     channel_id: ChannelId,
     prompt: &str,
@@ -533,6 +533,3 @@ async fn start_reserved_headless_turn_admitted(
     }
     Ok(HeadlessTurnStartOutcome::started(turn_id, receipt))
 }
-
-#[cfg(all(test, unix))]
-pub(super) mod replay_start_tests;

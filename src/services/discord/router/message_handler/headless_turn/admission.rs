@@ -1,7 +1,7 @@
 use super::*;
 #[cfg(unix)]
 impl HeadlessTurnReservation {
-    pub(in crate::services::discord) async fn start_prepared_human(
+    pub async fn start_prepared_human(
         self,
         (ctx, shared, token): (&TurnIo, &Arc<SharedData>, &str),
         request: &crate::services::discord::queue_io::human_input::HumanInputRequest,

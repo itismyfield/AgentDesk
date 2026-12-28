@@ -47,7 +47,7 @@ use native_input::submit;
 
 mod acp_input;
 #[cfg(unix)]
-use adk_discord::services::discord::router::message_handler::provider_dispatch::owner_input::busy_source;
+pub mod busy_source;
 #[cfg(unix)]
 use busy_source::RunningTarget;
 #[cfg(unix)]
@@ -123,7 +123,7 @@ impl Registration {
     }
 }
 
-pub(in crate::services::discord) fn owner_drive(
+pub fn owner_drive(
     (mailbox, pool): (ChannelMailboxHandle, Option<sqlx::PgPool>),
     (provider, channel): (ProviderKind, u64),
     idle: Handoff,
@@ -650,7 +650,7 @@ enum StartRefusal {
     MissingWorkspace,
 }
 
-pub(in crate::services::discord) struct OwnerTurn {
+pub struct OwnerTurn {
     mailbox: ChannelMailboxHandle,
     #[cfg(windows)]
     authority: super::super::recorded_admission::ReadyChannel,
@@ -675,6 +675,24 @@ pub(in crate::services::discord) struct LateRead {
 }
 
 impl OwnerTurn {
+    #[cfg(all(unix, any(test, feature = "test-support")))]
+    pub fn local_for_test(
+        mailbox: ChannelMailboxHandle,
+        claim: FrontClaim,
+        settled: Settled,
+    ) -> Self {
+        Self {
+            mailbox,
+            runtime: None,
+            claim,
+            settled,
+            origin: InputOrigin::Discord,
+            late: Default::default(),
+            recovery: Default::default(),
+            refusal: Default::default(),
+        }
+    }
+
     pub(in crate::services::discord) fn restart_operation(&self) -> Option<&str> {
         self.front()
             .0
@@ -709,15 +727,15 @@ impl OwnerTurn {
         self.late.expired_start = true;
     }
 
-    pub(in crate::services::discord) fn front(&self) -> &Front {
+    pub fn front(&self) -> &Front {
         self.claim.front()
     }
 
-    pub(in crate::services::discord) fn defer_before_submit(self, reason: &str) {
+    pub fn defer_before_submit(self, reason: &str) {
         self.defer(Failure::before_key(reason));
     }
 
-    pub(in crate::services::discord) async fn hold_before_submit(self, reason: &str) {
+    pub async fn hold_before_submit(self, reason: &str) {
         let (front, number) = (self.front().clone(), self.claim.number());
         let hold = self.mailbox.v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("V2 not adopted")?;
@@ -741,7 +759,7 @@ impl OwnerTurn {
         self.finish_claim(QueueOwner::fail_claimed_locally).await;
     }
 
-    pub(in crate::services::discord) async fn complete_locally(self) {
+    pub async fn complete_locally(self) {
         self.finish_claim(QueueOwner::complete_claimed_locally)
             .await;
     }
@@ -783,7 +801,7 @@ impl OwnerTurn {
 
 type Shared = std::sync::Arc<crate::services::discord::SharedData>;
 
-fn drive(shared: &Shared, channel: ChannelId) -> std::sync::Arc<Drive> {
+pub fn drive(shared: &Shared, channel: ChannelId) -> std::sync::Arc<Drive> {
     let starts = std::sync::Arc::clone(shared);
     let idle: Handoff =
         std::sync::Arc::new(move |front| start_idle(starts.clone(), channel, front));
@@ -796,7 +814,7 @@ fn drive(shared: &Shared, channel: ChannelId) -> std::sync::Arc<Drive> {
     )
 }
 
-pub(in crate::services::discord) fn wake(shared: &Shared, channel: ChannelId) {
+pub fn wake(shared: &Shared, channel: ChannelId) {
     #[cfg(all(unix, any(test, feature = "test-support")))]
     crate::services::discord::queue_io::cancel_backstop_test_support::record_owner_wake(channel);
     #[cfg(all(unix, any(test, feature = "test-support")))]
@@ -809,11 +827,11 @@ pub(in crate::services::discord) fn wake(shared: &Shared, channel: ChannelId) {
 }
 
 #[cfg(all(unix, any(test, feature = "test-support")))]
-pub(in crate::services::discord) fn wake_drive_for_test(shared: &Shared, channel: ChannelId) {
+pub fn wake_drive_for_test(shared: &Shared, channel: ChannelId) {
     crate::services::discord::queue_io::input_owner::drive::wake(drive(shared, channel));
 }
 
-pub(in crate::services::discord) async fn admit_start(
+pub async fn admit_start(
     shared: &Shared,
     channel: ChannelId,
     (turn_id, text): (&str, &str),
@@ -848,7 +866,7 @@ pub(in crate::services::discord) async fn admit_start(
     .await
 }
 
-pub(in crate::services::discord) async fn recover(shared: &Shared, channel: ChannelId) -> bool {
+pub async fn recover(shared: &Shared, channel: ChannelId) -> bool {
     #[cfg(unix)]
     return native_input::recover(shared, channel).await;
     #[cfg(windows)]
@@ -865,12 +883,12 @@ pub(in crate::services::discord) async fn recover(shared: &Shared, channel: Chan
 }
 
 #[cfg(unix)]
-use adk_discord::services::discord::router::message_handler::provider_dispatch::owner_input::pending_attached;
+pub mod pending_attached;
 #[cfg(unix)]
 #[path = "owner_input_start_wait.rs"]
 mod start_wait;
 
-pub(in crate::services::discord) fn start_idle(
+pub fn start_idle(
     shared: Shared,
     channel: ChannelId,
     front: Front,
@@ -1277,7 +1295,7 @@ pub(super) async fn hold_start(mailbox: &ChannelMailboxHandle, channel: ChannelI
 #[cfg(all(unix, any(test, feature = "test-support")))]
 mod root_recovery_probe;
 #[cfg(all(unix, any(test, feature = "test-support")))]
-pub(in crate::services::discord) use root_recovery_probe::{
+pub use root_recovery_probe::{
     RootRecoveryDriveEvent, install_root_recovery_drive_probe, install_root_recovery_launch,
 };
 

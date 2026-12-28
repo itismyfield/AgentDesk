@@ -27,21 +27,21 @@ pub(super) async fn settle(
     if let Some(hold) =
         ingress::owed_notice(shared, id, error.proof()).filter(|hold| hold.waits_for_person())
     {
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(test)]
         spy::note(channel, 0);
         ingress::handoff_held(shared, provider, id, original, hold).await;
     }
     if error.proof().no_key() {
         let handback = super::super::super::super::intake_gate::busy_inject::handback_originals;
         let originals = handback(shared, id, original).await;
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(test)]
         spy::note(channel, 1);
         let note = super::super::super::busy_retry::note_unsent_front;
         note(shared, provider, id, &originals, result).await;
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(in crate::services::discord) mod spy {
     use std::collections::HashMap;
     use std::sync::{LazyLock, Mutex};

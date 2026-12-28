@@ -1,17 +1,18 @@
 use super::*;
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
+use std::path::Path;
 
+use crate::services::cluster::attachment_transfer::uploads::Upload;
+use crate::services::discord::settings::channel_upload_dir;
+pub mod busy_inject;
 mod download;
+pub use download::AttachmentDescriptor;
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) use download::TEST_DOWNLOADS;
-pub(in crate::services::discord::router) use download::{
-    AttachmentDescriptor, prepare_portable_attachments,
-};
+pub use download::TEST_DOWNLOADS;
+pub(in crate::services::discord::router) use download::prepare_portable_attachments;
 use download::{BUNDLE_DOWNLOAD_TIMEOUT, download_all};
 
-pub(in crate::services::discord::router) fn describe_attachments(
-    msg: &serenity::Message,
-) -> Vec<AttachmentDescriptor> {
+pub fn describe_attachments(msg: &serenity::Message) -> Vec<AttachmentDescriptor> {
     let describe = |attachment: &serenity::Attachment| AttachmentDescriptor {
         filename: attachment.filename.clone(),
         url: attachment.url.clone(),
@@ -96,7 +97,7 @@ mod attachment_tests {
 
     #[cfg(unix)]
     async fn attachment_status_on_wire(scenario: u64) -> serde_json::Value {
-        use crate::services::discord::admin_host_guard::tests::Recorder;
+        use crate::services::discord::test_fixtures::recorder::Recorder;
         let api = Recorder::start().await;
         let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
         let channel = crate::domain::ids::ChannelId::new(74_190_100 + scenario);

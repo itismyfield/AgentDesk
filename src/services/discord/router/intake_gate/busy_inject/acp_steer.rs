@@ -37,7 +37,7 @@ pub(in crate::services::discord::router) fn steerable(
         && crate::services::discord::agy_delivery::custody_open(channel)
 }
 
-pub(in crate::services::discord) async fn offer_seat(
+pub async fn offer_seat(
     shared: &super::SharedData,
     (channel, seat): (u64, &recorded_steering::Active),
     pool: &sqlx::PgPool,
@@ -62,7 +62,7 @@ pub(in crate::services::discord) async fn offer_seat(
         .await
 }
 
-pub(in crate::services::discord::router) async fn offer_body(
+pub async fn offer_body(
     shared: &super::SharedData,
     channel: u64,
     message: u64,

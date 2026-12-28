@@ -1,12 +1,14 @@
 use super::*;
 use crate::services::claude_tui::host_input::busy::{BusyObservation, BusyProbe, BusyState};
+use crate::services::discord::grant_fence::GrantFence;
 use crate::services::discord::queue_io::input_owner::{claude_handoff, held_watch};
-use adk_discord::services::discord::grant_fence::GrantFence;
 
-use adk_discord::services::discord::router::message_handler::intake_turn::owned_busy::missing_watch;
+#[path = "owned_busy/missing_watch.rs"]
+mod missing_watch;
 pub(super) use missing_watch::guard as watch_guard;
 use missing_watch::same_front;
-pub(in crate::services::discord) use adk_discord::services::discord::router::message_handler::intake_turn::owned_busy::dead_bound;
+#[path = "owned_busy/dead_bound.rs"]
+pub(in crate::services::discord) mod dead_bound;
 
 const SOURCE_HELD: &str = "busy_target_identity_unavailable";
 
@@ -668,7 +670,7 @@ pub(super) fn observe_settlement(channel: u64, previous: Option<Owed>) -> Option
 
 #[cfg(any(test, feature = "test-support"))]
 impl OwnerTurn {
-    pub(in crate::services::discord) fn drive_results(channel: u64) -> Vec<String> {
+    pub fn drive_results(channel: u64) -> Vec<String> {
         DRIVE_RESULTS
             .lock()
             .unwrap_or_else(|error| error.into_inner())

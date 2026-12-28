@@ -94,7 +94,6 @@ pub use adk_runtime::services::runtime_store;
 pub(crate) use runtime_bootstrap::routine_gateway_for_test;
 #[cfg(unix)]
 mod session_choice;
-pub(crate) use adk_discord::services::discord::session_identity;
 use adk_discord::services::discord::session_idle_cleanup;
 use adk_discord::services::discord::session_runtime;
 pub(crate) use adk_discord::services::discord::settings;
@@ -153,11 +152,9 @@ mod dl_turn_presence_unix_test_host;
 pub(crate) use adk_discord::services::discord::krx_session_host_test_host;
 #[cfg(test)]
 pub(crate) use adk_discord::services::discord::krx_tui_o_test_host;
-#[cfg(any(unix, test))]
-use adk_discord::services::discord::session_owner_port;
+#[cfg(test)]
+pub(crate) use adk_discord::services::discord::session_owner_port::SESSION_OWNER_PORT;
 use adk_discord::services::discord::turn_retirement;
-#[cfg(any(unix, test))]
-pub(crate) use session_owner_port::SESSION_OWNER_PORT;
 mod tui_prompt_relay;
 pub(crate) use crate::services::turn_orchestrator::HeadlessTurnStartError;
 use adk_discord::services::discord::turn_finalizer;
@@ -203,11 +200,8 @@ pub(in crate::services) use shared_state::DispatchRoutingState;
 pub(in crate::services) use shared_state::RestartLifecycle;
 pub(in crate::services) use shared_state::SessionOverrideState;
 use std::collections::HashMap;
-use std::fs;
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc;
 use std::time::Duration;
 #[cfg(test)]
 use std::time::Instant;
@@ -215,18 +209,19 @@ use std::time::Instant;
 use tokio::sync::Mutex;
 
 use crate::domain::ids::{ChannelId, MessageId, UserId};
-use crate::services::provider::{CancelToken, ProviderKind};
-use crate::ui::ai_screen::{HistoryItem, HistoryType};
-use adk_session::{build_adk_session_key, derive_adk_session_info};
+#[cfg(test)]
+use crate::services::provider::CancelToken;
+use crate::services::provider::ProviderKind;
+#[cfg(test)]
+use adk_session::build_adk_session_key;
 use formatting::truncate_str;
 use poise::serenity_prelude as serenity;
-use prompt_builder::build_system_prompt_with_manifest;
-pub(in crate::services::discord) use prompt_builder::load_channel_recent_context;
 pub(in crate::services::discord) use queue_dispatch::MailboxEnqueueOutcome;
-use settings::{channel_upload_dir, cleanup_old_uploads, direct_role_binding, load_bot_settings};
+use settings::{cleanup_old_uploads, direct_role_binding, load_bot_settings};
 pub(super) use skills_scan::scan_skills;
 
-pub(crate) use prompt_builder::{DispatchProfile, PromptProfiles};
+#[cfg(test)]
+pub(crate) use prompt_builder::DispatchProfile;
 
 #[cfg(test)]
 use crate::services::turn_orchestrator::QueuePersistenceContext;
@@ -253,13 +248,13 @@ use bot_runtime::UPLOAD_MAX_AGE;
 pub(in crate::services::discord) use bot_runtime::advance_last_message_checkpoint;
 #[cfg(test)]
 pub(super) use bot_runtime::check_deferred_restart;
+#[cfg(test)]
 pub(in crate::services::discord) use bot_runtime::increment_global_active;
 pub(super) use bot_runtime::mark_reconcile_complete;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use bot_runtime::mark_reconcile_complete_for_test;
 pub(in crate::services::discord) use bot_runtime::saturating_decrement_global_active;
 pub(super) use formatting::Context;
-pub(in crate::services::discord) use synthetic_headless_message_id::is_internal_message_id;
 pub(in crate::services::discord) use synthetic_headless_message_id::is_synthetic_headless_message_id_raw;
 
 pub(in crate::services::discord) use recovery_known_ids::recovery_known_arms_and_ids;
@@ -272,15 +267,12 @@ pub(in crate::services::discord) use queue_io::{
 #[cfg(test)]
 pub(crate) use session_runtime::resume_launch_state_for_tests;
 
-#[cfg(test)]
-use session_runtime::rebind_channel_session;
 use session_runtime::{
-    DiscordSession, RuntimeChannelBindingStatus, WorktreeInfo, auto_restore_session,
-    auto_restore_session_force, bootstrap_thread_session, create_git_worktree,
-    detect_worktree_conflict, provider_handles_channel, resolve_channel_category,
-    resolve_is_dm_channel, resolve_reusable_worktree, resolve_runtime_channel_binding_status,
-    resolve_thread_parent, synthetic_thread_channel_name,
+    DiscordSession, RuntimeChannelBindingStatus, auto_restore_session, auto_restore_session_force,
+    provider_handles_channel, resolve_runtime_channel_binding_status, resolve_thread_parent,
 };
+#[cfg(test)]
+use session_runtime::{bootstrap_thread_session, create_git_worktree, rebind_channel_session};
 
 use adk_discord::services::discord::bot_settings_state;
 pub(super) use bot_settings_state::DiscordBotSettings;
@@ -304,6 +296,7 @@ use adk_discord::services::discord::mailbox_ops;
 use mailbox_ops::mailbox_enqueue_intervention;
 use mailbox_ops::mailbox_restart_drain_all;
 use mailbox_ops::mailbox_snapshot;
+#[cfg(test)]
 use mailbox_ops::mailbox_try_start_turn;
 #[cfg(test)]
 use mailbox_ops::mailbox_try_start_turn_kinded;

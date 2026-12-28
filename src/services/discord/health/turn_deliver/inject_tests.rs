@@ -3,74 +3,13 @@ use std::sync::Arc;
 use crate::domain::ids::{ChannelId, MessageId, UserId};
 
 pub(crate) use super::inject::test_hook as inject_hook;
-use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::SharedData;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_orchestrator::ActiveTurnKind;
 pub(crate) use inject_hook::start_without_gateway;
 
-pub(crate) struct HostedReadyChannel {
-    _hosts: crate::config::session_hosts::ForcedSessionHosts,
-    _admission: crate::services::hosted_admission::ForcedAdmission,
-    _owned: crate::services::tui_o::cutover::test_override::ChannelsGuard,
-    _writer: crate::services::hosted_launch::WriterAcceptsGuard,
-    _intake: crate::services::tui_o::cutover::intake_route::test_probe::ProbeGuard,
-}
-
-impl HostedReadyChannel {
-    pub(crate) fn claude(channel: u64) -> Self {
-        Self::new(&[channel], RuntimeHandoffKind::ClaudeTui)
-    }
-
-    pub(crate) fn codex(channel: u64) -> Self {
-        Self::new(&[channel], RuntimeHandoffKind::CodexTui)
-    }
-
-    pub(crate) fn claude_many(channels: &[u64]) -> Self {
-        Self::new(channels, RuntimeHandoffKind::ClaudeTui)
-    }
-
-    fn new(channels: &[u64], kind: RuntimeHandoffKind) -> Self {
-        use crate::services::hosted_admission::{Admission, force_for_test};
-        use crate::services::session_host::session_fixture_tests::NODE;
-        let root = crate::config::runtime_root().expect("isolated fixture root");
-        let (store, era) = crate::services::hosted_launch::o_store_for_test(&root, channels);
-        for &channel in channels {
-            let mut seeded = match store.open_channel(&era, channel).unwrap() {
-                Some(seeded) => seeded,
-                None => {
-                    store
-                        .init_fixture_channel(&crate::services::tui_o::store::Initialized {
-                            initial_binding_seq: None,
-                            policy_parent: None,
-                            channel,
-                            sources: Vec::new(),
-                            initial_anchor: 1,
-                            build_digest: "test".into(),
-                            at: chrono::Utc::now(),
-                        })
-                        .unwrap();
-                    store.open_channel(&era, channel).unwrap().unwrap()
-                }
-            };
-            seeded.set_binding_checkpoint(1).unwrap();
-        }
-        let hosts: Vec<_> = channels.iter().map(|&channel| (channel, NODE)).collect();
-        let owned: Vec<_> = channels.iter().map(|&channel| (channel, kind)).collect();
-        let channels = channels.to_vec();
-        let stop = root.join("fixture-admission-off");
-        Self {
-            _hosts: crate::config::session_hosts::force_for_test(Some(NODE), &hosts),
-            _admission: force_for_test(Admission::new(true, Some(stop))),
-            _owned: crate::services::tui_o::cutover::test_override::force_channels(&owned),
-            _writer: crate::services::hosted_launch::force_writer_accepts(Some(true)),
-            _intake: crate::services::tui_o::cutover::intake_route::test_probe::answer_with(
-                move |id| channels.contains(&id),
-            ),
-        }
-    }
-}
+pub(crate) use crate::services::discord::test_fixtures::HostedReadyChannel;
 
 pub(crate) async fn register_inject_runtime(
     registry: &HealthRegistry,

@@ -1,7 +1,7 @@
 use super::*;
 
 #[allow(clippy::too_many_arguments)]
-pub(in crate::services::discord) async fn start_reserved_headless_turn_with_owner(
+pub async fn start_reserved_headless_turn_with_owner(
     ctx: &TurnIo,
     channel_id: ChannelId,
     prompt: &str,
@@ -34,7 +34,7 @@ pub(in crate::services::discord) async fn start_reserved_headless_turn_with_owne
     .await
 }
 
-pub(in crate::services::discord) async fn start_owner_headless(
+pub async fn start_owner_headless(
     (ctx, shared, token): (&TurnIo, &Arc<SharedData>, &str),
     channel: ChannelId,
     (prompt, context): (&str, &serde_json::Value),
@@ -116,7 +116,7 @@ pub(in crate::services::discord::router::message_handler) async fn planned_sessi
 }
 
 #[cfg(unix)]
-pub(in crate::services::discord) async fn owner_start_session_key(
+pub async fn owner_start_session_key(
     shared: &Arc<SharedData>,
     channel: ChannelId,
     context: &serde_json::Value,
@@ -133,9 +133,9 @@ pub(in crate::services::discord) async fn owner_start_session_key(
 }
 
 #[derive(Debug)]
-pub(in crate::services::discord) struct Unnamed;
+pub struct Unnamed;
 
-pub(in crate::services::discord) async fn owner_start_pane(
+pub async fn owner_start_pane(
     shared: &Arc<SharedData>,
     channel: ChannelId,
     context: &serde_json::Value,
@@ -191,7 +191,7 @@ async fn start_channel_name(
     }
 }
 
-pub(in crate::services::discord) async fn start_headless_turn(
+pub async fn start_headless_turn(
     (ctx, shared, token): (&TurnIo, &Arc<SharedData>, &str),
     channel_id: ChannelId,
     prompt: &str,

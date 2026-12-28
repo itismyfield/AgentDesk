@@ -21,3 +21,11 @@ pub async fn restore_uploads(
         Err("could not restore session uploads after deferred intake".into())
     }
 }
+
+#[cfg(test)]
+#[path = "race_loss/requeue_tests.rs"]
+mod race_loss_requeue_tests;
+
+#[cfg(test)]
+#[path = "race_loss/mailbox_reaction_tests.rs"]
+mod mailbox_reaction_tests;

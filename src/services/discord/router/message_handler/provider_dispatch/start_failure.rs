@@ -13,7 +13,7 @@ use crate::services::discord::queue_io::input_owner::refusal::{
 use crate::services::message_outbox::recovery_refusal;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem, RetryWaitCause};
 
-pub(in crate::services::discord) use crate::services::turn_orchestrator::queued_head::v2_types::StartFailureKind as Kind;
+pub use crate::services::turn_orchestrator::queued_head::v2_types::StartFailureKind as Kind;
 pub(in crate::services::discord) fn confirmed(refusal: &HostedRefusal) -> Option<Kind> {
     use crate::db::dispatched_sessions::hosted_execution::HostedState;
     match refusal {
@@ -29,7 +29,7 @@ pub(in crate::services::discord) fn confirmed(refusal: &HostedRefusal) -> Option
 }
 type Shared = Arc<crate::services::discord::SharedData>;
 
-pub(super) async fn confirmed_front(
+pub async fn confirmed_front(
     refusal: &HostedRefusal,
     shared: &Shared,
     channel: crate::domain::ids::ChannelId,
@@ -58,18 +58,18 @@ pub(super) async fn confirmed_front(
 pub(super) const RECOVERY_REFUSED: &str = "hosted_recovery_refused";
 
 #[derive(Clone, Default)]
-pub(super) struct MissingRecovery(Arc<std::sync::atomic::AtomicBool>);
+pub struct MissingRecovery(Arc<std::sync::atomic::AtomicBool>);
 impl MissingRecovery {
     pub(super) fn repaired(&self) -> bool {
         self.0.load(std::sync::atomic::Ordering::Acquire)
     }
-    pub(super) fn mark(&self) {
+    pub fn mark(&self) {
         self.0.store(true, std::sync::atomic::Ordering::Release);
     }
 }
 
 #[derive(Clone)]
-pub(super) struct Failure {
+pub struct Failure {
     mailbox: ChannelMailboxHandle,
     front: Front,
     number: u64,
@@ -78,7 +78,7 @@ pub(super) struct Failure {
     notice: Arc<tokio::sync::Mutex<Option<String>>>,
 }
 impl Failure {
-    pub(super) fn claimed(mailbox: &ChannelMailboxHandle, claim: &FrontClaim) -> Self {
+    pub fn claimed(mailbox: &ChannelMailboxHandle, claim: &FrontClaim) -> Self {
         Self {
             recovery: MissingRecovery::default(),
             notice: Arc::default(),
@@ -90,10 +90,10 @@ impl Failure {
                 .collect(),
         }
     }
-    pub(super) fn owner(owner: &OwnerTurn) -> Self {
+    pub fn owner(owner: &OwnerTurn) -> Self {
         Self::claimed(owner.mailbox(), owner.claim()).with_recovery(owner.recovery.clone())
     }
-    pub(super) fn with_recovery(mut self, recovery: MissingRecovery) -> Self {
+    pub fn with_recovery(mut self, recovery: MissingRecovery) -> Self {
         self.recovery = recovery;
         self
     }
@@ -150,7 +150,7 @@ impl Failure {
             .await
     }
 
-    pub(super) async fn fail(
+    pub async fn fail(
         self,
         shared: Option<Shared>,
         channel: crate::domain::ids::ChannelId,
@@ -247,7 +247,7 @@ impl Failure {
             }
         })
     }
-    pub(super) async fn commit(
+    pub async fn commit(
         self,
         kind: Kind,
         detail: String,
@@ -407,7 +407,7 @@ impl Failure {
             .is_ok()
     }
 
-    fn wait_for_retry(&self, channel: u64, cause: RetryWaitCause, mut read: CauseRead) {
+    pub fn wait_for_retry(&self, channel: u64, cause: RetryWaitCause, mut read: CauseRead) {
         let (front, number) = (self.front.clone(), self.number);
         let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
         use crate::services::session_host::hosted_run;
@@ -490,10 +490,6 @@ pub(super) fn run(
 #[cfg(all(test, unix))]
 #[path = "start_failure_state_tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "start_failure_missing_tests.rs"]
-mod missing_tests;
 
 #[cfg(all(test, unix))]
 #[path = "start_failure_seed_tests.rs"]

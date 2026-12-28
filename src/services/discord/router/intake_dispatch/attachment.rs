@@ -6,16 +6,16 @@ use crate::services::discord::{
     HistoryItem, HistoryType, auto_restore_session, bootstrap_thread_session,
 };
 
-pub(crate) type AttachmentAdmissionGate = Result<LocalAdmissionPermit, IntakeAdmission>;
+pub type AttachmentAdmissionGate = Result<LocalAdmissionPermit, IntakeAdmission>;
 
-pub(crate) fn resolve_attachment_admission(admission: IntakeAdmission) -> AttachmentAdmissionGate {
+pub fn resolve_attachment_admission(admission: IntakeAdmission) -> AttachmentAdmissionGate {
     match admission {
         IntakeAdmission::Local(permit) => Ok(permit),
         nonlocal => Err(nonlocal),
     }
 }
 
-pub(in crate::services::discord) async fn prepare_catch_up_uploads(
+pub async fn prepare_catch_up_uploads(
     shared: &crate::services::discord::SharedData,
     provider: &crate::services::provider::ProviderKind,
     message: &serenity::Message,
@@ -56,7 +56,7 @@ async fn record_upload_history(
     }
 }
 
-pub(in crate::services::discord::router) async fn prepare_admitted_live_attachments(
+pub async fn prepare_admitted_live_attachments(
     deps: &super::super::message_handler::IntakeDeps<'_>,
     local_permit: &LocalAdmissionPermit,
     channel_id: ChannelId,
@@ -93,7 +93,7 @@ pub(in crate::services::discord::router) async fn prepare_admitted_live_attachme
     Ok(upload_records)
 }
 
-pub(in crate::services::discord::router) async fn restore_thread_session(
+pub async fn restore_thread_session(
     deps: &super::super::message_handler::IntakeDeps<'_>,
     ctx: &crate::services::discord::shared_state::TurnIo,
     channel_id: ChannelId,

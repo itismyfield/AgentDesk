@@ -7,10 +7,10 @@ struct UploadHook {
     release: tokio::sync::oneshot::Receiver<()>,
 }
 thread_local! { static UPLOAD_TAKE: RefCell<Option<UploadHook>> = const { RefCell::new(None) }; }
-pub(in crate::services::discord::router) struct UploadTakeProbe(ChannelId);
+pub struct UploadTakeProbe(ChannelId);
 
 impl UploadTakeProbe {
-    pub(in crate::services::discord::router) fn pause(
+    pub fn pause(
         self,
     ) -> (
         tokio::sync::oneshot::Receiver<()>,
@@ -20,9 +20,7 @@ impl UploadTakeProbe {
     }
 }
 
-pub(in crate::services::discord::router) async fn after_upload_take(
-    channel: ChannelId,
-) -> UploadTakeProbe {
+pub async fn after_upload_take(channel: ChannelId) -> UploadTakeProbe {
     let hook = UPLOAD_TAKE.with(|slot| {
         if slot
             .borrow()
@@ -40,7 +38,7 @@ pub(in crate::services::discord::router) async fn after_upload_take(
     }
     UploadTakeProbe(channel)
 }
-pub(super) fn pause_upload_take(
+pub fn pause_upload_take(
     channel: ChannelId,
 ) -> (
     tokio::sync::oneshot::Receiver<()>,

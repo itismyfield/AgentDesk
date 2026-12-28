@@ -6,8 +6,16 @@ use super::intake_queue_transaction::{
 };
 use crate::logging::intake_stage::{self, Span};
 
-pub(super) mod busy_inject;
-mod busy_queue;
+pub(super) mod busy_inject {
+    #[cfg(all(test, unix))]
+    use crate::domain::ids::ChannelId;
+    #[cfg(all(test, unix))]
+    use crate::services::discord::{Data, ProviderKind, SharedData};
+    pub(crate) use adk_discord::services::discord::router::intake_gate::busy_inject::*;
+    #[cfg(all(test, unix))]
+    pub(in crate::services::discord::router) mod payload_tests;
+}
+use adk_discord::services::discord::router::intake_gate::busy_queue;
 mod component_events;
 #[cfg(all(test, unix))]
 mod decision_guard_tests;
