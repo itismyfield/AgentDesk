@@ -229,6 +229,7 @@ fn decision_routes() -> ApiRouter {
         .route("/decisions/{id}", get(decisions::show))
         .route("/decisions/{id}/reply", post(decisions::reply))
         .route("/decisions/{id}/close", post(decisions::close))
+        .route("/decisions/{id}/result", post(decisions::result))
         .route_layer(from_fn(count_own_writes))
 }
 

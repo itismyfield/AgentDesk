@@ -3,8 +3,8 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-use super::publication;
-use super::runtime::{self, DecisionRuntime};
+use super::runtime::{self, DecisionRuntime, Post};
+use super::{publication, requester};
 use crate::db::decisions::{discussion, requests};
 use crate::db::postgres::PooledAdvisoryLock;
 use crate::services::discord::{Error, decision_forums};
@@ -20,7 +20,15 @@ const FILES_DROPPED_BODY: &str = "파일은 전달되지 않습니다";
 const UNANSWERED_AFTER_MINUTES: i32 = 60;
 const UNANSWERED_WITHIN_MINUTES: i32 = 24 * 60;
 
-type FollowupRow = (Uuid, Uuid, Option<String>, bool, bool);
+#[derive(sqlx::FromRow)]
+struct FollowupRow {
+    request_id: Uuid,
+    followup_id: Uuid,
+    reference_message_id: Option<String>,
+    kind: String,
+    idempotency_key: String,
+    body_sha256: String,
+}
 
 #[derive(Debug)]
 pub(crate) enum Refused {
@@ -163,19 +171,55 @@ pub(crate) async fn close(
     close_locked(tx, id, conclusion, posted.is_some()).await
 }
 
+const RESULT: (&str, &str) = ("conclusion", "result");
+const RESULT_DUE: (&str, &str) = ("notice", "result-overdue-1");
+
+pub(crate) async fn result(
+    pool: &PgPool,
+    (id, capability_sha256): (Uuid, &str),
+    body: &str,
+) -> Result<bool, Refused> {
+    let mut tx = pool.begin().await?;
+    let (held, posted) = lock_owned(&mut tx, id, capability_sha256).await?;
+    if body.chars().any(char::is_control) || body.contains(['\u{2028}', '\u{2029}']) {
+        return Err(Refused::Invalid("decision_result_one_line"));
+    }
+    let body = checked(body)?;
+    if !discussion::result_ready(&mut tx, id).await? {
+        return Err(Refused::Conflict("decision_selection_unsettled"));
+    }
+    let line = format!("이렇게 처리했어요: {body}");
+    if let Some(held) = held {
+        let stored: Option<String> = sqlx::query_scalar(
+            "SELECT body_sha256 FROM decision_followups WHERE request_id = $1
+             AND kind = $2 AND idempotency_key = $3",
+        )
+        .bind(id)
+        .bind(RESULT.0)
+        .bind(RESULT.1)
+        .fetch_optional(&mut *tx)
+        .await?;
+        return if held == body && stored.as_deref() == Some(digest(&line).as_str()) {
+            Ok(false)
+        } else {
+            Err(Refused::Conflict("decision_already_closed"))
+        };
+    }
+    if posted.as_deref() != Some("disabled") {
+        return Err(Refused::Conflict("decision_not_published"));
+    }
+    queue(&mut tx, id, RESULT, &line, None).await?;
+    mark_closed(&mut tx, id, body).await?;
+    finish(tx, id).await
+}
+
 pub(crate) async fn close_locked(
     mut tx: Transaction<'_, Postgres>,
     id: Uuid,
     conclusion: &str,
     posted: bool,
 ) -> Result<bool, Refused> {
-    sqlx::query(
-        "UPDATE decision_requests SET closed_at = NOW(), uploads = '{}', conclusion = $2 WHERE request_id = $1",
-    )
-    .bind(id)
-    .bind(conclusion)
-    .execute(&mut *tx)
-    .await?;
+    mark_closed(&mut tx, id, conclusion).await?;
     sqlx::query(
         "WITH ended AS (
              UPDATE decision_delivery_attempts a
@@ -195,6 +239,25 @@ pub(crate) async fn close_locked(
         let body = format!("결론: {conclusion}");
         queue(&mut tx, id, ("conclusion", "close"), &body, None).await?;
     }
+    finish(tx, id).await
+}
+
+async fn mark_closed(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+    conclusion: &str,
+) -> Result<(), Refused> {
+    sqlx::query(
+        "UPDATE decision_requests SET closed_at = NOW(), uploads = '{}', conclusion = $2 WHERE request_id = $1",
+    )
+    .bind(id)
+    .bind(conclusion)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+async fn finish(mut tx: Transaction<'_, Postgres>, id: Uuid) -> Result<bool, Refused> {
     sqlx::query(
         "UPDATE decision_publications SET moderated_at = NULL, moderation_tried_at = NULL
          WHERE request_id = $1",
@@ -294,13 +357,29 @@ pub(super) async fn remind_unanswered(pool: &PgPool, id: Uuid) -> Result<bool, E
     Ok(created)
 }
 
+pub(super) async fn remind_result(pool: &PgPool, id: Uuid) -> Result<bool, Error> {
+    let mut tx = pool.begin().await?;
+    if !discussion::lock_result_due(&mut tx, id).await? {
+        return Ok(false);
+    }
+    let body = format!("하루가 지난 결정 {id}의 처리 결과가 아직 없어요.");
+    let created = queue(&mut tx, id, RESULT_DUE, &body, None)
+        .await
+        .map_err(|error| format!("decision result reminder: {error:?}"))?;
+    tx.commit().await?;
+    Ok(created)
+}
+
 pub(super) async fn unconfirmed(pool: &PgPool, id: Uuid) -> Result<Vec<(Uuid, i64)>, sqlx::Error> {
     sqlx::query_as(
         "SELECT f.followup_id, f.outbox_id FROM decision_followups f
          JOIN message_outbox o ON o.id = f.outbox_id
-         WHERE f.request_id = $1 AND o.transport_state IN ('posting', 'unknown')",
+         WHERE f.request_id = $1 AND o.transport_state IN ('posting', 'unknown')
+           AND NOT (f.kind = $2 AND f.idempotency_key = $3)",
     )
     .bind(id)
+    .bind(RESULT_DUE.0)
+    .bind(RESULT_DUE.1)
     .fetch_all(pool)
     .await
 }
@@ -329,17 +408,14 @@ pub(crate) async fn send(
     body: &str,
 ) -> (String, String) {
     let found: Result<Option<FollowupRow>, _> = sqlx::query_as(
-        "SELECT request_id, followup_id, reference_message_id, kind <> 'notice',
-                kind = $2 AND idempotency_key = $3
+        "SELECT request_id, followup_id, reference_message_id, kind, idempotency_key, body_sha256
          FROM decision_followups WHERE outbox_id = $1",
     )
     .bind(outbox_id)
-    .bind(UNANSWERED.0)
-    .bind(UNANSWERED.1)
     .fetch_optional(pool)
     .await;
     let deferred = |error: String| ("409 Conflict".to_string(), error);
-    let row @ (request, ..) = match found {
+    let row = match found {
         Ok(Some(found)) => found,
         Ok(None) => {
             return (
@@ -349,20 +425,19 @@ pub(crate) async fn send(
         }
         Err(error) => return deferred(error.to_string()),
     };
-    let lock = match PooledAdvisoryLock::acquire(pool, runtime::LOCK, &request.to_string()).await {
-        Ok(lock) => lock,
-        Err(error) => return deferred(error.to_string()),
-    };
+    let lock =
+        match PooledAdvisoryLock::acquire(pool, runtime::LOCK, &row.request_id.to_string()).await {
+            Ok(lock) => lock,
+            Err(error) => return deferred(error.to_string()),
+        };
     let sent = post(registry, pool, row, body).await;
     if let Err(error) = lock.unlock().await {
         tracing::warn!(%error, "decision lock release failed; the session end frees it");
     }
     runtime::wake();
     match sent {
-        Ok(message) => {
-            let receipt = serde_json::json!({"ok": true, "message_id": message.id.to_string()});
-            ("200 OK".into(), receipt.to_string())
-        }
+        Ok(receipt) => ("200 OK".into(), receipt.to_string()),
+        Err(Post::Unconfirmed(error)) => ("502 Bad Gateway".into(), error.to_string()),
         Err(Post::Deleted) => ("404 Not Found".into(), "Discord 결정 글 삭제".into()),
         Err(Post::NotSent(error)) => deferred(error.to_string()),
         Err(Post::Answered) => (
@@ -376,39 +451,94 @@ pub(crate) async fn send(
     }
 }
 
-enum Post {
-    Deleted,
-    NotSent(Error),
-    Answered,
-    Replied(discord::Error),
-}
-
-impl<E: Into<Error>> From<E> for Post {
-    fn from(error: E) -> Self {
-        Self::NotSent(error.into())
-    }
-}
-
 async fn post(
     registry: &dyn DecisionRuntime,
     pool: &PgPool,
-    (request, followup, reference, pings, reminds): FollowupRow,
+    row: FollowupRow,
     body: &str,
-) -> Result<discord::Message, Post> {
-    let request = requests::load(pool, request)
+) -> Result<serde_json::Value, Post> {
+    let kind = (row.kind.as_str(), row.idempotency_key.as_str());
+    let (reminds, result, overdue) = (kind == UNANSWERED, kind == RESULT, kind == RESULT_DUE);
+    let pings = kind.0 != "notice" && !result;
+    let followup = row.followup_id;
+    let request = requests::load(pool, row.request_id)
         .await?
         .ok_or("decision request unavailable")?;
     if request.post_deleted {
         return Err(Post::Deleted);
     }
-    let (logical, provider) = runtime::binding(pool, &request).await?;
+    let route = if overdue {
+        Some(requester::route(pool, &request).await?)
+    } else {
+        None
+    };
+    let (logical, provider) = match &route {
+        Some(route) => (route.parent, route.provider.clone()),
+        None => runtime::binding(pool, &request).await?,
+    };
     let shared = registry.bound(logical, &provider).await?;
     let ctx = shared.http.cached_serenity_ctx.get();
     let ctx = ctx.ok_or("decision bot unavailable")?;
+    if (result || overdue) && row.body_sha256 != digest(body) {
+        return Err(Post::NotSent("decision followup body changed".into()));
+    }
+    if (result || overdue)
+        && (ctx.http.application_id().is_none()
+            || request.provider_bot_id.as_deref()
+                != Some(ctx.cache.current_user().id.to_string().as_str())
+            || request.provider_application_id.as_deref()
+                != ctx
+                    .http
+                    .application_id()
+                    .map(|id| id.to_string())
+                    .as_deref())
+    {
+        return Err(Post::NotSent("decision provider identity changed".into()));
+    }
+    if (result || overdue)
+        && let Some(recipient) = request.recipient.as_deref()
+        && !publication::may_receive(&shared, recipient).await
+    {
+        return Err(Post::NotSent("decision recipient no longer allowed".into()));
+    }
     let audience = publication::Audience::of(&shared, &request)
         .await
         .ok_or("decision owner unavailable")?;
     let current = publication::read_thread(&ctx.http, &request).await?;
+    let receipt = |message: discord::Message| serde_json::json!({"ok": true, "message_id":message.id.to_string()});
+    if let Some(route) = route {
+        if shared.restart.input_grants.stopped()
+            || crate::db::global_stop::current(pool).await?.is_some()
+        {
+            return Err(Post::NotSent("decision input stopped".into()));
+        }
+        let id = request.request_id;
+        let mut reservation = pool.begin().await?;
+        if !discussion::lock_result_due(&mut reservation, id).await? {
+            return Err(Post::Answered);
+        }
+        let notice = route
+            .notice(
+                pool,
+                (&ctx.http, registry),
+                &shared.token_hash,
+                current.guild_id.get(),
+                id,
+                body,
+            )
+            .await?;
+        if let Some(turn) = notice {
+            let turn_id = registry.remind(turn).await?;
+            return Ok(serde_json::json!({"ok":true,"turn_id":turn_id}));
+        }
+        let text = format!("{body}\n{}", footer(followup));
+        return crate::services::discord::http::send_channel_message_pinging_only(
+            &ctx.http, logical, &text, None, None,
+        )
+        .await
+        .map(receipt)
+        .map_err(Post::Replied);
+    }
     let pinged = ((pings || reminds) && publication::can_ping(&ctx.http, &request).await)
         .then_some(audience.recipient);
     let mut reservation;
@@ -421,12 +551,17 @@ async fn post(
         discussion::reopen_moderation(pool, request.request_id).await?;
     }
     let thread = publication::open_thread(registry, current).await?;
-    let reply_to = reference.as_deref().map(str::parse).transpose()?;
+    let reply_to = row
+        .reference_message_id
+        .as_deref()
+        .map(str::parse)
+        .transpose()?;
     let prefix = publication::mention(pinged);
     let text = format!("{prefix}{body}\n{}", footer(followup));
     crate::services::discord::http::send_channel_message_pinging_only(
         &ctx.http, thread, &text, reply_to, pinged,
     )
     .await
+    .map(receipt)
     .map_err(Post::Replied)
 }
