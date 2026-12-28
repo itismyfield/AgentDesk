@@ -312,7 +312,6 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
     if !hosted_termination_rig::in_child(name, channel_id) {
         return;
     }
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let root = crate::config::runtime_root().unwrap();
     let rig = Arc::new(SessionFixture::start());
     let events = root.join("binding-log");
@@ -779,7 +778,6 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
 
 #[test]
 fn force_kill_audits_the_resolved_target_and_verified_actor_once_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let mut runtime = tokio::runtime::Builder::new_current_thread();
     let runtime = runtime.enable_all().build().unwrap();
     crate::services::provider::cancel_token_cleanup::executor::with_real_pid_kill(|| {
@@ -925,7 +923,6 @@ async fn fenced_late_hook_skips_the_status_change_hook_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn idle_cleanup_refuses_missing_and_future_host_proof_without_mutation_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let state = pg_route_state(pool.clone(), None);
@@ -970,7 +967,6 @@ async fn dispatched_row(pool: &sqlx::PgPool, key: &str) -> serde_json::Value {
 
 #[tokio::test(flavor = "current_thread")]
 async fn stale_reconcile_with_no_terminal_witness_preserves_locked_dispatch_row_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate_with_max_connections(4).await;
     let state = pg_route_state(pool.clone(), None);
@@ -1026,7 +1022,6 @@ async fn resume_keeps_selector_if_named_host_cannot_be_verified_pg() {
     use crate::services::session_resume::{
         ResumePreviousOptions, ResumeRebindError, perform_resume_rebind,
     };
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (_, registry) = host_runtime::runtime(&pool).await;
@@ -1082,7 +1077,6 @@ async fn resume_refuses_a_session_whose_runtime_runs_another_session_pg() {
     use crate::services::session_resume::{
         ResumePreviousOptions, ResumeRebindError, perform_resume_rebind,
     };
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (shared, registry) = host_runtime::runtime(&pool).await;

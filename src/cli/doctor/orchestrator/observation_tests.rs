@@ -393,7 +393,6 @@ fn manual_repairs(body: Value) -> (usize, Vec<FixAction>) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn doctor_session_lookup_timeout_never_posts_repair() {
     use crate::db::pg_wire_proxy::PgWireProxy;
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let seed = db.connect_and_migrate().await;
     let proxy = PgWireProxy::start(&db.database_url, std::time::Duration::ZERO).await;
@@ -591,7 +590,6 @@ fn session_lookup_not_started_is_a_warning_without_repair() {
 fn doctor_stalled_actor_leaves_answered_rows_a_warning_without_repair() {
     use crate::db::pg_wire_proxy::PgWireProxy;
     use poise::serenity_prelude::ChannelId;
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let main = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
         .enable_all()

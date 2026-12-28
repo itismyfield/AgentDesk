@@ -288,7 +288,6 @@ mod cancel_queue_preserve_pg_tests {
     #[tokio::test]
     async fn a_waiting_delegation_is_cancelled_by_origin_and_never_as_the_active_turn_pg() {
         use crate::services::agents::delegation::{DelegationTerms, handoff_origin, record_target};
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let channel = ChannelId::new(7_340_941);
@@ -462,8 +461,6 @@ mod cancel_queue_preserve_pg_tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn force_cancel_dead_letters_the_queued_message_it_purges_pg() {
-        let temp = tempfile::tempdir().expect("runtime root");
-        let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
         let pg_db = TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
 
@@ -507,8 +504,6 @@ mod cancel_queue_preserve_pg_tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn preserve_cancel_keeps_the_queued_message_and_records_nothing_pg() {
-        let temp = tempfile::tempdir().expect("runtime root");
-        let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
         let pg_db = TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
 
@@ -556,8 +551,6 @@ mod cancel_queue_preserve_pg_tests {
     #[tokio::test(flavor = "current_thread")]
     async fn a_sessionless_force_cancel_purges_the_owner_queue_and_reports_the_owner_depth_pg() {
         use crate::services::turn_orchestrator::{PendingQueueItem, v2_queue};
-        let temp = tempfile::tempdir().expect("runtime root");
-        let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
         let pg_db = TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         let channel = ChannelId::new(6_813_760);
