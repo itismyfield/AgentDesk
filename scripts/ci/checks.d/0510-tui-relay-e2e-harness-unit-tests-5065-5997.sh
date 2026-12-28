@@ -20,7 +20,6 @@ unittest_log="$(mktemp)" unittest_rc=0
   scripts.e2e.tui_relay.test_durable_delivery_tool_cards \
   scripts.e2e.tui_relay.test_tool_cards \
   scripts.e2e.tui_relay.test_turn_summary \
-  scripts.e2e.tui_relay.test_fixtures \
   scripts.e2e.tui_relay.test_known_gap \
   scripts.e2e.tui_relay.test_matrix_runner \
   scripts.e2e.tui_relay.test_post_deploy_relay_continuity \

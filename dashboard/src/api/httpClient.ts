@@ -156,10 +156,6 @@ export function request<T>(url: string, opts: RequestOptions | undefined, contra
   return send<T>(url, opts, typeof contract === "string" ? undefined : contract);
 }
 
-export function requestUnchecked<T>(url: string, opts?: RequestOptions): Promise<T> {
-  return send<T>(url, opts);
-}
-
 async function send<T>(
   url: string,
   opts?: RequestOptions,
