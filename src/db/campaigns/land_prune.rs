@@ -99,18 +99,14 @@ impl StoredCampaign {
         expected_revision: i64,
         pruned: Vec<Value>,
     ) -> Result<(), CampaignError> {
-        let count = pruned.len();
         store_revision(&mut tx, expected_revision, self).await?;
-        if count > 0 {
+        if !pruned.is_empty() {
             sqlx::query("INSERT INTO observability_events (event_type, status, payload_json)
                 VALUES ('campaign_land_nodes_pruned', 'warn', $1)")
                 .bind(json!({"campaign_id": self.campaign.id, "revision": self.campaign.revision, "nodes": pruned}))
                 .execute(&mut *tx).await?;
         }
         tx.commit().await?;
-        if count > 0 {
-            tracing::warn!(campaign_id = %self.campaign.id, revision = self.campaign.revision, count, "campaign_land_nodes_pruned");
-        }
         Ok(())
     }
 }

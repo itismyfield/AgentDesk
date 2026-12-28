@@ -138,7 +138,7 @@ fn log_applied(path: &Path, restart_required: &[&'static str]) {
             .collect::<Vec<_>>()
             .join(",")
     };
-    tracing::warn!(
+    tracing::debug!(
         path = %path.display(),
         restart = of(ReloadClass::Restart),
         seeded_at_boot = of(ReloadClass::SeededAtBoot),

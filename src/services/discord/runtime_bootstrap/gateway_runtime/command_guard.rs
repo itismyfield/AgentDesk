@@ -340,15 +340,22 @@ fn guidance(ctx: Context<'_>, target: Option<ProviderKind>) -> String {
 
 pub(super) async fn on_error(error: poise::FrameworkError<'_, Data, Error>) {
     let (ctx, content) = match error {
+        poise::FrameworkError::CommandCheckFailed { error: None, .. } => return,
         poise::FrameworkError::Command { ctx, error, .. } => {
-            let mut content = error.to_string();
-            let mut source = error.source();
-            while let Some(cause) = source {
-                content.push_str(": ");
-                content.push_str(&cause.to_string());
-                source = cause.source();
-            }
+            let error = anyhow::Error::from_boxed(error);
+            let mut causes = error.chain().map(ToString::to_string).collect::<Vec<_>>();
+            causes.dedup();
+            let content = causes.join(": ");
             tracing::error!(%content, "Discord command failed");
+            if matches!(ctx, poise::Context::Application(_))
+                && error.chain().any(|cause| {
+                    matches!(cause.downcast_ref::<serenity::http::HttpError>(),
+                        Some(serenity::http::HttpError::UnsuccessfulRequest(response))
+                            if response.status_code.as_u16() == 404 && response.error.code == 10062)
+                })
+            {
+                return;
+            }
             (ctx, content)
         }
         poise::FrameworkError::ArgumentParse {
