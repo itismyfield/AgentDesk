@@ -12,13 +12,16 @@
 | 명령 확인 중 도착 | 이전에는 실행 중인 답에 합류할 수 있었다. 이제 접수와 실제 제출 모두에서 전환을 확인하고 새 글을 대기시킨다. | `router/intake_gate/busy_inject/acp_steer.rs:40–62`, `grant_fence.rs:43–50` |
 | 전환 시작 및 열기 중 도착 | 같은 잠금 표시를 유지한다. 접수 순서를 기다리고 맨 앞 글도 넘기지 않는다. | `commands/restart/channel.rs:313–335`, `router/intake_gate.rs:655–662`, `router/message_handler/provider_dispatch/owner_input.rs:184–197` |
 | 확인 거절 또는 명령 취소 | 전달 제한을 해제하고 이전 방식에서 대기열을 깨운다. | `commands/tuimode.rs:149–160`, `queue_io/input_owner/restart_gate.rs:131–150` |
-| 열기 성공 또는 실패 | 성공하면 새 방식, 열기 실패로 전환을 취소하면 이전 방식이 된다. 전환 담당 작업이 끝날 때 대기열을 깨운다. | `commands/restart/hosted.rs:116–149,293–301`, `official_range.rs:203–217` |
+| 열기 중 이전 화면의 종료 | 공식 방식으로 전환하는 동안 같은 호스트에서 이전 화면의 종료가 늦게 알려져도 열기 상태를 유지한다. | `../session_host/hosted_turn_launch.rs:589–605`, `../session_host/thread_host.rs:56–63` |
+| 열기 성공 또는 실패 | 목표 호스트와 방식에 도착하면 새 방식을 확정한다. 열기에 실패해 전환을 취소하면 이전 방식이 된다. 전환 담당 작업이 끝날 때 대기열을 깨운다. | `commands/restart/hosted.rs:116–151,300–305`, `agy_delivery/projection.rs:169–181`, `official_range.rs:203–217` |
 | 판정 뒤 도착 | 대기열 뒤에 붙는다. | `router/intake_gate/gate.rs:54–70` |
 | 전달 | 확정된 방식으로 맨 앞 글을 한 번 넘긴다. | `router/message_handler/provider_dispatch/owner_input.rs:241–293` |
 | 실행 및 완료 | 전달된 글의 결과를 기록한다. 남은 글이 있으면 다음 글로 돌아가고 두 글이 끝나면 종료한다. | `router/message_handler/provider_dispatch/owner_input/acp_input.rs:28–47`, `router/message_handler/intake_turn/owned_busy.rs:36–81` |
 | 종료 | 두 글 모두 완료된 상태를 유지한다. | `ModeInputs.tla`의 `Done` |
 
 ## 검사
+
+`the_interrupted_screen_leaves_both_followups_to_the_official_session`은 이전 화면이 늦게 종료될 때 두 글이 공식 방식으로 순서대로 한 번씩 넘어가는지 검사한다. 이전 화면의 종료는 모델의 `Resolve`를 일으키지 않는다.
 
 | 구성 | 상태 / 전이 | 이전 턴 합류 금지 · 총수 보존 · 순서 | 교착 없음 | 두 글 완료 |
 |---|---|---|---|---|
