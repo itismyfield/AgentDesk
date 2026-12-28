@@ -10,6 +10,7 @@ use tokio::sync::watch;
 use super::error::HandoffError;
 
 const REPAINT_WINDOW: Duration = Duration::from_millis(150);
+pub(super) const INSPECTION_DEPTH: u64 = 100;
 
 pub(super) async fn call(bin: &Path, tool: &str, args: Value) -> Result<Value, HandoffError> {
     fn unavailable<E>(_: E) -> HandoffError {
@@ -92,8 +93,13 @@ pub(super) async fn inspect(bin: &Path, args: &Value, browser: bool) -> Inspecti
         .await
         .map_err(|_| "driver")?;
     let elements = state["elements"].as_array().ok_or("invalid")?;
+    let observations = match state.get("observations") {
+        None => &[][..],
+        Some(rows) => rows.as_array().ok_or("invalid")?.as_slice(),
+    };
     if elements.is_empty()
         || state["truncated"] != false
+        || state["observations_truncated"] == true
         || !state["degraded_reason"].is_null()
         || ["pid", "window_id"]
             .iter()
@@ -101,8 +107,8 @@ pub(super) async fn inspect(bin: &Path, args: &Value, browser: bool) -> Inspecti
     {
         return Err("incomplete");
     }
-    let mut needs_web = browser;
-    for row in elements {
+    let mut has_content = !browser;
+    for row in elements.iter().chain(observations) {
         let role = row["role"].as_str().ok_or("invalid")?;
         let sub = &row["subrole"];
         if role.is_empty() || !(sub.is_null() || sub.is_string()) {
@@ -111,19 +117,19 @@ pub(super) async fn inspect(bin: &Path, args: &Value, browser: bool) -> Inspecti
         if role == "AXSecureTextField" || sub == "AXSecureTextField" {
             return Err("password");
         }
+        if row["depth"].as_u64().is_none_or(|d| d >= INSPECTION_DEPTH) {
+            return Err("depth");
+        }
         if role == "AXWebArea" {
             let index = row["element_index"].as_u64().ok_or("invalid")?;
             let child = |e: &Value| e["parent_index"] == index && e["element_index"] != index;
             if !elements.iter().any(child) {
                 return Err("empty");
             }
-            needs_web = false;
+            has_content = true;
         }
     }
-    if needs_web {
-        return Err("browser");
-    }
-    Ok(elements.len())
+    has_content.then_some(elements.len()).ok_or("browser")
 }
 
 pub(super) async fn input<T>(
