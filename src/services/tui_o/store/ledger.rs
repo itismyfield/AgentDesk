@@ -318,10 +318,19 @@ impl LedgerState {
         self.anchor
     }
 
-    pub fn unresolved_count(&self) -> usize {
+    pub fn missing_count(&self) -> usize {
         self.pieces
-            .values()
-            .filter(|p| matches!(p.outcome, Some(PieceOutcome::Unresolved(_))))
+            .iter()
+            .filter(|&(&serial, piece)| match piece.outcome {
+                Some(PieceOutcome::Unresolved(_)) => true,
+                Some(PieceOutcome::Rejected(_)) => {
+                    self.excluded(&piece.unit_key) == Some(CLEAR_REJECTED)
+                        && self
+                            .latest_piece(&piece.unit_key, piece.piece_index)
+                            .is_some_and(|(latest, _)| latest == serial)
+                }
+                _ => false,
+            })
             .count()
     }
 

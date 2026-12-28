@@ -16,7 +16,9 @@ In Claude, run `/bind-agentdesk [channel]`. In Codex, run `$bind-agentdesk [chan
 
 AgentDesk leaves the original window alone, whether it is a regular terminal or hosted. Thread messages wait in order until the provider exits. Using `/exit` is enough. Keep the conversation closed in other windows while AgentDesk runs it. A request to disconnect during a reply survives a server restart. If the thread still exists, AgentDesk sends a final notice after delivery settles, including the number of undeliverable pieces. The window remains usable. Use a new thread for a later connection.
 
-Deleting the bound thread in Discord also requests a disconnect. Once the current reply and its delivery settle, the binding stops blocking `/node` in the parent channel. If you deleted the thread while AgentDesk was offline, run `/unbind-agentdesk` in the conversation's terminal (`$unbind-agentdesk` in Codex).
+Deleting the bound thread in Discord also requests a disconnect. After the current reply ends, AgentDesk accounts for any pieces Discord refused and releases the binding. The binding then stops blocking `/node` in the parent channel.
+
+AgentDesk can miss the request if it was offline when you deleted the thread or if a database error prevented it from saving the request. Once service is restored, run `/unbind-agentdesk` in the conversation's terminal (`$unbind-agentdesk` in Codex).
 
 While the original window is open, answer its permission prompts and questions in that window. Messages sent to the thread still wait in order, but `!stop` in the thread does not reach that window. After you close it and AgentDesk continues the conversation, `!stop` in the thread stops work that is waiting on a prompt.
 

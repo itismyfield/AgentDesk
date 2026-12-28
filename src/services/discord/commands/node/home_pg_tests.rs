@@ -1017,27 +1017,16 @@ mod movement_tests {
                 .map(|blocked| blocked.channel),
             Some(child)
         );
-        let (proxy, gateway, socket) =
-            discord_mock::start(discord_mock::DiscordMockState::new()).await;
+        let api = discord_mock::DiscordMockState::new();
+        let (proxy, gateway, socket) = discord_mock::start(api.clone()).await;
         let ctx = discord_mock::serenity_context(proxy, gateway).await;
-        let data = Data {
-            shared: shared.clone(),
-            token: "fixture".into(),
-            provider: Claude,
-        };
+        assert!(shared.http.cached_serenity_ctx.set(ctx).is_ok());
         let mailbox = shared.mailbox(child.into());
         let cancel = Arc::new(discord::CancelToken::new());
         assert!(mailbox.try_start_turn(cancel, pick.owner, 88.into()).await);
         for id in [foreign, deleted + 1, deleted, child, child] {
             let parent_id = if id == deleted { other } else { parent };
-            let thread = json!({"id":id,"guild_id":1,"parent_id":parent_id,"type":11});
-            let event = serenity::FullEvent::ThreadDelete {
-                thread: serde_json::from_value(thread).unwrap(),
-                full_thread_data: None,
-            };
-            Box::pin(discord::router::handle_event(&ctx, &event, &data))
-                .await
-                .unwrap();
+            api.delete_thread(&shared, id, parent_id).await;
         }
         socket.abort();
         external_adopt::settle_ended(&shared, &pool, &Claude).await;
