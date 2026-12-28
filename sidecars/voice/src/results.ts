@@ -37,14 +37,18 @@ export function results({ agentId, channelId, parentId }: Target, read: Read, sa
     return list
   }
 
-  async function watcher() {
+  async function snapshot() {
     const w = await read<Watcher>(`/api/channels/${channelId}/watcher-state`)
     const id = w?.mailbox_active_user_msg_id
-    if (w?.relay_health?.channel_id !== channelId || !snowflake(id)) return
-    if (w.relay_health.active_turn === 'foreground') return id
-    waiting.delete(id)
-    ignored.add(id)
+    return () => {
+      if (w?.relay_health?.channel_id !== channelId || !snowflake(id)) return
+      if (w.relay_health.active_turn === 'foreground') return id
+      waiting.delete(id)
+      ignored.add(id)
+    }
   }
+
+  async function watcher() { return (await snapshot())() }
 
   async function cancel(id?: string) {
     if (!id) return say(absent, 'reply')
@@ -95,5 +99,5 @@ export function results({ agentId, channelId, parentId }: Target, read: Read, sa
     await discover().catch(failed)
     for (const pending of waiting.keys()) await check(pending).catch(failed)
   }
-  return { watcher, cancel, poll, track, tasks }
+  return { snapshot, cancel, poll, track, tasks }
 }
