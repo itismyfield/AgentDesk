@@ -91,10 +91,12 @@ test('voice_external_failure', async t => {
       return syntheses.length === 1 ? reject(code) : audio(request)
     }), clip => { if (clip.stream !== 'chunk') clips.push(clip.text) })
     const result = await ask(w.scope)
-    assert.equal(result.audio, 'rate-limit')
+    const daily = code === 'quota_exceeded'
+    assert.equal(result.audio, daily ? 'ready' : 'rate-limit')
     assert.equal(result.text, spoken)
-    assert.deepEqual(clips, [])
-    if (reject === refused) assert.equal(w.charged(), 915)
+    assert.equal(clips.join(''), daily ? spoken : '')
+    if (reject === refused) assert.equal(w.charged(), daily ? 915 + 2 * (5 + 3 * 9) : 915)
+    assert.deepEqual(syntheses.splice(1), daily ? [other, other] : [])
     assert.deepEqual(syntheses, [tts])
     const recorded = w.budget.usage()
     assert.equal(recorded.find(r => r.model === 'gemini-helium')?.thought, 100)
@@ -125,7 +127,8 @@ test('voice_too_many_requests_switches_synthesis_only_after_the_daily_limit', as
   const ask = () => answer(scope, owner, settings, io, () => {}, false)
   assert.equal((await ask()).audio, 'rate-limit')
   period = 'day'
-  assert.equal((await ask()).audio, 'rate-limit')
+  const same = await ask()
+  assert.deepEqual([same.audio, same.requests, same.rejected], ['ready', 2, 1])
   assert.equal((await ask()).audio, 'ready')
 })
 
@@ -265,7 +268,7 @@ test('voice TTS emits a playable chunk before completion, retains frame boundari
         yield { type: 'audio', pcm16: first }
         got.resolve()
         await release.promise
-        if (fail) { yield { type: 'error', status: 429 }; return }
+        if (fail) { yield { type: 'error', status: 429, daily: true }; return }
         yield { type: 'audio', pcm16: last }
         yield { type: 'complete', usage: { total_input_tokens: 10, total_output_tokens: 3, total_tokens: 13 } }
       },
