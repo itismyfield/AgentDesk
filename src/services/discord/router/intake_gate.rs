@@ -126,25 +126,7 @@ pub(in crate::services::discord) async fn handle_event(
     data: &Data,
 ) -> Result<(), Error> {
     let event_started = std::time::Instant::now();
-    let _order = if let serenity::FullEvent::Message { new_message } = event {
-        intake_stage::mark(new_message.id.get(), "gate_enter", None);
-        let channel = new_message.channel_id;
-        if new_message.guild_id.is_some()
-            && !settings::has_configured_channel_binding(channel, None)
-        {
-            let lock = data.shared.dispatch.cold_intake.lock(channel);
-            match lock.clone().try_lock_owned() {
-                Ok(guard) => session_runtime::known_thread_parent(channel)
-                    .is_none()
-                    .then_some(guard),
-                Err(_) => Some(lock.lock_owned().await),
-            }
-        } else {
-            None
-        }
-    } else {
-        None
-    };
+    let mut position = gate::IntakePosition::enter(ctx, data, event);
     match event {
         serenity::FullEvent::InteractionCreate { interaction } => scope_intake_reads(false, async {
             if let Some(modal)=interaction.as_modal_submit().filter(|m|m.guild_id.is_some()){
@@ -205,6 +187,7 @@ pub(in crate::services::discord) async fn handle_event(
         }).await,
         serenity::FullEvent::Message { new_message } => scope_intake_reads(true, Box::pin(async {
             let route = async {
+            intake_stage::mark(new_message.id.get(), "gate_enter", None);
             if new_message.guild_id.is_none() {
                 return Ok(());
             }
@@ -231,6 +214,7 @@ pub(in crate::services::discord) async fn handle_event(
                 if data.shared.restart.shutting_down.load(std::sync::atomic::Ordering::Acquire) {
                     return Ok(());
                 }
+                drop(position);
                 tokio::select! {
                     _ = changes.changed() => {}
                     next = async {
@@ -239,6 +223,7 @@ pub(in crate::services::discord) async fn handle_event(
                         session_runtime::observe_intake_channel(&ctx.http, channel_id).await
                     } => observation = next
                 }
+                position = gate::IntakePosition::enter(ctx, data, event);
             }
             let forum = (observation.effective_channel_id() != channel_id).then_some(observation.effective_channel_id());
             thread_read.finish(if forum.is_some() { "thread" } else { "no_thread_proof" });
@@ -433,6 +418,9 @@ pub(in crate::services::discord) async fn handle_event(
                     without_operational_alert_origin.as_ref(),
                 );
             let text = sanitized_text.trim();
+            if super::super::commands::is_text_command(text) {
+                drop(position.take());
+            }
 
             if is_allowed_bot_sender && !should_admit_turn_message(bot_ids, new_message) {
                 let ts = chrono::Local::now().format("%H:%M:%S");
@@ -519,6 +507,9 @@ pub(in crate::services::discord) async fn handle_event(
                     Vec::new(),
                 );
                 let attachments = Span::start(message, "attachments_route");
+                if let Some(position) = &position {
+                    position.wait().await;
+                }
                 let admission = super::admit_text_intake(&deps, &submission).await;
                 let placement = super::resolve_attachment_admission(admission);
                 attachments.finish(if placement.is_ok() {
@@ -664,6 +655,9 @@ pub(in crate::services::discord) async fn handle_event(
             if busy_inject::offered(data, &live).await {
                 return Ok(());
             }
+            if attachment_local_permit.is_none() && let Some(position) = &position {
+                position.wait().await;
+            }
 
             let direct = adoption == Ok(true)
                 && crate::services::tui_o::cutover::owns_output(channel_id.get());
@@ -680,6 +674,7 @@ pub(in crate::services::discord) async fn handle_event(
                     },
                 )
                 .await;
+                drop(position);
                 report_queue_save_failure(ctx, data, &commit).await?;
                 return Ok(());
             }
@@ -707,6 +702,7 @@ pub(in crate::services::discord) async fn handle_event(
                     },
                 )
                 .await;
+                drop(position);
 
                 if !commit.accepted() {
                     super::enqueue_loss::notify_if_lost(
@@ -740,7 +736,8 @@ pub(in crate::services::discord) async fn handle_event(
             }
             let trace = crate::logging::intake_timing::begin(new_message.id.get(), event_started);
 
-            let checkpoint = || {
+            let checkpoint = move || {
+                drop(position);
                 super::super::advance_last_message_checkpoint(
                     &data.shared,
                     &data.provider,
