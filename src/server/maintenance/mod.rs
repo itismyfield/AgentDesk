@@ -10,8 +10,9 @@ use sqlx::PgPool;
 mod nightly_replay;
 
 use super::worker_registry::WorkerExecutionScope::{self, LeaderOnly, WorkerLocal};
+use crate::server::routes::health_api;
 use crate::services::cluster::node_registry::ClusterRuntime;
-use crate::services::discord::health::{HealthRegistry, build_health_snapshot};
+use crate::services::discord::health::HealthRegistry;
 use crate::services::maintenance::jobs;
 use adk_runtime::services::observability::ops_alerts;
 
@@ -52,23 +53,6 @@ where
     }
 }
 
-pub(super) async fn ops_recipient(
-    pool: &PgPool,
-) -> anyhow::Result<(Arc<crate::config::Config>, u64)> {
-    let config =
-        crate::config::snapshot().ok_or_else(|| anyhow::anyhow!("missing live settings"))?;
-    let workspace = config
-        .workspaces
-        .values()
-        .find(|space| space.ops_alerts)
-        .ok_or_else(|| anyhow::anyhow!("ops alerts disabled"))?;
-    let (_, id) =
-        crate::services::project_engine::agent::parent_of(pool, &workspace.decision_agent, None)
-            .await
-            .map_err(|_| anyhow::anyhow!("ops alert recipient unavailable"))?;
-    Ok((config, id))
-}
-
 pub(crate) async fn check_ops_alerts(
     pool: &PgPool,
     registry: Option<&HealthRegistry>,
@@ -79,12 +63,12 @@ pub(crate) async fn check_ops_alerts(
         return Ok(());
     };
     ops_alerts::untracked(async {
-        let (config, recipient) = ops_recipient(pool).await?;
+        let started = tokio::time::Instant::now();
+        let (config, recipient) = super::outbox_actionable_delivery::ops_recipient(pool).await?;
         let sample = match registry {
             Some(registry) => Some(
-                build_health_snapshot(registry)
-                    .await
-                    .ops_sample(&config, recipient),
+                health_api::ops_sample(pool, registry, &config, recipient, started.elapsed())
+                    .await?,
             ),
             None => None,
         };

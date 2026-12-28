@@ -63,38 +63,20 @@ fn attach_reconnect(view: &mut serde_json::Value) {
 }
 
 pub(super) async fn cluster_standby_without_gateway(
-    state: &AppState,
-    server_up: bool,
+    pool: Option<&sqlx::PgPool>,
+    cluster: &crate::config::ClusterConfig,
     degraded_reasons: &[serde_json::Value],
 ) -> bool {
-    if !server_up
-        || !state.config.cluster.enabled
-        || !state.config.cluster.runtime_profile.modules().gateway
+    if !cluster.enabled
+        || !cluster.runtime_profile.modules().gateway
+        || !degraded_reasons
+            .iter()
+            .any(|reason| reason == "no_providers_registered")
     {
         return false;
     }
-    if !degraded_reasons
-        .iter()
-        .any(|reason| reason.as_str() == Some("no_providers_registered"))
-    {
-        return false;
-    }
-    let instance_id = state
-        .config
-        .cluster
-        .instance_id
-        .as_deref()
-        .unwrap_or("")
-        .trim();
-    if instance_id.is_empty() {
-        return false;
-    }
-    health_diagnostics::is_recent_cluster_worker(
-        state.pg_pool_ref(),
-        instance_id,
-        state.config.cluster.lease_ttl_secs,
-    )
-    .await
+    let instance_id = cluster.instance_id.as_deref().unwrap_or_default();
+    health_diagnostics::is_recent_cluster_worker(pool, instance_id, cluster.lease_ttl_secs).await
 }
 
 #[cfg(test)]
