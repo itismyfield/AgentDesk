@@ -1,12 +1,9 @@
-use super::super::{
-    boot_recovery::*, producer, projection::AgyProjection, recovery, recovery_ports::ChannelLeases,
-};
+use super::super::{boot_recovery::*, producer, projection::AgyProjection, recovery};
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::HostedRecord;
 use crate::services::{
     agy_acp::relay::{launch::Screen, output::RecordedTerminal},
     discord::{
-        SharedData,
         external_adopt::binding::{Window, screen_window},
         queue_dispatch::canary_workspace::watch_directory,
     },
@@ -14,9 +11,9 @@ use crate::services::{
     tui_o::{cutover, store::agy_delivery::Terminal},
 };
 
-pub(in crate::services::discord::agy_delivery) async fn restore<P: LatePort>(
+pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
     scope: &RecoveryScope<'_>,
-    shared: &Arc<SharedData>,
+    ports: impl Fn() -> (D, AgyProjection),
     only: Option<u64>,
     connect: impl Future<Output = Option<Arc<P>>> + Clone,
 ) {
@@ -87,14 +84,15 @@ pub(in crate::services::discord::agy_delivery) async fn restore<P: LatePort>(
         let Some(port) = connect.clone().await else {
             return;
         };
+        let (delivery, projection) = ports();
         let watcher = Watcher {
             seat,
             gate,
             epoch,
             port: port.late_port(),
             root: scope.root.into(),
-            delivery: ChannelLeases::from_shared(shared.clone()),
-            projection: AgyProjection(shared.clone()),
+            delivery,
+            projection,
         };
         tokio::spawn(async move {
             let _directory = directory;
