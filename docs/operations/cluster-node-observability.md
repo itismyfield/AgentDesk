@@ -99,11 +99,18 @@ In **Execution devices**, select **+ Add device**. The guide fetches the online
 hub's ID and validated Tailnet origin. The join command uses the hub's own
 PostgreSQL host and port when they are not loopback, unspecified or a socket.
 Otherwise it uses an explicit tailnet address in `listen_addresses`, with the
-server's port. Without a supported target it reports `postgres_target_unavailable`.
-Do not change a loopback-only database into a network listener to resolve this
-error. The existing SSH tunnel task pins the SSH host key, but join cannot yet
-verify that its local port leads to the intended database. Loopback joins are
-therefore still refused. The guide exports no credentials. The registered hub
+server's port. If the database listens only on loopback, or on an IPv4 wildcard
+that names no address, the guide instead returns a tunnel target on
+`127.0.0.1:15433`. `postgres_tunnel` then holds the SSH command to open first and
+the Windows command that registers the tunnel and runner for automatic startup.
+The SSH alias stays a placeholder for the operator. Without any of these it
+reports `postgres_target_unavailable`. Do not change a loopback-only database
+into a network listener.
+
+`cluster join` accepts a loopback host only with `--pg-tunnel`, and that flag
+accepts nothing else. On either path it reads the registry behind the connection
+and refuses a database where the requested hub is not the single online hub at
+the requested origin. The registered hub
 advertisement must match the hub API origin (`cluster.api_base_url`, or
 `AGENTDESK_CLUSTER_API_BASE_URL` if unset), or the operator's trusted origin when
 viewed from another node.
@@ -117,16 +124,20 @@ viewed from another node.
    including the tailnet HTTPS and access-policy requirements. Never use Funnel
    or expose the PostgreSQL port. Enter the unused runner ID and the returned
    HTTPS origin in the guide, without removing its port if nondefault.
-2. For the currently supported direct database join, provision `DATABASE_URL`
-   and `AGENTDESK_TOKEN` on the new device through the local approved credential
-   path. Do not paste credentials into the dashboard or command line. This
-   environment-based path starts one provider, not a durable three-provider
-   Windows installation. See the [Windows-specific blockers and credential requirements](../onboarding.md#windows-acp-and-runner-join).
-3. Run the generated command only for the supported configuration. It checks
-   the local PG target, online hub and unused ID, refuses to overwrite existing
-   configuration, and starts a runner. Normal startup and heartbeat register
-   it in `GET /api/cluster/nodes`; the guide does not register a device or
-   authorize an agent assignment.
+2. On the new device, place the three approved bot credential files in the
+   runtime root: `credential/claude_bot_token`, `credential/codex_bot_token` and
+   `credential/antigravity_bot_token`. Join never copies them. It stops and lists
+   every file that is missing, empty or unreadable. For a tunnel, open the SSH
+   command from the guide and unset `DATABASE_URL`; SSH handles authentication.
+   For a direct database, provision `DATABASE_URL` locally, also for later
+   starts. Do not paste credentials into the dashboard or command line. See the
+   [Windows join steps](../onboarding.md#windows-acp-and-runner-join).
+3. Run the generated command. It checks the local PG target, online hub and
+   unused ID, refuses to overwrite existing configuration, and starts a runner
+   with Claude, Codex and agy. The saved configuration has `role: runner`, the
+   three bot entries, agy enabled, `pool_max: 8` and `foreground_reserve: 2`.
+   Normal startup and heartbeat register it in `GET /api/cluster/nodes`; the
+   guide does not register a device or authorize an agent assignment.
 4. Review the forwarding draft and apply the runner's exact trusted origin on
    the hub if approved. Restart the hub through its normal safe procedure and
    verify the trusted target and new readiness before assigning a test channel.

@@ -74,6 +74,7 @@ const joinInstructions = z.discriminatedUnion("status", [
       host: z.string().regex(/^[a-zA-Z0-9._:-]{1,255}$/),
       port: z.number().int().min(1).max(65_535), database: clusterJoinId,
     }),
+    postgres_tunnel: z.strictObject({ open_command: z.string(), autostart_command: z.string() }).nullable(),
     trusted_forward_origin: clusterJoinOrigin,
   }),
   z.strictObject({ status: z.literal("cluster_disabled") }),
