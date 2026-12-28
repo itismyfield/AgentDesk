@@ -30,8 +30,8 @@ use crate::services::turn_host::{TurnHost, recorded_endpoint};
 use crate::services::{
     discord::agy_delivery::{
         ApprovedTurn, Effect, Placement, ProduceFailure, Projection, PromptHandedOff, SettledInput,
-        TranscriptSource, TurnLease, finish_live_recorded, open_recorded, prepare_recorded,
-        produce_recorded, settled_input, unfinished,
+        TranscriptSource, TurnLease, finish_live_recorded, number_conversation, open_recorded,
+        prepare_recorded, produce_recorded, settled_input, unfinished,
     },
     tui_o::store::agy_delivery::TurnKey,
 };
@@ -286,8 +286,7 @@ impl Candidate {
             id: NonZeroU64::new(state.user_msg_id).ok_or("agy original id is missing")?,
             nonce,
         };
-        let context = input.context.clone();
-        let launch_context = context.clone();
+        let (context, build_context) = (input.context, input.context.clone());
         let compact_percent = crate::services::discord::adk_session::compact_percent(Some(pool))
             .await
             .configured();
@@ -305,7 +304,7 @@ impl Candidate {
         );
         let (kind, compact_token_limit) = (provider.clone(), input.compact_token_limit);
         let request = tokio::task::spawn_blocking(move || {
-            crate::services::platform::with_provider_execution_context(context, || {
+            crate::services::platform::with_provider_execution_context(build_context, || {
                 let mut request = crate::services::discord::agy_delivery::for_discord_turn(
                     (kind, Some(channel)),
                     prompt,
@@ -358,17 +357,28 @@ impl Candidate {
         let transition = UnplacedLease::try_acquire(shared.as_ref(), self.destination)
             .map_err(|_| TRANSITION_BUSY)?;
         let gateway = (&self.channel.gate, self.channel.epoch.get());
-        let (placement, host) = prepare_recorded(
-            &self.channel.root,
-            pool,
-            (channel, self.channel.target.logical_channel()),
-            (session, &shared.token_hash),
-            (&request, self.planned_resume),
-            launch_context,
-            (&transition, gateway),
-        )
-        .await
-        .map_err(recorded_failure)?;
+        let prepared = || {
+            prepare_recorded(
+                &self.channel.root,
+                pool,
+                (channel, self.channel.target.logical_channel()),
+                (session, &shared.token_hash),
+                (&request, self.planned_resume),
+                context.clone(),
+                (&transition, gateway),
+            )
+        };
+        let (mut placement, mut host) = prepared().await.map_err(recorded_failure)?;
+        if placement.numbers() {
+            let at = (pool, &self.channel.gate, self.channel.epoch);
+            let turn = (key, input.cancel.as_ref());
+            let projection = AgyProjection(shared.clone());
+            number_conversation(&placement, &request, at, turn, &projection)
+                .await
+                .map_err(recorded_failure)?;
+            (placement, host) = prepared().await.map_err(recorded_failure)?;
+            placement.number()?;
+        }
         if self
             .planned_resume
             .is_some_and(|planned| planned != placement.resumes())

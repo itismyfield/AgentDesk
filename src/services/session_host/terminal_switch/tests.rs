@@ -465,7 +465,7 @@ fn unopened() -> Opener {
 
 async fn changing(rig: &Rig, mode: Mode, resume: Option<EffortResume>, open: Opener) -> Moving {
     let at = (Some(&rig.pool), &rig.provider, rig.channel);
-    let switch = Switch::admit_mode(at, mode, Some(rig.conversation()), open).await;
+    let switch = Switch::admit_mode(at, (mode, false), Some(rig.conversation()), open).await;
     let switch = switch.unwrap_or_else(|why| panic!("{why}"));
     let moved = || moved_conversation(&rig.record(), "restart-operation".into()).unwrap();
     switch.begin(resume.or_else(moved)).await.unwrap()
@@ -479,10 +479,10 @@ async fn same_host_mode_switch_carries_the_conversation() {
         assert_eq!(rig.turn(), Ok(()), "{provider:?}");
         let conversation = rig.conversation();
         let (heard, opened) = tokio::sync::oneshot::channel();
-        let pool = rig.pool.clone();
+        let (pool, kind) = (rig.pool.clone(), provider.clone());
         let open: Opener = Box::new(move || {
             Box::pin(async move {
-                let _ = heard.send((mode(channel), switch_resume(channel)));
+                let _ = heard.send((mode(&kind, channel), switch_resume(channel)));
                 settle_move(&pool, channel, Some("rex")).await?;
                 Ok(false)
             })
@@ -495,15 +495,19 @@ async fn same_host_mode_switch_carries_the_conversation() {
         assert_eq!(opened_in, Ok(Mode::Stream), "{provider:?}");
         let carried = resume.as_ref().map(|resume| &resume.native_session);
         assert_eq!(carried, Some(&conversation), "{provider:?}");
-        let done = "공식 통신 방식(으)로 바꿨어요.";
+        let done = "공식 통신 방식으로 바꿨어요.";
         assert_eq!(outcome.response().await.as_deref(), Some(done));
-        assert_eq!(mode(channel), Ok(Mode::Stream), "{provider:?}");
+        assert_eq!(mode(&provider, channel), Ok(Mode::Stream), "{provider:?}");
 
         let moving = changing(&rig, Mode::Tui, resume, unopened()).await;
         moving.settle(true).await;
         assert_eq!(rig.turn(), Ok(()), "{provider:?}");
         assert_eq!(rig.conversation(), conversation, "{provider:?}");
-        let now = (switch_mode(channel), mode(channel), policy_host(channel));
+        let now = (
+            switch_mode(channel),
+            mode(&provider, channel),
+            policy_host(channel),
+        );
         assert_eq!(now, (None, Ok(Mode::Tui), Some(HostKind::Rex)));
         assert_eq!(sessions(&rig), [vec![], vec![(false, 1), (true, 1)]]);
     }
@@ -515,7 +519,10 @@ async fn mode_switch_restarts_at_each_durable_boundary() {
         end_switch(rig.channel, false);
         note_live(rig.channel, None);
         restore_choices(&rig.pool).await.unwrap();
-        (switch_mode(rig.channel), mode(rig.channel).unwrap())
+        (
+            switch_mode(rig.channel),
+            mode(&rig.provider, rig.channel).unwrap(),
+        )
     };
     for (provider, channel) in PROVIDERS.into_iter().zip(7_583_431..) {
         let rig = Rig::start(HostKind::HerdrCore, provider.clone(), channel).await;
@@ -537,7 +544,12 @@ async fn mode_switch_restarts_at_each_durable_boundary() {
         let carried = resume.as_ref().map(|resume| &resume.native_session);
         assert_eq!(carried, Some(&conversation), "{provider:?}");
         let at = (Some(&rig.pool), &provider, channel);
-        let again = Switch::admit_mode(at, Mode::Tui, Some(conversation.clone()), unopened());
+        let again = Switch::admit_mode(
+            at,
+            (Mode::Tui, false),
+            Some(conversation.clone()),
+            unopened(),
+        );
         assert!(again.await.is_err(), "{provider:?}");
         assert_eq!(switch_mode(channel), Some(Mode::Stream), "{provider:?}");
 
@@ -588,29 +600,31 @@ async fn mode_boot_corruption_is_channel_scoped() {
     write(format!("channel_pref:terminal_move:{switch}"), "{").await;
 
     restore_choices(&rig.pool).await.unwrap();
-    assert!(mode(ranges).is_err() && mode(switch).is_err());
-    assert_eq!(mode(whole), Ok(Mode::Stream));
+    assert!(mode(&rig.provider, ranges).is_err() && mode(&rig.provider, switch).is_err());
+    assert_eq!(mode(&rig.provider, whole), Ok(Mode::Stream));
     assert_eq!(rig.turn(), Ok(()));
 
     let repaired = r#"{"mode":"stream","applied":"stream"}"#;
     write(format!("channel_pref:tuimode:{ranges}"), repaired).await;
     restore_mode(&rig.pool, ranges).await.unwrap();
-    assert_eq!(mode(ranges), Ok(Mode::Stream));
-    assert!(mode(switch).is_err());
+    assert_eq!(mode(&rig.provider, ranges), Ok(Mode::Stream));
+    assert!(mode(&rig.provider, switch).is_err());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn new_execution_reads_mode_committed_by_previous_owner() {
     let rig = Rig::start(HostKind::HerdrCore, ProviderKind::Claude, 7_583_459).await;
     let channel = rig.channel;
-    assert_eq!(mode(channel), Ok(Mode::Tui));
+    assert_eq!(mode(&rig.provider, channel), Ok(Mode::Tui));
+    let agy = mode(&ProviderKind::Antigravity, channel);
+    assert_eq!(agy, Ok(Mode::Stream));
     let committed = change_surface(&rig.pool, channel, |surface| {
         surface.mode = Some(Mode::Stream);
         surface.applied = Mode::Stream;
     });
     committed.await.unwrap();
     restore_mode(&rig.pool, channel).await.unwrap();
-    assert_eq!(mode(channel), Ok(Mode::Stream));
+    assert_eq!(mode(&rig.provider, channel), Ok(Mode::Stream));
 }
 
 async fn keeps_its_conversation(provider: ProviderKind, first: u64) {
@@ -632,13 +646,18 @@ async fn keeps_its_conversation(provider: ProviderKind, first: u64) {
             let resume = rig.talks_officially(&conversation).await;
             restore_mode(&rig.pool, channel).await.unwrap();
             let at = (Some(&rig.pool), &rig.provider, channel);
-            let switch = Switch::admit_mode(at, Mode::Tui, Some(conversation.clone()), unopened());
+            let switch = Switch::admit_mode(
+                at,
+                (Mode::Tui, false),
+                Some(conversation.clone()),
+                unopened(),
+            );
             let switch = switch.await.unwrap_or_else(|why| panic!("{case}: {why}"));
             switch.begin(Some(resume)).await.unwrap().settle(true).await;
 
             let prompt = std::mem::take(&mut rig.prompt);
             assert_eq!(rig.turn(), Ok(()), "{case}: opening");
-            assert_eq!(mode(channel), Ok(Mode::Tui), "{case}");
+            assert_eq!(mode(&provider, channel), Ok(Mode::Tui), "{case}");
             if provider == ProviderKind::Codex {
                 rig.notes_settings(&conversation);
             }

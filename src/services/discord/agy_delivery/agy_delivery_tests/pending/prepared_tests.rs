@@ -17,7 +17,8 @@ use crate::services::session_host::registry::{
     self,
     session_core_rig_tests::{World, boot_config},
 };
-use crate::services::session_host::terminal_choice::{Mode, end_switch};
+use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+use crate::services::session_host::terminal_choice::{Mode, end_switch, note_live};
 use crate::services::session_host::thread_host::begin_move;
 use crate::services::tui_o::store::agy_delivery::survey;
 use crate::services::tui_o::{channel_policy::BootChannels, cutover::test_override, ownership};
@@ -900,5 +901,37 @@ fn official_cards_and_long_leading_space_piece_pg() {
             thoughts.count(),
             usize::from(rig.dialect == Dialect::Claude)
         );
+    });
+}
+
+#[test]
+fn only_a_channel_that_chose_the_screen_leaves_its_old_agy_conversation_pg() {
+    after_a_settled_turn("one", async |rig: &Rig, log: Log| {
+        let folder = |placement: &Placement| {
+            let spec = placement.launch.dir().parent().unwrap().join("spec.json");
+            let spec: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(spec).unwrap()).unwrap();
+            let args = spec["args"].as_array().unwrap();
+            args.last().unwrap().as_str().unwrap().to_owned()
+        };
+        let known = rig.selector().await;
+        assert!(known.is_some());
+        rig.end(&log).await;
+        let parent = CHANNEL - 1;
+        begin_move(parent, HostKind::HerdrCore, None, Some(Mode::Tui));
+        end_switch(parent, true);
+        let _thread = force_relation_for_test(CHANNEL, Relation::Child { parent });
+        note_live(CHANNEL, None);
+        let request = rig.request("two");
+        let kept = rig.prepare(&request).await.unwrap();
+        assert_eq!(kept.selector, known);
+        assert_eq!(folder(&kept), "antigravity-acp");
+
+        begin_move(CHANNEL, HostKind::HerdrCore, None, Some(Mode::Tui));
+        let fresh = rig.prepare(&request).await;
+        end_switch(CHANNEL, false);
+        let fresh = fresh.unwrap();
+        assert!(fresh.numbers() && fresh.selector.is_none());
+        assert_eq!(folder(&fresh), "antigravity-cli");
     });
 }

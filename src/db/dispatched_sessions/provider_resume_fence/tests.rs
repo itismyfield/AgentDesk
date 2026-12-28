@@ -4,6 +4,7 @@ use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedOb
 fn observation(id: i64, record: &HostedExecution) -> HostedObservation {
     HostedObservation::for_test(id, Some(wire(record)))
 }
+use crate::db::dispatched_sessions::conversation_folder_pg;
 use crate::db::dispatched_sessions::hosted_execution::test_support::{owner, record, wire};
 use crate::db::dispatched_sessions::hosted_execution::{HostedState, http_force};
 use crate::db::test_postgres_db::TestPostgresDb;
@@ -339,6 +340,31 @@ async fn codex_selector_clear_does_not_install_an_unreleasable_claude_fence_pg()
             .await
             .is_err()
     );
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn an_agy_conversation_is_recorded_with_its_folder_for_one_channel_only_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let number = Uuid::new_v4().to_string();
+    let mut bound = Vec::new();
+    for (channel, folder) in [("agy-1", "antigravity-cli"), ("agy-2", "antigravity-acp")] {
+        let mut owner = fixture(channel);
+        owner.provider = "antigravity".into();
+        let execution = record(&owner, channel, HostedState::Bound);
+        let (id, _) = seed(&pool, &owner, Some(wire(&execution))).await;
+        let place = sqlx::query("UPDATE sessions SET instance_id = $2 WHERE id = $1").bind(id);
+        place.bind(&owner.owner_node).execute(&pool).await.unwrap();
+        let previous = Some("old-selector");
+        let bind = execution.bind_selector_pg(&pool, &number, previous, None, Some(folder));
+        bound.push((bind.await.unwrap(), selectors(&pool, id).await.1));
+    }
+    let refused = (false, Some("old-selector".to_owned()));
+    assert_eq!(bound, [(true, Some(number.clone())), refused]);
+    let folder = conversation_folder_pg(&pool, &number).await.unwrap();
+    assert_eq!(folder.as_deref(), Some("antigravity-cli"));
     pool.close().await;
     db.drop().await;
 }

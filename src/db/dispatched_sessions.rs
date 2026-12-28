@@ -11,7 +11,9 @@ pub mod hosted_execution;
 mod provider_session_claim;
 pub use provider_session_claim::normalized_provider_session;
 mod provider_session_selector;
-pub use provider_session_selector::{ProviderSessionIds, load_provider_session_ids_pg};
+pub use provider_session_selector::{
+    ProviderSessionIds, conversation_folder_pg, load_provider_session_ids_pg,
+};
 #[path = "dispatched_sessions/provider_resume_fence.rs"]
 pub mod provider_resume_fence;
 pub mod recorded_turn;

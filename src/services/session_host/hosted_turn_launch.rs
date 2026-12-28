@@ -412,7 +412,8 @@ impl<'a> Place<'a> {
         let HostedLookup::Found(row) = self.runtime.block_on(load(self.pool, self.owner)) else {
             return unclear(format!("session {handle}: its row is unreadable"));
         };
-        let mode = Mode::running(&self.owner.provider, self.relay.is_some());
+        let mode =
+            Mode::running(matches!(&row.record, HostedRecord::Known(now) if now.is_recorded()));
         note_live(self.channel, Some((self.kind, mode)));
         match self.record_evidence(&row, &nonce, (handle, process)) {
             Ok(location) => Ok(HostedLaunchOutcome::Launched {
@@ -454,12 +455,16 @@ impl<'a> Place<'a> {
         quiet: Result<(), String>,
     ) -> Result<HostedState, String> {
         self.validate_target(record)?;
-        if !relay_inactive(record).map_err(|error| error.to_string())? {
+        if record.is_recorded() && !relay_inactive(record).map_err(|error| error.to_string())? {
             return self.verify_resident(record).map(|()| HostedState::Pending);
         }
         quiet?;
         match self.earlier(record)? {
             None => Ok(HostedState::Retired),
+            Some(core) if !record.is_recorded() => {
+                core.close().map_err(|why| format!("{why:?}"))?;
+                self.retire(record).map(|()| HostedState::Retired)
+            }
             Some(_) => Err("the recorded execution still holds its channel".into()),
         }
     }
@@ -610,7 +615,7 @@ impl<'a> Place<'a> {
 
     fn arrived(&self, record: &HostedExecution) -> bool {
         if let Some(mode) = switch_mode(self.channel) {
-            return mode == Mode::running(&self.owner.provider, record.is_recorded());
+            return mode == Mode::running(record.is_recorded());
         }
         switch_resume(self.channel).is_none_or(|moved| {
             execution_context(&self.owner.provider, &record.execution_nonce)
