@@ -171,6 +171,24 @@ pub async fn handle_text_command(
 
     match command {
         TextCommand::Stop => native_stop::handle(ctx, msg, data, channel_id).await,
+        TextCommand::TuiMode(mode) => {
+            let say = |text: String| async move {
+                crate::services::discord::http::send_channel_message_reply(&ctx.http, msg, text)
+                    .await
+                    .map(|_| ())
+                    .map_err(Error::from)
+            };
+            super::tuimode::answer(
+                data,
+                (ctx, channel_id, &msg.author),
+                msg.id.get(),
+                mode,
+                std::future::ready(Ok(())),
+                say,
+            )
+            .await?;
+            Ok(true)
+        }
         TextCommand::Clear => {
             let reply = match ClearCommand::Text
                 .run(
