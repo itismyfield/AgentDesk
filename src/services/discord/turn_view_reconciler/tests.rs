@@ -149,66 +149,6 @@ async fn note_sequence(states: &[TurnViewState]) -> TurnViewReconciler {
 }
 
 #[tokio::test]
-async fn native_direct_injection_stays_pending_until_join_and_never_shows_mailbox() {
-    use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
-    use crate::services::tui_o::cutover::test_override::force_channels;
-
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let view = &shared.turn_view_reconciler;
-    let target = target();
-    let (channel, message) = (target.channel_id, target.message_id);
-    let _owned = force_channels(&[(channel.get(), ClaudeTui)]);
-    let visible = || snapshot_reactions(view, target);
-    let only = |emoji| vec![expected(emoji, target.kind.identity_label())];
-    let injected = || {
-        view.note_confirmed_injection(
-            &shared,
-            &shared.provider,
-            target,
-            TurnViewIdentity::IntakeShared,
-        )
-    };
-    let owner = TurnViewOwner::for_message(channel, message, shared.restart.current_generation);
-    assert!(
-        view.note_turn_started(
-            &shared,
-            target,
-            owner,
-            TurnViewIdentity::IntakeShared,
-            "intake"
-        )
-        .await
-    );
-    assert_eq!(visible(), only('⏳'));
-    injected().await;
-    assert_eq!(visible(), only('⏳'));
-    assert!(
-        view.note_untracked_reaction_added(
-            &shared,
-            target,
-            TurnViewIdentity::IntakeShared,
-            '❓',
-            "busy_inject_unconfirmed"
-        )
-        .await
-    );
-    view.confirm_joined(&shared, channel.get(), message.get())
-        .await;
-    assert_eq!(visible(), only('➕'));
-    assert!(!persisted_exists(target));
-    injected().await;
-    assert_eq!(visible(), only('➕'));
-    assert!(!view.ops().iter().any(|op| op.add && op.emoji == '📬'));
-    assert!(
-        view.native_marker(&shared, channel, message, TurnViewState::Completed)
-            .await
-            .delivered()
-    );
-    assert_eq!(visible(), only('✅'));
-    assert!(!persisted_exists(target));
-}
-
-#[tokio::test]
 async fn native_return_requires_queue_custody_and_replaces_joined_even_after_restart() {
     use crate::services::turn_orchestrator::queued_head::{
         root_test_support::human, v2_types::InputLocation,
@@ -1623,49 +1563,144 @@ fn reg_7832_seed_reactions(
         }));
 }
 
+#[cfg(unix)]
+mod screen_injection {
+    use super::*;
+
+    #[tokio::test]
+    async fn native_direct_injection_stays_pending_until_join_and_never_shows_mailbox() {
+        use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
+        use crate::services::tui_o::cutover::test_override::force_channels;
+
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let view = &shared.turn_view_reconciler;
+        let target = target();
+        let (channel, message) = (target.channel_id, target.message_id);
+        let _owned = force_channels(&[(channel.get(), ClaudeTui)]);
+        let visible = || snapshot_reactions(view, target);
+        let only = |emoji| vec![expected(emoji, target.kind.identity_label())];
+        let injected = || {
+            view.note_confirmed_injection(
+                &shared,
+                &shared.provider,
+                target,
+                TurnViewIdentity::IntakeShared,
+            )
+        };
+        let owner = TurnViewOwner::for_message(channel, message, shared.restart.current_generation);
+        assert!(
+            view.note_turn_started(
+                &shared,
+                target,
+                owner,
+                TurnViewIdentity::IntakeShared,
+                "intake"
+            )
+            .await
+        );
+        assert_eq!(visible(), only('⏳'));
+        injected().await;
+        assert_eq!(visible(), only('⏳'));
+        assert!(
+            view.note_untracked_reaction_added(
+                &shared,
+                target,
+                TurnViewIdentity::IntakeShared,
+                '❓',
+                "busy_inject_unconfirmed"
+            )
+            .await
+        );
+        view.confirm_joined(&shared, channel.get(), message.get())
+            .await;
+        assert_eq!(visible(), only('➕'));
+        assert!(!persisted_exists(target));
+        injected().await;
+        assert_eq!(visible(), only('➕'));
+        assert!(!view.ops().iter().any(|op| op.add && op.emoji == '📬'));
+        assert!(
+            view.native_marker(&shared, channel, message, TurnViewState::Completed)
+                .await
+                .delivered()
+        );
+        assert_eq!(visible(), only('✅'));
+        assert!(!persisted_exists(target));
+    }
+
+    async fn confirm_queued_injection(shared: &SharedData, target: TurnViewTarget, label: &str) {
+        let reconciler = &shared.turn_view_reconciler;
+        assert!(
+            reconciler
+                .note_queue_marker_added(
+                    shared,
+                    target,
+                    owner(7832, label),
+                    TurnViewIdentity::Test("injected"),
+                    queue_reactions::QUEUE_STANDALONE_PENDING_REACTION,
+                    "reg_7832_queue",
+                )
+                .await
+        );
+        reconciler
+            .note_confirmed_injection(
+                shared,
+                &shared.provider,
+                target,
+                TurnViewIdentity::Test("injected"),
+            )
+            .await;
+        assert_eq!(
+            snapshot_reactions(reconciler, target),
+            vec![expected('➕', "injected")]
+        );
+        assert!(
+            reconciler
+                .ops()
+                .iter()
+                .all(|op| !op.add || op.emoji != '⏳')
+        );
+    }
+
+    #[tokio::test]
+    async fn reg_7832_unobserved_busy_injection_keeps_plus_without_hourglass() {
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let target = target_with(100_000_000_078_330, 100_000_000_078_331);
+        assert!(!supervisor::observes(
+            &shared.provider,
+            target.channel_id.get()
+        ));
+        confirm_queued_injection(&shared, target, "unobserved-injection").await;
+        let reconciler = &shared.turn_view_reconciler;
+        assert_eq!(reconciler.pending_injected_count(target.channel_id), 0);
+        reconciler.clear_busy_injected(
+            shared.clone(),
+            target.channel_id,
+            Some(('✅', true, "busy_inject_idle")),
+        );
+        tokio::task::yield_now().await;
+        assert_eq!(
+            snapshot_reactions(reconciler, target),
+            vec![expected('➕', "injected")]
+        );
+    }
+}
+
 fn observe_injection(
     shared: &Arc<SharedData>,
     target: TurnViewTarget,
-) -> (LiveSupervisor, TestConfirmation) {
+) -> Option<(LiveSupervisor, TestConfirmation)> {
     let channel = target.channel_id.get();
+    if cfg!(windows) {
+        assert!(crate::services::session_host::surface_policy::uses_relay(
+            &shared.provider,
+            channel
+        ));
+        return None;
+    }
     let confirmation = TestConfirmation::new(channel);
     let supervisor = LiveSupervisor::new(shared.clone(), shared.provider.clone(), channel);
     assert!(supervisor::observes(&shared.provider, channel));
-    (supervisor, confirmation)
-}
-
-async fn confirm_queued_injection(shared: &SharedData, target: TurnViewTarget, label: &str) {
-    let reconciler = &shared.turn_view_reconciler;
-    assert!(
-        reconciler
-            .note_queue_marker_added(
-                shared,
-                target,
-                owner(7832, label),
-                TurnViewIdentity::Test("injected"),
-                queue_reactions::QUEUE_STANDALONE_PENDING_REACTION,
-                "reg_7832_queue",
-            )
-            .await
-    );
-    reconciler
-        .note_confirmed_injection(
-            shared,
-            &shared.provider,
-            target,
-            TurnViewIdentity::Test("injected"),
-        )
-        .await;
-    assert_eq!(
-        snapshot_reactions(reconciler, target),
-        vec![expected('➕', "injected")]
-    );
-    assert!(
-        reconciler
-            .ops()
-            .iter()
-            .all(|op| !op.add || op.emoji != '⏳')
-    );
+    Some((supervisor, confirmation))
 }
 
 async fn finish_observed_injection(shared: &Arc<SharedData>, target: TurnViewTarget, error: &str) {
@@ -1686,29 +1721,6 @@ async fn finish_observed_injection(shared: &Arc<SharedData>, target: TurnViewTar
     })
     .await
     .expect(error);
-}
-
-#[tokio::test]
-async fn reg_7832_unobserved_busy_injection_keeps_plus_without_hourglass() {
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let target = target_with(100_000_000_078_330, 100_000_000_078_331);
-    assert!(!super::super::turn_presence::supervisor::observes(
-        &shared.provider,
-        target.channel_id.get()
-    ));
-    confirm_queued_injection(&shared, target, "unobserved-injection").await;
-    let reconciler = &shared.turn_view_reconciler;
-    assert_eq!(reconciler.pending_injected_count(target.channel_id), 0);
-    reconciler.clear_busy_injected(
-        shared.clone(),
-        target.channel_id,
-        Some(('✅', true, "busy_inject_idle")),
-    );
-    tokio::task::yield_now().await;
-    assert_eq!(
-        snapshot_reactions(reconciler, target),
-        vec![expected('➕', "injected")]
-    );
 }
 
 #[tokio::test]

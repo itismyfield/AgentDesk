@@ -104,15 +104,25 @@ mod tests {
 
     #[test]
     fn writer_readiness_projects_the_admission_result_per_boot_channel() {
+        #[cfg(windows)]
+        {
+            if !test_override::isolated_binding_case(concat!(
+                module_path!(),
+                "::writer_readiness_projects_the_admission_result_per_boot_channel"
+            )) {
+                return;
+            }
+            crate::services::tui_o::ownership::gate("claude").acquired();
+        }
         let channels = [
             (805601, RuntimeHandoffKind::ClaudeTui),
             (805602, RuntimeHandoffKind::CodexTui),
         ];
-        let boot = test_override::force_channels(&channels);
+        let _boot = test_override::force_channels(&channels);
         let mut body = json!({});
-        let probe = intake_route::test_probe::answer_with(|channel| channel == 805601);
+        #[cfg(not(windows))]
+        let _probe = intake_route::test_probe::answer_with(|channel| channel == 805601);
         attach(&mut body, true, None);
-        drop((probe, boot));
         let rows = body["tui_o_writer_readiness"].as_array().unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(
