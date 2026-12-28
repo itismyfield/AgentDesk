@@ -309,6 +309,14 @@ pub enum WriterAlarm {
 
 pub trait AlarmSink: Send + Sync {
     fn raise(&self, channel: u64, alarm: WriterAlarm);
+    fn missed_output(
+        &self,
+        _channel: u64,
+        _source: &SourceId,
+        _at: chrono::DateTime<chrono::Utc>,
+    ) -> bool {
+        false
+    }
     fn waiting_cleared(&self, channel: u64) {
         self.clear_alarm(channel, "waiting_too_long");
     }

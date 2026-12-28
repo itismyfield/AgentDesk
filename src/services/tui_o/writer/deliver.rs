@@ -203,7 +203,7 @@ pub struct ChannelWriter<P, L, A> {
     pub(super) gate: Arc<OwnershipGate>,
     port: Arc<P>,
     lease: L,
-    alarms: A,
+    pub(super) alarms: A,
     stopped: Option<StopCause>,
     paused: bool,
     posts: Option<Arc<AtomicUsize>>,
