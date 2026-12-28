@@ -27,6 +27,11 @@ const WHY_LIMIT: usize = 1024;
 
 pub type DecisionClose = futures::future::BoxFuture<'static, Result<()>>;
 
+pub enum DecisionConclusion {
+    Result(&'static str),
+    Unanswered(&'static str),
+}
+
 pub type ChannelProfiles = fn(std::num::NonZeroU64) -> Option<(ProviderKind, Vec<String>)>;
 
 pub struct AgentPorts {
@@ -38,7 +43,8 @@ pub struct AgentPorts {
 
 pub struct Engine {
     pub agent_ports: AgentPorts,
-    pub close_decision: fn(sqlx::PgTransaction<'static>, uuid::Uuid, bool) -> DecisionClose,
+    pub close_decision:
+        fn(sqlx::PgTransaction<'static>, uuid::Uuid, DecisionConclusion) -> DecisionClose,
     pub pool: PgPool,
     pub node: String,
     pub bots: Option<Arc<dyn RoutineBotHttpPort>>,

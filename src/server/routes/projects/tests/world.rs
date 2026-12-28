@@ -717,6 +717,25 @@ impl World {
         request.unwrap().unwrap()
     }
 
+    pub async fn assert_result(&self, id: Uuid, effect: &str) {
+        let pool = &self.site.pool;
+        let request = load(pool, id).await.unwrap().unwrap();
+        assert!(request.selected_at.is_some() && request.closed_at.is_some());
+        let result = request.conclusion.unwrap();
+        assert!(!result.contains(&id.to_string()) && !result.contains(&request.title));
+        assert!(
+            result.contains(effect) && result.lines().count() == 1,
+            "{result}"
+        );
+        let messages: Vec<String> =
+            sqlx::query_scalar("SELECT content FROM message_outbox WHERE target=$1")
+                .bind(format!("decision:{id}"))
+                .fetch_all(pool)
+                .await
+                .unwrap();
+        assert_eq!(messages, [format!("이렇게 처리했어요: {result}")]);
+    }
+
     pub async fn choose(&self, run: &Value, choice: &str) -> Admission {
         let mut options = run["input"]["ask"]["options"].as_array().unwrap().iter();
         let named = |by: &Value| by["key"].as_str().unwrap().starts_with(choice);

@@ -349,10 +349,13 @@ async fn self_rule_unsaved_proposals_ask_once_per_review_pg() {
     tick(&world).await;
     assert_eq!(world.site.get(PIPE).await["pipeline"]["revision"], 1);
     select_as_owner(pool, id, 2).await;
+    assert!(load(pool, id).await.unwrap().unwrap().conclusion.is_none());
     tick(&world).await;
     let saved = world.site.get(PIPE).await["pipeline"].take();
     assert_eq!(saved["definition"].pointer(GATE), Some(&json!(0)));
     assert_eq!(saved["revision"], 2);
+    tick(&world).await;
+    world.assert_result(id, "저장").await;
     world.site.close().await;
 }
 
@@ -662,6 +665,7 @@ async fn self_rule_keep_releases_agent_save_pg() {
     );
     select_as_owner(pool, request, 1).await;
     tick(&world).await;
+    world.assert_result(request, "유지").await;
     assert_eq!(
         world.site.get(PIPE).await["pipeline"]["definition"].pointer(GATE),
         Some(&json!(1))
