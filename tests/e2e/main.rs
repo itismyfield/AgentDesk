@@ -189,13 +189,14 @@ mod scenario {
         }
 
         pub(crate) async fn new(name: &str) -> Self {
-            Self::configured(name, "claude", None).await
+            Self::configured(name, "claude", None, |_| {}).await
         }
 
         pub(crate) async fn configured(
             name: &str,
             kind: &'static str,
             thinking_translate_endpoint: Option<std::net::SocketAddr>,
+            configure: impl FnOnce(&mut Value),
         ) -> Self {
             let started = std::time::Instant::now();
             assert!(fs::read_dir("/sys/class/net").is_ok());
@@ -361,6 +362,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 config["session_hosts"]["herdr_core"]["channels"] =
                     json!({(THREAD_ID.to_string()):"local"});
             }
+            configure(&mut config);
             fs::write(
                 r.join("agentdesk.yaml"),
                 serde_yaml::to_string(&config).unwrap(),
@@ -838,7 +840,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 t.completed(&event).await;
                 t.assert_bound_session().await;
                 inputs.push("parent8118");
-                t.dispatch_input(original);
+                t.dispatch_input(t.channel, original);
                 t.channel = THREAD_ID;
             } else {
                 t.mock.seed_history_message(original);
@@ -1121,11 +1123,10 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             t.until("running tool", || t.evidence.join("parked8339").is_file())
                 .await;
             t.server.take();
-            t.seed_input(discord_mock::history_message_json(
-                t.mock.message_id(),
-                "offline8339",
-                false,
-            ));
+            t.seed_input(
+                t.channel,
+                discord_mock::history_message_json(t.mock.message_id(), "offline8339", false),
+            );
             let booted = t.runtime_log().len();
             let log_path = t.root.path().join("logs/dcserver.stdout.log");
             let log_without_refusal = || {
@@ -1193,7 +1194,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 discord_mock::history_message_json(id, &format!("<@{BOT_ID}> wake9901"), true);
             message["author"] = discord_user_json(BOT_ID + 2, "announce", true);
             message["mentions"] = json!([discord_user_json(BOT_ID, "provider", true)]);
-            t.dispatch_input(message);
+            t.dispatch_input(t.channel, message);
             let refusal = "이 입력은 전달되지 않은 것을 확인해";
             t.until("ACP reply after restart or retained-input notice", || {
                 t.count("relay9901") > 0 || t.count(refusal) > 0
@@ -1430,7 +1431,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                     discord_mock::history_message_json(t.mock.message_id(), "alert9284", true);
                 alert["author"] =
                     crate::mock_support::discord_user_json(NOTIFY_BOT_ID, "notify", true);
-                let alert = t.dispatch_input(alert);
+                let alert = t.dispatch_input(t.channel, alert);
                 t.visible("notified9284").await;
                 t.until("bot turn closed", || closed(3)).await;
                 t.assert_injection_delay(&alert, "alert9284");
@@ -1438,7 +1439,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                     discord_mock::history_message_json(t.mock.message_id(), "upload9284", false);
                 let url = "https://cdn.discordapp.com/attachments/9284/1/one.txt";
                 message["attachments"] = json!([{"id":"940632600000060","filename":"one.txt","size":3,"url":url,"proxy_url":url}]);
-                let upload = t.dispatch_input(message);
+                let upload = t.dispatch_input(t.channel, message);
                 t.visible("attached9284").await;
                 t.until("attachment turn closed", || closed(4)).await;
                 t.assert_injection_delay(&upload, "upload9284");
@@ -1763,23 +1764,24 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
         }
 
         pub(crate) fn send(&self, marker: &str) -> Value {
-            self.dispatch_input(discord_mock::history_message_json(
-                self.mock.message_id(),
-                marker,
-                false,
-            ))
+            self.send_to(self.channel, marker)
         }
 
-        fn dispatch_input(&self, message: Value) -> Value {
-            let event = self.seed_input(message);
+        pub(crate) fn send_to(&self, channel: u64, marker: &str) -> Value {
+            let message = discord_mock::history_message_json(self.mock.message_id(), marker, false);
+            self.dispatch_input(channel, message)
+        }
+
+        fn dispatch_input(&self, channel: u64, message: Value) -> Value {
+            let event = self.seed_input(channel, message);
             self.mock.dispatch.send(event.clone()).unwrap();
             event
         }
 
-        fn seed_input(&self, mut message: Value) -> Value {
+        fn seed_input(&self, channel: u64, mut message: Value) -> Value {
             let now = chrono::Utc::now();
             self.first_sent.get_or_init(|| now);
-            message["channel_id"] = json!(self.channel.to_string());
+            message["channel_id"] = json!(channel.to_string());
             message["timestamp"] = json!(now);
             message["guild_id"] = json!(GUILD_ID.to_string());
             self.mock.seed_history_message(message.clone());
@@ -1915,7 +1917,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             binary: PathBuf,
             endpoint: Option<std::net::SocketAddr>,
         ) -> Self {
-            let mut test = Self::configured(name, kind, endpoint).await;
+            let mut test = Self::configured(name, kind, endpoint, |_| {}).await;
             if control.get("attachment_proxy") == Some(&Value::Bool(true)) {
                 use std::io::{BufRead, BufReader};
                 let mut proxy = Process(
@@ -2537,7 +2539,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
         pub(crate) async fn restart_with_changed_worktree() {
             use sqlx::Connection;
 
-            let mut test = Self::configured("changed-worktree", "claude", None).await;
+            let mut test = Self::new("changed-worktree").await;
             let base = test.root.path().join("work");
             let relative = "worktrees/i9804-live";
             let live = test.root.path().join(relative);
