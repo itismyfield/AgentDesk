@@ -1,6 +1,6 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { chmodSync, mkdtempDisposableSync } from 'node:fs'
+import { chmodSync, mkdtempDisposableSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
@@ -20,6 +20,8 @@ const owner = snow(1), channel = snow(2), parent = snow(3), message = snow(4)
 const turn = (id: string) => `discord:${channel}:${id}`
 const origin = (id: string) => `dlg:${turn(id)}#delivered`
 
+type Task = { state: string; name?: string }
+
 async function room(t: TestContext, prepare?: (file: string) => void) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.UTC(2026, 11, 10) })
   const dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
@@ -29,8 +31,8 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
   const cancels: unknown[] = [], closed: string[] = [], classified: string[] = [], played: string[] = []
   const state = {
     allowed: true, answer: 'research', confidence: 1, text: '', asr: 1 as number | null, ended: true, active: '', background: false,
-    decision: {} as Record<string, unknown>, failedSend: '', pending: false, approvals: 0,
-    reply: '테스트 대답.', replyWait: Promise.resolve(), exhaustAfter: '', voice: 'Kore', chatTtsFailure: false, answerStatus: 0, ttsStatus: 0, rejectTtsFor: '', rejection: Promise.resolve(), posting: Promise.resolve(), asked: [] as string[], contexts: [] as { request: string; conversation: { role: string; text: string }[]; uncertain_intent?: string }[], decisionFailure: false, changeDuringClassification: '', results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
+    decision: {} as Record<string, unknown>, failedSend: '', pending: false, approvals: 0, daily: false, watcherWait: Promise.resolve(),
+    reply: '테스트 대답.', replyWait: Promise.resolve(), exhaustAfter: '', voice: 'Kore', chatTtsFailure: false, answerStatus: 0, ttsStatus: 0, rejectTtsFor: '', rejection: Promise.resolve(), posting: Promise.resolve(), asked: [] as string[], contexts: [] as { request: string; tasks: Task[]; conversation: { role: string; text: string }[]; uncertain_intent?: string }[], decisionFailure: false, changeDuringClassification: '', results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
   }
   let key = '', playing: number | undefined
   async function api(path: string, init: RequestInit) {
@@ -65,7 +67,9 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
     }
     if (path === `/api/channels/${channel}/watcher-state`) {
       if (!state.active) return new Response(null, { status: 404 })
-      return new Response(`{"mailbox_active_user_msg_id":${state.active},"relay_health":{"channel_id":${channel},"active_turn":"${state.background ? 'explicit_background' : 'foreground'}"}}`)
+      const active = state.active
+      await state.watcherWait
+      return new Response(`{"mailbox_active_user_msg_id":${active},"relay_health":{"channel_id":${channel},"active_turn":"${state.background ? 'explicit_background' : 'foreground'}"}}`)
     }
     if (path === `/api/turns/${channel}/cancel`) {
       cancels.push(body)
@@ -92,13 +96,18 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
       async *interaction(path, body, signal) {
         const failure = body.response_format.type === 'text' ? state.answerStatus : state.ttsStatus
         if (failure) return yield* voiceTransport(async () => new Response(null, { status: failure })).interaction(path, body, signal)
-        if (body.response_format.type === 'text') { state.contexts.push(JSON.parse(body.input)); state.asked.push(state.contexts.at(-1)!.request); await state.replyWait; yield { type: 'text', text: state.reply } }
-        else {
+        if (body.response_format.type === 'text') {
+          const context = JSON.parse(body.input)
+          state.contexts.push(context)
+          state.asked.push(context.request)
+          await state.replyWait
+          yield { type: 'text', text: state.reply }
+        } else {
           spoken.push(body.input)
           if (body.input === state.exhaustAfter) for (const model of ttsModels) new VoiceBudget(db).exhaust(model)
-          if (body.input === state.rejectTtsFor) {
+          if (body.input === state.rejectTtsFor && (!state.daily || body.model === modelConfig().tts)) {
             await state.rejection
-            yield { type: 'error', status: 429, rejected: true }
+            yield { type: 'error', status: 429, rejected: true, daily: state.daily }
             return
           }
           if (state.chatTtsFailure) {
@@ -167,14 +176,19 @@ test('voice_cached_fillers_keep_the_previous_answer_and_never_enter_history', as
   const f = await room(t, seedPhrases)
   await f.drain()
   f.played.length = f.spoken.length = 0
-  Object.assign(f.state, { answer: 'chat', reply: '앞 답변.' })
+  const first = Promise.withResolvers<void>()
+  Object.assign(f.state, { answer: 'chat', reply: '앞 답변.', replyWait: first.promise })
   await f.say('앞 질문')
   assert.deepEqual(f.played, [phrases.think[0]])
   await f.progress(4)
+  await f.begin('다음 질문')
+  first.resolve()
+  await setImmediate()
 
   const ready = Promise.withResolvers<void>()
   Object.assign(f.state, { reply: '다음 답변.', replyWait: ready.promise })
-  await f.say('다음 질문', owner, true)
+  t.mock.timers.tick(1000)
+  await setImmediate()
   assert.equal(f.played.at(-1), '앞 답변.')
   await f.drain()
   const before = [phrases.think[0], '앞 답변.', phrases.think[1]]
@@ -523,6 +537,7 @@ test('voice_uncertain_intent_is_always_answered_aloud_and_never_posted', async t
   await hear('내 목소리 들려?')
   f.state.confidence = 0.7
   await hear('배포 상태 알려줘', /돌고 있어/)
+  f.state.reply = '무엇을 원하는지 알려 줘.'
   f.state.confidence = 0.6
   for (const answer of ['work', 'research', 'stop', 'approval']) {
     f.state.answer = answer
@@ -625,8 +640,8 @@ test('voice_rejected_synthesis_leaves_the_whole_answer_in_the_room_once_and_is_n
     assert.deepEqual(f.spoken.slice(before), requested)
     assert.deepEqual(f.played, heard)
     assert.deepEqual(f.posts, posted.map(content => ({ bot: 'notify', channel_id: channel, content })))
-    if (setup.rejectTtsFor !== running)
-      assert.deepEqual(f.db.prepare('SELECT requests, rejected, audio FROM voice_answers').all().map(row => ({ ...row })), [{ requests: requested.length, rejected: 1, audio: 'rate-limit' }])
+    const answers = f.db.prepare('SELECT requests, rejected, audio FROM voice_answers').all().map(row => ({ ...row }))
+    assert.deepEqual(answers, setup.rejectTtsFor === running ? [] : [{ requests: requested.length, rejected: 1, audio: 'rate-limit' }])
     assert.equal(f.db.prepare('SELECT sum(micros) AS cost FROM voice_usage WHERE limited=1').get()!.cost, 0)
   })
   for (const sent of [false, true]) await t.test(sent ? 'second piece withheld by daily limit' : 'both models already exhausted', async child => {
@@ -723,6 +738,16 @@ test('voice_failed_turn_is_told_aloud_and_claims_a_note_only_after_it_is_sent', 
   })
 })
 
+test('a daily refusal still plays the fixed acknowledgement for this request', async t => {
+  const f = await room(t, seedPhrases)
+  Object.assign(f.state, { rejectTtsFor: '찾아볼게.', daily: true })
+  await f.say('보고서 찾아줘')
+  assert.equal(f.played.at(-1), phrases.work[0])
+  await f.drain()
+  assert.equal(f.played.at(-1), '찾아볼게.')
+  assert.deepEqual(f.posts.map(p => p.bot), ['command'])
+})
+
 test('voice_fixed_phrases_are_synthesized_once_per_voice', async t => {
   const f = await room(t), phrase = '찾아볼게.'
   const count = (list: string[]) => list.filter(x => x === phrase).length
@@ -784,6 +809,91 @@ test('voice unfinished silence does not authorize ambiguous or consequential req
 const said = (r: Awaited<ReturnType<typeof talk>>) => r.sounds.filter(s => s.done && !s.text.includes('30일')).map(s => s.text.trim())
 const question = { id: 'Q', at: 3, length: 1, text: '간식은 사과야. 확인해 줘.', intent: 'chat' }
 const ahead = '간식은 사과로 정했어.'
+
+test('corrections and short answers reach the conversation after uncertain or failed classification', async t => {
+  const f = await room(t)
+  Object.assign(f.state, { answer: 'chat', reply: '몇 시에 출발할까?' })
+  await f.say('출발 시간을 정하자.')
+  const replies = ['아니야, 여덟 시로 고쳐 줘.', '여덟 시.', '괜찮아, 계속해 줘.', '끝에 뭐라고? 한 번 더.']
+  for (const decisionFailure of [false, true]) {
+    Object.assign(f.state, { answer: 'not_for_me', confidence: 0.75, decisionFailure })
+    for (const text of replies) await f.say(text)
+  }
+  assert.deepEqual(f.state.asked.slice(1), [...replies, ...replies])
+  Object.assign(f.state, { answer: 'backchannel', decisionFailure: false })
+  await f.say('응.')
+  assert.equal(f.state.asked.at(-1), '응.')
+  const remembered = f.state.contexts.at(-1)!.conversation.filter(x => x.role === 'user').map(x => x.text)
+  assert.deepEqual(remembered, f.state.asked.slice(0, -1))
+  assert.deepEqual([f.posts, f.cancels, f.state.approvals], [[], [], 0])
+})
+
+test('uncertain side talk stays silent without losing corrections and follow-ups', async t => {
+  const f = await room(t)
+  const lines = readFileSync(new URL('./talk.tsv', import.meta.url), 'utf8').split('\n').map(row => row.split('\t'))
+  const line = (id: string) => lines.find(row => row[0] === id)![5]
+  Object.assign(f.state, { answer: 'backchannel', confidence: 0.75 })
+  for (const id of ['C02', 'C11', 'C13']) await f.say(line(id))
+  f.state.answer = 'side_talk'
+  for (const id of ['D03', 'D06', 'D10', 'D11', 'D17']) await f.say(line(id))
+  assert.deepEqual([f.state.asked, f.posts, f.cancels], [[], [], []])
+  f.state.answer = 'not_for_me'
+  const requests = ['A06', 'B02', 'B03', 'B04', 'B05', 'B09', 'C04', 'C12', 'E05'].map(line)
+  for (const text of requests) await f.say(text)
+  assert.deepEqual(f.state.asked, requests)
+})
+
+test('a known running status stays audible when both reply services are unavailable', async t => {
+  const f = await room(t), running = '지금 작업이 돌고 있어.'
+  Object.assign(f.state, { active: message, answer: 'status', reply: running })
+  await f.say('도는 작업이 있어?')
+  await f.drain()
+  f.played.length = 0
+  Object.assign(f.state, { answerStatus: 503, ttsStatus: 429 })
+  await f.say('아직도 돌고 있어?')
+  assert.deepEqual(f.played, [running])
+  assert.equal(f.posts.length, 0)
+  Object.assign(f.state, { answer: 'research', ttsStatus: 0 })
+  await f.say('두 날짜가 다른지 조사해 줘')
+  f.played.length = 0
+  Object.assign(f.state, { answer: 'status', ttsStatus: 429 })
+  await f.say('조사는 진행 중이야?')
+  assert.deepEqual(f.played, [running])
+  Object.assign(f.state, { answerStatus: 0, reply: '두 날짜를 비교하고 있어.' })
+  await f.say('지금 하는 일은?')
+  assert.deepEqual(f.played, [running, running])
+  assert.deepEqual(f.posts.filter(p => p.bot === 'notify').map(p => p.content), [f.state.reply])
+})
+
+test('the answer model knows which investigation was handed off and which is running', async t => {
+  const f = await room(t), name = '두 날짜가 다른지 조사해 줘'
+  await f.say(name)
+  f.state.answer = 'chat'
+  await f.say('요일은 언제야?')
+  const task = () => f.state.contexts.at(-1)?.tasks
+  assert.deepEqual(task(), [{ name, state: 'sent' }])
+  Object.assign(f.state, { active: message, answer: 'status' })
+  await f.say('지금 도는 작업 이름은?')
+  assert.deepEqual(task(), [{ name, state: 'running' }])
+  const watcher = Promise.withResolvers<void>()
+  f.state.watcherWait = watcher.promise
+  f.state.answer = 'chat'
+  await f.say('어디까지 했어?')
+  watcher.resolve()
+  await setImmediate()
+  assert.equal(f.state.contexts.at(-1)?.request, '어디까지 했어?')
+  assert.deepEqual(task(), [{ name, state: 'running' }])
+  f.state.active = snow(9)
+  await f.say('다른 일도 있어?')
+  assert.deepEqual(task(), [{ name, state: 'sent' }, { state: 'running' }])
+  f.result(message, '조사 끝.')
+  await f.poll()
+  await f.say('아직도 돌고 있어?')
+  assert.deepEqual(task(), [{ state: 'running' }])
+  f.state.active = message
+  await f.say('방금 끝난 건?')
+  assert.deepEqual(task(), [])
+})
 
 test('voice_reply_survives_a_murmur_a_cough_and_side_talk_and_resumes_where_it_paused', async () => {
   const long = '간식은 사과로 정했고 같이 먹을 우유와 물도 챙겨 두면 좋겠어.'
