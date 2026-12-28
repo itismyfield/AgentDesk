@@ -1,6 +1,6 @@
 # #12528 아이메시지 대화 창구: 답의 귀속과 전달 계약
 
-기준: origin/main `3f96e8cce4943e5e2af545edffff655db9c89708`. 문서만 작성한다. [#12528](https://github.com/itismyfield/AgentDesk/issues/12528)과 [#11788](https://github.com/itismyfield/AgentDesk/issues/11788), #11422는 조회 시 OPEN, 선행 #6245·#7340·#7896·#8125는 CLOSED였다. 제품 변경 0, 실제 메시지·권한·기기·운영 저장소 접근 0. 이하 좌표는 이 기준의 현재 코드이며 새로 쓸 파일은 별도 표시한다.
+기준: origin/main `ec3d9f0d51d50433ffb9530bb4de8771af980605` (브리프 기준 `3f96e8cce4943e5e2af545edffff655db9c89708` 이후 변경 대조 포함). 문서만 작성한다. [#12528](https://github.com/itismyfield/AgentDesk/issues/12528)과 [#11788](https://github.com/itismyfield/AgentDesk/issues/11788), #11422는 조회 시 OPEN, 선행 #6245·#7340·#7896·#8125는 CLOSED였다. 제품 변경 0, 실제 메시지·권한·기기·운영 저장소 접근 0. 이하 좌표는 이 기준의 현재 코드이며 새로 쓸 파일은 별도 표시한다.
 
 ## 1. 답 가르기부터 결정
 
@@ -23,7 +23,8 @@
 - `src/services/tui_o/writer/deliver/prepared.rs:147–159,163–212`: 첫 본문 답장 대상으로만 붙는 Discord 참조이며 두 번째 본문부터는 이미 replied인 ID를 건너뛴다. `src/services/discord/router/turn_start.rs:96–133`, `src/services/discord/health/turn_deliver.rs:204–228,337–359`, `src/domain/human_input.rs:60–72`: headless 예약 ID는 synthetic이다. 이를 실제 Discord ID로 위장하거나 표시 참조 검사를 넓힐 수 없다.
 - `src/services/discord/turn_finalizer/native_completion.rs:139–170,184–254,276–278,464–509,511–543,545–610`: CompletionPayload와 RunFold는 검증된 source/range를 읽고 body를 합친다. 정확한 범위라고 해도 그 사이에 있는 다른 작업의 답은 배제되지 않는다. 예: A의 진행 중 B를 넣은 뒤 A의 마무리 → B 답 → A의 남은 설명이 한 종료 범위에 있다. 해당 body 전체 또는 B 뒤의 범위를 B에게 보내면 A를 누출한다.
 - `src/services/discord/router/message_handler/intake_turn/agy_recorded.rs:286–289,325–346,392–408,589–616`: TurnKey, source_origin, execution scope, inputs를 유지한 recorded 실행. `src/services/tui_o/store/agy_spool.rs:6–41`의 ImessageSource는 origin 해시, 실제 출력 저장은 `src/services/tui_o/store/agy_delivery.rs:22–101,147–175,292–307`의 TurnKey·Live·Recorded·Seal이다.
-- `src/services/agy_acp/relay/recorded_output.rs:87–112,177–183` 및 `src/services/discord/agy_delivery/projection.rs:191–240`: 정확한 steering member와 불명/반납을 정산한다. `src/services/agy_acp/relay/output.rs:374–389,546–563,726–745` reply_breaks는 메시지 경계를 이어서 표시하는 오프셋이다. 입력 origin별 답 본문 경계가 아니다. `src/services/discord/agy_delivery/live.rs:676–728`, `replay.rs:396–451`: 한 합쳐진 body/hash와 member 목록을 봉인·재생·정산한다. agy의 텍스트 기반 소비 판정도 질문별 답의 증거로 승격하지 않는다.
+- `src/services/agy_acp/relay/recorded_output.rs:87–112,177–183` 및 `src/services/discord/agy_delivery/projection.rs:194–243`: 정확한 steering member와 불명/반납을 정산한다. `src/services/agy_acp/relay/output.rs:374–389,546–563,726–745` reply_breaks는 메시지 경계를 이어서 표시하는 오프셋이다. 입력 origin별 답 본문 경계가 아니다. `src/services/discord/agy_delivery/live.rs:676–728`, `replay.rs:396–451`: 한 합쳐진 body/hash와 member 목록을 봉인·재생·정산한다. agy의 텍스트 기반 소비 판정도 질문별 답의 증거로 승격하지 않는다.
+- 최신 main에 추가된 `src/services/agy_acp/relay/recorded_turn.rs:907–960`의 Screen::typed와 `src/services/discord/agy_delivery/autonomous/screens.rs:19,146–151`의 재생은 별도 TurnKey::autonomous 및 step 경계를 제공한다. 이는 화면에서 관측한 자체 입력/후속 작업의 분리이지, 승인된 아이메시지 origin과 전체 공개 답을 연결하는 새 증거가 아니다. 자율 출력은 자동 회신 후보에서 계속 제외한다.
 - `src/db/turns.rs:222–229,395–436`의 consumed_origin_ids와 receipt 조회는 원본 입력이 처리된 턴을 식별하는 데 유용하지만 그 턴의 모든 응답을 각각의 origin에 회신할 권한을 만들지 않는다.
 
 ### 한 판정 경로와 자동 회신 승인 조건
@@ -126,10 +127,10 @@ stateDiagram-v2
 
 | 행동 | 현 코드 좌표 | 바꿀 곳 |
 |---|---|---|
-| Read/Disconnect/ChangeLeader | worker_registry.rs:150, registry.rs:462–498, node_registry.rs:62–105 | 승인된 출처 연결/cursor ACK 경계 신규 `src/server/imessage_channel.rs`. |
+| Read/Disconnect/ChangeLeader | worker_registry.rs:150, registry.rs:463–499, node_registry.rs:62–105 | 승인된 출처 연결/cursor ACK 경계 신규 `src/server/imessage_channel.rs`. |
 | Accept/Replay/Conflict | agents_turn_deliver.rs:135–300, imsg_reply/admission.rs:54–105,142–181,221–331, db/imsg_reply.rs:84–141 | 같은 origin/안정 synthetic input/실제 custody/위치 원자 확정. 공통 receipt+custody transaction 근거: db/replay_disposition/write/start.rs:36–59, cluster/intake_router_hook/owner_record/custody.rs:60–151. |
 | Start/Join/TwoInputs/Held | health/turn_deliver.rs:138–175,204–234,252–278,292–359; owner_record/input_start.rs:18–82 | 기존 start/queue/steer/정산 호출만. #11788 뒤 공통 진입점, i11422 뒤. |
-| AnswerEnded/Manual | writer/reply_anchor.rs:30–77,214–279; membership.rs:156–228; native_completion.rs:464–543,545–610; agy_delivery/replay.rs:396–451 및 projection.rs:191–240 | 검증된 단독 답 증거의 공통 결과, 합류/불명은 수동. |
+| AnswerEnded/Manual | writer/reply_anchor.rs:30–77,214–279; membership.rs:156–228; native_completion.rs:464–543,545–610; agy_delivery/replay.rs:396–451 및 projection.rs:194–243 | 검증된 단독 답 증거의 공통 결과, 합류/불명은 수동. |
 | Prepared/HandedOff/Confirm/Unknown | 기존 schema 0139:53–104, 현재 제품 호출 없음 | db/imsg_reply.rs 저장과 새 engine channel 업무/서버 승인된 발송 연결. 현재 없는 코드로 명시. |
 
 안전식: 모든 origin에 accepted distinct input 수 ≤1, accepted이면 그 위치까지 durable 재생 증거와 일치; 동일 답 최종 발송 시도 ≤1, unknown 이후 handoff 금지; 자동 발송 내용은 단독이고 깨끗하게 완결된 authorized origin에 귀속된 공개 답 범위이며 다른 작업/다른 origin의 내용 0; 현재 read/send authority를 확인하지 않은 효과 0. 리더 변경은 입력/발송 준비 상태를 되돌리지 않는다. 연결 복구·권한·원본 보존·PG와 owner의 정상화 및 명백한 미소비 증거라는 공정성 조건이 있는 승인 입력은 결국 접수되고 처리된다. 외부 전송과 확인 사이의 원자성 부재나 모호한 소비 상태가 영원히 지속되면 liveness를 주장하지 않는다. TLC에서는 2 origin, 1 mixed run, 2 leader generations, 동일 origin 재제공, ACK 손실, 2개 입력 합류, 준비 후 restart, handoff 후 UNKNOWN/중복 확인을 전수한다. 잘못된 모델(접수 전 cursor, stale owner, 혼합 답 전체 발송, UNKNOWN→send)의 반례를 먼저 만들고 고친 모델의 invariant·조건부 temporal property를 검증한다. 코드 회귀 시험은 모델과 별개이다.
@@ -142,9 +143,9 @@ stateDiagram-v2
 | start route agy redirect/target/thread | routes/agents_turn_target.rs:143–160,323,397–425 | 기존 정확한 등록·selector·소속, thread 우선. |
 | 외부 origin admission/a2ui/handoff | routes/agents_turn_deliver/origin_admission.rs:9–128, agy_input.rs:12–81, audit.rs; services/discord/chat_cards.rs:410 | 공통 접수 재사용. 0152의 외부 origin이 iMessage 발송 권한을 얻지 않음. |
 | owner start/queue and prepared ingress | services/discord/health/turn_deliver.rs:37–71,138–174,204–278,362–375,441–464; health/turn_deliver/prepared.rs:25–59 | 기존 권한과 정확한 generation/host 판정, #11788 이후 공통 port. |
-| owner replay / reply context | router/message_handler/headless_turn.rs:473–478; provider_dispatch/owner_input.rs:567,1117; queue_io/input_owner/start.rs:30 | 구 안내 제거는 자동 증명 대상만, 수동 결합 유지. |
+| owner replay / reply context | router/message_handler/headless_turn.rs:476–481; provider_dispatch/owner_input.rs:567,1117; queue_io/input_owner/start.rs:30 | 구 안내 제거는 자동 증명 대상만, 수동 결합 유지. |
 | native provider delivery/response ownership | writer/reply_anchor.rs:214–279, deliver/prepared.rs:147–212, native/projection/membership.rs:65–228; turn_finalizer/native_completion.rs:276,464–610 | 기존 projection 확장, Discord 출력 참조와 외부 답 귀속 분리. |
-| agy recorded/recovery | intake_turn/agy_recorded.rs:286,325–346,392–408,608; agy_delivery/live.rs:552,703–728, replay.rs:396–451, projection.rs:191–240 | 정확한 sealed 단독 답만. mixed/unknown fail closed. |
+| agy recorded/recovery | intake_turn/agy_recorded.rs:286,325–346,392–408,608; agy_delivery/live.rs:552,703–728, replay.rs:396–451, projection.rs:194–243 | 정확한 sealed 단독 답만. mixed/unknown fail closed. |
 | 입력의 Discord 표시 | routes/imessage_input_notice.rs:57–67,81–115; outbox/source_registry.rs:4,107 | 동일 origin, 기존 권한과 표시 dedupe. 레거시 envelope 제거는 전환 완료 후. |
 | 승인된 외부 출처 새 이벤트, 실제 발송/관계 등록 | 현재 서버에는 없음 | 신설 `src/server/imessage_channel.rs`, 엔진 `src/services/imsg_reply/channel.rs`와 동일 내부 계약, 수신/발송 명목으로 임의 사람의 권한을 확대하지 않는다. |
 
@@ -198,7 +199,7 @@ stateDiagram-v2
 | A1 | src/services/tui_o/writer/deliver/prepared.rs | 316 → 322 |
 | A1 | src/services/discord/turn_finalizer/native_completion.rs | 697 → 758 |
 | A2 | src/services/agy_acp/relay/recorded_output.rs | 1106 → 1124 |
-| A2 | src/services/discord/agy_delivery/projection.rs | 538 → 602 |
+| A2 | src/services/discord/agy_delivery/projection.rs | 544 → 608 |
 | A2 | src/services/discord/agy_delivery/live.rs | 1311 → 1344 |
 | A2 | src/services/discord/agy_delivery/replay.rs | 875 → 915 |
 | A2 | src/services/discord/agy_delivery/plan.rs | 357 → 370 |
@@ -214,7 +215,7 @@ stateDiagram-v2
 | A3 | src/services/cluster/intake_router_hook/owner_record/custody.rs | 436 → 486 |
 | A3 | src/db/replay_disposition/write/start.rs | 144 → 165 |
 | A3 | src/server/worker_registry.rs | 820 → 832 |
-| A3 | src/server/worker_registry/registry.rs | 528 → 558 |
+| A3 | src/server/worker_registry/registry.rs | 529 → 559 |
 | A3 | src/server/mod.rs + src/adk_engine_lib.rs | 621+211 → 623+212 |
 | A3 | src/server/routes/agents.rs | 812 → 800 |
 | A3 | src/server/routes/agents_turn_deliver.rs | 876 → 915 |
@@ -226,7 +227,7 @@ stateDiagram-v2
 | A3 | src/services/discord/health/turn_deliver/prepared.rs | 227 → 248 |
 | A3 | src/services/discord/router/turn_start.rs | 393 → 410 |
 | A3 | src/services/discord/queue_io/input_owner/ingress.rs | 730 → 746 |
-| A3 | src/services/discord/router/message_handler/headless_turn.rs | 556 → 550 |
+| A3 | src/services/discord/router/message_handler/headless_turn.rs | 559 → 553 |
 | A3 | src/services/discord/router/message_handler/provider_dispatch/owner_input.rs | 1677 → 1672 |
 | A3 | src/services/discord/queue_io/input_owner/start.rs | 90 → 84 |
 | A3 | src/server/routes/imessage_input_notice.rs | 115 → 70 |
