@@ -1633,8 +1633,13 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         socket
     }
 
-    #[tokio::test]
-    async fn desktop_handoff_link_drives_one_window_resumes_once_and_closes_pg() {
+    #[test]
+    fn desktop_handoff_link_drives_one_window_resumes_once_and_closes_pg() {
+        crate::config::snapshot_reader_support::isolated(check_window_link_and_expiry);
+    }
+
+    #[tokio::main(flavor = "current_thread")]
+    async fn check_window_link_and_expiry() {
         let root = tempfile::tempdir().unwrap();
         let (app, pool, db, capture, guards) = pg_app(root.path()).await;
         let link = issue(&app).await;
