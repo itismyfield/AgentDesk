@@ -852,6 +852,8 @@ fn bind_codex(hosted: &Hosted, session: &str, nonce: String) -> (String, SourceI
 
 #[test]
 fn codex_restart_resolves_a_late_rollout_on_the_source_tick_pg() {
+    use super::super::hook_observer::hook_observation_target;
+    use crate::services::claude_tui::hook_server::HookEvent;
     use crate::services::discord::recovery_engine::session_reader::reconnect_unless_pending;
     use dedupe::binding_context::{self, CapturedContext, HookBindingEnvelope};
     for bound in [false, true] {
@@ -928,7 +930,18 @@ fn codex_restart_resolves_a_late_rollout_on_the_source_tick_pg() {
             if pending_seq == pending.seq && source.session_id == session),
             "bound={bound}"
         );
-        assert_eq!(hosted.bound().unwrap().session_id, Some(session));
+        assert_eq!(hosted.bound().unwrap().session_id, Some(session.clone()));
+        let typed = HookEvent {
+            provider: "codex".into(),
+            session_id: session,
+            ..Default::default()
+        };
+        assert_eq!(
+            hook_observation_target(&typed)
+                .and_then(|session| dedupe::owner_channel_for_tmux_session(&session)),
+            Some(hosted.channel),
+            "typed input finds its thread, bound={bound}"
+        );
         dedupe::release_hosted_execution(logical, &nonce);
     }
 }
