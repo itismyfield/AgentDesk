@@ -98,27 +98,16 @@ async fn discord(
     }
 }
 
-fn reason(cause: &str) -> &'static str {
-    match cause {
-        "first_attempt" => "첫 전달 시도 중",
-        "start_unproven" => "세션 시작 상태를 확인하지 못함",
-        "writer_unbound" => "입력 경로가 아직 연결되지 않음",
-        "owner_refused" => "입력 순서를 기다리는 중",
-        _ => "입력 준비 상태를 확인하지 못함",
-    }
-}
-
-pub(crate) fn text(stage: u8, cause: &str) -> String {
-    let reason = reason(cause);
+pub(crate) fn text(stage: u8) -> String {
     let body = match stage {
-        1 => format!(
-            "⏳ 이 입력은 세션이 입력을 받을 준비가 됐다는 증거를 아직 얻지 못해 맨 앞에서 기다리고 있습니다(사유: {reason}). 대기 한도에 도달하면 전달을 종료하고 안내합니다."
-        ),
-        _ => format!(
-            "⏳ 이 입력은 세션이 입력을 받을 준비가 됐다는 증거를 아직 얻지 못해 맨 앞에서 2분째 기다리는 중입니다(사유: {reason}). 대기 한도에 도달하면 전달을 종료하고 안내합니다. 기다리지 않으려면 이 입력을 취소할 수 있습니다."
-        ),
+        1 => {
+            "⏳ 세션이 아직 준비되지 않아 이 입력을 전달하지 못하고 있습니다. 준비되면 자동으로 전달하니 다시 보내지 않으셔도 됩니다."
+        }
+        _ => {
+            "⏳ 세션이 2분째 준비되지 않아 이 입력을 전달하지 못하고 있습니다. 준비되면 자동으로 전달합니다. 기다리지 않으려면 이 입력을 취소할 수 있습니다."
+        }
     };
-    crate::domain::outbound::alert_origin::prepend_operational_alert_origin(&body)
+    crate::domain::outbound::alert_origin::prepend_operational_alert_origin(body)
 }
 
 async fn send_notice(
@@ -140,7 +129,7 @@ async fn send_notice(
             "✅ 대기 중이던 입력을 세션에 전달했습니다.",
         )
     } else {
-        text(claimed.stage, &claimed.cause)
+        text(claimed.stage)
     };
     let request = match claimed.edit {
         Some(message) => Request::Patch {

@@ -253,7 +253,10 @@ async fn set_up_launch_execution(
     }
     let mut location = location("t0");
     location.host = endpoint.host.as_str().into();
-    location.named_session = crate::domain::provider::naming::build_hosted_session_name(channel);
+    if endpoint.key != "other-endpoint" {
+        location.named_session =
+            crate::domain::provider::naming::build_hosted_session_name(channel);
+    }
     location.endpoint_config_key.clone_from(&endpoint.key);
     location.socket_addr = endpoint.socket_path.display().to_string();
     assert_eq!(

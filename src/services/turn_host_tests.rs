@@ -669,6 +669,13 @@ async fn cold_dispatch_rechecks_the_selected_row_before_start_pg() {
     assert!(recheck_cold_dispatch(&host, Some(&pool), &provider, CHANNEL, key).await);
     seed(&pool, recorded(HostedState::Bound)).await;
     assert!(!recheck_cold_dispatch(&host, Some(&pool), &provider, CHANNEL, key).await);
+    let _moved = force_hosts(Some("test-node"), &[(CHANNEL, "test-node")]);
+    let owner = expected_owner(&provider, CHANNEL, key).unwrap();
+    let mut ended = record(&owner, "nonce-2", HostedState::Retired);
+    ended.location.as_mut().unwrap().host = "rex".into();
+    seed(&pool, Some(serde_json::to_value(ended).unwrap())).await;
+    let host = for_observation(Some(&pool), &provider, CHANNEL, key).await;
+    assert!(recheck_cold_dispatch(&host, Some(&pool), &provider, CHANNEL, key).await);
     pool.close().await;
     db.drop().await;
 }
