@@ -222,7 +222,6 @@ impl<B: BindingEvents> Sources<B> {
         bindings: Option<&[BindingEvent]>,
         value: &serde_json::Value,
     ) -> Option<String> {
-        use super::super::input_notices::admission::binding_before;
         use crate::services::agent_protocol::claude_record::ClaudeRecord;
         let at: chrono::DateTime<chrono::Utc> = value["timestamp"].as_str()?.parse().ok()?;
         let row = ClaudeRecord::new(value);
@@ -251,11 +250,9 @@ impl<B: BindingEvents> Sources<B> {
         let event = events.iter().rev().find(|event| {
             matches!(event.record, BindingRecord::Bound { .. }) && event.committed_at <= at
         })?;
-        if !binding_before(
-            &origin,
-            (event.seq, &event.tmux_session, event.committed_at),
-            Some(at),
-        ) || event.execution_nonce.trim().is_empty()
+        if event.seq < origin.binding_seq
+            || event.tmux_session != origin.logical_session
+            || event.execution_nonce.trim().is_empty()
         {
             return None;
         }

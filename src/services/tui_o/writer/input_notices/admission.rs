@@ -158,16 +158,6 @@ pub(crate) fn admit_notice<R>(
     .ok_or(NoticeRefusal::Busy)?
 }
 
-pub(in crate::services::tui_o::writer) fn binding_before(
-    origin: &NoticeOrigin,
-    (seq, logical, committed_at): (u64, &str, DateTime<Utc>),
-    written_at: Option<DateTime<Utc>>,
-) -> bool {
-    seq >= origin.binding_seq
-        && logical == origin.logical_session
-        && written_at.is_some_and(|at| committed_at <= at)
-}
-
 fn reader_of(
     events: &[BindingEvent],
     origin: &NoticeOrigin,
@@ -176,11 +166,8 @@ fn reader_of(
     let bound = events.iter().rev().find(|event| {
         !matches!(event.new, BindingTarget::Resolved { .. })
             && event.seq > origin.binding_seq
-            && binding_before(
-                origin,
-                (event.seq, &event.tmux_session, event.committed_at),
-                written_at,
-            )
+            && event.tmux_session == origin.logical_session
+            && written_at.is_some_and(|at| event.committed_at <= at)
             && bound_source(events, event)
                 .is_ok_and(|source| same_file(source, &origin.record.source))
     });
