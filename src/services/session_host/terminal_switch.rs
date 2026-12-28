@@ -284,7 +284,7 @@ impl Switch {
                 return Err("터미널 엔진 전환이 아직 끝나지 않았어요".into());
             }
             (Some((wanted, old)), _) if current_mode(provider, channel, old)? == wanted => {
-                return Err(format!("이미 {}예요", wanted.label()));
+                return Err("이미 그 모드예요".into());
             }
             _ => {}
         }
