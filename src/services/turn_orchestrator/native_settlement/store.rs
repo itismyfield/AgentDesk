@@ -12,10 +12,8 @@ use super::{
 #[cfg(unix)]
 use super::{SourceGrant, SourceRelease, SourceSeal};
 use crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot;
-use crate::services::discord::runtime_store::AtomicWriteContext;
-use crate::services::discord::runtime_store::durable_publish::{
-    FlushStatus, critical_publish_status,
-};
+use crate::services::runtime_store::AtomicWriteContext;
+use crate::services::runtime_store::durable_publish::{FlushStatus, critical_publish_status};
 
 impl Serialize for State {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -733,7 +731,7 @@ pub(super) mod pairs {
 
 #[cfg(unix)]
 pub fn confirm_legacy_file(runtime: &Path, path: &Path) -> Result<(), StoreError> {
-    use crate::services::discord::runtime_store::durable_publish::{
+    use crate::services::runtime_store::durable_publish::{
         FlushStatus, flush_chain_before_publish,
     };
     if !path.starts_with(runtime)

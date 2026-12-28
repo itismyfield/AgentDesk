@@ -5,8 +5,8 @@ use futures::future::BoxFuture;
 use sqlx::PgPool;
 
 use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
-use crate::services::discord::health::health_port::QueueCancelPort;
 use crate::services::queue::schedule_post_cancel_queue_drain;
+use crate::services::runtime_ports::QueueCancelPort;
 use crate::services::turn_cancel_finalizer::{
     FinalizeTurnCancelRequest, TurnCancelCorrelation, finalize_turn_cancel,
 };

@@ -186,8 +186,7 @@ mod actorless_purge {
             let terminal = format!(
                 r#"{{"version":2,"items":[],"head_injection":null,"retained_inputs":[],"terminal_identities":[{{"identity":{identity},"settled_at_ms":1}}]}}"#
             );
-            let base =
-                crate::services::discord::runtime_store::discord_pending_queue_root().unwrap();
+            let base = crate::services::runtime_store::discord_pending_queue_root().unwrap();
             let file = |token: &str| {
                 base.join("claude")
                     .join(token)

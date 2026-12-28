@@ -80,7 +80,7 @@ pub(crate) fn is_channel_upload(channel: u64, path: &std::path::Path) -> bool {
             .and_then(|name| name.to_str())
             .is_some_and(|name| name.starts_with(prefix))
     };
-    crate::services::discord::runtime_store::discord_uploads_root()
+    crate::services::runtime_store::discord_uploads_root()
         .is_some_and(|root| parent == root.join(channel.to_string()))
         || super::temporary::root().is_ok_and(|root| parent.parent() == Some(root.as_path()))
             && named(parent, "bundle-")

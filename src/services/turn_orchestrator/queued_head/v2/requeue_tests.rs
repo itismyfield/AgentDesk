@@ -27,7 +27,7 @@ fn attempt(nonce: &str) -> AttemptIdentity {
 }
 
 async fn adopt(channel: u64) -> (ChannelMailboxRegistry, ChannelMailboxHandle) {
-    let root = crate::services::discord::runtime_store::discord_pending_queue_root().unwrap();
+    let root = crate::services::runtime_store::discord_pending_queue_root().unwrap();
     let file = root
         .join("claude/v2-requeue")
         .join(format!("{channel}.json"));

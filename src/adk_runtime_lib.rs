@@ -108,12 +108,14 @@ pub mod services {
     pub mod git;
     pub mod hosted_admission;
     pub mod hosted_launch;
+    pub mod image_format;
     pub mod mcp_config;
     pub mod memory;
     #[allow(dead_code)]
     pub mod message_outbox;
     pub mod observability;
     pub mod org_catalog;
+    pub mod org_schema;
     pub mod platform;
     pub mod process;
     pub mod process_boot;
@@ -129,6 +131,8 @@ pub mod services {
     pub mod release_source;
     pub mod remote_agent_mailbox;
     pub mod resident_loops;
+    pub mod response_sanitizer;
+    pub mod runtime_store;
     pub mod session_backend;
     pub mod session_forwarding;
     #[allow(dead_code, unused_imports)]
@@ -137,6 +141,8 @@ pub mod services {
         pub mod background;
     }
     pub mod session_identity_metadata;
+    pub mod session_notice;
+    pub mod session_transition;
     pub mod settings;
     pub mod termination_audit;
     pub mod tmux_common;
@@ -162,22 +168,10 @@ pub mod services {
     pub mod tui_prompt_control;
     #[allow(dead_code)]
     pub mod tui_prompt_dedupe;
+    pub mod tui_task_card;
     pub mod tui_turn_state;
     pub mod turn_host;
     pub mod turn_summary_line;
-
-    pub mod discord {
-        pub mod org_schema;
-        pub mod response_sanitizer;
-        pub mod runtime_store;
-        pub mod session_notice;
-        pub mod session_transition;
-        pub mod tui_task_card;
-
-        pub mod outbound {
-            pub mod image_format;
-        }
-    }
 }
 
 #[cfg(any(test, feature = "test-support"))]

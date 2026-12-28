@@ -95,13 +95,11 @@ impl Owner {
     }
 
     fn flush_source_intent(&self) -> Result<(), String> {
-        let status =
-            crate::services::discord::runtime_store::durable_publish::retry_published_status(
-                &self.path,
-                crate::services::discord::runtime_store::AtomicWriteContext::new("queued_input_v2"),
-            );
-        if status != crate::services::discord::runtime_store::durable_publish::FlushStatus::Flushed
-        {
+        let status = crate::services::runtime_store::durable_publish::retry_published_status(
+            &self.path,
+            crate::services::runtime_store::AtomicWriteContext::new("queued_input_v2"),
+        );
+        if status != crate::services::runtime_store::durable_publish::FlushStatus::Flushed {
             return Err("source binding owner durability unconfirmed".into());
         }
         Ok(())

@@ -1,0 +1,527 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Instant;
+
+use anyhow::{Result, ensure};
+use chrono::{DateTime, Utc};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use sqlx::{PgPool, Postgres, Transaction};
+use tracing::field::{Field, Visit};
+
+use crate::config::Config;
+use crate::config_live_reload::ops_alerts_since;
+use crate::domain::bot_role::UtilityBotRole;
+use crate::domain::outbound::alert_origin::prepend_operational_alert_origin;
+use crate::services::message_outbox::{
+    OutboxMessage, enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx,
+};
+use crate::utils::redact::redact_known_secrets;
+
+type Tx = Transaction<'static, Postgres>;
+type Alerts = Vec<(String, String)>;
+type History = BTreeMap<String, Signature>;
+
+const LIMIT: usize = 2000;
+
+tokio::task_local! {
+    static SUPPRESSED: ();
+}
+
+pub async fn untracked<T>(work: impl Future<Output = T>) -> T {
+    SUPPRESSED.scope((), work).await
+}
+
+#[derive(Clone)]
+pub struct ErrorLayer {
+    boot: Instant,
+    pending: Arc<Mutex<(i64, History)>>,
+}
+
+pub fn error_layer() -> ErrorLayer {
+    ErrorLayer {
+        boot: Instant::now(),
+        pending: Arc::default(),
+    }
+}
+
+#[derive(Default)]
+struct Message {
+    text: String,
+    outbox: bool,
+}
+
+impl Visit for Message {
+    fn record_str(&mut self, field: &Field, value: &str) {
+        if field.name() == "message" {
+            self.text = value.to_owned();
+        } else {
+            self.record_debug(field, &value);
+        }
+    }
+
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        match field.name() {
+            "message" => self.text = format!("{value:?}"),
+            "outbox_id" => self.outbox = true,
+            _ => {}
+        }
+    }
+}
+
+fn signature(target: &str, message: &str) -> String {
+    static VARIABLE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"(?x)
+            "(?:\\.|[^"\\])*" | '(?:\\.|[^'\\])*' | `[^`]*`
+            | (?:[a-zA-Z]:|[^\s="'\x60/\\]*)[/\\][^\s"'\x60]*
+            | \b(?:0[xX])?[a-fA-F0-9]{8,}\b | \d+
+        "#,
+        )
+        .unwrap()
+    });
+    let text = redact_known_secrets(message);
+    let normalized = VARIABLE.replace_all(&text, "");
+    let mut digest = blake3::Hasher::new();
+    digest.update(target.as_bytes());
+    for part in normalized.split_whitespace() {
+        digest.update(&[0]);
+        digest.update(part.as_bytes());
+    }
+    digest.finalize().to_hex().to_string()
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct Bucket {
+    first: i64,
+    last: i64,
+    count: u64,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Signature {
+    #[serde(skip)]
+    target: String,
+    last: i64,
+    burst: bool,
+    minutes: BTreeMap<i64, Bucket>,
+}
+
+impl Signature {
+    fn add(&mut self, bucket: Bucket) {
+        self.last = self.last.max(bucket.last);
+        self.minutes
+            .entry(bucket.first / 60_000_000)
+            .and_modify(|seen| {
+                seen.count += bucket.count;
+                seen.first = seen.first.min(bucket.first);
+                seen.last = seen.last.max(bucket.last);
+            })
+            .or_insert(bucket);
+    }
+}
+
+fn trim(history: &mut History) {
+    if history.len() > LIMIT {
+        let mut by_time: Vec<_> = history.iter().map(|(key, s)| (s.last, key)).collect();
+        let (oldest, _, _) = by_time.select_nth_unstable(history.len() - LIMIT);
+        let evicted: Vec<_> = oldest
+            .iter()
+            .map(|(_, key)| key.as_str().to_owned())
+            .collect();
+        for key in evicted {
+            history.remove(&key);
+        }
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for ErrorLayer {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        let Some((since, _)) = ops_alerts_since() else {
+            return;
+        };
+        let meta = event.metadata();
+        let target = meta.target();
+        if *meta.level() != tracing::Level::ERROR
+            || SUPPRESSED.try_with(|_| ()).is_ok()
+            || target.contains("outbox")
+            || target.contains("ops_alerts")
+        {
+            return;
+        }
+        let mut message = Message::default();
+        event.record(&mut message);
+        if message.outbox {
+            return;
+        }
+        let hash = signature(target, &message.text);
+        let now = Utc::now().timestamp_micros();
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if ops_alerts_since().map(|a| a.0) != Some(since) {
+            return;
+        }
+        if pending.0 != since {
+            *pending = (since, History::new());
+        }
+        let entry = pending.1.entry(hash).or_insert_with(|| Signature {
+            target: target.into(),
+            ..Default::default()
+        });
+        entry.add(Bucket {
+            first: now,
+            last: now,
+            count: 1,
+        });
+        trim(&mut pending.1);
+    }
+}
+
+struct Batch {
+    layer: ErrorLayer,
+    since: i64,
+    entries: History,
+}
+
+impl Batch {
+    fn take(since: i64) -> Option<Self> {
+        let layer = tracing::dispatcher::get_default(|d| d.downcast_ref::<ErrorLayer>().cloned())?;
+        let entries = {
+            let mut pending = layer.pending.lock().unwrap_or_else(|e| e.into_inner());
+            if pending.0 != since || pending.1.is_empty() {
+                return None;
+            }
+            std::mem::take(&mut pending.1)
+        };
+        Some(Self {
+            layer,
+            since,
+            entries,
+        })
+    }
+}
+
+impl Drop for Batch {
+    fn drop(&mut self) {
+        if self.entries.is_empty() {
+            return;
+        }
+        let mut pending = self.layer.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if pending.0 == self.since {
+            for (hash, error) in std::mem::take(&mut self.entries) {
+                let entry = pending.1.entry(hash).or_default();
+                entry.target = error.target;
+                for bucket in error.minutes.into_values() {
+                    entry.add(bucket);
+                }
+            }
+            trim(&mut pending.1);
+        }
+    }
+}
+
+fn errors(history: &mut History, batch: &Batch, node: &str, alerts: &mut Alerts) {
+    let warm = batch.layer.boot.elapsed().as_secs() >= 420;
+    for (hash, incoming) in &batch.entries {
+        let new = !history.contains_key(hash);
+        let state = history.entry(hash.clone()).or_default();
+        let minute = incoming.last / 60_000_000;
+        if minute - state.last / 60_000_000 >= 15 {
+            state.burst = false;
+        }
+        for &bucket in incoming.minutes.values() {
+            state.add(bucket);
+        }
+        state.minutes.retain(|at, _| *at > minute - 30);
+        let prior: u64 = state
+            .minutes
+            .range(..=minute - 15)
+            .map(|(_, b)| b.count)
+            .sum();
+        let mut recent = state.minutes.range(minute - 14..).map(|(_, b)| b);
+        let count: u64 = recent.clone().map(|b| b.count).sum();
+        let burst = count >= 20 && count >= prior.saturating_mul(5);
+        if new || (warm && burst && !state.burst) {
+            let first = recent.next().unwrap().first;
+            let start = DateTime::from_timestamp_micros(first).unwrap();
+            let end = DateTime::from_timestamp_micros(state.last).unwrap();
+            let kind = if new { "error" } else { "burst" };
+            alerts.push((
+                format!("{kind}:{node}:{hash}:{first}"),
+                format!(
+                    "ERROR {} · {count}건 · 처음 {start} · 마지막 {end}",
+                    incoming.target
+                ),
+            ));
+        }
+        state.burst = burst && (warm || new || state.burst);
+    }
+    trim(history);
+}
+
+#[derive(Default)]
+pub struct Sample {
+    pub blocked: BTreeMap<(String, String), String>,
+    pub reasons: Vec<String>,
+    pub complete: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Episode {
+    node: String,
+    since: i64,
+    alerted: bool,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Health {
+    channels: BTreeMap<String, Episode>,
+    nodes: BTreeMap<String, Reasons>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Reasons {
+    activation: i64,
+    current: BTreeMap<String, i64>,
+}
+
+async fn get<T: serde::de::DeserializeOwned>(tx: &mut Tx, key: &str) -> Result<Option<T>> {
+    let value: Option<String> = sqlx::query_scalar("SELECT value FROM kv_meta WHERE key=$1")
+        .bind(key)
+        .fetch_optional(&mut **tx)
+        .await?;
+    value
+        .map(|value| serde_json::from_str(&value).map_err(Into::into))
+        .transpose()
+}
+
+async fn put(tx: &mut Tx, key: &str, value: &impl Serialize) -> Result<()> {
+    sqlx::query("INSERT INTO kv_meta(key,value) VALUES($1,$2) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value")
+        .bind(key)
+        .bind(serde_json::to_string(value)?)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+async fn retained(tx: &mut Tx, (since, boot): (i64, bool), alerts: &mut Alerts) -> Result<()> {
+    let key = "workspace_ops:retained";
+    let previous = get::<i64>(tx, key).await?;
+    let start = previous.filter(|_| boot).unwrap_or(since);
+    if previous != Some(start) {
+        put(tx, key, &start).await?;
+    }
+    let rows: Vec<(i64, String, DateTime<Utc>)> = sqlx::query_as(
+        "WITH fresh AS (
+            SELECT id, target, created_at, 'workspace_ops:retained:' || id::text AS marker
+            FROM message_outbox m WHERE source='retained_input_notice' AND created_at >= $1
+            AND NOT EXISTS (SELECT 1 FROM kv_meta WHERE key='workspace_ops:retained:' || m.id::text)
+         ), recorded AS (
+            INSERT INTO kv_meta(key,value) SELECT marker,'1' FROM fresh
+            ON CONFLICT(key) DO NOTHING RETURNING key
+         ) SELECT id,target,created_at FROM fresh JOIN recorded ON marker=key ORDER BY id",
+    )
+    .bind(DateTime::from_timestamp_micros(start))
+    .fetch_all(&mut **tx)
+    .await?;
+    for (id, target, created) in rows {
+        let channel = target
+            .strip_prefix("channel:")
+            .and_then(|s| s.parse::<u64>().ok())
+            .map(|id| format!(" <#{id}>"))
+            .unwrap_or_default();
+        alerts.push((
+            format!("retained:{id}:{}", created.timestamp_micros()),
+            format!("전달하지 못한 사용자 입력이 보관됐습니다.{channel}"),
+        ));
+    }
+    Ok(())
+}
+
+fn normalize(reason: &str) -> Option<&str> {
+    if reason.contains("pending_queue_depth") {
+        return None;
+    }
+    if reason.starts_with("global_active_counter_out_of_bounds:") {
+        return Some("global_active_counter_out_of_bounds");
+    }
+    let prefix = reason.trim_end_matches(|c: char| c.is_ascii_digit());
+    Some(if prefix.len() < reason.len() {
+        prefix.trim_end_matches([':', '='])
+    } else {
+        reason
+    })
+}
+
+async fn health(
+    tx: &mut Tx,
+    instance: &str,
+    node: &str,
+    mut sample: Sample,
+    (since, boot): (i64, bool),
+    now: DateTime<Utc>,
+    alerts: &mut Alerts,
+) -> Result<()> {
+    let key = "workspace_ops:health";
+    let mut health = get::<Health>(tx, key).await?.unwrap_or_default();
+    let previous = health.nodes.entry(node.to_owned()).or_default();
+    let baseline = previous.activation == 0 || (!boot && previous.activation != since);
+    if baseline {
+        previous.current.clear();
+        health
+            .channels
+            .retain(|_, episode| episode.node != node || episode.alerted);
+    }
+    let stamp = now.timestamp_micros();
+    if !sample.blocked.is_empty() {
+        let channels: Vec<_> = sample.blocked.keys().map(|(_, id)| id.as_str()).collect();
+        let foreign: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT provider,raw_channel_id,owner_instance_id FROM intake_session_owners
+             WHERE status='active' AND raw_channel_id=ANY($1) AND owner_instance_id<>$2",
+        )
+        .bind(channels)
+        .bind(instance)
+        .fetch_all(&mut **tx)
+        .await?;
+        for (provider, id, owner) in foreign {
+            if let Some(episode) = health.channels.get_mut(&format!("{provider}:{id}")) {
+                episode.node = owner;
+            }
+            sample.blocked.remove(&(provider, id));
+        }
+    }
+    let mut stalled = BTreeSet::new();
+    for ((provider, channel), label) in sample.blocked {
+        let id = format!("{provider}:{channel}");
+        stalled.insert(id.clone());
+        let episode = health.channels.entry(id.clone()).or_insert(Episode {
+            node: String::new(),
+            since: stamp,
+            alerted: false,
+        });
+        node.clone_into(&mut episode.node);
+        if !episode.alerted && stamp - episode.since >= 300_000_000 {
+            alerts.push((
+                format!("stall:{id}:{}", episode.since),
+                format!("{label} ({provider}) 채널이 5분 이상 막혀 있습니다."),
+            ));
+            episode.alerted = true;
+        }
+    }
+    if sample.complete {
+        health
+            .channels
+            .retain(|id, episode| episode.node != node || stalled.contains(id));
+    }
+    let mut reasons = BTreeMap::new();
+    for reason in sample.reasons.iter().filter_map(|r| normalize(r)) {
+        let reason = redact_known_secrets(reason);
+        let hash = blake3::hash(reason.as_bytes()).to_hex().to_string();
+        let first = previous.current.get(&hash).copied().unwrap_or(stamp);
+        if reasons.insert(hash.clone(), first).is_none()
+            && !baseline
+            && !previous.current.contains_key(&hash)
+        {
+            alerts.push((
+                format!("health:{node}:{hash}:{first}"),
+                format!("서버 상태에 새 저하 사유가 있습니다. {reason}"),
+            ));
+        }
+    }
+    previous.current = reasons;
+    previous.activation = since;
+    put(tx, key, &health).await
+}
+
+async fn emit(tx: &mut Tx, recipient: u64, mut alerts: Alerts) -> Result<()> {
+    let target = format!("channel:{recipient}");
+    if alerts.len() > 25 {
+        let count = alerts.len() - 24;
+        let hash = crate::domain::pipeline::digest(
+            &alerts[24..].iter().map(|(id, _)| id).collect::<Vec<_>>(),
+        );
+        alerts.truncate(24);
+        alerts.push((
+            format!("summary:{hash}"),
+            format!("추가 운영 알림 {count}건이 있습니다."),
+        ));
+    }
+    for (incident, body) in alerts {
+        let text: String = redact_known_secrets(&body)
+            .replace('@', "＠")
+            .chars()
+            .take(1000)
+            .collect();
+        let session = format!("workspace_ops:{incident}");
+        enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx(
+            tx,
+            OutboxMessage {
+                target: &target,
+                content: &prepend_operational_alert_origin(&text),
+                bot: UtilityBotRole::Notify.alias(),
+                source: "system",
+                reason_code: Some("workspace_ops_alert"),
+                session_key: Some(&session),
+            },
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+pub async fn check(
+    pool: &PgPool,
+    instance: &str,
+    leader_epoch: impl Fn() -> Option<u64>,
+    (config, recipient): (Arc<Config>, u64),
+    activation: (i64, bool),
+    sample: Option<Sample>,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    let node = instance
+        .strip_suffix(&format!("-{}", std::process::id()))
+        .filter(|host| *host == crate::services::platform::hostname_short())
+        .unwrap_or(instance);
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('workspace_ops',0))")
+        .execute(&mut *tx)
+        .await?;
+    let mut alerts = Vec::new();
+    let leader = leader_epoch();
+    if leader.is_some() {
+        retained(&mut tx, activation, &mut alerts).await?;
+    }
+    if let Some(sample) = sample {
+        health(
+            &mut tx,
+            instance,
+            node,
+            sample,
+            activation,
+            now,
+            &mut alerts,
+        )
+        .await?;
+    }
+    let mut batch = Batch::take(activation.0);
+    if let Some(batch) = &batch {
+        let key = format!("workspace_ops:errors:{node}");
+        let mut history = get::<History>(&mut tx, &key).await?.unwrap_or_default();
+        errors(&mut history, batch, node, &mut alerts);
+        put(&mut tx, &key, &history).await?;
+    }
+    emit(&mut tx, recipient, alerts).await?;
+    ensure!(
+        crate::config::snapshot().is_some_and(|live| Arc::ptr_eq(&live, &config))
+            && ops_alerts_since() == Some(activation),
+        "ops alert settings changed"
+    );
+    ensure!(
+        leader.is_none() || leader_epoch() == leader,
+        "leadership changed"
+    );
+    tx.commit().await?;
+    if let Some(batch) = &mut batch {
+        batch.entries.clear();
+    }
+    Ok(())
+}
