@@ -181,8 +181,7 @@ impl Engine {
                 .as_str()
                 .and_then(|at| at.parse().ok())
                 .unwrap_or(run.reserved_at);
-            let expired =
-                open.case.now >= since + chrono::Duration::minutes(super::triage::IDLE_MINUTES);
+            let expired = open.case.now >= since + chrono::Duration::minutes(super::IDLE_MINUTES);
             if assigned && !expired {
                 let Some(thread) = review_thread(run) else {
                     return Ok(());

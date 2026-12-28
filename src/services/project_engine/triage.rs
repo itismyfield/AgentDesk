@@ -9,7 +9,6 @@ use crate::config::Config;
 use crate::db::projects::runs::{self, Open, TOOL_HASH};
 use crate::domain::pipeline::{Executor, Kind, Outcome, Plan, Run, State};
 
-pub(super) const IDLE_MINUTES: i64 = 10;
 const POSTS_BEFORE_ALERT: usize = 3;
 
 impl Engine {
@@ -32,7 +31,7 @@ impl Engine {
                 .as_str()
                 .and_then(|at| at.parse().ok())
                 .unwrap_or(run.reserved_at);
-            let waited = !was_resting && now > since + Duration::minutes(IDLE_MINUTES);
+            let waited = !was_resting && now > since + Duration::minutes(super::IDLE_MINUTES);
             let idle = !resting
                 && waited
                 && !full

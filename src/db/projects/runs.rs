@@ -580,48 +580,6 @@ pub async fn callable(pool: &PgPool, node: &str) -> Result<Vec<(Run, String)>> {
     Ok(rows.into_iter().map(|(run, by)| (run.0, by)).collect())
 }
 
-async fn release_hold(conn: &mut PgConnection, open: &mut Open, actor: &str) -> Result<bool> {
-    use waiting::Progress;
-    let Some(condition) = &open.item.hold_condition else {
-        return Ok(false);
-    };
-    let asked = match waiting::progress(conn, &open.project.id, open.item.uid, condition).await? {
-        Progress::Pending => return Ok(false),
-        Progress::Satisfied => false,
-        Progress::Impossible(why) => {
-            if !open.startable_without_hold()
-                || open.blocked
-                || open.workspace.is_none()
-                || open
-                    .case
-                    .runs
-                    .iter()
-                    .any(|run| run.ended(Outcome::Stopped) && run.revoked_at.is_none())
-            {
-                return Ok(false);
-            }
-            if matches!(condition, Condition::ItemReleased { .. })
-                && waiting::reviewed(conn, open).await?
-            {
-                return Ok(false);
-            }
-            let question = waiting::question(conn, open.item.uid, &why).await?;
-            let mut case = open.case.clone();
-            if case.review_wait(question, Value::Null).is_err() {
-                return Ok(false);
-            }
-            open.case = case;
-            true
-        }
-    };
-    waiting::release(conn, &open.project.id, open.item.uid, condition, actor).await?;
-    open.item.hold_condition = None;
-    open.before.hold_condition = None;
-    open.item.revision += 1;
-    open.before.revision += 1;
-    Ok(asked)
-}
-
 async fn files_available(conn: &mut PgConnection, open: &Open) -> Result<bool> {
     let Some(repo) = &open.item.repo else {
         return Ok(true);
@@ -670,9 +628,14 @@ pub async fn plan(
 ) -> Result<(Plan, Vec<Run>)> {
     let mut tx = pool.begin().await?;
     let mut open = open(&mut tx, uid, true, workspaces).await?;
-    release_hold(&mut tx, &mut open, actor).await?;
+    let ask = open.startable_without_hold() && !open.blocked && open.workspace.is_some();
+    waiting::release_hold(&mut tx, &mut open.item, &mut open.case, ask, actor).await?;
+    open.before
+        .hold_condition
+        .clone_from(&open.item.hold_condition);
+    open.before.revision = open.item.revision;
     if seat.only.is_none() && open.project.live() && open.item.eval.is_none() {
-        waiting::reconsider(&mut tx, &mut open, seat.seat).await?;
+        waiting::reconsider(&mut tx, &open.item, &mut open.case, open.blocked, seat.seat).await?;
     }
     let plan = open.reserve(&mut tx, workspaces, seat).await?;
     open.save(&mut tx, actor).await?;
@@ -717,7 +680,8 @@ pub async fn change_open<T>(
         if run.ended(Outcome::Stopped) {
             open.item.status = ItemStatus::Failed;
         } else if run.ended(Outcome::Granted) {
-            waiting::apply(conn, open, run, actor).await?;
+            let edges = (&mut open.needs, &mut open.blocked);
+            waiting::apply(conn, &open.project, &mut open.item, edges, run, actor).await?;
         }
     }
     if stopping || open.item.over() {
