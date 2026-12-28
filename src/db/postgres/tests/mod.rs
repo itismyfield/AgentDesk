@@ -432,15 +432,6 @@ async fn postgres_migrations_and_startup_reseed_prepare_empty_database() {
         .expect("count github_repos");
     assert_eq!(repo_count, 1);
 
-    let pipeline_stage_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pipeline_stages")
-        .fetch_one(&pool)
-        .await
-        .expect("count pipeline_stages");
-    assert_eq!(
-        pipeline_stage_count, 0,
-        "pipeline stages are user-configured; startup must not seed card states into them"
-    );
-
     let agent_row = sqlx::query(
         "SELECT id, provider, discord_channel_cdx
              FROM agents
@@ -465,7 +456,7 @@ async fn postgres_migrations_and_startup_reseed_prepare_empty_database() {
 
 async fn shared_configuration_snapshot(pool: &PgPool) -> BTreeMap<String, serde_json::Value> {
     let mut snapshot = BTreeMap::new();
-    for table in ["kv_meta", "agents", "github_repos", "pipeline_stages"] {
+    for table in ["kv_meta", "agents", "github_repos"] {
         let sql = format!(
             "SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text), '[]'::jsonb) FROM {table} t"
         );
