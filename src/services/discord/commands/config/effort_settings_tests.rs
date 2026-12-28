@@ -170,6 +170,96 @@ fn capability_false_or_unknown_has_zero_save_stop() {
     });
 }
 
+#[test]
+fn codex_fast_requires_advertised_priority_and_launch_requests_the_selected_tier() {
+    use crate::services::codex::{CodexLaunchOptions, build_codex_tui_args};
+    use crate::services::discord::commands::fast_save_notice;
+
+    fixture(|shared, channel, home| {
+        let _hosted = on_hosted(channel);
+        codex_channel(channel, LUNA, "low");
+        std::fs::write(
+            home.join("models_cache.json"),
+            serde_json::json!({"models": [
+                {"slug": ASTRA, "service_tiers": []},
+                {"slug": LUNA, "service_tiers": [{"id": "priority"}]},
+                {"slug": SOL},
+                {"slug": "malformed", "service_tiers": [{}]}
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        runtime().block_on(async {
+            let provider = ProviderKind::Codex;
+            let toggle = || fast_save_notice(shared, TOKEN, channel, &provider, async { channel });
+            for (model, notice) in [
+                (ASTRA, "이 모델에서는 빠른 모드를 켤 수 없어요."),
+                (SOL, "현재 모델의 빠른 모드 지원 여부를 확인하지 못했어요."),
+                (
+                    "absent",
+                    "현재 모델의 빠른 모드 지원 여부를 확인하지 못했어요.",
+                ),
+                (
+                    "malformed",
+                    "현재 모델의 빠른 모드 지원 여부를 확인하지 못했어요.",
+                ),
+            ] {
+                shared
+                    .overrides
+                    .model_overrides
+                    .insert(channel, model.into());
+                assert_eq!(toggle().await.unwrap(), notice);
+                assert_eq!(shared.channel_fast_mode_setting(channel).await, None);
+                assert!(
+                    !crate::services::discord::runtime_store::bot_settings_path()
+                        .unwrap()
+                        .exists()
+                );
+            }
+            shared
+                .overrides
+                .model_overrides
+                .insert(channel, LUNA.into());
+            assert!(toggle().await.unwrap().contains("저장했습니다"));
+            assert_eq!(shared.channel_fast_mode_setting(channel).await, Some(true));
+            std::fs::remove_file(home.join("models_cache.json")).unwrap();
+            assert!(toggle().await.unwrap().contains("저장했습니다"));
+            assert_eq!(shared.channel_fast_mode_setting(channel).await, Some(false));
+        });
+
+        for (fast, tier) in [
+            (Some(true), Some("fast")),
+            (Some(false), Some("default")),
+            (None, None),
+        ] {
+            let options = CodexLaunchOptions::new("fixture")
+                .with_model(Some(LUNA))
+                .with_fast_mode_enabled(fast);
+            let resumed = options
+                .clone()
+                .with_resume_session_id(Some("fixture-session"));
+            for (options, resume) in [(options, false), (resumed, true)] {
+                let args = build_codex_tui_args(&options);
+                assert_eq!(args.first().map(String::as_str) == Some("resume"), resume);
+                let found = args
+                    .windows(2)
+                    .find(|pair| pair[0] == "-c" && pair[1].starts_with("service_tier="));
+                assert_eq!(
+                    found.map(|pair| pair[1].clone()),
+                    tier.map(|tier| format!("service_tier={tier:?}"))
+                );
+                let feature = args
+                    .windows(2)
+                    .find(|pair| pair[0] == "-c" && pair[1].starts_with("features.fast_mode="));
+                assert_eq!(
+                    feature.map(|pair| pair[1].clone()),
+                    fast.map(|fast| format!("features.fast_mode={fast}"))
+                );
+            }
+        }
+    });
+}
+
 fn codex_channel(channel: serenity::ChannelId, model: &str, effort: &str) {
     let yaml = format!(
         "server: {{}}\nagents:\n  - id: lane\n    name: Lane\n    provider: codex\n    channels:\n      codex: {{id: '{channel}', model: {model}, reasoning_effort: {effort}}}\n"
