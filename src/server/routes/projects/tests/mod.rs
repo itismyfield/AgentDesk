@@ -850,6 +850,10 @@ async fn a_pipeline_preview_and_a_save_pass_the_same_revision_check_pg() {
 
 #[tokio::test]
 async fn an_artifact_comes_back_from_the_node_that_holds_it_pg() {
+    use crate::services::cluster::node_registry::{
+        resolve_instance_id, restore_standalone_sessions,
+    };
+    let _root = crate::config::TestRuntimeRootGuard::new();
     let site = Site::open().await;
     let body = Body::from("bytes");
     let stored = site
@@ -863,6 +867,38 @@ async fn an_artifact_comes_back_from_the_node_that_holds_it_pg() {
     assert_eq!(found.bytes, b"bytes");
     assert_eq!(found.headers[header::CONTENT_DISPOSITION], "attachment");
     assert_eq!(found.headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    let mut cluster = site.config.cluster.clone();
+    cluster.instance_id = site.state.cluster_instance_id.clone();
+    sqlx::query("UPDATE artifacts SET node_id = 'single-node'")
+        .execute(&site.pool)
+        .await
+        .unwrap();
+    let absent = format!("sha256:{}", "0".repeat(64));
+    sqlx::query("INSERT INTO artifacts SELECT $1, node_id, bytes, media_type, name, created_at FROM artifacts WHERE hash=$2")
+        .bind(&absent).bind(hash).execute(&site.pool).await.unwrap();
+    cluster.enabled = true;
+    restore_standalone_sessions(&site.pool, &cluster)
+        .await
+        .unwrap();
+    site.raw(Method::GET, &path, false, Body::empty())
+        .await
+        .refused(409, "artifact_node_unknown");
+    cluster.enabled = false;
+    assert_eq!(resolve_instance_id(&cluster), "here");
+    restore_standalone_sessions(&site.pool, &cluster)
+        .await
+        .unwrap();
+    let upgraded = site.raw(Method::GET, &path, false, Body::empty()).await;
+    assert_eq!(upgraded.status, StatusCode::OK);
+    assert_eq!(upgraded.bytes, b"bytes");
+    site.raw(
+        Method::GET,
+        &format!("/project-artifacts/{absent}"),
+        false,
+        Body::empty(),
+    )
+    .await
+    .refused(409, "artifact_node_unknown");
     sqlx::query("UPDATE artifacts SET node_id = 'there'")
         .execute(&site.pool)
         .await
