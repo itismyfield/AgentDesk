@@ -74,6 +74,13 @@ static SHELL_COOKIE_HEADER_OPTION_RE: LazyLock<Regex> = LazyLock::new(|| {
 static CURL_COMMAND_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)(?:^|[ \t;&|()<>/'"\\])curl(?:\.exe)?(?:$|[ \t;&|()<>/'"\\])"#).unwrap()
 });
+static CURL_COOKIE_OPTION_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"(?m)(?:^|[ \t;&|()<>]){}",
+        CURL_COOKIE_OPTION_PATTERN
+    ))
+    .unwrap()
+});
 static CURL_COOKIE_OPTION_RES: LazyLock<[Regex; 4]> = LazyLock::new(|| {
     shell_argument_rules(
         CURL_COOKIE_OPTION_PATTERN,
@@ -81,6 +88,13 @@ static CURL_COOKIE_OPTION_RES: LazyLock<[Regex; 4]> = LazyLock::new(|| {
         "",
         &format!(r#"(?:\\[^\r\n]|[^ \t\r\n;&|()<>'"$\\])(?:{SHELL_WORD_FRAGMENT_PATTERN})*"#),
     )
+});
+static SENSITIVE_HEADER_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r#"(?m)(?:^|{ESCAPE_END}|[^!#$%&*+.^_`|~a-z0-9\-])(?:(?i:authorization|set-cookie|cookie)[ \t]*:|{}(?:\$?'|")?(?i:set-cookie|cookie)[ \t]*:)"#,
+        HEADER_OPTION_PATTERN
+    ))
+    .unwrap()
 });
 static ASSIGNMENT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(r#"(?i)\b(?:['"]?{SECRET_KEY}[_-]ID['"]?[ \t]*[:=]|['"]?{SECRET_KEY}['"]?[ \t]*[:=][ \t]*\r?\n[ \t]*[-|#*>+]+(?:\s|$)|(['"]?{SECRET_KEY}['"]?[ \t]*[:=]{VALUE_GAP})(?:{QUOTED}|(?:{SECRET_KEY}['"]?[ \t]*[:=]{VALUE_GAP}(?:{QUOTED})?|{BEARER}|\S)+))"#))
@@ -263,6 +277,11 @@ pub fn redact_cookie_headers(input: &str, marker: &str) -> String {
     replace_generic_cookie_headers(&redacted, marker)
 }
 
+pub fn contains_sensitive_header_prefix(input: &str) -> bool {
+    SENSITIVE_HEADER_PREFIX_RE.is_match(input)
+        || (CURL_COMMAND_RE.is_match(input) && CURL_COOKIE_OPTION_PREFIX_RE.is_match(input))
+}
+
 fn is_cookie_header_name(name: &str) -> bool {
     let name = name.trim();
     name.eq_ignore_ascii_case("cookie") || name.eq_ignore_ascii_case("set-cookie")
@@ -380,30 +399,10 @@ pub fn contains_registered_secret(input: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        CURL_COMMAND_RE, CURL_COOKIE_OPTION_PATTERN, ESCAPE_END, HEADER_OPTION_PATTERN, LazyLock,
-        Regex, dsn_password, mask_dsn_password, redact_known_secrets, redact_sensitive_headers,
-        register_known_secret, register_secret_or_dsn, serialize_redacted_json,
+        contains_sensitive_header_prefix, dsn_password, mask_dsn_password, redact_known_secrets,
+        redact_sensitive_headers, register_known_secret, register_secret_or_dsn,
+        serialize_redacted_json,
     };
-
-    static CURL_COOKIE_OPTION_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(&format!(
-            r"(?m)(?:^|[ \t;&|()<>]){}",
-            CURL_COOKIE_OPTION_PATTERN
-        ))
-        .unwrap()
-    });
-    static SENSITIVE_HEADER_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(&format!(
-            r#"(?m)(?:^|{ESCAPE_END}|[^!#$%&*+.^_`|~a-z0-9\-])(?:(?i:authorization|set-cookie|cookie)[ \t]*:|{}(?:\$?'|")?(?i:set-cookie|cookie)[ \t]*:)"#,
-            HEADER_OPTION_PATTERN
-        ))
-        .unwrap()
-    });
-
-    fn contains_sensitive_header_prefix(input: &str) -> bool {
-        SENSITIVE_HEADER_PREFIX_RE.is_match(input)
-            || (CURL_COMMAND_RE.is_match(input) && CURL_COOKIE_OPTION_PREFIX_RE.is_match(input))
-    }
 
     fn redact_known_secret(input: &str) -> String {
         redact_known_secrets(input)
