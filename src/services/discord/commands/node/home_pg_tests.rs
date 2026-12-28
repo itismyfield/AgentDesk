@@ -353,7 +353,7 @@ mod movement_tests {
         let activation = ActivationRoot::activate(&authority, root.path(), &namespace).unwrap();
         let owners = discord::shared_state::ChannelOwners::new(activation)
             .unwrap()
-            .with_clear_ports(discord::commands::control::native::clear_ports());
+            .enable_clear();
         assert!(data.restart.native_channel_owners.set(owners).is_ok());
         (http, shared, root)
     }
@@ -622,6 +622,9 @@ mod movement_tests {
         RoundTrip,
         Rollback,
         Retained,
+        Waiting,
+        Exited,
+        TextClear,
     }
 
     async fn exercise(
@@ -766,9 +769,52 @@ mod movement_tests {
         let answering = "지금 답이 끝난 뒤에 다시 골라 주세요.";
         assert_eq!(while_answering(channel).await, Some((channel, answering)));
         while_answering(unknown).await;
+        let opening = matches!(scenario, Waiting | Exited | TextClear);
+        let prompt = rig.prompt;
+        if opening {
+            rig.prompt = "";
+        }
         rig.answers();
         assert_eq!(rig.turn(), Ok(()));
         let first = rig.record();
+        if matches!(scenario, TextClear) {
+            use discord::commands::{ClearCommand, SESSION_CLEARED_RESPONSE};
+            let clear = async || {
+                ClearCommand::Text
+                    .run(
+                        &(&http).into(),
+                        &shared,
+                        &provider,
+                        channel.into(),
+                        pick.owner,
+                    )
+                    .await
+                    .unwrap()
+            };
+            config.runtime.session_terminate_enabled = Some(false);
+            crate::config_live_reload::install(config.clone());
+            let refused = clear().await;
+            assert!(!refused.reply().contains(SESSION_CLEARED_RESPONSE));
+            assert!(rig.core(kind).world().sessions[0].live);
+            config.runtime.session_terminate_enabled = Some(true);
+            crate::config_live_reload::install(config.clone());
+            let report = clear().await;
+            assert!(report.reply().contains(SESSION_CLEARED_RESPONSE));
+            assert!(report.confirmed(), "{}", report.reply());
+            assert!(!rig.core(kind).world().sessions[0].live);
+            rig.prompt = prompt;
+            assert_eq!(rig.turn(), Ok(()));
+            assert_ne!(first.execution_nonce, rig.record().execution_nonce);
+            return;
+        }
+        if opening {
+            use crate::services::hosted_launch::clear_epoch::Launching;
+            let launching = Launching::for_launch(&first.owner).unwrap();
+            let switching = "대화를 시작하거나 끝내는 중이에요. 잠시 뒤에 다시 골라 주세요.";
+            assert_eq!(refused(&shared, &pick).await, Some((channel, switching)));
+            drop(launching);
+            assert_eq!(while_answering(channel).await, Some((channel, answering)));
+        }
         if child.is_some() {
             let _siblings = boot(&config);
             let busy = parent + 20;
@@ -830,6 +876,11 @@ mod movement_tests {
                 drain_synchronously_for_tests(&rig.pool, &mailbox, provider.as_str(), channel)
                     .await;
             assert_eq!(notices, Ok(1));
+        }
+        if opening || matches!(scenario, Retained) {
+            if matches!(scenario, Exited) {
+                rig.core(kind).world().sessions[0].end(None);
+            }
             let mut cleared = false;
             let moved = movement::apply(
                 IdleClear(&(&http).into(), &shared),
@@ -840,6 +891,7 @@ mod movement_tests {
             )
             .await;
             assert!(matches!(moved.unwrap(), WriteOutcome::Applied(_)));
+            assert!(!rig.core(kind).world().sessions[0].live);
             for id in [parent, channel] {
                 placement(&rig.pool, &pick, id, B).await;
             }
@@ -1002,6 +1054,14 @@ mod movement_tests {
             [(false, 1), (true, 1)]
         );
         assert!(!other.world().sessions[0].live);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_open_thread_waiting_for_its_first_message_can_move_or_clear_pg() {
+        exercise(HerdrCore, Codex, 7930890, Some(7930891), Waiting).await;
+        exercise(Rex, Codex, 7930892, Some(7930893), Exited).await;
+        exercise(HerdrCore, Codex, 7930894, Some(7930895), TextClear).await;
+        exercise(Rex, Claude, 7930896, Some(7930897), Waiting).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

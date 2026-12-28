@@ -619,7 +619,7 @@ impl Worker {
         }
         let prompt = window.as_ref().and_then(|w| describe(w, project));
         let now = window.zip(prompt);
-        let http = self.shared.serenity_http_or_token_fallback();
+        let http = self.shared.http.bot();
         let http = http.ok_or("discord client unavailable")?;
         if let Some(mut row) = row {
             self.nonce = Some(row.card.nonce.clone());

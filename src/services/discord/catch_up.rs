@@ -253,12 +253,6 @@ fn recent_page_decision(
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CatchUpFetchCompleteness {
-    Complete,
-    Incomplete,
-}
-
 const CATCH_UP_SCAN_PACE_DEFAULT_MS: u64 = 100;
 const BOOT_SCAN_CONCURRENCY: usize = 3;
 
@@ -361,7 +355,7 @@ async fn register_boot_catch_up_candidates(
     register_candidates(shared, provider, history);
 }
 
-async fn boot_catch_up<R: Future>(
+pub(super) async fn boot_catch_up<R: Future>(
     http: &Arc<serenity::Http>,
     gateway: &serenity::Cache,
     shared: &Arc<SharedData>,
@@ -435,7 +429,7 @@ pub(crate) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
     channel: ports::channel,
     message: ports::message,
     marked_message: ports::marked_message,
-    thread_starter: super::router::thread_starter,
+    thread_starter: super::router::intake_gate::thread_starter,
     user_name: ports::user_name,
     safety_refused: ports::safety_refused,
     archive_threads: ports::archive_threads,
@@ -444,8 +438,6 @@ pub(crate) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
     turn_typing: start_launched_turn,
     open_thread: ports::open_thread,
     close_thread: ports::close_thread,
-    #[cfg(unix)]
-    consent_endpoint: super::recovery_engine::consent_endpoint::endpoint,
 };
 
 struct SweepContext<'a, A: CatchUpDiscordApi + ?Sized> {
@@ -502,6 +494,22 @@ struct SweepState {
     open_barriers: HashMap<ChannelId, RetainedBarrier>,
     phase1_read_through: HashMap<ChannelId, u64>,
     fully_read_channels: HashSet<ChannelId>,
+}
+
+impl SweepState {
+    fn retire<A: CatchUpDiscordApi + ?Sized>(
+        &mut self,
+        context: &SweepContext<'_, A>,
+        candidate: &CatchUpChannelCandidate,
+        scan: retry_state::CatchUpChannelScan<'_>,
+    ) {
+        let channel = candidate.channel_id;
+        self.consumed_retry_states_this_cycle.remove(&channel);
+        self.open_barriers.remove(&channel);
+        self.fully_read_channels.remove(&channel);
+        self.unowned_channels.insert(channel);
+        retire_unowned_candidate(context.deps.shared, context.deps.provider, candidate, scan);
+    }
 }
 
 fn insert_retry_candidates<A: CatchUpDiscordApi + ?Sized>(

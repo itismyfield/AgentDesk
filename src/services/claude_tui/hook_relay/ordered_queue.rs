@@ -702,6 +702,11 @@ fn process_ordered_hook_relay_request(
     if matches!(result, Err(RelayFailure::Status(425))) {
         return Ok(OrderedHookRelayProcessOutcome::TooEarly);
     }
+    if let Err(error) = &result
+        && super::transport_retry::retries(&request.event, error)
+    {
+        return Ok(OrderedHookRelayProcessOutcome::Retry);
+    }
     if let Some(response) = response {
         let pin_mismatch = matches!(result, Err(RelayFailure::Status(409)));
         let result = result.map_err(|error| error.to_string()).and_then(|reply| {
@@ -726,9 +731,6 @@ fn process_ordered_hook_relay_request(
     match result {
         Ok(_) => Ok(OrderedHookRelayProcessOutcome::Completed),
         Err(error) => {
-            if super::transport_retry::retries(&request.event, &error) {
-                return Ok(OrderedHookRelayProcessOutcome::Retry);
-            }
             record_request_failure(&request, &error.to_string())?;
             match error {
                 RelayFailure::Status(409) => Ok(OrderedHookRelayProcessOutcome::Quarantine(

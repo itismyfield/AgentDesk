@@ -119,12 +119,14 @@ async fn restarted_unresolved_clear(
         let (dev, ino) =
             crate::services::tui_o::shadow::capture::file_identity(&transcript.metadata().unwrap());
         crate::domain::human_input::native_source::Source {
-            target: json!({
-                "host": "herdr_core", "root": runtime, "owner": logical, "execution_nonce": hosted::EXECUTION,
-            }),
-            provider: "claude".into(),
-            session_id: "native".into(),
-            transcript,
+            origin: crate::domain::human_input::native_source::Source::origin(
+                json!({
+                    "host": "herdr_core", "root": runtime, "owner": logical, "execution_nonce": hosted::EXECUTION,
+                }),
+                "claude".into(),
+                "native".into(),
+                transcript,
+            ),
             file: [dev, ino],
             offset: 0,
             binding_watermark: None,
@@ -590,7 +592,8 @@ async fn restarted_unresolved_clear(
         drop(store);
         if variant == 13 {
             assert!(
-                NativeEffectPorts::new(&shared)
+                shared
+                    .native_effects()
                     .drive(&owner, &attempt)
                     .await
                     .unwrap()
@@ -680,8 +683,7 @@ async fn restarted_unresolved_clear(
         let recovery = shared.clone();
         crate::services::discord::session_termination::probe_after_capture(Box::new(move || {
             Box::pin(async move {
-                let ports = crate::services::discord::commands::control::native::clear_ports();
-                (ports.resume)(&recovery, ChannelId::new(channel)).await;
+                recovery.resume_clear(ChannelId::new(channel)).await;
             })
         }));
     }
@@ -769,7 +771,7 @@ async fn queued_t2_clear(
         queue_dispatch::persistence_context,
         turn_finalizer::{
             cleanup::{begin_reaction_cleanup_recording, take_reaction_cleanup_records},
-            native_effects::{NativeEffectPorts, capture_evidence},
+            native_effects::capture_evidence,
         },
     };
     use crate::services::tui_input::human_frame::history::v2::Registry;
@@ -819,12 +821,14 @@ async fn queued_t2_clear(
         &transcript_path.metadata().unwrap(),
     );
     let source = Source {
-        target: json!({
-            "host": "herdr_core", "root": runtime, "owner": logical, "execution_nonce": hosted::EXECUTION,
-        }),
-        provider: "claude".into(),
-        session_id: selected.into(),
-        transcript: transcript_path,
+        origin: Source::origin(
+            json!({
+                "host": "herdr_core", "root": runtime, "owner": logical, "execution_nonce": hosted::EXECUTION,
+            }),
+            "claude".into(),
+            selected.into(),
+            transcript_path,
+        ),
         file: [dev, ino],
         offset: 0,
         binding_watermark: None,
@@ -1292,7 +1296,8 @@ async fn queued_t2_clear(
         );
     }
     assert!(
-        NativeEffectPorts::new(&reboot)
+        reboot
+            .native_effects()
             .drive(&owner, &attempt)
             .await
             .unwrap()
@@ -1402,7 +1407,7 @@ async fn completion_records_only_its_own_run_once() {
             .bind(&turn_id)
             .fetch_all(pool)
         };
-        let port = NativeEffectPorts::new(&shared);
+        let port = shared.native_effects();
         owner.lock().await.claim_effect(&id).await.unwrap().unwrap();
         let failed_ack = Watch::new(
             &snapshot,

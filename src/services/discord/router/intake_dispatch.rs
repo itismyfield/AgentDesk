@@ -1,4 +1,3 @@
-use super::message_handler::IntakeDeps;
 use crate::db::dispatched_sessions::hosted_execution::external;
 use crate::db::intake_outbox_status::IntakeOutboxStatus;
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
@@ -7,6 +6,7 @@ use crate::services::cluster::intake_router_hook::{
     TransientIntake, try_route_intake,
 };
 use crate::services::cluster::intake_routing_config::OwnerAuthorityChannelOptIn;
+use crate::services::discord::queue_io::transport::IntakeDeps;
 use crate::services::tui_o::cutover::intake_route::{self, IntakeRoute};
 use crate::services::turn_orchestrator::retry_prompt_codec::RetryPromptContext;
 
@@ -55,7 +55,9 @@ pub use submission::{
     IntakeAdmission, IntakeOrigin, IntakeSubmission, LocalAdmissionPermit, SourceDisposition,
 };
 mod submission {
-    use super::super::message_handler::{AttachmentDescriptor, IntakeRequest, OwnerTurn};
+    use super::super::message_handler::{
+        IntakeRequest, attachments::AttachmentDescriptor, provider_dispatch::OwnerTurn,
+    };
     use super::{IntakeBlockedReason, TransientIntake, replay_admission};
     use crate::domain::provider::ProviderKind;
     use crate::services::cluster::attachment_transfer::uploads::PendingUploads;

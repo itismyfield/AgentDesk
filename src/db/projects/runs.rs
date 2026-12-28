@@ -56,7 +56,7 @@ pub struct Open {
     pub needs: Vec<String>,
     pub notes: Vec<(&'static str, Value)>,
     workspace: Option<WorkspaceConfig>,
-    blocked: bool,
+    pub(super) blocked: bool,
     before: Item,
     stored: Vec<Run>,
 }
@@ -225,7 +225,7 @@ impl Open {
             && !self.item.over()
     }
 
-    fn startable(&self) -> bool {
+    pub(super) fn startable(&self) -> bool {
         self.item.hold_condition.is_none() && self.startable_without_hold()
     }
 
@@ -296,7 +296,9 @@ impl Open {
     fn replan_with_files(&mut self, seat: Seat<'_>, files_available: bool) -> Plan {
         if let Some(condition) = &self.item.hold_condition {
             let until = match condition {
-                Condition::After { at, .. } => Some(*at),
+                Condition::After {
+                    at, pending: None, ..
+                } => Some(*at),
                 Condition::Decision { after, .. } => (*after).filter(|at| *at > self.case.now),
                 _ => None,
             };
@@ -310,6 +312,14 @@ impl Open {
                 }],
                 ..Plan::default()
             };
+        }
+        if self
+            .case
+            .runs
+            .iter()
+            .any(|r| r.open() && r.evidence["hold_review"].is_object())
+        {
+            return Plan::default();
         }
         if !self.startable() || self.item.eval.is_some() && seat.only.is_none() {
             return Plan::default();
@@ -528,7 +538,7 @@ pub async fn live(pool: &PgPool, workspaces: &Workspaces) -> Result<Vec<Open>> {
              (SELECT COUNT(*) FROM project_item_deps e WHERE e.depends_on_uid = i.uid) DESC, i.id)
          FROM project_items i JOIN projects p ON p.id = i.project_id
          WHERE (p.status = 'active' AND p.control = 'running'
-                AND (i.status IN ('ready', 'running', 'needs_decision') OR i.hold_condition IS NOT NULL))
+                AND (i.status IN ('ready', 'waiting', 'running', 'needs_decision') OR i.hold_condition IS NOT NULL))
             OR EXISTS (SELECT 1 FROM stage_runs r WHERE r.item_uid = i.uid AND r.state <> 'settled')
          GROUP BY p.id ORDER BY p.id",
     )
@@ -570,48 +580,6 @@ pub async fn callable(pool: &PgPool, node: &str) -> Result<Vec<(Run, String)>> {
     .fetch_all(pool)
     .await?;
     Ok(rows.into_iter().map(|(run, by)| (run.0, by)).collect())
-}
-
-async fn release_hold(conn: &mut PgConnection, open: &mut Open, actor: &str) -> Result<bool> {
-    use waiting::Progress;
-    let Some(condition) = &open.item.hold_condition else {
-        return Ok(false);
-    };
-    let asked = match waiting::progress(conn, &open.project.id, open.item.uid, condition).await? {
-        Progress::Pending => return Ok(false),
-        Progress::Satisfied => false,
-        Progress::Impossible(why) => {
-            if !open.startable_without_hold()
-                || open.blocked
-                || open.workspace.is_none()
-                || open
-                    .case
-                    .runs
-                    .iter()
-                    .any(|run| run.ended(Outcome::Stopped) && run.revoked_at.is_none())
-            {
-                return Ok(false);
-            }
-            let question = waiting::question(conn, open.item.uid, &why).await?;
-            let mut case = open.case.clone();
-            let Ok(id) = case.ask_next(question) else {
-                return Ok(false);
-            };
-            if let Some(run) = case.runs.iter_mut().find(|run| run.id == id) {
-                run.evidence["waiting_condition"] = json!(true);
-            } else {
-                return Ok(false);
-            }
-            open.case = case;
-            true
-        }
-    };
-    waiting::release(conn, &open.project.id, open.item.uid, condition, actor).await?;
-    open.item.hold_condition = None;
-    open.before.hold_condition = None;
-    open.item.revision += 1;
-    open.before.revision += 1;
-    Ok(asked)
 }
 
 async fn files_available(conn: &mut PgConnection, open: &Open) -> Result<bool> {
@@ -662,7 +630,15 @@ pub async fn plan(
 ) -> Result<(Plan, Vec<Run>)> {
     let mut tx = pool.begin().await?;
     let mut open = open(&mut tx, uid, true, workspaces).await?;
-    release_hold(&mut tx, &mut open, actor).await?;
+    let ask = open.startable_without_hold() && !open.blocked && open.workspace.is_some();
+    waiting::release_hold(&mut tx, &mut open.item, &mut open.case, ask, actor).await?;
+    open.before
+        .hold_condition
+        .clone_from(&open.item.hold_condition);
+    open.before.revision = open.item.revision;
+    if seat.only.is_none() && open.project.live() && open.item.eval.is_none() {
+        waiting::reconsider(&mut tx, &open.item, &mut open.case, open.blocked, seat.seat).await?;
+    }
     let plan = open.reserve(&mut tx, workspaces, seat).await?;
     open.save(&mut tx, actor).await?;
     tx.commit().await?;
@@ -699,6 +675,18 @@ pub async fn change_open<T>(
 ) -> Result<(T, Plan)> {
     let done = act(open)?;
     let stopping = open.project.control == Control::Stopping;
+    let reviewing = |r: &&Run| r.open() && r.evidence["hold_review"].is_object();
+    if let Some(old) = open.stored.iter().find(reviewing)
+        && let Some(run) = open.case.runs.iter().find(|r| r.id == old.id).cloned()
+    {
+        if run.ended(Outcome::Stopped) {
+            open.item.status = ItemStatus::Failed;
+        } else if run.ended(Outcome::Granted) {
+            let edges = (&mut open.needs, &mut open.blocked);
+            open.project.editable()?;
+            waiting::apply(conn, &mut open.item, edges, run, actor).await?;
+        }
+    }
     if stopping || open.item.over() {
         open.case.halt(false);
     }
@@ -764,10 +752,20 @@ pub(super) async fn busy(conn: &mut PgConnection, project: &str) -> Result<Vec<U
 
 #[derive(sqlx::FromRow)]
 pub struct ThreadSession {
-    pub cwd: String,
+    pub cwd: Option<String>,
+    pub node_id: String,
     pub model: Option<String>,
     pub effort: Option<String>,
     scoped: bool,
+}
+
+impl ThreadSession {
+    pub fn launch_settings(
+        &self,
+        (model, effort): (Option<String>, Option<String>),
+    ) -> (Option<String>, Option<String>) {
+        (self.model.clone().or(model), self.effort.clone().or(effort))
+    }
 }
 
 pub async fn thread_session(
@@ -776,11 +774,17 @@ pub async fn thread_session(
     (agent, provider): (&str, &str),
 ) -> anyhow::Result<Option<ThreadSession>> {
     let mut rows = sqlx::query_as::<_, ThreadSession>(
-        "SELECT evidence->>'cwd' AS cwd, executor->>'model' AS model, executor->>'effort' AS effort,
+        "SELECT node_id, evidence->>'cwd' AS cwd, executor->>'model' AS model, executor->>'effort' AS effort,
             evidence->>'parent' = $2 AND executor->>'provider' = $3 AND executor->>'agent' = $4 AS scoped
-         FROM stage_runs WHERE state <> 'settled' AND evidence->>'thread_id' = $1 AND evidence ? 'cwd' LIMIT 2",
+         FROM stage_runs WHERE state <> 'settled' AND evidence->>'thread_id' = $1
+           AND (evidence ? 'cwd' OR evidence ? 'parent') LIMIT 2",
     ).bind(thread.to_string()).bind(parent.to_string()).bind(provider).bind(agent).fetch_all(pool).await?;
-    let valid = |r: &ThreadSession| r.scoped && std::path::Path::new(&r.cwd).is_dir();
+    let valid = |r: &ThreadSession| {
+        r.scoped
+            && r.cwd
+                .as_deref()
+                .is_none_or(|cwd| std::path::Path::new(cwd).is_dir())
+    };
     let scoped = rows.len() <= 1 && rows.iter().all(valid);
     anyhow::ensure!(scoped, "invalid stage thread");
     Ok(rows.pop())
@@ -1137,7 +1141,9 @@ pub async fn consume(
         if run.state == State::Reserved {
             run.state = State::Consumed;
             run.evidence[TOKEN] = json!(hex::encode(rand::random::<[u8; 32]>()));
-            run.deadline_at = minutes.map(|minutes| now + Duration::minutes(minutes));
+            if run.node_id.is_none() || run.agent().is_none() {
+                run.deadline_at = minutes.map(|minutes| now + Duration::minutes(minutes));
+            }
         }
         run.node_id = Some(node.to_owned());
         run.check_after = None;

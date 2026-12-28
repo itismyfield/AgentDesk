@@ -23,6 +23,7 @@ use crate::services::routines::discord_port::RoutineBotHttpPort;
 use crate::utils::format::safe_prefix;
 
 const ACTOR: &str = "project-engine";
+const IDLE_MINUTES: i64 = 10;
 const WHY_LIMIT: usize = 1024;
 
 pub type DecisionClose = futures::future::BoxFuture<'static, Result<()>>;
@@ -30,10 +31,12 @@ pub type DecisionClose = futures::future::BoxFuture<'static, Result<()>>;
 pub enum DecisionConclusion {
     Result(&'static str),
     Unanswered(&'static str),
+    Hold(String, u64, crate::domain::pipeline::Ask),
 }
 
 pub type ChannelProfiles = fn(std::num::NonZeroU64) -> Option<(ProviderKind, Vec<String>)>;
 
+#[derive(Clone)]
 pub struct AgentPorts {
     pub end_turn: fn(u64) -> futures::future::BoxFuture<'static, Result<bool, String>>,
     pub close_session:
@@ -41,6 +44,7 @@ pub struct AgentPorts {
     pub channel_profiles: ChannelProfiles,
 }
 
+#[derive(Clone)]
 pub struct Engine {
     pub agent_ports: AgentPorts,
     pub close_decision:

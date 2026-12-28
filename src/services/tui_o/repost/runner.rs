@@ -455,13 +455,29 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
         }
     }
 
-    fn log(&mut self, frontier: u64) -> Option<&mut ProvenanceLog> {
+    fn reset_scan(&mut self) {
+        self.scanned_frontier = 0;
+        self.candidates.clear();
+        self.recent_posted.clear();
+    }
+
+    fn log(&mut self, frontier: u64, ledger: Option<&LedgerState>) -> Option<&mut ProvenanceLog> {
         if self.log.is_none() {
             self.quiet = None;
             if let Some(dir) = self.sidecar.parent() {
                 std::fs::create_dir_all(dir).ok()?;
             }
-            let mut log = ProvenanceLog::open(&self.sidecar).ok()?;
+            let mut log = if let Some(ledger) = ledger {
+                ProvenanceLog::open_filtering_posted(&self.sidecar, |serial| {
+                    ledger
+                        .piece(serial)
+                        .is_some_and(|piece| matches!(piece.outcome, Some(PieceOutcome::Posted(_))))
+                })
+            } else {
+                self.reset_scan();
+                ProvenanceLog::open(&self.sidecar)
+            }
+            .ok()?;
             log.activate(frontier).ok()?;
             self.log = Some(log);
         }
@@ -587,17 +603,19 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
     ) -> BTreeMap<u64, &'ledger PieceRecord> {
         let frontier = ledger.next_serial();
         if frontier < self.scanned_frontier || ledger.violation().is_some() {
-            self.scanned_frontier = 0;
-            self.candidates.clear();
-            self.recent_posted.clear();
+            self.reset_scan();
         }
         let mut latest = BTreeMap::new();
         let recent = &mut self.recent_posted;
+        let log = &mut self.log;
         let mut keep = |serial| {
             let Some(piece) = ledger.piece(serial) else {
                 return false;
             };
             if let Some(PieceOutcome::Posted(id)) = piece.outcome {
+                if let Some(log) = log.as_mut() {
+                    log.posted(serial);
+                }
                 note_posted(recent, id);
                 return false;
             }
@@ -637,7 +655,7 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
         let frontier = ledger.next_serial();
         let unresolved = ledger.unresolved().is_some();
         let latest = self.scan_latest(ledger);
-        self.log(frontier)?;
+        self.log(frontier, Some(ledger))?;
         let log = self.log.as_mut()?;
         let generation = log.state().activation().map(|at| at.generation);
         let admitter = self.runner.admitter();
@@ -708,7 +726,7 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
         if ProvenanceEntry::intent(serial, &record, 0).is_none() {
             return gate;
         }
-        let Some(log) = self.log(serial) else {
+        let Some(log) = self.log(serial, None) else {
             return OriginalGate::Unknown;
         };
         let generation = log

@@ -17,7 +17,7 @@ use crate::db::projects::{self, Control, Project, evals};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::outbound::outbox::OutboxMessage;
 use crate::domain::pipeline::{
-    Candidate, Executor, Outcome, Priority, Run, Stage, State, StopMode,
+    Candidate, Executor, ItemStatus, Outcome, Priority, Run, Stage, State, StopMode,
 };
 use crate::services::cluster::node_registry::list_worker_nodes;
 use crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx;
@@ -55,14 +55,19 @@ pub async fn planner_loop(engine: Engine, wakeups: impl Stream<Item = ()> + Send
 
 pub async fn runner_loop(
     runner: Arc<Runner>,
-    wakeups: impl Stream<Item = ()> + Send,
+    engine: Engine,
+    wakeups: (impl Stream<Item = ()> + Send, impl Stream<Item = ()> + Send),
     most: Duration,
 ) {
-    let runner = &runner;
+    let (runner, engine) = (&runner, &engine);
     let round = |config| async move { runner.round(&config).await.map(|(next, _)| next) };
+    let deliver = |config: Arc<Config>| async move { engine.deliver(&config).await.map(|_| None) };
     let called = async |()| Some((runner.called.notified().await, ()));
     let called = stream::unfold((), called);
-    each_wakeup(stream::select(wakeups, called), most, round).await;
+    tokio::join!(
+        each_wakeup(stream::select(wakeups.0, called), most, round),
+        each_wakeup(wakeups.1, most, deliver),
+    );
 }
 
 async fn each_wakeup<F: Future<Output = Result<Option<DateTime<Utc>>>>>(
@@ -92,13 +97,22 @@ fn reviewing(run: &Run) -> bool {
     decision::owner_review(run) && decision::review_thread(run).is_some()
 }
 
+fn assigned(run: &Run) -> bool {
+    run.state != State::Reserved || (run.node_id.is_some() && run.agent().is_some())
+}
+
 impl Room {
     fn active(&self, run: &Run) -> bool {
         run.occupies_item_seat() && !self.parked(run)
     }
 
     fn parked(&self, run: &Run) -> bool {
-        self.resting.contains(&run.id) || self.capped.contains(&run.id)
+        self.resting.contains(&run.id)
+            || self.capped.contains(&run.id)
+            || run.state == State::Reserved
+                && run.agent().is_some()
+                && run.evidence["error"].is_string()
+                && run.evidence["error_at"].is_null()
     }
 
     fn cap(&mut self, opened: &[Open]) {
@@ -107,14 +121,14 @@ impl Room {
         let runs =
             items.flat_map(|open| open.case.runs.iter().map(move |run| (&open.project, run)));
         for (project, run) in runs.clone() {
-            if run.state != State::Reserved && run.occupies_item_seat() {
+            if assigned(run) && self.active(run) {
                 active.entry(&project.id).or_default().insert(run.item_uid);
             }
         }
         let capped = runs.filter(|(project, run)| {
             let cap = project.max_active_items.max(0) as usize;
             let active = active.entry(&project.id).or_default();
-            let reserved = run.state == State::Reserved && self.active(run);
+            let reserved = !assigned(run) && self.active(run);
             reserved && !runs::admits(active, cap, run)
         });
         self.capped = capped.map(|(_, run)| run.id).collect();
@@ -208,6 +222,65 @@ impl Room {
 }
 
 impl Engine {
+    async fn deliver(&self, config: &Config) -> Result<()> {
+        if self.node == agent::THREADS {
+            return Ok(());
+        }
+        let ids = sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM stage_runs WHERE node_id = $1 AND state IN ('reserved', 'consumed', 'started')
+             AND executor->>'type' = 'agent'
+             AND (evidence->>'turn_id' IS NULL OR evidence->'cancel' = 'true')
+             ORDER BY reserved_at",
+        )
+        .bind(&self.node)
+        .fetch_all(&self.pool)
+        .await?;
+        if ids.is_empty()
+            || crate::db::global_stop::current(&self.pool).await?.is_some()
+            || !self.nodes(config).await?.1.contains(&self.node)
+        {
+            return Ok(());
+        }
+        crate::services::provider_usage::snapshots::refresh_provider_pressure_from_db(&self.pool)
+            .await;
+        let danger = policy::effective_danger_pct_pg(&self.pool).await;
+        for id in ids {
+            let deliver = async {
+                let open = runs::look(&self.pool, &config.workspaces, id).await?;
+                let Some(run) = open.case.runs.iter().find(|r| {
+                    r.id == id
+                        && matches!(r.state, State::Reserved | State::Consumed | State::Started)
+                }) else {
+                    return Ok(());
+                };
+                if run.node_id.as_ref() != Some(&self.node)
+                    || (run.evidence["cancel"] != true && !run.evidence["turn_id"].is_null())
+                {
+                    return Ok(());
+                }
+                if let Some(by) = run.agent() {
+                    self.tend_thread(config, &open, run, by, (&mut 1, danger))
+                        .await?;
+                }
+                Ok::<_, Error>(())
+            };
+            let exclusive = async {
+                use crate::db::postgres::PooledAdvisoryLock;
+                let lock =
+                    PooledAdvisoryLock::acquire(&self.pool, "project-thread", &id.to_string())
+                        .await?;
+                let result = deliver.await;
+                lock.unlock().await?;
+                result
+            };
+            let result = tokio::time::timeout(TEND_LIMIT, exclusive).await;
+            if let Err(error) = result.map_err(Error::from).flatten() {
+                tracing::warn!(run = %id, %error, "project thread not delivered");
+            }
+        }
+        Ok(())
+    }
+
     pub async fn tick(&self, config: &Config) -> Result<Option<DateTime<Utc>>> {
         if crate::db::global_stop::current(&self.pool).await?.is_some() {
             return Ok(None);
@@ -217,20 +290,29 @@ impl Engine {
         let (offline, online) = self.nodes(config).await?;
         decision::close_ended(&self.pool).await?;
         let mut room = self.room(config, &opened, online).await?;
-        let busy =
-            |run: &&Run| run.state != State::Reserved && room.active(run) && run.agent().is_some();
-        let busy = room.open.iter().filter(busy).count();
-        room.slots = (config.projects.max_agent_runs as usize).saturating_sub(busy + room.reviews);
-        for open in &opened {
-            for run in open.case.runs.iter().filter(|run| run.open()) {
-                let tended = self.tend(config, open, run, &offline, &mut room);
-                let tended = tokio::time::timeout(TEND_LIMIT, tended).await;
-                if let Err(error) = tended.map_err(Error::from).flatten() {
-                    tracing::warn!(run = %run.id, %error, "project run not advanced");
+        let mut next = None;
+        for reviews in [false, true] {
+            if reviews {
+                next = self.plan(config, &opened, &mut room).await;
+            }
+            let busy = |r: &&Run| (reviews || assigned(r)) && room.active(r) && r.agent().is_some();
+            let used = room.open.iter().filter(busy).count() + room.reviews;
+            room.slots = (config.projects.max_agent_runs as usize).saturating_sub(used);
+            for open in &opened {
+                for run in open.case.runs.iter().filter(|run| run.open()) {
+                    let deferred =
+                        run.evidence["hold_review"].is_object() && !decision::owner_review(run);
+                    if deferred != reviews {
+                        continue;
+                    }
+                    let tended = self.tend(config, open, run, &offline, &mut room);
+                    let tended = tokio::time::timeout(TEND_LIMIT, tended).await;
+                    if let Err(error) = tended.map_err(Error::from).flatten() {
+                        tracing::warn!(run = %run.id, %error, "project run not advanced");
+                    }
                 }
             }
         }
-        let next = self.plan(config, &opened, &mut room).await;
         evals::conclude(&self.pool, &opened).await?;
         let projects = crate::db::projects::list(&self.pool).await?;
         for project in &projects {
@@ -356,17 +438,43 @@ impl Engine {
         if stopped && run.evidence["cancel"].is_null() {
             return cancel(&self.pool, config, run).await;
         }
+        let worker = run
+            .node_id
+            .as_deref()
+            .filter(|node| *node != agent::THREADS && run.agent().is_some());
+        if worker.is_some_and(|node| run.started_at.is_none() || !room.online.contains(node)) {
+            return Ok(());
+        }
         let full = room.slots == 0 && run.agent().is_some() || room.capped.contains(&run.id);
         let resting = room.resting.contains(&run.id);
         let watched = self.watch(config, open, run, offline, full, resting);
         if watched.await? {
             return Ok(());
         }
-        let slots = (&mut room.slots, room.danger);
-        match run.agent() {
-            Some(by) => self.tend_thread(config, open, run, by, slots).await,
-            None => Ok(()),
+        let Some(by) = run.agent() else { return Ok(()) };
+        let cancelling = run.evidence["cancel"] == true;
+        if worker.is_some() && (cancelling || run.evidence["turn_id"].is_null()) {
+            return Ok(());
         }
+        if run.state == State::Reserved && !cancelling {
+            let Some(workspace) = open.workspace() else {
+                return Ok(());
+            };
+            if let Some(node) = workspace.nodes.first() {
+                if !full && node != agent::THREADS && room.online.contains(node) {
+                    super::mark(&self.pool, config, run, |r, _| {
+                        if r.state == State::Reserved && r.node_id.is_none() {
+                            r.node_id = Some(node.clone());
+                            room.slots -= 1;
+                        }
+                    })
+                    .await?;
+                }
+                return Ok(());
+            }
+        }
+        self.tend_thread(config, open, run, by, (&mut room.slots, room.danger))
+            .await
     }
 
     async fn plan(
@@ -393,7 +501,12 @@ impl Engine {
                 .await;
         }
         for queue in queues.values_mut() {
-            queue.sort_by_key(|open| open.item.pipeline_revision_id.is_none());
+            queue.sort_by_key(|open| {
+                (
+                    open.item.status == ItemStatus::Waiting || open.item.hold_condition.is_some(),
+                    open.item.pipeline_revision_id.is_none(),
+                )
+            });
             queue.reverse();
         }
         loop {

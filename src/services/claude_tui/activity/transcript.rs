@@ -219,6 +219,16 @@ pub(super) fn read(source: &Source, previous: Option<Frame>) -> Option<Frame> {
             frame.results.insert(id.into());
             if let Some(invocation) = frame.uses.get_mut(id) {
                 invocation.progress = None;
+                let result = &row["toolUseResult"];
+                if invocation.name == "Poll"
+                    && row["type"] == "user"
+                    && block["is_error"] != true
+                    && let Some(events) = result["content"]
+                        .as_str()
+                        .or_else(|| block["content"].as_str())
+                {
+                    frame.children.poll_events(events);
+                }
             }
         }
         if row["type"] == "assistant" {

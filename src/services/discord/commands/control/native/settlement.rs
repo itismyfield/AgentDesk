@@ -2,7 +2,9 @@ use crate::services::discord::commands::control::clear_teardown::clear_end_recor
 use crate::services::discord::host_defer_gate::host_decision_of;
 use std::sync::Arc;
 
-use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
+use crate::db::dispatched_sessions::hosted_execution::{
+    HostedExecution, HostedLookup, HostedRecord, HostedState,
+};
 use crate::db::dispatched_sessions::rotation_selector::capture_selector_pg;
 use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
@@ -11,7 +13,6 @@ use crate::services::discord::{
     native_owners::ChannelOwner,
     previous_provider_session::for_hosted_execution,
     shared_data::SharedData,
-    shared_state::PortFuture,
     turn_finalizer::{
         TurnKey,
         active_supply::{cancel_captured, canonical_host, recover_ended, settle_ended},
@@ -19,7 +20,10 @@ use crate::services::discord::{
         native_effects::NativeEffectPorts,
     },
 };
-use crate::services::session_host::{hosted_run, surface_policy::uses_relay};
+use crate::services::session_host::{
+    HostLiveness, hosted_run::HostedRun, registry::CoreExecution, surface_policy::uses_relay,
+    thread_host,
+};
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptPhase, Attribution, ChannelStore, ClearAck, ClearEpisode, ClearEvent, ClearFence,
     ClearHostResult, ClearHostTarget, ClearProgress, ClearTargets, Control, SelectorExpectation,
@@ -27,29 +31,54 @@ use crate::services::turn_orchestrator::native_settlement::{
 };
 use tracing::warn;
 
-pub trait Checkpoint: Send {
-    fn checkpoint<'a>(&'a mut self, target: Option<(i64, Option<&'a str>)>) -> PortFuture<'a, ()>;
+use super::super::clear_audit::ClearAudit;
+
+impl crate::services::discord::native_owners::ChannelOwners {
+    pub(in crate::services::discord) async fn confirm_ended_host(
+        &self,
+        shared: &Arc<SharedData>,
+        channel: ChannelId,
+        owner: &ChannelOwner,
+        request: uuid::Uuid,
+        host: ClearHostTarget,
+    ) -> Result<(), String> {
+        if !self.clear_ready {
+            return Err("native clear port unavailable".into());
+        }
+        commit_verified_clear_host(
+            shared,
+            channel,
+            owner,
+            request,
+            ClearHostResult::ExactEnd(Box::new(host)),
+        )
+        .await
+    }
 }
 
-pub type ApplyMemory = for<'a> fn(
-    &'a Arc<SharedData>,
-    ChannelId,
-    std::collections::BTreeSet<u64>,
-    bool,
-) -> PortFuture<'a, Result<(), String>>;
+impl SharedData {
+    pub async fn resume_clear(self: &Arc<Self>, channel: ChannelId) {
+        if self
+            .restart
+            .native_channel_owners
+            .get()
+            .is_some_and(|owners| owners.clear_ready)
+        {
+            let _ = route_clear(self, &self.provider, channel, true, None).await;
+        }
+    }
+}
 
-pub async fn route_clear(
+pub(in super::super) async fn route_clear(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
     existing_only: bool,
-    audit: Option<&mut dyn Checkpoint>,
-    apply_memory: ApplyMemory,
+    audit: Option<&mut ClearAudit<'_>>,
 ) -> Option<Result<ClearProgress, String>> {
     crate::services::agy_acp::dialect::Dialect::named(provider.as_str())?;
-    let relayed = uses_relay(provider, channel.get());
-    let hosted = !existing_only
-        && !relayed
+    let local = !existing_only && !uses_relay(provider, channel.get());
+    let hosted = local
         && *provider == ProviderKind::Claude
         && crate::services::tui_o::writer::host::process_readiness().is_hosted(channel.get())
         && host_decision_of(shared, provider, channel.get())
@@ -59,6 +88,19 @@ pub async fn route_clear(
     let Some(owners) = shared.restart.native_channel_owners.get() else {
         return hosted.then(|| Err("native channel owner not active".into()));
     };
+    let pending = if local && let Some(pool) = &shared.pg_pool {
+        match canonical_host(shared, pool, channel).await {
+            HostedLookup::Found(row) => match row.record {
+                HostedRecord::Known(host) if pending_window(&host) => Some(host.execution_nonce),
+                _ => None,
+            },
+            HostedLookup::Missing => None,
+            _ => return Some(Err("native clear selector read unconfirmed".into())),
+        }
+    } else {
+        None
+    };
+    let hosted = hosted || pending.is_some();
     let owner = match if hosted {
         owners.channel(channel.get()).await.map(Some)
     } else {
@@ -78,7 +120,7 @@ pub async fn route_clear(
         settlement
             .clear_fence()
             .is_some_and(|clear| !clear.confirmed())
-            || !(existing_only || relayed)
+            || local
                 && (hosted
                     || settlement.attempts().any(|(_, attempt)| {
                         attempt.attribution.is_some() && attempt.phase.awaits_native_clear()
@@ -107,7 +149,22 @@ pub async fn route_clear(
     }
     let clear = async {
         let ready = prepare(shared, channel, &owner, existing_only, false).await?;
-        settle(ready, audit, apply_memory).await
+        if let Some(nonce) = pending {
+            let prior = ready
+                .state
+                .settlement()
+                .clear_fence()
+                .map(ClearProgress::fence);
+            let target = ready
+                .fence
+                .as_deref()
+                .or(prior)
+                .and_then(|f| f.host.as_ref());
+            if target.is_none_or(|host| host.execution.execution_nonce != nonce) {
+                return Err("pending execution changed before clear".into());
+            }
+        }
+        settle(ready, audit).await
     };
     Some(Box::pin(clear).await.map_err(|failure| failure.1))
 }
@@ -181,7 +238,6 @@ pub async fn commit_verified_clear_host(
     owner: &ChannelOwner,
     request: uuid::Uuid,
     result: ClearHostResult,
-    apply_memory: ApplyMemory,
 ) -> Result<(), String> {
     let (discarded, superseded, deferred, ended) = {
         let mut state = owner.lock().await;
@@ -221,7 +277,7 @@ pub async fn commit_verified_clear_host(
         }
     }
     if let Some(fence) = deferred {
-        settle_episode(NativeEffectPorts::new(shared), owner, &fence, true).await?;
+        settle_episode(shared.native_effects(), owner, &fence, true).await?;
     }
 
     let state = owner.lock().await;
@@ -262,7 +318,12 @@ pub async fn commit_verified_clear_host(
             return Err("native clear follower settlement pending".into());
         }
     }
-    apply_memory(shared, channel, discarded, superseded).await?;
+    if !superseded {
+        super::clear_session_memory(shared, channel).await?;
+    }
+    use crate::domain::provider::ProviderKind::Claude;
+    use crate::services::discord::catch_up::scan_progress::discard_cleared_backlog;
+    discard_cleared_backlog(shared, &Claude, channel, discarded.into_iter());
     let mut state = owner.lock().await;
     progress(&state, request)?;
     ack(&mut state, ClearAck::MemoryApplied).await?;
@@ -336,6 +397,48 @@ pub(in super::super) struct Prepared<'a> {
     pub(in super::super) fence: Option<Box<ClearFence>>,
 }
 
+fn pending_window(host: &HostedExecution) -> bool {
+    host.state == HostedState::Pending && host.external().is_none() && !host.is_recorded()
+}
+
+fn idle_host(host: &HostedExecution, channel: u64) -> bool {
+    use crate::services::{
+        claude::hosted_turn::not_held, hosted_launch::unplaced::launch_in_flight,
+        tui_prompt_dedupe::binding_events::records_strict,
+    };
+    if host.state == HostedState::Retired {
+        return true;
+    }
+    let Some(run) = CoreExecution::of(host) else {
+        return false;
+    };
+    if host.state == HostedState::Bound {
+        return HostedRun::rests(&run);
+    }
+    let nonce = host.execution_nonce.as_str();
+    if !pending_window(host)
+        || thread_host::switching(channel).is_some()
+        || launch_in_flight(nonce)
+        || not_held(nonce).is_err()
+    {
+        return false;
+    }
+    match run.liveness() {
+        HostLiveness::DeadOrAbsent => return true,
+        HostLiveness::ProbeError => return false,
+        HostLiveness::Live => {}
+    }
+    let Ok(Ok(events)) = records_strict(channel) else {
+        return false;
+    };
+    HostedRun::rests(&run)
+        && events.iter().all(|event| {
+            event.execution_nonce.as_deref() != Some(nonce)
+                || host.owner.provider == ProviderKind::Claude.as_str()
+                    && event.evidence.hook_event.as_deref() == Some("session_start")
+        })
+}
+
 pub(in super::super) async fn prepare<'a>(
     shared: &'a Arc<SharedData>,
     channel: ChannelId,
@@ -350,6 +453,9 @@ pub(in super::super) async fn prepare<'a>(
         channel.get(),
     );
     if boot.overlapped_startup() {
+        if idle_only {
+            return Err("host busy".into());
+        }
         let wait =
             crate::services::discord::session_transition::SESSION_TRANSITION_LOCK_WAIT_TIMEOUT;
         tokio::time::timeout(wait, boot.wait_idle())
@@ -397,12 +503,7 @@ pub(in super::super) async fn prepare<'a>(
         let lookup = canonical_host(shared, pool, channel).await;
         let selected = match &lookup {
             HostedLookup::Found(row) => match &row.record {
-                HostedRecord::Known(host)
-                    if idle_only
-                        && host.state != HostedState::Retired
-                        && !(host.state == HostedState::Bound
-                            && hosted_run::of(host).is_some_and(|run| run.rests())) =>
-                {
+                HostedRecord::Known(host) if idle_only && !idle_host(host, channel.get()) => {
                     return Err("host busy".into());
                 }
                 HostedRecord::Known(host) => Some(host),
@@ -620,8 +721,7 @@ pub(in super::super) async fn prepare<'a>(
 
 pub(in super::super) async fn settle(
     prepared: Prepared<'_>,
-    mut audit: Option<&mut dyn Checkpoint>,
-    apply_memory: ApplyMemory,
+    mut audit: Option<&mut ClearAudit<'_>>,
 ) -> Result<ClearProgress, ClearFailure> {
     let (shared, channel) = (prepared.shared, prepared.channel);
     let (owner, pool) = (prepared.owner, prepared.pool);
@@ -629,7 +729,7 @@ pub(in super::super) async fn settle(
     if let Some(fence) = prepared.fence {
         let target = exact_audit_target(&fence)?;
         if let Some(audit) = audit.take() {
-            audit.checkpoint(target).await;
+            audit.checkpoint_target(target).await;
         }
         state
             .commit_clear(ClearEvent::Fence(fence))
@@ -647,13 +747,13 @@ pub(in super::super) async fn settle(
     let target = exact_audit_target(&fence)?;
     drop(state);
     if let Some(audit) = audit {
-        audit.checkpoint(target).await;
+        audit.checkpoint_target(target).await;
     }
     let retired = fence
         .host
         .as_ref()
         .is_some_and(|host| host.execution.state == HostedState::Retired);
-    let pending = settle_episode(NativeEffectPorts::new(shared), owner, &fence, retired)
+    let pending = settle_episode(shared.native_effects(), owner, &fence, retired)
         .await
         .map_err(failure_at("episode"))?;
     let effects_pending = !owner.lock().await.settlement().clear_removal_ready();
@@ -661,7 +761,8 @@ pub(in super::super) async fn settle(
         && effects_pending
     {
         drop(prepared.transition);
-        NativeEffectPorts::new(shared)
+        shared
+            .native_effects()
             .drive_execution(owner, &episode.attempt, retired)
             .await
             .map_err(failure_at("effects"))?;
@@ -717,7 +818,7 @@ pub(in super::super) async fn settle(
     };
     drop(state);
     if let Some(result) = finished_host {
-        commit_verified_clear_host(shared, channel, owner, fence.request, result, apply_memory)
+        commit_verified_clear_host(shared, channel, owner, fence.request, result)
             .await
             .map_err(failure_at("host_commit"))?;
         drop(transition);
@@ -743,7 +844,8 @@ pub(in super::super) async fn settle(
         }
     }
     if let Some(episode) = &fence.episode {
-        NativeEffectPorts::new(shared)
+        shared
+            .native_effects()
             .drive_execution(owner, &episode.attempt, retired)
             .await
             .map_err(failure_at("effects"))?;

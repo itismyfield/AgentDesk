@@ -86,21 +86,21 @@ impl FromRequestParts<Site> for Scope {
     }
 }
 
-pub struct Author(String);
+pub struct Author(String, bool);
 
 impl FromRequestParts<Site> for Author {
     type Rejection = AppError;
 
     async fn from_request_parts(parts: &mut Parts, site: &Site) -> AppResult<Self> {
         match resolve(&site.dashboard, &parts.headers).await? {
-            RequestActor::Agent(id) => Ok(Self(id)),
+            RequestActor::Agent(id) => Ok(Self(id, true)),
             RequestActor::User(user) => {
                 let Extension(origin): Extension<OriginRule> =
                     Extension::from_request_parts(parts, site)
                         .await
                         .map_err(|error| AppError::internal(error.body_text()))?;
                 same_origin(&origin, &parts.headers)?;
-                Ok(Self(user.user.user_id))
+                Ok(Self(user.user.user_id, false))
             }
         }
     }
@@ -358,7 +358,7 @@ pub struct Create {
 
 pub async fn create(
     scope: Scope,
-    Author(actor): Author,
+    Author(actor, _): Author,
     body: Body<Create>,
 ) -> AppResult<(StatusCode, Json<ProjectResponse>)> {
     let body = strict_body(body)?;
@@ -398,7 +398,7 @@ pub struct Patch {
 
 pub async fn patch(
     scope: Scope,
-    Author(actor): Author,
+    Author(actor, _): Author,
     Path(id): Path<String>,
     body: Body<Patch>,
 ) -> AppResult<Json<ProjectResponse>> {
@@ -494,7 +494,7 @@ pub struct Save {
 
 pub async fn save(
     scope: Scope,
-    Author(actor): Author,
+    Author(actor, _): Author,
     Path(id): Path<String>,
     body: Body<Save>,
 ) -> AppResult<Json<pipelines::Saved>> {
@@ -524,7 +524,7 @@ pub struct Stop {
 
 pub async fn stop(
     scope: Scope,
-    Author(actor): Author,
+    Author(actor, _): Author,
     Path(id): Path<String>,
     body: Body<Stop>,
 ) -> AppResult<Json<ProjectStopResponse>> {
@@ -551,7 +551,7 @@ pub struct Reason {
 
 pub async fn resume(
     scope: Scope,
-    Author(actor): Author,
+    Author(actor, _): Author,
     Path(id): Path<String>,
     body: Body<Command>,
 ) -> AppResult<Json<ProjectResponse>> {

@@ -195,13 +195,11 @@ mod forum {
     use axum::response::{IntoResponse, Response};
     use axum::routing::{get, post};
     use axum::{Json, Router};
-    use futures::future::BoxFuture;
     use poise::serenity_prelude as serenity;
     use serde_json::{Value, json};
     use sqlx::PgPool;
     use uuid::Uuid;
 
-    use super::super::runtime::DecisionRuntime;
     use super::super::{Ask, discussion, followup, worker};
     use crate::db::decisions::requests::{self, Lifecycle, PublicationState, RequestRow};
     use crate::db::decisions::{self, AttemptState, discussion as store};
@@ -691,10 +689,6 @@ mod forum {
         }
 
         async fn drain(&self) -> Vec<(String, String)> {
-            self.deliver_with(&*self.registry).await
-        }
-
-        async fn deliver_with(&self, courier: &dyn DecisionRuntime) -> Vec<(String, String)> {
             let rows: Vec<(i64, String)> = sqlx::query_as(
                 "SELECT id, content FROM message_outbox WHERE source = 'decision_followup'
                AND status = 'pending' ORDER BY id",
@@ -705,7 +699,8 @@ mod forum {
             let mut sent = Vec::new();
             for (id, body) in rows {
                 sent.push(
-                    followup::send(courier, &self.registry.bots, &self.pool, id, &body).await,
+                    followup::send(&self.registry, &self.registry.bots, &self.pool, id, &body)
+                        .await,
                 );
                 sqlx::query("UPDATE message_outbox SET status = 'sent' WHERE id = $1")
                     .bind(id)
@@ -1881,10 +1876,6 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         upsert_hook_session_with_identity_pg(&rig.pool, params, Some(identity))
             .await
             .unwrap();
-        let courier = Courier {
-            registry: rig.registry.clone(),
-            delivered: Mutex::default(),
-        };
         let id = rig.ask().await;
         rig.sweep().await;
         rig.select_and_settle(id, AttemptState::Delivered).await;
@@ -1912,12 +1903,16 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             followup::send(&*rig.registry, &rig.registry.bots, &rig.pool, outbox, &body).await;
         assert_eq!(refused.0, "409 Conflict", "{refused:?}");
         rig.mock.lock().unwrap().child_archived = true;
-        let sent = rig.deliver_with(&courier).await;
+        let deliveries = rig
+            .registry
+            .decision_deliveries
+            .get_or_init(Default::default);
+        let sent = rig.drain().await;
         assert!(!rig.mock.lock().unwrap().child_archived);
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].0, "200 OK");
         {
-            let inputs = courier.delivered.lock().unwrap();
+            let inputs = deliveries.lock().unwrap();
             assert_eq!(inputs.len(), 1);
             assert!(inputs[0].starts_with(&format!("{CHILD} ")));
             assert!(inputs[0].contains(&format!("decision result {id}")));
@@ -1934,7 +1929,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         let generation = discord::runtime_store::generation_path().unwrap();
         std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
         std::fs::write(generation, "5").unwrap();
-        let prompt = courier.delivered.lock().unwrap()[0].clone();
+        let prompt = deliveries.lock().unwrap()[0].clone();
         let (original, ticket) = discord::queue_io::input_owner::start::original(
             &mailbox,
             ("notice", CHILD, &prompt),
@@ -2180,61 +2175,16 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         rig.close().await;
     }
 
-    struct Courier {
-        registry: Arc<HealthRegistry>,
-        delivered: Mutex<Vec<String>>,
-    }
-
-    impl DecisionRuntime for Courier {
-        fn bound<'a>(
-            &'a self,
-            logical: crate::domain::ids::ChannelId,
-            provider: &'a ProviderKind,
-        ) -> BoxFuture<'a, Result<Arc<SharedData>, discord::Error>> {
-            self.registry.bound(logical, provider)
-        }
-
-        fn remind(
-            &self,
-            request: crate::services::routines::discord_port::RoutineTurnStartRequest,
-        ) -> BoxFuture<'_, Result<String, super::super::runtime::Post>> {
-            Box::pin(async move {
-                request.admission.check().await?;
-                self.delivered
-                    .lock()
-                    .unwrap()
-                    .push(format!("{} {}", request.channel_id, request.prompt));
-                Ok(request.origin_id)
-            })
-        }
-
-        fn deliver<'a>(
-            &'a self,
-            pool: &'a PgPool,
-            _: (crate::domain::ids::ChannelId, crate::domain::ids::ChannelId),
-            _: &'a ProviderKind,
-            pending: Vec<(Uuid, String)>,
-        ) -> BoxFuture<'a, Result<(), discord::Error>> {
-            Box::pin(async move {
-                for (event, text) in pending {
-                    assert!(decisions::reserve_first_attempt(pool, event, "taken").await?);
-                    self.delivered.lock().unwrap().push(text);
-                }
-                Ok(())
-            })
-        }
-    }
-
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn decision_answer_is_only_stored_during_a_global_stop_and_delivered_once_after_it_pg() {
         use adk_test_support::test_support::wait::{WAIT_CAP, poll_within};
         let rig = Rig::new().await;
-        let courier = Arc::new(Courier {
-            registry: rig.registry.clone(),
-            delivered: Mutex::default(),
-        });
+        let deliveries = rig
+            .registry
+            .decision_deliveries
+            .get_or_init(Default::default);
         let id = rig.ask().await;
-        worker::sweep(&rig.pool, courier.as_ref(), &rig.registry.bots, &rig.shared)
+        worker::sweep(&rig.pool, &rig.registry, &rig.registry.bots, &rig.shared)
             .await
             .unwrap();
         rig.shared.restart.input_grants.set_stopped(true);
@@ -2242,7 +2192,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         let chosen = click(&open, OWNER, &open.button_handles[1], 800);
         let answer = discussion::select(&chosen, &rig.shared).await.unwrap();
         assert_eq!(answer, discussion::Selection::Recorded);
-        worker::spawn(&rig.shared, courier.clone(), rig.registry.bots.clone());
+        worker::spawn(&rig.shared, rig.registry.clone(), rig.registry.bots.clone());
         let pending = async || {
             rig.starter()
                 .0
@@ -2253,13 +2203,13 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         poll_within(pending, WAIT_CAP, "pending decision")
             .await
             .unwrap();
-        assert!(courier.delivered.lock().unwrap().is_empty());
+        assert!(deliveries.lock().unwrap().is_empty());
         let stored = store::pending(&rig.pool, id).await.unwrap();
         assert_eq!(stored.len(), 1);
 
         rig.shared.restart.input_grants.set_stopped(false);
         let delivered = async || {
-            (!courier.delivered.lock().unwrap().is_empty())
+            (!deliveries.lock().unwrap().is_empty())
                 .then_some(())
                 .ok_or_else(|| "answer not delivered".to_owned())
         };
@@ -2270,10 +2220,10 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         )
         .await
         .unwrap();
-        worker::sweep(&rig.pool, courier.as_ref(), &rig.registry.bots, &rig.shared)
+        worker::sweep(&rig.pool, &rig.registry, &rig.registry.bots, &rig.shared)
             .await
             .unwrap();
-        assert_eq!(*courier.delivered.lock().unwrap(), [stored[0].1.clone()]);
+        assert_eq!(*deliveries.lock().unwrap(), [stored[0].1.clone()]);
         rig.close().await;
     }
 
@@ -2613,12 +2563,11 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         for tool in ["work_status", "work_result"] {
             assert!(matches!(get(&other, tool).await, Err(Error::Denied)));
         }
-        let courier = || Courier {
-            registry: rig.registry.clone(),
-            delivered: Mutex::default(),
-        };
-        let before = courier();
-        worker::sweep(pool, &before, &rig.registry.bots, &rig.shared)
+        let deliveries = rig
+            .registry
+            .decision_deliveries
+            .get_or_init(Default::default);
+        worker::sweep(pool, &rig.registry, &rig.registry.bots, &rig.shared)
             .await
             .unwrap();
         let (shown, disabled) = rig.starter();
@@ -2693,7 +2642,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                 .unwrap()
                 .is_empty()
         );
-        assert!(before.delivered.lock().unwrap().is_empty());
+        assert!(deliveries.lock().unwrap().is_empty());
         if case == "expired" || case == "changed" {
             if case == "expired" {
                 sqlx::query(
@@ -2814,11 +2763,11 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                 }
                 super::super::work_result::settle(pool).await.unwrap();
                 crate::config_live_reload::install(cfg);
-                let after = courier();
-                worker::sweep(pool, &after, &rig.registry.bots, &rig.shared)
+                let prior = deliveries.lock().unwrap().clone();
+                worker::sweep(pool, &rig.registry, &rig.registry.bots, &rig.shared)
                     .await
                     .unwrap();
-                assert!(after.delivered.lock().unwrap().is_empty());
+                assert_eq!(*deliveries.lock().unwrap(), prior);
                 assert_eq!(
                     get(&owner, "work_result").await.unwrap(),
                     json!({"state":"failed"})
@@ -2831,11 +2780,11 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                 rig.close().await;
                 return;
             }
-            worker::sweep(pool, &before, &rig.registry.bots, &rig.shared)
+            worker::sweep(pool, &rig.registry, &rig.registry.bots, &rig.shared)
                 .await
                 .unwrap();
             assert_eq!(
-                *before.delivered.lock().unwrap(),
+                *deliveries.lock().unwrap(),
                 [format!("[외부 요청 · Gemini]\n{payload}")]
             );
             send().await.unwrap();
@@ -2886,11 +2835,11 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             }
             assert!(matches!(get(&owner, "work_status").await, Err(Error::Busy)));
         }
-        let after = courier();
-        worker::sweep(pool, &after, &rig.registry.bots, &rig.shared)
+        let prior = deliveries.lock().unwrap().clone();
+        worker::sweep(pool, &rig.registry, &rig.registry.bots, &rig.shared)
             .await
             .unwrap();
-        assert!(after.delivered.lock().unwrap().is_empty());
+        assert_eq!(*deliveries.lock().unwrap(), prior);
         rig.close().await;
     }
 
@@ -3038,17 +2987,17 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             assert!(!text.contains("<@100>"), "{text}");
         }
 
-        let courier = Courier {
-            registry: rig.registry.clone(),
-            delivered: Mutex::default(),
-        };
+        let deliveries = rig
+            .registry
+            .decision_deliveries
+            .get_or_init(Default::default);
         for _ in 0..2 {
-            worker::sweep(&rig.pool, &courier, &rig.registry.bots, &rig.shared)
+            worker::sweep(&rig.pool, &rig.registry, &rig.registry.bots, &rig.shared)
                 .await
                 .unwrap();
         }
         assert_eq!(
-            *courier.delivered.lock().unwrap(),
+            *deliveries.lock().unwrap(),
             pending
                 .into_iter()
                 .map(|(_, text)| text)

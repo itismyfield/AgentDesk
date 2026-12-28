@@ -161,7 +161,7 @@ pub(super) async fn handle_text_message(
                             .get(&channel_id)
                             .and_then(|s| s.channel_name.clone())
                     };
-                    let mut workspace = project.as_ref().map(|p| p.cwd.clone())
+                    let mut workspace = project.as_ref().and_then(|p| p.cwd.clone())
                         .or_else(|| settings::resolve_workspace(channel_id, ch_name.as_deref()));
                     if workspace.is_none()
                         && let Some((parent_id, parent_name)) = early_thread_parent.as_ref()
@@ -233,7 +233,7 @@ pub(super) async fn handle_text_message(
                                 let needs_worktree =
                                     is_thread || conflict.is_some() || provider_isolation_required;
                                 let mut fresh_worktree = false;
-                                let wt_info = if needs_worktree && project.is_none() {
+                                let wt_info = if needs_worktree && project.as_ref().is_none_or(|p| p.cwd.is_none()) {
                                     let reason = if is_thread {
                                         "thread session"
                                     } else if provider_isolation_required {
@@ -486,7 +486,7 @@ pub(super) async fn handle_text_message(
                 request_owner,
                 user_msg_id,
                 &mut session,
-                owner.as_ref().map(|owner| owner.front().clone()),
+                owner.as_ref().map(|owner| owner.claim().front().clone()),
             ))
             .await;
         claim_stage.finish(if started { "claimed" } else { "not_claimed" });
@@ -661,7 +661,16 @@ impl Selection {
         let binding = resolve_thread_role_binding(channel, None, parent).role_binding;
         let agent = binding.as_ref().map_or("", |b| b.role_id.as_str());
         let who = (agent, provider.as_str());
-        thread_session(pool, (channel.get(), id.get()), who).await
+        let project = thread_session(pool, (channel.get(), id.get()), who).await?;
+        if let Some(stage) = &project {
+            let local = crate::services::platform::SELF_INSTANCE_ID.get();
+            anyhow::ensure!(
+                stage.node_id == crate::services::project_engine::agent::THREADS
+                    || local == Some(&stage.node_id),
+                "project thread belongs to another node"
+            );
+        }
+        Ok(project)
     }
 
     pub async fn settle(
@@ -673,10 +682,10 @@ impl Selection {
         pending_reset: Option<ResetStart<'_>>,
     ) -> Self {
         let channel_name = session_channel_name(shared, channel).await;
-        let isolation = if let Some(stage) = &project {
+        let isolation = if let Some(cwd) = project.as_ref().and_then(|p| p.cwd.as_ref()) {
             let mut core = shared.core.lock().await;
             let session = core.session_entry(channel);
-            path.clone_from(&stage.cwd);
+            path.clone_from(cwd);
             session.current_path = Some(path.clone());
             session.worktree = None;
             Default::default()
@@ -703,8 +712,16 @@ impl Selection {
         .unwrap_or(DispatchProfile::Full);
         let fast_mode_channel = feature_key(shared, channel, parent).await;
         if let Some(start) = pending_reset {
-            let reset = shared.router_ports.reset_pending;
-            reset(io, shared, provider, channel, fast_mode_channel, start).await;
+            use crate::services::discord::commands::control::reset_provider_session_if_pending;
+            let _ = reset_provider_session_if_pending(
+                io.clone(),
+                shared,
+                provider,
+                channel,
+                fast_mode_channel,
+                Some(start),
+            )
+            .await;
         }
         let mut selection = Self {
             project,
@@ -1019,7 +1036,7 @@ impl TurnStart<'_> {
             let discord_context = {
                 let data = shared.core.lock().await;
                 let live = data.sessions.get(&channel);
-                build_system_discord_context(
+                crate::services::discord::prompt_builder::ChannelContext::new(
                     live.and_then(|s| s.channel_name.as_deref()),
                     live.and_then(|s| s.category_name.as_deref()),
                     provider,
@@ -1088,11 +1105,11 @@ impl TurnStart<'_> {
             session.session_id.is_some(),
         );
         let launch = model_catalog::launch::turn_launch_settings(shared, channel, role).await;
-        let (mut model, mut effort) = launch.model_and_effort(provider).await;
-        if let Some(stage) = &session.project {
-            model = stage.model.clone().or(model);
-            effort = stage.effort.clone().or(effort);
-        }
+        let defaults = launch.model_and_effort(provider).await;
+        let (model, effort) = match &session.project {
+            Some(stage) => stage.launch_settings(defaults),
+            None => defaults,
+        };
         let name = session.channel_name.as_deref();
         let recorded = self.recorded.is_some();
         adk_session::TurnStatus {
@@ -1189,7 +1206,7 @@ impl TurnStart<'_> {
         let key = session.key.as_deref();
         let tmux = session.tmux.as_deref();
         agy_claim::stamp_http(&mut turn);
-        let execution = provider_isolation::execution_context(
+        let mut execution = provider_isolation::execution_context(
             provider,
             self.role,
             channel.get(),
@@ -1197,6 +1214,20 @@ impl TurnStart<'_> {
             session.tmux.clone(),
             session.channel_name.clone(),
         );
+        if let (Some(pool), Some((parent, _))) =
+            (pool, self.parent.filter(|_| session.project.is_some()))
+        {
+            let profile = previous_provider_session::project_profile(
+                pool,
+                &shared.token_hash,
+                provider,
+                channel,
+            )
+            .await;
+            execution.project_account = Some((parent.get(), profile));
+        }
+        execution.project_model_specified =
+            session.project.as_ref().is_some_and(|p| p.model.is_some());
         let mode = ExecutionMode::for_request(provider, channel.get(), tmux);
         let existing =
             || crate::services::turn_host::for_key(pool, provider, channel.get(), key, mode);

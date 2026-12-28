@@ -543,11 +543,13 @@ async fn claude_exit_mid_turn(row: RowAtNotice, core: Option<&FakeCore>) {
     fs::write(&transcript, format!("{OWN_ROW}\n")).unwrap();
     let meta = fs::metadata(&transcript).unwrap();
     let source = crate::domain::human_input::native_source::Source {
-        target,
-        provider: "claude".into(),
-        session_id: "native".into(),
+        origin: crate::domain::human_input::native_source::Source::origin(
+            target,
+            "claude".into(),
+            "native".into(),
+            transcript,
+        ),
         file: [meta.dev(), meta.ino()],
-        transcript,
         offset: 0,
         binding_watermark: None,
     };
@@ -987,7 +989,6 @@ async fn native_effects_db_wait_and_late_ack_isolated_pg() {
         hosted_execution::{HostedExecution, HostedOwner, SourceRef},
         rotation_selector::{SelectorClear, capture_selector_pg, clear_selector_pg},
     };
-    use crate::services::discord::turn_finalizer::native_effects::NativeEffectPorts;
     use crate::services::turn_orchestrator::native_settlement::{
         EffectClaim, EffectConfirmation, Refusal, StoreError,
     };
@@ -1078,7 +1079,7 @@ async fn native_effects_db_wait_and_late_ack_isolated_pg() {
     let run = |(owner, id, old_ack): (EffectOwner, settlement::AttemptId, EffectClaim)| {
         let shared = shared.clone();
         tokio::spawn(async move {
-            assert!(NativeEffectPorts::new(&shared).drive(&owner, &id).await?);
+            assert!(shared.native_effects().drive(&owner, &id).await?);
             let mut store = owner.lock().await;
             let revision = store.settlement().revision();
             assert_eq!(
@@ -1279,7 +1280,6 @@ async fn replay_released_leases(pool: &sqlx::PgPool) {
     use crate::services::discord::{
         queue_persistence_context,
         runtime_store::durable_probe::{Plan, Step, Watch},
-        turn_finalizer::native_effects::NativeEffectPorts,
     };
     use crate::services::turn_orchestrator::native_settlement::{EffectConfirmation, EffectStep};
     use std::sync::atomic::Ordering;
@@ -1369,7 +1369,7 @@ async fn replay_released_leases(pool: &sqlx::PgPool) {
             enqueue_waiting(&shared, channel, waiting).await;
             let (queue, _) =
                 crate::services::turn_orchestrator::v2_queue(&persistence, key.channel_id).unwrap();
-            let port = NativeEffectPorts::new(&shared);
+            let port = shared.native_effects();
             if case != "large" {
                 let failure_path = if case == "persistence" {
                     &queue
@@ -1455,7 +1455,7 @@ async fn replay_released_leases(pool: &sqlx::PgPool) {
                 .unwrap()
                 .restart
                 .current_generation = generation;
-            let port = NativeEffectPorts::new(&absent);
+            let port = absent.native_effects();
             assert!(port.drive(&owner, &id).await.is_err());
         }
         drop(owner);
@@ -1470,7 +1470,7 @@ async fn replay_released_leases(pool: &sqlx::PgPool) {
                 .unwrap();
             b2b_active(&f, &shared).await;
         }
-        let port = NativeEffectPorts::new(&shared);
+        let port = shared.native_effects();
         assert!(port.drive(&owner, &id).await.unwrap());
         assert_retired(&owner, &id, settlement::Disposition::Cancelled).await;
         assert!(
@@ -1774,10 +1774,12 @@ fn held_source(
     let (dev, ino) =
         crate::services::tui_o::shadow::capture::file_identity(&transcript.metadata().unwrap());
     crate::domain::human_input::native_source::Source {
-        target,
-        provider: "claude".into(),
-        session_id: "native".into(),
-        transcript,
+        origin: crate::domain::human_input::native_source::Source::origin(
+            target,
+            "claude".into(),
+            "native".into(),
+            transcript,
+        ),
         file: [dev, ino],
         offset: 0,
         binding_watermark: None,
@@ -1808,7 +1810,7 @@ async fn native_9054_answered_holds_settle_after_restart_past_a_foreign_receipt_
     let current = held_source(&root, effect_target(&root));
     let mut previous = current.clone();
     previous.target["execution_nonce"] = "previous-execution".into();
-    bound_session_name(&shared, channel, &current.target).await;
+    bound_session_name(&shared, channel, &current.target.value()).await;
     let first = (chrono::Utc::now().timestamp_millis() as u64 - 1_420_070_400_000) << 22;
     let foreign = restarted_hold(&shared, channel, ("a-foreign", first), &previous).await;
     let keyed = restarted_hold(&shared, channel, ("b-keyed", first + 1), &previous).await;

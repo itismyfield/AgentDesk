@@ -32,7 +32,7 @@ struct OriginMemo {
 #[cfg(unix)]
 enum Lookup<'a> {
     First,
-    Ticket(&'a serde_json::Value),
+    Ticket(&'a crate::domain::human_input::native_source::SourceTarget),
     Latest,
 }
 
@@ -41,7 +41,11 @@ impl Lookup<'_> {
     fn event<'a>(self, index: &'a NativeBindings, source: &SourceId) -> Option<&'a BindingEvent> {
         match self {
             Self::First => index.for_source(source, None),
-            Self::Ticket(target) => index.for_source(source, Some(target)),
+            Self::Ticket(target) => index.for_execution(
+                source,
+                target["owner"].as_str()?,
+                target["execution_nonce"].as_str()?,
+            ),
             Self::Latest => {
                 let latest = index.latest_bound()?;
                 index.for_execution(source, &latest.tmux_session, &latest.execution_nonce)

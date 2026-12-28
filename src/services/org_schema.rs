@@ -47,21 +47,6 @@ fn list_profile_bindings_from_schema(
 #[cfg(any(test, feature = "test-support"))]
 pub use crate::services::provider_auth_profile::queries::provider_auth_catalog;
 
-fn fallback_profile_available(
-    provider: &ProviderKind,
-    id: &str,
-    catalog: &HashMap<String, ProviderAuthProfileDef>,
-) -> bool {
-    !crate::services::provider_usage::auth_profiles::profile_deferred(provider, id)
-        && crate::services::provider_auth_profile::resolve(
-            provider.clone(),
-            Some(id),
-            None,
-            catalog,
-        )
-        .is_ok()
-}
-
 pub fn spawn_auth_overlay(
     provider: ProviderKind,
     channel_id: Option<u64>,
@@ -216,7 +201,7 @@ pub fn channel_launch_profiles(
 
 enum AccountLookup {
     Launch,
-    Preview,
+    Preview(Option<(u64, Option<String>)>),
 }
 
 fn routed_launch_overlay(
@@ -232,8 +217,24 @@ fn routed_launch_overlay(
         .as_ref()
         .map(|schema| schema.profiles.clone())
         .unwrap_or_default();
-    let (primary_overlay, fallback_route) =
-        launch_overlay_parts(schema.as_ref(), provider, channel_id, agent_id, &catalog)?;
+    let preview = matches!(lookup, AccountLookup::Preview(_));
+    let project = match lookup {
+        AccountLookup::Preview(project) => project,
+        AccountLookup::Launch => {
+            crate::services::platform::active_provider_context(provider.as_str())
+                .filter(|ctx| {
+                    ctx.channel_id.as_deref().and_then(|id| id.parse().ok()) == channel_id
+                })
+                .and_then(|ctx| ctx.project_account)
+        }
+    };
+    let (primary_overlay, fallback_route) = launch_overlay_parts(
+        schema.as_ref(),
+        provider,
+        project.as_ref().map(|p| p.0).or(channel_id),
+        agent_id,
+        &catalog,
+    )?;
     let Some((channel, policy)) = fallback_route else {
         return Ok(primary_overlay);
     };
@@ -244,13 +245,39 @@ fn routed_launch_overlay(
             &primary_overlay.profile_id,
             &catalog,
         );
-        let available = |id: &str| fallback_profile_available(provider, id, &catalog);
+        let valid = |id: &str| {
+            use crate::services::provider_auth::{
+                ProviderAuthSpec, detect_provider_credentials_with_overlay,
+            };
+            use crate::services::provider_auth_profile::{
+                detect_relative_paths, provider_credential_env_keys,
+            };
+            let Ok(overlay) = resolve(provider.clone(), Some(id), None, &catalog) else {
+                return false;
+            };
+            if project.is_none() {
+                return true;
+            }
+            let spec = ProviderAuthSpec {
+                credential_paths: detect_relative_paths(provider),
+                env_keys: provider_credential_env_keys(provider),
+                auth_check_argv: None,
+            };
+            detect_provider_credentials_with_overlay(provider.as_str(), &spec, Some(&overlay))
+                .credential_present
+        };
+        let choose = crate::services::provider_usage::auth_profiles::launch_choice(
+            provider,
+            &candidates,
+            project.as_ref(),
+            valid,
+        );
         crate::services::provider_auth_profile::fallback::launch_account(
             provider,
-            channel,
+            channel_id.unwrap_or(channel),
             &candidates,
-            available,
-            matches!(lookup, AccountLookup::Preview),
+            choose,
+            preview,
         )
         .ok_or_else(|| format!("no configured {} auth profile", provider.as_str()))?
     } else {
@@ -263,8 +290,14 @@ pub fn preview_resume_launch_overlay(
     provider: &ProviderKind,
     channel: u64,
     agent_id: Option<&str>,
+    project: Option<(u64, Option<String>)>,
 ) -> Result<crate::services::provider_auth_profile::ProviderAuthOverlay, String> {
-    routed_launch_overlay(provider, Some(channel), agent_id, AccountLookup::Preview)
+    routed_launch_overlay(
+        provider,
+        Some(channel),
+        agent_id,
+        AccountLookup::Preview(project),
+    )
 }
 
 fn spawn_auth_overlay_for_context(
@@ -306,14 +339,27 @@ pub fn overlay_from_tmux_session(
             parse_provider_and_channel_from_tmux_name(session_name)
                 .and_then(|(_, channel)| channel.parse().ok())
         });
+    use crate::config::test_instance::environment;
     use crate::services::provider_auth_profile::{overlay_for_home, resolve};
     use crate::services::session_host::terminal_choice::registration;
     if let Some(at) = channel_id.and_then(registration).and_then(|m| m.original) {
-        return match at.home {
-            Some(home) => Ok(overlay_for_home(provider, "default", &home)),
-            None => resolve(provider, None, None, &Default::default())
-                .map_err(|error| error.to_string()),
+        let Some(home) = at.home else {
+            return resolve(provider, None, None, &Default::default())
+                .map_err(|error| error.to_string());
         };
+        let name = provider.as_str();
+        if matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
+            && environment::provider_home(name)?.as_ref() == Some(&home)
+        {
+            let profile = format!("test-{name}");
+            if let Some(overlay) = environment::resolve_profile(name, Some(&profile))? {
+                return Ok(overlay);
+            }
+            if provider == ProviderKind::Codex {
+                return Ok(overlay_for_home(provider, &profile, &home));
+            }
+        }
+        return Ok(overlay_for_home(provider, "default", &home));
     }
     spawn_auth_overlay_for_context(
         provider,

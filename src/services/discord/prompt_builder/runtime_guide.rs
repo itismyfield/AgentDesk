@@ -112,15 +112,11 @@ impl Rendered {
     }
 }
 
-pub(super) fn append(
-    system_prompt: &mut String,
-    manifest_layers: &mut Vec<PromptManifestLayer>,
+pub(super) fn render(
     profile: SharedPromptProfile,
     view_model: &PromptViewModel<'_>,
-) {
-    let Some(root) = crate::config::runtime_root() else {
-        return;
-    };
+) -> Option<Rendered> {
+    let root = crate::config::runtime_root()?;
     let sendfile_key =
         (!view_model.token.trim().is_empty()).then(|| discord_token_hash(view_model.token));
     let profile = profile.as_str();
@@ -128,17 +124,10 @@ pub(super) fn append(
         .bindings()
         .clone()
         .value("sendfile_key", sendfile_key);
-    let Some(mut guide) = profile_template(&root, GUIDE_FILE, profile, &values) else {
-        return;
-    };
+    let mut guide = profile_template(&root, GUIDE_FILE, profile, &values)?;
     guide.text =
         PromptSection::RuntimeGuide.frame(&format!("{RUNTIME_GUIDE_HEADER}\n{}", guide.text));
-    guide.append_to(
-        system_prompt,
-        manifest_layers,
-        "agentdesk_runtime_guide",
-        Some(format!("profile={profile}")),
-    );
+    Some(guide)
 }
 
 pub(super) fn append_tool_output_efficiency(

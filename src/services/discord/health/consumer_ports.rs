@@ -1,24 +1,19 @@
 use std::sync::Arc;
 
 use crate::domain::ids::ChannelId;
-use crate::services::discord::outbound::bot_http::BotHandles;
 use futures::future::BoxFuture;
 use sqlx::PgPool;
 
 use super::{HealthRegistry, ProviderEntry};
-use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
 use crate::services::discord::commands::stop;
 use crate::services::discord::router::SessionTransitionCompletion;
 #[cfg(unix)]
 use crate::services::discord::session_termination::{
-    IdleRuntime, OperatorTerminate, RetiredExclusion, TerminationResult, UnownedIdleRuntime,
+    IdleRuntime, OperatorTerminate, RetiredExclusion, TerminationResult, UnownedIdle,
     http_force::{Expected, Released, terminate_for_http},
     terminate_idle_session,
-};
-use crate::services::discord::shared_state::health_ports::{
-    ChannelRuntimeLookup, RuntimeHealth, UnboundRuntimeSnapshot,
 };
 use crate::services::runtime_ports::{
     FinishCancelledMailboxResult, QueueCancelPort, ResumePorts, ResumeRuntimePort,
@@ -37,20 +32,12 @@ pub(super) async fn provider_runtimes_named(
 }
 
 #[cfg(unix)]
-struct UnownedIdle {
-    entries: Arc<tokio::sync::Mutex<Vec<ProviderEntry>>>,
-    runtimes: Vec<Arc<SharedData>>,
-    provider: ProviderKind,
-    channel: ChannelId,
-}
-
-#[cfg(unix)]
 impl UnownedIdle {
     async fn resolve(
         registry: &HealthRegistry,
         provider: ProviderKind,
         channel: ChannelId,
-    ) -> Result<IdleRuntime<Self>, String> {
+    ) -> Result<IdleRuntime, String> {
         let runtimes = registry.all_shared_for_provider(&provider).await;
         let owner =
             super::runtime_resolve::find_waiting_channel_shared(registry, channel, &provider)
@@ -79,11 +66,10 @@ impl UnownedIdle {
                 .zip(&current)
                 .all(|(old, now)| Arc::ptr_eq(old, now))
     }
-}
 
-#[cfg(unix)]
-impl UnownedIdleRuntime for UnownedIdle {
-    fn transitions(&self) -> Result<Vec<tokio::sync::OwnedMutexGuard<()>>, &'static str> {
+    pub(in crate::services::discord) fn transitions(
+        &self,
+    ) -> Result<Vec<tokio::sync::OwnedMutexGuard<()>>, &'static str> {
         self.runtimes
             .iter()
             .map(|shared| {
@@ -96,7 +82,7 @@ impl UnownedIdleRuntime for UnownedIdle {
             .map_err(|_| "transition busy")
     }
 
-    async fn unoccupied(&self) -> bool {
+    pub(in crate::services::discord) async fn unoccupied(&self) -> bool {
         for shared in &self.runtimes {
             let settings = shared.settings.read().await.clone();
             let explicit = settings.allowed_channel_ids.contains(&self.channel.get());
@@ -238,9 +224,7 @@ impl ResumeRuntimePort for HealthRegistry {
         provider: &'a ProviderKind,
         channel_id: ChannelId,
     ) -> BoxFuture<'a, Option<Arc<SharedData>>> {
-        Box::pin(super::resume_runtime_for_channel(
-            self, provider, channel_id,
-        ))
+        Box::pin(self.shared_for_provider_on_channel(provider, channel_id))
     }
 
     fn channel_has_active_turn<'a>(
@@ -248,7 +232,7 @@ impl ResumeRuntimePort for HealthRegistry {
         provider_name: &'a str,
         channel_id: ChannelId,
     ) -> BoxFuture<'a, bool> {
-        Box::pin(super::channel_has_active_turn(
+        Box::pin(super::recovery::channel_has_active_turn(
             self,
             provider_name,
             channel_id,
@@ -291,54 +275,6 @@ impl ResumeRuntimePort for HealthRegistry {
 
 pub fn resume_ports(registry: Option<&HealthRegistry>) -> ResumePorts<'_, HealthRegistry> {
     ResumePorts { registry }
-}
-
-impl ChannelRuntimeLookup for HealthRegistry {
-    fn shared_for_provider_on_channel<'a>(
-        &'a self,
-        provider: &'a ProviderKind,
-        channel: ChannelId,
-    ) -> BoxFuture<'a, Option<Arc<SharedData>>> {
-        Box::pin(HealthRegistry::shared_for_provider_on_channel(
-            self, provider, channel,
-        ))
-    }
-}
-
-impl RuntimeHealth for HealthRegistry {
-    fn registered_token_hashes<'a>(
-        &'a self,
-        provider: &'a ProviderKind,
-    ) -> BoxFuture<'a, Vec<String>> {
-        Box::pin(HealthRegistry::registered_token_hashes(self, provider))
-    }
-
-    fn all_shared_for_provider<'a>(
-        &'a self,
-        provider: &'a ProviderKind,
-    ) -> BoxFuture<'a, Vec<Arc<SharedData>>> {
-        Box::pin(HealthRegistry::all_shared_for_provider(self, provider))
-    }
-
-    fn bots(&self) -> &BotHandles {
-        &self.bots
-    }
-
-    fn utility_bot_user_id(&self, role: UtilityBotRole) -> BoxFuture<'_, Option<u64>> {
-        Box::pin(HealthRegistry::utility_bot_user_id(self, role))
-    }
-
-    fn unbound_runtime_snapshot(&self) -> BoxFuture<'_, UnboundRuntimeSnapshot> {
-        Box::pin(HealthRegistry::unbound_runtime_snapshot(self))
-    }
-
-    fn with_unbound_membership(
-        &self,
-        expected_generation: u64,
-        publish: &mut dyn FnMut(),
-    ) -> Result<(), &'static str> {
-        HealthRegistry::with_unbound_membership(self, expected_generation, publish)
-    }
 }
 
 #[cfg(unix)]
