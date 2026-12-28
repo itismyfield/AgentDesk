@@ -311,8 +311,16 @@ impl Tool {
         safe_tool_summary(name, &self.summary_input(), self.cwd.as_deref())
     }
 
-    fn card(&self, cards: &mut ActivityTools, script: bool) {
-        let script = script && self.kind.as_deref() == Some("execute");
+    fn card(&self, cards: &mut ActivityTools, dialect: Dialect, id: &str) {
+        let codex = dialect == Dialect::Codex;
+        let script = codex && is_script_command(id) && self.kind.as_deref() == Some("execute");
+        let fallback_title = self.title.as_deref().filter(|_| {
+            codex
+                && self.name.as_deref() == Some("exec_command")
+                && matches!(self.kind.as_deref(), Some("read" | "search"))
+                && self.command.is_none()
+                && !self.input.contains_key("cmd")
+        });
         let status = match self.status.as_deref() {
             Some("completed") if script => '·',
             Some("completed") => '✓',
@@ -330,6 +338,7 @@ impl Tool {
             self.cwd.as_deref(),
             status,
             self.exit_code,
+            fallback_title,
         );
     }
 }
@@ -626,10 +635,7 @@ impl TurnOutput {
                     }
                     let mut cards = ActivityTools::default();
                     let mut may_still_run = tool.may_still_run;
-                    tool.card(
-                        &mut cards,
-                        self.dialect == Dialect::Codex && is_script_command(id),
-                    );
+                    tool.card(&mut cards, self.dialect, id);
                     while self.dialect == Dialect::Agy
                         && !cards.full()
                         && let Some(&(next, (offset, Activity::Tool(id)))) = activity.peek()
@@ -639,7 +645,7 @@ impl TurnOutput {
                             if pending(tool) || !join(ordinal, next) {
                                 break;
                             }
-                            tool.card(&mut cards, false);
+                            tool.card(&mut cards, self.dialect, id);
                             may_still_run |= tool.may_still_run;
                             tool_end = Some(next);
                         }
