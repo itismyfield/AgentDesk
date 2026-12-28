@@ -250,10 +250,10 @@ async fn thread_node_reports_execution_and_keeps_the_same_text_when_cards_fail()
         provider: ProviderKind::Codex,
     };
     data.shared.settings.write().await.owner_user_id = Some(1);
-    let thread = ChannelId::new(1479671303940000998);
+    let thread = ChannelId::new(1479671303940000008);
     crate::services::channel_roles::config_projection::remember_thread_parent(
         thread,
-        ChannelId::new(1479671303940000997),
+        ChannelId::new(1479671303940000007),
     );
     let card = deferred_report(&Recorder::start().await, &data, thread, "node").await;
     let refused = Recorder::start_with_status(std::sync::Arc::new(|method, _| {
