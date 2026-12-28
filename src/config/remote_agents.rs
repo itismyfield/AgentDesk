@@ -17,6 +17,8 @@ pub struct RemoteAgentsConfig {
     pub publication: Option<Publication>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub callers: BTreeMap<String, Vec<String>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub inbound: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -60,6 +62,7 @@ impl RemoteAgentsConfig {
             && self.bindings.is_empty()
             && self.mailbox.is_none()
             && self.callers.is_empty()
+            && self.inbound.is_empty()
     }
 
     pub fn may_call(&self, agent: &str, service: &str) -> bool {
@@ -87,6 +90,15 @@ impl RemoteAgentsConfig {
                 .all(|service| service == CALLABLE_SERVICE),
             "remote_agents callers may only name the {CALLABLE_SERVICE} service"
         );
+        for (principal, agents) in &self.inbound {
+            ensure!(
+                principal.len() == 64
+                    && principal.bytes().all(|c| c.is_ascii_hexdigit())
+                    && !agents.is_empty()
+                    && agents.iter().all(|id| !id.trim().is_empty()),
+                "inbound work needs a principal digest and allowed agents"
+            );
+        }
         if let Some(p) = &self.publication {
             ensure!(
                 p.guild_id != 0

@@ -247,6 +247,7 @@ mod forum {
         posts: usize,
         lose_post: bool,
         fail_post: bool,
+        forbid_post: bool,
         partial_archive: bool,
         limit_post: bool,
         post_attempts: Vec<std::time::Instant>,
@@ -317,6 +318,9 @@ mod forum {
         if std::mem::take(&mut forum.limit_post) {
             let limit = [("retry-after", "0.5"), ("x-ratelimit-global", "true")];
             return (limit, refused(StatusCode::TOO_MANY_REQUESTS)).into_response();
+        }
+        if forum.forbid_post {
+            return refused(StatusCode::FORBIDDEN);
         }
         if std::mem::take(&mut forum.fail_post) {
             return refused(StatusCode::BAD_GATEWAY);
@@ -2467,6 +2471,306 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         } else {
             json!([RECIPIENT.to_string()])
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn external_work_requires_owner_card_and_survives_restart_pg() {
+        use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
+        use adk_runtime::services::remote_agent_mailbox::{Error, work};
+        use discussion::Selection::{Recorded, Refused};
+        const PROBE: &str = "ADK_TEST_WORK_CLICK";
+        let Ok(case) = std::env::var(PROBE) else {
+            let name = format!(
+                "{}::external_work_requires_owner_card_and_survives_restart_pg",
+                module_path!()
+            );
+            for case in ["start", "reject", "tamper", "expired", "unsafe", "changed"] {
+                let output = tokio::process::Command::new(std::env::current_exe().unwrap())
+                    .env(PROBE, case)
+                    .args([name.split_once("::").unwrap().1, "--exact", "--nocapture"])
+                    .kill_on_drop(true)
+                    .output()
+                    .await
+                    .unwrap();
+                assert!(
+                    output.status.success()
+                        && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                    "{case}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            return;
+        };
+        let rig = Rig::new().await;
+        let pool = &rig.pool;
+        let owner = "a".repeat(64);
+        let other = "b".repeat(64);
+        let mut cfg = crate::config::Config::default();
+        cfg.data.dir = rig._root.path().join("data");
+        cfg.remote_agents
+            .inbound
+            .insert(owner.clone(), vec!["asker".into()]);
+        cfg.remote_agents
+            .inbound
+            .insert(other.clone(), vec!["asker".into()]);
+        cfg.remote_agents.mailbox = serde_json::from_value(
+            json!({"home_node":"single-node","register":"127.0.0.1:1","replies":"127.0.0.1:2"}),
+        )
+        .unwrap();
+        crate::config_live_reload::install(cfg);
+        let id = Uuid::new_v4();
+        let payload = "첫 줄 @everyone\n[링크](https://example.invalid)";
+        let submit = |id: Uuid, agent: &str, text: &str| {
+            work::handle(pool,serde_json::from_value(json!({
+            "principal": owner, "action":{"tool":"submit_work","request_id":id,"agent":agent,"text":text}
+        })).unwrap())
+        };
+        let get = |who: &str, tool: &str| {
+            work::handle(
+                pool,
+                serde_json::from_value(json!({
+                    "principal":who, "action":{"tool":tool,"request_id":id}
+                }))
+                .unwrap(),
+            )
+        };
+        assert!(matches!(
+            submit(id, "forbidden", payload).await,
+            Err(Error::Denied)
+        ));
+        for bad in [
+            "\u{200b}hidden",
+            "\u{202e}reverse",
+            "\n```\nfake",
+            &"x".repeat(1401),
+        ] {
+            assert!(matches!(
+                submit(id, "asker", bad).await,
+                Err(Error::InvalidInput)
+            ));
+        }
+        let send = || submit(id, "asker", payload);
+        let (first, second) = tokio::join!(send(), send());
+        assert_eq!(first.unwrap(), second.unwrap());
+        assert!(matches!(
+            submit(id, "asker", "other").await,
+            Err(Error::Conflict)
+        ));
+        assert!(matches!(
+            submit(Uuid::new_v4(), "asker", payload).await,
+            Err(Error::Busy)
+        ));
+        for tool in ["work_status", "work_result"] {
+            assert!(matches!(get(&other, tool).await, Err(Error::Denied)));
+        }
+        let courier = || Courier {
+            registry: rig.registry.clone(),
+            delivered: Mutex::default(),
+        };
+        let before = courier();
+        worker::sweep(pool, &before, &rig.registry.bots, &rig.shared)
+            .await
+            .unwrap();
+        let (shown, disabled) = rig.starter();
+        assert!(shown.contains("Claude") && shown.contains(payload) && !shown.contains("추천"));
+        assert_eq!(disabled, [false, false]);
+        let link: String = sqlx::query_scalar(
+            "SELECT content FROM message_outbox WHERE reason_code='decision.external'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert!(
+            link.contains("Claude")
+                && link.contains("https://discord.com/channels/")
+                && !link.contains("첫 줄")
+        );
+        let request = requests::of_thread(pool, 800).await.unwrap().unwrap();
+        let pressed = |who, n: usize| click(&request, who, &request.button_handles[n], 800);
+        let actor = (
+            (OWNER, "owner"),
+            store::Source::Dashboard {
+                idempotency_key: None,
+            },
+        );
+        for picks in [Some(&[1i16][..]), None] {
+            assert!(!matches!(
+                discussion::admit(pool, &request, actor, picks, "시작")
+                    .await
+                    .unwrap(),
+                store::Admission::Recorded(_)
+            ));
+        }
+        for said in ["1", "시작", "의견"] {
+            let picks = discussion::classify(&request, said);
+            let actor = (
+                (OWNER, "owner"),
+                store::Source::Discord(rig.says(OWNER, said)),
+            );
+            assert!(!matches!(
+                discussion::admit(pool, &request, actor, picks.as_deref(), said)
+                    .await
+                    .unwrap(),
+                store::Admission::Recorded(_)
+            ));
+        }
+        rig.says(OWNER, "1");
+        rig.says(OWNER, "시작");
+        rig.sweep().await;
+        assert_eq!(
+            discussion::select(&pressed(STRANGER, 0), &rig.shared)
+                .await
+                .unwrap(),
+            Refused
+        );
+        assert_eq!(
+            get(&owner, "work_status").await.unwrap()["state"],
+            "waiting"
+        );
+        assert!(
+            store::pending(pool, request.request_id)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(before.delivered.lock().unwrap().is_empty());
+        if case == "expired" || case == "changed" {
+            if case == "expired" {
+                sqlx::query(
+                    "UPDATE decision_requests SET expires_at=clock_timestamp() WHERE request_id=$1",
+                )
+                .bind(request.request_id)
+                .execute(pool)
+                .await
+                .unwrap();
+            } else {
+                sqlx::query(
+                    "UPDATE remote_agent_requests SET request_text='changed' WHERE request_id=$1",
+                )
+                .bind(id)
+                .execute(pool)
+                .await
+                .unwrap();
+                let mut m = rig.mock.lock().unwrap();
+                let heading = &mut m.starter["components"][0]["components"][0]["content"];
+                *heading = json!(heading.as_str().unwrap().replace(payload, "changed"));
+            }
+            assert_eq!(
+                discussion::select(&pressed(OWNER, 0), &rig.shared)
+                    .await
+                    .unwrap(),
+                Refused
+            );
+        } else if case == "tamper" {
+            rig.mock.lock().unwrap().starter["components"][0]["components"][0]["content"] =
+                json!("replaced");
+            assert_eq!(
+                discussion::select(&pressed(OWNER, 0), &rig.shared)
+                    .await
+                    .unwrap(),
+                Refused
+            );
+        } else if case == "reject" {
+            assert_eq!(
+                discussion::select(&pressed(OWNER, 1), &rig.shared)
+                    .await
+                    .unwrap(),
+                Recorded
+            );
+            assert_eq!(
+                get(&owner, "work_status").await.unwrap()["state"],
+                "declined"
+            );
+            assert_ne!(
+                discussion::select(&pressed(OWNER, 0), &rig.shared)
+                    .await
+                    .unwrap(),
+                Recorded
+            );
+            rig.mock.lock().unwrap().forbid_post = true;
+            for _ in 0..2 {
+                submit(Uuid::new_v4(), "asker", payload).await.unwrap();
+                rig.sweep().await;
+                super::super::work_result::settle(pool).await.unwrap();
+            }
+            assert!(matches!(
+                submit(Uuid::new_v4(), "asker", payload).await,
+                Err(Error::Busy)
+            ));
+        } else {
+            let start = pressed(OWNER, 0);
+            let (x, y) = tokio::join!(
+                discussion::select(&start, &rig.shared),
+                discussion::select(&start, &rig.shared)
+            );
+            assert_ne!(x.unwrap() == Recorded, y.unwrap() == Recorded);
+            let selected = store::pending(pool, request.request_id).await.unwrap();
+            let event = decisions::load_event(pool, selected[0].0)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(event.channel_id(), CHANNEL);
+            worker::sweep(pool, &before, &rig.registry.bots, &rig.shared)
+                .await
+                .unwrap();
+            assert_eq!(
+                *before.delivered.lock().unwrap(),
+                [format!("[외부 요청 · Claude 웹]\n{payload}")]
+            );
+            send().await.unwrap();
+            let final_text = if case == "unsafe" {
+                "/private/file.txt"
+            } else {
+                "최종 답"
+            };
+            let channel = CHANNEL.to_string();
+            let turn = format!("discord:{channel}:401");
+            let receipt = TurnReceipt {
+                turn_id: &turn,
+                channel_id: &channel,
+                agent_id: Some("asker"),
+                provider: "claude",
+                session_key: None,
+                started_at: None,
+                consumed_origin_ids: &[event.origin().to_string()],
+                outcome: TerminalOutcome::Completed,
+                confirmed_at: chrono::Utc::now(),
+            };
+            record_turn_receipt(pool, &receipt).await.unwrap();
+            sqlx::query("INSERT INTO session_transcripts(turn_id,channel_id,provider,events_json) VALUES ($1,$2,'claude',$3)")
+                .bind(&turn).bind(channel).bind(json!([{"kind":"assistant","status":"success","content":"private progress"},
+                {"kind":"tool_use","tool_name":"Read"},{"kind":"assistant","status":"success","content":final_text}]))
+                .execute(pool).await.unwrap();
+            super::super::work_result::settle(pool).await.unwrap();
+            if case == "unsafe" {
+                assert_eq!(
+                    get(&owner, "work_result").await.unwrap(),
+                    json!({"state":"failed"})
+                );
+                rig.close().await;
+                return;
+            }
+            for _ in 0..2 {
+                assert_eq!(
+                    get(&owner, "work_result").await.unwrap(),
+                    json!({"state":"final","answer":"최종 답"})
+                );
+            }
+            assert_eq!(
+                get(&owner, "work_status").await.unwrap(),
+                json!({"state":"final"})
+            );
+            for _ in 0..8 {
+                get(&owner, "work_status").await.unwrap();
+            }
+            assert!(matches!(get(&owner, "work_status").await, Err(Error::Busy)));
+        }
+        let after = courier();
+        worker::sweep(pool, &after, &rig.registry.bots, &rig.shared)
+            .await
+            .unwrap();
+        assert!(after.delivered.lock().unwrap().is_empty());
+        rig.close().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

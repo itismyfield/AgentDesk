@@ -28,6 +28,7 @@ pub fn is_actionable_ops_alert(source: &str, reason_code: Option<&str>) -> bool 
 
 pub fn is_non_turn_operational_alert(source: &str, reason_code: Option<&str>) -> bool {
     is_actionable_ops_alert(source, reason_code)
+        || (source == "system" && reason_code == Some("decision.external"))
         || (source == "routine-runtime"
             && matches!(
                 reason_code,
