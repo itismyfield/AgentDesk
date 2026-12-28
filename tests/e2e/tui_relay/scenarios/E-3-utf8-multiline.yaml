@@ -1,5 +1,5 @@
 id: E-3
-title: 멀티라인 + 이모지 / 한글 / 코드블록 입력 echo
+title: 탭과 줄바꿈이 있는 한글·이모지·코드블록 입력 echo
 agent_mode: real_live
 coverage_class: live
 # Manual execution specification; not run in CI. Conditional post-deploy subset (E-1/E-35/E-50/E-51): see README.md.
@@ -7,7 +7,7 @@ cells: [claude-hc, codex-hc]
 isolation: required
 steps:
   - send_prompt: |
-      응답에 정확히 아래 내용만 출력해줘. 빠뜨리거나 설명을 덧붙이지 마.
+      응답에 정확히	아래 내용만 출력해줘. 빠뜨리거나 설명을 덧붙이지 마.
       안녕👋 E-3 UTF-8 relay
       ```rust
       fn main() {

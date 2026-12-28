@@ -6,7 +6,7 @@ use super::Ordered;
 use super::{ShadowProvider, SourceBinding};
 use crate::services::claude_tui::busy_inject::question_answer;
 #[cfg(unix)]
-use crate::services::tui_input::human_frame::history::v2::native::frame_hashes;
+use crate::services::tui_input::human_frame::history;
 #[cfg(unix)]
 use crate::services::tui_input::human_frame::history::v2::native::{Disposition, Ticket};
 use serde_json::Value;
@@ -22,6 +22,11 @@ pub mod receipt_note;
 pub mod terminal;
 #[cfg(unix)]
 pub use receipt::{MembershipReceipt, exact_hashes};
+
+#[cfg(unix)]
+fn frame_hashes(body: &str) -> Vec<String> {
+    history::v2::native::frame_hashes(&history::transcript_frame("claude", body))
+}
 
 pub enum QueueRecord {
     Enqueue(Option<String>),
