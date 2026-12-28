@@ -81,7 +81,7 @@ class ToolCardRelayTests(unittest.TestCase):
                 clock = [0.0]
                 def sleep(seconds):
                     clock[0] += seconds
-                scenario = {"id": "tool-card", "agent_mode": "none", "coverage_class": "fixture",
+                scenario = {"id": "tool-card", "agent_mode": "none", "coverage_class": "live",
                             "steps": [{"wait_for_discord_text": self.MARKER, "timeout_s": 60, **relay_author}],
                             "assertions": [{"text_present": self.MARKER}, {"no_duplicate_marker": self.MARKER}]}
                 with patch.object(driver.time, "monotonic", side_effect=lambda: clock[0]), \
