@@ -30,7 +30,8 @@ const listing = { cluster: { enabled: true, local_instance_id: "leader" }, nodes
   runner, { ...runner, instance_id: "offline", status: "offline", hostname: "Offline runner" },
 ] };
 const join = { status: "ready", hub_instance_id: "hub", hub_tailnet_origin: "https://node-a.tail1234.ts.net",
-  postgres: { host: "node-a.tail1234.ts.net", port: 5544, database: "cluster_data" },
+  postgres: { host: "127.0.0.1", port: 15433, database: "cluster_data" },
+  postgres_tunnel: { open_command: "open-tunnel <alias>", autostart_command: "register-autostart <alias>" },
   trusted_forward_origin: "https://node-a.tail1234.ts.net" };
 const privateValue = "fixture-do-not-render";
 
@@ -133,7 +134,8 @@ it("builds the join command only from a verified hub and a valid origin", async 
   await type(origin, "https://not-a-tailnet.example");
   expect(instructions.querySelector("pre")).toBeNull();
   await type(origin, "https://100.64.0.11");
-  expect(instructions.querySelector("pre")!.textContent).toBe("agentdesk cluster join '--hub-id=hub' '--hub-origin=https://node-a.tail1234.ts.net' '--runner-id=new-runner' '--runner-origin=https://100.64.0.11' '--pg-host=node-a.tail1234.ts.net' '--pg-port=5544' '--pg-database=cluster_data'");
+  const commands = [...instructions.querySelectorAll("pre")].map((pre) => pre.textContent);
+  expect(commands.slice(0, 3)).toEqual([join.postgres_tunnel.open_command, "agentdesk cluster join '--hub-id=hub' '--hub-origin=https://node-a.tail1234.ts.net' '--runner-id=new-runner' '--runner-origin=https://100.64.0.11' '--pg-host=127.0.0.1' '--pg-port=15433' '--pg-database=cluster_data' --pg-tunnel", join.postgres_tunnel.autostart_command]);
   expect(instructions.textContent).toContain("trusted_forward_origin: https://100.64.0.11");
   expect(instructions.textContent).not.toContain(privateValue);
 });

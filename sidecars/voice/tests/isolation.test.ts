@@ -83,6 +83,26 @@ test('voice_limits_end_the_call', async t => {
     assert.equal(requests > 0, !options.VOICE_MONTHLY_MICROS)
     assert.equal(report.usage[0]?.limited ?? 0, requests)
   }
+  for (const status of [503, 403, undefined]) {
+    using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
+    const f = lab(dir.path)
+    let interrupted = false
+    const voice = await startAssistant({ ...settings, VOICE_CALL_MINUTES: '0.2' }, f.gateway,
+      (url, init) => interrupted && url.endsWith('/api/users')
+        ? status === undefined ? new Promise<Response>(() => {}) : Promise.resolve(new Response(null, { status }))
+        : f.http(url, init), f.models)
+    f.join()
+    await setImmediate()
+    interrupted = true
+    t.mock.timers.tick(10_000)
+    await setImmediate()
+    t.mock.timers.tick(2000)
+    await setImmediate()
+    const report = await voice!.finished
+    assert.equal(report.limitReached, status !== 403)
+    assert.ok(f.closed())
+    assert.equal(f.notices.filter(text => text === goodbye).length, 0)
+  }
 })
 
 test('voice_owner_departure and voice_audio_never_persisted', async () => {
