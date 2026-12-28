@@ -811,9 +811,8 @@ async fn codex_rebind_delivers_the_first_input_once_after_a_failed_seal_pg() {
     native_boot(&shared);
     let _server = serve_bound_child(&shared, parent, child).await;
     let session = uuid::Uuid::new_v4().to_string();
-    let transcript = root.join(format!("{session}.jsonl"));
-    let meta = json!({"type":"session_meta", "payload":{"id":session,"source":"cli"}});
-    std::fs::write(&transcript, format!("{meta}\n")).unwrap();
+    let (_window, transcript) =
+        super::bind_window::Window::codex(&root.canonicalize().unwrap(), &session);
     let execution = bound_child(&pool, &shared, child, &session, HostedState::Bound).await;
     bound_thread_exchange(&shared, child, &execution, &session, &transcript).await;
     binding::request(&pool, &child.to_string())

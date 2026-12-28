@@ -515,10 +515,13 @@ impl PromptReader {
         }
     }
 
-    pub(in crate::services::agy_acp::relay) fn commands(&self) -> (PermissionFrames, bool) {
+    pub(in crate::services::agy_acp::relay) fn commands(&self) -> (PermissionFrames, bool, u64) {
         self.active
             .as_ref()
-            .map(|(_, f)| (f.pending.clone(), f.cancelling))
+            .map(|(p, f)| {
+                let after = f.members.values().map(|s| s.start).max().unwrap_or(p.start);
+                (f.pending.clone(), f.cancelling, after)
+            })
             .unwrap_or_default()
     }
 
@@ -851,6 +854,7 @@ pub struct Segments {
     turn_task: bool,
     stopping: bool,
     pub unanswered: PermissionFrames,
+    pub(crate) last_input: u64,
     pub foreground: Option<(String, u64)>,
     pub current: Option<RecordedPrompt>,
     pub closed: VecDeque<RecordedPrompt>,
@@ -869,6 +873,7 @@ impl Segments {
             turn_task: false,
             stopping: false,
             unanswered: PermissionFrames::new(),
+            last_input: 0,
             foreground: None,
             current: None,
             closed: VecDeque::new(),
@@ -967,6 +972,7 @@ impl Segments {
                 let request = action.rpc_id.as_ref().and_then(Value::as_u64);
                 let request = request.ok_or_else(|| invalid("invalid agy prompt id"))?;
                 self.requests.insert(request);
+                self.last_input = entry.span.start;
                 if action.key.starts_with("foreground-prompt:") {
                     self.close(entry.span.start, OVER);
                     self.stopping = false;
