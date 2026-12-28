@@ -37,6 +37,21 @@ pub use phase::{
 pub use phase::{Budget, Provenance};
 pub use store::{ChannelStore, StoreError};
 
+pub type IdleResult = Result<Vec<Option<ClearHostTarget>>, IdleFailure>;
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum IdleFailure {
+    Partial(bool),
+    Blocked { channel: u64 },
+}
+
+impl From<bool> for IdleFailure {
+    fn from(partial: bool) -> Self {
+        Self::Partial(partial)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct AttemptId {
     pub namespace: String,

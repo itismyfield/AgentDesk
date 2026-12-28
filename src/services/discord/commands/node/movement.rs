@@ -5,10 +5,13 @@ use crate::services::session_forwarding::{
     self as forward, ForwardCallerContext, ForwardResolution,
 };
 use crate::services::tui_o::cutover;
-use crate::services::turn_orchestrator::native_settlement::ClearHostTarget;
-type IdleResult = Result<Vec<Option<ClearHostTarget>>, bool>;
-use adk_discord::services::discord::outbound::ports::IdleClear;
+use crate::services::turn_orchestrator::native_settlement::{IdleFailure, IdleResult};
+use adk_discord::services::discord::outbound::ports::{IdleClear, check_idle as mailbox_idle};
 use anyhow::{Context as _, Result, ensure};
+
+pub(crate) fn blocked_channel(error: &anyhow::Error) -> Option<u64> {
+    error.downcast_ref::<Blocked>().map(|at| at.channel)
+}
 
 const ANSWERING: &str = "지금 답이 끝난 뒤에 다시 골라 주세요.";
 const QUEUED: &str =
@@ -96,7 +99,7 @@ impl IdleTargets {
     pub(crate) async fn run(&self, runtime: IdleClear<'_>, actor: &str) -> IdleResult {
         let ended = runtime.run(&self.clear, actor).await?;
         if ended.len() != self.clear.len() {
-            return Err(true);
+            return Err(true.into());
         }
         let mut proofs: std::collections::HashMap<_, _> = self.clear.iter().zip(ended).collect();
         let ordered = self.rows.iter().map(|row| proofs.remove(&row.0).flatten());
@@ -135,28 +138,31 @@ async fn check_idle(
         .bind(moving)
         .fetch_one(db)
         .await?;
-    let blocked = |reason| Blocked { channel, reason };
-    ensure!(!answering, blocked(ANSWERING));
-    ensure!(!external, blocked(ATTACHED_SESSION));
-    ensure!(!queued, blocked(QUEUED));
-    ensure!(!busy, blocked(UNCLEAR));
+    let blocked = |item: &str| {
+        tracing::warn!(channel_id = channel, reason = item, "node move blocked");
+        let reason = match item {
+            "answering" | "cancel_token" => ANSWERING,
+            "queued" | "v2_queue" => QUEUED,
+            "external" => ATTACHED_SESSION,
+            "transition" => SWITCHING,
+            _ => UNCLEAR,
+        };
+        Blocked { channel, reason }
+    };
+    ensure!(!answering, blocked("answering"));
+    ensure!(!external, blocked("external"));
+    ensure!(!queued, blocked("queued"));
+    ensure!(!busy, blocked("busy"));
     let channel = crate::domain::ids::ChannelId::new(channel);
     let mailbox = shared.mailbox(channel);
     mailbox
         .v2_ensure_channel(&persistence, channel)
         .await
-        .map_err(|e| anyhow::anyhow!("queue for {channel}: {e}"))?;
-    let current = mailbox
-        .try_snapshot()
-        .await
-        .map_err(|_| anyhow::anyhow!("mailbox unavailable for {channel}"))?;
-    ensure!(current.cancel_token.is_none(), blocked(ANSWERING));
-    ensure!(current.v2_queue == Some((0, false)), blocked(QUEUED));
+        .map_err(|_| blocked("queue_load"))?;
+    mailbox_idle(&mailbox, None).await.map_err(blocked)?;
     let transition = shared.session_transition_locks.lock(channel);
-    ensure!(
-        old.is_none() || transition.try_lock().is_ok(),
-        blocked(SWITCHING)
-    );
+    let switching = old.is_some() && transition.try_lock().is_err();
+    ensure!(!switching, blocked("transition"));
     Ok(attached)
 }
 
@@ -224,10 +230,15 @@ async fn clear(
             let path = format!("/api/channels/{}/clear", channels[0]);
             let request = forward::trusted_request(&state, &target, reqwest::Method::POST, &path)
                 .map_err(|_| false)?;
-            request.json(&serde_json::json!({"reason":"/node","provider":shared.provider.as_str(),"idle_family":channels}))
-                .send().await.map_err(|_|false)?.error_for_status().map_err(|_|false)?.json().await.map_err(|_|false)?
+            let response = request.json(&serde_json::json!({"reason":"/node","provider":shared.provider.as_str(),"idle_family":channels}))
+                .send().await.map_err(|_|false)?;
+            if response.status() == reqwest::StatusCode::CONFLICT {
+                return Err(response.json::<IdleFailure>().await.map_err(|_| false)?);
+            }
+            let response = response.error_for_status().map_err(|_| false)?;
+            response.json().await.map_err(|_| false)?
         }
-        _ => Err(false),
+        _ => Err(false.into()),
     }
 }
 
@@ -309,12 +320,17 @@ pub(super) async fn apply(
         }
     }
     let targets = idle_targets(&mut tx, runtime, &channels, old).await?;
-    let proofs = clear(runtime, old, &targets, pick.owner)
-        .await
-        .map_err(|partial| {
+    let proofs = match clear(runtime, old, &targets, pick.owner).await {
+        Ok(proofs) => proofs,
+        Err(IdleFailure::Blocked { channel }) => anyhow::bail!(Blocked {
+            channel,
+            reason: UNCLEAR
+        }),
+        Err(IdleFailure::Partial(partial)) => {
             *cleared = partial;
-            anyhow::anyhow!("idle clear refused")
-        })?;
+            anyhow::bail!("idle clear refused")
+        }
+    };
     *cleared = true;
     let rows = targets.rows;
     ensure!(proofs.len() == rows.len() && family(&mut tx, runtime, parent).await? == channels);

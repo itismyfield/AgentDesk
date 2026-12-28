@@ -6,7 +6,7 @@ use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecor
 use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
 use crate::services::codex_tui::execution_end::hosted as codex_end;
-use crate::services::session_host::surface_policy::uses_relay;
+use crate::services::session_host::{hosted_run, surface_policy::uses_relay};
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptPhase, Attribution, ChannelStore, ClearAck, ClearEpisode, ClearEvent, ClearFence,
     ClearHostResult, ClearHostTarget, ClearProgress, ClearTargets, Control, SelectorExpectation,
@@ -104,16 +104,12 @@ pub(in super::super) async fn route_clear(
     if *provider != shared.provider {
         return Some(Err("native clear provider mismatch".into()));
     }
-    let settlement = settle(
-        shared,
-        channel,
-        &owner,
-        existing_only,
-        audit,
-        apply_memory,
-        false,
-    );
-    Some(Box::pin(settlement).await)
+    let ready = prepare(shared, channel, &owner, existing_only, false);
+    let ready = match Box::pin(ready).await {
+        Ok(ready) => ready,
+        Err(error) => return Some(Err(error.into_owned())),
+    };
+    Some(Box::pin(settle(ready, audit, apply_memory)).await)
 }
 
 fn progress(store: &ChannelStore, request: uuid::Uuid) -> Result<&ClearProgress, String> {
@@ -301,15 +297,25 @@ fn exact_audit_target(fence: &ClearFence) -> Result<Option<(i64, Option<&str>)>,
     Ok(row.map(|row| (row, fence.host.as_ref().map(|host| host.locator.as_str()))))
 }
 
-pub(in super::super) async fn settle(
-    shared: &Arc<SharedData>,
+pub(in super::super) struct Prepared<'a> {
+    shared: &'a Arc<SharedData>,
     channel: ChannelId,
-    owner: &ChannelOwner,
+    owner: &'a ChannelOwner,
     existing_only: bool,
-    mut audit: Option<&mut dyn Checkpoint>,
-    apply_memory: ApplyMemory,
+    pool: &'a sqlx::PgPool,
+    _boot: crate::services::hosted_launch::clear_epoch::ClearGuard,
+    transition: tokio::sync::OwnedMutexGuard<()>,
+    state: tokio::sync::MutexGuard<'a, ChannelStore>,
+    pub(in super::super) fence: Option<Box<ClearFence>>,
+}
+
+pub(in super::super) async fn prepare<'a>(
+    shared: &'a Arc<SharedData>,
+    channel: ChannelId,
+    owner: &'a ChannelOwner,
+    existing_only: bool,
     idle_only: bool,
-) -> Result<ClearProgress, String> {
+) -> Result<Prepared<'a>, std::borrow::Cow<'static, str>> {
     let provider = &shared.provider;
     let boot = crate::services::hosted_launch::clear_epoch::begin_clear(
         provider.as_str(),
@@ -335,15 +341,25 @@ pub(in super::super) async fn settle(
     let mailbox = shared.mailbox(channel);
     let persistence = shared.queue_persistence_context(provider);
     mailbox.v2_ensure_channel(&persistence, channel).await?;
-    let mut state = owner.lock().await;
-    let clear = state.settlement().clear_fence();
-    if idle_only && clear.is_some_and(|clear| !clear.confirmed()) {
-        return Err("clear in progress".into());
+    let mut state = if idle_only {
+        owner.try_lock().map_err(|_| "owner busy")?
+    } else {
+        owner.lock().await
+    };
+    let settlement = state.settlement();
+    let clear = settlement.clear_fence();
+    if idle_only {
+        if clear.is_some_and(|c| !c.confirmed()) {
+            return Err("clear in progress".into());
+        }
+        if settlement
+            .attempts()
+            .any(|(_, a)| a.phase.awaits_native_clear() && a.attribution.is_some())
+        {
+            return Err("active attempt".into());
+        }
     }
-    if existing_only && let Some(clear) = clear.filter(|clear| clear.confirmed()) {
-        return Ok(clear.clone());
-    }
-    if clear.is_none_or(ClearProgress::confirmed) {
+    let fence = if clear.is_none_or(|c| !existing_only && c.confirmed()) {
         let current = mailbox
             .try_snapshot()
             .await
@@ -351,6 +367,14 @@ pub(in super::super) async fn settle(
         let lookup = canonical_host(shared, pool, channel).await;
         let selected = match &lookup {
             HostedLookup::Found(row) => match &row.record {
+                HostedRecord::Known(host)
+                    if idle_only
+                        && host.state != HostedState::Retired
+                        && !(host.state == HostedState::Bound
+                            && hosted_run::of(host).is_some_and(|run| run.rests())) =>
+                {
+                    return Err("host busy".into());
+                }
                 HostedRecord::Known(host) => Some(host),
                 HostedRecord::Legacy => None,
                 HostedRecord::Unknown(_) => return Err("native clear host unknown".into()),
@@ -358,8 +382,7 @@ pub(in super::super) async fn settle(
             HostedLookup::Missing => None,
             _ => return Err("native clear selector read unconfirmed".into()),
         };
-        let candidates: Vec<_> = state
-            .settlement()
+        let candidates: Vec<_> = settlement
             .attempts()
             .filter_map(|(id, a)| {
                 let attr = a.attribution.as_ref()?;
@@ -437,14 +460,14 @@ pub(in super::super) async fn settle(
                         let HostedLookup::Found(bound) =
                             canonical_host(shared, pool, channel).await
                         else {
-                            return Err(error);
+                            return Err(error.into());
                         };
                         if row.session_id() != bound.session_id()
                             || row.session_key() != bound.session_key()
                             || !matches!(&bound.record, HostedRecord::Known(current)
                                 if record.is_some_and(|host| host.bound_as(current)))
                         {
-                            return Err(error);
+                            return Err(error.into());
                         }
                         for_hosted_execution(pool, provider, channel, &bound).await?
                     }
@@ -550,24 +573,43 @@ pub(in super::super) async fn settle(
         {
             return Err("native clear overlaps an unconfirmed launch".into());
         }
-        if idle_only
-            && (current.v2_queue != Some((0, false))
-                || fence.episode.is_some()
-                || !fence.targets.originals.is_empty()
-                || !fence.targets.markers.is_empty()
-                || !fence.targets.reservations.is_empty()
-                || current.cancel_token.is_some())
-        {
-            return Err("channel no longer idle".into());
-        }
+        exact_audit_target(&fence)?;
+        Some(Box::new(fence))
+    } else {
+        None
+    };
+    Ok(Prepared {
+        shared,
+        channel,
+        owner,
+        existing_only,
+        pool,
+        _boot: boot,
+        transition,
+        state,
+        fence,
+    })
+}
+
+pub(in super::super) async fn settle(
+    prepared: Prepared<'_>,
+    mut audit: Option<&mut dyn Checkpoint>,
+    apply_memory: ApplyMemory,
+) -> Result<ClearProgress, String> {
+    let (shared, channel) = (prepared.shared, prepared.channel);
+    let (owner, pool) = (prepared.owner, prepared.pool);
+    let mut state = prepared.state;
+    if let Some(fence) = prepared.fence {
         let target = exact_audit_target(&fence)?;
         if let Some(audit) = audit.take() {
             audit.checkpoint(target).await;
         }
         state
-            .commit_clear(ClearEvent::Fence(Box::new(fence)))
+            .commit_clear(ClearEvent::Fence(fence))
             .await
             .map_err(|e| format!("{e:?}"))?;
+    } else if let Some(clear) = state.settlement().clear_fence().filter(|c| c.confirmed()) {
+        return Ok(clear.clone());
     }
     let fence = state
         .settlement()
@@ -589,7 +631,7 @@ pub(in super::super) async fn settle(
     let transition = if let Some(episode) = &fence.episode
         && effects_pending
     {
-        drop(transition);
+        drop(prepared.transition);
         NativeEffectPorts::new(shared)
             .drive_execution(owner, &episode.attempt, retired)
             .await?;
@@ -599,7 +641,7 @@ pub(in super::super) async fn settle(
             .await
             .map_err(|_| "native clear transition busy after effects")?
     } else {
-        transition
+        prepared.transition
     };
     let mut state = owner.lock().await;
     let current = progress(&state, fence.request)?;
@@ -611,7 +653,8 @@ pub(in super::super) async fn settle(
             .queue
             .clone()
             .ok_or("native clear exact queue proof missing")?;
-        let persistence = persistence.clone();
+        let mailbox = shared.mailbox(channel);
+        let persistence = shared.queue_persistence_context(&shared.provider);
         let request = fence.request;
         let settled = fence.targets.settled.clone();
         mailbox
@@ -652,7 +695,7 @@ pub(in super::super) async fn settle(
             execution_nonce: host.execution.execution_nonce,
         }
         .after_retire(|_| async { TerminationResult::Retired });
-        let request = if existing_only && pending {
+        let request = if prepared.existing_only && pending {
             request.confirm_clear()
         } else {
             request.for_clear()
