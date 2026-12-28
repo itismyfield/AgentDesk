@@ -89,11 +89,11 @@ test('voice_external_failure', async t => {
   assert.equal(result.text, spoken)
   assert.deepEqual(clips, [])
   assert.equal(w.charged(), 915)
-  assert.equal(result.unspoken, spoken)
+  assert.equal(result.requests, 1)
   const recorded = w.budget.usage()
   assert.equal(recorded.find(r => r.model === 'gemini-helium')?.thought, 100)
   const tts = recorded.find(r => r.model === 'gemini-3.8-flash-lite-tts')!
-  assert.equal(tts.limited, 2)
+  assert.equal(tts.limited, 1)
   assert.equal(tts.generated, 0)
 })
 
@@ -174,8 +174,8 @@ test('voice limit on second synthesis preserves the written answer without addin
   assert.equal(result.completed, true)
   assert.equal(result.audio, 'rate-limit')
   assert.deepEqual(clips, ['안녕하세요. '])
-  assert.equal(w.budget.usage().find(r => r.model === modelConfig().tts)?.limited, 2)
-  assert.equal(result.unspoken, spoken.slice('안녕하세요. '.length))
+  assert.equal(w.budget.usage().find(r => r.model === modelConfig().tts)?.limited, 1)
+  assert.equal(result.requests, 2)
 })
 
 
@@ -299,20 +299,4 @@ test('aborting a streamed reply discards later chunks while retaining unknown us
   const tts = w.budget.usage().find(r => r.model === modelConfig().tts)!
   assert.equal(tts.generated, 0)
   assert.ok(Number(tts.charged) >= 16_384 * 6)
-})
-
-test('voice initial HTTP 429 retry success plays one completed sentence and charges only success', async t => {
-  const w = world(t), clips: SpokenClip[] = []
-  let attempts = 0
-  const result = await answer(w.scope, owner, modelConfig(), voiceTransport(async (_, body) => {
-    const request = body as InteractionRequest
-    if (request.response_format.type === 'text') return sse(start(1, 'model_output'), delta(1, { type: 'text', text: spoken }), success(usage))
-    return ++attempts === 1 ? new Response('limit: 10 requests per minute', { status: 429 }) : audio(request)
-  }), clip => clips.push(clip), false)
-  assert.equal(attempts, 2)
-  assert.equal(result.audio, 'ready')
-  assert.equal(result.unspoken, undefined)
-  assert.equal(clips.filter(c => c.stream === 'end').length, 1)
-  assert.equal(w.charged(), 915 + 23)
-  assert.equal(w.budget.usage().find(r => r.model === modelConfig().tts)?.limited, 1)
 })

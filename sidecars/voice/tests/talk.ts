@@ -94,7 +94,7 @@ export async function talk(lines: Line[], seconds: number, slow = {}) {
       mock.timers.tick(20)
       await setImmediate()
     }
-    const timing = db.prepare("SELECT name FROM sqlite_master WHERE name='voice_timing'").get() ? db.prepare('SELECT * FROM voice_timing').all() : []
+    const timing = db.prepare("SELECT name FROM sqlite_master WHERE name='voice_answers'").get() ? db.prepare('SELECT * FROM voice_answers').all() : []
     return { sounds, posts, cancels, decisions, requests, timing }
   } finally {
     await session.leave()

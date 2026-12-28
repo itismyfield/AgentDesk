@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { price, type MeteredModel, type Usage } from './model_config.ts'
+import { price, ttsModels, ttsPerMinute, type MeteredModel, type Usage } from './model_config.ts'
 
 export const defaults = { callMs: 60 * 60_000, monthlyMicros: 20_000_000, experimentMicros: 10_000_000 }
 const validMicros = (n: number) => Number.isSafeInteger(n) && n >= 0
@@ -10,7 +10,7 @@ const fresh = 'created > voice_now() - 2592000'
 
 export function prune(db: DatabaseSync) {
   db.exec(`DELETE FROM voice_requests WHERE NOT (${fresh});
-    DELETE FROM voice_log WHERE NOT (${fresh}); DELETE FROM voice_timing WHERE NOT (${fresh})`)
+    DELETE FROM voice_log WHERE NOT (${fresh}); DELETE FROM voice_answers WHERE NOT (${fresh})`)
   db.prepare('DELETE FROM identifies WHERE at<=?').run(Date.now() - 86_400_000)
 }
 
@@ -38,8 +38,9 @@ export function openVoiceDb(dir: string, exclusive = false) {
       CREATE TABLE IF NOT EXISTS voice_requests(
         ref TEXT PRIMARY KEY, owner TEXT, channel TEXT, agent TEXT, content TEXT, decision TEXT UNIQUE,
         state TEXT, message TEXT, created INTEGER DEFAULT (voice_now())) STRICT;
-      CREATE TABLE IF NOT EXISTS voice_timing(
-        ref TEXT PRIMARY KEY, first_text_ms REAL, first_clip_ms REAL, created INTEGER DEFAULT (voice_now())) STRICT;
+      DROP TABLE IF EXISTS voice_timing;
+      CREATE TABLE IF NOT EXISTS voice_answers(
+        ref TEXT PRIMARY KEY, first_text_ms REAL, first_clip_ms REAL, requests INTEGER, rejected INTEGER, audio TEXT, created INTEGER DEFAULT (voice_now())) STRICT;
       CREATE TABLE IF NOT EXISTS voice_clips(text TEXT PRIMARY KEY, settings TEXT, pcm BLOB) STRICT;
       CREATE VIEW IF NOT EXISTS recent_voice_log AS SELECT * FROM voice_log WHERE ${fresh};
       CREATE VIEW IF NOT EXISTS recent_voice_requests AS SELECT * FROM voice_requests WHERE ${fresh}`)
@@ -63,7 +64,7 @@ export class VoiceBudget {
   private experiment?: { approved: true; previousMicros: number }
   private blocked = false
   private onLimit?: () => void
-  private paused = new Map<MeteredModel, number>()
+  private synthesized: number[] = []
   private now: () => number
   private monotonic: () => number
   private monotonicEnd: number
@@ -88,8 +89,7 @@ export class VoiceBudget {
     this.onLimit?.()
   }
   remaining() { return this.blocked ? 0 : Math.max(0, Math.floor(Math.min(this.deadline - this.now(), this.monotonicEnd - this.monotonic()))) }
-  pause(model: MeteredModel, ms: number) { this.paused.set(model, Math.max(this.paused.get(model) ?? 0, this.now() + ms)) }
-  available(model: MeteredModel) { return (this.paused.get(model) ?? 0) <= this.now() }
+  spareSyntheses() { return ttsPerMinute - this.synthesized.filter(at => at > this.now() - 60_000).length }
   totals() {
     const row = this.db.prepare(`SELECT coalesce(sum(micros) FILTER (WHERE month=?),0) AS monthly,
       coalesce(sum(micros) FILTER (WHERE experiment=1),0) AS experiments FROM voice_usage`).get(this.month)!
@@ -121,6 +121,7 @@ export class VoiceBudget {
       if (!row.changes || !validMicros(maximum)) throw new Error()
       id = row.lastInsertRowid
     } catch { this.block(); throw new Error('voice budget unavailable or exhausted') }
+    if (ttsModels.some(tts => tts === model)) this.synthesized = [...this.synthesized.slice(1 - ttsPerMinute), now]
     return (usage?: Usage, status?: number, rejected = false) => {
       try {
         if (status === 429) this.db.prepare('UPDATE voice_usage SET limited=1,micros=CASE WHEN ? THEN 0 ELSE micros END WHERE rowid=? AND input IS NULL AND limited=0').run(Number(rejected && !usage), id)

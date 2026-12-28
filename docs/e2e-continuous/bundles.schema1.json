@@ -149,7 +149,7 @@
     },
     "E-11": {
       "path": "tests/e2e/tui_relay/scenarios/E-11-dual-channel-concurrency.yaml",
-      "sha256": "7f459eae234d519fa43d51fc5b6fbc88bc9a41caf8ced06bfecbd19dc828bc41",
+      "sha256": "8e5802541ec3a94a57f9ac52c89eb7693fcf1c46bd563af171e99befad85c873",
       "coverage_class": "live",
       "cells": []
     },
@@ -179,7 +179,7 @@
     },
     "E-19": {
       "path": "tests/e2e/tui_relay/scenarios/E-19-session-continuity-after-restart.yaml",
-      "sha256": "51fcaa5f1787d569bed9fef908421739ef10b681f24e341443ed87164998f59b",
+      "sha256": "530e7bd92b4761f698fe08632470c946cf046c4cbe3f71c7b9a4a9eb74cc0fde",
       "coverage_class": "live",
       "cells": [
         "claude-hc",
@@ -313,7 +313,7 @@
     },
     "E-54": {
       "path": "tests/e2e/tui_relay/scenarios/E-54-discord-stop-active-and-idle.yaml",
-      "sha256": "058f9b988c75e0c7e3abc29d4c397ded6bb7b7697ff512d0247696d74c45086e",
+      "sha256": "6fc31c4ec8b0fc1600c1f03d10ea10f504f9584d098bc5de78d4637d3eccb707",
       "coverage_class": "live",
       "cells": [
         "claude-hc"
@@ -345,7 +345,7 @@
     },
     "E-8": {
       "path": "tests/e2e/tui_relay/scenarios/E-8-restart-between-turns.yaml",
-      "sha256": "4b9f59de7d9135dc1d368109b8a45910868c9407c13aee4978c7132af4252a3e",
+      "sha256": "5d667625abe5b6d811752ca174147e50a9df718f0689c48f4e9220639be745ca",
       "coverage_class": "live",
       "cells": [
         "claude-hc",
