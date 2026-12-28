@@ -56,10 +56,8 @@ async fn a_borrowed_reminder_survives_six_requeues_and_a_disk_restart_pg() {
         )
         .await;
         assert_eq!(
-            prepared.context.selected,
-            Preludes {
-                wip: Some("local:dirty".into()),
-            },
+            prepared.rendered.as_deref(),
+            Some("[WIP 리마인더 — 이전 턴 종료 시 커밋되지 않은 변경사항 감지]\n\nlocal:dirty"),
             "use the existing PG connection (explicit={})",
             source.pg_pool.is_some()
         );
@@ -69,7 +67,7 @@ async fn a_borrowed_reminder_survives_six_requeues_and_a_disk_restart_pg() {
         let _expired =
             crate::utils::bridge_deadline::ScopedBridgeDeadline::install(std::time::Instant::now());
         let prepared = prepare(&shared, &provider, channel, RetryPromptContext::raw(None)).await;
-        assert_eq!(prepared.context.selected, Preludes::default());
+        assert_eq!(prepared.rendered, None);
     }
 
     let mut context = RetryPromptContext::raw(Some(raw.into()));

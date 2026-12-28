@@ -68,6 +68,7 @@ async fn last_session_path_uses_scoped_pool_without_bridge_pg() {
             current_working_dir(&shared, channel),
         )
     };
+    let unscoped = with_scoped_for_tests(0, None, current_working_dir(&shared, path)).await;
     let scoped = read(path).await;
     let absent = [read(missing).await, read(blank).await, read(stale).await];
     let explicit = with_scoped_for_tests(0, None, current_working_dir(&fallback, stale)).await;
@@ -90,6 +91,7 @@ async fn last_session_path_uses_scoped_pool_without_bridge_pg() {
     public.close().await;
     db.drop().await;
 
+    assert_eq!(unscoped.as_deref(), Some("/public"));
     assert_eq!(scoped.as_deref(), Some(" /local "));
     assert_eq!(absent, [None, None, None]);
     assert_eq!(explicit.as_deref(), Some("/stale"));
