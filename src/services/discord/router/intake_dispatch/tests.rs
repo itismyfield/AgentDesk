@@ -168,10 +168,10 @@ async fn direct_relay_restores_thread_mode_and_keeps_live_and_worker_inputs_pg()
     let broken = sqlx::postgres::PgPoolOptions::new().connect_lazy_with(Default::default());
     broken.close().await;
     assert!(restore_direct_mode(&broken, channel.get()).await.is_err());
-    let unavailable = mode(channel.get());
+    let unavailable = mode(&ProviderKind::Claude, channel.get());
     restore_direct_mode(&pool, channel.get()).await.unwrap();
     assert!(unavailable.is_err(), "{unavailable:?}");
-    assert_eq!(mode(channel.get()), Ok(Mode::Stream));
+    assert_eq!(mode(&ProviderKind::Claude, channel.get()), Ok(Mode::Stream));
     for provider in [
         ProviderKind::Antigravity,
         ProviderKind::Claude,

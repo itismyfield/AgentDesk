@@ -541,8 +541,19 @@ async fn resume_agy(
     request: &HostedResumeRequest,
     epoch: &Epoch,
 ) -> Result<HostedResumeResult, HostedResumeError> {
-    use crate::services::{agy_acp::session_files, discord::agy_delivery};
+    use crate::services::agy_acp::session_files;
+    use crate::services::discord::{agy_delivery, official_range::bound_conversation};
+    use crate::services::session_host::{surface_policy, terminal_choice::Mode};
     use adk_engine::services::session_selector_validity::agy_transcript;
+    let old = match bound_conversation(target, request.channel.get()).await {
+        Some(id) => agy_delivery::keeps_own_conversation(&target.pool, &id).await,
+        None => false,
+    };
+    let now = surface_policy::current_mode(&request.provider, request.channel.get(), old);
+    if now == Ok(Mode::Tui) {
+        let why = "화면 모드에서는 예전 대화를 열 수 없어요. `/tuimode off` 뒤에 다시 해 주세요";
+        return Err(HostedResumeError::HostUnsupported(why.into()));
+    }
     let database = |error: anyhow::Error| HostedResumeError::Database(error.to_string());
     let clear = resume_plan::operator_clear_pg(&target.pool, &target.record.owner, request.row_id)
         .await
@@ -636,7 +647,7 @@ fn past_agy_conversation(id: &str) -> Result<(String, String), HostedResumeError
     };
     let profile =
         adk_engine::services::session_selector_validity::agy_profile().ok_or_else(missing)?;
-    let found = session_files::conversations(&profile)
+    let found = session_files::conversations(&profile, session_files::Folder::Own)
         .map_err(|error| HostedResumeError::Filesystem(error.to_string()))?
         .into_iter()
         .find(|conversation| conversation.id == id)
@@ -1014,7 +1025,7 @@ fn subject(switch: &Option<Switch>) -> Option<&'static str> {
 
 async fn carried(target: &Target, operation: String) -> Result<Option<EffortResume>, String> {
     let record = target.record.clone();
-    if !record.is_recorded() {
+    if !record.is_recorded() && record.owner.provider != ProviderKind::Antigravity.as_str() {
         return tokio::task::spawn_blocking(move || moved_conversation(&record, operation))
             .await
             .unwrap_or_else(|error| Err(error.to_string()));

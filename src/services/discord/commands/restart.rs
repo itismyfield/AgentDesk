@@ -546,7 +546,7 @@ pub(in crate::services::discord) async fn switch_mode_for_tests(
     let shared = &data.shared;
     let conversation = known_conversation(data, channel).await;
     let at = (shared.pg_pool.as_ref(), &data.provider, channel.get());
-    let switch = Switch::admit_mode(at, Mode::Stream, conversation, open).await?;
+    let switch = Switch::admit_mode(at, (Mode::Stream, false), conversation, open).await?;
     let replies = std::sync::Mutex::new(Vec::new());
     let say = |text: String| {
         replies.lock().unwrap().push(text);

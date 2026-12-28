@@ -1,6 +1,6 @@
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
@@ -8,8 +8,9 @@ use sqlx::PgPool;
 use tokio::task::spawn_blocking;
 use tokio::time::{Instant, sleep, timeout};
 
+use super::model::is_agy_question;
 use super::registry::{CoreExecution, core_host, hosted_kinds};
-use super::surface_policy::mode;
+use super::surface_policy::{current_mode, mode};
 use super::terminal_choice::{Mode, Moving as Pending, Restored, choices, switch_mode};
 use super::thread_host::{
     PolicyHost, begin_move, install_choices, note_live, order, parent_policy, registration,
@@ -44,7 +45,7 @@ pub async fn restore_mode(pool: &PgPool, channel: u64) -> Result<(), String> {
         true => restore_choices(pool).await?,
         false => reread(pool, local_node().as_deref(), Some(channel)).await?,
     }
-    mode(channel).map(drop)
+    mode(&ProviderKind::Claude, channel).map(drop)
 }
 
 async fn reread(pool: &PgPool, node: Option<&str>, only: Option<u64>) -> Result<(), String> {
@@ -150,7 +151,7 @@ pub type Opener = Box<dyn FnOnce() -> Opening + Send>;
 
 enum Goal<'a> {
     Engine(&'a str, Option<ChannelEndpoint>),
-    Mode(Mode),
+    Mode(Mode, bool),
 }
 
 pub struct Switch {
@@ -162,12 +163,14 @@ pub struct Switch {
 }
 
 pub struct Outcome {
+    provider: ProviderKind,
     channel: u64,
     host: HostKind,
     pub mode: Option<Mode>,
     lost: AtomicBool,
     begun: AtomicBool,
     pub waiting: AtomicBool,
+    asked: OnceLock<String>,
 }
 
 pub struct Moving(Switch, Option<EffortResume>);
@@ -184,7 +187,13 @@ impl Moving {
             };
             match timeout(SETTLE_WAIT, tokio::spawn(open())).await {
                 Ok(Ok(Ok(lost))) => outcome.lost.store(lost, Ordering::Release),
-                Ok(failed) => tracing::warn!(channel, ?failed, "the new mode did not open"),
+                Ok(failed) => {
+                    tracing::warn!(channel, ?failed, "the new mode did not open");
+                    let asked = failed.ok().and_then(Result::err);
+                    if let Some(why) = asked.filter(|why| is_agy_question(why)) {
+                        let _ = outcome.asked.set(why);
+                    }
+                }
                 Err(_) => tracing::warn!(channel, "the new mode is still opening"),
             }
             return;
@@ -221,11 +230,11 @@ impl Switch {
 
     pub async fn admit_mode(
         at: At<'_>,
-        mode: Mode,
+        (mode, keeps_old): (Mode, bool),
         conversation: Option<String>,
         open: Opener,
     ) -> Result<Self, String> {
-        let mut switch = Self::admit_to(at, Goal::Mode(mode), conversation).await?;
+        let mut switch = Self::admit_to(at, Goal::Mode(mode, keeps_old), conversation).await?;
         switch.open = Some(open);
         Ok(switch)
     }
@@ -235,13 +244,14 @@ impl Switch {
         goal: Goal<'_>,
         conversation: Option<String>,
     ) -> Result<Self, String> {
-        if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
+        let agy = *provider == ProviderKind::Antigravity && matches!(goal, Goal::Mode(..));
+        if !agy && !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
             let provider = provider.as_str();
             return Err(format!("{provider} 채널은 터미널 엔진을 쓰지 않아요"));
         }
         let (engine, chosen, wanted) = match goal {
             Goal::Engine(engine, core) => (engine, core, None),
-            Goal::Mode(wanted) => ("", None, Some(wanted)),
+            Goal::Mode(wanted, keeps_old) => ("", None, Some((wanted, keeps_old))),
         };
         let _order = order(channel).await;
         let now = match parent_policy(channel) {
@@ -266,8 +276,8 @@ impl Switch {
             (Some(_), _) if switching(channel).is_some() => {
                 return Err("터미널 엔진 전환이 아직 끝나지 않았어요".into());
             }
-            (Some(wanted), _) if mode(channel)? == wanted => {
-                return Err(format!("이미 {}예요", wanted.label()));
+            (Some((wanted, old)), _) if current_mode(provider, channel, old)? == wanted => {
+                return Err("이미 그 모드예요".into());
             }
             _ => {}
         }
@@ -279,7 +289,7 @@ impl Switch {
             .filter(|(_, _, record)| !record.is_recorded())
             .and_then(|(_, _, record)| CoreExecution::of(&record));
         let (host, socket, engine) = (core.host, core.socket_path, core.host.label());
-        let provider = provider.clone();
+        let (provider, asked) = (provider.clone(), provider.clone());
         let looked = spawn_blocking(move || {
             let told = running.map_or(Ok(None), |running| told(&running, &provider))?;
             if told.is_some() && conversation.is_some() && told != conversation {
@@ -292,12 +302,14 @@ impl Switch {
         });
         Ok(Self {
             outcome: Arc::new(Outcome {
+                provider: asked,
                 channel,
                 host,
-                mode: wanted,
+                mode: wanted.map(|(wanted, _)| wanted),
                 lost: AtomicBool::default(),
                 begun: AtomicBool::default(),
                 waiting: AtomicBool::default(),
+                asked: OnceLock::new(),
             }),
             open: None,
             pool: pool.clone(),
@@ -330,18 +342,23 @@ impl Outcome {
     }
 
     fn mode_response(&self, wanted: Mode) -> String {
+        if let Some(asked) = self.asked.get() {
+            return asked.clone();
+        }
         if switching(self.channel).is_some() {
             return "아직 열리지 않았어요. 다음 입력이 전환을 이어 가요.".into();
         }
-        match mode(self.channel) {
-            Ok(now) if now == wanted && self.lost.load(Ordering::Acquire) => format!(
-                "{}(으)로 바꿨어요. 이전 대화를 이어 갈 수 없어 새 대화로 시작해요.",
-                wanted.label()
-            ),
-            Ok(now) if now == wanted => format!("{}(으)로 바꿨어요.", wanted.label()),
+        let (to, it) = match wanted {
+            Mode::Tui => ("화면 모드로", "화면 모드를"),
+            Mode::Stream => ("공식 통신 방식으로", "공식 통신 방식을"),
+        };
+        match mode(&self.provider, self.channel) {
+            Ok(now) if now == wanted && self.lost.load(Ordering::Acquire) => {
+                format!("{to} 바꿨어요. 이전 대화를 이어 갈 수 없어 새 대화로 시작해요.")
+            }
+            Ok(now) if now == wanted => format!("{to} 바꿨어요."),
             Ok(now) => format!(
-                "⚠ {}을(를) 열지 못했어요. 다음 입력은 {}에서 이어 가요.",
-                wanted.label(),
+                "⚠ {it} 열지 못했어요. 다음 입력은 {}에서 이어 가요.",
                 now.label()
             ),
             Err(_) => "⚠ 저장된 모드를 확인하지 못했어요.".into(),
@@ -392,7 +409,7 @@ fn told(running: &CoreExecution, provider: &ProviderKind) -> Result<Option<Strin
         ProviderKind::Codex => words.find(|word| *word == "resume").and(words.next()),
         _ => words
             .find_map(|word| match word {
-                "--resume" | "-r" => Some(None),
+                "--resume" | "-r" | "--conversation" => Some(None),
                 _ => word.strip_prefix("--resume=").map(Some),
             })
             .and_then(|joined| joined.or_else(|| words.next())),
