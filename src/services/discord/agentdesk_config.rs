@@ -440,6 +440,9 @@ pub fn agent_bot_names(config: &Config) -> HashSet<String> {
                 .as_deref()
                 .map(|value| value.trim().to_ascii_lowercase());
             let is_provider_named_bot = provider_keys.contains(&normalized_name);
+            let is_runner_provider_bot = !config.cluster.runtime_profile.is_full()
+                && normalized_provider.as_deref() == Some(normalized_name.as_str())
+                && ProviderKind::from_str(&normalized_name).is_some();
             let is_provider_alias =
                 matches!(
                     normalized_provider.as_deref(),
@@ -455,6 +458,7 @@ pub fn agent_bot_names(config: &Config) -> HashSet<String> {
                 .is_some_and(|ids| ids.iter().any(|id| concrete_channel_ids.contains(id)));
 
             (is_provider_named_bot
+                || is_runner_provider_bot
                 || is_provider_alias
                 || has_explicit_agent
                 || has_agent_channel_allowlist)
@@ -531,6 +535,18 @@ mod worktree_isolation_policy_tests {
         );
         config.agents.clear();
         assert!(agent_bot_names(&config).is_empty());
+        for name in ["codex", "codxe"] {
+            let bot = crate::config::BotConfig {
+                provider: Some(name.to_owned()),
+                ..Default::default()
+            };
+            config.discord.bots.insert(name.to_owned(), bot);
+        }
+        config.cluster.runtime_profile = crate::config::RuntimeProfile::Runner;
+        assert_eq!(
+            agent_bot_names(&config),
+            HashSet::from(["codex".to_owned()])
+        );
     }
 
     #[test]
