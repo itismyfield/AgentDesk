@@ -31,12 +31,10 @@ struct Fixture {
     app: Router,
     channel: u64,
     calls: Arc<AtomicUsize>,
-    _root: crate::config::TestRuntimeRootGuard,
 }
 
 impl Fixture {
     async fn create(channel: u64) -> Self {
-        let root = crate::config::TestRuntimeRootGuard::new();
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         crate::db::agents::insert_agent_channels_for_tests(
@@ -58,7 +56,6 @@ impl Fixture {
             app,
             channel,
             calls: Arc::new(AtomicUsize::new(0)),
-            _root: root,
         }
     }
 
@@ -233,7 +230,6 @@ async fn legacy_http_unconfirmed_delivery_stays_200_and_never_retries_pg() {
 }
 
 async fn restart_child() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let url = std::env::var("ADK_LEGACY_CHILD_DB").unwrap();
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(4)
