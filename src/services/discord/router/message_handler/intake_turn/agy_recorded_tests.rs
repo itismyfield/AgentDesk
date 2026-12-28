@@ -375,7 +375,7 @@ fn acp_launch(
         std::mem::forget(super::super::install_root_recovery_launch(channel, next));
         let turn = TurnKey {
             destination: channel.into(),
-            id: NonZeroU64::new(owner.front().1.message_id).unwrap(),
+            id: NonZeroU64::new(owner.claim().front().1.message_id).unwrap(),
             nonce: uuid::Uuid::new_v4(),
         };
         let text = text.to_owned();
@@ -556,7 +556,7 @@ async fn resume_join_inputs(shared: &Arc<SharedData>, channel: ChannelId, root: 
     crate::db::global_stop::resume(pool).await.unwrap();
     for _ in 0..2 {
         assert!(global_stop::apply(shared, pool, &mut None).await.unwrap());
-        super::super::owner_wake(shared, channel);
+        super::super::test_support::owner_input::wake(shared, channel);
         poll_within(
             async || {
                 let waiting = owned_inputs(shared, channel).await;
@@ -1670,7 +1670,7 @@ async fn previous_turn_handback_does_not_restart_resend_dedup_window() {
     );
     for message in [first, second] {
         let (owner, result) = super::super::OwnerTurn::claimed_for_test(&shared, channel).await;
-        assert_eq!(owner.front().1.message_id, message.get());
+        assert_eq!(owner.claim().front().1.message_id, message.get());
         owner.settle(OwnedEnd::HandOff).await;
         assert!(result.await.unwrap().is_ok());
     }
@@ -1700,10 +1700,10 @@ async fn attempt_setup(
         increment_global_active, queue_io::mailbox_try_start_turn_behind_queue as start_front,
     };
     let (owner, _result) = OwnerTurn::claimed_for_test(shared, channel).await;
-    assert_eq!(owner.front().1.message_id, expected.get());
+    assert_eq!(owner.claim().front().1.message_id, expected.get());
     let cancel = Arc::new(CancelToken::new());
     let user = UserId::new(7);
-    let front = Some(owner.front().clone());
+    let front = Some(owner.claim().front().clone());
     assert!(start_front(shared, channel, cancel.clone(), user, expected, front).await);
     increment_global_active(shared, "agy owned input");
     let mut state = ExecutionContext::new(
@@ -2006,7 +2006,7 @@ async fn check_owned_waiting_inputs() {
         }
     }
     let (next, _result) = OwnerTurn::claimed_for_test(&shared, channel).await;
-    assert_eq!(next.front().1.message_id, waiting[1].get());
+    assert_eq!(next.claim().front().1.message_id, waiting[1].get());
     next.settle(OwnedEnd::HandOff).await;
     let kept = mailbox
         .v2_request(|slot| {
@@ -2065,7 +2065,7 @@ async fn check_owned_waiting_inputs() {
             token.clone(),
             UserId::new(7),
             message,
-            Some(claimed.front().clone()),
+            Some(claimed.claim().front().clone()),
         )
         .await
     );
@@ -2156,8 +2156,8 @@ async fn text_left_in_v2_across_a_restart_runs_before_the_new_message_once_each(
     );
     for message in &messages[..2] {
         let (owner, result) = OwnerTurn::claimed_for_test(&shared, channel).await;
-        assert_eq!(owner.front().1.message_id, message.get());
-        assert_eq!(owner.front().1.text, format!("input {message}"));
+        assert_eq!(owner.claim().front().1.message_id, message.get());
+        assert_eq!(owner.claim().front().1.text, format!("input {message}"));
         owner.settle(OwnedEnd::HandOff).await;
         assert!(result.await.unwrap().is_ok());
     }
@@ -2260,7 +2260,7 @@ async fn input_behind_a_capped_agy_setup_runs_next() {
         .await
         .expect("the runnable input behind a capped one wakes");
     let (next, result) = super::super::OwnerTurn::claimed_for_test(&shared, channel).await;
-    assert_eq!(next.front().1.message_id, waiting.get());
+    assert_eq!(next.claim().front().1.message_id, waiting.get());
     next.settle(OwnedEnd::HandOff).await;
     assert!(result.await.unwrap().is_ok());
 }
@@ -2489,7 +2489,7 @@ async fn claimed_queued(
         admit_fixture(shared, channel, *message, &format!("input {message}")).await;
     }
     let (owner, _result) = super::super::OwnerTurn::claimed_for_test(shared, channel).await;
-    assert_eq!(owner.front().1.message_id, messages[0].get());
+    assert_eq!(owner.claim().front().1.message_id, messages[0].get());
     let cancel = Arc::new(CancelToken::new());
     assert!(
         start_front(
@@ -2498,7 +2498,7 @@ async fn claimed_queued(
             cancel.clone(),
             UserId::new(7),
             messages[0],
-            Some(owner.front().clone())
+            Some(owner.claim().front().clone())
         )
         .await
     );
@@ -2507,8 +2507,8 @@ async fn claimed_queued(
         ProviderKind::Antigravity,
         channel.get(),
         7,
-        owner.front().1.message_id,
-        owner.front().1.text.clone(),
+        owner.claim().front().1.message_id,
+        owner.claim().front().1.text.clone(),
     );
     state.turn_nonce = cancel.turn_nonce().map(str::to_owned);
     (state, cancel, owner)
@@ -3734,7 +3734,7 @@ async fn unsent_silent_discord_turn_releases_the_next_queued_input() {
         .unwrap();
     assert_eq!(owned_inputs(&shared, channel).await, [inputs[1].get()]);
     let (next, result) = super::super::OwnerTurn::claimed_for_test(&shared, channel).await;
-    assert_eq!(next.front().1.message_id, inputs[1].get());
+    assert_eq!(next.claim().front().1.message_id, inputs[1].get());
     next.settle(OwnedEnd::HandOff).await;
     assert!(result.await.unwrap().is_ok());
 }
@@ -3781,7 +3781,7 @@ async fn failed_start(
     let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(storage);
     let runtime = Arc::get_mut(&mut shared).unwrap();
     runtime.provider = ProviderKind::Antigravity;
-    runtime.router_ports.owner_wake = |_, _| {};
+    runtime.owner_wake = |_, _| {};
     let http = offline_http();
     shared
         .turn_view_reconciler
@@ -3928,7 +3928,11 @@ async fn failed_start(
         .unwrap();
     for expected in waiting {
         let (owner, result) = super::super::OwnerTurn::claimed_for_test(&shared, channel).await;
-        assert_eq!(owner.front().1.message_id, expected.get(), "{stage:?}");
+        assert_eq!(
+            owner.claim().front().1.message_id,
+            expected.get(),
+            "{stage:?}"
+        );
         owner.settle(OwnedEnd::HandOff).await;
         assert!(result.await.unwrap().is_ok(), "{stage:?}");
     }

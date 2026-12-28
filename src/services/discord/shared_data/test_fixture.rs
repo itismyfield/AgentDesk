@@ -1,32 +1,13 @@
 use std::sync::{Arc, atomic::AtomicUsize};
 
 use super::super::outbound::ports;
-use super::super::shared_state::{RouterPorts, RuntimePorts};
+use super::super::shared_state::RuntimePorts;
 use super::super::turn_presence::typing_indicator::start_launched_turn;
 use super::{SharedData, make_shared_data_for_tests_with_ports};
 
 fn unexpected_port(port: &str) -> ! {
     panic!("unexpected DL fixture port {port}");
 }
-
-pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
-    #[cfg(unix)]
-    agy_compact: |_, _, _, _, _| unexpected_port("agy_compact"),
-    #[cfg(unix)]
-    open_conversation: |_, _, _, _, _| unexpected_port("open_conversation"),
-    owner_wake: super::super::router::message_handler::owner_wake,
-    promote_readiness_blocked: |_, _, _| Box::pin(async { false }),
-    owned_original: super::super::router::message_handler::input_payload::owned_original,
-    #[cfg(unix)]
-    attach_restarted_hosted_source: |_, _, _, _| unexpected_port("attach_restarted_hosted_source"),
-    reset_pending: |_, _, _, _, _, _| unexpected_port("reset_pending"),
-    #[cfg(unix)]
-    resume_owed: |_, _| unexpected_port("resume_owed"),
-    #[cfg(unix)]
-    hosted_seed_permit: |_, _, _| unexpected_port("hosted_seed_permit"),
-    #[cfg(unix)]
-    owner_start_session_key: |_, _, _| unexpected_port("owner_start_session_key"),
-};
 
 pub(in crate::services::discord) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
     outbound: ports::outbound,
@@ -42,8 +23,6 @@ pub(in crate::services::discord) const RUNTIME_PORTS: RuntimePorts = RuntimePort
     turn_typing: start_launched_turn,
     open_thread: ports::open_thread,
     close_thread: ports::close_thread,
-    #[cfg(unix)]
-    consent_endpoint: super::super::recovery_engine::consent_endpoint::endpoint,
 };
 
 pub fn make_shared_data_for_tests() -> Arc<SharedData> {
@@ -58,7 +37,7 @@ pub(in crate::services) fn make_shared_data_for_tests_with_barrier(
     pg_pool: Option<sqlx::PgPool>,
     shutdown_remaining: Arc<AtomicUsize>,
 ) -> Arc<SharedData> {
-    make_shared_data_for_tests_with_ports(pg_pool, shutdown_remaining, ROUTER_PORTS, RUNTIME_PORTS)
+    make_shared_data_for_tests_with_ports(pg_pool, shutdown_remaining, RUNTIME_PORTS)
 }
 
 const _: fn() -> Arc<SharedData> = make_shared_data_for_tests;

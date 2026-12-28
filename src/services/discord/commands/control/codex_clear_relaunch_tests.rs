@@ -419,7 +419,7 @@ async fn native_codex_clear_commits_the_exact_old_source_end_once_pg() {
         .execute(pool)
         .await
         .unwrap();
-    let ports = super::native::clear_ports();
+    use super::native::settlement::commit_verified_clear_host;
     let _transition = shared
         .session_transition_locks
         .acquire(channel)
@@ -429,7 +429,7 @@ async fn native_codex_clear_commits_the_exact_old_source_end_once_pg() {
     let mut wrong = target.clone();
     wrong.execution.execution_nonce = "another-execution".into();
     assert!(
-        (ports.commit_host)(
+        commit_verified_clear_host(
             shared,
             channel,
             &owner,
@@ -441,7 +441,7 @@ async fn native_codex_clear_commits_the_exact_old_source_end_once_pg() {
     );
     assert!(codex_end::read(&runtime, channel.get()).unwrap().is_empty());
     let exact = ClearHostResult::ExactEnd(Box::new(target));
-    (ports.commit_host)(shared, channel, &owner, request, exact.clone())
+    commit_verified_clear_host(shared, channel, &owner, request, exact.clone())
         .await
         .unwrap();
     let records = codex_end::read(&runtime, channel.get()).unwrap();
@@ -450,7 +450,7 @@ async fn native_codex_clear_commits_the_exact_old_source_end_once_pg() {
     assert_eq!(records[0].execution_nonce, nonce);
     assert_eq!(records[0].binding_seq, last.seq);
     assert!(records[0].successor.is_none());
-    (ports.commit_host)(shared, channel, &owner, request, exact)
+    commit_verified_clear_host(shared, channel, &owner, request, exact)
         .await
         .unwrap();
     assert_eq!(codex_end::read(&runtime, channel.get()).unwrap(), records);

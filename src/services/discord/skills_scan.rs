@@ -4,11 +4,7 @@ use crate::domain::provider::ProviderKind;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub fn scan_skills(provider: &ProviderKind, project_path: Option<&str>) -> Vec<(String, String)> {
-    scan_project_skills(provider, project_path)
-}
-
-fn scan_project_skills<'a>(
+pub(super) fn scan_project_skills<'a>(
     provider: &ProviderKind,
     paths: impl IntoIterator<Item = &'a str>,
 ) -> Vec<(String, String)> {
@@ -88,7 +84,7 @@ pub(super) async fn merge_restored_project_skills(
     provider: &ProviderKind,
     path: &str,
 ) {
-    let restored = scan_skills(provider, Some(path));
+    let restored = scan_project_skills(provider, Some(path));
     let mut cache = shared.skills_cache.write().await;
     let core = shared.core.lock().await;
     if core
@@ -275,7 +271,7 @@ mod active_skill_cache_tests {
         add_skill(&b, "project-shared", "b");
 
         assert_eq!(
-            scan_skills(&provider, a.to_str()),
+            scan_project_skills(&provider, a.to_str()),
             [
                 ("a-only".to_owned(), "a".to_owned()),
                 ("project-shared".to_owned(), "a".to_owned()),

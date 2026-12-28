@@ -8,7 +8,9 @@ use super::{IntakeAdmission, IntakeOrigin, IntakeSubmission};
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::router::TurnKind;
-use crate::services::discord::router::message_handler::{IntakeDeps, IntakeRequest};
+use crate::services::discord::{
+    queue_io::transport::IntakeDeps, router::message_handler::IntakeRequest,
+};
 
 #[cfg(unix)]
 mod admission_policy_reentry_tests;
@@ -210,7 +212,7 @@ async fn direct_relay_restores_thread_mode_and_keeps_live_and_worker_inputs_pg()
         #[cfg(windows)]
         {
             use crate::services::discord::queue_io::waiting_inputs::list_waiting_inputs;
-            use crate::services::discord::router::message_handler::owner_recover;
+            use crate::services::discord::router::message_handler::provider_dispatch::owner_recover;
             drop(shared);
             let mut restarted = crate::services::discord::make_shared_data_for_tests();
             Arc::get_mut(&mut restarted).unwrap().provider = provider;
@@ -284,10 +286,12 @@ async fn raw_attachment_foreign_owner_blocks_before_outbox_or_local_state_pg() {
         request: request(channel_id, 4_350_161, "inspect the attachment"),
         origin: IntakeOrigin::LiveMessage,
         has_nonportable_uploads: false,
-        attachments: vec![super::super::message_handler::AttachmentDescriptor {
-            filename: "report.txt".to_string(),
-            url: "https://example.invalid/report.txt".to_string(),
-        }],
+        attachments: vec![
+            super::super::message_handler::attachments::AttachmentDescriptor {
+                filename: "report.txt".to_string(),
+                url: "https://example.invalid/report.txt".to_string(),
+            },
+        ],
         preloaded_uploads: Vec::new(),
         owner: None,
     };

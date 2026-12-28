@@ -54,7 +54,7 @@ pub(in crate::services::discord) async fn cmd_resume(
         text_reply::say(ctx, "Error: postgres pool unavailable.").await?;
         return Ok(());
     };
-    let registry = crate::services::discord::health::registry_for(shared);
+    let registry = shared.health_registry();
 
     let trimmed = |value: String| {
         let value = value.trim();

@@ -82,7 +82,7 @@ fn a_restart_kicks_the_persisted_input_and_a_refused_host_keeps_it() {
         assert_eq!(persisted[0].message_id.get(), queued);
         let mut shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         let registry = Arc::new(discord::health::HealthRegistry::new());
-        Arc::get_mut(&mut shared).unwrap().health_registry = (&registry).into();
+        Arc::get_mut(&mut shared).unwrap().health_registry = std::sync::Arc::downgrade(&registry);
         {
             let mut settings = shared.settings.write().await;
             settings.owner_user_id = Some(USER_ID);

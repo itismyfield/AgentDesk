@@ -958,7 +958,10 @@ impl Effects for LiveEffects {
     fn wake_owner(&self, channel: u64) {
         tracing::info!(channel, "[turn_presence] owner wake channel={channel}");
         #[cfg(unix)]
-        (self.shared.router_ports.owner_wake)(&self.shared, ChannelId::new(channel));
+        crate::services::discord::router::message_handler::provider_dispatch::owner_wake(
+            &self.shared,
+            ChannelId::new(channel),
+        );
         #[cfg(not(unix))]
         self.kickoff(channel);
     }
@@ -972,7 +975,7 @@ impl Effects for LiveEffects {
     }
 
     async fn legacy_gate_blocked(&self, channel: u64) -> bool {
-        let blocked = self.shared.router_ports.promote_readiness_blocked;
+        use crate::services::discord::router::message_handler::tui_followup::hosted_tui_promote_readiness_blocked as blocked;
         blocked(&self.shared, &self.provider, ChannelId::new(channel)).await
     }
 

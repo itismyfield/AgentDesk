@@ -2161,7 +2161,7 @@ async fn assert_join_not_replayed(
 
 #[test]
 fn codex_clear_finishes_when_the_second_input_joins_during_capture_pg() {
-    use crate::services::discord::commands::control::native::{AFTER_CLEAR_CAPTURE, clear_ports};
+    use crate::services::discord::commands::control::native::AFTER_CLEAR_CAPTURE;
     use crate::services::discord::dl_turn_finalizer_unix_test_host::native_root_tests::prepare_steered_group;
     use crate::services::discord::shared_state::ChannelOwners;
     use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
@@ -2189,9 +2189,7 @@ fn codex_clear_finishes_when_the_second_input_joins_during_capture_pg() {
             adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
         let namespace = format!("codex/{}", shared.token_hash);
         let active = ActivationRoot::activate(&authority, &root, &namespace).unwrap();
-        let owners = ChannelOwners::new(active)
-            .unwrap()
-            .with_clear_ports(clear_ports());
+        let owners = ChannelOwners::new(active).unwrap().enable_clear();
         assert!(shared.restart.native_channel_owners.set(owners).is_ok());
         let record = rig.record_as((&shared.token_hash, &node.key), state, "codex");
         let at = record.location.unwrap();
@@ -2474,7 +2472,7 @@ fn complete_marked_launches(
     let guard = install_root_recovery_launch(
         channel(),
         Box::new(move |owner, text| {
-            let message = MessageId::new(owner.front().1.message_id);
+            let message = MessageId::new(owner.claim().front().1.message_id);
             let shared = runtime.lock().unwrap().upgrade().unwrap();
             complete_marked_launches(launched.clone(), runtime);
             let text = text.to_owned();
@@ -2695,7 +2693,7 @@ fn recover_terminal(test: &str, recovery: Recovery) {
             allow_disconnect(&node).await;
         }
         if recovery == Recovery::Boot {
-            use crate::services::discord::router::message_handler::owner_recover;
+            use crate::services::discord::router::message_handler::test_support::owner_input::recover as owner_recover;
             use crate::services::session_host::terminal_switch::restore_choices;
             end_switch(CHANNEL, false);
             node.registry = Arc::new(HealthRegistry::new());
@@ -2720,7 +2718,7 @@ fn recover_terminal(test: &str, recovery: Recovery) {
             Recovery::Arrival => {
                 discord.allow_channel(CHANNEL);
                 waiting(&node).await;
-                (node.shared.router_ports.owner_wake)(&node.shared, channel());
+                (node.shared.owner_wake)(&node.shared, channel());
                 vec!["later", WAITING]
             }
             Recovery::Boot | Recovery::Disconnect => {
@@ -2861,7 +2859,9 @@ fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
         RunningTurn, steered_group,
     };
     use crate::services::discord::internal_api;
-    use crate::services::discord::router::message_handler::{OwnerTurn, owner_recover};
+    use crate::services::discord::router::message_handler::test_support::owner_input::{
+        OwnerTurn, recover as owner_recover,
+    };
     use adk_discord::services::discord::global_stop;
 
     async fn reconcile(node: &Node, port: u16) -> bool {

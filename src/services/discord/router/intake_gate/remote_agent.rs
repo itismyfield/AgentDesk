@@ -48,8 +48,10 @@ pub async fn consumes(
         return Ok(true);
     }
     let result: Result<bool, Error> = async {
-        let registry =
-            health::registry_for(&data.shared).ok_or("remote mailbox bot registry unavailable")?;
+        let registry = data
+            .shared
+            .health_registry()
+            .ok_or("remote mailbox bot registry unavailable")?;
         let Some(reply_bot_identity) = registry
             .bots
             .reply_bot_identity(binding.reply_bot.as_deref())

@@ -19,7 +19,9 @@ pub async fn wake_waiting_owner(shared: &Arc<SharedData>, channel: ChannelId) {
             .is_some_and(|owner| !owner.snapshot.items.is_empty()))
     });
     if waiting.await == Ok(true) {
-        (shared.router_ports.owner_wake)(shared, channel);
+        crate::services::discord::router::message_handler::provider_dispatch::owner_wake(
+            shared, channel,
+        );
     }
 }
 

@@ -11,13 +11,21 @@ use crate::{domain::provider::ProviderKind, services::provider::CancelToken};
 pub mod owner_input;
 #[cfg(unix)]
 pub mod start_failure;
-pub use owner_input::{
-    OwnerTurn, admit_start as owner_admit_start, recover as owner_recover, wake as owner_wake,
-};
+#[cfg(not(any(test, feature = "test-support")))]
+pub use owner_input::wake as owner_wake;
+pub use owner_input::{OwnerTurn, admit_start as owner_admit_start, recover as owner_recover};
+#[cfg(any(test, feature = "test-support"))]
+pub(in crate::services::discord) fn owner_wake(
+    shared: &std::sync::Arc<crate::services::discord::SharedData>,
+    channel: crate::domain::ids::ChannelId,
+) {
+    (shared.owner_wake)(shared, channel);
+}
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use owner_input::{
     RootRecoveryDriveEvent, install_root_recovery_drive_probe, install_root_recovery_launch,
-    owner_drive as owner_drive_for_test, start_idle as start_idle_for_test, wake_drive_for_test,
+    owner_drive as owner_drive_for_test, start_granted_front as start_idle_for_test,
+    wake_drive_for_test,
 };
 
 pub(super) use stream::StreamingTurn;
@@ -141,7 +149,7 @@ fn execute_inner(
             let channel = turn.channel_id;
             let claim = (
                 owner.mailbox().clone(),
-                owner.front().clone(),
+                owner.claim().front().clone(),
                 owner.claim().number(),
             );
             return herdr::with_claimed_original(channel, claim, || {

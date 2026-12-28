@@ -357,7 +357,9 @@ pub async fn settle_restart<R: Future<Output = Result<(), String>>>(
     }
     .await;
     if !futures::future::join_all(markers).await.is_empty() {
-        (shared.router_ports.owner_wake)(shared, channel);
+        crate::services::discord::router::message_handler::provider_dispatch::owner_wake(
+            shared, channel,
+        );
     }
     result
 }
@@ -1112,15 +1114,11 @@ impl Port {
             Ok(Some(deferred)) => deferred,
             Ok(None) => {
                 self.bind_clearing_turn(&owner).await;
-                if let Some(ports) = self
-                    .shared
-                    .restart
-                    .native_channel_owners
-                    .get()
-                    .and_then(|owners| owners.clear_ports())
-                {
-                    (ports.resume)(&self.shared, ChannelId::new(self.channel)).await;
-                }
+                crate::services::discord::commands::control::native::settlement::resume(
+                    &self.shared,
+                    ChannelId::new(self.channel),
+                )
+                .await;
                 return;
             }
             Err(detail) => {

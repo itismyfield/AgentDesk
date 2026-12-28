@@ -22,11 +22,9 @@ pub use adk_engine::services::discord::health::state;
 
 pub mod boot_hold;
 mod channel_clear;
-mod consumer_ports;
+pub(super) mod consumer_ports;
 pub mod e2e_cells;
 pub use consumer_ports::resume_ports;
-#[cfg(unix)]
-pub(in crate::services::discord) use e2e_cells::is_e2e_cell;
 mod headless_turn;
 pub(in crate::services::discord) mod mailbox;
 mod provider_probe;
@@ -83,8 +81,6 @@ pub use recovery::{
     stop_providerless_runtime_turn_preserving_watcher_strict_ownership,
     stop_runtime_turn_preserving_watcher,
 };
-pub use recovery::{channel_has_active_turn, resume_runtime_for_channel, stop_channel_runtime};
-pub use recovery::{judge_provider_channel_stop, stop_judged_provider_channel};
 #[cfg(any(test, feature = "test-support"))]
 pub use runtime_resolve::owner_runtime_for_tests;
 #[cfg(all(any(test, feature = "test-support"), unix))]
@@ -139,14 +135,11 @@ mod registry {
         pub(super) registrations: AtomicU64,
         pub(super) started_at: Instant,
         pub bots: Arc<BotHandles>,
-    }
-
-    pub fn registry_for(shared: &SharedData) -> Option<Arc<HealthRegistry>> {
-        let registry: Arc<dyn std::any::Any + Send + Sync> = shared.health_registry()?;
-        Arc::downcast(registry).ok()
+        #[cfg(any(test, feature = "test-support"))]
+        pub decision_deliveries: std::sync::OnceLock<std::sync::Mutex<Vec<String>>>,
     }
 }
-pub use registry::{HealthRegistry, registry_for};
+pub use registry::HealthRegistry;
 pub(super) use registry::{ProviderEntry, ProviderRuntimeRole};
 
 pub(in crate::services::discord) use startup::{
@@ -183,6 +176,8 @@ impl HealthRegistry {
             registrations: AtomicU64::new(0),
             started_at: Instant::now(),
             bots: Arc::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            decision_deliveries: Default::default(),
         }
     }
 
@@ -325,7 +320,7 @@ impl HealthRegistry {
                 if agy_gateway_restarting(&shared) {
                     return Err("ACP gateway is restarting");
                 }
-                super::router::agy_recorded_input_readiness(&shared, channel)
+                super::router::message_handler::agy_recorded_input_readiness(&shared, channel)
             };
             (id, timeout_at(deadline, check).await.unwrap_or(expired))
         });
@@ -389,14 +384,10 @@ impl HealthRegistry {
     }
 
     pub async fn utility_bot_user_id(&self, role: UtilityBotRole) -> Option<u64> {
-        self.utility_bot_user_id_resolution(role).await.user_id()
-    }
-
-    pub async fn utility_bot_user_id_resolution(
-        &self,
-        role: UtilityBotRole,
-    ) -> UtilityBotUserIdResolution {
-        self.bots.utility_bot_user_id_resolution(role).await
+        self.bots
+            .utility_bot_user_id_resolution(role)
+            .await
+            .user_id()
     }
 }
 

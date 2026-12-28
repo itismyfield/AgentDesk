@@ -1,9 +1,7 @@
 use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
-#[cfg(unix)]
-use crate::services::discord::queue_io::input_owner::drive::FrontClaim;
 use crate::services::discord::queue_io::input_owner::drive::{
-    Drive, Front, Handoff, Settled as Owed, claim_turn,
+    Drive, Front, FrontClaim, Handoff, Settled as Owed, claim_turn,
 };
 use crate::services::discord::queue_io::input_owner::refusal::{Attempt, Cause, Failure, NoKey};
 use crate::services::discord::queue_io::input_owner::{
@@ -136,7 +134,7 @@ pub fn owner_drive(
         (mailbox.clone(), provider.as_str().to_string()),
     );
     let drains = pool.clone();
-    let notice = runtime.clone().map(delay_notice::DelayNotice::discord);
+    let notice = runtime.clone().map(delay_notice::DelayNotice::Discord);
     let notice_runtime = runtime.clone();
     let shutdown = runtime.as_ref().map(|shared| shared.restart.grant_fence());
     #[cfg(windows)]
@@ -355,7 +353,7 @@ pub fn owner_drive(
             let (pool, (mailbox, provider)) = (pool.clone(), owed.clone());
             #[cfg(unix)]
             if let Some(shared) = &notice_runtime {
-                let resume = shared.router_ports.resume_owed;
+                use crate::services::discord::commands::effort_restart::resume_owed as resume;
                 tokio::spawn(resume(shared.clone(), ChannelId::new(channel)));
             }
             let runtime = notice_runtime.clone();
@@ -656,12 +654,6 @@ use claim::Shared;
 #[cfg(unix)]
 use claim::StartRefusal;
 pub(super) use claim::hold_start;
-#[cfg(unix)]
-impl super::start_failure::Failure {
-    pub fn claimed(mailbox: &ChannelMailboxHandle, claim: &FrontClaim) -> Self {
-        Self::with_wake(mailbox, claim, wake)
-    }
-}
 mod claim {
     use crate::domain::ids::ChannelId;
     use crate::services::discord::queue_io::input_owner::{
@@ -744,7 +736,8 @@ impl OwnerTurn {
     }
 
     pub(in crate::services::discord) fn restart_operation(&self) -> Option<&str> {
-        self.front()
+        self.claim
+            .front()
             .0
             .as_deref()
             .filter(|_| self.origin == InputOrigin::RestartSeed)
@@ -754,8 +747,7 @@ impl OwnerTurn {
     pub(super) fn mailbox(&self) -> &ChannelMailboxHandle {
         &self.mailbox
     }
-    #[cfg(unix)]
-    pub(super) fn claim(&self) -> &FrontClaim {
+    pub fn claim(&self) -> &FrontClaim {
         &self.claim
     }
     #[cfg(unix)]
@@ -777,16 +769,12 @@ impl OwnerTurn {
         self.late.expired_start = true;
     }
 
-    pub fn front(&self) -> &Front {
-        self.claim.front()
-    }
-
     pub fn defer_before_submit(self, reason: &str) {
         self.defer(Failure::before_key(reason));
     }
 
     pub async fn hold_before_submit(self, reason: &str) {
-        let (front, number) = (self.front().clone(), self.claim.number());
+        let (front, number) = (self.claim.front().clone(), self.claim.number());
         let hold = self.mailbox.v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("V2 not adopted")?;
             if owner.owns_claim(&front, number) {
@@ -796,7 +784,7 @@ impl OwnerTurn {
             Ok(())
         });
         if let Err(error) = hold.await {
-            tracing::warn!(message_id = self.front().1.message_id, %error, "intake claim hold failed");
+            tracing::warn!(message_id = self.claim.front().1.message_id, %error, "intake claim hold failed");
         }
         self.defer_before_submit(reason);
     }
@@ -851,8 +839,9 @@ impl OwnerTurn {
 
 pub fn drive(shared: &Shared, channel: ChannelId) -> std::sync::Arc<Drive> {
     let starts = std::sync::Arc::clone(shared);
-    let idle: Handoff =
-        std::sync::Arc::new(move |front| start_idle(starts.clone(), channel, front));
+    let idle: Handoff = std::sync::Arc::new(move |front| {
+        Box::pin(start_granted_front(starts.clone(), channel, front))
+    });
     let at = (shared.mailbox(channel), shared.pg_pool.clone());
     owner_drive(
         at,
@@ -936,15 +925,7 @@ pub mod pending_attached;
 #[path = "owner_input_start_wait.rs"]
 mod start_wait;
 
-pub fn start_idle(
-    shared: Shared,
-    channel: ChannelId,
-    front: Front,
-) -> futures::future::BoxFuture<'static, Attempt> {
-    Box::pin(start_granted_front(shared, channel, front))
-}
-
-async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -> Attempt {
+pub async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -> Attempt {
     use crate::services::discord::queue_io::transport::QueueTransport;
     #[cfg(unix)]
     use crate::services::discord::recovery_engine::session_reader::first_input_hold;
@@ -1091,7 +1072,6 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
     };
     #[cfg(windows)]
     if let Some(end) = settled_input {
-        use super::super::intake_turn::replay_start::OwnedInput;
         owner.settle(end).await;
         return answer
             .await
@@ -1133,7 +1113,7 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
             )))
         }
         (None, _) => {
-            let start = crate::services::discord::router::start_owner_front;
+            let start = crate::services::discord::router::intake_dispatch::start_owner_front;
             let deadline = shared
                 .dispatch
                 .intake_dedup

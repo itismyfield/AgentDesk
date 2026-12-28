@@ -15,11 +15,7 @@ pub enum NativeBoot {
     Refused(String),
 }
 
-pub async fn prepare_native_boot(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    #[cfg(unix)] clear_ports: fn() -> crate::services::discord::shared_state::NativeClearPorts,
-) -> bool {
+pub async fn prepare_native_boot(shared: &Arc<SharedData>, provider: &ProviderKind) -> bool {
     #[cfg(windows)]
     if crate::services::agy_acp::dialect::Dialect::named(provider.as_str()).is_some() {
         use crate::services::discord::agy_delivery::scan_recorded_custody;
@@ -59,7 +55,7 @@ pub async fn prepare_native_boot(
             let activated = tokio::task::spawn_blocking(move || {
                 use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
                 let root = ActivationRoot::activate(&owned, &base, &namespace)?;
-                let active = ChannelOwners::new(root)?.with_clear_ports(clear_ports());
+                let active = ChannelOwners::new(root)?.enable_clear();
                 let custody =
                     crate::services::discord::agy_delivery::boot_recovery::scan_journal_custody(
                         &provider,

@@ -3,9 +3,7 @@ use std::time::Duration;
 
 use crate::domain::ids::ChannelId;
 
-use super::super::config::provider_settings::{
-    ProviderSettingsExt, inherited_launch_role, resume_channel_labels,
-};
+use super::super::config::provider_settings::{inherited_launch_role, resume_channel_labels};
 use super::SharedData;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLookup, HostedRecord, HostedState,
@@ -200,7 +198,10 @@ impl Drop for Command {
     fn drop(&mut self) {
         drop(self.order.take());
         #[cfg(unix)]
-        (self.shared.router_ports.owner_wake)(&self.shared, self.channel);
+        crate::services::discord::router::message_handler::provider_dispatch::owner_wake(
+            &self.shared,
+            self.channel,
+        );
     }
 }
 

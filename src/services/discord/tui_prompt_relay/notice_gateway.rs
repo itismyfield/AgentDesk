@@ -34,7 +34,7 @@ pub(super) async fn deliver_card(
     let registry = shared.health_registry();
     let notify_role = crate::domain::bot_role::UtilityBotRole::Notify;
     let notify_http = if let Some(registry) = registry.as_ref() {
-        match registry.bots().resolve_utility_bot_http(notify_role) {
+        match registry.bots.resolve_utility_bot_http(notify_role) {
             Ok(post) => Some(post),
             Err((status, body)) => {
                 tracing::warn!(
@@ -50,7 +50,7 @@ pub(super) async fn deliver_card(
     } else {
         None
     };
-    let provider_http = shared.serenity_http_or_token_fallback();
+    let provider_http = shared.http.bot();
     let (clients, transport) =
         super::super::task_notification_delivery::DiscordTaskCardTransport::new(
             shared.clone(),

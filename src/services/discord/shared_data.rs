@@ -2,9 +2,9 @@ use crate::services::discord::outbound::bot_http::RuntimeHttpCache;
 #[cfg(any(test, feature = "test-support"))]
 pub(super) mod test_fixture;
 
+use super::health::HealthRegistry;
 use super::health::relay_state::{coord::RelayState, lease::DeliveryLeaseCell};
 use super::shared_state::catch_up_retry::CatchUpRetryState;
-use super::shared_state::health_ports::{RuntimeHealth, WeakRuntimeHealth};
 use super::{
     Arc, CHANNEL_ROSTER_MAX_USERS, ChannelId, ChannelMailboxHandle, DiscordBotSettings,
     DispatchRoutingState, EngineRuntime, RestartLifecycle, SessionOverrideState, UserId,
@@ -35,14 +35,27 @@ pub struct SharedData {
     pub channel_rosters: dashmap::DashMap<ChannelId, Vec<UserRecord>>,
     pub http: RuntimeHttpCache,
     pub token_hash: String,
-    pub health_registry: WeakRuntimeHealth,
+    pub health_registry: std::sync::Weak<HealthRegistry>,
     pub known_slash_commands: tokio::sync::OnceCell<std::collections::HashSet<String>>,
     pub recorded_prompt_ends:
         tokio::sync::broadcast::Sender<crate::services::tui_o::store::agy_delivery::TurnKey>,
     pub turn_completion_events:
         tokio::sync::broadcast::Sender<turn_completion_events::TurnCompletionEvent>,
     pub turn_view_reconciler: turn_view_reconciler::TurnViewReconciler,
-    pub router_ports: shared_state::RouterPorts,
+    #[cfg(any(test, feature = "test-support"))]
+    pub owner_wake: fn(&Arc<SharedData>, ChannelId),
+    #[cfg(all(unix, any(test, feature = "test-support")))]
+    pub attach_restarted_hosted_source: Option<
+        for<'a> fn(
+            &'a sqlx::PgPool,
+            &'a crate::db::dispatched_sessions::hosted_execution::HostedObservation,
+            u64,
+            &'a (dyn crate::services::session_host::HostedExecutionReader + Sync),
+        ) -> shared_state::PortFuture<
+            'a,
+            super::recovery_engine::hosted_attach::HostedSourceAttach,
+        >,
+    >,
     pub runtime_ports: shared_state::RuntimePorts,
 }
 
@@ -210,7 +223,7 @@ impl SharedData {
         Ok(self.active_recorded_mailbox(channel).await?.is_some())
     }
 
-    pub fn health_registry(&self) -> Option<Arc<dyn RuntimeHealth>> {
+    pub fn health_registry(&self) -> Option<Arc<HealthRegistry>> {
         self.health_registry.upgrade()
     }
 
@@ -261,7 +274,6 @@ impl SharedData {
 pub fn make_shared_data_for_tests_with_ports(
     pg_pool: Option<sqlx::PgPool>,
     shutdown_remaining: Arc<std::sync::atomic::AtomicUsize>,
-    router_ports: shared_state::RouterPorts,
     runtime_ports: shared_state::RuntimePorts,
 ) -> Arc<SharedData> {
     super::runtime_store::allocate_process_generation_if_unset_for_tests();
@@ -323,12 +335,14 @@ pub fn make_shared_data_for_tests_with_ports(
         channel_rosters: dashmap::DashMap::new(),
         http: RuntimeHttpCache::default(),
         token_hash: crate::utils::discord::discord_token_hash("test-token"),
-        health_registry: WeakRuntimeHealth::default(),
+        health_registry: std::sync::Weak::new(),
         known_slash_commands: tokio::sync::OnceCell::new(),
         recorded_prompt_ends: tokio::sync::broadcast::channel(256).0,
         turn_completion_events: turn_completion_events::turn_completion_event_bus(),
         turn_view_reconciler: turn_view_reconciler::TurnViewReconciler::default(),
-        router_ports,
+        owner_wake: super::router::message_handler::provider_dispatch::owner_input::wake,
+        #[cfg(unix)]
+        attach_restarted_hosted_source: None,
         runtime_ports,
     })
 }

@@ -1,13 +1,9 @@
-use std::sync::Arc;
-
-use futures::future::BoxFuture;
 use sqlx::PgPool;
 use tokio::sync::Notify;
-use uuid::Uuid;
 
 use crate::db::decisions::requests::RequestRow;
 use crate::domain::provider::ProviderKind;
-use crate::services::discord::{SharedData, bot_runtime::Error};
+use crate::services::discord::bot_runtime::Error;
 
 pub const LOCK: &str = "decision_publication";
 
@@ -29,27 +25,6 @@ impl<E: Into<Error>> From<E> for Post {
     fn from(error: E) -> Self {
         Self::NotSent(error.into())
     }
-}
-
-pub trait DecisionRuntime: Send + Sync {
-    fn bound<'a>(
-        &'a self,
-        logical: crate::domain::ids::ChannelId,
-        provider: &'a ProviderKind,
-    ) -> BoxFuture<'a, Result<Arc<SharedData>, Error>>;
-
-    fn remind(
-        &self,
-        request: crate::services::routines::discord_port::RoutineTurnStartRequest,
-    ) -> BoxFuture<'_, Result<String, Post>>;
-
-    fn deliver<'a>(
-        &'a self,
-        pool: &'a PgPool,
-        channels: (crate::domain::ids::ChannelId, crate::domain::ids::ChannelId),
-        provider: &'a ProviderKind,
-        pending: Vec<(Uuid, String)>,
-    ) -> BoxFuture<'a, Result<(), Error>>;
 }
 
 pub async fn binding(

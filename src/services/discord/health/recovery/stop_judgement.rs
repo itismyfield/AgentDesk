@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use crate::domain::ids::ChannelId;
 
-use super::{HardStopRuntimeResult, HealthRegistry, RuntimeTurnStopResult, shared_for_provider};
+use super::{HardStopRuntimeResult, HealthRegistry, RuntimeTurnStopResult};
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::MailboxLookup::{Create, Peek};
 use crate::services::discord::SharedData;
@@ -82,7 +82,9 @@ pub async fn judge_provider_channel_stop(
 ) -> ProviderChannelStop {
     let judged = async {
         let provider = ProviderKind::from_str(provider_name)?;
-        let shared = shared_for_provider(registry, &provider, channel).await?;
+        let shared = registry
+            .shared_for_provider_on_channel(&provider, channel)
+            .await?;
         let stop = ChannelStop::offline_if_closed(
             ChannelStop::judge(&shared, &provider, channel, None).await,
         );

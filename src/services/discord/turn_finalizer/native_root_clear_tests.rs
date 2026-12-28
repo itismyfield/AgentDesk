@@ -680,8 +680,11 @@ async fn restarted_unresolved_clear(
         let recovery = shared.clone();
         crate::services::discord::session_termination::probe_after_capture(Box::new(move || {
             Box::pin(async move {
-                let ports = crate::services::discord::commands::control::native::clear_ports();
-                (ports.resume)(&recovery, ChannelId::new(channel)).await;
+                crate::services::discord::commands::control::native::settlement::resume(
+                    &recovery,
+                    ChannelId::new(channel),
+                )
+                .await;
             })
         }));
     }

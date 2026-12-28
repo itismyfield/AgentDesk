@@ -58,7 +58,10 @@ async fn apply(
     retire.await;
     if !clear {
         #[cfg(unix)]
-        (data.shared.router_ports.owner_wake)(&data.shared, channel);
+        crate::services::discord::router::message_handler::provider_dispatch::owner_wake(
+            &data.shared,
+            channel,
+        );
         return "현재 세션을 유지했어요. 이어서 입력해 주세요.".to_owned();
     }
     clear_session().await

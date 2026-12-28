@@ -250,10 +250,7 @@ impl Rig {
         Self::with_live_guard_on(SHARED, id, hosted, retired, live).await
     }
     pub fn with_owner_wake_probe(mut self) -> Self {
-        Arc::get_mut(&mut self.shared)
-            .unwrap()
-            .router_ports
-            .owner_wake = |_, _| {};
+        Arc::get_mut(&mut self.shared).unwrap().owner_wake = |_, _| {};
         self
     }
     pub async fn new_on(make: MakeShared, id: u64, hosted: bool, retired: bool) -> Self {

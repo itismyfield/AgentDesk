@@ -126,7 +126,9 @@ pub(super) async fn restore_standby_queues(shared: &Arc<SharedData>, provider: &
             tracing::warn!(%channel, "standby queue recovery kept unproven execution held");
             continue;
         }
-        if super::super::router::message_handler::owner_recover(shared, channel).await {
+        if super::super::router::message_handler::provider_dispatch::owner_recover(shared, channel)
+            .await
+        {
             shared.finish_restart_work(channel, RestartWork::Owner);
             shared.finish_restart_work(channel, RestartWork::History);
         }
@@ -153,7 +155,10 @@ pub async fn restore_queued_work(shared: &Arc<SharedData>, provider: &ProviderKi
                     || owners.is_some_and(|owners| owners.knows(channel.get())))
         });
         let recover = |channel| async move {
-            super::super::router::message_handler::owner_recover(shared, channel).await;
+            super::super::router::message_handler::provider_dispatch::owner_recover(
+                shared, channel,
+            )
+            .await;
             shared.finish_restart_work(channel, RestartWork::Owner);
         };
         futures::future::join(

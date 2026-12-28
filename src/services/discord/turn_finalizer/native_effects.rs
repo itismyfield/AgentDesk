@@ -265,23 +265,6 @@ fn terminal_outcome(disposition: Disposition) -> TerminalOutcome {
     }
 }
 
-impl crate::services::discord::shared_state::ChannelOwners {
-    pub fn new(
-        root: crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot,
-    ) -> Result<Self, crate::services::turn_orchestrator::native_settlement::StoreError> {
-        use crate::services::discord::native_owners::Effects;
-        Self::with_effects(
-            root,
-            Effects {
-                drive: |shared, owner, id| {
-                    Box::pin(async move { NativeEffectPorts::new(shared).drive(owner, id).await })
-                },
-                cancel: |owner, id| Box::pin(super::native_control::cancel_owned(owner, id)),
-            },
-        )
-    }
-}
-
 pub struct NativeEffectPorts<'a> {
     pub(super) shared: &'a Arc<SharedData>,
 }
