@@ -14,6 +14,7 @@ pub(super) struct Frame {
 }
 
 type Latest = Result<Frame, HandoffError>;
+pub(super) type Inspection = Result<(), &'static str>;
 
 #[cfg(any(target_os = "macos", test))]
 pub(super) fn publish(sender: &watch::Sender<Latest>, next: Latest) {
@@ -53,16 +54,32 @@ impl Capture {
         window: u64,
         hide: bool,
     ) -> Result<(String, Option<Vec<u8>>), HandoffError> {
-        let frames = self.frames.subscribe();
-        let frame = frames.borrow().clone()?;
-        let (app, password) = backend.inspect(pid, window).await;
-        let preview =
-            if !hide && password == Some(false) && matches!(frames.has_changed(), Ok(false)) {
-                backend.thumbnail(frame)
+        let mut frames = self.frames.subscribe();
+        let mut frame = frames.borrow_and_update().clone()?;
+        let mut retries = 2;
+        loop {
+            let (app, inspection) = backend.inspect(pid, window).await;
+            let reason = if hide {
+                "no_thumbnail"
+            } else if let Err(reason) = inspection {
+                reason
+            } else if matches!(frames.has_changed(), Ok(false)) {
+                if let Some(bytes) = backend.thumbnail(frame) {
+                    return Ok((app, Some(bytes)));
+                }
+                "encoding_failed"
+            } else if retries == 0 {
+                "frame_changed"
+            } else if let Ok(next) = frames.borrow_and_update().clone() {
+                frame = next;
+                retries -= 1;
+                continue;
             } else {
-                None
+                "frame_unavailable"
             };
-        Ok((app, preview))
+            tracing::info!(reason, "handoff thumbnail omitted");
+            return Ok((app, None));
+        }
     }
 
     pub fn stop(&mut self, reason: HandoffError) {
@@ -81,8 +98,8 @@ impl Drop for Capture {
 #[async_trait::async_trait]
 pub(super) trait CaptureBackend: Send + Sync {
     async fn check_window(&self, pid: i32, window: u64) -> Result<Capture, HandoffError>;
-    async fn inspect(&self, _pid: i32, _window: u64) -> (String, Option<bool>) {
-        ("앱".into(), None)
+    async fn inspect(&self, _pid: i32, _window: u64) -> (String, Inspection) {
+        ("앱".into(), Err("inspection_unavailable"))
     }
     fn thumbnail(&self, frame: Frame) -> Option<Vec<u8>> {
         Some(frame.jpeg.to_vec())
@@ -234,7 +251,7 @@ mod mac {
 
     #[async_trait::async_trait]
     impl CaptureBackend for ScreenCaptureKit {
-        async fn inspect(&self, pid: i32, window: u64) -> (String, Option<bool>) {
+        async fn inspect(&self, pid: i32, window: u64) -> (String, Inspection) {
             tokio::task::spawn_blocking(move || {
                 let mut name = [0u8; 256];
                 let result =
@@ -244,17 +261,29 @@ mod mac {
                     .and_then(|n| n.to_str().ok())
                     .filter(|s| !s.is_empty())
                     .unwrap_or("앱");
-                (
-                    app.to_owned(),
-                    match result {
-                        0 => Some(false),
-                        1 => Some(true),
-                        _ => None,
-                    },
-                )
+                let inspection = match result {
+                    0 => Ok(()),
+                    1 => Err("password_field"),
+                    -1 => Err("accessibility_denied"),
+                    -2 => Err("window_api_unavailable"),
+                    -3 => Err("application_unavailable"),
+                    -4 => Err("window_list_failed"),
+                    -5 => Err("window_id_failed"),
+                    -6 => Err("window_not_found"),
+                    -7 => Err("deadline_exceeded"),
+                    -8 => Err("application_unresponsive"),
+                    -9 => Err("depth_limit"),
+                    -10 => Err("role_unreadable"),
+                    -11 => Err("subrole_unreadable"),
+                    -12 => Err("children_unreadable"),
+                    -13 => Err("empty_web_area"),
+                    -14 => Err("empty_window"),
+                    _ => Err("inspection_failed"),
+                };
+                (app.to_owned(), inspection)
             })
             .await
-            .unwrap_or_else(|_| ("앱".into(), None))
+            .unwrap_or_else(|_| ("앱".into(), Err("inspection_task_failed")))
         }
 
         fn thumbnail(&self, frame: Frame) -> Option<Vec<u8>> {
