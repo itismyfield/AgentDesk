@@ -8,7 +8,7 @@ use crate::domain::host_observation::HostKind;
 fn config(root: &std::path::Path, socket: &str) -> crate::config::Config {
     serde_json::from_value(serde_json::json!({
         "server": {}, "data": {"dir": root.join("data")},
-        "cluster": {"instance_id": "test-node"},
+        "cluster": {"enabled": true, "instance_id": "test-node"},
         "agents": [{"id": "fixture", "name": "fixture", "channels": {
             "claude": {"id": "41", "runtime": "tui"}, "codex": {"id": "42", "runtime": "tui"}
         }}], "session_hosts": {"herdr_core": {

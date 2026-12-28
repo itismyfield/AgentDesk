@@ -75,8 +75,8 @@ pub(super) async fn cluster_standby_without_gateway(
     {
         return false;
     }
-    let instance_id = cluster.instance_id.as_deref().unwrap_or_default();
-    health_diagnostics::is_recent_cluster_worker(pool, instance_id, cluster.lease_ttl_secs).await
+    let instance_id = cluster.node_name().unwrap_or_default();
+    health_diagnostics::is_recent_cluster_worker(pool, &instance_id, cluster.lease_ttl_secs).await
 }
 
 #[cfg(test)]
@@ -95,7 +95,7 @@ mod tests {
     #[test]
     fn health_publishes_resolved_default_and_explicit_channel_bindings() {
         let empty = crate::config::Config::default();
-        let _empty = force_for_test(None, &[]);
+        let _empty = force_for_test(Some(crate::config::STANDALONE_NODE), &[]);
         assert_eq!(
             hosts(&empty),
             json!({"configured_channels": [], "channel_endpoints": {},

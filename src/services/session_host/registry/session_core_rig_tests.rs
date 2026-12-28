@@ -553,7 +553,8 @@ pub fn boot_config(
     }
     let binding = json!({"id": channel, "runtime": "tui"});
     serde_json::from_value(json!({
-        "server": {}, "cluster": {"instance_id": node},
+        "server": {},
+        "cluster": {"enabled": true, "instance_id": node, "gateway_preferred_instance_id": node},
         "agents": [{"id": "hosts", "name": "Hosts", "channels": {provider.as_str(): binding}}],
         "session_hosts": hosts,
     }))
