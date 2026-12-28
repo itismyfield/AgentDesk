@@ -294,7 +294,7 @@ pub struct ResumePreparation {
 struct Open {
     launching: clear_epoch::Launching,
     endpoint: Option<HostedLaunchEndpoint>,
-    fence: crate::services::tmux_common::runtime_hint_fence::RuntimeHintFence,
+    fence: Option<crate::services::tmux_common::runtime_hint_fence::RuntimeHintFence>,
     observed: HostedObservation,
 }
 
@@ -317,11 +317,13 @@ async fn open(
     }) {
         return Err(HostedLaunchError::Unsupported(RELAY_PLAN_DIFFERS));
     }
-    let fence = crate::services::tmux_common::runtime_hint_fence::RuntimeHintFence::acquire_async(
-        &owner.logical_key,
-    )
-    .await
-    .map_err(HostedLaunchError::Prepare)?;
+    let fence = if cfg!(windows) && plan.is_some_and(|plan| plan.core.is_none()) {
+        None
+    } else {
+        use crate::services::tmux_common::runtime_hint_fence::RuntimeHintFence;
+        let fence = RuntimeHintFence::acquire_async(&owner.logical_key).await;
+        Some(fence.map_err(HostedLaunchError::Prepare)?)
+    };
     let observed = match preparation {
         Some(prep) => prep.observed.clone(),
         None => load_row(pool, owner, identity).await?,
@@ -529,11 +531,11 @@ async fn reserve(
         )
         .map_err(|error| HostedLaunchError::Marker(error.to_string()))
     });
-    let markers = match markers {
-        Ok(_) => {
-            runtime_marker::clear_fresh(&owner, &nonce, &fence).map_err(HostedLaunchError::Marker)
+    let markers = match (markers, &fence) {
+        (Ok(_), Some(fence)) => {
+            runtime_marker::clear_fresh(&owner, &nonce, fence).map_err(HostedLaunchError::Marker)
         }
-        Err(error) => Err(error),
+        (markers, _) => markers.map(|_| ()),
     };
     drop(fence);
     if let Err(error) = markers {

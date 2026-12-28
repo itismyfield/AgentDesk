@@ -5,7 +5,9 @@ use std::sync::Arc;
 use serde::Deserialize;
 
 use crate::services::agy_acp::session_files::log_path;
-use crate::services::session_host::model::{HostMutation, HostStatusObservation, Osc7501State};
+use crate::services::session_host::model::{
+    HostMutation, HostStatusObservation, InterruptOutcome, Osc7501State,
+};
 
 pub trait ScreenHost: Send + Sync {
     fn status(&self) -> HostStatusObservation;
@@ -14,7 +16,8 @@ pub trait ScreenHost: Send + Sync {
         !matches!(self.submit(text), HostMutation::Refused(_))
     }
     fn merge(&self);
-    fn stop(&self, end: bool) -> Result<(), String>;
+    fn interrupt(&self) -> InterruptOutcome;
+    fn close(&self) -> Result<(), String>;
 }
 
 #[derive(Clone)]
@@ -25,14 +28,14 @@ impl Screen {
         text == UNREAD || crate::services::session_host::model::is_agy_question(text)
     }
 
-    pub(crate) fn steer(&self, text: &str, tool: Option<&(PathBuf, u64)>) -> Option<bool> {
+    pub(crate) fn steer(&self, text: &str, tool: Option<&(PathBuf, u64)>) -> bool {
         let working = || matches!(self.0.status(), HostStatusObservation::Reported(now) if now.state == Osc7501State::Working);
-        if is_command(text) || squash(text).is_empty() || !working() {
-            return None;
+        if is_command(text) || text.trim().is_empty() || !working() {
+            return false;
         }
         match self.0.submit(text) {
-            HostMutation::Refused(_) => None,
-            HostMutation::Indeterminate(_) => Some(false),
+            HostMutation::Refused(_) => false,
+            HostMutation::Indeterminate(_) => true,
             HostMutation::Confirmed => {
                 if let Some((path, end)) = tool
                     && working()
@@ -40,7 +43,7 @@ impl Screen {
                 {
                     self.0.merge();
                 }
-                Some(true)
+                true
             }
         }
     }
@@ -67,12 +70,12 @@ impl Screen {
         }
     }
 
-    pub(super) async fn stop(&self, end: bool) -> Result<bool, String> {
-        let stopped = self.run(move |host| host.stop(end)).await?;
-        if let Err(why) = &stopped {
-            tracing::warn!(end, %why, "agy screen did not stop");
+    pub(super) async fn close(&self) -> Result<bool, String> {
+        let closed = self.run(|host| host.close()).await?;
+        if let Err(why) = &closed {
+            tracing::warn!(%why, "agy screen did not close");
         }
-        Ok(stopped.is_ok())
+        Ok(closed.is_ok())
     }
 }
 

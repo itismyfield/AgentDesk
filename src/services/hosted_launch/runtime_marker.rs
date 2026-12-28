@@ -57,6 +57,9 @@ async fn clean(
         "claude" => "claude_tui",
         _ => return Ok(false),
     };
+    if cfg!(windows) {
+        return Ok(false);
+    }
     let (logical, nonce) = (owner.logical_key.clone(), nonce.to_owned());
     tokio::task::spawn_blocking(move || {
         let fence = RuntimeHintFence::acquire(&logical)?;

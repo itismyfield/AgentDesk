@@ -26,12 +26,13 @@ pub(in crate::services::discord::runtime_bootstrap) async fn prepare_native_boot
             return false;
         }
         let scan = tokio::task::spawn_blocking(|| {
-            let root = crate::config::runtime_root()?;
-            scan_recorded_custody(&root).ok()
+            let root = crate::config::runtime_root().ok_or("runtime root unavailable")?;
+            scan_recorded_custody(&root).map_err(|error| format!("{}: {error:?}", root.display()))
         });
-        if !matches!(scan.await, Ok(Some(()))) {
-            tracing::error!("recorded input custody scan unavailable");
-            return false;
+        if let Err(error) = scan.await.unwrap_or_else(|error| Err(error.to_string())) {
+            tracing::error!(%error, "recorded input custody scan unavailable");
+            eprintln!("  ✖ 런타임 폴더를 확인하지 못해 서버를 끝냅니다: {error}");
+            std::process::exit(1);
         }
     }
     #[cfg(unix)]
@@ -211,3 +212,39 @@ where
 #[cfg(all(test, unix))]
 #[path = "native_input_tests.rs"]
 mod tests;
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    #[tokio::test]
+    async fn refused_runtime_root_names_the_reason_and_exits_nonzero() {
+        const ROLE: &str = "ADK_TEST_REFUSED_ROOT";
+        if std::env::var_os(ROLE).is_some() {
+            let shared = crate::services::discord::make_shared_data_for_tests();
+            let booted = &shared.restart.reconcile_done;
+            booted.store(false, super::Ordering::Release);
+            let provider = crate::services::provider::ProviderKind::Claude;
+            super::prepare_native_boot(&shared, &provider).await;
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let blocked = root.path().join("not-a-directory");
+        std::fs::write(&blocked, "").unwrap();
+        let name = format!(
+            "{}::refused_runtime_root_names_the_reason_and_exits_nonzero",
+            module_path!().split_once("::").unwrap().1
+        );
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &name, "--nocapture"])
+            .env(ROLE, "1")
+            .env("AGENTDESK_ROOT_DIR", &blocked)
+            .output()
+            .unwrap();
+        let printed = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{printed}");
+        assert!(
+            printed.contains(&blocked.display().to_string())
+                && printed.contains("invalid agy delivery directory"),
+            "{printed}"
+        );
+    }
+}
