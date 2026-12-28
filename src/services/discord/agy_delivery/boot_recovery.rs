@@ -226,7 +226,7 @@ where
         return settled;
     };
     let streams = *provider != ProviderKind::Antigravity;
-    if !streams && !snapshot.agy_acp_enabled() {
+    if !streams && snapshot.agy_channels().is_empty() {
         return settled;
     }
     let node = crate::config::session_hosts::local_node();
