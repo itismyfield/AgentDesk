@@ -158,6 +158,7 @@ struct Choice {
     selector: Option<String>,
     folder: Folder,
     screen: bool,
+    settings: Settings,
 }
 
 impl Choice {
@@ -169,14 +170,14 @@ impl Choice {
         self.screen && !self.numbers()
     }
 
-    fn fits(&self, record: &HostedExecution, settings: &Settings) -> bool {
+    fn fits(&self, record: &HostedExecution) -> bool {
         if record.is_recorded() {
             let folder = relay_spec(record).and_then(|spec| spec.folder());
             return !self.screen && folder.is_none_or(|folder| folder == self.folder);
         }
         let kept = record.launch.as_ref();
-        let same = kept.is_some_and(|at| (&at.model, &at.effort) == (&settings.0, &settings.1));
-        self.opens() && same
+        let (model, effort) = &self.settings;
+        self.opens() && kept.is_some_and(|at| (&at.model, &at.effort) == (model, effort))
     }
 
     async fn settings(&self, at: (PathBuf, u64), asked: Settings) -> Result<Settings, String> {
@@ -214,6 +215,7 @@ async fn chosen(
             false => Folder::Own,
         },
         screen,
+        settings: Settings::default(),
     })
 }
 
@@ -612,13 +614,13 @@ pub async fn prepare_recorded(
     let mut execution_nonce = Uuid::new_v4();
     let mut source = None;
     let mut selector = None;
-    let mut choice = match dialect.streams() {
-        true => None,
-        false => Some(chosen(pool, channel, None, None).await?),
+    let mut running = false;
+    let known = match &current.record {
+        HostedRecord::Known(record) => Some(record.clone()),
+        HostedRecord::Legacy => None,
+        _ => return Err("agy recorded session is unreadable".into()),
     };
-    let mut settings = Settings::default();
-    let mut resident_screen = false;
-    if let HostedRecord::Known(record) = &current.record {
+    if let Some(record) = &known {
         let initial = &record.source_ref.initial_source;
         if !dialect.streams() || resume.is_some() {
             selector = current
@@ -626,14 +628,6 @@ pub async fn prepare_recorded(
                 .await?
                 .and_then(|row| row.raw_provider_session_id);
             selector = moved_selector(dialect, channel).or(selector);
-        }
-        let known = selector.is_some();
-        if !dialect.streams() {
-            let found = chosen(pool, channel, Some(record), selector).await?;
-            selector = found.selector.clone();
-            let asked = (request.model.clone(), request.effort.clone());
-            settings = found.settings((root.into(), channel), asked).await?;
-            choice = Some(found);
         }
         if record.state == HostedState::Bound {
             let nonce = Uuid::parse_str(&record.execution_nonce).map_err(problem)?;
@@ -660,21 +654,13 @@ pub async fn prepare_recorded(
                         return Err("agy recorded server or process is unverified".into());
                     }
                 };
-            if !can_reattach(root, channel, nonce, live && !known, record) {
+            if !can_reattach(root, channel, nonce, live && selector.is_none(), record) {
                 return Err(unsettled.into());
             }
-            let stays = choice
-                .as_ref()
-                .is_none_or(|choice| choice.fits(record, &settings));
-            if live && !stays {
-                current = match record.is_recorded() {
-                    true => replace_quiet(pool, &current).await?,
-                    false => leave_screen(pool, &current, record).await?,
-                };
-            } else if live {
+            running = live;
+            if live {
                 execution_nonce = nonce;
-                resident_screen = choice.as_ref().is_some_and(|choice| choice.screen);
-                if !resident_screen {
+                if dialect.streams() || record.is_recorded() {
                     source = Some(initial.clone().ok_or("agy relay source is missing")?);
                 }
             } else {
@@ -684,8 +670,26 @@ pub async fn prepare_recorded(
                 current = retire(pool, &current, record, Scope::Ended).await?;
             }
         }
-    } else if !matches!(current.record, HostedRecord::Legacy) {
-        return Err("agy recorded session is unreadable".into());
+    }
+    let mut choice = None;
+    while !dialect.streams() && choice.is_none() {
+        let mut found = chosen(pool, channel, known.as_deref(), selector.clone()).await?;
+        let asked = (request.model.clone(), request.effort.clone());
+        found.settings = found.settings((root.into(), channel), asked).await?;
+        match known.as_deref().filter(|_| running) {
+            Some(record) if !found.fits(record) => {
+                current = match record.is_recorded() {
+                    true => replace_quiet(pool, &current).await?,
+                    false => leave_screen(pool, &current, record).await?,
+                };
+                (execution_nonce, source, running) = (Uuid::new_v4(), None, false);
+            }
+            _ => choice = Some(found),
+        }
+    }
+    let mut settings = Settings::default();
+    if let Some(choice) = &choice {
+        (selector, settings) = (choice.selector.clone(), choice.settings.clone());
     }
     if selector
         .as_deref()
@@ -734,7 +738,7 @@ pub async fn prepare_recorded(
         execution_nonce,
     };
     let mut resident_launch = None;
-    if resident_screen {
+    if running && screen {
         let resident =
             RelayLaunch::on_screen(place.clone(), &provider_launch, settings.clone(), true);
         resident_launch = Some(resident.map_err(problem)?);
