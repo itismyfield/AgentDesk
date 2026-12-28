@@ -9,7 +9,7 @@ use crate::domain::provider::ProviderKind;
 use super::drive::{Drive, arm_deadline};
 use crate::services::discord::SharedData;
 #[cfg(unix)]
-use crate::services::discord::external_adopt::binding::window_wait;
+use crate::services::discord::external_adopt::wait::window_wait;
 use crate::services::turn_orchestrator::queued_head::v2::hold_notice::{
     HoldNoticeAnswer, HoldNoticeRequest,
 };

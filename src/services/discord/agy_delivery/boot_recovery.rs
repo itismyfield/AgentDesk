@@ -133,7 +133,7 @@ fn moved(snapshot: &BootChannels, channel: u64, record: &HostedExecution) -> boo
     })
 }
 
-fn fence(
+pub(super) fn fence(
     snapshot: &BootChannels,
     provider: &ProviderKind,
     channel: u64,
@@ -742,31 +742,6 @@ where
         turn,
         !explicit_clear,
     )))
-}
-
-#[cfg(unix)]
-pub(crate) async fn settle_deleted_thread(
-    root: &Path,
-    channel: u64,
-    projection: &impl super::Projection,
-) -> Result<(), String> {
-    use super::Effect::{ReleaseLease, SettleSession};
-    let (gate, epoch) =
-        cutover::with_boot_channels(|boot| fence(boot?, &ProviderKind::Antigravity, channel))
-            .ok_or("agy release authority unavailable")?;
-    let problem = |error| format!("{error:?}");
-    for turn in super::unfinished_all(root, channel).map_err(problem)? {
-        super::recovery::close_turn(root, &gate, epoch, turn, false).map_err(problem)?;
-    }
-    for (lease, execution) in super::recovery::cleared_turns(root, channel).map_err(problem)? {
-        for effect in [SettleSession(Some(execution), None), ReleaseLease] {
-            let apply = projection.apply(lease, effect);
-            super::replay::guarded(&gate, epoch, apply, || Ok(()))
-                .await
-                .map_err(|e| format!("{e:?}"))??;
-        }
-    }
-    Ok(())
 }
 
 pub async fn reconcile_cleared<O>(

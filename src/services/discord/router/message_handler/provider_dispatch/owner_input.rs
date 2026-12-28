@@ -178,11 +178,9 @@ pub fn owner_drive(
         let handoff = async move {
             let original = front.clone();
             if let Some(pool) = pool.as_ref()
-                && crate::services::discord::external_adopt::binding::waiting(
-                    pool, channel, &provider,
-                )
-                .await
-                .is_some()
+                && crate::services::discord::external_adopt::wait::waiting(pool, channel, &provider)
+                    .await
+                    .is_some()
             {
                 hold_start(&mailbox, ChannelId::new(channel), &front).await;
                 return Err(Failure::veto(NoKey::new(Cause::WriterBoot, "binding_wait")));

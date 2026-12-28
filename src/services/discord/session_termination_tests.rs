@@ -910,7 +910,11 @@ mod external_adoption {
                 .iter()
                 .all(|(id, _)| *id != THREAD)
         );
-        assert!(binding::waiting(&f.pool, THREAD, &provider).await.is_none());
+        assert!(
+            external_adopt::wait::waiting(&f.pool, THREAD, &provider)
+                .await
+                .is_none()
+        );
         let mut tx = f.pool.begin().await.unwrap();
         let thread = OwnerIdentity::new(provider.as_str(), &id);
         assert!(matches!(
