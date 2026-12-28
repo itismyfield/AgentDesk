@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { DONE_TURN_S, type AvatarState } from "open-bot-avatar";
 import type { Agent } from "../types";
 import { localeName, useI18n, type UiLanguage } from "../i18n";
 import AnimatedBotAvatar from "./agent-avatar/AnimatedBotAvatar";
 import { avatarRoster, botAvatarBlinking, botAvatarFor, botAvatarStill } from "./agent-avatar/botAvatar";
 import { useWorkspaceAgents } from "../contexts/WorkspaceContext";
 
-export type PersonaState = "idle" | "working" | "waiting" | "error" | "offline";
+export type PersonaState = "idle" | "working" | "waiting" | "stuck" | "offline";
 
 type PersonaAgent = Pick<Agent, "id" | "name"> &
   Partial<Pick<Agent, "name_ko" | "name_ja" | "name_zh" | "status">>;
@@ -31,19 +32,27 @@ function getReducedMotionSnapshot(): boolean {
   return typeof window !== "undefined" && Boolean(window.matchMedia?.(REDUCED_MOTION_QUERY).matches);
 }
 
+const AVATAR_STATE: Record<PersonaState, AvatarState> = {
+  idle: "idle",
+  working: "working",
+  waiting: "waiting",
+  stuck: "blocked",
+  offline: "idle",
+};
+
 const STATE_DOT: Record<PersonaState, string> = {
   idle: "bg-[var(--th-text-muted)]",
   working: "bg-[var(--info)]",
   waiting: "bg-[var(--th-accent-warn)] animate-persona-breathe motion-reduce:animate-none",
-  error: "bg-[var(--th-accent-danger)]",
+  stuck: "bg-[var(--th-accent-danger)]",
   offline: "border border-[var(--th-text-muted)] bg-[var(--th-bg-surface)]",
 };
 
 const STATE_LABELS: Record<UiLanguage, Record<PersonaState, string>> = {
-  ko: { idle: "쉬는 중", working: "작업 중", waiting: "확인 필요", error: "오류", offline: "오프라인" },
-  en: { idle: "Idle", working: "Working", waiting: "Needs attention", error: "Error", offline: "Offline" },
-  ja: { idle: "待機中", working: "作業中", waiting: "要確認", error: "エラー", offline: "オフライン" },
-  zh: { idle: "空闲", working: "工作中", waiting: "待确认", error: "错误", offline: "离线" },
+  ko: { idle: "쉬는 중", working: "작업 중", waiting: "기다림", stuck: "멈춤 의심", offline: "오프라인" },
+  en: { idle: "Idle", working: "Working", waiting: "Waiting", stuck: "Suspected stall", offline: "Offline" },
+  ja: { idle: "待機中", working: "作業中", waiting: "応答待ち", stuck: "停止の疑い", offline: "オフライン" },
+  zh: { idle: "空闲", working: "工作中", waiting: "等待中", stuck: "疑似卡住", offline: "离线" },
 };
 
 export function personaStateFromAgent(status: Agent["status"] | undefined): PersonaState {
@@ -60,6 +69,13 @@ export default function AgentPersona({ agent, state, size = 32, animated, classN
   const i18n = useI18n();
   const lang: UiLanguage = i18n.__fromProvider ? i18n.language : "ko";
   const resolvedState = state ?? personaStateFromAgent(agent?.status);
+  const moving = resolvedState !== "idle" && resolvedState !== "offline";
+  const [shownState, setShownState] = useState(resolvedState);
+  const [celebrating, setCelebrating] = useState(false);
+  if (shownState !== resolvedState) {
+    setShownState(resolvedState);
+    setCelebrating(shownState === "working" && resolvedState === "idle");
+  }
   const agentKey = agent?.id ?? "agent";
   const displayName = (agent ? localeName(lang, agent) : "") || "Agent";
   const roster = useWorkspaceAgents();
@@ -118,7 +134,13 @@ export default function AgentPersona({ agent, state, size = 32, animated, classN
   }, [hovered]);
 
   useEffect(() => {
-    if (animated !== undefined || resolvedState !== "working" || reducedMotion) {
+    if (!celebrating) return;
+    const timer = setTimeout(() => setCelebrating(false), DONE_TURN_S * 1000);
+    return () => clearTimeout(timer);
+  }, [celebrating]);
+
+  useEffect(() => {
+    if (animated !== undefined || !moving || reducedMotion) {
       setInView(true);
       return;
     }
@@ -132,9 +154,10 @@ export default function AgentPersona({ agent, state, size = 32, animated, classN
       setInView(true);
       observer.disconnect();
     };
-  }, [animated, resolvedState, reducedMotion]);
+  }, [animated, moving, reducedMotion]);
 
-  const isLive = animated ?? (!reducedMotion && resolvedState !== "offline" && ((resolvedState === "working" && inView) || hovered));
+  const avatarState = celebrating ? "done" : AVATAR_STATE[resolvedState];
+  const isLive = animated ?? (!reducedMotion && resolvedState !== "offline" && ((moving && inView) || celebrating || hovered));
   const isStill = !isLive && (resolvedState === "offline" || animated === false || reducedMotion);
   const motionMode = isLive ? "live" : isStill ? "still" : "blink";
 
@@ -159,13 +182,13 @@ export default function AgentPersona({ agent, state, size = 32, animated, classN
         {isLive ? (
           <AnimatedBotAvatar
             avatar={avatar}
-            mood={resolvedState === "working" ? "thinking" : "idle"}
+            state={avatarState}
             size={face}
             followPointer={hovered && !reducedMotion}
           />
         ) : (
           <img
-            src={isStill ? botAvatarStill(avatar) : botAvatarBlinking(avatar, agentKey)}
+            src={isStill ? botAvatarStill(avatar, avatarState) : botAvatarBlinking(avatar, agentKey)}
             alt=""
             width={face}
             height={face}

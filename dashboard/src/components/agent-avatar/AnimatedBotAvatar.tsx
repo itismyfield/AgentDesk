@@ -1,16 +1,16 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef } from "react";
-import type { AvatarMotion } from "open-bot-avatar";
+import type { AvatarState } from "open-bot-avatar";
 import { mountAvatar, type MountedAvatar } from "open-bot-avatar/dom";
 import type { BotAvatar } from "./botAvatar";
 
 export default function AnimatedBotAvatar({
   avatar: { definition, color, eyeColor },
-  mood,
+  state,
   size,
   followPointer,
 }: {
   avatar: BotAvatar;
-  mood: AvatarMotion;
+  state: AvatarState;
   size: number;
   followPointer: boolean;
 }) {
@@ -18,7 +18,7 @@ export default function AnimatedBotAvatar({
   const avatar = useRef<MountedAvatar | null>(null);
 
   const mount = useEffectEvent((element: HTMLSpanElement) =>
-    mountAvatar(element, { definition, color, eyeColor, mood, followPointer, label: "" }),
+    mountAvatar(element, { definition, color, eyeColor, state, followPointer, label: "" }),
   );
 
   useLayoutEffect(() => {
@@ -32,8 +32,8 @@ export default function AnimatedBotAvatar({
   }, []);
 
   useEffect(() => {
-    avatar.current?.update({ definition, color, eyeColor, mood, followPointer });
-  }, [definition, color, eyeColor, mood, followPointer]);
+    avatar.current?.update({ definition, color, eyeColor, state, followPointer });
+  }, [definition, color, eyeColor, state, followPointer]);
 
   return <span ref={host} aria-hidden className="block" style={{ width: size, height: size }} />;
 }

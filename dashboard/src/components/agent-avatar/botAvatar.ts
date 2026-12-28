@@ -1,4 +1,4 @@
-import { avatarFrame, examples, renderAvatarSvg, type AvatarDefinition, type EyeMark, type Matrix } from "open-bot-avatar";
+import { avatarFrame, examples, renderAvatarSvg, type AvatarDefinition, type AvatarState, type EyeMark, type Matrix } from "open-bot-avatar";
 import { GALLERY_AVATARS } from "./galleryAvatars";
 
 export interface BotAvatar {
@@ -101,11 +101,11 @@ export function botAvatarFor(agentId: string, roster?: Map<string, BotAvatar>): 
 const stills = new Map<string, string>();
 const blinkingStills = new Map<string, string>();
 
-export function botAvatarStill({ definition, color, eyeColor }: BotAvatar): string {
-  const key = `${definition.id}|${color}|${eyeColor ?? ""}`;
+export function botAvatarStill({ definition, color, eyeColor }: BotAvatar, state: AvatarState = "idle"): string {
+  const key = `${definition.id}|${color}|${eyeColor ?? ""}|${state}`;
   let url = stills.get(key);
   if (!url) {
-    url = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(renderAvatarSvg(definition, { color, eyeColor, reducedMotion: true }))}`;
+    url = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(renderAvatarSvg(definition, { color, eyeColor, state, reducedMotion: true }))}`;
     stills.set(key, url);
   }
   return url;
@@ -126,6 +126,7 @@ function blinkingEyeMarkup(mark: EyeMark, ink: string): { markup: string; closed
       closedScale: 1,
     };
   }
+  if (mark.shape === "path") return { markup: `<path d="${mark.d}" fill="${ink}"/>`, closedScale: 1 };
   const cx = mark.x + mark.width / 2;
   const yOrigin = mark.y + mark.height * 0.68;
   const closedScale = Math.min(1, Math.max(0.16, (mark.width * 0.55) / mark.height));
@@ -152,6 +153,7 @@ export function botAvatarBlinking({ definition, color, eyeColor }: BotAvatar, se
   const body = frame.shapes
     .map((s) => {
       if (s.kind === "slice") return `<use href="#${s.path}" transform="${matSvg(s.matrix)}"/>`;
+      if (s.kind === "ribbon") return "";
       const eye = blinkingEyeMarkup(s.mark, frame.ink);
       if (s.mark.shape === "pill") closedScale ??= eye.closedScale;
       return `<g transform="${matSvg(s.matrix)}">${eye.markup}</g>`;

@@ -22,7 +22,7 @@
     "@tanstack/react-virtual": "^3.13.24",
     "emoji-picker-react": "^4.19.1",
     "lucide-react": "^0.511.0",
-    "open-bot-avatar": "0.1.1",
+    "open-bot-avatar": "0.5.2",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
     "react-hook-form": "^7.76.0",
