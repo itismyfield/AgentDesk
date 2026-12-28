@@ -311,10 +311,7 @@ fn current_agentdesk_exe_for_hook_bundle() -> String {
 }
 
 #[cfg(unix)]
-fn prepare_codex_tui_hook_overrides(
-    tmux_session_name: &str,
-    session_id: Option<&str>,
-) -> Vec<String> {
+fn prepare_codex_tui_hook_overrides(tmux_session_name: &str) -> Vec<String> {
     let Some(endpoint) = current_hook_endpoint() else {
         tracing::debug!(
             tmux_session_name,
@@ -323,21 +320,12 @@ fn prepare_codex_tui_hook_overrides(
         return Vec::new();
     };
 
-    let hook_session_id = session_id
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or(tmux_session_name);
     let config = HookBundleConfig {
         endpoint,
         provider: ProviderKind::Codex.as_str().to_string(),
-        session_id: hook_session_id.to_string(),
+        session_id: tmux_session_name.to_string(),
         agentdesk_exe: current_agentdesk_exe_for_hook_bundle(),
     };
-    crate::services::tui_prompt_dedupe::register_provider_session(
-        ProviderKind::Codex.as_str(),
-        hook_session_id,
-        tmux_session_name,
-    );
     codex_hook_config_overrides(&config)
 }
 
