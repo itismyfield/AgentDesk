@@ -53,23 +53,6 @@ where
     }
 }
 
-pub(super) async fn ops_recipient(
-    pool: &PgPool,
-) -> anyhow::Result<(Arc<crate::config::Config>, u64)> {
-    let config =
-        crate::config::snapshot().ok_or_else(|| anyhow::anyhow!("missing live settings"))?;
-    let workspace = config
-        .workspaces
-        .values()
-        .find(|space| space.ops_alerts)
-        .ok_or_else(|| anyhow::anyhow!("ops alerts disabled"))?;
-    let (_, id) =
-        crate::services::project_engine::agent::parent_of(pool, &workspace.decision_agent, None)
-            .await
-            .map_err(|_| anyhow::anyhow!("ops alert recipient unavailable"))?;
-    Ok((config, id))
-}
-
 pub(crate) async fn check_ops_alerts(
     pool: &PgPool,
     registry: Option<&HealthRegistry>,
@@ -81,7 +64,7 @@ pub(crate) async fn check_ops_alerts(
     };
     ops_alerts::untracked(async {
         let started = tokio::time::Instant::now();
-        let (config, recipient) = ops_recipient(pool).await?;
+        let (config, recipient) = super::outbox_actionable_delivery::ops_recipient(pool).await?;
         let sample = match registry {
             Some(registry) => Some(
                 health_api::ops_sample(pool, registry, &config, recipient, started.elapsed())
