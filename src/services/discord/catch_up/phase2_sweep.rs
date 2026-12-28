@@ -42,9 +42,7 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
     match resolve_scan_binding(context, channel_id, binding).await {
         RuntimeChannelBindingStatus::Owned => {}
         RuntimeChannelBindingStatus::Unowned => {
-            retire_unowned_candidate(shared, provider, candidate, channel_scan);
-            consumed_retry_states_this_cycle.remove(&channel_id);
-            open_barriers.remove(&channel_id);
+            state.retire(context, candidate, channel_scan);
             return 0;
         }
         RuntimeChannelBindingStatus::Unknown => return 0,
@@ -57,18 +55,16 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
             .await
         {
             Ok(msgs) => msgs,
+            Err(error) if error.deleted => {
+                state.retire(context, candidate, channel_scan);
+                return 0;
+            }
             Err(e) => {
                 fully_read_channels.remove(&channel_id);
                 let ts = chrono::Local::now().format("%H:%M:%S");
                 tracing::warn!(target: "agentdesk::services::discord::catch_up",
                     "  [{ts}] ⚠ catch-up phase2: failed to fetch recent messages for channel {channel_id}: {e}"
                 );
-                if e.channel_unavailable {
-                    scan_progress::remove(provider, channel_id);
-                    if let Some(path) = candidate.checkpoint_path.as_ref() {
-                        let _ = fs::remove_file(path);
-                    }
-                }
                 return 0;
             }
         },

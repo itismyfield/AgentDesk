@@ -275,6 +275,7 @@ fn write_role_map(root: &std::path::Path, provider: &ProviderKind, channel_id: C
 type ScriptedHistoryFetches = Mutex<VecDeque<Result<Vec<serenity::Message>, String>>>;
 
 struct TestCatchUpApi {
+    fetch_http: Option<Arc<serenity::Http>>,
     history_http: Option<Arc<serenity::Http>>,
     http: Option<Arc<serenity::Http>>,
     expired: Mutex<Vec<(ChannelId, u64, String)>>,
@@ -292,6 +293,7 @@ struct TestCatchUpApi {
 impl TestCatchUpApi {
     fn new(messages: Vec<serenity::Message>) -> Self {
         Self {
+            fetch_http: None,
             history_http: None,
             http: None,
             expired: Mutex::default(),
@@ -384,6 +386,11 @@ impl CatchUpDiscordApi for TestCatchUpApi {
         request: CatchUpFetchRequest,
     ) -> BoxFuture<'_, Result<Vec<serenity::Message>, FetchError>> {
         Box::pin(async move {
+            if let Some(http) = &self.fetch_http {
+                return super::api::SerenityCatchUpDiscordApi { http }
+                    .fetch_messages(channel_id, request)
+                    .await;
+            }
             if self.http.is_some() {
                 return Ok(self
                     .messages
@@ -1591,15 +1598,27 @@ async fn forwarded_inputs_recovered_once_pg() {
 }
 
 #[tokio::test]
-async fn fetch_classifies_only_confirmed_discord_channel_unavailable_codes() {
-    use super::api::SerenityCatchUpDiscordApi;
+async fn catch_up_stops_scanning_only_a_confirmed_deleted_thread() {
+    use crate::services::discord::bot_runtime::{
+        advance_last_message_checkpoint, persist_last_message_checkpoints,
+    };
     use crate::services::discord::test_fixtures::discord_http::MockDiscord;
-    for (status, code, message, unavailable) in [
-        (403, 50001, "Missing Access", true),
+    for (status, code, message, deleted) in [
         (404, 10003, "Unknown Channel", true),
+        (403, 50001, "Missing Access", false),
         (403, 50013, "Missing Access", false),
         (500, 10003, "Unknown Channel", false),
     ] {
+        let root = scoped_runtime_root();
+        let shared = super::super::make_shared_data_for_tests();
+        let provider = ProviderKind::Claude;
+        let channel = ChannelId::new(8_714_090);
+        advance_last_message_checkpoint(
+            &shared,
+            &provider,
+            channel,
+            message_id_with_age(1, Duration::from_secs(30)),
+        );
         let mock = MockDiscord::start_with(Arc::new(move |_, _| {
             Some((
                 status,
@@ -1607,11 +1626,22 @@ async fn fetch_classifies_only_confirmed_discord_channel_unavailable_codes() {
             ))
         }))
         .await;
-        let api = SerenityCatchUpDiscordApi { http: &mock.http };
-        let error = api
-            .fetch_messages(ChannelId::new(42), CatchUpFetchRequest::new(1))
-            .await
-            .unwrap_err();
-        assert_eq!(error.channel_unavailable, unavailable, "{error}");
+        let mut api = TestCatchUpApi::new(Vec::new());
+        api.fetch_http = Some(mock.http.clone());
+        let sweep = || run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider));
+        sweep().await;
+        let first = mock.calls_for(channel.get()).len();
+        assert!(first > 0);
+        assert_eq!(
+            checkpoint_path(root.path(), &provider, channel).exists(),
+            !deleted
+        );
+        persist_last_message_checkpoints(&shared, &provider);
+        sweep().await;
+        assert_eq!(
+            mock.calls_for(channel.get()).len() == first,
+            deleted,
+            "{status}/{code}"
+        );
     }
 }
