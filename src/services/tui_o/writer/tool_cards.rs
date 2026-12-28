@@ -564,15 +564,12 @@ impl ReplCalls {
 }
 
 fn settled_evals(value: &Value) -> Vec<(u64, bool)> {
-    let (attachment, result) = (&value["attachment"], &value["toolUseResult"]);
-    let events: Vec<&str> = if attachment["type"] == "poll_events" {
-        let envelopes = attachment["envelopes"].as_array().into_iter().flatten();
-        envelopes.filter_map(Value::as_str).collect()
-    } else if result["eventCount"].is_u64() {
-        result["content"].as_str().into_iter().collect()
-    } else {
-        Vec::new()
-    };
+    let result = &value["toolUseResult"];
+    let envelopes = super::input_facts::poll_envelopes(value);
+    let content = result["content"]
+        .as_str()
+        .filter(|_| envelopes.is_none() && result["eventCount"].is_u64());
+    let events = envelopes.into_iter().flatten().chain(content);
     let outcome = |event: &str| {
         let (head, body) = event.split_once('>')?;
         let settled = head.contains(" kind=\"repl-eval\"") && head.contains(" status=\"settled\"");
@@ -580,7 +577,7 @@ fn settled_evals(value: &Value) -> Vec<(u64, bool)> {
         let failed = body.lines().any(|line| line.starts_with("<error>"));
         settled.then_some((eval.parse().ok()?, failed))
     };
-    let events = events.iter().flat_map(|text| text.split("<event ").skip(1));
+    let events = events.flat_map(|text| text.split("<event ").skip(1));
     events.filter_map(outcome).collect()
 }
 

@@ -43,11 +43,10 @@ pub(super) struct QueuedInputs {
 
 impl QueuedInputs {
     pub(super) fn owed(&self) -> usize {
-        let waiting = self
-            .inputs
+        self.inputs
             .iter()
-            .filter(|input| input.stage != Stage::Running);
-        waiting.count()
+            .filter(|input| input.stage != Stage::Running)
+            .count()
     }
 
     pub(super) fn read(
@@ -59,8 +58,7 @@ impl QueuedInputs {
         dequeue_text: impl FnOnce(&Value) -> Option<String>,
     ) {
         let prior = self.dequeue.take().filter(|(end, _)| *end == range.0);
-        let record = classify(value);
-        match record {
+        match classify(value) {
             Some(Record::Enqueue(body)) => {
                 let exact = dequeue_text(value);
                 self.inputs.push(Input {
@@ -82,9 +80,8 @@ impl QueuedInputs {
                     self.dequeue = Some((range.1, at));
                 }
             }
-            Some(Record::Human(body) | Record::Command(body))
-                if !open && self.paired_command(&body) => {}
-            Some(Record::Human(body) | Record::Command(body)) if open => self.command(&body),
+            Some(Record::Human(body) | Record::Command(body)) if self.paired_command(&body) => {}
+            Some(Record::Human(body) | Record::Command(body)) if open => self.run(&body, true),
             Some(Record::Human(body)) => {
                 let at = self.find(|i| i.stage == Stage::Waiting && i.holds(&body));
                 let mut input = Input::new(Some(body), Stage::Attached);
@@ -94,7 +91,17 @@ impl QueuedInputs {
                     None => self.inputs.push(input),
                 }
             }
-            Some(Record::Command(_)) => {}
+            None if open && value["type"] == "attachment" => {
+                for event in super::poll_envelopes(value).into_iter().flatten() {
+                    if let Some(input) = self.inputs.iter_mut().find(|i| {
+                        matches!(i.stage, Stage::Waiting | Stage::Dequeued)
+                            && i.exact
+                            && i.body.as_deref() == Some(event)
+                    }) {
+                        input.stage = Stage::Running;
+                    }
+                }
+            }
             Some(Record::Prompt(body)) if open => {
                 if let Some((_, head)) = prior
                     && let Some(exact) = dequeue_text(value)
@@ -113,13 +120,13 @@ impl QueuedInputs {
                     } else if self.inputs[head].holds(&body) {
                         self.inputs[head].stage = Stage::Running;
                     } else if !opened {
-                        self.run(&body);
+                        self.run(&body, false);
                     }
                 } else {
-                    self.run(&body);
+                    self.run(&body, false);
                 }
             }
-            Some(Record::Prompt(_)) | None => {}
+            Some(Record::Command(_) | Record::Prompt(_)) | None => {}
         }
         if opened {
             for input in &mut self.inputs {
@@ -160,29 +167,18 @@ impl QueuedInputs {
         }
     }
 
-    fn command(&mut self, body: &str) {
-        if self.paired_command(body) {
-            return;
-        }
-        if let Some(at) = self.find(|i| i.holds(body) && i.stage != Stage::Running) {
-            self.inputs[at].stage = Stage::Running;
-            self.inputs[at].command = true;
-        }
-    }
-
     fn paired_command(&mut self, body: &str) -> bool {
-        match self.find(|i| i.holds(body) && i.absorbed && !i.command) {
-            Some(at) => {
-                self.inputs[at].command = true;
-                true
-            }
-            None => false,
-        }
+        let Some(at) = self.find(|i| i.holds(body) && i.absorbed && !i.command) else {
+            return false;
+        };
+        self.inputs[at].command = true;
+        true
     }
 
-    fn run(&mut self, body: &str) {
+    fn run(&mut self, body: &str, command: bool) {
         if let Some(at) = self.find(|i| i.holds(body) && i.stage != Stage::Running) {
             self.inputs[at].stage = Stage::Running;
+            self.inputs[at].command |= command;
         }
     }
 

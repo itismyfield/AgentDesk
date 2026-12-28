@@ -27,6 +27,12 @@ fn dequeue_text(value: &Value) -> Option<String> {
 
 pub use native::{QueueRecord, classify as classify_queued_record};
 
+pub(super) fn poll_envelopes(value: &Value) -> Option<impl Iterator<Item = &str>> {
+    let attachment = &value["attachment"];
+    let envelopes = attachment["envelopes"].as_array().into_iter().flatten();
+    (attachment["type"] == "poll_events").then_some(envelopes.filter_map(Value::as_str))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TurnState {
     Unknown,
