@@ -1,11 +1,7 @@
-use super::*;
+use super::{PendingInjections, TurnViewDelivery, *};
+use crate::services::{discord::turn_presence::supervisor, session_host::surface_policy};
 
-#[derive(Default)]
-pub(super) struct Pending {
-    channels: std::sync::Mutex<HashMap<ChannelId, HashMap<MessageId, TurnViewIdentity>>>,
-}
-
-impl Pending {
+impl PendingInjections {
     pub(super) fn forget(&self, target: TurnViewTarget) {
         let mut channels = self
             .channels
@@ -129,6 +125,8 @@ where
     TurnViewDelivery::Failed
 }
 
+const SOURCE: &str = "busy_inject_reaction";
+
 impl TurnViewReconciler {
     pub async fn note_confirmed_injection(
         &self,
@@ -140,62 +138,35 @@ impl TurnViewReconciler {
         if !crate::domain::human_input::is_real_discord_message_id_value(target.message_id.get()) {
             return;
         }
-        retry_delivery(|| {
-            self.confirmed_injection_attempt(shared, provider, target, identity.clone())
-        })
-        .await;
-    }
-
-    async fn confirmed_injection_attempt(
-        &self,
-        shared: &SharedData,
-        provider: &crate::domain::provider::ProviderKind,
-        target: TurnViewTarget,
-        identity: TurnViewIdentity,
-    ) -> TurnViewDelivery {
-        let current = self.current_view(shared, target, "busy_inject_reaction");
-        let tracked = current.is_some();
-        let owner = current.map(|entry| entry.owner).unwrap_or_else(|| {
-            turn_view_owner_for_message(
-                target.channel_id,
-                target.message_id,
-                shared.restart.current_generation,
-            )
-        });
-        if crate::services::tui_o::cutover::owns_output(target.channel_id.get()) {
-            return Box::pin(self.note_state_delivery(
-                shared,
-                target,
-                owner,
-                identity,
-                TurnViewState::Pending,
-                CONSUMED,
-            ))
-            .await;
-        }
-        for emoji in queue_reactions::QUEUE_PENDING_REACTION_EMOJIS
-            .into_iter()
-            .filter(|_| tracked)
-        {
-            let delivery = self
-                .note_queue_marker_removed_delivery(
+        let channel = target.channel_id.get();
+        retry_delivery(|| async {
+            if crate::services::tui_o::cutover::owns_output(channel) {
+                let owner = self
+                    .current_view(shared, target, SOURCE)
+                    .map(|entry| entry.owner)
+                    .unwrap_or_else(|| {
+                        turn_view_owner_for_message(
+                            target.channel_id,
+                            target.message_id,
+                            shared.restart.current_generation,
+                        )
+                    });
+                return Box::pin(self.note_state_delivery(
                     shared,
                     target,
-                    owner.clone(),
+                    owner,
                     identity.clone(),
-                    emoji,
-                    "busy_inject_reaction",
-                )
+                    TurnViewState::Pending,
+                    CONSUMED,
+                ))
                 .await;
-            if !delivery.delivered() {
-                return delivery;
             }
-        }
-        let channel = target.channel_id.get();
-        let observed = crate::services::session_host::surface_policy::uses_relay(provider, channel)
-            || crate::services::discord::turn_presence::supervisor::observes(provider, channel);
-        self.note_busy_injected(shared, target, identity, observed)
-            .await
+            let observed = surface_policy::uses_relay(provider, channel)
+                || supervisor::observes(provider, channel);
+            self.note_busy_injected(shared, target, identity.clone(), observed)
+                .await
+        })
+        .await;
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -215,25 +186,60 @@ impl TurnViewReconciler {
         identity: TurnViewIdentity,
         observed: bool,
     ) -> TurnViewDelivery {
-        let delivery = self
-            .note_untracked_reaction(
-                shared,
-                target,
-                identity.clone(),
-                '➕',
-                true,
-                "busy_inject_reaction",
-            )
-            .await;
-        if observed {
-            self.injected
-                .channels
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .entry(target.channel_id)
-                .or_default()
-                .insert(target.message_id, identity);
-        }
+        use crate::logging::intake_stage::{after, lock_wait_for};
+        let delivery = after(async {
+            let lock = self.target_lock(target);
+            let _guard =
+                lock_wait_for(target.message_id.get(), "reaction_target_lock", lock.lock()).await;
+            let generation = shared.restart.current_generation;
+            if let Some(entry) = self.current_view(shared, target, SOURCE) {
+                if entry.applied.terminal() && entry.owner.generation >= generation {
+                    self.finalize_target_locked(target, &entry, SOURCE, &lock);
+                    return TurnViewDelivery::Delivered;
+                }
+                let _keep_registered = lock.clone();
+                for emoji in queue_reactions::QUEUE_PENDING_REACTION_EMOJIS {
+                    let delivery = self
+                        .remove_queue_marker_locked(
+                            shared,
+                            target,
+                            &entry.owner,
+                            identity.clone(),
+                            (emoji, SOURCE),
+                            &lock,
+                        )
+                        .await;
+                    if !delivery.delivered() {
+                        return delivery;
+                    }
+                }
+            } else if self
+                .recently_finalized_state(target, generation)
+                .is_some_and(|state| state.terminal())
+            {
+                return TurnViewDelivery::Delivered;
+            }
+            let delivery =
+                match self.resolve_identity(shared, target.kind, identity.clone(), SOURCE) {
+                    Some(resolved) => {
+                        self.apply_reaction(shared, target, '➕', true, &resolved, SOURCE)
+                            .await
+                    }
+                    None => TurnViewDelivery::Failed,
+                };
+            if observed {
+                self.injected
+                    .channels
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .entry(target.channel_id)
+                    .or_default()
+                    .insert(target.message_id, identity);
+            }
+            delivery
+        })
+        .await;
+        self.prune_target_lock_if_idle(target);
         delivery
     }
 
