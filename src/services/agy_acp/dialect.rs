@@ -157,6 +157,9 @@ impl Dialect {
     }
 
     pub(super) fn declare(self, mut initialize: Value) -> Value {
+        if self == Self::Codex {
+            initialize["clientCapabilities"]["elicitation"] = json!({"form":{}});
+        }
         if self == Self::Claude {
             initialize["clientCapabilities"]["_meta"] =
                 json!({"jetbrains": {"air": {"version": 1, "capabilities": ["asyncTasks"]}}});
