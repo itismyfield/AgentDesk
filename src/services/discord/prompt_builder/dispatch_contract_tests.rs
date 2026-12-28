@@ -1181,15 +1181,16 @@ fn question_tool_is_allowed_only_where_its_window_becomes_buttons() {
 
     crate::config::snapshot_reader_support::isolated(|| {
         runtime_with_prompt_templates();
+        let sockets = std::env::temp_dir();
         let config: crate::config::Config = serde_json::from_value(serde_json::json!({
             "server": {}, "cluster": {"instance_id": "here"},
             "agents": [{"id": "relay", "name": "Relay", "provider": "claude", "channels": {
                 "claude": {"id": "41", "runtime": "tui"}, "codex": {"id": "43"}}}],
             "session_hosts": {
                 "herdr_core": {"channels": {"41": "hc"}, "endpoints": {
-                    "hc": {"execution_node": "here", "socket_path": "/tmp/hc.sock"}}},
+                    "hc": {"execution_node": "here", "socket_path": sockets.join("hc.sock")}}},
                 "rex": {"endpoints": {
-                    "rex": {"execution_node": "here", "socket_path": "/tmp/rex.sock"}}}}
+                    "rex": {"execution_node": "here", "socket_path": sockets.join("rex.sock")}}}}
         }))
         .unwrap();
         let _hosts = force_config_for_test(&config);

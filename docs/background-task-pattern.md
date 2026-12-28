@@ -5,16 +5,9 @@
 When an agent fires off a long-running task with `Bash run_in_background` (or
 similar long-poll mechanism) and later receives a completion signal mid-turn,
 the agent typically wants to surface the result in Discord. Doing this through
-the normal directive delivery path collides with two existing safeties:
-
-1. The **race handler** in `src/services/discord/router/message_handler.rs`
-   protects against parallel turns by deleting the new turn's placeholder
-   when another turn is already in flight. For background-task results that
-   placeholder is the only user-visible record of the event — deleting it
-   silently destroys information.
-2. The directive path (`announce` or a provider bot) wakes receiving agents
-   in the same channel as if the message were a directive, which can trigger
-   cascading work the user did not request.
+the directive path (`announce` or a provider bot) wakes receiving agents
+in the same channel as if the message were a directive, which can trigger
+cascading work the user did not request.
 
 This document describes the standardized delivery pattern and the safe-action
 classification rules agents must follow when reacting to background-task
@@ -41,11 +34,7 @@ completions.
 
 - The notify bot is configured separately from provider bots and is **not**
   treated as an actionable directive by receiving agents (see
-  `is_allowed_turn_sender` in `src/services/discord/mod.rs`).
-- The race handler (`#796`) classifies any incoming Discord message authored
-  by the notify bot as `TurnKind::BackgroundTrigger` and **preserves** the
-  associated placeholder when the turn loses to an in-flight one. Foreground
-  (human-typed) turns keep the legacy delete-on-loss behavior.
+  `is_allowed_turn_sender` in `src/services/discord/turn_admission.rs`).
 
 ## Safe-action classification
 
@@ -74,15 +63,7 @@ chain so the user can intervene before steps fire.
 
 ## Reference points in code
 
-- `TurnKind::{Foreground, BackgroundTrigger}` and
-  `classify_turn_kind_from_author` —
-  `src/services/discord/router/message_handler.rs`
-- Race-handler delete branch (preserves placeholder for `BackgroundTrigger`) —
-  same file, around the `mailbox_try_start_turn` call site.
 - Claude task notifications — `parse_stream_message_with_state` in
   `src/services/session_backend/stream_line.rs`
-- Notify bot id resolution — `resolve_notify_bot_user_id` in
-  `src/services/discord/mod.rs` (delegates to
-  `HealthRegistry::utility_bot_user_id("notify")`).
 - `/api/discord/send` handler — `send_handler` in
   `src/server/routes/health_api.rs`, dispatching into `health::handle_send`.

@@ -30,7 +30,6 @@ exec "${AGENTDESK_REPO_DIR:-$HOME/.adk/release/workspaces/agentdesk}/skills/agen
 launchctl print "gui/$(id -u)/${AGENTDESK_DCSERVER_LABEL:-com.agentdesk.release}"
 curl -fsS --max-time 5 "${AGENTDESK_API_URL:-http://127.0.0.1:8791}/api/health"
 pgrep -fl 'agentdesk.*dcserver'
-tmux list-sessions -F '#S'
 tail -n 80 "${AGENTDESK_ROOT_DIR:?}/logs/dcserver.stdout.log" "$AGENTDESK_ROOT_DIR/logs/dcserver.stderr.log"
 ```
 
