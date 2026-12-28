@@ -95,16 +95,21 @@ pub struct DiscordHealthSnapshot {
 }
 
 impl DiscordHealthSnapshot {
+    pub(crate) fn degraded_reasons(&self) -> &[String] {
+        &self.degraded_reasons
+    }
+
     pub(crate) fn ops_sample(
         self,
         config: &crate::config::Config,
         recipient: u64,
+        reasons: Vec<String>,
     ) -> adk_runtime::services::observability::ops_alerts::Sample {
         use crate::services::channel_roles::config_projection::{
             channel_name, find_channel_binding, known_thread_parent,
         };
         let mut sample = adk_runtime::services::observability::ops_alerts::Sample {
-            reasons: self.degraded_reasons,
+            reasons,
             complete: !self.providers.is_empty() && self.mailbox_observation_failures.is_empty(),
             ..Default::default()
         };

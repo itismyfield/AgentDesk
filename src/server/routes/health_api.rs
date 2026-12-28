@@ -31,6 +31,7 @@ mod host_guard_tests;
 mod presence_unknown_tests;
 mod public_projection;
 mod response;
+pub(in crate::server) use response::ops_sample;
 mod runtime_profile;
 mod session_repair;
 mod writer_readiness;

@@ -1,5 +1,5 @@
 #import <AppKit/AppKit.h>
-#import <ApplicationServices/ApplicationServices.h>
+#import <CoreGraphics/CoreGraphics.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <CoreImage/CoreImage.h>
 #import <ImageIO/ImageIO.h>
@@ -170,84 +170,38 @@ void adk_capture_stop(void *handle) {
     }
 }
 
-extern AXError _AXUIElementGetWindow(AXUIElementRef, CGWindowID *) __attribute__((weak_import));
-
-static id attribute(AXUIElementRef element, CFStringRef key, AXError *error) {
-    CFTypeRef value = NULL;
-    *error = AXUIElementCopyAttributeValue(element, key, &value);
-    return CFBridgingRelease(value);
-}
-
-typedef enum {
-    ADKClear = 0, ADKPassword = 1, ADKAccessDenied = -1, ADKNoWindowAPI = -2,
-    ADKNoApplication = -3, ADKWindowListFailed = -4, ADKWindowIDFailed = -5,
-    ADKWindowNotFound = -6, ADKDeadline = -7, ADKUnresponsive = -8, ADKDepthLimit = -9,
-    ADKRoleFailed = -10, ADKSubroleFailed = -11, ADKChildrenFailed = -12,
-    ADKEmptyWebArea = -13, ADKEmptyWindow = -14
-} ADKInspection;
-
-static ADKInspection inspectionError(AXError error, ADKInspection reason) {
-    if (error == kAXErrorCannotComplete) return ADKUnresponsive;
-    if (error == kAXErrorAPIDisabled) return ADKAccessDenied;
-    return reason;
-}
-
-static ADKInspection passwordField(AXUIElementRef element, double deadline, int depth) {
-    if (depth > 64) return ADKDepthLimit;
-    if (NSProcessInfo.processInfo.systemUptime >= deadline) return ADKDeadline;
-    AXError error;
-    NSString *role = attribute(element, kAXRoleAttribute, &error);
-    if (error || ![role isKindOfClass:NSString.class] || !role.length) return inspectionError(error, ADKRoleFailed);
-    if ([role isEqual:@"AXSecureTextField"]) return ADKPassword;
-    NSString *sub = attribute(element, kAXSubroleAttribute, &error);
-    if ([sub isEqual:@"AXSecureTextField"]) return ADKPassword;
-    BOOL absent = !sub && (error == kAXErrorAttributeUnsupported || error == kAXErrorNoValue);
-    if (!absent && (error || ![sub isKindOfClass:NSString.class])) return inspectionError(error, ADKSubroleFailed);
-    BOOL web = [role isEqual:@"AXWebArea"];
-    BOOL container = !depth || web || [role isEqual:@"AXUnknown"] || [role isEqual:@"AXGroup"] ||
-        [role isEqual:@"AXScrollArea"] || [role isEqual:@"AXSheet"] || [role isEqual:@"AXDialog"];
-    NSArray *children = attribute(element, kAXChildrenAttribute, &error);
-    if (error == kAXErrorAttributeUnsupported && !container) return ADKClear;
-    if (error || ![children isKindOfClass:NSArray.class]) return inspectionError(error, ADKChildrenFailed);
-    if (web && !children.count) return ADKEmptyWebArea;
-    if (!depth && !children.count) return ADKEmptyWindow;
-    for (id child in children) {
-        if (CFGetTypeID((__bridge CFTypeRef)child) != AXUIElementGetTypeID()) return ADKChildrenFailed;
-        ADKInspection result = passwordField((__bridge AXUIElementRef)child, deadline, depth + 1);
-        if (result != ADKClear) return result;
+char *adk_window_list(bool terminal, bool titles) {
+    @autoreleasepool {
+        if (titles && !CGPreflightScreenCaptureAccess()) return NULL;
+        NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+        NSMutableArray *rows = [NSMutableArray array];
+        for (NSDictionary *window in windows) {
+            if ([window[(__bridge NSString *)kCGWindowLayer] intValue] != 0) continue;
+            NSNumber *pid = window[(__bridge NSString *)kCGWindowOwnerPID];
+            if (terminal && ![[NSRunningApplication runningApplicationWithProcessIdentifier:pid.intValue].bundleIdentifier
+                              isEqual:@"com.apple.Terminal"]) continue;
+            [rows addObject:@{@"pid":pid, @"window_id":window[(__bridge NSString *)kCGWindowNumber],
+                              @"title":titles ? (window[(__bridge NSString *)kCGWindowName] ?: @"") : @""}];
+        }
+        NSData *data = [NSJSONSerialization dataWithJSONObject:rows options:0 error:NULL];
+        return data ? strndup(data.bytes, data.length) : NULL;
     }
-    return ADKClear;
 }
 
-int adk_window_info(pid_t pid, CGWindowID wid, char *name, size_t cap) {
+bool adk_window_info(pid_t pid, char *name, size_t cap) {
     @autoreleasepool {
         NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
         [app.localizedName getCString:name maxLength:cap encoding:NSUTF8StringEncoding];
-        if (!AXIsProcessTrusted()) return ADKAccessDenied;
-        if (!_AXUIElementGetWindow) return ADKNoWindowAPI;
-        double deadline = NSProcessInfo.processInfo.systemUptime + 2;
-        AXUIElementRef owner = AXUIElementCreateApplication(pid);
-        if (!owner) return ADKNoApplication;
-        AXUIElementSetMessagingTimeout(owner, 0.3);
-        AXError error;
-        NSArray *windows = attribute(owner, kAXWindowsAttribute, &error);
-        CFRelease(owner);
-        if (error || ![windows isKindOfClass:NSArray.class]) return inspectionError(error, ADKWindowListFailed);
-        ADKInspection result = ADKWindowNotFound;
-        for (id item in windows) {
-            if (NSProcessInfo.processInfo.systemUptime >= deadline) return ADKDeadline;
-            if (CFGetTypeID((__bridge CFTypeRef)item) != AXUIElementGetTypeID()) return ADKWindowListFailed;
-            AXUIElementRef window = (__bridge AXUIElementRef)item;
-            CGWindowID candidate = 0;
-            error = _AXUIElementGetWindow(window, &candidate);
-            if (error) {
-                result = inspectionError(error, ADKWindowIDFailed);
-            } else if (candidate == wid) {
-                result = passwordField(window, deadline, 0);
-                break;
+        if (@available(macOS 12.0, *)) {
+            NSURL *web = [NSURL URLWithString:@"https://example.org/"];
+            NSArray<NSURL *> *handlers = [NSWorkspace.sharedWorkspace URLsForApplicationsToOpenURL:web];
+            if (!app.bundleIdentifier || !handlers.count) return true;
+            for (NSURL *url in handlers) {
+                if ([app.bundleIdentifier isEqual:[NSBundle bundleWithURL:url].bundleIdentifier]) return true;
             }
+            return false;
         }
-        return NSProcessInfo.processInfo.systemUptime >= deadline ? ADKDeadline : result;
+        return true;
     }
 }
 
