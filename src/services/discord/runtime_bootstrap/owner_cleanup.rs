@@ -211,7 +211,10 @@ pub(super) async fn refresh_writers(
     provider: &ProviderKind,
     config: Option<&crate::services::tui_o::shadow::tap::TuiOConfig>,
 ) -> Option<Settled> {
-    let settled = super::owner_execution::refresh(provider, shared.pg_pool.as_ref())
+    let settled =
+        super::owner_execution::refresh_on(provider, shared.pg_pool.as_ref(), |channel| {
+            queue_io::input_owner::closed::wake_waiting_owner(shared, channel)
+        })
         .instrument(pg_census::path("owner_cleanup.execution_refresh"))
         .await;
     super::o_writer_host::resume_gateway(shared, provider, config).await;
