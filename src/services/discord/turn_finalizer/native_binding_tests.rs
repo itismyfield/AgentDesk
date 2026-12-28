@@ -916,8 +916,10 @@ async fn native_8148_coldsource_cap_preserves_debt_and_reclaims_only_after_ack()
 async fn native_8148_coldsource_actual_o_empty_owner_boot_receipt_cleans_row_pg() {
     use crate::services::turn_orchestrator::{native_settlement::StoreError, v2_queue};
 
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    let base = runtime.path().canonicalize().unwrap();
+    let base = crate::config::runtime_root()
+        .unwrap()
+        .canonicalize()
+        .unwrap();
     let root = adk_runtime::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
     let channel = 81_489_973;
     let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
@@ -1271,8 +1273,10 @@ mod activation {
 
     #[test]
     fn native_9837_activation_refuses_a_damaged_custody_copy() {
-        let runtime = crate::config::TestRuntimeRootGuard::new();
-        let base = runtime.path().canonicalize().unwrap();
+        let base = crate::config::runtime_root()
+            .unwrap()
+            .canonicalize()
+            .unwrap();
         let root = adk_runtime::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
         let namespace = "claude/old-record";
         let custody = base.join("runtime/discord_custody/claude/revision");
