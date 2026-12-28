@@ -75,8 +75,8 @@ pub(super) async fn cluster_standby_without_gateway(
     {
         return false;
     }
-    let instance_id = cluster.instance_id.as_deref().unwrap_or_default();
-    health_diagnostics::is_recent_cluster_worker(pool, instance_id, cluster.lease_ttl_secs).await
+    let instance_id = cluster.node_name().unwrap_or_default();
+    health_diagnostics::is_recent_cluster_worker(pool, &instance_id, cluster.lease_ttl_secs).await
 }
 
 #[cfg(test)]
