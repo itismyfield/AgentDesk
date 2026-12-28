@@ -11,7 +11,7 @@ struct Restored {
 
 static RESTORED: LazyLock<Mutex<HashMap<(String, u64), Restored>>> = LazyLock::new(Mutex::default);
 
-pub(crate) fn notice(pairs: usize) -> String {
+pub fn notice(pairs: usize) -> String {
     format!("(최근 대화 {pairs}개를 읽어들였습니다)")
 }
 

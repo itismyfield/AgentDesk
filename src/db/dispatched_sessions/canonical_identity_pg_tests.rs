@@ -1,5 +1,6 @@
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityConflictKind, SessionIdentityKind,
+    key_promotion::register_channel_key_pg, resolve_session_row_pg,
     upsert_hook_session_with_identity_pg,
 };
 use crate::db::dispatched_sessions::HookSessionUpsert;
@@ -886,6 +887,19 @@ async fn hosted_execution_thread_gc_resolves_the_host_before_the_tmux_probe_pg()
     drop(runtime);
 }
 
+async fn unidentified(pool: &PgPool, key: &str, channel: &str, status: &str) {
+    sqlx::query(
+        "INSERT INTO sessions (session_key, provider, channel_id, status)
+                 VALUES ($1, 'claude', $2, $3)",
+    )
+    .bind(key)
+    .bind(channel)
+    .bind(status)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn canonical_identity_foreign_handoff_insufficient_evidence_stays_divergent_pg() {
     let Some(test_db) = CanonicalIdentityPgDatabase::create().await else {
@@ -911,14 +925,13 @@ async fn canonical_identity_foreign_handoff_insufficient_evidence_stays_divergen
         upsert_hook_session_with_identity_pg(&pool, old_params, Some(identity(channel)))
             .await
             .unwrap();
-        let mut live_params = params(live, channel);
-        live_params.status = live_status;
-        crate::db::dispatched_session_canonical_identity::upsert_legacy_hook_session_pg(
-            &pool,
-            live_params,
-        )
-        .await
-        .unwrap();
+        if live_status == "idle" {
+            let retained = register_channel_key_pg(&pool, "claude", identity(channel), live.into())
+                .await
+                .unwrap();
+            assert_eq!(retained, old);
+        }
+        unidentified(&pool, live, channel, live_status).await;
         let before: Vec<Value> =
             sqlx::query_scalar("SELECT to_jsonb(s) FROM sessions s ORDER BY id")
                 .fetch_all(&pool)
@@ -938,21 +951,11 @@ async fn canonical_identity_foreign_handoff_insufficient_evidence_stays_divergen
             Some(SessionIdentityConflictKind::EvidenceDivergence),
             "{status}/{old_host}/{old_tmux}/{live_status}"
         );
-        if live_status == "idle" {
-            let nameless =
-                crate::db::dispatched_session_canonical_identity::resolve_session_row_pg(
-                    &pool,
-                    None,
-                    Some("claude"),
-                    Some(identity(channel)),
-                )
-                .await
-                .unwrap_err();
-            assert_eq!(
-                nameless.conflict_kind(),
-                Some(SessionIdentityConflictKind::EvidenceDivergence)
-            );
-        }
+        let nameless = resolve_session_row_pg(&pool, None, Some("claude"), Some(identity(channel)))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(nameless.1, old);
         let hook = upsert_hook_session_with_identity_pg(
             &pool,
             params(live, channel),
@@ -983,106 +986,43 @@ async fn canonical_identity_foreign_handoff_resolver_and_hook_converge_pg() {
     let channel = "1111111111111111412";
     let old = "claude/discord_0123456789abcdef/mac-mini:AgentDesk-claude-current";
     let live = "claude/discord_0123456789abcdef/mac-book:AgentDesk-claude-current";
-    for entry in 0..4 {
-        sqlx::query("DELETE FROM sessions")
-            .execute(&pool)
-            .await
-            .unwrap();
-        let mut old_params = params(old, channel);
-        old_params.status = "disconnected";
-        upsert_hook_session_with_identity_pg(&pool, old_params, Some(identity(channel)))
-            .await
-            .unwrap();
-        crate::db::dispatched_session_canonical_identity::upsert_legacy_hook_session_pg(
-            &pool,
-            params(live, channel),
-        )
+    let mut first = params(old, channel);
+    first.status = "disconnected";
+    first.raw_provider_session_id = Some("native");
+    upsert_hook_session_with_identity_pg(&pool, first, Some(identity(channel)))
         .await
         .unwrap();
-        let before = actor_pin_session_snapshot(&pool, old).await;
-        if entry == 2 {
-            let live_before = actor_pin_session_snapshot(&pool, live).await;
-            let error = crate::db::dispatched_session_canonical_identity::resolve_session_row_pg(
-                &pool,
-                Some(old),
-                Some("claude"),
-                Some(identity(channel)),
-            )
+    let before = actor_pin_session_snapshot(&pool, old).await;
+    let read = async |key: Option<&str>| {
+        resolve_session_row_pg(&pool, key, Some("claude"), Some(identity(channel)))
             .await
-            .unwrap_err();
-            assert_eq!(
-                error.conflict_kind(),
-                Some(SessionIdentityConflictKind::EvidenceDivergence)
-            );
-            assert_eq!(actor_pin_session_snapshot(&pool, old).await, before);
-            assert_eq!(actor_pin_session_snapshot(&pool, live).await, live_before);
-        }
-        if entry == 0 {
-            upsert_hook_session_with_identity_pg(
-                &pool,
-                params(live, channel),
-                Some(identity(channel)),
-            )
-            .await
-            .unwrap();
-        } else if entry == 3 {
-            let (read, hook) = tokio::join!(
-                crate::db::dispatched_session_canonical_identity::resolve_session_row_pg(
-                    &pool,
-                    Some(live),
-                    Some("claude"),
-                    Some(identity(channel))
-                ),
-                upsert_hook_session_with_identity_pg(
-                    &pool,
-                    params(live, channel),
-                    Some(identity(channel))
-                ),
-            );
-            assert_eq!(read.unwrap().unwrap().1, live);
-            assert_eq!(hook.unwrap().session_key, live);
-        } else {
-            let key = (entry == 1).then_some(live);
-            let (_, resolved) =
-                crate::db::dispatched_session_canonical_identity::resolve_session_row_pg(
-                    &pool,
-                    key,
-                    Some("claude"),
-                    Some(identity(channel)),
-                )
-                .await
-                .unwrap()
-                .unwrap();
-            assert_eq!(resolved, live);
-        }
-        let again = crate::db::dispatched_session_canonical_identity::resolve_session_row_pg(
-            &pool,
-            None,
-            Some("claude"),
-            Some(identity(channel)),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert_eq!(again.1, live);
-        let mut expected_old = before;
-        expected_old["identity_kind"] = Value::Null;
-        expected_old["discord_token_hash"] = Value::Null;
-        assert_eq!(actor_pin_session_snapshot(&pool, old).await, expected_old);
-        let current = actor_pin_session_snapshot(&pool, live).await;
-        assert_eq!(current["identity_kind"], "discord_channel");
-        assert_eq!(
-            current["discord_token_hash"],
-            identity(channel).discord_token_hash
-        );
-        assert_eq!(
-            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM sessions")
-                .fetch_one(&pool)
-                .await
-                .unwrap(),
-            2
-        );
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(read(Some(live)).await.1, old);
+    assert_eq!(actor_pin_session_snapshot(&pool, old).await, before);
+    let start = || HookSessionUpsert {
+        status: "turn_active",
+        turn_start_nonce: Some("next"),
+        ..params(live, channel)
+    };
+    let (left, right) = tokio::join!(
+        upsert_hook_session_with_identity_pg(&pool, start(), Some(identity(channel))),
+        upsert_hook_session_with_identity_pg(&pool, start(), Some(identity(channel))),
+    );
+    for outcome in [left.unwrap(), right.unwrap()] {
+        assert!(!outcome.inserted);
+        assert_eq!(outcome.session_key, live);
     }
+    for key in [None, Some(old), Some(live)] {
+        let (id, key) = read(key).await;
+        assert_eq!(id, before["id"].as_i64().unwrap());
+        assert_eq!(key, live);
+    }
+    let current = actor_pin_session_snapshot(&pool, live).await;
+    assert_eq!(current["raw_provider_session_id"], "native");
+    assert_eq!(current["active_turn_nonce"], "next");
+    assert_eq!(remaining_keys(&pool).await, [live]);
     test_db.drop().await;
 }
 
@@ -1095,410 +1035,107 @@ async fn canonical_identity_same_host_rename_handoff_converges_and_refuses_reviv
     let channel = "1111111111111111413";
     let old = "claude/discord_0123456789abcdef/MacBook-Pro-14:AgentDesk-claude-최고의셰프";
     let live = "claude/discord_0123456789abcdef/MacBook-Pro-14:AgentDesk-claude-최고의셰프-cc";
-    for named_read in [false, true] {
-        sqlx::query("DELETE FROM sessions")
-            .execute(&pool)
-            .await
-            .unwrap();
-        let mut old_params = params(old, channel);
-        old_params.status = "disconnected";
-        upsert_hook_session_with_identity_pg(&pool, old_params, Some(identity(channel)))
-            .await
-            .unwrap();
-        crate::db::dispatched_session_canonical_identity::upsert_legacy_hook_session_pg(
-            &pool,
-            params(live, channel),
-        )
-        .await
-        .unwrap();
-        let before = actor_pin_session_snapshot(&pool, old).await;
-        if named_read {
-            let resolved = crate::db::dispatched_session_canonical_identity::resolve_session_key_with_identity_pg(
-                &pool,
-                live,
-                Some("claude"),
-                Some(identity(channel)),
-            )
-            .await
-            .unwrap();
-            assert_eq!(resolved.as_deref(), Some(live));
-        } else {
-            let hook = upsert_hook_session_with_identity_pg(
-                &pool,
-                params(live, channel),
-                Some(identity(channel)),
-            )
-            .await
-            .unwrap();
-            assert_eq!((hook.inserted, hook.session_key.as_str()), (false, live));
-        }
-        let mut expected_old = before;
-        expected_old["identity_kind"] = Value::Null;
-        expected_old["discord_token_hash"] = Value::Null;
-        assert_eq!(actor_pin_session_snapshot(&pool, old).await, expected_old);
-        let converged = actor_pin_session_snapshot(&pool, live).await;
-        assert_eq!(converged["identity_kind"], "discord_channel");
-
-        let mut revived = params(old, channel);
-        revived.status = "working";
-        let error = upsert_hook_session_with_identity_pg(&pool, revived, Some(identity(channel)))
-            .await
-            .unwrap_err();
-        assert_eq!(
-            error.conflict_kind(),
-            Some(SessionIdentityConflictKind::EvidenceDivergence)
-        );
-        assert_eq!(actor_pin_session_snapshot(&pool, old).await, expected_old);
-        assert_eq!(actor_pin_session_snapshot(&pool, live).await, converged);
-    }
-    test_db.drop().await;
-}
-
-async fn wait_for_two_active_identity_transactions(mut sample: impl AsyncFnMut() -> i64) {
-    loop {
-        if sample().await == 2 {
-            return;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
-}
-
-async fn assert_concurrent_identity_promotion(
-    control_pool: &PgPool,
-    race_pool: &PgPool,
-    live: &str,
-    channel: &str,
-    original_id: i64,
-) {
-    let mut delayed = [1, 2].into_iter();
-    tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        wait_for_two_active_identity_transactions(async || delayed.next().unwrap()),
-    )
-    .await
-    .expect("delayed activity publication must be retried");
-    assert!(delayed.next().is_none());
-    let mut samples = 0;
-    let stalled = tokio::time::timeout(
-        std::time::Duration::from_millis(60),
-        wait_for_two_active_identity_transactions(async || {
-            samples += 1;
-            1
-        }),
-    )
-    .await;
-    assert!(stalled.is_err(), "one active transaction must time out");
-    assert!(samples > 0);
-    eprintln!("IDENTITY_ACTIVITY_SAMPLES delayed=[1, 2] stalled=timeout samples={samples}");
-    let backend_pids = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        let mut first = race_pool.begin().await.unwrap();
-        let mut second = race_pool.begin().await.unwrap();
-        let mut pids = Vec::new();
-        for tx in [&mut first, &mut second] {
-            pids.push(
-                sqlx::query_scalar::<_, i32>("SELECT pg_backend_pid()")
-                    .fetch_one(&mut **tx)
-                    .await
-                    .unwrap(),
-            );
-        }
-        assert_ne!(pids[0], pids[1], "race needs two independent backends");
-        first.commit().await.unwrap();
-        second.commit().await.unwrap();
-        pids.sort_unstable();
-        pids
-    })
-    .await
-    .expect("race pool must admit two simultaneous transactions");
-    let mut barrier = control_pool.begin().await.unwrap();
-    sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2))")
-        .bind(crate::db::dispatched_session_canonical_identity::advisory_lock_namespace_for_test())
-        .bind(format!("identity:discord_channel:claude:{TOKEN}:{channel}"))
-        .execute(&mut *barrier)
-        .await
-        .unwrap();
-    let overlap = async {
-        tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            loop {
-                let waiting: Vec<(i32, String)> = sqlx::query_as(
-                    "SELECT waiting.pid, waiting.virtualtransaction
-                     FROM pg_locks waiting JOIN pg_locks held
-                       ON waiting.locktype = held.locktype
-                       AND waiting.database IS NOT DISTINCT FROM held.database
-                       AND waiting.classid = held.classid AND waiting.objid = held.objid
-                       AND waiting.objsubid = held.objsubid
-                     WHERE held.pid = pg_backend_pid() AND held.locktype = 'advisory'
-                       AND held.granted AND NOT waiting.granted
-                       AND waiting.pid = ANY($1) AND waiting.virtualtransaction IS NOT NULL
-                     ORDER BY waiting.pid",
-                )
-                .bind(&backend_pids)
-                .fetch_all(&mut *barrier)
-                .await
-                .unwrap();
-                if waiting.iter().map(|row| row.0).collect::<Vec<_>>() == backend_pids {
-                    assert_ne!(waiting[0].1, waiting[1].1);
-                    wait_for_two_active_identity_transactions(async || {
-                        sqlx::query("SELECT pg_stat_clear_snapshot()")
-                            .execute(&mut *barrier)
-                            .await
-                            .unwrap();
-                        sqlx::query_scalar(
-                            "SELECT count(*) FROM pg_stat_activity WHERE pid = ANY($1)
-                             AND xact_start IS NOT NULL AND state = 'active'
-                             AND wait_event_type = 'Lock'",
-                        )
-                        .bind(&backend_pids)
-                        .fetch_one(&mut *barrier)
-                        .await
-                        .unwrap()
-                    })
-                    .await;
-                    eprintln!("CANONICAL_IDENTITY_RACE waiting={waiting:?}");
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("tuple read and named hook must both wait on the identity fence");
-        barrier.rollback().await.unwrap();
-    };
-    let work = async {
-        tokio::join!(
-            crate::db::dispatched_session_canonical_identity::resolve_session_row_pg(
-                race_pool,
-                None,
-                Some("claude"),
-                Some(identity(channel))
-            ),
-            upsert_hook_session_with_identity_pg(
-                race_pool,
-                params(live, channel),
-                Some(identity(channel))
-            ),
-        )
-    };
-    let ((read, hook), ()) = tokio::join!(work, overlap);
-    assert_eq!(read.unwrap().unwrap(), (original_id, live.to_owned()));
-    let hook = hook.unwrap();
-    assert!(!hook.inserted);
-    assert_eq!(hook.session_key, live);
-}
-
-#[tokio::test]
-async fn canonical_identity_missing_owner_promotes_operational_row_and_refuses_ambiguity_pg() {
-    let Some(db) = CanonicalIdentityPgDatabase::create().await else {
-        return;
-    };
-    let pool = db.migrate().await;
-    let channel = "1111111111111111412";
-    let old = "claude/discord_0123456789abcdef/mac-mini:AgentDesk-claude-missing";
-    let live = "claude/discord_0123456789abcdef/mac-book:AgentDesk-claude-missing";
-    let alias = "claude/discord_0123456789abcdef/mac-mini:AgentDesk-claude-missing-alias";
-    for entry in 0..5 {
-        sqlx::query("DELETE FROM sessions")
-            .execute(&pool)
-            .await
-            .unwrap();
-        let mut stale = params(old, channel);
-        stale.status = "disconnected";
-        crate::db::dispatched_session_canonical_identity::upsert_legacy_hook_session_pg(
-            &pool, stale,
-        )
-        .await
-        .unwrap();
-        crate::db::dispatched_session_canonical_identity::upsert_legacy_hook_session_pg(
-            &pool,
-            params(live, channel),
-        )
-        .await
-        .unwrap();
-        if entry == 4 {
-            crate::db::dispatched_session_canonical_identity::upsert_legacy_hook_session_pg(
-                &pool,
-                params(alias, channel),
-            )
-            .await
-            .unwrap();
-        } else if entry == 1 {
-            sqlx::query("INSERT INTO session_key_aliases (session_key, session_id) SELECT $1, id FROM sessions WHERE session_key = $2")
-                .bind(alias).bind(old).execute(&pool).await.unwrap();
-        }
-        let before: Vec<Value> =
-            sqlx::query_scalar("SELECT to_jsonb(s) FROM sessions s ORDER BY id")
-                .fetch_all(&pool)
-                .await
-                .unwrap();
-        if entry == 4 {
-            for key in [Some(live), None] {
-                let error =
-                    crate::db::dispatched_session_canonical_identity::resolve_session_row_pg(
-                        &pool,
-                        key,
-                        Some("claude"),
-                        Some(identity(channel)),
-                    )
-                    .await
-                    .unwrap_err();
-                assert_eq!(
-                    error.conflict_kind(),
-                    Some(SessionIdentityConflictKind::EvidenceDivergence)
-                );
-            }
-            let error = upsert_hook_session_with_identity_pg(
-                &pool,
-                params(live, channel),
-                Some(identity(channel)),
-            )
-            .await
-            .unwrap_err();
-            assert_eq!(
-                error.conflict_kind(),
-                Some(SessionIdentityConflictKind::EvidenceDivergence)
-            );
-            let after: Vec<Value> =
-                sqlx::query_scalar("SELECT to_jsonb(s) FROM sessions s ORDER BY id")
-                    .fetch_all(&pool)
-                    .await
-                    .unwrap();
-            assert_eq!(after, before);
-            continue;
-        }
-        if entry == 1 {
-            for key in [old, alias] {
-                let error =
-                    crate::db::dispatched_session_canonical_identity::resolve_session_row_pg(
-                        &pool,
-                        Some(key),
-                        Some("claude"),
-                        Some(identity(channel)),
-                    )
-                    .await
-                    .unwrap_err();
-                assert_eq!(
-                    error.conflict_kind(),
-                    Some(SessionIdentityConflictKind::EvidenceDivergence)
-                );
-                let error = upsert_hook_session_with_identity_pg(
-                    &pool,
-                    params(key, channel),
-                    Some(identity(channel)),
-                )
-                .await
-                .unwrap_err();
-                assert_eq!(
-                    error.conflict_kind(),
-                    Some(SessionIdentityConflictKind::EvidenceDivergence)
-                );
-                let after: Vec<Value> =
-                    sqlx::query_scalar("SELECT to_jsonb(s) FROM sessions s ORDER BY id")
-                        .fetch_all(&pool)
-                        .await
-                        .unwrap();
-                assert_eq!(
-                    after, before,
-                    "late exact/alias conflict rolls back promotion"
-                );
-            }
-        }
-        if entry == 0 {
-            let outcome = upsert_hook_session_with_identity_pg(
-                &pool,
-                params(live, channel),
-                Some(identity(channel)),
-            )
-            .await
-            .unwrap();
-            assert_eq!(outcome.session_key, live);
-        } else if entry == 3 {
-            let race_pool =
-                crate::db::postgres::connect_test_pool_with_max_connections_and_migrate(
-                    &db.database_url,
-                    "canonical identity read hook race",
-                    2,
-                )
-                .await
-                .expect("connect two-backend identity race pool");
-            Box::pin(assert_concurrent_identity_promotion(
-                &pool,
-                &race_pool,
-                live,
-                channel,
-                before[1]["id"].as_i64().unwrap(),
-            ))
-            .await;
-            race_pool.close().await;
-        } else {
-            let key = (entry == 1).then_some(live);
-            let resolved =
-                crate::db::dispatched_session_canonical_identity::resolve_session_row_pg(
-                    &pool,
-                    key,
-                    Some("claude"),
-                    Some(identity(channel)),
-                )
-                .await
-                .unwrap()
-                .unwrap();
-            assert_eq!(resolved.1, live);
-        }
-        let again = crate::db::dispatched_session_canonical_identity::resolve_session_row_pg(
-            &pool,
-            None,
-            Some("claude"),
-            Some(identity(channel)),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert_eq!(again.1, live);
-        let after: Vec<Value> =
-            sqlx::query_scalar("SELECT to_jsonb(s) FROM sessions s ORDER BY id")
-                .fetch_all(&pool)
-                .await
-                .unwrap();
-        let mut expected = before;
-        expected[1]["identity_kind"] = json!("discord_channel");
-        expected[1]["discord_token_hash"] = json!(TOKEN);
-        if entry == 0 || entry == 3 {
-            expected[1]["last_heartbeat"] = after[1]["last_heartbeat"].clone();
-        }
-        assert_eq!(after, expected, "promotion preserves every other column");
-    }
-    sqlx::query("DELETE FROM sessions")
-        .execute(&pool)
-        .await
-        .unwrap();
-    assert!(
-        crate::db::dispatched_session_canonical_identity::resolve_session_row_pg(
-            &pool,
-            None,
-            Some("claude"),
-            Some(identity(channel))
-        )
-        .await
-        .unwrap()
-        .is_none()
-    );
-    let mut stale = params(old, channel);
-    stale.status = "disconnected";
-    crate::db::dispatched_session_canonical_identity::upsert_legacy_hook_session_pg(&pool, stale)
+    let mut first = params(old, channel);
+    first.status = "disconnected";
+    upsert_hook_session_with_identity_pg(&pool, first, Some(identity(channel)))
         .await
         .unwrap();
     let before = actor_pin_session_snapshot(&pool, old).await;
-    assert!(
-        crate::db::dispatched_session_canonical_identity::resolve_session_row_pg(
-            &pool,
-            None,
-            Some("claude"),
-            Some(identity(channel))
-        )
+    let register = async |key: &str| {
+        register_channel_key_pg(&pool, "claude", identity(channel), key.to_owned())
+            .await
+            .unwrap()
+    };
+    assert_eq!(register(live).await, live);
+    let mut next = params(live, channel);
+    next.status = "turn_active";
+    next.turn_start_nonce = Some("new");
+    upsert_hook_session_with_identity_pg(&pool, next, Some(identity(channel)))
+        .await
+        .unwrap();
+    let moved = actor_pin_session_snapshot(&pool, live).await;
+    assert_eq!(moved["id"], before["id"]);
+    assert_eq!(moved["identity_kind"], "discord_channel");
+    let mut revived = params(old, channel);
+    revived.status = "working";
+    let error = upsert_hook_session_with_identity_pg(&pool, revived, Some(identity(channel)))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.conflict_kind(),
+        Some(SessionIdentityConflictKind::OwnershipMismatch)
+    );
+    assert_eq!(register(old).await, live);
+    assert_eq!(actor_pin_session_snapshot(&pool, live).await, moved);
+
+    let mut ended = params(live, channel);
+    ended.status = "disconnected";
+    upsert_hook_session_with_identity_pg(&pool, ended, Some(identity(channel)))
+        .await
+        .unwrap();
+    assert_eq!(register(old).await, old);
+    let returned = resolve_session_row_pg(&pool, Some(live), None, None)
         .await
         .unwrap()
-        .is_none()
-    );
-    assert_eq!(actor_pin_session_snapshot(&pool, old).await, before);
+        .unwrap();
+    assert_eq!(returned, (before["id"].as_i64().unwrap(), old.to_owned()));
+    assert_eq!(remaining_keys(&pool).await, [old]);
+    test_db.drop().await;
+}
+
+#[tokio::test]
+async fn canonical_identity_missing_owner_rejects_unidentified_rows_and_conflicting_aliases_pg() {
+    let db = CanonicalIdentityPgDatabase::create().await.unwrap();
+    let pool = db.migrate().await;
+    let channel = "9307";
+    let old = format!("claude/{TOKEN}/old:channel");
+    let alias = format!("claude/{TOKEN}/old:alias");
+    let other = format!("claude/{TOKEN}/other:channel");
+    let live = format!("claude/{TOKEN}/live:channel");
+    unidentified(&pool, &old, channel, "idle").await;
+    sqlx::query(
+        "INSERT INTO session_key_aliases (session_key, session_id)
+                 SELECT $1, id FROM sessions WHERE session_key = $2",
+    )
+    .bind(&alias)
+    .bind(&old)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let before = actor_pin_session_snapshot(&pool, &old).await;
+    let read = async |key: Option<&str>| {
+        resolve_session_row_pg(&pool, key, Some("claude"), Some(identity(channel))).await
+    };
+    let hook = async |key: &str| {
+        upsert_hook_session_with_identity_pg(&pool, params(key, channel), Some(identity(channel)))
+            .await
+    };
+    assert_eq!(read(None).await.unwrap(), None);
+    assert_eq!(read(Some(&live)).await.unwrap(), None);
+    for key in [&old, &alias] {
+        assert_eq!(
+            hook(key).await.unwrap_err().conflict_kind(),
+            Some(SessionIdentityConflictKind::OwnershipMismatch)
+        );
+    }
+    unidentified(&pool, &other, channel, "idle").await;
+    let second = actor_pin_session_snapshot(&pool, &other).await;
+    assert_eq!(read(None).await.unwrap(), None);
+    assert!(hook(&live).await.unwrap().inserted);
+    let owner = actor_pin_session_snapshot(&pool, &live).await;
+    for key in [&old, &alias, &other] {
+        assert_eq!(
+            read(Some(key)).await.unwrap_err().conflict_kind(),
+            Some(SessionIdentityConflictKind::EvidenceDivergence)
+        );
+        assert_eq!(
+            hook(key).await.unwrap_err().conflict_kind(),
+            Some(SessionIdentityConflictKind::EvidenceDivergence)
+        );
+    }
+    assert_eq!(actor_pin_session_snapshot(&pool, &live).await, owner);
+    assert_eq!(actor_pin_session_snapshot(&pool, &old).await, before);
+    assert_eq!(actor_pin_session_snapshot(&pool, &other).await, second);
     db.drop().await;
 }
 
@@ -1528,13 +1165,21 @@ async fn canonical_identity_hosted_handoff_preserves_both_rows_pg() {
             upsert_hook_session_with_identity_pg(&pool, stale, Some(identity(channel)))
                 .await
                 .unwrap();
-            crate::db::dispatched_session_canonical_identity::upsert_legacy_hook_session_pg(
-                &pool,
-                params(live, channel),
-            )
-            .await
-            .unwrap();
-            set_raw(&pool, if on_old { old } else { live }, Some(raw)).await;
+            if on_old {
+                set_raw(&pool, old, Some(raw.clone())).await;
+                let before = actor_pin_session_snapshot(&pool, old).await;
+                assert_eq!(
+                    register_channel_key_pg(&pool, "claude", identity(channel), live.into())
+                        .await
+                        .unwrap(),
+                    old
+                );
+                assert_eq!(actor_pin_session_snapshot(&pool, old).await, before);
+            }
+            unidentified(&pool, live, channel, "idle").await;
+            if !on_old {
+                set_raw(&pool, live, Some(raw)).await;
+            }
             let before: Vec<Value> =
                 sqlx::query_scalar("SELECT to_jsonb(s) FROM sessions s ORDER BY id")
                     .fetch_all(&pool)
@@ -1544,21 +1189,20 @@ async fn canonical_identity_hosted_handoff_preserves_both_rows_pg() {
                 load_hosted_execution_pg(&pool, HostedLookupKey::SessionKey(old)).await;
             let live_lookup =
                 load_hosted_execution_pg(&pool, HostedLookupKey::SessionKey(live)).await;
-            for key in [Some(live), None] {
-                let error =
-                    crate::db::dispatched_session_canonical_identity::resolve_session_row_pg(
-                        &pool,
-                        key,
-                        Some("claude"),
-                        Some(identity(channel)),
-                    )
+            let canonical =
+                resolve_session_row_pg(&pool, None, Some("claude"), Some(identity(channel)))
+                    .await
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(canonical.1, old);
+            let error =
+                resolve_session_row_pg(&pool, Some(live), Some("claude"), Some(identity(channel)))
                     .await
                     .unwrap_err();
-                assert_eq!(
-                    error.conflict_kind(),
-                    Some(SessionIdentityConflictKind::EvidenceDivergence)
-                );
-            }
+            assert_eq!(
+                error.conflict_kind(),
+                Some(SessionIdentityConflictKind::EvidenceDivergence)
+            );
             let error = upsert_hook_session_with_identity_pg(
                 &pool,
                 params(live, channel),
@@ -1815,8 +1459,7 @@ async fn retired_row_refuses_late_active_hooks_until_a_new_turn_pg() {
 
 #[tokio::test]
 async fn hosted_execution_channel_batch_matches_every_single_lookup_pg() {
-    use crate::db::dispatched_session_canonical_identity::upsert_legacy_hook_session_pg;
-    use SessionIdentityConflictKind::{EvidenceDivergence, OwnershipMismatch};
+    use SessionIdentityConflictKind::OwnershipMismatch;
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = |n: u64| 1_111_111_111_111_117_000 + n;
@@ -1824,9 +1467,7 @@ async fn hosted_execution_channel_batch_matches_every_single_lookup_pg() {
     let raw = |n: u64, state| wire(&record(&owner(&channel(n).to_string()), "n-batch", state));
     let legacy = async |host: &str, n: u64, status: &'static str| {
         let (key, id) = (key(host, n), channel(n).to_string());
-        let mut row = params(&key, &id);
-        row.status = status;
-        upsert_legacy_hook_session_pg(&pool, row).await.unwrap();
+        unidentified(&pool, &key, &id, status).await;
     };
     let canonical = async |n: u64, status: &'static str, raw: Option<Value>| {
         let (key, id) = (key("mac-mini", n), channel(n).to_string());
@@ -1889,9 +1530,8 @@ async fn hosted_execution_channel_batch_matches_every_single_lookup_pg() {
             "{n}"
         );
         let expected = match n {
-            1 | 12 => matches!(lookup, HostedLookup::Missing),
+            1 | 7 | 8 | 12 => matches!(lookup, HostedLookup::Missing),
             5 => *lookup == HostedLookup::Conflict(OwnershipMismatch),
-            7 | 10 | 11 | 13 => *lookup == HostedLookup::Conflict(EvidenceDivergence),
             _ => matches!(lookup, HostedLookup::Found(_)),
         };
         assert!(expected, "{n}: {lookup:?}");

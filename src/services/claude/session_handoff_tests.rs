@@ -1,11 +1,9 @@
 use super::*;
-use crate::config::TestRuntimeRootGuard;
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::store::spool::{Cursor, source_key};
 
 #[test]
 fn o_reads_only_a_cursor_its_own_bind_would_continue() {
-    let _root = TestRuntimeRootGuard::new();
     let channel = 7_503;
     let id = "11111111-1111-4111-8111-111111111111";
     let source = |session: &str, dev: u64, ino: u64| SourceId {

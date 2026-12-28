@@ -81,10 +81,6 @@ const joinInstructions = z.discriminatedUnion("status", [
   z.strictObject({ status: z.literal("tailnet_origin_unavailable") }),
   z.strictObject({ status: z.literal("postgres_target_unavailable") }),
 ]).refine(value => value.status !== "ready" || value.hub_tailnet_origin === value.trusted_forward_origin);
-const outputSchema = z.object({
-  recent_output: z.string(), backend: z.string(), available: z.boolean(),
-  unavailable_reason: z.string().nullish(), output_format: z.string(), captured_at_ms: z.number(),
-});
 export type ClusterJoinInstructions = import("./generated/dashboardResponses").JoinInstructions;
 export type ClusterNode = z.infer<typeof nodeSchema>;
 export type ClusterNodesResponse = z.infer<typeof nodesSchema>;
@@ -107,10 +103,6 @@ export const probeClusterNode = (node: ClusterNode, signal: AbortSignal) => {
 export const getNodeSessions = (signal?: AbortSignal) => request("/api/dispatched-sessions", {
   signal, cache: "no-store", suppressErrorToast: true, maxRetries: 0,
 }, "DispatchedSessionListResponse");
-export const getNodeSessionOutput = (id: number | string, signal?: AbortSignal) => request(
-  `/api/sessions/${encodeURIComponent(id)}/output?lines=100`,
-  { signal, cache: "no-store", suppressErrorToast: true, maxRetries: 0 }, outputSchema,
-);
 export const stopNodeSession = (sessionKey: string) => request(
   `/api/sessions/${encodeURIComponent(sessionKey)}/force-kill`,
   { method: "POST", body: JSON.stringify({ retry: false, reason: "Stopped from cluster node panel" }), maxRetries: 0 },

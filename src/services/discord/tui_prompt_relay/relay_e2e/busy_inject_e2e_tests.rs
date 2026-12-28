@@ -7,8 +7,8 @@ use serenity::{ChannelId, MessageId};
 use super::RelayE2eHarness;
 use super::discord_mock::{CHANNEL_ID, USER_ID};
 use crate::db::test_postgres_db::TestPostgresDb;
-use crate::services::discord::inject_disposition::{self as disposition, InjectionOutcome};
 use crate::services::discord::router::busy_inject_support as hook;
+use crate::services::discord::runtime_store::dispatched;
 use crate::services::provider::CancelToken;
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::ActiveTurnKind;
@@ -86,33 +86,14 @@ impl Runtime {
 async fn a_redelivered_injected_message_ends_at_the_lookup_pg() {
     let rt = runtime().await;
     let _gate = hook::open_gate(CHANNEL_ID);
-    let (channel, now_ms) = (
-        ChannelId::new(CHANNEL_ID),
-        chrono::Utc::now().timestamp_millis(),
-    );
-    let restarted = MessageId::new(fresh_id());
-    let record = disposition::record_terminal;
-    record(
-        &ProviderKind::Claude,
-        channel,
-        restarted,
-        InjectionOutcome::Observed,
-        now_ms,
-    )
-    .unwrap();
+    let channel = ChannelId::new(CHANNEL_ID);
     let mut observed = Vec::new();
-    rt.h.deliver_user_message(restarted.get(), "status?")
-        .await
-        .unwrap();
-    observed.push(("restarted", rt.posts()));
-    let now = std::time::Instant::now();
-    for case in ["idle", "held"] {
+    for case in ["restarted", "idle", "held"] {
         if case == "held" {
             rt.hold_mailbox().await;
         }
         let message = MessageId::new(fresh_id());
-        let outcome = InjectionOutcome::Observed;
-        disposition::note_terminal(&ProviderKind::Claude, channel, Some(message), outcome, now);
+        dispatched::record_joined(&ProviderKind::Claude, channel, message).unwrap();
         rt.h.deliver_user_message(message.get(), "status?")
             .await
             .unwrap();

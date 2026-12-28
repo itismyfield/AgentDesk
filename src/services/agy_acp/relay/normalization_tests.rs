@@ -1,10 +1,13 @@
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::output::{RenderedActivity, SessionOutput, StopReason, TurnOutput};
+#[cfg(test)]
+use super::output::{RenderedActivity, StopReason};
+use super::output::{SessionOutput, TurnOutput};
 use super::{Action, Direction, Header, Prefix, Record, Relay};
 use crate::services::agy_acp::{rpc, wire};
 
+#[cfg(test)]
 impl TurnOutput {
     fn render_activity(&self, finished: bool) -> Vec<RenderedActivity> {
         self.render_with_speech(
@@ -115,6 +118,7 @@ fn update(data: Value) -> Value {
     rpc::notification("session/update", json!({"sessionId":"s","update":data}))
 }
 
+#[cfg(test)]
 fn chunk(kind: &str, text: &str) -> Value {
     update(json!({"sessionUpdate":kind,"content":{"type":"text","text":text}}))
 }
@@ -132,7 +136,7 @@ fn read(id: &str, path: &std::path::Path) -> [Value; 2] {
     ]
 }
 
-pub(crate) fn repeated_image_reads(png: &[u8]) -> TurnOutput {
+pub fn repeated_image_reads(png: &[u8]) -> TurnOutput {
     let mut log = Recording::new();
     let path = log._tmp.path().join("read.png");
     std::fs::write(&path, png).unwrap();
@@ -461,6 +465,7 @@ fn recorded_approval_replays_only_the_exact_written_prompt() {
     ));
 }
 
+#[cfg(test)]
 fn agent(name: &str) -> Recording {
     let mut log = Recording::new();
     let name = format!("@agentclientprotocol/{name}");
@@ -471,6 +476,7 @@ fn agent(name: &str) -> Recording {
     log
 }
 
+#[cfg(test)]
 fn said(message: &str, text: &str) -> Value {
     update(
         json!({"sessionUpdate": "agent_message_chunk", "messageId": message,
@@ -478,6 +484,7 @@ fn said(message: &str, text: &str) -> Value {
     )
 }
 
+#[cfg(test)]
 fn payloads(turn: &TurnOutput) -> Vec<String> {
     let spoken = |ordinal, body_offset, text: &str| {
         vec![RenderedActivity {
@@ -665,6 +672,7 @@ fn acp_activity_preserves_order_and_updates_existing_card_identity() {
     );
 }
 
+#[cfg(test)]
 fn named_tool(id: &str, name: &str, raw_input: Value) -> Value {
     update(
         json!({"sessionUpdate":"tool_call","toolCallId":id,"name":name,
@@ -903,6 +911,7 @@ fn acp_usage_is_scoped_to_current_turn_and_not_terminal() {
     assert_eq!(next.model.as_ref().unwrap().id, "two");
 }
 
+#[cfg(test)]
 fn launch_lifecycle_fixture(
     dir: &std::path::Path,
     header: &Header,

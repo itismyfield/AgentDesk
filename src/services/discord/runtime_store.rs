@@ -11,6 +11,7 @@ use crate::services::channel_roles::{
 pub mod channel_prefs;
 pub mod channel_store_path;
 pub mod completed_turn_ledger_model;
+pub mod dispatched;
 mod durable_ancestors;
 pub mod durable_publish;
 pub mod record_lock;

@@ -1,9 +1,11 @@
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import type { VoiceEvent } from './events.ts'
+import type { SpeechDecision } from './player.ts'
 
 export type Transcript = { text: string; confidence: number | null }
 export type Turn = Transcript & { userId: string; generation: number; utterance: number }
+export type Settle = (decision?: SpeechDecision) => void
 type Models = ReturnType<typeof localModels>
 
 function worker<T>(name: string, limit = 12) {
@@ -77,16 +79,15 @@ const pauseMs = 1000
 type Speech = {
   chunks: Buffer[]; bytes: number; voiced: number; playing: string[]; utterance: number
   timer?: NodeJS.Timeout
-  resolveSpeech?: (text?: string) => void
+  settle?: Settle
 }
 
 export function listen<T>(owner: string, hooks: {
   playing(): string
-  speech(userId: string): void | ((text?: string) => void)
+  speech(userId: string): void | Settle
   record(turn: Turn): void
-  classify(text: string, turn: Turn): Promise<T>
-  accept(turn: Turn, intent: T): void
-  clarify(turn: Turn): void
+  classify(text: string, turn: Turn, settle: Settle): Promise<T>
+  accept(turn: Turn, intent: T, settle: Settle): void
   failed(): void
 }, open: () => Models = localModels) {
   const active = new Map<string, Speech>()
@@ -103,14 +104,15 @@ export function listen<T>(owner: string, hooks: {
     models = undefined
   }
 
-  async function classify(turn: Turn) {
-    try { return await hooks.classify(turn.text, turn) } catch { return null }
+  async function classify(turn: Turn, settle: Settle) {
+    try { return await hooks.classify(turn.text, turn, settle) } catch { return null }
   }
 
   async function pause(userId: string, s: Speech, local: Models) {
     const utterance = s.utterance = ++serial
     const source = generation
     const current = () => models === local && source === generation && s.utterance === utterance
+    const settle: Settle = decision => { s.settle?.(decision); s.settle = undefined }
     try {
       await ready
       if (!current()) return
@@ -123,27 +125,24 @@ export function listen<T>(owner: string, hooks: {
           if (current()) active.delete(userId)
         }),
         local.transcribe(pcm).then(transcript => {
-          if (!current() || echo(transcript.text, s.playing, hooks.playing())) return
+          if (!current() || !transcript.text.trim() || echo(transcript.text, s.playing, hooks.playing())) return
           const turn = { ...transcript, userId, generation, utterance }
-          const intent = isOwner && (turn.confidence === null || turn.confidence >= 0.8) ? classify(turn) : undefined
-          return { turn, intent }
+          return { turn, intent: isOwner ? classify(turn, settle) : undefined }
         }),
       ])
       if (!current()) return
-      s.resolveSpeech?.(result?.turn.text)
-      if (!result) return
-      hooks.record(result.turn)
-      if (!isOwner) return
-      if (!result.intent) return hooks.clarify(result.turn)
+      if (result) hooks.record(result.turn)
+      if (!result?.intent) return settle()
       const intent = await result.intent
       if (!current()) return
-      if (intent === null) return hooks.failed()
-      hooks.accept(result.turn, intent)
+      if (intent !== null) return hooks.accept(result.turn, intent, settle)
+      settle()
+      hooks.failed()
     } catch {
       if (!current()) return
       if (active.get(userId) === s) active.delete(userId)
       s.utterance = 0
-      s.resolveSpeech?.()
+      settle()
       hooks.failed()
     }
   }
@@ -191,7 +190,7 @@ export function listen<T>(owner: string, hooks: {
     s ??= { chunks: [], bytes: 0, voiced: 0, playing: [], utterance: 0 }
     active.set(userId, s)
     if (playing && playing !== s.playing.at(-1)) s.playing.push(playing)
-    if (voiced && (!s.bytes || s.utterance)) s.resolveSpeech = hooks.speech(userId) || undefined
+    if (voiced) s.settle ??= hooks.speech(userId) || undefined
     if (!voiced && (s.chunks.length - s.voiced) * 32 >= pauseMs) return
     s.bytes += pcm16.length
     if (s.bytes <= 960_000) s.chunks.push(pcm16)

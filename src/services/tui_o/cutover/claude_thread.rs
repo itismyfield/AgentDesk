@@ -2,7 +2,7 @@ use crate::services::tui_o::writer::binding::{
     BindingEvent, BindingEvents, BindingRecord, ChannelBindingLog,
 };
 use crate::services::tui_o::{
-    channel_policy::BootChannels,
+    channel_policy::{BootChannels, with_boot_channels},
     shadow::{ShadowProvider, SourceId, capture::same_file},
 };
 use crate::services::tui_prompt_dedupe::binding_context::{
@@ -20,7 +20,7 @@ pub fn cold_resume_unverified(channel: u64, native: &str) -> bool {
 #[cfg(unix)]
 pub fn launch_policy(channel: u64) -> Option<String> {
     use crate::services::tui_o::channel_policy::Adoption;
-    super::test_override::with_channels(|snapshot| {
+    with_boot_channels(|snapshot| {
         let child = snapshot?.child(channel)?.ok()?;
         (child.kind == RuntimeHandoffKind::ClaudeTui
             && child.candidate.late_adopt_origin()
@@ -44,7 +44,7 @@ pub(crate) fn reserve_hosted_child(
     reserve: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     use crate::services::tui_o::channel_policy::Adoption;
-    let child = super::test_override::with_channels(|boot| boot?.child(channel)?.ok())
+    let child = with_boot_channels(|boot| boot?.child(channel)?.ok())
         .filter(|child| child.parent == parent && child.kind == RuntimeHandoffKind::ClaudeTui)
         .ok_or("child delivery policy changed")?;
     let adoption = child.candidate.lock();

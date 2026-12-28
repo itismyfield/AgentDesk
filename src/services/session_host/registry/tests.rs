@@ -212,17 +212,6 @@ fn a_core_that_answers_again_shows_its_session_running() {
 }
 
 #[test]
-fn a_session_core_is_never_asked_for_its_screen() {
-    each_record(|_, record| {
-        let captured = capture_execution(record, 10);
-        assert!(matches!(
-            captured,
-            Some((_, Err(HostError::Unsupported(..))))
-        ));
-    });
-}
-
-#[test]
 fn a_program_that_ended_in_a_block_rex_left_open_is_gone() {
     each(|core, running| {
         if core.kind() != HostKind::Rex {
@@ -242,8 +231,8 @@ fn a_program_that_ended_in_a_block_rex_left_open_is_gone() {
 fn engine_usability_checks_the_list_command_and_bounds_failure_output() {
     use std::os::unix::fs::PermissionsExt;
 
-    let directory = crate::config::TestRuntimeRootGuard::new();
-    let script = directory.path().join("hc");
+    let directory = crate::config::runtime_root().unwrap();
+    let script = directory.join("hc");
     let host = ServerProbe(HostKind::HerdrCore, None);
     let wait = Duration::from_secs(2);
     assert_eq!(host.list_response(wait), CoreEngineUsability::Absent);

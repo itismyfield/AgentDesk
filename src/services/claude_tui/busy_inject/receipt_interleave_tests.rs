@@ -61,7 +61,6 @@ fn enqueue_record(content: &str) -> String {
 
 #[test]
 fn scanner_ignores_nonprompt_evidence_and_incomplete_or_prior_records() {
-    let _runtime = crate::config::TestRuntimeRootGuard::new();
     let expected = frame("iMessage", "200", "ann", NONCE, "첫 줄\n둘째 줄");
     let directory = tempfile::tempdir().unwrap();
     let transcript = directory.path().join("native.jsonl");
@@ -139,7 +138,6 @@ fn scanner_ignores_nonprompt_evidence_and_incomplete_or_prior_records() {
 fn the_current_frame_beside_an_image_is_its_own_mixed_receipt() {
     use crate::services::tui_input::human_frame::history;
     use serde_json::json;
-    let _runtime = crate::config::TestRuntimeRootGuard::new();
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("native.jsonl");
     std::fs::write(&path, "").unwrap();

@@ -1,6 +1,6 @@
 use super::super::queued_head::v2::source_admission::{AdmitError, Admitted};
 use super::super::*;
-use crate::services::tui_prompt_dedupe::terminal_sources::{self as disposition, InjectionOutcome};
+use crate::services::discord::runtime_store::dispatched;
 
 fn item(id: u64) -> Intervention {
     use crate::services::turn_orchestrator::test_support::queue_input;
@@ -15,14 +15,8 @@ fn context() -> QueuePersistenceContext {
 async fn an_injected_message_is_neither_enqueued_nor_started_again() {
     let channel = ChannelId::new(6_845_201);
     let handle = ChannelMailboxRegistry::default().handle(channel);
-    let (delivered, observed) = (MessageId::new(6_845_202), InjectionOutcome::Observed);
-    disposition::note_terminal(
-        &ProviderKind::Claude,
-        channel,
-        Some(delivered),
-        observed,
-        Instant::now(),
-    );
+    let delivered = MessageId::new(6_845_202);
+    dispatched::record_joined(&ProviderKind::Claude, channel, delivered).unwrap();
     handle.v2_ensure_channel(&context(), channel).await.unwrap();
     let pending = |input: &Intervention| {
         pending_queue_persistence::pending_queue_item_from_intervention(
@@ -44,7 +38,7 @@ async fn an_injected_message_is_neither_enqueued_nor_started_again() {
     let start = handle.try_start_turn_kinded_with_persistence(
         token,
         UserId::new(7),
-        MessageId::new(6_845_202),
+        delivered,
         ActiveTurnKind::UserOrAgent,
         TurnAdmissionOrder::Immediate,
         context(),
@@ -52,9 +46,7 @@ async fn an_injected_message_is_neither_enqueued_nor_started_again() {
     let started = start.await.started;
     let snapshot = handle.snapshot().await;
     let mut merged = item(6_845_203);
-    merged
-        .source_message_ids
-        .insert(0, MessageId::new(6_845_202));
+    merged.source_message_ids.insert(0, delivered);
     let admitted = handle
         .v2_admit_ticket(pending(&merged), "merged-source".into())
         .await;

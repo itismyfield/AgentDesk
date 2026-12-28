@@ -4,7 +4,6 @@ use std::os::unix::fs::PermissionsExt;
 
 #[test]
 fn a2_missing_owner_nonce_probe_creates_no_runtime_storage_or_permission_changes() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let root = crate::config::runtime_root().unwrap();
     let tmp = std::env::temp_dir();
     let name = format!("a2-missing-nonce-{}", uuid::Uuid::new_v4());
@@ -46,7 +45,6 @@ fn a2_missing_owner_nonce_probe_creates_no_runtime_storage_or_permission_changes
 
 #[test]
 fn a2_owner_nonce_uses_legacy_only_for_missing_canonical_and_keeps_opaque_bytes() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let root = crate::config::runtime_root().unwrap();
     let tmp = std::env::temp_dir();
     let name = format!("a2-present-nonce-{}", uuid::Uuid::new_v4());

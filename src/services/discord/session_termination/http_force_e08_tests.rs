@@ -143,7 +143,6 @@ fn e08_force_kill_retires_then_applies_effects_once_pg() {
     let Some((rig, runtime)) = test_rig(module_path!(), CHANNEL, name, false) else {
         return;
     };
-    let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
         let node = Node::bind_e08(&rig, hosted::HostedState::Bound).await;
         node.sql("UPDATE sessions SET status = 'idle', last_heartbeat = NULL WHERE session_key = $1 AND $2::TEXT IS NULL", None).await;
@@ -210,7 +209,6 @@ fn e08_force_kill_failure_matrix_pg() {
     let Some((rig, runtime)) = test_rig(module_path!(), CHANNEL, name, false) else {
         return;
     };
-    let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
         let refused_case = async |node: &Node, expected: (StatusCode, Value), closes: usize| {
             let untouched = node.killed(&rig).await;
@@ -311,7 +309,6 @@ fn e08_force_kill_duplicate_abort_restart_pg() {
     let Some((rig, runtime)) = test_rig(module_path!(), CHANNEL, name, false) else {
         return;
     };
-    let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
         let node = Node::bind_e08(&rig, hosted::HostedState::Bound).await;
         node.start(51, "turn-a").await;
