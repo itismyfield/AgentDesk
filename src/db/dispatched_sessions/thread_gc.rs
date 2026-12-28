@@ -1,6 +1,6 @@
 use sqlx::{AssertSqlSafe, PgPool, Row};
 
-use super::hosted_execution::{CleanupRow, ROUTINE_THREAD_PROVENANCE, UNOCCUPIED};
+use super::hosted_execution::{CleanupRow, ROUTINE_THREAD_RUN, UNOCCUPIED};
 use crate::db::intake_outbox_open_status::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
 
 const STALE: &str = "s.thread_channel_id IS NOT NULL
@@ -19,7 +19,7 @@ fn retain_resume_selector() -> String {
         AND (NULLIF(BTRIM(s.claude_session_id), '') IS NOT NULL
              OR NULLIF(BTRIM(s.raw_provider_session_id), '') IS NOT NULL)
         AND (COALESCE(s.last_heartbeat, s.created_at) >= NOW() - INTERVAL '7 days'
-             OR {ROUTINE_THREAD_PROVENANCE} IS NOT TRUE))
+             OR NOT EXISTS ({ROUTINE_THREAD_RUN})))
     ) IS TRUE"
     )
 }
