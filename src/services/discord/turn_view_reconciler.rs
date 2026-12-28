@@ -467,20 +467,6 @@ impl TurnViewReconciler {
             .await
     }
 
-    pub async fn note_queue_marker_removed(
-        &self,
-        shared: &SharedData,
-        target: TurnViewTarget,
-        owner: TurnViewOwner,
-        identity: TurnViewIdentity,
-        emoji: char,
-        source: &'static str,
-    ) -> bool {
-        self.note_queue_marker_removed_delivery(shared, target, owner, identity, emoji, source)
-            .await
-            .delivered()
-    }
-
     pub async fn note_untracked_reaction_added(
         &self,
         shared: &SharedData,
@@ -588,7 +574,7 @@ impl TurnViewReconciler {
         delivery.delivered()
     }
 
-    async fn note_queue_marker_removed_delivery(
+    pub async fn note_queue_marker_removed(
         &self,
         shared: &SharedData,
         target: TurnViewTarget,
@@ -596,7 +582,7 @@ impl TurnViewReconciler {
         identity: TurnViewIdentity,
         emoji: char,
         source: &'static str,
-    ) -> TurnViewDelivery {
+    ) -> bool {
         let expected_state = TurnViewState::from_queue_marker_emoji(emoji);
         if expected_state.is_none() && !['📬', '📥', '➕'].contains(&emoji) {
             tracing::warn!(
@@ -607,7 +593,7 @@ impl TurnViewReconciler {
                 source,
                 "turn view queue marker clear ignored for unsupported emoji"
             );
-            return TurnViewDelivery::Delivered;
+            return true;
         }
         if !crate::domain::human_input::is_real_discord_message_id_value(target.message_id.get()) {
             tracing::debug!(
@@ -617,20 +603,30 @@ impl TurnViewReconciler {
                 source,
                 "turn view queued reaction clear skipped for non-Discord/synthetic message id"
             );
-            return TurnViewDelivery::Delivered;
+            return true;
         }
 
-        let target_lock = self.target_lock(target);
-        let _target_guard = target_lock.lock().await;
+        let lock = self.target_lock(target);
+        let _guard = lock.lock().await;
+        self.remove_queue_marker_locked(shared, target, &owner, identity, (emoji, source), &lock)
+            .await
+            .delivered()
+    }
 
-        let current = self
-            .targets
-            .get(&target)
-            .map(|entry| entry.clone())
-            .or_else(|| self.load_persisted_target(target, shared, source));
+    async fn remove_queue_marker_locked(
+        &self,
+        shared: &SharedData,
+        target: TurnViewTarget,
+        owner: &TurnViewOwner,
+        identity: TurnViewIdentity,
+        (emoji, source): (char, &'static str),
+        target_lock: &Arc<tokio::sync::Mutex<()>>,
+    ) -> TurnViewDelivery {
+        let expected_state = TurnViewState::from_queue_marker_emoji(emoji);
+        let current = self.current_view(shared, target, source);
 
         if let Some(current) = current.as_ref()
-            && current.owner == owner
+            && current.owner == *owner
             && !current.legacy_queue_reactions.is_empty()
             && (expected_state.is_some() || current.legacy_queue_reactions.contains(&emoji))
         {
@@ -644,7 +640,7 @@ impl TurnViewReconciler {
                 )
                 .await;
             if delivery.delivered() || matches!(delivery, TurnViewDelivery::FailedPermanent) {
-                self.discard_target_locked(target, source, &target_lock);
+                self.discard_target_locked(target, source, target_lock);
             }
             return delivery;
         }
@@ -652,7 +648,7 @@ impl TurnViewReconciler {
             if let Some(current) = current {
                 self.targets.insert(target, current);
             } else {
-                self.finish_target_locked(target, source, &target_lock, true);
+                self.finish_target_locked(target, source, target_lock, true);
             }
             return TurnViewDelivery::Delivered;
         }
@@ -670,7 +666,7 @@ impl TurnViewReconciler {
             if let Some(current) = current {
                 self.targets.insert(target, current);
             } else {
-                self.finish_target_locked(target, source, &target_lock, true);
+                self.finish_target_locked(target, source, target_lock, true);
             }
             return delivery;
         }
@@ -691,7 +687,7 @@ impl TurnViewReconciler {
             let delivery = self
                 .apply_reaction(shared, target, emoji, false, &resolved_identity, source)
                 .await;
-            self.finish_target_locked(target, source, &target_lock, true);
+            self.finish_target_locked(target, source, target_lock, true);
             return delivery;
         };
 
@@ -709,14 +705,14 @@ impl TurnViewReconciler {
                 "turn view queued reaction clear ignored because target has a different queue marker"
             );
             if current.applied.terminal() {
-                self.finalize_target_locked(target, &current, source, &target_lock);
+                self.finalize_target_locked(target, &current, source, target_lock);
             } else {
                 self.targets.insert(target, current);
             }
             return TurnViewDelivery::Delivered;
         }
 
-        if current.owner != owner {
+        if current.owner != *owner {
             tracing::debug!(
                 channel_id = target.channel_id.get(),
                 message = target.message_id.get(),
@@ -744,7 +740,7 @@ impl TurnViewReconciler {
             )
             .await;
         if delivery.delivered() || matches!(delivery, TurnViewDelivery::FailedPermanent) {
-            self.discard_target_locked(target, source, &target_lock);
+            self.discard_target_locked(target, source, target_lock);
         }
         delivery
     }
