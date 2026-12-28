@@ -23,7 +23,7 @@ feature_coverage:
 acceptance_criteria:
   - Delivered T1 and T2 replies produce neither a missed-reply notice nor a replay after clear
   - T1·T2 are consecutive turns on one live session; each marker arrives exactly once
-  - "!clear goes through the normal Discord text-command path and is acknowledged"
+  - "!clear goes through the normal Discord text-command path and is acknowledged exactly once"
   - The first turn after !clear (AFTER_CLEAR) arrives exactly once (0 = withheld, 2+ = duplicate)
   - The Claude cell observes distinct native provider session IDs before and after clear
   - The post-clear native session starts at the AFTER_CLEAR turn (not a resumed session, reused_session=false)
