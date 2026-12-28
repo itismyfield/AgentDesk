@@ -12,7 +12,7 @@ import { computePromptCacheStatus } from "../../lib/agentObservability";
 import { useNow } from "../../lib/useNow";
 import { useIsMobile } from "../common/overlay/useBreakpoint";
 import { coerceTimestampMs } from "./kanban-utils";
-import { monitorView, type HomeAgentState, type HomeTurn } from "../home/homeModel";
+import { isStuckSuspect, monitorView, type HomeAgentState, type HomeTurn } from "../home/homeModel";
 import { useAgentTurns } from "../home/useHomeData";
 import type { Translator } from "./types";
 
@@ -285,7 +285,7 @@ export function AgentInfoCardContent({
   return (
     <div ref={root} className="flex min-w-0 flex-col [overflow-wrap:anywhere] [word-break:keep-all]">
       <div className="flex min-w-0 items-start gap-3 pb-4">
-        <AgentPersona agent={agent} state={working ? "working" : undefined} size={44} animated />
+        <AgentPersona agent={agent} state={isStuckSuspect(agent) ? "stuck" : working ? "working" : state === "background" ? "waiting" : undefined} size={44} animated />
         <div className="min-w-0 flex-1">
           <h2 id={titleId} tabIndex={-1} className="m-0 text-[17px] leading-6 font-semibold tracking-[-0.01em] text-(--fg) outline-none">
             {primaryName}

@@ -4,7 +4,7 @@ import { mergeAgentStatus } from "../../contexts/session-overlay";
 import type { Agent, DispatchedSession } from "../../types";
 import { projectFixture, projectItemFixture } from "../projects/projectFixtures";
 import {
-  agentLine, autoPauseRule, buildProjectRows, buildSystemRows, buildTodayRoutines, buildTodoItems, buildTriageAlerts, buildUsageRows, classifyAgents, describeHealthReasons, monitorView, pauseMeterScale, systemNeedsAttention, todoHeaderLink, todoStatus, usageDetail,
+  agentLine, autoPauseRule, buildProjectRows, buildSystemRows, buildTodayRoutines, buildTodoItems, buildTriageAlerts, buildUsageRows, classifyAgents, describeHealthReasons, homePersonaState, monitorView, pauseMeterScale, systemNeedsAttention, todoHeaderLink, todoStatus, usageDetail,
   type HomeHealth,
 } from "./homeModel";
 
@@ -96,6 +96,8 @@ describe("home to-dos", () => {
       false,
     );
     expect(entries[0].stalled).toBe(true);
+    expect(homePersonaState(entries[0])).toBe("stuck");
+    expect(homePersonaState({ state: "background" })).toBe("waiting");
     const health: HomeHealth = {
       status: "degraded",
       degraded_reasons: [
