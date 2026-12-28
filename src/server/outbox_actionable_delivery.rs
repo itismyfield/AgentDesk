@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use sqlx::PgPool;
 
 use super::PendingMessageOutboxRow;
@@ -93,23 +91,6 @@ pub(super) fn delivery_options(
     })
 }
 
-pub(super) async fn ops_recipient(
-    pool: &PgPool,
-) -> anyhow::Result<(Arc<crate::config::Config>, u64)> {
-    let config =
-        crate::config::snapshot().ok_or_else(|| anyhow::anyhow!("missing live settings"))?;
-    let workspace = config
-        .workspaces
-        .values()
-        .find(|space| space.ops_alerts)
-        .ok_or_else(|| anyhow::anyhow!("ops alerts disabled"))?;
-    let (_, id) =
-        crate::services::project_engine::agent::parent_of(pool, &workspace.decision_agent, None)
-            .await
-            .map_err(|_| anyhow::anyhow!("ops alert recipient unavailable"))?;
-    Ok((config, id))
-}
-
 async fn deliver_with_bot(
     registry: &HealthRegistry,
     pg_pool: &PgPool,
@@ -120,23 +101,6 @@ async fn deliver_with_bot(
         Ok(options) => options,
         Err(error) => return Err(("400 Bad Request", error.to_string())),
     };
-    if row.source == "system" && row.reason_code.as_deref() == Some("workspace_ops_alert") {
-        if crate::config_live_reload::ops_alerts_since().is_none() {
-            return Err(("403 Forbidden", "ops alerts disabled".into()));
-        }
-        let (_, id) = ops_recipient(pg_pool).await.map_err(|_| {
-            (
-                "503 Service Unavailable",
-                "ops alert recipient unavailable".into(),
-            )
-        })?;
-        if bot != crate::domain::bot_role::UtilityBotRole::Notify.alias()
-            || row.target != format!("channel:{id}")
-        {
-            return Err(("403 Forbidden", "ops alert recipient changed".into()));
-        }
-        options.allow_unbound_internal_channel = false;
-    }
     if row.source == "headless_turn" {
         let stored = sqlx::query_scalar::<_, Option<serde_json::Value>>(
             "SELECT output_origin FROM message_outbox WHERE id=$1 AND target=$2 AND content=$3",
@@ -173,6 +137,11 @@ async fn deliver_with_bot(
     .await
 }
 
+fn retired(row: &PendingMessageOutboxRow) -> bool {
+    RETIRED_SEND_SOURCES.contains(&row.source.as_str())
+        || (row.source == "system" && row.reason_code.as_deref() == Some("workspace_ops_alert"))
+}
+
 pub(super) async fn deliver(
     registry: &HealthRegistry,
     pg_pool: &PgPool,
@@ -188,7 +157,7 @@ pub(super) async fn deliver(
             .unwrap_or_else(|(status, reason)| (status.into(), reason))
             .into();
     }
-    if RETIRED_SEND_SOURCES.contains(&row.source.as_str()) {
+    if retired(row) {
         return DeliveryAttempt::BeforePost("retired_source".into(), "retired_source".into());
     }
     if row.source == crate::services::message_outbox::routine_incident::DECISION_FOLLOWUP {
@@ -300,7 +269,7 @@ pub(super) fn failure_action(
 ) -> super::MessageOutboxFailureAction {
     if status.starts_with("403 ")
         || status.starts_with("422 ")
-        || RETIRED_SEND_SOURCES.contains(&row.source.as_str())
+        || retired(row)
         || (row.source == crate::services::cluster::intake_router_hook::owner_record::event::SOURCE
             && status == routing_notice::UNRESOLVED)
     {

@@ -2098,18 +2098,11 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
     use tokio::time;
     use tracing_subscriber::layer::SubscriberExt;
 
-    let world = World::open().await;
-    let pool = &world.site.pool;
+    let mut world = World::open().await;
+    let bots = world.bots();
+    let pool = &world.site.pool.clone();
     let notice = "INSERT INTO message_outbox(target, content, bot, source)
                   VALUES ('channel:4343', 'private test input', 'codex', 'retained_input_notice')";
-    let alerts = "SELECT target,content FROM message_outbox
-                  WHERE reason_code='workspace_ops_alert' ORDER BY id";
-    let rows = || async {
-        sqlx::query_as::<_, (String, String)>(alerts)
-            .fetch_all(pool)
-            .await
-            .unwrap()
-    };
     sqlx::query(notice).execute(pool).await.unwrap();
     let disabled = sqlx::PgPool::connect_lazy("postgres://fixture@127.0.0.1/unused").unwrap();
     disabled.close().await;
@@ -2121,13 +2114,12 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
     )
     .await
     .unwrap();
-    assert!(rows().await.is_empty());
+    assert!(world.quiet());
 
     let mut config = (*world.site.config).clone();
-    let mut spaces = serde_json::to_value(&config.workspaces).unwrap();
-    spaces["lab"]["ops_alerts"] = json!(true);
-    spaces["lab"]["decision_agent"] = json!("lab-agent");
-    config.workspaces = serde_json::from_value(spaces).unwrap();
+    let lab = config.workspaces.get_mut("lab").unwrap();
+    lab.ops_alerts = true;
+    lab.decision_agent = "lab-agent".into();
     let mut duplicate = config.clone();
     duplicate
         .workspaces
@@ -2146,32 +2138,46 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
         channel,
         ChannelId::new(4343),
     );
-    remember_channel_name(channel, "점검 스레드");
+    remember_channel_name(channel, "점검 @스레드 API_KEY=private-sample");
     let shared = register_inject_runtime(&registry, &[channel.get()], Some(pool.clone())).await;
+    shared.bot_connected.store(true, Ordering::Release);
     let tick = async |seconds: i64, leader| {
         let node = ClusterRuntime::test_node("local", leader);
-        check_ops_alerts(pool, Some(&registry), &node, || {
+        check_ops_alerts(pool, Some((&registry, bots.as_ref())), &node, || {
             start + TimeDelta::seconds(seconds)
         })
         .await
         .unwrap();
     };
     tick(0, true).await;
-    assert!(rows().await.is_empty());
+    assert!(world.quiet());
     sqlx::query(notice).execute(pool).await.unwrap();
+    let test = ChannelId::new(channel.get() + 1);
+    remember_channel_name(test, "lab-e2e");
+    retained_notice::provider_exit(pool, "claude", test.get(), "test-only")
+        .await
+        .unwrap();
+    retained_notice::pending_unproven(pool, channel.get(), "held")
+        .await
+        .unwrap();
     tick(1, false).await;
-    assert!(rows().await.is_empty());
+    assert!(world.quiet());
     tick(2, true).await;
     tick(3, true).await;
-    let delivered = rows().await;
-    assert_eq!(delivered.len(), 1);
-    assert_eq!(delivered[0].0, "channel:4242");
-    assert!(
-        delivered[0]
-            .1
-            .contains("전달하지 못한 사용자 입력이 보관됐습니다.")
-    );
-    assert!(!delivered[0].1.contains("private test input"));
+    let posts: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM message_outbox WHERE reason_code='workspace_ops_alert'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(posts, 0);
+    let delivered = world.turn().await;
+    assert_eq!((delivered.parent, delivered.channel), (4242, 4242));
+    assert_eq!(delivered.prompt.matches("전달하지 못한").count(), 1);
+    assert!(delivered.prompt.contains("대기열") && delivered.prompt.contains("자동"));
+    assert!(!delivered.prompt.contains("private") && !delivered.prompt.contains(&test.to_string()));
+    assert!(delivered.prompt.contains("dcserver.stdout.log") && delivered.prompt.contains("지시"));
+    assert!(world.quiet());
 
     let mailbox = shared.mailbox(channel);
     let persistence = adk_discord::services::discord::queue_dispatch::persistence_context(
@@ -2188,12 +2194,12 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
     tick(60, false).await;
     enqueue(32).await;
     tick(359, false).await;
-    assert_eq!(rows().await, delivered);
+    assert!(world.quiet());
     tick(360, false).await;
     tick(420, false).await;
-    let blocked = rows().await;
-    assert_eq!(blocked.len(), 2);
-    assert!(blocked[1].1.contains("점검 스레드"));
+    let first = world.turn().await;
+    assert!(first.prompt.contains("점검 ＠스레드") && !first.prompt.contains("private-sample"));
+    assert!(world.quiet());
 
     shared
         .restart
@@ -2201,9 +2207,8 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
         .store(true, Ordering::Release);
     tick(480, false).await;
     tick(540, false).await;
-    let degraded = rows().await;
-    assert_eq!(degraded.len(), 3);
-    assert!(degraded[2].1.contains("restart_pending"));
+    assert!(world.turn().await.prompt.contains("restart_pending"));
+    assert!(world.quiet());
 
     crate::logging::test_capture::pin_callsite_interest();
     for at in [600, 660] {
@@ -2218,10 +2223,10 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
         tracing::error!(target: "sample", "private 2 /tmp/second ffffff123456 'two'");
         tick(at, true).await;
     }
-    let errors = rows().await;
-    assert_eq!(errors.len(), 4);
-    assert!(errors[3].1.contains("sample") && errors[3].1.contains("2건"));
-    assert!(!errors[3].1.contains("private"));
+    let errors = world.turn().await.prompt;
+    assert!(errors.contains("sample") && errors.contains("2건"));
+    assert!(!errors.contains("private") && !errors.contains("outbox"));
+    assert!(world.quiet());
 
     for id in [31, 32] {
         mailbox
@@ -2234,17 +2239,23 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
     tick(720, false).await;
     enqueue(33).await;
     tick(780, false).await;
+    tick(1079, false).await;
+    assert!(world.quiet());
     tick(1080, false).await;
-    assert_eq!(rows().await.len(), 5);
+    tick(1100, false).await;
+    let second = world.turn().await;
+    assert!(second.prompt.contains("점검 ＠스레드"));
+    assert_ne!(first.origin, second.origin);
+    assert!(world.quiet());
 
     sqlx::query("INSERT INTO message_outbox(target,content,bot,source)
                  SELECT 'channel:4343','input','codex','retained_input_notice' FROM generate_series(1,26)")
         .execute(pool).await.unwrap();
     tick(1140, true).await;
     tick(1200, true).await;
-    let capped = rows().await;
-    assert_eq!(capped.len(), 30);
-    assert!(capped.last().unwrap().1.contains("2건"));
+    let capped = world.turn().await.prompt;
+    assert_eq!(capped.matches("<#4343>").count(), 24);
+    assert!(capped.contains("2건") && world.quiet());
 
     retained_notice::provider_exit(pool, "codex", 4343, "interrupted")
         .await
@@ -2265,14 +2276,119 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
             drop(held);
         });
     }
-    let latest = rows().await;
-    let new = &latest[capped.len()..];
-    let count = |text: &str| new.iter().filter(|(_, body)| body.contains(text)).count();
+    let latest = world.turn().await.prompt;
     let exit = "답하는 도중 AI가 종료돼 답을 끝내지 못했습니다. <#4343>";
     assert_eq!(
-        (count("db_slow"), count(exit), new.len()),
-        (1, 1, 2),
-        "{new:?}"
+        (
+            latest.matches("db_slow").count(),
+            latest.matches(exit).count()
+        ),
+        (1, 1),
+        "{latest}"
     );
+    assert!(world.quiet());
     world.site.close().await;
+}
+
+#[tokio::test]
+async fn workspace_ops_alerts_wait_for_the_parent_and_survive_restart_pg() {
+    use crate::server::maintenance::check_ops_alerts;
+    use crate::services::cluster::node_registry::ClusterRuntime;
+    use crate::services::discord::health::{
+        HealthRegistry, end_turn, hold_busy_channel, register_inject_runtime_for_provider,
+    };
+    use crate::services::discord::queue_io::retained_notice::provider_exit;
+    use crate::services::provider::ProviderKind;
+    use tokio::time;
+
+    for kind in [ProviderKind::Claude, ProviderKind::Codex] {
+        let mut world = World::with(|s| {
+            s["workspaces"]["lab"]["ops_alerts"] = json!(true);
+            s["workspaces"]["lab"]["decision_agent"] = json!("lab-agent");
+        })
+        .await;
+        let bots = world.bots();
+        let pool = &world.site.pool.clone();
+        let provider = kind.as_str();
+        sqlx::query("UPDATE agents SET provider=$1 WHERE id='lab-agent'")
+            .bind(provider)
+            .execute(pool)
+            .await
+            .unwrap();
+        let registry = HealthRegistry::new();
+        let runtime = register_inject_runtime_for_provider(
+            &registry,
+            &[4242],
+            Some(pool.clone()),
+            kind.clone(),
+        )
+        .await;
+        let node = ClusterRuntime::test_node("local", true);
+        runtime
+            .restart
+            .reconcile_done
+            .store(false, Ordering::Release);
+        let tick = async |registry: &HealthRegistry| {
+            check_ops_alerts(pool, Some((registry, bots.as_ref())), &node, Utc::now).await
+        };
+        tick(&registry).await.unwrap();
+        time::pause();
+        time::advance(Duration::from_secs(270)).await;
+        time::resume();
+        tick(&registry).await.unwrap();
+        assert!(world.quiet());
+        time::pause();
+        time::advance(Duration::from_secs(30)).await;
+        time::resume();
+        check_ops_alerts(pool, Some((&registry, &registry)), &node, Utc::now)
+            .await
+            .unwrap();
+        runtime
+            .restart
+            .reconcile_done
+            .store(true, Ordering::Release);
+        runtime.bot_connected.store(true, Ordering::Release);
+        tick(&registry).await.unwrap();
+        let idle = world.turn().await;
+        assert_eq!(
+            (idle.provider.as_str(), idle.channel, idle.parent),
+            (provider, 4242, 4242)
+        );
+        assert!(
+            idle.prompt.contains("disconnected") && idle.prompt.contains("reconcile_in_progress")
+        );
+        let busy = hold_busy_channel(&runtime, 4242).await;
+        for id in [4343, 4344] {
+            provider_exit(pool, provider, id, &id.to_string())
+                .await
+                .unwrap();
+            tick(&registry).await.unwrap();
+            assert!(world.quiet());
+        }
+        end_turn(&runtime, 4242).await;
+        drop(busy);
+        world.busy.store(true, Ordering::SeqCst);
+        assert!(tick(&registry).await.is_err());
+        assert!(world.quiet());
+        let reboot = async || {
+            let restarted = HealthRegistry::new();
+            register_inject_runtime_for_provider(
+                &restarted,
+                &[4242],
+                Some(pool.clone()),
+                kind.clone(),
+            )
+            .await;
+            tick(&restarted).await.unwrap();
+        };
+        reboot().await;
+        let next = world.turn().await;
+        assert_eq!(next.metadata["interrupt_policy"], "next_turn");
+        for id in [4343, 4344] {
+            assert_eq!(next.prompt.matches(&format!("<#{id}>")).count(), 1);
+        }
+        reboot().await;
+        assert!(world.quiet());
+        world.site.close().await;
+    }
 }
