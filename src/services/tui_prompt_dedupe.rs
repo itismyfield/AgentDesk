@@ -194,11 +194,13 @@ pub use shadow_peek::peek_tmux_runtime_binding;
 pub(crate) use shadow_peek::try_peek_transcript_paths;
 
 pub(crate) use extract::is_discord_relayed_user_prompt;
-pub(in crate::services) use extract::starts_with_xmlish_tag;
 pub use extract::*;
 use extract::{
     is_user_prefixed_subagent_notification_machine_event, normalize_provider,
     relayed_entry_id_already_seen,
+};
+pub(in crate::services) use extract::{
+    starts_with_xmlish_tag, strip_provider_session_reuse_prologue,
 };
 pub use injected_steer::retain_injected_steer;
 use injected_steer::{Claim, InjectedSteer, claim_injected_steer};

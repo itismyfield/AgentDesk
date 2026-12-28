@@ -1002,7 +1002,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
 
         pub(crate) async fn agy_clear_held_journal(restart: bool) {
             use crate::discord_mock::NoteAnswer;
-            use adk_runtime::services::tui_o::writer::agy_delivery::unfinished_all;
+            use adk_discord::services::discord::agy_delivery::unfinished_all;
 
             const CARD: &str = "undelivered-card9802";
             let mut t = Self::start_for(

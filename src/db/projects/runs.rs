@@ -332,6 +332,7 @@ impl Open {
             only: seat.only,
             seat: seat.seat && !self.blocked,
             files_available,
+            released: self.item.released_at.is_some(),
             load: seat.load,
         });
         let stages = &self.case.definition.stages;

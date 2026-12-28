@@ -40,7 +40,7 @@ pub(in crate::services::discord::router) fn steerable(
     channel: u64,
 ) -> bool {
     uses_relay(&shared.provider, channel)
-        && crate::services::tui_o::writer::agy_delivery::custody_open(channel)
+        && crate::services::discord::agy_delivery::custody_open(channel)
 }
 
 pub(in crate::services::discord) async fn offer_seat(

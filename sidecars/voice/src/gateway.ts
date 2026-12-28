@@ -174,7 +174,10 @@ export function startVoice(
       if (closed || connection !== link) return
       if (status === Status.Ready && !audio) {
         clearTimeout(deadline)
-        audio = connectAudio(connection, ++generation, bots, emit, stalled)
+        audio = connectAudio(connection, ++generation, bots, event => {
+          if (event.type === 'frame') attempts = 0
+          emit(event)
+        }, stalled)
         emit({ type: 'joined', generation })
       } else if (status === Status.Disconnected || status === Status.Destroyed) {
         fail(stage())

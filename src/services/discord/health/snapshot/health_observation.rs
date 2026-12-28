@@ -11,9 +11,7 @@ use super::super::relay_snapshot::build_relay_health_snapshot;
 use super::super::session_enrichment::SessionEnrichment;
 use super::super::transcript_binding_stall as binding_stall;
 use super::super::{HealthRegistry, ProviderEntry};
-use super::{
-    DiscordHealthSnapshot, HealthStatus, relay_active_turn, trace_relay_health_classification,
-};
+use super::{DiscordHealthSnapshot, HealthStatus, trace_relay_health_classification};
 use crate::services::discord;
 use crate::services::discord::mailbox_probe::RunningTurns;
 #[cfg(unix)]
@@ -146,12 +144,12 @@ pub(super) async fn channel_entries<'s>(
     let sessions =
         SessionEnrichment::load_all(&entry.shared, provider_kind.as_ref(), &channels).await;
     for ((&channel, snapshot), session) in observed.into_iter().zip(sessions) {
-        let relay_health = channel_relay_health(
+        let relay_health = build_relay_health_snapshot(
             &entry.name,
-            channel,
+            channel.get(),
             snapshot,
             &session,
-            (session.tmux_session.clone(), None),
+            session.tmux_session.clone(),
         );
         let frontier_provenance = FrontierProvenanceReport {
             coord_observation: session.coord_observation,
@@ -181,23 +179,6 @@ pub(super) async fn channel_entries<'s>(
             relay_health,
         });
     }
-}
-
-pub(super) fn channel_relay_health(
-    provider_name: &str,
-    channel: ChannelId,
-    snapshot: &ChannelMailboxSnapshot,
-    session: &SessionEnrichment,
-    host: (Option<String>, Option<bool>),
-) -> crate::services::discord::relay_health::RelayHealthSnapshot {
-    build_relay_health_snapshot(
-        provider_name,
-        channel.get(),
-        snapshot,
-        session,
-        host,
-        relay_active_turn(snapshot),
-    )
 }
 
 #[cfg(all(test, unix))]

@@ -1,4 +1,4 @@
-use super::{CancelToken, ProviderKind, TmuxCleanupPolicy};
+use super::{CancelToken, TmuxCleanupPolicy};
 use crate::services::provider::cancel_token_cleanup::executor::ExpectedBinding;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,16 +32,11 @@ impl StopOutcome {
 }
 
 impl StopTarget {
-    pub fn for_token(provider: &ProviderKind, token: &CancelToken) -> Self {
-        Self::judge(provider, token, token.tmux_session_name(), None)
+    pub fn for_token(token: &CancelToken) -> Self {
+        Self::judge(token.tmux_session_name(), None)
     }
 
-    pub(super) fn judge(
-        _: &ProviderKind,
-        _: &CancelToken,
-        name: Option<String>,
-        approved: Option<Option<&str>>,
-    ) -> Self {
+    pub(super) fn judge(name: Option<String>, approved: Option<Option<&str>>) -> Self {
         let Some(name) = name else {
             return Self::Process;
         };

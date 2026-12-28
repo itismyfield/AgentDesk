@@ -20,6 +20,8 @@ pub mod steering;
 pub mod support;
 pub mod turn_outcome;
 mod wire;
+#[cfg(any(test, feature = "test-support"))]
+pub use wire::permission_outcome;
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use relay::lifecycle_tests;
@@ -86,7 +88,7 @@ pub static CLAUDE_CLI: OnceLock<fn() -> Result<BinaryResolution, String>> = Once
 pub(crate) const AUTO_COMPACT_ENV: &str = "AGY_CLI_AUTO_COMPACT_OVERRIDE";
 const CODE_MODE_ENV: &str = "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE";
 
-const ACP_ARGS: [&str; 4] = [
+pub const ACP_ARGS: [&str; 4] = [
     "acp",
     "--dangerously-skip-permissions",
     "--app-data-dir",
@@ -132,7 +134,7 @@ impl Launch {
         ))
     }
 
-    pub(crate) fn start_new(
+    pub fn start_new(
         &mut self,
         request: &ProviderTurnRequest,
         destination: u64,
@@ -154,7 +156,7 @@ fn state_dir(destination: u64) -> Option<PathBuf> {
     crate::config::runtime_root().map(|root| root.join("agy_acp").join(destination.to_string()))
 }
 
-pub(crate) fn installed(request: &ProviderTurnRequest, destination: u64) -> Result<Launch, String> {
+pub fn installed(request: &ProviderTurnRequest, destination: u64) -> Result<Launch, String> {
     let dialect = Dialect::named(request.provider.as_str())
         .ok_or("this provider has no recorded ACP launch")?;
     if request.tool_policy != ToolPolicy::ProviderDefault {

@@ -81,24 +81,24 @@ pub enum RecordedTerminal {
 pub struct RecordedPrompt {
     eligible: bool,
     rpc_error: Option<rpc::RpcError>,
-    pub(crate) failure: Option<TurnFailure>,
-    pub(crate) followup: bool,
-    pub(crate) compact: bool,
+    pub failure: Option<TurnFailure>,
+    pub followup: bool,
+    pub compact: bool,
     pub conversation: Uuid,
     pub start: u64,
     pub(in crate::services::agy_acp::relay) rpc_id: u64,
-    pub(in crate::services::agy_acp::relay) session: String,
+    pub session: String,
     pub terminal: Option<(u64, RecordedTerminal)>,
-    pub(crate) terminal_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub terminal_at: Option<chrono::DateTime<chrono::Utc>>,
     pub output: TurnOutput,
     pub text: String,
     pub steered: BTreeSet<u64>,
     pub unproven: BTreeMap<u64, String>,
     pub declined: BTreeMap<u64, String>,
     pub accepted_ms: Option<i64>,
-    pub(crate) unconfirmed: bool,
-    pub(crate) context_lost: bool,
-    pub(crate) recovery_pairs: usize,
+    pub unconfirmed: bool,
+    pub context_lost: bool,
+    pub recovery_pairs: usize,
     key: TurnKey,
     execution_nonce: Uuid,
 }
@@ -172,7 +172,7 @@ impl RecordedPrompt {
         matches!(&self.terminal, Some((_, RecordedTerminal::Stop(stop))) if stop.completed())
     }
 
-    pub(crate) fn read_for_recovery(
+    pub fn read_for_recovery(
         dir: &Path,
         header: &Header,
         key: TurnKey,
@@ -181,7 +181,7 @@ impl RecordedPrompt {
         Ok(PromptReader::read(None, dir, header, key, relay_ended)?.into_result())
     }
 
-    pub(crate) async fn hold_if_unadmitted(
+    pub async fn hold_if_unadmitted(
         dir: &Path,
         header: &Header,
         key: TurnKey,
@@ -823,23 +823,23 @@ impl Steering {
 pub(in crate::services::agy_acp::relay) const AUTONOMOUS_STOP: &str = "autonomous_stop";
 const OVER: RecordedTerminal = RecordedTerminal::Stop(StopReason::EndTurn);
 
-pub(crate) struct Segments {
+pub struct Segments {
     prefix: Prefix,
     destination: NonZeroU64,
     execution: Uuid,
     session: SessionOutput<'static>,
-    pub(crate) requests: BTreeSet<u64>,
+    pub requests: BTreeSet<u64>,
     turn_task: bool,
     stopping: bool,
-    pub(crate) unanswered: PermissionFrames,
-    pub(crate) foreground: Option<(String, u64)>,
-    pub(crate) current: Option<RecordedPrompt>,
-    pub(crate) closed: VecDeque<RecordedPrompt>,
-    pub(crate) ended: bool,
+    pub unanswered: PermissionFrames,
+    pub foreground: Option<(String, u64)>,
+    pub current: Option<RecordedPrompt>,
+    pub closed: VecDeque<RecordedPrompt>,
+    pub ended: bool,
 }
 
 impl Segments {
-    pub(crate) fn open(dir: &Path, header: &Header) -> std::io::Result<Self> {
+    pub fn open(dir: &Path, header: &Header) -> std::io::Result<Self> {
         Ok(Self {
             prefix: Prefix::open(dir, header)?,
             destination: NonZeroU64::new(header.destination)
@@ -861,11 +861,11 @@ impl Segments {
         &self.session.session
     }
 
-    pub(crate) fn position(&self) -> u64 {
+    pub fn position(&self) -> u64 {
         self.prefix.position()
     }
 
-    pub(crate) fn advance(&mut self, relay_gone: bool) -> std::io::Result<()> {
+    pub fn advance(&mut self, relay_gone: bool) -> std::io::Result<()> {
         let end = self.prefix.durable_end()?;
         self.swap_output();
         while let Some(entry) = self.prefix.next_until(end)? {
@@ -1039,7 +1039,7 @@ fn timer_segments(dir: &Path, header: &Header) -> std::io::Result<Vec<TurnKey>> 
 
 type CachedTimers = (Uuid, u64, Vec<TurnKey>);
 
-pub(crate) fn pending_timer(
+pub fn pending_timer(
     root: &Path,
     dir: &Path,
     header: &Header,

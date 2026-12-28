@@ -12,11 +12,10 @@ use super::HealthRegistry;
 use super::mailbox::{MailboxHealthSnapshot, PersistedQueues};
 use super::provider_probe::{self, ProviderHealthSnapshot};
 use super::redaction;
+use super::relay_snapshot::build_relay_health_snapshot;
 use super::session_enrichment::SessionEnrichment;
 use super::transcript_binding_stall::{self, resolve_bound_selector};
-use crate::services::discord::relay_health::{
-    RelayActiveTurn, RelayHealthSnapshot, RelayStallState,
-};
+use crate::services::discord::relay_health::{RelayHealthSnapshot, RelayStallState};
 use crate::services::discord::{self, SharedData};
 use crate::services::provider::ProviderKind;
 
@@ -93,18 +92,6 @@ pub struct DiscordHealthSnapshot {
     #[serde(skip_serializing_if = "PersistedQueues::is_empty")]
     #[cfg_attr(test, ts(skip))]
     persisted_queues: PersistedQueues,
-}
-
-fn relay_active_turn(
-    mailbox: &crate::services::turn_orchestrator::ChannelMailboxSnapshot,
-) -> RelayActiveTurn {
-    if mailbox.cancel_token.is_none() && mailbox.active_user_message_id.is_none() {
-        RelayActiveTurn::None
-    } else if mailbox.active_turn_kind.is_background() {
-        RelayActiveTurn::ExplicitBackground
-    } else {
-        RelayActiveTurn::Foreground
-    }
 }
 
 fn trace_relay_health_classification(
@@ -242,15 +229,15 @@ async fn watcher_state_snapshot_for_shared(
         return None;
     }
 
-    let tmux_session_alive = None;
     let desynced = session.desynced;
-    let relay_health = health_observation::channel_relay_health(
+    let relay_health = build_relay_health_snapshot(
         provider_name,
-        channel,
+        channel.get(),
         &mailbox_snapshot,
         &session,
-        (authoritative_tmux_session.clone(), tmux_session_alive),
+        authoritative_tmux_session.clone(),
     );
+    let tmux_session_alive = relay_health.tmux_alive;
     let relay_stall_state = transcript_binding_stall::classify_relay_stall(&relay_health);
     trace_relay_health_classification(&relay_health, relay_stall_state);
     let tmux_runtime_binding = authoritative_tmux_session
