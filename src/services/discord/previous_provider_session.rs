@@ -401,9 +401,7 @@ fn matching_transcript(
         SessionFile::Rollouts => {
             crate::services::codex_tui::rollout_tail::default_codex_sessions_dir()
         }
-        SessionFile::Conversations => {
-            agy_profile().map(|profile| session_files::conversations_root(&profile))
-        }
+        SessionFile::Conversations => agy_profile(),
     })?;
     let canonical_root = root.canonicalize().ok()?;
     let relative = path
@@ -427,8 +425,7 @@ fn matching_transcript(
             crate::services::codex_tui::rollout_index::read_rollout_session_meta(&path)
                 .is_some_and(|meta| meta.id.as_deref() == Some(id) && !meta.is_subagent())
         }
-        SessionFile::Conversations => session_files::transcript_path(Path::new(""), id)
-            .is_some_and(|expected| path.ends_with(expected)),
+        SessionFile::Conversations => session_files::is_transcript(&path, id),
     };
     matches.then_some(path)
 }

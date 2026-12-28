@@ -130,7 +130,7 @@ fn execution_writer(
     }
     let gate = permit.gate();
     gate.current().epoch()?;
-    let state = match super::relayed(channel) {
+    let state = match provider_kind(provider).is_some() && super::relayed(channel) {
         true => WriterState::Ready,
         false => host::process_readiness().writer_state_for(channel, Some(&gate)),
     };
@@ -391,7 +391,8 @@ fn judge_with(
             "O channel {channel} is {kind:?}, not provider {provider}"
         ));
     }
-    match super::mode(channel) {
+    let kind = crate::services::provider::ProviderKind::from_str_or_unsupported(provider);
+    match super::mode(&kind, channel) {
         Ok(super::Mode::Tui) => accept(),
         Ok(super::Mode::Stream) if relay_admits(provider, channel) => IntakeRoute::Gateway,
         _ => writer_unready(channel),

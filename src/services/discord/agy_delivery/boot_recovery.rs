@@ -639,6 +639,7 @@ where
         Option<Value>,
     );
     let channel = turn.lease.key.destination.get();
+    let mut screen = false;
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT discord_token_hash, instance_id, active_turn_nonce::text, hosted_execution
            FROM sessions WHERE provider=$1 AND identity_kind='discord_channel' AND channel_id=$2
@@ -658,6 +659,15 @@ where
             let awaiting_unbound = !explicit_clear && active.is_none() && turn.empty_reservation;
             match HostedRecord::decode(raw.as_ref()) {
                 HostedRecord::Legacy => active.is_none() && !awaiting_unbound,
+                HostedRecord::Known(record)
+                    if !explicit_clear
+                        && !record.is_recorded()
+                        && scope.owns(&record, channel, node)
+                        && record.execution_nonce == turn.execution.simple().to_string() =>
+                {
+                    screen = super::producer::screen_at_rest(&record).await;
+                    screen
+                }
                 HostedRecord::Known(record) if scope.owns(&record, channel, node) => {
                     uuid::Uuid::parse_str(&record.execution_nonce).is_ok_and(|id| {
                         id != turn.execution
@@ -676,6 +686,10 @@ where
         || mailbox_active(channel).await?
     {
         return Ok(None);
+    }
+    if screen {
+        let sealed = super::recovery::seal_interrupted(scope.root, gate, epoch, &turn);
+        return Ok(Some(sealed));
     }
     Ok(Some(super::recovery::close_turn(
         scope.root,

@@ -131,6 +131,20 @@ pub enum BlockedKind {
     Auth,
 }
 
+pub fn agy_question(kind: Option<BlockedKind>) -> String {
+    let asked = match kind {
+        Some(BlockedKind::Auth) => "로그인을",
+        Some(BlockedKind::Permission) => "폴더 신뢰나 권한을",
+        Some(BlockedKind::Question) | None => "확인을",
+    };
+    format!("화면 agy가 {asked} 묻고 있어요. 대신 누르지 않았으니 터미널에서 직접 답해 주세요.")
+}
+
+pub fn is_agy_question(text: &str) -> bool {
+    let kinds = [None, Some(BlockedKind::Auth), Some(BlockedKind::Permission)];
+    kinds.into_iter().any(|kind| agy_question(kind) == text)
+}
+
 #[derive(Clone, Eq)]
 pub struct Osc7501Record {
     pub state: Osc7501State,
@@ -162,7 +176,7 @@ impl Osc7501Record {
     }
 
     #[cfg(unix)]
-    pub(super) fn root(record: &serde_json::Value, turn: Option<u64>) -> Option<Self> {
+    pub(crate) fn root(record: &serde_json::Value, turn: Option<u64>) -> Option<Self> {
         if record["id"].as_str().is_some_and(|id| !id.is_empty()) {
             return None;
         }

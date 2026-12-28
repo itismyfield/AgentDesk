@@ -1,10 +1,14 @@
 use crate::domain::ids::ChannelId;
 
-use super::terminal_choice::{Mode, choices};
+use super::terminal_choice::{Mode, choices, saved_mode, switch_mode};
 use crate::domain::provider::ProviderKind;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 
-pub fn mode(channel: u64) -> Result<Mode, String> {
+pub fn mode(provider: &ProviderKind, channel: u64) -> Result<Mode, String> {
+    let unset = match provider {
+        ProviderKind::Antigravity => Mode::Stream,
+        _ => Mode::default(),
+    };
     let relation = relation(channel);
     let choices = choices();
     if let Some(error) = &choices.unread {
@@ -16,17 +20,28 @@ pub fn mode(channel: u64) -> Result<Mode, String> {
     let live = choices.live.get(&channel).map(|(_, mode)| *mode);
     match (moving(channel).or(live).or(own), relation) {
         (Some(mode), _) => Ok(mode),
-        (None, Relation::NotChild) => Ok(Mode::default()),
+        (None, Relation::NotChild) => Ok(unset),
         (None, Relation::Child { parent }) => match (moving(parent), saved(parent)?) {
             (Some(mode), _) | (None, Some(mode)) => Ok(mode),
-            (None, None) => Ok(Mode::default()),
+            (None, None) => Ok(unset),
         },
         (None, Relation::Unresolved) => Err("thread parent unresolved".into()),
     }
 }
 
+pub fn current_mode(
+    provider: &ProviderKind,
+    channel: u64,
+    keeps_old: bool,
+) -> Result<Mode, String> {
+    let now = mode(provider, channel)?;
+    let own = switch_mode(channel).or_else(|| saved_mode(channel));
+    let stays = keeps_old && own != Some(Mode::Tui);
+    Ok(if stays { Mode::Stream } else { now })
+}
+
 pub fn relayed(channel: u64) -> bool {
-    mode(channel) == Ok(Mode::Stream)
+    mode(&ProviderKind::Claude, channel) == Ok(Mode::Stream)
 }
 
 pub fn uses_relay(provider: &ProviderKind, channel: u64) -> bool {

@@ -154,7 +154,8 @@ impl TestRelay {
                 dir,
                 cwd: root.to_owned(),
                 command: "fixture".into(),
-                profile: provider.transcript_profile(),
+                profile: provider.data_folder(),
+                screen: None,
             },
             running: tokio::spawn(relay.run(child)),
             key: TurnKey {

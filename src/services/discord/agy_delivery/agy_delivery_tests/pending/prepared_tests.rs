@@ -19,8 +19,8 @@ use crate::services::session_host::registry::{
     session_core_rig_tests::{World, boot_config},
 };
 use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
-use crate::services::session_host::terminal_choice::Mode;
-use crate::services::session_host::thread_host::DIRECT_FOR_TEST;
+use crate::services::session_host::terminal_choice::{Mode, end_switch, note_live};
+use crate::services::session_host::thread_host::{DIRECT_FOR_TEST, begin_move};
 use crate::services::tui_o::store::agy_delivery::survey;
 use crate::services::tui_o::{channel_policy::BootChannels, cutover::test_override, ownership};
 use std::os::unix::fs::PermissionsExt;
@@ -1089,5 +1089,73 @@ fn official_cards_and_long_leading_space_piece_pg() {
             thoughts.count(),
             usize::from(rig.dialect == Dialect::Claude)
         );
+    });
+}
+
+#[test]
+fn an_ended_agy_screen_opens_in_its_parents_mode_on_the_next_input_pg() {
+    let parent = CHANNEL - 1;
+    let _thread = force_relation_for_test(CHANNEL, Relation::Child { parent });
+    let choose = |mode| {
+        begin_move(parent, HostKind::HerdrCore, None, Some(mode));
+        end_switch(parent, true);
+    };
+    choose(Mode::Tui);
+    settled_turn(Dialect::Agy, "one", async |rig: &mut Rig, log: Log| {
+        let known = rig.selector().await;
+        assert!(known.is_some());
+        rig.end(&log).await;
+        let key = lookup(&rig.owner, SessionIdentityKind::DiscordChannel);
+        let HostedLookup::Found(row) = load_hosted_execution_pg(&rig.pool, key).await else {
+            panic!("missing execution");
+        };
+        let ended = registry::retire(&rig.pool, &row, retire::Scope::Ended).await;
+        ended.unwrap();
+        let request = rig.request("two");
+        let screen = rig.prepare(&request).await.unwrap();
+        assert!(screen.launch.screen() && screen.selector == known);
+        let opened = launch_bound(&rig.pool, CHANNEL, &screen.launch, &rig.gate, rig.epoch);
+        opened.await.unwrap();
+        choose(Mode::Stream);
+        let kept = rig.prepare(&request).await.unwrap();
+        assert!(kept.reattach && kept.launch.screen());
+
+        let end = |world: &mut World| world.sessions.last_mut().unwrap().end(None);
+        end(&mut rig.world.lock().unwrap());
+        let next = rig.prepare(&request).await.unwrap();
+        assert_eq!(next.selector, known);
+        assert!(!next.launch.screen());
+    });
+}
+
+#[test]
+fn only_a_channel_that_chose_the_screen_leaves_its_old_agy_conversation_pg() {
+    after_a_settled_turn("one", async |rig: &Rig, log: Log| {
+        let folder = |placement: &Placement| {
+            let spec = placement.launch.dir().parent().unwrap().join("spec.json");
+            let spec: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(spec).unwrap()).unwrap();
+            let args = spec["args"].as_array().unwrap();
+            args.last().unwrap().as_str().unwrap().to_owned()
+        };
+        let known = rig.selector().await;
+        assert!(known.is_some());
+        rig.end(&log).await;
+        let parent = CHANNEL - 1;
+        begin_move(parent, HostKind::HerdrCore, None, Some(Mode::Tui));
+        end_switch(parent, true);
+        let _thread = force_relation_for_test(CHANNEL, Relation::Child { parent });
+        note_live(CHANNEL, None);
+        let request = rig.request("two");
+        let kept = rig.prepare(&request).await.unwrap();
+        assert_eq!(kept.selector, known);
+        assert_eq!(folder(&kept), "antigravity-acp");
+
+        begin_move(CHANNEL, HostKind::HerdrCore, None, Some(Mode::Tui));
+        let fresh = rig.prepare(&request).await;
+        end_switch(CHANNEL, false);
+        let fresh = fresh.unwrap();
+        assert!(fresh.numbers() && fresh.selector.is_none());
+        assert_eq!(folder(&fresh), "antigravity-cli");
     });
 }
