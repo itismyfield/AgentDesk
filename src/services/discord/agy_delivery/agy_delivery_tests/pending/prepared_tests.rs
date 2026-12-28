@@ -1354,9 +1354,10 @@ fn answer_screen(
 #[test]
 fn switching_an_agy_screen_to_rex_delivers_input_and_answer_once_pg() {
     use crate::services::discord::{
-        Data, commands::switch_terminal_for_tests, make_shared_data_for_tests_with_storage,
-        outbound::o_writer_io::agy::AgyProjection, runtime_store::channel_prefs::terminals,
+        make_shared_data_for_tests_with_storage, outbound::o_writer_io::agy::AgyProjection,
+        runtime_store::channel_prefs::terminals,
     };
+    use crate::services::session_host::{surface_policy::current_mode, terminal_switch::Switch};
     let channel = CHANNEL + 2000;
     let parent = channel - 1;
     let _thread = force_relation_for_test(channel, Relation::Child { parent });
@@ -1379,33 +1380,27 @@ fn switching_an_agy_screen_to_rex_delivers_input_and_answer_once_pg() {
             let inner = Arc::get_mut(&mut shared).unwrap();
             inner.provider = provider.clone();
             inner.set_token_hash_for_test(&rig.owner.discord_token_hash);
-            let data = Data {
-                shared,
-                provider,
-                token: "terminal-fixture".into(),
-            };
-            let refused =
-                switch_terminal_for_tests(&data, ChannelId::new(channel + 1), "rex", "114151")
+            let at = |dest| (Some(&rig.pool), &provider, dest);
+            let screen_mode = |dest, old| current_mode(&provider, dest, old) == Ok(Mode::Tui);
+            let other = channel + 1;
+            let refused = Switch::admit(at(other), "rex", None, screen_mode(other, false))
+                .await
+                .err()
+                .expect("official agy cannot switch engines");
+            assert!(refused.contains("터미널 엔진을 쓰지 않아요"), "{refused}");
+            let id = known.as_deref().unwrap();
+            let old = keeps_own_conversation(&rig.pool, id).await;
+            let switch =
+                Switch::admit(at(channel), "rex", known.clone(), screen_mode(channel, old))
                     .await
                     .unwrap();
-            assert!(
-                refused
-                    .iter()
-                    .any(|line| line.contains("터미널 엔진을 쓰지 않아요")),
-                "{refused:?}"
-            );
-            let replies =
-                switch_terminal_for_tests(&data, ChannelId::new(channel), "rex", "114152")
-                    .await
-                    .unwrap();
-            assert!(
-                replies.iter().any(|line| line.contains("rex")),
-                "{replies:?}"
-            );
+            let outcome = switch.outcome.clone();
+            switch.begin(None).await.unwrap().settle(true).await;
+            let reply = outcome.response().await.unwrap();
+            assert!(reply.contains("rex"), "{reply}");
             let request = rig.request("on rex");
             let screen = rig.prepare(&request).await.unwrap();
-            assert!(screen.launch.screen(), "{replies:?}");
-            let id = known.as_deref().unwrap();
+            assert!(screen.launch.screen(), "{reply}");
             answer_screen(
                 rig,
                 &mut rex.world(),
@@ -1413,7 +1408,7 @@ fn switching_an_agy_screen_to_rex_delivers_input_and_answer_once_pg() {
                 |screen| screen.report("idle"),
                 "rex reply",
             );
-            let projection = AgyProjection(data.shared);
+            let projection = AgyProjection(shared);
             let plan = rig
                 .produce_with(&request, screen, channel + 11, &projection)
                 .await
@@ -1423,13 +1418,13 @@ fn switching_an_agy_screen_to_rex_delivers_input_and_answer_once_pg() {
             assert_eq!(
                 saved.get(&channel).map(String::as_str),
                 Some(HostKind::Rex.as_str()),
-                "{replies:?}"
+                "{reply}"
             );
             note_live(channel, None);
             let typed = {
                 let world = rex.world();
                 let [session] = world.sessions.as_slice() else {
-                    panic!("{replies:?}")
+                    panic!("{reply}")
                 };
                 let argv = session.argv.to_string();
                 assert!(
