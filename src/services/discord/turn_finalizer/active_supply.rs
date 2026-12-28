@@ -22,8 +22,8 @@ use crate::services::tui_o::writer::{
     host::no_debt,
     input_facts::native::terminal::Tail,
     input_facts::native::{
-        Barrier as ObservedBarrier, Evidence, Observation, Registration, exact_hashes,
-        registrations_fingerprint, with_devices,
+        Barrier as ObservedBarrier, Evidence, Observation, Registration, registrations_fingerprint,
+        with_devices,
     },
     input_notices::NoticeOrigin,
 };
@@ -177,6 +177,10 @@ pub async fn recover_head(
         return Ok(());
     };
     let mut store = owner.lock().await;
+    store
+        .sweep_replays(&mailbox, now)
+        .await
+        .map_err(store_error)?;
     let id = AttemptId {
         namespace: store.namespace().into(),
         key: key.attempt.nonce.clone(),
@@ -1333,9 +1337,10 @@ impl EvidencePort for Port {
         input_uuid: &str,
         command_uuid: Option<&str>,
     ) -> Result<NoticeOwner, String> {
-        let hashes =
-            crate::services::tui_input::human_frame::history::v2::native::frame_hashes(prompt);
-        let exact = exact_hashes(prompt);
+        use crate::services::tui_input::human_frame::history;
+        let prompt = history::transcript_frame(self.shared.provider.as_str(), prompt);
+        let hashes = history::v2::native::frame_hashes(&prompt);
+        let exact = history::receipt_hashes(&prompt, |s| s);
         let registrations = match self.current_notice_registrations(origin) {
             Ok(registrations) => registrations,
             Err(state) => return Ok(state),

@@ -89,15 +89,8 @@ pub fn validate_prepared_frame(
         .ok_or_else(|| "adapter registration differs from prepared attempt".into())
 }
 
-pub fn matches_prepared_frame(id: &str, path: &Path, frame: &str) -> bool {
-    context().is_some_and(|c| c.matching_source(id, path, frame).is_some())
-}
-
-pub fn matches_prepared_frame_at(id: &str, path: &Path, offset: u64, frame: &str) -> bool {
-    context().is_some_and(|c| {
-        c.matching_source(id, path, frame)
-            .is_some_and(|source| offset >= source.offset)
-    })
+pub(crate) fn prepared_source(id: &str, path: &Path, frame: &str) -> Option<Source> {
+    context()?.matching_source(id, path, frame).cloned()
 }
 
 pub fn scoped_source() -> Option<Result<Source, String>> {

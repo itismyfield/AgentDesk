@@ -66,20 +66,35 @@ async fn a_restored_queued_command_remains_pending_until_its_turn_ends_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let live = r3_boot(&root, &authority, &pool, 1);
-    let (f, id, owner) = effect_fixture(
-        &live,
-        &root.join("runtime/command.json"),
-        8289004,
-        false,
-        receipt_target(&live, &root, 8289004).await,
-    )
-    .await;
-    let text = pasted_frame();
-    let mut transcript = File::options()
-        .append(true)
-        .open(&f.ticket.source.as_ref().unwrap().transcript)
+    let channel = 8289004;
+    let path = root.join("runtime/command.jsonl");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut transcript = File::create(&path).unwrap();
+    let source = R3Source {
+        target: receipt_target(&live, &root, channel).await,
+        provider: "claude".into(),
+        session_id: "native".into(),
+        file: file_id(&path),
+        transcript: path.clone(),
+        offset: 0,
+        binding_watermark: None,
+    };
+    let sent = "[User: 봄 (ID: 7) · aced1234]\n추가\t요청이야.\n답에   공백C완료   한 번만 써 줘.";
+    let text =
+        "[User: 봄 (ID: 7) · aced1234]\n추가    요청이야.\n답에   공백C완료   한 번만 써 줘.";
+    let input = (channel + 1, sent, None);
+    let (id, key) = r3_reserve_at(&live, channel, input, "aced1234", &source, false, true).await;
+    r3_owners(&live)
+        .bind_source(channel, &id, source.clone(), 1)
+        .await
         .unwrap();
+    r3_keyed(&live, channel, &id, &key).await;
+    let owner = active_owner(&live, channel).await;
+    let f = receipt_fixture(&owner, &id, &path.with_extension("json")).await;
     for row in [
+        user("other", &text.replace("aced1234", "dead5678")),
+        answer("other-answer", "another attempt"),
+        serde_json::from_str(CLOSE).unwrap(),
         json!({"type":"user", "uuid":"refused-note", "sessionId":"native",
             "origin":{"kind":"task-notification"},
             "message":{"content":"<task-notification>done</task-notification>"}}),
@@ -90,8 +105,8 @@ async fn a_restored_queued_command_remains_pending_until_its_turn_ends_pg() {
         }}),
         answer("note-answer", "task done"),
         serde_json::from_str(CLOSE).unwrap(),
-        json!({"type":"queue-operation", "operation":"enqueue", "content":text}),
-        json!({"type":"queue-operation", "operation":"remove", "content":text}),
+        json!({"type":"queue-operation", "operation":"enqueue", "sessionId":"native", "content":text}),
+        json!({"type":"queue-operation", "operation":"remove", "sessionId":"native", "content":text}),
     ] {
         writeln!(transcript, "{row}").unwrap();
     }
@@ -99,6 +114,16 @@ async fn a_restored_queued_command_remains_pending_until_its_turn_ends_pg() {
     drop(live);
     let shared = r3_boot(&root, &authority, &pool, 2);
     let owner = active_owner(&shared, f.ticket.channel_id).await;
+    let cid = ChannelId::new(channel);
+    let mailbox = shared.mailbox(cid);
+    let persistence = shared.queue_persistence_context(&shared.provider);
+    mailbox.v2_ensure_channel(&persistence, cid).await.unwrap();
+    owner
+        .lock()
+        .await
+        .recover_no_first_keys(&mailbox)
+        .await
+        .unwrap();
     let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
     {
         let store = owner.lock().await;
@@ -119,7 +144,7 @@ async fn a_restored_queued_command_remains_pending_until_its_turn_ends_pg() {
     writeln!(
         transcript,
         "{}\n{}",
-        command(&text),
+        command(text),
         answer("own-answer", "the queued answer")
     )
     .unwrap();
@@ -133,6 +158,27 @@ async fn a_restored_queued_command_remains_pending_until_its_turn_ends_pg() {
     writeln!(transcript, "{CLOSE}").unwrap();
     native_poll(&mut capture, &shared).await;
     retired(&owner, &id, ResultKind::Executed).await;
+    let mut source = source;
+    source.offset = transcript.metadata().unwrap().len();
+    let idle = sent.replace(" · aced1234", "");
+    let (id, key) = reserve_receipt(&shared, channel, channel + 2, &source, &idle, true).await;
+    r3_keyed(&shared, channel, &id, &key).await;
+    let primary = receipt_fixture(&owner, &id, &path.with_extension("json")).await;
+    b2b_active(&primary, &shared).await;
+    let recorded = text.replace(" · aced1234", "");
+    let pasted = format!("<pasted_content id=\"abcd\">\n{recorded}\n</pasted_content id=\"abcd\">");
+    let prompt = user("idle", &pasted);
+    let reply = answer("idle-answer", "공백C완료");
+    writeln!(transcript, "{prompt}\n{reply}\n{CLOSE}").unwrap();
+    native_poll(&mut capture, &shared).await;
+    retired(&owner, &id, ResultKind::Executed).await;
+    let queue = mailbox
+        .v2_request(|slot| slot.as_ref().unwrap().json())
+        .await
+        .unwrap();
+    assert_eq!(queue["retained_inputs"], json!([]));
+    assert_eq!(queue["items"], json!([]));
+    assert!(queue["head_injection"].is_null());
     pool.close().await;
     db.drop().await;
 }
@@ -1482,7 +1528,7 @@ async fn codex_answers_reply_to_their_inputs_through_the_running_writer_pg() {
         posted("first answer").await;
         expected.push((case, "first answer", Some(channel + 1)));
         source.offset = path.metadata().unwrap().len();
-        let steer = "[User: tester (ID: 7)] steered input";
+        let steer = "[User: tester (ID: 7)]\n추가\t요청이야.\n답에   공백C완료   한 번만 써 줘.";
         let (id, key) = reserve_receipt(&shared, channel, channel + 2, &source, steer, false).await;
         r3_keyed(&shared, channel, &id, &key).await;
         append(&path, codex_input("one", steer));
