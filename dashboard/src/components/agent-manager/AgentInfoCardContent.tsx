@@ -178,7 +178,7 @@ export function AgentInfoCardContent({
 
   const working = Boolean(state === "working" || agent.status === "working" || workingSessions.length > 0);
   const effectiveState: HomeAgentState | undefined = workingSessions.length > 0 ? "working" : state;
-  const ownTurns = useAgentTurns(turns || isMobile || !working ? [] : [agent.id]);
+  const ownTurns = useAgentTurns(turns || !working ? [] : [agent.id]);
   const liveTurn = (turns ?? ownTurns).get(agent.id);
   const canStopTurn = Boolean(
     agent.status === "working"
@@ -186,7 +186,7 @@ export function AgentInfoCardContent({
       || workingSessions.some((s) => !s.inferred_linked_agent),
   );
   const summary = getAgentWorkSummary(agent, { linkedSessions: workingSessions });
-  const rawMonitor = isMobile ? null : monitorView(liveTurn, { agent, state: working ? "working" : "resting", seenAt: null }, tr);
+  const rawMonitor = monitorView(liveTurn, { agent, state: working ? "working" : "resting", seenAt: null }, tr);
   const activeProvider = resolveActiveAgentProvider(agent, workingSessions, rawMonitor?.role ?? liveTurn?.provider);
   const monitor = rawMonitor ? { ...rawMonitor, role: activeProvider } : null;
   const candidateNowSessions = useMemo(() => {
