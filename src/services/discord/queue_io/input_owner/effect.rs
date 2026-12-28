@@ -143,8 +143,11 @@ pub(super) async fn run_with_owner(
         } else {
             None
         };
+        if stopped {
+            crate::logging::intake_timing::note_cancelled();
+        }
         if !held {
-            crate::logging::intake_timing::not_sent(&format!("{completion:?}"));
+            crate::logging::intake_timing::not_sent();
         }
         let watch = held.then(|| proof.take_preparation_watch()).flatten();
         let at = clock.clone();

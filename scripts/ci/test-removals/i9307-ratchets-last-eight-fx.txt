@@ -1,0 +1,1 @@
+adk-runtime services::claude::hosted_turn::handoff::tests::launch_stage_preserves_scheduling_refusals | removed | #9307 6범주 밖. 내부 문구 도우미에 문자열을 넣어 접두사 보존만 대조했다. 이제 대기 거절은 이 도우미를 거치지 않는다. 시작 시간 초과의 실제 거절 표기는 e2e의 own_timeout 시나리오가, 단계 이름이 붙은 실패는 krx_claude_tests의 hosted launch auth_overlay 시험이 확인한다.
