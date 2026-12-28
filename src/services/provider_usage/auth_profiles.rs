@@ -21,18 +21,31 @@ pub fn profile_reset(provider: &str, profile: &str, danger: u64, now: i64) -> Op
     with_pressure(|map| map.get(&key)?.reset(danger, stale_sec(), now))
 }
 
-pub(crate) fn launch_filter<'a>(
+pub(crate) fn launch_choice<'a>(
     provider: &'a crate::domain::provider::ProviderKind,
     candidates: &'a [String],
-    project: bool,
+    project: Option<&'a (u64, Option<String>)>,
     valid: impl Fn(&str) -> bool + 'a,
-) -> impl Fn(&str) -> bool + 'a {
+) -> impl FnOnce(Option<&str>) -> Option<String> + 'a {
     let available = move |id: &str| !profile_deferred(provider, id) && valid(id);
-    let preferred = if project {
-        let eligible = candidates
+    let eligible = project.map(|_| {
+        candidates
             .iter()
             .filter(|id| available(id))
-            .collect::<Vec<_>>();
+            .collect::<Vec<_>>()
+    });
+    move |prior: Option<&str>| {
+        let Some(eligible) = eligible else {
+            return prior
+                .filter(|id| available(id))
+                .map(str::to_owned)
+                .or_else(|| candidates.iter().find(|id| available(id)).cloned());
+        };
+        let recorded = project.and_then(|(_, profile)| profile.as_deref());
+        let held = recorded.or(prior);
+        if let Some(id) = eligible.iter().find(|id| Some(id.as_str()) == held) {
+            return Some(id.to_string());
+        }
         let now = chrono::Utc::now().timestamp();
         let stale = stale_sec();
         let best = with_pressure(|map| {
@@ -53,10 +66,8 @@ pub(crate) fn launch_filter<'a>(
                 provider = provider.as_str(),
                 "project quota unavailable, using configured profile order"
             );
-            eligible.first().copied().or_else(|| candidates.first())
+            eligible.first().copied()
         })
-    } else {
-        None
-    };
-    move |id: &str| preferred.map_or_else(|| available(id), |best| best == id)
+        .cloned()
+    }
 }

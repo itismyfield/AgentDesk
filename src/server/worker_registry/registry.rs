@@ -409,7 +409,7 @@ impl SupervisedWorkerRegistry {
                         launching: Default::default(),
                     });
                     self.register_tokio(spec, move || {
-                        let wakeups = woken(&runner.pool);
+                        let wakeups = (woken(&runner.pool), woken(&runner.pool));
                         runner_loop(runner.clone(), engine.clone(), wakeups, pg_wakeup::FALLBACK)
                     });
                 }

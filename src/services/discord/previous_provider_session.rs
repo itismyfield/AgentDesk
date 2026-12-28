@@ -183,6 +183,63 @@ async fn stored_selector(
 }
 
 #[cfg(unix)]
+pub async fn project_profile(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) -> Option<String> {
+    use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, resume_plan};
+    let pool = shared.pg_pool.as_ref()?;
+    let HostedLookup::Found(row) =
+        canonical_lookup(pool, &shared.token_hash, provider, channel).await
+    else {
+        return None;
+    };
+    let HostedRecord::Known(record) = &row.record else {
+        return None;
+    };
+    let owner = &record.owner;
+    if owner.channel_id != channel.get().to_string() || owner.provider != provider.as_str() {
+        return None;
+    }
+    let resume = resume_plan::load_operator_target_pg(pool, &row)
+        .await
+        .ok()?;
+    if let Some(resume) = resume {
+        return Some(resume.target.profile);
+    }
+    let nonce = record.execution_nonce.clone();
+    let auth = resume_plan::operator_profile_pg(pool, row.session_id(), &nonce);
+    if let Some((profile, _)) = auth.await.ok()? {
+        return Some(profile);
+    }
+    let logical = owner.logical_key.clone();
+    match provider {
+        ProviderKind::Claude => {
+            let id = row
+                .provider_session_ids(pool)
+                .await
+                .ok()??
+                .raw_provider_session_id?;
+            tokio::task::spawn_blocking(move || {
+                crate::services::tmux_common::claude_session_auth(&logical, &id).ok()?
+            })
+            .await
+            .ok()?
+        }
+        ProviderKind::Codex => tokio::task::spawn_blocking(move || {
+            let context =
+                execution_context(&ProviderKind::Codex, channel, &logical, Some(&nonce)).ok()??;
+            crate::services::provider_auth_profile::codex_profile_for_sessions(
+                context.provider_root.as_deref()?,
+            )
+        })
+        .await
+        .ok()?,
+        _ => None,
+    }
+}
+
 pub async fn for_hosted_execution(
     pool: &sqlx::PgPool,
     provider: &ProviderKind,

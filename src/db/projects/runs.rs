@@ -1153,7 +1153,9 @@ pub async fn consume(
         if run.state == State::Reserved {
             run.state = State::Consumed;
             run.evidence[TOKEN] = json!(hex::encode(rand::random::<[u8; 32]>()));
-            run.deadline_at = minutes.map(|minutes| now + Duration::minutes(minutes));
+            if run.node_id.is_none() || run.agent().is_none() {
+                run.deadline_at = minutes.map(|minutes| now + Duration::minutes(minutes));
+            }
         }
         run.node_id = Some(node.to_owned());
         run.check_after = None;

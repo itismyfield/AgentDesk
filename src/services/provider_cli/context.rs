@@ -8,7 +8,7 @@ pub struct ProviderExecutionContext {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub channel_id: Option<String>,
     #[serde(skip)]
-    pub project_parent: Option<u64>,
+    pub project_account: Option<(u64, Option<String>)>,
     #[serde(skip)]
     pub project_model_specified: bool,
     #[serde(skip_serializing_if = "Option::is_none")]

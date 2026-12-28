@@ -318,7 +318,7 @@ async fn project_thread_runs_on_its_registered_node_with_the_selected_model_pg()
         world
             .channels(json!({"codex":"4343", "antigravity":"4444"}))
             .await;
-        world.shaped("code", writer, world::commits).await;
+        world.shaped("code", writer.clone(), world::commits).await;
         world.add("code", "fix", "초안").await;
         let leader = tick_engine(&world, Some(world.bots()));
         let mut config = (*world.site.config).clone();
@@ -341,7 +341,35 @@ async fn project_thread_runs_on_its_registered_node_with_the_selected_model_pg()
             "the planner cannot start the worker's thread"
         );
         world.node = node;
+        let missing = (node == "wsl" && writer["provider"] == "codex").then(|| {
+            crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                "AGENTDESK_REPO_DIR",
+                &world.tools.path().join("absent"),
+            )
+        });
         let worker = world.serve_node(SOON, false);
+        if let Some(missing) = missing {
+            let item = world.site.get("/projects/code/items/fix").await;
+            let id = world.runs(&item["item"]).await[0]["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let path = format!("/project-runs/{id}");
+            let waiting = world
+                .until(&path, "run", |r| {
+                    r["evidence"]["error"]
+                        .as_str()
+                        .is_some_and(|s| s.contains("github.repo_dirs"))
+                })
+                .await;
+            assert_eq!(waiting["state"], "reserved");
+            assert!(waiting["deadline_at"].is_null() && world.quiet());
+            drop(missing);
+            world
+                .until(&path, "run", |r| r["evidence"]["error"].is_null())
+                .await;
+            leader.tick(&config).await.unwrap();
+        }
         let turn = world.turn().await;
         let run = world
             .until(&turn.run(), "run", |run| run["state"] == "started")
@@ -398,6 +426,8 @@ async fn project_thread_runs_on_its_registered_node_with_the_selected_model_pg()
             provider => panic!("unexpected provider {provider}"),
         }
         drop(worker);
+        config.workspaces.get_mut("lab").unwrap().nodes = vec!["elsewhere".to_string()];
+        install(config.clone());
         let restarted = world.serve_node(SOON, false);
         world.leave(&turn).await;
         leader.tick(&config).await.unwrap();
@@ -436,18 +466,26 @@ async fn project_thread_launch_prefers_the_most_remaining_signed_in_profile_pg()
         schema["provider_auth_profiles"][id] = json!({"provider":"codex","home":dir});
     }
     std::fs::write(org, serde_yaml::to_string(&schema).unwrap()).unwrap();
-    let launch = || {
+    let launch = |channel: u64, saved: Option<String>| {
+        let project = Some((4343, saved));
+        let preview = crate::services::discord::org_schema::preview_resume_launch_overlay(
+            &ProviderKind::Codex,
+            channel,
+            Some("lab-agent"),
+            project.clone(),
+        )
+        .unwrap();
         let ctx = crate::services::provider_cli::ProviderExecutionContext {
             provider: "codex".into(),
             agent_id: Some("lab-agent".into()),
-            channel_id: Some("5000".into()),
-            project_parent: Some(4343),
+            channel_id: Some(channel.to_string()),
+            project_account: project,
             ..Default::default()
         };
         with_provider_execution_context(ctx, || {
-            overlay_from_tmux_session(ProviderKind::Codex, "project")
-                .unwrap()
-                .profile_id
+            let actual = overlay_from_tmux_session(ProviderKind::Codex, "project").unwrap();
+            assert!(actual.profile_id == preview.profile_id);
+            actual.profile_id
         })
     };
     let pool = &world.site.pool;
@@ -466,13 +504,19 @@ async fn project_thread_launch_prefers_the_most_remaining_signed_in_profile_pg()
         .unwrap();
         refresh_provider_pressure_from_db(pool).await;
     };
-    assert!(launch() == ids[0]);
+    assert!(launch(5002, None) == ids[0]);
     sample(0, 80).await;
     sample(1, 5).await;
     sample(2, 40).await;
-    assert!(launch() == ids[2]);
+    assert!(launch(5000, None) == ids[2]);
     sample(0, 20).await;
-    assert!(launch() == ids[0]);
+    assert!(launch(5000, None) == ids[2]);
+    assert!(launch(5001, None) == ids[0]);
+    assert!(launch(5003, Some(ids[2].clone())) == ids[2]);
+    assert!(launch(5004, Some(ids[1].clone())) == ids[0]);
+    sample(2, 100).await;
+    assert!(launch(5003, Some(ids[2].clone())) == ids[0]);
+    assert!(launch(5000, None) == ids[0]);
     world.site.close().await;
 }
 

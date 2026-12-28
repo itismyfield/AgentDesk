@@ -282,20 +282,6 @@ impl Engine {
         }
     }
 
-    pub(super) async fn assign(
-        &self,
-        config: &Config,
-        run: &Run,
-        node: &str,
-        slots: &mut usize,
-    ) -> Result<Option<Run>> {
-        let (workspaces, seats) = (&config.workspaces, &config.projects.resources);
-        let taken = runs::consume(&self.pool, workspaces, seats, run.id, node).await?;
-        let taken = taken.into_iter().next();
-        *slots -= usize::from(taken.is_some());
-        Ok(taken)
-    }
-
     async fn speak(
         &self,
         config: &Config,
@@ -304,9 +290,22 @@ impl Engine {
         by: &Candidate,
         (slots, danger): (&mut usize, Option<u64>),
     ) -> Result<()> {
-        let (Some(bots), Some(agent)) = (&self.bots, by.agent.as_deref()) else {
+        let Some(agent) = by.agent.as_deref() else {
             return Ok(());
         };
+        if run.state == State::Reserved
+            && let Some(node) = run.node_id.as_ref()
+        {
+            anyhow::ensure!(
+                open.workspace()
+                    .is_some_and(|w| w.nodes.first() == Some(node)),
+                "실행 노드의 작업 공간 설정이 배정과 다릅니다."
+            );
+        }
+        let bots = self
+            .bots
+            .as_ref()
+            .context("실행 노드의 봇이 준비되지 않았습니다.")?;
         let (provider, parent) = parent_of(&self.pool, agent, Some(&by.provider)).await?;
         let target = bots.input_target(&provider, parent, true).await?;
         let def = &open.case.definition;
@@ -322,10 +321,15 @@ impl Engine {
                 mark(&self.pool, config, run, |run, _| {
                     run.evidence["error"] = json!(why);
                     run.evidence["error_at"] = Value::Null;
+                    if why.is_none() && run.state == State::Reserved {
+                        run.node_id = None;
+                    }
                 })
                 .await?;
                 if let Some(error) = why {
                     tracing::warn!(run = %run.id, %error, "project run not advanced");
+                } else if run.node_id.is_some() && run.state == State::Reserved {
+                    return Ok(());
                 }
             }
             let Ok(repo) = repo else { return Ok(()) };
@@ -335,9 +339,19 @@ impl Engine {
         };
         let mut run = run.clone();
         if run.state == State::Reserved {
-            let Some(taken) = self.assign(config, &run, THREADS, slots).await? else {
+            let node = run.node_id.as_deref().unwrap_or(THREADS);
+            let taken = runs::consume(
+                &self.pool,
+                &config.workspaces,
+                &config.projects.resources,
+                run.id,
+                node,
+            )
+            .await?;
+            let Some(taken) = taken.into_iter().next() else {
                 return Ok(());
             };
+            *slots -= 1;
             run = taken;
         }
         let cwd = match tree {
@@ -391,6 +405,10 @@ impl Engine {
             run.evidence["error"] = Value::Null;
             run.evidence["error_at"] = Value::Null;
             run.state = State::Started;
+            if run.started_at.is_none() && run.node_id.as_deref() != Some(THREADS) {
+                let minutes = def.stage(&run.stage_id).and_then(|stage| stage.timeout_min);
+                run.deadline_at = minutes.map(|n| now + Duration::minutes(n.into()));
+            }
             run.started_at = run.started_at.or(Some(now));
         })
         .await
@@ -404,7 +422,10 @@ impl Engine {
             return end(&self.pool, config, run, Outcome::Errored, &why).await;
         }
         mark(&self.pool, config, run, |run, now| {
-            if run.state != State::Reserved || run.executor == Executor::Decision {
+            if run.state != State::Reserved
+                || run.node_id.is_some()
+                || run.executor == Executor::Decision
+            {
                 run.evidence["error"] = json!(why);
                 if run.evidence["error_at"].is_null() {
                     run.evidence["error_at"] = json!(now);

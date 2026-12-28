@@ -586,7 +586,7 @@ impl World {
                 bots: Some(bots),
             };
             let runner = runner_at(pool.clone(), node, dir, port);
-            let runner = runner_loop(runner, engine.clone(), woken(), most);
+            let runner = runner_loop(runner, engine.clone(), (woken(), woken()), most);
             if planner {
                 tokio::join!(planner_loop(engine, woken(), most), runner);
             } else {

@@ -691,18 +691,38 @@ async fn prepare_resume_target(
     let (channel_name, parent, live_route) = resume_channel_labels(shared, channel)
         .await
         .map_err(HostedResumeError::HostUnsupported)?;
-    let target = tokio::task::spawn_blocking(move || {
-        let role = inherited_launch_role(channel, channel_name.as_deref(), parent);
-        if live_route
-            && role
-                .as_ref()
-                .and_then(|role| role.provider.as_ref())
-                .is_some_and(|provider| provider != &request.provider)
-        {
-            return Err(resume_refusal());
+    let parent_id = parent.as_ref().map(|p| p.0.get());
+    let role = tokio::task::spawn_blocking(move || {
+        inherited_launch_role(channel, channel_name.as_deref(), parent)
+    })
+    .await
+    .map_err(|_| resume_refusal())?;
+    let provider = &request.provider;
+    let bound = role.as_ref().and_then(|r| r.provider.as_ref());
+    if live_route && bound.is_some_and(|kind| kind != provider) {
+        return Err(resume_refusal());
+    }
+    let agent = role.map(|role| role.role_id);
+    let mut project = None;
+    if let (Some(parent), Some(agent)) = (parent_id, agent.as_deref()) {
+        use crate::db::projects::runs::thread_session;
+        use crate::services::discord::previous_provider_session::project_profile;
+        let thread = (channel.get(), parent);
+        let stage = thread_session(&current.pool, thread, (agent, provider.as_str()))
+            .await
+            .map_err(|_| resume_refusal())?;
+        if stage.is_some() {
+            project = Some((parent, project_profile(shared, provider, channel).await));
         }
-        let agent = role.as_ref().map(|role| role.role_id.as_str());
-        find_resume_target(request, record, (clear_generation, clear_token), agent)
+    }
+    let target = tokio::task::spawn_blocking(move || {
+        find_resume_target(
+            request,
+            record,
+            (clear_generation, clear_token),
+            agent.as_deref(),
+            project,
+        )
     })
     .await
     .map_err(|error| HostedResumeError::Filesystem(error.to_string()))??;
@@ -740,13 +760,14 @@ fn find_resume_target(
     record: hosted_execution::HostedExecution,
     (clear_generation, clear_token): (i64, Option<uuid::Uuid>),
     agent: Option<&str>,
+    project: Option<(u64, Option<String>)>,
 ) -> Result<OperatorTarget, HostedResumeError> {
     use crate::services::tui_prompt_dedupe::{binding_context::execution_context, binding_events};
     use binding_events::BindingTarget;
     let provider = &request.provider;
     let channel = request.channel.get();
     let overlay = crate::services::discord::org_schema::preview_resume_launch_overlay(
-        provider, channel, agent,
+        provider, channel, agent, project,
     )
     .map_err(HostedResumeError::Filesystem)?;
     let root = match provider {

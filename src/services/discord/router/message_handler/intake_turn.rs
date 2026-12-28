@@ -1206,10 +1206,11 @@ impl TurnStart<'_> {
             session.tmux.clone(),
             session.channel_name.clone(),
         );
-        execution.project_parent = self
-            .parent
-            .filter(|_| session.project.is_some())
-            .map(|p| p.0.get());
+        if let Some((parent, _)) = self.parent.filter(|_| session.project.is_some()) {
+            let profile =
+                previous_provider_session::project_profile(shared, provider, channel).await;
+            execution.project_account = Some((parent.get(), profile));
+        }
         execution.project_model_specified =
             session.project.as_ref().is_some_and(|p| p.model.is_some());
         let mode = ExecutionMode::for_request(provider, channel.get(), tmux);
