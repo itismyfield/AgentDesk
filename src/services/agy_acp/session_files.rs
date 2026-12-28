@@ -173,3 +173,30 @@ pub fn record_conversation_for_tests(
 pub fn is_native_session_id(id: &str) -> bool {
     Uuid::parse_str(id).is_ok_and(|uuid| uuid.get_version_num() == 4 && id.len() == 36)
 }
+
+pub fn presence(profile: &Path, id: &str) -> PathBuf {
+    profile
+        .join(Folder::Shared.name())
+        .join("presence")
+        .join(format!("{id}.lock"))
+}
+
+pub fn open_conversation(profile: &Path, paths: Vec<PathBuf>) -> Option<String> {
+    let profile = profile.canonicalize().ok()?;
+    let mut ids = std::collections::BTreeSet::new();
+    for path in paths {
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let id = name.strip_suffix(".lock").unwrap_or(name);
+        if is_native_session_id(id)
+            && (path == presence(&profile, id)
+                || FOLDERS
+                    .into_iter()
+                    .any(|f| path == profile.join(f.name()).join("brain").join(id)))
+        {
+            ids.insert(id.to_owned());
+        }
+    }
+    (ids.len() == 1).then(|| ids.pop_first())?
+}

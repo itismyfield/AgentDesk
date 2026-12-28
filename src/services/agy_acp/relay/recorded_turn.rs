@@ -549,6 +549,7 @@ impl ScreenTurn {
                     self.over = true;
                     return;
                 }
+                answer.screen_inputs.push(step.step_index);
                 if self.answered && unspoken(answer) {
                     say(answer, "", true);
                 }
@@ -560,6 +561,9 @@ impl ScreenTurn {
                     .is_none_or(|start| time.is_some_and(|at| at >= start))
                     && !self.wanted.is_empty()
                     && squash(&step.content).contains(&self.wanted);
+                if self.started {
+                    answer.screen_inputs.push(step.step_index);
+                }
             }
             "PLANNER_RESPONSE" if self.started => {
                 self.answered = step.status == "DONE" && step.tool_calls.is_empty();
