@@ -211,19 +211,18 @@ fn claude_transcript(session: &str, cwd: &Path, home: &Path) -> Option<PathBuf> 
     transcript.is_file().then_some(transcript)
 }
 
-pub fn changed(channel: u64, provider: &str) -> bool {
-    let Some((at, id)) = registration(channel).and_then(|m| Some((m.original?, m.native_session)))
-    else {
-        return false;
-    };
+pub fn original_matches(channel: u64, provider: &str) -> Option<bool> {
+    let intent = registration(channel)?;
+    let at = intent.original?;
     let pid = at.process.pid;
-    let now = || {
-        let environ = HostOs.environ(pid).ok()?;
-        let home = Home::of(&ProviderKind::from_str(provider)?, &environ)?;
-        current_conversation(&HostOs, provider, pid, &home.path)
-    };
-    pane_probe::process_ended(&HostOs, &at.process) == Ok(false)
-        && now().is_some_and(|now| now != id)
+    if pane_probe::process_ended(&HostOs, &at.process).ok()? {
+        return None;
+    }
+    let environ = HostOs.environ(pid).ok()?;
+    let home = Home::of(&ProviderKind::from_str(provider)?, &environ)?;
+    let now = current_conversation(&HostOs, provider, pid, &home.path)?;
+    let same = now == intent.native_session;
+    (!same || at.path.is_file()).then_some(same)
 }
 
 pub async fn available(channel: u64, provider: &str) -> bool {

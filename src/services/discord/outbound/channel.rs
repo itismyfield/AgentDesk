@@ -155,7 +155,8 @@ impl From<&serenity::Error> for ReadFailure {
                 serenity::Error::Http(http) => http.status_code().map(|s| s.as_u16()),
                 _ => None,
             },
-            missing: crate::services::discord::http::is_missing_message_or_channel(error),
+            missing: matches!(error, serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response))
+                if response.status_code.as_u16() == 404 && response.error.code == 10003),
             detail: error.to_string(),
         }
     }

@@ -806,6 +806,7 @@ if test -d "$root/brain/{second}"; then exec 4<"$root/brain/{second}"; fi"#
         }
         use crate::db::dispatched_sessions::hosted_execution::{external, test_support};
         use crate::services::discord::external_adopt::{self, AdoptRequest, binding};
+        use crate::services::discord::runtime_store::channel_prefs::end_terminal_move;
         use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
         let root = crate::config::runtime_root().unwrap();
         crate::config::session_hosts::install_for_test(Some("mac-a"), &[]);
@@ -815,34 +816,48 @@ if test -d "$root/brain/{second}"; then exec 4<"$root/brain/{second}"; fi"#
         let provider = ProviderKind::Claude;
         let (health, shared) = runtime(&pool, provider.clone(), parent, "gateway").await;
         let (cwd, id) = (root.canonicalize().unwrap(), thread.to_string());
-        let mut owner = test_support::owner(&id);
-        owner.owner_node = "mac-a".into();
-        owner.discord_token_hash = shared.token_hash.clone();
-        let mut tx = pool.begin().await.unwrap();
-        let key = format!("claude/{}/mac-a:{id}", owner.discord_token_hash);
-        let dir = cwd.to_str().unwrap();
-        external::register(&mut tx, &owner, &key, dir, SID, async { Ok(()) })
-            .await
-            .unwrap()
-            .unwrap();
-        tx.commit().await.unwrap();
+        let register = async |target: u64| {
+            let mut owner = test_support::owner(&target.to_string());
+            owner.owner_node = "mac-a".into();
+            owner.discord_token_hash = shared.token_hash.clone();
+            let mut tx = pool.begin().await.unwrap();
+            let key = format!("claude/{}/mac-a:{target}", owner.discord_token_hash);
+            let dir = cwd.to_str().unwrap();
+            external::register(&mut tx, &owner, &key, dir, SID, async { Ok(()) })
+                .await
+                .unwrap()?;
+            tx.commit().await.unwrap();
+            Ok::<_, external::AdoptRefusal>(())
+        };
+        register(thread).await.unwrap();
         let name = provider.build_tmux_session_name(&id);
         let context =
             PreparedIncarnation::prepare("claude", &name, Some(thread), Some(SID), true).unwrap();
         let window = Window::open(&cwd, &[("AGENTDESK_BINDING_CONTEXT", &context.path)]);
-        let bind = async || {
+        let original = Window::open(&cwd, &[]);
+        let bind = async |pid| {
             let request = AdoptRequest {
-                pid: window.tool,
+                pid,
                 ..Default::default()
             };
             let refused = external_adopt::adopt(health.as_ref(), &pool, request).await;
             refused.unwrap_err().code
         };
-        assert_eq!(bind().await, "agentdesk_session");
+        assert_eq!(bind(window.tool).await, "agentdesk_session");
+        assert_eq!(bind(original.tool).await, "session_already_bound");
+        assert_eq!(
+            register(thread + 1).await,
+            Err(external::AdoptRefusal::SessionBound)
+        );
+        end_terminal_move(&pool, thread, Some("rex")).await.unwrap();
+        assert_eq!(bind(original.tool).await, "session_already_bound");
         binding::request(&pool, &id).await.unwrap().unwrap();
-        assert_eq!(bind().await, "agentdesk_session");
+        assert_eq!(bind(window.tool).await, "agentdesk_session");
+        assert_eq!(bind(original.tool).await, "session_already_bound");
         external_adopt::settle_ended(&shared, &pool, &provider).await;
-        assert_eq!(bind().await, "parent_not_unique");
+        assert_eq!(bind(window.tool).await, "parent_not_unique");
+        assert_eq!(bind(original.tool).await, "parent_not_unique");
+        register(thread + 1).await.unwrap();
         pool.close().await;
     }
 }
