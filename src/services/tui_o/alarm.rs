@@ -1090,6 +1090,56 @@ mod postgres_tests {
         assert_eq!(rows, [1, 1, 2, 2]);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn recovered_writer_announces_recurring_halts_across_restarts_pg() {
+        use crate::services::tui_o::writer::{
+            deliver::{ChannelWriter, Step},
+            test_support::{piece, transition::started},
+        };
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
+            "agentdesk_halt_recur",
+            "same halt after recovery and restart",
+        )
+        .await;
+        let pool = db.connect_and_migrate().await;
+        let (h, _, source, _) = started(b"");
+        let mut rows = Vec::new();
+        let detail = "spool append".to_owned();
+        for (reply, alarm) in [
+            ("first", WriterAlarm::Halted { detail }),
+            (
+                "second",
+                WriterAlarm::HaltedMissingSource {
+                    source,
+                    detail: "missing".into(),
+                },
+            ),
+        ] {
+            for boot in 0..3 {
+                let health = Arc::new(AlarmHealth::default());
+                let mut writer = ChannelWriter::new(
+                    h.channel(),
+                    h.gate.clone(),
+                    h.port.clone(),
+                    h.lease.clone(),
+                    pg_router(&pool, health.clone()),
+                );
+                if boot == 1 {
+                    writer.halt_cleared();
+                    assert_eq!(writer.deliver(&piece(reply, reply)).await, Step::Done);
+                }
+                writer.stop(alarm.clone());
+                settled(&health).await;
+                rows.push(row_count(&pool).await);
+            }
+        }
+        pool.close().await;
+        db.drop().await;
+        assert_eq!(h.port.posts(), ["first", "second"]);
+        assert_eq!(rows, [1, 2, 2, 3, 4, 4]);
+    }
+
     #[tokio::test]
     async fn replayed_halt_and_new_isolation_have_separate_notices_pg() {
         let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
