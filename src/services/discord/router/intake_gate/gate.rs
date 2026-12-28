@@ -3,7 +3,82 @@ use super::*;
 const MSG_DEDUP_TTL: std::time::Duration = std::time::Duration::from_secs(60);
 
 use crate::services::discord::shared_state::IntakeStamp as DuplicateStamp;
+use tokio::sync::watch;
 type MessageDigests = dashmap::DashMap<String, DuplicateStamp>;
+
+pub(super) struct IntakePosition<'a> {
+    dispatch: &'a DispatchRoutingState,
+    key: (serenity::UserId, serenity::ChannelId),
+    message: serenity::MessageId,
+    done: watch::Sender<()>,
+}
+
+impl<'a> IntakePosition<'a> {
+    pub(super) fn enter(
+        ctx: &serenity::Context,
+        data: &'a Data,
+        event: &serenity::FullEvent,
+    ) -> Option<Self> {
+        let serenity::FullEvent::Message {
+            new_message: message,
+        } = event
+        else {
+            return None;
+        };
+        if message.guild_id.is_none()
+            || should_skip_registered_slash_message(
+                &message.content,
+                data.shared.known_slash_commands.get(),
+            )
+            || (!is_forwarded(message)
+                && crate::services::discord::commands::is_text_command(message.content.trim()))
+        {
+            return None;
+        }
+        let dispatch = &data.shared.dispatch;
+        let key = (ctx.cache.current_user().id, message.channel_id);
+        let (done, _) = watch::channel(());
+        dispatch
+            .live_intakes
+            .entry(key)
+            .or_default()
+            .push((message.id, done.clone()));
+        Some(Self {
+            dispatch,
+            key,
+            message: message.id,
+            done,
+        })
+    }
+
+    fn predecessor(&self) -> Option<watch::Receiver<()>> {
+        self.dispatch
+            .live_intakes
+            .get(&self.key)?
+            .iter()
+            .take_while(|(_, done)| !done.same_channel(&self.done))
+            .filter(|(id, _)| *id < self.message)
+            .last()
+            .map(|(_, done)| done.subscribe())
+    }
+
+    pub(super) async fn wait(&self) {
+        while let Some(mut earlier) = self.predecessor() {
+            let _ = earlier.changed().await;
+        }
+    }
+}
+
+impl Drop for IntakePosition<'_> {
+    fn drop(&mut self) {
+        self.dispatch
+            .live_intakes
+            .remove_if_mut(&self.key, |_, pending| {
+                pending.retain(|(_, done)| !done.same_channel(&self.done));
+                pending.is_empty()
+            });
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Arrival {

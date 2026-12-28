@@ -71,12 +71,14 @@ pub struct SessionOverrideState {
 }
 
 pub type IntakeStamp = (std::time::Instant, bool, Option<tokio::time::Instant>);
+type LiveIntakes =
+    dashmap::DashMap<(UserId, ChannelId), Vec<(MessageId, tokio::sync::watch::Sender<()>)>>;
 
 #[derive(Default)]
 pub struct DispatchRoutingState {
     admissions: dashmap::DashMap<u64, Arc<tokio::sync::RwLock<()>>>,
     pub intake_dedup: dashmap::DashMap<String, IntakeStamp>,
-    pub cold_intake: super::session_transition::SessionTransitionLocks,
+    pub live_intakes: LiveIntakes,
 }
 
 impl DispatchRoutingState {
