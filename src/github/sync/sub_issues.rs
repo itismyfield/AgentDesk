@@ -70,7 +70,7 @@ const OBSERVE: &str = "WITH child AS (
   seen AS (
     SELECT i.uid, COALESCE(c.title, o.title, i.issue_title) AS title,
            COALESCE(c.state, CASE WHEN o.issue_number IS NOT NULL THEN 'open'
-                WHEN k.key IS NOT NULL AND i.issue_state = 'open' THEN 'closed'
+                WHEN k.scope_key IS NOT NULL AND i.issue_state = 'open' THEN 'closed'
                 ELSE i.issue_state END) AS state,
            COALESCE(c.labels, o.labels, i.labels) AS labels,
            COALESCE(c.assignees, i.assignees) AS assignees,
@@ -79,8 +79,8 @@ const OBSERVE: &str = "WITH child AS (
            CASE WHEN c.number IS NOT NULL AND NOT i.pr_from_stage THEN c.pr_state
                 WHEN $4::jsonb ? i.pr_url THEN $4 ->> i.pr_url ELSE i.pr_state END AS pr_state
     FROM project_items i LEFT JOIN child c ON c.repo = i.repo AND c.number = i.issue_number
-    LEFT JOIN kv_meta k ON k.key = $3 || i.repo
-    LEFT JOIN github_open_issues o ON k.key IS NOT NULL AND o.repo_id = i.repo AND o.issue_number = i.issue_number
+    LEFT JOIN kv_meta k ON k.setting_name = $3 AND k.scope_key = i.repo
+    LEFT JOIN github_open_issues o ON k.scope_key IS NOT NULL AND o.repo_id = i.repo AND o.issue_number = i.issue_number
     WHERE i.project_id = $1 AND i.eval IS NULL)
   UPDATE project_items i
   SET (issue_title, issue_state, labels, assignees, pr_url, pr_number, pr_state, revision) =
