@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use sqlx::{PgPool, Row};
 
-use crate::config::{ClusterConfig, ClusterRole, Config, STANDALONE_NODE};
+use crate::config::{ClusterConfig, ClusterRole, Config};
 use crate::db::postgres::AdvisoryLockLease;
 use crate::services::cluster::session_routing::worker_api_base_url_from_capabilities;
 
@@ -49,10 +49,10 @@ pub struct ClusterRuntime {
 
 impl ClusterRuntime {
     pub(crate) fn single_node() -> Self {
-        let _ = SELF_INSTANCE_ID.set(STANDALONE_NODE.to_string());
+        let _ = SELF_INSTANCE_ID.set(ClusterConfig::STANDALONE_NODE.to_string());
         Self {
             enabled: false,
-            instance_id: STANDALONE_NODE.to_string(),
+            instance_id: ClusterConfig::STANDALONE_NODE.to_string(),
             configured_role: ClusterRole::Hub,
             effective_role: ClusterRole::Hub,
             leadership: LeaderAuthority::default(),
@@ -130,7 +130,7 @@ pub async fn bootstrap(config: &Config, pg_pool: Option<PgPool>) -> ClusterRunti
     let instance_id = if pg_pool.is_some() {
         resolve_instance_id(&config.cluster)
     } else {
-        STANDALONE_NODE.to_owned()
+        ClusterConfig::STANDALONE_NODE.to_owned()
     };
     force_kill::initialize(&instance_id, config.cluster.runtime_profile.is_full());
     if !config.cluster.enabled {
