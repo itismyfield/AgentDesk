@@ -5,7 +5,6 @@ use std::sync::Arc;
 use futures::FutureExt;
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
-use super::super::test_support::{AGENTDESK_ROOT_DIR_ENV, lock_test_env};
 use super::super::{
     ChannelMailboxHandle, ChannelMailboxRegistry, Intervention, QueuePersistenceContext,
     turn_finished_signal,
@@ -134,9 +133,8 @@ async fn violations(channel: ChannelId, request: Request) -> Vec<String> {
 
 #[test]
 fn purge_closed_actor_never_mutates_successor_channel_state() {
-    let _lock = lock_test_env();
     let root = tempfile::tempdir().unwrap();
-    unsafe { std::env::set_var(AGENTDESK_ROOT_DIR_ENV, root.path()) };
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -152,7 +150,6 @@ fn purge_closed_actor_never_mutates_successor_channel_state() {
         }
         broken
     });
-    unsafe { std::env::remove_var(AGENTDESK_ROOT_DIR_ENV) };
     assert!(
         broken.is_empty(),
         "a purge-closed actor changed successor state:\n{}",

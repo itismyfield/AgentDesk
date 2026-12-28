@@ -1,7 +1,6 @@
 use super::super::pending_queue_persistence::{
     pending_queue_file_path, pending_queue_item_from_intervention,
 };
-use super::super::test_support::{AGENTDESK_ROOT_DIR_ENV, lock_test_env};
 use super::*;
 use crate::services::cluster::attachment_transfer::uploads::Upload;
 use std::time::SystemTime;
@@ -62,15 +61,13 @@ fn outcome(purge: &CheckedPurge) -> (Option<PurgeStage>, Vec<u64>) {
 }
 
 fn rooted(work: impl std::future::Future<Output = ()>) {
-    let _lock = lock_test_env();
     let root = tempfile::tempdir().unwrap();
-    unsafe { std::env::set_var(AGENTDESK_ROOT_DIR_ENV, root.path()) };
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap()
         .block_on(work);
-    unsafe { std::env::remove_var(AGENTDESK_ROOT_DIR_ENV) };
 }
 
 fn change(row: &str, queue: &mut Vec<Intervention>) {

@@ -798,8 +798,7 @@ mod runtime_root_tests {
     fn live_release_override_falls_back_to_isolated_tempdir() {
         let home = dirs::home_dir().expect("test requires a home directory");
         let live_release_root = home.join(".adk").join("release");
-        let _env =
-            crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", &live_release_root);
+        let _env = crate::config::set_agentdesk_root_for_test(&live_release_root);
 
         let resolved = agentdesk_root().expect("test runtime root");
 
