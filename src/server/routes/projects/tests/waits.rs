@@ -2340,6 +2340,84 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
     world.site.close().await;
 }
 
+async fn ops_world(provider: &str) -> World {
+    for id in [4343, 4344, 4345] {
+        crate::services::channel_roles::config_projection::remember_channel_name(
+            crate::domain::ids::ChannelId::new(id),
+            "일감",
+        );
+    }
+    let world = World::with(|s| {
+        s["workspaces"]["lab"]["ops_alerts"] = json!(true);
+        s["workspaces"]["lab"]["decision_agent"] = json!("lab-agent");
+    })
+    .await;
+    sqlx::query("UPDATE agents SET provider=$1 WHERE id='lab-agent'")
+        .bind(provider)
+        .execute(&world.site.pool)
+        .await
+        .unwrap();
+    world
+}
+
+#[tokio::test]
+async fn workspace_ops_alerts_follow_the_parent_without_a_receipt_pg() {
+    use crate::server::maintenance::check_ops_alerts;
+    use crate::services::cluster::node_registry::ClusterRuntime;
+    use crate::services::discord::health::HealthRegistry;
+    use crate::services::discord::queue_io::retained_notice::provider_exit;
+
+    for provider in ["claude", "codex"] {
+        let mut world = ops_world(provider).await;
+        let pool = &world.site.pool.clone();
+        let bots = world.bots();
+        let registry = HealthRegistry::new();
+        let tick = async |name: &str, ready: bool| {
+            let node = ClusterRuntime::test_node(name, ready);
+            let target = ready.then_some((&registry, bots.as_ref()));
+            check_ops_alerts(pool, target, &node, Utc::now)
+                .await
+                .unwrap();
+        };
+        provider_exit(pool, provider, 4343, "a").await.unwrap();
+        world.stalled.send_replace(true);
+        let first = tokio::select! {
+            turn = world.turn() => turn,
+            _ = tick("local", true) => panic!("no outstanding alert"),
+        };
+        world.stalled.send_replace(false);
+        provider_exit(pool, provider, 4344, "b").await.unwrap();
+        tokio::join!(tick("local", false), tick("other", true));
+        let both = world.turn().await;
+        assert_eq!((both.provider.as_str(), both.channel), (provider, 4242));
+        assert_ne!(both.origin, first.origin);
+        let warning = "앞서 전달됐는지 확인하지 못했습니다";
+        assert_eq!(both.prompt.matches(warning).count(), 1);
+        for id in ["<#4343>", "<#4344>"] {
+            assert_eq!(both.prompt.matches(id).count(), 1);
+        }
+        assert!(both.prompt.find("<#4343>") < both.prompt.find("<#4344>"));
+        world.leave(&first).await;
+        tick("other", true).await;
+        tick("other", true).await;
+        assert!(world.quiet());
+
+        world.channels(json!({(provider): "4444"})).await;
+        tick("other", true).await;
+        let moved = world.turn().await;
+        assert_eq!((moved.parent, moved.channel), (4444, 4444));
+        assert_ne!(moved.origin, both.origin);
+        assert_eq!(moved.prompt, both.prompt);
+        world.leave(&moved).await;
+        provider_exit(pool, provider, 4345, "c").await.unwrap();
+        tick("local", true).await;
+        let next = world.turn().await;
+        assert!(next.prompt.contains("<#4345>") && !next.prompt.contains(warning));
+        assert!(world.quiet());
+        world.site.close().await;
+    }
+}
+
 #[tokio::test]
 async fn workspace_ops_alerts_wait_for_the_parent_and_survive_restart_pg() {
     use crate::domain::provider::ProviderKind;
@@ -2351,26 +2429,11 @@ async fn workspace_ops_alerts_wait_for_the_parent_and_survive_restart_pg() {
     use crate::services::discord::queue_io::retained_notice::provider_exit;
     use tokio::time;
 
-    for id in [4343, 4344, 4345] {
-        crate::services::channel_roles::config_projection::remember_channel_name(
-            crate::domain::ids::ChannelId::new(id),
-            "일감",
-        );
-    }
     for kind in [ProviderKind::Claude, ProviderKind::Codex] {
-        let mut world = World::with(|s| {
-            s["workspaces"]["lab"]["ops_alerts"] = json!(true);
-            s["workspaces"]["lab"]["decision_agent"] = json!("lab-agent");
-        })
-        .await;
+        let provider = kind.as_str();
+        let mut world = ops_world(provider).await;
         let bots = world.bots();
         let pool = &world.site.pool.clone();
-        let provider = kind.as_str();
-        sqlx::query("UPDATE agents SET provider=$1 WHERE id='lab-agent'")
-            .bind(provider)
-            .execute(pool)
-            .await
-            .unwrap();
         let registry = HealthRegistry::new();
         let runtime = register_inject_runtime_for_provider(
             &registry,
