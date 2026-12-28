@@ -5,6 +5,7 @@ import type { AgentWarning } from "../../agent-insights";
 import { getProviderMeta } from "../../app/providerTheme";
 import { isThreadSession } from "../../contexts/session-overlay";
 import { formatLoopSummary, formatPromptCacheLabel, type PromptCacheStatus } from "../../lib/agentObservability";
+import { useNow } from "../../lib/useNow";
 import { Button } from "../../kit/free/button-clean";
 import { AgentMonitor, type AgentMonitorStep } from "../../kit/pro/agent-monitor";
 import type { Agent, DispatchedSession } from "../../types";
@@ -55,6 +56,7 @@ export function AgentNowSection({
   reasons: AttentionReason[]; warnings: AgentWarning[];
 }) {
   const labels = useMemo(() => monitorLabels(tr), [tr]);
+  const monitorNow = useNow(1_000, Boolean(monitor));
   const isWorking = state ? state === "working" : agent.status === "working";
   const source = agent.status === "working" && agent.activity_source === "agentdesk" ? tr("AgentDesk 작업", "AgentDesk") : null;
   const term = "text-(--fg-muted)";
@@ -96,6 +98,7 @@ export function AgentNowSection({
           steps={steps && steps.length > 0 ? steps : undefined}
           current={steps && steps.length > 0 ? undefined : { label: monitor.label, kind: monitor.kind }}
           started={monitor.started ?? undefined}
+          now={monitorNow}
           onCancel={onStopTurn && !stoppingTurn ? onStopTurn : undefined}
           onOpenLog={onOpenLog}
           labels={labels}

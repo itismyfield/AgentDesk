@@ -258,12 +258,15 @@ interface Normal {
   approval?: AgentMonitorApproval;
 }
 
-function normalize(props: AgentMonitorProps, fallbackName = "에이전트"): Normal {
-  const steps = (props.steps ?? []).map((step) => ({
+function normalizeSteps(steps?: AgentMonitorStep[]): Normal["steps"] {
+  return (steps ?? []).map((step) => ({
     ...step,
     status: step.status ?? (step.state === "done" ? "done" : step.state === "current" ? "running" : "pending") as AgentMonitorStepStatus,
     tool: step.tool,
   }));
+}
+
+function normalize(props: AgentMonitorProps, fallbackName = "에이전트", steps = normalizeSteps(props.steps)): Normal {
   const approval = props.approval ?? (props.needsApproval ? { title: props.needsApproval } : undefined);
   const legacy = props.status === undefined && (props.step !== undefined || props.needsApproval !== undefined || props.elapsed !== undefined);
   const status = props.status ?? (legacy ? (approval ? "waiting" : "running") : "idle");
@@ -284,9 +287,13 @@ export function AgentMonitor(props: AgentMonitorProps) {
   const text: AgentMonitorLabels = { ...agentMonitorDefaultLabels, ...props.labels };
   const statusWord: Record<AgentMonitorStatus, string> = { idle: text.statusIdle, running: text.statusRunning, waiting: text.statusWaiting, paused: text.statusPaused, done: text.statusDone, failed: text.statusFailed, cancelled: text.statusCancelled };
   const stepWord: Record<AgentMonitorStepStatus, string> = { pending: text.stepPending, running: text.stepRunning, done: text.stepDone, failed: text.stepFailed };
-  const kindWord: Record<AgentMonitorStepKind, string> = { read: text.kindRead, search: text.kindSearch, edit: text.kindEdit, run: text.kindRun, think: text.kindThink, web: text.kindWeb };
-  const model = normalize(props, text.agent);
-  const { status, name, role, mark, steps, approval } = model;
+  const kindWord: Record<AgentMonitorStepKind, string> = useMemo(
+    () => ({ read: text.kindRead, search: text.kindSearch, edit: text.kindEdit, run: text.kindRun, think: text.kindThink, web: text.kindWeb }),
+    [text.kindRead, text.kindSearch, text.kindEdit, text.kindRun, text.kindThink, text.kindWeb],
+  );
+  const steps = useMemo(() => normalizeSteps(props.steps), [props.steps]);
+  const model = normalize(props, text.agent, steps);
+  const { status, name, role, mark, approval } = model;
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const reduced = useMedia("(prefers-reduced-motion: reduce)");
   const sheet = useMedia("(max-width: 899px)");
@@ -296,14 +303,32 @@ export function AgentMonitor(props: AgentMonitorProps) {
   const [tick, setTick] = useState(() => Date.now());
   useEffect(() => {
     if (nowProp !== undefined || !live) return;
-    setTick(Date.now());
-    const timer = window.setInterval(() => setTick(Date.now()), 100);
-    return () => window.clearInterval(timer);
+    let timer: number | null = null;
+    const stop = () => {
+      if (timer === null) return;
+      window.clearInterval(timer);
+      timer = null;
+    };
+    const start = () => {
+      if (timer !== null || (typeof document !== "undefined" && document.hidden)) return;
+      setTick(Date.now());
+      timer = window.setInterval(() => setTick(Date.now()), 1000);
+    };
+    const onVisibilityChange = () => {
+      if (typeof document !== "undefined" && document.hidden) stop();
+      else start();
+    };
+    start();
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      stop();
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
   }, [nowProp, live]);
   const clock = nowProp ?? tick;
   const elapsedMs = started !== undefined && Number.isFinite(started) ? Math.max(0, (ended ?? clock) - started - pausedMs) : 0;
 
-  const executed = steps.filter((step) => step.status !== "pending");
+  const executed = useMemo(() => steps.filter((step) => step.status !== "pending"), [steps]);
   const weightOf = (step: Normal["steps"][number]) => step.status === "running" ? (step.started !== undefined ? Math.max(0, clock - step.started) : 0) : step.duration ?? 0;
   const weights = executed.map((step) => Math.max(weightOf(step), 1));
   const totalWeight = weights.reduce((sum, value) => sum + value, 0);
@@ -325,7 +350,7 @@ export function AgentMonitor(props: AgentMonitorProps) {
       if (found) { found.step = step; found.tool = tool; } else list.push({ key, kind: step.kind, icon: step.icon, tool, step });
     });
     return list;
-  }, [executed]);
+  }, [executed, kindWord]);
 
   const [folded, setFolded] = useState(defaultFolded);
   const foldButton = useRef<HTMLButtonElement>(null);
