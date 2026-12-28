@@ -41,13 +41,6 @@ pub(crate) async fn merge_runtime(
     merge.fetch_optional(db).await
 }
 
-pub(crate) async fn moves(pool: &PgPool, prefix: &str) -> sqlx::Result<Vec<(String, String)>> {
-    let query = sqlx::query_as(
-        "SELECT substr(key, length($1::text) + 1), value FROM kv_meta WHERE starts_with(key,$1)",
-    );
-    query.bind(prefix).fetch_all(pool).await
-}
-
 pub(crate) async fn named_values(pool: &PgPool, name: &str) -> sqlx::Result<Vec<(String, String)>> {
     let query = sqlx::query_as("SELECT scope_key, value FROM kv_meta WHERE setting_name=$1");
     query.bind(name).fetch_all(pool).await
@@ -91,6 +84,48 @@ impl Setting<'_> {
         let write = query.bind(self.0).bind(self.1).bind(value).bind(permanent);
         write.execute(db).await.map(drop)
     }
+
+    pub async fn insert_if_absent(self, pool: &PgPool, value: &str) -> sqlx::Result<bool> {
+        let query = sqlx::query(
+            "INSERT INTO kv_meta(setting_name,scope_key,value) VALUES ($1,$2,$3) ON CONFLICT(key) DO NOTHING",
+        );
+        changed(pool, query.bind(self.0).bind(self.1).bind(value)).await
+    }
+
+    pub async fn exchange(self, pool: &PgPool, expected: &str, value: &str) -> sqlx::Result<bool> {
+        let query = sqlx::query(
+            "UPDATE kv_meta SET value=$4 WHERE setting_name=$1 AND scope_key=$2 AND value=$3",
+        );
+        let update = query.bind(self.0).bind(self.1).bind(expected).bind(value);
+        changed(pool, update).await
+    }
+
+    pub async fn put_or_merge(
+        self,
+        db: impl PgExecutor<'_>,
+        initial: Option<&str>,
+        fields: Value,
+    ) -> sqlx::Result<()> {
+        let query = sqlx::query(
+            "INSERT INTO kv_meta(setting_name,scope_key,value) VALUES ($1,$2,COALESCE($3,$4::jsonb::text))
+             ON CONFLICT(key) DO UPDATE SET value=(kv_meta.value::jsonb || $4::jsonb)::text",
+        );
+        let merge = query.bind(self.0).bind(self.1).bind(initial).bind(fields);
+        merge.execute(db).await.map(drop)
+    }
+
+    pub async fn merge(self, pool: &PgPool, fields: Value) -> sqlx::Result<bool> {
+        let query = sqlx::query(
+            "UPDATE kv_meta SET value=(value::jsonb || $3::jsonb)::text WHERE setting_name=$1 AND scope_key=$2",
+        );
+        changed(pool, query.bind(self.0).bind(self.1).bind(fields)).await
+    }
+
+    pub async fn delete_value(self, pool: &PgPool, value: &str) -> sqlx::Result<bool> {
+        let query =
+            sqlx::query("DELETE FROM kv_meta WHERE setting_name=$1 AND scope_key=$2 AND value=$3");
+        changed(pool, query.bind(self.0).bind(self.1).bind(value)).await
+    }
 }
 
 pub async fn choices(pool: &PgPool) -> sqlx::Result<Vec<String>> {
@@ -99,11 +134,10 @@ pub async fn choices(pool: &PgPool) -> sqlx::Result<Vec<String>> {
 }
 
 pub async fn insert_choice(pool: &PgPool, nonce: &str, raw: &str) -> sqlx::Result<()> {
-    let query = sqlx::query(
-        "INSERT INTO kv_meta(setting_name,scope_key,value) VALUES ('session_choice',$1,$2)
-                 ON CONFLICT(key) DO NOTHING",
-    );
-    query.bind(nonce).bind(raw).execute(pool).await.map(drop)
+    Setting("session_choice", nonce)
+        .insert_if_absent(pool, raw)
+        .await
+        .map(drop)
 }
 
 pub async fn change_choice(
@@ -120,10 +154,9 @@ pub async fn change_choice(
         );
         changed(pool, update.bind(nonce).bind(expected).bind(raw)).await
     } else {
-        let delete = sqlx::query(
-            "DELETE FROM kv_meta WHERE setting_name='session_choice' AND scope_key=$1 AND value=$2",
-        );
-        changed(pool, delete.bind(nonce).bind(expected)).await
+        Setting("session_choice", nonce)
+            .delete_value(pool, expected)
+            .await
     }
 }
 
@@ -196,33 +229,18 @@ pub async fn put_kv_meta_if_absent(pool: &PgPool, key: &str, value: &str) -> sql
     changed(pool, query.bind(key).bind(value)).await
 }
 
-pub async fn compare_exchange_kv_meta(
-    pool: &PgPool,
-    key: &str,
-    expected: &str,
-    value: &str,
-    notify: Option<&str>,
-) -> sqlx::Result<bool> {
-    let query = sqlx::query(
-        "UPDATE kv_meta SET value=$3 WHERE key=$1 AND value=$2
-         RETURNING CASE WHEN $4::text IS NOT NULL THEN pg_notify($4,'')::text END",
-    );
-    let update = query.bind(key).bind(expected).bind(value).bind(notify);
-    changed(pool, update).await
-}
-
-pub async fn claim_handoff(pool: &PgPool, key: &str, raw: &str, local: &str) -> sqlx::Result<bool> {
-    let query = sqlx::query("UPDATE kv_meta SET value='unconfirmed' WHERE key=$1 AND value=$2
+pub async fn claim_handoff(pool: &PgPool, id: &str, raw: &str, local: &str) -> sqlx::Result<bool> {
+    let query = sqlx::query("UPDATE kv_meta SET value='unconfirmed' WHERE setting_name='approved' AND scope_key=$1 AND value=$2
           AND NOT EXISTS (SELECT FROM intake_session_owners WHERE status='active' AND provider=$2::jsonb->1->>'provider'
           AND raw_channel_id=$2::jsonb->1->>'channel_id' AND owner_instance_id<>$3)");
-    changed(pool, query.bind(key).bind(raw).bind(local)).await
+    changed(pool, query.bind(id).bind(raw).bind(local)).await
 }
 
-pub async fn handoff_result(pool: &PgPool, key: &str) -> sqlx::Result<String> {
+pub async fn handoff_result(pool: &PgPool, id: &str) -> sqlx::Result<String> {
     let query = sqlx::query_scalar(
-        "UPDATE kv_meta SET value=CASE WHEN value IN ('delivered','failed') THEN value ELSE 'unconfirmed' END WHERE key=$1 RETURNING value",
+        "UPDATE kv_meta SET value=CASE WHEN value IN ('delivered','failed') THEN value ELSE 'unconfirmed' END WHERE setting_name='approved' AND scope_key=$1 RETURNING value",
     );
-    query.bind(key).fetch_one(pool).await
+    query.bind(id).fetch_one(pool).await
 }
 
 pub(crate) async fn seed_decision_notices(pool: &PgPool) -> sqlx::Result<()> {
@@ -281,54 +299,35 @@ pub async fn replace_kv_meta(
 
 pub async fn record_maintenance_kv_meta(
     pool: &PgPool,
-    keys: Vec<&str>,
+    scopes: Vec<&str>,
     values: Vec<&str>,
 ) -> sqlx::Result<()> {
     let query = sqlx::query(
-        "INSERT INTO kv_meta (key, value)
-         SELECT * FROM UNNEST($1::text[], $2::text[])
+        "INSERT INTO kv_meta (setting_name,scope_key,value)
+         SELECT 'maintenance_job', u.scope, u.value FROM UNNEST($1::text[], $2::text[]) AS u(scope,value)
          ON CONFLICT (key) DO UPDATE SET value = CASE
-             WHEN EXCLUDED.key ~ ':(run|failure)_count$' THEN
+             WHEN EXCLUDED.scope_key ~ ':(run|failure)_count$' THEN
                  CASE WHEN substring(kv_meta.value FROM '^[+-]?[0-9]{1,19}$')::numeric
                            BETWEEN -9223372036854775808 AND 9223372036854775807
                       THEN LEAST(kv_meta.value::numeric + 1, 9223372036854775807)::text
                       ELSE '1' END
              ELSE EXCLUDED.value END",
     );
-    query.bind(keys).bind(values).execute(pool).await.map(drop)
+    let write = query.bind(scopes).bind(values);
+    write.execute(pool).await.map(drop)
 }
 
 pub async fn advance_kv_meta_time(
     db: impl PgExecutor<'_>,
-    key: &str,
+    setting: Setting<'_>,
     value: &str,
 ) -> sqlx::Result<bool> {
     let query = sqlx::query(
-        "INSERT INTO kv_meta (key, value) VALUES ($1, $2)
+        "INSERT INTO kv_meta(setting_name,scope_key,value) VALUES ($1,$2,$3)
          ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
          WHERE kv_meta.value::TIMESTAMPTZ < EXCLUDED.value::TIMESTAMPTZ",
     );
-    changed(db, query.bind(key).bind(value)).await
-}
-
-pub async fn put_or_merge_kv_meta(
-    db: impl PgExecutor<'_>,
-    key: &str,
-    initial: Option<&str>,
-    fields: Value,
-) -> sqlx::Result<()> {
-    let query = sqlx::query(
-        "INSERT INTO kv_meta (key, value) VALUES ($1, COALESCE($2, $3::jsonb::text))
-         ON CONFLICT (key) DO UPDATE SET value = (kv_meta.value::jsonb || $3::jsonb)::text",
-    );
-    let merge = query.bind(key).bind(initial).bind(fields);
-    merge.execute(db).await.map(drop)
-}
-
-pub async fn merge_kv_meta(pool: &PgPool, key: &str, fields: Value) -> sqlx::Result<bool> {
-    let query =
-        sqlx::query("UPDATE kv_meta SET value = (value::jsonb || $2::jsonb)::text WHERE key = $1");
-    changed(pool, query.bind(key).bind(fields)).await
+    changed(db, query.bind(setting.0).bind(setting.1).bind(value)).await
 }
 
 pub async fn merge_absent_kv_meta_field(
@@ -368,9 +367,17 @@ pub async fn delete_kv_meta(db: impl PgExecutor<'_>, keys: &[&str]) -> Result<()
     Ok(())
 }
 
-pub async fn delete_kv_meta_value(pool: &PgPool, key: &str, value: &str) -> sqlx::Result<bool> {
-    let query = sqlx::query("DELETE FROM kv_meta WHERE key = $1 AND value = $2");
-    changed(pool, query.bind(key).bind(value)).await
+pub async fn delete_settings(
+    db: impl PgExecutor<'_>,
+    names: &[&str],
+    scope: &str,
+) -> Result<(), String> {
+    let query = sqlx::query("DELETE FROM kv_meta WHERE setting_name=ANY($1) AND scope_key=$2");
+    let removed = query.bind(names).bind(scope).execute(db).await;
+    removed.map(drop).map_err(|error| {
+        let keys: Vec<_> = names.iter().map(|name| format!("{name}:{scope}")).collect();
+        format!("delete kv_meta {keys:?}: {error}")
+    })
 }
 
 pub(crate) async fn delete_kv_meta_prefix(pool: &PgPool, prefix: &str) -> Result<(), String> {
@@ -387,11 +394,15 @@ pub(crate) async fn delete_waiting_rotations(
 ) -> sqlx::Result<()> {
     let query = sqlx::query(
         "DELETE FROM kv_meta
-         WHERE CASE WHEN starts_with(key, $1)
+         WHERE CASE WHEN setting_name='session-rotation' AND starts_with(scope_key, $1)
                     THEN (value::jsonb->>'attempts')::int < $2 ELSE FALSE END",
     );
-    query.bind(prefix).bind(max_attempts).execute(db).await?;
-    Ok(())
+    query
+        .bind(prefix)
+        .bind(max_attempts)
+        .execute(db)
+        .await
+        .map(drop)
 }
 
 pub async fn delete_fresh_deadlock_checks(pool: &PgPool, minutes: i32) -> sqlx::Result<()> {
@@ -442,6 +453,8 @@ mod tests {
             ("routine-display", "r"),
             ("routine_observation", "source:topic"),
             ("channel_pref:terminal", "7"),
+            ("channel_pref:terminal_move", "7"),
+            ("agy_window", "42"),
             ("channel_pref:tuimode", "7"),
             ("discord_usage_footer", "7"),
             ("discord:last_session", "bot:7"),
@@ -526,6 +539,55 @@ mod tests {
                 .unwrap()
                 .as_deref(),
             Some("first")
+        );
+        for (name, id) in [("agy_window", "42"), ("channel_pref:terminal_move", "7")] {
+            let key = format!("{name}:{id}");
+            let setting = Setting(name, id);
+            put_kv_meta(&pool, &key, "old").await.unwrap();
+            assert_eq!(setting.read(&pool).await.unwrap().as_deref(), Some("old"));
+            setting.put(&pool, "new", false).await.unwrap();
+            let raw: (String, bool) = sqlx::query_as(
+                "SELECT value, expires_at='2026-03-01'::timestamptz FROM kv_meta WHERE key=$1",
+            )
+            .bind(&key)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(raw, ("new".into(), true));
+        }
+        for (scope, raw) in [
+            ("7:origin:a", r#"{"attempts":0}"#),
+            ("7:capped", r#"{"attempts":3}"#),
+            ("77:origin", "not JSON"),
+        ] {
+            Setting("session-rotation", scope)
+                .put(&pool, raw, false)
+                .await
+                .unwrap();
+        }
+        delete_waiting_rotations(&pool, "7:", 3).await.unwrap();
+        assert_eq!(
+            Setting("session-rotation", "7:origin:a")
+                .read(&pool)
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            Setting("session-rotation", "7:capped")
+                .read(&pool)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(r#"{"attempts":3}"#)
+        );
+        assert_eq!(
+            Setting("session-rotation", "77:origin")
+                .read(&pool)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("not JSON")
         );
         pool.close().await;
         db.drop().await;
