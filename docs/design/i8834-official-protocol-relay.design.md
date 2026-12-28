@@ -513,7 +513,7 @@ agy도 같은 순서로 옮긴다. agy가 보내는 메시지는 바꾸지 않�
 | 자식 그룹 정리 | SIGTERM, 유예(agy 200ms, Claude·Codex 1초) 뒤 SIGKILL, 확인 10초 | 종료 미확인 |
 | 전환 결과 안내 | 120초 | 다음 입력이 이어 간다고 알림 |
 | 턴 길이 | 없음 | 턴 길이로 끊거나 보류하지 않는다(#9802) |
-| 유휴 정리 | Claude·Codex·agy 30분. 확인된 한 번짜리 예약이 있으면 그 시각 뒤 30분, 반복 예약이 있으면 6시간 | 다음 입력에서 재개 |
+| 유휴 정리 | [공식 통신의 유휴 판정](../../src/services/agy_acp/relay/idle.rs)에서 예약과 진행 중인 작업을 확인한다 | 다음 입력에서 재개 |
 
 ## 9. agy ACP 계열 이슈 대조
 
@@ -711,7 +711,7 @@ agy도 같은 순서로 옮긴다. agy가 보내는 메시지는 바꾸지 않�
 | `session-lifecycle/HerdrRestart.tla`, `session-lifecycle/EffortHerdrResume.tla`, `session-lifecycle/HerdrClearLaunch.tla`, `hosted-cleanup/HostedCleanup.tla` | 각 모델의 지금 불변식 | 끝내는 순서가 "중계 먼저, 호스트 나중"인 갈래 | ②-1 |
 | `thread-host/ThreadHostS1b.tla` | 지금 불변식 | 호스트 칸 옆에 모드 칸 | ②-4 |
 
-#7583이 만드는 전환 모델 `docs/statecharts/host-migration/TerminalSwitch.tla` (제안, 후보에 있음)도 ②-4에서 넓힌다. 지금 불변식 `NoDualLiveHost`, `CreateIndeterminateRecovered`, `SessionIdPreserved`, `PreferenceMatchesCommittedBind`, `FifoAcrossSwitch`, `InputsDelivered`, `MoveSettles`, `EventualRecovery`를 지키고, 모드 칸, 구간 저장, 남은 글 게시 단계와 새 불변식 "구간 안의 글은 한 번만 게시"를 더한다.
+②-4에서 #7583의 터미널 전환도 검증한다. 기존 불변식 `NoDualLiveHost`, `CreateIndeterminateRecovered`, `SessionIdPreserved`, `PreferenceMatchesCommittedBind`, `FifoAcrossSwitch`, `InputsDelivered`, `MoveSettles`, `EventualRecovery`를 지키고, 모드 칸, 구간 저장, 남은 글 게시 단계와 새 불변식 "구간 안의 글은 한 번만 게시"를 더한다.
 
 바꾸지 않는 모델은 `agy-acp/AgyAcpTimerCustody.tla`와 `agy-acp/AgyThinkingTranslate.tla`다.
 
@@ -736,7 +736,7 @@ agy도 같은 순서로 옮긴다. agy가 보내는 메시지는 바꾸지 않�
 | 9 | ④ | 실제로 뜬 자식의 환경에 API 키 변수, `CLAUDECODE`, `AGENTDESK_BINDING_CONTEXT`, `HERDR_*`가 없다. 이름 붙은 프로필이 정한 값과 8.5의 환경 값은 있다 | `installed`부터 중계의 자식까지 |
 | 10 | ⑤ | 고정한 두 어댑터에서 녹화한 메시지를 재생한다. 초기화, 재개, 끼어들기, 취소, 권한, 백그라운드 작업, 생각 글, 한도와 로그인 오류. 시스템 프롬프트는 한 번만 나가고 Codex의 추론 요약은 게시되지 않는다 | 중계 기록 판독 |
 | 11 | ⑤ | hc와 rex의 `create`, `find_by_idempotency_key`, `terminate`에 중계 명령을 넣는다. 응답 유실, 없는 실행 파일, 지운 키를 본다 | 후보에 있는 두 호스트 공용 계약 시험 |
-| 12 | ⑥ | 11절의 모델과 고장 주입 설정이 TLC를 통과한다 | `docs/statecharts/` |
+| 12 | ⑥ | 11절의 모델과 고장 주입 설정이 TLC를 통과한다 | 이슈의 반례와 결론 |
 | 13 | ⑥ | 답변 중 전환, 답변 중 재시작, 끼어들기, `/stop`, 되돌리기를 잇는다. 게시 영수증이 하나씩이고, 전환 전에 나온 글이 남아 있고, 남은 ⏳와 중복 안내가 0이다 | 실제 dcserver와 가짜 Discord |
 | 14 | ⑥ | 12.2와 12.3을 켠 상태로 한 번에 통과한다 | 실제 provider, 호스트, Discord |
 

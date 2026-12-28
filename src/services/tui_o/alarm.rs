@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use sqlx::PgPool;
 
-use super::shadow::tap::TuiOConfig;
+use super::shadow::{source_key, tap::TuiOConfig};
 #[cfg(test)]
 use super::writer::AlarmSink;
 use super::writer::WriterAlarm;
@@ -123,14 +123,10 @@ impl AlarmHealth {
         last.as_ref().map(Option::as_deref) != Some(detail)
     }
 
-    fn activate(&self, reason: &str, alarm: Option<&WriterAlarm>) -> String {
+    fn activate(&self, reason: &str, incident: Option<String>) -> String {
         locked(&self.active)
             .entry(reason.to_string())
-            .or_insert_with(|| match alarm {
-                Some(WriterAlarm::WaitingTooLong { incident, .. }) => incident.clone(),
-                Some(WriterAlarm::Blocked { serial, .. }) => format!("blocked:{serial}"),
-                _ => uuid::Uuid::new_v4().to_string(),
-            })
+            .or_insert_with(|| incident.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()))
             .clone()
     }
 
@@ -302,19 +298,35 @@ impl AlarmRouter {
     }
 
     pub(crate) fn raise_at(&self, channel: u64, alarm: &WriterAlarm, now: Instant) {
+        self.route(channel, alarm, now, None);
+    }
+
+    fn route(&self, channel: u64, alarm: &WriterAlarm, now: Instant, position: Option<(u64, u64)>) {
         let Some(kind) = alarm_kind(alarm) else {
             return;
         };
         let reason = format!("tui_o:{kind}:{channel}");
+        let activate = |id| Some(self.health.activate(&reason, id));
+        let halt =
+            |key: String| activate(position.map(|(serial, seq)| format!("{key}:{serial}:{seq}")));
         let incident = match alarm {
             WriterAlarm::ResumeChromeSkipped { .. } => None,
+            WriterAlarm::BoundaryPending { source } => {
+                let id = source_key(source);
+                locked(&self.health.active).insert(reason.clone(), id.clone());
+                Some(id)
+            }
             WriterAlarm::NotFound { .. } => {
                 let Some(id) = self.health.record_not_found(channel, now) else {
                     return;
                 };
                 Some(id)
             }
-            _ => Some(self.health.activate(&reason, Some(alarm))),
+            WriterAlarm::WaitingTooLong { incident, .. } => activate(Some(incident.clone())),
+            WriterAlarm::Blocked { serial, .. } => activate(Some(format!("blocked:{serial}"))),
+            WriterAlarm::Halted { detail } => halt(blake3::hash(detail.as_bytes()).to_string()),
+            WriterAlarm::HaltedMissingSource { source, .. } => halt(source_key(source)),
+            _ => activate(None),
         };
         let detail = match alarm {
             WriterAlarm::Halted { detail } => Some(detail.as_str()),
@@ -415,7 +427,7 @@ impl AlarmNotifier for OutboxNotifier {
                     reason_code: Some(&reason_code),
                     session_key: Some(&session_key),
                 };
-                if alarm.kind == AGY_POST {
+                if matches!(alarm.kind, AGY_POST | "boundary_pending" | "halted" | "missed_output") {
                     return crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe(&pool, message)
                         .await.map(|_| true).map_err(|error| error.to_string());
                 }
@@ -423,6 +435,9 @@ impl AlarmNotifier for OutboxNotifier {
                     .await.map_err(|error| error.to_string())
             })
             .await;
+            if alarm.kind == "missed_output" {
+                super::store::wake::wake(alarm.channel);
+            }
         });
     }
 }
@@ -989,6 +1004,172 @@ mod postgres_tests {
             .fetch_one(pool)
             .await
             .expect("count actual alarm outbox rows")
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn live_pending_restarts_then_delivers_once_and_announces_the_next_source_pg() {
+        use crate::services::tui_o::shadow::ShadowProvider::Claude;
+        use crate::services::tui_o::writer::{
+            binding::{BindingCause, BindingTarget},
+            deliver::{ChannelWriter, Step},
+            pieces::UnitDeriver,
+            rotation::Sources,
+            test_support::{
+                CHANNEL, bound, row,
+                transition::{started, transcript},
+            },
+        };
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
+            "agentdesk_live_boundary",
+            "live boundary restart",
+        )
+        .await;
+        let pool = db.connect_and_migrate().await;
+        let (h, path, first, bindings) = started(b"");
+        let (_, second) = transcript(&path, "second.jsonl", "second", &row("body", "held reply"));
+        let (_, third) = transcript(&path, "third.jsonl", "third", b"");
+        let bind = |seq, old, new, cause| {
+            bindings.commit(bound(
+                seq,
+                Some(old),
+                BindingTarget::Source(new),
+                cause,
+                None,
+            ))
+        };
+        bind(2, &first, second.clone(), BindingCause::Unknown);
+        let mut rows = Vec::new();
+        for boot in 0..3 {
+            let health = Arc::new(AlarmHealth::default());
+            let mut writer = ChannelWriter::new(
+                h.channel(),
+                h.gate.clone(),
+                h.port.clone(),
+                h.lease.clone(),
+                pg_router(&pool, health.clone()),
+            );
+            let mut sources = Sources::new(CHANNEL, Claude, bindings.clone());
+            let mut deriver = UnitDeriver::new(CHANNEL, Claude);
+            let mut owed = VecDeque::new();
+            sources
+                .resume(&mut writer, &mut deriver, &mut owed)
+                .unwrap();
+            sources.follow(&mut writer).unwrap();
+            sources
+                .capture(&mut writer, &mut deriver, &mut owed)
+                .unwrap();
+            assert!(owed.is_empty());
+            settled(&health).await;
+            rows.push(row_count(&pool).await);
+            if boot == 1 {
+                bind(3, &second, second.clone(), BindingCause::Startup);
+                sources.follow(&mut writer).unwrap();
+                sources
+                    .capture(&mut writer, &mut deriver, &mut owed)
+                    .unwrap();
+                for work in owed {
+                    assert_eq!(writer.deliver(&work).await, Step::Done);
+                }
+                assert_eq!(h.port.posts(), ["held reply"]);
+                bind(4, &second, third.clone(), BindingCause::Unknown);
+                sources.follow(&mut writer).unwrap();
+                settled(&health).await;
+                rows.push(row_count(&pool).await);
+            }
+        }
+        pool.close().await;
+        db.drop().await;
+        assert_eq!(h.port.posts(), ["held reply"]);
+        assert_eq!(rows, [1, 1, 2, 2]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn recovered_writer_announces_recurring_halts_across_restarts_pg() {
+        use crate::services::tui_o::writer::{
+            deliver::{ChannelWriter, Step},
+            test_support::{piece, transition::started},
+        };
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
+            "agentdesk_halt_recur",
+            "same halt after recovery and restart",
+        )
+        .await;
+        let pool = db.connect_and_migrate().await;
+        let (h, _, source, _) = started(b"");
+        let mut rows = Vec::new();
+        let detail = "spool append".to_owned();
+        for (reply, alarm) in [
+            ("first", WriterAlarm::Halted { detail }),
+            (
+                "second",
+                WriterAlarm::HaltedMissingSource {
+                    source,
+                    detail: "missing".into(),
+                },
+            ),
+        ] {
+            for boot in 0..3 {
+                let health = Arc::new(AlarmHealth::default());
+                let mut writer = ChannelWriter::new(
+                    h.channel(),
+                    h.gate.clone(),
+                    h.port.clone(),
+                    h.lease.clone(),
+                    pg_router(&pool, health.clone()),
+                );
+                if boot == 1 {
+                    writer.halt_cleared();
+                    assert_eq!(writer.deliver(&piece(reply, reply)).await, Step::Done);
+                }
+                writer.stop(alarm.clone());
+                settled(&health).await;
+                rows.push(row_count(&pool).await);
+            }
+        }
+        pool.close().await;
+        db.drop().await;
+        assert_eq!(h.port.posts(), ["first", "second"]);
+        assert_eq!(rows, [1, 2, 2, 3, 4, 4]);
+    }
+
+    #[tokio::test]
+    async fn replayed_halt_and_new_isolation_have_separate_notices_pg() {
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
+            "agentdesk_halt_replay",
+            "restart and recovery of writer isolation",
+        )
+        .await;
+        let pool = db.connect_and_migrate().await;
+        let halt = || WriterAlarm::Halted {
+            detail: "spool append".into(),
+        };
+        let mut rows = Vec::new();
+        for boot in 0..2 {
+            let health = Arc::new(AlarmHealth::default());
+            let router = pg_router(&pool, health.clone());
+            router.raise_halt(42, halt(), (1, 1));
+            settled(&health).await;
+            rows.push(row_count(&pool).await);
+            if boot == 1 {
+                router.halt_cleared(42);
+                router.raise_halt(42, halt(), (1, 2));
+                settled(&health).await;
+                rows.push(row_count(&pool).await);
+            }
+        }
+        let mut without_store = Vec::new();
+        for _ in 0..2 {
+            let health = Arc::new(AlarmHealth::default());
+            pg_router(&pool, health.clone()).raise(42, halt());
+            settled(&health).await;
+            without_store.push(row_count(&pool).await);
+        }
+        pool.close().await;
+        db.drop().await;
+        assert_eq!(rows, [1, 1, 2]);
+        assert_eq!(without_store, [3, 4]);
     }
 
     #[tokio::test]

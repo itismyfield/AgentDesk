@@ -42,9 +42,8 @@ Selection observer required gate가 red로 만드는 observer 사망은 **프로
 
 ### PG15 exact owner proof와 CI 구조 핀 (#5185)
 
-PR·main·nightly는 nextest로 모든 lib 시험을 돌린다. PR의 `PostgreSQL 15 exact owner proof`는
-`scripts/ci/pg15_required_runtime_ids.txt`의 id마다 `cargo nextest run --no-tests fail`을 따로 실행하므로,
-빠지거나 무시되거나 실패한 id와 빈 목록이 모두 실패로 끝난다.
+[PR 워크플로](../../.github/workflows/ci-pr.yml)의 `pg15_owner_proof`는 초안과 전체 결과 재사용을 제외하고 `rust_tests` 필터가 켜져 `rust_build`가 성공한 뒤 실행된다. 스윕만 재사용할 때도 실행한다.
+[필수 판정기](../../scripts/ci/nextest_required.py)는 `Fast targeted tests (ubuntu-latest)`에서 [PostgreSQL 15 검증](postgres-service-image.md#postgresql-15-floor-proof) 결과를 확인한다.
 
 `scripts/check-ci-runner-hardening.sh`의 `targets`에 등재된 `rust_build`·`rust_tests`·
 `test_evidence`·`pg15_owner_proof`·`relay_authority_mutations`·`check_fast_cross_os`·
@@ -108,37 +107,11 @@ lib 시험 identity는 `rust_build`의 nextest list와 소스 인벤토리 대�
 
 ### Conditional (`high_risk_recovery` path filter — `ci-pr.yml` 전용)
 
-`ci-pr.yml`에서 이 필터는 job을 게이팅하지 않는다. `required_contexts`가 `High-risk recovery`를
-판정할 때 N(nextest 실행)을 요구할지만 정한다. `ci-main.yml`은 #5232 R3 에서
-`changes` job과 그 `needs:`/`if:` 를 함께 제거해 위 Always-on 으로 옮겼다. main 쪽 필터가
-"유실됐다"고 판단해 그것들을 복원하면 `services::hang_forensics::tests` 와
-`services::health_diagnostics::tests` 가 main 에서 다시 조용히 미실행된다.
-
-필터 패턴 목록의 정본은 `ci-pr.yml`의 `changes` job `Detect changed areas` step 의
-`filters:` 하나이며 여기에 사본을 두지 않는다 — 낡은 사본이 이 절을 한 번 거짓으로
-만들었다. 선택 규칙의 계약(선두 `!` 패턴 금지, SUT 의 1-hop import 전수 포함)은 같은
-테스트가 단언한다.
-
-`src/services/message_outbox.rs`도 recovery 경계로 포함한다.
+[PR 워크플로](../../.github/workflows/ci-pr.yml)의 `changes`에서 경로 패턴을 확인한다. `high_risk_recovery`는 별도 복구 작업을 시작하지 않는다. [필수 판정기](../../scripts/ci/nextest_required.py)가 `High-risk recovery`에 필요한 빌드와 시험을 결정할 때 사용한다.
 
 ### Generated docs / architecture drift
 
-- Ordinary generated markdown freshness drift is **warning-only** for PR work.
-  Stale `ARCHITECTURE.md` or `docs/generated/**` output is not equivalent to
-  Full/PG/High-risk release-gate failure unless the PR is itself changing the
-  generator, generated report wording, or the maintainability invariant that the
-  report represents.
-- `ci-pr.yml` and `ci-main.yml` run `scripts/ci-script-checks.sh`, which invokes
-  `scripts/generate_inventory_docs.py` in the CI workspace. That command may
-  update generated markdown locally for downstream checks, but generic markdown
-  freshness drift is not the hard gate. The hard failures are the generator's
-  source-of-truth invariants, such as giant-file registry drift, missing
-  metadata, parse errors, or other explicitly coded maintainability errors.
-- `ci-nightly.yml`의 `scripts` job은 `Generated tracked-doc drift (warn)` step에서
-  `python3 scripts/generate_inventory_docs.py`를 실행하고 inventory docs가 stale이면
-  명시적으로 GitHub warning을 내보낸다. 이 step은 `--check`를 사용하지 않는다.
-- PR head에서는 생성 문서, cfg 기준선, E2E `scenario_catalog`가 재생성 결과와 달라도 통과한다. cfg 상한 증가, 생성기 실패, 수기 영역 훼손, 병합에서 삭제된 허용 행의 부활은 여전히 실패다.
-  그날 첫 착지 묶음에서 `scripts/landing/regen_after_merge.py`를 실행해 바뀐 산출물을 같은 묶음에 담는다. 실패하면 다음 묶음에서 다시 시도한다. `--check` 단독 실행은 모든 산출물의 차이를 보고한다.
+[생성 문서 정책](../generated/README.md)에 `guards` 샤드의 인벤토리 갱신, 경고와 실패의 구분, 착지 시 재생성 절차가 있다. cfg 상한 증가, 생성 실패, 수기 영역 훼손, 병합에서 삭제한 허용 행의 부활은 여전히 실패다.
 
 ### Script checks Python runtime
 
@@ -158,7 +131,7 @@ lib 시험 identity는 `rust_build`의 nextest list와 소스 인벤토리 대�
 
 ## 3. High-risk recovery lane test axes
 
-`#1011`/`#974` 감사로그는 release gate 의 high-risk recovery lane 이 **4 축**(Live turn 보존 / Watcher reattach / Dispatch/outbox idempotency / Queue loss 방지)을 회귀 방지선으로 유지해야 한다고 명시한다. 레거시 SQLite 기반 `src/integration_tests/tests/high_risk_recovery.rs` (삭제됨) 시나리오 하네스는 #3035 Phase 1 에서 제거되었다.
+복구 시험은 진행 중인 턴 보존, watcher 재연결, dispatch와 outbox의 멱등성, 큐 유실 방지를 다룬다.
 
 현재 활성 `High-risk recovery` 선택자 목록의 단일 정본은 [`scripts/ci/targeted-test-selectors.txt`](../../scripts/ci/targeted-test-selectors.txt) 의 `High-risk recovery` 절이며, 이 문서에 선택자 사본을 두지 않는다(`test_evidence` 가 모든 선택자가 계획된 시험과 일치하는지 검증한다). 실행 레이어 모델과 P0 coverage inventory 는 [`docs/high-risk-recovery-lane.md`](../high-risk-recovery-lane.md) 를 참고한다.
 
@@ -168,7 +141,6 @@ nextest worker 와 PR `pg15_owner_proof` 는 **각자의 job 에서 `Start Postg
 
 ### Serial execution
 
-- PR `pg15_owner_proof`(`PostgreSQL 15 owner proof`)는 `rust_build`와 같은 `needs`·`if`로 `postgres:15`를 띄우고, `server_version_num`이 15가 아니면 실패한다. `scripts/ci/pg15_required_runtime_ids.txt`(`-p adk-runtime`)의 시험마다 `cargo nextest run --no-tests fail`을 따로 실행해 누락·미실행·빈 목록을 실패로 판정한다. `required_contexts`의 `Fast targeted tests (ubuntu-latest)` 판정이 `rust_tests` 필터로 이 결과도 확인한다(`docs/ci/postgres-service-image.md`).
 - PR infra retry는 `Rust tests (worker N)`의 인프라 장애와 모든 잡의 명시적 시간 초과를 후보로 본다. Actions 잡의 결론이 `timed_out`이거나 잡 로그에 최대 실행 시간 초과가 명시돼야 시간 초과로 판정한다. 취소 신호와 경과 시간만으로는 자동 재실행하지 않는다. 판정 잡 외에 별도 실패가 있으면 시간 초과 잡도 재실행하지 않는다. #5207에 따라 저장소 설정 오류는 장애 신호가 함께 있거나 실행 단계가 없어도 인프라 장애로 분류하지 않는다. 로그가 infra로 분류된 워커만 `classify-worker --infra-evidence`로 넘기고, 워커 아티팩트에 시험 실패·읽을 수 없는 결과가 있거나 분류되지 않은 워커·내려받기 실패·만료된 아티팩트·plan 부재가 있거나, 워커의 시험 단계 로그에 nextest 실패(`LEAK-FAIL`, `error: test run failed`, runner의 `##[error]Process completed with exit code 100.` 줄)가 있으면 아티팩트가 없어도 모든 워커의 재시도를 막는다. 최초 attempt에서만 한 번 요청하며 default branch checkout과 요청 전 stale-attempt·PR head 검사는 유지한다.
 - PR과 Main의 Linux MinGW 교차 검사 `scripts_windows`는 12분으로 제한한다. GitHub 호스팅 러너의 MinGW 패키지 캐시는 PR·Main·Nightly 모두 이미지 버전이 바뀌면 이전 Ubuntu 24.04 캐시를 복원하고 필요한 패키지만 갱신한다.
 - PR 네이티브 Windows 잡은 `check_fast_cross_os`에 45분, `check_fast_cross_os_targets`에 95분을 배정한다. `check_fast_cross_os_targets`(`Windows exact targets`)의 `Writer namespace exact Windows targets` step 예산은 `timeout-minutes: 60`이다. 값은 `check-ci-runner-hardening.sh` 가 고정한다. 2026-10-15~16 PR CI 실측 약 40회가 24~46분(p90 약 42분)이었고 45분 예산에서 #7021(2회) 등 세 건이 시간 초과로 끊겼다. p90 이 40분을 넘었으므로 step 분할을 후속으로 검토한다. 그 뒤 같은 job 이 Windows nextest list 로 `rust_test_sources.py compare --platform windows` 를 30분 예산으로 실행한다.
@@ -232,28 +204,7 @@ Self-test (`bash scripts/main-ci-triage.sh --self-test`) 는 위 분류가 red �
 
 ## 8. Operational Post-Deploy Smoke
 
-The CI gates above cannot use live Discord credentials, so live relay continuity
-is an operational release smoke instead of a required CI job. For relay-adjacent
-or restart-adjacent deploys, run the post-deploy TUI relay continuity smoke
-from the release worktree after the build is ready. [Relay continuity runbook](../runbooks/post-deploy-relay-continuity-smoke.md#live-smoke)
-
-```bash
-python3 scripts/e2e/post_deploy_relay_continuity.py \
-  --cell claude-hc \
-  --hc-isolated-server \
-  --confirm-live \
-  --deploy-command 'AGENTDESK_DEPLOY_ALLOW_NON_MAIN=1 scripts/deploy-release.sh'
-```
-
-The same script has CI-safe validation modes:
-
-```bash
-python3 scripts/e2e/post_deploy_relay_continuity.py --self-check
-python3 scripts/e2e/post_deploy_relay_continuity.py --fixture pass
-```
-
-Full runbook:
-[`docs/runbooks/post-deploy-relay-continuity-smoke.md`](../runbooks/post-deploy-relay-continuity-smoke.md).
+릴레이나 재시작 경로를 배포할 때는 빌드가 준비된 릴리스 작업 트리에서 [릴레이 연속성 점검 절차](../runbooks/post-deploy-relay-continuity-smoke.md)를 따른다. 실제 Discord 자격 증명이 필요한 운영 점검은 필수 CI 작업에 포함되지 않는다.
 
 ## 9. Untrusted `deploy-gate` rollout boundary (#4898)
 

@@ -93,9 +93,7 @@ function setViewport(mobile: boolean) {
 }
 
 async function flush() {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
+  await act(vi.dynamicImportSettled);
 }
 
 beforeEach(() => {

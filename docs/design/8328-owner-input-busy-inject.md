@@ -26,7 +26,7 @@ flowchart LR
 
 ## #8081 적용 기준 (2026-12-24)
 
-Claude와 Codex 입력은 화면을 읽지 않는다. Claude는 권한 창이나 질문 창이 떠 있어도 바로 넣고, 들어갔는지는 transcript로만 확인한다. Claude의 `/compact`·`/effort`·`/fast`는 입력창의 글을 `Ctrl+S`로 먼저 치워 둔다. Codex는 승인 창일 때만 보류하며, 훅과 창 제목으로 안다. 위 그림의 모달 확인과 아래 본문에서 화면을 읽어 보류하는 부분(H2, 모달 보류의 probe)은 이력이다. 지금 규칙은 [Claude 입력 신호](../statecharts/input-single-path/claude-input-signal.report.md)와 [Codex 입력 신호](../statecharts/input-single-path/codex-input-signal.report.md)에 있다.
+Claude와 Codex 입력은 화면을 읽지 않는다. Claude는 권한 창이나 질문 창이 떠 있어도 바로 넣고, 들어갔는지는 transcript로만 확인한다. Claude의 `/compact`·`/effort`·`/fast`는 입력창의 글을 `Ctrl+S`로 먼저 치워 둔다. Codex는 승인 창일 때만 보류하며, 훅과 창 제목으로 안다. 위 그림의 모달 확인과 아래 본문에서 화면을 읽어 보류하는 부분(H2, 모달 보류의 probe)은 이력이다.
 
 - 기준 코드: `origin/main` = `82702fe252`. 브랜치는 `wt/i8328-design`이다(w1 `cafed27b40`, w2 `1113953fa4`, w3 `9b934cfcb8`, w4 `c603bfb08c` 위에 이어서).
 - 결정 출처:
@@ -55,7 +55,6 @@ Claude와 Codex 입력은 화면을 읽지 않는다. Claude는 권한 창이나
 
 - **`s1_independent = yes`**: S1은 채널 lease·slot 새 표 없이 간다. Claude 합류 경로는 실행 중 턴 A가 이미 잡은 lease를 그대로 쓰고, 새로 잡지도 slot을 더 쓰지도 않는다. 코드 근거는 §1.1이다.
 - 사용자 체감 문제(Claude 채널 무한 보류: #8432 모양, source 결합 전 보류)를 S1이 먼저 없앤다.
-- S2 모델 `OwnerInputBusySplit.tla`(cfg 30)는 w3 상태 그대로 둔다. S1 모델은 새 `OwnerInputBusyS1.tla`(cfg 24)다.
 
 ### w5 반영 (리뷰 i8328-design-4)
 
@@ -94,7 +93,7 @@ w3 반영 표(리뷰 i8328-design-2). "S2"라고 적힌 행은 §13으로 옮겼
 
 ### 1.0 S1 모델
 
-모델은 `docs/statecharts/input-single-path/OwnerInputBusyS1.tla`(Claude만)이고 cfg는 33개다(w4 24개). 보고서는 `owner-input-busy-s1.report.md`이고 w4 → w5 전후표가 거기에 있다.
+S1은 Claude에 한정해 `OwnerInputBusyS1`으로 검증했다.
 
 변수:
 - `trans`: transcript 파일 있음. B의 턴이 만든다(`TuiStart`)
@@ -113,7 +112,7 @@ A 답은 A 결합 뒤(합류 B가 있으면 B 결합도 뒤)에, B 답은 B 결�
 - INVARIANT: `NoDuplicate`·`NoSilentLoss`·`ReplyExactlyOnce`(합류 시 합친 답 1회)·`JoinedMarked`·`MarkOnlyJoined`·`AnswerBound`·`KeyBeforeLeave`·`KeyAfterRegister`·`NoSourceHold`(transcript 없는 정상 입력 보류 0)
 - PROPERTY: `IdleDelivers`·`ReplyPosted`·**`NoCircularWait`**(w5: transcript 없고 보류 조건 없는 대기 입력은 결국 키를 받는다)
 
-`statecharts_tlc.check_cfg`로 33개를 모두 직접 돌렸고, 결과가 전부 기대 집합과 일치했다.
+33개 구성을 모두 실행해 예상한 결과를 확인했다.
 
 | 묶음 | cfg | 결과 |
 |---|---|---|
@@ -132,11 +131,6 @@ A 답은 A 결합 뒤(합류 B가 있으면 B 결합도 뒤)에, B 답은 B 결�
 
 - liveness 전후: `NoCircularWait`는 Current fresh에서 RED, Target 7개 모두 GREEN이다. ①②③을 되돌리는 mutant(`TaggedHeaderOnly`, G1·G2 관문, `DeferredEquality`)는 모두 RED다.
 - w4 결과가 바뀐 cfg는 `TargetPinSourceFirst`(+NoCircularWait)와 `TargetRegisterAfterKey`(AnswerBound가 빠짐: 결합이 등록을 기다리므로 귀속은 지켜지고 KeyAfterRegister만 깨진다) 둘이다.
-- 차트(`owner-input-busy-s1.*.chart.mmd`)
-  - RED: current-fresh, current-rebind, current-8432, admits-path-match, pin-source-first, idle-observer-gate, deferred-equality, tagged-header-only, mark-on-paste
-  - GREEN: target-rebind, target-fresh, target-busy-join, target-8432
-
-S2 모델: `OwnerInputBusySplit.tla` cfg 30은 w3 그대로다(§13.5에 가드 숙제).
 
 ### 1.1 S1 독립성 판정: `s1_independent = yes`
 

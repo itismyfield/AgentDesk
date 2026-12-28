@@ -7569,7 +7569,7 @@
         "type": "string"
       },
       "provider": {
-        "description": "Bound provider: claude or codex. Defaults to the agent's primary provider.",
+        "description": "Bound provider (claude, codex or antigravity, alias agy). Defaults to the agent's primary provider.",
         "location": "query",
         "required": false,
         "type": "string"
@@ -7626,7 +7626,7 @@
         "type": "string"
       },
       "provider": {
-        "description": "Bound provider: claude or codex. Defaults to the agent's primary provider.",
+        "description": "Bound provider (claude, codex or antigravity, alias agy). Defaults to the agent's primary provider.",
         "location": "query",
         "required": false,
         "type": "string"
@@ -8491,7 +8491,7 @@
     "example": {
       "request": {
         "body": {
-          "reason": "idle 6시간 초과 — 자동 정리"
+          "reason": "유휴 기준 초과 — 자동 정리"
         },
         "path": {
           "session_key": "claude/hash123/mac-mini:AgentDesk-example-channel-01"

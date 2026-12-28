@@ -116,13 +116,7 @@ For new tuple-style JSON route handlers, prefer the light helpers in
 `clamp_api_limit`. Keep using `AppError` for routes that already return
 `AppResult` or need structured `code/context` fields.
 
-Allowlist format lives in `scripts/audit_allowlist.toml`. Entries are
-repo-relative POSIX paths or `path:line` findings under the matching check key.
-New exclusions for hard-gated checks must include a nearby comment that
-references an open extraction or cleanup issue; do not add a blanket path
-unless the check cannot produce stable line-level findings. For giant files,
-prefer updating `change-surfaces.md` because that page is the source of truth
-for allowed migration-sensitive surfaces.
+Use the [audit harness](../../scripts/audit_maintainability.py) to identify the active checks. Review each check's findings before changing an exclusion.
 
 ## Schema (Common to All Pages)
 
@@ -148,10 +142,7 @@ than omitted.
 
 ## Cross-Reference
 
-`docs/source-of-truth.md` lists this directory in its `Deprecated References`
-section so that operators looking for the old "which file do I edit?" map find
-the code-side companion. When this directory's contract or layout changes,
-update the source-of-truth note in the same PR.
+When this directory’s contract or layout changes, update [Code-Side Companion](../source-of-truth.md#code-side-companion) in the same PR.
 
 ## Out-of-Scope (Follow-up Issues)
 

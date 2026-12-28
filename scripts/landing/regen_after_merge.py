@@ -21,13 +21,11 @@ BLOCKS = {
     "ARCHITECTURE.md": ("SRC TREE", "TOP LEVEL MODULE MAP"),
     "docs/agent-maintenance/change-surfaces.md": ("GIANT PATHS",),
 }
-FEATURE_MAP = "docs/user-feature-map.md"
-FEATURE_MAP_COMMAND = ("scripts/generate_user_feature_map.py", "--write", "--base-ref", "HEAD")
 MERGED_BASELINES = ("scripts/dead_code_allow_occurrences.json",
                     "scripts/dead_code_inner_allow_occurrences.json")
 MERGED_PRUNES = (("scripts/check_dead_code_allow_ratchet.py", "--prune"),)
 WHOLE_FILES = ("docs/generated/route-inventory.md", "docs/generated/worker-inventory.md",
-               "docs/generated/env-reference.md", "docs/generated/cli-reference.md", FEATURE_MAP,
+               "docs/generated/env-reference.md", "docs/generated/cli-reference.md",
                "scripts/crate_cfg_test_baseline.txt", *MERGED_BASELINES)
 MIXED_JSON = {"docs/e2e-continuous/bundles.schema1.json": ("scenario_catalog",)}
 OUTPUTS = (*BLOCKS, *WHOLE_FILES, *MIXED_JSON)
@@ -36,7 +34,7 @@ COMMANDS = (
     ("scripts/generate_env_reference.py",),
     ("scripts/generate_cli_reference.py",),
     ("scripts/e2e/generate_continuous_catalog.py", "--write"),
-    FEATURE_MAP_COMMAND,
+    ("scripts/generate_user_feature_map.py", "--validate", "--base-ref", "HEAD"),
     ("scripts/check_crate_cfg_test.py", "--prune"),
     *MERGED_PRUNES,
 )
@@ -164,10 +162,7 @@ def write_diff(path: Path, before: dict[str, bytes | None], after: dict[str, byt
 
 def regenerate(root: Path, artifact: Path, check: bool, check_merge: bool = False, *, pr_head: bool = False) -> int:
     outputs = tuple(path for path in OUTPUTS if not pr_head or path not in MERGED_BASELINES)
-    feature_map_output = artifact / "landing-feature-map.md"
-    feature_map_command = (*FEATURE_MAP_COMMAND, "--markdown-output", str(feature_map_output))
-    commands = tuple(feature_map_command if command == FEATURE_MAP_COMMAND else command
-                     for command in COMMANDS if not pr_head or command not in MERGED_PRUNES)
+    commands = tuple(command for command in COMMANDS if not pr_head or command not in MERGED_PRUNES)
     artifact.mkdir(parents=True, exist_ok=True)
     if any(artifact.iterdir()):
         raise ValueError("artifact directory must be empty (one directory per attempt)")
@@ -220,11 +215,6 @@ def regenerate(root: Path, artifact: Path, check: bool, check_merge: bool = Fals
                 log.flush()
                 subprocess.run([sys.executable, *command], cwd=root, stdout=log,
                                stderr=subprocess.STDOUT, check=True)
-                if command == feature_map_command:
-                    data = feature_map_output.read_bytes()
-                    if not data:
-                        raise ValueError(f"{feature_map_output}: empty feature map output")
-                    (root / FEATURE_MAP).write_bytes(data)
         after = snapshot(root, outputs)
         if any(manual_bytes(after[name] or b"", names) != manual[name] for name, names in BLOCKS.items()):
             raise ValueError("generator changed manual regions")
@@ -238,7 +228,7 @@ def regenerate(root: Path, artifact: Path, check: bool, check_merge: bool = Fals
         head_before = {name: git(root, "show", f"HEAD:{name}") if name in tracked else None for name in outputs}
         report["head_missing_outputs"] = [name for name in outputs if head_before[name] is None]
         write_diff(artifact / "head.diff", head_before, after)
-        required = (*lists, FEATURE_MAP) if pr_head else outputs
+        required = lists if pr_head else outputs
         if check and any(head_before[name] != after[name] for name in required):
             report["status"] = "DRIFT"
             result = 1
@@ -295,7 +285,7 @@ def main() -> int:
     mode.add_argument("--check-merge", action="store_true",
                       help="validate an isolated merged worktree; preserve the index and record all regeneration diff")
     parser.add_argument("--pr-head", action="store_true",
-                        help="validate PR-head regeneration and require a current feature map and merged lists")
+                        help="validate PR-head regeneration and require current merged lists")
     args = parser.parse_args()
     if args.pr_head and not args.check:
         parser.error("--pr-head requires --check")
