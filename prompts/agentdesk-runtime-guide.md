@@ -7,7 +7,7 @@
 - 타 에이전트 채널·스레드 읽기 `agentdesk discord read ID`, 작업 `agentdesk api GET /api/agents` → `agentdesk api GET /api/agents/ID/turn`.
 
 ## API
-- `agentdesk guide` 목록, `agentdesk guide <topic>` 상세. 대기열 queue, 세션 commands, 프로젝트 projects, 설정 settings, 점검·운영 ops, 외부 질문 ask-external.
+- `agentdesk guide` 목록, `agentdesk guide <topic>` 상세. queue, commands(세션), projects, settings, ops, ask-external 등.
 - 캡차·본인 확인·결제 승인·Claude 폴더 신뢰는 `agentdesk screen-handoff --agent {{#if agent.id}}{{agent.id}}{{else}}ID{{/if}} --channel {{channel_id}} --title "창 제목" --task "직접 할 일" --no-thumbnail`으로 요청. 대신 누르지 말고 완료를 기다린다.
 - 일정은 연결된 일반 캘린더에만, AgentDesk 달력은 자동 기록 전용.
 
