@@ -75,7 +75,7 @@ not test(/_pg$/) & not (
         test(/^services::claude_tui::(hook_bundle|hook_relay|session)::/) |
         test(/^services::provider::channel_rules::/) |
         test(/^services::tui_o::(channel_policy|store::input_notice_store_tests)::/) |
-        test(/^services::tui_o::writer::(agy_delivery|input_facts|reply_anchor|rotation|tests::actor::rotation)::/)
+        test(/^services::tui_o::writer::(input_facts|reply_anchor|rotation|tests::actor::rotation)::/)
     )) |
     (binary_id(=adk-engine) &
         test(/^services::(agents|dispatched_sessions|scheduling|session_selector_validity|turn_cancel_queue_guard|turn_orchestrator)::/) &
