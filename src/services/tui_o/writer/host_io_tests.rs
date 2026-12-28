@@ -72,10 +72,6 @@ impl HostIo for BindingLogHost {
         std::future::ready(Ok(Default::default()))
     }
 
-    fn local_custody(&self, _: u64, _: ShadowProvider) -> Result<Custody, String> {
-        Ok(Custody::Free)
-    }
-
     fn intake_busy(&self, _: u64) -> impl Future<Output = bool> + Send {
         std::future::ready(false)
     }
@@ -215,7 +211,6 @@ impl BindingEvents for Startup {
 }
 
 type FactsHook = Option<Box<dyn FnOnce() + Send>>;
-type CustodyProbe = Option<fn(u64, ShadowProvider) -> Result<Custody, String>>;
 
 pub struct TestHost {
     pub posts: Arc<Posts>,
@@ -224,7 +219,6 @@ pub struct TestHost {
     pub facts: Mutex<ActivationFacts>,
     pub on_facts: Mutex<FactsHook>,
     pub sessions: Mutex<BTreeMap<u64, String>>,
-    pub custody: Mutex<CustodyProbe>,
     pub(crate) busy: std::sync::atomic::AtomicBool,
     pub permit: Mutex<Option<Arc<crate::services::tui_o::ownership::execution::OwnerPermit>>>,
 }
@@ -245,7 +239,6 @@ impl TestHost {
             facts: Mutex::default(),
             on_facts: Mutex::default(),
             sessions: Mutex::default(),
-            custody: Mutex::default(),
             busy: Default::default(),
             permit: Mutex::default(),
         })
@@ -337,11 +330,6 @@ impl HostIo for TestHost {
             facts,
             queued_bodies: 0,
         })
-    }
-
-    fn local_custody(&self, channel: u64, provider: ShadowProvider) -> Result<Custody, String> {
-        let custody = *locked(&self.custody);
-        custody.map_or(Ok(Custody::Free), |read| read(channel, provider))
     }
 
     fn intake_busy(&self, _: u64) -> impl Future<Output = bool> + Send {
