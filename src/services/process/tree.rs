@@ -45,6 +45,28 @@ pub(crate) fn parents() -> io::Result<HashMap<u32, u32>> {
     Ok(parents)
 }
 
+pub(crate) fn has_command_session(pid: u32) -> io::Result<bool> {
+    let parents = parents()?;
+    if !parents.contains_key(&pid) {
+        return Err(unreadable());
+    }
+    let parent = |child: &u32| parents.get(child).copied().filter(|id| *id > 0);
+    for &child in parents.keys() {
+        let mut ancestors = std::iter::successors(parent(&child), parent).take(parents.len());
+        if child == pid || !ancestors.any(|id| id == pid) {
+            continue;
+        }
+        let session = unsafe { libc::getsid(child as i32) };
+        if session < 0 && io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH) {
+            return Err(unreadable());
+        }
+        if session == child as i32 && !super::pid_is_zombie(child) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(crate) fn mark_tools(command: &mut Command, channel: u64) {
     let default = std::env::var_os("TMPDIR").filter(|_| cfg!(target_os = "linux"));
     let chosen = std::env::var_os("CLAUDE_CODE_TMPDIR").or(default);

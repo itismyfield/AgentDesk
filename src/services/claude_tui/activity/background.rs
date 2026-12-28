@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Background {
-    Unknown,
+    Unknown(&'static str),
     ChildPending,
     Clear,
 }
@@ -168,17 +168,51 @@ impl Children {
         {
             slot.child.finished = Some(false);
         }
-        let duplicate_agent = {
-            let mut agents = std::collections::HashSet::new();
-            self.slots
-                .values()
-                .filter_map(|slot| slot.child.agent_id.as_ref())
-                .any(|id| !agents.insert(id))
-        };
-        if duplicate_agent {
-            self.overflow = true;
+        let mut agents = std::collections::HashSet::new();
+        self.overflow |= self
+            .slots
+            .values()
+            .filter_map(|slot| slot.child.agent_id.as_ref())
+            .any(|id| !agents.insert(id));
+        if let Some(text) = native_notice(row) {
+            self.complete(text);
         }
-        if let Some((id, agent, success)) = notice(row)
+        let attachment = &row["attachment"];
+        if row["type"] == "attachment"
+            && attachment["type"] == "poll_events"
+            && let Some(events) = attachment["envelopes"].as_array()
+        {
+            for event in events.iter().filter_map(Value::as_str) {
+                self.poll_events(event);
+            }
+        }
+    }
+    pub(super) fn poll_events(&mut self, text: &str) {
+        let mut rest = text.trim();
+        if rest.starts_with("<system>")
+            && let Some((_, tail)) = rest.split_once("</system>")
+        {
+            rest = tail.trim_start();
+        }
+        while let Some(event) = rest.strip_prefix("<event ")
+            && let Some((header, body)) = event.split_once('>')
+            && let Some((nonce, kind)) = header
+                .strip_prefix("nonce=\"")
+                .and_then(|s| s.split_once("\" kind=\""))
+            && !nonce.is_empty()
+            && !nonce.contains('"')
+            && let Some((content, tail)) = body
+                .split_once(&format!("</event nonce=\"{nonce}\">"))
+                .or_else(|| body.strip_suffix("</event>").map(|content| (content, "")))
+        {
+            if kind.starts_with("task-notification\"") {
+                self.complete(content);
+            }
+            rest = tail.trim_start();
+        }
+    }
+    fn complete(&mut self, text: &str) {
+        if let Some((id, agent, success)) = notice(text)
             && let Some(slot) = self.unique_tool(id)
             && if slot.child.subagent {
                 agent.is_none_or(|agent| slot.child.agent_id.as_deref() == Some(agent))
@@ -257,28 +291,25 @@ impl Children {
         }
     }
     pub(super) fn state(&self, source: &Source) -> Background {
-        if self.overflow
-            || self.unread
-            || self.stops.iter().any(|(id, _)| {
-                !self
-                    .slots
-                    .values()
-                    .any(|s| s.child.agent_id.as_ref() == Some(id))
-            })
-        {
-            return Background::Unknown;
-        }
-        if self
-            .slots
-            .values()
-            .any(|s| s.open(source) && s.child.at < source.visit)
-        {
-            return Background::Unknown;
-        }
-        if self.slots.values().any(|s| s.open(source)) {
-            Background::ChildPending
+        let unmatched = |(id, _): &(String, DateTime<Utc>)| {
+            !self
+                .slots
+                .values()
+                .any(|s| s.child.agent_id.as_ref() == Some(id))
+        };
+        let open = self.slots.values().filter(|s| s.open(source));
+        if self.overflow {
+            Background::Unknown("overflow")
+        } else if self.unread {
+            Background::Unknown("unread")
+        } else if self.stops.iter().any(unmatched) {
+            Background::Unknown("unmatched_stop")
         } else {
-            Background::Clear
+            match open.map(|s| s.child.at).min() {
+                None => Background::Clear,
+                Some(at) if at < source.visit => Background::Unknown("before_visit"),
+                Some(_) => Background::ChildPending,
+            }
         }
     }
     pub(super) fn children(&self) -> Vec<Child> {
@@ -290,23 +321,21 @@ impl Children {
     }
 }
 fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
-    Some(
-        text.split_once(&format!("<{name}>"))?
-            .1
-            .split_once(&format!("</{name}>"))?
-            .0
-            .trim(),
-    )
+    let (_, body) = text.split_once(&format!("<{name}>"))?;
+    let (value, _) = body.split_once(&format!("</{name}>"))?;
+    Some(value.trim())
 }
 fn stopped_task(row: &Value) -> Option<&str> {
     let result = &row["toolUseResult"];
     result["task_type"].as_str()?;
     result["task_id"].as_str().filter(|id| !id.is_empty())
 }
-pub(super) fn notice(row: &Value) -> Option<(&str, Option<&str>, bool)> {
+fn native_notice(row: &Value) -> Option<&str> {
     let native = |record: &Value| record["origin"]["kind"] == "task-notification";
     let content = match row["type"].as_str()? {
-        "user" if row["isMeta"] == true || native(row) => &row["message"]["content"],
+        "user" if native(row) || (row["isMeta"] == true && row["origin"]["kind"] != "human") => {
+            &row["message"]["content"]
+        }
         "attachment"
             if row["attachment"]["type"] == "queued_command" && native(&row["attachment"]) =>
         {
@@ -314,18 +343,19 @@ pub(super) fn notice(row: &Value) -> Option<(&str, Option<&str>, bool)> {
         }
         _ => return None,
     };
-    let text = content
+    content
         .as_str()
-        .or_else(|| {
-            let blocks = content.as_array()?;
-            (blocks.len() == 1 && blocks[0]["type"] == "text")
-                .then(|| blocks[0]["text"].as_str())
-                .flatten()
-        })?
-        .trim();
+        .or_else(|| match content.as_array()?.as_slice() {
+            [block] if block["type"] == "text" => block["text"].as_str(),
+            _ => None,
+        })
+}
+fn notice(text: &str) -> Option<(&str, Option<&str>, bool)> {
     let text = text
+        .trim()
         .strip_prefix("<task-notification>")?
-        .strip_suffix("</task-notification>")?;
+        .split_once("</task-notification>")?
+        .0;
     let success = match tag(text, "status")? {
         "completed" | "done" | "finished" | "success" => true,
         "failed" | "error" | "aborted" | "killed" | "stopped" | "cancelled" => false,
