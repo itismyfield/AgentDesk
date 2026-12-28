@@ -1,5 +1,4 @@
-use sqlx::{PgPool, Row};
-use std::{fmt, sync::Arc};
+use sqlx::PgPool;
 
 use crate::db::message_outbox::{self, NewRow};
 use crate::domain::bot_role::UtilityBotRole;
@@ -24,86 +23,6 @@ const EXACT_DEDUPE_TTL_SECS: i64 = 30 * 24 * 60 * 60;
 pub const LIFECYCLE_NOTIFIER_SOURCE: &str = "lifecycle_notifier";
 
 pub use crate::domain::outbound::outbox::OutboxMessage;
-
-pub use crate::domain::outbound::outbox::MAX_IMAGE_BYTES;
-
-#[derive(Clone, Copy)]
-pub struct OutboxAttachment<'a> {
-    pub filename: &'a str,
-    pub content_type: &'a str,
-    pub data: &'a [u8],
-}
-
-pub struct StoredOutboxAttachment {
-    pub filename: String,
-    pub content_type: String,
-    pub data: Vec<u8>,
-}
-
-impl StoredOutboxAttachment {
-    pub fn borrowed(&self) -> OutboxAttachment<'_> {
-        OutboxAttachment {
-            filename: &self.filename,
-            content_type: &self.content_type,
-            data: &self.data,
-        }
-    }
-}
-
-impl fmt::Debug for StoredOutboxAttachment {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("StoredOutboxAttachment")
-            .field("filename", &self.filename)
-            .field("content_type", &self.content_type)
-            .field("size_bytes", &self.data.len())
-            .finish()
-    }
-}
-
-impl fmt::Debug for OutboxAttachment<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("OutboxAttachment")
-            .field("filename", &self.filename)
-            .field("content_type", &self.content_type)
-            .field("size_bytes", &self.data.len())
-            .finish()
-    }
-}
-
-pub fn decode_claimed_attachment(
-    row: &sqlx::postgres::PgRow,
-) -> Result<Option<Arc<StoredOutboxAttachment>>, &'static str> {
-    let filename: Option<String> = row
-        .try_get("attachment_filename")
-        .map_err(|_| "invalid attachment filename projection")?;
-    let content_type: Option<String> = row
-        .try_get("attachment_content_type")
-        .map_err(|_| "invalid attachment MIME projection")?;
-    let data: Option<Vec<u8>> = row
-        .try_get("attachment_data")
-        .map_err(|_| "invalid attachment bytes projection")?;
-    match (filename, content_type, data) {
-        (None, None, None) => Ok(None),
-        (Some(filename), Some(content_type), Some(data))
-            if (1..=MAX_IMAGE_BYTES).contains(&data.len()) =>
-        {
-            Ok(Some(Arc::new(StoredOutboxAttachment {
-                filename,
-                content_type,
-                data,
-            })))
-        }
-        _ => Err("message_outbox row contains an incomplete or invalid binary attachment"),
-    }
-}
-
-fn attachment_parts(
-    attachment: Option<OutboxAttachment<'_>>,
-) -> (Option<&str>, Option<&str>, Option<&[u8]>) {
-    attachment
-        .map(|a| (Some(a.filename), Some(a.content_type), Some(a.data)))
-        .unwrap_or((None, None, None))
-}
 
 fn encoded_output_origin(
     origin: Option<&crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
@@ -263,21 +182,12 @@ pub async fn enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     message: OutboxMessage<'_>,
 ) -> Result<i64, OutboxEnqueueError> {
-    enqueue_outbox_with_origin_on_tx(tx, message, None, None).await
-}
-
-pub async fn enqueue_outbox_pg_with_attachment_on_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    message: OutboxMessage<'_>,
-    attachment: Option<OutboxAttachment<'_>>,
-) -> Result<i64, OutboxEnqueueError> {
-    enqueue_outbox_with_origin_on_tx(tx, message, attachment, None).await
+    enqueue_outbox_with_origin_on_tx(tx, message, None).await
 }
 
 pub(crate) async fn enqueue_outbox_with_origin_on_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     message: OutboxMessage<'_>,
-    attachment: Option<OutboxAttachment<'_>>,
     origin: Option<&crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
 ) -> Result<i64, OutboxEnqueueError> {
     validate_outbox_source(message.source)?;
@@ -289,7 +199,7 @@ pub(crate) async fn enqueue_outbox_with_origin_on_tx(
         reason_code,
         session_key.as_deref(),
     );
-    let notice = session_notice::designation(&mut **tx, message, attachment.is_some()).await?;
+    let notice = session_notice::designation(&mut **tx, message).await?;
     let row = NewRow {
         message: OutboxMessage {
             reason_code,
@@ -298,7 +208,6 @@ pub(crate) async fn enqueue_outbox_with_origin_on_tx(
         },
         dedupe_key: dedupe_key.as_deref(),
         dedupe_ttl_secs: 0,
-        attachment: attachment_parts(attachment),
         session_notice: notice,
         output_origin: encoded_output_origin(origin)?,
         producer_turn_nonce: None,
@@ -311,7 +220,6 @@ pub async fn enqueue_outbox_pg_with_exact_origin(
     message: OutboxMessage<'_>,
     dedupe_key: &str,
     cancel_token: Option<&CancelToken>,
-    attachment: Option<OutboxAttachment<'_>>,
     origin: Option<&crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
     producer_turn_nonce: Option<&str>,
 ) -> Result<OutboxEnqueueOutcome, OutboxEnqueueError> {
@@ -319,9 +227,7 @@ pub async fn enqueue_outbox_pg_with_exact_origin(
     if cancel_requested(cancel_token) {
         return Ok(OutboxEnqueueOutcome::Cancelled);
     }
-    let notice =
-        session_notice::designation(&mut *pool.acquire().await?, message, attachment.is_some())
-            .await?;
+    let notice = session_notice::designation(&mut *pool.acquire().await?, message).await?;
     let row = NewRow {
         message: OutboxMessage {
             reason_code: normalized_reason_code(message.reason_code),
@@ -329,7 +235,6 @@ pub async fn enqueue_outbox_pg_with_exact_origin(
         },
         dedupe_key: Some(dedupe_key),
         dedupe_ttl_secs: EXACT_DEDUPE_TTL_SECS,
-        attachment: attachment_parts(attachment),
         session_notice: notice,
         output_origin: encoded_output_origin(origin)?,
         producer_turn_nonce,
@@ -395,7 +300,6 @@ pub async fn enqueue_outbox_pg_with_ttl_origin(
         &mut tx,
         message,
         dedupe_ttl_secs,
-        None,
         origin,
         producer_turn_nonce,
     )
@@ -422,25 +326,13 @@ pub async fn enqueue_outbox_pg_on_tx_with_ttl(
     message: OutboxMessage<'_>,
     dedupe_ttl_secs: i64,
 ) -> Result<Option<i64>, OutboxEnqueueError> {
-    enqueue_outbox_pg_on_tx_with_ttl_origin(tx, message, dedupe_ttl_secs, None, None, None).await
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub async fn enqueue_outbox_pg_on_tx_with_ttl_and_attachment_for_test(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    message: OutboxMessage<'_>,
-    dedupe_ttl_secs: i64,
-    attachment: Option<OutboxAttachment<'_>>,
-) -> Result<Option<i64>, OutboxEnqueueError> {
-    enqueue_outbox_pg_on_tx_with_ttl_origin(tx, message, dedupe_ttl_secs, attachment, None, None)
-        .await
+    enqueue_outbox_pg_on_tx_with_ttl_origin(tx, message, dedupe_ttl_secs, None, None).await
 }
 
 async fn enqueue_outbox_pg_on_tx_with_ttl_origin(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     message: OutboxMessage<'_>,
     dedupe_ttl_secs: i64,
-    attachment: Option<OutboxAttachment<'_>>,
     origin: Option<&crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
     producer_turn_nonce: Option<&str>,
 ) -> Result<Option<i64>, OutboxEnqueueError> {
@@ -457,7 +349,7 @@ async fn enqueue_outbox_pg_on_tx_with_ttl_origin(
             )
         })
         .flatten();
-    let notice = session_notice::designation(&mut **tx, message, attachment.is_some()).await?;
+    let notice = session_notice::designation(&mut **tx, message).await?;
     let row = NewRow {
         message: OutboxMessage {
             reason_code,
@@ -466,7 +358,6 @@ async fn enqueue_outbox_pg_on_tx_with_ttl_origin(
         },
         dedupe_key: dedupe_key.as_deref(),
         dedupe_ttl_secs,
-        attachment: attachment_parts(attachment),
         session_notice: notice,
         output_origin: encoded_output_origin(origin)?,
         producer_turn_nonce,
@@ -661,9 +552,6 @@ mod postgres_source_contract_tests {
                 forbidden_message(),
             )
             .await,
-        );
-        assert_source_error(
-            enqueue_outbox_pg_with_attachment_on_tx(&mut tx, forbidden_message(), None).await,
         );
         tx.rollback().await.expect("rollback outbox source test tx");
         assert_eq!(row_count(&pool).await, 0);

@@ -1135,7 +1135,7 @@ async fn stage_notice(
     };
     let dedupe = format!("{prefix}{origin_id}");
     crate::services::message_outbox::enqueue_outbox_pg_with_exact_origin(
-        pool, message, &dedupe, None, None, None, None,
+        pool, message, &dedupe, None, None, None,
     )
     .await
     .map(|_| ())

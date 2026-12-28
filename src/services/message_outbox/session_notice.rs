@@ -111,9 +111,8 @@ fn display_content(content: &str) -> String {
 pub(super) async fn designation(
     connection: &mut PgConnection,
     message: OutboxMessage<'_>,
-    has_attachment: bool,
 ) -> Result<Option<Value>, sqlx::Error> {
-    if has_attachment || !eligible(message) {
+    if !eligible(message) {
         return Ok(None);
     }
     let Some(channel) = channel_target(message.target) else {
