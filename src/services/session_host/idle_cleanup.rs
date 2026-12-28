@@ -86,7 +86,7 @@ pub trait HostedIdlePort: Send + Sync {
 #[derive(Clone, PartialEq, Eq)]
 pub struct HostedIdleGuard {
     row: i64,
-    seen: chrono::DateTime<chrono::Utc>,
+    pub(super) seen: chrono::DateTime<chrono::Utc>,
     minutes: u64,
     finished_routine: bool,
     pub(super) record: Box<HostedExecution>,
