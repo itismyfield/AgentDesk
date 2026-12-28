@@ -309,9 +309,10 @@ _deploy_to_one_peer() {
         remote_presync_command="set -e
 ${remote_cd_command}
 target_sha=$(printf '%q' "$DEPLOY_TARGET_SHA")
-git fetch --quiet origin main
+git fetch --quiet --no-tags --no-write-fetch-head --refmap= origin +refs/heads/main:refs/agentdesk-deploy/peer-sync
+main_sha=\$(git rev-parse --verify 'refs/agentdesk-deploy/peer-sync^{commit}')
 git checkout --quiet main
-if ! git merge-base --is-ancestor \"\$target_sha\" origin/main; then
+if ! git merge-base --is-ancestor \"\$target_sha\" \"\$main_sha\"; then
     echo \"✗ deploy target \$target_sha is not an ancestor of origin/main on this peer\" >&2
     exit 1
 fi
@@ -323,9 +324,10 @@ git merge --quiet --ff-only \"\$target_sha\""
     else
         remote_presync_command="set -e
 ${remote_cd_command}
-git fetch --quiet origin main
+git fetch --quiet --no-tags --no-write-fetch-head --refmap= origin +refs/heads/main:refs/agentdesk-deploy/peer-sync
+main_sha=\$(git rev-parse --verify 'refs/agentdesk-deploy/peer-sync^{commit}')
 git checkout --quiet main
-git merge --quiet --ff-only origin/main"
+git merge --quiet --ff-only \"\$main_sha\""
     fi
     if [ "${AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK:-0}" != 1 ]; then
         remote_presync_command="$remote_presync_command"'
