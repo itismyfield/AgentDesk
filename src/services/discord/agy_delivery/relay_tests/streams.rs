@@ -900,6 +900,74 @@ async fn output_after_the_terminal_is_published_once_across_restart() {
 }
 
 #[tokio::test]
+async fn consecutive_autonomous_turns_are_each_published_once_pg() {
+    use crate::services::discord;
+    use crate::services::discord::outbound::o_writer_io::agy::AgyProjection;
+    use crate::services::discord::shared_state::ChannelOwners;
+    use crate::services::provider::ProviderKind;
+    use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
+    use crate::test_support::wait::poll_within;
+
+    let runtime = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let base = runtime.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
+    for (dialect, provider) in [
+        (Dialect::Claude, ProviderKind::Claude),
+        (Dialect::Codex, ProviderKind::Codex),
+    ] {
+        let mut shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        Arc::get_mut(&mut shared).unwrap().provider = provider;
+        let namespace = format!("{}/{}", dialect.id(), shared.token_hash);
+        let active = ActivationRoot::activate(&authority, &base, &namespace).unwrap();
+        let owners = ChannelOwners::new(active).unwrap();
+        assert!(shared.restart.native_channel_owners.set(owners).is_ok());
+        let mut stream = Stream::settled(dialect).await;
+        for text in ["late one", "late two"] {
+            stream.agent.say(text).await;
+            stream.agent.over().await;
+        }
+        let wire = Wire::default();
+        autonomous::watch(
+            stream.root.path().to_owned(),
+            stream.source(),
+            stream.gate.clone(),
+            (share(&wire), Delivery, AgyProjection(shared)),
+        );
+        let ended = poll_within(
+            async || {
+                let journals = stream.journals();
+                let ended: Vec<_> = journals.iter().map(|state| &state["ended"]).collect();
+                (ended == ["Complete", "Complete"])
+                    .then_some(())
+                    .ok_or_else(|| format!("{ended:?}, posted {:?}", contents(&wire)))
+            },
+            WAIT_CAP,
+            "both autonomous turns settle",
+        )
+        .await;
+        assert_eq!(ended, Ok(()), "{dialect:?}");
+        let posted = contents(&wire);
+        for text in ["late one", "late two"] {
+            let times = posted.iter().filter(|content| *content == text).count();
+            assert_eq!(times, 1, "{dialect:?} {text}: {posted:?}");
+        }
+        let received: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM turns WHERE provider=$1 AND terminal_outcome='completed'",
+        )
+        .bind(dialect.id())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(received, 2, "{dialect:?}");
+        stream.restart().await;
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn autonomous_end_uses_the_provider_signal_not_silence() {
     await_within(
         async {
