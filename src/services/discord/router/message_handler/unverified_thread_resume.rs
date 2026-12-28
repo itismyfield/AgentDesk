@@ -80,3 +80,7 @@ pub async fn apply(
     #[cfg(not(unix))]
     drop(replaced);
 }
+
+#[cfg(all(test, unix))]
+#[path = "unverified_thread_resume_tests.rs"]
+pub(super) mod tests;

@@ -14,7 +14,6 @@ use crate::services::discord::{
     host_teardown_gate::test_support::channel_key,
 };
 use crate::services::provider::ProviderKind;
-use crate::services::session_host::{HostKind, registry::session_core_rig_tests::FakeCore};
 use axum::http::Method;
 use poise::serenity_prelude::Http;
 
@@ -71,33 +70,7 @@ async fn session_id(shared: &crate::services::discord::SharedData, channel: Chan
     core.sessions[&channel].session_id.is_some()
 }
 
-pub(crate) struct LiveCore(FakeCore);
-
-impl LiveCore {
-    pub(crate) fn untouched(&self) -> bool {
-        let world = self.0.world();
-        let session = &world.sessions[0];
-        session.live && session.typed.is_empty() && session.keys.is_empty()
-    }
-}
-
-pub(crate) async fn live_core(pool: &sqlx::PgPool, channel: ChannelId) -> LiveCore {
-    use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
-    let core = FakeCore::start(HostKind::HerdrCore);
-    let owner = test_support::owner(&channel.to_string());
-    let mut run = test_support::record(&owner, "n1", HostedState::Bound);
-    drop(core.take_over(&mut run, &[]));
-    sqlx::query(
-        "UPDATE sessions SET hosted_execution = hosted_execution || $2
-         WHERE channel_id = $1 AND hosted_execution ->> 'location' IS NOT NULL",
-    )
-    .bind(channel.to_string())
-    .bind(serde_json::json!({"location": run.location, "expected": run.expected}))
-    .execute(pool)
-    .await
-    .unwrap();
-    LiveCore(core)
-}
+pub(crate) use crate::services::discord::admin_host_guard::fixture::{LiveCore, live_core};
 
 #[tokio::test]
 async fn a_clear_goes_ahead_on_any_host_while_a_reset_refuses_a_kept_session_pg() {

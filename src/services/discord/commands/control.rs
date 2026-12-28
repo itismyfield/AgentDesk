@@ -11,21 +11,15 @@ pub(super) mod cancel_queued;
 use super::super::{SharedData, saturating_decrement_global_active};
 use clear_teardown::stop_released_turn;
 pub(super) mod clear_audit;
-#[path = "control"]
-mod clear_report {
-    pub(in crate::services::discord) use adk_discord::services::discord::commands::control::clear_report::*;
-    #[cfg(test)]
-    #[path = "clear_count_tests.rs"]
-    mod clear_count_tests;
-}
-mod clear_teardown;
+pub mod clear_report;
+pub mod clear_teardown;
 pub(in crate::services::discord) use clear_teardown::execution_cleanup;
 #[cfg(unix)]
 mod retired_clear;
 pub(in crate::services::discord) use clear_report::ClearReport;
 #[cfg(all(test, unix))]
 mod model_catalog_observation_tests;
-pub(crate) mod native;
+pub mod native;
 
 #[cfg(test)]
 mod clear_wait_tests;
@@ -33,17 +27,15 @@ mod clear_wait_tests;
 pub(in crate::services::discord) mod codex_clear_relaunch_tests;
 
 #[allow(clippy::too_many_arguments)]
-use adk_discord::services::discord::commands::control::provider_reset;
+pub mod provider_reset;
 #[cfg(all(test, unix))]
 use provider_reset::build_fallback_session_key_for_clear;
 #[cfg(unix)]
 pub(super) use provider_reset::consume_reflected;
 use provider_reset::{consume_saved_settings, resolve_session_key_for_clear};
-pub(in crate::services::discord) use provider_reset::{
-    reset_channel_provider_state, reset_provider_session_if_pending,
-};
+pub use provider_reset::{reset_channel_provider_state, reset_provider_session_if_pending};
 
-pub(in crate::services::discord) async fn clear_channel_session_state(
+pub async fn clear_channel_session_state(
     io: TurnIo,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -247,7 +239,7 @@ impl native::settlement::Checkpoint for clear_audit::ClearAudit<'_> {
     fn checkpoint<'a>(
         &'a mut self,
         target: Option<(i64, Option<&'a str>)>,
-    ) -> adk_discord::services::discord::shared_state::PortFuture<'a, ()> {
+    ) -> crate::services::discord::shared_state::PortFuture<'a, ()> {
         Box::pin(async move {
             match target {
                 Some((row, locator)) => self.checkpoint_hosted(row, locator).await,
@@ -255,20 +247,6 @@ impl native::settlement::Checkpoint for clear_audit::ClearAudit<'_> {
             }
         })
     }
-}
-
-#[cfg(unix)]
-fn discard_native_cleared(
-    shared: &SharedData,
-    channel: crate::domain::ids::ChannelId,
-    discarded: std::collections::BTreeSet<u64>,
-) {
-    super::super::catch_up::scan_progress::discard_cleared_backlog(
-        shared,
-        &ProviderKind::Claude,
-        channel,
-        discarded.into_iter(),
-    );
 }
 
 use crate::services::turn_orchestrator::native_settlement::ClearHostTarget;
@@ -283,8 +261,8 @@ async fn clear_idle(
         HostedLookup, HostedRecord, HostedState,
     };
     use crate::domain::ids::ChannelId;
+    use crate::services::discord::turn_finalizer::active_supply::canonical_host;
     use crate::services::hosted_launch::runtime_marker::{Release, release};
-    use adk_discord::services::discord::turn_finalizer::active_supply::canonical_host;
     use clear_audit::ClearAudit;
     let pool = shared.pg_pool.as_ref().ok_or(false)?;
     let owners = shared.restart.native_channel_owners.get().ok_or(false)?;
@@ -355,8 +333,8 @@ async fn clear_idle(
         if !report.confirmed() || !report.conversation_reset {
             return Err(true);
         }
-        let host = adk_discord::services::discord::native_owners::ended_host(&progress)
-            .map_err(|_| true)?;
+        let host =
+            crate::services::discord::native_owners::ended_host(&progress).map_err(|_| true)?;
         if let Some(host) = &host {
             release(&host.execution, Release::Detaching)
                 .await
@@ -368,10 +346,10 @@ async fn clear_idle(
 }
 
 #[cfg(windows)]
-pub(crate) use clear_idle_direct as clear_idle;
+pub use clear_idle_direct as clear_idle;
 
-#[cfg(any(windows, test))]
-pub(crate) async fn clear_idle_direct(
+#[cfg(any(windows, test, feature = "test-support"))]
+pub async fn clear_idle_direct(
     shared: &Arc<SharedData>,
     channels: &[u64],
     actor: &str,

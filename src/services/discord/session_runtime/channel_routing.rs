@@ -533,12 +533,5 @@ pub async fn checked_thread_parent(
     io: &TurnIo,
     channel: ChannelId,
 ) -> Result<Option<ChannelId>, ReadFailure> {
-    let ChannelRead::Guild(gc, _) = (io.read)(channel, ReadMode::Thread).await? else {
-        return Ok(None);
-    };
-    let parent = gc.parent_id.filter(|_| gc.kind == ChannelKind::Thread);
-    if let Some(parent) = parent {
-        remember_thread_parent(channel, parent);
-    }
-    Ok(parent)
+    io.checked_thread_parent(channel).await
 }

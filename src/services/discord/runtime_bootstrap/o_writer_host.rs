@@ -6,7 +6,7 @@ mod owner_port;
 mod thread_lookup_tests;
 pub(super) use owner_port::prepare as prepare_owner_rest;
 type ExecutionPermits = BTreeMap<u64, Result<Arc<OwnerPermit>, String>>;
-use adk_discord::services::discord::id_bridge::channel_info;
+use crate::services::discord::id_bridge::channel_info;
 use adk_runtime::services::discord_http::admitted;
 use std::future::Future;
 use std::time::Duration;
@@ -26,21 +26,21 @@ use crate::services::tui_o::writer::host::{self, FencedFacts, HostIo};
 
 const SELF_ID_WAIT: Duration = Duration::from_secs(10);
 
-struct GatewayHost {
+pub struct GatewayHost {
     shared: Arc<SharedData>,
     execution: ExecutionPermits,
     alarms: Arc<AlarmRouter>,
     self_id_wait: Duration,
     configured_id: Option<String>,
     turn: TurnConfig,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     rest: Option<Arc<serenity::Http>>,
     boot: Option<TuiOConfig>,
 }
 
 pub(super) use super::instance::local_id;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 async fn rest_port(http: Arc<serenity::Http>) -> u64 {
     loop {
         match http.get_current_user().await {
@@ -66,6 +66,11 @@ fn scoped_port(
 }
 
 impl GatewayHost {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_alarms_for_test(&mut self, alarms: Arc<AlarmRouter>) {
+        self.alarms = alarms;
+    }
+
     async fn fence(&self, channel: u64, prelaunch: bool) -> Result<FencedFacts, String> {
         if let Some(execution) = self.execution_permit(channel) {
             let permit = execution?;
@@ -134,10 +139,10 @@ impl HostIo for GatewayHost {
                 execution: None,
             }
         });
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let rest = self.rest.clone();
         async move {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             if let Some(http) = rest {
                 let port = rest_port(Arc::clone(&http)).await;
                 return scoped_port(http, port, scope);
@@ -187,7 +192,7 @@ impl HostIo for GatewayHost {
             loop {
                 let reading =
                     activity::reading_now(&self.shared, &provider, ChannelId::new(channel)).await;
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 let reading = fence_tests::producer_reading_for_tests(channel, reading);
                 let observed = reading.observed;
                 let notice = reading.notice_observation();
@@ -238,7 +243,7 @@ impl HostIo for GatewayHost {
         #[cfg(unix)]
         if self.shared.restart.native_channel_owners.get().is_some() {
             return Some(
-                adk_discord::services::discord::turn_finalizer::active_supply::port(
+                crate::services::discord::turn_finalizer::active_supply::port(
                     channel,
                     self.shared.clone(),
                     self.bindings(channel, provider),
@@ -410,7 +415,7 @@ impl HostIo for GatewayHost {
     }
 }
 
-fn parts(
+pub fn parts(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     config: Option<&TuiOConfig>,
@@ -439,7 +444,7 @@ fn parts(
                 || config.map_or_else(TurnConfig::off, |c| c.turn.clone()),
                 |boot| boot.turn().clone(),
             ),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             rest: None,
             boot: config.cloned(),
         }),
@@ -449,8 +454,8 @@ fn parts(
     }
 }
 
-#[cfg(test)]
-fn parts_with_rest(
+#[cfg(any(test, feature = "test-support"))]
+pub fn parts_with_rest(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     config: Option<&TuiOConfig>,
@@ -485,7 +490,7 @@ fn install_thread_lookup(shared: &Arc<SharedData>, provider: &ProviderKind) {
     );
 }
 
-pub(super) fn spawn(
+pub fn spawn(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     config: Option<&TuiOConfig>,
@@ -539,21 +544,22 @@ pub(super) mod test_host {
     }
 }
 
-#[cfg(test)]
-mod fence_tests {
+#[cfg(any(test, feature = "test-support"))]
+pub mod fence_tests {
+    #[cfg(test)]
     use super::*;
     static NON_ABSENT_PRODUCERS: std::sync::LazyLock<
         std::sync::Mutex<std::collections::BTreeSet<u64>>,
     > = std::sync::LazyLock::new(Default::default);
 
-    pub(super) struct NonAbsentProducerGuard(u64);
+    pub struct NonAbsentProducerGuard(u64);
     impl Drop for NonAbsentProducerGuard {
         fn drop(&mut self) {
             NON_ABSENT_PRODUCERS.lock().unwrap().remove(&self.0);
         }
     }
 
-    pub(super) fn force_producer_non_absent_for_tests(channel: u64) -> NonAbsentProducerGuard {
+    pub fn force_producer_non_absent_for_tests(channel: u64) -> NonAbsentProducerGuard {
         assert!(NON_ABSENT_PRODUCERS.lock().unwrap().insert(channel));
         NonAbsentProducerGuard(channel)
     }
@@ -575,9 +581,11 @@ mod fence_tests {
         }
         reading
     }
-    #[cfg(unix)]
+    #[cfg(all(test, unix))]
     pub(super) mod b1b_fresh_launch_tests;
+    #[cfg(test)]
     use crate::db::test_postgres_db::TestPostgresDb;
+    #[cfg(test)]
     use crate::services::tui_o::shadow::ShadowProvider::Claude;
 
     #[tokio::test]
@@ -660,10 +668,6 @@ mod fence_tests {
 }
 
 #[cfg(test)]
-#[path = "o_writer_host/tests/owner_execution.rs"]
-mod owner_execution_tests;
-
-#[cfg(test)]
 mod legacy_busy_tests {
     use super::*;
 
@@ -717,7 +721,7 @@ pub(super) fn spawn_execution(
     drop(host::keep_stoppable(started));
 }
 
-pub(super) fn execution_candidates() -> host::OwnedChannels {
+pub fn execution_candidates() -> host::OwnedChannels {
     let snapshot = crate::services::tui_o::cutover::boot_snapshot();
     crate::services::tui_o::cutover::boot_ownership()
         .into_iter()

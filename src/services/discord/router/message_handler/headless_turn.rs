@@ -12,6 +12,35 @@ mod replay_start;
 mod entrypoints;
 pub use entrypoints::*;
 
+#[cfg(unix)]
+impl HeadlessTurnReservation {
+    pub async fn start_prepared_human(
+        self,
+        (ctx, shared, token): (&TurnIo, &Arc<SharedData>, &str),
+        request: &crate::services::discord::queue_io::human_input::HumanInputRequest,
+        metadata: Option<serde_json::Value>,
+    ) -> Result<HeadlessTurnStartOutcome, HeadlessTurnStartError> {
+        let name = format!("{}:{}", request.source, request.author_id);
+        Box::pin(start_reserved_headless_turn_admitted(
+            ctx,
+            request.channel_id,
+            &request.text,
+            &name,
+            UserId::new(request.author_id),
+            shared,
+            token,
+            Some(&request.source),
+            metadata,
+            request.channel_name_hint.clone(),
+            None,
+            self,
+            None,
+            true,
+        ))
+        .await
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn start_reserved_headless_turn_admitted(
     gateway: &TurnIo,

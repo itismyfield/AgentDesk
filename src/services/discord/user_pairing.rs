@@ -13,7 +13,7 @@ use crate::db::user_sessions::{self, ClaimedPairing, PairingState, Press, Secret
 const BUTTON: &str = "adk_pair:";
 const DM_LIMIT: Duration = Duration::from_secs(20);
 
-pub(super) fn spawn(shared: &Arc<SharedData>) {
+pub fn spawn(shared: &Arc<SharedData>) {
     let Some(pool) = shared.pg_pool.clone() else {
         return;
     };
@@ -42,7 +42,7 @@ async fn owner(shared: &SharedData) -> Option<discord::UserId> {
     id.filter(|id| *id != 0).map(discord::UserId::new)
 }
 
-pub(super) async fn send_waiting(pool: &PgPool, shared: &SharedData) -> Result<(), Error> {
+pub async fn send_waiting(pool: &PgPool, shared: &SharedData) -> Result<(), Error> {
     let ready = shared.bot_connected.load(Ordering::Acquire)
         && !shared.restart.restart_pending.load(Ordering::Acquire);
     let ctx = shared.http.cached_serenity_ctx.get().filter(|_| ready);
@@ -104,7 +104,7 @@ async fn send(
     Ok(sent?)
 }
 
-pub(super) async fn component(
+pub async fn component(
     ctx: &discord::Context,
     click: &discord::ComponentInteraction,
     data: &Data,

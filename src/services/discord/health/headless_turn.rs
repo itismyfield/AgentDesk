@@ -39,7 +39,7 @@ pub async fn start_headless_agent_turn(
     .await
 }
 
-pub(crate) struct HttpStart {
+pub struct HttpStart {
     shared: Arc<SharedData>,
     runtime: (TurnIo, String),
     channel: ChannelId,
@@ -60,7 +60,7 @@ impl HttpStart {
         self
     }
 
-    pub(crate) async fn prepare(
+    pub async fn prepare(
         registry: &HealthRegistry,
         channel: ChannelId,
         provider: &ProviderKind,
@@ -123,11 +123,11 @@ impl HttpStart {
         })
     }
 
-    pub(crate) fn turn_id(&self) -> String {
+    pub fn turn_id(&self) -> String {
         self.reservation.turn_id(self.channel)
     }
 
-    pub(crate) async fn hold(&self) -> Option<crate::domain::human_input::ExternalHold> {
+    pub async fn hold(&self) -> Option<crate::domain::human_input::ExternalHold> {
         let channel = self.channel;
         let snapshot = self.shared.mailbox(channel).try_snapshot().await;
         if snapshot.map_or(true, |s| s.holds_input()) {
@@ -136,7 +136,7 @@ impl HttpStart {
         self.reservation.hold(&self.shared, channel).await
     }
 
-    pub(crate) async fn previous(
+    pub async fn previous(
         &self,
         pool: &sqlx::PgPool,
         origin: &str,
@@ -217,7 +217,7 @@ impl HttpStart {
         Ok(None)
     }
 
-    pub(crate) async fn clear(&self, actor: &str) -> Result<(), String> {
+    pub async fn clear(&self, actor: &str) -> Result<(), String> {
         let channel = self.channel;
         let outcome = crate::db::session_transcripts::without_context_restore(
             channel.to_string(),
@@ -238,7 +238,7 @@ impl HttpStart {
         }
     }
 
-    pub(crate) async fn start(
+    pub async fn start(
         self,
         prompt: String,
     ) -> Result<router::HeadlessTurnStartOutcome, router::HeadlessTurnStartError> {

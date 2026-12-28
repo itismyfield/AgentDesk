@@ -1,18 +1,18 @@
 mod decision_ports;
 mod decision_target;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services) mod inject {
-    #[cfg(unix)]
+    #[cfg(all(test, unix))]
     mod first_input {
         mod pg_tests;
     }
-    pub(crate) mod test_hook;
+    pub mod test_hook;
 }
 #[cfg(all(test, unix))]
 mod inject_codex_tests;
-#[cfg(all(test, unix))]
-pub(crate) mod inject_tests;
-use adk_discord::services::discord::health::turn_deliver::preflight;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub mod inject_tests;
+pub mod preflight;
 mod prepared;
 #[cfg(test)]
 mod start_outcome_tests;
@@ -34,7 +34,7 @@ use crate::services::imsg_reply::agy_input::{self, ADMITTED_DELIVERY};
 use crate::services::imsg_reply::{self, ReplyObligation, episode};
 use crate::services::turn_orchestrator::Intervention;
 
-pub(crate) async fn preflight_human_input(
+pub async fn preflight_human_input(
     registry: &HealthRegistry,
     channel_id: ChannelId,
     provider: &ProviderKind,
@@ -296,7 +296,7 @@ impl LivePorts {
             Some(reply) => reply.mark_started(request.metadata.clone()),
             None => request.metadata.clone(),
         };
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(attempt) =
             inject::test_hook::start(&self.shared, request, &reservation, &metadata)
         {
@@ -366,7 +366,7 @@ pub async fn deliver_human_input(
     deliver_logged(registry, request, None).await
 }
 
-pub(crate) async fn deliver_with_reply(
+pub async fn deliver_with_reply(
     registry: &HealthRegistry,
     request: HumanInputRequest,
     reply: ReplyObligation,
@@ -464,8 +464,8 @@ async fn deliver_resolved(
     deliver_with_ports(&ports).await
 }
 
-#[cfg(test)]
-pub(crate) async fn register_bot_auth_for_tests(
+#[cfg(any(test, feature = "test-support"))]
+pub async fn register_bot_auth_for_tests(
     registry: &HealthRegistry,
     provider: &str,
     channel_id: u64,
@@ -484,8 +484,8 @@ pub(crate) async fn register_bot_auth_for_tests(
     registry.register(provider.to_string(), shared).await;
 }
 
-#[cfg(test)]
-pub(crate) async fn set_human_input_auth_for_tests(
+#[cfg(any(test, feature = "test-support"))]
+pub async fn set_human_input_auth_for_tests(
     shared: &SharedData,
     owner_user_id: Option<u64>,
     allowed_user_ids: Vec<u64>,

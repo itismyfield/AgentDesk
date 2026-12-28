@@ -1,31 +1,14 @@
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 mod driver;
 pub mod policy;
 #[cfg(test)]
 mod tests;
 
-pub const CHECK_INTERVAL: Duration = Duration::from_secs(30);
-pub const TCP_TIMEOUT: Duration = Duration::from_secs(5);
-pub const MAX_FAILURES: u32 = 3;
-pub const STARTUP_GRACE: Duration = Duration::from_secs(30);
-pub const BLACKOUT_LIMIT: Duration = Duration::from_secs(300);
-pub const DUMP_TIMEOUT: Duration = Duration::from_secs(5);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WatchdogMode {
-    Enforce,
-    Observe,
-}
-
-impl WatchdogMode {
-    fn parse(value: Option<&str>) -> Self {
-        match value {
-            Some("observe") => Self::Observe,
-            _ => Self::Enforce,
-        }
-    }
-}
+use policy::WatchdogMode;
+pub use policy::{
+    BLACKOUT_LIMIT, CHECK_INTERVAL, DUMP_TIMEOUT, MAX_FAILURES, STARTUP_GRACE, TCP_TIMEOUT,
+};
 
 pub fn spawn_watchdog(port: u16) {
     let armed = crate::services::hang_forensics::spawn_runtime_liveness_beacon();

@@ -3,7 +3,7 @@ use std::future::Future;
 
 use crate::domain::ids::MessageId;
 
-use super::super::SESSION_CLEARED_RESPONSE;
+pub const SESSION_CLEARED_RESPONSE: &str = "세션을 초기화했어요.";
 use crate::services::turn_orchestrator::ClearChannelResult;
 
 const RETRY_FAILED: &str = "일부 저장을 한 번 재시도했지만 완료하지 못했어요. 재시작 후 버린 메시지나 이전 세션이 복원될 수 있어요.";
@@ -268,3 +268,7 @@ mod read_only_tests {
         assert!(report.reply().contains(STOP_UNCONFIRMED));
     }
 }
+
+#[cfg(test)]
+#[path = "clear_count_tests.rs"]
+mod clear_count_tests;

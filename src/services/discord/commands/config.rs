@@ -42,13 +42,15 @@ pub(super) async fn feature_target(ctx: Context<'_>) -> (ProviderKind, Option<St
     channel_target(&data.shared, channel, &data.provider, name).await
 }
 
-use adk_discord::services::discord::commands::config::channel;
-use adk_discord::services::discord::commands::config::effort;
+pub mod channel;
+pub mod effort;
+pub mod provider_settings;
+#[cfg(test)]
 #[path = "config"]
-pub(super) mod provider_settings {
+mod provider_settings_host {
+    pub(crate) use super::provider_settings::*;
     #[cfg(test)]
     use super::*;
-    pub(crate) use adk_discord::services::discord::commands::config::provider_settings::*;
     #[cfg(test)]
     mod truthful_tests {
         use super::super::session_override_cluster_characterization_tests::{
@@ -154,11 +156,10 @@ pub(super) mod provider_settings {
 #[cfg(test)]
 use channel::current_working_dir;
 pub(in crate::services::discord) use channel::{channel_target, session_toggle_reset_line};
-#[cfg(test)]
-pub(in crate::services::discord) use effort::channel_model_and_effort;
-pub(in crate::services::discord) use effort::{
-    effort_entry_choices, update_channel_effort, validate_effort_entry,
-};
+#[cfg(any(test, feature = "test-support"))]
+pub use effort::channel_model_and_effort;
+pub use effort::update_channel_effort;
+pub(in crate::services::discord) use effort::{effort_entry_choices, validate_effort_entry};
 pub(in crate::services::discord) use provider_settings::{
     session_endpoint, update_channel_fast_mode, update_channel_model_override,
 };

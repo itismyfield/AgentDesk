@@ -91,3 +91,44 @@ pub async fn managed_reset_refusal(
     }
     None
 }
+
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub mod fixture {
+    use crate::domain::ids::ChannelId;
+    use crate::services::session_host::{HostKind, registry::session_core_rig_tests::FakeCore};
+    pub struct LiveCore(FakeCore);
+
+    impl LiveCore {
+        pub fn untouched(&self) -> bool {
+            let world = self.0.world();
+            let session = &world.sessions[0];
+            session.live && session.typed.is_empty() && session.keys.is_empty()
+        }
+    }
+
+    pub async fn live_core(pool: &sqlx::PgPool, channel: ChannelId) -> LiveCore {
+        use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+        let core = FakeCore::start(HostKind::HerdrCore);
+        let owner = test_support::owner(&channel.to_string());
+        let mut run = test_support::record(&owner, "n1", HostedState::Bound);
+        drop(core.take_over(&mut run, &[]));
+        sqlx::query(
+            "UPDATE sessions SET hosted_execution = hosted_execution || $2
+         WHERE channel_id = $1 AND hosted_execution ->> 'location' IS NOT NULL",
+        )
+        .bind(channel.to_string())
+        .bind(serde_json::json!({"location": run.location, "expected": run.expected}))
+        .execute(pool)
+        .await
+        .unwrap();
+        LiveCore(core)
+    }
+}
+#[cfg(all(test, unix))]
+pub(crate) mod tests {
+    pub(crate) use super::fixture::live_core;
+    pub(crate) use crate::services::discord::test_fixtures::recorder::Recorder;
+    pub(crate) fn api_child(test: &str) -> bool {
+        crate::services::discord::test_fixtures::recorder::api_child(test, env!("CARGO_CRATE_NAME"))
+    }
+}

@@ -37,8 +37,6 @@ pub fn panel_strategy(
     (session, reason, pairs.filter(|&count| count > 0))
 }
 
-pub use super::input_payload::render_input_chunks;
-
 pub fn retired_dm_target(value: &serde_json::Value) -> bool {
     (!value["is_dm"].is_null() && value["is_dm"] != false)
         || !value["dm_user_id"].is_null()

@@ -50,9 +50,9 @@ mod settled_frontier;
 mod settled_ledger_consult;
 pub(in crate::services::discord) mod tenure_gate;
 
-#[cfg(test)]
+#[cfg(any(test, all(feature = "test-support", unix)))]
 #[path = "catch_up/classification_order_tests.rs"]
-pub(in crate::services::discord) mod classification_order_tests;
+pub mod classification_order_tests;
 
 use api::{CatchUpDiscordApi, CatchUpFetchRequest, SerenityCatchUpDiscordApi};
 #[cfg(test)]
@@ -314,7 +314,7 @@ fn catch_up_intervention_created_at(
     }
 }
 
-pub(in crate::services::discord) async fn catch_up_missed_messages(
+pub async fn catch_up_missed_messages(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -372,12 +372,6 @@ async fn register_boot_catch_up_candidates(
     register_candidates(shared, provider, history);
 }
 
-fn finish_boot_history(shared: &Arc<SharedData>) {
-    for channel in shared.remaining_restart_work(RestartWork::History) {
-        shared.finish_restart_work(channel, RestartWork::History);
-    }
-}
-
 async fn boot_catch_up<R: Future>(
     http: &Arc<serenity::Http>,
     gateway: &serenity::Cache,
@@ -417,7 +411,9 @@ async fn boot_catch_up_with_api<A: CatchUpDiscordApi + ?Sized, R: Future>(
             deps.boot = Some(register_candidates);
             deps.gateway = Some(gateway);
             let restored = run_catch_up_sweep_after_registration(deps, restore).await;
-            finish_boot_history(shared);
+            for channel in shared.remaining_restart_work(RestartWork::History) {
+                shared.finish_restart_work(channel, RestartWork::History);
+            }
             return restored;
         }
         Err(Some(wait)) => {

@@ -11,25 +11,25 @@ use crate::services::discord::shared_state::TurnIo;
 use std::sync::Arc;
 
 #[derive(Debug, serde::Serialize)]
-pub(crate) struct ChannelClearOutcome {
-    pub(crate) cleared: bool,
-    pub(crate) refused: bool,
-    pub(crate) turn_stopped: bool,
-    pub(crate) discarded_count: Option<usize>,
-    pub(crate) failed: Vec<String>,
-    pub(crate) reason: Option<String>,
-    pub(crate) provider: String,
-    pub(crate) notice: String,
-    pub(crate) notice_message_id: Option<String>,
+pub struct ChannelClearOutcome {
+    pub cleared: bool,
+    pub refused: bool,
+    pub turn_stopped: bool,
+    pub discarded_count: Option<usize>,
+    pub failed: Vec<String>,
+    pub reason: Option<String>,
+    pub provider: String,
+    pub notice: String,
+    pub notice_message_id: Option<String>,
 }
 
-pub(crate) enum ChannelClearError {
+pub enum ChannelClearError {
     ProviderUnknown,
     Runtime(String),
 }
 
 impl HealthRegistry {
-    pub(crate) async fn invalidate_selector(
+    pub async fn invalidate_selector(
         &self,
         row: &crate::db::dispatched_sessions::SelectorClear,
     ) -> Result<(), String> {
@@ -62,7 +62,7 @@ impl HealthRegistry {
         Ok(())
     }
 
-    pub(crate) async fn clear_channel(
+    pub async fn clear_channel(
         &self,
         channel_id: ChannelId,
         provider: Option<&str>,
@@ -74,7 +74,7 @@ impl HealthRegistry {
         Ok(Self::clear_resolved_target(&io, &shared, channel_id, actor, reason, forwarded).await)
     }
 
-    pub(crate) async fn channel_runtime(
+    pub async fn channel_runtime(
         &self,
         channel_id: ChannelId,
         provider: Option<&str>,
@@ -90,7 +90,7 @@ impl HealthRegistry {
             .map_err(ChannelClearError::Runtime)
     }
 
-    pub(crate) async fn channel_settings(
+    pub async fn channel_settings(
         &self,
         channel: ChannelId,
         setting: ChannelSetting,

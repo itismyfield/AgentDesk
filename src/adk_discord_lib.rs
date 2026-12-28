@@ -71,14 +71,17 @@
     clippy::useless_format
 )]
 
-pub(crate) use adk_engine::ui;
+pub(crate) use adk_engine::{app_state, ui};
 pub(crate) use adk_runtime::config;
 pub(crate) use adk_runtime::config_live_reload;
 pub(crate) use adk_runtime::db;
 pub(crate) use adk_runtime::domain;
+#[cfg(test)]
+pub(crate) use adk_runtime::eventbus;
 pub(crate) use adk_runtime::logging;
 pub(crate) use adk_runtime::runtime_layout;
 pub(crate) use adk_runtime::utils;
+pub(crate) use adk_runtime::{credential, error, receipt};
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use adk_test_support::test_support;
 
@@ -88,8 +91,11 @@ pub use adk_runtime::config::test_env::panic_probe as test_env_panic_probe;
 #[macro_use]
 mod enum_label_macros;
 
+#[path = "server/routes/agents_turn_target.rs"]
+pub mod agents_turn_target;
+
 pub mod services {
-    pub(crate) use adk_engine::services::agents;
+    pub mod automation;
     pub(crate) use adk_engine::services::api_friction;
     #[cfg(any(test, feature = "test-support"))]
     pub use adk_engine::services::discord_config_audit;
@@ -100,9 +106,14 @@ pub mod services {
     pub(crate) use adk_engine::services::runtime_ports;
     #[cfg(any(test, feature = "test-support"))]
     pub use adk_engine::services::session_activity;
+    #[cfg(test)]
+    pub(crate) use adk_engine::services::turn_cancel_queue_guard;
     #[cfg(any(test, feature = "test-support"))]
     pub use adk_engine::services::turn_lifecycle;
     pub(crate) use adk_engine::services::turn_orchestrator;
+    pub(crate) use adk_engine::services::{
+        agents, maintenance, session_resume, turn_cancel_finalizer,
+    };
     pub(crate) use adk_engine::services::{decision_gate, project_engine, routines};
     pub(crate) use adk_runtime::services::agent_identity;
     pub(crate) use adk_runtime::services::agent_protocol;
@@ -111,7 +122,12 @@ pub mod services {
     pub(crate) use adk_runtime::services::claude;
     #[cfg(any(test, feature = "test-support"))]
     pub use adk_runtime::services::claude_command;
+    #[cfg(all(test, unix))]
+    pub(crate) use adk_runtime::services::dcserver_singleton;
     pub(crate) use adk_runtime::services::mcp_config;
+    pub(crate) use adk_runtime::services::resident_loops;
+    #[cfg(test)]
+    pub(crate) use adk_runtime::services::runtime_store;
     pub(crate) use adk_runtime::services::session_forwarding;
 
     pub(crate) use adk_runtime::services::claude_tui;
@@ -128,6 +144,8 @@ pub mod services {
     pub(crate) use adk_runtime::services::observability;
     pub(crate) use adk_runtime::services::platform;
     pub(crate) use adk_runtime::services::process;
+    #[cfg(test)]
+    pub(crate) use adk_runtime::services::process_boot;
     pub(crate) use adk_runtime::services::provider;
     pub(crate) mod provider_stream;
     #[cfg(any(test, feature = "test-support"))]
@@ -152,187 +170,156 @@ pub mod services {
 
     pub mod discord {
 
-        pub(crate) use adk_engine::services::discord::internal_api;
+        pub mod agent_handoff;
+        mod catch_up;
+        pub mod chat_cards;
+        pub mod decision_forums;
+        pub mod delegation_card;
+        pub mod e2e_control;
+        #[cfg(any(test, feature = "test-support"))]
+        pub mod host_teardown_fixture_test_host;
+        mod model_picker_interaction;
+        #[cfg(test)]
+        mod org_writer;
+        mod picker_components;
+        mod reaction_cleanup;
+        mod safety_refusal;
+        #[cfg(unix)]
+        mod session_choice;
+        #[cfg(all(test, unix))]
+        mod session_locator_fixture_test_support;
+        pub mod session_notice_delivery;
+        mod sidecar_interaction;
+        #[cfg(unix)]
+        pub mod subagent_card;
+        pub mod user_pairing;
+        #[cfg(test)]
+        mod stall_recovery {
+            mod ke_queue_tests;
+            #[cfg(unix)]
+            mod ke_queue_unix_tests;
+        }
+        #[cfg(test)]
+        mod dl_misc_test_host;
+        #[cfg(all(test, unix))]
+        mod dl_misc_unix_test_host;
+        #[cfg(test)]
+        mod dl_recovery_engine_test_host;
+        #[cfg(all(test, unix))]
+        mod dl_session_termination_test_host;
+        #[cfg(all(test, unix))]
+        mod dl_session_termination_unix_test_host;
+        #[cfg(test)]
+        mod dl_turn_bridge_test_host;
+        #[cfg(all(test, unix))]
+        mod dl_turn_bridge_unix_test_host;
+        #[cfg(test)]
+        #[path = "dl_turn_finalizer_test_host.rs"]
+        mod dl_turn_finalizer_tests;
+        #[cfg(all(test, unix))]
+        mod dl_turn_finalizer_unix_test_host;
+        #[cfg(test)]
+        mod dl_turn_presence_test_host;
+        #[cfg(all(test, unix))]
+        mod dl_turn_presence_unix_test_host;
+        #[cfg(test)]
+        use crate::services::turn_orchestrator::QueuePersistenceContext;
+        pub use crate::services::turn_orchestrator::{
+            FinishTurnResult, HeadlessTurnStartError, InterventionMode,
+        };
+        pub use adk_engine::services::discord::internal_api;
+        pub use adk_runtime::services::session_transition;
+        #[cfg(test)]
+        use adk_session::build_adk_session_key;
+        use bot_runtime::{
+            DEFERRED_RESTART_POLL_INTERVAL, RESTART_REPORT_FLUSH_INTERVAL, UPLOAD_CLEANUP_INTERVAL,
+            UPLOAD_MAX_AGE, mark_reconcile_complete,
+        };
+        use catch_up::catch_up_missed_messages;
+        #[cfg(unix)]
+        pub use commands::stop::run_hosted_agent_stop;
+        use formatting::Context;
+        use formatting::text_reply;
+        use formatting::truncate_str;
+        #[cfg(any(test, feature = "test-support"))]
+        pub use mailbox_finish::mailbox_finish_cancelled_turn;
+        use mailbox_finish::{
+            MailboxLookup, mailbox_finish_cancelled_turn_on, unavailable_finish_turn_result,
+        };
+        use mailbox_ops::mailbox_restart_drain_all;
+        #[cfg(any(test, feature = "test-support"))]
+        pub use mailbox_ops::mailbox_try_start_turn_kinded;
+        use mailbox_probe::{
+            channel_runs_turn, settled_turn_channels, settled_turn_channels_by,
+            settlement_holds_turn_or_unreadable,
+        };
+        use mailbox_stop::mailbox_cancel_active_turn;
+        use outbound::bot_http::RuntimeHttpCache;
+        use queue_dispatch::kickoff::kickoff_idle_queues;
+        pub use queue_io::input_owner::ingress::takes_start as owner_takes_start;
+        #[cfg(all(any(test, feature = "test-support"), unix))]
+        pub use queue_io::input_owner::ingress::{
+            execution as owner_execution_for_test, installed as input_owner_installed_for_test,
+        };
+        #[cfg(all(any(test, feature = "test-support"), unix))]
+        pub use queue_io::input_owner::origin::Execution as OwnerExecutionForTest;
+        use queue_io::spawn_turn_completion_idle_queue_listener;
+        #[cfg(unix)]
+        pub use recovery_engine::session_reader::local_reconnect_health as session_reconnect_health;
+        use recovery_known_ids::recovery_known_arms_and_ids;
+        #[cfg(all(test, unix))]
+        use router::TurnKind;
+        #[cfg(all(any(test, feature = "test-support"), unix))]
+        pub use runtime_bootstrap::routine_gateway_for_test;
+        #[cfg(test)]
+        use session_runtime::create_git_worktree;
+        #[cfg(any(test, feature = "test-support"))]
+        use session_runtime::rebind_channel_session;
+        #[cfg(any(test, feature = "test-support"))]
+        pub use session_runtime::resume_launch_state_for_tests;
+        use session_runtime::{
+            RuntimeChannelBindingStatus, auto_restore_session_force, provider_handles_channel,
+            resolve_runtime_channel_binding_status,
+        };
+        pub use settings::direct_role_binding as direct_channel_role_binding;
+        use settings::{
+            check_auth, check_owner, cleanup_old_uploads, direct_role_binding, load_bot_settings,
+        };
+        pub use skills_scan::scan_skills;
+        use synthetic_headless_message_id::is_synthetic_headless_message_id_raw;
+        #[cfg(all(any(test, feature = "test-support"), unix))]
+        pub use test_fixtures::{
+            RestGuardForTest, gateway_context_for_test, input_mailbox_for_test,
+            input_queue_path_for_test, ready_gateway_for_test, rest_for_test,
+        };
+        use tokio::sync::Mutex;
+        use turn_admission::{is_allowed_turn_sender, strip_monitor_auto_turn_origin};
+
         use adk_engine::services::discord::recovery_known_ids;
         use adk_engine::services::discord::synthetic_headless_message_id;
         use adk_engine::services::discord::tmux_error_detect;
         pub mod session_identity;
-        pub(crate) use adk_runtime::services::org_schema;
-        pub(crate) use adk_runtime::services::response_sanitizer;
+        pub use adk_runtime::services::org_schema;
+        pub use adk_runtime::services::response_sanitizer;
         pub use adk_runtime::services::runtime_store;
-        pub(crate) use adk_runtime::services::session_notice;
-        pub(super) use adk_runtime::services::session_transition;
+        pub use adk_runtime::services::session_notice;
         use adk_runtime::services::tui_task_card;
         #[cfg(any(test, feature = "test-support"))]
-        pub use shared_data::test_fixture::{
-            make_shared_data_for_tests, make_shared_data_for_tests_with_storage,
+        pub use router::test_fixture::{
+            make_shared_data_for_tests, make_shared_data_for_tests_with_barrier,
+            make_shared_data_for_tests_with_storage,
         };
 
         pub mod a2ui;
-        pub mod admin_host_guard;
-        pub mod commands {
-            pub mod text_command_match;
-            use super::model_catalog::effort_capability;
-            pub(super) use node::choice::channel_node_override;
-            pub(super) use text_command_match::is_text_command;
-            pub const SESSION_CLEARED_RESPONSE: &str = "세션을 초기화했어요.";
-            pub mod config {
-                use super::super::model_catalog::launch::{
-                    replaces_own_effort, resolve_model_for_turn, same_model_override,
-                };
-                use super::super::{ProviderKind, SharedData};
-                use channel::{channel_target, session_reset_required_for_model_change};
-                use std::sync::Arc;
-                pub mod channel;
-                pub mod effort;
-                pub mod provider_settings;
-            }
-            pub mod control {
-                use clear_report::ClearReport;
-                use provider_reset::resolve_session_key_for_clear;
-                pub mod clear_report;
-                pub mod clear_teardown {
-                    #[cfg(unix)]
-                    pub mod clear_end_record;
-                    pub mod execution_cleanup;
-                    #[cfg(unix)]
-                    pub mod resume_fence;
-                }
-                #[cfg(unix)]
-                pub mod native {
-                    #[cfg(any(test, feature = "test-support"))]
-                    tokio::task_local! {
-                        pub static AFTER_CLEAR_CAPTURE: std::cell::Cell<Option<futures::future::BoxFuture<'static, ()>>>;
-                    }
-                    pub mod settlement;
-                }
-                pub mod provider_reset;
-            }
-            pub mod diagnostics {
-                pub mod reports;
-                mod session_details;
-            }
-            #[cfg(unix)]
-            pub mod effort_restart {
-                pub mod intent;
-                pub mod notice;
-            }
-            pub mod node {
-                use crate::db::channel_home_preferences::{self as homes, WriteOutcome};
-                use crate::domain::provider::ProviderKind;
-                use choice::*;
-                pub mod choice;
-                pub mod movement;
-            }
-            #[cfg(unix)]
-            pub mod restart {
-                use super::super::bot_runtime::Error;
-                pub mod hosted;
-            }
-            pub mod session {
-                pub mod resume_key;
-            }
-            pub mod session_owner;
-            pub mod system_prompt {
-                use super::super::{ProviderKind, bot_runtime::Error};
-                pub mod reconstruct;
-            }
-            pub mod tui_passthrough {
-                use super::super::{ProviderKind, SharedData};
-                pub const COMPACT: &str = "/compact";
-                pub fn prompt_ready_timeout_notice(provider: &ProviderKind) -> String {
-                    let name = COMPACT;
-                    let provider = provider.display_name();
-                    format!(
-                        "{name} 명령을 전달하지 않았습니다. {provider}의 입력 준비를 기다리다 시간이 초과됐습니다. 자동 재시도하지 않으니 현재 작업이 끝난 뒤 {name} 명령을 다시 실행해 주세요."
-                    )
-                }
-
-                pub fn live_session_required_notice(provider: &ProviderKind) -> String {
-                    let provider = provider.display_name();
-                    let name = COMPACT;
-                    format!(
-                        "{name} needs a live {provider} session for this channel. Start or resume the {provider} session first."
-                    )
-                }
-
-                #[cfg(unix)]
-                pub mod compact;
-                pub mod hosted_settings;
-            }
-        }
-        pub mod decisions {
-            pub mod images;
-            pub mod recommendation;
-            pub mod requester;
-            pub mod runtime;
-        }
-        pub mod gateway_holder;
-        pub mod health {
-            pub(crate) use adk_engine::services::discord::health::*;
-            pub mod boot_hold;
-            pub mod e2e_cells;
-            pub mod provider_reasons;
-            pub mod recovery {
-                pub mod self_watchdog;
-            }
-            pub mod redaction;
-            pub mod relay_snapshot;
-            pub mod role_expected;
-            pub mod session_enrichment;
-            pub mod snapshot {
-                pub mod status;
-            }
-            pub mod transcript_binding_stall;
-            pub mod turn_deliver {
-                use super::super::{ProviderKind, SharedData};
-                pub mod preflight;
-            }
-        }
-        pub mod restart_report;
-        pub mod restart_terminal_proof;
-        pub mod router {
-            pub mod enqueue_loss;
-            pub mod intake_dispatch;
-            pub mod intake_gate {
-                pub mod busy_inject;
-                pub mod busy_queue;
-            }
-            pub mod intake_queue_transaction;
-            pub mod message_handler;
-            pub mod response_format;
-            pub mod turn_start;
-            use crate::services::cluster::intake_turn::{IntakeExecution, TurnKind};
-            use intake_dispatch::start_owner_front;
-            use message_handler::input_payload;
-        }
-        pub mod runtime_bootstrap {
-            pub mod boot_sigterm;
-            pub mod commit_latch;
-            pub mod instance;
-            pub mod intake_delivery_sweep;
-            pub mod native_input;
-            pub mod orphan_recovery;
-            pub mod queued_recovery_held;
-            pub mod restored_state;
-            pub mod session_gc;
-        }
-        pub mod shared_memory;
-        pub mod startup_doctor;
-        pub mod tui_prompt_relay {
-            use super::session_notice::injected_prompt_policy;
-            pub mod hook_observer;
-            pub mod scheduled_prompt;
-            #[cfg(unix)]
-            pub mod session_rotation_settle;
-            pub mod slash_command_output;
-        }
         pub mod adk_session;
+        pub mod admin_host_guard;
         pub mod agentdesk_config;
         pub mod agy_delivery;
         pub mod bot_runtime;
         pub mod bot_settings_state;
         pub mod command_audit;
+        pub mod commands;
+        pub mod decisions;
         pub mod discord_io;
         pub mod e2e_channels;
         #[cfg(unix)]
@@ -342,12 +329,14 @@ pub mod services {
         pub mod followup_retry_requeue_tests;
         pub mod formatting;
         pub mod gateway;
+        pub mod gateway_holder;
         pub mod gateway_tenure;
         #[cfg(test)]
         #[path = "mod_tests/global_active_counter_tests.rs"]
         pub mod global_active_counter_tests;
         pub mod global_stop;
         pub mod grant_fence;
+        pub mod health;
         pub mod host_defer_gate;
         pub mod host_key_derivation;
         pub mod host_liveness;
@@ -397,10 +386,17 @@ pub mod services {
         pub mod queue_overflow_dlq;
         pub mod queue_reactions;
         pub mod reaction_lifecycle;
+        pub mod restart_report;
+        pub mod restart_terminal_proof;
+        pub mod router;
+        pub mod runtime_bootstrap;
         #[cfg(any(unix, test, feature = "test-support"))]
         pub mod session_owner_port;
         #[cfg(unix)]
         pub mod session_termination;
+        pub mod shared_memory;
+        pub mod startup_doctor;
+        pub mod tui_prompt_relay;
 
         pub mod receipt_settle;
         pub mod recovery_engine;
@@ -441,26 +437,24 @@ pub mod services {
 
         use crate::services::agent_protocol::DEFAULT_ALLOWED_TOOLS;
         use crate::services::discord::health::state::EngineRuntime;
-        #[cfg(any(test, feature = "test-support"))]
-        pub(super) use crate::services::discord::health::state::session::CoreState;
+        pub use crate::services::discord::health::state::session::CoreState;
         use crate::services::provider::{CancelToken, ProviderKind};
         use crate::services::turn_orchestrator::ChannelMailboxHandle;
-        #[cfg(any(test, feature = "test-support"))]
-        pub(super) use crate::services::turn_orchestrator::ChannelMailboxRegistry;
+        pub use crate::services::turn_orchestrator::ChannelMailboxRegistry;
         use crate::services::turn_orchestrator::HasPendingSoftQueueResult;
-        pub(super) use crate::services::turn_orchestrator::Intervention;
+        pub use crate::services::turn_orchestrator::Intervention;
         use crate::services::turn_orchestrator::{
             ActiveTurnKind, CancelActiveTurnResult, CancelQueuedMessageResult,
             ChannelMailboxSnapshot, QueueExitEvent, QueueExitKind,
         };
         pub use crate::ui::ai_screen::{HistoryItem, HistoryType};
-        pub(super) use bot_runtime::Data;
+        pub use bot_runtime::Data;
         pub use bot_runtime::advance_last_message_checkpoint;
         #[cfg(any(test, feature = "test-support"))]
         pub use bot_runtime::check_deferred_restart;
         #[cfg(any(test, feature = "test-support"))]
         pub use bot_runtime::increment_counter;
-        use bot_runtime::{Error, increment_global_active};
+        pub use bot_runtime::{Error, increment_global_active};
         use mailbox_probe::mailbox_has_blocking_active_turn_or_unreachable;
         use session_runtime::{
             auto_restore_session, bootstrap_thread_session, resolve_is_dm_channel,
@@ -473,32 +467,30 @@ pub mod services {
         pub(in crate::services::discord) use bot_runtime::saturating_decrement_counter;
         pub(in crate::services::discord) use bot_runtime::saturating_decrement_global_active;
         use bot_settings_state::CHANNEL_ROSTER_MAX_USERS;
-        pub(super) use bot_settings_state::DiscordBotSettings;
-        pub(super) use bot_settings_state::ModelPickerPendingState;
+        pub use bot_settings_state::DiscordBotSettings;
+        pub use bot_settings_state::ModelPickerPendingState;
         pub(super) use bot_settings_state::UserRecord;
         use discord_io::rate_limit_wait;
         pub use discord_io::{send_file_to_channel, send_message_to_channel};
         pub(in crate::services::discord) use mailbox_finish::mailbox_clear_recovery_marker;
+        pub use mailbox_finish::{mailbox_clear_channel, mailbox_finish_judged_turn};
         #[cfg(any(test, feature = "test-support"))]
-        pub use mailbox_finish::{
-            mailbox_clear_channel, mailbox_finish_judged_turn, mailbox_finish_turn,
-            mailbox_finish_turn_if_matches,
-        };
+        pub use mailbox_finish::{mailbox_finish_turn, mailbox_finish_turn_if_matches};
         pub use mailbox_ops::mailbox_enqueue_intervention;
         use mailbox_ops::mailbox_snapshot;
-        use mailbox_ops::mailbox_try_start_turn;
+        pub use mailbox_ops::mailbox_try_start_turn;
         #[cfg(any(unix, test, feature = "test-support"))]
-        pub(crate) use session_owner_port::SESSION_OWNER_PORT;
+        pub use session_owner_port::SESSION_OWNER_PORT;
 
         use crate::domain::ids::{ChannelId, MessageId, UserId};
         use poise::serenity_prelude as serenity;
-        pub(crate) use prompt_builder::DispatchProfile;
+        pub use prompt_builder::DispatchProfile;
         pub(in crate::services::discord) use queue_dispatch::MailboxEnqueueOutcome;
         use queue_dispatch::persistence_context as queue_persistence_context;
         use queue_exit::apply_queue_exit_feedback;
         #[cfg(any(test, feature = "test-support"))]
         pub use queue_exit::queue_exit_feedback_emoji;
-        pub(crate) use queue_io::decision_drain;
+        pub use queue_io::decision_drain;
         #[cfg(all(any(test, feature = "test-support"), unix))]
         pub use queue_io::input_owner::claude_handoff::observe_busy as observe_owned_claude_busy_for_test;
         pub(in crate::services::discord) use queue_io::{
@@ -517,7 +509,7 @@ pub mod services {
             load_discord_bot_launch_configs, resolve_discord_bot_provider,
             resolve_discord_token_by_hash,
         };
-        pub(crate) use shared_data::SharedData;
+        pub use shared_data::SharedData;
         pub(in crate::services) use shared_state::DispatchRoutingState;
         pub(in crate::services) use shared_state::RestartLifecycle;
         pub(in crate::services) use shared_state::SessionOverrideState;

@@ -5,13 +5,13 @@ use crate::services::discord::restart_terminal_proof::{
     TerminalProof, persisted_proof, request_artifact_path,
 };
 
-pub(super) struct DeferredRestartPermit;
+pub struct DeferredRestartPermit;
 
-pub(super) fn restart_request_matches(root: &std::path::Path, name: &str, nonce: &str) -> bool {
+pub fn restart_request_matches(root: &std::path::Path, name: &str, nonce: &str) -> bool {
     !nonce.is_empty() && restart_file_nonce(root, name).as_deref() == Some(nonce)
 }
 
-pub(super) struct DeferredRestartCancellationGuard {
+pub struct DeferredRestartCancellationGuard {
     shared: Arc<SharedData>,
     root: std::path::PathBuf,
     nonce: String,
@@ -19,7 +19,7 @@ pub(super) struct DeferredRestartCancellationGuard {
 }
 
 impl DeferredRestartCancellationGuard {
-    pub(super) fn new(shared: Arc<SharedData>, root: std::path::PathBuf, nonce: String) -> Self {
+    pub fn new(shared: Arc<SharedData>, root: std::path::PathBuf, nonce: String) -> Self {
         Self {
             shared,
             root,
@@ -28,16 +28,16 @@ impl DeferredRestartCancellationGuard {
         }
     }
 
-    pub(super) fn cancelled(&self) -> bool {
+    pub fn cancelled(&self) -> bool {
         restart_request_matches(&self.root, "restart_cancelled", &self.nonce)
     }
 
-    pub(super) fn disarm(&mut self) {
+    pub fn disarm(&mut self) {
         self.armed = false;
     }
 }
 
-pub(super) fn restart_commit_is_proven(root: &std::path::Path, nonce: &str) -> bool {
+pub fn restart_commit_is_proven(root: &std::path::Path, nonce: &str) -> bool {
     committed_nonce().is_some() || persisted_proof(root, nonce) == TerminalProof::Proven
 }
 
@@ -52,7 +52,7 @@ impl Drop for DeferredRestartCancellationGuard {
     }
 }
 
-pub(super) fn begin_deferred_restart(shared: &SharedData) -> Option<DeferredRestartPermit> {
+pub fn begin_deferred_restart(shared: &SharedData) -> Option<DeferredRestartPermit> {
     shared.restart.intake_worker_lifecycle.fence_admission();
     shared.restart.legacy_deferred_begin();
     shared
@@ -63,7 +63,7 @@ pub(super) fn begin_deferred_restart(shared: &SharedData) -> Option<DeferredRest
         .map(|_| DeferredRestartPermit)
 }
 
-pub(super) async fn prepare_deferred_restart(
+pub async fn prepare_deferred_restart(
     shared: &Arc<SharedData>,
     root: &std::path::Path,
     nonce: String,
@@ -82,7 +82,7 @@ pub(super) async fn prepare_deferred_restart(
     Some((permit, guard))
 }
 
-pub(super) fn finish_deferred_restart(shared: &SharedData, _permit: DeferredRestartPermit) -> bool {
+pub fn finish_deferred_restart(shared: &SharedData, _permit: DeferredRestartPermit) -> bool {
     let is_final = shared
         .restart
         .shutdown_remaining
@@ -95,7 +95,7 @@ pub(super) fn finish_deferred_restart(shared: &SharedData, _permit: DeferredRest
     is_final
 }
 
-pub(super) fn commit_deferred_restart_sentinel(
+pub fn commit_deferred_restart_sentinel(
     root: &std::path::Path,
     provider: &ProviderKind,
     nonce: &str,
@@ -124,7 +124,7 @@ pub(super) fn commit_deferred_restart_sentinel(
     Ok(true)
 }
 
-pub(super) fn identity_safe_dispose_restart_marker(root: &std::path::Path, nonce: &str) {
+pub fn identity_safe_dispose_restart_marker(root: &std::path::Path, nonce: &str) {
     let disposed = format!(".restart_pending.dispose.{}", uuid::Uuid::new_v4());
     if std::fs::rename(root.join("restart_pending"), root.join(&disposed)).is_ok() {
         restore_foreign_disposed_marker(root, &disposed, nonce);
@@ -134,7 +134,7 @@ pub(super) fn identity_safe_dispose_restart_marker(root: &std::path::Path, nonce
     }
 }
 
-pub(super) fn restore_foreign_disposed_marker(root: &std::path::Path, disposed: &str, nonce: &str) {
+pub fn restore_foreign_disposed_marker(root: &std::path::Path, disposed: &str, nonce: &str) {
     let path = root.join(disposed);
     if restart_request_matches(root, disposed, nonce)
         || std::fs::hard_link(&path, root.join("restart_pending")).is_ok()
@@ -167,17 +167,17 @@ fn release_deferred_restart_ownership(shared: &SharedData) {
     }
 }
 
-pub(super) fn rollback_deferred_restart(shared: &SharedData) {
+pub fn rollback_deferred_restart(shared: &SharedData) {
     shared.restart.intake_worker_lifecycle.unfence_admission();
     shared.restart.legacy_deferred_rollback();
     release_deferred_restart_ownership(shared);
 }
 
-pub(super) fn handoff_superseded_restart(shared: &SharedData) {
+pub fn handoff_superseded_restart(shared: &SharedData) {
     release_deferred_restart_ownership(shared);
 }
 
-pub(super) fn restart_request_is_superseded(root: &std::path::Path, nonce: &str) -> bool {
+pub fn restart_request_is_superseded(root: &std::path::Path, nonce: &str) -> bool {
     let marker = root.join("restart_pending");
     marker.exists() && !restart_request_matches(root, "restart_pending", nonce)
 }

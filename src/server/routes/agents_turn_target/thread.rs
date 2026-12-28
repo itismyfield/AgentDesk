@@ -69,7 +69,7 @@ pub(super) async fn resolve(
     let Some((matched, runtime)) = verified else {
         if unread
             || observed.flatten().is_some_and(|parent| {
-                super::super::agents::channel_override_is_allowed(&parent.to_string(), bindings)
+                super::channel_override_is_allowed(&parent.to_string(), bindings)
             })
         {
             return Err(parent_unverified());

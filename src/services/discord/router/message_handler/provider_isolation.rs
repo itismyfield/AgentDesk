@@ -512,3 +512,9 @@ pub(in crate::services::discord) fn thread_inheritance_for_tests(
         role.memory_channel_id(child),
     )
 }
+
+#[cfg(all(test, unix))]
+use crate::services::discord::{build_adk_session_key, create_git_worktree};
+#[cfg(all(test, unix))]
+#[path = "provider_isolation_host_tests.rs"]
+mod host_tests;

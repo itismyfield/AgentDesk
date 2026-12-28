@@ -2,10 +2,13 @@ use super::super::formatting::send_long_message_ctx;
 use super::super::{Context, Error};
 use crate::services::discord::id_bridge;
 
-mod reports {
+pub mod reports;
+mod session_details;
+#[cfg(test)]
+mod report_tests {
+    pub(in crate::services::discord) use super::reports::*;
     #[cfg(test)]
     use crate::services::discord::{ChannelId, Intervention, ProviderKind, runtime_store};
-    pub(in crate::services::discord) use adk_discord::services::discord::commands::diagnostics::reports::*;
     #[cfg(test)]
     use std::fs;
     #[cfg(test)]
@@ -152,9 +155,7 @@ mod reports {
 
 mod status_all;
 
-pub(in crate::services::discord) use reports::{
-    build_health_report, build_queue_report, build_status_report,
-};
+pub use reports::{build_health_report, build_queue_report, build_status_report};
 
 /// /health — Show runtime health summary
 #[poise::command(slash_command, rename = "health")]

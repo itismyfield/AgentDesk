@@ -20,7 +20,7 @@ pub async fn prepare_catch_up_uploads(
     provider: &crate::services::provider::ProviderKind,
     message: &serenity::Message,
 ) -> Result<crate::services::cluster::attachment_transfer::uploads::PendingUploads, String> {
-    use super::message_handler::{describe_attachments, prepare_portable_attachments};
+    use super::super::message_handler::{describe_attachments, prepare_portable_attachments};
     use crate::services::cluster::attachment_transfer::AttachmentMessageIdentity;
 
     let pool = shared

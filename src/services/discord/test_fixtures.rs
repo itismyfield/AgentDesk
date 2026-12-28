@@ -1,3 +1,5 @@
+#[cfg(unix)]
+pub use super::catch_up::{catch_up_missed_messages, classification_order_tests};
 use super::{Arc, ChannelId, SharedData};
 #[cfg(unix)]
 use super::{ProviderKind, queue_dispatch, serenity, shared_state};

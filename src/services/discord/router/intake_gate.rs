@@ -7,24 +7,14 @@ use super::intake_queue_transaction::{
 use crate::db::dispatched_sessions::hosted_execution::external;
 use crate::logging::intake_stage::{self, Span};
 
-pub(super) mod busy_inject {
-    #[cfg(all(test, unix))]
-    use crate::domain::ids::ChannelId;
-    #[cfg(all(test, unix))]
-    use crate::services::discord::{Data, ProviderKind, SharedData};
-    pub(crate) use adk_discord::services::discord::router::intake_gate::busy_inject::*;
-    #[cfg(all(test, unix))]
-    pub(in crate::services::discord::router) mod payload_tests;
-}
-use adk_discord::services::discord::router::intake_gate::busy_queue;
+pub mod busy_inject;
+pub mod busy_queue;
 mod component_events;
-#[cfg(all(test, unix))]
-mod decision_guard_tests;
 mod gate;
 #[cfg(all(test, unix))]
 mod live_entry_tests;
 mod queue_effects;
-mod remote_agent;
+pub mod remote_agent;
 mod reply_context;
 
 pub(in crate::services::discord) use gate::{
@@ -115,7 +105,7 @@ async fn can_route_unbound_direct_session(
     has_direct_runtime_session(data, channel_id, effective_channel_id).await
 }
 
-pub(in crate::services::discord) async fn handle_command_panel(
+pub async fn handle_command_panel(
     ctx: &serenity::Context,
     component: &serenity::ComponentInteraction,
     data: &Data,
@@ -129,7 +119,7 @@ pub(in crate::services::discord) async fn handle_command_panel(
     }
 }
 
-pub(in crate::services::discord) async fn handle_event(
+pub async fn handle_event(
     ctx: &serenity::Context,
     event: &serenity::FullEvent,
     data: &Data,
@@ -470,7 +460,7 @@ pub(in crate::services::discord) async fn handle_event(
             let prompt_origin = if is_allowed_bot_sender {
                 IntakePromptOrigin::Unknown
             } else {
-                adk_discord::services::discord::id_bridge::prompt_origin(new_message)
+                crate::services::discord::id_bridge::prompt_origin(new_message)
             };
             if gate::left_for_remote_writer(data, channel_id.get()) {
                 return Ok(());

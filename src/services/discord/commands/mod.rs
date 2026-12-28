@@ -34,50 +34,50 @@ macro_rules! log_info_event {
 }
 
 pub(in crate::services::discord) mod autocomplete;
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 mod cancel_backstop_tests;
 #[cfg(all(test, unix))]
-pub(in crate::services::discord) use cancel_backstop_tests::{
-    slash_clear_for_test, slash_skill_for_test, while_switching,
-};
+pub(in crate::services::discord) use cancel_backstop_tests::slash_clear_for_test;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub use cancel_backstop_tests::{slash_skill_for_test, while_switching};
 mod command_policy;
-mod config;
-pub(crate) mod control;
-mod diagnostics;
+pub mod config;
+pub mod control;
+pub mod diagnostics;
 mod fast_mode;
 #[cfg(test)]
 pub(in crate::services::discord) use fast_mode::fast_save_notice;
 mod help;
 mod model_picker;
 mod model_ui;
-pub(crate) mod node;
+pub mod node;
 mod receipt;
 pub(super) mod registration;
-mod restart;
-mod session;
-use adk_discord::services::discord::commands::session_owner;
+pub mod restart;
+pub mod session;
+pub mod session_owner;
 mod sidecar;
 mod skill;
-pub(in crate::services::discord) mod stop;
-mod system_prompt;
-use adk_discord::services::discord::commands::text_command_match;
-mod text_commands;
+pub mod stop;
+pub mod system_prompt;
+pub mod text_command_match;
+pub mod text_commands;
 mod tool_call;
-mod tui_passthrough;
+pub mod tui_passthrough;
 mod tuimode;
 mod usage_footer;
 
-pub(crate) mod channel_settings {
+pub mod channel_settings {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "lowercase")]
-    pub(crate) enum ChannelSetting {
+    pub enum ChannelSetting {
         Model(String),
         Effort(String),
     }
 
     #[derive(serde::Serialize)]
     #[serde(rename_all = "lowercase")]
-    pub(crate) enum SettingOutcome {
+    pub enum SettingOutcome {
         Applied,
         Deferred,
         Unchanged,
@@ -85,7 +85,7 @@ pub(crate) mod channel_settings {
         Failed,
     }
 
-    pub(crate) type SettingResult = (SettingOutcome, String);
+    pub type SettingResult = (SettingOutcome, String);
 
     pub(in crate::services::discord) struct Target<'a> {
         pub shared: &'a std::sync::Arc<super::super::SharedData>,
@@ -115,12 +115,9 @@ pub(crate) mod channel_settings {
     }
 }
 
-pub(super) const STOPPING_RESPONSE: &str = "중지하고 있어요...";
-pub(super) const ALREADY_STOPPING_RESPONSE: &str = "이미 중지 중이에요.";
-pub(super) const HOST_REFUSED_STOP_RESPONSE: &str =
-    "지금 멈출 턴을 찾지 못했어요. 방금 끝났거나 곧 시작할 수 있으니, 계속 돌면 다시 눌러 주세요.";
+pub use control::clear_report::SESSION_CLEARED_RESPONSE;
 #[cfg(test)]
-pub(super) use adk_discord::services::discord::commands::SESSION_CLEARED_RESPONSE;
+pub(super) use stop::STOPPING_RESPONSE;
 
 pub(in crate::services::discord) use command_policy::risk_tier_summary_for_help;
 pub(in crate::services::discord) use text_command_match::is_text_command;
@@ -136,17 +133,17 @@ pub(in crate::services::discord) use config::{
     model_grade_replaces_configured_effort, model_picker_pending_to_override,
     parse_model_picker_custom_id, update_channel_model_override,
 };
-#[cfg(test)]
-pub(in crate::services::discord) use config::{channel_model_and_effort, update_channel_effort};
+#[cfg(any(test, feature = "test-support"))]
+pub use config::{channel_model_and_effort, update_channel_effort};
 pub(super) use control::cancel_queued::cmd_cancel_queued;
-pub(in crate::services::discord) use control::clear_audit::ClearCommand;
-#[cfg(test)]
-pub(in crate::services::discord) use control::clear_channel_session_state;
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) use control::reset_channel_provider_state;
-pub(in crate::services::discord) use control::reset_provider_session_if_pending;
-#[cfg(test)]
-pub(in crate::services::discord) use diagnostics::{build_health_report, build_status_report};
+pub use control::clear_audit::ClearCommand;
+#[cfg(any(test, feature = "test-support"))]
+pub use control::clear_channel_session_state;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub use control::reset_channel_provider_state;
+pub use control::reset_provider_session_if_pending;
+#[cfg(any(test, feature = "test-support"))]
+pub use diagnostics::{build_health_report, build_status_report};
 pub(super) use diagnostics::{cmd_health, cmd_queue, cmd_status};
 pub(super) use fast_mode::cmd_fast;
 pub(super) use help::cmd_help;
@@ -158,12 +155,13 @@ pub(in crate::services::discord) use node::{
 pub(super) use receipt::cmd_usage;
 pub(super) use restart::{cmd_restart, cmd_terminal};
 pub(super) use session::cmd_resume;
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) use session::session_choices;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub use session::session_choices;
 pub(super) use sidecar::cmd_sidecar;
 pub(super) use skill::cmd_skill;
 pub(super) use system_prompt::cmd_system_prompt;
-pub(in crate::services::discord) use text_commands::{clear_from_component, handle_text_command};
+pub(in crate::services::discord) use text_commands::clear_from_component;
+pub use text_commands::handle_text_command;
 pub(super) use text_commands::{cmd_clear, cmd_stop};
 pub(super) use tool_call::{cmd_thinking, cmd_tool_call};
 pub(super) use tui_passthrough::{cmd_compact, cmd_effort};
@@ -172,19 +170,15 @@ pub(super) use usage_footer::cmd_usage_footer;
 
 pub(super) use super::model_catalog::effort_capability;
 #[cfg(unix)]
-pub(in crate::services::discord) mod effort_restart;
+pub mod effort_restart;
 
 #[cfg(unix)]
 pub(in crate::services::discord) use restart::hosted::resume as resume_hosted;
 #[cfg(unix)]
 pub(in crate::services::discord) use restart::hosted_seed_permit;
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) use restart::{SayProbe, restart_channel_probed_for_tests};
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) use restart::{
-    probe_restart_seed_admitted_for_tests, probe_restart_seed_for_tests,
-};
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) use restart::{
-    restart_channel_for_tests, switch_mode_for_tests, switch_terminal_for_tests,
-};
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub use restart::{SayProbe, restart_channel_probed_for_tests};
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub use restart::{probe_restart_seed_admitted_for_tests, probe_restart_seed_for_tests};
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub use restart::{restart_channel_for_tests, switch_mode_for_tests, switch_terminal_for_tests};

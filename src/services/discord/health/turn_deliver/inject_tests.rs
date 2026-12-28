@@ -2,16 +2,16 @@ use std::sync::Arc;
 
 use crate::domain::ids::{ChannelId, MessageId, UserId};
 
-pub(crate) use super::inject::test_hook as inject_hook;
+pub use super::inject::test_hook as inject_hook;
 use crate::services::discord::SharedData;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_orchestrator::ActiveTurnKind;
-pub(crate) use inject_hook::start_without_gateway;
+pub use inject_hook::start_without_gateway;
 
-pub(crate) use crate::services::discord::test_fixtures::HostedReadyChannel;
+pub use crate::services::discord::test_fixtures::HostedReadyChannel;
 
-pub(crate) async fn register_inject_runtime(
+pub async fn register_inject_runtime(
     registry: &HealthRegistry,
     channels: &[u64],
     pool: Option<sqlx::PgPool>,
@@ -19,7 +19,7 @@ pub(crate) async fn register_inject_runtime(
     register_inject_runtime_for_provider(registry, channels, pool, ProviderKind::Claude).await
 }
 
-pub(crate) async fn register_inject_runtime_for_provider(
+pub async fn register_inject_runtime_for_provider(
     registry: &HealthRegistry,
     channels: &[u64],
     pool: Option<sqlx::PgPool>,
@@ -40,7 +40,7 @@ pub(crate) async fn register_inject_runtime_for_provider(
     shared
 }
 
-pub(crate) async fn end_turn(shared: &SharedData, channel: u64) {
+pub async fn end_turn(shared: &SharedData, channel: u64) {
     shared
         .mailboxes
         .handle(ChannelId::new(channel))
@@ -48,7 +48,7 @@ pub(crate) async fn end_turn(shared: &SharedData, channel: u64) {
         .await;
 }
 
-pub(crate) async fn queue_texts(shared: &SharedData, channel: u64) -> Vec<String> {
+pub async fn queue_texts(shared: &SharedData, channel: u64) -> Vec<String> {
     let channel = ChannelId::new(channel);
     if let Some(handle) = shared.mailbox_peek(channel) {
         let queue = handle
@@ -83,7 +83,7 @@ pub(crate) async fn queue_texts(shared: &SharedData, channel: u64) -> Vec<String
     })
 }
 
-pub(crate) async fn claim_kinded(
+pub async fn claim_kinded(
     shared: &SharedData,
     channel: u64,
     kind: ActiveTurnKind,
@@ -96,13 +96,13 @@ pub(crate) async fn claim_kinded(
     token
 }
 
-pub(crate) struct BusyChannel {
+pub struct BusyChannel {
     _hosted: Option<HostedReadyChannel>,
     _gateway: crate::services::discord::health::test_support::ReadyGatewayForTests,
     _active: Arc<CancelToken>,
 }
 
-pub(crate) async fn hold_busy_channel(shared: &SharedData, channel: u64) -> BusyChannel {
+pub async fn hold_busy_channel(shared: &SharedData, channel: u64) -> BusyChannel {
     use crate::services::discord::health::test_support::gateway_ready_for_tests;
     use crate::services::discord::host_defer_gate::tests::map_channel;
     let gateway = gateway_ready_for_tests(shared, &[channel]).await;

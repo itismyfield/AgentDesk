@@ -1,6 +1,6 @@
 mod hosted;
-pub(in crate::services::discord) use adk_discord::services::discord::commands::effort_restart::intent;
-use adk_discord::services::discord::commands::effort_restart::notice;
+pub mod intent;
+pub mod notice;
 mod recovery;
 use crate::services::tui_o::writer::physical_end as witness;
 

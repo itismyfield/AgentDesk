@@ -2,15 +2,11 @@ use crate::domain::ids::ChannelId;
 use crate::logging::intake_stage::Span;
 use crate::services::channel_roles::config_projection::remember_channel_identity;
 use crate::services::discord::id_bridge::{self, channel_info};
-use crate::services::discord::outbound::o_writer_io::GatewayPort;
 use crate::services::discord::outbound::rest::channel as fetch_channel;
 use crate::services::discord::session_runtime::known_thread_parent;
-use crate::services::discord::shared_state::channel::{
-    ChannelRead, GuildKind, ReadFailure, ReadMode,
-};
-use crate::services::discord::shared_state::{ChannelCache, TurnIo};
+use crate::services::discord::shared_state::ChannelCache;
+use crate::services::discord::shared_state::channel::{ChannelRead, GuildKind, ReadFailure};
 use adk_runtime::services::discord_http::REQUEST_LIMIT;
-use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude as serenity;
 use std::sync::Arc;
 use tokio::time::Instant;
@@ -216,110 +212,127 @@ impl From<&Arc<serenity::Cache>> for ChannelCache {
     }
 }
 
-impl From<&Arc<serenity::Http>> for TurnIo {
-    fn from(http: &Arc<serenity::Http>) -> Self {
-        let read = http.clone();
-        let recorded = http.clone();
-        let archive = http.clone();
-        let notify = http.clone();
-        let recap = http.clone();
-        let upload = http.clone();
-        Self {
-            read: Arc::new(move |channel, mode| {
-                let http = read.clone();
-                Box::pin(async move {
-                    let result = match mode {
-                        ReadMode::Direct => {
-                            admitted(id_bridge::sdk_channel(channel).to_channel(&http)).await
-                        }
-                        ReadMode::Timed(stage) => timed_channel_read(&http, channel, stage).await,
-                        ReadMode::Fresh(stage) => fresh_channel_read(&http, channel, stage).await,
-                        ReadMode::Thread => fetch_channel(&http, channel, "thread").await,
-                    };
-                    result
-                        .as_ref()
-                        .map(ChannelRead::from)
-                        .map_err(ReadFailure::from)
-                })
-            }),
-            replay: GatewayPort::replay_io(http),
-            recorded: Arc::new(move |scope| {
-                let http = recorded.clone();
-                Box::pin(async move {
-                    GatewayPort::for_recorded_turn(&http, scope).await.map(
-                        crate::services::discord::agy_delivery::recovery_ports::RecordedPort::bind,
+mod turn {
+    use super::{
+        ChannelRead, ReadFailure, fetch_channel, fresh_channel_read, id_bridge, serenity,
+        timed_channel_read,
+    };
+    use crate::services::discord::outbound::o_writer_io::GatewayPort;
+    use crate::services::discord::shared_state::{TurnIo, channel::ReadMode};
+    use adk_runtime::services::discord_http::admitted;
+    use std::sync::Arc;
+
+    impl From<&Arc<serenity::Http>> for TurnIo {
+        fn from(http: &Arc<serenity::Http>) -> Self {
+            let read = http.clone();
+            let recorded = http.clone();
+            let archive = http.clone();
+            let notify = http.clone();
+            let recap = http.clone();
+            let upload = http.clone();
+            Self {
+                read: Arc::new(move |channel, mode| {
+                    let http = read.clone();
+                    Box::pin(async move {
+                        let result = match mode {
+                            ReadMode::Direct => {
+                                admitted(id_bridge::sdk_channel(channel).to_channel(&http)).await
+                            }
+                            ReadMode::Timed(stage) => {
+                                timed_channel_read(&http, channel, stage).await
+                            }
+                            ReadMode::Fresh(stage) => {
+                                fresh_channel_read(&http, channel, stage).await
+                            }
+                            ReadMode::Thread => fetch_channel(&http, channel, "thread").await,
+                        };
+                        result
+                            .as_ref()
+                            .map(ChannelRead::from)
+                            .map_err(ReadFailure::from)
+                    })
+                }),
+                replay: GatewayPort::replay_io(http),
+                recorded: Arc::new(move |scope| {
+                    let http = recorded.clone();
+                    Box::pin(async move {
+                        GatewayPort::for_recorded_turn(&http, scope).await.map(
+                            crate::services::discord::agy_delivery::recovery_ports::RecordedPort::bind,
+                        )
+                    })
+                }),
+                archive: Arc::new(move |shared, provider, channel, previous| {
+                    crate::services::discord::thread_api::archive_replaced_session(
+                        &shared.http,
+                        provider,
+                        channel,
+                        (previous, None),
+                        Some(&archive),
                     )
-                })
-            }),
-            archive: Arc::new(move |shared, provider, channel, previous| {
-                crate::services::discord::thread_api::archive_replaced_session(
-                    &shared.http,
-                    provider,
-                    channel,
-                    (previous, None),
-                    Some(&archive),
-                )
-            }),
-            notify: Arc::new(move |channel, notice| {
-                let http = notify.clone();
-                Box::pin(async move {
-                    crate::services::discord::http::send_channel_message(&http, channel, &notice)
+                }),
+                notify: Arc::new(move |channel, notice| {
+                    let http = notify.clone();
+                    Box::pin(async move {
+                        crate::services::discord::http::send_channel_message(
+                            &http, channel, &notice,
+                        )
                         .await
                         .map(drop)
                         .map_err(|e| e.to_string())
-                })
-            }),
-            upload_status: Arc::new(move |shared, channel, text| {
-                let http = upload.clone();
-                Box::pin(async move {
-                    crate::services::discord::discord_io::rate_limit_wait(
-                        &shared.api_timestamps,
-                        channel,
-                    )
-                    .await;
-                    let _ = crate::services::discord::http::dispatch_channel_message(
-                        &http,
-                        channel,
-                        serenity::CreateMessage::new().content(text),
-                    )
-                    .await;
-                })
-            }),
-            delete_recap: Arc::new(move |channel, message| {
-                let http = recap.clone();
-                Box::pin(async move {
-                    crate::services::discord::http::delete_captured_idle_recap_card(
-                        &http, channel, message,
-                    )
-                    .await;
-                })
-            }),
+                    })
+                }),
+                upload_status: Arc::new(move |shared, channel, text| {
+                    let http = upload.clone();
+                    Box::pin(async move {
+                        crate::services::discord::discord_io::rate_limit_wait(
+                            &shared.api_timestamps,
+                            channel,
+                        )
+                        .await;
+                        let _ = crate::services::discord::http::dispatch_channel_message(
+                            &http,
+                            channel,
+                            serenity::CreateMessage::new().content(text),
+                        )
+                        .await;
+                    })
+                }),
+                delete_recap: Arc::new(move |channel, message| {
+                    let http = recap.clone();
+                    Box::pin(async move {
+                        crate::services::discord::http::delete_captured_idle_recap_card(
+                            &http, channel, message,
+                        )
+                        .await;
+                    })
+                }),
+            }
         }
     }
-}
 
-impl From<&serenity::Context> for TurnIo {
-    fn from(ctx: &serenity::Context) -> Self {
-        (&ctx.http).into()
+    impl From<&serenity::Context> for TurnIo {
+        fn from(ctx: &serenity::Context) -> Self {
+            (&ctx.http).into()
+        }
     }
-}
 
-use crate::services::discord::{Data, queue_io::transport::QueueTransport};
+    use crate::services::discord::{Data, queue_io::transport::QueueTransport};
 
-impl<'a> QueueTransport<'a> {
-    pub fn for_command(data: &'a Data, ctx: &'a serenity::Context) -> Self {
-        let http = data.shared.provider_http(ctx);
-        let ctx = data
-            .shared
-            .http
-            .cached_serenity_ctx
-            .get()
-            .or_else(|| Arc::ptr_eq(&http, &ctx.http).then_some(ctx));
-        Self {
-            io: (&http).into(),
-            cache: ctx.map(|c| (&c.cache).into()),
-            gateway: ctx.map(Into::into),
-            token: &data.token,
+    impl<'a> QueueTransport<'a> {
+        pub fn for_command(data: &'a Data, ctx: &'a serenity::Context) -> Self {
+            let http = data.shared.provider_http(ctx);
+            let ctx = data
+                .shared
+                .http
+                .cached_serenity_ctx
+                .get()
+                .or_else(|| Arc::ptr_eq(&http, &ctx.http).then_some(ctx));
+            Self {
+                io: (&http).into(),
+                cache: ctx.map(|c| (&c.cache).into()),
+                gateway: ctx.map(Into::into),
+                token: &data.token,
+            }
         }
     }
 }

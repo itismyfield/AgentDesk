@@ -77,7 +77,7 @@ impl From<serenity::Error> for FetchError {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, all(feature = "test-support", unix)))]
 impl From<String> for FetchError {
     fn from(detail: String) -> Self {
         Self {

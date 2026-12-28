@@ -1,6 +1,6 @@
 use crate::domain::ids::ChannelId;
 use crate::services::cluster::intake_router_hook::owner_record::cleanup::{self, Record, Response};
-use crate::services::discord::{self as discord, SharedData};
+use crate::services::discord::SharedData;
 use crate::services::tui_o::ownership::execution::native_identity;
 use std::sync::Arc;
 
@@ -36,13 +36,13 @@ pub async fn run(shared: &Arc<SharedData>, row: &Record) -> Response {
     let Ok(transition) = shared.session_transition_locks.acquire(channel_id).await else {
         return Response::Busy;
     };
-    let mailbox = discord::mailbox_ops::mailbox_snapshot(shared, channel_id).await;
+    let mailbox = crate::services::discord::mailbox_ops::mailbox_snapshot(shared, channel_id).await;
     if mailbox.cancel_token.is_some() {
         return Response::Busy;
     }
     #[cfg(unix)]
     {
-        use discord::session_termination::{
+        use crate::services::discord::session_termination::{
             OperatorTerminate, TerminationResult, terminate_explicit_session,
         };
         if !cleanup::begin_end(pool, row).await.unwrap_or(false) {
@@ -87,7 +87,7 @@ pub async fn run(shared: &Arc<SharedData>, row: &Record) -> Response {
 async fn finish_hosted(
     shared: &Arc<SharedData>,
     row: &Record,
-    exclusion: &discord::session_termination::RetiredExclusion,
+    exclusion: &crate::services::discord::session_termination::RetiredExclusion,
 ) -> Response {
     use crate::db::dispatched_sessions::hosted_execution::{
         self, HostedLookup, HostedLookupKey, HostedRecord, HostedState,
@@ -125,3 +125,6 @@ async fn finish_hosted(
     }
     Response::Ended
 }
+
+#[cfg(test)]
+pub(crate) mod tests;

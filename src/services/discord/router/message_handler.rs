@@ -127,7 +127,7 @@ pub(super) use self::attachments::{
 pub use self::headless_turn::owner_start_session_key;
 pub use self::headless_turn::{start_headless_turn, start_reserved_headless_turn_with_owner};
 pub use self::intake_turn::IntakeDeps;
-pub use self::intake_turn::{IntakeRequest, execute_intake_turn_core};
+pub use self::intake_turn::{IntakeRequest, worker_entry::execute_intake_turn_core};
 pub use self::tui_followup::hosted_tui_promote_readiness_blocked;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod test_support {
@@ -143,20 +143,28 @@ pub mod test_support {
 #[cfg(any(test, feature = "test-support"))]
 pub use self::tui_followup::set_hosted_tui_promote_busy_for_tests;
 
-pub(super) async fn finish_admitted_local(
-    deps: &IntakeDeps<'_>,
-    request: IntakeRequest,
-    queued: (
-        Option<std::time::Instant>,
-        Option<crate::services::turn_orchestrator::QueuedRoute>,
-        Option<OwnerTurn>,
-    ),
-    preloaded_uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
-) -> Result<IntakeExecution, Error> {
-    intake_turn::handle_text_message(deps, request, queued, preloaded_uploads, false).await
+impl IntakeDeps<'_> {
+    pub(super) async fn finish_admitted_local(
+        &self,
+        request: IntakeRequest,
+        queued: (
+            Option<std::time::Instant>,
+            Option<crate::services::turn_orchestrator::QueuedRoute>,
+            Option<OwnerTurn>,
+        ),
+        preloaded_uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
+    ) -> Result<IntakeExecution, Error> {
+        intake_turn::handle_text_message(self, request, queued, preloaded_uploads, false).await
+    }
 }
 
 pub mod turn_context;
 use input_payload::TurnContext;
-pub(super) use turn_context::render_input_chunks;
+pub(super) use input_payload::render_input_chunks;
 pub use turn_context::retired_dm_target;
+
+#[cfg(all(test, unix))]
+#[path = "message_handler/provider_dispatch_hosted_reconnect_tests.rs"]
+mod reconnect_tests;
+#[cfg(test)]
+mod session_strategy_lifecycle_tests;

@@ -18,7 +18,6 @@ test-support = [
     "adk-engine/test-support",
     "adk-runtime/test-support",
     "dep:adk-test-support",
-    "dep:axum",
     "dep:filetime",
     "dep:tower",
     "dep:tracing-subscriber",
@@ -34,7 +33,7 @@ adk-runtime = { path = "../adk-runtime" }
 adk-test-support = { path = "../adk-test-support", optional = true }
 anyhow = "1"
 async-trait = "0.1"
-axum = { version = "0.8", features = ["ws", "macros"], optional = true }
+axum = { version = "0.8", features = ["ws", "macros"] }
 base64 = "0.22"
 blake3 = "1"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
@@ -78,8 +77,8 @@ adk-base = { path = "../adk-base", features = ["test-support"] }
 adk-engine = { path = "../adk-engine", features = ["test-support", "dashboard-ts"] }
 adk-runtime = { path = "../adk-runtime", features = ["test-support", "dashboard-ts"] }
 adk-test-support = { path = "../adk-test-support" }
-axum = { version = "0.8", features = ["ws", "macros"] }
 filetime = "0.2"
+log = "0.4"
 proptest = { version = "1.11", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }

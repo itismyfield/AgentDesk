@@ -1,6 +1,6 @@
 pub mod catch_up_retry;
 pub mod channel;
-pub use channel::{ChannelCache, TurnIo};
+pub use channel::ChannelCache;
 mod g7_host;
 #[path = "gateway_lease_diagnostics.rs"]
 pub mod gateway_lease_diagnostics;
@@ -9,13 +9,13 @@ pub mod outbound;
 #[path = "router_ports.rs"]
 mod router_ports;
 pub mod selector_cwd;
-pub use router_ports::{ManagedReset, PortFuture, RouterPorts, SeedBlocked};
+pub use router_ports::{ManagedReset, PortFuture, ReplayIo, RouterPorts, SeedBlocked, TurnIo};
 
 use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use crate::domain::channel::{ChannelInfo, ChannelMessage, MarkedMessage};
+use crate::domain::channel::{ChannelMessage, MarkedMessage};
 use crate::domain::ids::{ChannelId, MessageId, UserId};
 use crate::domain::outbound::OutboundDelivery;
 use crate::services::discord::outbound::bot_http::RuntimeHttpCache;

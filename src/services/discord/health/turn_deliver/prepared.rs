@@ -22,7 +22,7 @@ impl HealthRegistry {
         Ok((ctx, token))
     }
 
-    pub(crate) async fn prepare_external_human_input_on(
+    pub async fn prepare_external_human_input_on(
         &self,
         request: HumanInputRequest,
         reply: Option<crate::services::imsg_reply::ReplyObligation>,
@@ -35,7 +35,7 @@ impl HealthRegistry {
         Ok(Self::deliver_prepared(ports))
     }
 
-    pub(crate) async fn prepare_recorded_imessage_on(
+    pub async fn prepare_recorded_imessage_on(
         &self,
         request: HumanInputRequest,
         reply: Option<crate::services::imsg_reply::ReplyObligation>,
@@ -149,7 +149,7 @@ impl HealthRegistry {
     }
 
     #[cfg(unix)]
-    pub(in crate::services::discord) async fn offer_recorded_human_steering(
+    pub async fn offer_recorded_human_steering(
         shared: &super::SharedData,
         request: &HumanInputRequest,
     ) -> Option<HumanInputDelivery> {

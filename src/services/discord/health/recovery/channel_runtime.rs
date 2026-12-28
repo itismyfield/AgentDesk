@@ -12,7 +12,7 @@ pub struct ProviderMailboxState {
 }
 
 impl ProviderMailboxState {
-    pub(crate) fn from_snapshot(
+    pub fn from_snapshot(
         channel_id: u64,
         snapshot: &crate::services::turn_orchestrator::ChannelMailboxSnapshot,
     ) -> Self {
@@ -25,7 +25,7 @@ impl ProviderMailboxState {
         }
     }
 
-    pub(crate) fn empty(channel_id: u64) -> Self {
+    pub fn empty(channel_id: u64) -> Self {
         Self {
             channel_id,
             has_cancel_token: false,
@@ -46,7 +46,7 @@ pub(super) async fn shared_for_provider(
         .await
 }
 
-pub(crate) async fn resume_runtime_for_channel(
+pub async fn resume_runtime_for_channel(
     registry: &HealthRegistry,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -54,7 +54,7 @@ pub(crate) async fn resume_runtime_for_channel(
     shared_for_provider(registry, provider, channel_id).await
 }
 
-pub(crate) async fn channel_has_active_turn(
+pub async fn channel_has_active_turn(
     registry: &HealthRegistry,
     provider_name: &str,
     channel_id: ChannelId,

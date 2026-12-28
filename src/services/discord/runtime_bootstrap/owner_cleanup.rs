@@ -206,7 +206,7 @@ impl ControlCadence {
     }
 }
 
-pub(super) async fn refresh_writers(
+pub async fn refresh_writers(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     config: Option<&crate::services::tui_o::shadow::tap::TuiOConfig>,

@@ -1,22 +1,35 @@
-use crate::services::discord::id_bridge;
 use crate::services::discord::text_reply;
+use crate::services::discord::{SharedData, id_bridge};
 use crate::services::provider::ProviderKind;
 #[cfg(unix)]
 use crate::services::session_host::surface_policy::uses_relay;
 
 #[cfg(unix)]
-use adk_discord::services::discord::commands::tui_passthrough::compact;
+pub mod compact;
 mod effort;
-pub(super) use adk_discord::services::discord::commands::tui_passthrough::hosted_settings;
-#[cfg(test)]
-use adk_discord::services::discord::commands::tui_passthrough::prompt_ready_timeout_notice;
-use adk_discord::services::discord::commands::tui_passthrough::{
-    COMPACT, live_session_required_notice,
-};
+pub mod hosted_settings;
+pub use notices::{COMPACT, live_session_required_notice, prompt_ready_timeout_notice};
+mod notices {
+    use crate::domain::provider::ProviderKind;
+    pub const COMPACT: &str = "/compact";
+    pub fn prompt_ready_timeout_notice(provider: &ProviderKind) -> String {
+        let name = COMPACT;
+        let provider = provider.display_name();
+        format!(
+            "{name} 명령을 전달하지 않았습니다. {provider}의 입력 준비를 기다리다 시간이 초과됐습니다. 자동 재시도하지 않으니 현재 작업이 끝난 뒤 {name} 명령을 다시 실행해 주세요."
+        )
+    }
+
+    pub fn live_session_required_notice(provider: &ProviderKind) -> String {
+        let provider = provider.display_name();
+        let name = COMPACT;
+        format!(
+            "{name} needs a live {provider} session for this channel. Start or resume the {provider} session first."
+        )
+    }
+}
 pub(super) use effort::effort_save_notice;
 
-#[cfg(all(test, unix))]
-use super::super::SharedData;
 use super::super::{Context, Error};
 use super::config::feature_target;
 use super::effort_capability::DEFAULT_EFFORT;

@@ -19,8 +19,8 @@ use super::status_panel_orphan_store::{self, SUBAGENT_WAITING, SubagentSource};
 use crate::services::agent_protocol::SubagentSummary;
 use crate::services::channel_roles::config_projection::remember_thread_parent;
 use crate::services::claude_tui::activity::{ChildCompletion, child_description};
-use adk_discord::services::discord::a2ui::DiscordMessage;
-use adk_discord::services::discord::subagent_events::{Batch, Event, read_events, terminal_status};
+use crate::services::discord::a2ui::DiscordMessage;
+use crate::services::discord::subagent_events::{Batch, Event, read_events, terminal_status};
 
 pub(super) use super::thread_api::CONNECT;
 use status_panel_orphan_store::{RecordedCard, render_subagent_usage};

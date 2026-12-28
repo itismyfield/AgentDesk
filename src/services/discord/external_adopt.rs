@@ -1,7 +1,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::shared_state::channel::{ChannelRead, GuildKind, ReadMode, TurnIo};
+use super::shared_state::{
+    TurnIo,
+    channel::{ChannelRead, GuildKind, ReadMode},
+};
 use crate::domain::ids::ChannelId;
 use serde::Deserialize;
 use serde_json::{Value, json};

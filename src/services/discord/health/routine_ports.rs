@@ -11,6 +11,7 @@ use crate::services::cluster::node_registry::ClusterRuntime;
 use crate::services::discord::adk_session::registered_channel_fallback_name;
 use crate::services::discord::agentdesk_config::thread_inheritance_enabled;
 use crate::services::discord::router::HeadlessTurnStartError;
+use crate::services::discord::routine_delivery::RoutineOwner;
 use crate::services::discord::session_runtime::resolve_channel_name;
 use crate::services::discord::settings::validate_bot_channel_routing;
 use crate::services::routines::RoutineDiscordLogger;
@@ -20,28 +21,25 @@ use crate::services::routines::discord_port::{
 };
 use crate::services::routines::provider_choice::ProviderChoice;
 use crate::services::routines::store::INPUT_LOCK;
-use adk_discord::services::discord::routine_delivery::RoutineOwner;
 use anyhow::{Context, Result, anyhow, bail};
 use futures::future::BoxFuture;
 
-pub(crate) fn routine_bot_http_port(
-    registry: Option<&HealthRegistry>,
-) -> Option<&dyn RoutineBotHttpPort> {
+pub fn routine_bot_http_port(registry: Option<&HealthRegistry>) -> Option<&dyn RoutineBotHttpPort> {
     registry.map(|registry| registry as &dyn RoutineBotHttpPort)
 }
 
-pub(super) fn owner_reconciled(owner: &SharedData) -> bool {
-    owner.restart.reconcile_done.load(Ordering::Acquire)
-        && !owner.restart.restart_pending.load(Ordering::Acquire)
+fn owner_reconciled(restart: &crate::services::discord::shared_state::RestartLifecycle) -> bool {
+    restart.reconcile_done.load(Ordering::Acquire)
+        && !restart.restart_pending.load(Ordering::Acquire)
 }
 
-pub(crate) enum RoutineTarget {
+pub enum RoutineTarget {
     CallerDefault,
     Node(String),
     Unavailable(&'static str),
 }
 
-pub(crate) async fn routine_target(
+pub async fn routine_target(
     pool: &PgPool,
     registry: Option<&HealthRegistry>,
     agent: Option<&str>,
@@ -51,7 +49,7 @@ pub(crate) async fn routine_target(
     resolve_routine_target(pool, registry, agent, mode, choice, None).await
 }
 
-pub(crate) async fn scheduled_routine_target(
+pub async fn scheduled_routine_target(
     pool: &PgPool,
     registry: Option<&HealthRegistry>,
     agent: Option<&str>,
@@ -108,7 +106,7 @@ async fn resolve_routine_target(
     )
     .await;
     Ok(match owner {
-        Ok(owner) if owner_reconciled(&owner) => {
+        Ok(owner) if owner_reconciled(&owner.restart) => {
             RoutineTarget::Node(claimant.instance_id().to_owned())
         }
         Ok(_) => RoutineTarget::Unavailable("channel_owner_not_reconciled"),
@@ -167,7 +165,7 @@ async fn routine_bot_hash(
     bot.map(|runtime| runtime.token_hash.clone())
 }
 
-pub(crate) fn build_routine_discord_logger(
+pub fn build_routine_discord_logger(
     pool: Arc<PgPool>,
     registry: Option<Arc<HealthRegistry>>,
 ) -> RoutineDiscordLogger {
@@ -245,7 +243,7 @@ impl RoutineBotHttpPort for HealthRegistry {
 }
 
 fn ready_owner(owner: &SharedData) -> Result<(RoutineOwner, &PgPool)> {
-    if !owner_reconciled(owner) {
+    if !owner_reconciled(&owner.restart) {
         bail!("routine channel owner is not reconciled");
     }
     let pool = owner

@@ -11,116 +11,107 @@ use futures::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-type ReplaySend = dyn Fn(
-        crate::domain::ids::ChannelId,
-        &'static str,
-    ) -> crate::services::discord::shared_state::PortFuture<
-        'static,
-        Result<(), crate::services::discord::bot_runtime::Error>,
-    > + Send
-    + Sync;
-type ReplayWake = dyn Fn(&Arc<SharedData>, u64) + Send + Sync;
+pub use crate::services::discord::shared_state::ReplayIo;
+pub use recorded::RecordedPort;
 
-#[derive(Clone)]
-pub struct ReplayIo {
-    pub send: Arc<ReplaySend>,
-    pub wake: Arc<ReplayWake>,
-}
+mod recorded {
+    use super::super::{Evidence, LatePort, LiveTransport, Piece, Post, Transport};
+    use crate::services::discord::shared_state::PortFuture;
+    use crate::services::tui_o::alarm::AlarmRouter;
+    use std::num::NonZeroU64;
+    use std::sync::Arc;
 
-use super::{Evidence, LiveTransport, Piece, Post, Transport};
-use crate::services::discord::shared_state::PortFuture;
-use crate::services::tui_o::alarm::AlarmRouter;
-use std::num::NonZeroU64;
+    type Publish = dyn for<'a> Fn(u64, &'a Piece) -> PortFuture<'a, Post> + Send + Sync;
+    type Edit =
+        dyn for<'a> Fn(u64, NonZeroU64, &'a Piece, &'a Piece) -> PortFuture<'a, Post> + Send + Sync;
+    type History = dyn Fn(u64, Option<NonZeroU64>) -> PortFuture<'static, Result<Vec<Evidence>, String>>
+        + Send
+        + Sync;
+    type Activity = dyn Fn(u64, NonZeroU64) -> PortFuture<'static, Result<Option<Evidence>, String>>
+        + Send
+        + Sync;
 
-type Publish = dyn for<'a> Fn(u64, &'a Piece) -> PortFuture<'a, Post> + Send + Sync;
-type Edit =
-    dyn for<'a> Fn(u64, NonZeroU64, &'a Piece, &'a Piece) -> PortFuture<'a, Post> + Send + Sync;
-type History = dyn Fn(u64, Option<NonZeroU64>) -> PortFuture<'static, Result<Vec<Evidence>, String>>
-    + Send
-    + Sync;
-type Activity =
-    dyn Fn(u64, NonZeroU64) -> PortFuture<'static, Result<Option<Evidence>, String>> + Send + Sync;
+    #[derive(Clone)]
+    pub struct RecordedPort {
+        bot: Option<NonZeroU64>,
+        alarms: Arc<dyn Fn() -> Option<AlarmRouter> + Send + Sync>,
+        publish: Arc<Publish>,
+        edit: Arc<Edit>,
+        history: Arc<History>,
+        activity: Arc<Activity>,
+        access: Arc<dyn Fn(u64) -> PortFuture<'static, Result<(), String>> + Send + Sync>,
+    }
 
-#[derive(Clone)]
-pub struct RecordedPort {
-    bot: Option<NonZeroU64>,
-    alarms: Arc<dyn Fn() -> Option<AlarmRouter> + Send + Sync>,
-    publish: Arc<Publish>,
-    edit: Arc<Edit>,
-    history: Arc<History>,
-    activity: Arc<Activity>,
-    access: Arc<dyn Fn(u64) -> PortFuture<'static, Result<(), String>> + Send + Sync>,
-}
-
-impl RecordedPort {
-    pub fn bind(port: impl LatePort) -> Self {
-        let port = Arc::new(port);
-        let alarms = port.clone();
-        let publish = port.clone();
-        let edit = port.clone();
-        let history = port.clone();
-        let activity = port.clone();
-        Self {
-            bot: port.bot(),
-            alarms: Arc::new(move || alarms.alarm_router()),
-            publish: Arc::new(move |channel, piece| {
-                let port = publish.clone();
-                Box::pin(async move { port.post(channel, piece).await })
-            }),
-            edit: Arc::new(move |channel, id, previous, next| {
-                let port = edit.clone();
-                Box::pin(async move { port.edit_activity(channel, id, previous, next).await })
-            }),
-            history: Arc::new(move |channel, before| {
-                let port = history.clone();
-                Box::pin(async move { port.history_before(channel, before).await })
-            }),
-            activity: Arc::new(move |channel, id| {
-                let port = activity.clone();
-                Box::pin(async move { port.activity(channel, id).await })
-            }),
-            access: Arc::new(move |channel| {
-                let port = port.clone();
-                Box::pin(async move { port.check_history_access(channel).await })
-            }),
+    impl RecordedPort {
+        pub fn bind(port: impl LatePort) -> Self {
+            let port = Arc::new(port);
+            let alarms = port.clone();
+            let publish = port.clone();
+            let edit = port.clone();
+            let history = port.clone();
+            let activity = port.clone();
+            Self {
+                bot: port.bot(),
+                alarms: Arc::new(move || alarms.alarm_router()),
+                publish: Arc::new(move |channel, piece| {
+                    let port = publish.clone();
+                    Box::pin(async move { port.post(channel, piece).await })
+                }),
+                edit: Arc::new(move |channel, id, previous, next| {
+                    let port = edit.clone();
+                    Box::pin(async move { port.edit_activity(channel, id, previous, next).await })
+                }),
+                history: Arc::new(move |channel, before| {
+                    let port = history.clone();
+                    Box::pin(async move { port.history_before(channel, before).await })
+                }),
+                activity: Arc::new(move |channel, id| {
+                    let port = activity.clone();
+                    Box::pin(async move { port.activity(channel, id).await })
+                }),
+                access: Arc::new(move |channel| {
+                    let port = port.clone();
+                    Box::pin(async move { port.check_history_access(channel).await })
+                }),
+            }
         }
     }
-}
 
-impl Transport for RecordedPort {
-    fn bot(&self) -> Option<NonZeroU64> {
-        self.bot
+    impl Transport for RecordedPort {
+        fn bot(&self) -> Option<NonZeroU64> {
+            self.bot
+        }
+        fn alarm_router(&self) -> Option<AlarmRouter> {
+            (self.alarms)()
+        }
+        async fn post(&self, channel: u64, piece: &Piece) -> Post {
+            (self.publish)(channel, piece).await
+        }
+        async fn history_before(
+            &self,
+            channel: u64,
+            before: Option<NonZeroU64>,
+        ) -> Result<Vec<Evidence>, String> {
+            (self.history)(channel, before).await
+        }
+        async fn check_history_access(&self, channel: u64) -> Result<(), String> {
+            (self.access)(channel).await
+        }
     }
-    fn alarm_router(&self) -> Option<AlarmRouter> {
-        (self.alarms)()
-    }
-    async fn post(&self, channel: u64, piece: &Piece) -> Post {
-        (self.publish)(channel, piece).await
-    }
-    async fn history_before(
-        &self,
-        channel: u64,
-        before: Option<NonZeroU64>,
-    ) -> Result<Vec<Evidence>, String> {
-        (self.history)(channel, before).await
-    }
-    async fn check_history_access(&self, channel: u64) -> Result<(), String> {
-        (self.access)(channel).await
-    }
-}
 
-impl LiveTransport for RecordedPort {
-    async fn activity(&self, channel: u64, id: NonZeroU64) -> Result<Option<Evidence>, String> {
-        (self.activity)(channel, id).await
-    }
-    async fn edit_activity(
-        &self,
-        channel: u64,
-        id: NonZeroU64,
-        previous: &Piece,
-        next: &Piece,
-    ) -> Post {
-        (self.edit)(channel, id, previous, next).await
+    impl LiveTransport for RecordedPort {
+        async fn activity(&self, channel: u64, id: NonZeroU64) -> Result<Option<Evidence>, String> {
+            (self.activity)(channel, id).await
+        }
+        async fn edit_activity(
+            &self,
+            channel: u64,
+            id: NonZeroU64,
+            previous: &Piece,
+            next: &Piece,
+        ) -> Post {
+            (self.edit)(channel, id, previous, next).await
+        }
     }
 }
 

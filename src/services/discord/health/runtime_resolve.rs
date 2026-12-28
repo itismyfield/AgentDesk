@@ -33,7 +33,7 @@ pub(super) async fn live_parent_id(
 }
 
 impl HealthRegistry {
-    pub(crate) async fn active_turn_id_for_channel(
+    pub async fn active_turn_id_for_channel(
         &self,
         id: u64,
         provider: &ProviderKind,
@@ -48,7 +48,7 @@ impl HealthRegistry {
         live_parent_id(&shared, channel).await.ok()?
     }
 
-    pub(crate) async fn active_turn_id_for_agent_channels(
+    pub async fn active_turn_id_for_agent_channels(
         &self,
         bindings: &crate::db::agents::AgentChannelBindings,
     ) -> Option<String> {
@@ -188,7 +188,7 @@ pub(super) async fn resolve_direct_channel_runtime(
     Ok((io, shared))
 }
 
-pub(crate) async fn resolve_intake_worker_runtime(
+pub async fn resolve_intake_worker_runtime(
     claimant: &SharedData,
     channel_id: ChannelId,
 ) -> Result<IntakeWorkerRuntime<SharedData>, String> {
@@ -350,14 +350,14 @@ mod direct_channel_candidate_tests {
     }
 }
 
-#[cfg(test)]
-pub(crate) mod owner_runtime_for_tests {
+#[cfg(any(test, feature = "test-support"))]
+pub mod owner_runtime_for_tests {
     use super::super::HealthRegistry;
     use crate::services::discord::{SharedData, make_shared_data_for_tests};
     use crate::services::provider::ProviderKind;
     use std::sync::Arc;
 
-    pub(crate) async fn registered(provider: &str) -> (Arc<HealthRegistry>, Arc<SharedData>) {
+    pub async fn registered(provider: &str) -> (Arc<HealthRegistry>, Arc<SharedData>) {
         let registry = Arc::new(HealthRegistry::new());
         let mut shared = make_shared_data_for_tests();
         let data = Arc::get_mut(&mut shared).unwrap();

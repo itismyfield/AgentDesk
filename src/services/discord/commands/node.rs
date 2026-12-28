@@ -6,16 +6,13 @@ use std::time::{Duration, Instant};
 use poise::CreateReply;
 use poise::serenity_prelude as serenity;
 
-#[cfg(test)]
 use crate::domain::provider::ProviderKind;
 use crate::services::channel_roles::config_projection::inherited_settings_parent;
 use crate::services::cluster::intake_router_hook::effective_intake_routing_config;
 
 use super::super::picker_components::{ephemeral_reply, private_followup, selected_string_value};
 use super::super::{Context, Data, Error, check_auth};
-use crate::db::channel_home_preferences as homes;
-#[cfg(test)]
-use crate::db::channel_home_preferences::WriteOutcome;
+use crate::db::channel_home_preferences::{self as homes, WriteOutcome};
 use crate::services::cluster::intake_router_hook::owner_record::OwnerIdentity;
 use uuid::Uuid;
 
@@ -30,8 +27,8 @@ fn prune_node_picker_pending() {
     NODE_PICKER_PENDING.retain(|_, entry| entry.updated_at.elapsed() <= NODE_PICKER_TTL);
 }
 
-use adk_discord::services::discord::commands::node::choice;
-pub(crate) use adk_discord::services::discord::commands::node::movement;
+pub mod choice;
+pub mod movement;
 pub(in crate::services::discord) use choice::channel_node_override;
 use choice::*;
 
@@ -247,7 +244,7 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
 
     let mut cleared = false;
     let result = movement::apply(
-        adk_discord::services::discord::outbound::ports::IdleClear(
+        crate::services::discord::outbound::ports::IdleClear(
             &(&data.shared.provider_http(ctx)).into(),
             &data.shared,
         ),
@@ -336,9 +333,6 @@ mod tests {
         assert_eq!(rejection("worker"), None);
     }
 }
-
-#[cfg(test)]
-mod home_pg_tests;
 
 #[cfg(test)]
 #[path = "node_snapshot_tests.rs"]

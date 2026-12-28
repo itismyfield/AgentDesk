@@ -4,7 +4,7 @@ use crate::services::discord::{
     commands::reset_provider_session_if_pending, shared_state::RouterPorts,
 };
 
-pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
+pub const ROUTER_PORTS: RouterPorts = RouterPorts {
     #[cfg(unix)]
     agy_compact: |ctx, shared, token, channel, author| {
         Box::pin(async move {

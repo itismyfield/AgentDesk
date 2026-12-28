@@ -2,7 +2,7 @@ use crate::domain::ids::ChannelId;
 
 use super::{ProviderKind, health::HealthRegistry, outbound::send_gate};
 
-pub(crate) async fn channel_provider(
+pub async fn channel_provider(
     registry: &HealthRegistry,
     channel: ChannelId,
     hint: Option<&str>,
@@ -43,8 +43,8 @@ pub(crate) async fn channel_provider(
     Ok(provider)
 }
 
-#[cfg(test)]
-pub(crate) async fn register_test_provider(
+#[cfg(any(test, feature = "test-support"))]
+pub async fn register_test_provider(
     registry: &super::health::HealthRegistry,
     provider: &str,
     channel: u64,

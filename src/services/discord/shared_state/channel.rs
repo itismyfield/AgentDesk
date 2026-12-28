@@ -1,7 +1,5 @@
-use super::{ChannelId, ChannelInfo, PortFuture, ProviderKind, SharedData};
-use crate::services::cluster::intake_router_hook::owner_record::output::Scope;
-use crate::services::discord::agy_delivery::recovery_ports::RecordedPort;
-use crate::services::discord::agy_delivery::recovery_ports::ReplayIo;
+use crate::domain::channel::ChannelInfo;
+use crate::domain::ids::ChannelId;
 use std::sync::Arc;
 
 #[derive(Clone, Copy)]
@@ -50,47 +48,4 @@ pub struct ReadFailure {
 pub struct ChannelCache {
     pub category: Arc<dyn Fn(u64, ChannelId) -> Option<String> + Send + Sync>,
     pub name: Arc<dyn Fn(ChannelId) -> Option<String> + Send + Sync>,
-}
-
-type Read = dyn Fn(ChannelId, ReadMode) -> PortFuture<'static, Result<ChannelRead, ReadFailure>>
-    + Send
-    + Sync;
-type Connect = dyn Fn(Scope) -> PortFuture<'static, Result<RecordedPort, String>> + Send + Sync;
-type Archive = dyn Fn(&SharedData, &ProviderKind, ChannelId, Option<&str>) + Send + Sync;
-type Notify = dyn Fn(ChannelId, String) -> PortFuture<'static, Result<(), String>> + Send + Sync;
-type UploadStatus =
-    dyn for<'a> Fn(&'a SharedData, ChannelId, String) -> PortFuture<'a, ()> + Send + Sync;
-
-#[derive(Clone)]
-pub struct TurnIo {
-    pub read: Arc<Read>,
-    pub recorded: Arc<Connect>,
-    pub replay: ReplayIo,
-    pub archive: Arc<Archive>,
-    pub notify: Arc<Notify>,
-    pub upload_status: Arc<UploadStatus>,
-    pub delete_recap: Arc<dyn Fn(u64, u64) -> PortFuture<'static, ()> + Send + Sync>,
-}
-
-impl TurnIo {
-    pub async fn channel(&self, id: ChannelId) -> Result<Option<ChannelInfo>, String> {
-        (self.read)(id, ReadMode::Direct)
-            .await
-            .map_err(|e| e.detail)?
-            .checked(id)
-    }
-}
-
-impl SharedData {
-    pub fn turn_io(&self) -> Option<TurnIo> {
-        (self.runtime_ports.channel)(&self.http, false)
-    }
-
-    pub fn gateway_io(&self) -> Option<TurnIo> {
-        (self.runtime_ports.channel)(&self.http, true)
-    }
-
-    pub async fn channel(&self, id: ChannelId) -> Result<Option<ChannelInfo>, String> {
-        self.turn_io().ok_or("no http")?.channel(id).await
-    }
 }

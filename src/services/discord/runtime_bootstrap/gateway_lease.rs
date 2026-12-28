@@ -15,10 +15,10 @@ use expiry::{PreferredWaitWarning, gateway_lease_idle_expiry};
 
 mod admission;
 mod self_fence_marker;
-pub(super) use admission::try_acquire_standby_gateway;
 use admission::{
     gateway_execution_available, refresh_gateway_waiter, resolve_self_instance_id_for_preference,
 };
+pub(super) use admission::{try_acquire_observing_handback, try_acquire_standby_gateway};
 pub(super) use self_fence_marker::{SelfFenceReason, create_gateway_self_fence_restart_request};
 
 #[path = "gateway_lease_expiry.rs"]
@@ -360,8 +360,8 @@ async fn restart_requested_within(period: Duration) -> bool {
     }
 }
 
-#[cfg(test)]
-pub(super) async fn try_acquire_discord_gateway_lease(
+#[cfg(any(test, feature = "test-support"))]
+pub async fn try_acquire_discord_gateway_lease(
     pool: &sqlx::PgPool,
     token_hash: &str,
     provider: &ProviderKind,
@@ -374,43 +374,6 @@ pub(super) async fn try_acquire_discord_gateway_lease(
         gateway_lease_idle_expiry(&crate::config::snapshot().unwrap_or_default().cluster),
     )
     .await
-}
-
-pub(super) async fn try_acquire_observing_handback(
-    pool: &sqlx::PgPool,
-    token_hash: &str,
-    provider: &ProviderKind,
-    handback_breaker: &mut GatewayHandbackBreaker,
-    diagnostics: &Diagnostics,
-) -> Result<Option<crate::db::postgres::AdvisoryLockLease>, String> {
-    let mut tried = false;
-    let acquired = crate::db::postgres::AdvisoryLockLease::try_acquire_named_expiring_observed(
-        pool,
-        discord_gateway_lock_id(token_hash),
-        format!("discord gateway {}", provider.as_str()),
-        gateway_lease_application_name(provider),
-        gateway_lease_idle_expiry(&crate::config::snapshot().unwrap_or_default().cluster),
-        |event| {
-            tried = true;
-            diagnostics.attempt(event);
-        },
-    )
-    .await;
-    if acquired.is_err() && !tried {
-        diagnostics.record(LeaseResult::Err);
-    }
-    handback_breaker.observe(acquired.as_ref().map(Option::is_some).map_err(|_| ()));
-    let failure = match &acquired {
-        Ok(Some(_)) => None,
-        Ok(None) => Some(LeaseResult::Held),
-        Err(_) => Some(LeaseResult::Err),
-    };
-    if let Some(result) = failure {
-        diagnostics
-            .failure(pool, discord_gateway_lock_id(token_hash), result, false)
-            .await;
-    }
-    acquired
 }
 
 pub(super) struct GatewayLeaseAcquisition {
@@ -599,7 +562,7 @@ impl Drop for GatewayLeaseEnd {
     }
 }
 
-pub(super) fn run_bot_spawn_gateway_lease_keepalive(
+pub fn run_bot_spawn_gateway_lease_keepalive(
     lease: crate::db::postgres::AdvisoryLockLease,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,

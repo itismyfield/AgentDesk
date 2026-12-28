@@ -36,7 +36,7 @@ pub enum LeaseRef<'a> {
 }
 
 pub async fn recover(
-    shared: &std::sync::Arc<crate::services::discord::SharedData>,
+    shared: &Shared,
     (provider, channel, key, logical): (&ProviderKind, ChannelId, Option<&str>, &str),
     host: &TurnHost,
     mailbox: &ChannelMailboxHandle,
@@ -139,7 +139,7 @@ fn owner_differs(
 }
 
 fn exclusion<'a>(
-    shared: &'a std::sync::Arc<crate::services::discord::SharedData>,
+    shared: &'a Shared,
     channel: ChannelId,
     lease: LeaseRef<'a>,
 ) -> Result<SessionTransitionLease<'a, crate::services::discord::SharedData>, DeadBound> {

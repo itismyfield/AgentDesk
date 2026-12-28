@@ -4,7 +4,7 @@ use crate::services::discord::shared_state::RestartWork;
 use std::collections::HashSet;
 #[path = "."]
 mod native_input {
-    pub(in crate::services::discord) use adk_discord::services::discord::runtime_bootstrap::native_input::*;
+    pub(in crate::services::discord) use super::super::native_input::*;
     #[cfg(all(test, unix))]
     #[path = "native_input_tests.rs"]
     mod tests;
@@ -17,9 +17,9 @@ mod s2a_tests;
 
 #[path = "."]
 mod held {
+    pub(super) use super::super::queued_recovery_held::standby_channel_owned;
     #[cfg(test)]
     use super::*;
-    pub(super) use adk_discord::services::discord::runtime_bootstrap::queued_recovery_held::standby_channel_owned;
     #[cfg(test)]
     #[path = "queued_recovery_held_tests.rs"]
     mod tests;
@@ -135,10 +135,7 @@ pub(super) async fn restore_standby_queues(shared: &Arc<SharedData>, provider: &
     }
 }
 
-pub(in crate::services::discord) async fn restore_queued_work(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-) {
+pub async fn restore_queued_work(shared: &Arc<SharedData>, provider: &ProviderKind) {
     register_candidates(shared, provider, Default::default());
     crate::services::turn_orchestrator::report_queue_recovery(provider, &shared.token_hash);
     {

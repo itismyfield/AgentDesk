@@ -2,12 +2,11 @@ use std::sync::{Arc, mpsc::Sender};
 
 use crate::services::agent_protocol::StreamMessage;
 use crate::services::provider::{CancelToken, ProviderKind};
-use crate::services::turn_host::{HostedRefusal, HostedTurnPlan, TurnHost};
+use crate::services::turn_host::{HostedRefusal, TurnHost};
 
 pub mod owner_input;
 #[cfg(unix)]
 pub mod start_failure;
-use crate::services::turn_host::recheck_cold_dispatch;
 pub use owner_input::{
     OwnerTurn, admit_start as owner_admit_start, recover as owner_recover, wake as owner_wake,
 };
@@ -17,30 +16,35 @@ pub use owner_input::{
     owner_drive as owner_drive_for_test, start_idle as start_idle_for_test, wake_drive_for_test,
 };
 
-#[derive(Clone)]
-pub(super) struct StreamingTurn<'a> {
-    #[cfg(unix)]
-    pub native_context: Option<serde_json::Value>,
-    pub pool: Option<&'a sqlx::PgPool>,
-    pub shared: Option<&'a Arc<crate::services::discord::SharedData>>,
-    pub provider: &'a ProviderKind,
-    pub prompt: &'a str,
-    pub session_id: Option<&'a str>,
-    pub working_dir: &'a str,
-    pub system_prompt: Option<&'a str>,
-    pub allowed_tools: &'a [String],
-    pub cancel: Arc<CancelToken>,
-    pub tmux_session_name: Option<&'a str>,
-    pub session_key: Option<&'a str>,
-    pub host: &'a TurnHost,
-    pub channel_id: u64,
-    pub model: Option<&'a str>,
-    pub native_fast_mode: Option<bool>,
-    pub effort: Option<&'a str>,
-    pub compact_token_limit: Option<u64>,
-    pub force_fresh: bool,
+pub(super) use stream::StreamingTurn;
+mod stream {
+    use crate::services::provider::{CancelToken, ProviderKind};
+    use crate::services::turn_host::TurnHost;
+    use std::sync::Arc;
+    #[derive(Clone)]
+    pub(in crate::services::discord::router::message_handler) struct StreamingTurn<'a> {
+        #[cfg(unix)]
+        pub native_context: Option<serde_json::Value>,
+        pub pool: Option<&'a sqlx::PgPool>,
+        pub shared: Option<&'a Arc<crate::services::discord::SharedData>>,
+        pub provider: &'a ProviderKind,
+        pub prompt: &'a str,
+        pub session_id: Option<&'a str>,
+        pub working_dir: &'a str,
+        pub system_prompt: Option<&'a str>,
+        pub allowed_tools: &'a [String],
+        pub cancel: Arc<CancelToken>,
+        pub tmux_session_name: Option<&'a str>,
+        pub session_key: Option<&'a str>,
+        pub host: &'a TurnHost,
+        pub channel_id: u64,
+        pub model: Option<&'a str>,
+        pub native_fast_mode: Option<bool>,
+        pub effort: Option<&'a str>,
+        pub compact_token_limit: Option<u64>,
+        pub force_fresh: bool,
+    }
 }
-
 #[cfg(all(test, unix))]
 impl<'a> StreamingTurn<'a> {
     fn test_fixture(
@@ -109,7 +113,7 @@ pub(super) fn execute(
         if let Some(dir) = original.as_ref().and_then(|at| at.cwd.to_str()) {
             turn.working_dir = dir;
         }
-        start_failure::run(turn, sender, owner)
+        execute_with_recovery(turn, sender, owner)
     }
     #[cfg(not(unix))]
     {
@@ -145,43 +149,86 @@ fn execute_inner(
     drive(turn, sender).map_err(Into::into)
 }
 
-pub(super) fn cold_dispatch_is_current(
-    host: &TurnHost,
-    pool: Option<&sqlx::PgPool>,
-    provider: &ProviderKind,
-    channel: u64,
-    key: Option<&str>,
-) -> bool {
-    tokio::runtime::Handle::try_current().is_ok_and(|runtime| {
-        runtime.block_on(recheck_cold_dispatch(host, pool, provider, channel, key))
-    })
-}
-
-fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), String> {
-    let plan = match turn.host {
-        TurnHost::NonTerminal => {
-            return Err(HostedRefusal::HostUnconfigured.to_string());
-        }
-        TurnHost::Refused(refusal) => return Err(refusal.to_string()),
-        TurnHost::Hosted(plan) => plan,
-    };
-    hosted_turn(&turn, plan, sender)
-}
-
-fn hosted_turn(
-    turn: &StreamingTurn<'_>,
-    plan: &HostedTurnPlan,
+#[cfg(unix)]
+fn execute_with_recovery(
+    turn: StreamingTurn<'_>,
     sender: Sender<StreamMessage>,
+    owner: Option<OwnerTurn>,
 ) -> Result<(), String> {
-    #[cfg(unix)]
-    if plan.switched_on(turn.provider) {
-        return herdr::execute(turn, plan, sender);
+    let failure = owner.as_ref().map(start_failure::Failure::owner);
+    if failure.is_none() {
+        return execute_inner(turn, sender, owner).map_err(String::from);
     }
-    let refusal = HostedRefusal::ExecutorNotWired;
-    tracing::warn!(endpoint = %plan.endpoint.config_key, bootstrap = plan.bootstrap, "{refusal}");
-    Err(refusal.to_string())
+    crate::services::claude::hosted_turn::take_owner_bound_failure();
+    let context = turn.clone();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        execute_inner(turn, sender, owner)
+    }));
+    let result = match result {
+        Ok(result) => result,
+        Err(info) => match producer_panic("owner streaming", info) {
+            StreamMessage::Error { message, .. } => Err(message.into()),
+            _ => unreachable!(),
+        },
+    };
+    failure
+        .expect("owner failure context")
+        .finish_attempt(&context, result, None)
+        .map_err(String::from)
 }
 
+pub(super) use hosted::cold_dispatch_is_current;
+use hosted::drive;
+mod hosted {
+    use super::StreamingTurn;
+    #[cfg(unix)]
+    use super::herdr;
+    use crate::services::agent_protocol::StreamMessage;
+    use crate::services::provider::ProviderKind;
+    use crate::services::turn_host::{
+        HostedRefusal, HostedTurnPlan, TurnHost, recheck_cold_dispatch,
+    };
+    use std::sync::mpsc::Sender;
+    pub(in crate::services::discord::router::message_handler) fn cold_dispatch_is_current(
+        host: &TurnHost,
+        pool: Option<&sqlx::PgPool>,
+        provider: &ProviderKind,
+        channel: u64,
+        key: Option<&str>,
+    ) -> bool {
+        tokio::runtime::Handle::try_current().is_ok_and(|runtime| {
+            runtime.block_on(recheck_cold_dispatch(host, pool, provider, channel, key))
+        })
+    }
+
+    pub(super) fn drive(
+        turn: StreamingTurn<'_>,
+        sender: Sender<StreamMessage>,
+    ) -> Result<(), String> {
+        let plan = match turn.host {
+            TurnHost::NonTerminal => {
+                return Err(HostedRefusal::HostUnconfigured.to_string());
+            }
+            TurnHost::Refused(refusal) => return Err(refusal.to_string()),
+            TurnHost::Hosted(plan) => plan,
+        };
+        hosted_turn(&turn, plan, sender)
+    }
+
+    fn hosted_turn(
+        turn: &StreamingTurn<'_>,
+        plan: &HostedTurnPlan,
+        sender: Sender<StreamMessage>,
+    ) -> Result<(), String> {
+        #[cfg(unix)]
+        if plan.switched_on(turn.provider) {
+            return herdr::execute(turn, plan, sender);
+        }
+        let refusal = HostedRefusal::ExecutorNotWired;
+        tracing::warn!(endpoint = %plan.endpoint.config_key, bootstrap = plan.bootstrap, "{refusal}");
+        Err(refusal.to_string())
+    }
+}
 #[cfg(unix)]
 mod herdr {
     use std::path::Path;

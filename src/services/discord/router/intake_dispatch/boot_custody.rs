@@ -8,6 +8,8 @@ use crate::services::discord::queue_io;
 use crate::services::tui_o::{cutover, cutover::intake_route::check_hold, ownership, writer::host};
 
 mod retry {
+    #[cfg(all(test, unix))]
+    mod tests;
     use std::path::{Path, PathBuf};
     use std::sync::{
         Arc, LazyLock,
@@ -763,7 +765,7 @@ pub(super) async fn retain_transient(
             channel_id: request.channel_id.to_string(),
             user_msg_id: request.user_msg_id.to_string(),
         };
-        super::message_handler::prepare_portable_attachments(
+        super::super::message_handler::prepare_portable_attachments(
             None,
             identity,
             &submission.attachments,
@@ -867,7 +869,7 @@ async fn commit_writer_custody(
 async fn durable_original(
     shared: &crate::services::discord::SharedData,
     provider: &ProviderKind,
-    request: &super::message_handler::IntakeRequest,
+    request: &super::super::message_handler::IntakeRequest,
 ) -> bool {
     let provider = provider.clone();
     let token = shared.token_hash.clone();

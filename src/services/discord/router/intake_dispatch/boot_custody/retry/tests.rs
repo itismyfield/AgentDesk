@@ -2,6 +2,7 @@ use crate::config::TestRuntimeRootGuard;
 use crate::domain::human_input::native_source::Source as NativeSource;
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::services::cluster::intake_router_hook::TransientIntake;
+use crate::services::discord::router::intake_dispatch::boot_custody::test_support::*;
 use crate::services::discord::{
     ProviderKind, SharedData, mailbox_ops::mailbox_custody_pending as still_pending,
 };
@@ -14,7 +15,6 @@ use crate::services::turn_orchestrator::{
     native_settlement::{AttemptId, Receipt, ReceiptKind},
     queued_head::v2_types::PreparedPayload,
 };
-use adk_discord::services::discord::router::intake_dispatch::boot_custody::test_support::*;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::os::unix::fs::MetadataExt;

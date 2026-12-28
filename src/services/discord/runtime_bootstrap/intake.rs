@@ -7,8 +7,8 @@ use crate::services::discord::{
 
 #[cfg(windows)]
 async fn relay_ready(provider: &str) -> bool {
+    use crate::services::discord::outbound::ports::WINDOWS_RELAY;
     use crate::services::{discord::agy_delivery::idle_scan_complete, tui_o::cutover};
-    use adk_discord::services::discord::outbound::ports::WINDOWS_RELAY;
     let (Some(relay), Some(boot)) = (WINDOWS_RELAY.get(), cutover::boot_snapshot()) else {
         return false;
     };

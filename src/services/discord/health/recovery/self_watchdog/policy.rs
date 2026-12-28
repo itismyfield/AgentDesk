@@ -1,3 +1,25 @@
+pub const CHECK_INTERVAL: Duration = Duration::from_secs(30);
+pub const TCP_TIMEOUT: Duration = Duration::from_secs(5);
+pub const MAX_FAILURES: u32 = 3;
+pub const STARTUP_GRACE: Duration = Duration::from_secs(30);
+pub const BLACKOUT_LIMIT: Duration = Duration::from_secs(300);
+pub const DUMP_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WatchdogMode {
+    Enforce,
+    Observe,
+}
+
+impl WatchdogMode {
+    pub(super) fn parse(value: Option<&str>) -> Self {
+        match value {
+            Some("observe") => Self::Observe,
+            _ => Self::Enforce,
+        }
+    }
+}
+
 use std::time::{Duration, Instant};
 
 use crate::services::hang_forensics::{
@@ -17,11 +39,11 @@ pub struct WatchdogPolicy {
 
 impl WatchdogPolicy {
     pub const DEFAULT: Self = Self {
-        check_interval: super::CHECK_INTERVAL,
-        probe_limit: super::TCP_TIMEOUT,
-        blackout_limit: super::BLACKOUT_LIMIT,
-        dump_limit: super::DUMP_TIMEOUT,
-        max_failures: super::MAX_FAILURES,
+        check_interval: CHECK_INTERVAL,
+        probe_limit: TCP_TIMEOUT,
+        blackout_limit: BLACKOUT_LIMIT,
+        dump_limit: DUMP_TIMEOUT,
+        max_failures: MAX_FAILURES,
         db_recent_limit_ms: 5_000,
         runtime_stale_limit_ms: crate::services::hang_forensics::RUNTIME_TICK_STALE_MS,
     };

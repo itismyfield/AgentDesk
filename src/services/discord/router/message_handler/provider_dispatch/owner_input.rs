@@ -645,35 +645,82 @@ async fn paste_busy(
 }
 
 #[cfg(unix)]
-enum StartRefusal {
-    Host(crate::services::turn_host::HostedRefusal),
-    MissingWorkspace,
-}
-
-pub struct OwnerTurn {
-    mailbox: ChannelMailboxHandle,
-    #[cfg(windows)]
-    authority: super::super::recorded_admission::ReadyChannel,
-    #[cfg(unix)]
-    runtime: Option<Shared>,
-    claim: FrontClaim,
-    settled: Settled,
-    origin: InputOrigin,
-    #[cfg(unix)]
-    late: LateRead,
-    #[cfg(unix)]
-    pub(super) recovery: super::start_failure::MissingRecovery,
-    #[cfg(unix)]
-    refusal: std::sync::Arc<Mutex<Option<StartRefusal>>>,
-}
-
+pub(in crate::services::discord) use claim::LateRead;
+pub use claim::OwnerTurn;
 #[cfg(unix)]
-#[derive(Clone, Copy, Default)]
-pub(in crate::services::discord) struct LateRead {
-    own_turn: bool,
-    expired_start: bool,
+pub(super) use claim::Reply;
+use claim::Shared;
+#[cfg(unix)]
+use claim::StartRefusal;
+pub(super) use claim::{Settled, hold_start};
+#[cfg(unix)]
+impl super::start_failure::Failure {
+    pub fn claimed(mailbox: &ChannelMailboxHandle, claim: &FrontClaim) -> Self {
+        Self::with_wake(mailbox, claim, wake)
+    }
 }
+mod claim {
+    use crate::domain::ids::ChannelId;
+    use crate::services::discord::queue_io::input_owner::{
+        drive::{Front, FrontClaim},
+        origin::InputOrigin,
+        refusal::Attempt,
+    };
+    use crate::services::turn_orchestrator::ChannelMailboxHandle;
+    #[cfg(unix)]
+    use std::sync::Mutex;
+    pub(super) type Shared = std::sync::Arc<crate::services::discord::SharedData>;
+    #[cfg(unix)]
+    pub(super) enum StartRefusal {
+        Host(crate::services::turn_host::HostedRefusal),
+        MissingWorkspace,
+    }
 
+    pub struct OwnerTurn {
+        pub(super) mailbox: ChannelMailboxHandle,
+        #[cfg(windows)]
+        pub(super) authority: super::super::super::recorded_admission::ReadyChannel,
+        #[cfg(unix)]
+        pub(super) runtime: Option<Shared>,
+        pub(super) claim: FrontClaim,
+        pub(super) settled: Settled,
+        pub(super) origin: InputOrigin,
+        #[cfg(unix)]
+        pub(super) late: LateRead,
+        #[cfg(unix)]
+        pub(in crate::services::discord::router::message_handler::provider_dispatch) recovery:
+            super::super::start_failure::MissingRecovery,
+        #[cfg(unix)]
+        pub(super) refusal: std::sync::Arc<Mutex<Option<StartRefusal>>>,
+    }
+
+    #[cfg(unix)]
+    #[derive(Clone, Copy, Default)]
+    pub(in crate::services::discord) struct LateRead {
+        pub(super) own_turn: bool,
+        pub(super) expired_start: bool,
+    }
+
+    pub(in crate::services::discord::router::message_handler::provider_dispatch) type Settled =
+        tokio::sync::oneshot::Sender<Attempt>;
+    #[cfg(unix)]
+    pub(in crate::services::discord::router::message_handler::provider_dispatch) type Reply =
+        std::sync::Arc<dyn Fn(&Attempt) + Send + Sync>;
+    pub(in crate::services::discord::router::message_handler::provider_dispatch) async fn hold_start(
+        mailbox: &ChannelMailboxHandle,
+        channel: ChannelId,
+        front: &Front,
+    ) {
+        let held = front.clone();
+        let held = mailbox.v2_request(move |slot| {
+            let owner = slot.as_mut().ok_or("V2 not adopted")?;
+            owner.hold_refused_start(&held)
+        });
+        if let Err(error) = held.await {
+            tracing::warn!(channel_id = channel.get(), %error, "start hold unwatched");
+        }
+    }
+}
 impl OwnerTurn {
     #[cfg(all(unix, any(test, feature = "test-support")))]
     pub fn local_for_test(
@@ -798,8 +845,6 @@ impl OwnerTurn {
         let _ = self.settled.send(result);
     }
 }
-
-type Shared = std::sync::Arc<crate::services::discord::SharedData>;
 
 pub fn drive(shared: &Shared, channel: ChannelId) -> std::sync::Arc<Drive> {
     let starts = std::sync::Arc::clone(shared);
@@ -1281,17 +1326,6 @@ fn writer_probe(
     }))
 }
 
-pub(super) async fn hold_start(mailbox: &ChannelMailboxHandle, channel: ChannelId, front: &Front) {
-    let held = front.clone();
-    let held = mailbox.v2_request(move |slot| {
-        let owner = slot.as_mut().ok_or("V2 not adopted")?;
-        owner.hold_refused_start(&held)
-    });
-    if let Err(error) = held.await {
-        tracing::warn!(channel_id = channel.get(), %error, "start hold unwatched");
-    }
-}
-
 #[cfg(all(unix, any(test, feature = "test-support")))]
 mod root_recovery_probe;
 #[cfg(all(unix, any(test, feature = "test-support")))]
@@ -1356,10 +1390,6 @@ pub(super) fn execute_owned(
         }
     }
 }
-
-pub(super) type Settled = tokio::sync::oneshot::Sender<Attempt>;
-#[cfg(unix)]
-pub(super) type Reply = std::sync::Arc<dyn Fn(&Attempt) + Send + Sync>;
 
 #[cfg(unix)]
 fn reply_once(settled: Settled) -> Reply {

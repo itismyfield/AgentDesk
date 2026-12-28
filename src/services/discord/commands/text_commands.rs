@@ -7,10 +7,6 @@ use super::super::*;
 use super::control::clear_audit::{ClearCommand, failure_reply};
 use super::text_command_match::{TextCommand, TextCommandMatch, match_text_command};
 
-#[cfg(test)]
-#[path = "text_commands/clear_refusal_reply_tests.rs"]
-mod clear_refusal_reply_tests;
-
 #[doc = " /stop — Cancel in-progress AI request"]
 #[doc = ""]
 #[doc = " Interrupts the current turn while preserving its session. Native TUI turns"]
@@ -142,7 +138,7 @@ pub(in crate::services::discord) async fn clear_from_component(
     }
 }
 
-pub(in crate::services::discord) async fn handle_text_command(
+pub async fn handle_text_command(
     ctx: &serenity::Context,
     msg: &serenity::Message,
     data: &Data,

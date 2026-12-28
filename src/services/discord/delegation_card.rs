@@ -10,7 +10,7 @@ use crate::services::agents::delegation::{
     Actor, Click, Delegation, DelegationControl, click_reply, parse_click,
 };
 
-pub(crate) async fn accept_card(
+pub async fn accept_card(
     pool: &sqlx::PgPool,
     registry: &HealthRegistry,
     delegation: &Delegation,
@@ -27,7 +27,7 @@ pub(crate) async fn accept_card(
     Ok(id)
 }
 
-pub(crate) async fn post_accept_card(
+pub async fn post_accept_card(
     registry: &HealthRegistry,
     delegation: &Delegation,
     worker_channel: u64,

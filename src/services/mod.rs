@@ -1,6 +1,6 @@
 pub(crate) use adk_engine::services::agent_channels;
 pub(crate) mod agent_prompt;
-pub(crate) mod automation;
+pub(crate) use adk_discord::services::automation;
 pub use adk_engine::services::agents;
 pub use adk_engine::services::api_friction;
 pub use adk_engine::services::decision_gate;
@@ -13,7 +13,9 @@ pub use adk_runtime::services::claude;
 pub(crate) use adk_runtime::services::claude_command;
 pub use adk_runtime::services::claude_tui;
 pub use adk_runtime::services::cluster;
+#[cfg(test)]
 pub use adk_runtime::services::codex;
+#[cfg(test)]
 pub use adk_runtime::services::codex_tui;
 pub use adk_runtime::services::cswap;
 pub(crate) use adk_runtime::services::dcserver_singleton;
@@ -31,6 +33,7 @@ pub use adk_engine::services::maintenance;
 pub use adk_runtime::services::disk_monitor;
 pub use adk_runtime::services::git;
 pub(crate) use adk_runtime::services::hosted_admission;
+#[cfg(test)]
 pub(crate) use adk_runtime::services::hosted_launch;
 pub(crate) use adk_runtime::services::image_format;
 pub use adk_runtime::services::mcp_config;
@@ -69,7 +72,6 @@ pub use adk_engine::services::project_engine;
 pub use adk_engine::services::queue;
 pub use adk_engine::services::routines;
 pub(crate) use adk_engine::services::running_binary;
-pub(crate) use adk_engine::services::runtime_ports;
 pub use adk_engine::services::session_activity;
 pub use adk_engine::services::session_resume;
 pub use adk_runtime::services::platform;
@@ -94,6 +96,7 @@ pub use adk_runtime::services::settings;
 pub use adk_runtime::services::termination_audit;
 pub use adk_runtime::services::tmux_common;
 
+#[cfg(test)]
 pub use adk_engine::services::turn_cancel_finalizer;
 #[cfg(test)]
 pub use adk_engine::services::turn_cancel_queue_guard;
@@ -102,9 +105,7 @@ pub use adk_engine::services::turn_lifecycle;
 pub use adk_engine::services::turn_orchestrator;
 pub use adk_runtime::services::tui_o;
 #[cfg(test)]
-pub(crate) use adk_runtime::services::tui_prompt_control;
 pub(crate) use adk_runtime::services::tui_prompt_dedupe;
-pub(crate) use adk_runtime::services::tui_turn_state;
 pub(crate) use adk_runtime::services::turn_host;
 pub(crate) use adk_runtime::services::turn_summary_line;
 

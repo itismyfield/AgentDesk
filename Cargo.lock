@@ -34,6 +34,7 @@ dependencies = [
  "hex",
  "jpeg-decoder",
  "libc",
+ "log",
  "notify",
  "png",
  "poise",

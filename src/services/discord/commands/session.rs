@@ -1,9 +1,9 @@
 use crate::services::discord::id_bridge;
 use crate::services::discord::text_reply;
 mod autocomplete;
-use adk_discord::services::discord::commands::session::resume_key;
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) use autocomplete::session_choices;
+pub mod resume_key;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub use autocomplete::session_choices;
 use autocomplete::{autocomplete_cwd, autocomplete_session};
 use resume_key::resume_key;
 #[cfg(all(test, unix))]
@@ -60,24 +60,14 @@ pub(in crate::services::discord) async fn cmd_resume(
         let value = value.trim();
         (!value.is_empty()).then(|| value.to_owned())
     };
-    let opts = crate::services::session_resume::ResumePreviousOptions {
-        session_id: session_id.and_then(trimmed),
-        cwd: cwd.and_then(trimmed),
-    };
-
-    let forward_context =
-        crate::services::session_forwarding::ForwardCallerContext::from_live_globals(Some(
-            pool.clone(),
-        ));
-    let (_status, body) = crate::services::session_resume::dispatch_resume_previous(
-        &pool,
-        crate::services::discord::health::resume_ports(registry.as_deref()),
-        &forward_context,
-        None,
-        &session_key,
-        &opts,
-    )
-    .await;
+    let body = crate::services::discord::health::resume_ports(registry.as_deref())
+        .resume_from_command(
+            &pool,
+            &session_key,
+            session_id.and_then(trimmed),
+            cwd.and_then(trimmed),
+        )
+        .await;
 
     if body["ok"].as_bool() == Some(true) {
         let mode = if body["auto_selected"].as_bool() == Some(true) {

@@ -1,7 +1,8 @@
 use super::dispatched::record_joined;
-use super::{BusyOffer, Data, LiveText, body, offerable, readiness};
+use super::live::{BusyOffer, LiveText, body, offerable, readiness};
 use crate::services::agy_acp::recorded_steering;
 use crate::services::discord::queue_io::input_owner::restart_gate::inflight;
+use crate::services::discord::{Data, SharedData};
 use crate::services::session_host::surface_policy::uses_relay;
 
 pub(super) async fn offer(data: &Data, live: &LiveText<'_>) -> Option<BusyOffer> {
@@ -29,16 +30,13 @@ pub(super) async fn offer(data: &Data, live: &LiveText<'_>) -> Option<BusyOffer>
     }
 }
 
-pub(in crate::services::discord::router) fn steerable(
-    shared: &super::SharedData,
-    channel: u64,
-) -> bool {
+pub(in crate::services::discord::router) fn steerable(shared: &SharedData, channel: u64) -> bool {
     uses_relay(&shared.provider, channel)
         && crate::services::discord::agy_delivery::custody_open(channel)
 }
 
 pub async fn offer_seat(
-    shared: &super::SharedData,
+    shared: &SharedData,
     (channel, seat): (u64, &recorded_steering::Active),
     pool: &sqlx::PgPool,
     message: u64,
@@ -63,7 +61,7 @@ pub async fn offer_seat(
 }
 
 pub async fn offer_body(
-    shared: &super::SharedData,
+    shared: &SharedData,
     channel: u64,
     message: u64,
     text: &str,

@@ -27,11 +27,7 @@ use replay_start::SetupError;
 pub mod session_preparation;
 pub(super) mod worker_entry;
 
-pub use {
-    self::worker_entry::execute_intake_turn_core,
-    crate::services::cluster::intake_turn::IntakeRequest,
-};
-
+pub use crate::services::cluster::intake_turn::IntakeRequest;
 pub use crate::services::discord::queue_io::transport::IntakeDeps;
 
 pub(super) async fn handle_text_message(
