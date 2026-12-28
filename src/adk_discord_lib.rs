@@ -120,8 +120,6 @@ pub mod services {
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) use adk_runtime::services::hosted_admission;
     pub(crate) use adk_runtime::services::hosted_launch;
-    #[cfg(test)]
-    pub(crate) use adk_runtime::services::image_format;
     pub(crate) use adk_runtime::services::memory;
     pub(crate) use adk_runtime::services::message_outbox;
 

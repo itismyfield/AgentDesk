@@ -1,6 +1,6 @@
 use super::{DiscordOutboundClient, HttpOutboundClient};
 use crate::services::discord::krx_tui_o_test_host::repost_io::{Mock, reply};
-use crate::services::image_format::{
+use adk_runtime::services::image_format::{
     MAX_IMAGE_BYTES, Rejected, check_bytes, encoded_fits, extension_matches,
 };
 use serde_json::{Value, json};
