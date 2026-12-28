@@ -31,11 +31,7 @@ pub(in crate::services::discord) async fn cmd_model(ctx: Context<'_>) -> Result<
             provider = provider.as_str(),
             status = "unsupported",
         );
-        text_reply::say(
-            ctx,
-            "Model override is unavailable for this channel’s provider.",
-        )
-        .await?;
+        text_reply::say(ctx, "이 채널의 AI는 모델 변경을 지원하지 않아요.").await?;
         return Ok(());
     }
 

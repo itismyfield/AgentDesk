@@ -51,7 +51,11 @@ pub(in crate::services::discord) async fn cmd_resume(
     };
 
     let Some(pool) = shared.pg_pool.clone() else {
-        text_reply::say(ctx, "Error: postgres pool unavailable.").await?;
+        text_reply::say(
+            ctx,
+            "데이터베이스에 연결할 수 없어 이전 세션을 열지 못했어요.",
+        )
+        .await?;
         return Ok(());
     };
     let registry = crate::services::discord::health::registry_for(shared);

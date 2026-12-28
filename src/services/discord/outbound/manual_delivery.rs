@@ -137,6 +137,35 @@ pub(super) struct SerenityManualOutboundClient {
     pub(super) http: Arc<serenity::Http>,
     pub(super) untrusted_text: bool,
     pub(super) preview_parent: Option<ChannelId>,
+    pub(super) handoff: Option<HandoffPost>,
+}
+
+#[derive(Clone, Debug)]
+pub struct HandoffPost {
+    pool: PgPool,
+    key: String,
+    input: String,
+    summary: String,
+}
+
+impl HandoffPost {
+    pub(crate) fn new(
+        pool: &PgPool,
+        id: Option<ManualOutboundDeliveryId<'_>>,
+        input: &str,
+        summary: String,
+    ) -> Self {
+        let key = id.map_or_else(
+            || uuid::Uuid::new_v4().simple().to_string(),
+            |id| super::outbound_full_fingerprint(&[id.correlation_id, id.semantic_event_id]),
+        );
+        Self {
+            pool: pool.clone(),
+            key: key[..24].to_owned(),
+            input: input.to_owned(),
+            summary,
+        }
+    }
 }
 
 impl DiscordOutboundClient for SerenityManualOutboundClient {
@@ -145,6 +174,9 @@ impl DiscordOutboundClient for SerenityManualOutboundClient {
         target_channel: &str,
         content: &str,
     ) -> Result<String, DispatchMessagePostError> {
+        if let Some(handoff) = &self.handoff {
+            return self.post_handoff(target_channel, handoff).await;
+        }
         self.post(target_channel, CreateMessage::new().content(content), false)
             .await
     }
@@ -155,6 +187,9 @@ impl DiscordOutboundClient for SerenityManualOutboundClient {
         content: &str,
         nonce: &str,
     ) -> Result<String, DispatchMessagePostError> {
+        if let Some(handoff) = &self.handoff {
+            return self.post_handoff(target_channel, handoff).await;
+        }
         let message = CreateMessage::new()
             .content(content)
             .nonce(serenity::model::channel::Nonce::String(nonce.to_string()))
@@ -170,6 +205,9 @@ impl DiscordOutboundClient for SerenityManualOutboundClient {
         summary: Option<&str>,
         nonce: Option<&str>,
     ) -> Result<String, DispatchMessagePostError> {
+        if let Some(handoff) = &self.handoff {
+            return self.post_handoff(target_channel, handoff).await;
+        }
         let (inline, attachment) = build_long_message_attachment(content, summary);
         let mut message = CreateMessage::new().content(inline).add_file(attachment);
         if let Some(nonce) = nonce {
@@ -421,6 +459,89 @@ async fn deliver_oversize<C: DiscordOutboundClient>(
 mod manual_v3_delivery_tests;
 
 impl SerenityManualOutboundClient {
+    async fn post_handoff(
+        &self,
+        target: &str,
+        handoff: &HandoffPost,
+    ) -> Result<String, DispatchMessagePostError> {
+        use crate::services::discord::{
+            a2ui::DiscordMessage,
+            http::{HANDOFF_TAG, handoff_input},
+            id_bridge,
+        };
+        use adk_runtime::services::discord_http::rest_admission::admitted;
+        use serde_json::json;
+        let channel = id_bridge::sdk_channel(parse_channel_id(target)?);
+        let digest = super::outbound_full_fingerprint(&[target, &handoff.key]);
+        let nonce = &digest[..24];
+        let scope = format!("{channel}:{nonce}");
+        let failed = |_| {
+            classify_discord_post_error(serenity::Error::Other("요청 본문을 저장하지 못했어요."))
+        };
+        let (stored, posted) = handoff_input(&handoff.pool, &scope, Some(&handoff.input), None)
+            .await
+            .map_err(failed)?;
+        if stored != handoff.input {
+            return Err(classify_discord_post_error(serenity::Error::Other(
+                "이미 다른 요청에 사용한 번호예요.",
+            )));
+        }
+        if let Some(id) = posted {
+            return Ok(id.to_string());
+        }
+        let row = serenity::CreateActionRow::Buttons(vec![
+            serenity::CreateButton::new(format!("{HANDOFF_TAG}{nonce}"))
+                .style(serenity::ButtonStyle::Secondary)
+                .disabled(true)
+                .label("에이전트 요청"),
+        ]);
+        let visible = &handoff.summary;
+        let units = visible.encode_utf16().count();
+        let preview = crate::services::discord::formatting::truncate_chars(visible, 200);
+        let mut files = Vec::new();
+        let body = if units > 2000 {
+            files.push(serenity::CreateAttachment::bytes(
+                visible.as_bytes().to_vec(),
+                "request.txt",
+            ));
+            json!({"type":13,"file":{"url":"attachment://request.txt"}})
+        } else {
+            json!({"type":10,"content":visible})
+        };
+        let mut card = json!(DiscordMessage::container(vec![body], json!({"parse":[]})));
+        let mut panel = card["components"][0].take();
+        card["components"] = if units > 400 {
+            panel["spoiler"] = true.into();
+            json!([{"type":10,"content":format!("{preview}\n-# 아래를 눌러 전문 보기")},panel,row])
+        } else {
+            json!([panel, row])
+        };
+        card["nonce"] = json!(nonce);
+        card["enforce_nonce"] = true.into();
+        card["attachments"] = json!(files);
+        let sent = admitted(
+            "post",
+            self.http.send_message(channel, files.clone(), &card),
+        )
+        .await;
+        let message = match sent {
+            Ok(message) => message.id.to_string(),
+            Err(_) => {
+                let text = CreateMessage::new()
+                    .content(if files.is_empty() { visible } else { &preview })
+                    .files(files)
+                    .components(vec![row])
+                    .nonce(serenity::model::channel::Nonce::String(nonce.to_owned()))
+                    .enforce_nonce(true);
+                self.post(target, text, true).await?
+            }
+        };
+        let (_, bound) = handoff_input(&handoff.pool, &scope, None, message.parse().ok())
+            .await
+            .map_err(failed)?;
+        Ok(bound.map_or(message, |id| id.to_string()))
+    }
+
     async fn post(
         &self,
         target_channel: &str,

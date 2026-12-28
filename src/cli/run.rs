@@ -230,6 +230,24 @@ pub(crate) fn execute(
                 "prefix": !args.no_prefix,
                 "expect_reply": args.expect_reply,
             });
+            use crate::services::discord::restart_report::restart_report_context_from_env;
+            use adk_runtime::services::tui_prompt_dedupe::binding_context::{
+                CapturedContext, HookBindingEnvelope,
+            };
+            let session =
+                |name| HookBindingEnvelope::capture_from_env(name, |k| std::env::var_os(k));
+            let bound =
+                ["claude", "codex", "antigravity"]
+                    .into_iter()
+                    .find_map(|p| match session(p).context {
+                        CapturedContext::Captured(c) => c.channel_id,
+                        _ => None,
+                    });
+            if let Some(id) =
+                bound.or_else(|| restart_report_context_from_env().map(|c| c.channel_id))
+            {
+                body["from_channel_id"] = id.into();
+            }
             let endpoint = if args.start_turn {
                 body["source"] = "cli:send-to-agent".into();
                 body["prompt"] = args.message.into();

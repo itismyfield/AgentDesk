@@ -715,11 +715,10 @@ fn settings_reject_foreign_channel_cwd_or_agent_before_keys_pg() {
             }
             assert!(!notice.contains("적용했습니다"), "{case}: {notice}");
             assert!(
-                notice.to_ascii_lowercase().contains("pane")
-                    || notice.contains("cwd")
-                    || notice.contains("agent")
-                    || notice.contains("입력")
-                    || notice.contains("refused"),
+                notice.contains("세션")
+                    || notice.contains("작업 폴더")
+                    || notice.contains("에이전트")
+                    || notice.contains("입력"),
                 "{case}: {notice}"
             );
             fx.finish().await;

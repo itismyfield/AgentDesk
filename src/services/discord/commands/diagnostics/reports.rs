@@ -1,13 +1,12 @@
-use std::fs;
+use super::super::node::choice::{computer_name, registry_nodes};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use crate::domain::ids::ChannelId;
 
 use super::super::super::adk_session::build_namespaced_session_key;
 use super::super::super::admin_host_guard::diagnostic_pane;
-use super::super::super::formatting::truncate_str;
-use super::super::super::runtime_store;
+use super::super::super::formatting::truncate_chars;
 use super::super::super::session_locator::current_row;
 use super::super::super::{
     Intervention, SharedData,
@@ -17,16 +16,9 @@ use super::super::super::{
 use crate::db::dispatched_sessions::load_session_event_payload_pg;
 use crate::domain::provider::ProviderKind;
 use crate::domain::session_identity::tmux_name_from_session_key;
-use crate::services::turn_orchestrator::queued_head::compat;
-use crate::utils::format::safe_prefix;
-
-fn shorten_session_identifier(value: &str) -> String {
-    if value.len() > 24 {
-        format!("{}...", safe_prefix(value, 24))
-    } else {
-        value.to_string()
-    }
-}
+use crate::services::turn_orchestrator::{
+    pending_queue_item_to_intervention, read_catalog, read_channel_queue,
+};
 
 async fn fetch_raw_provider_session_id(
     session_key: Option<&str>,
@@ -52,13 +44,23 @@ fn channel_state(recovering: bool, active: Option<bool>) -> &'static str {
     }
 }
 
-async fn diagnostic_keys(
+pub(in crate::services::discord::commands) struct Diagnostics {
+    name: Option<String>,
+    key: Option<String>,
+    cwd: Option<String>,
+    model: Option<String>,
+    pub node: String,
+}
+
+pub(in crate::services::discord::commands) async fn diagnostic_keys(
     pool: Option<&sqlx::PgPool>,
     token_hash: &str,
+    active: Option<bool>,
     provider: &ProviderKind,
     channel_id: ChannelId,
     cached_name: Option<String>,
-) -> (Option<String>, Option<String>, Option<String>, String) {
+) -> Diagnostics {
+    let mut model = None;
     let mut key = cached_name.map(|name| {
         let name = provider.build_tmux_session_name(&name);
         build_namespaced_session_key(token_hash, provider, &name)
@@ -83,6 +85,7 @@ async fn diagnostic_keys(
             if let Some(row) = row {
                 cwd = row["cwd"].as_str().map(str::to_owned);
                 if row["status"] != crate::db::session_status::DISCONNECTED {
+                    model = row["model"].as_str().map(str::to_owned);
                     node = row["instance_id"]
                         .as_str()
                         .unwrap_or("확인 불가")
@@ -91,9 +94,18 @@ async fn diagnostic_keys(
             }
         }
     }
+    if node == "실행 중인 세션 없음" && active == Some(true) {
+        node = "확인 불가".to_owned();
+    }
     let terminal = key.as_deref().filter(|_| provider.supports_tui_hosting());
     let name = terminal.and_then(tmux_name_from_session_key);
-    (name, key, cwd, node)
+    Diagnostics {
+        name,
+        key,
+        cwd,
+        model,
+        node,
+    }
 }
 
 fn pane_line(provider: &ProviderKind, pane: &str) -> String {
@@ -104,22 +116,14 @@ fn pane_line(provider: &ProviderKind, pane: &str) -> String {
     }
 }
 
-pub async fn build_health_report(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-) -> String {
+pub async fn build_health_report(shared: &Arc<SharedData>, provider: &ProviderKind) -> String {
     let mailbox_snapshots = shared.mailboxes.snapshot_all().await;
-    let channel_snapshot = mailbox_snapshots
-        .get(&channel_id)
-        .cloned()
-        .unwrap_or_default();
     let running = settled_turn_channels(shared)
         .await
         .with_mailboxes(&mailbox_snapshots);
     let active_request_count = match running.complete() {
         true => running.channels.len().to_string(),
-        false => "unknown".to_string(),
+        false => "확인 불가".to_string(),
     };
     let queued_channel_count = mailbox_snapshots
         .values()
@@ -130,116 +134,14 @@ pub async fn build_health_report(
         .map(|snapshot| snapshot.queue_depth())
         .sum();
 
-    let (session_path, session_id, session_channel_name, pending_uploads, session_count) = {
-        let data = shared.core.lock().await;
-        let session = data.sessions.get(&channel_id);
-        (
-            session.and_then(|s| s.current_path.clone()),
-            session.and_then(|s| s.session_id.clone()),
-            session.and_then(|s| s.channel_name.clone()),
-            session.map(|s| s.pending_uploads.len()).unwrap_or(0),
-            data.sessions.len(),
-        )
-    };
-    let (tmux_session_name, session_key, stored_cwd, _) = diagnostic_keys(
-        shared.pg_pool.as_ref(),
-        &shared.token_hash,
-        provider,
-        channel_id,
-        session_channel_name,
-    )
-    .await;
-    let active_request = running.holds(channel_id);
-    let queued_count = channel_snapshot.queue_depth();
-
-    let runtime_root = crate::config::runtime_root();
-    let current_release = runtime_root
-        .as_ref()
-        .map(|r| r.join("releases").join("current"))
-        .and_then(|p| fs::read_link(p).ok())
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|| "(unknown)".to_string());
-    let previous_release = runtime_root
-        .as_ref()
-        .map(|r| r.join("releases").join("previous"))
-        .and_then(|p| fs::read_link(p).ok())
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|| "(none)".to_string());
-    let release_label = |value: &str| value.rsplit('/').next().unwrap_or(value).to_string();
-    let home_prefix = dirs::home_dir()
-        .map(|p| p.display().to_string())
-        .unwrap_or_default();
-    let compact_path = |value: String| {
-        if value.starts_with(&home_prefix) {
-            value.replacen(&home_prefix, "~", 1)
-        } else {
-            value
-        }
-    };
+    let session_count = shared.core.lock().await.sessions.len();
     let recovering_count = mailbox_snapshots
         .values()
         .filter(|snapshot| snapshot.recovery_started_at.is_some())
         .count();
-    let channel_recovering = channel_snapshot.recovery_started_at.is_some();
-    let current_path_text = compact_path(
-        session_path
-            .or(stored_cwd)
-            .unwrap_or_else(|| "(no session)".to_string()),
-    );
-    let session_id_text = session_id.unwrap_or_else(|| "(none)".to_string());
-    let session_id_short = shorten_session_identifier(&session_id_text);
-    let queue_namespace = format!("{}/{}", provider.as_str(), shared.token_hash);
-    let tmux_name = tmux_session_name.as_deref();
-    let session_key_text = session_key.as_deref().unwrap_or("(none)");
-    let raw_provider_session_id =
-        fetch_raw_provider_session_id(session_key.as_deref(), provider).await;
-    let raw_provider_session_id_text =
-        raw_provider_session_id.unwrap_or_else(|| "(none)".to_string());
-    let raw_provider_session_id_short = shorten_session_identifier(&raw_provider_session_id_text);
-    let (tmux_alive, _) = diagnostic_pane(shared, provider, channel_id, tmux_name, false).await;
-    let channel_state = channel_state(channel_recovering, active_request);
     format!(
-        "\
-**AgentDesk Health**
-- provider: `{}`
-- dcserver pid: `{}`
-- release: current `{}`, previous `{}`
-- runtime: sessions `{}`, active `{}`, queued `{}/{}`
-- bridge: recovering `{}`
-
-**This Channel**
-- state: `{}`
-- namespace: `{}`
-- path: `{}`
-- session_id: `{}`
-- raw_provider_session_id: `{}`
-- session_key: `{}`{}
-- bridge: active `{}`
-- queue: interventions `{}`, uploads `{}`
-",
-        provider.as_str(),
-        std::process::id(),
-        release_label(&current_release),
-        release_label(&previous_release),
-        session_count,
-        active_request_count,
-        queued_channel_count,
-        queued_total,
-        recovering_count,
-        channel_state,
-        queue_namespace,
-        current_path_text,
-        session_id_short,
-        raw_provider_session_id_short,
-        truncate_str(session_key_text, 96),
-        pane_line(provider, tmux_alive),
-        match active_request {
-            Some(true) => "yes",
-            Some(false) => "no",
-            None => "unknown",
-        },
-        queued_count,
-        pending_uploads
+        "## 서버 상태\n**{}** · 세션 {session_count}개\n작업 중인 채널 {active_request_count}\n대기 중인 글 {queued_total}개 · 채널 {queued_channel_count}개\n복구 중인 채널 {recovering_count}개",
+        provider.display_name()
     )
 }
 
@@ -247,7 +149,7 @@ pub async fn build_status_report(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
-) -> String {
+) -> (String, String) {
     let channel_snapshot = mailbox_snapshot(shared, channel_id).await;
     let (session_path, session_id, pending_uploads, history_len, cleared, session_channel_name) = {
         let data = shared.core.lock().await;
@@ -261,21 +163,28 @@ pub async fn build_status_report(
             session.and_then(|s| s.channel_name.clone()),
         )
     };
-    let (tmux_session_name, session_key, stored_cwd, node) = diagnostic_keys(
+    let active_request = observed_channel_turn(shared, channel_id).await;
+    let Diagnostics {
+        name: tmux_session_name,
+        key: session_key,
+        cwd: stored_cwd,
+        node,
+        model,
+    } = diagnostic_keys(
         shared.pg_pool.as_ref(),
         &shared.token_hash,
+        active_request,
         provider,
         channel_id,
         session_channel_name,
     )
     .await;
-    let active_request = observed_channel_turn(shared, channel_id).await;
     let active_owner = channel_snapshot.active_request_owner;
     let queued_count = channel_snapshot.queue_depth();
 
     let queue_namespace = format!("{}/{}", provider.as_str(), shared.token_hash);
     let tmux_name = tmux_session_name.as_deref();
-    let session_key_text = session_key.as_deref().unwrap_or("(none)");
+    let session_key_text = session_key.as_deref().unwrap_or("없음");
     let raw_provider_session_id =
         fetch_raw_provider_session_id(session_key.as_deref(), provider).await;
     let raw_provider_session_id_text = raw_provider_session_id.as_deref().unwrap_or("없음");
@@ -289,18 +198,75 @@ pub async fn build_status_report(
     let channel_state = channel_state(channel_recovering, active_request);
     let owner_text = active_owner
         .map(|id| format!("<@{}>", id.get()))
-        .unwrap_or_else(|| "(none)".to_string());
+        .unwrap_or_else(|| "없음".to_string());
+    let cwd = live_cwd.or(session_path).or(stored_cwd);
+    let folder = cwd
+        .as_deref()
+        .and_then(|s| s.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("없음");
+    let nodes = registry_nodes(shared.pg_pool.as_ref()).await;
+    let computer = computer_name(&node, nodes.as_deref().ok());
+    let (configured, effort) =
+        crate::services::discord::model_catalog::launch::channel_launch_settings(
+            shared, channel_id,
+        )
+        .await
+        .model_and_effort(provider)
+        .await;
+    let model = model.or(configured).unwrap_or_else(|| "기본 모델".into());
+    let label = crate::services::discord::model_catalog::known_models(provider)
+        .into_iter()
+        .find(|m| m.value.as_ref() == model.as_str())
+        .map(|m| m.label.into_owned());
+    let display = label.as_deref().unwrap_or(&model);
+    let display = display
+        .strip_prefix(provider.display_name())
+        .and_then(|s| s.strip_prefix(' '))
+        .unwrap_or(display);
+    let effort = effort.map_or_else(String::new, |v| format!(" · {v}"));
+    let state = match channel_state {
+        "working" => "작업 중",
+        "recovering" => "복구 중",
+        "idle" => "쉬는 중",
+        _ => "상태 확인 불가",
+    };
+    let elapsed = match (channel_snapshot.recovery_started_at, active_request) {
+        (Some(start), _) => Some(start.elapsed().as_secs()),
+        (_, Some(true)) => channel_snapshot
+            .turn_started_at
+            .map(|t| (chrono::Utc::now() - t).num_seconds().max(0) as u64),
+        _ => None,
+    };
+    let duration = match elapsed {
+        Some(t) if t >= 60 => format!(" · {}분 {}초", t / 60, t % 60),
+        Some(t) => format!(" · {t}초"),
+        None if active_request == Some(true) => " · 시간 확인 불가".into(),
+        None => String::new(),
+    };
+    let waiting = if queued_count == 0 {
+        "없음".into()
+    } else {
+        format!("{queued_count}개")
+    };
+    let front = format!(
+        "## 채널 상태\n**{state}{duration}**\n실행 컴퓨터 {}\nAI {} {}\n대기 중인 글 {waiting}\n작업 폴더 {}",
+        truncate_chars(&computer, 36),
+        provider.display_name(),
+        truncate_chars(&format!("{display}{effort}"), 50),
+        truncate_chars(folder, 36)
+    );
     let details = super::session_details::build_session_details(
         tmux_name,
-        live_cwd.or(session_path).or(stored_cwd).as_deref(),
+        cwd.as_deref(),
         session_id.as_deref(),
         raw_provider_session_id.as_deref(),
     )
     .await;
 
-    format!(
+    let full = format!(
         "\
-**Channel Status**
+**채널 상태 상세**\n- AI: {model}{effort}\n- 실행 컴퓨터: {computer}{duration}
 - provider: `{}`
 - 실행 노드: `{node}`
 - namespace: `{}`
@@ -317,179 +283,118 @@ pub async fn build_status_report(
         channel_state,
         details,
         raw_provider_session_id_text,
-        truncate_str(session_key_text, 96),
+        session_key_text,
         pane_line(provider, tmux_alive),
         owner_text,
         queued_count,
         pending_uploads,
         history_len,
         if cleared { "yes" } else { "no" }
-    )
-}
-
-pub fn build_queue_report_sync(
-    queues: &std::collections::HashMap<ChannelId, Vec<Intervention>>,
-    provider: &ProviderKind,
-    token_hash: &str,
-    current_channel: ChannelId,
-    show_all: bool,
-) -> String {
-    let now = Instant::now();
-    let mut lines = Vec::new();
-
-    let channels: Vec<(ChannelId, &Vec<Intervention>)> = if show_all {
-        queues
-            .iter()
-            .map(|(channel_id, queue)| (*channel_id, queue))
-            .collect()
-    } else {
-        queues
-            .get(&current_channel)
-            .map(|queue| vec![(current_channel, queue)])
-            .unwrap_or_default()
-    };
-
-    let total_in_memory: usize = channels.iter().map(|(_, queue)| queue.len()).sum();
-
-    lines.push(format!(
-        "**📋 Pending Queue{}**",
-        if show_all { " (all channels)" } else { "" }
-    ));
-
-    if channels.is_empty() || total_in_memory == 0 {
-        lines.push("  In-memory: (empty)".to_string());
-    } else {
-        lines.push(format!("  In-memory: {} item(s)", total_in_memory));
-        for (ch_id, queue) in &channels {
-            if queue.is_empty() {
-                continue;
-            }
-            lines.push(format!("  **#{}** — {} queued", ch_id, queue.len()));
-            for (i, item) in queue.iter().enumerate().take(5) {
-                let age = now.duration_since(item.created_at).as_secs();
-                let preview = truncate_str(&item.text, 60);
-                lines.push(format!(
-                    "    {}. message_id `{}` — `<@{}>` {}s ago: {}",
-                    i + 1,
-                    item.message_id,
-                    item.author_id,
-                    age,
-                    preview
-                ));
-            }
-            if queue.len() > 5 {
-                let hidden_ids = queue
-                    .iter()
-                    .skip(5)
-                    .map(|item| format!("`{}`", item.message_id))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                lines.push(format!(
-                    "    ... +{} more; message_ids: {}",
-                    queue.len() - 5,
-                    hidden_ids
-                ));
-            }
-        }
-    }
-
-    if let Some(root) = runtime_store::discord_pending_queue_root() {
-        let ns_dir = root.join(provider.as_str()).join(token_hash);
-        lines.push(format!(
-            "  Disk namespace: `{provider}/{token_hash}`",
-            provider = provider.as_str()
-        ));
-        if ns_dir.is_dir() {
-            let mut disk_count = 0usize;
-            let target_file = if show_all {
-                None
-            } else {
-                Some(ns_dir.join(format!("{}.json", current_channel)))
-            };
-            let paths: Vec<std::path::PathBuf> = if let Some(ref tf) = target_file {
-                if tf.is_file() {
-                    vec![tf.clone()]
-                } else {
-                    vec![]
-                }
-            } else if let Ok(entries) = std::fs::read_dir(&ns_dir) {
-                entries
-                    .flatten()
-                    .map(|e| e.path())
-                    .filter(|p| p.extension().map(|e| e == "json").unwrap_or(false))
-                    .collect()
-            } else {
-                vec![]
-            };
-            for path in &paths {
-                if let Ok(contents) = std::fs::read_to_string(path) {
-                    if let Ok(snapshot) = compat::inspect(&contents) {
-                        let items = snapshot.items;
-                        if !items.is_empty() {
-                            let ch_name = path
-                                .file_stem()
-                                .map(|s| s.to_string_lossy().to_string())
-                                .unwrap_or_default();
-                            let age_str = std::fs::metadata(path)
-                                .and_then(|m| m.modified())
-                                .ok()
-                                .and_then(|mt| std::time::SystemTime::now().duration_since(mt).ok())
-                                .map(|d| format!(" (saved ~{}s ago)", d.as_secs()))
-                                .unwrap_or_default();
-                            let has_routing = items.iter().any(|i| i.channel_id.is_some());
-                            let has_override =
-                                items.iter().any(|i| i.override_channel_id.is_some());
-                            let routing_tag = match (has_routing, has_override) {
-                                (true, true) => " [routing+override]",
-                                (true, false) => " [routing]",
-                                _ => " [no routing snapshot]",
-                            };
-                            lines.push(format!(
-                                "  **Disk** #{} — {} item(s){}{}",
-                                ch_name,
-                                items.len(),
-                                age_str,
-                                routing_tag
-                            ));
-                            for (i, item) in items.iter().enumerate().take(3) {
-                                let preview = truncate_str(&item.text, 60);
-                                lines.push(format!(
-                                    "    {}. `<@{}>`: {}",
-                                    i + 1,
-                                    item.author_id,
-                                    preview
-                                ));
-                            }
-                            disk_count += items.len();
-                        }
-                    }
-                }
-            }
-            if disk_count > 0 {
-                lines.push(format!("  Disk total: {} item(s)", disk_count));
-            } else {
-                lines.push("  Disk: (empty)".to_string());
-            }
-        } else {
-            lines.push("  Disk: (no directory)".to_string());
-        }
-    }
-
-    lines.join("\n")
+    );
+    (front, full)
 }
 
 pub async fn build_queue_report(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
-    current_channel: ChannelId,
+    current: ChannelId,
+    visible: Option<&std::collections::HashMap<String, poise::serenity_prelude::Permissions>>,
+    guild: &str,
+) -> (String, Option<String>) {
+    let mut queues = mailbox_queue_snapshots(shared).await;
+    let mut incomplete = false;
+    if let Some(channels) = visible {
+        for (id, snapshot) in read_catalog(provider, &shared.token_hash).snapshots {
+            queues
+                .entry(id)
+                .or_insert_with(|| restored(snapshot.into_items()));
+        }
+        queues.retain(|id, _| {
+            channels
+                .get(&id.to_string())
+                .is_some_and(|p| p.read_message_history())
+        });
+    } else {
+        queues.retain(|id, _| *id == current);
+        if queues.is_empty() {
+            match read_channel_queue(provider, &shared.token_hash, current) {
+                Ok(Some(snapshot)) => {
+                    queues.insert(current, restored(snapshot.into_items()));
+                }
+                Err(_) => incomplete = true,
+                _ => {}
+            }
+        }
+    }
+    queue_report(&queues, visible.is_some(), guild, incomplete)
+}
+
+pub(super) fn queue_report(
+    queues: &std::collections::HashMap<ChannelId, Vec<Intervention>>,
     show_all: bool,
-) -> String {
-    let queues = mailbox_queue_snapshots(shared).await;
-    build_queue_report_sync(
-        &queues,
-        provider,
-        &shared.token_hash,
-        current_channel,
-        show_all,
-    )
+    guild: &str,
+    incomplete: bool,
+) -> (String, Option<String>) {
+    let mut items: Vec<_> = queues
+        .iter()
+        .flat_map(|(id, q)| q.iter().map(move |item| (*id, item)))
+        .collect();
+    items.sort_by_key(|(_, item)| item.created_at);
+    let title = if show_all {
+        "모든 채널의 대기열"
+    } else {
+        "대기열"
+    };
+    if items.is_empty() {
+        let note = if incomplete {
+            "대기열을 읽지 못했어요."
+        } else {
+            "대기 중인 글 없음"
+        };
+        return (format!("## {title}\n{note}"), None);
+    }
+    let mut front = format!("## {title} · {}개", items.len());
+    let mut full = front.clone();
+    let mut more = false;
+    for (i, (id, item)) in items.iter().enumerate() {
+        let author = if item.author_id.get() <= 1 {
+            "자동 요청".into()
+        } else {
+            format!("<@{}>", item.author_id)
+        };
+        let message = item.message_id;
+        let link = if super::super::super::is_synthetic_headless_message_id_raw(message.get()) {
+            format!(
+                "\n{author} · {}분 전\n",
+                item.created_at.elapsed().as_secs() / 60
+            )
+        } else {
+            let time = message.created_at().timestamp();
+            format!(
+                "\n{author} · <t:{time}:R> · [원문](https://discord.com/channels/{guild}/{id}/{message})\n"
+            )
+        };
+        let text = crate::services::discord::session_notice::public_input(&item.text);
+        let preview = truncate_chars(&text.replace(['\n', '\r'], " "), 80);
+        full.push_str(&link);
+        full.push_str(text);
+        more |= preview != text;
+        if i < 5 {
+            front.push_str(&link);
+            front.push_str(&preview);
+        }
+    }
+    if items.len() > 5 {
+        front.push_str(&format!("\n외 {}개", items.len() - 5));
+        more = true;
+    }
+    (front, more.then_some(full))
+}
+
+fn restored(items: Vec<crate::services::turn_orchestrator::PendingQueueItem>) -> Vec<Intervention> {
+    let (wall, now) = (SystemTime::now(), Instant::now());
+    items
+        .into_iter()
+        .map(|item| pending_queue_item_to_intervention(item, wall, now))
+        .collect()
 }

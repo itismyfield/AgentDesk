@@ -272,7 +272,7 @@ it.each([
   { press: "이대로 결정", picks: [1, 0], ordinals: [2, 1] },
   { press: "이대로 결정", picks: [0, 1, 0], ordinals: [2] },
   { press: "추천대로", picks: [], ordinals: [2] },
-  { press: "모두 제외", picks: [], ordinals: [] },
+  { press: "하나도 고르지 않기", picks: [], ordinals: [] },
 ])("records several options at once: $press $picks", async ({ press, picks, ordinals }) => {
   const [first, second] = server.decision.options;
   server.decision = decisionFixture({ multiple: true, options: [first, { ...second, recommended: true }] });
@@ -285,12 +285,12 @@ it.each([
   await until(() => expect(boxes()).toHaveLength(0));
   expect(writes().map((call) => call.body)).toEqual([{ option_ordinals: ordinals }]);
   expect(document.querySelectorAll('[aria-label="고른 답"]')).toHaveLength(ordinals.length);
-  expect(text().includes("모두 제외했어요")).toBe(ordinals.length === 0);
+  expect(text().includes("하나도 고르지 않았어요")).toBe(ordinals.length === 0);
 });
 
 it.each([
   { ordinals: [1], shown: "전부 끄기 · ada" },
-  { ordinals: [], shown: "모두 제외 · ada" },
+  { ordinals: [], shown: "하나도 고르지 않음 · ada" },
 ])("lists settled decisions with what was chosen: $shown", async ({ ordinals, shown }) => {
   choose(ordinals, "discord");
   await open("/decisions?view=past");

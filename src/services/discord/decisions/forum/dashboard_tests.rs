@@ -565,7 +565,13 @@ async fn dashboard_records_several_or_no_options_of_a_multi_pick_pg() {
             "1. 가, 3. 다",
             json!([1]),
         ),
-        (json!([]), json!([]), Value::Null, "모두 제외", json!([2])),
+        (
+            json!([]),
+            json!([]),
+            Value::Null,
+            "하나도 고르지 않음",
+            json!([2]),
+        ),
     ] {
         let first = choose(json!({"option_ordinals": picks})).await;
         assert_eq!(first.status, 201, "{}", first.body);

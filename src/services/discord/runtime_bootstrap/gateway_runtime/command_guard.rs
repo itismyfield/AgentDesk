@@ -356,42 +356,53 @@ pub(super) async fn on_error(error: poise::FrameworkError<'_, Data, Error>) {
             {
                 return;
             }
-            (ctx, content)
+            (
+                ctx,
+                format!(
+                    "명령을 실행하지 못했어요. 아래 원인을 확인한 뒤 다시 실행해 주세요.\n{content}"
+                ),
+            )
         }
         poise::FrameworkError::ArgumentParse {
             ctx, input, error, ..
         } => {
-            let usage = ctx
-                .command()
-                .help_text
-                .as_deref()
-                .unwrap_or("Please check the help menu for usage information");
-            let message = match input {
-                Some(input) => format!("**Cannot parse `{input}` as argument: {error}**\n{usage}"),
-                None => format!("**{error}**\n{usage}"),
-            };
-            (ctx, message)
+            tracing::warn!(%error,"Discord command argument rejected");
+            let arg = input.map_or_else(String::new, |value| format!(" `{value}`"));
+            (
+                ctx,
+                format!("입력값{arg}을 읽지 못했어요. `/help`에서 명령을 확인해 주세요."),
+            )
         }
+        poise::FrameworkError::CommandPanic { ctx, .. } => (
+            ctx,
+            "내부 오류로 명령이 중단됐어요. 잠시 뒤 다시 실행해 주세요.".to_owned(),
+        ),
         other => {
-            if let Err(error) = poise::builtins::on_error(other).await {
-                tracing::error!(%error, "Discord framework error response failed");
-            }
-            return;
+            let Some(ctx) = other.ctx() else {
+                tracing::error!(%other,"Discord framework error");
+                return;
+            };
+            tracing::error!(%other,"Discord command rejected");
+            (
+                ctx,
+                "이 명령을 처리할 수 없어요. 권한과 입력값을 확인해 주세요.".to_owned(),
+            )
         }
     };
-    let mentions = serenity::CreateAllowedMentions::new()
-        .everyone(false)
-        .all_roles(false)
-        .all_users(false);
-    if let Err(error) = text_reply::send(
-        ctx,
-        poise::CreateReply::default()
-            .content(content)
-            .allowed_mentions(mentions)
-            .ephemeral(true),
-    )
-    .await
-    {
+    let reply = poise::CreateReply::default()
+        .allowed_mentions(serenity::CreateAllowedMentions::new())
+        .ephemeral(true);
+    let reply = if content.encode_utf16().count() > 2000 {
+        reply
+            .content("명령을 실행하지 못했어요. 첨부한 오류 내용을 확인해 주세요.")
+            .attachment(serenity::CreateAttachment::bytes(
+                content.into_bytes(),
+                "오류.txt",
+            ))
+    } else {
+        reply.content(content)
+    };
+    if let Err(error) = text_reply::send(ctx, reply).await {
         tracing::error!(%error, "Discord command error response failed");
     }
 }

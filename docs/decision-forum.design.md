@@ -38,9 +38,9 @@
 ## 여러 개 고르기 (#8211)
 
 - 요청의 `multiple: true`가 여는 방식이다. 항목은 1~25개이고 `campaign_wait`와 함께 쓰면 `campaign_wait_invalid`다. 하나만 고르는 글의 2~5개 제한, 글 모양, 전달 문장은 그대로다.
-- 선택은 두 방식 모두 `decision_input_events.option_ordinals` 배열 한 칸에 저장한다. 하나 고르기는 원소가 하나인 배열이고, 모두 제외는 빈 배열이다. 행이 없으면 아직 고르지 않은 것이다. 세션 문장, 글 상태 줄, `GET /api/decisions/{id}`의 `selected_options`, 대시보드의 `selection.ordinals`가 이 값을 읽는다.
+- 선택은 두 방식 모두 `decision_input_events.option_ordinals` 배열 한 칸에 저장한다. 하나 고르기는 원소가 하나인 배열이고, 하나도 고르지 않으면 빈 배열이다. 행이 없으면 아직 고르지 않은 것이다. 세션 문장, 글 상태 줄, `GET /api/decisions/{id}`의 `selected_options`, 대시보드의 `selection.ordinals`가 이 값을 읽는다.
 - 추천은 요청자가 항목에 붙인 `recommended`다. `decision_gate`를 부르지 않고 `recommendation_percent`를 받지 않는다.
-- 글은 항목을 섹션 버튼 없이 글로 늘어놓고, 열려 있는 동안만 맨 아래에 A2UI `ChoicePicker` 목록과 `이대로 결정`, `추천대로`, `모두 제외` 버튼을 둔다. 항목 25개와 그림 4장이 Components V2 한도인 40개를 채운다.
+- 글은 항목을 섹션 버튼 없이 글로 늘어놓고, 열려 있는 동안만 맨 아래에 A2UI `ChoicePicker` 목록과 `이대로 결정`, `추천대로`, `하나도 고르지 않기` 버튼을 둔다. 항목 25개와 그림 4장이 Components V2 한도인 40개를 채운다.
 - 목록에서 고른 값은 `decision_publications.draft`에 저장하고 상태 줄에 `확정 전 선택`으로 보인다. 확정이 아니므로 세션에 보내지 않는다. `이대로 결정`은 저장된 값을 확정하고, 저장된 값이 없으면 아무것도 확정하지 않는다.
 - `1,3,5`처럼 쉼표로 이은 답글은 조각이 모두 번호나 이름일 때만 선택이고, 하나라도 아니면 의견이다. 하나만 고르는 글에서는 지금처럼 의견이다.
 - 마이그레이션이 `option_ordinal` 열을 `option_ordinals`로 바꾸므로, 아직 올리지 않은 노드는 올릴 때까지 결정을 읽지 못한다. 그 사이 누른 버튼은 다시 누르라는 안내를 받고, 답글은 올린 뒤 스캔이 읽는다.
@@ -100,7 +100,7 @@
 - `POST /api/decisions`, `GET /api/decisions/{id}`는 기존 HumanInputCaller 인증을 쓴다. GET은 그 요청을 물은 cap도 요구한다: cap이 없거나 다른 requester의 것이면 403이고 요청 본문을 돌려주지 않는다(없는 id도 같은 403). CLI `get`은 사설 cache에서 그 요청의 cap을 찾아 자동으로 붙인다. body는 agent_id, target.channel_id, provider_hint, ref/idempotency_key, title/context, options 2~5개(`multiple`이면 1~25개), recommendation이다. category·forum·operator·선택 결과는 body가 정하지 못한다.
 - ask CLI는 요청 전에 256-bit requester capability를 만들어 현재 agent/logical channel 사설 cache(디렉터리 0700, 파일 0600)에 저장하고 `X-AgentDesk-Decision-Owner` 헤더로 보낸다. 서버는 hash와 scope만 저장한다. 같은 idempotency key는 같은 cap hash를 요구한다. GET·표시·오류·기본 출력·로그에는 cap을 내보내지 않는다.
 - `POST /api/decisions/{id}/reply`({text, idempotency_key}), `POST /api/decisions/{id}/close`({conclusion, idempotency_key})는 HumanInputCaller와 그 요청의 cap이 모두 필요하다. 다른 agent·다른 요청의 cap이나 cap 없음은 403이고 게시·수명 변경은 0이다.
-- `POST /api/decisions/{id}/result`({body})는 원래 요청의 cap과 기존 HumanInputCaller로 선택한 요청의 결과를 한 줄 기록한다. 선택 전이거나 입력이 정산 중이면 거절한다. 전달이 실패나 불명으로 끝났거나 모두 제외를 확정해도 결과를 적을 수 있다. 선택 기록은 그대로 유지한다. 같은 결과는 재게시하지 않는다. 선택 후 24시간 동안 결과가 없으면 기록 전용을 포함해 기존 발송 장부로 요청 세션에 한 번 알린다. 처음 점검할 때 이미 24시간이 지난 선택은 자동 안내에서 제외한다. 전역 정지 중에는 새 안내를 대기열에 넣지 않는다. 프로젝트 물음은 담당 검토 실행의 스레드를 찾는다. 자동 보관된 공개 스레드는 다시 연다. 세션이 끝났거나 스레드가 잠겼거나 부모가 스레드 상속을 껐으면 원래 부모 채널에, 요청자 연결이 사라졌으면 확인 가능한 결정 담당 채널에 멘션 없이 알린다. 기록 전용의 선택과 의견 자체는 세션에 보내지 않는다.
+- `POST /api/decisions/{id}/result`({body})는 원래 요청의 cap과 기존 HumanInputCaller로 선택한 요청의 결과를 한 줄 기록한다. 선택 전이거나 입력이 정산 중이면 거절한다. 전달이 실패나 불명으로 끝났거나 아무것도 고르지 않기로 확정해도 결과를 적을 수 있다. 선택 기록은 그대로 유지한다. 같은 결과는 재게시하지 않는다. 선택 후 24시간 동안 결과가 없으면 기록 전용을 포함해 기존 발송 장부로 요청 세션에 한 번 알린다. 처음 점검할 때 이미 24시간이 지난 선택은 자동 안내에서 제외한다. 전역 정지 중에는 새 안내를 대기열에 넣지 않는다. 프로젝트 물음은 담당 검토 실행의 스레드를 찾는다. 자동 보관된 공개 스레드는 다시 연다. 세션이 끝났거나 스레드가 잠겼거나 부모가 스레드 상속을 껐으면 원래 부모 채널에, 요청자 연결이 사라졌으면 확인 가능한 결정 담당 채널에 멘션 없이 알린다. 기록 전용의 선택과 의견 자체는 세션에 보내지 않는다.
 - CLI: `agentdesk decision ask --json-file <path|->`, `get <id>`, `reply <ref> "<답>" [--request-id]`, `close <ref> "<결론>" [--request-id]`, `result <ref|id> "<결과>" [<ref|id> "<결과>" ...]`. 여러 결과는 각각의 cap으로 차례로 보내며 첫 실패에서 멈춘다. ref는 현재 requester scope에서만 해석하고 모호하면 `ambiguous_ref`다.
 - ask 응답: 201=해당 interface 활성까지 확인, 202=저장·게시·비활성 준비 중, 4xx=검증·권한, 502/503=확정 외부 실패·미준비. 같은 key/hash/cap은 같은 request, 다른 payload/cap은 409다. 초기 게시 확정 실패는 자동 재POST하지 않는다.
 - reply는 Open/Selecting/Closed 모두 허용하고 논리 상태를 바꾸지 않는다. close는 Open/Selecting을 Closed로 만든다. 같은 close key/body는 같은 결과, 다른 결론의 같은 key는 409, 이미 결론이 있으면 `already_concluded`다. 공개 choose/retry/force/reopen API는 없다.
