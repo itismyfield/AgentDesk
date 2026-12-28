@@ -1105,9 +1105,11 @@ impl ScreenHost for Hosted {
     }
 
     fn start(&self, text: &str, epoch: u64) -> bool {
-        self.1
-            .admit(|now| now == epoch && !matches!(self.submit(text), HostMutation::Refused(_)))
-            == Some(true)
+        self.1.admit(|now| {
+            now == epoch
+                && matches!(self.status(), HostStatusObservation::Reported(now) if now.rests())
+                && !matches!(self.submit(text), HostMutation::Refused(_))
+        }) == Some(true)
     }
 
     fn submit(&self, text: &str) -> HostMutation {
@@ -1347,6 +1349,13 @@ impl<P: LiveTransport, L: DeliveryLease, J: Projection + Sync> RecordedObserver
 {
     fn may_recover(&self) -> bool {
         self.plan.is_none() && self.live.may_recover()
+    }
+
+    #[cfg(unix)]
+    fn screen_permission(&self) -> Option<String> {
+        use crate::services::discord::turn_presence::activity::choice_window::trust_window_text;
+        let record = &self.selected.record;
+        Some(trust_window_text(&record.owner, record.location.as_ref()))
     }
 
     fn on_handed_off(&mut self) {

@@ -33,7 +33,9 @@ use crate::services::agy_acp::{
     wire,
 };
 use crate::services::provider::{CancelSource, CancelToken, cancel_requested};
-use crate::services::session_host::model::{HostStatusObservation, Osc7501State, agy_question};
+use crate::services::session_host::model::{
+    BlockedKind, HostStatusObservation, Osc7501State, agy_question,
+};
 use crate::services::tui_o::ownership::{GatewayObservation, OwnershipGate};
 use crate::services::tui_o::store::agy_delivery::TurnKey;
 
@@ -51,6 +53,10 @@ pub struct RecordedRequest<'a> {
 
 pub trait RecordedObserver: Send {
     fn on_handed_off(&mut self) {}
+
+    fn screen_permission(&self) -> Option<String> {
+        None
+    }
 
     fn heartbeat_interval(&self) -> Duration {
         Duration::from_secs(30)
@@ -301,12 +307,27 @@ const START_WAIT: Duration = Duration::from_secs(15);
 const REST_WAIT: Duration = Duration::from_secs(30);
 const UNSURE_POLLS: u32 = 6;
 
-async fn screen_ready(screen: &Screen) -> Result<(), PromptFailure> {
+fn screen_question(observer: &impl RecordedObserver, kind: Option<BlockedKind>) -> String {
+    if kind == Some(BlockedKind::Permission)
+        && let Some(notice) = observer.screen_permission()
+    {
+        return notice;
+    }
+    agy_question(kind)
+}
+
+async fn screen_awaits_permission(screen: &Screen) -> Result<bool, PromptFailure> {
     use HostStatusObservation::{Exited, Reported};
     let until = Instant::now() + START_WAIT;
     loop {
         let refused = match screen.status().await? {
-            Reported(now) if now.rests() => return Ok(()),
+            Reported(now) if now.rests() => return Ok(false),
+            Reported(now)
+                if now.state == Osc7501State::Blocked
+                    && now.kind == Some(BlockedKind::Permission) =>
+            {
+                return Ok(true);
+            }
             Exited => return Err(PromptFailure::Refused(ENDED.into())),
             _ if Instant::now() < until => {
                 tokio::time::sleep(POLL).await;
@@ -318,6 +339,38 @@ async fn screen_ready(screen: &Screen) -> Result<(), PromptFailure> {
         };
         return Err(PromptFailure::Refused(refused));
     }
+}
+
+async fn wait_for_permission(
+    screen: &Screen,
+    cancel: Option<&CancelToken>,
+    observer: &mut impl RecordedObserver,
+    prompt: &mut output::RecordedPrompt,
+    epoch: u64,
+) -> Result<bool, String> {
+    let _pending = PermissionWait(prompt.ownership(), epoch);
+    update_display(prompt.ownership(), epoch, |turn| {
+        turn.permission_pending = true
+    });
+    prompt.display(epoch);
+    let notice = screen_question(observer, Some(BlockedKind::Permission));
+    say(&mut prompt.output, &notice, true);
+    observer.observed(prompt).await?;
+    observer.on_handed_off();
+    let mut beat = Instant::now() + observer.heartbeat_interval();
+    while cancel.and_then(cancel_kind).is_none() {
+        tokio::time::sleep(POLL).await;
+        match screen.status().await? {
+            HostStatusObservation::Reported(now) if now.rests() => return Ok(true),
+            HostStatusObservation::Exited => break,
+            _ => {}
+        }
+        if Instant::now() >= beat {
+            observer.heartbeat().await?;
+            beat = Instant::now() + observer.heartbeat_interval();
+        }
+    }
+    Ok(false)
 }
 
 #[derive(Default)]
@@ -482,7 +535,7 @@ async fn drive_screen(
     let log = log.ok_or_else(|| {
         PromptFailure::Refused("따로 정한 Gemini 폴더에서는 화면 모드를 쓸 수 없어요.".into())
     })?;
-    screen_ready(screen).await?;
+    let waiting = screen_awaits_permission(screen).await?;
     observer.bind(id).await?;
     observer.ready().await?;
     if opening {
@@ -492,6 +545,18 @@ async fn drive_screen(
         let why = "화면 모드에서는 아직 `/`나 `!`로 시작하는 명령을 보낼 수 없어요.";
         return Err(PromptFailure::Refused(why.into()));
     }
+    let owner = (request.key, launch.header().execution_nonce);
+    let mut prompt = output::RecordedPrompt::begun(owner, (conversation, id.to_owned()), (1, 0));
+    let epoch = authority.1;
+    let (ready, setup_done) = if waiting {
+        *handed_off = true;
+        let _ = setup_done.send(());
+        let ready =
+            wait_for_permission(screen, request.cancel, observer, &mut prompt, epoch).await?;
+        (ready, None)
+    } else {
+        (true, Some(setup_done))
+    };
     let (log, known) = screen::read(log).await?;
     let told = known
         .iter()
@@ -511,15 +576,26 @@ async fn drive_screen(
         wanted: squash(&text),
         ..ScreenTurn::default()
     };
-    if request.cancel.and_then(cancel_kind).is_some() {
+    let cancelled = request.cancel.and_then(cancel_kind).is_some();
+    if cancelled && !waiting {
         return Err("agy recorded turn cancelled before its prompt".into());
     }
-    let owner = (request.key, launch.header().execution_nonce);
-    let prompt = output::RecordedPrompt::begun(owner, (conversation, id.to_owned()), (1, 0));
     *handed_off = true;
-    let epoch = authority.1;
-    if !screen.run(move |host| host.start(&text, epoch)).await? {
-        return Err(output::UNSENT.into());
+    if !ready || cancelled || !screen.run(move |host| host.start(&text, epoch)).await? {
+        if !waiting {
+            return Err(output::UNSENT.into());
+        }
+        say(
+            &mut prompt.output,
+            "기다리던 글은 화면 agy에 전달하지 못했어요.",
+            false,
+        );
+        prompt.screen_pending = Some(Vec::new());
+        prompt.terminal = Some((1, output::RecordedTerminal::Refused));
+        prompt.terminal_at = Some(chrono::Utc::now());
+        prompt.display(epoch);
+        observer.observed(&prompt).await?;
+        return Ok(());
     }
     let mut header = launch.header().clone();
     header.owner_node = Some(launch.plan().owner.owner_node.clone());
@@ -531,11 +607,13 @@ async fn drive_screen(
         observer.steering_cancel(),
     );
     seat.screen_inputs().ready = true;
-    observer.on_handed_off();
+    if let Some(done) = setup_done {
+        observer.on_handed_off();
+        let _ = done.send(());
+    }
     if let Some(token) = request.cancel {
         token.record_admitted_prompt(id, request.system, known.is_empty(), None);
     }
-    let _ = setup_done.send(());
     screen
         .follow((turn, log, prompt), &seat, request.cancel, epoch, observer)
         .await?;
@@ -629,7 +707,7 @@ impl Screen {
                 _ if !readable => (false, Some(UNREAD.to_owned())),
                 HostStatusObservation::Reported(now) => match now.state {
                     Osc7501State::Working => (false, None),
-                    Osc7501State::Blocked => (false, Some(agy_question(now.kind))),
+                    Osc7501State::Blocked => (false, Some(screen_question(observer, now.kind))),
                     _ => (true, None),
                 },
                 _ => (gone, (!gone).then(|| UNREAD.to_owned())),

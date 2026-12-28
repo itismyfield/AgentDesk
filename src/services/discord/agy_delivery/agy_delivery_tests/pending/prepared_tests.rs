@@ -294,6 +294,17 @@ impl Rig {
         placement: Placement,
         message: u64,
     ) -> Result<Plan, ProduceFailure> {
+        self.produce_with(request, placement, message, &Settled)
+            .await
+    }
+
+    async fn produce_with(
+        &self,
+        request: &ProviderTurnRequest,
+        placement: Placement,
+        message: u64,
+        projection: &(impl Projection + Sync),
+    ) -> Result<Plan, ProduceFailure> {
         let lease = turn_lease(self.channel, message);
         let execution = placement.nonce();
         let transcript = TranscriptSource {
@@ -322,7 +333,7 @@ impl Rig {
             inputs: &[],
             transcript: &transcript,
         };
-        let produced = Box::pin(produce_recorded(turn, &self.wire, &Delivery, &Settled))
+        let produced = Box::pin(produce_recorded(turn, &self.wire, &Delivery, projection))
             .await
             .map(|(plan, _)| plan);
         lease
@@ -1268,6 +1279,94 @@ fn a_restarted_screen_keeps_published_cards_and_finishes_once_pg() {
         assert_eq!(
             (typed, counts, unfinished(&rig.root, CHANNEL).unwrap().len()),
             (vec!["repeat".to_owned()], [1, 1, 0, 0], 0)
+        );
+    });
+}
+
+#[test]
+fn a_screen_waiting_for_trust_delivers_its_first_input_once_pg() {
+    use crate::services::discord::{
+        make_shared_data_for_tests_with_storage, outbound::o_writer_io::agy::AgyProjection,
+    };
+    use crate::services::session_host::{terminal_switch::Switch, thread_host::reattach_route};
+    let parent = CHANNEL - 1;
+    let _thread = force_relation_for_test(CHANNEL, Relation::Child { parent });
+    begin_move(parent, HostKind::HerdrCore, None, Some(Mode::Tui));
+    end_switch(parent, true);
+    settled_turn(Dialect::Agy, "one", async |rig: &mut Rig, log: Log| {
+        let _home =
+            crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &rig.root);
+        let route = reattach_route(CHANNEL).unwrap();
+        let _socket = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "HC_SOCKET",
+            &route.endpoint.socket_path,
+        );
+        let request = rig.request("waiting");
+        let screen = prepared_screen(rig, &log, &request).await;
+        let logs = rig
+            .root
+            .join(".gemini/antigravity-cli/brain")
+            .join(screen.selector.as_ref().unwrap())
+            .join(".system_generated/logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        rig.world.lock().unwrap().program(
+            |screen| screen.ask("permission", "trust this folder"),
+            move |screen| {
+                std::fs::write(logs.join("transcript_full.jsonl"), concat!(
+                    "{\"step_index\":0,\"type\":\"USER_INPUT\",\"content\":\"waiting\",\"status\":\"DONE\"}\n",
+                    "{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"content\":\"trust reply\",\"status\":\"DONE\"}\n"
+                )).unwrap();
+                screen.report("done");
+            },
+        );
+        let provider = rig.dialect.provider();
+        let mut shared = make_shared_data_for_tests_with_storage(Some(rig.pool.clone()));
+        Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
+        let projection = AgyProjection(shared);
+        begin_move(CHANNEL, HostKind::HerdrCore, None, Some(Mode::Tui));
+        let run = rig.produce_with(&request, screen, CHANNEL + 11, &projection);
+        tokio::pin!(run);
+        let (can_turn_off, plan) = tokio::select! {
+            result = &mut run => (false, result),
+            () = rig.posted("hc attach ") => {
+                let off = Switch::admit_mode((Some(&rig.pool), &provider, CHANNEL),
+                    (Mode::Stream, false), None, Box::new(|| Box::pin(async { Ok(false) }))).await;
+                let allowed = off.is_ok();
+                drop(off);
+                {
+                    let mut world = rig.world.lock().unwrap();
+                    let screen = world.sessions.last_mut().unwrap();
+                    assert!(screen.keys.is_empty() && screen.typed.is_empty());
+                    screen.report("idle");
+                }
+                (allowed, run.await)
+            }
+        };
+        end_switch(CHANNEL, false);
+        note_live(CHANNEL, None);
+        change_surface(&rig.pool, CHANNEL, |saved| saved.mode = None)
+            .await
+            .unwrap();
+        restore_direct_mode(&rig.pool, CHANNEL).await.unwrap();
+        assert!(rig.finish(&plan.unwrap()).await);
+        let posted = contents(&rig.wire);
+        let notices = posted
+            .iter()
+            .filter(|post| post.contains("test-node") && post.contains("hc attach t"))
+            .count();
+        let typed = rig
+            .world
+            .lock()
+            .unwrap()
+            .sessions
+            .last()
+            .unwrap()
+            .typed
+            .clone();
+        assert_eq!(
+            (can_turn_off, notices, typed, posts_of(rig, "trust reply")),
+            (true, 1, vec!["waiting".to_owned()], 1),
+            "{posted:?}"
         );
     });
 }

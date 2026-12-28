@@ -400,7 +400,10 @@ impl<'a> LiveReplay<'a> {
                     .as_ref()
                     .map_or(card.payload.as_str(), |write| &write.payload)
                     .trim();
-                Screen::is_notice(text).then(|| (card.ordinal, card.body_offset, text.to_owned()))
+                let notice = Screen::is_notice(text);
+                #[cfg(unix)]
+                let notice = notice || crate::services::discord::turn_presence::activity::choice_window::is_trust_window_text(text);
+                notice.then(|| (card.ordinal, card.body_offset, text.to_owned()))
             })
             .collect()
     }

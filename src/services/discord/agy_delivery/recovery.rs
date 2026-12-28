@@ -533,6 +533,13 @@ impl ResumedTurn<'_> {
 }
 
 impl RecordedObserver for ResumedTurn<'_> {
+    #[cfg(unix)]
+    fn screen_permission(&self) -> Option<String> {
+        use crate::services::discord::turn_presence::activity::choice_window::trust_window_text;
+        let record = &self.screen.as_ref()?.screen.record;
+        Some(trust_window_text(&record.owner, record.location.as_ref()))
+    }
+
     async fn heartbeat(&mut self) -> Result<(), String> {
         if let Some(resumed) = &self.screen {
             let screen = resumed.screen;
