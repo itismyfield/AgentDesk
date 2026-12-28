@@ -1,4 +1,3 @@
-use super::super::control::{self, IdleFailure, IdleResult};
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::http_force::detach_retired;
 use crate::services::cluster::intake_router_hook::owner_record::*;
@@ -6,7 +5,8 @@ use crate::services::session_forwarding::{
     self as forward, ForwardCallerContext, ForwardResolution,
 };
 use crate::services::tui_o::cutover;
-use adk_discord::services::discord::outbound::ports::IdleClear;
+use crate::services::turn_orchestrator::native_settlement::{IdleFailure, IdleResult};
+use adk_discord::services::discord::outbound::ports::{IdleClear, check_idle as mailbox_idle};
 use anyhow::{Context as _, Result, ensure};
 
 pub(crate) fn blocked_channel(error: &anyhow::Error) -> Option<u64> {
@@ -97,11 +97,7 @@ pub(crate) struct IdleTargets {
 
 impl IdleTargets {
     pub(crate) async fn run(&self, runtime: IdleClear<'_>, actor: &str) -> IdleResult {
-        #[cfg(windows)]
-        adk_discord::services::discord::outbound::ports::WINDOWS_RELAY
-            .get()
-            .ok_or(false)?;
-        let ended = Box::pin(control::clear_idle(runtime, &self.clear, actor)).await?;
+        let ended = runtime.run(&self.clear, actor).await?;
         if ended.len() != self.clear.len() {
             return Err(true.into());
         }
@@ -142,33 +138,31 @@ async fn check_idle(
         .bind(moving)
         .fetch_one(db)
         .await?;
-    let blocked = |item: &str, reason| {
+    let blocked = |item: &str| {
         tracing::warn!(channel_id = channel, reason = item, "node move blocked");
+        let reason = match item {
+            "answering" | "cancel_token" => ANSWERING,
+            "queued" | "v2_queue" => QUEUED,
+            "external" => ATTACHED_SESSION,
+            "transition" => SWITCHING,
+            _ => UNCLEAR,
+        };
         Blocked { channel, reason }
     };
-    ensure!(!answering, blocked("answering", ANSWERING));
-    ensure!(!external, blocked("external", ATTACHED_SESSION));
-    ensure!(!queued, blocked("queued", QUEUED));
-    ensure!(!busy, blocked("busy", UNCLEAR));
+    ensure!(!answering, blocked("answering"));
+    ensure!(!external, blocked("external"));
+    ensure!(!queued, blocked("queued"));
+    ensure!(!busy, blocked("busy"));
     let channel = crate::domain::ids::ChannelId::new(channel);
     let mailbox = shared.mailbox(channel);
     mailbox
         .v2_ensure_channel(&persistence, channel)
         .await
-        .map_err(|_| blocked("v2_queue", UNCLEAR))?;
-    control::check_idle(&mailbox, None).await.map_err(|item| {
-        let reason = match item {
-            "cancel_token" => ANSWERING,
-            "v2_queue" => QUEUED,
-            _ => UNCLEAR,
-        };
-        blocked(item, reason)
-    })?;
+        .map_err(|_| blocked("queue_load"))?;
+    mailbox_idle(&mailbox, None).await.map_err(blocked)?;
     let transition = shared.session_transition_locks.lock(channel);
-    ensure!(
-        old.is_none() || transition.try_lock().is_ok(),
-        blocked("transition", SWITCHING)
-    );
+    let switching = old.is_some() && transition.try_lock().is_err();
+    ensure!(!switching, blocked("transition"));
     Ok(attached)
 }
 

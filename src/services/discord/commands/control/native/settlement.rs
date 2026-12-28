@@ -1,4 +1,3 @@
-use crate::services::discord::catch_up::scan_progress::discard_cleared_backlog;
 use crate::services::discord::commands::control::clear_teardown::record_hosted_clear;
 use crate::services::discord::host_defer_gate::host_decision_of;
 use std::sync::Arc;
@@ -7,7 +6,7 @@ use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecor
 use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
 use crate::services::codex_tui::execution_end::hosted as codex_end;
-use crate::services::session_host::surface_policy::uses_relay;
+use crate::services::session_host::{hosted_run, surface_policy::uses_relay};
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptPhase, Attribution, ChannelStore, ClearAck, ClearEpisode, ClearEvent, ClearFence,
     ClearHostResult, ClearHostTarget, ClearProgress, ClearTargets, Control, SelectorExpectation,
@@ -17,6 +16,7 @@ use adk_discord::services::discord::{
     native_owners::ChannelOwner,
     previous_provider_session::for_hosted_execution,
     shared_data::SharedData,
+    shared_state::PortFuture,
     turn_finalizer::{
         TurnKey,
         active_supply::{cancel_captured, canonical_host, recover_ended, settle_ended},
@@ -26,21 +26,24 @@ use adk_discord::services::discord::{
 };
 use tracing::warn;
 
-use super::super::clear_audit::ClearAudit;
-
-async fn checkpoint(audit: &mut ClearAudit<'_>, target: Option<(i64, Option<&str>)>) {
-    match target {
-        Some((row, locator)) => audit.checkpoint_hosted(row, locator).await,
-        None => audit.checkpoint(None).await,
-    }
+pub(in super::super) trait Checkpoint: Send {
+    fn checkpoint<'a>(&'a mut self, target: Option<(i64, Option<&'a str>)>) -> PortFuture<'a, ()>;
 }
+
+pub(in super::super) type ApplyMemory = for<'a> fn(
+    &'a Arc<SharedData>,
+    ChannelId,
+    std::collections::BTreeSet<u64>,
+    bool,
+) -> PortFuture<'a, Result<(), String>>;
 
 pub(in super::super) async fn route_clear(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
     existing_only: bool,
-    audit: Option<&mut ClearAudit<'_>>,
+    audit: Option<&mut dyn Checkpoint>,
+    apply_memory: ApplyMemory,
 ) -> Option<Result<ClearProgress, String>> {
     crate::services::agy_acp::dialect::Dialect::named(provider.as_str())?;
     let relayed = uses_relay(provider, channel.get());
@@ -106,7 +109,8 @@ pub(in super::super) async fn route_clear(
         Ok(ready) => ready,
         Err(error) => return Some(Err(error.into_owned())),
     };
-    Some(Box::pin(settle(shared, channel, &owner, existing_only, audit, ready)).await)
+    let pending = settle(shared, channel, ready, audit, apply_memory);
+    Some(Box::pin(pending).await)
 }
 
 fn progress(store: &ChannelStore, request: uuid::Uuid) -> Result<&ClearProgress, String> {
@@ -178,6 +182,7 @@ pub(super) async fn commit_verified_clear_host(
     owner: &ChannelOwner,
     request: uuid::Uuid,
     result: ClearHostResult,
+    apply_memory: ApplyMemory,
 ) -> Result<(), String> {
     let (discarded, superseded, deferred, ended) = {
         let mut state = owner.lock().await;
@@ -258,15 +263,7 @@ pub(super) async fn commit_verified_clear_host(
             return Err("native clear follower settlement pending".into());
         }
     }
-    if !superseded {
-        super::clear_session_memory(shared, channel).await?;
-    }
-    discard_cleared_backlog(
-        shared,
-        &ProviderKind::Claude,
-        channel,
-        discarded.into_iter(),
-    );
+    apply_memory(shared, channel, discarded, superseded).await?;
     let mut state = owner.lock().await;
     progress(&state, request)?;
     ack(&mut state, ClearAck::MemoryApplied).await?;
@@ -302,6 +299,9 @@ fn exact_audit_target(fence: &ClearFence) -> Result<Option<(i64, Option<&str>)>,
 }
 
 pub(in super::super) struct Prepared<'a> {
+    owner: &'a ChannelOwner,
+    existing_only: bool,
+    pool: &'a sqlx::PgPool,
     _boot: crate::services::hosted_launch::clear_epoch::ClearGuard,
     transition: tokio::sync::OwnedMutexGuard<()>,
     state: tokio::sync::MutexGuard<'a, ChannelStore>,
@@ -309,7 +309,7 @@ pub(in super::super) struct Prepared<'a> {
 }
 
 pub(in super::super) async fn prepare<'a>(
-    shared: &Arc<SharedData>,
+    shared: &'a Arc<SharedData>,
     channel: ChannelId,
     owner: &'a ChannelOwner,
     existing_only: bool,
@@ -345,13 +345,13 @@ pub(in super::super) async fn prepare<'a>(
     } else {
         owner.lock().await
     };
-    let clear = state.settlement().clear_fence();
+    let settlement = state.settlement();
+    let clear = settlement.clear_fence();
     if idle_only {
         if clear.is_some_and(|c| !c.confirmed()) {
             return Err("clear in progress".into());
         }
-        if state
-            .settlement()
+        if settlement
             .attempts()
             .any(|(_, a)| a.phase.awaits_native_clear() && a.attribution.is_some())
         {
@@ -370,8 +370,7 @@ pub(in super::super) async fn prepare<'a>(
                     if idle_only
                         && host.state != HostedState::Retired
                         && !(host.state == HostedState::Bound
-                            && crate::services::session_host::hosted_run::of(host)
-                                .is_some_and(|run| run.rests())) =>
+                            && hosted_run::of(host).is_some_and(|run| run.rests())) =>
                 {
                     return Err("host busy".into());
                 }
@@ -382,8 +381,7 @@ pub(in super::super) async fn prepare<'a>(
             HostedLookup::Missing => None,
             _ => return Err("native clear selector read unconfirmed".into()),
         };
-        let candidates: Vec<_> = state
-            .settlement()
+        let candidates: Vec<_> = settlement
             .attempts()
             .filter_map(|(id, a)| {
                 let attr = a.attribution.as_ref()?;
@@ -580,6 +578,9 @@ pub(in super::super) async fn prepare<'a>(
         None
     };
     Ok(Prepared {
+        owner,
+        existing_only,
+        pool,
         _boot: boot,
         transition,
         state,
@@ -590,21 +591,18 @@ pub(in super::super) async fn prepare<'a>(
 pub(in super::super) async fn settle(
     shared: &Arc<SharedData>,
     channel: ChannelId,
-    owner: &ChannelOwner,
-    existing_only: bool,
-    mut audit: Option<&mut ClearAudit<'_>>,
     prepared: Prepared<'_>,
+    mut audit: Option<&mut dyn Checkpoint>,
+    apply_memory: ApplyMemory,
 ) -> Result<ClearProgress, String> {
+    let owner = prepared.owner;
+    let pool = prepared.pool;
     let mut state = prepared.state;
     let transition = prepared.transition;
-    let pool = shared
-        .pg_pool
-        .as_ref()
-        .ok_or("native clear PG unavailable")?;
     if let Some(fence) = prepared.fence {
         let target = exact_audit_target(&fence)?;
         if let Some(audit) = audit.take() {
-            checkpoint(audit, target).await;
+            audit.checkpoint(target).await;
         }
         state
             .commit_clear(ClearEvent::Fence(fence))
@@ -622,7 +620,7 @@ pub(in super::super) async fn settle(
     let target = exact_audit_target(&fence)?;
     drop(state);
     if let Some(audit) = audit {
-        checkpoint(audit, target).await;
+        audit.checkpoint(target).await;
     }
     let retired = fence
         .host
@@ -683,7 +681,8 @@ pub(in super::super) async fn settle(
     };
     drop(state);
     if let Some(result) = finished_host {
-        commit_verified_clear_host(shared, channel, owner, fence.request, result).await?;
+        commit_verified_clear_host(shared, channel, owner, fence.request, result, apply_memory)
+            .await?;
         drop(transition);
     } else if let Some(host) = fence.host {
         drop(transition);
@@ -696,7 +695,7 @@ pub(in super::super) async fn settle(
             execution_nonce: host.execution.execution_nonce,
         }
         .after_retire(|_| async { TerminationResult::Retired });
-        let request = if existing_only && pending {
+        let request = if prepared.existing_only && pending {
             request.confirm_clear()
         } else {
             request.for_clear()

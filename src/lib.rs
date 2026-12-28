@@ -209,6 +209,11 @@ fn dispatch_startup<I: Iterator<Item = String>>(
         use adk_discord::services::discord::outbound::ports::{WINDOWS_RELAY, WindowsRelay};
         WINDOWS_RELAY.get_or_init(|| WindowsRelay {
             ready: |provider| Box::pin(cli::direct::relay_ready(provider)),
+            idle: |runtime, channels, actor| {
+                Box::pin(services::discord::commands::control::clear_idle(
+                    runtime, channels, actor,
+                ))
+            },
         });
     }
     match cli::args::parse(args) {

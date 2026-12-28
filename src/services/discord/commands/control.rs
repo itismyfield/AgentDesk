@@ -142,9 +142,17 @@ async fn clear_channel_session_state_with_audit(
     }
     let first_pause = crate::services::tui_o::cutover::pause_codex_first(channel_id.get());
     #[cfg(unix)]
-    if let Some(result) =
-        native::settlement::route_clear(shared, provider, channel_id, false, audit.as_deref_mut())
-            .await
+    if let Some(result) = native::settlement::route_clear(
+        shared,
+        provider,
+        channel_id,
+        false,
+        audit
+            .as_deref_mut()
+            .map(|audit| audit as &mut dyn native::settlement::Checkpoint),
+        native::APPLY,
+    )
+    .await
     {
         let report = match result {
             Ok(progress) => ClearReport {
@@ -298,39 +306,22 @@ mod clear_persist_failure_tests;
 #[cfg(all(test, unix))]
 mod relaunch_tests;
 
-use crate::services::turn_orchestrator::native_settlement::ClearHostTarget;
-use adk_discord::services::discord::outbound::ports::IdleClear;
-
-pub(super) async fn check_idle(
-    mailbox: &crate::services::turn_orchestrator::ChannelMailboxHandle,
-    fence: Option<&crate::services::turn_orchestrator::native_settlement::ClearFence>,
-) -> Result<(), &'static str> {
-    let current = mailbox.try_snapshot().await.map_err(|_| "mailbox")?;
-    Err(match fence {
-        _ if current.cancel_token.is_some() => "cancel_token",
-        _ if current.v2_queue != Some((0, false)) => "v2_queue",
-        Some(f) if f.episode.is_some() => "episode",
-        Some(f) if !f.targets.originals.is_empty() => "originals",
-        Some(f) if !f.targets.markers.is_empty() => "markers",
-        Some(f) if !f.targets.reservations.is_empty() => "reservations",
-        _ => return Ok(()),
-    })
-}
-
-pub(crate) type IdleResult = Result<Vec<Option<ClearHostTarget>>, IdleFailure>;
-
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
-#[serde(untagged)]
-pub(crate) enum IdleFailure {
-    Partial(bool),
-    Blocked { channel: u64 },
-}
-
-impl From<bool> for IdleFailure {
-    fn from(partial: bool) -> Self {
-        Self::Partial(partial)
+#[cfg(unix)]
+impl native::settlement::Checkpoint for clear_audit::ClearAudit<'_> {
+    fn checkpoint<'a>(
+        &'a mut self,
+        target: Option<(i64, Option<&'a str>)>,
+    ) -> adk_discord::services::discord::shared_state::PortFuture<'a, ()> {
+        match target {
+            Some((row, locator)) => Box::pin(self.checkpoint_hosted(row, locator)),
+            None => Box::pin(self.checkpoint(None)),
+        }
     }
 }
+
+use crate::services::turn_orchestrator::native_settlement::{IdleFailure, IdleResult};
+#[cfg(any(windows, test))]
+use adk_discord::services::discord::outbound::ports::IdleClear;
 
 fn blocked(channel: u64, reason: &'static str) -> IdleFailure {
     tracing::warn!(channel_id = channel, reason, "idle clear blocked");
@@ -338,18 +329,14 @@ fn blocked(channel: u64, reason: &'static str) -> IdleFailure {
 }
 
 #[cfg(unix)]
-pub(super) async fn clear_idle(
-    IdleClear(_, shared): IdleClear<'_>,
-    channels: &[u64],
-    actor: &str,
-) -> IdleResult {
+async fn clear_idle(shared: &Arc<SharedData>, channels: &[u64], actor: &str) -> IdleResult {
     use crate::domain::ids::ChannelId;
     use crate::services::hosted_launch::runtime_marker::{Release, release};
+    use adk_discord::services::discord::outbound::ports::check_idle;
     use clear_audit::ClearAudit;
     use native::settlement::{prepare, settle};
     let pool = shared.pg_pool.as_ref().ok_or(false)?;
-    let owners = shared.restart.native_channel_owners.get();
-    let owners = owners.filter(|o| o.has_clear_ports()).ok_or(false)?;
+    let owners = shared.restart.native_channel_owners.get().ok_or(false)?;
     let provider = &shared.provider;
     crate::services::agy_acp::dialect::Dialect::named(provider.as_str()).ok_or(false)?;
     let mut family = std::collections::BTreeMap::new();
@@ -384,8 +371,7 @@ pub(super) async fn clear_idle(
         let partial = !ended.is_empty();
         let (_order, _driver, ready) = held.remove(&id).ok_or(partial)?;
         let mut audit = ClearAudit::new(pool, channel, actor, "/node");
-        let owner = &family[&id];
-        let clear = settle(shared, channel, owner, false, Some(&mut audit), ready);
+        let clear = settle(shared, channel, ready, Some(&mut audit), native::APPLY);
         let progress = Box::pin(clear).await.map_err(|_| {
             tracing::warn!(channel_id = id, reason = "settlement", "idle clear failed");
             partial
@@ -431,6 +417,7 @@ pub(crate) async fn clear_idle_direct(
     use crate::domain::ids::ChannelId;
     use crate::services::discord::previous_provider_session::canonical_lookup;
     use crate::services::discord::session_idle_cleanup as idle;
+    use crate::services::turn_orchestrator::native_settlement::ClearHostTarget;
     use crate::services::{
         agy_acp::{IdleRelay, dialect::Dialect},
         hosted_launch,

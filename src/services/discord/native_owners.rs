@@ -2,7 +2,7 @@ use crate::domain::ids::ChannelId;
 use std::{future::Future, pin::Pin, sync::Arc};
 
 use crate::services::turn_orchestrator::native_settlement::{
-    AttemptId, ChannelStore, ClearHostResult, ClearHostTarget, SourceSeal, StoreError,
+    AttemptId, ChannelStore, ClearHostResult, ClearHostTarget, IdleResult, SourceSeal, StoreError,
     boot::ActivationRoot,
 };
 
@@ -64,7 +64,9 @@ pub fn ended_host(
     }
 }
 
+type ClearIdle<C> = for<'a> fn(&'a Arc<C>, &'a [u64], &'a str) -> PortFuture<'a, IdleResult>;
 pub struct NativeClearPorts<C> {
+    pub idle: ClearIdle<C>,
     pub resume: for<'a> fn(&'a Arc<C>, ChannelId) -> PortFuture<'a, ()>,
     pub commit_host: CommitClearHost<C>,
 }
@@ -105,10 +107,6 @@ impl<C> ChannelOwners<C> {
     pub fn with_clear_ports(mut self, ports: NativeClearPorts<C>) -> Self {
         self.clear_ports = Some(ports);
         self
-    }
-
-    pub fn has_clear_ports(&self) -> bool {
-        self.clear_ports.is_some()
     }
 
     pub(in crate::services::discord) fn clear_ports(&self) -> Option<&NativeClearPorts<C>> {

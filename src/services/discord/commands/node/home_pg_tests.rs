@@ -539,7 +539,8 @@ mod movement_tests {
         use crate::services::agy_acp::{
             lifecycle_tests::fake_launch, plan::RecordedStdio, relay::launch::RelayLaunch,
         };
-        use discord::commands::control::{IdleFailure, clear_idle_direct};
+        use crate::services::turn_orchestrator::native_settlement::IdleFailure;
+        use discord::commands::control::clear_idle_direct;
         let runtime_root = RuntimeRoot::new();
         let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[]);
         let db = TestPostgresDb::create().await;
