@@ -521,20 +521,26 @@ async fn retired_external_thread(pool: &sqlx::PgPool, thread: ChannelId) {
 #[tokio::test(flavor = "current_thread")]
 async fn permanently_refused_input_is_told_once_and_not_recovered_pg() {
     use crate::db::test_postgres_db::TestPostgresDb;
+    use crate::domain::channel::ChannelInfo;
+    use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
     use crate::services::cluster::attachment_transfer::uploads::{
         AttachmentMessageIdentity, StagedBundle, Upload,
     };
     use crate::services::discord::router::{self, boot_probe};
+    use crate::services::tui_o::{cutover, ownership::execution};
 
     let mut fx = Fixture::new().await;
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    fx.shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    {
-        let mut settings = fx.shared.settings.write().await;
+    let restart = async || {
+        let shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let mut settings = shared.settings.write().await;
         settings.owner_user_id = Some(OWNER_ID);
         settings.allow_all_users = true;
-    }
+        drop(settings);
+        shared
+    };
+    fx.shared = restart().await;
     let _enforce = fx.root.set_value("ADK_INTAKE_ROUTING_MODE", "enforce");
     let [unbound, unrecorded, attachment] = [1, 2, 3].map(|n| ChannelId::new(8_620_100 + n));
     retired_external_thread(&pool, unbound).await;
@@ -542,7 +548,15 @@ async fn permanently_refused_input_is_told_once_and_not_recovered_pg() {
     let unwritable = completed_turn_ledger::ledger_path(&fx.provider, unrecorded.get()).unwrap();
     std::fs::create_dir_all(unwritable).unwrap();
 
-    let (http, server, posts) = recording_agy_thread(8_620_100, unbound).await;
+    let parent = 8_620_100;
+    let boot = cutover::test_override::force_channels(&[(parent, ClaudeTui)]);
+    let thread = ChannelInfo::thread_for_test(unbound.get(), parent);
+    assert!(cutover::record_thread_child(&thread, false));
+    let observation = execution::read_observation(&pool, "claude", unbound.get(), "local").await;
+    cutover::boot_snapshot()
+        .unwrap()
+        .install_execution_observation(unbound.get(), observation);
+    let (http, server, posts) = recording_agy_thread(parent, unbound).await;
     let _rest = crate::services::discord::shared_state::test_rest::install(http.clone());
     let deps = router::IntakeDeps {
         http: &http,
@@ -552,18 +566,22 @@ async fn permanently_refused_input_is_told_once_and_not_recovered_pg() {
         token: "fixture",
     };
     let (old, told_unrecorded) = (id(1, 700), id(4, 30));
-    let mut api = StrictApi::new(&fx.shared);
+    for channel in [unbound, unrecorded, attachment] {
+        fx.seed_checkpoint(channel, old);
+    }
+    let mut history = Vec::new();
+    let unbound_notice =
+        "연결이 끊겨 글을 전달하지 못했어요. 채널에 다시 쓰거나 세션을 새 스레드에 연결";
     for (channel, message, refusal) in [
-        (unbound, id(2, 40), "외부 세션은 해제됐습니다"),
-        (unbound, id(3, 30), "외부 세션은 해제됐습니다"),
-        (unrecorded, told_unrecorded, "외부 세션은 해제됐습니다"),
+        (unbound, id(2, 40), unbound_notice),
+        (unbound, id(3, 30), unbound_notice),
+        (unrecorded, told_unrecorded, unbound_notice),
         (
             attachment,
             id(5, 30),
             "첨부파일을 완전하게 준비할 수 없습니다",
         ),
     ] {
-        fx.seed_checkpoint(channel, old);
         let input = human(channel, message);
         let missing = Upload::Staged(StagedBundle {
             staged_attachment: AttachmentMessageIdentity {
@@ -576,19 +594,50 @@ async fn permanently_refused_input_is_told_once_and_not_recovered_pg() {
         });
         let uploads = Vec::from_iter((channel == attachment).then_some(missing));
         posts.lock().unwrap().clear();
-        boot_probe::dispatch_boot_payload_for_tests(&deps, live_request(&input), uploads, || {})
-            .await
-            .unwrap();
+        let mut finished = false;
+        boot_probe::dispatch_boot_payload_for_tests(&deps, live_request(&input), uploads, || {
+            finished = true
+        })
+        .await
+        .unwrap();
         let notices = posts.lock().unwrap().clone();
+        if channel == unbound {
+            assert!(finished, "refused message left unread: {notices:?}");
+            assert!(
+                !discord::mailbox_snapshot(&fx.shared, channel)
+                    .await
+                    .holds_input()
+            );
+        }
         assert_eq!(notices.len(), 1, "{notices:?}");
         assert!(
             notices[0].starts_with("⛔") && notices[0].contains(refusal),
             "{notices:?}"
         );
-        api = api.with_history(channel, vec![input]);
+        history.push(input);
     }
+    drop(boot);
+    fx.shared = restart().await;
     posts.lock().unwrap().clear();
-
+    let deps = router::IntakeDeps {
+        shared: &fx.shared,
+        http: &http,
+        cache: None,
+        ctx_for_chained_dispatch: None,
+        token: "fixture",
+    };
+    boot_probe::dispatch_boot_payload_for_tests(
+        &deps,
+        live_request(&history[0]),
+        Vec::new(),
+        || {},
+    )
+    .await
+    .unwrap();
+    let mut api = StrictApi::new(&fx.shared);
+    for input in history {
+        api = api.with_history(input.channel_id, vec![input]);
+    }
     fx.sweep(&api).await;
 
     server.abort();

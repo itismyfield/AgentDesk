@@ -127,8 +127,13 @@ pub(super) async fn admit(
             Some(match intake_route::check_hold(provider, channel, &detail) {
                 Ok(()) => IntakeAdmission::DeferredWriterBoot(
                     detail,
-                    super::turn_mode_uploads(deps, submission, channel_id).await,
+                    super::admission::turn_mode_uploads(deps, submission, channel_id).await,
                 ),
+                Err("startup_failed") if intake_route::startup_failed(provider, channel) => {
+                    IntakeAdmission::Blocked {
+                        reason: IntakeBlockedReason::WriterStartupFailed,
+                    }
+                }
                 Err(cause) => IntakeAdmission::WriterBlocked {
                     cause,
                     reason: IntakeBlockedReason::RoutingDependencyFailed { detail },
