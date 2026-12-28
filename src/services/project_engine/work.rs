@@ -275,11 +275,14 @@ pub fn brief(open: &Open, run: &Run, api: &str) -> Value {
     brief["verdicts"] = json!(verdicts(case, run));
     brief["submit"] = stage.map_or(Value::Null, |stage| form(case, stage, run, criteria));
     brief["submit_other"] = json!([
-        {"status": "pending", "check_after_s": 600, "reason": "아직 판정할 때가 아닌 이유"},
+        {"status": "pending", "check_after_s": 600, "reason": "자동으로 다시 확인할 때까지 기다리는 이유"},
         {"status": "needs_decision", "question": "사람에게 물을 것",
          "options": [{"key": "a", "label": "첫째", "detail": "첫째를 고르면 일어나는 일"},
             {"key": "b", "label": "둘째", "detail": "둘째를 고르면 일어나는 일"}]},
     ]);
+    brief["submit_waiting"] = json!(
+        "사람의 답변, 승인, 기기 연결이나 사람이 처리할 시각을 기다릴 때는 needs_decision으로 묻고 pending으로 미루지 마세요."
+    );
     brief["submit_risk_tier"] = json!(
         "분류된 작업이면 결과 JSON 최상위에 risk_tier를 risk-low나 risk-mid로 적고, 미분류면 뺍니다."
     );

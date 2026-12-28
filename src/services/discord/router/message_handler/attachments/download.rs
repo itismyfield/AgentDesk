@@ -1,4 +1,5 @@
 use super::Url;
+use crate::services::cluster::attachment_transfer::store::ReadError::{self, Rejected, Temporary};
 use crate::services::cluster::attachment_transfer::{
     self, store,
     uploads::{PendingUploads, Upload},
@@ -31,41 +32,50 @@ thread_local! {
         std::cell::RefCell<std::collections::HashMap<String, Vec<u8>>> = Default::default();
 }
 
-pub(super) async fn download_discord_attachment(raw_url: &str) -> Result<Vec<u8>, String> {
+pub(super) async fn download_discord_attachment(raw_url: &str) -> Result<Vec<u8>, ReadError> {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(bytes) = TEST_DOWNLOADS.with(|served| served.borrow_mut().remove(raw_url)) {
         return Ok(bytes);
     }
     if !is_allowed_discord_attachment_url(raw_url) {
-        return Err("attachment URL host is not allowed".to_string());
+        return Err(Rejected("attachment URL host is not allowed".into()));
     }
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(FILE_DOWNLOAD_TIMEOUT)
         .build()
-        .map_err(|_| "attachment client initialization failed")?;
+        .map_err(|_| Temporary("attachment client initialization failed".into()))?;
     let mut response = client
         .get(raw_url)
         .send()
         .await
-        .map_err(|_| "attachment download failed")?
-        .error_for_status()
-        .map_err(|_| "attachment server returned an error")?;
-    if !response.status().is_success()
+        .map_err(|_| Temporary("attachment download failed".into()))?;
+    let status = response.status();
+    if status.is_server_error() || matches!(status.as_u16(), 408 | 425 | 429) {
+        return Err(Temporary(
+            "attachment server temporarily unavailable".into(),
+        ));
+    }
+    if status.is_client_error() {
+        return Err(Rejected("attachment server returned an error".into()));
+    }
+    if !status.is_success()
         || response
             .content_length()
             .is_some_and(|len| len > store::MAX_FILE_BYTES as u64)
     {
-        return Err("attachment redirect or file size limit exceeded".into());
+        return Err(Rejected(
+            "attachment redirect or file size limit exceeded".into(),
+        ));
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|_| "attachment body read failed")?
+        .map_err(|_| Temporary("attachment body read failed".into()))?
     {
         if bytes.len() + chunk.len() > store::MAX_FILE_BYTES {
-            return Err("attachment exceeds 8 MiB".into());
+            return Err(Rejected("attachment exceeds 8 MiB".into()));
         }
         bytes.extend_from_slice(&chunk);
     }
@@ -77,15 +87,13 @@ pub(in crate::services::discord::router) async fn prepare_portable_attachments(
     identity: attachment_transfer::AttachmentMessageIdentity,
     attachments: &[AttachmentDescriptor],
 ) -> Result<PendingUploads, store::ReadError> {
-    let validated = download_bundle(identity, attachments)
-        .await
-        .map_err(store::ReadError::Rejected)?;
+    let validated = download_bundle(identity, attachments).await?;
     let upload = match pool {
         Some(pool) => Upload::Bundle(store::put_checked(pool, &validated).await?),
         None => Upload::Staged(
             attachment_transfer::staged::save(validated)
                 .await
-                .map_err(store::ReadError::Rejected)?,
+                .map_err(Temporary)?,
         ),
     };
     Ok(vec![upload])
@@ -94,16 +102,16 @@ pub(in crate::services::discord::router) async fn prepare_portable_attachments(
 async fn download_bundle(
     identity: attachment_transfer::AttachmentMessageIdentity,
     attachments: &[AttachmentDescriptor],
-) -> Result<attachment_transfer::ValidatedAttachmentBundle, String> {
+) -> Result<attachment_transfer::ValidatedAttachmentBundle, ReadError> {
     static DOWNLOADS: std::sync::LazyLock<tokio::sync::Semaphore> =
         std::sync::LazyLock::new(|| tokio::sync::Semaphore::new(MAX_CONCURRENT_BUNDLE_DOWNLOADS));
     let _permit = DOWNLOADS
         .acquire()
         .await
-        .map_err(|_| "attachment downloader unavailable")?;
+        .map_err(|_| Temporary("attachment downloader unavailable".into()))?;
     let entries = tokio::time::timeout(BUNDLE_DOWNLOAD_TIMEOUT, download_all(attachments))
         .await
-        .map_err(|_| "attachment bundle download timed out")??;
+        .map_err(|_| Temporary("attachment bundle download timed out".into()))??;
     let bundle = attachment_transfer::AttachmentBundleV1 {
         version: attachment_transfer::ATTACHMENT_BUNDLE_V1,
         identity: identity.clone(),
@@ -111,14 +119,14 @@ async fn download_bundle(
         entries,
     };
     attachment_transfer::validate_attachment_bundle_v1(bundle, &identity)
-        .map_err(|e| format!("attachment validation failed: {e:?}"))
+        .map_err(|e| Rejected(format!("attachment validation failed: {e:?}")))
 }
 
 pub(super) async fn download_all(
     attachments: &[AttachmentDescriptor],
-) -> Result<Vec<attachment_transfer::AttachmentEntryV1>, String> {
+) -> Result<Vec<attachment_transfer::AttachmentEntryV1>, ReadError> {
     if attachments.is_empty() || attachments.len() > store::MAX_FILES {
-        return Err("attachment count must be between 1 and 10".into());
+        return Err(Rejected("attachment count must be between 1 and 10".into()));
     }
     let mut entries = Vec::new();
     let mut total = 0;
@@ -126,7 +134,7 @@ pub(super) async fn download_all(
         let bytes = download_discord_attachment(&attachment.url).await?;
         total += bytes.len();
         if total > store::MAX_BUNDLE_BYTES {
-            return Err("attachments exceed 24 MiB".into());
+            return Err(Rejected("attachments exceed 24 MiB".into()));
         }
         entries.push(attachment_transfer::AttachmentEntryV1 {
             filename: attachment.filename.clone(),
