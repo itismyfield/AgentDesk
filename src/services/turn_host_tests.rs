@@ -76,6 +76,33 @@ async fn configured_turn_refuses_provider_and_remote_endpoint_before_the_row_and
     ));
 }
 
+#[tokio::test]
+async fn a_direct_stream_turn_is_not_refused_for_a_missing_terminal_host() {
+    use crate::domain::host_observation::HostKind;
+    use crate::services::session_host::thread_host::{
+        DIRECT_FOR_TEST, Mode, begin_move, end_switch,
+    };
+    let _hosts = force_hosts(Some("win"), &[]);
+    for (channel, provider) in [
+        (8_118_410, ProviderKind::Claude),
+        (8_118_411, ProviderKind::Codex),
+    ] {
+        DIRECT_FOR_TEST.lock().unwrap().insert(channel);
+        begin_move(channel, HostKind::HerdrCore, None, Some(Mode::Stream));
+        end_switch(channel, true);
+        let key = || async { Some(SESSION_KEY.to_owned()) };
+        let refusal = intake_refusal_before_turn(None, &provider, channel, key).await;
+        DIRECT_FOR_TEST.lock().unwrap().remove(&channel);
+        assert!(
+            matches!(
+                refusal,
+                None | Some(HostedRefusal::ProviderUnsupported { .. })
+            ),
+            "{refusal:?}"
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn unconfigured_channel_with_a_hosted_row_is_refused_and_a_configured_one_needs_a_readable_row_pg()
  {
