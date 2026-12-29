@@ -28,6 +28,16 @@ const WHY_LIMIT: usize = 1024;
 
 pub type DecisionClose = futures::future::BoxFuture<'static, Result<()>>;
 
+pub type PostGoal =
+    for<'a> fn(
+        &'a PgPool,
+        &'a Config,
+        sqlx::PgTransaction<'static>,
+        &'a crate::db::projects::Project,
+        Value,
+    )
+        -> futures::future::BoxFuture<'a, Result<(), crate::db::projects::ProjectError>>;
+
 pub enum DecisionConclusion {
     Result(&'static str),
     Unanswered(&'static str),
@@ -47,6 +57,7 @@ pub struct AgentPorts {
 #[derive(Clone)]
 pub struct Engine {
     pub agent_ports: AgentPorts,
+    pub post_goal: PostGoal,
     pub close_decision:
         fn(sqlx::PgTransaction<'static>, uuid::Uuid, DecisionConclusion) -> DecisionClose,
     pub pool: PgPool,
