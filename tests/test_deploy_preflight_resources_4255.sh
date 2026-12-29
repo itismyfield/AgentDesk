@@ -42,7 +42,7 @@ assert_out_contains() {
   set +e
   out="$("$@" 2>&1)"
   set -e
-  if printf '%s' "$out" | grep -qF -- "$needle"; then pass "$label"; else fail "$label (missing: $needle)"; fi
+  if grep -qF -- "$needle" <<<"$out"; then pass "$label"; else fail "$label (missing: $needle)"; fi
 }
 
 [ -f "$DEFAULTS_SH" ] || { echo "FATAL: $DEFAULTS_SH missing"; exit 2; }
