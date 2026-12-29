@@ -207,6 +207,10 @@ async fn persist(
 }
 
 impl Active {
+    pub fn primary_message(&self) -> u64 {
+        self.key.id.get()
+    }
+
     pub fn recovered(&self, header: &Header, key: TurnKey) -> Option<watch::Receiver<()>> {
         (self.key == key && &self.header == header)
             .then(|| self.recovered.get().cloned())

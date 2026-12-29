@@ -92,7 +92,7 @@ pub async fn survived_restart(
     )
 }
 
-fn provider_turn_open(
+pub(super) fn provider_turn_open(
     token_hash: &str,
     provider: &ProviderKind,
     channel: u64,
