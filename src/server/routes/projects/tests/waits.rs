@@ -2524,16 +2524,28 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
     assert_ne!(first.origin, second.origin);
     assert!(world.quiet());
 
-    sqlx::query("INSERT INTO message_outbox(target,content,bot,source)
-                 SELECT 'channel:4343','input','codex','retained_input_notice' FROM generate_series(1,26)")
-        .execute(pool).await.unwrap();
-    tick(1140, true).await;
-    tick(1200, true).await;
-    let turn = world.turn().await;
-    world.leave(&turn).await;
-    let capped = turn.prompt;
-    assert_eq!(capped.matches("<#4343>").count(), 24);
-    assert!(capped.contains("2건") && world.quiet());
+    for (total, shown, ticks) in [(25, 25, [1110, 1120]), (26, 24, [1140, 1200])] {
+        sqlx::query(
+            "INSERT INTO message_outbox(target,content,bot,source)
+             SELECT 'channel:4343','input','codex','retained_input_notice' FROM generate_series(1,$1)",
+        )
+        .bind(total)
+        .execute(pool)
+        .await
+        .unwrap();
+        for at in ticks {
+            tick(at, true).await;
+        }
+        let turn = world.turn().await;
+        world.leave(&turn).await;
+        assert_eq!(turn.prompt.matches("<#4343>").count(), shown, "{total}건");
+        if total == 25 {
+            assert!(!turn.prompt.contains("추가 운영 알림"));
+        } else {
+            assert!(turn.prompt.contains("추가 운영 알림 2건"));
+        }
+        assert!(world.quiet());
+    }
 
     for at in [1260, 1560] {
         if at == 1560 {
