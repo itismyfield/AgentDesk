@@ -6,9 +6,9 @@ use crate::services::discord::formatting::tool_markdown::command_reason;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, poise::ChoiceParameter)]
 enum UsagePeriod {
     #[default]
-    #[name = "ratelimit"]
+    #[name = "한도 기간"]
     Ratelimit,
-    #[name = "month"]
+    #[name = "최근 30일"]
     Month,
 }
 
@@ -16,7 +16,7 @@ enum UsagePeriod {
 #[poise::command(slash_command, rename = "usage")]
 pub(in crate::services::discord) async fn cmd_usage(
     ctx: Context<'_>,
-    #[description = "집계 기간 · 한도 기준 또는 최근 30일"] period: Option<UsagePeriod>,
+    #[description = "집계 기간 · 한도 기간 또는 최근 30일"] period: Option<UsagePeriod>,
 ) -> Result<(), Error> {
     authorize_command!(ctx, "/usage");
 
@@ -129,6 +129,70 @@ fn build_usage_report(data: &receipt::ReceiptData) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn usage_period_choices_are_korean_and_answer_for_the_same_periods() {
+        use crate::domain::ids::{ChannelId, UserId};
+        use crate::services::discord::commands::cancel_backstop_tests::{
+            ActionTransport, invoke_real_slash_action_with_options,
+        };
+        use crate::services::discord::commands::registration::slash_commands;
+        use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+        use serde_json::json;
+
+        let usage = || {
+            let mut commands = slash_commands().into_iter();
+            commands.find(|command| command.name == "usage").unwrap()
+        };
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let _home = root.set_value("HOME", root.path().to_str().unwrap());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
+            shared.settings.write().await.owner_user_id = Some(42);
+            let data = crate::services::discord::Data {
+                shared,
+                token: "test-token".into(),
+                provider: crate::domain::provider::ProviderKind::Claude,
+            };
+            let choice = |index: u8| json!([{"name": "period", "type": 4, "value": index}]);
+            for (options, period) in [
+                (json!([]), "최근 7일 · 한도 기간 확인 불가"),
+                (choice(0), "최근 7일 · 한도 기간 확인 불가"),
+                (choice(1), "최근 30일"),
+            ] {
+                let api = ActionTransport::new(discord_mock::DiscordMockState::new()).await;
+                let channel = ChannelId::new(discord_mock::CHANNEL_ID);
+                let author = UserId::new(42);
+                assert!(
+                    invoke_real_slash_action_with_options(
+                        &api.ctx,
+                        &data,
+                        channel,
+                        author,
+                        usage(),
+                        "usage",
+                        options,
+                    )
+                    .await
+                );
+                let answer = api.followup_contents().join("\n");
+                let heading = format!("## 사용량 · {period}\n");
+                assert!(
+                    answer.starts_with(&heading),
+                    "{heading} missing in {answer}"
+                );
+            }
+        });
+        let command = usage();
+        let choices = command.parameters[0].choices.iter();
+        let names: Vec<&str> = choices.map(|choice| choice.name.as_ref()).collect();
+        assert_eq!(names, ["한도 기간", "최근 30일"]);
+    }
 
     #[test]
     fn usage_report_shows_antigravity_tokens_as_unpriced_instead_of_free() {
