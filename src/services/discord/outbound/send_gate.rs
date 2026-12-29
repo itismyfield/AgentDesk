@@ -27,11 +27,13 @@ pub(super) fn production_manual_outbound_client(
         http,
         untrusted_text: false,
         preview_parent: None,
+        handoff: None,
     }
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct ManualOutboundOptions {
+    pub handoff: Option<super::manual_delivery::HandoffPost>,
     pub command_audit_actor: Option<crate::services::discord::command_audit::CommandActor>,
     pub output_origin:
         Option<crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
@@ -430,7 +432,7 @@ pub async fn send_manual_message<'a>(
     pg_pool: Option<&PgPool>,
     (target, content, source, bot): (&'a str, &'a str, &'a str, &'a str),
     (summary, delivery_id): (Option<&'a str>, Option<ManualOutboundDeliveryId<'a>>),
-    options: ManualOutboundOptions,
+    mut options: ManualOutboundOptions,
     caller: SendCallerClass,
 ) -> ManualSend {
     let bot = UtilityBotRole::canonical_alias(bot);
@@ -447,6 +449,7 @@ pub async fn send_manual_message<'a>(
     };
     let outbound_client = SerenityManualOutboundClient {
         preview_parent,
+        handoff: options.handoff.take(),
         ..production_manual_outbound_client(http)
     };
     send_authorized_manual_message(

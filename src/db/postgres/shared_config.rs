@@ -46,6 +46,19 @@ pub(crate) async fn named_values(pool: &PgPool, name: &str) -> sqlx::Result<Vec<
     query.bind(name).fetch_all(pool).await
 }
 
+pub const HANDOFF_DAYS: i32 = 7;
+
+pub async fn insert_discord_handoff(pool: &PgPool, scope: &str, value: &str) -> sqlx::Result<bool> {
+    sqlx::query("DELETE FROM kv_meta WHERE setting_name='discord_handoff' AND expires_at <= NOW()")
+        .execute(pool)
+        .await?;
+    let query = sqlx::query(
+        "INSERT INTO kv_meta(setting_name,scope_key,value,expires_at)
+        VALUES ('discord_handoff',$1,$2,NOW()+make_interval(days => $3)) ON CONFLICT(key) DO NOTHING",
+    );
+    changed(pool, query.bind(scope).bind(value).bind(HANDOFF_DAYS)).await
+}
+
 #[derive(Clone, Copy)]
 pub struct Setting<'a>(pub &'static str, pub &'a str);
 
@@ -562,6 +575,43 @@ mod tests {
                 .unwrap()
                 .as_deref(),
             Some("not JSON")
+        );
+        pool.close().await;
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn handoff_retention_only_retires_expired_requests_pg() {
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        assert!(insert_discord_handoff(&pool, "past", "old").await.unwrap());
+        assert!(
+            !insert_discord_handoff(&pool, "past", "duplicate")
+                .await
+                .unwrap()
+        );
+        sqlx::query(
+            "UPDATE kv_meta SET expires_at=NOW() WHERE setting_name='discord_handoff'
+            AND scope_key='past' AND expires_at > NOW()+interval '1 day'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(insert_discord_handoff(&pool, "live", "next").await.unwrap());
+        assert_eq!(
+            Setting("discord_handoff", "past")
+                .read(&pool)
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            Setting("discord_handoff", "live")
+                .read(&pool)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("next")
         );
         pool.close().await;
         db.drop().await;

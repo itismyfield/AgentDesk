@@ -1770,7 +1770,7 @@ fn resume_closes_hosted_and_pins_the_exact_previous_or_named_source_pg() {
         assert!(matches!(
             tokio::time::timeout(WAIT, invoke(&opts)).await.unwrap(),
             Err(crate::services::session_resume::ResumeRebindError::HostUnsupported(detail))
-                if detail.contains("thread parent could not be verified")
+                if detail.contains("스레드의 부모 채널을 확인하지 못했어요")
         ));
         assert!(mock.failed_channel_reads() > 0);
         assert_eq!(node.effects(&rig).await.closes(), 0);
