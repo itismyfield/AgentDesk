@@ -167,8 +167,8 @@ fn restart_and_verify(
     timeout: Duration,
 ) -> Result<(), String> {
     config::test_instance::environment::refuse_service_management()?;
-    let stdout_path =
-        dcserver_stdout_log_path().ok_or_else(|| "dcserver stdout log path missing".to_string())?;
+    let stdout_path = crate::config::dcserver_log_path()
+        .ok_or_else(|| "dcserver stdout log path missing".to_string())?;
     let start_offset = fs::metadata(&stdout_path).map(|m| m.len()).unwrap_or(0);
     if !restart() {
         return Err(failure.to_string());
@@ -258,10 +258,6 @@ pub fn instance_agentdesk_config_path() -> Option<PathBuf> {
     crate::config::runtime_root().map(|root| crate::config::config_path::config_path_in(&root))
 }
 
-pub fn dcserver_stdout_log_path() -> Option<PathBuf> {
-    crate::config::runtime_root().map(|root| root.join("logs").join("dcserver.stdout.log"))
-}
-
 pub fn current_release_link_path() -> Option<PathBuf> {
     crate::config::runtime_root().map(|root| root.join("releases").join("current"))
 }
@@ -296,8 +292,8 @@ pub fn dcserver_process_running() -> bool {
 }
 
 pub fn verify_dcserver_ready_since(start_offset: u64, timeout: Duration) -> Result<(), String> {
-    let stdout_path =
-        dcserver_stdout_log_path().ok_or_else(|| "dcserver stdout log path missing".to_string())?;
+    let stdout_path = crate::config::dcserver_log_path()
+        .ok_or_else(|| "dcserver stdout log path missing".to_string())?;
     let deadline = Instant::now() + timeout;
 
     loop {
