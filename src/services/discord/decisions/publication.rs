@@ -487,12 +487,6 @@ fn layout(
     mentions: discord::CreateAllowedMentions,
 ) -> Result<DiscordMessage, Error> {
     let buttons = buttons(request, ids, disabled);
-    let mut visible: Vec<_> = (0..buttons.len()).collect();
-    if buttons.len() >= 4 && request.work_digest.is_none() {
-        visible.sort_by_key(|&i| std::cmp::Reverse(request.options[i].recommendation_percent));
-        visible.truncate(2);
-    }
-    let mut extra = Vec::new();
     let mut parts = Vec::new();
     let end = sections.len() - 1;
     for (index, section) in sections.iter().enumerate() {
@@ -503,10 +497,6 @@ fn layout(
             n => {
                 let key = request.options[n - 1].key.as_deref().unwrap_or_default();
                 let part = match buttons.get(n - 1) {
-                    Some(button) if !visible.contains(&(n - 1)) => {
-                        extra.push(json!(button));
-                        text
-                    }
                     Some(button) => json!({"type":9, "components":[text], "accessory":button}),
                     None => text,
                 };
@@ -532,10 +522,6 @@ fn layout(
         if !items.is_empty() {
             parts.push(json!({"type":12, "items":items}));
         }
-    }
-    if !extra.is_empty() {
-        let menu = crate::services::discord::a2ui::overflow(extra);
-        parts.push(json!({"type":1,"components":[menu]}));
     }
     if request.multiple && !disabled {
         parts.extend(controls(request, ids)?);

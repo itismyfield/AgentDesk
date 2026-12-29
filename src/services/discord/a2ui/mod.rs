@@ -12,7 +12,7 @@ pub use render::{Control, DiscordMessage, OPENUI, Phase, RenderedSurface};
 
 pub const CATALOG: &str = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
 
-pub(super) fn overflow(mut items: Vec<Value>) -> Value {
+fn overflow(mut items: Vec<Value>) -> Value {
     for item in &mut items {
         item["type"] = json!(26);
         item["style"] = json!(match item["style"].as_u64() {

@@ -256,10 +256,10 @@ impl Card {
             children.push(json!("line"));
             nodes.push(text("line", line));
         }
-        let choices = &self.prompt.choices;
-        if !choices.is_empty() {
+        for (row, choices) in self.prompt.choices.chunks(5).enumerate() {
             let mut buttons = Vec::new();
-            for (index, choice) in choices.iter().enumerate() {
+            for (at, choice) in choices.iter().enumerate() {
+                let index = row * 5 + at;
                 let (label, style) = match choice {
                     Answer::AllowOnce => ("이번 한 번 허용".to_owned(), "success"),
                     Answer::Deny => ("거절".to_owned(), "danger"),
@@ -275,17 +275,8 @@ impl Card {
                 );
                 buttons.push(json!(index.to_string()));
             }
-            if buttons.len() >= 4
-                && choices
-                    .iter()
-                    .all(|choice| matches!(choice, Answer::Option(..)))
-            {
-                let options = buttons.split_off(2);
-                nodes.push(json!({"id":"more","component":"Overflow","options":options}));
-                buttons.push(json!("more"));
-            }
-            children.push(json!("row"));
-            nodes.push(json!({"id":"row","component":"Row","children":buttons}));
+            children.push(json!(format!("row{row}")));
+            nodes.push(json!({"id":format!("row{row}"),"component":"Row","children":buttons}));
         }
         nodes.push(
             json!({"id":"root","component":"Card","title":self.prompt.title,"children":children}),

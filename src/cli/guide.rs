@@ -128,6 +128,7 @@ Use Details for optional background, including on cards that update often. Keep 
 Give Details text or a list of child IDs. Adjacent entries share a group of up to 10. The summary is plain text up to 100 characters.
 {"component":"Details","id":"history","summary":"Run history","text":"All checks finished.","open":false}
 Use Overflow for secondary actions in a Row, as a List item action or as a standalone row. Its options are 1–8 Button or LinkButton IDs. A selection sends the referenced button event once by default. Links open without sending an event.
+Keep every answer to a question or decision visible as a button. Never put choices the user must make in Overflow.
 {"component":"Overflow","id":"more","options":["retry","docs"]}
 {"component":"Button","id":"retry","child":"retryLabel","action":{"event":{"name":"retry","context":{"value":"last"}}}}
 {"component":"Text","id":"retryLabel","text":"Retry last run"}
