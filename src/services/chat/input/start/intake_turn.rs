@@ -1072,11 +1072,6 @@ impl TurnStart<'_> {
             session.session_id.is_some(),
             session.prep_started.elapsed().as_millis()
         );
-        crate::services::observability::metrics::record_session_entry(
-            channel.get(),
-            provider.as_str(),
-            session.session_id.is_some(),
-        );
         let launch = models::launch::turn_launch_settings(shared, channel, role).await;
         let defaults = launch.model_and_effort(provider).await;
         let (model, effort) = match &session.project {

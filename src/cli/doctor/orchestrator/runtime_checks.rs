@@ -4,12 +4,6 @@ use super::{
     health_endpoint, highest_reason_fix_safety, highest_reason_severity, json, observation_checks,
 };
 
-pub(super) fn build_check_runtime() -> std::io::Result<tokio::runtime::Runtime> {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-}
-
 pub(super) fn check_runtime_path() -> Check {
     let tmpl = CheckTemplate::new("runtime_path", CheckGroup::ProviderRuntime, "Runtime PATH");
     let current = std::env::var("PATH").unwrap_or_default();

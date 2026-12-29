@@ -84,14 +84,12 @@ fn quality_event_insert(event: &QueuedQualityEvent) -> Query<'_, Postgres, PgArg
 pub(super) async fn insert_turn_completion(
     conn: &mut PgConnection,
     quality: Option<&QueuedQualityEvent>,
-    finished: Option<&QueuedEvent>,
+    finished: &QueuedEvent,
 ) -> Result<()> {
     if let Some(quality) = quality {
         quality_event_insert(quality).execute(&mut *conn).await?;
     }
-    if let Some(finished) = finished {
-        event_insert(finished).execute(conn).await?;
-    }
+    event_insert(finished).execute(conn).await?;
     Ok(())
 }
 

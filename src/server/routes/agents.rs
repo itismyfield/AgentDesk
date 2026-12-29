@@ -6,11 +6,14 @@ use axum::{
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sqlx::PgPool;
 
+use super::agents_turn_deliver::refuse_decision_source;
 use super::agents_turn_target::rotation;
-use super::respond::{POOL_UNAVAILABLE, fail, ok, require_db_pool};
+use super::respond::{self, Reply, fail, ok, require_db_pool};
 use super::{AppState, agents_turn_target::start_metadata};
 use crate::api_caller_observability::{AuthStrength, RequestPrincipal};
+use crate::domain::agent_handoff::AgentHandoffChannelKind;
 use crate::domain::outbound::key::ManualOutboundDeliveryId;
 use crate::domain::provider::ProviderKind;
 use crate::error::{AppError, AppResult};
@@ -26,7 +29,7 @@ use crate::services::agents::turn::{AgentTurnStatus, load_agent_turn_status_pg};
 use crate::services::automation::list::Automations;
 use crate::services::chat::command_audit::CommandActor;
 use crate::services::chat::handoff::{AgentCommandRequest, send_agent_handoff};
-use crate::services::chat::status::turn_busy;
+use crate::services::chat::status::{HealthRegistry, turn_busy};
 use crate::services::observability::session_inventory::{
     derive_visual_status, load_child_inventory_by_parent_key_pg,
 };
@@ -94,15 +97,10 @@ pub async fn agent_diag(
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     let pool = require_db_pool(state.pg_pool_ref())?;
 
-    let session = match find_diag_session_pg(pool, &identifier).await {
-        Ok(Some(session)) => session,
-        Ok(None) => {
-            return Err(AppError::not_found("agent/channel session not found"));
-        }
-        Err(error) => {
-            return Err(AppError::database(format!("query diag session: {error}")));
-        }
-    };
+    let session = find_diag_session_pg(pool, &identifier)
+        .await
+        .map_err(|error| AppError::database(format!("query diag session: {error}")))?
+        .ok_or_else(|| AppError::not_found("agent/channel session not found"))?;
 
     let now = Utc::now();
     let last_tool_elapsed_secs = session
@@ -126,59 +124,42 @@ pub async fn agent_diag(
         .min()
         .map(|value| value.to_rfc3339());
 
-    let session_provider_kind = session.provider.as_deref().and_then(ProviderKind::from_str);
-    let watcher_snapshot = match (
-        state.health_registry.as_ref(),
-        session
-            .thread_channel_id
-            .as_deref()
-            .and_then(|raw| raw.trim().parse::<u64>().ok()),
-    ) {
-        (Some(registry), Some(channel_num)) => match session_provider_kind {
-            Some(provider) => {
-                registry
-                    .snapshot_watcher_state_for_provider(&provider, channel_num)
-                    .await
-            }
-            None => registry.snapshot_watcher_state(channel_num).await,
-        },
-        _ => None,
+    let provider = session.provider.as_deref().and_then(ProviderKind::from_str);
+    let channel = session
+        .thread_channel_id
+        .as_deref()
+        .and_then(|raw| raw.trim().parse().ok());
+    let watcher_snapshot = match channel {
+        Some(channel) => {
+            super::watcher_snapshot(state.health_registry.as_deref(), provider.as_ref(), channel)
+                .await
+        }
+        None => None,
     };
-    let watcher_snapshot_json = watcher_snapshot
-        .as_ref()
-        .and_then(|snapshot| serde_json::to_value(snapshot).ok());
-    let relay_stall_state = watcher_snapshot_json
-        .as_ref()
-        .and_then(|value| value.get("relay_stall_state").cloned());
-    let pending_queue_depth = watcher_snapshot_json
-        .as_ref()
-        .and_then(|value| value.get("relay_health"))
-        .and_then(|value| value.get("queue_depth"))
-        .and_then(serde_json::Value::as_u64);
-    Ok((
-        StatusCode::OK,
-        Json(json!({
-            "target": identifier,
-            "agent_id": session.agent_id,
-            "agent_name": session.agent_name,
-            "provider": session.provider,
-            "session_key": session.session_key,
-            "status": session.status,
-            "visual_status": visual.display(),
-            "visual_status_emoji": visual.emoji(),
-            "visual_status_code": visual.code(),
-            "thread_channel_id": session.thread_channel_id,
-            "created_at": session.created_at.map(|value| value.to_rfc3339()),
-            "last_tool_at": session.last_tool_at.map(|value| value.to_rfc3339()),
-            "last_tool_elapsed_secs": last_tool_elapsed_secs,
-            "active_children": effective_active_children,
-            "recorded_active_children": session.active_children,
-            "oldest_child_spawned_at": oldest_child_spawned_at,
-            "children": child_inventory,
-            "relay_stall_state": relay_stall_state,
-            "pending_queue_depth": pending_queue_depth,
-        })),
-    ))
+    let watcher = serde_json::to_value(watcher_snapshot).unwrap_or_default();
+    let relay_stall_state = watcher.get("relay_stall_state");
+    let pending_queue_depth = watcher["relay_health"]["queue_depth"].as_u64();
+    Ok(ok(json!({
+        "target": identifier,
+        "agent_id": session.agent_id,
+        "agent_name": session.agent_name,
+        "provider": session.provider,
+        "session_key": session.session_key,
+        "status": session.status,
+        "visual_status": visual.display(),
+        "visual_status_emoji": visual.emoji(),
+        "visual_status_code": visual.code(),
+        "thread_channel_id": session.thread_channel_id,
+        "created_at": session.created_at.map(|value| value.to_rfc3339()),
+        "last_tool_at": session.last_tool_at.map(|value| value.to_rfc3339()),
+        "last_tool_elapsed_secs": last_tool_elapsed_secs,
+        "active_children": effective_active_children,
+        "recorded_active_children": session.active_children,
+        "oldest_child_spawned_at": oldest_child_spawned_at,
+        "children": child_inventory,
+        "relay_stall_state": relay_stall_state,
+        "pending_queue_depth": pending_queue_depth,
+    })))
 }
 
 fn lookup_error(error: impl Into<AgentQueryLookupError>) -> AppError {
@@ -248,11 +229,8 @@ pub async fn start_agent_turn(
     Path(id): Path<String>,
     principal: Option<Extension<crate::api_caller_observability::RequestPrincipal>>,
     body: Result<Json<StartAgentTurnBody>, axum::extract::rejection::JsonRejection>,
-) -> (StatusCode, Json<serde_json::Value>) {
-    let body = match body {
-        Ok(Json(body)) => body,
-        Err(error) => return fail(StatusCode::BAD_REQUEST, error.body_text()),
-    };
+) -> Result<Json<Value>, Reply> {
+    let Json(body) = body.map_err(|error| fail(StatusCode::BAD_REQUEST, error.body_text()))?;
     let notice = super::imessage_input_notice::notice_line(body.source.as_deref(), &body.prompt);
     let not_echoed = |channel, reason: &str| {
         super::imessage_input_notice::not_echoed(notice.as_deref(), channel, "start", reason)
@@ -260,7 +238,7 @@ pub async fn start_agent_turn(
     let prompt = body.prompt.trim();
     if prompt.is_empty() {
         not_echoed(0, "empty_prompt");
-        return fail(StatusCode::BAD_REQUEST, "prompt is required");
+        return Err(fail(StatusCode::BAD_REQUEST, "prompt is required"));
     }
     let metadata =
         start_metadata(body.metadata, body.origin_id, body.dm_user_id).and_then(|metadata| {
@@ -270,37 +248,29 @@ pub async fn start_agent_turn(
                 Ok(metadata)
             }
         });
-    let metadata = match metadata {
-        Ok(metadata) => metadata,
-        Err(response) => {
-            not_echoed(0, "invalid_target_or_metadata");
-            return response;
-        }
-    };
-    let declared = (body.source.as_deref(), metadata.as_ref());
-    if let Some(refused) =
-        super::agents_turn_deliver::refuse_decision_source(declared.0, declared.1)
-    {
-        return refused;
+    let invalid_target = |_: &Reply| not_echoed(0, "invalid_target_or_metadata");
+    let metadata = metadata.inspect_err(invalid_target)?;
+    if let Some(refused) = refuse_decision_source(body.source.as_deref(), metadata.as_ref()) {
+        return Err(refused);
     }
 
     let provider_override = body.provider.as_deref().map(str::trim);
     if let Some(raw) = provider_override
         && crate::domain::provider::ProviderKind::from_str(raw).is_none()
     {
-        return fail(
+        return Err(fail(
             StatusCode::BAD_REQUEST,
             format!("unsupported provider override: {raw}"),
-        );
+        ));
     }
     let channel_override = body.channel_id.as_deref().map(str::trim);
     if let Some(raw) = channel_override
         && (!raw.bytes().all(|b| b.is_ascii_digit()) || raw.parse::<u64>().unwrap_or(0) == 0)
     {
-        return fail(
+        return Err(fail(
             StatusCode::FORBIDDEN,
             format!("channel override {raw} is not allowed for agent {id}"),
-        );
+        ));
     }
 
     if let Some(metadata_agent_id) = metadata
@@ -312,20 +282,18 @@ pub async fn start_agent_turn(
         && metadata_agent_id != id.trim()
     {
         not_echoed(0, "agent_identity_mismatch");
-        return fail(
+        return Err(fail(
             StatusCode::FORBIDDEN,
             format!(
                 "metadata.agent_id '{metadata_agent_id}' does not match requested agent '{}'",
                 id.trim()
             ),
-        );
+        ));
     }
 
-    let Some(pool) = state.pg_pool_ref() else {
-        not_echoed(0, "pool_unavailable");
-        return fail(StatusCode::SERVICE_UNAVAILABLE, POOL_UNAVAILABLE);
-    };
-    let mut target = match super::agents_turn_target::resolve_agent_turn_target(
+    let pool = respond::turn_pool(state.pg_pool_ref())
+        .inspect_err(|_| not_echoed(0, "pool_unavailable"))?;
+    let mut target = super::agents_turn_target::resolve_agent_turn_target(
         pool,
         state.health_registry.as_deref(),
         &id,
@@ -333,13 +301,7 @@ pub async fn start_agent_turn(
         channel_override,
     )
     .await
-    {
-        Ok(target) => target,
-        Err(response) => {
-            not_echoed(0, "invalid_target_or_metadata");
-            return response;
-        }
-    };
+    .inspect_err(invalid_target)?;
     let channel_id_num = target.channel_id;
     if let Some(response) = super::agents_turn_target::check_http_start(
         &mut target,
@@ -350,15 +312,15 @@ pub async fn start_agent_turn(
     .await
     {
         not_echoed(channel_id_num, "invalid_target_or_metadata");
-        return response;
+        return Err(response);
     }
 
     let Some(registry) = state.health_registry.as_deref() else {
         not_echoed(channel_id_num, "runtime_unavailable");
-        return fail(
+        return Err(fail(
             StatusCode::SERVICE_UNAVAILABLE,
             "discord runtime health registry unavailable",
-        );
+        ));
     };
 
     let origin = metadata_origin_id(metadata.as_ref());
@@ -378,22 +340,19 @@ pub async fn start_agent_turn(
         attempts: 0,
         round: uuid::Uuid::new_v4(),
     });
-    let start = match target
+    let start = target
         .prepare_http_start(registry, body.source, metadata)
         .await
-    {
-        Ok(start) => start,
-        Err(error) => {
+        .map_err(|error| {
             not_echoed(channel_id_num, "runtime_unavailable");
-            return start_error(error);
-        }
-    };
+            start_error(error)
+        })?;
     let success = |turn_id: String, status: &str, cleared: bool| {
         let mut response = json!({"ok":true, "turn_id":turn_id, "status":status, "channel_id":channel_id_num.to_string()});
         if cleared {
             response["session_cleared"] = json!(true);
         }
-        (StatusCode::OK, Json(response))
+        Ok(Json(response))
     };
     let retryable_error = |error: String| {
         not_echoed(channel_id_num, "backend_error");
@@ -407,29 +366,31 @@ pub async fn start_agent_turn(
             .lock_for(&format!("{channel_id_num}:{origin}"))
             .lock_owned()
             .await;
-        match start.previous(pool, &origin).await {
-            Ok(Some((turn_id, status))) => return success(turn_id, status, false),
-            Ok(None) => Some(guard),
-            Err(error) => return retryable_error(error),
+        let previous = start
+            .previous(pool, &origin)
+            .await
+            .map_err(retryable_error)?;
+        if let Some((turn_id, status)) = previous {
+            return success(turn_id, status, false);
         }
+        Some(guard)
     } else {
         None
     };
     if let Some(rotation) = rotation {
-        match rotation.defer(pool, start.hold().await.is_some()).await {
-            Ok(true) => return success(start.turn_id(), "queued", false),
-            Ok(false) => {}
-            Err(error) => return retryable_error(error),
+        let held = start.hold().await.is_some();
+        if rotation.defer(pool, held).await.map_err(retryable_error)? {
+            return success(start.turn_id(), "queued", false);
         }
         if let Err(error) = Box::pin(start.clear(&rotation.actor)).await {
             not_echoed(channel_id_num, "clear_unconfirmed");
-            return (
+            return Err((
                 StatusCode::SERVICE_UNAVAILABLE,
                 Json(json!({
                     "ok":false, "status":"clear_unconfirmed", "session_cleared":false,
                     "error":error, "retryable":true
                 })),
-            );
+            ));
         }
     }
     match Box::pin(start.start(prompt.to_string())).await {
@@ -445,7 +406,7 @@ pub async fn start_agent_turn(
         }
         Err(error) => {
             not_echoed(channel_id_num, "backend_error");
-            start_error(error)
+            Err(start_error(error))
         }
     }
 }
@@ -509,41 +470,48 @@ pub struct AgentMessageBody {
     pub semantic_event_id: Option<String>,
 }
 
+fn handoff_context<'a>(
+    state: &'a AppState,
+    kind: Option<&str>,
+    not_echoed: impl Fn(&str),
+) -> Result<(&'a PgPool, &'a HealthRegistry, AgentHandoffChannelKind), Reply> {
+    let pool = state.pg_pool_ref().ok_or_else(|| {
+        not_echoed("pool_unavailable");
+        respond::pool_unavailable()
+    })?;
+    let registry = state.health_registry.as_deref().ok_or_else(|| {
+        not_echoed("runtime_unavailable");
+        respond::error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Discord not available (standalone mode)",
+        )
+    })?;
+    let kind = AgentHandoffChannelKind::parse(kind).map_err(|error| {
+        not_echoed("invalid_channel_kind");
+        bad_request(error)
+    })?;
+    Ok((pool, registry, kind))
+}
+
 pub async fn agent_message(
-    State(state): State<super::AppState>,
-    axum::extract::Path(to_agent_id): axum::extract::Path<String>,
-    principal: Option<axum::Extension<RequestPrincipal>>,
-    axum::Json(body): axum::Json<AgentMessageBody>,
-) -> (StatusCode, Json<serde_json::Value>) {
-    let delivery_id = match ManualOutboundDeliveryId::parse_optional(
+    State(state): State<AppState>,
+    Path(to_agent_id): Path<String>,
+    principal: Option<Extension<RequestPrincipal>>,
+    Json(body): Json<AgentMessageBody>,
+) -> Result<Json<Value>, Reply> {
+    let delivery_id = ManualOutboundDeliveryId::parse_optional(
         body.correlation_id.as_deref(),
         body.semantic_event_id.as_deref(),
-    ) {
-        Ok(id) => id,
-        Err(error) => return bad_request(error),
-    };
-    let Some(pool) = state.pg_pool_ref() else {
-        return super::respond::pool_unavailable();
-    };
-    let Some(registry) = state.health_registry.as_ref() else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error": "Discord not available (standalone mode)"})),
-        );
-    };
-
-    let channel_kind = match crate::domain::agent_handoff::AgentHandoffChannelKind::parse(
-        body.channel_kind.as_deref(),
-    ) {
-        Ok(channel_kind) => channel_kind,
-        Err(error) => return bad_request(error),
-    };
+    );
+    let delivery_id = delivery_id.map_err(bad_request)?;
+    let kind = body.channel_kind.as_deref();
+    let (pool, registry, channel_kind) = handoff_context(&state, kind, |_| {})?;
 
     let (strength, claimed) = principal.map_or((AuthStrength::None, None), |p| {
         (p.0.auth_strength, p.0.claimed_caller())
     });
     let claimed = claimed.or_else(|| Some(body.from_agent_id.trim().to_owned()));
-    match send_agent_handoff(
+    send_agent_handoff(
         registry,
         pool,
         AgentCommandRequest {
@@ -559,10 +527,8 @@ pub async fn agent_message(
         CommandActor::new(strength, claimed),
     )
     .await
-    {
-        Ok(response) => (StatusCode::OK, Json(response.to_value())),
-        Err(error) => (error.status(), Json(error.body())),
-    }
+    .map(|response| Json(response.to_value()))
+    .map_err(|error| (error.status(), Json(error.body())))
 }
 
 pub async fn agent_handoff(
@@ -570,36 +536,17 @@ pub async fn agent_handoff(
     axum::extract::Path(to_agent_id): axum::extract::Path<String>,
     axum::Json(body): axum::Json<AgentHandoffBody>,
 ) -> (StatusCode, Json<serde_json::Value>) {
-    let declared = (body.source.as_deref(), body.metadata.as_ref());
-    if let Some(refused) =
-        super::agents_turn_deliver::refuse_decision_source(declared.0, declared.1)
-    {
+    if let Some(refused) = refuse_decision_source(body.source.as_deref(), body.metadata.as_ref()) {
         return refused;
     }
     let notice = super::imessage_input_notice::notice_line(body.source.as_deref(), &body.prompt);
     let not_echoed = |reason: &str| {
         super::imessage_input_notice::not_echoed(notice.as_deref(), 0, "handoff", reason)
     };
-    let Some(pool) = state.pg_pool_ref() else {
-        not_echoed("pool_unavailable");
-        return super::respond::pool_unavailable();
-    };
-    let Some(registry) = state.health_registry.as_ref() else {
-        not_echoed("runtime_unavailable");
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error": "Discord not available (standalone mode)"})),
-        );
-    };
-
-    let channel_kind = match crate::domain::agent_handoff::AgentHandoffChannelKind::parse(
-        body.channel_kind.as_deref(),
-    ) {
-        Ok(channel_kind) => channel_kind,
-        Err(error) => {
-            not_echoed("invalid_channel_kind");
-            return bad_request(error);
-        }
+    let kind = body.channel_kind.as_deref();
+    let (pool, registry, channel_kind) = match handoff_context(&state, kind, not_echoed) {
+        Ok(context) => context,
+        Err(reply) => return reply,
     };
 
     use crate::services::agents::delegation::{
@@ -704,14 +651,11 @@ pub async fn agent_handoff(
         terms.title = crate::services::agents::delegation::request_title(&body.prompt);
         terms.requester_channel = d.origin.requester_channel;
         terms.requester_provider = d.requester_provider.as_str().to_owned();
+        if let Ok(automations) = Automations::new(&state) {
+            terms.requester_user = automations.channel_user(d.origin.requester_channel).await;
+        }
     }
     let card_title = terms.title.clone();
-    if let Some(delegation) = &delegation
-        && let Ok(automations) = Automations::new(&state)
-    {
-        let asked_in = delegation.origin.requester_channel;
-        terms.requester_user = automations.channel_user(asked_in).await;
-    }
     let header = body
         .prefix
         .unwrap_or(true)

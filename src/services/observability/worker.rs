@@ -19,7 +19,7 @@ use super::{
 pub(super) async fn store_turn_completion(
     conn: &mut sqlx::PgConnection,
     quality: Option<&QueuedQualityEvent>,
-    finished: Option<&QueuedEvent>,
+    finished: &QueuedEvent,
 ) -> anyhow::Result<()> {
     insert_turn_completion(conn, quality, finished).await
 }
@@ -147,88 +147,67 @@ fn deferrable_flush_should_yield(
     true
 }
 
-async fn flush_event_batch(runtime: &Arc<ObservabilityRuntime>, batch: &mut Vec<QueuedEvent>) {
-    if batch.is_empty() {
-        return;
-    }
-    let drained = std::mem::take(batch);
-
-    let Some(pool) = pg_pool(runtime) else {
-        return;
-    };
-
-    if let Err(error) = insert_events_pg(&pool, &drained).await {
-        tracing::warn!(
-            "[observability] postgres event bulk flush failed ({} events): {error}; retrying per-row",
-            drained.len()
-        );
-        let failed = insert_events_pg_row_isolated(&pool, &drained).await;
-        if !failed.is_empty() {
-            handle_event_flush_fallback(batch, failed, "events");
-        }
-    }
+async fn flush_event_batch(runtime: &ObservabilityRuntime, batch: &mut Vec<QueuedEvent>) {
+    flush_batch(
+        runtime,
+        batch,
+        "observability",
+        "events",
+        insert_events_pg,
+        insert_events_pg_row_isolated,
+    )
+    .await
 }
 
 async fn flush_quality_event_batch(
-    runtime: &Arc<ObservabilityRuntime>,
+    runtime: &ObservabilityRuntime,
     batch: &mut Vec<QueuedQualityEvent>,
+) {
+    flush_batch(
+        runtime,
+        batch,
+        "quality",
+        "quality-events",
+        insert_quality_events_pg,
+        insert_quality_events_pg_row_isolated,
+    )
+    .await
+}
+
+async fn flush_batch<T: serde::Serialize>(
+    runtime: &ObservabilityRuntime,
+    batch: &mut Vec<T>,
+    source: &str,
+    suffix: &str,
+    insert: impl AsyncFn(&sqlx::PgPool, &[T]) -> anyhow::Result<()>,
+    retry: impl AsyncFn(&sqlx::PgPool, &[T]) -> Vec<T>,
 ) {
     if batch.is_empty() {
         return;
     }
     let drained = std::mem::take(batch);
-
     let Some(pool) = pg_pool(runtime) else {
         return;
     };
-
-    if let Err(error) = insert_quality_events_pg(&pool, &drained).await {
-        tracing::warn!(
-            "[quality] postgres event bulk flush failed ({} events): {error}; retrying per-row",
-            drained.len()
-        );
-        let failed = insert_quality_events_pg_row_isolated(&pool, &drained).await;
-        if !failed.is_empty() {
-            handle_quality_event_flush_fallback(batch, failed);
-        }
-    }
-}
-
-fn handle_event_flush_fallback(
-    batch: &mut Vec<QueuedEvent>,
-    failed: Vec<QueuedEvent>,
-    suffix: &str,
-) {
+    let Err(error) = insert(&pool, &drained).await else {
+        return;
+    };
+    tracing::warn!(
+        "[{source}] postgres event bulk flush failed ({} events): {error}; retrying per-row",
+        drained.len()
+    );
+    let failed = retry(&pool, &drained).await;
     let count = failed.len();
+    if count == 0 {
+        return;
+    }
     match events::flush_dead_letter_jsonl(suffix, &failed) {
-        Ok(()) => {
-            tracing::warn!(
-                "[observability] {count} events dumped to dead-letter JSONL (suffix={suffix}) after PG flush failure"
-            );
-        }
+        Ok(()) => tracing::warn!(
+            "[{source}] {count} events dumped to dead-letter JSONL (suffix={suffix}) after PG flush failure"
+        ),
         Err(disk_error) => {
             tracing::error!(
-                "[observability] dead-letter JSONL also failed (suffix={suffix}, {count} events): {disk_error}; pushing back to worker batch"
-            );
-            *batch = failed;
-        }
-    }
-}
-
-fn handle_quality_event_flush_fallback(
-    batch: &mut Vec<QueuedQualityEvent>,
-    failed: Vec<QueuedQualityEvent>,
-) {
-    let count = failed.len();
-    match events::flush_dead_letter_jsonl("quality-events", &failed) {
-        Ok(()) => {
-            tracing::warn!(
-                "[quality] {count} events dumped to dead-letter JSONL after PG flush failure"
-            );
-        }
-        Err(disk_error) => {
-            tracing::error!(
-                "[quality] dead-letter JSONL also failed ({count} events): {disk_error}; pushing back to worker batch"
+                "[{source}] dead-letter JSONL also failed (suffix={suffix}, {count} events): {disk_error}; pushing back to worker batch"
             );
             *batch = failed;
         }

@@ -143,11 +143,11 @@ mod tests {
     #[test]
     fn usage_period_choices_are_korean_and_answer_for_the_same_periods() {
         use crate::domain::ids::{ChannelId, UserId};
-        use crate::services::discord::commands::cancel_backstop_tests::{
+        use crate::services::chat::actions::cancel_backstop_tests::{
             ActionTransport, invoke_real_slash_action_with_options,
         };
-        use crate::services::discord::commands::registration::slash_commands;
-        use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+        use crate::services::chat::actions::registration::slash_commands;
+        use crate::services::chat::terminal::relay_e2e::discord_mock;
         use serde_json::json;
 
         let usage = || {
@@ -161,9 +161,9 @@ mod tests {
             .build()
             .unwrap();
         runtime.block_on(async {
-            let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
+            let shared = crate::services::chat::make_shared_data_for_tests_with_storage(None);
             shared.settings.write().await.owner_user_id = Some(42);
-            let data = crate::services::discord::Data {
+            let data = crate::services::chat::Data {
                 shared,
                 token: "test-token".into(),
                 provider: crate::domain::provider::ProviderKind::Claude,
