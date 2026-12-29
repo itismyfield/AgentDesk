@@ -248,7 +248,7 @@ pub async fn restart_ended(
     nonce: &str,
 ) -> Result<(), String> {
     settle_restart(shared, channel, nonce, |message, original| {
-        crate::services::chat::button_cards::restart_notice(shared, channel, message, original)
+        shared.unanswered_input_notice(channel, message, original)
     })
     .await
 }

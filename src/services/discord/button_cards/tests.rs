@@ -576,19 +576,17 @@ async fn only_one_allowed_writer_can_resend_the_original_in_its_thread_after_res
     };
     let text = "첫 줄 @everyone https://example.org ||숨긴 글||";
     for _ in 0..2 {
-        restart_notice(&shared, channel, message, Some(original(text, message)))
+        shared
+            .unanswered_input_notice(channel, message, Some(original(text, message)))
             .await
             .unwrap();
     }
-    restart_notice(
-        &shared,
-        channel,
-        message + 1,
-        Some(original("", message + 1)),
-    )
-    .await
-    .unwrap();
-    restart_notice(&shared, channel, message + 2, None)
+    shared
+        .unanswered_input_notice(channel, message + 1, Some(original("", message + 1)))
+        .await
+        .unwrap();
+    shared
+        .unanswered_input_notice(channel, message + 2, None)
         .await
         .unwrap();
     let posts = f.mock.lock().unwrap().sent.clone();
