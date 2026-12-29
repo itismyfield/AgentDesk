@@ -54,6 +54,9 @@ pub struct RecordedRequest<'a> {
 }
 
 pub trait RecordedObserver: Send {
+    fn waits_for_commands(&self) -> bool {
+        false
+    }
     fn on_handed_off(&mut self) {}
 
     fn follow_until_terminal(&self) -> bool {
@@ -672,7 +675,10 @@ impl ScreenTurn {
                     (_, Some(_)) => "failed",
                     _ => return,
                 };
-                if let Some(index) = self.tools.iter().position(|t| t.task.as_deref() == task) {
+                let ready = self.tools.iter().enumerate().filter(|(_, t)| {
+                    t.task.as_deref() == task && (task.is_some() || t.result <= step.step_index)
+                });
+                if let Some((index, _)) = ready.min_by_key(|(_, t)| t.result != step.step_index) {
                     let tool = self.tools.remove(index);
                     answer.screen_result(&tool.id, exit, status, millis);
                 }
@@ -1098,7 +1104,13 @@ impl Screen {
                     }
                 }
                 stopped
-            } else if !complete || joined {
+            } else if !complete
+                || joined
+                || (observer.waits_for_commands()
+                    && turn.answered
+                    && turn.tools.iter().any(|tool| tool.task.is_some())
+                    && !gone)
+            {
                 None
             } else if turn.answered
                 && (turn.over && matched || !turn.over && resting && (matched || expired || gone))

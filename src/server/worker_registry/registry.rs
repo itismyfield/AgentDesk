@@ -264,8 +264,10 @@ impl SupervisedWorkerRegistry {
                     self.register_tokio(spec, move || {
                         use crate::services::discord::pg_wakeup::{self, Topic};
 
-                        let wakeups =
-                            pg_wakeup::subscribe(&pool, Topic::DelegationResult).into_stream();
+                        let wakeups = futures::stream::select(
+                            pg_wakeup::subscribe(&pool, Topic::DelegationResult).into_stream(),
+                            pg_wakeup::subscribe(&pool, Topic::OwnerControl).into_stream(),
+                        );
                         crate::services::agents::delegation::result_card_loop_with_wakeup(
                             pool.as_ref().clone(),
                             waker.clone().map(|registry| registry as _),

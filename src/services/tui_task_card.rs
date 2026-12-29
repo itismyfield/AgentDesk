@@ -124,7 +124,7 @@ fn extract_one_tag(haystack: &str, name: &str) -> Option<String> {
 mod completion_card;
 pub use completion_card::{format_task_notification_card, note_title, notice_title};
 
-pub(super) fn has_completion_body(note: &TaskNotification) -> bool {
+pub fn has_completion_body(note: &TaskNotification) -> bool {
     !note
         .summary
         .as_deref()
@@ -457,13 +457,6 @@ pub fn sanitize_oneline(value: &str) -> String {
     value
         .replace('\r', " ")
         .replace('\n', " ")
-        .replace("```", "` ` `")
-}
-
-fn sanitize_multiline(value: &str) -> String {
-    value
-        .replace("\r\n", "\n")
-        .replace('\r', "\n")
         .replace("```", "` ` `")
 }
 

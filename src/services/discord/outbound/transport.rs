@@ -122,6 +122,7 @@ pub(in crate::services::discord) struct SerenityOutboundClient {
     http: Arc<serenity::Http>,
     slots: Option<Arc<ApiSlots>>,
     reply_required: bool,
+    pub(in crate::services::discord) task_status: Option<&'static str>,
 }
 
 impl SerenityOutboundClient {
@@ -140,6 +141,7 @@ impl SerenityOutboundClient {
             http,
             slots: None,
             reply_required: false,
+            task_status: None,
         }
     }
 
@@ -267,11 +269,28 @@ impl SerenityOutboundClient {
             );
         }
         self.pace(channel_id).await;
+        if let Some(status) = self.task_status {
+            let mut payload = task_card(content, status);
+            if let Some(nonce) = nonce {
+                payload["nonce"] = serde_json::json!(nonce);
+                payload["enforce_nonce"] = serde_json::json!(true);
+            }
+            return post_message(&self.http, channel_id, payload)
+                .await
+                .map(|m| m.id.to_string())
+                .map_err(classify_discord_post_error);
+        }
         post_message(&self.http, channel_id, message)
             .await
             .map(|message| message.id.get().to_string())
             .map_err(classify_discord_post_error)
     }
+}
+
+fn task_card(content: &str, status: &str) -> serde_json::Value {
+    serde_json::json!(super::super::status_panel_orphan_store::subagent_message(
+        content, status, None
+    ))
 }
 
 impl DiscordOutboundClient for SerenityOutboundClient {
@@ -334,6 +353,14 @@ impl DiscordOutboundClient for SerenityOutboundClient {
         let channel_id = parse_channel_id(target_channel)?;
         let message_id = parse_message_id(message_id).map_err(refused)?;
         self.pace(channel_id).await;
+        if let Some(status) = self.task_status {
+            let mut payload = task_card(content, status);
+            payload["content"] = serde_json::Value::Null;
+            return dispatch_channel_edit(&self.http, channel_id, message_id, payload)
+                .await
+                .map(|m| m.id.to_string())
+                .map_err(classify_discord_post_error);
+        }
         let edit = serenity::EditMessage::new()
             .suppress_embeds(true)
             .content(content)
@@ -352,6 +379,7 @@ impl OutboundDelivery for SerenityOutboundClient {
             http: self.http.clone(),
             slots: self.slots.clone().filter(|_| policy.paced),
             reply_required: policy.reply_required,
+            task_status: self.task_status,
         };
         Box::pin(async move {
             let footer = intent.footer.clone();

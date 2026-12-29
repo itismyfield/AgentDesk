@@ -56,6 +56,7 @@ impl TaskCardTransport for DiscordTaskCardTransport {
         channel_id: u64,
         content: &str,
         nonce: &str,
+        status: Option<&'static str>,
     ) -> Result<u64, TaskCardTransportError> {
         super::super::gateway::send_outbound_message_with_nonce_classified(
             self.http(bot)?.clone(),
@@ -63,6 +64,7 @@ impl TaskCardTransport for DiscordTaskCardTransport {
             ChannelId::new(channel_id),
             content,
             nonce,
+            status,
         )
         .await
         .map(|message_id| message_id.get())
@@ -75,6 +77,7 @@ impl TaskCardTransport for DiscordTaskCardTransport {
         channel_id: u64,
         message_id: u64,
         content: &str,
+        status: Option<&'static str>,
     ) -> Result<(), TaskCardTransportError> {
         super::super::gateway::edit_outbound_message_classified(
             self.http(bot)?.clone(),
@@ -82,6 +85,7 @@ impl TaskCardTransport for DiscordTaskCardTransport {
             ChannelId::new(channel_id),
             MessageId::new(message_id),
             content,
+            status,
         )
         .await
         .map_err(|error| match error {
@@ -209,15 +213,30 @@ async fn history_page(
     before_message_id: Option<u64>,
     limit: usize,
 ) -> Result<Vec<ResponseChunkHistoryMessage>, CardPostReconcile> {
-    let mut builder = serenity::GetMessages::new().limit(limit.min(100) as u8);
-    if let Some(before) = before_message_id {
-        builder = builder.before(serenity::MessageId::new(before));
+    use serenity::http::{LightMethod, Request, Route};
+    let mut params = vec![("limit", limit.min(100).to_string())];
+    if let Some(id) = before_message_id {
+        params.push(("before", id.to_string()))
     }
-    admitted(serenity::ChannelId::new(channel_id).messages(http, builder))
-        .await
-        .map_err(classify_serenity_history_error)?
+    let req = Request::new(
+        Route::ChannelMessages {
+            channel_id: serenity::ChannelId::new(channel_id),
+        },
+        LightMethod::Get,
+    )
+    .params(Some(params));
+    let messages: Vec<serde_json::Value> =
+        super::super::outbound::rest::discord_json(http, req, "history")
+            .await
+            .map_err(classify_serenity_history_error)?;
+    messages
         .into_iter()
-        .map(|message| {
+        .map(|raw| {
+            let text = raw["components"][0]["components"][0]["content"]
+                .as_str()
+                .map(str::to_owned);
+            let message: serenity::Message = serde_json::from_value(raw)
+                .map_err(|e| CardPostReconcile::Permanent(e.to_string()))?;
             let created_at = DateTime::from_timestamp_millis(message.timestamp.timestamp_millis())
                 .ok_or_else(|| {
                     CardPostReconcile::Permanent(
@@ -232,7 +251,11 @@ async fn history_page(
                     serenity::model::channel::Nonce::String(value) => value,
                     serenity::model::channel::Nonce::Number(value) => value.to_string(),
                 }),
-                content_hash: content_hash(&message.content),
+                content_hash: content_hash(if message.content.is_empty() {
+                    text.as_deref().unwrap_or_default()
+                } else {
+                    &message.content
+                }),
                 has_reference: message.message_reference.is_some(),
                 created_at,
             })
