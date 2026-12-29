@@ -67,45 +67,50 @@ Seal == /\ phase \in {"stopping","boundary","closed"}
                 [] OTHER -> Proof
         /\ phase' = IF ack = "failed" /\ ~exited THEN "refused" ELSE "cancelled"
         /\ UNCHANGED <<pending,taken,tool,ack,fresh,quiet,recovered,exited,owned>>
-Discover == /\ phase = "idle" /\ ~exited /\ owned
+Discover == /\ phase = "idle" /\ ~exited /\ owned /\ ~releasing
             /\ phase' = "typed"
             /\ UNCHANGED <<pending,taken,tool,ack,fresh,quiet,recovered,exited,owned>>
 PostInput == /\ phase = "typed" /\ phase' = "awaiting"
              /\ UNCHANGED <<pending,taken,tool,ack,fresh,quiet,recovered,exited,owned>>
 Restart == /\ phase \in {"typed","awaiting"} /\ ~recovered /\ recovered' = TRUE
            /\ UNCHANGED <<phase,pending,taken,tool,ack,fresh,quiet,exited,owned>>
-TypedExit == /\ phase = "awaiting" /\ ~exited /\ exited' = TRUE
+Reading == phase = "awaiting" /\ ~quiet /\ ~exited /\ ack = "none"
+TypedExit == /\ Reading /\ exited' = TRUE
              /\ UNCHANGED <<phase,pending,taken,tool,ack,fresh,quiet,recovered,owned>>
-Provisional == /\ phase = "awaiting" /\ ~quiet /\ ~exited /\ fresh' = TRUE
+Provisional == /\ Reading /\ fresh' = TRUE
                /\ UNCHANGED <<phase,pending,taken,tool,ack,quiet,recovered,exited,owned>>
-TypedReady == /\ phase = "awaiting" /\ ~quiet /\ ~exited /\ quiet' = TRUE
+TypedReady == /\ Reading /\ quiet' = TRUE
               /\ UNCHANGED <<phase,pending,taken,tool,ack,fresh,recovered,exited,owned>>
-FinishTyped == /\ phase = "awaiting" /\ (quiet \/ exited) /\ phase' = "settled"
+TypedTerminal == /\ Reading /\ ack' \in {"interrupted","failure"}
+                 /\ UNCHANGED <<phase,pending,taken,tool,fresh,quiet,recovered,exited,owned>>
+TypedProof == quiet \/ exited \/ ack \in {"interrupted","failure"}
+FinishTyped == /\ phase = "awaiting" /\ TypedProof /\ phase' = "settled"
                /\ UNCHANGED <<pending,taken,tool,ack,fresh,quiet,recovered,exited,owned>>
 Admit == /\ ~releasing /\ phase \in {"idle","settled"} /\ phase' = "active"
-         /\ fresh' = FALSE /\ quiet' = FALSE /\ exited' = FALSE
-         /\ UNCHANGED <<pending,taken,tool,ack,recovered,owned>>
+         /\ fresh' = FALSE /\ quiet' = FALSE /\ exited' = FALSE /\ ack' = "none"
+         /\ UNCHANGED <<pending,taken,tool,recovered,owned>>
 IdleAgain == /\ ~releasing /\ phase = "settled" /\ ~exited /\ phase' = "idle"
-             /\ fresh' = FALSE /\ quiet' = FALSE
-             /\ UNCHANGED <<pending,taken,tool,ack,recovered,exited,owned>>
+             /\ fresh' = FALSE /\ quiet' = FALSE /\ ack' = "none"
+             /\ UNCHANGED <<pending,taken,tool,recovered,exited,owned>>
 DirectOwned == phase \in {"typed","awaiting","settled"} => owned /\ pending = Ids
 DirectOrder == [][(phase \in {"typed","awaiting"}) => phase' # "active"]_vars
-DirectEvidence == [][(phase = "awaiting" /\ phase' = "settled") => (quiet \/ exited)]_vars
+DirectEvidence == [][(phase = "awaiting" /\ phase' = "settled") => (TypedProof /\ UNCHANGED <<ack,fresh>>)]_vars
 ExitSettles == (phase = "awaiting" /\ exited) ~> (phase = "settled")
-RequestUnbind == /\ phase = "awaiting" /\ ~releasing /\ releasing' = TRUE
+RequestUnbind == /\ phase \in {"idle","typed","awaiting","settled"} /\ ~releasing /\ releasing' = TRUE
                  /\ UNCHANGED turn
-ReleaseWaits == [][(~releasing /\ releasing') => (phase' = "awaiting" /\ UNCHANGED <<exited,quiet>>)]_vars
-Unbind == /\ phase = "settled" /\ releasing /\ phase' = "detached"
+ReleaseWaits == [][(~releasing /\ releasing') => UNCHANGED turn]_vars
+NoNewInput == [][(releasing /\ phase \in {"idle","settled"}) => phase' \in {"idle","settled","detached"}]_vars
+Unbind == /\ phase \in {"idle","settled"} /\ releasing /\ phase' = "detached"
           /\ UNCHANGED <<pending,taken,tool,ack,fresh,quiet,recovered,exited,owned>>
 Released == releasing ~> (phase = "detached")
 TaskDoesNotBlock == (phase = "awaiting" /\ "job/1" \in tool /\ ~exited)
-                     => IF quiet THEN ENABLED FinishTyped ELSE ENABLED TypedReady
+                     => IF TypedProof THEN ENABLED FinishTyped ELSE ENABLED TypedReady
 LateReply == /\ phase = "settled" /\ ~exited /\ ~releasing /\ "job/1" \in tool
-             /\ phase' = "awaiting" /\ fresh' = TRUE /\ quiet' = FALSE
+             /\ phase' = "awaiting" /\ fresh' = TRUE /\ quiet' = FALSE /\ ack' = "none"
              /\ tool' = tool \ {"job/1"}
-             /\ UNCHANGED <<pending,taken,ack,recovered,exited,owned>>
+             /\ UNCHANGED <<pending,taken,recovered,exited,owned>>
 ReplySettles == (phase = "awaiting" /\ fresh) ~> (phase = "settled")
-Advance == LateReply \/ TypedExit \/ Provisional \/ TypedReady \/ Unbind
+Advance == TypedTerminal \/ LateReply \/ TypedExit \/ Provisional \/ TypedReady \/ Unbind
            \/ Seal \/ Discover \/ PostInput \/ Restart \/ FinishTyped \/ Admit \/ IdleAgain \/ UNCHANGED turn
            \/ ((Version # "fixed" \/ ~BackgroundReady)
                /\ (Consume \/ Stop \/ Observe \/ Close \/ (Version = "fixed" /\ (Boundary \/ Retry))))

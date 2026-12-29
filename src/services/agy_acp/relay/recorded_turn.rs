@@ -669,7 +669,7 @@ impl ScreenTurn {
                     (None, step.exit_code)
                 };
                 let status = match (step.status.as_str(), exit) {
-                    ("CANCELLED" | "CANCELED" | "ABORTED", _) => "cancelled",
+                    _ if step.cancelled() => "cancelled",
                     ("ERROR" | "FAILED" | "REJECTED" | "DENIED", _) => "failed",
                     (_, Some(0)) | ("DONE", None) => "completed",
                     (_, Some(_)) => "failed",
@@ -909,21 +909,23 @@ impl Screen {
         (channel, execution, conversation): (std::num::NonZeroU64, uuid::Uuid, uuid::Uuid),
         sent: &HashSet<u64>,
         (rest, expired, gone): (bool, bool, bool),
-    ) -> Result<(u64, Option<bool>, Vec<output::RecordedPrompt>), String> {
+        limit: impl Future<Output = Result<u64, String>>,
+    ) -> Result<(u64, Vec<output::RecordedPrompt>), String> {
         use crate::services::session_notice::input_notice::input_notice_line;
         use output::RecordedTerminal::{Refused, Stop};
         use output::{RecordedPrompt, StopReason};
         let (log, steps) = screen::read(Log::at(path, read)).await?;
-        let (mut prompts, mut ready) = (Vec::new(), None);
+        let limit = limit.await?;
+        let mut prompts = Vec::new();
         let mut steps = steps.into_iter().peekable();
-        while let Some(step) = steps.next() {
+        while let Some(step) = steps.next_if(|s| s.end <= limit) {
             if sent.contains(&step.step_index) {
                 continue;
             }
             let system = step.kind == "SYSTEM_MESSAGE" && step.source == "SYSTEM";
             let body = request(&step.content).map(str::trim).unwrap_or_default();
             if system && !gone && steps.peek().is_none() {
-                return Ok((read, ready, prompts));
+                return Ok((read, prompts));
             }
             let followup = system && steps.peek().is_some_and(|s| s.kind == "PLANNER_RESPONSE");
             if !followup && (step.kind != "USER_INPUT" || body.is_empty()) {
@@ -942,25 +944,44 @@ impl Screen {
                 last: step.step_index,
                 ..Default::default()
             };
+            let mut terminal = None;
             while let Some(row) = steps.next_if(|s| {
                 s.kind != "USER_INPUT" && !(turn.answered && s.kind == "SYSTEM_MESSAGE")
             }) {
+                let planner = row.kind == "PLANNER_RESPONSE";
+                if (planner || row.kind == "GENERIC") && row.cancelled() {
+                    if planner {
+                        say(&mut prompt.output, &row.content, false);
+                    }
+                    terminal = Some(Stop(StopReason::Cancelled));
+                } else if row.kind == "ERROR_MESSAGE"
+                    || planner && matches!(row.status.as_str(), "ERROR" | "FAILED")
+                {
+                    terminal = Some(Refused);
+                }
                 turn.apply(row, &mut prompt.output, &mut prompt.steered);
+                if terminal.is_some() {
+                    break;
+                }
                 if turn.answered && unspoken(&prompt.output) {
                     say(&mut prompt.output, "", true);
                 }
             }
-            ready = (!log.partial).then_some(turn.answered);
-            let finished = rest && ready.is_some_and(|answer| answer || expired);
+            let finished = rest && !log.partial && (turn.answered || expired);
             if steps.peek().is_some() || gone || finished {
-                let answered = Stop(StopReason::EndTurn);
-                let end = if turn.answered { answered } else { Refused };
+                terminal.get_or_insert(if turn.answered {
+                    Stop(StopReason::EndTurn)
+                } else {
+                    Refused
+                });
+            }
+            if let Some(end) = terminal {
                 prompt.terminal = Some((turn.last.saturating_add(1), end));
                 prompt.terminal_at = Some(chrono::Utc::now());
             }
             prompts.push(prompt);
         }
-        Ok((log.read, ready, prompts))
+        Ok((log.read, prompts))
     }
 
     pub async fn recover(

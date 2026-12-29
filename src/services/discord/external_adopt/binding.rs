@@ -55,13 +55,25 @@ impl Window {
         Ok(Some(window))
     }
 
-    async fn mark(mut self, db: impl PgExecutor<'_>, id: u64, renew: bool) -> Result<Self, String> {
+    fn checkpoint(&self) -> Result<u64, String> {
         use crate::services::codex_tui::session::checkpoint;
-        let end = match self.path.metadata() {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
-            Ok(meta) => checkpoint::at(&self.path, meta.len()).map_err(problem)?,
-            Err(e) => return Err(problem(e)),
-        };
+        match self.path.metadata() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
+            Ok(meta) => checkpoint::at(&self.path, meta.len()).map_err(problem),
+            Err(e) => Err(problem(e)),
+        }
+    }
+
+    pub(crate) fn limit(&self) -> u64 {
+        if self.edges.len() % 2 == 1 {
+            u64::MAX
+        } else {
+            self.edges.last().copied().unwrap_or(0)
+        }
+    }
+
+    async fn mark(mut self, db: impl PgExecutor<'_>, id: u64, renew: bool) -> Result<Self, String> {
+        let end = self.checkpoint()?;
         if renew {
             self.edges.extend([end, end]);
         } else if self.start.replace(end).is_some() {
@@ -76,7 +88,10 @@ impl Window {
 
     pub(crate) async fn close(mut self, pool: &PgPool, id: &str, end: u64) -> Option<bool> {
         let before = serde_json::to_string(&self).ok()?;
-        self.edges.push(end);
+        if self.limit() == u64::MAX {
+            self.edges.push(end);
+        }
+        self.start = self.edges.last().copied();
         let after = serde_json::to_string(&self).ok()?;
         let key = Setting("agy_window", id);
         key.exchange(pool, &before, &after).await.ok()
@@ -135,6 +150,9 @@ pub(crate) async fn agy_notice(pool: &PgPool, id: u64) -> Result<bool, String> {
         let sent = logs.flat_map(|live| live.screen_inputs).collect();
         let Some(w) = window else { return Ok(false) };
         match Screen::missed(&w.path, &w.edges, &sent) {
+            Ok(true) if w.limit() != u64::MAX && w.start.is_some_and(|s| s < w.limit()) => {
+                Err("agy input awaits delivery".into())
+            }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
             result => result.map_err(problem),
         }
@@ -291,21 +309,57 @@ pub async fn release_self(pool: &PgPool, pid: u32) -> Result<Value, Refusal> {
 }
 
 pub async fn request(pool: &PgPool, thread: &str) -> Option<Result<Value, Refusal>> {
-    let state = external::request_release(pool, thread).await.transpose()?;
-    Some(state.map(|state| json!({"ok":true,"thread_id":thread,"state":state,"release_requested":true})).map_err(unavailable))
+    let release = async {
+        let mut tx = pool.begin().await.map_err(unavailable)?;
+        let Some(state) = external::request_release(&mut *tx, thread)
+            .await
+            .map_err(unavailable)?
+        else {
+            return Ok(None);
+        };
+        let key = Setting("agy_window", thread);
+        if state != "released"
+            && let Some(value) = key.lock_preference(&mut tx).await.map_err(unavailable)?
+        {
+            let mut window: Window = serde_json::from_str(&value).map_err(unavailable)?;
+            if window.limit() == u64::MAX {
+                let end = window.checkpoint().map_err(unavailable)?;
+                window.edges.push(end);
+                let value = serde_json::to_string(&window).map_err(unavailable)?;
+                key.put(&mut *tx, &value, false)
+                    .await
+                    .map_err(unavailable)?;
+            }
+        }
+        tx.commit().await.map_err(unavailable)?;
+        if let Ok(id) = thread.parse() {
+            crate::services::discord::agy_delivery::autonomous::signal_screen(id, true);
+        }
+        Ok(Some(
+            json!({"ok":true,"thread_id":thread,"state":state,"release_requested":true}),
+        ))
+    };
+    release.await.transpose()
 }
 
-pub async fn settle_ended(shared: &Arc<SharedData>, pool: &PgPool, provider: &ProviderKind) {
+pub async fn settle_ended(
+    shared: &Arc<SharedData>,
+    pool: &PgPool,
+    provider: &ProviderKind,
+    only: Option<&str>,
+) {
     use crate::services::discord::mailbox_probe;
     let rows = sqlx::query_as::<_, (String, bool)>(
         "SELECT e.thread_id,e.release_requested
         FROM external_threads e JOIN sessions s ON s.channel_id=e.thread_id
         WHERE (e.bind_state='registered' OR (e.bind_state='managed' AND release_requested))
-        AND s.instance_id=$1 AND s.provider=$2 AND s.discord_token_hash=$3",
+        AND s.instance_id=$1 AND s.provider=$2 AND s.discord_token_hash=$3
+        AND ($4::text IS NULL OR e.thread_id=$4)",
     )
     .bind(crate::config::session_hosts::local_node())
     .bind(provider.as_str())
     .bind(&shared.token_hash)
+    .bind(only)
     .fetch_all(pool)
     .await;
     let Ok(rows) = rows else { return };

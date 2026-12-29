@@ -5,13 +5,19 @@ stateDiagram-v2
   Closed: 원래 답과 미처리 글 정산
   [*] --> Idle
   Idle --> Following: Discord 글 접수
-  Idle --> Typed: 연결 이후 완성된 직접 입력을 발견
+  Idle --> Typed: 연결 이후 해제 경계까지 완성된 직접 입력 발견
+  Idle --> Detached: 해제 요청 시 남은 답 없음
   Typed --> Awaiting: 입력 표시를 한 번 게시
   Typed --> Typed: 재시작 후 같은 턴의 영수증 대조
   Awaiting --> Awaiting: 재시작, 작업 중 응답, 권한 확인 또는 외부 창의 무변경
-  Awaiting --> Awaiting: 해제 요청을 저장하고 이어지는 답을 게시
-  Awaiting --> Ready: 남은 도구와 무관하게 답과 휴지, 무응답 만료 또는 다음 입력
-  Settled --> Awaiting: 작업 완료 뒤 다시 말하면 새 답으로 게시
+  Typed --> Typed: 해제 요청과 끝 위치를 함께 저장
+  Awaiting --> Awaiting: 해제 뒤 현재 답만 게시, 재시작해도 같은 위치 적용
+  Awaiting --> Interrupted: 작성 또는 도구 중단 기록
+  Interrupted --> Settled: 부분 답과 중단 표시
+  Awaiting --> Failed: 실패 기록
+  Failed --> Settled: 오류 표시
+  Awaiting --> Ready: 외부 창의 도구 없는 완료 답, 관리 화면의 완료 답과 휴지, 끝 불명 시 기존 만료 또는 다음 입력
+  Settled --> Awaiting: 해제 전 작업 완료 뒤 다시 말하면 새 답으로 게시
   Awaiting --> Ended: 창 종료 확인
   Ended --> Ended: 재시작 후 미완 턴 복구
   Ready --> Settled: 답과 도구 정산
@@ -19,7 +25,7 @@ stateDiagram-v2
   Settled --> Detached: 해제 요청이 있으면 게시 뒤 연결 해제
   Detached --> [*]
   Settled --> Following: 대기하던 Discord 글 접수
-  Settled --> Idle: 다음 입력 대기
+  Settled --> Idle: 해제 전 다음 입력 대기
   [*] --> Following
   Following --> Following: 보낸 글의 번호와 원문 보관
   Following --> Following: 단건 원문 또는 LF로 이은 미처리 원문 전체 일치 시 각 번호 한 번 처리
