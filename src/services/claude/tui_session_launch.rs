@@ -129,6 +129,9 @@ pub(crate) fn prepare_claude_hosted_launch(
     }
     let launch = ClaudeTuiLaunchSettings {
         channel: context.channel_id.is_some_and(|id| id != 0),
+        ask_permission: crate::config::test_instance::environment::claude_permission_check(
+            context.channel_id,
+        )?,
         code_mode: launch_code_mode(
             context.channel_id,
             resume,

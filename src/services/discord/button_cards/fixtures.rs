@@ -404,6 +404,11 @@ mod desk {
             })
         }
 
+        pub async fn folder(&self) {
+            self.core.world().sessions[0].cwd = json!("/tmp/workspace");
+            self.ask("permission", "trust this folder").await;
+        }
+
         pub async fn bash(&self, id: &str, command: &str) {
             let input = json!({"tool_input":{"command":command}});
             self.hook("PreToolUse", "Bash", Some(id), input).await;

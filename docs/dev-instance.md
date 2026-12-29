@@ -152,6 +152,12 @@ scripts/dev-instance.sh prepare /absolute/clean/worktree --profile /absolute/pro
 
 같은 슬롯을 쓰는 인스턴스는 자격 저장소와 OAuth 갱신을 공유한다. WSL의 두 시험 자리는 슬롯 2를 함께 쓴다.
 
+Claude 화면 방식에서 권한 물음을 시험할 때는 시험 프로필의
+`features.claude_agent.ask_permission`에 `true`를 지정한다. 시험 Claude로 로그인한
+첫 번째 등록 채널에서만 권한 생략 인자를 빼고 `printf adk-card-check`에
+권한을 묻도록 지정한다. 스레드와 다른 채널은 이 설정을 물려받지 않는다.
+시험 드라이버는 물음을 띄우고 카드 상태만 관측한다.
+
 ## Linux/WSL의 Codex 시험 로그인
 
 운영 `~/.codex`를 열거나 복사하지 않는다. 운영자가 레인의 Codex 계정으로 시험 전용

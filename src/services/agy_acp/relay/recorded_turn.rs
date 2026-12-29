@@ -430,7 +430,7 @@ impl TurnDisplay {
         let (header, epoch) = source;
         let mut entries = DISPLAYS.lock().ok()?;
         let turn = entries.get_mut(&header.destination)?;
-        if !permission && turn.owner.as_ref()?.provider != "codex" {
+        if !permission && turn.owner.as_ref().is_some_and(|o| o.provider != "codex") {
             return None;
         }
         let current = (turn.execution, turn.epoch) == (header.execution_nonce, epoch);
@@ -2252,7 +2252,7 @@ impl Controller {
             prompt_reader: None,
             next_id: 0,
             session: Some(segments.session().to_owned()),
-            dialect: Dialect::default(),
+            dialect: segments.dialect(),
             cancelling: false,
             cancel: None,
             authority,
@@ -2605,7 +2605,7 @@ impl Driver<'_> {
             {
                 TurnDisplay::form(source, cause, params, active, true)
             }
-            "elicitation/create" => {
+            "elicitation/create" if self.dialect == Dialect::Codex => {
                 TurnDisplay::form(source, cause, params, active && cause > after, false)
             }
             _ => None,
