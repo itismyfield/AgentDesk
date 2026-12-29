@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use super::{DecisionConclusion, Engine, agent, decision::asker};
 use crate::config::{Config, WorkspaceConfig};
-use crate::db::projects::pipelines::{proposals, save_locked};
+use crate::db::projects::pipelines::{Change, proposals, save_locked};
 use crate::db::projects::{self, Project, ProjectError, evals, events, invalid, pipelines};
 use crate::domain::pipeline::{Catalog, digest};
 
@@ -40,34 +40,6 @@ impl Engine {
             return Ok(());
         }
         let rev = project.pipeline_revision;
-        if let Some((trial, count, failed)) = pipelines::trial(&mut tx, &project.id, rev).await? {
-            let target = &trial["target"];
-            let stage = target["stage"].as_str().context("failed stage")?;
-            let criterion = target["criterion"].as_str().unwrap_or("단계 실패");
-            let reason = trial["reason"].as_str().context("trial reason")?;
-            let why = format!("{stage} · {criterion} · {reason}");
-            if failed {
-                let note = json!({"revision":rev, "trial":trial["trial"],
-                    "reason":format!("구현 설명 시험 중 재발로 폐기 · {why}")});
-                events::record(&mut tx, project.at(), "rule_declined", "server", note).await?;
-            } else if count >= pipelines::TRIAL_ITEMS {
-                let mut def = pipelines::get(&mut tx, &project.id, rev).await?.definition;
-                let stages = def["stages"].as_array_mut().context("stages")?;
-                let stage = stages
-                    .iter_mut()
-                    .find(|s| s["id"] == trial["stage"])
-                    .context("stage")?;
-                stage["run"]["brief"] = trial["brief"].clone();
-                let ws = config
-                    .workspaces
-                    .get(&project.workspace_id)
-                    .context("workspace")?;
-                check(pool, ws, &def).await?;
-                let why = format!("구현 설명 시험 {count}건 재발 없음 · {why}");
-                save(&mut tx, &mut project, config, &def, "server", &why).await?;
-            }
-            return Ok(tx.commit().await?);
-        }
         let mut pending = events::pending_rules(&mut tx, &project.id, false).await?;
         if let Some(mut answer) = pending.pop() {
             let actor = answer["actor"].as_str().context("actor")?.to_owned();
@@ -91,7 +63,7 @@ impl Engine {
                 let (ready, left) = prepare(pool, &mut tx, config, p, edits, Some(&answer)).await?;
                 anyhow::ensure!(left.is_empty(), "unapproved changes");
                 for (_, def, why) in ready {
-                    save(&mut tx, p, config, &def, &actor, &why).await?;
+                    save(&mut tx, p, config, &def, Change::Reviewed(&actor), &why).await?;
                 }
                 answer["revision"] = json!(p.pipeline_revision);
             }
@@ -116,6 +88,47 @@ impl Engine {
             }
             return Ok(tx.commit().await?);
         }
+        if let Some((trial, count, failed)) = pipelines::trial(&mut tx, &project.id, rev).await? {
+            let target = &trial["target"];
+            let stage = target["stage"].as_str().context("failed stage")?;
+            let criterion = target["criterion"].as_str().unwrap_or("단계 실패");
+            let reason = trial["reason"].as_str().context("trial reason")?;
+            let why = format!("{stage} · {criterion} · {reason}");
+            if failed {
+                let note = json!({"revision":rev, "trial":trial["trial"], "target":target,
+                    "reason":format!("구현 설명 시험 중 재발로 폐기 · {why}")});
+                events::record(&mut tx, project.at(), "rule_declined", "server", note).await?;
+            } else if count >= pipelines::TRIAL_ITEMS {
+                let mut def = pipelines::get(&mut tx, &project.id, rev).await?.definition;
+                let stages = def["stages"].as_array_mut().context("stages")?;
+                let stage = stages
+                    .iter_mut()
+                    .find(|s| s["id"] == trial["stage"])
+                    .context("stage")?;
+                stage["run"]["brief"] = trial["brief"].clone();
+                let ws = config
+                    .workspaces
+                    .get(&project.workspace_id)
+                    .context("workspace")?;
+                check(pool, ws, &def).await?;
+                let why = format!("구현 설명 시험 {count}건 재발 없음 · {why}");
+                save(&mut tx, &mut project, config, &def, Change::Promotion, &why).await?;
+                for mut open in events::pending_rules(&mut tx, &project.id, true).await? {
+                    if open["revision"] != rev {
+                        continue;
+                    }
+                    let kind = if open["request"].is_string() || open["proposals"] == json!([]) {
+                        "rule_answer"
+                    } else {
+                        "rule_proposed"
+                    };
+                    open["revision"] = json!(project.pipeline_revision);
+                    let actor = open["actor"].as_str().context("actor")?.to_owned();
+                    events::record(&mut tx, project.at(), kind, &actor, open).await?;
+                }
+            }
+            return Ok(tx.commit().await?);
+        }
         let who = asker(config, &project);
         let route = agent::parent_of(&mut *tx, who, None).await?;
         let fresh = evals::review(&mut tx, &project).await?;
@@ -129,7 +142,7 @@ impl Engine {
         let task = format!(
             r#"단계 정의를 점검하세요. 모든 제출에 "rule_review":"{project_id}"를 넣으세요. 독립 수정안은 최대 4개, 한 곳씩 교체하고 삭제는 null로 적으세요.
 {{"rule_review":"{project_id}","proposals":[{{"path":"/stages/1/run/brief","value":"새 설명","reason":"이유"}}]}}
-고칠 게 없으면 빈 배열을 내고 조용히 끝내세요. 같은 실패가 두 번 이상이면 커밋을 내는 구현 단계의 설명 수정안 하나에 "group"으로 해당 groups의 번호(0부터)를 넣으세요. 새 일감 {}건에 시험해 그 실패가 다시 없을 때만 저장합니다.
+고칠 게 없으면 빈 배열을 내고 조용히 끝내세요. 일감마다 달라지는 완료 기준(sentence)을 제외하고 같은 실패가 두 번 이상이면 커밋을 내는 구현 단계의 설명 수정안 하나에 "group"으로 해당 groups의 번호(0부터)를 넣으세요. 새 일감 {}건에 시험해 그 실패가 다시 없을 때만 저장합니다.
 나머지는 과거 실행으로 개선이 확인된 제안만 자동 저장합니다. 판정 설명은 안마다 최대 8건을 한 번씩 비교합니다. 점검당 최대 32회, 유료 단계 실행 0회, 비용 상한 $0입니다.
 rule_approval_required가 오면 context.proposals의 각 key와 유지용 context.keep을 한 번씩 써서 decision을 제출하세요. 경로나 원문을 붙이지 말고 달라지는 점을 설명하세요. 사용자가 고른 안만 서버가 반영합니다.
 {review}
@@ -163,11 +176,11 @@ async fn save(
     p: &mut Project,
     config: &Config,
     def: &Value,
-    actor: &str,
+    change: Change<'_>,
     why: &str,
 ) -> Result<()> {
     let at = (p.pipeline_revision, false);
-    save_locked(tx, p, at, def, actor, why, (true, &config.workspaces)).await?;
+    save_locked(tx, p, at, def, change, why, &config.workspaces).await?;
     Ok(())
 }
 
@@ -225,6 +238,9 @@ pub async fn prepare(
                         .is_some_and(|s| s.commits())
                     && let Some(groups) = offered
                     && let Some(target) = trial_target(groups, &edit["group"])
+                    && pipelines::active_trial(tx, &p.id, p.pipeline_revision)
+                        .await?
+                        .is_none()
                 {
                     let trial = json!({"revision":p.pipeline_revision,"trial":Uuid::new_v4(),
                         "stage":edit["stage"],"brief":edit["value"],"reason":edit["reason"],"target":target});
@@ -260,9 +276,12 @@ fn trial_target(groups: &[Value], index: &Value) -> Option<Value> {
         (index.is_null() || index == *i) && g["kind"] == "failed" && g["runs"][1].is_object()
     });
     let (_, group) = repeated.next()?;
+    if !group["sentence"].is_null() || repeated.next().is_some() {
+        return None;
+    }
     let mut target = group.clone();
     target.as_object_mut()?.remove("runs");
-    repeated.next().is_none().then_some(target)
+    Some(target)
 }
 
 impl Engine {

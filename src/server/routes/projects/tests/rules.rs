@@ -780,22 +780,129 @@ async fn implementation(world: &World, item: &str, score: i32, lint: i32) -> Str
     trace
 }
 
-#[tokio::test]
-async fn self_rule_trials_promote_clean_implementations_and_drop_a_recurrence_pg() {
-    let mut world = World::with(|s| {
+async fn trial_project(acceptance: bool) -> World {
+    let world = World::with(|s| {
         s["workspaces"]["lab"]["tools"]["check"]["measures"] = json!(["score", "lint"]);
     })
     .await;
+    if acceptance {
+        world.channels(json!({"codex":"4343"})).await;
+    }
     world
         .shaped("code", thread(), |body| {
             world::commits(body);
+            if acceptance {
+                body["pipeline"]["roles"]["reviewer"] = json!([world::codex()]);
+            }
             let stages = body["pipeline"]["stages"].as_array_mut().unwrap();
             stages.truncate(2);
             stages[0]["limit"] = json!(8);
-            let lint = json!({"measure":"lint","op":">=","value":1});
-            stages[1]["pass"].as_array_mut().unwrap().push(lint);
+            if acceptance {
+                stages[1] = json!({"id":"check","name":"검사","judges":"make","criteria":"acceptance",
+                    "run":{"agent":"reviewer","brief":"완료 기준을 확인한다"}});
+            } else {
+                let lint = json!({"measure":"lint","op":">=","value":1});
+                stages[1]["pass"].as_array_mut().unwrap().push(lint);
+            }
         })
         .await;
+    world
+}
+
+#[tokio::test]
+async fn self_rule_trial_skips_per_item_acceptance_pg() {
+    let mut world = trial_project(true).await;
+    world.add("code", "one", "첫 일감").await;
+    for pass in [false, false, true] {
+        let (_, check) = submit_commit(&world, "one").await;
+        let mut report = marks(pass);
+        report["status"] = json!("ok");
+        world.site.settle(&check, report).await;
+    }
+    tick(&world).await;
+    let review = world.rules.try_recv().unwrap();
+    reply(
+        &world,
+        &review,
+        json!([{"path":BRIEF,"value":"후보","reason":"첫 일감 누락"}]),
+    )
+    .await;
+    let item = json!({"id":"two","title":"다음 일감","priority":"1","acceptance":[{"id":"done","text":"다른 문장"}]});
+    world.site.done("POST", "/projects/code/items", item).await;
+    let (trace, _) = submit_commit(&world, "two").await;
+    let actual = world.site.get(&trace).await["work"]["stage"]["brief"].take();
+    let current = world.site.get(PIPE).await["pipeline"]["definition"].take();
+    assert_eq!(current.pointer(BRIEF), Some(&actual));
+    let why = world.site.get(&format!("{PIPE}/revisions")).await["revisions"][0]["reason"].take();
+    assert!(why.as_str().unwrap().contains("비교하지 못함"), "{why}");
+    world.site.close().await;
+}
+
+#[tokio::test]
+async fn self_rule_trial_honors_a_selection_before_or_after_promotion_pg() {
+    for promoted in [false, true] {
+        let mut world = trial_project(false).await;
+        world.add("code", "one", "첫 일감").await;
+        for score in [0, 0, 1] {
+            implementation(&world, "one", score, 1).await;
+        }
+        tick(&world).await;
+        let review = world.rules.try_recv().unwrap();
+        let original = world.site.get(PIPE).await["pipeline"]["definition"].take();
+        reply(
+            &world,
+            &review,
+            json!([
+                {"path":BRIEF,"value":"후보","reason":"점수 미달","group":0},
+                {"path":GATE,"value":0,"reason":"문턱 조정"}
+            ]),
+        )
+        .await;
+        let pool = &world.site.pool;
+        let request = question(pool).await;
+        let revisions = format!("{PIPE}/revisions");
+        let why = world.site.get(&revisions).await["revisions"][0]["reason"].take();
+        assert!(why.as_str().unwrap().contains("0/3"), "{why}");
+        if promoted {
+            for id in ["two", "three", "four"] {
+                world.add("code", id, id).await;
+                implementation(&world, id, 1, 1).await;
+            }
+            world.add("code", "busy", "진행 중").await;
+            let busy = world
+                .site
+                .start("/projects/code/items/busy", "make")
+                .await
+                .unwrap();
+            world
+                .site
+                .settle(&busy["id"], world::pending(Value::Null))
+                .await;
+            tick(&world).await;
+            let saved = world.site.get(PIPE).await["pipeline"]["definition"].take();
+            assert_eq!(saved.pointer(BRIEF), Some(&json!("후보")));
+            assert_eq!(saved.pointer(GATE), Some(&json!(1)));
+            world.site.settle(&busy["id"], world::built()).await;
+        }
+        select_as_owner(pool, request, 1).await;
+        tick(&world).await;
+        let saved = world.site.get(PIPE).await["pipeline"]["definition"].take();
+        assert_eq!(saved.pointer(GATE), Some(&json!(0)));
+        world.assert_result(request, "저장").await;
+        if promoted {
+            assert_eq!(saved.pointer(BRIEF), Some(&json!("후보")));
+        } else {
+            assert_eq!(saved.pointer(BRIEF), original.pointer(BRIEF));
+            let why = world.site.get(&revisions).await["revisions"][1]["reason"].take();
+            assert!(why.as_str().unwrap().contains("시험 종료"), "{why}");
+        }
+        world.site.close().await;
+    }
+}
+
+#[tokio::test]
+async fn self_rule_trials_promote_clean_implementations_and_drop_a_recurrence_pg() {
+    let mut world = trial_project(false).await;
     let history = format!("{PIPE}/revisions");
     for (seed, candidate) in [
         ("before", "점수를 먼저 확인한다"),
@@ -818,7 +925,8 @@ async fn self_rule_trials_promote_clean_implementations_and_drop_a_recurrence_pg
         )
         .await;
         let brief = async |path: &str| world.site.get(path).await["work"]["stage"]["brief"].take();
-        assert_eq!(brief(&old).await, before.pointer(BRIEF).unwrap().clone());
+        let original = before["definition"].pointer(BRIEF);
+        assert_eq!(Some(&brief(&old).await), original);
         let late = json!({"status":"ok","measures":{"score":0,"lint":1}});
         world.site.settle(&check, late).await;
         let retry = implementation(&world, seed, 1, 1).await;
@@ -853,9 +961,17 @@ async fn self_rule_trials_promote_clean_implementations_and_drop_a_recurrence_pg
             let why = world.site.get(&history).await["revisions"][0]["reason"].take();
             assert!(why.as_str().unwrap().contains("재발로 폐기"), "{why}");
             assert_eq!(brief(&trace).await, candidate);
+            let retry = implementation(&world, "repeat", 1, 1).await;
+            assert_eq!(brief(&retry).await, candidate);
             world.add("code", "after", "다음 일감").await;
-            let next = implementation(&world, "after", 1, 1).await;
-            assert_eq!(brief(&next).await, before.pointer(BRIEF).unwrap().clone());
+            let next = implementation(&world, "after", 0, 1).await;
+            assert_eq!(Some(&brief(&next).await), original);
+            tick(&world).await;
+            assert!(world.rules.is_empty());
+            implementation(&world, "after", 0, 1).await;
+            tick(&world).await;
+            let review = world.rules.try_recv().unwrap();
+            assert!(review.prompt.contains("after"));
         }
     }
     world.site.close().await;

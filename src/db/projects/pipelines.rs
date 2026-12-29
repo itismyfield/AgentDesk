@@ -96,13 +96,19 @@ pub async fn save(
         &mut p,
         wanted,
         source,
-        actor,
+        Change::Manual(actor),
         why,
-        (false, workspaces),
+        workspaces,
     )
     .await?;
     tx.commit().await?;
     Ok(saved)
+}
+
+pub enum Change<'a> {
+    Manual(&'a str),
+    Reviewed(&'a str),
+    Promotion,
 }
 
 pub async fn save_locked(
@@ -110,11 +116,12 @@ pub async fn save_locked(
     project: &mut Project,
     (expected, dry_run): (i64, bool),
     definition: &Value,
-    actor: &str,
+    change: Change<'_>,
     reason: &str,
-    (reviewed, workspaces): (bool, &super::Workspaces),
+    workspaces: &super::Workspaces,
 ) -> Result<Saved> {
-    project.edit_at(tx, true).await?;
+    let promotion = matches!(change, Change::Promotion);
+    project.edit_at(tx, !promotion).await?;
     if expected != project.pipeline_revision {
         let current = get(tx, &project.id, project.pipeline_revision).await?;
         let changed = conflict(
@@ -136,10 +143,21 @@ pub async fn save_locked(
     ).bind(&project.id).fetch_one(&mut *tx).await?;
     if !dry_run {
         let id = &project.id;
+        let actor = match change {
+            Change::Manual(actor) | Change::Reviewed(actor) => actor,
+            Change::Promotion => "server",
+        };
         let blocks = |r: &Value| r["actor"] == actor && r["revision"] == expected;
-        if !reviewed && pending_rules(tx, id, true).await?.iter().any(blocks) {
+        if matches!(change, Change::Manual(_))
+            && pending_rules(tx, id, true).await?.iter().any(blocks)
+        {
             let rule = "검토 수정안은 사용자가 선택해야 합니다.";
             return Err(conflict("rule_approval_required", rule));
+        }
+        if !promotion && let Some(trial) = active_trial(tx, id, expected).await? {
+            let note = json!({"revision":expected, "trial":trial["trial"],
+                "reason":format!("단계 정의가 바뀌어 구현 설명 시험 종료 · {reason}")});
+            record(tx, project.at(), "rule_declined", actor, note).await?;
         }
         project.pipeline_revision += 1;
         revise(tx, project, definition, actor, reason).await?;
@@ -219,12 +237,12 @@ pub(super) const FINDINGS: &str = "attempts AS (
 
 pub const TRIAL_ITEMS: i64 = 3;
 
-pub async fn trial(
+pub async fn active_trial(
     db: &mut PgConnection,
     project: &str,
     revision: i64,
-) -> Result<Option<(Value, i64, bool)>> {
-    let active = sqlx::query_scalar::<_, Value>(
+) -> Result<Option<Value>> {
+    Ok(sqlx::query_scalar(
         "SELECT payload FROM project_events e WHERE project_id=$1 AND kind='rule_trial'
          AND payload->'revision'=to_jsonb($2::bigint) AND NOT EXISTS (
              SELECT 1 FROM project_events d WHERE d.project_id=$1 AND d.kind='rule_declined'
@@ -232,24 +250,30 @@ pub async fn trial(
     )
     .bind(project)
     .bind(revision)
-    .fetch_optional(&mut *db)
-    .await?;
-    let Some(trial) = active else { return Ok(None) };
+    .fetch_optional(db)
+    .await?)
+}
+
+pub async fn trial(
+    db: &mut PgConnection,
+    project: &str,
+    revision: i64,
+) -> Result<Option<(Value, i64, bool)>> {
+    let Some(trial) = active_trial(db, project, revision).await? else {
+        return Ok(None);
+    };
     let sql = format!("{JUDGED}, {FINDINGS}, tested AS (
-        SELECT m.item_uid, m.pipeline_revision_id, m.outcome, m.revoked_at, i.status, i.pinned_spec
+        SELECT m.item_uid, m.pipeline_revision_id, m.outcome, m.revoked_at, i.status
         FROM stage_runs m JOIN project_items i ON i.uid=m.item_uid
         WHERE i.project_id=$1 AND i.eval IS NULL AND m.kind='work' AND m.stage_id=$3::jsonb->>'stage'
           AND m.evidence->'brief_trial'->'trial'=$3->'trial' AND i.pipeline_revision_id=m.pipeline_revision_id)
         SELECT count(DISTINCT t.item_uid), EXISTS (
             SELECT 1 FROM findings f JOIN tested m USING(item_uid)
             WHERE f.kind='failed' AND f.stage=$3->'target'->>'stage'
-              AND f.criterion IS NOT DISTINCT FROM $3->'target'->>'criterion'
-              AND f.sentence IS NOT DISTINCT FROM $3->'target'->>'sentence')
+              AND f.criterion IS NOT DISTINCT FROM $3->'target'->>'criterion')
         FROM tested t JOIN stage_runs r USING(item_uid,pipeline_revision_id)
         WHERE t.status IN ('running','done') AND t.outcome='passed' AND t.revoked_at IS NULL
-          AND r.kind='work' AND r.stage_id=$3->'target'->>'stage' AND r.outcome='passed' AND r.revoked_at IS NULL
-          AND ($3->'target'->>'sentence' IS NULL OR t.pinned_spec->'acceptance' @> jsonb_build_array(
-              jsonb_build_object('id',$3->'target'->'criterion','text',$3->'target'->'sentence')))");
+          AND r.kind='work' AND r.stage_id=$3->'target'->>'stage' AND r.outcome='passed' AND r.revoked_at IS NULL");
     let (count, failed) = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(project)
         .bind(revision)

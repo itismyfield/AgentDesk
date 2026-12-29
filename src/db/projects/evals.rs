@@ -392,19 +392,28 @@ pub async fn review(db: &mut PgConnection, p: &super::Project) -> Result<Option<
         history AS (SELECT * FROM project_events WHERE project_id=$1 AND kind='rule_review'),
         finished AS (SELECT max(seq) AS done FROM project_events WHERE project_id=$1 AND kind='project_done'
             AND seq > coalesce((SELECT max(seq) FROM history),0)),
+        restarts AS (
+            SELECT payload->'target' AS target, max(seq) AS cutoff FROM project_events
+            WHERE project_id=$1 AND kind='rule_declined' AND payload ? 'target'
+              AND payload->'revision'=to_jsonb($2::bigint) GROUP BY payload->'target'),
         grouped AS (
             SELECT stage,kind,criterion,sentence,jsonb_agg(DISTINCT jsonb_strip_nulls(jsonb_build_object(
                 'item',item,'id',id,'criteria',report->'criteria','measures',report->'measures',
                 'question',question,'choice',choice,'candidates',report->'candidates',
                 'reason',report->'reason','why',coalesce(reasons,question#>>'{{}}',report->>'reason')))) AS runs
-            FROM findings GROUP BY stage,kind,criterion,sentence
-            HAVING count(DISTINCT id)>=2 OR (SELECT done FROM finished) IS NOT NULL
+            FROM findings f LEFT JOIN restarts ON target=jsonb_build_object(
+                'stage',stage,'kind',kind,'criterion',criterion,'sentence',sentence)
+            WHERE cutoff IS NULL OR cutoff < (SELECT min(seq) FROM project_events e
+                WHERE e.project_id=$1 AND e.run_id=f.id AND e.kind='run_changed' AND e.payload->>'outcome'='failed')
+            GROUP BY stage,kind,criterion,sentence,cutoff
+            HAVING count(DISTINCT id)>=2 OR (SELECT done FROM finished)>coalesce(cutoff,0)
         )
         SELECT jsonb_build_object('previous',(SELECT max(seq) FROM history),'done',done,'revision',$2,'groups',groups)
         FROM finished CROSS JOIN LATERAL (
-            SELECT jsonb_agg(g) AS groups FROM grouped g WHERE NOT EXISTS (
+            SELECT jsonb_agg(g) AS groups FROM grouped g LEFT JOIN restarts ON target=to_jsonb(g)-'runs'
+            WHERE NOT EXISTS (
                 SELECT 1 FROM history h, jsonb_array_elements(h.payload->'groups') past
-                WHERE h.payload->'revision'=to_jsonb($2::bigint) AND past-'runs'=to_jsonb(g)-'runs'
+                WHERE h.seq>coalesce(cutoff,0) AND h.payload->'revision'=to_jsonb($2::bigint) AND past-'runs'=to_jsonb(g)-'runs'
                   AND (g.kind<>'failed' OR g.runs->1 IS NULL OR past->'runs'->1 IS NOT NULL))
         ) fresh WHERE groups IS NOT NULL");
     let query = sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).bind(&p.id);
