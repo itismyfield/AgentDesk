@@ -310,11 +310,7 @@ where
                 lease,
                 projection,
             );
-            checked(
-                Box::pin(resume).await,
-                Some(channel),
-                "agy screen recovery held",
-            );
+            checked(resume.await, Some(channel), "agy screen recovery held");
             continue;
         }
         let Some((_, log_id, dir)) = relay_source(&record) else {

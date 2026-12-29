@@ -522,24 +522,57 @@ async fn same_host_mode_switch_carries_the_conversation() {
             Box::pin(async move {
                 let _ = heard.send((mode(&kind, channel), switch_resume(channel)));
                 settle_move(&pool, channel, Some("rex")).await?;
+                if kind == ProviderKind::Codex {
+                    tokio::time::pause();
+                    std::future::pending::<()>().await;
+                }
                 Ok(false)
             })
         });
         let moving = changing(&rig, Mode::Stream, None, open).await;
         let outcome = moving.0.outcome.clone();
         rig.end(HostKind::Rex);
-        moving.settle(true).await;
+        block_in_place(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(moving.settle(true));
+        });
         let (opened_in, resume) = opened.await.unwrap();
         assert_eq!(opened_in, Ok(Mode::Stream), "{provider:?}");
         let carried = resume.as_ref().map(|resume| &resume.native_session);
         assert_eq!(carried, Some(&conversation), "{provider:?}");
         let done = "공식 통신 방식으로 바꿨어요.";
-        assert_eq!(outcome.response().await.as_deref(), Some(done));
+        let reply = outcome.response().await.unwrap();
+        if provider == ProviderKind::Codex {
+            assert_eq!(
+                reply,
+                format!("{done} 이전 대화가 이어졌는지는 확인하지 못했어요.")
+            );
+        } else {
+            assert_eq!(reply, done);
+        }
         restore_mode(&rig.pool, channel).await.unwrap();
         assert_eq!(mode(&provider, channel), Ok(Mode::Stream), "{provider:?}");
 
         let moving = changing(&rig, Mode::Tui, resume, unopened()).await;
+        let pending = moving.0.outcome.clone();
         moving.settle(true).await;
+        assert_eq!(switch_mode(channel), Some(Mode::Tui));
+        assert!(
+            pending
+                .response()
+                .await
+                .unwrap()
+                .contains("다음 입력이 전환을 이어 가요")
+        );
+        let at = (Some(&rig.pool), &provider, channel);
+        assert!(
+            Switch::admit_mode(at, (Mode::Tui, false), None, unopened())
+                .await
+                .is_err()
+        );
         assert_eq!(rig.turn(), Ok(()), "{provider:?}");
         assert_eq!(rig.conversation(), conversation, "{provider:?}");
         let now = (

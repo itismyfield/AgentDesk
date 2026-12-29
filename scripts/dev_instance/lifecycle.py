@@ -1,8 +1,7 @@
 """Supervise bounded test instances and reclaim their recorded, scoped orphan."""
 
 import hashlib
-from contextlib import ExitStack, contextmanager
-from functools import partial
+from contextlib import ExitStack, contextmanager, suppress
 import json
 import math
 import threading
@@ -35,28 +34,35 @@ def _gateway_stderr(root, nonce):
         with reader, writer:
             def capture():
                 tail = bytearray()
-                writable = True
                 while chunk := reader.recv(65536):
-                    if not writable:
-                        continue
                     tail.extend(chunk)
-                    try:
-                        if len(tail) > STDERR_LIMIT:
-                            del tail[:-STDERR_LIMIT]
+                    if len(tail) >= 2 * STDERR_LIMIT:
+                        del tail[:-STDERR_LIMIT]
+                    with suppress(OSError):
+                        if log.buffer.tell() + len(chunk) > STDERR_LIMIT:
                             log.buffer.seek(0)
-                            chunk = tail
+                            log.buffer.truncate()
                         log.buffer.write(chunk)
                         log.buffer.flush()
-                    except OSError:
-                        writable = False
+                if len(tail) >= STDERR_LIMIT:
+                    with suppress(OSError):
+                        log.buffer.seek(0)
+                        log.buffer.write(tail[-STDERR_LIMIT:])
+                        log.buffer.flush()
 
             worker = threading.Thread(target=capture)
             worker.start()
             try:
                 yield writer
             finally:
-                writer.shutdown(socket.SHUT_WR)
-                worker.join()
+                try:
+                    writer.shutdown(socket.SHUT_WR)
+                except OSError:
+                    writer.close()
+                    with suppress(OSError):
+                        reader.shutdown(socket.SHUT_RD)
+                finally:
+                    worker.join()
 
 
 class CleanupPending(InstanceError):
@@ -347,9 +353,15 @@ def supervise(base, instance_id, ambient, *, binary_sha256, head, wall_timeout,
                 run = identity.run_payload(manifest, source, binary_sha256, observed)
                 environment[identity.RUN_ENV] = json.dumps(run, separators=(",", ":"))
                 verification = (source.fileno(), binary_sha256, observed)
+            stderr = None
             if measurement is None:
-                stderr = held.enter_context(_gateway_stderr(root, owner.nonce))
-                spawn = partial(spawn, stderr=stderr)
+                start = spawn
+
+                def spawn(*args, **kwargs):
+                    nonlocal stderr
+                    if stderr is None:
+                        stderr = held.enter_context(_gateway_stderr(root, owner.nonce))
+                    return start(*args, stderr=stderr, **kwargs)
             if resources is not None:
                 result = {}
                 try:
@@ -357,7 +369,7 @@ def supervise(base, instance_id, ambient, *, binary_sha256, head, wall_timeout,
                                                   started + wall_timeout, stop_grace, spawn, control_stream,
                                                   verification, (measurement, source) if measurement is not None else None,
                                                   bots=bots)
-                    if measurement is None:
+                    if stderr is not None:
                         result["gateway_stderr"] = True
                     return result
                 except _VerificationRefused as error:

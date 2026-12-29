@@ -433,7 +433,16 @@ fn agy_start_failure_before_launch_frees_the_channel_pg() {
 #[tokio::test]
 async fn i10742_turn_start_names_a_cached_channel_or_thread_while_discord_blocks() {
     use crate::services::discord::test_fixtures::{self, discord_http::MockDiscord};
-    let blocked = |_: &axum::http::Method, _: &str| Some((429, serde_json::json!({})));
+    let blocked = |_: &axum::http::Method, path: &str| {
+        if path.ends_with("/1074204") {
+            return Some((
+                200,
+                serde_json::json!({"id":"1074204","type":1,
+                "recipients":[{"id":"42010","username":"queue-test","discriminator":"0","avatar":null}]}),
+            ));
+        }
+        Some((429, serde_json::json!({})))
+    };
     let discord = MockDiscord::start_with(Arc::new(blocked)).await;
     let (_, gateway, server) = discord_mock::start(discord_mock::DiscordMockState::new()).await;
     let ctx = test_fixtures::gateway_context_for_test(discord.http.clone(), gateway).await;
@@ -455,6 +464,7 @@ async fn i10742_turn_start_names_a_cached_channel_or_thread_while_discord_blocks
     for cached in [1074201, 1074202] {
         assert!(start(cached).await.is_ok(), "{cached}");
     }
+    assert!(start(1074204).await.unwrap().is_none());
     assert!(start(1074203).await.is_err());
     server.abort();
 }

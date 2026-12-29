@@ -1168,7 +1168,9 @@ fn concurrent_tool_turns_finish_once_and_continue_across_restart_pg() {
     }
 
     let runtime = crate::config::TestRuntimeRootGuard::with_isolated_config();
-    let base = runtime.path().canonicalize().unwrap();
+    let short = tempfile::tempdir_in("/tmp").unwrap();
+    let base = short.path().canonicalize().unwrap();
+    let _base = runtime.set_value("AGENTDESK_ROOT_DIR", base.to_str().unwrap());
     let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
     let owners = |d: Dialect| {
         let ns = format!("{}/{}", d.id(), test_support::TOKEN);
