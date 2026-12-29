@@ -23,6 +23,7 @@ pub async fn prepare_catch_up_uploads(
     use super::super::start::attachments::{describe_attachments, prepare_portable_attachments};
     use crate::services::cluster::attachment_transfer::AttachmentMessageIdentity;
 
+    shared.require_input(provider, crate::domain::provider::ProviderInput::Attachment)?;
     let pool = shared
         .pg_pool
         .as_ref()
@@ -69,6 +70,10 @@ pub async fn prepare_admitted_live_attachments(
     if attachments.is_empty() {
         return Ok(Vec::new());
     }
+    let attachment_permit =
+        super::super::start::attachments::LocalAttachmentPreparationPermit::after_local_admission(
+            (deps.shared.runtime_ports.provider_descriptor)(&local_permit.provider)?,
+        )?;
     if !local_permit.prepared_uploads.is_empty() {
         record_upload_history(deps.shared, channel_id, &local_permit.prepared_uploads).await;
         return Ok(local_permit.prepared_uploads.clone());
@@ -79,8 +84,6 @@ pub async fn prepare_admitted_live_attachments(
 
     restore_thread_session(deps, ctx, channel_id, effective_channel_id).await;
 
-    let attachment_permit =
-        super::super::start::attachments::LocalAttachmentPreparationPermit::after_local_admission();
     let upload_records = super::super::start::attachments::prepare_admitted_local_attachment(
         &deps.io,
         channel_id,

@@ -3,6 +3,7 @@ pub struct ProviderCapabilities {
     pub binary_name: &'static str,
     pub supports_structured_output: bool,
     pub supports_resume: bool,
+    pub supports_attachments: bool,
     pub supports_tool_stream: bool,
 }
 
@@ -46,7 +47,15 @@ pub enum ProviderExecutionAdapter {
     Claude,
     Codex,
     StreamJsonCli(StreamJsonDialectId),
+    #[cfg(any(test, feature = "test-support"))]
+    SimpleCli {
+        resume: bool,
+        attachments: bool,
+    },
 }
+
+#[cfg(any(test, feature = "test-support"))]
+const LIMITED_CLI_ID: &str = "limited-cli";
 
 impl ProviderExecutionAdapter {
     pub const fn execution_surface(self) -> &'static str {
@@ -54,6 +63,8 @@ impl ProviderExecutionAdapter {
             Self::Claude => "claude",
             Self::Codex => "codex",
             Self::StreamJsonCli(_) => "stream_json_cli",
+            #[cfg(any(test, feature = "test-support"))]
+            Self::SimpleCli { .. } => "simple_cli",
         }
     }
 
@@ -63,6 +74,7 @@ impl ProviderExecutionAdapter {
             Self::Claude => "claude",
             Self::Codex => "codex",
             Self::StreamJsonCli(dialect) => dialect.provider_id(),
+            Self::SimpleCli { .. } => LIMITED_CLI_ID,
         }
     }
 
@@ -72,12 +84,25 @@ impl ProviderExecutionAdapter {
                 binary_name: self.execution_surface(),
                 supports_structured_output: true,
                 supports_resume: true,
+                supports_attachments: true,
                 supports_tool_stream: true,
+            },
+            #[cfg(any(test, feature = "test-support"))]
+            Self::SimpleCli {
+                resume,
+                attachments,
+            } => ProviderCapabilities {
+                binary_name: self.provider_id(),
+                supports_structured_output: false,
+                supports_resume: resume,
+                supports_attachments: attachments,
+                supports_tool_stream: false,
             },
             Self::StreamJsonCli(StreamJsonDialectId::Agy) => ProviderCapabilities {
                 binary_name: "agy",
                 supports_structured_output: false,
                 supports_resume: true,
+                supports_attachments: true,
                 supports_tool_stream: false,
             },
         }
@@ -107,6 +132,8 @@ pub enum ProviderReadinessAdapter {
     Claude,
     Codex,
     GenericBanner(StreamJsonDialectId),
+    #[cfg(any(test, feature = "test-support"))]
+    SimpleCli,
 }
 
 impl ProviderReadinessAdapter {
@@ -116,6 +143,7 @@ impl ProviderReadinessAdapter {
             Self::Claude => "claude",
             Self::Codex => "codex",
             Self::GenericBanner(dialect) => dialect.provider_id(),
+            Self::SimpleCli => LIMITED_CLI_ID,
         }
     }
 }
