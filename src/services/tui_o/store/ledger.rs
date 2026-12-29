@@ -821,27 +821,6 @@ impl LedgerState {
             }
         }
     }
-
-    fn resolve(&mut self, serial: u64, outcome: PieceOutcome, at: DateTime<Utc>) {
-        let Some(piece) = self.pieces.get_mut(&serial) else {
-            return self.violate(format!("result for unprepared serial {serial}"));
-        };
-        if matches!(piece.outcome, Some(PieceOutcome::Posted(_))) {
-            return self.violate(format!("serial {serial} has a result after Posted"));
-        }
-        if let PieceOutcome::Posted(_) = outcome {
-            piece.posted_payload_nonblank = piece.has_nonblank_payload();
-            piece.posted_payload_thinking = piece.has_thinking_label();
-            piece.release_posted();
-        } else {
-            piece.outcome_at = Some(at);
-        }
-        piece.outcome = Some(outcome);
-        self.index_resolved(serial);
-        if self.open_serial == Some(serial) {
-            self.open_serial = None;
-        }
-    }
 }
 
 pub(super) fn create_empty(path: &Path) -> Result<(), StoreError> {
