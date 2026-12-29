@@ -535,28 +535,29 @@ impl Owner {
             .then(|| (self.snapshot.front_ticket(), original.clone()))
     }
 
-    pub fn routed_items(
-        &mut self,
-        release: Option<String>,
-    ) -> Result<(String, Vec<PendingQueueItem>), String> {
+    pub fn routed_items(&self) -> Result<(String, Vec<PendingQueueItem>), String> {
         let mut next = self.snapshot.clone();
         let items = std::mem::take(&mut next.items);
-        let busy = self.front_outstanding() || self.pending.is_some();
-        if items.is_empty() || busy || next.holds_input() {
+        if items.is_empty()
+            || self.front_outstanding()
+            || self.pending.is_some()
+            || next.holds_input()
+        {
             return Err("queue is busy".into());
         }
-        let fingerprint = self.fingerprint()?;
-        if let Some(expected) = release {
-            if fingerprint != expected {
-                return Err("queue changed during handback".into());
-            }
-            for bind in items.iter().flat_map(|item| &item.entry.binds) {
-                next.admission_receipts.retain(|r| r != &bind.receipt);
-            }
-            next.login_wait = None;
-            self.commit(next)?;
+        Ok((self.fingerprint()?, items))
+    }
+
+    pub fn transferred(&mut self, expected: String) -> Result<(), String> {
+        if self.routed_items()?.0 != expected {
+            return Err("queue changed during handback".into());
         }
-        Ok((fingerprint, items))
+        let mut next = self.snapshot.clone();
+        for bind in next.items.drain(..).flat_map(|item| item.entry.binds) {
+            next.admission_receipts.retain(|r| r != &bind.receipt);
+        }
+        next.login_wait = None;
+        self.commit(next)
     }
 
     pub fn wait_for_login(&mut self, message: u64) -> Result<Option<bool>, String> {

@@ -2,34 +2,37 @@
 
 [상태도](NodeMove.chart.mmd) · [안전성 모델](NodeMove.tla) · [검사 설정](NodeMove.cfg)
 
-이전 컴퓨터에서 원문을 이미 전송했거나 앞으로 전송할 수 있으면 소유권을 넘기지 않는다. 전송 전 실패한 원문은 영수증을 대조해 보관한다. 답변을 마쳤다면 전달 완료와 실행 종료를 확인한다. 부모와 함께 옮길 스레드에도 같은 조건을 적용한다. 아래 경로의 기준은 `src/services/`다.
+이전 컴퓨터에서 원문을 이미 전송했거나 앞으로 전송할 수 있으면 소유권을 넘기지 않는다. 부모와 함께 옮길 스레드도 모두 확인한다. 배정과 입력의 이전이 확정되기 전까지 이전 컴퓨터는 대기 글과 로그인 안내 기록을 보존한다. 아래 소스 경로는 별도 표시가 없으면 `src/services/` 기준이다.
 
 ## 전이와 코드
 
 | 전이 | 구현 위치 | 조건과 결과 |
 |---|---|---|
-| Auth | `agy_acp/relay/recorded_turn.rs:2234`, `discord/agy_delivery/producer.rs:966`, `discord/agy_delivery/projection.rs:194`, `turn_orchestrator/queued_head/v2.rs:562` | 첫 전송 전 인증 거절이면 원문 번호와 접수 순번을 저장하고 앞 글의 전송 권한을 반납한다. 같은 원문에 대해 첫 안내만 게시한다. |
-| NewPost | `turn_orchestrator/queued_head/v2/source_admission.rs:813`, `turn_orchestrator/queued_head/v2.rs:576,637` | 새 접수로 순번이 바뀌면 앞 글부터 다시 시도한다. 뒤 글을 앞 글에 합치지 않는다. 로그인 성공 여부는 그때 드러난다. |
-| Prompt | `cluster/intake_router_hook/owner_record/input_start.rs:55`, `agy_acp/relay/recorded_turn.rs:727,1402`, `discord/agy_delivery/producer.rs:1472`, `cluster/intake_router_hook/owner_record/output.rs:35,133` | 공식 통신은 준비가 끝나면 소유 세대와 원문을 다시 확인하고 전송 직전에 미시작 증거를 없앤다. 그 뒤 전송이 불확실하면 이관을 막는다. |
-| Finish | `discord/agy_delivery/replay.rs:550`, `discord/agy_delivery/plan.rs:77`, `discord/session_idle_cleanup.rs:461` | 전달 종료 기록과 완료 응답의 복원 가능성을 확인한다. |
-| Hold | `discord/commands/node/movement.rs:143,175,309` | 가족의 소유권을 잠그고 원문·출처·세대가 일치하는 미시작 영수증만 이전 소유 세대에 보류한다. |
-| Release | `discord/commands/node/movement.rs:169`, `turn_orchestrator/queued_head/v2.rs:538` | 보류를 저장한 뒤 대기열 전체가 그대로일 때만 이전 컴퓨터의 대기 항목을 놓는다. |
-| Confirm | `discord/commands/control.rs:280,362,476`, `discord/session_idle_cleanup.rs:381,391,461`, `agy_acp/idle.rs:109`, `agy_acp/relay/idle.rs:304` | 실행이 없거나 종료됐는지 확인한다. 조용한 실행은 최신 기록과 작업을 대조해 종료를 요청한다. 세션 행 유무에 따라 각각 선택 기록의 변경·부재를 확인한다. |
-| Return | `discord/commands/node/movement.rs:384,405,415`, `cluster/intake_router_hook/owner_record/plan.rs:186`, `src/db/channel_home_preferences.rs:56` | 종료 증거를 다시 대조하고 소유자·배정·미시작 입력을 한 트랜잭션에서 바꾼다. 자동 선택은 기본 컴퓨터를 쓴다. |
-| Restart | `turn_orchestrator/queued_head/v2.rs:253,576`, `discord/commands/node/movement.rs:143,209,309` | 저장된 대기 상태를 읽는다. 이동 재요청은 같은 세대의 보류를 다시 대조하고 종료를 재확인한다. |
-| Refuse | `turn_orchestrator/native_settlement.rs:45,61`, `src/server/routes/channel_clear_api.rs:75`, `discord/commands/node/movement.rs:15,278`, `discord/commands/node.rs:218` | 채널·이유·일부 종료 여부를 돌려준다. 구버전의 참·거짓 응답만 받으면 종료 확인 실패로 안내한다. |
+| Auth | `agy_acp/relay/recorded_turn.rs:2234`, `chat/answer/agy/producer.rs:969`, `chat/answer/agy/projection.rs:194`, `turn_orchestrator/queued_head/v2.rs:563` | 첫 전송 전 인증 거절이면 원문 번호와 접수 순번을 저장하고 전송 권한을 반납한다. 같은 원문에 대한 안내는 최초 한 번만 요청한다. |
+| NewPost | `turn_orchestrator/queued_head/v2/source_admission.rs:737,813`, `turn_orchestrator/queued_head/v2.rs:577,638` | 새 접수로 순번이 바뀌면 앞 글부터 다시 시도한다. 뒤 글을 앞 글에 합치지 않는다. |
+| Prompt | `cluster/intake_router_hook/owner_record/input_start.rs:55`, `agy_acp/relay/recorded_turn.rs:727,1402`, `chat/answer/agy/producer.rs:1474`, `cluster/intake_router_hook/owner_record/output.rs:35,133` | 공식 통신은 전송 직전에 소유 세대와 원문을 다시 확인하고 미시작 증거를 없앤다. 이후 전송이 불확실하면 이관을 막는다. |
+| Finish | `chat/answer/agy/replay.rs:550`, `chat/answer/agy/plan.rs:77`, `chat/session/idle_cleanup.rs:463` | 전달 종료와 완료 답변의 복원 가능성을 검사한다. |
+| Check | `chat/actions/move_node.rs:194,222,276,372`, `turn_orchestrator/queued_head/v2.rs:538` | 채널별 소유권과 서로 다른 접수 경로를 잠근다. 앞 글의 실행 권한이 없는지, 미시작 영수증의 원문·출처·소유 세대가 맞는지 읽어서 대조한다. |
+| Confirm | `chat/actions/move_node.rs:169`, `chat/actions/control.rs:274,369`, `chat/actions/control/native/settlement.rs:669,726`, `turn_orchestrator/queued_head/v2/clear.rs:360`, `chat/session/idle_cleanup.rs:383` | 모든 대상의 전달과 실행 종료를 확인한다. 대화 비우기의 취소 대상에서 대기 원문을 빼고 비우기 뒤에도 대기열이 같은지 확인한다. |
+| Return | `chat/actions/move_node.rs:440-480`, `cluster/intake_router_hook/owner_record/plan.rs:186`, `src/db/channel_home_preferences.rs:56` | 부모·스레드의 종료 증거를 대조한다. 이전 세대의 미전송 글과 새 소유자·배정을 같은 트랜잭션으로 확정한다. 이전 노드에서 접수만 완료된 글의 완료 시각도 여기서 해제한다. |
+| Release | `chat/actions/move_node.rs:126,136,481`, `turn_orchestrator/queued_head/v2.rs:551` | 로컬은 커밋 뒤, 원격은 호출자의 소유권 잠금이 풀리고 같은 배정 요청의 커밋을 읽은 뒤 이전 사본을 놓는다. 대기열이 바뀌었으면 삭제하지 않는다. |
+| AdvancePending | `cluster/intake_router_hook/owner_record/cleanup.rs:216,241-264`, `cluster/intake_router_hook/owner_record/custody.rs:156` | 이전이 확정된 글은 새 소유자의 계획으로 접수한다. 실패한 이동은 기존 작업자가 다시 가져갈 보류 행을 만들지 않는다. |
+| Refuse | `turn_orchestrator/native_settlement.rs:45,61`, `src/server/routes/channel_clear_api.rs:77`, `chat/actions/move_node.rs:17,341`, `discord/commands/node.rs:220` | 한 채널만 거절해도 소유자와 대기 글은 그대로 둔다. 채널·이유·일부 종료 여부를 전달한다. |
+| Timeout | `chat/session/idle_cleanup.rs:429`, `chat/actions/move_node.rs:341,437-445` | 릴레이 종료나 전달 요청이 끝나지 않으면 이전을 확정하지 않는다. 늦게 수신 측이 성공해도 배정 요청 번호가 일치하지 않으면 대기열을 비우지 않는다. |
+| Restart | `turn_orchestrator/queued_head/v2.rs:253,577`, `chat/actions/move_node.rs:136,372` | 커밋 전 중단 시 기존 대기 글과 접수 순번을 복원한다. 커밋 뒤에는 새 소유 세대가 전송 권한을 갖는다. |
 
-## 진입점과 판정 자료
+## 진입점 전수표
 
 | 진입점 | 경로와 역할 |
 |---|---|
-| 명시 선택·자동 선택 | `discord/runtime_bootstrap/gateway_runtime.rs:263` → `discord/commands/node.rs:80,153` → `discord/commands/node/choice.rs:167` → `discord/commands/node/movement.rs:309`. 목적지의 온라인 상태와 명령 수신 가능 여부를 확인한다. |
-| 부모·스레드, 로컬·원격 | `discord/commands/node/movement.rs:49,228,259,278` → `session_forwarding.rs:307,610` → `src/server/routes/channel_clear_api.rs:49`. 받은 쪽도 요청자·목적지·가족·접수 잠금을 확인하고 같은 `IdleTargets::run`으로 들어간다. |
-| hc·rex와 공식 통신 | `discord/commands/control.rs:247,280,362`, `discord/commands/control/native/settlement.rs:404,444,724`. 화면 실행은 고유 실행과 창의 종료를 확인한다. 기록형 실행은 두 운영체제 경로 모두 전달과 릴레이 종료를 확인한다. |
-| 원문 접수·재개 | `discord/router/intake_dispatch/admission.rs:91`, `discord/router/message_handler/intake_turn/agy_recorded.rs:336,595`, `discord/router/message_handler/intake_turn/replay_start.rs:182`. Claude·Codex·agy의 공식 통신이 같은 인증 대기를 사용한다. |
-| 일반 제어·자동 정리 | `cluster/intake_router_hook/routine_placement.rs:73`, `discord/commands/control.rs:34`, `agy_acp/idle.rs:92`, `agy_acp/relay/idle.rs:299`. 일반 비우기는 기존 정리 절차를 쓰고 자동 종료는 유휴 시간을 계속 검사한다. |
-| 상태 표시 | `discord/turn_presence/activity.rs:942`, `cluster/node_registry.rs:346`, `discord/commands/diagnostics/status_all.rs:102`. 화면의 대기 표시는 전송 여부나 종료를 증명하지 않는다. |
+| 명시 선택·자동 선택 | `discord/connect/gateway_runtime.rs:263` → `discord/commands/node.rs:82,155` → `chat/actions/node/choice.rs:173` → `chat/actions/move_node.rs:372`. 기본 컴퓨터, 온라인 상태, 명령 수신 가능 여부를 확인한다. |
+| 부모와 스레드 | `chat/actions/move_node.rs:49,276`, `chat/state/parts.rs:247`, `tui_o/channel_policy/children.rs:489`, `chat/input/dispatch/writer_hold.rs:16`. 부모와 같은 접수 잠금을 쓰는 스레드는 중복을 제거하고 독립된 잠금도 함께 잡는다. |
+| 원격 수신 | `session_forwarding.rs:307,610`, `src/server/routes/channel_clear_api.rs:49,90`, `chat/actions/move_node.rs:322,136`. 송신자·수신자와 가족 구성을 재검사한다. 대기 글을 가진 수신자는 배정 요청 번호가 없으면 거절한다. |
+| hc·rex와 공식 통신 | `chat/actions/control/native/settlement.rs:404,444,726`, `chat/actions/control.rs:274,369`. 화면은 실행과 창을 확인하고 기록형 실행은 두 경로 모두 전달 완료와 릴레이 종료를 확인한다. |
+| 원문 접수와 재개 | `chat/input/dispatch/admission.rs:91`, `chat/input/start/intake_turn/agy_recorded.rs:336,595`, `chat/input/start/intake_turn/replay_start.rs:180`. Claude·Codex·agy의 공식 통신은 인증 대기를 공유한다. |
+| 일반 제어·자동 정리 | `cluster/intake_router_hook/routine_placement.rs:73`, `chat/actions/control.rs:35`, `agy_acp/idle.rs:92,109`, `agy_acp/relay/idle.rs:299,304`. 일반 비우기는 기존 삭제 절차를 쓰고 자동 종료는 유휴 시간을 검사한다. |
+| 표시 | `chat/watch/activity.rs:942`, `cluster/node_registry.rs:346`, `discord/commands/diagnostics/status_all.rs:102`. 대기 표시는 종료나 미전송 증거로 쓰지 않는다. |
 
-## 모델의 범위
+## 검증 경계
 
-두 글, 한 번의 소유권 이전, 최대 한 번의 재시작을 탐색한다. Ordered는 전송한 글과 남은 글을 순서대로 연결한 결과를 검사한다. Fenced는 전송 중 이동과 증거 없는 이전을 막는다. Once는 로그인 안내 수와 대기 중인 원문을 검사한다. proof는 한 실행에서 고정하며 새 컴퓨터는 로그인된 상태로 둔다. Refuse는 상태를 보존한다. 실제 프로세스·저장소 사이의 모든 중단 시점, 안내 게시 실패, 자동 재개 시한과 최종 도착 여부는 검증 범위 밖이다.
+두 글과 소유권 이전 한 번, 최대 한 번의 재시작을 탐색한다. Ordered는 순서·중복·유실, Fenced는 전송 중 이동과 증거 없는 이전, Once는 인증 안내 횟수, Preserved는 이전 확정 전의 접수 상태와 안내 기록 보존을 검사한다. Refuse, Timeout, Restart는 진행 중인 확인을 포기할 수 있다. AdvancePending과 이전 사본 해제는 커밋 뒤 어느 순서로도 진행할 수 있다. proof는 고정하며 새 컴퓨터는 로그인됐다고 가정한다. 실제 게시 실패, 커밋 직후 이전 컴퓨터가 꺼졌을 때 사본 삭제 시점, 최종 도착 시한은 모델의 증명 범위 밖이다.

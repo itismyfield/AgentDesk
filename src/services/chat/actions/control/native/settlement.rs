@@ -645,7 +645,7 @@ pub(in super::super) async fn prepare<'a>(
             return Err("native clear recovery pending".into());
         }
         state = owner.lock().await;
-        let (queue, settled) = {
+        let (mut queue, settled) = {
             let live: Vec<_> = state
                 .settlement()
                 .attempts()
@@ -665,6 +665,9 @@ pub(in super::super) async fn prepare<'a>(
                 .await
                 .map_err(failure_at("queue_capture"))?
         };
+        if idle_only {
+            queue.preserve_waiting();
+        }
         let reservations = state
             .settlement()
             .attempts()

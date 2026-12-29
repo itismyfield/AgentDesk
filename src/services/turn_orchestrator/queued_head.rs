@@ -44,6 +44,8 @@ pub type OriginalGroup = (v2_types::AttemptRef, Vec<QueueIdentity>);
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NativeQueueClear {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    preserve: bool,
     originals: Vec<QueueIdentity>,
     reservation: Option<v2_types::AttemptRef>,
     retained: Vec<OriginalGroup>,
@@ -53,6 +55,15 @@ pub struct NativeQueueClear {
 }
 
 impl NativeQueueClear {
+    pub fn preserve_waiting(&mut self) {
+        self.preserve = !self.originals.is_empty()
+            && self.retained.is_empty()
+            && self.unattempted.is_empty()
+            && self.marker.is_none()
+            && self.reservation.is_none();
+        self.originals.clear();
+    }
+
     pub fn waiting(&self) -> std::collections::BTreeSet<u64> {
         self.sources(false)
             .map(|source| source.message_id)

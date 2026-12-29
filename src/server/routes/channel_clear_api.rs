@@ -70,8 +70,7 @@ pub async fn clear_channel(
         let Ok((http, shared)) = runtime.await else {
             return unavailable();
         };
-        let gate = shared.dispatch.admission_gate(channel_id.get());
-        let (Ok(_gate), Some(local)) = (gate.try_write_owned(), local) else {
+        let Some(local) = local else {
             return unavailable();
         };
         let runtime = IdleClear(&http, &shared);
@@ -84,8 +83,11 @@ pub async fn clear_channel(
                 };
             }
         };
+        let operation = headers
+            .get("x-agentdesk-node-operation")
+            .and_then(|s| s.to_str().ok()?.parse().ok());
         let result = targets
-            .run(runtime, &actor)
+            .forwarded(runtime, &actor, operation)
             .await
             .map_err(|e| IdleFailure::Blocked(e.at(channel_id.get())));
         return (StatusCode::OK, Json(json!(result)));

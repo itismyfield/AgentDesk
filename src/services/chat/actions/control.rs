@@ -246,14 +246,6 @@ use crate::domain::ids::ChannelId;
 use crate::services::chat::session_idle_cleanup as idle;
 use clear_audit::ClearAudit;
 
-impl IdleClear<'_> {
-    pub async fn run(self, channels: &[u64], actor: &str) -> IdleResult {
-        #[cfg(windows)]
-        WINDOWS_RELAY.get().ok_or(false)?;
-        clear_idle(self.1, channels, actor).await
-    }
-}
-
 fn blocked(channel: u64, reason: &'static str) -> IdleFailure {
     refused(channel, reason, false)
 }
@@ -279,7 +271,12 @@ async fn finish_idle(
 }
 
 #[cfg(unix)]
-async fn clear_idle(shared: &Arc<SharedData>, channels: &[u64], actor: &str) -> IdleResult {
+pub(super) async fn clear_idle(
+    IdleClear(_, shared): IdleClear<'_>,
+    channels: &[u64],
+    actor: &str,
+    routed: impl Fn(u64) -> bool,
+) -> IdleResult {
     use crate::services::hosted_launch::runtime_marker::{Release, release};
     use crate::services::session_host::thread_host::{Mode, switching_to};
     use native::settlement::{prepare, settle};
@@ -311,14 +308,14 @@ async fn clear_idle(shared: &Arc<SharedData>, channels: &[u64], actor: &str) -> 
             return Err(blocked(id, "custody"));
         }
         let mailbox = shared.mailbox(ChannelId::new(id));
-        check_idle(&mailbox, ready.fence.as_deref())
+        check_idle(&mailbox, ready.fence.as_deref(), routed(id))
             .await
             .map_err(|item| blocked(id, item))?;
     }
     let mut ended = Vec::new();
     for &id in channels {
         let channel = ChannelId::new(id);
-        let partial = !ended.is_empty();
+        let mut partial = !ended.is_empty();
         let (_order, _driver, ready) = held.remove(&id).ok_or(partial)?;
         let mut audit = ClearAudit::new(pool, channel, actor, "/node");
         if let Some(host) = ready.fence.as_ref().and_then(|f| f.host.as_ref())
@@ -328,6 +325,7 @@ async fn clear_idle(shared: &Arc<SharedData>, channels: &[u64], actor: &str) -> 
             idle::release_for_move(&host.execution, false)
                 .await
                 .map_err(|why| refused(id, why, partial || why == "retiring"))?;
+            partial = true;
         }
         let clear = settle(ready, Some(&mut audit));
         let progress = Box::pin(clear)
@@ -357,7 +355,15 @@ async fn clear_idle(shared: &Arc<SharedData>, channels: &[u64], actor: &str) -> 
 }
 
 #[cfg(windows)]
-pub use clear_idle_direct as clear_idle;
+pub(super) async fn clear_idle(
+    IdleClear(_, shared): IdleClear<'_>,
+    channels: &[u64],
+    actor: &str,
+    _: impl Fn(u64) -> bool,
+) -> IdleResult {
+    WINDOWS_RELAY.get().ok_or(false)?;
+    clear_idle_direct(shared, channels, actor).await
+}
 
 #[cfg(any(windows, test, feature = "test-support"))]
 pub async fn clear_idle_direct(
@@ -517,11 +523,12 @@ pub struct IdleClear<'a>(
 pub async fn check_idle(
     mailbox: &crate::services::turn_orchestrator::ChannelMailboxHandle,
     fence: Option<&crate::services::turn_orchestrator::native_settlement::ClearFence>,
+    routed: bool,
 ) -> Result<(), &'static str> {
     let current = mailbox.try_snapshot().await.map_err(|_| "mailbox")?;
     Err(match fence {
         _ if current.cancel_token.is_some() => "cancel_token",
-        _ if current.v2_queue != Some((0, false)) => "v2_queue",
+        _ if !routed && current.v2_queue != Some((0, false)) => "v2_queue",
         Some(f) if f.episode.is_some() => "episode",
         Some(f) if !f.targets.markers.is_empty() => "markers",
         Some(f) if !f.targets.reservations.is_empty() => "reservations",
