@@ -68,6 +68,19 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
+pub fn verify_resume_source(
+    root: &Path,
+    session_id: &str,
+    path: &Path,
+) -> Result<VerifiedCodexHookSource, CodexHookSourceRejection> {
+    let claim = CodexHookSourceClaim {
+        session_id,
+        transcript_path: Some(path),
+        expected_source: CodexRolloutSource::Cli,
+    };
+    verify_codex_hook_source(root, &claim)
+}
+
 pub fn verify_codex_hook_source(
     sessions_root: &Path,
     claim: &CodexHookSourceClaim<'_>,

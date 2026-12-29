@@ -374,7 +374,7 @@ pub(super) async fn bind(
 }
 
 pub async fn release_self(pool: &PgPool, pid: u32) -> Result<Value, Refusal> {
-    let (provider, intent) = blocking(move || external_probe::caller(pid)).await??;
+    let (provider, intent) = blocking(move || external_probe::identify(pid, false)).await??;
     let missing = || Refusal::new(404, "not_bound", "이 세션과 연결된 스레드가 없습니다.");
     let thread:String=sqlx::query_scalar("SELECT s.channel_id FROM sessions s JOIN external_threads e ON s.channel_id=e.thread_id
         WHERE s.identity_kind='discord_channel' AND s.provider=$1 AND s.claude_session_id=$2 AND e.bind_state IN ('registered','managed') AND s.instance_id=$3")

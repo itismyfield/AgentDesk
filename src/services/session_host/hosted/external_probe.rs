@@ -23,6 +23,10 @@ pub enum ProbeRefusal {
     ProviderUnsupported,
     #[error("the pane's transcript is not proven by its process")]
     TranscriptUnproven,
+    #[error(
+        "codex exec 등 대화형 CLI로 이어 열 수 없는 Codex 세션은 연결할 수 없습니다. codex로 대화를 열어 다시 시도하세요."
+    )]
+    CodexNotResumable,
 }
 
 impl ProbeRefusal {
@@ -33,6 +37,7 @@ impl ProbeRefusal {
             Self::ProviderAbsent => "provider_unverified",
             Self::ProviderUnsupported => "provider_unsupported",
             Self::TranscriptUnproven => "transcript_unproven",
+            Self::CodexNotResumable => "codex_not_resumable",
         }
     }
 }
@@ -42,6 +47,7 @@ fn conversation(
     pid: u32,
     provider: &ProviderKind,
     environ: &[String],
+    binding: bool,
 ) -> Result<(String, PathBuf, PathBuf, Option<PathBuf>), ProbeRefusal> {
     let cwd = process_cwd(pid).ok_or(ProbeRefusal::TranscriptUnproven)?;
     let home = Home::of(provider, environ).ok_or(ProbeRefusal::TranscriptUnproven)?;
@@ -64,14 +70,30 @@ fn conversation(
                 .ok_or(ProbeRefusal::TranscriptUnproven)?;
             (id, file)
         }
-        _ => codex_transcript(pid, &home.path).ok_or(ProbeRefusal::TranscriptUnproven)?,
+        _ => {
+            use crate::services::codex_tui::session::source_observation::verify_resume_source;
+            let (id, path) =
+                codex_transcript(pid, &home.path).ok_or(ProbeRefusal::TranscriptUnproven)?;
+            if binding {
+                verify_resume_source(&home.path.join("sessions"), &id, &path)
+                    .map_err(|_| ProbeRefusal::CodexNotResumable)?;
+            }
+            (id, path)
+        }
     };
     let named = home.named.then_some(home.path);
     Ok((provider_session_id, transcript, cwd, named))
 }
 
 pub fn caller(
+    pid: u32,
+) -> Result<(ProviderKind, crate::domain::host_observation::EffortResume), ProbeRefusal> {
+    identify(pid, true)
+}
+
+pub fn identify(
     mut pid: u32,
+    binding: bool,
 ) -> Result<(ProviderKind, crate::domain::host_observation::EffortResume), ProbeRefusal> {
     use crate::domain::host_observation::{EffortResume, OriginalSession};
     let absent = |_| ProbeRefusal::ProviderAbsent;
@@ -92,7 +114,8 @@ pub fn caller(
         }
         let process = super::observe::process_stamp(pid).map_err(absent)?;
         let env = HostOs.environ(pid).map_err(absent)?;
-        let (native_session, path, cwd, home) = conversation(&HostOs, pid, &provider, &env)?;
+        let (native_session, path, cwd, home) =
+            conversation(&HostOs, pid, &provider, &env, binding)?;
         if pane_probe::process_ended(&HostOs, &process) != Ok(false) {
             return Err(ProbeRefusal::ProviderAbsent);
         }

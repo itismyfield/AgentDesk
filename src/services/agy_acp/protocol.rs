@@ -177,7 +177,16 @@ pub(super) fn first_text<'v>(sources: &[(&'v Value, &[&str])]) -> Option<&'v str
     })
 }
 
-const COMMAND_KEYS: [&str; 4] = ["CommandLine", "command_line", "commandLine", "command"];
+pub(super) const COMMAND_KEYS: [&str; 4] =
+    ["CommandLine", "command_line", "commandLine", "command"];
+pub(super) const PATH_KEYS: [&str; 6] = [
+    "AbsolutePath",
+    "TargetFile",
+    "SearchPath",
+    "path",
+    "file_path",
+    "Path",
+];
 const CWD_KEYS: [&str; 5] = [
     "Cwd",
     "WorkingDirectory",

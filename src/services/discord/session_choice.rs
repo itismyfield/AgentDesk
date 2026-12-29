@@ -37,6 +37,7 @@ use crate::services::session_host::model::BlockedKind;
 use crate::services::session_host::registry::CoreExecution;
 use crate::services::session_host::{HostKey, HostMutation, HostStatusObservation};
 
+const COMMAND: &str = "command.txt";
 const PREFIX: &str = "sc:";
 const CHOICE: &str = "session_choice";
 const CONFIRM_WITHIN: Duration = Duration::from_secs(5);
@@ -44,6 +45,8 @@ const CONFIRM_EVERY: Duration = Duration::from_millis(200);
 const RETRY: Duration = Duration::from_secs(3);
 const SEEN_AGAIN_WITHIN: Duration = Duration::from_secs(30);
 
+const DISCONNECTED: &str =
+    "요청 연결이 끊겼어요. 터미널에서 답하거나 `!stop`으로 대화를 멈춰 주세요.";
 const RESTARTED: &str = "서버가 다시 시작돼 닫았어요. 창이 남아 있으면 새 카드를 올려요.";
 const DELIVERY_UNKNOWN: &str = "답을 보냈는지 확인하지 못했어요. 터미널을 확인해 주세요.";
 const MOVED: &str = "누른 답을 보내기 전에 창이 바뀌어 보내지 않았어요.";
@@ -64,13 +67,14 @@ enum Answer {
     AllowOnce,
     Deny,
     Option(usize, String),
+    Select(Vec<String>),
 }
 
 impl Answer {
     fn key(&self) -> Option<HostKey> {
         match self {
             Self::Trust => Some(HostKey::Enter),
-            Self::AllowOnce => None,
+            Self::AllowOnce | Self::Select(_) => None,
             Self::Deny => Some(HostKey::Escape),
             Self::Option(number, _) => HostKey::digit(*number),
         }
@@ -84,6 +88,7 @@ struct Prompt {
     title: String,
     text: String,
     note: Option<String>,
+    file: Option<String>,
     waiting: Option<String>,
     request: Option<(u64, String)>,
     reported_at: Option<i64>,
@@ -91,6 +96,15 @@ struct Prompt {
     choices: Vec<Answer>,
     #[serde(default)]
     down: bool,
+}
+
+impl Prompt {
+    fn withhold(&mut self) {
+        self.file = None;
+        self.text = "요청을 모두 보여 드릴 수 없어 내용을 가렸어요.".into();
+        self.note = Some("전체 요청을 확인할 수 없어 거절만 가능해요.".into());
+        self.choices.retain(|a| *a == Answer::Deny);
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -109,6 +123,8 @@ struct Card {
     revision: u64,
     shown: u64,
     picked: Option<(usize, u64)>,
+    #[serde(default)]
+    selected: Vec<String>,
     result: Option<String>,
     prompt: Prompt,
 }
@@ -118,7 +134,8 @@ fn collapsed(text: &str) -> String {
 }
 
 fn asked_in(window: &ChoiceWindow, asked: &ChoiceRequest) -> bool {
-    let (Some(record), ChoiceRequest::Question { title, options }) = (&window.record, asked) else {
+    let (Some(record), ChoiceRequest::Question { title, options, .. }) = (&window.record, asked)
+    else {
         return false;
     };
     let labels: Vec<_> = options.iter().map(|(label, _)| label.as_str()).collect();
@@ -302,9 +319,13 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
             allow,
             ..
         } => {
-            let text = permission_text(&detail);
-            if text.is_some() && allow.is_some() {
-                prompt.choices.push(Answer::AllowOnce);
+            prompt.choices.push(Answer::Deny);
+            let Some((text, masked)) = permission_text(&detail) else {
+                prompt.withhold();
+                return Some(prompt);
+            };
+            if allow.is_some() {
+                prompt.choices.insert(0, Answer::AllowOnce);
                 if private {
                     prompt.note = Some("내용은 실행 컴퓨터의 창에서 볼 수 있어요.".into());
                 }
@@ -313,17 +334,46 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
                     "전체 명령이나 한 번만 허용할 선택지를 확인할 수 없어 거절만 가능해요.".into(),
                 );
             }
-            let text = text.as_deref().unwrap_or("표시할 수 없는 요청");
-            prompt.text = format!("실행 전에 확인이 필요해요.\n```\n{text}\n```");
-            prompt.choices.push(Answer::Deny);
+            let notice = if masked {
+                " 홈 폴더 이름을 가렸어요."
+            } else {
+                ""
+            };
+            prompt.text = format!("실행 전에 확인이 필요해요.{notice}\n```\n{text}\n```");
+            let heading = format!(
+                "### {}{}\n",
+                prompt.title,
+                prompt.waiting.as_deref().unwrap_or_default()
+            );
+            let units = crate::domain::message_split::discord_message_units;
+            if units(&heading) + units(&prompt.text) + units(DISCONNECTED) > super::a2ui::TEXT_LIMIT
+            {
+                prompt.text = format!("첨부 파일에서 전체 요청을 확인해 주세요.{notice}");
+                prompt.file = Some(text.replace('\u{200b}', ""));
+            }
         }
-        ChoiceRequest::Question { title, options } => {
+        ChoiceRequest::Question {
+            title,
+            options,
+            multiple,
+        } => {
+            if multiple && record.is_some() {
+                return None;
+            }
+            let mut labels = Vec::new();
             let mut text = format!("{title}\n");
             for (at, (label, about)) in options.into_iter().enumerate() {
                 let dash = if about.is_empty() { "" } else { " — " };
                 let number = at + 1;
                 text.push_str(&format!("\n{number}. {label}{dash}{about}"));
-                prompt.choices.push(Answer::Option(number, label));
+                if multiple {
+                    labels.push(label);
+                } else {
+                    prompt.choices.push(Answer::Option(number, label));
+                }
+            }
+            if multiple {
+                prompt.choices.push(Answer::Select(labels));
             }
             let (shown, complete) = choice_text(&text);
             prompt.text = shown;
@@ -356,7 +406,7 @@ impl Card {
     fn question_kind(&self) -> Option<(&'static str, &'static str)> {
         Some(match self.prompt.choices.first()? {
             Answer::Trust => ("folder_trust", "폴더 신뢰 요청"),
-            Answer::Option(..) => ("question", "질문"),
+            Answer::Option(..) | Answer::Select(_) => ("question", "질문"),
             Answer::AllowOnce | Answer::Deny => ("permission", "권한 요청"),
         })
     }
@@ -373,6 +423,7 @@ impl Card {
             Some(Answer::Deny) => "deny".to_owned(),
             Some(Answer::Trust) => "trust".to_owned(),
             Some(Answer::Option(number, _)) => format!("option_{number}"),
+            Some(Answer::Select(_)) => "multiple".to_owned(),
             None => "closed_without_click".to_owned(),
         };
         let posted = MessageId::new(self.message).created_at();
@@ -433,6 +484,20 @@ impl Card {
                     Answer::Trust => ("신뢰".to_owned(), "success"),
                     Answer::AllowOnce => ("이번 한 번 허용".to_owned(), "success"),
                     Answer::Deny => ("거절".to_owned(), "danger"),
+                    Answer::Select(labels) => {
+                        let mut options = Vec::new();
+                        for (i, label) in labels.iter().enumerate() {
+                            let title = format!("{}. {label}", i + 1);
+                            let label: String = title.chars().take(45).collect();
+                            options.push(json!({"value":i.to_string(),"label":label}));
+                        }
+                        nodes.push(
+                            json!({"id":"0","component":"Select","variant":"multipleSelection",
+                            "options":options,"value":{"@path":"/selected"}}),
+                        );
+                        children.push(json!("0"));
+                        continue;
+                    }
                     Answer::Option(number, label) => {
                         let label = format!("{number}. {label}");
                         (label.chars().take(40).collect(), "primary")
@@ -445,6 +510,9 @@ impl Card {
                 );
                 buttons.push(json!(index.to_string()));
             }
+            if buttons.is_empty() {
+                continue;
+            }
             children.push(json!(format!("row{row}")));
             nodes.push(json!({"id":format!("row{row}"),"component":"Row","children":buttons}));
         }
@@ -452,12 +520,28 @@ impl Card {
             json!({"id":"root","component":"Card","title":self.prompt.title,"children":children}),
         );
         let surface = Surface::publication(&json!({"version":"1.0","createSurface":{
-            "surfaceId":"session-choice","catalogId":OPENUI,"components":nodes}}))?;
+            "surfaceId":"session-choice","catalogId":OPENUI,"components":nodes,"dataModel":{"selected":[]}}}))?;
         let opened = self.opened.simple();
         let id = |index: &str| format!("{PREFIX}{}:{opened}:{}:{index}", self.nonce, self.revision);
         let closed = self.message == 0 || self.state != State::Open;
         let phase = if closed { Phase::Disabled } else { Phase::Live };
-        Ok(json!(surface.render_as(id, phase)?.message))
+        let mut body = json!(surface.render_as(id, phase)?.message);
+        if self.prompt.file.is_some() {
+            let parts = body["components"][0]["components"]
+                .as_array_mut()
+                .ok_or("missing card")?;
+            parts.insert(
+                2,
+                json!({"type":13,"file":{"url":format!("attachment://{COMMAND}")}}),
+            );
+        }
+        Ok(body)
+    }
+
+    fn attached(&self, message: &poise::serenity_prelude::Message) -> bool {
+        self.prompt.file.as_ref().is_none_or(|text| {
+            matches!(message.attachments.as_slice(), [file] if file.filename == COMMAND && file.size as usize == text.len())
+        })
     }
 
     fn hook(&self) -> Option<&str> {
@@ -470,7 +554,9 @@ impl Card {
     }
 
     fn shows(&self, boot: Uuid, window: &ChoiceWindow, prompt: &Prompt) -> bool {
-        if self.nonce != window.nonce {
+        if self.nonce != window.nonce
+            || self.state == State::Open && self.prompt.file != prompt.file
+        {
             return false;
         }
         if let Some((opened, stamp)) = self.permission_window
@@ -625,7 +711,6 @@ pub(super) async fn click(
         return Ok(false);
     };
     if i.user.bot
-        || !matches!(i.data.kind, Kind::Button)
         || i.user.system
         || i.guild_id.is_none()
         || i.message.channel_id != i.channel_id
@@ -646,7 +731,8 @@ pub(super) async fn click(
         && card.guild == i.guild_id.map(|id| id.get())
         && card.message == i.message.id.get()
         && card.provider == provider.as_str()
-        && index < card.prompt.choices.len();
+        && index < card.prompt.choices.len()
+        && (card.prompt.choices[index] != Answer::AllowOnce || card.attached(&i.message));
     let Some(access) = access else {
         return Ok(false);
     };
@@ -654,7 +740,30 @@ pub(super) async fn click(
     if !current || !card.authorized(&access, channel, i.user.id.get()).await {
         return Ok(false);
     }
+    let selected = match (&card.prompt.choices[index], &i.data.kind) {
+        (Answer::Select(options), Kind::StringSelect { values }) if !values.is_empty() => {
+            let mut labels = Vec::new();
+            for value in values {
+                let Some((_, label)) = options
+                    .iter()
+                    .enumerate()
+                    .find(|(i, _)| i.to_string() == *value)
+                else {
+                    return Ok(false);
+                };
+                if labels.contains(label) {
+                    return Ok(false);
+                }
+                labels.push(label.clone());
+            }
+            labels
+        }
+        (Answer::Select(_), _) => return Ok(false),
+        (_, Kind::Button) => Vec::new(),
+        _ => return Ok(false),
+    };
     row.change(pool, |card| {
+        card.selected = selected;
         card.state = State::Clicked;
         card.picked = Some((index, i.user.id.get()));
     })
@@ -717,9 +826,10 @@ fn send<W: FnOnce()>(
     let accepted = |label: &str| Sent::Confirmed(format!("‘{label}’ 답을 접수했어요."));
     let Some(record) = &window.record else {
         let (label, message) = match choice {
-            Answer::Option(_, label) => (label.as_str(), accepted(label)),
-            Answer::AllowOnce => ("allow", accepted("이번 한 번 허용")),
-            Answer::Deny => ("deny", accepted("거절")),
+            Answer::Option(_, label) => (json!(label), accepted(label)),
+            Answer::Select(_) => (json!(card.selected), accepted(&card.selected.join(", "))),
+            Answer::AllowOnce => (json!("allow"), accepted("이번 한 번 허용")),
+            Answer::Deny => (json!("deny"), accepted("거절")),
             Answer::Trust => return Sent::Changed,
         };
         let Some(execution) =
@@ -731,7 +841,7 @@ fn send<W: FnOnce()>(
             if execution.location == window.location
                 && execution.external().is_none()
                 && claim()
-                && hook_server::decide(&window.nonce, *seq, id, label == "allow")
+                && hook_server::decide(&window.nonce, *seq, id, label)
             {
                 return message;
             }
@@ -741,7 +851,7 @@ fn send<W: FnOnce()>(
             && turn.question.as_ref() == window.question.as_ref().map(|q| &q.request)
             && turn.relay_running()
             && let Some(wake) = wake()
-            && turn.pick(label.to_owned(), wake)
+            && turn.pick(label, wake)
         {
             return message;
         }
@@ -933,7 +1043,7 @@ impl Worker {
             let old = card.boot != self.boot;
             let question = window.as_ref().and_then(|w| w.question.as_ref());
             let missing = match card.hook() {
-                Some(id) => question.is_none_or(|q| q.request.1 != id),
+                Some(id) => old && question.is_none_or(|q| q.request.1 != id),
                 None => old && (seen.is_none() || card.recorded() && window.is_none()),
             };
             if missing
@@ -950,7 +1060,14 @@ impl Worker {
             }
         }
         self.lost = None;
-        let prompt = self.prompt(window.as_ref(), project).await?;
+        let mut prompt = self.prompt(window.as_ref(), project).await?;
+        if let (Some(row), Some(p)) = (&row, &mut prompt)
+            && p.file.is_some()
+            && row.card.prompt.file.is_none()
+            && row.card.prompt.request == p.request
+        {
+            p.withhold();
+        }
         let now = window.zip(prompt);
         let http = crate::services::chat::outbound::bot_http::bot(&self.shared.http);
         let http = http.ok_or("discord client unavailable")?;
@@ -1087,6 +1204,7 @@ impl Worker {
             (None, false) => card.prompt.kept.is_some() || request == card.prompt.request,
         };
         let notice = live
+            && prompt.file.is_none()
             && card.state == State::Open
             && card.prompt.request.is_none()
             && card.prompt.title == prompt.title
@@ -1135,10 +1253,26 @@ impl Worker {
             revision: u64::from(!prompt.choices.is_empty()),
             shown: 0,
             picked: None,
+            selected: Vec::new(),
             result: None,
             prompt,
         };
-        let message = dispatch_channel_card(http, channel, &card.body()?).await?;
+        let uploaded = if let Some(text) = &card.prompt.file {
+            let files = vec![(COMMAND.into(), text.as_bytes().to_vec(), "text/plain")];
+            let sent = super::button_cards::post_files(http, channel, card.body()?, files)
+                .await
+                .ok();
+            if sent.as_ref().is_none_or(|m| !card.attached(m)) {
+                card.prompt.withhold();
+            }
+            sent
+        } else {
+            None
+        };
+        let message = match uploaded {
+            Some(message) => message,
+            None => dispatch_channel_card(http, channel, &card.body()?).await?,
+        };
         if message.channel_id.get() != self.channel
             || message.guild_id.is_some_and(|id| id.get() != server)
         {
@@ -1187,9 +1321,7 @@ impl Worker {
                 let why = match (ours, recorded || seen, row.card.state) {
                     _ if recorded && !ours => self.recorded_end(&row.card.nonce).await?,
                     (.., State::Sending) => DELIVERY_UNKNOWN,
-                    _ if row.card.hook().is_some() => {
-                        "요청 연결이 끊겼어요. 터미널에서 답하거나 `!stop`으로 대화를 멈춰 주세요."
-                    }
+                    _ if row.card.hook().is_some() => DISCONNECTED,
                     (false, ..) => RESTARTED,
                     (_, false, _) => "창을 더 확인할 수 없어 닫았어요. 터미널에서 답해 주세요.",
                     (.., State::Clicked) => MOVED,
@@ -1327,7 +1459,7 @@ impl Worker {
                     Answer::Trust => "신뢰",
                     Answer::Deny => "거절",
                     Answer::AllowOnce => "이번 한 번 허용",
-                    Answer::Option(..) => "선택",
+                    Answer::Option(..) | Answer::Select(_) => "선택",
                 };
                 format!("{who}의 ‘{choice}’ 답을 보냈고 창이 닫혔어요. 결과를 확인하지 못했어요.")
             }

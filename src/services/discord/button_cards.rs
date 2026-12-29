@@ -1,7 +1,7 @@
 use super::ids;
 use crate::db::chat_cards as cards;
 use crate::domain::ids::{ChannelId, MessageId};
-use crate::services::chat::a2ui::{Control, Phase, RenderedSurface, Surface, SurfaceError};
+use crate::services::chat::a2ui::{Control, Phase, Surface, SurfaceError};
 use crate::services::chat::outbound::bot_http;
 use crate::services::chat::outbound::channel::turn_io;
 use axum::http::StatusCode as Code;
@@ -71,22 +71,21 @@ impl From<Code> for PostError {
     }
 }
 
-async fn post_charts(
+pub(super) async fn post_files(
     http: &Http,
     id: ChannelId,
-    rendered: &RenderedSurface,
+    mut body: Value,
+    uploads: Vec<(String, Vec<u8>, &str)>,
 ) -> Result<poise::serenity_prelude::Message, Code> {
     use poise::serenity_prelude as discord;
     use reqwest::multipart::{Form, Part};
-    let mut body = json!(rendered.message);
     let mut files = Vec::new();
     let mut form = Form::new();
-    for (i, chart) in rendered.charts.iter().enumerate() {
-        let filename = format!("chart-{i}.png");
+    for (i, (filename, bytes, mime)) in uploads.into_iter().enumerate() {
         files.push(json!({"id":i,"filename":filename}));
-        let file = Part::bytes(chart.png().map_err(|_| Code::INTERNAL_SERVER_ERROR)?)
+        let file = Part::bytes(bytes)
             .file_name(filename)
-            .mime_str("image/png")
+            .mime_str(mime)
             .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
         form = form.part(format!("files[{i}]"), file);
     }
@@ -356,7 +355,12 @@ async fn publish_card(
             let message = if rendered.charts.is_empty() {
                 send(json!(rendered.message)).await?
             } else {
-                post_charts(http, id, &rendered).await?
+                let mut files = Vec::new();
+                for (i, chart) in rendered.charts.iter().enumerate() {
+                    let png = chart.png().map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
+                    files.push((format!("chart-{i}.png"), png, "image/png"));
+                }
+                post_files(http, id, json!(rendered.message), files).await?
             };
             if controls || resend.is_some() {
                 let parent = (parent != id).then_some(parent.get());

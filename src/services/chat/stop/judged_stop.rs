@@ -301,6 +301,20 @@ async fn restarted_stop(
     expected: Option<&AgentHostedStop>,
 ) -> Option<CommandStop> {
     if expected.is_none() {
+        #[cfg(unix)]
+        {
+            use crate::services::chat::watch::activity::choice_window::admitted_execution;
+            use adk_runtime::services::agent_protocol::choice::stop_pending;
+            let at = chrono::Utc::now();
+            if crate::services::claude_tui::hook_server::permission_channels()
+                .contains(&channel.get())
+                && let Some(run) = admitted_execution(shared, provider, channel, None).await
+                && run.external().is_none()
+                && stop_pending(&run.execution_nonce, at, None)
+            {
+                return Some(CommandStop::Observed(true));
+            }
+        }
         match shared.cancel_restarted_agy(channel.get()).await {
             Ok(None) => {}
             Ok(Some(sent)) => return Some(CommandStop::Observed(sent)),

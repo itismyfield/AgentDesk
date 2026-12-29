@@ -237,7 +237,7 @@ pub struct TurnDisplay {
     pub permission_pending: bool,
     pub owner: Option<HostedOwner>,
     pub question: Option<(u64, String, ChoiceRequest)>,
-    picked: Option<String>,
+    picked: Option<Value>,
     card_deadline: Option<Instant>,
     controller: Option<uuid::Uuid>,
     typing_bot: Option<String>,
@@ -389,7 +389,7 @@ impl TurnDisplay {
         }
     }
 
-    pub fn pick(&self, label: String, wake: impl FnOnce()) -> bool {
+    pub fn pick(&self, label: Value, wake: impl FnOnce()) -> bool {
         let mut entries = DISPLAYS.lock().unwrap_or_else(|e| e.into_inner());
         let Some(turn) = entries.get_mut(&self.key.destination.get()) else {
             return false;
@@ -413,6 +413,13 @@ impl TurnDisplay {
         true
     }
 
+    fn take_question(&mut self) -> Option<(String, ChoiceRequest, Option<Value>)> {
+        let (_, key, request) = self.question.take()?;
+        self.card_deadline = None;
+        CHOICE_REQUESTS.send_modify(|_| {});
+        Some((key, request, self.picked.take()))
+    }
+
     fn live_form(&self, asynchronous: bool) -> bool {
         !self.failed
             && (self.terminal.is_none()
@@ -426,11 +433,13 @@ impl TurnDisplay {
         p: &Value,
         active: bool,
         permission: bool,
+        dialect: Dialect,
     ) -> Option<Option<Value>> {
         let (header, epoch) = source;
         let mut entries = DISPLAYS.lock().ok()?;
         let turn = entries.get_mut(&header.destination)?;
-        if !permission && turn.owner.as_ref().is_some_and(|o| o.provider != "codex") {
+        let owner = turn.owner.as_ref().map(|o| o.provider.as_str());
+        if !permission && owner.is_some_and(|p| p != dialect.id()) {
             return None;
         }
         let current = (turn.execution, turn.epoch) == (header.execution_nonce, epoch);
@@ -441,7 +450,7 @@ impl TurnDisplay {
             return active.then_some(None);
         }
         let meta = &p["_meta"]["codex"];
-        let asynchronous = permission || meta["delivery"] == "async";
+        let asynchronous = permission || dialect == Dialect::Codex && meta["delivery"] == "async";
         let live = active && turn.live_form(asynchronous);
         if live
             && turn.question.is_some()
@@ -451,10 +460,8 @@ impl TurnDisplay {
             return Some(None);
         }
         if !live || turn.question.is_some() {
-            let (_, key, request) = turn.question.take()?;
-            turn.card_deadline = None;
-            CHOICE_REQUESTS.send_modify(|_| {});
-            let label = turn.picked.take().filter(|_| live)?;
+            let (key, request, picked) = turn.take_question()?;
+            let label = picked.filter(|_| live)?;
             if let ChoiceRequest::Approval {
                 ref allow,
                 ref deny,
@@ -478,19 +485,25 @@ impl TurnDisplay {
         }
         let schema = &p["requestedSchema"];
         let fields = schema["properties"].as_object()?;
-        let mut choices = fields
-            .iter()
-            .filter(|(_, q)| q["_meta"]["codex"]["role"] != "user_note");
+        let codex = dialect == Dialect::Codex;
+        let mut choices = fields.iter().filter(|(name, q)| match dialect {
+            Dialect::Agy => !name.ends_with("_other") || q["type"] != "string",
+            _ => q["_meta"]["codex"]["role"] != "user_note",
+        });
         let (key, q) = choices.next()?;
         let asynchronous = asynchronous && key == "question_0";
         let synchronous = p["toolCallId"].is_string()
             && meta.get("autoResolutionMs") == Some(&Value::Null)
             && schema["required"] == json!([key]);
-        if !(asynchronous || synchronous)
-            || p["mode"] != "form"
-            || choices.next().is_some()
-            || q["_meta"]["codex"]["isSecret"] != false
-        {
+        let valid = if codex {
+            (asynchronous || synchronous) && q["_meta"]["codex"]["isSecret"] == false
+        } else {
+            let other = format!("{key}_other");
+            let required = &schema["required"];
+            (required.is_null() || required == &json!([]) || required == &json!([key]))
+                && fields.keys().all(|k| k == key || k == &other)
+        };
+        if !valid || p["mode"] != "form" || choices.next().is_some() {
             return None;
         }
         let request = ChoiceRequest::question(q, "oneOf", "const")?;
@@ -519,6 +532,10 @@ impl output::RecordedPrompt {
             if let Some((_, end)) = &self.terminal {
                 current.typing.close();
                 (current.terminal, current.state_since) = (Some(end.clone()), self.terminal_at);
+                let keep = self.output.dialect == Dialect::Codex && current.card_deadline.is_none();
+                if !current.live_form(keep) {
+                    current.take_question();
+                }
             }
         });
     }
@@ -1713,7 +1730,7 @@ async fn drive(
 }
 
 async fn watch_cancel(
-    dir: &Path,
+    (dir, header, key): Source<'_>,
     control: &PromptControl,
     cancel: Option<&CancelToken>,
     authority: Authority<'_>,
@@ -1731,6 +1748,9 @@ async fn watch_cancel(
             && sent < Some(force)
             && send_stop(dir, control, force, authority).await?
         {
+            update_display((key, header.execution_nonce), authority.1, |turn| {
+                turn.take_question();
+            });
             sent = Some(force);
             *forced = force;
         }
@@ -1738,7 +1758,7 @@ async fn watch_cancel(
 }
 
 async fn drive_with_cancel<T>(
-    (dir, _, key): Source<'_>,
+    source @ (dir, _, key): Source<'_>,
     control: &PromptControl,
     cancel: Option<&CancelToken>,
     authority: Authority<'_>,
@@ -1748,7 +1768,7 @@ async fn drive_with_cancel<T>(
     let mut forced = false;
     let result = tokio::select! {
         biased;
-        stop = watch_cancel(dir, control, cancel, authority, &mut forced) => {
+        stop = watch_cancel(source, control, cancel, authority, &mut forced) => {
             if let Err(error) = stop {
                 tracing::warn!(channel = key.destination.get(), %error, "agy recorded stop awaits custody");
             }
@@ -2566,10 +2586,7 @@ impl Driver<'_> {
                 .as_ref()
                 .is_some_and(|q| !pending.contains_key(&q.0))
         {
-            t.question = None;
-            t.card_deadline = None;
-            t.picked = None;
-            CHOICE_REQUESTS.send_modify(|_| {});
+            t.take_question();
         }
         for cause in pending.keys().copied().collect::<Vec<_>>() {
             let (id, method, params) = &pending[&cause];
@@ -2605,11 +2622,16 @@ impl Driver<'_> {
                     && (self.prompt_reader.is_some() || after != 0)
                     && params["options"].as_array().is_some_and(|o| !o.is_empty()) =>
             {
-                TurnDisplay::form(source, cause, params, active, true)
+                TurnDisplay::form(source, cause, params, active, true, self.dialect)
             }
-            "elicitation/create" if self.dialect == Dialect::Codex => {
-                TurnDisplay::form(source, cause, params, active && cause > after, false)
-            }
+            "elicitation/create" if self.dialect.forms() => TurnDisplay::form(
+                source,
+                cause,
+                params,
+                active && cause > after,
+                false,
+                self.dialect,
+            ),
             _ => None,
         };
         if reply == Some(None) {
