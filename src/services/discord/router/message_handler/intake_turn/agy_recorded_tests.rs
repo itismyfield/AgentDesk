@@ -1060,13 +1060,12 @@ async fn recorded_sealed_exit(
         .await;
         if let Some(source) = &source {
             let receipt: crate::db::turns::OriginReceipt = sqlx::query_as(
-                "SELECT consumed_origin_ids, turn_id, channel_id, provider, terminal_outcome,
-                        terminal_confirmed_at, retained_reason FROM turns WHERE turn_id=$1",
-            )
-            .bind(&turn_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+                    "SELECT consumed_origin_ids, turn_id, channel_id, provider, terminal_outcome, terminal_confirmed_at, retained_reason FROM turns WHERE turn_id=$1",
+                )
+                .bind(&turn_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
             assert_eq!(receipt.channel_id, source.logical_channel.to_string());
             let details = terminal_details(&pool, &receipt, "fixture").await.unwrap();
             let parts = details.answer.map(|a| (a.text, a.source, a.boundary));
@@ -1109,18 +1108,10 @@ async fn recorded_sealed_exit(
     if completion_key.is_some() || !answered {
         verify().await;
     }
-    let (saved, input, create, read, output): (String, i64, i64, i64, i64) = sqlx::query_as(
-        "SELECT channel_id, input_tokens, cache_create_tokens, cache_read_tokens, output_tokens
-         FROM turns WHERE turn_id=$1",
-    )
-    .bind(&turn_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    if let Some(parent) = restart_live {
-        assert_eq!(saved, parent.to_string());
-    }
-    let usage = (input, create, read, output);
+    let parent = source.as_ref().map_or(logical, |s| s.logical_channel);
+    let usage: (i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT input_tokens, cache_create_tokens, cache_read_tokens, output_tokens FROM turns WHERE turn_id=$1 AND channel_id=$2"
+        ).bind(&turn_id).bind(parent.to_string()).fetch_one(&pool).await.unwrap();
     assert_eq!(usage, answered.then_some((15, 2, 3, 7)).unwrap_or_default());
     assert_idle().await;
     if source.is_some() {
