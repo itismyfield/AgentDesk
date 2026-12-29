@@ -951,16 +951,16 @@ impl Port {
                         .attribution
                         .as_ref()
                         .ok_or("native joined attribution missing")?;
-                    let sources: Vec<_> = std::iter::once(&attr.key.identity)
-                        .chain(&attr.followers)
-                        .flat_map(|item| &item.sources)
-                        .map(|s| s.message_id)
-                        .collect();
+                    if let Some(ids) = evidence.ticket.extra.get("input_origin_ids") {
+                        capture.origins.extend(
+                            serde_json::from_value::<Vec<String>>(ids)
+                                .map_err(|error| error.to_string())?,
+                        );
+                    }
                     capture.origins.extend(
                         crate::services::discord::receipt_settle::delivery_origins(
                             self.channel,
-                            attr.key.identity.primary,
-                            &sources,
+                            attr,
                         ),
                     );
                     capture.joined.push(peer);

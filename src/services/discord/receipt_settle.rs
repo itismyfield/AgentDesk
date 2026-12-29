@@ -37,11 +37,10 @@ pub(in crate::services::discord) async fn commit_native_receipt(
 
 pub(in crate::services::discord) fn delivery_origins(
     channel_id: u64,
-    primary: u64,
-    sources: &[u64],
+    input: &crate::services::turn_orchestrator::native_settlement::Attribution,
 ) -> impl Iterator<Item = String> {
-    std::iter::once(primary)
-        .chain(sources.iter().copied().filter(move |&id| id != primary))
+    input
+        .originals()
         .filter(|&id| is_discord_key(id))
         .map(move |id| crate::db::turns::discord_delivery_origin(channel_id, id))
 }
