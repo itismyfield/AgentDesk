@@ -153,7 +153,7 @@ impl NoticeState {
                 prompt_sha256,
                 owner,
             } => {
-                if evidence.origin.as_deref() != Some(origin)
+                if !evidence.matches_origin(origin)
                     || origin.record != record
                     || evidence
                         .unit_key

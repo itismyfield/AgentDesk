@@ -9,8 +9,8 @@ pub(super) enum Stage {
     Running,
     Removed,
 }
-pub(super) struct Input<'a, B> {
-    pub(super) exact: Option<std::borrow::Cow<'a, str>>,
+pub(super) struct Input<'a, B, K: DequeueKey + ?Sized = str> {
+    pub(super) exact: Option<std::borrow::Cow<'a, K>>,
     pub(super) body: B,
     pub(super) owner: Option<usize>,
     pub(super) start: u64,
@@ -22,7 +22,7 @@ pub(super) struct Input<'a, B> {
     pub(super) pending: Option<PendingMembership>,
 }
 
-pub(super) fn finish_taken<B>(inputs: &mut [Input<'_, B>], opened: u64) {
+pub(super) fn finish_taken<B, K: DequeueKey + ?Sized>(inputs: &mut [Input<'_, B, K>], opened: u64) {
     for input in inputs {
         if matches!(input.stage, Stage::Taken(at) if at < opened) {
             input.stage = Stage::Removed;
@@ -30,12 +30,12 @@ pub(super) fn finish_taken<B>(inputs: &mut [Input<'_, B>], opened: u64) {
     }
 }
 
-pub(super) fn matching_inputs<B>(
-    inputs: &mut [Input<'_, B>],
+pub(super) fn matching_inputs<B, K: DequeueKey + ?Sized>(
+    inputs: &mut [Input<'_, B, K>],
     mut candidates: Vec<usize>,
     absorption: bool,
     command: bool,
-    prompt: Option<&str>,
+    prompt: Option<&K>,
 ) -> Vec<usize> {
     let active = |&at: &usize| {
         let input = &inputs[at];
@@ -51,14 +51,14 @@ pub(super) fn matching_inputs<B>(
         return candidates;
     }
 
-    let Some(prompt) = prompt.map(dequeue_key) else {
+    let Some(prompt) = prompt.map(DequeueKey::key) else {
         return Vec::new();
     };
     candidates.retain(|&at| {
         let input = &inputs[at];
         input.fifo
             && input.stage == Stage::Waiting
-            && input.exact.as_deref().map(dequeue_key) == Some(prompt)
+            && input.exact.as_deref().map(DequeueKey::key) == Some(prompt)
     });
     if let [at] = candidates.as_slice()
         && inputs
@@ -71,9 +71,9 @@ pub(super) fn matching_inputs<B>(
     candidates
 }
 
-pub(super) fn match_dequeue<B>(
-    inputs: &mut [Input<'_, B>],
-    (body, end): (&str, u64),
+pub(super) fn match_dequeue<B, K: DequeueKey + ?Sized>(
+    inputs: &mut [Input<'_, B, K>],
+    (body, end): (&K, u64),
     accepts: impl Fn(usize) -> bool,
     registered: &[&Registration],
     member: &[Option<Member>],
@@ -97,8 +97,8 @@ pub(super) fn match_dequeue<B>(
     at
 }
 
-pub(super) fn settle_removed<B>(
-    input: &mut Input<'_, B>,
+pub(super) fn settle_removed<B, K: DequeueKey + ?Sized>(
+    input: &mut Input<'_, B, K>,
     end: u64,
     registered: &[&Registration],
     results: &mut [Option<Evidence>],

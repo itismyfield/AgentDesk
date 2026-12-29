@@ -78,9 +78,9 @@ fn terminal(state: &LedgerState, input: &NoticeEvidence) -> bool {
 fn only_materialized(state: &NoticeState) -> Option<NoticeEvidence> {
     state
         .evidence
-        .values()
+        .iter()
         .next()
-        .map(RetainedNoticeEvidence::materialized_for_test)
+        .map(|(id, kept)| kept.materialized_for_test(id))
 }
 
 #[test]
@@ -91,12 +91,16 @@ fn materialized_unresolved_input_replays_raw_evidence_without_a_receipt() {
     let mut input = evidence("p", "same", 0);
     input.unit_key = None;
     input.origin = None;
+    let attributed = evidence("q", "another", input.record.end);
     let entries = [
         NoticeEntry::MigrationStarted {
             snapshot: snapshot(&input),
         },
         NoticeEntry::Materialized {
             evidence: Box::new(input.clone()),
+        },
+        NoticeEntry::Materialized {
+            evidence: Box::new(attributed.clone()),
         },
         NoticeEntry::MigrationUnresolved {
             record: input.record.clone(),
@@ -116,7 +120,13 @@ fn materialized_unresolved_input_replays_raw_evidence_without_a_receipt() {
     let replay = crate::services::tui_o::store::ledger::recover_for_test(&path, 100).unwrap();
     assert_eq!(replay, expected);
     assert!(replay.violation().is_none());
-    assert_eq!(only_materialized(replay.input_notices()), Some(input));
+    let notices = replay.input_notices();
+    assert_eq!(notices.evidence.len(), 2);
+    for original in [input, attributed] {
+        let record = &original.record;
+        let id = (record.source.clone(), record.start, record.end);
+        assert_eq!(notices.evidence[&id].materialized_for_test(&id), original);
+    }
     assert_eq!(replay.input_notices().unresolved.len(), 1);
     assert_eq!(
         replay.input_notices().reserved_ids,
