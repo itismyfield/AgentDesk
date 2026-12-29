@@ -14,6 +14,18 @@ pub struct OutboundIntent {
     pub policy: DiscordOutboundPolicy,
 }
 
+pub fn notice_links(text: &str, escaped: bool) -> std::borrow::Cow<'_, str> {
+    static LINK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)[<‹]?(https?://[^\s<>‹›]+)[>›]?").unwrap()
+    });
+    if !escaped {
+        return LINK.replace_all(text, "<$1>");
+    }
+    LINK.replace_all(text, |m: &regex::Captures<'_>| {
+        format!("<{}>", m[1].replace('\\', ""))
+    })
+}
+
 pub fn notice_embed(title: &str) -> serde_json::Value {
     serde_json::json!({"title":title,"color":0x3498DB})
 }

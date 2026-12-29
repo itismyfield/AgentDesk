@@ -70,6 +70,7 @@ async fn original_detail(input: &Value, target: u64, lookup: Lookup<'_>) -> Opti
     let text = preview(&truncate_chars_ascii(&visible, 72)).replace('@', "＠");
     let mut detail = String::new();
     if !text.is_empty() {
+        let text = crate::domain::outbound::intent::notice_links(&text, true);
         detail = format!("\n원문: {text}");
     }
     let guild = match msg.guild_id {

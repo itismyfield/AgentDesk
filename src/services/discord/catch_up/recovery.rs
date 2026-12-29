@@ -92,11 +92,7 @@ impl Scan {
         retry: Option<CatchUpRetryState>,
     ) -> bool {
         let CatchUpDeps {
-            api,
-            shared,
-            provider,
-            clock,
-            ..
+            api, shared, clock, ..
         } = context.deps;
         let mid = msg.id.get();
         let checkpoint = self.scan_checkpoint;
@@ -163,11 +159,7 @@ impl Scan {
         if recorded == crate::db::relay_dead_letter::TooOldRecordOutcome::Inserted {
             self.actionable_too_old_count += 1;
             if notify {
-                api.reply_to_expired(
-                    msg,
-                    restart_notice::expired(provider == &ProviderKind::Antigravity, 1),
-                )
-                .await;
+                api.reply_to_expired(msg, restart_notice::expired(1)).await;
             }
         }
         true

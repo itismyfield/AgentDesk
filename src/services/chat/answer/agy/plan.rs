@@ -25,8 +25,8 @@ pub struct Plan {
 
 pub(super) const FAILED_FOOTER: &str = "-# Antigravity 실행 실패";
 pub const DONE_FOOTER: &str = "-# 완료";
-const STOPPED_FOOTER: &str = "-# 중단했습니다";
 pub(super) const DONE_SPLIT_VERSION: u32 = 2;
+pub(super) const LOST_NOTICE: &str = "이전 대화를 잇지 못했어요. 필요한 내용을 다시 알려 주세요.";
 pub(super) const STEERING_NOTICE: &str =
     "작업 중에 보낸 글을 모두 처리하지 못했어요. 빠진 글만 다시 보내 주세요.";
 pub(super) const UNREAD_NOTICE: &str =
@@ -51,9 +51,7 @@ fn shows_failure(footer: &str) -> bool {
 }
 
 fn shows_stop(footer: &str) -> bool {
-    footer.starts_with("-# ⏹ 중단")
-        || footer.starts_with(CANCELLED_MARK)
-        || footer.lines().next() == Some(STOPPED_FOOTER)
+    footer.starts_with("-# ⏹ 중단") || footer.starts_with(CANCELLED_MARK)
 }
 
 impl Plan {
@@ -249,13 +247,20 @@ impl Plan {
             .collect();
         let footer_key = identity.clone().chain_update(b"footer");
         let mut footer = Piece::new(footer_key, 0..0, footer_text.into(), output_origin);
+        use crate::services::agy_acp::relay::launch::Screen;
         let model = crate::services::turn_summary_line::CLAUDE_MODEL_NOTICE;
+        let lines = || footer_text.lines().skip(1);
+        let notices = || lines().filter_map(|line| line.strip_prefix("-# "));
+        let delivery = [UNCONFIRMED_NOTICE, STEERING_NOTICE, UNREAD_NOTICE];
+        let restored = |s: &str| s.starts_with(LOST_NOTICE) || s.starts_with("최근 대화 ");
         footer.title = match () {
-            _ if shows_stop(footer_text) => Some("답변 중단"),
-            _ if shows_failure(footer_text) && footer_text.lines().any(|line| line == model) => {
-                Some("모델 확인")
+            _ if shows_stop(footer_text) || lines().any(Screen::is_interruption) => {
+                Some("답변 중단")
             }
+            _ if shows_failure(footer_text) && lines().any(|s| s == model) => Some("모델 확인"),
             _ if shows_failure(footer_text) => Some("답변 확인"),
+            _ if notices().any(|s| delivery.contains(&s)) => Some("전달 확인"),
+            _ if notices().any(restored) => Some("새 대화"),
             _ => None,
         };
 

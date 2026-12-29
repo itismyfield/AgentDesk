@@ -356,6 +356,7 @@ pub fn render_active_card(
     agent_id: Option<&str>,
     created_at: DateTime<Utc>,
 ) -> String {
+    let title = crate::domain::outbound::intent::notice_links(title, false);
     let assignee = agent_id
         .and_then(trim_non_empty)
         .map(|agent_id| agent_id.to_owned())
@@ -371,9 +372,10 @@ pub fn render_completed_card(
     row: &IssueAnnouncementRow,
     event: &IssueCompletionEvent,
 ) -> String {
+    let title = crate::domain::outbound::intent::notice_links(title, false);
     let completion = match event.kind {
         IssueCompletionKind::Merged => match (event.pr_number, event.pr_url.as_deref()) {
-            (Some(number), Some(url)) => format!("변경 사항을 반영했어요. PR #{number} {url}"),
+            (Some(number), Some(url)) => format!("변경 사항을 반영했어요. PR #{number} <{url}>"),
             (Some(number), None) => format!("변경 사항을 반영했어요. PR #{number}"),
             (None, _) => "변경 사항을 반영했어요.".to_string(),
         },

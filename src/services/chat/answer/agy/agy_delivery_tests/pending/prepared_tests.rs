@@ -1743,7 +1743,13 @@ async fn agy_typed_screen_settles_with_or_without_a_task_result() {
     }
 }
 
+#[test]
+fn agy_typed_screen_prompts_once_per_blocked_period_pg() {
+    typed_screen(TypedCase::Question);
+}
+
 enum TypedCase {
+    Question,
     History,
     BeforeFile(bool),
     Legacy(bool),
@@ -1839,6 +1845,17 @@ fn typed_screen(case: TypedCase) {
             gate.acquired();
             let connect = std::future::ready(Some(recovery_tests::share(&rig.wire)));
             Box::pin(recovery_ports::recover_channels(&shared, None, connect)).await;
+        };
+        let mock = if matches!(case, TypedCase::Question) {
+            use crate::services::chat::{terminal::relay_e2e::discord_mock, test_fixtures};
+            let api = test_fixtures::discord_http::MockDiscord::start().await;
+            let (_, gateway, server) =
+                discord_mock::start(discord_mock::DiscordMockState::new()).await;
+            let context = test_fixtures::gateway_context_for_test(api.http.clone(), gateway).await;
+            test_fixtures::ready_gateway_for_test(&shared, context);
+            Some((api, server))
+        } else {
+            None
         };
         if !boundary && !matches!(case, TypedCase::Offline | TypedCase::Remote) {
             resume().await;
@@ -1949,6 +1966,55 @@ fn typed_screen(case: TypedCase) {
             switch_window(&rig.pool, channel, true).await.unwrap();
         }
         writeln!(file, "{input}").unwrap();
+        if let Some((api, server)) = mock {
+            expect("from terminal").await;
+            let report = |state| {
+                rig.world
+                    .lock()
+                    .unwrap()
+                    .sessions
+                    .last_mut()
+                    .unwrap()
+                    .report(state)
+            };
+            let until = async |want: usize| {
+                poll_within(
+                    async || {
+                        let requests = api.successful_requests_for(channel);
+                        let asked = requests
+                            .iter()
+                            .filter(|r| {
+                                r.contains("작업 창에서 권한을 확인하거나 질문에 답해 주세요.")
+                                    && r.contains("응답 대기")
+                            })
+                            .count();
+                        (asked == want)
+                            .then_some(())
+                            .ok_or_else(|| format!("asked {asked}, expected {want}: {requests:?}"))
+                    },
+                    Duration::from_secs(5),
+                    "question notice",
+                )
+                .await
+                .unwrap();
+            };
+            let step = |i, text| serde_json::json!({"type":"PLANNER_RESPONSE","step_index":i,"status":"DONE","content":text,"tool_calls":[{"name":"run_command","args":{}}]});
+            report("blocked");
+            writeln!(file, "{{}}").unwrap();
+            until(1).await;
+            writeln!(file, "{}", step(3, "still waiting")).unwrap();
+            expect("still waiting").await;
+            report("working");
+            writeln!(file, "{}", step(4, "between questions")).unwrap();
+            expect("between questions").await;
+            until(1).await;
+            report("blocked");
+            writeln!(file, "{{}}").unwrap();
+            until(2).await;
+            gate.lost();
+            server.abort();
+            return;
+        }
         if matches!(case, TypedCase::History) {
             expect("from terminal").await;
             rig.wire.fail_next_history.store(true, Ordering::SeqCst);

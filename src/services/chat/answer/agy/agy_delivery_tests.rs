@@ -161,6 +161,7 @@ impl Fixture {
 
 #[derive(Default)]
 pub(crate) struct Wire {
+    titles: Mutex<Vec<Option<&'static str>>>,
     attachments: Mutex<Vec<Vec<u8>>>,
     replies: Mutex<Vec<(String, u64)>>,
     alarms: Option<crate::services::tui_o::alarm::AlarmRouter>,
@@ -233,6 +234,7 @@ impl Transport for Wire {
     }
 
     async fn post(&self, channel: u64, piece: &Piece) -> Post {
+        self.titles.lock().unwrap().push(piece.title);
         self.calls.fetch_add(1, Ordering::Relaxed);
         if let Some((_, bytes)) = &piece.attachment {
             self.attachments.lock().unwrap().push(bytes.clone());
@@ -1341,6 +1343,49 @@ async fn agy_restart_settles_tool_edits_and_delivers_the_remaining_reply_once() 
         assert_eq!(effects.releases.get(), 1);
         assert!(idle_clear(root, 7, header.execution_nonce));
     }
+}
+
+#[tokio::test]
+async fn recovered_question_and_identical_reply_keep_their_own_titles() {
+    use crate::services::agy_acp::relay::output::RenderedActivity;
+    use crate::services::tui_o::store::agy_delivery::SPEECH_PIECE;
+
+    let root = tempfile::tempdir().unwrap();
+    let lease = turn_lease(7, 100);
+    let gate = OwnershipGate::default();
+    let epoch = gate.acquired();
+    let execution = Uuid::new_v4();
+    let port = Wire::default();
+    let mut live = LiveReplay::reserve_recorded(
+        root.path(),
+        &gate,
+        epoch,
+        lease,
+        (execution, &[], None),
+        None,
+    )
+    .unwrap();
+    let text = crate::services::session_host::model::agy_question(None);
+    for (ordinal, notice) in [false, true].into_iter().enumerate() {
+        live.queue(
+            RenderedActivity {
+                notice,
+                ordinal,
+                piece: SPEECH_PIECE,
+                tool_end: None,
+                body_offset: (ordinal + 1) * text.len(),
+                payload: text.clone(),
+            },
+            true,
+            None,
+        )
+        .unwrap();
+    }
+    drop(live);
+    let mut live =
+        LiveReplay::open_recorded(root.path(), &gate, epoch, lease, execution, None).unwrap();
+    live.drain_all(&port, &Delivery).await.unwrap();
+    assert_eq!(*port.titles.lock().unwrap(), [None, Some("응답 대기")]);
 }
 
 #[tokio::test]
@@ -3797,9 +3842,28 @@ async fn restart_after_long_send_debt_clear_before_terminal_mirror_does_not_repo
 
 #[tokio::test]
 async fn exact_replay_keeps_v4_footer_bytes_after_custody_is_reopened() {
+    for (footer, title) in [
+        ("-# 완료 · Gemini · 5h 27%", None),
+        (
+            "-# 답변 실행 실패\n작업 창이 닫혀 답을 끝까지 받지 못했어요. 같은 대화를 이어가려면 다시 보내 주세요.",
+            Some("답변 중단"),
+        ),
+        (
+            "-# 완료\n-# 전달됐는지 확인하지 못했어요.",
+            Some("전달 확인"),
+        ),
+        (
+            "-# 완료\n-# 최근 대화 3개를 불러왔어요. 따로 하실 일은 없어요.",
+            Some("새 대화"),
+        ),
+    ] {
+        replay_footer(footer, title).await;
+    }
+}
+
+async fn replay_footer(footer: &str, title: Option<&str>) {
     let fixture = Fixture::new();
     let output = "one recorded Antigravity answer";
-    let footer = "-# 완료 · Gemini · 5h 27%";
     let plan = Plan::record(
         Seal {
             steered: vec![101],
@@ -3849,6 +3913,7 @@ async fn exact_replay_keeps_v4_footer_bytes_after_custody_is_reopened() {
     assert_eq!(messages.len(), 2);
     assert_eq!(messages[0].content, output);
     assert_eq!(messages[1].content, footer);
+    assert_eq!(*wire.titles.lock().unwrap(), [None, title]);
 }
 
 #[tokio::test]

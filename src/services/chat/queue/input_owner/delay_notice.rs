@@ -18,6 +18,7 @@ pub enum Request {
     Post {
         channel: u64,
         reply_to: Option<u64>,
+        title: &'static str,
         content: String,
         correlation_id: String,
         semantic_id: String,
@@ -25,6 +26,7 @@ pub enum Request {
     Patch {
         channel: u64,
         message: u64,
+        title: &'static str,
         content: String,
     },
 }
@@ -54,6 +56,7 @@ async fn discord(shared: &SharedData, request: Request) -> Result<Option<Message
         Request::Post {
             channel,
             reply_to,
+            title,
             content,
             correlation_id,
             semantic_id,
@@ -66,13 +69,14 @@ async fn discord(shared: &SharedData, request: Request) -> Result<Option<Message
                 &content,
                 correlation_id,
                 semantic_id,
-                Some("입력 전달"),
+                Some(title),
             );
             sent.await.map_err(|_| SendFailure::Other)
         }
         Request::Patch {
             channel,
             message,
+            title,
             content,
         } => {
             use crate::domain::outbound::intent::direct_intent;
@@ -80,8 +84,7 @@ async fn discord(shared: &SharedData, request: Request) -> Result<Option<Message
             let edit = OutboundOperationKey::Edit {
                 message_id: MessageId::new(message),
             };
-            let intent =
-                direct_intent(ChannelId::new(channel), &content, false).notice("입력 전달");
+            let intent = direct_intent(ChannelId::new(channel), &content, false).notice(title);
             let outbound = shared.outbound().map_err(|_| SendFailure::Other)?;
             match outbound.deliver(intent.with_operation(edit)).await {
                 DeliveryResult::ConfirmedMissing { .. } => Err(SendFailure::ConfirmedMissing),
@@ -124,23 +127,29 @@ async fn send_notice(
             return Some(HoldNoticeAnswer::Completed);
         }
     }
-    let content = match source {
-        _ if claimed.delivered => alert("보관한 글을 전달했어요. 따로 하실 일은 없어요."),
+    let (title, content) = match source {
+        _ if claimed.delivered => (
+            "입력 전달",
+            alert("보관한 글을 전달했어요. 따로 하실 일은 없어요."),
+        ),
         #[cfg(unix)]
-        Some((pool, provider)) if window_wait(pool, channel, provider).await => {
-            alert("원래 창을 닫아 주세요. 닫으면 자동으로 전달해요.")
-        }
-        _ => text(claimed.stage),
+        Some((pool, provider)) if window_wait(pool, channel, provider).await => (
+            "전달 대기",
+            alert("원래 창을 닫아 주세요. 닫으면 자동으로 전달해요."),
+        ),
+        _ => ("전달 대기", text(claimed.stage)),
     };
     let request = match claimed.edit {
         Some(message) => Request::Patch {
             channel,
             message,
+            title,
             content,
         },
         None => Request::Post {
             channel,
             reply_to: claimed.reply_to,
+            title,
             content,
             correlation_id: claimed.correlation_id(),
             semantic_id: claimed.semantic_id(),

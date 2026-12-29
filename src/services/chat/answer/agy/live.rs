@@ -9,8 +9,8 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::plan::{
-    DONE_SPLIT_VERSION, Piece, Plan, STEERING_NOTICE, UNCONFIRMED_NOTICE, UNREAD_NOTICE, hash,
-    hash_echo,
+    DONE_SPLIT_VERSION, LOST_NOTICE, Piece, Plan, STEERING_NOTICE, UNCONFIRMED_NOTICE,
+    UNREAD_NOTICE, hash, hash_echo,
 };
 use super::replay::{
     self, Error, Evidence, Post, Progress, Replay, SteeredInputs, Transport, abandon_image,
@@ -382,7 +382,8 @@ impl<'a> LiveReplay<'a> {
             tool_ends: live
                 .cards
                 .iter()
-                .filter_map(|c| Some((c.ordinal, c.tool_end?)))
+                .filter(|c| !c.speech())
+                .filter_map(|c| Some((c.ordinal, c.activity_end?)))
                 .collect(),
             hidden_through: live.hidden_through,
             posted: self.posted_speech(),
@@ -512,6 +513,10 @@ impl<'a> LiveReplay<'a> {
             }
             Publication::Show => {}
         }
+        let activity_end = activity
+            .notice
+            .then_some(activity.ordinal)
+            .or(activity.tool_end);
         let write = CardWrite {
             payload: activity.payload,
             attempt: Attempt::Prepared,
@@ -526,13 +531,13 @@ impl<'a> LiveReplay<'a> {
             }
             if let Some(pending) = &old.pending {
                 let desired = (pending.payload != write.payload).then_some(write.payload);
-                if old.desired == desired && old.tool_end == activity.tool_end {
+                if old.desired == desired && old.activity_end == activity_end {
                     return Ok(Progress::Complete);
                 }
                 return self.commit(|state| {
                     let card = state.card_mut(index);
                     card.desired = desired;
-                    card.tool_end = activity.tool_end;
+                    card.activity_end = activity_end;
                 });
             }
             if old.payload == write.payload {
@@ -543,15 +548,13 @@ impl<'a> LiveReplay<'a> {
             let live = state.live.as_mut().expect("open live journal");
             match card {
                 Some(index) => {
-                    live.cards[index].tool_end = activity.tool_end;
-                    live.cards[index].notice = activity.notice;
+                    live.cards[index].activity_end = activity_end;
                     live.cards[index].pending = Some(write);
                 }
                 None => live.cards.push(Card {
                     image,
                     ordinal: activity.ordinal,
-                    notice: activity.notice,
-                    tool_end: activity.tool_end,
+                    activity_end,
                     piece: activity.piece,
                     body_offset: activity.body_offset,
                     payload: String::new(),
@@ -583,9 +586,7 @@ impl<'a> LiveReplay<'a> {
         let dialect = prompt.output.dialect;
         let unconfirmed = dialect.streams() && prompt.unconfirmed;
         let with_notice = |mut footer: String, done: bool| {
-            let lost = prompt
-                .context_lost
-                .then(|| "이전 대화를 잇지 못했어요. 필요한 내용을 다시 알려 주세요.".to_owned());
+            let lost = prompt.context_lost.then(|| LOST_NOTICE.to_owned());
             let restored = (prompt.recovery_pairs > 0 && (done || !prompt.context_lost))
                 .then(|| recovery::notice(prompt.recovery_pairs));
             for (mark, notice) in ["\n-# ", " "]
@@ -737,7 +738,7 @@ impl<'a> LiveReplay<'a> {
         if cancelled && let Some(pending) = &prompt.screen_pending {
             members.extend(pending);
         }
-        let mut plan = self.save_seal(
+        self.save_seal(
             *last_seq,
             terminal,
             if silent {
@@ -747,17 +748,7 @@ impl<'a> LiveReplay<'a> {
             },
             members.into_iter().collect(),
             Some(&prompt.output),
-        )?;
-        if prompt.output.screen_error.is_some() {
-            plan.footer.title = Some("답변 중단");
-        } else if outcome == Outcome::Completed && !silent {
-            if unconfirmed || steering.refused || steering.unread {
-                plan.footer.title = Some("전달 확인");
-            } else if prompt.context_lost || prompt.recovery_pairs > 0 {
-                plan.footer.title = Some("새 대화");
-            }
-        }
-        Ok(plan)
+        )
     }
 
     pub(super) fn discard_unsent(self) -> Result<(), Error> {
@@ -1116,7 +1107,8 @@ impl<'a> LiveReplay<'a> {
             text.to_owned(),
             self.origin,
         );
-        piece.title = card.notice.then_some("응답 대기");
+        piece.title =
+            (card.speech() && card.activity_end == Some(card.ordinal)).then_some("응답 대기");
         piece
     }
 

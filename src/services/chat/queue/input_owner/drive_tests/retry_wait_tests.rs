@@ -657,12 +657,16 @@ async fn delay_notices_update_one_message_and_never_repeat_a_stage() {
     {
         let calls = calls.lock().unwrap();
         let Request::Post {
-            reply_to, content, ..
+            reply_to,
+            title,
+            content,
+            ..
         } = &calls[0]
         else {
             panic!("{calls:?}");
         };
         assert_eq!(*reply_to, Some(original(channel, 0).message_id));
+        assert_eq!(*title, "전달 대기");
         assert!(content.contains("전달하지 못했어요"), "{content}");
         assert!(content.contains(wait), "{content}");
         assert!(crate::services::chat::queue::retained_notice::is_non_turn(
@@ -673,11 +677,11 @@ async fn delay_notices_update_one_message_and_never_repeat_a_stage() {
     assert_eq!(patches(&calls), [900]);
     {
         let calls = calls.lock().unwrap();
-        let Request::Patch { content, .. } = &calls[1] else {
+        let Request::Patch { title, content, .. } = &calls[1] else {
             panic!("{calls:?}");
         };
         assert!(
-            content.contains("2분째") && content.contains("취소"),
+            *title == "전달 대기" && content.contains("2분째") && content.contains("취소"),
             "{content}"
         );
         assert!(content.contains(wait), "{content}");
@@ -1138,9 +1142,10 @@ async fn native_delivery_clears_its_posted_delay_notice_across_a_failed_edit_and
         assert_eq!(posts(&calls).len(), 1);
         {
             let calls = calls.lock().unwrap();
-            let Some(Request::Patch { content, .. }) = calls.last() else {
+            let Some(Request::Patch { title, content, .. }) = calls.last() else {
                 panic!("{calls:?}");
             };
+            assert_eq!(*title, "입력 전달");
             assert!(content.contains("전달했어요"), "{content}");
             assert!(!content.contains("기다리"), "{content}");
         }

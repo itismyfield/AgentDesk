@@ -15,6 +15,6 @@ pub(super) fn is_restart_gap_notice(text: &str) -> bool {
             .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-pub(super) fn expired(_agy: bool, count: usize) -> String {
+pub(super) fn expired(count: usize) -> String {
     format!("하루가 지나 글 {count}건을 처리하지 못했어요. 필요하면 다시 보내 주세요.")
 }

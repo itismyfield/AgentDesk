@@ -24,6 +24,10 @@ pub trait ScreenHost: Send + Sync {
 pub struct Screen(pub Arc<dyn ScreenHost>);
 
 impl Screen {
+    pub fn is_interruption(text: &str) -> bool {
+        matches!(text, ENDED | STALLED | CUT)
+    }
+
     pub fn is_notice(text: &str) -> bool {
         matches!(text, UNREAD | "화면 agy의 상태를 읽지 못하고 있어요.")
             || crate::services::session_host::model::is_agy_question(text)
