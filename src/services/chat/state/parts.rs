@@ -79,6 +79,12 @@ type DeleteMessagePort = for<'a> fn(
     ChannelId,
     MessageId,
 ) -> PortFuture<'a, Result<(), String>>;
+type EditDelegationPort = for<'a> fn(
+    &'a HealthRegistry,
+    &'a crate::services::agents::delegation::DelegationOrigin,
+    u64,
+    &'a serde_json::Value,
+) -> PortFuture<'a, Result<(), String>>;
 type HandoffPort = for<'a> fn(
     &'a HealthRegistry,
     &'a sqlx::PgPool,
@@ -97,6 +103,7 @@ pub struct RegistryPorts {
     pub routine: for<'a> fn(&'a HealthRegistry, &'a str) -> PortFuture<'a, RoutineBotHttpResult>,
     pub channel: for<'a> fn(&'a HealthRegistry, &'a str) -> PortFuture<'a, Result<TurnIo, String>>,
     pub delete: DeleteMessagePort,
+    pub edit_delegation: EditDelegationPort,
     pub handoff: HandoffPort,
 }
 pub struct RoutineOwner {

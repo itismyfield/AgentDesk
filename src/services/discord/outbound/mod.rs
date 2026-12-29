@@ -91,6 +91,11 @@ pub mod registry {
             reply: |r, c| reply_bots::init_reply_bots(clients(r), c),
             identity: |r, role| Box::pin(clients(r).utility_bot_user_id_resolution(role)),
             routine: |r, bot| Box::pin(clients(r).routine_bot(bot)),
+            edit_delegation: |r, origin, worker, details| {
+                Box::pin(crate::services::chat::delegation_card::edit(
+                    r, origin, worker, details,
+                ))
+            },
             channel: |r, bot| {
                 Box::pin(async move {
                     let http = clients(r)
