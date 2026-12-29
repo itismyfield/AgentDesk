@@ -168,6 +168,7 @@ impl<H> Drop for LeaseReturn<H> {
 
 #[derive(Default)]
 pub(super) struct StaleProgress {
+    pub(super) answers: std::collections::HashSet<String>,
     pub(super) suspension: super::suspension::Suspension,
     pub(super) closed_through: HashMap<SourceId, u64>,
     pub(super) progress: [HashMap<String, Option<SettledCoord>>; 3],
@@ -1106,7 +1107,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> TurnWriter for ChannelWrite
 
     fn withholds(&mut self, key: &PieceKey) -> bool {
         self.store.ledger().excluded(key.unit()).is_some()
-            || self.exclude_ended_thought(key.unit())
+            || self.withhold_thought(key.unit(), key.piece_index())
             || self.gate.current().epoch().is_some()
                 && !self.executed(self.piece_origins(key).0.as_ref())
     }

@@ -694,9 +694,6 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
         }
         let mut admitted = !resumed.is_empty();
         for (&serial, &record) in &latest {
-            if ledger.is_display(&record.unit_key) && !record.needs_origin() {
-                continue;
-            }
             let Candidate::Eligible(original) = classify(serial, record, log.state()) else {
                 continue;
             };
