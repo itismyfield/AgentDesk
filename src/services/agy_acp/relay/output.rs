@@ -491,13 +491,6 @@ impl TurnOutput {
         Cow::Owned(text)
     }
 
-    pub fn open_thought(&self) -> Option<usize> {
-        let (offset, Activity::Thought(_)) = self.activity.last()? else {
-            return None;
-        };
-        (*offset == self.body.len()).then_some(*self.thought_starts.last()?)
-    }
-
     pub fn render_with_speech(
         &self,
         finished: bool,
@@ -543,11 +536,7 @@ impl TurnOutput {
                         block.push_str(chunk);
                         activity.next();
                     }
-                    if !finished
-                        && self.dialect != Dialect::Codex
-                        && *body_offset == self.body.len()
-                        && activity.peek().is_none()
-                    {
+                    if !finished && *body_offset == self.body.len() && activity.peek().is_none() {
                         break;
                     }
                     render_activity_thought(&block, self.dialect.streams())
@@ -712,9 +701,7 @@ impl TurnOutput {
                 if matches!(self.step, Step::Fresh | Step::Ready) {
                     self.step = Step::Thinking;
                 }
-                if self.dialect == Dialect::Codex
-                    && (self.open_thought().is_none() || self.thought_id.as_deref() != message_id)
-                {
+                if self.dialect == Dialect::Codex && self.thought_id.as_deref() != message_id {
                     self.thought_starts.insert(self.activity.len());
                     self.thought_id = message_id.map(str::to_owned);
                 }

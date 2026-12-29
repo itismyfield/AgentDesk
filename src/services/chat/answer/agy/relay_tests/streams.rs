@@ -591,14 +591,25 @@ async fn codex_posts_thoughts_before_the_answer_and_keeps_recovery_on_the_first_
         let mut live =
             LiveReplay::reserve_recorded(root, gate, stream.epoch, lease, source, None).unwrap();
         let port = Wire::default();
-        let mut posts = Vec::new();
+        let expected = [
+            "-# 💭 생각\nNext step here",
+            "-# 💭 생각\n다음 생각",
+            "-# 💭 생각\n마지막 생각",
+        ];
         let request = relay.request(Some(&token));
         let mut seen = Observation::default();
         let drive = prompt_recorded(&relay.launch, request, (gate, stream.epoch), &mut seen);
         let agent = &mut stream.agent;
         let (done, ()) = tokio::join!(drive, async {
             let id = agent.open().await;
-            for (item, text) in [("a", "첫"), ("a", " 생각"), ("b", "다음 생각")] {
+            for (item, text, shown) in [
+                ("a", "I'm looking at how the", 0),
+                ("a", " token is refreshed.", 0),
+                ("b", "Next step", 0),
+                ("b", " here", 0),
+                ("c", "다음 생각", 1),
+                ("d", "마지막 생각", 2),
+            ] {
                 let thought = json!({"sessionUpdate":"agent_thought_chunk","messageId":item,
                     "content":{"type":"text","text":text}});
                 agent.update(thought).await;
@@ -606,28 +617,21 @@ async fn codex_posts_thoughts_before_the_answer_and_keeps_recovery_on_the_first_
                 live.capture(root, &snapshot(relay, key).output, None)
                     .unwrap();
                 live.drain_all(&port, &Delivery).await.unwrap();
-                posts.push(contents(&port));
+                assert_eq!(contents(&port), &expected[..shown]);
             }
             agent.say("answer").await;
             agent.end(id).await;
         });
         done.unwrap();
         let prompt = snapshot(relay, key);
+        live.capture(root, &prompt.output, prompt.terminal.as_ref())
+            .unwrap();
+        live.drain_all(&port, &Delivery).await.unwrap();
+        assert_eq!(contents(&port), expected);
         let plan = live.seal(&prompt, None, Default::default(), None).unwrap();
         let next = recovery::for_turn("codex", channel, chrono::Utc::now(), "screen");
-        let first = "-# 💭 생각\n첫 생각";
-        assert_eq!(
-            (posts, plan.footer.payload.contains("최근 대화 3개"), next),
-            (
-                vec![
-                    vec!["-# 💭 생각\n첫".to_owned()],
-                    vec![first.to_owned()],
-                    vec![first.to_owned(), "-# 💭 생각\n다음 생각".to_owned()]
-                ],
-                true,
-                None
-            )
-        );
+        assert!(plan.footer.payload.contains("최근 대화 3개"));
+        assert_eq!(next, None);
     })
     .await;
 }

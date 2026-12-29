@@ -279,7 +279,6 @@ pub struct LiveReplay<'a> {
     execution: Uuid,
     origin: Option<&'a Origin>,
     journal: Journal<'a>,
-    open_thought: Option<usize>,
 }
 
 impl<'a> LiveReplay<'a> {
@@ -343,7 +342,6 @@ impl<'a> LiveReplay<'a> {
             execution,
             origin,
             journal,
-            open_thought: None,
         })
     }
 
@@ -355,26 +353,22 @@ impl<'a> LiveReplay<'a> {
     ) -> Result<Vec<ThoughtPiece>, Error> {
         let channel = self.lease.key.destination.get();
         let mut known = self.changes();
-        let mut cards = visible_cards(root, channel, output, terminal, &mut known);
-        let mut added = Vec::new();
-        for card in &mut cards {
-            let at = card.activity.ordinal;
-            let key = (at, card.activity.piece);
-            let fresh = !known.seen.contains_key(&key) || self.open_thought == Some(at);
-            if card.thought && fresh && known.retain(card) && card.show {
-                added.push((at, key.1, card.activity.payload.clone()));
-            }
-        }
-        self.record(cards)?;
-        self.open_thought = output.open_thought().filter(|_| terminal.is_none());
-        Ok(added)
+        self.record(visible_cards(root, channel, output, terminal, &mut known))
     }
 
-    pub(super) fn record(&mut self, cards: Vec<VisibleCard>) -> Result<(), Error> {
+    pub(super) fn record(&mut self, cards: Vec<VisibleCard>) -> Result<Vec<ThoughtPiece>, Error> {
+        let mut added = Vec::new();
         for card in cards {
+            let previous = self.cards().len();
             self.queue(card.activity, card.show, card.image)?;
+            if card.thought
+                && let Some(new) = self.cards().get(previous)
+                && let Some(write) = &new.pending
+            {
+                added.push((new.ordinal, new.piece, write.payload.clone()));
+            }
         }
-        Ok(())
+        Ok(added)
     }
 
     pub(super) fn changes(&self) -> CardChanges {
@@ -404,8 +398,7 @@ impl<'a> LiveReplay<'a> {
                 .map(|card| {
                     (
                         (card.ordinal, card.piece),
-                        (!card.omitted() && card.translated_payload.is_none())
-                            .then(Default::default),
+                        (!card.omitted() && card.translated_payload.is_none()).then(String::new),
                     )
                 })
                 .collect(),
@@ -907,7 +900,6 @@ impl<'a> LiveReplay<'a> {
             execution,
             origin: replay.plan.stamp().recorded.output_origin.as_ref(),
             journal: replay.journal,
-            open_thought: None,
         })
     }
 
@@ -1147,18 +1139,12 @@ fn publication(pinned: bool, hidden: Option<usize>, ordinal: usize, show: bool) 
     }
 }
 
-#[derive(Default)]
-struct SeenCard {
-    payload: String,
-    translatable: bool,
-}
-
 pub(super) struct CardChanges {
     tool_ends: HashMap<usize, usize>,
     hidden_through: Option<usize>,
     posted: BTreeSet<usize>,
     images: HashSet<String>,
-    seen: HashMap<(usize, usize), Option<SeenCard>>,
+    seen: HashMap<(usize, usize), Option<String>>,
 }
 
 impl CardChanges {
@@ -1212,24 +1198,17 @@ impl CardChanges {
                 true
             }
             Publication::Show => {
-                let Some(previous) = self
-                    .seen
-                    .entry(key)
-                    .or_insert_with(|| Some(Default::default()))
+                let Some(previous) = self.seen.entry(key).or_insert_with(|| Some(String::new()))
                 else {
                     return false;
                 };
                 let extended = activity
                     .tool_end
                     .is_some_and(|end| self.tool_ends.insert(activity.ordinal, end) != Some(end));
-                if !extended
-                    && previous.payload == activity.payload
-                    && previous.translatable == card.thought
-                {
+                if !extended && *previous == activity.payload {
                     return false;
                 }
-                previous.payload.clone_from(&activity.payload);
-                previous.translatable = card.thought;
+                previous.clone_from(&activity.payload);
                 if activity.piece >= SPEECH_PIECE {
                     self.posted.insert(activity.body_offset);
                 }
@@ -1269,12 +1248,11 @@ pub(super) fn visible_cards(
     let tool_level = level(Display::Tool);
     let tools = tool_level != Level::Off;
     let thoughts = level(Display::Thinking) != Level::Off;
-    let open = output.open_thought().filter(|_| terminal.is_none());
     let join = |first, next| {
         known.tool_ends.get(&first).is_some_and(|end| next <= *end)
             || (tools
                 && known.hidden_through.is_none_or(|end| first > end)
-                && !matches!(known.seen.get(&(first, 0)), Some(None))
+                && known.seen.get(&(first, 0)) != Some(&None)
                 && !known.seen.contains_key(&(next, 0)))
     };
     let display = |ordinal| (tool_level, known.seen.contains_key(&(ordinal, 0)));
@@ -1306,7 +1284,7 @@ pub(super) fn visible_cards(
         visible.push(VisibleCard {
             image: None,
             show: speech || if thought { thoughts } else { tools },
-            thought: thought && open != Some(ordinal),
+            thought,
             activity,
         });
         if piece != 0 {
