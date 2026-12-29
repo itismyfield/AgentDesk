@@ -1255,7 +1255,10 @@ mod subagent_card_regressions {
             let body: Value = serde_json::from_str(&call[call.find('{').unwrap()..]).unwrap();
             let components = &body["components"];
             let text = components[0]["components"][0]["content"].as_str().unwrap();
-            assert!(text.starts_with("### Scout\n-# 하위 작업 · "), "{text}");
+            assert!(
+                text.starts_with("### 하위 작업\nScout\n-# 상태 · "),
+                "{text}"
+            );
             assert!(text.contains(status), "{text}");
             assert_eq!(
                 components[0]["components"][1]["components"][0]["custom_id"],
@@ -1912,7 +1915,8 @@ mod subagent_card_regressions {
                 serde_json::from_str(&calls[1][calls[1].find('{').unwrap()..]).unwrap();
             let parts = &body["components"][0]["components"];
             if boxed {
-                let text = "**Scout**\n-# 백그라운드 서브에이전트 · 완료 · 1초";
+                let text =
+                    "**Scout**\n-# 백그라운드 서브에이전트 · 완료 · 1초\n따로 하실 일은 없어요.";
                 assert_eq!(parts[0]["content"], text);
                 assert_eq!(parts[1]["components"][0]["custom_id"], "kept");
                 assert_eq!(body["components"][0]["accent_color"], 0x2ECC71);

@@ -103,7 +103,12 @@ mod scenario {
                 .unwrap()
                 .iter()
                 .filter(|m| m["channel_id"] == channel && m["author"]["bot"] == true)
-                .filter_map(|m| m["content"].as_str().map(str::to_owned))
+                .filter_map(|m| {
+                    m["embeds"][0]["description"]
+                        .as_str()
+                        .or_else(|| m["content"].as_str())
+                        .map(str::to_owned)
+                })
                 .collect()
         }
     }

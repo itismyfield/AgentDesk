@@ -2215,8 +2215,9 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         {
             let forum = rig.mock.lock().unwrap();
             assert_eq!(forum.last_send_target, Some(CHANNEL));
+            assert_eq!(forum.last_send["content"], "");
             assert!(
-                forum.last_send["content"]
+                forum.last_send["embeds"][0]["description"]
                     .as_str()
                     .unwrap()
                     .contains(&id.to_string())

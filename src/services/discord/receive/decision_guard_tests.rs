@@ -343,7 +343,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
             let replies = notices.lock().unwrap();
             assert_eq!(replies.len(), 1, "a failed acceptance needs one ingress reply");
             assert_eq!(replies[0]["message_reference"]["message_id"], id.to_string());
-            assert_eq!(replies[0]["content"], "접수를 확인하지 못했어요. 잠시 뒤 다시 보내 주세요.");
+            assert_eq!(replies[0]["embeds"][0]["description"], "접수를 확인하지 못했어요. 잠시 뒤 다시 보내 주세요.");
         }
         assert!(!mailbox::historical_message(Some(&pool), id).await.unwrap());
         sqlx::query("ALTER TABLE remote_agent_requests DROP CONSTRAINT fixture_refuse")
@@ -364,7 +364,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
             let replies = notices.lock().unwrap();
             assert_eq!(replies.len(), 2, "channel lookup failure needs one more reply: {result:?}");
             assert_eq!(replies[1]["message_reference"]["message_id"], (id + 14).to_string());
-            assert_eq!(replies[1]["content"], "접수를 확인하지 못했어요. 잠시 뒤 다시 보내 주세요.");
+            assert_eq!(replies[1]["embeds"][0]["description"], "접수를 확인하지 못했어요. 잠시 뒤 다시 보내 주세요.");
         }
         assert!(!mailbox::historical_message(Some(&pool), id + 14).await.unwrap());
         assert!(mailbox::historical_message(Some(&pool), id).await.unwrap());
@@ -480,14 +480,13 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         {
             let posts = posts.lock().unwrap();
             assert_eq!(posts.len(),5);
-            let bodies:Vec<_>=posts.iter().map(|post|post["content"].as_str().unwrap()).collect();
+            let bodies:Vec<_>=posts.iter().map(|post|post["embeds"][0]["description"].as_str().or_else(||post["content"].as_str()).unwrap()).collect();
             assert_eq!(bodies.iter().filter(|s|s.contains("/clear @everyone https://example.test/")).count(),3);
             assert_eq!(bodies.iter().filter(|s|s.contains("다시 보내지 않아요")).count(),1);
             assert_eq!(bodies.iter().filter(|s|s.contains("요청을 전달하지 못했어요")).count(),1);
-            for post in posts.iter() {
+            for (post,content) in posts.iter().zip(bodies) {
                 assert_eq!(post["allowed_mentions"]["parse"],json!([]));
                 assert_eq!(post["allowed_mentions"]["replied_user"],json!(false));
-                let content = post["content"].as_str().unwrap();
                 let expected = if content.contains("다시 보내지 않아요") {
                     Some("접수 확인")
                 } else if content.contains("요청을 전달하지 못했어요") {

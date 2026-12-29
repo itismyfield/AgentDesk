@@ -467,8 +467,11 @@ or server restart. The CLI never resends automatically. For outage alerts use
 `discord-sendmessage`. For file attachments use `discord-sendfile`.
 
 `agentdesk send-to-agent` posts to `/api/agents/{id}/message` on the same
-server. Pass `--expect-reply true` or `--expect-reply false`. With `--start-turn`,
-it posts to `/api/agents/{id}/handoff` instead, without an announcement.
+server. Pass `--expect-reply true` to request a reply or `--expect-reply false` to skip it.
+Add `--start-turn` to assign new work through `/api/agents/{id}/handoff`.
+The server tracks the work on a single card in the requesting channel or thread.
+With `--expect-reply true`, it also wakes the requesting session with the task summary,
+worker and result. With `--expect-reply false`, only the card updates.
 Both modes honor `--channel-kind` and `--no-prefix`.
 
 To stop a session, use the dashboard or the authenticated `POST /api/sessions/{key}/force-kill` operation. Confirm the target first: the server enforces host-specific termination policy and may stop a verified terminal execution.
