@@ -1769,9 +1769,10 @@ fn a_thread_answer_is_not_sent_once_another_node_owns_its_execution_pg() {
         .execute(desk.rig.pool())
         .await
         .unwrap();
-        assert!(desk.press(1, &card, 0).await);
+        desk.press(1, &card, 0).await;
         desk.tick().await;
-        desk.card(Method::PATCH, 1, "더 확인할 수 없어").await;
+        desk.disabled(1).await;
+        assert!(!desk.press(1, &card, 0).await);
         assert!(desk.keys().is_empty());
     });
 }
