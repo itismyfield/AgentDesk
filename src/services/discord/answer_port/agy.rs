@@ -558,6 +558,7 @@ mod tests {
             started_at: chrono::Utc::now().to_rfc3339(),
             channel_context: true,
             default_usage_profile: false,
+            usage_profile_id: None,
             prompt_context: None,
         };
         let whole = format!("first piece\n{}\nlast piece", "가".repeat(2_100));
@@ -1104,6 +1105,7 @@ mod tests {
             started_at: chrono::Utc::now().to_rfc3339(),
             channel_context: true,
             default_usage_profile: false,
+            usage_profile_id: None,
             prompt_context: None,
         };
         let workspace = root.path().join("workspace").display().to_string();
