@@ -298,6 +298,9 @@ Usage: `agentdesk screen-handoff [OPTIONS]`
 | `--agent <AGENT>` (required) | `String` |  | Agent to resume (alias `--agent-id`) |
 | `--channel <CHANNEL>` | `String` |  | Post the card here. Omit for a link only (alias `--channel-id`) |
 | `--task <TASK>` | `String` |  | Public task, one or two lines |
+| `--tried <TRIED>` | `String` |  | What you tried before requesting help |
+| `--blocked <BLOCKED>` | `String` |  | Public reason you could not continue, one line |
+| `--human-only <HUMAN_ONLY>` | `String` |  | Instead of --tried and --blocked: payment, verification, terms, password, captcha or trust |
 | `--title <TITLE>` | `String` |  | Unique part of the window title |
 | `--window-id <WINDOW_ID>` | `u64` |  | Exact window number |
 | `--dir <DIR>` | `PathBuf` |  | Start Terminal in this directory |
@@ -736,7 +739,7 @@ Usage: `agentdesk project item wait [OPTIONS] <PROJECT> <ITEM>`
 | `<ITEM>` | `String` |  |  |
 | `--reason <REASON>` | `String` |  | conflicts with `clear` |
 | `--text <TEXT>` | `String` |  | 1 to 300 characters |
-| `--condition <CONDITION>` | `Value` |  | JSON: {kind: after, at, automatic: retry\|quota\|scheduled}, {kind: item_released, uid}, {kind: deployment, run_id}, or {kind: decision, request_id, option, optional after, optional owner_device: true}; link human waits to a published decision; without a condition the operator is asked |
+| `--condition <CONDITION>` | `Value` |  | JSON: {kind: after, at, automatic: quota\|scheduled\|user_time, why, optional earlier: item_released or deployment} requires owner review, {kind: item_released, uid, required_result}, {kind: deployment, run_id}, or {kind: decision, request_id, option, optional after, optional owner_device: true}; link human waits to a published decision; without a condition the operator is asked |
 | `--clear` | flag |  | Remove the hold |
 | `--agent <AGENT>` (required) | `String` |  | Your agent ID |
 
