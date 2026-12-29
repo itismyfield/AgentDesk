@@ -477,8 +477,9 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/chat/session/terminate.rs`
 - `src/services/chat/watch/activity.rs`
 - `src/services/claude/hosted_turn/handoff.rs`
+- `src/services/discord/session_choice.rs`
 - `src/services/onboarding/mod.rs`
-- `src/services/tui_o/store/agy_delivery.rs`
+- `src/services/tui_o/store/ledger.rs`
 - `src/services/tui_o/writer/deliver.rs`
 - `src/services/tui_o/writer/input_facts.rs`
 - `src/services/tui_o/writer/rotation/owe.rs`
