@@ -161,7 +161,6 @@ pub(crate) async fn record_turn_receipt_checked(
             session_key = CASE WHEN turns.started_at IS NULL THEN COALESCE(EXCLUDED.session_key, turns.session_key) ELSE turns.session_key END,
             agent_id = CASE WHEN turns.started_at IS NULL THEN COALESCE(EXCLUDED.agent_id, turns.agent_id) ELSE turns.agent_id END,
             provider = CASE WHEN turns.started_at IS NULL THEN EXCLUDED.provider ELSE turns.provider END,
-            duration_ms = CASE WHEN turns.started_at IS NULL THEN NULL ELSE turns.duration_ms END,
             consumed_origin_ids = CASE WHEN $10
                 AND turns.terminal_outcome <> EXCLUDED.terminal_outcome
                 AND EXCLUDED.terminal_outcome <> 'completed'
@@ -231,7 +230,8 @@ pub async fn measure_turn_receipt(
             SELECT finished_at, duration_ms FROM turns_archive WHERE turn_id = $1
          )
          UPDATE turns SET duration_ms = COALESCE(
-                (SELECT duration_ms FROM archived), duration_ms,
+                (SELECT duration_ms FROM archived),
+                CASE WHEN terminal_confirmed_at IS DISTINCT FROM $3 THEN duration_ms END,
                 FLOOR(GREATEST(0, EXTRACT(EPOCH FROM finished_at - started_at) * 1000))::BIGINT)
           WHERE turn_id = $1 AND terminal_outcome = $2
          RETURNING COALESCE((SELECT finished_at FROM archived), finished_at) AS finished_at,

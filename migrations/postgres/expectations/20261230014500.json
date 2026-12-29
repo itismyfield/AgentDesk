@@ -1,11 +1,16 @@
 [
   "constraint:turns_execution_scope",
-  "table:transcript_bodies",
-  "table:archived_transcript_bodies",
-  "table:transcript_turns",
-  "column:session_transcripts.duration_ms",
-  "column:session_transcripts_archive.duration_ms",
+  "table:transcript_records",
+  "table:archived_transcript_records",
+  "column:transcript_records.duration_ms",
+  "column:archived_transcript_records.duration_ms",
+  "index:turns_transcript_channel",
+  "index:turns_transcript_session",
+  "index:turns_archive_transcript_channel",
+  "index:turns_archive_transcript_agent",
+  "index:transcript_owner",
+  "index:turns_transcript_owner",
+  "index:turns_archive_transcript_owner",
   "index:archived_transcript_turn",
-  "trigger:session_transcripts:adk_store_transcript",
-  "trigger:session_transcripts_archive:adk_archive_transcript"
+  "trigger:session_transcripts_archive:adk_expire_transcript_context"
 ]

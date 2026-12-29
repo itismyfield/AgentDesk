@@ -135,19 +135,19 @@ pub async fn archive_session_transcripts(
 ) -> Result<(sqlx::postgres::PgQueryResult, sqlx::postgres::PgQueryResult)> {
     let mut tx = pool.begin().await?;
     let archived = sqlx::query(
-        "INSERT INTO archived_transcript_bodies
+        "INSERT INTO session_transcripts_archive
              (id, turn_id, session_key, channel_id, agent_id, provider, dispatch_id,
               user_message, assistant_message, events_json, duration_ms, created_at)
          SELECT id, turn_id, session_key, channel_id, agent_id, provider, dispatch_id,
                 user_message, assistant_message, events_json, duration_ms, created_at
-         FROM transcript_bodies WHERE created_at < NOW() - make_interval(days => $1)
+         FROM session_transcripts WHERE created_at < NOW() - make_interval(days => $1)
          FOR UPDATE ON CONFLICT (id) DO NOTHING",
     )
     .bind(TRANSCRIPT_RETENTION_DAYS)
     .execute(&mut *tx)
     .await?;
     let deleted = sqlx::query(
-        "DELETE FROM transcript_bodies b USING archived_transcript_bodies a
+        "DELETE FROM session_transcripts b USING session_transcripts_archive a
          WHERE a.id = b.id AND b.created_at < NOW() - make_interval(days => $1)",
     )
     .bind(TRANSCRIPT_RETENTION_DAYS)
@@ -206,7 +206,7 @@ pub async fn capture_native_transcript_revision(
         ));
     }
     let observed = sqlx::query_as::<_, (Option<String>, i64, String)>(
-        "SELECT channel_id, id, xmin::text FROM session_transcripts WHERE turn_id = $1",
+        "SELECT channel_id, id, xmin::text FROM transcript_records WHERE turn_id = $1",
     )
     .bind(turn_id)
     .fetch_optional(pool)
@@ -266,9 +266,9 @@ pub async fn persist_ticketless_run_pg(
     lock_transcript_records(&mut tx, &prepared.record_ids).await?;
     let unstored: bool = sqlx::query_scalar(
         "SELECT $2::timestamptz > NOW() - make_interval(days => $3::int)
-             AND (SELECT COUNT(*) FROM transcript_bodies WHERE record_ids && $1::text[]) = 0
+             AND (SELECT COUNT(*) FROM session_transcripts WHERE record_ids && $1::text[]) = 0
              AND NOT EXISTS (
-                 SELECT 1 FROM transcript_bodies
+                 SELECT 1 FROM session_transcripts
                  WHERE record_ids IS NULL AND created_at >= $2
              )",
     )
@@ -402,7 +402,7 @@ async fn persist_transcript(
     let boundary = if native {
         sqlx::query_as::<_, (Option<chrono::DateTime<chrono::Utc>>, bool)>(
             "SELECT boundary.cleared_at, EXISTS (
-                 SELECT 1 FROM session_transcripts AS transcript
+                 SELECT 1 FROM transcript_records AS transcript
                  WHERE transcript.channel_id = boundary.channel_id AND transcript.turn_id = $2
                    AND transcript.id <= boundary.cleared_through_id
              ) FROM channel_session_clear_boundaries AS boundary WHERE boundary.channel_id = $1",
@@ -461,7 +461,7 @@ async fn persist_transcript(
     if committed && !record_ids.is_empty() {
         sqlx::query(
             "WITH replaced AS (
-                 DELETE FROM transcript_bodies
+                 DELETE FROM session_transcripts
                  WHERE record_ids && $1::text[] AND turn_id LIKE 'claude-run:%'
                  RETURNING turn_id
              ) DELETE FROM turns USING replaced WHERE turns.turn_id = replaced.turn_id",
@@ -525,7 +525,7 @@ async fn persist_native_turn_pg_on(
              AND st.user_message = $5 AND st.assistant_message = $6 AND st.events_json = CAST($7 AS jsonb)
              AND (NOT st.channel_context OR $8)
              AND COALESCE(NULLIF(st.record_ids, '{}') && NULLIF($9::text[], '{}'), TRUE)
-         FROM session_transcripts st JOIN transcript_bodies b USING (turn_id) WHERE turn_id = $1 AND st.channel_id = $2 FOR UPDATE OF b",
+         FROM transcript_records st JOIN session_transcripts b USING (turn_id) WHERE turn_id = $1 AND st.channel_id = $2 FOR UPDATE OF b",
     )
     .bind(&entry.turn_id)
     .bind(&entry.channel_id)
@@ -556,11 +556,11 @@ where
     let count = |tokens: u64| i64::try_from(tokens).unwrap_or(i64::MAX);
     Ok(sqlx::query_scalar(
         "WITH stored AS (
-            INSERT INTO transcript_bodies AS b
+            INSERT INTO session_transcripts AS b
                 (turn_id, user_message, assistant_message, events_json, channel_context, record_ids, created_at)
             SELECT $1, $2, $3, $4::jsonb, $5, $6::text[], COALESCE($7, now())
             WHERE $8::bigint IS NULL OR EXISTS (
-                SELECT FROM session_transcripts st JOIN transcript_bodies prior USING (turn_id)
+                SELECT FROM transcript_records st JOIN session_transcripts prior USING (turn_id)
                 WHERE prior.id = $8 AND turn_id = $1 AND st.channel_id = $9 FOR UPDATE OF prior)
             ON CONFLICT (turn_id) DO UPDATE SET
                 user_message = EXCLUDED.user_message, assistant_message = EXCLUDED.assistant_message,
@@ -582,7 +582,7 @@ where
                 session_key = COALESCE(t.session_key, EXCLUDED.session_key),
                 provider = COALESCE(t.provider, EXCLUDED.provider),
                 agent_id = COALESCE(t.agent_id, EXCLUDED.agent_id),
-                duration_ms = CASE WHEN t.started_at IS NULL THEN EXCLUDED.duration_ms ELSE t.duration_ms END,
+                duration_ms = CASE WHEN t.started_at IS NULL THEN COALESCE(EXCLUDED.duration_ms, t.duration_ms) ELSE COALESCE(t.duration_ms, EXCLUDED.duration_ms) END,
                 input_tokens = CASE WHEN $7 IS NOT NULL AND t.output_tokens = 0 THEN $16 ELSE t.input_tokens END,
                 cache_create_tokens = CASE WHEN $7 IS NOT NULL AND t.output_tokens = 0 THEN $17 ELSE t.cache_create_tokens END,
                 cache_read_tokens = CASE WHEN $7 IS NOT NULL AND t.output_tokens = 0 THEN $18 ELSE t.cache_read_tokens END,
@@ -915,6 +915,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn previous_writer_and_new_writer_share_transcripts_during_upgrade_pg() -> Result<()> {
+        use clear_fence_pg_tests::{channel_pairs, create_pool, entry};
+
+        let (db, pool) = create_pool().await;
+        let previous = async |answer: &str| {
+            sqlx::query(
+                "INSERT INTO session_transcripts (
+                     turn_id, session_key, channel_id, agent_id, provider, user_message,
+                     assistant_message, events_json, duration_ms, channel_context, record_ids
+                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, CAST($8 AS jsonb), $9, $10, $11::text[])
+                 ON CONFLICT (turn_id) DO UPDATE SET
+                     session_key = EXCLUDED.session_key,
+                     channel_id = EXCLUDED.channel_id,
+                     agent_id = COALESCE(EXCLUDED.agent_id, session_transcripts.agent_id),
+                     provider = EXCLUDED.provider,
+                     user_message = EXCLUDED.user_message,
+                     assistant_message = EXCLUDED.assistant_message,
+                     events_json = EXCLUDED.events_json,
+                     duration_ms = EXCLUDED.duration_ms,
+                     channel_context = session_transcripts.channel_context AND EXCLUDED.channel_context,
+                     record_ids = COALESCE(NULLIF(EXCLUDED.record_ids, '{}'), session_transcripts.record_ids)
+                 WHERE $12",
+            )
+            .bind("manual-discord:7:1")
+            .bind("session")
+            .bind("7")
+            .bind("reader")
+            .bind("claude")
+            .bind("question")
+            .bind(answer)
+            .bind("[]")
+            .bind(7000_i64)
+            .bind(true)
+            .bind(Vec::<String>::new())
+            .bind(true)
+            .execute(&pool)
+            .await
+        };
+        previous("first").await?;
+        previous("corrected").await?;
+        let pairs = channel_pairs(&pool, "7").await;
+        assert_eq!(pairs.len(), 1);
+        assert_eq!(pairs[0].assistant_message, "corrected");
+        let next = entry("discord:7:2", "7", 0);
+        assert!(persist_turn_db(Some(&pool), next.clone()).await?);
+        let seen: String = sqlx::query_scalar(
+            "SELECT assistant_message FROM session_transcripts WHERE turn_id = $1",
+        )
+        .bind(next.turn_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(seen, next.assistant_message);
+        assert_eq!(channel_pairs(&pool, "7").await.len(), 2);
+        pool.close().await;
+        db.drop().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn a_transcript_reads_the_confirmed_turn_duration_in_any_store_order_pg() -> Result<()> {
         use crate::db::turns::{
             TerminalOutcome, TurnReceipt, measure_turn_receipt, record_turn_receipt,
@@ -937,7 +996,7 @@ mod tests {
             };
             persist_native_completion_cas_db(Some(&pool), entry, &[], true, &expected).await
         };
-        let statistics = async |turn: &str| {
+        let statistics = async |turn: &str, measure: bool| {
             let receipt = TurnReceipt {
                 turn_id: turn,
                 channel_id: "1",
@@ -950,7 +1009,9 @@ mod tests {
                 confirmed_at,
             };
             record_turn_receipt(&pool, &receipt).await?;
-            measure_turn_receipt(&mut *pool.acquire().await?, &receipt).await?;
+            if measure {
+                measure_turn_receipt(&mut *pool.acquire().await?, &receipt).await?;
+            }
             anyhow::Ok(())
         };
         let read = async |turn: &str| -> Result<Option<i64>> {
@@ -959,15 +1020,22 @@ mod tests {
             Ok(listed.next().and_then(|view| view.duration_ms))
         };
         transcript("discord:1:1", None).await?;
-        statistics("discord:1:1").await?;
+        statistics("discord:1:1", true).await?;
         assert_eq!(read("discord:1:1").await?, Some(5_000));
         transcript("discord:1:1", Some(9_000)).await?;
         assert_eq!(read("discord:1:1").await?, Some(5_000));
-        statistics("discord:1:2").await?;
+        statistics("discord:1:2", true).await?;
         transcript("discord:1:2", None).await?;
         assert_eq!(read("discord:1:2").await?, Some(5_000));
         transcript("discord:1:3", Some(7_000)).await?;
         assert_eq!(read("discord:1:3").await?, Some(7_000));
+        statistics("discord:1:3", false).await?;
+        assert_eq!(read("discord:1:3").await?, Some(7_000));
+        statistics("discord:1:3", true).await?;
+        assert_eq!(read("discord:1:3").await?, Some(5_000));
+        statistics("discord:1:4", false).await?;
+        transcript("discord:1:4", Some(7_000)).await?;
+        assert_eq!(read("discord:1:4").await?, Some(7_000));
         pool.close().await;
         db.drop().await;
         Ok(())
@@ -1382,7 +1450,7 @@ pub mod clear_fence_pg_tests {
 
         let created_after_cleared = sqlx::query_scalar::<_, bool>(
             "SELECT transcript.created_at > clear_boundary.cleared_at
-               FROM session_transcripts AS transcript
+               FROM transcript_records AS transcript
                JOIN channel_session_clear_boundaries AS clear_boundary
                  ON clear_boundary.channel_id = transcript.channel_id
               WHERE transcript.channel_id = $1",
@@ -1430,7 +1498,7 @@ pub mod clear_fence_pg_tests {
 
         let rows = sqlx::query_as::<_, (i64, chrono::DateTime<chrono::Utc>, bool)>(
             "SELECT t.id, t.created_at, t.created_at > b.cleared_at
-             FROM session_transcripts t
+             FROM transcript_records t
              JOIN channel_session_clear_boundaries b ON b.channel_id = t.channel_id
              WHERE t.channel_id = $1 ORDER BY t.created_at DESC, t.id DESC",
         )

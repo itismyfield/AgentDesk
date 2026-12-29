@@ -51,7 +51,7 @@ macro_rules! pending_context {
           OR (boundary.clear_generation = 1 AND NOT (boundary.recent_context ? 'clear_generation')))
          AND NOT (boundary.recent_context ? 'skip_restore')
          AND NOT EXISTS (
-             SELECT 1 FROM session_transcripts AS later
+             SELECT 1 FROM transcript_records AS later
              WHERE later.channel_id = boundary.channel_id AND later.channel_context
                AND later.id > COALESCE((boundary.recent_context->>'through_id')::bigint,
                                        boundary.cleared_through_id)
@@ -119,7 +119,7 @@ async fn persist_context_boundary_tx(
     sqlx::query(concat!(
         "WITH frontier AS (
              SELECT COALESCE(MAX(id), 0) AS through_id, $2::jsonb->>'kind' = 'cleared' AS clearing
-             FROM session_transcripts WHERE channel_id = $1
+             FROM transcript_records WHERE channel_id = $1
          )
          INSERT INTO channel_session_clear_boundaries AS boundary
              (channel_id, cleared_at, cleared_through_id, clear_generation, recent_context)
@@ -179,7 +179,7 @@ pub async fn fetch_recent_channel_prompt_context(
          FROM scope LEFT JOIN LATERAL (
              SELECT transcript.user_message, transcript.assistant_message,
                     transcript.created_at, transcript.id
-             FROM session_transcripts AS transcript
+             FROM transcript_records AS transcript
              WHERE transcript.channel_id = $1 AND transcript.channel_context
                AND BTRIM(transcript.user_message) <> ''
                AND BTRIM(transcript.assistant_message) <> ''

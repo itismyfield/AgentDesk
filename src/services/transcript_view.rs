@@ -220,15 +220,13 @@ fn owned_query(
 ) -> QueryBuilder<Postgres> {
     let mut query = QueryBuilder::new("WITH requester(id) AS NOT MATERIALIZED (SELECT ");
     query.push_bind(agent_id).push(
-        "::text), eligible AS NOT MATERIALIZED (SELECT st.* FROM session_transcripts st WHERE TRUE",
+        "::text), eligible AS NOT MATERIALIZED (SELECT st.* FROM transcript_records st WHERE TRUE",
     );
     filter(&mut query);
     query.push(
         r#"), owned AS NOT MATERIALIZED (
-        SELECT st.* FROM eligible st, requester r WHERE st.agent_id = r.id AND NULLIF(BTRIM(r.id), '') = r.id
-        UNION ALL
         SELECT st.* FROM eligible st, requester r
-         WHERE st.agent_id <> r.id AND NULLIF(BTRIM(st.agent_id), '') = r.id
+         WHERE NULLIF(BTRIM(st.agent_id), '') = r.id
         UNION ALL
         SELECT st.* FROM eligible st JOIN sessions s ON s.session_key = st.session_key, requester r
          WHERE NULLIF(BTRIM(st.agent_id), '') IS NULL AND NULLIF(BTRIM(s.agent_id), '') = r.id
@@ -330,7 +328,7 @@ async fn transcript_page(
     });
     query.push(r#" p.has_more, p.created_at AS cursor_at, st.duration_ms,
                   COALESCE(to_char(st.created_at, 'YYYY-MM-DD HH24:MI:SS'), '') AS created_at
-             FROM page p JOIN session_transcripts st ON st.id = p.id
+             FROM page p JOIN transcript_records st ON st.id = p.id
              LEFT JOIN parents ON parents.id = p.id
              LEFT JOIN children ON children.id = p.id
              LEFT JOIN turns t ON t.turn_id = st.turn_id AND (t.agent_id IS NULL OR t.agent_id = $1)"#);

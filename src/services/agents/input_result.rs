@@ -268,10 +268,10 @@ pub(super) async fn transcript_events(
         .unwrap_or(&receipt.channel_id);
     let mut rows: Vec<Option<Value>> = sqlx::query_scalar(
         "WITH live AS (
-            SELECT channel_id, provider, agent_id, events_json FROM session_transcripts WHERE turn_id = $1
+            SELECT channel_id, provider, agent_id, events_json FROM transcript_records WHERE turn_id = $1
          ), candidates AS (
             SELECT * FROM live UNION ALL (
-                SELECT channel_id, provider, agent_id, events_json FROM session_transcripts_archive
+                SELECT channel_id, provider, agent_id, events_json FROM archived_transcript_records
                 WHERE turn_id = $1 AND NOT EXISTS (SELECT 1 FROM live) LIMIT 2
             )
          )
