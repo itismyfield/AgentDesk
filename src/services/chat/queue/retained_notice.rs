@@ -202,7 +202,7 @@ pub async fn provider_exit(
     nonce: &str,
 ) -> Result<i64, String> {
     let key = format!("provider-exit:{nonce}");
-    let body = "작업이 끝나 답변이 멈췄어요. 이어서 진행하려면 새 글을 보내 주세요.";
+    let body = crate::services::turn_summary_line::INTERRUPTED_MARK;
     enqueue_notice(pool, provider, channel, body, "provider.exit", &key).await
 }
 

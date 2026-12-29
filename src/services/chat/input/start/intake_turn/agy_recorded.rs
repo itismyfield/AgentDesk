@@ -494,6 +494,7 @@ pub fn recorded_failure(failure: ProduceFailure) -> SetupError {
         ProduceFailure::TimerWoken => SetupError::TimerWoken,
         ProduceFailure::Unsent(reason)
         | ProduceFailure::Refused(reason)
+        | ProduceFailure::Disconnected(reason)
         | ProduceFailure::Held(reason) => SetupError::Failed(reason),
     }
 }
@@ -604,11 +605,15 @@ impl<P: LatePort> Handoff<P> {
             &projection,
         )
         .await;
+        let disconnected = matches!(plan, Err(ProduceFailure::Disconnected(_)));
         let (plan, live) = match plan {
             Ok(pair) => pair,
-            Err(ProduceFailure::Held(error)) => {
+            Err(ProduceFailure::Held(error) | ProduceFailure::Disconnected(error)) => {
                 if let Some(owner) = owned() {
                     owner.settle(OwnedEnd::NextTurn).await;
+                }
+                if disconnected {
+                    (self.replay.wake)(&shared, channel);
                 }
                 return Err(Internal(error));
             }

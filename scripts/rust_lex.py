@@ -483,6 +483,30 @@ def lex_segments(line: str, state: StripState, *, split_space: bool = True) -> l
     return segments
 
 
+_SOURCE_LINE = re.compile(r".*\n?")
+
+
+def scan_balanced(text: str, open_index: int, open_char: str = "(", close_char: str = ")",
+                  *, error_type=RuntimeError) -> tuple[str, int]:
+    if text[open_index] != open_char:
+        raise error_type(f"expected {open_char!r} at offset {open_index}")
+    depth = 0
+    index = open_index
+    state = StripState()
+    for line in _SOURCE_LINE.finditer(text, open_index):
+        for kind, run in lex_segments(line[0], state, split_space=False):
+            if kind == CODE:
+                for offset, ch in enumerate(run, index):
+                    if ch == open_char:
+                        depth += 1
+                    elif ch == close_char:
+                        depth -= 1
+                        if depth == 0:
+                            return text[open_index + 1 : offset], offset + 1
+            index += len(run)
+    raise error_type(f"unterminated balanced segment starting at offset {open_index}")
+
+
 def blank_segments(text: str, *kind_sets: frozenset[str] | set[str]) -> tuple[str, ...]:
     """One copy of ``text`` per set of comment/literal kinds, those ``lex_segments`` runs blanked; offsets kept."""
     requested = set().union(*kind_sets)

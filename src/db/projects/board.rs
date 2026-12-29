@@ -494,12 +494,18 @@ pub async fn status(conn: &mut PgConnection, name: &str) -> ProjectResult<Value>
         "SELECT jsonb_build_object(
             'id', i.id, 'title', i.title, 'stage', i.place, 'status', i.status,
             'stage_entered_at', i.since,
-            'elapsed_seconds', GREATEST(0, floor(EXTRACT(EPOCH FROM (NOW() - i.since)))::BIGINT),
+            'elapsed_seconds', GREATEST(0, floor(EXTRACT(EPOCH FROM CASE
+                WHEN i.status IN ('done','failed','cancelled') THEN i.since - added.created_at
+                ELSE NOW() - i.since END))::BIGINT),
             'blocked_reason', COALESCE(i.waiting->>'text', i.pending->>'text'),
             'decision_request_id', decision.request_id, 'decision_url', CASE
                 WHEN i.pending->>'reason'='user_reply' AND decision.request_id IS NULL THEN i.choice_url
                 ELSE decision.url END)
-         FROM listed i LEFT JOIN LATERAL (
+         FROM listed i LEFT JOIN (
+             SELECT item_uid, min(created_at) AS created_at
+             FROM project_events WHERE kind = 'item_created' GROUP BY item_uid
+         ) added ON added.item_uid = i.uid
+         LEFT JOIN LATERAL (
              SELECT d.request_id, CASE WHEN f.guild_id ~ '^[0-9]+$'
                 AND p.forum_thread_id ~ '^[0-9]+$' AND p.forum_message_id ~ '^[0-9]+$'
                 THEN 'https://discord.com/channels/' || f.guild_id || '/' ||

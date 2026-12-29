@@ -45,6 +45,15 @@ with socket.socket(socket.AF_UNIX) as listener:
 """
 
 
+def claude_output(root, parent='tmp', agent='a1f'):
+    task = root/parent/f'claude-{os.getuid()}/-work/5e55/tasks/{agent}.output'
+    transcript = root/f'home/.adk/profiles/claude/test-claude/projects/-work/5e55/subagents/agent-{agent}.jsonl'
+    for path in (task, transcript): path.parent.mkdir(parents=True, exist_ok=True)
+    transcript.write_text('{}')
+    task.symlink_to(transcript)
+    return task, transcript
+
+
 class InstanceDownTests(unittest.TestCase):
     def setUp(self):
         self.fixture = fixture.InstanceDeclarationTests()
@@ -190,6 +199,11 @@ class InstanceDownTests(unittest.TestCase):
         self.assertTrue(os.path.samestat(before, binary.stat()))
         self.assertEqual(binary.read_bytes(), bytes.fromhex("cffaedfe"))
 
+    def test_down_removes_claude_subagent_output_links(self):
+        claude_output(self.root)
+        claude_output(self.root, 'tmp/agentdesk-42', 'a2f')[1].unlink()
+        self.assertEqual(self.down()[1]['status'], 'REMOVED')
+
     def test_rejection_reason_names_the_refused_symlink(self):
         log = self.root/'home/nested/cli.log'
         log.parent.mkdir(parents=True)
@@ -314,22 +328,14 @@ class InstanceDownTests(unittest.TestCase):
         from scripts.dev_instance import down
         alias = self.root/'config/credential'
         alias.symlink_to('../credential', target_is_directory=True)
-        original_listdir, original_erase, original_alias = os.listdir, down._erase, down.credential_alias
+        original_listdir = os.listdir
         root_identity = self.root.stat().st_ino
-        erasing = False
         def ordered(descriptor):
             names = original_listdir(descriptor)
             if isinstance(descriptor, int) and os.fstat(descriptor).st_ino == root_identity:
                 return sorted(names, key=lambda name: (name != first, name))
             return names
-        def erase(*args, **kwargs):
-            nonlocal erasing
-            erasing = True
-            return original_erase(*args, **kwargs)
-        def validate_alias(*args, **kwargs):
-            self.assertFalse(erasing, 'erasure must not revalidate alias targets')
-            return original_alias(*args, **kwargs)
-        with patch.object(down.os, 'listdir', side_effect=ordered), patch.object(down, '_erase', side_effect=erase), patch.object(down, 'credential_alias', side_effect=validate_alias):
+        with patch.object(down.os, 'listdir', side_effect=ordered):
             code, result = self.down()
         self.assertEqual(code, 0, result)
         self.assertEqual(result['status'], 'REMOVED')

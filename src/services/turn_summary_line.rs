@@ -8,6 +8,8 @@ pub(crate) use provider_error_presentation::{codex_terminal_notice, reset_notice
 pub mod quota;
 pub mod recovery;
 
+pub const INTERRUPTED_MARK: &str =
+    "작업이 끝나 답변이 멈췄어요. 이어서 진행하려면 새 글을 보내 주세요.";
 pub const CANCELLED_MARK: &str = "답변을 멈췄어요. 따로 하실 일은 없어요.";
 pub const FAILED_MARK: &str = "-# 답변 실행 실패";
 pub const CLAUDE_MODEL_NOTICE: &str =
@@ -22,6 +24,7 @@ pub enum Outcome {
     ModelUnavailable,
     AuthenticationFailed,
     ConnectionFailed,
+    Interrupted,
 }
 
 impl From<FailureEvidence> for Outcome {
@@ -105,7 +108,9 @@ impl Outcome {
             Self::ModelUnavailable => FailureCause::Model,
             Self::AuthenticationFailed => FailureCause::Authentication,
             Self::ConnectionFailed => FailureCause::Connection,
-            Self::Completed | Self::Cancelled | Self::Failed => FailureCause::Other,
+            Self::Completed | Self::Cancelled | Self::Interrupted | Self::Failed => {
+                FailureCause::Other
+            }
         }
     }
 }
@@ -129,6 +134,7 @@ pub fn render(outcome: Outcome, footer: Footer<'_>) -> String {
         }
         Outcome::Completed => "-# ✅",
         Outcome::Cancelled => CANCELLED_MARK,
+        Outcome::Interrupted => INTERRUPTED_MARK,
         Outcome::Failed
         | Outcome::AccountLimited
         | Outcome::ModelUnavailable
