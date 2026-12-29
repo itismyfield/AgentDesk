@@ -2206,7 +2206,8 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
     tick(2, true).await;
     tick(3, true).await;
     let posts: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM message_outbox WHERE reason_code='workspace_ops_alert'",
+        "SELECT count(*) FROM message_outbox
+         WHERE reason_code='workspace_ops_alert' OR content LIKE '%dcserver.stdout.log%'",
     )
     .fetch_one(pool)
     .await
@@ -2217,7 +2218,7 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
     assert_eq!(delivered.prompt.matches("전달하지 못한").count(), 1);
     assert!(delivered.prompt.contains("대기열") && delivered.prompt.contains("자동"));
     assert!(!delivered.prompt.contains("private") && !delivered.prompt.contains(&test.to_string()));
-    assert!(delivered.prompt.contains("dcserver.stdout.log") && delivered.prompt.contains("지시"));
+    assert!(delivered.prompt.contains("경로를 적지 마세요") && delivered.prompt.contains("지시"));
     assert!(world.quiet());
 
     assert!(!delivered.prompt.contains("답하는 도중"));
@@ -2383,12 +2384,16 @@ async fn ops_world(provider: &str) -> World {
 #[tokio::test]
 async fn workspace_ops_alerts_follow_the_parent_without_a_receipt_pg() {
     use crate::server::maintenance::check_ops_alerts;
+    use crate::services::cluster::intake_router_hook::owner_record;
     use crate::services::cluster::node_registry::ClusterRuntime;
     use crate::services::discord::health::HealthRegistry;
     use crate::services::discord::queue_io::retained_notice::provider_exit;
 
     for provider in ["claude", "codex"] {
         let mut world = ops_world(provider).await;
+        let log = crate::config::runtime_root().unwrap();
+        let log = log.join("logs/dcserver.stdout.log");
+        assert!(log.is_absolute());
         let pool = &world.site.pool.clone();
         let bots = world.bots();
         let registry = HealthRegistry::new();
@@ -2399,6 +2404,11 @@ async fn workspace_ops_alerts_follow_the_parent_without_a_receipt_pg() {
                 .await
                 .unwrap();
         };
+        let id = owner_record::OwnerIdentity::new(provider, "4343");
+        let mut tx = pool.begin().await.unwrap();
+        let owned = owner_record::acquire_owner_in_tx(&mut tx, &id, "remote").await;
+        owned.unwrap();
+        tx.commit().await.unwrap();
         provider_exit(pool, provider, 4343, "a").await.unwrap();
         world.stalled.send_replace(true);
         let first = tokio::select! {
@@ -2413,8 +2423,11 @@ async fn workspace_ops_alerts_follow_the_parent_without_a_receipt_pg() {
         assert_ne!(both.origin, first.origin);
         let warning = "앞서 전달됐는지 확인하지 못했습니다";
         assert_eq!(both.prompt.matches(warning).count(), 1);
-        for id in ["<#4343>", "<#4344>"] {
+        for (id, node) in [("<#4343>", "local"), ("<#4344>", "other")] {
             assert_eq!(both.prompt.matches(id).count(), 1);
+            let line = both.prompt.lines().find(|line| line.contains(id)).unwrap();
+            assert!(line.contains(&format!("{node} · 근거 {} · ", log.display())));
+            assert_eq!(line.contains("세션은 remote 서버"), node == "local");
         }
         assert!(both.prompt.find("<#4343>") < both.prompt.find("<#4344>"));
         world.leave(&first).await;
