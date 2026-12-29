@@ -666,7 +666,10 @@ pub(in super::super) async fn prepare<'a>(
                 .map_err(failure_at("queue_capture"))?
         };
         if idle_only {
-            queue.preserve_waiting();
+            if !settled.is_empty() {
+                return Err("v2_queue".into());
+            }
+            queue.preserve_waiting()?;
         }
         let reservations = state
             .settlement()

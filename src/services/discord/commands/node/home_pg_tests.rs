@@ -588,15 +588,27 @@ mod movement_tests {
 
     #[tokio::test]
     async fn windows_node_picker_moves_and_resets_an_idle_agy_family_pg() {
-        agy_family(false).await;
+        agy_family(Handback::Local).await;
     }
 
     #[tokio::test]
     async fn refused_handback_keeps_login_wait_through_timeout_and_restart_pg() {
-        agy_family(true).await;
+        agy_family(Handback::Interrupted).await;
     }
 
-    async fn agy_family(interrupt: bool) {
+    #[tokio::test]
+    async fn forwarded_handback_releases_only_after_commit_pg() {
+        agy_family(Handback::Forwarded).await;
+    }
+
+    enum Handback {
+        Local,
+        Interrupted,
+        Forwarded,
+    }
+
+    async fn agy_family(mode: Handback) {
+        let interrupt = matches!(mode, Handback::Interrupted);
         let _runtime = RuntimeRoot::new();
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
@@ -692,47 +704,71 @@ mod movement_tests {
                 use crate::services::cluster::intake_router_hook::owner_record::input_start::admit_source;
                 use crate::services::tui_o::cutover::intake_route::input_writer;
                 use crate::services::turn_orchestrator::test_support::queue_item;
-                let mut payload = output::tests::payload(&parent.to_string(), "820", NODE);
-                payload.provider = provider.as_str().into();
                 sqlx::query(
                     "INSERT INTO agents(id,name,provider) VALUES('custody-agent','fixture',$1)",
                 )
-                .bind(&payload.provider)
+                .bind(provider.as_str())
                 .execute(&pool)
                 .await
                 .unwrap();
-                let delivery = custody::stage(
-                    &pool,
-                    custody::StageRequest {
-                        payload: &payload,
-                        home_revision: 1,
-                        wait_generation: Some(0),
-                        grace_seconds: 0,
-                    },
-                )
-                .await
-                .unwrap();
-                assert!(
-                    custody::promote(
+                let admit = async |message: u64| {
+                    let mut payload =
+                        output::tests::payload(&parent.to_string(), &message.to_string(), NODE);
+                    payload.provider = provider.as_str().into();
+                    let delivery = custody::stage(
                         &pool,
-                        delivery,
-                        B,
-                        Some((B, 0)),
-                        custody::SwitchReadiness::Wait
+                        custody::StageRequest {
+                            payload: &payload,
+                            home_revision: 1,
+                            wait_generation: Some(0),
+                            grace_seconds: 0,
+                        },
                     )
                     .await
-                    .unwrap()
-                );
-                let row = spawn(&pool, B, &payload.provider).await;
-                let _writer = ready_delivery_writer(&pool, &row).await;
+                    .unwrap();
+                    assert!(
+                        custody::promote(
+                            &pool,
+                            delivery,
+                            B,
+                            Some((B, 0)),
+                            custody::SwitchReadiness::Wait
+                        )
+                        .await
+                        .unwrap()
+                    );
+                    let row = spawn(&pool, B, &payload.provider).await;
+                    assert_eq!(row.id, delivery);
+                    row
+                };
                 let mailbox = shared.mailbox(parent.into());
+                if !interrupt {
+                    let old = admit(819).await;
+                    let item = queue_item(parent, 819, 100, 1, &old.user_text);
+                    mailbox
+                        .v2_admit_ticket(item, "original-819".into())
+                        .await
+                        .unwrap();
+                    assert!(outbox::mark_done(&pool, old.id, "worker").await.unwrap());
+                    let cancelled = chat::queue::mailbox_cancel_queued_primary_message(
+                        &shared,
+                        &provider,
+                        parent.into(),
+                        MessageId::new(819),
+                    )
+                    .await;
+                    assert_eq!(cancelled.removed.unwrap().message_id.get(), 819);
+                }
+                let row = admit(820).await;
+                let delivery = row.id;
+                let _writer = ready_delivery_writer(&pool, &row).await;
                 let item = queue_item(parent, 820, 100, 1, &row.user_text);
                 mailbox
                     .v2_admit_ticket(item, "original-820".into())
                     .await
                     .unwrap();
                 let input = chat::input::replay_admission::discord_input(
-                    &payload.provider,
+                    provider.as_str(),
                     parent,
                     820,
                     [],
@@ -830,6 +866,14 @@ mod movement_tests {
                         Some(true),
                         "must not post another login notice"
                     );
+                    pool.close().await;
+                    db.drop().await;
+                    return;
+                }
+                if matches!(mode, Handback::Forwarded) {
+                    let _rest =
+                        adk_chat::services::chat::shared_state::test_rest::install(http.clone());
+                    forwarded_handback(config.clone(), &shared, &pick, child, delivery).await;
                     pool.close().await;
                     db.drop().await;
                     return;
@@ -1693,26 +1737,18 @@ mod movement_tests {
         fixture.finish().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn receiver_accepts_the_family_the_gateway_sends_pg() {
+    async fn receiver(
+        mut config: crate::config::Config,
+        shared: &Arc<SharedData>,
+        parent: u64,
+    ) -> axum::Router {
         use crate::services::{
-            chat::{
-                session_termination::route_tests::{JSON, post_to},
-                status::HealthRegistry,
-            },
-            cluster::node_registry::force_kill::Authority,
-            tui_o::cutover,
+            chat::status::HealthRegistry, cluster::node_registry::force_kill::Authority,
         };
-        let (parent, child) = (7930705_u64, 7930706_u64);
-        let _root = RuntimeRoot::new();
-        let _id = local(B);
-        let db = TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        let mut config = boot_config((B, &parent.to_string(), &Claude), HerdrCore, &[]);
-        config.tui_o = serde_json::from_value(json!({"writer":{"channels":[parent]}})).unwrap();
+        let pool = shared.pg_pool.as_ref().unwrap();
         let origin = "http://100.64.0.5:8791";
         Authority::register_for_test(
-            &pool,
+            pool,
             NODE,
             false,
             json!({"agentdesk_api":{"base_url":origin,"session_forwarding":true}}),
@@ -1726,26 +1762,130 @@ mod movement_tests {
                 allow_insecure_http_forwarding: true,
             },
         );
-        let _boot = force_boot(BootChannels::validate(&config).unwrap());
-        let _lookups = cutover::test_override::force_channel_lookups();
-        let (http, shared, _runtime) = runtime(&pool, &Claude);
-        let _rest = adk_chat::services::chat::shared_state::test_rest::install(http);
         shared
             .settings
             .write()
             .await
             .allowed_channel_ids
             .push(parent);
+        let registry = Arc::new(HealthRegistry::new());
+        registry
+            .register_worker(shared.provider.as_str().into(), shared.clone())
+            .await;
+        crate::server::routes::cancel_route_test_app(config, Some(pool.clone()), Some(registry), B)
+    }
+
+    async fn forwarded_handback(
+        config: crate::config::Config,
+        shared: &Arc<SharedData>,
+        pick: &NodePickerPending,
+        child: u64,
+        delivery: i64,
+    ) {
+        use crate::services::cluster::intake_router_hook::owner_record::transfer_owner_in_tx;
+        use crate::services::turn_orchestrator::native_settlement::{IdleFailure, IdleResult};
+        use axum::{
+            body::{Body, to_bytes},
+            extract::ConnectInfo,
+            http::Request,
+        };
+        use tower::ServiceExt;
+        let parent = pick.target_channel_id.get();
+        let pool = shared.pg_pool.as_ref().unwrap();
+        let id = OwnerIdentity::new(&pick.provider, &parent.to_string());
+        let app = receiver(config, shared, parent).await;
+        let send = async |operation: Option<Uuid>| {
+            let mut req = Request::post(format!("/channels/{parent}/clear"))
+                .header("content-type", "application/json")
+                .header("x-agentdesk-forwarded-by", NODE)
+                .header("x-agentdesk-session-owner", B)
+                .extension(ConnectInfo(
+                    "100.64.0.5:1234".parse::<std::net::SocketAddr>().unwrap(),
+                ));
+            if let Some(operation) = operation {
+                req = req.header("x-agentdesk-node-operation", operation.to_string());
+            }
+            let body =
+                json!({"provider":pick.provider,"reason":"/node","idle_family":[parent,child]});
+            let response = app
+                .clone()
+                .oneshot(req.body(Body::from(body.to_string())).unwrap())
+                .await
+                .unwrap();
+            let (parts, body) = response.into_parts();
+            let bytes = to_bytes(body, 1 << 20).await.unwrap();
+            assert_eq!(parts.status.as_u16(), 200, "{bytes:?}");
+            (
+                parts.headers,
+                serde_json::from_slice::<IdleResult>(&bytes).unwrap(),
+            )
+        };
+        assert!(
+            matches!(send(None).await.1, Err(IdleFailure::Blocked(at)) if at.reason == "unproven")
+        );
+        let mailbox = shared.mailbox(parent.into());
+        let gate = shared.dispatch.admission_gate(parent);
+        for commit in [false, true] {
+            let mut tx = pool.begin().await.unwrap();
+            custody::lock(&mut tx, &id).await.unwrap();
+            let (headers, result) = send(Some(pick.operation)).await;
+            assert_eq!(result.unwrap().len(), 2);
+            let ids: std::collections::BTreeMap<u64, Vec<i64>> =
+                serde_json::from_slice(headers["x-agentdesk-node-deliveries"].as_bytes()).unwrap();
+            assert_eq!(ids[&parent], [delivery]);
+            assert!(mailbox.snapshot().await.holds_input());
+            if commit {
+                transfer_owner_in_tx(&mut tx, &id, B, 0, NODE)
+                    .await
+                    .unwrap();
+                homes::write_on_tx(&mut tx, &id, pick.revision, pick.operation, None)
+                    .await
+                    .unwrap();
+                plan::move_unstarted_on_tx(
+                    &mut tx,
+                    &id,
+                    id.raw_channel_id(),
+                    NODE,
+                    B,
+                    Some(0),
+                    &ids[&parent],
+                )
+                .await
+                .unwrap();
+                homes::write_on_tx(&mut tx, &id, pick.revision + 1, Uuid::new_v4(), Some(NODE))
+                    .await
+                    .unwrap();
+                tx.commit().await.unwrap();
+            } else {
+                tx.rollback().await.unwrap();
+            }
+            let _read = tokio::time::timeout(Duration::from_secs(2), gate.read())
+                .await
+                .unwrap();
+            assert_eq!(mailbox.snapshot().await.holds_input(), !commit);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn receiver_accepts_the_family_the_gateway_sends_pg() {
+        use crate::services::{
+            chat::session_termination::route_tests::{JSON, post_to},
+            tui_o::cutover,
+        };
+        let (parent, child) = (7930705_u64, 7930706_u64);
+        let _root = RuntimeRoot::new();
+        let _id = local(B);
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let mut config = boot_config((B, &parent.to_string(), &Claude), HerdrCore, &[]);
+        config.tui_o = serde_json::from_value(json!({"writer":{"channels":[parent]}})).unwrap();
+        let _boot = force_boot(BootChannels::validate(&config).unwrap());
+        let _lookups = cutover::test_override::force_channel_lookups();
+        let (http, shared, _runtime) = runtime(&pool, &Claude);
+        let _rest = adk_chat::services::chat::shared_state::test_rest::install(http);
         let mailbox = shared.mailbox(child.into());
         let persistence = shared.queue_persistence_context(&Claude);
-        let registry = Arc::new(HealthRegistry::new());
-        registry.register_worker("claude".into(), shared).await;
-        let app = crate::server::routes::cancel_route_test_app(
-            config,
-            Some(pool.clone()),
-            Some(registry),
-            B,
-        );
+        let app = receiver(config, &shared, parent).await;
         let path = format!("/channels/{parent}/clear");
         let headers = [
             JSON,

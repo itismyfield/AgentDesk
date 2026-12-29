@@ -55,13 +55,18 @@ pub struct NativeQueueClear {
 }
 
 impl NativeQueueClear {
-    pub fn preserve_waiting(&mut self) {
-        self.preserve = !self.originals.is_empty()
-            && self.retained.is_empty()
-            && self.unattempted.is_empty()
-            && self.marker.is_none()
-            && self.reservation.is_none();
+    pub fn preserve_waiting(&mut self) -> Result<(), &'static str> {
+        if self.originals.is_empty() {
+            return Ok(());
+        }
+        if self.marker.is_some() || self.reservation.is_some() {
+            return Err("v2_queue");
+        }
+        self.preserve = true;
         self.originals.clear();
+        self.retained.clear();
+        self.unattempted.clear();
+        Ok(())
     }
 
     pub fn waiting(&self) -> std::collections::BTreeSet<u64> {
