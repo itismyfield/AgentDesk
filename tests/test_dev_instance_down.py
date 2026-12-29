@@ -628,8 +628,23 @@ with socket.socket(fileno=int(sys.argv[1])) as lifeline:
         self.assertTrue((self.root/'receipt.json').exists())
         self.assertIsNone(child.poll())
 
-    def test_live_keeper_and_child_exit_before_removal(self):
-        self._live_keeper_and_child_exit_before_removal()
+    def test_down_stops_postgres_despite_tmux_timeout(self):
+        process, parent, held = self._down_with_tmux_timeout()
+        self.assertFalse(held['known_resources_closed'])
+        pg = next(child for child in held['resources'] if child['kind'] == 'postgres')
+        self.assertEqual(pg['exitcode'], 0)
+        self.assertEqual(held['cleanup_pending'], ['tmux'])
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pg['pid'], 0)
+        self._acknowledge_and_down(process, parent)
+
+    def test_second_down_finishes_pending_postgres_and_releases_seat(self):
+        process, parent, held = self._down_with_tmux_timeout(slow_pg=True)
+        marker = self.root.parent / lease.seat_file(keeper.MARKER_NAME, self.manifest['profile']['channels'])
+        self.assertTrue(marker.exists())
+        self.assertTrue(any(child['kind'] == 'postgres' and child['state'] == 'LIVE' for child in held['resources']))
+        self._acknowledge_and_down(process, parent)
+        self.assertFalse(marker.exists())
 
     @unittest.skipUnless(shutil.which('tmux', path='/usr/bin:/bin'), 'instance tmux server requires tmux')
     def test_down_removes_instance_with_live_claude_socket_under_the_keeper_tmux_server(self):
@@ -788,51 +803,60 @@ with socket.socket(fileno=int(sys.argv[1])) as lifeline:
         parent.settimeout(10)
         return process, parent
 
-    def _acknowledge_and_down(self, process, parent):
+    def _acknowledge_and_down(self, process, parent, pending=False):
         import threading
         def acknowledge():
             frame = keeper.receive(parent)
             keeper.send(parent, {'nonce':'fixture','exit':0,'deadline':frame['deadline']})
-            process.wait(timeout=10)
+            if not pending:
+                process.wait(timeout=10)
         worker = threading.Thread(target=acknowledge)
         worker.start()
         code, result = self.down()
+        expected = (6, 'HOLD') if pending else (0, 'REMOVED')
+        self.assertEqual((code, result['status']), expected, result)
         worker.join(timeout=10)
         self.assertFalse(worker.is_alive())
-        self.assertEqual(code, 0, result)
+        if pending:
+            return
         self.assertFalse(self.root.exists())
         self.assertNotEqual(process.poll(), None)
 
-    def _live_keeper_and_child_exit_before_removal(self):
-        # A real keeper uses the production request/cleanup path with an owned fixture child.
-        program = r'''
-import os, socket, subprocess, sys, time
+    def _down_with_tmux_timeout(self, slow_pg=False):
+        program = rf'''
+import select, socket, subprocess, sys
 from pathlib import Path
-from scripts.dev_instance import keeper
+from unittest.mock import Mock
+from scripts.dev_instance import keeper, resources
 from scripts.dev_instance.manifest import read_json
-class Owner:
-    def __init__(self, manifest, spec, *args, **kwargs):
-        self.root=Path(manifest['root']); self.sockets=kwargs['live_sockets']; self.closed=False
-        self.child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)'],cwd=self.root,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-    def start(self): return self
-    def close(self, deadline):
-        self.child.terminate(); self.child.wait(timeout=max(.1,deadline-time.monotonic())); self.closed=True
-    def witness(self):
-        return dict(sockets={} if self.closed else self.sockets,
-            resources=[dict(kind='fixture',pid=self.child.pid,exitcode=self.child.poll())],known_resources_closed=self.closed)
-import scripts.dev_instance.resources
-scripts.dev_instance.resources.ResourceOwner=Owner
+class Owner(resources.ResourceOwner):
+    def start(self):
+        self._startup = self.deadline
+        server = """
+import signal
+signals = {{signal.SIGINT}}
+signal.pthread_sigmask(signal.SIG_BLOCK, signals)
+print('ready', flush=True)
+for _ in range({2 if slow_pg else 1}):
+    signal.sigwait(signals)
+"""
+        pg = self._spawn('postgres', [sys.executable, '-c', server], stdout=subprocess.PIPE)
+        with pg.stdout:
+            if not select.select([pg.stdout], [], [], self._remaining())[0] or not pg.stdout.readline():
+                raise RuntimeError('postgres fixture did not start')
+        tmux = self._spawn('tmux', [sys.executable, '-c', 'import signal; signal.pause()'])
+        tmux.wait = Mock(side_effect=subprocess.TimeoutExpired('tmux', 0))
+        if self.spec["max_aux"] == 3:
+            self._spawn('hc', [sys.executable, '-c', 'import signal; signal.pause()'])
+resources.ResourceOwner = Owner
 with socket.socket(fileno=int(sys.argv[1])) as lifeline:
-    root=Path(sys.argv[2]); keeper.serve(lifeline,read_json(root/'manifest.json'),read_json(Path(sys.argv[3])),'fixture')
+    root = Path(sys.argv[2])
+    keeper.serve(lifeline, read_json(root/'manifest.json'), read_json(Path(sys.argv[3])), 'fixture')
 '''
         process, parent = self._fixture_keeper(program)
-        try: ready = keeper.receive(parent)
-        except EOFError:
-            process.wait(timeout=5)
-            self.fail(process.stderr.read().decode())
-        child_pid = ready['resources'][0]['pid']
-        self._acknowledge_and_down(process, parent)
-        with self.assertRaises(ProcessLookupError): os.kill(child_pid,0)
+        self.assertEqual(keeper.receive(parent)['state'], 'RUNNING')
+        self._acknowledge_and_down(process, parent, pending=True)
+        return process, parent, keeper.request(self.root, 'fixture', 'witness')
 
 
 class FakeDiscord:
