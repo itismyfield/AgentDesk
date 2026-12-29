@@ -31,7 +31,7 @@ pub(super) fn publish_restart_terminal(
     if let Err(error) = std::fs::hard_link(&identity, &staged)
         .and_then(|()| std::fs::rename(&staged, root.join("restart_persisted")))
     {
-        let _ = std::fs::remove_file(&staged);
+        discard_restart_artifact(&staged);
         tracing::warn!(%error, "restart persisted index refresh failed; commit proceeds");
     }
     Ok(())
@@ -160,13 +160,17 @@ pub fn commit_deferred_restart_sentinel(
     Ok(true)
 }
 
+fn discard_restart_artifact(path: &std::path::Path) {
+    let _ = std::fs::remove_file(path);
+}
+
 pub fn identity_safe_dispose_restart_marker(root: &std::path::Path, nonce: &str) {
     let disposed = format!(".restart_pending.dispose.{}", uuid::Uuid::new_v4());
     if std::fs::rename(root.join("restart_pending"), root.join(&disposed)).is_ok() {
         restore_foreign_disposed_marker(root, &disposed, nonce);
     }
     if let Some(identity) = request_artifact_path(root, "restart_pending", nonce) {
-        let _ = std::fs::remove_file(identity);
+        discard_restart_artifact(&identity);
     }
 }
 
@@ -175,7 +179,7 @@ pub fn restore_foreign_disposed_marker(root: &std::path::Path, disposed: &str, n
     if restart_request_matches(root, disposed, nonce)
         || std::fs::hard_link(&path, root.join("restart_pending")).is_ok()
     {
-        let _ = std::fs::remove_file(&path);
+        discard_restart_artifact(&path);
         return;
     }
     tracing::warn!(

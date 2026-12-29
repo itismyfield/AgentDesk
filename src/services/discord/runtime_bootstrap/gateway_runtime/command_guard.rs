@@ -3,7 +3,7 @@ use crate::services::channel_roles::config_projection::{
     channel_name, remember_channel_name, remember_thread_parent,
 };
 use crate::services::discord::commands::autocomplete::{mark_routed, query_deadline, routed_name};
-use crate::services::discord::formatting::text_reply;
+use crate::services::discord::formatting::{Context, text_reply};
 use crate::services::discord::id_bridge;
 use crate::services::discord::outbound::channel::is_actual_thread_kind as is_thread;
 use crate::services::discord::outbound::rest::channel as fetch_channel;

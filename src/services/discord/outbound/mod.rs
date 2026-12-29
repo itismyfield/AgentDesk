@@ -100,7 +100,8 @@ pub mod registry {
                         .resolve_bot_http(bot)
                         .await
                         .map_err(|(_, body)| body)?;
-                    super::super::http::delete_channel_message(&http, c, m)
+                    super::transport::SerenityOutboundClient::unpaced(http)
+                        .remove(c, m)
                         .await
                         .map_err(|error| error.to_string())
                 })

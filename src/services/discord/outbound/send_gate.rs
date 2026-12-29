@@ -87,7 +87,7 @@ pub async fn mailbox_receipt(
     started: Option<chrono::DateTime<chrono::Utc>>,
 ) -> Result<String, (&'static str, String)> {
     use super::super::task_notification_delivery::{
-        CardPostReconcile, content_hash, nonce_retry_allowed, reconcile_post,
+        CardPostReconcile, content_hash, gateway::reconcile_post, nonce_retry_allowed,
     };
     let Some(start) = started.filter(|t| !nonce_retry_allowed(*t, chrono::Utc::now())) else {
         return post_stored_notice(http, channel, content, nonce, true).await;
