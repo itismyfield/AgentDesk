@@ -124,26 +124,19 @@ pub async fn load_channel_recent_context(
     };
     let disabled = |reason| {
         if session_id.is_some() {
-            return deferred(&[]);
+            deferred(&[])
+        } else {
+            Some(ChannelRecentContextManifestInput::disabled(reason))
         }
-        Some(ChannelRecentContextManifestInput::disabled(reason))
     };
     let Some(pool) = pg_pool else {
         return disabled("postgres_unavailable");
     };
-    let channel_id_text = channel_id.get().to_string();
-    let (pairs, boundary) =
-        match fetch_recent_channel_prompt_context(pool, &channel_id_text, recent_pairs).await {
-            Ok(context) => context,
-            Err(error) => {
-                tracing::warn!(
-                    target: "agentdesk.prompt_builder",
-                    channel_id = channel_id.get(),
-                    "failed to load recent channel context: {error}"
-                );
-                return disabled("fetch_failed");
-            }
-        };
+    let id = channel_id.to_string();
+    let fetched = fetch_recent_channel_prompt_context(pool, &id, recent_pairs).await;
+    let Ok((pairs, boundary)) = fetched else {
+        return disabled("fetch_failed");
+    };
     let kind = boundary.as_ref().map(|boundary| boundary.kind);
     let previous = boundary.as_ref().and_then(|b| b.previous_session.as_ref());
     let reason = match (kind, force_fresh_provider_session, session_was_cleared) {
@@ -268,12 +261,11 @@ fn truncate_message(message: &str) -> String {
         return message.to_string();
     }
 
-    let mut truncated: String = message
+    let prefix = message
         .chars()
         .take(RECENT_PAIR_MESSAGE_MAX_CHARS)
-        .collect();
-    truncated.push_str(TRUNCATION_MARKER);
-    truncated
+        .collect::<String>();
+    format!("{prefix}{TRUNCATION_MARKER}")
 }
 
 fn render_block(pairs: &[(String, String)]) -> String {
@@ -501,10 +493,7 @@ mod tests {
         for n in 1..=105 {
             rows.insert(
                 n,
-                (
-                    n % 2 == 0,
-                    format!("원본{n} {} 끝{n}\\n", "가".repeat(1500)),
-                ),
+                (n % 2 == 0, format!("원본{n} {} 끝{n}\n", "가".repeat(1500))),
             );
         }
         rows.insert(106, (true, "마지막 답".into()));

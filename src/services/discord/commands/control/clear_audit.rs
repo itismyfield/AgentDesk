@@ -229,29 +229,28 @@ mod command {
             let Some(pool) = &shared.pg_pool else {
                 return self.one(io, shared, provider, channel, actor).await;
             };
-            if !matches!(self, Self::Slash | Self::Text)
-                || crate::db::agents::channel_selection(pool, channel.get())
-                    .await?
-                    .is_none()
-            {
+            use crate::db::agents::{channel_snapshot, update_channel};
+            let state = channel_snapshot(pool, channel.get()).await?;
+            if !matches!(self, Self::Slash | Self::Text) || state["provider"].is_null() {
                 return self.one(io, shared, provider, channel, actor).await;
             }
             let actor = actor.to_string();
             let mut targets = Vec::new();
             for p in super::super::super::session::PROVIDERS {
-                if p != *provider
-                    && let Ok(target) = shared.channel_runtime(channel, &p).await
-                {
-                    let user = actor.parse::<u64>()?;
-                    anyhow::ensure!(
-                        crate::services::discord::settings::user_is_authorized(
-                            &*target.shared.settings.read().await,
-                            user
-                        ),
-                        "다른 AI 대화를 초기화할 권한이 없습니다."
-                    );
-                    targets.push(target);
+                if p == *provider {
+                    continue;
                 }
+                let target = match shared.channel_runtime(channel, &p).await {
+                    Ok(data) => data,
+                    Err(_) if state["read"][p.as_str()].is_null() => continue,
+                    Err(error) => return Err(anyhow::Error::from_boxed(error)),
+                };
+                let authorized = crate::services::discord::settings::author_authorized;
+                anyhow::ensure!(
+                    authorized(&target.shared, actor.parse()?).await,
+                    "다른 AI 대화를 초기화할 권한이 없습니다."
+                );
+                targets.push(target);
             }
             let report = self.one(io, shared, provider, channel, &actor).await?;
             if !report.confirmed() {
@@ -269,7 +268,7 @@ mod command {
                     return Ok(result);
                 }
             }
-            crate::db::agents::update_channel(pool, channel.get(), |s| {
+            update_channel(pool, channel.get(), |s| {
                 s["floor"] = s["last"].clone();
                 s["read"] = serde_json::Value::Null;
                 s["previous"] = serde_json::Value::Null;

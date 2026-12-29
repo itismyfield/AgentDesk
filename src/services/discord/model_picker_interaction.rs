@@ -282,39 +282,33 @@ pub(super) async fn handle_model_picker_interaction(
                 super::commands::config::model_picker_pending_to_override(model)
             };
             let result = async {
-                if p == provider {
-                    return persist_model_picker_notice(
-                        &data.shared,
-                        &data.token,
-                        target_channel_id,
-                        &provider,
-                        next,
-                    )
-                    .await;
-                }
-                let target = data
-                    .authorized_target(target_channel_id, user_id, user_name, &p)
-                    .await
-                    .map_err(std::io::Error::other)?;
-                let fixed = super::e2e_control::is_e2e_channel(target_channel_id);
-                let saved = if fixed {
-                    "시험 채널의 모델은 설정 파일을 따릅니다.".to_owned()
+                let other = if p == provider {
+                    None
                 } else {
-                    persist_model_picker_notice(
-                        &target.shared,
-                        &target.token,
-                        target_channel_id,
-                        &p,
-                        next,
+                    Some(
+                        data.authorized_target(target_channel_id, user_id, user_name, &p)
+                            .await
+                            .map_err(std::io::Error::other)?,
                     )
-                    .await?
                 };
+                let target = other.as_ref().unwrap_or(data);
+                let saved = persist_model_picker_notice(
+                    &target.shared,
+                    &target.token,
+                    target_channel_id,
+                    &p,
+                    next,
+                )
+                .await?;
+                if other.is_none() {
+                    return Ok(saved);
+                }
                 data.choose(target_channel_id, &p)
                     .await
                     .map_err(std::io::Error::other)?;
                 Ok(format!(
                     "진행 중인 답이 끝나면 {}가 다음 글부터 답합니다. {saved}",
-                    p.as_str()
+                    p.display_name()
                 ))
             }
             .await;

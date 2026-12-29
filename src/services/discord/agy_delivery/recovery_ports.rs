@@ -32,6 +32,7 @@ mod recorded {
 
     #[derive(Clone)]
     pub struct RecordedPort {
+        store: Option<(sqlx::PgPool, String)>,
         bot: Option<NonZeroU64>,
         alarms: Arc<dyn Fn() -> Option<AlarmRouter> + Send + Sync>,
         publish: Arc<Publish>,
@@ -50,6 +51,9 @@ mod recorded {
             let history = port.clone();
             let activity = port.clone();
             Self {
+                store: port
+                    .channel_store()
+                    .map(|(pool, p)| (pool.clone(), p.into())),
                 bot: port.bot(),
                 alarms: Arc::new(move || alarms.alarm_router()),
                 publish: Arc::new(move |channel, piece| {
@@ -77,6 +81,9 @@ mod recorded {
     }
 
     impl Transport for RecordedPort {
+        fn channel_store(&self) -> Option<(&sqlx::PgPool, &str)> {
+            self.store.as_ref().map(|(pool, p)| (pool, p.as_str()))
+        }
         fn bot(&self) -> Option<NonZeroU64> {
             self.bot
         }

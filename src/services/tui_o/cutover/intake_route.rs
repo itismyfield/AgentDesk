@@ -1,6 +1,7 @@
 use crate::domain::intake_identity::InputWriter;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::cluster::intake_router_hook::{TransientIntake, owner_record::OwnerIdentity};
+use crate::services::session_host::surface_policy::additional_provider;
 use crate::services::session_host::thread_host::reattach_route;
 use crate::services::tui_o::ownership::{self, GatewayOwnership};
 use crate::services::tui_o::writer::host::{self, WriterState};
@@ -133,7 +134,10 @@ fn execution_writer(
     }
     let gate = permit.gate();
     gate.current().epoch()?;
-    let state = match provider == "antigravity" || super::relayed(channel) {
+    let state = match provider == "antigravity"
+        || additional_provider(provider, channel)
+        || super::relayed(channel)
+    {
         true => WriterState::Ready,
         false => host::process_readiness().writer_state_for(channel, Some(&gate)),
     };
@@ -415,6 +419,13 @@ fn judge_with(
     accept: impl FnOnce() -> IntakeRoute,
 ) -> IntakeRoute {
     if provider_kind(provider) != Some(kind) {
+        if crate::domain::provider::ProviderKind::from_str(provider)
+            .is_some_and(|p| p.is_supported())
+            && additional_provider(provider, channel)
+            && relay_admits(provider, channel)
+        {
+            return IntakeRoute::Gateway;
+        }
         return IntakeRoute::Hold(format!(
             "O channel {channel} is {kind:?}, not provider {provider}"
         ));
@@ -438,7 +449,11 @@ pub fn relay_gate(
     channel: u64,
 ) -> Option<std::sync::Arc<ownership::OwnershipGate>> {
     match boot.execution(channel) {
-        Some(view) => view.permit.ok().map(|permit| permit.gate()),
+        Some(view) => view
+            .permit
+            .ok()
+            .filter(|permit| permit.identity == OwnerIdentity::new(provider, &channel.to_string()))
+            .map(|permit| permit.gate()),
         None => (*boot.site(channel) == super::Site::Home).then(|| ownership::gate(provider)),
     }
 }

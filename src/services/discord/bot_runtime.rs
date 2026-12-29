@@ -121,20 +121,20 @@ impl SharedData {
         channel: ChannelId,
         provider: &ProviderKind,
     ) -> Result<Data, Error> {
-        let parent =
-            crate::services::channel_roles::config_projection::known_thread_parent(channel)
-                .map(ChannelId::new)
-                .unwrap_or(channel);
-        let name = crate::services::channel_roles::config_projection::channel_name(parent.get());
+        use crate::services::channel_roles::config_projection::{
+            channel_name, known_thread_parent,
+        };
+        let parent = known_thread_parent(channel)
+            .map(ChannelId::new)
+            .unwrap_or(channel);
+        let name = channel_name(parent.get());
         let role = super::settings::direct_role_binding(parent, name.as_deref())
             .ok_or("채널에 등록된 에이전트가 없어요.")?;
-        let mut selected = None;
-        for shared in self
+        let registry = self
             .health_registry()
-            .ok_or("봇 연결을 확인하지 못했어요.")?
-            .all_shared_for_provider(provider)
-            .await
-        {
+            .ok_or("봇 연결을 확인하지 못했어요.")?;
+        let mut selected = None;
+        for shared in registry.all_shared_for_provider(provider).await {
             let settings = shared.settings.read().await;
             if !super::settings::bot_settings_allow_channel(&settings, parent)
                 || settings.agent.as_deref().is_some_and(|a| {
@@ -151,7 +151,7 @@ impl SharedData {
                 .http
                 .cached_bot_token
                 .get()
-                .ok_or("선택한 봇이 준비되지 않았어요.")?
+                .ok_or("봇이 준비되지 않았어요.")?
                 .clone();
             selected = Some(Data {
                 shared,
@@ -207,15 +207,9 @@ impl Data {
             .shared
             .pg_pool
             .as_ref()
-            .ok_or("채널 설정을 저장할 수 없어요.")?;
-        crate::db::agents::channel_ai(
-            pool,
-            channel.get(),
-            channel.get(),
-            &self.provider,
-            Some(target),
-        )
-        .await?;
+            .ok_or("채널 저장소가 없습니다.")?;
+        let id = channel.get();
+        crate::db::agents::channel_ai(pool, id, id, &self.provider, Some(target)).await?;
         super::queue_io::input_owner::ingress::transfer(&self.shared, channel).await?;
         Ok(())
     }
