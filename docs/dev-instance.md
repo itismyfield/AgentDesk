@@ -298,6 +298,8 @@ foreground tmux server(`tmux -D`)를 띄워 소유를 확인하고,
 Claude 또는 Codex 로그인이 선언된 인스턴스는 `--resources` 없이 기동하지 않는다.
 완료 시 `STOPPED`, 기한 초과 시 `TIMEOUT`, 회수 불확실 시 `HOLD`를 반환한다.
 `runtime/instance-run.json`의 verified/live_ready는 현재 실행의 검증 결과다.
+실행 확인서를 쓸 때 서버가 교체한 자료의 옛 이름이 사라져도 검증을 계속한다.
+자격 파일과 설정, 실행 소켓과 그 상위 경로는 이 처리에서 제외한다.
 Discord identity와 Driver는 공통 `DiscordBot (https://github.com/itismyfield/AgentDesk, 0.1)`
 User-Agent를 사용한다.
 
@@ -323,7 +325,9 @@ Driver는 시험 스레드를 만들기 전에 `outputs/created-thread-<uuid>.js
 `down`(종료가 `HOLD`여도)과 `STOPPED` 밖으로 끝난 `up`은 이 기록이 현재 인스턴스 및 Discord 응답과 일치하고,
 Driver 봇이 만들었고 사람 글이 없는 스레드만 보관 처리한다. 메시지 기록을 다 읽었는지 확인할 수 없으면 `unconfirmed`로 남긴다.
 삭제하지 않으며, 429를 받으면 바로 멈추고 남긴 스레드와 이유를 stderr와 `down` 결과의 `threads`에 적는다.
-root 밖 경로, release 경로, 임의 symlink, hardlink 및 소유하지 않은 특수 파일을 거절한다.
+root 밖 경로, release 경로, 임의 symlink, 다른 사용자의 파일과 확인되지 않은 특수 파일을 거절한다.
+종료 후 하드링크는 소유한 일반 파일의 이름 두 개가 같은 하위 디렉터리에 모두 있을 때만 지운다.
+root 바로 아래와 `config`, `credential`, `runtime` 안에서는 이 짝도 거절한다.
 제품 호환 alias `config/credential`만 단일 owned symlink이고 대상이 root 내부의
 다른 symlink 없는 디렉터리로 해석될 때 허용한다. 검증은 대상을 순회하지 않으며
 down은 링크 자체만 unlink한다.
