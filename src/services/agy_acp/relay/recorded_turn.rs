@@ -1605,12 +1605,8 @@ pub async fn recover_prompt(
     let (ready, setup) = oneshot::channel();
     let deadline = Instant::now() + Duration::from_secs(10);
     let run = reattach_prompt(relay, prompt, cancel, authority, observer, ready);
-    while_owned(updates, async {
-        bounded_setup(deadline, setup, Box::pin(run))
-            .await
-            .unwrap_or(Ok(None))
-    })
-    .await
+    let read = bounded_setup(deadline, setup, Box::pin(run));
+    while_owned(updates, async { read.await.unwrap_or(Ok(None)) }).await
 }
 
 async fn reattach_prompt(
