@@ -68,7 +68,8 @@ enum Answer {
 impl Answer {
     fn key(&self) -> Option<HostKey> {
         match self {
-            Self::Trust | Self::AllowOnce => Some(HostKey::Enter),
+            Self::Trust => Some(HostKey::Enter),
+            Self::AllowOnce => None,
             Self::Deny => Some(HostKey::Escape),
             Self::Option(number, _) => HostKey::digit(*number),
         }
@@ -125,42 +126,38 @@ fn asked_in(window: &ChoiceWindow, asked: &ChoiceRequest) -> bool {
 
 fn permission_prompt(window: &ChoiceWindow, core: &CoreExecution, project: bool) -> Option<Prompt> {
     let record = window.record.as_ref()?;
-    if record.kind != Some(BlockedKind::Permission) || record.says("multiple prompts") {
+    if !window.folder_trust()
+        || record.says("multiple prompts")
+        || !matches!(window.owner.provider.as_str(), "claude" | "codex")
+    {
         return None;
     }
     let claude = window.owner.provider == "claude";
     let mut prompt = describe(window, project)?;
     prompt.request = Some((record.window_stamp()? as u64, String::new()));
-    if window.folder_trust() && matches!(window.owner.provider.as_str(), "claude" | "codex") {
-        let dir = core.working_dir()?;
-        let path = dir.to_str()?;
-        let node = &window.owner.owner_node;
-        if !dir.is_absolute()
-            || node.is_empty()
-            || !choice_text(path).1
-            || !choice_text(node).1
-            || path.chars().chain(node.chars()).any(char::is_control)
-        {
-            return None;
-        }
-        let scope = if claude {
-            "저장소와 홈 폴더가 함께 포함될 수 있어요. "
-        } else {
-            ""
-        };
-        prompt.text = format!(
-            "{TRUST}\n컴퓨터 {node}\n```\n{path}\n```\n{scope}신뢰하면 폴더 설정과 훅이 명령을 실행할 수 있어요. 터미널 목록에서 직접 확인할 수도 있어요."
-        );
-        prompt.text = prompt
-            .text
-            .replace('@', "@\u{200b}")
-            .replace("://", ":/\u{200b}/");
-        prompt.down = claude;
-        prompt.choices.push(Answer::Trust);
-    } else {
+    let dir = core.working_dir()?;
+    let path = dir.to_str()?;
+    let node = &window.owner.owner_node;
+    if !dir.is_absolute()
+        || node.is_empty()
+        || !choice_text(path).1
+        || !choice_text(node).1
+        || path.chars().chain(node.chars()).any(char::is_control)
+    {
         return None;
     }
-    prompt.choices.push(Answer::Deny);
+    let scope = claude
+        .then_some("저장소와 홈 폴더가 함께 포함될 수 있어요. ")
+        .unwrap_or_default();
+    prompt.text = format!(
+        "{TRUST}\n컴퓨터 {node}\n```\n{path}\n```\n{scope}신뢰하면 폴더 설정과 훅이 명령을 실행할 수 있어요. 터미널 목록에서 직접 확인할 수도 있어요."
+    );
+    prompt.text = prompt
+        .text
+        .replace('@', "@\u{200b}")
+        .replace("://", ":/\u{200b}/");
+    prompt.down = claude;
+    prompt.choices = vec![Answer::Trust, Answer::Deny];
     Some(prompt)
 }
 
