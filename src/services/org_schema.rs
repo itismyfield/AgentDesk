@@ -775,8 +775,8 @@ printf '%s\n' "$SELECTED" "$@""#,
             fs::write(&org, schema.to_string()).unwrap();
             let base = uuid::Uuid::new_v4().as_fields().0 as u64;
             let slots: [u64; 4] = std::array::from_fn(|i| base + i as u64);
-            let sample = |a, b, active: usize| {
-                let rows = [0, 0, a, b].into_iter().enumerate().map(|(i, pct)| json!({
+            let sample = |five_hour: [u8; 4], active: usize| {
+                let rows = five_hour.into_iter().enumerate().map(|(i, pct)| json!({
                     "alias":aliases[i],"email":format!("{}+x",ids[i]),"number":slots[i],"active":i==active,
                     "usageStatus":if i==1 {"unavailable"} else {"ok"},"usageAgeSeconds":0,
                     "usage":{"fiveHour":{"pct":pct},"sevenDay":{"pct":10}}
@@ -786,7 +786,7 @@ printf '%s\n' "$SELECTED" "$@""#,
                 rt.block_on(CswapService::global().switch_account(&aliases[active]))
                     .unwrap();
             };
-            sample(80, 30, 0);
+            sample([0, 0, 80, 30], 0);
             let preview = |held| {
                 preview_resume_launch_overlay(&ProviderKind::Claude, 42, None, Some((41, held)))
             };
@@ -869,7 +869,8 @@ printf '%s\n' "$SELECTED" "$@""#,
                 timeout: std::time::Duration::from_secs(10),
             };
             let launch = installed(&request, 42).unwrap();
-            sample(10, 70, 1);
+            sample([0, 0, 20, 70], 1);
+            assert_eq!(choose(None).unwrap().as_ref(), Some(&ids[0]));
             let result = Command::new(launch.program)
                 .envs(launch.env)
                 .arg("two words")
@@ -889,17 +890,17 @@ printf '%s\n' "$SELECTED" "$@""#,
                 let until = choose(Some(id)).unwrap_err();
                 assert!((earliest..=chrono::Utc::now().timestamp() + 600).contains(&until));
             };
-            sample(70, 5, 3);
+            sample([0, 0, 70, 5], 3);
             check_retry(&ids[3]);
             assert!(preview(chosen.clone()).unwrap_err().contains("한도"));
             assert_eq!(choose(None).unwrap().as_ref(), Some(&ids[2]));
             assert!(preview(None).unwrap().is_default());
-            sample(10, 100, 0);
+            sample([0, 0, 10, 100], 0);
             check_retry(&ids[1]);
             assert!(choose(chosen.as_deref()).is_err());
             assert_eq!(preview(chosen).unwrap().profile_id, ids[3]);
             assert_eq!(choose(None).unwrap().as_ref(), Some(&ids[2]));
-            sample(100, 100, 0);
+            sample([0, 0, 100, 100], 0);
             assert!(
                 rt.block_on(project_account("claude", None, false, Some(100)))
                     .is_err()
