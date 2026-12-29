@@ -30,8 +30,8 @@ const SECTIONS: Section[] = [
 const sectionOf = (item: ProjectItem) => (isFinished(item) ? "done" : needsAttention(item) ? "waiting" : item.pending ? "pending"
   : item.board_stage === TODO_STAGE ? "todo" : "active");
 
-export default function ProjectTaskList({ project, board, selectedId, controls, onOpen, onMoreFinished, language, tr }: {
-  project: Project; board: Board; selectedId: string | null; controls?: string; onOpen: (id: string) => void; onMoreFinished: () => void; language: string; tr: Tr;
+export default function ProjectTaskList({ project, board, selectedId, controls, onOpen, onMoreFinished, today, language, tr }: {
+  project: Project; board: Board; selectedId: string | null; controls?: string; onOpen: (id: string) => void; onMoreFinished: () => void; today: string; language: string; tr: Tr;
 }) {
   const roster = useWorkspaceAgents();
   const id = useId();
@@ -107,7 +107,7 @@ export default function ProjectTaskList({ project, board, selectedId, controls, 
                         <span className={cn("truncate text-[13.5px] leading-5 max-[899px]:line-clamp-2 max-[899px]:whitespace-normal", isFinished(item) ? "text-[var(--fg-muted)]" : "text-[var(--fg)]")}>{plainLine(item.title)}</span>
                         {why ? <Cap className={item.pending?.reason === "repo_unmapped" || item.pending?.reason === "user_reply" ? "[overflow-wrap:anywhere]" : "truncate"} title={why}>{why}</Cap> : null}
                       </span>
-                      <ItemProgress item={item} tr={tr} isKo={language === "ko"} />
+                      <ItemProgress item={item} today={today} tr={tr} isKo={language === "ko"} />
                       <span className="flex shrink-0 items-center justify-end gap-2 text-[11px] text-[var(--fg-muted)] max-[899px]:ml-auto max-[899px]:w-auto">
                         {item.pull_request ? <GitPullRequest size={13} role="img" aria-label={tr("PR 있음", "Has a pull request")} /> : null}
                         {agent ? <span title={localeName(language, agent)}><AgentPersona agent={agent} size={20} /></span> : null}

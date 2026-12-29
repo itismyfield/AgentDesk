@@ -1317,16 +1317,22 @@ test('unauthenticated errors cannot exhaust the Dot or Gemini grant', async (t) 
 
 test('work refusals distinguish invalid text, conflicts and limits while hiding private errors', async (t) => {
   const f = await fixture(t, { work: true })
-  Object.assign(f.claims, { sub: 'connector', client_id: 'web', scope: 'work:submit' })
+  Object.assign(f.claims, { sub: 'connector', client_id: 'web' })
   const job = { request_id: randomUUID(), agent: 'asker', text: 'hello' }
-  for (const [code, expected] of [
+  const readLimit = 'Too many checks. Your work is unaffected. Check again in 1 minute.'
+  for (const [code, expected, tool = 'submit_work'] of [
     [400, 'Revise the invalid work input.'],
     [409, 'Request ID conflict. Retry the original request or use a new ID.'],
-    [429, 'Work limit reached. Try again later.'],
+    [429, 'This submission was not accepted. If you have an earlier request, it is unaffected. ' +
+      'Do not resubmit with a new ID. Use work_status with the original request_id. Otherwise, try again later.'],
+    [429, readLimit, 'work_status'],
+    [429, readLimit, 'work_result'],
     [404, 'work unavailable'], [503, 'work unavailable'],
   ]) {
+    const submit = tool === 'submit_work'
+    f.claims.scope = submit ? 'work:submit' : 'work:read'
     f.setReply(code)
-    const reply = await f.call('submit_work', job)
+    const reply = await f.call(tool, submit ? job : { request_id: job.request_id })
     assert.equal(reply.isError, true)
     assert.equal(reply.content[0].text, expected)
   }

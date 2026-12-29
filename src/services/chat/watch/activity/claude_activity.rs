@@ -99,6 +99,17 @@ pub(super) fn observe(
             );
         }
         if let Some(stamp) = &mut answer.1 {
+            if answer.0.reason == "open_activity_ended" {
+                let mut guard = lock(watch);
+                if guard.key.as_ref() == Some(key)
+                    && guard.revision == stamp.revision
+                    && guard.generation == stamp.generation
+                {
+                    guard.close_typing();
+                    stamp.revision = guard.revision;
+                    stamp.typing = None;
+                }
+            }
             stamp.activity = token;
         }
     }
