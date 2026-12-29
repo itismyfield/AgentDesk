@@ -30,6 +30,7 @@ def _record(root, relative):
 
 def _scan(descriptor, sockets=None, prefix=(), root=None):
     result = {}
+    unmatched = {}
     for name in os.listdir(descriptor):
         relative = prefix + (name,)
         metadata = os.stat(name, dir_fd=descriptor, follow_symlinks=False)
@@ -50,10 +51,20 @@ def _scan(descriptor, sockets=None, prefix=(), root=None):
                 os.close(child)
         elif stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1:
             result[relative] = (token, "regular")
+        elif (stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 2
+              and prefix and prefix[0] not in {"config", "credential", "runtime"}):
+            peer = unmatched.pop(token, None)
+            if peer is None:
+                unmatched[token] = relative
+            else:
+                result[relative] = (token, "regular", peer)
+                result[peer] = (token, "regular", relative)
         elif stat.S_ISSOCK(metadata.st_mode) and (sockets or {}).get(relative) == token:
             result[relative] = (token, "owned_socket")
         else:
             raise InstanceError("cleanup refuses links and unowned special entries")
+    if unmatched:
+        raise InstanceError("cleanup refuses hardlinks outside the directory")
     return result
 
 
@@ -66,14 +77,13 @@ def _erase(descriptor, entries, prefix=(), root=None):
     for name in names:
         relative = prefix + (name,)
         metadata = os.stat(name, dir_fd=descriptor, follow_symlinks=False)
-        identity, kind = entries.get(relative, (None, None))
-        if _inode(metadata) != identity:
+        identity, kind, *peers = entries.get(relative, (None, None))
+        if _inode(metadata) != identity or metadata.st_uid != os.geteuid():
             raise InstanceError("cleanup tree changed before deletion")
         if kind == "alias":
             # Scan approves the target; erasure only rechecks the witnessed link itself.
             if ((relative != ('config', 'credential') and not codex_arg0_path(relative))
-                    or not stat.S_ISLNK(metadata.st_mode)
-                    or metadata.st_uid != os.geteuid() or metadata.st_nlink != 1):
+                    or not stat.S_ISLNK(metadata.st_mode) or metadata.st_nlink != 1):
                 raise InstanceError("approved cleanup alias changed")
             os.unlink(name, dir_fd=descriptor)
         elif kind == "dir" and stat.S_ISDIR(metadata.st_mode):
@@ -85,10 +95,13 @@ def _erase(descriptor, entries, prefix=(), root=None):
             finally:
                 os.close(child)
             os.rmdir(name, dir_fd=descriptor)
-        elif kind == "regular" and stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1:
+        elif kind == "regular" and stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1 + len(peers):
+            for peer in peers:
+                if _inode(os.stat(peer[-1], dir_fd=descriptor, follow_symlinks=False)) != identity:
+                    raise InstanceError("cleanup hardlink changed before deletion")
+                entries[peer] = (identity, "regular")
             os.unlink(name, dir_fd=descriptor)
         elif (kind == "owned_socket" and stat.S_ISSOCK(metadata.st_mode)
-                and metadata.st_uid == os.geteuid()
                 and metadata.st_nlink <= (2 if name.startswith('.s.PGSQL.') else 1)):
             os.unlink(name, dir_fd=descriptor)
         else:
@@ -221,7 +234,6 @@ def remove(base, instance_id, ambient, *, held=None, until=None):
     lease = records = None
     try:
         root_identity = _inode(os.fstat(descriptor))
-        _scan(descriptor, relative_sockets, root=root)
         deadline = until or time.monotonic() + lifecycle.MAX_STOP_GRACE_SECONDS
         try:
             owner = _quiesce(manifest, owner, run, deadline)
