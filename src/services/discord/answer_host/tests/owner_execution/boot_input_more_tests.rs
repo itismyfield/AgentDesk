@@ -84,7 +84,7 @@ impl Fixture {
         assert!(
             self.discord.posts.lock().unwrap().iter().any(|body| {
                 let title = body["embeds"][0]["title"].as_str();
-                let Some(text) = body["content"].as_str() else {
+                let Some(text) = body["embeds"][0]["description"].as_str() else {
                     return false;
                 };
                 match title {
@@ -649,7 +649,9 @@ async fn writer_boot_failed_custody_sends_refusal_and_keeps_checkpoint_pg() {
                     assert_eq!(f.effects.load(Ordering::SeqCst), 0);
                     let posts = f.discord.posts.lock().unwrap().clone();
                     assert_eq!(posts.len(), refused, "{posts:?}");
-                    let notice = posts[refused - 1]["content"].as_str().unwrap();
+                    let notice = posts[refused - 1]["embeds"][0]["description"]
+                        .as_str()
+                        .unwrap();
                     assert!(
                         notice.contains("글을 접수하지 못해")
                             && notice.contains("다시 보내 주세요"),

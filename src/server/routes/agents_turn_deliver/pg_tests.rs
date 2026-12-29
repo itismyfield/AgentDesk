@@ -318,8 +318,7 @@ async fn delegation_parent_uses_verified_requester_thread_pg() {
         let body = json!({
             "from_agent_id": AGENT,
             "prompt": prompt,
-            "delegation": true,
-            "requester_channel_id": requester.to_string()
+            "from_channel_id": requester.get()
         });
         let handoff = Box::pin(agent_handoff(
             State(state),

@@ -177,7 +177,7 @@ mod attachment_tests {
                 .expect("actual attachment status POST"),
         )
         .unwrap();
-        let text = body["content"].as_str().unwrap();
+        let text = body["embeds"][0]["description"].as_str().unwrap();
         assert_eq!(body["embeds"][0]["title"], "첨부 파일");
         match scenario {
             0 => {
