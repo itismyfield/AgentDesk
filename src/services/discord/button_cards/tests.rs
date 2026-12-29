@@ -2143,3 +2143,24 @@ fn a_failed_save_recovers_the_original_permission_card_pg() {
         assert_eq!(desk.keys(), ["esc"]);
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn codex_permission_without_options_waits_for_terminal_input_pg() {
+    provider_desk(
+        ProviderKind::Codex,
+        crate::services::session_host::HostKind::HerdrCore,
+        (86_032_402, None),
+        false,
+        async |desk| {
+            desk.ask("permission", "").await;
+            let card = desk.card(Method::POST, 1, "").await;
+            let shown = card.to_string();
+            assert!(shown.contains("Codex"), "{card}");
+            assert!(buttons(&card).is_empty());
+            assert!(desk.keys().is_empty());
+            assert!(shown.contains("터미널") && shown.contains("권한"), "{card}");
+            assert!(shown.contains("멈췄어요"), "{card}");
+        },
+    );
+}
