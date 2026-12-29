@@ -4,8 +4,8 @@ pub mod naming;
 mod value_methods;
 
 pub use catalog::{
-    Feature, ProviderCatalogEntry, ProviderDescriptor, SessionFeatures, SessionFile, SettingMethod,
-    TuiSetting, derived_counterpart_ids, provider_catalog, public_provider_catalog,
+    Feature, ProviderCatalogEntry, ProviderDescriptor, ProviderInput, SessionFeatures, SessionFile,
+    SettingMethod, TuiSetting, derived_counterpart_ids, provider_catalog, public_provider_catalog,
     retired_provider_id, retired_provider_ids,
 };
 

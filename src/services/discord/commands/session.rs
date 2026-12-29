@@ -41,12 +41,17 @@ pub(in crate::services::chat) async fn cmd_resume(
         provider_session_id = ?session_id,
         cwd = ?cwd
     );
-    ctx.defer().await?;
-
     let shared = &ctx.data().shared;
     let provider = &ctx.data().provider;
     let channel_id = ids::channel_id(ctx.channel_id());
 
+    if let Err(reason) =
+        shared.require_input(provider, crate::domain::provider::ProviderInput::Resume)
+    {
+        text_reply::say(ctx, reason).await?;
+        return Ok(());
+    }
+    ctx.defer().await?;
     let session_key = resume_key(shared, channel_id, provider).await;
     let Some(session_key) = session_key else {
         text_reply::say(ctx, RESUME_SESSION_KEY_UNRESOLVED).await?;
