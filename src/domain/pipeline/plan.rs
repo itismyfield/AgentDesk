@@ -14,15 +14,70 @@ use super::run::{Ask, Executor, Failure, Input, ItemStatus, Kind, Outcome, Run, 
 const RETRY_MINUTES: [i64; 3] = [1, 5, 15];
 const REPOST_MINUTES: i64 = 60;
 const RECENT_ROUNDS: usize = 3;
-const NO_CANDIDATE: &str = "no_candidate";
-const ONLY_MAKERS_LEFT: &str = "only_makers_left";
+enum Release {
+    Clock,
+    Event,
+    Existing,
+    Action,
+}
+
+macro_rules! waits {
+    ($($id:ident, $name:literal, $release:ident, $label:literal;)*) => {
+        #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, serde::Deserialize)]
+        pub enum WaitReason { $(#[serde(rename = $name)] $id,)* }
+        impl WaitReason {
+            pub fn action(self) -> Option<&'static str> {
+                let (release, text) = match self { $(Self::$id => (Release::$release, $label),)* };
+                match release {
+                    Release::Action => Some(text),
+                    Release::Clock | Release::Event | Release::Existing => None,
+                }
+            }
+        }
+        pub(crate) static WAIT_LABELS: std::sync::LazyLock<Value> =
+            std::sync::LazyLock::new(|| json!({$($name: $label,)*}));
+    }
+}
+
+waits! {
+    Seat, "seat", Event, "시작할 자리가 나기를 기다려요";
+    AgentRunsFull, "agent_runs_full", Event, "시작할 자리가 나기를 기다려요";
+    ProviderLimited, "provider_limited", Clock, "AI 사용 한도가 풀리기를 기다려요";
+    ProviderPaused, "provider_paused", Action, "AI 서비스가 멈춰 있어요. 서비스의 일시 정지 설정을 확인해 주세요";
+    JudgeNotEvaluated, "judge_not_evaluated", Action, "판정자의 평가 기록이 부족해요. 현재 모델의 평가 표본을 확인하고 부족한 표본을 등록해 주세요";
+    OnlyMakersLeft, "only_makers_left", Action, "작업자와 다른 판정자를 추가해 주세요";
+    NotAsked, "not_asked", Existing, "평가 대상으로 지정한 에이전트를 기다려요";
+    NoCandidate, "no_candidate", Action, "맡을 에이전트가 없어요. 이 단계의 후보와 역할 설정을 확인해 주세요";
+    FileConflict, "file_conflict", Event, "같은 파일을 고치는 일감이 끝나기를 기다려요";
+    Judging, "judging", Event, "다른 판정이 끝나기를 기다려요";
+    RetryAfter, "retry_after", Clock, "오류가 나서 잠시 뒤 다시 해요";
+    Needs, "needs", Existing, "앞선 일감을 기다려요";
+    Budget, "budget", Existing, "예산이 정해지기를 기다려요";
+    HoldCondition, "hold_condition", Existing, "보류 조건이 풀리기를 기다려요";
+    HoldImpossible, "hold_impossible", Action, "보류 조건을 충족할 수 없어요. 조건을 바꾸거나 보류를 풀어 주세요";
+    WorkspaceMissing, "workspace_missing", Action, "작업 공간 설정이 없어요. 프로젝트의 작업 공간을 다시 연결해 주세요";
+    PausedBuildNodes, "paused_build_nodes", Action, "빌드 컴퓨터를 멈춰 두었어요. 일시 정지 설정을 확인해 주세요";
+    NoNode, "no_node", Action, "실행을 확인할 수 없어요. 작업 컴퓨터의 연결과 허용 목록, 자원과 봇 채널 연결을 확인해 주세요";
+    RepoUnmapped, "repo_unmapped", Action, "저장소를 열 수 없어요. 저장소 연결과 경로를 확인해 주세요";
+    Stuck, "stuck", Action, "이어서 할 일을 찾지 못했어요. 남은 단계의 시작 조건을 확인해 주세요";
+    Unposted, "unposted", Action, "결정 요청이 세 번 이상 실패했어요. 담당자와 채널 연결을 확인하고 결정을 제출해 주세요";
+}
+use WaitReason as W;
+
+impl WaitReason {
+    fn prefer(self, other: Self) -> Self {
+        std::cmp::min_by_key(self, other, |w| {
+            (w.action().is_some() || *w == W::NotAsked, *w)
+        })
+    }
+}
 
 pub struct Desk<'a> {
     pub only: Option<(&'a str, &'a str)>,
     pub seat: bool,
     pub files_available: bool,
     pub released: bool,
-    pub load: &'a dyn Fn(&Stage, &str, &Candidate) -> Result<usize, &'static str>,
+    pub load: &'a dyn Fn(&Stage, &str, &Candidate) -> Result<usize, W>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -38,7 +93,7 @@ pub struct Plan {
 pub struct Waiting {
     pub stage: String,
     pub key: String,
-    pub reason: &'static str,
+    pub reason: W,
     pub until: Option<DateTime<Utc>>,
 }
 
@@ -69,7 +124,7 @@ pub(super) struct Step {
 type Place<'a> = (&'a str, &'a str);
 
 impl Plan {
-    fn wait(&mut self, (stage, key): Place, reason: &'static str, until: Option<DateTime<Utc>>) {
+    pub(crate) fn wait(&mut self, (stage, key): Place, reason: W, until: Option<DateTime<Utc>>) {
         self.waiting.push(Waiting {
             stage: stage.to_owned(),
             key: key.to_owned(),
@@ -252,7 +307,7 @@ impl Case {
                 }
                 let paid = step.kind == Kind::Work && self.paid(stage).is_some();
                 let run = match question.is_some() && paid {
-                    true => Err("budget"),
+                    true => Err(W::Budget),
                     false => self.begin(stage, key, slot, step, desk),
                 };
                 match run {
@@ -262,11 +317,11 @@ impl Case {
                         }
                         runs.push(run);
                     }
-                    Err("provider_limited") => {
+                    Err(W::ProviderLimited) => {
                         let held = |r: &&Run| r.at(place.0, place.1) && r.limited();
                         let times = self.runs.iter().filter(held).filter_map(|r| r.check_after);
                         let until = times.filter(|at| *at > self.now).min();
-                        plan.wait(place, "provider_limited", until);
+                        plan.wait(place, W::ProviderLimited, until);
                     }
                     Err(reason) => plan.wait(place, reason, None),
                 }
@@ -275,7 +330,7 @@ impl Case {
         let place = (BUDGET_STAGE, "");
         let asked = self.runs.iter().filter(|run| run.at(BUDGET_STAGE, ""));
         let asked: Vec<_> = asked.collect();
-        let unfunded = plan.waiting.iter().any(|by| by.reason == "budget");
+        let unfunded = plan.waiting.iter().any(|by| by.reason == W::Budget);
         if held.is_none() && unfunded && !asked.iter().any(|run| run.open()) {
             let step = self.pace(place, &asked, Kind::Ask, question, plan);
             let ask = |step| self.reserve(place, step, "", Input::default(), Executor::Decision);
@@ -297,7 +352,7 @@ impl Case {
             open.any(|run| (run.executor == Executor::Decision || run.flagged()) == people)
         };
         let mut waiting = plan.waiting.iter();
-        let alone = waiting.all(|waiting| matches!(waiting.reason, "budget" | "judging"));
+        let alone = waiting.all(|waiting| matches!(waiting.reason, W::Budget | W::Judging));
         plan.status = match left {
             _ if failed => ItemStatus::Failed,
             None => ItemStatus::Done,
@@ -306,18 +361,47 @@ impl Case {
         };
         let quiet = !open(true) && !open(false) && plan.waiting.is_empty() && !passed_over;
         if let Some(stage) = left.filter(|_| quiet) {
-            plan.wait((&stage.id, ""), "stuck", None);
+            plan.wait((&stage.id, ""), W::Stuck, None);
         }
-        for run in self.runs.iter().filter(|run| run.state == State::Reserved) {
-            let reason = if run.evidence["paused_build"] == true {
-                Some("paused_build_nodes")
-            } else if run.evidence["idle"] == true {
-                Some("no_node")
-            } else {
-                None
+        let mut reported = BTreeSet::new();
+        for run in self.runs.iter().filter(|run| run.open()) {
+            use State::*;
+            let evidence = &run.evidence;
+            let repo_error = run.agent().is_some()
+                && evidence["error"].is_string()
+                && evidence["error_at"].is_null();
+            let reason = match run.state {
+                Unknown => W::NoNode,
+                Reserved | Consumed | Started if evidence["node_offline"] == true => W::NoNode,
+                Reserved if evidence["paused_build"] == true => W::PausedBuildNodes,
+                Reserved | Consumed if repo_error => W::RepoUnmapped,
+                Reserved if evidence["idle"] == true => W::NoNode,
+                Reserved | Consumed | Started | Settled => continue,
             };
-            if let Some(reason) = reason {
+            if reported.insert((&run.stage_id, &run.instance_key, reason)) {
                 plan.wait((&run.stage_id, &run.instance_key), reason, None);
+            }
+        }
+        let mut seen = BTreeSet::new();
+        for last in self.runs.iter().rev() {
+            let place = (&*last.stage_id, &*last.instance_key);
+            if !seen.insert(place) || last.executor != Executor::Decision {
+                continue;
+            }
+            let retry = |w: &Waiting| w.reason == W::RetryAfter && last.at(&w.stage, &w.key);
+            if !last.open() && !plan.waiting.iter().any(retry) {
+                continue;
+            }
+            let settled = |r: &&Run| r.beside(last) && !r.open();
+            let history = self.runs.iter().rev().filter(settled);
+            let failed = |r: &&Run| {
+                r.executor == Executor::Decision
+                    && r.kind == last.kind
+                    && r.input_digest == last.input_digest
+                    && r.ended(Outcome::Errored)
+            };
+            if history.take_while(failed).take(3).count() == 3 {
+                plan.wait(place, W::Unposted, None);
             }
         }
     }
@@ -343,7 +427,7 @@ impl Case {
         let judging = self.judging(stage, key);
         if let Some(targets) = &slot.appeal {
             if judging && stage.takes_best() {
-                plan.wait(place, "judging", None);
+                plan.wait(place, W::Judging, None);
                 return None;
             }
             let ask = self.appeal(board, stage, key, targets);
@@ -359,7 +443,7 @@ impl Case {
         }
         let last = history.iter().rev().find(|run| run.worked());
         if judging && last.is_some_and(|run| run.ended(Outcome::Rejected)) {
-            plan.wait(place, "judging", None);
+            plan.wait(place, W::Judging, None);
             return None;
         }
         if let Some((class, missed)) = self.over_limit(stage, key, &history) {
@@ -455,7 +539,7 @@ impl Case {
             None => (kind, errors.len()),
         };
         if let Some(until) = errors.first().and_then(|run| self.retry_at(run, streak)) {
-            plan.wait(place, "retry_after", Some(until));
+            plan.wait(place, W::RetryAfter, Some(until));
             return None;
         }
         Some(Step {
@@ -474,17 +558,16 @@ impl Case {
         slot: &Slot,
         mut step: Step,
         desk: &Desk,
-    ) -> Result<Run, &'static str> {
+    ) -> Result<Run, W> {
         let skip_if = stage.judge().and_then(|judge| judge.skip_if.as_ref());
         let executor = match (step.kind, &stage.run, skip_if) {
             _ if step.ask.is_some() || step.people => Executor::Decision,
-            _ if !desk.seat => return Err("seat"),
             (Kind::Work, _, _)
                 if stage.maker().is_some()
                     && !desk.files_available
                     && !(desk.released && self.after_release(slot)) =>
             {
-                return Err("file_conflict");
+                return Err(W::FileConflict);
             }
             (Kind::Skip, _, Some(call)) => Executor::Tool(call.clone()),
             (Kind::Work, Work::Tool(call), _) => Executor::Tool(call.clone()),
@@ -493,10 +576,13 @@ impl Case {
             }
             _ => match self.candidate(stage, key, slot, "triage", desk) {
                 Ok(by) => Executor::Agent(by),
-                Err(NO_CANDIDATE | "judge_not_evaluated") => Executor::Decision,
+                Err(W::NoCandidate | W::JudgeNotEvaluated) => Executor::Decision,
                 Err(reason) => return Err(reason),
             },
         };
+        if !desk.seat && step.ask.is_none() && !step.people {
+            return Err(W::Seat);
+        }
         if executor == Executor::Decision {
             step.ask.get_or_insert_with(|| triage_ask(stage));
         }
@@ -520,7 +606,7 @@ impl Case {
         slot: &Slot,
         role: &str,
         desk: &Desk,
-    ) -> Result<Candidate, &'static str> {
+    ) -> Result<Candidate, W> {
         let works = stage.role() == Some(role);
         let blamed = stage.blames();
         let seen = slot.input.iter().flat_map(|input| self.ancestors(input));
@@ -538,7 +624,7 @@ impl Case {
         let mut rounds = past().filter(|run| works && run.worked());
         let previous = rounds.find(|run| !run.ended(Outcome::Errored));
         let previous = previous.and_then(Run::agent);
-        let mut reason = NO_CANDIDATE;
+        let mut reason = W::NoCandidate;
         let mut ranked = Vec::new();
         for by in self.definition.pool(role, self.level.as_deref()) {
             let mine = || past().filter(|run| run.agent() == Some(by));
@@ -551,8 +637,8 @@ impl Case {
                         && made.builds(&self.definition)
                         && stage.judges() == Some(&made.stage_id)
             });
-            if own && reason == NO_CANDIDATE {
-                reason = ONLY_MAKERS_LEFT;
+            if own {
+                reason = reason.prefer(W::OnlyMakersLeft);
             }
             if own || previous.is_some() && by.rework == Some(false) {
                 continue;
@@ -560,13 +646,15 @@ impl Case {
             let failed = |run: &Run| run.ended(Outcome::Errored) && run.input_digest == slot.digest;
             let other = previous.is_some_and(|previous| previous != by);
             let near = makers.iter().any(|(_, m)| m.provider == by.provider);
-            match (desk.load)(stage, role, by) {
-                Err("not_asked") if reason != NO_CANDIDATE => continue,
-                _ if full.is_some_and(Run::limited) => reason = "provider_limited",
-                _ if full.is_some() => reason = "agent_runs_full",
-                Ok(load) => ranked.push(((mine().any(failed), other, near, load), by)),
-                Err(blocked) => reason = blocked,
-            }
+            reason = reason.prefer(match (desk.load)(stage, role, by) {
+                Err(blocked) => blocked,
+                Ok(_) if full.is_some_and(Run::limited) => W::ProviderLimited,
+                Ok(_) if full.is_some() => W::AgentRunsFull,
+                Ok(load) => {
+                    ranked.push(((mine().any(failed), other, near, load), by));
+                    continue;
+                }
+            });
         }
         let best = ranked.into_iter().min_by_key(|(rank, _)| *rank);
         best.map(|(_, by)| by.clone()).ok_or(reason)
