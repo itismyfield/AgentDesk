@@ -1497,13 +1497,20 @@ async fn claude_adapter_refusal_reports_the_command_once_without_a_permission_re
     let denied = json!({"sessionUpdate":"tool_call_update","toolCallId":"bash1","status":"failed",
         "_meta":{"claudeCode":{"toolName":"Bash","toolResponse":{"decisionReasonType":"safetyCheck",
             "message":"A built-in Claude Code safety check denied this command, not the user: Dangerous rm operation"}}}});
-    let (_, _, posts) = sealed(
+    let (_, journal, posts) = sealed(
         Dialect::Claude,
         &[start, denied.clone(), denied, text("finished")],
         json!({"stopReason":"end_turn"}),
     )
     .await;
-    let sent = posts.join("\n");
+    let sent = journal["live"]["cards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|card| card["pending"]["payload"].as_str())
+        .chain(posts.iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join("\n");
     let mut notices = sent.lines().filter(|s| s.contains("거절"));
     assert!(
         notices
@@ -1512,7 +1519,7 @@ async fn claude_adapter_refusal_reports_the_command_once_without_a_permission_re
         "{sent}"
     );
     assert_eq!(notices.next(), None);
-    assert!(sent.contains("finished"));
+    assert!(posts.iter().any(|post| post.contains("finished")));
 }
 
 #[tokio::test]

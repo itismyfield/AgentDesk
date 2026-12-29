@@ -499,19 +499,27 @@ impl CoreExecution {
     }
 
     pub fn submit(&self, text: &str) -> Result<SubmitAck, HostError> {
+        self.submit_checked(text, false)
+    }
+
+    pub(super) fn submit_checked(
+        &self,
+        text: &str,
+        claude_followup: bool,
+    ) -> Result<SubmitAck, HostError> {
         let kind = self.host.kind().as_str();
         let send = || {
+            if let HostStatusObservation::Reported(r) = self.host.observe_status(self.session())
+                && r.kind == Some(super::model::BlockedKind::Permission)
+                && !(claude_followup
+                    && self.expected.binding_provider == "claude"
+                    && r.reported_at.is_some()
+                    && r.unlabelled())
+            {
+                return Err("waiting for a choice".into());
+            }
             if crate::services::agent_protocol::choice::permission_open(&self.nonce) {
                 return Err("waiting for permission".into());
-            }
-            match self.observed_status(Instant::now()) {
-                HostStatusObservation::Reported(r)
-                    if r.state == super::model::Osc7501State::Blocked
-                        && r.kind == Some(super::model::BlockedKind::Permission) =>
-                {
-                    return Err("waiting for a choice".into());
-                }
-                _ => {}
             }
             Ok(self.host.submit_input(self.session(), text))
         };

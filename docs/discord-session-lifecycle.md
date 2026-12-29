@@ -47,7 +47,9 @@ dispatch it checks the user, bot, guild, channel binding and execution owner aga
 Claude channel launches set `CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIMEOUT=1` for new sessions,
 resumed sessions and the official adapter. Other Claude launches clear the inherited variable.
 In the terminal this keeps the [removal prompt](https://code.claude.com/docs/en/permission-modes#time-limits-and-denials-in-auto-and-bypasspermissions-modes)
-open in bypass permissions mode. The host refuses ordinary input while a permission prompt is open.
+open in bypass permissions mode. The host refuses ordinary input for live permission requests
+and identified permission prompts. A bound Claude session can deliver a reserved follow-up
+when the only signal is a timestamped permission status with no ID, title or message.
 The host must report the same timestamp and window before it receives a choice key.
 
 - **Folder trust** uses a single blocked permission record, a matching execution and an absolute working directory. The host identifies Codex by `startup/trust`. Claude can also report the OSC message `trust this folder`. The same Claude signal can include the repository and home directory, so the card warns about both. The card shows the execution computer, directory and the risk of running hooks. The server rechecks ownership, location, directory, status and timestamp before sending keys. The host cannot compare and send atomically. Local keyboard input can still change the selection between checks. Other pending sessions stay ineligible for ordinary input.

@@ -36,6 +36,27 @@ fn a_session_whose_program_reports_work_or_a_question_does_not_rest() {
 }
 
 #[test]
+fn only_a_claude_followup_can_pass_an_unlabelled_permission_status() {
+    each(|core, running| {
+        for msg in [
+            "trust this folder",
+            "approve Bash: make",
+            "multiple prompts",
+        ] {
+            core.world().sessions[0].ask("permission", msg);
+            let sent = running.submit_checked("followup", true).unwrap();
+            assert!(matches!(sent.mutation, HostMutation::Refused(_)), "{msg}");
+        }
+        core.world().sessions[0].ask("permission", "");
+        let first = running.submit("first").unwrap();
+        assert!(matches!(first.mutation, HostMutation::Refused(_)));
+        let next = running.submit_checked("followup", true).unwrap();
+        assert_eq!(next.mutation, HostMutation::Confirmed);
+        assert_eq!(core.world().sessions[0].typed, ["followup"]);
+    });
+}
+
+#[test]
 fn codex_compact_never_types_into_an_approval_that_opens_before_submit() {
     use crate::services::claude_tui::input::compact::Outcome;
 

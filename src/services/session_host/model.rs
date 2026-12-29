@@ -180,6 +180,11 @@ impl Osc7501Record {
         self.window.is_some() && self.message() == msg
     }
 
+    pub(super) fn unlabelled(&self) -> bool {
+        let blank = |(title, msg): &(String, String)| title.is_empty() && msg.is_empty();
+        self.status_id.is_none() && self.window.as_deref().is_some_and(blank)
+    }
+
     #[cfg(unix)]
     pub(crate) fn root(record: &serde_json::Value, turn: Option<u64>) -> Option<Self> {
         if record["id"].as_str().is_some_and(|id| !id.is_empty()) {

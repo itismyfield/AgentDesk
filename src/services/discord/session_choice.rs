@@ -270,26 +270,24 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
     Some(prompt)
 }
 
-pub(super) struct Access<'a> {
-    bot: &'a str,
-    settings: &'a tokio::sync::RwLock<super::DiscordBotSettings>,
+pub(super) struct Access {
+    shared: Arc<SharedData>,
     io: TurnIo,
 }
 
 impl SharedData {
-    pub(super) fn choice_access(&self) -> Option<Access<'_>> {
+    pub(super) fn choice_access(self: &Arc<Self>) -> Option<Access> {
         Some(Access {
-            bot: &self.token_hash,
-            settings: &self.settings,
+            shared: self.clone(),
             io: self.turn_io()?,
         })
     }
 }
 
 impl Card {
-    async fn authorized(&self, access: &Access<'_>, channel: ChannelId, user: u64) -> bool {
+    async fn authorized(&self, access: &Access, channel: ChannelId, user: u64) -> bool {
         self.channel == channel.get()
-            && self.bot == access.bot
+            && self.bot == access.shared.token_hash
             && self.guild.is_some()
             && self.guild
                 == guild(access, channel, &self.provider, Some(user))
@@ -426,7 +424,7 @@ impl Row {
 }
 
 async fn guild(
-    access: &Access<'_>,
+    access: &Access,
     channel: ChannelId,
     provider: &str,
     user: Option<u64>,
@@ -442,7 +440,7 @@ async fn guild(
         return Ok(None);
     };
     let parent = info.parent_id.filter(|_| info.kind == ChannelKind::Thread);
-    let settings = access.settings.read().await;
+    let settings = access.shared.settings.read().await;
     if settings.owner_user_id.is_none_or(|id| id == 0)
         || user.is_some_and(|id| !settings.allows_human_input(id))
         || settings.provider.as_str() != provider
@@ -468,7 +466,7 @@ async fn guild(
 
 pub(super) async fn click(
     pool: &PgPool,
-    access: Option<Access<'_>>,
+    access: Option<Access>,
     i: &ComponentInteraction,
     provider: &ProviderKind,
 ) -> Result<bool, Error> {
@@ -1059,31 +1057,23 @@ impl Worker {
     async fn answer(&mut self, row: &mut Row, window: &ChoiceWindow) -> Result<Duration, Error> {
         let (at, user) = row.card.picked.ok_or("session choice lost its pick")?;
         let channel = ChannelId::new(self.channel);
-        let (shared, provider) = (self.shared.clone(), self.provider.clone());
+        let Some(access) = self.shared.choice_access() else {
+            return Ok(RETRY);
+        };
+        let provider = self.provider.clone();
         let (pool, window) = (self.pool.clone(), window.clone());
         let mut claimed = row.clone();
         let runtime = tokio::runtime::Handle::current();
         let (sent, claimed) = tokio::task::spawn_blocking(move || {
             let card = claimed.card.clone();
-            let shared = &shared;
-            let Some(access) = shared.choice_access() else {
-                return (Sent::Unread, claimed);
-            };
+            let shared = &access.shared;
+            let bot = &shared.token_hash;
             let owner = || {
                 if window.location.is_none() {
-                    runtime.block_on(channel_execution(
-                        &pool,
-                        &shared.token_hash,
-                        &provider,
-                        channel,
-                    ))
+                    runtime.block_on(channel_execution(&pool, bot, &provider, channel))
                 } else {
-                    runtime.block_on(admitted_execution(
-                        shared,
-                        &provider,
-                        channel,
-                        Some(&window),
-                    ))
+                    let current = admitted_execution(shared, &provider, channel, Some(&window));
+                    runtime.block_on(current)
                 }
             };
             let claim = || {

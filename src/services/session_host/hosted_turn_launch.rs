@@ -670,7 +670,9 @@ impl Seat for CoreExecution {
             |attached, before, _| {
                 let core = &attached.target;
                 if !first {
-                    let run = ready_write(logical, attached, cancel, || typed(core.submit(prompt)));
+                    let run = ready_write(logical, attached, cancel, |followup| {
+                        typed(core.submit_checked(prompt, followup))
+                    });
                     let _ = crate::services::claude::hosted_turn::composer::take_touched();
                     return run;
                 }
