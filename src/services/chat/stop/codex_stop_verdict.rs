@@ -243,10 +243,10 @@ impl HostedStop {
         use HostedNotSent::*;
         let reason = match self {
             Self::Requested(HostedDelivery::Sent) => {
-                return "중지 키를 보냈어요. 작업 종료 기록을 기다려요. 턴은 provider가 유지해요.";
+                return "작업을 멈춰 달라고 요청했어요. 멈추면 알려 드릴게요. 따로 하실 일은 없어요.";
             }
             Self::Requested(HostedDelivery::Indeterminate) => {
-                return "중지 키 전달을 확인하지 못했어요. 재전송하지 않고 종료 기록을 기다려요. 턴은 provider가 유지해요.";
+                return "중지 요청이 전달됐는지 확인하지 못했어요. 작업이 끝나면 알려 드릴게요. 다시 요청하실 필요는 없어요.";
             }
             Self::Settled => {
                 return "이미 끝난 작업을 확인하고 대기열을 열었어요. 중지 키는 보내지 않았어요.";

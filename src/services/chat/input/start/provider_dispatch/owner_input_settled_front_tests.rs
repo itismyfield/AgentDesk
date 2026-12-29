@@ -94,7 +94,8 @@ fn queue_notices(posts: &Posts) -> usize {
     posts
         .iter()
         .filter(|body| {
-            body["content"] == "글을 보관했어요. 준비되면 자동으로 전달해요. 따로 하실 일은 없어요."
+            body["embeds"][0]["description"]
+                == "글을 보관했어요. 준비되면 자동으로 전달해요. 따로 하실 일은 없어요."
         })
         .count()
 }
@@ -448,7 +449,7 @@ async fn an_exhausted_forward_leaves_the_front_with_one_resend_reply_pg() {
         .lock()
         .unwrap()
         .iter()
-        .filter(|body| body["content"] == rows[0]["content"])
+        .filter(|body| body["embeds"][0]["description"] == rows[0]["content"])
         .cloned()
         .collect();
     assert_eq!(replies.len(), 1);
