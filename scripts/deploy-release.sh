@@ -94,14 +94,6 @@ fi
 #   AGENTDESK_DEPLOY_HIGH_CPU_PCT           ps %CPU at/above which a non-deploy
 #                                          process (own process group excluded) is
 #                                          flagged by pid/name. Default: 90.
-#   AGENTDESK_DEPLOY_RUNAWAY_CPU_RATIO      a flagged process refuses ON ITS OWN
-#                                          (no corroboration) when it is a SUSTAINED
-#                                          runaway: cumulative-CPU / elapsed >= this
-#   AGENTDESK_DEPLOY_RUNAWAY_MIN_ELAPSED    seconds a process must have lived before
-#                                          the runaway rule applies — spares a fresh
-#                                          legitimate burst (a rust-analyzer reindex
-#                                          begun 90 s ago has ratio ~1 but is not a
-#                                          zombie). Default: 600.
 #   AGENTDESK_DEPLOY_FORCE_RESOURCE_PREFLIGHT=1
 #                                          escape hatch — proceed past a failed
 #                                          resource pre-flight (findings are still
