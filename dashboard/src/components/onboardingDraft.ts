@@ -47,7 +47,7 @@ export interface ChannelAssignment {
 }
 
 type ProviderCheck = Extract<OnboardingProviderCheckResponse, { installed: boolean }>;
-export type ProviderStatus = Pick<ProviderCheck, "installed" | "logged_in"> & Partial<Pick<ProviderCheck, "version" | "install" | "login">>;
+export type ProviderStatus = Pick<ProviderCheck, "installed" | "logged_in"> & Partial<Pick<ProviderCheck, "version" | "install" | "login" | "failure_kind">>;
 
 type OnboardingDraftLocation = Pick<OnboardingConnectionStatus, "owner_id" | "guild_id">;
 
@@ -268,9 +268,14 @@ export function pickPreferredOnboardingDraft(
     : meaningfulLocal;
 }
 
+export const discordChannelName = (name: string) => name
+  .replace(/\p{P}/gu, (ch) => ch === "-" || ch === "_" ? ch : "")
+  .trim().replace(/\s+/g, "-").toLowerCase();
+
 export function restoreServerDraftLocation(
   serverDraft: OnboardingDraft,
-  statusData: OnboardingDraftLocation,
+  statusData: OnboardingDraftLocation & Partial<Pick<OnboardingConnectionStatus, "agents">>,
+  state?: Wire.OnboardingCompletionState | null,
 ): OnboardingDraft {
   const restored: OnboardingDraft = {
     ...serverDraft,
@@ -280,9 +285,18 @@ export function restoreServerDraftLocation(
   if (statusData.owner_id && !restored.ownerId) {
     restored.ownerId = statusData.owner_id;
   }
-  if (statusData.guild_id && !restored.selectedGuild) {
-    restored.selectedGuild = statusData.guild_id;
-  }
-
+  if (!restored.selectedGuild) restored.selectedGuild = state?.guild_id || statusData.guild_id || "";
+  const matchingPlan = state && state.guild_id === restored.selectedGuild &&
+    state.provider === restored.providerBots[0]?.provider ? state : null;
+  restored.channelAssignments = restored.channelAssignments.map((assignment) => {
+    if (assignment.channelId || !restored.agents.some((a) => a.id === assignment.agentId)) return assignment;
+    const saved = matchingPlan?.channels.find((c) =>
+      c.role_id === assignment.agentId && discordChannelName(c.requested_channel_name) === discordChannelName(assignment.channelName));
+    if (saved && saved.channel_id) return { ...assignment, channelId: saved.channel_id };
+    if (state?.partial_apply || statusData.guild_id !== restored.selectedGuild ||
+        restored.channelAssignments.filter((a) => a.agentId === assignment.agentId).length !== 1) return assignment;
+    const actual = statusData.agents?.find((a) => a.agent_id === assignment.agentId);
+    return actual?.channel_id ? { ...assignment, channelId: actual.channel_id } : assignment;
+  });
   return restored;
 }

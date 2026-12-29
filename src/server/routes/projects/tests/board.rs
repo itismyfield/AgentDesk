@@ -968,7 +968,12 @@ async fn impossible_holds_ask_once_before_any_work_can_begin_pg() {
         .1
         .is_empty()
     );
-    assert!(!site.item("delayed").await["waiting"]["condition"].is_null());
+    let held = site.item("delayed").await;
+    assert!(!held["waiting"]["condition"].is_null());
+    assert_eq!(
+        held["status_reason"]["waiting"][0]["reason"],
+        "hold_impossible"
+    );
 
     for (id, awaited) in [("next", "prerequisite"), ("second", "고르세요")] {
         let item = site.item(id).await;
