@@ -177,16 +177,6 @@ pub(super) fn first_text<'v>(sources: &[(&'v Value, &[&str])]) -> Option<&'v str
     })
 }
 
-pub(super) const COMMAND_KEYS: [&str; 4] =
-    ["CommandLine", "command_line", "commandLine", "command"];
-pub(super) const PATH_KEYS: [&str; 6] = [
-    "AbsolutePath",
-    "TargetFile",
-    "SearchPath",
-    "path",
-    "file_path",
-    "Path",
-];
 const CWD_KEYS: [&str; 5] = [
     "Cwd",
     "WorkingDirectory",
@@ -201,7 +191,7 @@ pub(super) fn native_command_with_exit(
 ) -> NativeCommand {
     let (input, output) = (call.raw_input, call.raw_output);
     let command = first_text(&[
-        (input, &COMMAND_KEYS),
+        (input, &wire::COMMAND_KEYS),
         (output, &["commandLine", "command_line"]),
     ])
     .map(str::trim)

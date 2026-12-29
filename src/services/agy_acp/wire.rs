@@ -108,6 +108,16 @@ pub(super) fn parse_stop_reason(result: &Value) -> StopReason {
     }
 }
 
+pub(super) const COMMAND_KEYS: [&str; 4] =
+    ["CommandLine", "command_line", "commandLine", "command"];
+pub(super) const PATH_KEYS: [&str; 6] = [
+    "AbsolutePath",
+    "TargetFile",
+    "SearchPath",
+    "path",
+    "file_path",
+    "Path",
+];
 pub(super) const TOOL_TEXT_BYTES: usize = 2000;
 
 pub(super) enum SessionUpdate<'a> {
@@ -216,7 +226,6 @@ pub(super) fn approval(p: &Value) -> crate::services::agent_protocol::choice::Ch
             && options.iter().filter(|o| o["optionId"] == id).count() == 1)
             .then(|| id.to_owned())
     };
-    use super::protocol::{COMMAND_KEYS, PATH_KEYS};
     let raw = &call["rawInput"];
     let unique = |keys: &[&str]| {
         let mut values = keys.iter().filter_map(|key| raw.get(*key));

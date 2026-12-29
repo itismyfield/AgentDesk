@@ -23,9 +23,7 @@ use crate::domain::tool_summary::{class, plain_tool_summary, text as safe_text, 
 use crate::services::agy_acp::{
     dialect::Dialect,
     model::ModelOptions,
-    protocol::{
-        PATH_KEYS, RecordedToolSpan, ToolCall, first_text, native_command_with_exit, tool_ended,
-    },
+    protocol::{RecordedToolSpan, ToolCall, first_text, native_command_with_exit, tool_ended},
     rpc::{self, Inbound},
     wire::{self, SessionUpdate},
 };
@@ -225,7 +223,7 @@ impl Tool {
             .map(wire::bounded)
             .or(self.name.take())
             .or_else(|| title.filter(|name| ids.contains(&name.as_str())));
-        self.path = input(&PATH_KEYS).or(self.path.take());
+        self.path = input(&wire::PATH_KEYS).or(self.path.take());
         self.mcp_server = input(&["ServerName"]).or(self.mcp_server.take());
         self.mcp_tool = input(&["ToolName"]).or(self.mcp_tool.take());
         self.task_action = input(&["Action"]).or(self.task_action.take());
