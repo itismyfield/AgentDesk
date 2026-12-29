@@ -15,8 +15,14 @@ fn status_all_keeps_waiting_first_in_one_discord_message() {
         .iter()
         .map(|id| (id.as_str(), (None, None, "idle")))
         .collect();
-    let text = render(sessions, &[], Some(&local));
-    assert!(text.starts_with(&format!("<#{}> 답 기다림", ids[149])));
+    let (text, full) = render(sessions, &[], Some(&local));
+    assert_eq!(full.unwrap().matches("<#").count(), 150);
+    assert!(
+        text.lines()
+            .nth(1)
+            .unwrap()
+            .starts_with(&format!("<#{}> 답 기다림", ids[149]))
+    );
     assert!(text.encode_utf16().count() <= 2000);
     assert!(text.contains(&format!("외 {}개", 150 - text.matches("<#").count())));
 }
@@ -167,6 +173,7 @@ async fn report_from(
     for_member(pool, bots, GuildId::new(42), UserId::new(7), caller)
         .await
         .unwrap()
+        .0
 }
 
 #[cfg(unix)]
@@ -187,12 +194,15 @@ async fn status_all_lists_remote_work_before_the_first_presence_sample_pg() {
     .await;
     for caller in [a, b] {
         let text = report_from(&pool, &caller, &thread).await;
+        let mut lines = text.lines().filter(|line| line.starts_with("<#"));
+        assert_eq!(lines.next(), Some("<#10> 답 기다림 <t:40:R>"));
+        assert_eq!(lines.next(), Some("<#20> 작업 중"));
         assert_eq!(
-            text,
-            format!(
-                "<#10> 답 기다림 <t:40:R>\n<#20> 작업 중\n<#{thread}> 끝남 <t:10:R>\n쉬는 채널 0개, 확인 안 된 채널 0개"
-            )
+            lines.next(),
+            Some(format!("<#{thread}> 끝남 <t:10:R>").as_str())
         );
+        assert!(lines.next().is_none());
+        assert!(text.contains("쉬는 채널 0개") && text.contains("확인 안 된 채널 0개"));
     }
     db.drop().await;
 }
@@ -209,11 +219,11 @@ async fn status_all_on_an_empty_node_lists_remote_parent_and_thread_pg() {
         json!({"session_key":"done","channel_id":"20","provider":"antigravity","status":"idle"}),
     ]).await;
     let text = report_from(&pool, &caller, &thread).await;
-    assert_eq!(
-        text,
-        format!(
-            "<#10> 답 기다림\n<#{thread}> 작업 중\n<#20> 끝남 <t:10:R>\n쉬는 채널 0개, 확인 안 된 채널 0개"
-        )
-    );
+    let mut lines = text.lines().filter(|line| line.starts_with("<#"));
+    assert_eq!(lines.next(), Some("<#10> 답 기다림"));
+    assert_eq!(lines.next(), Some(format!("<#{thread}> 작업 중").as_str()));
+    assert_eq!(lines.next(), Some("<#20> 끝남 <t:10:R>"));
+    assert!(lines.next().is_none());
+    assert!(text.contains("쉬는 채널 0개") && text.contains("확인 안 된 채널 0개"));
     db.drop().await;
 }

@@ -27,7 +27,7 @@ pub fn mode(provider: &ProviderKind, channel: u64) -> Result<Mode, String> {
             (Some(mode), _) | (None, Some(mode)) => Ok(mode),
             (None, None) => Ok(unset(Some(parent))),
         },
-        (None, Relation::Unresolved) => Err("thread parent unresolved".into()),
+        (None, Relation::Unresolved) => Err("스레드의 부모 채널을 확인하지 못했어요.".into()),
     }
 }
 

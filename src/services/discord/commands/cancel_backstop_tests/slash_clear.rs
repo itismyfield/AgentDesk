@@ -5,6 +5,7 @@ use crate::domain::provider::ProviderKind;
 use crate::services::discord::host_defer_gate::tests::{map_channel, postgres};
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::discord::{Data, SharedData};
+use crate::services::session_resume::ResumeRebindError;
 use std::sync::Arc;
 
 const TEST_OWNER: u64 = 42;
@@ -194,7 +195,7 @@ fn actual_slash_resume_refuses_hosted_and_keeps_clear_fence_pg() {
         assert_eq!(replies.len(), 1);
         assert!(
             replies[0].contains("/resume 실패")
-                && replies[0].contains("not supported for this session host"),
+                && replies[0].contains(ResumeRebindError::HOST_UNSUPPORTED_NOTICE),
             "the actual resume dispatch must report HostUnsupported: {replies:?}"
         );
         assert_eq!(
