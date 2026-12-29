@@ -427,6 +427,9 @@ impl Projection for AgyProjection {
             }
         }
         tx.commit().await.map_err(|error| error.to_string())?;
+        crate::db::agents::visible(pool, channel, provider, &delivery.messages, None)
+            .await
+            .map_err(|e| e.to_string())?;
         if let Some(recorded) = recorded {
             recorded.show();
         }

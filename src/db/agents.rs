@@ -298,7 +298,8 @@ pub async fn channel_ai(
     let key = id.to_string();
     let address = Setting("channel_ai", &key);
     let mut saved = address.lock_preference(&mut tx).await?;
-    let inherited = saved.is_none() && parent != id;
+    let first = saved.is_none();
+    let inherited = first && parent != id;
     if inherited {
         saved = Setting("channel_ai", &parent.to_string())
             .read(&mut *tx)
@@ -343,11 +344,31 @@ pub async fn channel_ai(
         state["provider"] = target.as_str().into();
         state["after"] = state["consumed"].as_u64().unwrap_or_default().into();
     }
-    if change.is_some() || inherited {
+    if change.is_some() || first {
         address.put(&mut *tx, &state.to_string(), true).await?;
     }
     tx.commit().await?;
     Ok(change.cloned().unwrap_or(current))
+}
+
+use serde_json::Value;
+
+pub async fn update_channel<T>(
+    pool: &PgPool,
+    id: u64,
+    change: impl FnOnce(&mut Value) -> T,
+) -> Result<T> {
+    let mut tx = pool.begin().await?;
+    let key = id.to_string();
+    let setting = Setting("channel_ai", &key);
+    let saved = setting.lock_preference(&mut tx).await?;
+    let mut state: Value = serde_json::from_str(saved.as_deref().unwrap_or("{}"))?;
+    let out = change(&mut state);
+    if saved.is_some() {
+        setting.put(&mut *tx, &state.to_string(), true).await?;
+    }
+    tx.commit().await?;
+    Ok(out)
 }
 
 pub async fn finish_switch(
@@ -356,30 +377,67 @@ pub async fn finish_switch(
     old: &ProviderKind,
     new: &ProviderKind,
 ) -> Result<()> {
-    let mut tx = pool.begin().await?;
-    let key = id.to_string();
-    let setting = Setting("channel_ai", &key);
-    let mut state: serde_json::Value =
-        serde_json::from_str(&setting.lock_preference(&mut tx).await?.unwrap_or_default())?;
-    if state["previous"] == old.as_str() && state["provider"] == new.as_str() {
-        state["previous"] = serde_json::Value::Null;
-        setting.put(&mut *tx, &state.to_string(), true).await?;
-    }
-    tx.commit().await?;
-    Ok(())
+    update_channel(pool, id, |state| {
+        if state["previous"] == old.as_str() && state["provider"] == new.as_str() {
+            state["previous"] = Value::Null;
+        }
+    })
+    .await
+}
+
+pub async fn visible(pool: &PgPool, id: u64, p: &str, ids: &[u64], bot: Option<u64>) -> Result<()> {
+    update_channel(pool, id, |s| {
+        for &m in ids {
+            if m <= s["floor"].as_u64().unwrap_or_default() {
+                continue;
+            }
+            if let Some(bot) = bot {
+                s["bots"][p] = bot.into();
+            } else {
+                s["consumed"] = m.max(s["consumed"].as_u64().unwrap_or_default()).into();
+                let r = &mut s["read"][p];
+                if r["pending"]["id"] == m {
+                    r["seen"] = r["pending"]["high"].clone();
+                    r["session"] = r["pending"]["session"].clone();
+                    if r["pending"]["revision"] == r["revision"] {
+                        r["from"] = Value::Null;
+                    }
+                    r["pending"] = Value::Null;
+                }
+            }
+            s["last"] = m.max(s["last"].as_u64().unwrap_or_default()).into();
+            if let Some(readers) = s["read"].as_object_mut() {
+                for (name, r) in readers {
+                    if name != p {
+                        r["revision"] = (r["revision"].as_u64().unwrap_or_default() + 1).into();
+                        let start = r["from"]
+                            .as_u64()
+                            .or_else(|| r["seen"].as_u64())
+                            .unwrap_or_default();
+                        r["from"] = start.min(m - 1).into();
+                    }
+                }
+            }
+        }
+    })
+    .await
+}
+
+pub async fn channel_snapshot(pool: &PgPool, channel: u64) -> Result<Value> {
+    let raw = Setting("channel_ai", &channel.to_string())
+        .read(pool)
+        .await?;
+    Ok(serde_json::from_str(raw.as_deref().unwrap_or("{}"))?)
 }
 
 pub async fn channel_selection(
     pool: &PgPool,
     channel: u64,
 ) -> Result<Option<(ProviderKind, Option<ProviderKind>)>> {
-    let Some(raw) = Setting("channel_ai", &channel.to_string())
-        .read(pool)
-        .await?
-    else {
+    let state = channel_snapshot(pool, channel).await?;
+    if state["provider"].is_null() {
         return Ok(None);
-    };
-    let state: serde_json::Value = serde_json::from_str(&raw)?;
+    }
     let provider = |key: &str| {
         state[key]
             .as_str()
