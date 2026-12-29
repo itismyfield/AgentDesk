@@ -247,6 +247,28 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
                 break;
             }
         }
+        use super::super::http::{Handoff, handoff_token, original_handoff};
+        if !hold_expired
+            && bots.command == health::UtilityBotUserIdResolution::Unavailable
+            && handoff_token(msg).is_some()
+        {
+            pass.defer(context, channel_id, mid, &history, Block::Utility);
+            break;
+        }
+        let handoff = original_handoff(shared.pg_pool.as_ref(), msg, bots.command.user_id()).await;
+        let msg = match &handoff {
+            Ok(Handoff::Ordinary) => msg,
+            Ok(Handoff::Received(message)) => message.as_ref(),
+            Ok(Handoff::Duplicate) => {
+                pass.stats.record(CatchUpClassification::Duplicate);
+                pass.frontier.settle(mid);
+                continue;
+            }
+            Err(_) => {
+                pass.defer(context, channel_id, mid, &history, Block::Deferred);
+                break;
+            }
+        };
         let (rejection, deferred_human_rejection) = classification::catch_up_turn_rejection(
             msg,
             current_bot,

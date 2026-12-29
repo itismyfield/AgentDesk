@@ -497,3 +497,121 @@ async fn lost_text_receipt_retries_with_same_nonce_and_reservation() {
     assert_eq!(state.messages.lock().unwrap().len(), 1);
     task.abort();
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn handoff_restores_reply_contract_only_for_the_receiving_session_pg() {
+    use crate::domain::agent_handoff::HandoffMessageKind;
+    use crate::services::discord::{
+        agent_handoff::{ReplyRoute, build_agent_handoff_content, public_handoff},
+        http::{Handoff, original_handoff},
+        test_fixtures::recorder::Recorder,
+    };
+    use poise::serenity_prelude as discord;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let request = "원문\n줄바꿈과 ||기호||  그대로\n".repeat(32);
+    let input = build_agent_handoff_content(
+        "alice",
+        "bob",
+        &request,
+        Some(HandoffMessageKind::Request),
+        Some(true),
+        ReplyRoute::Mailbox,
+    );
+    let first = std::sync::atomic::AtomicBool::new(true);
+    let short_api = Recorder::start_with_status(Arc::new(move |_, _| {
+        first
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
+            .then(|| {
+                (
+                    StatusCode::BAD_REQUEST,
+                    serde_json::json!({"code":50035,"message":"card rejected"}),
+                )
+            })
+    }))
+    .await;
+    let mut short = production_manual_outbound_client(short_api.http.clone());
+    let brief = build_agent_handoff_content(
+        "alice",
+        "bob",
+        "확인",
+        Some(HandoffMessageKind::Request),
+        Some(true),
+        ReplyRoute::Bound(crate::domain::agent_handoff::AgentHandoffChannelKind::Cdx),
+    );
+    short.handoff = Some(super::HandoffPost::new(
+        &pool,
+        None,
+        &brief,
+        public_handoff("alice", "bob", Some("#발신"), "확인"),
+    ));
+    short.post_message("7001", &brief).await.unwrap();
+    let sent = short_api.take();
+    let payload =
+        |call: &str| serde_json::from_str::<Value>(call.splitn(3, ' ').nth(2).unwrap()).unwrap();
+    let (card, plain) = (payload(&sent[0]), payload(&sent[1]));
+    assert_eq!(card["components"][0]["type"], 17);
+    assert_eq!(plain["content"], "**alice → bob** · #발신\n확인");
+    assert_eq!(
+        card["components"][0]["components"][0]["content"],
+        plain["content"]
+    );
+    assert_eq!(card["nonce"], plain["nonce"]);
+    assert!(
+        sent.iter()
+            .all(|call| !call.contains("회신 필수 계약") && !call.contains("send-to-agent"))
+    );
+    let api = Recorder::start().await;
+    let mut client = production_manual_outbound_client(api.http.clone());
+    client.handoff = Some(super::HandoffPost::new(
+        &pool,
+        None,
+        &input,
+        public_handoff("alice", "bob", None, &request),
+    ));
+    client.post_message("7001", &input).await.unwrap();
+    drop(client);
+    let calls = api.take();
+    let posted = payload(&calls[0]);
+    let mut event = discord_message_json(900001, "");
+    event["components"] = posted["components"].clone();
+    let mut incoming: discord::Message = serde_json::from_value(event).unwrap();
+    let command = Some(incoming.author.id.get());
+    assert!(matches!(
+        original_handoff(Some(&pool), &incoming, Some(45))
+            .await
+            .unwrap(),
+        Handoff::Ordinary
+    ));
+    for _ in 0..2 {
+        let Handoff::Received(received) = original_handoff(Some(&pool), &incoming, command)
+            .await
+            .unwrap()
+        else {
+            panic!("missing input")
+        };
+        assert_eq!(received.content, input);
+        assert!(received.content.contains("회신 필수 계약"));
+        assert!(
+            received
+                .content
+                .contains("send-to-agent --from <self> --to alice")
+        );
+        assert!(received.content.contains("--expect-reply false"));
+    }
+    incoming.id = discord::MessageId::new(900002);
+    assert!(matches!(
+        original_handoff(Some(&pool), &incoming, command)
+            .await
+            .unwrap(),
+        Handoff::Duplicate
+    ));
+    assert_eq!(posted["components"][1]["spoiler"], true);
+    assert!(calls[0].contains("원문"));
+    assert!(
+        !calls[0].contains("회신 필수 계약"),
+        "private contract on Discord"
+    );
+    assert!(!calls[0].contains("send-to-agent"));
+}
