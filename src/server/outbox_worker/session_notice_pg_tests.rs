@@ -142,8 +142,8 @@ impl Discord {
     }
 
     pub(crate) async fn registry(&self) -> Arc<HealthRegistry> {
-        let registry = Arc::new(HealthRegistry::new());
-        registry
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
+        crate::services::chat::outbound::bot_http::clients(&registry)
             .set_utility_bot_http_for_tests(UtilityBotRole::Notify, self.notify.clone())
             .await;
         registry

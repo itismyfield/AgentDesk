@@ -1,9 +1,9 @@
 use super::*;
 use crate::db::pg_wire_proxy::PgWireProxy;
 use crate::services::chat::input::boot_probe::install_final_local_probe;
+use crate::services::chat::outbound::test_rest;
 use crate::services::chat::queue::input_admission::Admission;
 use crate::services::chat::queue::input_owner::ingress;
-use crate::services::chat::shared_state::test_rest;
 use serde_json::json;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -68,7 +68,7 @@ async fn owner_front_reentry_rechecks_changed_requirements_pg() {
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let _rest = test_rest::install(http.clone());
     let deps = IntakeDeps {
-        io: (&http).into(),
+        io: crate::services::chat::outbound::channel::turn_io(&http),
         cache: None,
         ctx_for_chained_dispatch: None,
         shared: &shared,

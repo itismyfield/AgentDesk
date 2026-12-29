@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::chat::model_picker_interaction::handle_model_picker_interaction;
+use crate::services::chat::outbound::channel::turn_io;
 
 pub(super) fn is_model_picker_component_custom_id(
     custom_id: &str,
@@ -24,7 +25,7 @@ pub(super) async fn interaction_allowed(
     }
     let binding =
         match crate::services::chat::outbound::channel::interaction_binding(channel, payload) {
-            None => session_runtime::checked_thread_parent(&(&ctx.http).into(), channel)
+            None => session_runtime::checked_thread_parent(&turn_io(&ctx.http), channel)
                 .await
                 .ok()
                 .flatten(),
@@ -58,7 +59,7 @@ pub(super) async fn handle_component_if_applicable(
 
     let settings_snapshot = { data.shared.settings.read().await.clone() };
     if !crate::services::chat::provider_handles_channel(
-        &ctx.into(),
+        &turn_io(&ctx.http),
         &data.provider,
         &settings_snapshot,
         channel_id,

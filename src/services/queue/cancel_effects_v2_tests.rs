@@ -54,7 +54,7 @@ fn target(channel: ChannelId) -> TurnLifecycleTarget {
 #[tokio::test(flavor = "current_thread")]
 async fn sessionless_force_cancel_purges_owner_and_preserves_other_queues() {
     let channel = ChannelId::new(7_904_001);
-    let registry = Arc::new(HealthRegistry::new());
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     runtime(&registry, ChannelId::new(7_904_002), "unrelated-token").await;
     runtime(&registry, channel, "owner-token").await;
     let (_other_owner, other_path) = owned_queue(channel, "other-owner").await;
@@ -112,7 +112,7 @@ async fn sessionless_force_cancel_without_initial_owner_measures_empty_legacy_qu
 #[tokio::test(flavor = "current_thread")]
 async fn sessionless_force_cancel_with_ambiguous_runtime_refuses_and_preserves_owner() {
     let channel = ChannelId::new(7_904_004);
-    let registry = Arc::new(HealthRegistry::new());
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     runtime(&registry, channel, "owner-token").await;
     runtime(&registry, channel, "other-token").await;
     let (handle, path) = owned_queue(channel, "owner-token").await;
@@ -134,7 +134,7 @@ async fn sessionless_force_cancel_with_ambiguous_runtime_refuses_and_preserves_o
 #[tokio::test(flavor = "current_thread")]
 async fn session_key_force_cancel_keeps_its_namespace_despite_another_runtime() {
     let channel = ChannelId::new(7_904_005);
-    let registry = Arc::new(HealthRegistry::new());
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     runtime(&registry, channel, "wrong-token").await;
     let (handle, path) = owned_queue(channel, "owner-token").await;
     let counts = force_purge_channel_mailbox(
@@ -158,7 +158,7 @@ async fn session_key_force_cancel_keeps_its_namespace_despite_another_runtime() 
 #[tokio::test(flavor = "current_thread")]
 async fn sessionless_force_cancel_refuses_owner_replaced_after_runtime_resolution() {
     let channel = ChannelId::new(7_904_006);
-    let registry = Arc::new(HealthRegistry::new());
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     runtime(&registry, channel, "old-owner").await;
     let (_new_handle, new_path) = owned_queue(channel, "new-owner").await;
     let (handle, old_path) = owned_queue(channel, "old-owner").await;
@@ -249,7 +249,7 @@ async fn a_forced_cancel_settles_each_removed_origin_at_its_removal_instant_pg()
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (provider, channel) = (ProviderKind::Claude, ChannelId::new(7_340_401));
-    let registry = Arc::new(HealthRegistry::new());
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     runtime(&registry, channel, "owner-token").await;
     let handle = ChannelMailboxRegistry::default().handle(channel);
     let persistence = QueuePersistenceContext::new(&provider, "owner-token", None);

@@ -52,6 +52,12 @@ pub(crate) async fn execute_intake_turn_core(
         }
         return Ok(crate::services::cluster::intake_turn::IntakeExecution::Executed);
     }
-    crate::services::chat::execute_intake_turn_core(http.into(), shared, token, request, uploads)
-        .await
+    crate::services::chat::execute_intake_turn_core(
+        crate::services::chat::outbound::channel::turn_io(http),
+        shared,
+        token,
+        request,
+        uploads,
+    )
+    .await
 }

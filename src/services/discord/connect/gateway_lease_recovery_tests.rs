@@ -48,7 +48,8 @@ impl PromotionFixture {
         let pool = crate::db::postgres::connect_test_pool_and_migrate(&database_url, label)
             .await
             .expect("connect isolated promotion database");
-        let registry = std::sync::Arc::new(crate::services::chat::status::HealthRegistry::new());
+        let registry =
+            std::sync::Arc::new(crate::services::chat::outbound::registry::new_registry());
         let mut runtimes = Vec::new();
         for provider in [ProviderKind::Claude, ProviderKind::Codex] {
             let mut runtime = crate::services::chat::make_shared_data_for_tests();

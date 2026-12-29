@@ -38,7 +38,7 @@ async fn fetch_raw_provider_session_id(
 }
 
 #[derive(Default)]
-pub(in crate::services::chat::actions) struct Diagnostics {
+pub struct Diagnostics {
     key: Option<String>,
     cwd: Option<String>,
     model: Option<String>,
@@ -47,7 +47,7 @@ pub(in crate::services::chat::actions) struct Diagnostics {
     pub node: String,
 }
 
-pub(in crate::services::chat::actions) async fn diagnostic_keys(
+pub async fn diagnostic_keys(
     pool: Option<&sqlx::PgPool>,
     token_hash: &str,
     active: Option<bool>,

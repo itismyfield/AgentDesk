@@ -521,7 +521,7 @@ pub fn execution_candidates() -> host::OwnedChannels {
         .collect()
 }
 
-pub(super) async fn gateway_candidates(
+pub async fn gateway_candidates(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
 ) -> Option<host::OwnedChannels> {

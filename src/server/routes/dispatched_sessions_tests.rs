@@ -355,7 +355,7 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
             let db = TestPostgresDb::create().await;
             let pool = db.connect_and_migrate_with_max_connections(4).await;
             let shared = host_runtime::shared_on(&pool).await;
-            let registry = Arc::new(crate::services::chat::status::HealthRegistry::new());
+            let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
             if codex {
                 shared.settings.write().await.provider = ProviderKind::Codex;
             }

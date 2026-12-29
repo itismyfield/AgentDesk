@@ -55,9 +55,9 @@ pub fn channel(
     gateway_only: bool,
 ) -> Option<crate::services::chat::shared_state::TurnIo> {
     if gateway_only {
-        bot_http::context(cache).map(Into::into)
+        bot_http::context(cache).map(|ctx| super::channel::turn_io(&ctx.http))
     } else {
-        bot_http::bot(cache).as_ref().map(Into::into)
+        bot_http::bot(cache).as_ref().map(super::channel::turn_io)
     }
 }
 
