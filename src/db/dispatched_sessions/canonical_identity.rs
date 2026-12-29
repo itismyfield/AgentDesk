@@ -10,32 +10,17 @@ mod key_promotion_pg_tests;
 
 use crate::db::dispatched_sessions::HookSessionUpsert;
 
-const DISCORD_CHANNEL_KIND: &str = "discord_channel";
-const SCHEDULED_SNAPSHOT_KIND: &str = "scheduled_snapshot";
 const ADVISORY_LOCK_NAMESPACE: i32 = 4913;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SessionIdentityKind {
-    DiscordChannel,
-    ScheduledSnapshot,
-}
-
-impl SessionIdentityKind {
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            DISCORD_CHANNEL_KIND => Some(Self::DiscordChannel),
-            SCHEDULED_SNAPSHOT_KIND => Some(Self::ScheduledSnapshot),
-            _ => None,
-        }
+stored_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum SessionIdentityKind {
+        DiscordChannel => "discord_channel",
+        ScheduledSnapshot => "scheduled_snapshot",
     }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::DiscordChannel => DISCORD_CHANNEL_KIND,
-            Self::ScheduledSnapshot => SCHEDULED_SNAPSHOT_KIND,
-        }
-    }
-}
+    pub fn parse;
+    pub fn as_str(self) -> &'static str
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CanonicalSessionIdentity<'a> {
@@ -457,7 +442,8 @@ fn validate_target_identity(
     }
     let message = match identity.kind {
         SessionIdentityKind::ScheduledSnapshot
-            if target.identity_kind.as_deref() == Some(DISCORD_CHANNEL_KIND) =>
+            if target.identity_kind.as_deref()
+                == Some(SessionIdentityKind::DiscordChannel.as_str()) =>
         {
             "scheduled snapshot locator belongs to a Discord channel"
         }

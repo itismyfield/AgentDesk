@@ -67,7 +67,8 @@ pub(super) fn classify(
                 issue.describe()
             );
             let mut action =
-                FixAction::fail(finding.id, "Stale Mailbox Repair", detail).with_safety_gate(gate);
+                FixAction::from_result(finding.id, "Stale Mailbox Repair", Err(detail))
+                    .with_safety_gate(gate);
             action.skipped = skipped;
             if action.skipped {
                 action.status = "skipped";
@@ -81,18 +82,28 @@ pub(super) fn classify(
     let gate = safety_gate(&response);
     let classification = format!("fix_safety={}; safety_gate={gate}", safety.as_str());
     let mut action = match status {
-        RepairStatus::Applied => FixAction::ok(
+        RepairStatus::Applied => FixAction::from_result(
             finding.id,
             "Stale Mailbox Repair",
-            format!("cleared stale mailbox state for channel {channel_id}; {classification}"),
+            Ok(format!(
+                "cleared stale mailbox state for channel {channel_id}; {classification}"
+            )),
         ),
-        RepairStatus::Partial => FixAction::partial(
-            finding.id,
-            "Stale Mailbox Repair",
-            format!(
+        RepairStatus::Partial => FixAction {
+            id: finding.id,
+            name: "Stale Mailbox Repair",
+            status: "partial_repair",
+            ok: false,
+            detail: format!(
                 "partial stale mailbox repair for channel {channel_id}; operator follow-up required; response {classification}"
             ),
-        ),
+            skipped: false,
+            requires_explicit_consent: true,
+            fix_safety: FixSafety::ExplicitRestartRequired,
+            safety_gate: "partial_repair_requires_operator",
+            skipped_reason: None,
+            evidence: None,
+        },
         RepairStatus::Skipped => FixAction::skipped(
             finding.id,
             "Stale Mailbox Repair",
@@ -115,10 +126,15 @@ pub(super) fn verification_checks(actions: &[FixAction]) -> Vec<Check> {
     actions.iter().filter(|action| matches!(action.safety_gate,
         "safety_classification_unavailable" | "repair_status_unavailable"))
         .map(|action| {
-            let mut check = Check::fail(action.safety_gate, CheckGroup::ProviderRuntime,
-                "Stale Mailbox Repair Response", &action.detail,
-                "doctor/dcserver 버전과 응답 형식을 확인하고 실제 변경 여부를 확인한 뒤 다시 진단하세요.")
-                .with_subsystem("provider_runtime");
+            let template = CheckTemplate::new(
+                action.safety_gate,
+                CheckGroup::ProviderRuntime,
+                "Stale Mailbox Repair Response",
+            );
+            let mut check = template.fail(
+                &action.detail,
+                "doctor/dcserver 버전과 응답 형식을 확인하고 실제 변경 여부를 확인한 뒤 다시 진단하세요.",
+            );
             check.evidence = action.evidence.clone();
             check
         }).collect()
