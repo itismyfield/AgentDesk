@@ -518,7 +518,7 @@ fn moved_terminal_resumes_one_session_and_fences_the_previous_turn_pg() {
         let mut session = Selection::settle(
             (&(&http).into(), shared, &provider),
             (channel, None),
-            None,
+            Default::default(),
             (None, false, host._workspace.path().display().to_string()),
             "restart",
             None,
