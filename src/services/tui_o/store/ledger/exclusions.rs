@@ -1,32 +1,36 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::hash::{BuildHasher, RandomState};
+use std::fmt::Write;
+use std::hash::BuildHasher;
 use std::sync::Arc;
 
 use super::exclusion_reason::{
     ExclusionReason, IMAGE_ATTEMPTED, SHARED_REASONS, TOOL_CALL_CARD, TURN_SUMMARY_REPLACED,
 };
-use super::{LedgerState, NativeExclusions, PieceOutcome, TextExclusions};
+use super::{
+    CardKey, CardMap, CompactKey, LedgerState, NativeExclusions, PieceOutcome, Prefix, ResultKey,
+    TextExclusions, prefix,
+};
 use crate::services::tui_o::shadow::{
     ShadowProvider, TURN_SUMMARY_SUFFIX, UnitKey, UnitKeyRef, UnitKind,
 };
 use crate::services::tui_o::size_estimate::map_bytes;
 
-type Prefix = (u64, ShadowProvider, UnitKind);
-
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(super) enum CompactKey {
-    Tool([u8; 24]),
-    Uuid(uuid::Uuid, bool),
-}
-
 impl CompactKey {
+    fn id(id: &str) -> Option<[u8; 24]> {
+        let bytes: [u8; 24] = id.as_bytes().try_into().ok()?;
+        bytes.iter().all(u8::is_ascii_alphanumeric).then_some(bytes)
+    }
+
     fn parse(key: &str) -> Option<Self> {
         if let Some(id) = key.strip_prefix("toolu_") {
-            let bytes: [u8; 24] = id.as_bytes().try_into().ok()?;
-            return bytes
-                .iter()
-                .all(u8::is_ascii_alphanumeric)
-                .then_some(Self::Tool(bytes));
+            return Some(Self::Tool(Self::id(id)?));
+        }
+        if let Some(id) = key.strip_prefix("msg_") {
+            let (id, index) = id.split_once(':')?;
+            if index.starts_with('+') || (index.len() > 1 && index.starts_with('0')) {
+                return None;
+            }
+            return Some(Self::Message(Self::id(id)?, index.parse().ok()?));
         }
         let repl = key.strip_prefix("repl_");
         let id = repl.unwrap_or(key);
@@ -39,18 +43,62 @@ impl CompactKey {
     }
 
     fn native_key(self) -> String {
+        let mut text = String::with_capacity(46);
         match self {
-            Self::Tool(bytes) => format!("toolu_{}", std::str::from_utf8(&bytes).unwrap()),
-            Self::Uuid(id, true) => format!("repl_{id}"),
-            Self::Uuid(id, false) => id.to_string(),
+            Self::Tool(bytes) => write!(text, "toolu_{}", std::str::from_utf8(&bytes).unwrap()),
+            Self::Message(bytes, index) => {
+                write!(text, "msg_{}:{index}", std::str::from_utf8(&bytes).unwrap())
+            }
+            Self::Uuid(id, true) => write!(text, "repl_{id}"),
+            Self::Uuid(id, false) => write!(text, "{id}"),
         }
+        .unwrap();
+        text
     }
 }
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(super) enum ResultKey<S> {
-    Compact(CompactKey),
-    Text(S),
+impl<'a> ResultKey<&'a str> {
+    pub(in crate::services::tui_o) fn parse(text: &'a str) -> Self {
+        CompactKey::parse(text).map_or(Self::Text(text), Self::Compact)
+    }
+
+    pub(in crate::services::tui_o) fn shared(self) -> Arc<CardKey> {
+        Arc::new(match self {
+            Self::Compact(key) => CardKey::Compact(key),
+            Self::Text(text) => CardKey::Text(text.into()),
+        })
+    }
+}
+
+impl hashbrown::Equivalent<Arc<CardKey>> for ResultKey<&str> {
+    fn equivalent(&self, key: &Arc<CardKey>) -> bool {
+        *self == key.borrowed()
+    }
+}
+
+impl CardKey {
+    fn borrowed(&self) -> ResultKey<&str> {
+        match self {
+            Self::Compact(key) => ResultKey::Compact(*key),
+            Self::Text(text) => ResultKey::Text(text),
+        }
+    }
+
+    pub(in crate::services::tui_o) fn native_key(&self) -> String {
+        match self {
+            Self::Compact(key) => key.native_key(),
+            Self::Text(text) => text.to_string(),
+        }
+    }
+
+    pub(in crate::services::tui_o) fn unit(&self, (channel_id, provider, kind): Prefix) -> UnitKey {
+        UnitKey {
+            channel_id,
+            provider,
+            kind,
+            native_key: self.native_key(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -80,10 +128,7 @@ impl ResultEntry {
         match self {
             Self::Compact(key, _) => ResultKey::Compact(*key),
             Self::Text(text, _) => ResultKey::Text(text),
-            Self::Custom(pair) => match &pair.0 {
-                ResultKey::Compact(key) => ResultKey::Compact(*key),
-                ResultKey::Text(text) => ResultKey::Text(text),
-            },
+            Self::Custom(pair) => pair.0.borrowed(),
         }
     }
 
@@ -146,7 +191,7 @@ impl NativeExclusions {
     }
 
     fn reason(&self, key: &str) -> Option<&str> {
-        self.get(CompactKey::parse(key).map_or(ResultKey::Text(key), ResultKey::Compact))
+        self.get(ResultKey::parse(key))
     }
 
     pub(in crate::services::tui_o) fn contains(&self, key: &str) -> bool {
@@ -232,7 +277,7 @@ impl TextExclusions {
 pub(super) struct Exclusions {
     groups: HashMap<Prefix, TextExclusions>,
     results: HashMap<(u64, ShadowProvider), NativeExclusions>,
-    card_calls: hashbrown::HashMap<Arc<UnitKey>, bool, RandomState>,
+    card_calls: CardMap<bool>,
 }
 
 impl Exclusions {
@@ -241,24 +286,36 @@ impl Exclusions {
             + map_bytes(self.results.iter(), |(_, entries)| {
                 entries.estimated_bytes()
             })
-            + map_bytes(self.card_calls.iter(), |(key, _)| {
-                size_of::<UnitKey>() + key.native_key.len()
+            + map_bytes(self.card_calls.iter(), |(_, calls)| {
+                map_bytes(calls.iter(), |(key, _)| {
+                    size_of::<CardKey>()
+                        + match key.as_ref() {
+                            CardKey::Compact(_) => 0,
+                            CardKey::Text(text) => text.len(),
+                        }
+                })
             })
     }
 
-    pub(super) fn card_member(&mut self, key: &UnitKey) -> Arc<UnitKey> {
-        if key.kind != UnitKind::Tool {
-            return Arc::new(key.clone());
-        }
-        let (member, _) = self
-            .card_calls
+    fn call(&mut self, key: &UnitKey) -> (&mut Arc<CardKey>, &mut bool) {
+        let native = ResultKey::parse(&key.native_key);
+        self.card_calls
+            .entry(prefix(key))
+            .or_default()
             .raw_entry_mut()
-            .from_key(key)
-            .or_insert_with(|| (Arc::new(key.clone()), false));
-        Arc::clone(member)
+            .from_key(&native)
+            .or_insert_with(|| (native.shared(), false))
     }
 
-    fn record(&mut self, key: UnitKey, reason: ExclusionReason) -> Option<Arc<UnitKey>> {
+    pub(super) fn card_member(&mut self, key: &UnitKey) -> Arc<CardKey> {
+        if key.kind == UnitKind::Tool {
+            Arc::clone(self.call(key).0)
+        } else {
+            ResultKey::parse(&key.native_key).shared()
+        }
+    }
+
+    fn record(&mut self, key: UnitKey, reason: ExclusionReason) -> Option<(Prefix, Arc<CardKey>)> {
         if key.kind == UnitKind::ToolResult {
             self.results
                 .entry((key.channel_id, key.provider))
@@ -266,23 +323,21 @@ impl Exclusions {
                 .insert(ResultEntry::new(key.native_key, reason));
             return None;
         }
-        let prefix = (key.channel_id, key.provider, key.kind);
+        let prefix = prefix(&key);
         if key.kind == UnitKind::Tool {
             if reason.as_str() == TOOL_CALL_CARD {
                 let replaced = self
                     .groups
                     .get_mut(&prefix)
                     .is_some_and(|entries| entries.remove(&key.native_key));
-                let (member, excluded) = self
-                    .card_calls
-                    .raw_entry_mut()
-                    .from_key(&key)
-                    .or_insert_with(|| (Arc::new(key), false));
+                let (member, excluded) = self.call(&key);
                 let first = !*excluded && !replaced;
                 *excluded = true;
-                return first.then(|| Arc::clone(member));
+                return first.then(|| (prefix, Arc::clone(member)));
             }
-            if let Some(excluded) = self.card_calls.get_mut(&key) {
+            if let Some(calls) = self.card_calls.get_mut(&prefix)
+                && let Some(excluded) = calls.get_mut(&ResultKey::parse(&key.native_key))
+            {
                 *excluded = false;
             }
         }
@@ -294,7 +349,10 @@ impl Exclusions {
     }
 
     pub(super) fn get(&self, key: &UnitKey) -> Option<&str> {
-        if key.kind == UnitKind::Tool && self.card_calls.get(key) == Some(&true) {
+        if key.kind == UnitKind::Tool
+            && let Some(calls) = self.card_calls.get(&prefix(key))
+            && calls.get(&ResultKey::parse(&key.native_key)) == Some(&true)
+        {
             return Some(TOOL_CALL_CARD);
         }
         if key.kind == UnitKind::ToolResult {
@@ -326,7 +384,7 @@ impl Exclusions {
         })
     }
 
-    pub(super) fn iter(&self) -> impl Iterator<Item = (UnitKeyRef<'_>, &str)> {
+    pub(super) fn text_entries(&self) -> impl Iterator<Item = (UnitKeyRef<'_>, &str)> {
         self.groups
             .iter()
             .flat_map(|(&(channel_id, provider, kind), entries)| {
@@ -340,16 +398,14 @@ impl Exclusions {
                     (key, reason.as_str())
                 })
             })
-            .chain(
-                self.card_exclusions()
-                    .map(|key| (key.into(), TOOL_CALL_CARD)),
-            )
     }
 
-    fn card_exclusions(&self) -> impl Iterator<Item = &UnitKey> {
-        self.card_calls
-            .iter()
-            .filter_map(|(key, excluded)| excluded.then_some(key.as_ref()))
+    fn card_exclusions(&self) -> impl Iterator<Item = (Prefix, &Arc<CardKey>)> {
+        self.card_calls.iter().flat_map(|(&scope, calls)| {
+            calls
+                .iter()
+                .filter_map(move |(key, excluded)| excluded.then_some((scope, key)))
+        })
     }
 
     fn result_keys(&self, include: fn(&str) -> bool) -> impl Iterator<Item = UnitKey> {
@@ -373,8 +429,9 @@ impl Exclusions {
 
     #[cfg(any(test, feature = "test-support"))]
     pub(super) fn keys(&self) -> impl Iterator<Item = UnitKey> {
-        self.iter()
+        self.text_entries()
             .map(|(key, _)| key.into_owned())
+            .chain(self.card_exclusions().map(|(scope, key)| key.unit(scope)))
             .chain(self.result_keys(|_| true))
     }
 }
@@ -382,7 +439,7 @@ impl Exclusions {
 impl LedgerState {
     pub(in crate::services::tui_o) fn has_cleared_rejection(&self) -> bool {
         self.excluded
-            .iter()
+            .text_entries()
             .any(|(_, reason)| reason == super::CLEAR_REJECTED)
             || self
                 .excluded
@@ -444,20 +501,33 @@ impl LedgerState {
         self.excluded(key).is_some() && self.unsent_original(key, index).is_none()
     }
 
-    pub fn card_tool_keys(&self) -> BTreeSet<UnitKey> {
-        self.card_tools().cloned().collect()
+    pub(in crate::services::tui_o) fn card_call_counts(
+        &self,
+    ) -> impl Iterator<Item = (Prefix, usize)> {
+        self.excluded
+            .card_calls
+            .iter()
+            .map(|(&scope, calls)| (scope, calls.len()))
     }
 
-    pub(crate) fn card_tools(&self) -> impl Iterator<Item = &UnitKey> {
+    pub fn card_tool_keys(&self) -> BTreeSet<UnitKey> {
+        self.card_tools()
+            .map(|(scope, call)| call.unit(scope))
+            .collect()
+    }
+
+    pub(in crate::services::tui_o) fn card_tools(
+        &self,
+    ) -> impl Iterator<Item = (Prefix, &Arc<CardKey>)> {
         self.excluded
             .card_exclusions()
-            .filter(|key| !key.native_key.contains('#'))
+            .filter(|(_, key)| !matches!(key.as_ref(), CardKey::Text(text) if text.contains('#')))
     }
 
     pub fn non_card_tool_keys(&self) -> BTreeSet<UnitKey> {
         let excluded = self
             .excluded
-            .iter()
+            .text_entries()
             .filter(|(_, reason)| *reason != TOOL_CALL_CARD)
             .map(|(key, _)| key);
         excluded
@@ -483,7 +553,7 @@ impl LedgerState {
 
     pub fn summary_turn_marks(&self) -> BTreeSet<String> {
         self.excluded
-            .iter()
+            .text_entries()
             .filter(|(_, reason)| *reason == "turn_summary_open")
             .filter(|(key, _)| !self.excluded.cleared_turn(*key))
             .map(|(key, _)| key.native_key.to_owned())
@@ -498,7 +568,7 @@ impl LedgerState {
 
     pub fn summary_disposed_unit_hashes(&self) -> BTreeSet<u64> {
         self.excluded
-            .iter()
+            .text_entries()
             .map(|(key, _)| key)
             .filter(|key| {
                 !(key.kind == UnitKind::Tool
@@ -511,6 +581,11 @@ impl LedgerState {
             )
             .filter(|key| matches!(key.kind, UnitKind::Body | UnitKind::Tool))
             .map(UnitKeyRef::unit_hash)
+            .chain(
+                self.excluded
+                    .card_exclusions()
+                    .map(|(scope, key)| UnitKeyRef::from(&key.unit(scope)).unit_hash()),
+            )
             .collect()
     }
 }

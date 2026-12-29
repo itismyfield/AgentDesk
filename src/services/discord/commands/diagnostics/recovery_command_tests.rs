@@ -182,7 +182,16 @@ async fn deferred_report(
     let body = followup.splitn(3, ' ').nth(2).unwrap();
     if name == "status" {
         let card: Value = serde_json::from_str(body).unwrap();
-        let button = &card["components"][0]["components"][1]["components"][0];
+        let parts = card["components"][0]["components"].as_array().unwrap();
+        let fold = parts.iter().find(|part| part["type"] == 24).unwrap();
+        assert_eq!(fold["items"][0]["expanded"], false);
+        assert!(
+            fold["items"][0]["components"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("실행 컴퓨터")
+        );
+        let button = &parts.iter().find(|part| part["type"] == 1).unwrap()["components"][0];
         for (user, id) in [(2, 900001), (1, 900002), (1, 900001)] {
             let mut message = discord_mock::user_message(id, "");
             message.channel_id = id_bridge::sdk_channel(channel);

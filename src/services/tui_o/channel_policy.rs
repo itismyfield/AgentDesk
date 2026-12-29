@@ -543,7 +543,7 @@ impl BootChannels {
 }
 
 pub fn install(config: &Config) -> Result<()> {
-    crate::services::session_host::surface_policy::install_relation(super::cutover::relation);
+    super::cutover::install_relation();
     let candidate = BootChannels::validate(config)?;
     super::writer::host::install_fresh_start_checks();
     let installed = match BOOT.get() {

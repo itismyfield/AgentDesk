@@ -141,7 +141,10 @@ async fn local_retry_http_uses_the_ledger_payload_and_spends_only_one_additional
                 0 | 1 => assert_eq!(child.outcome, Some(PieceOutcome::Posted(7000))),
                 2 => assert_eq!(child.outcome, Some(PieceOutcome::NotFound)),
                 3 => assert!(matches!(child.outcome, Some(PieceOutcome::Unresolved(_)))),
-                4 => assert_eq!(child.outcome, Some(PieceOutcome::Ambiguous(vec![7000]))),
+                4 => assert_eq!(
+                    child.outcome,
+                    Some(PieceOutcome::Ambiguous(vec![7000].into()))
+                ),
                 _ => assert_eq!(child.outcome, Some(PieceOutcome::Rejected(403))),
             }
         }

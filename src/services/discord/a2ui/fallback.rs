@@ -17,7 +17,7 @@ pub(super) fn render_markdown(container: &Value) -> Vec<String> {
                 out.push(text);
             }
         }
-        for key in ["components", "options"] {
+        for key in ["components", "options", "groups"] {
             for child in node[key].as_array().into_iter().flatten() {
                 collect(child, out);
             }

@@ -109,7 +109,7 @@ pub(super) fn message<'a>(
     let open = surface.catalog == OPENUI;
     let mut controls = HashMap::new();
     let mut mounted = Vec::new();
-    let mut mount =
+    let mut mount_control =
         |node: &'a Value, take: &mut dyn FnMut(&str) -> Result<&'a Value, SurfaceError>| {
             if open && node["component"] == "LinkButton" {
                 fields(node, &["id", "component", "url", "label"], &[])?;
@@ -149,6 +149,25 @@ pub(super) fn message<'a>(
             controls.insert(id, control);
             Ok(payload)
         };
+    let mut mount = |node: &'a Value, take: Take<'_, 'a>| {
+        if !open || node["component"] != "Overflow" {
+            return mount_control(node, take);
+        }
+        fields(node, &["id", "component", "options"], &[])?;
+        let options = components(&node["options"])?;
+        if options.is_empty() || (strict && options.len() > 8) {
+            return Err(SurfaceError("expected 1–8 menu items"));
+        }
+        let mut items = Vec::new();
+        for id in options {
+            let option = take(text(id)?)?;
+            if !matches!(option["component"].as_str(), Some("Button" | "LinkButton")) {
+                return Err(SurfaceError("expected a button or link"));
+            }
+            items.push(mount_control(option, take)?);
+        }
+        Ok(super::overflow(items))
+    };
     let mut characters = 0;
     let mut display = |content: &str| {
         characters += discord_message_units(content);
@@ -156,11 +175,61 @@ pub(super) fn message<'a>(
     };
     let mut charts = Vec::new();
     let mut accent = None;
-    let mut pending = vec!["root"];
-    let mut parts = Vec::new();
+    let mut pending = vec![Some("root")];
+    let mut detail = None;
+    let mut parts: Vec<Value> = Vec::new();
     while let Some(id) = pending.pop() {
+        let Some(id) = id else {
+            let (start, label, expanded) = detail.take().ok_or(SurfaceError("missing details"))?;
+            let children = parts.split_off(start);
+            if children.is_empty() {
+                return Err(SurfaceError("empty details"));
+            }
+            let item = json!({"label":label,"expanded":expanded,"components":children});
+            if let Some(previous) = parts.last_mut().filter(|p| p["type"] == 24) {
+                let items = previous["items"].as_array_mut().unwrap();
+                if items.len() == 10 {
+                    return Err(SurfaceError("too many details"));
+                }
+                items.push(item);
+            } else {
+                parts.push(json!({"type":24,"items":[item]}));
+            }
+            continue;
+        };
         let node = take(id)?;
         let part = match node["component"].as_str() {
+            Some("Details") if open => {
+                fields(
+                    node,
+                    &["id", "component", "summary"],
+                    &["open", "text", "children"],
+                )?;
+                let label = text(surface.resolve(&node["summary"])?)?;
+                let expanded = node
+                    .get("open")
+                    .map_or(Some(false), Value::as_bool)
+                    .ok_or(SurfaceError("expected a boolean open flag"))?;
+                if strict {
+                    if detail.is_some() || discord_message_units(label) > 100 {
+                        return Err(SurfaceError("nested details or oversized summary"));
+                    }
+                    detail = Some((parts.len(), label, expanded));
+                    pending.push(None);
+                } else {
+                    parts.push(display(label));
+                }
+                match (node.get("text"), node.get("children")) {
+                    (Some(value), None) => parts.push(display(text(surface.resolve(value)?)?)),
+                    (None, Some(children)) => {
+                        for child in components(children)?.iter().rev() {
+                            pending.push(Some(text(child)?));
+                        }
+                    }
+                    _ => return Err(SurfaceError("expected either text or children")),
+                }
+                continue;
+            }
             Some("Card" | "Column") if open || node["component"] == "Column" => {
                 if node["component"] == "Column" {
                     fields(node, &["id", "component", "children"], &[])?;
@@ -175,7 +244,7 @@ pub(super) fn message<'a>(
                     }
                 }
                 for child in components(&node["children"])?.iter().rev() {
-                    pending.push(text(child)?);
+                    pending.push(Some(text(child)?));
                 }
                 continue;
             }
@@ -206,7 +275,7 @@ pub(super) fn message<'a>(
                             continue;
                         }
                         let button = mount(node, &mut take)?;
-                        if button["type"] != 2 {
+                        if button["type"] != 2 && button["type"] != 25 {
                             return Err(SurfaceError("expected list button"));
                         }
                         parts.push(
@@ -273,7 +342,7 @@ pub(super) fn message<'a>(
                 charts.push(chart);
                 json!({"type":12,"items":[{"media":{"url":url}}]})
             }
-            Some("Button" | "ChoicePicker" | "Select" | "Modal") => {
+            Some("Button" | "ChoicePicker" | "Select" | "Modal" | "Overflow") => {
                 if !menus(node, &mut parts, &mut take, &mut mount)? {
                     continue;
                 }
@@ -294,11 +363,16 @@ pub(super) fn message<'a>(
         };
         parts.push(part);
     }
-    let count = parts.iter().fold(1, |n, p| {
-        n + 1
-            + p["components"].as_array().map_or(0, Vec::len)
-            + usize::from(p.get("accessory").is_some())
-    });
+    fn count(node: &Value) -> usize {
+        usize::from(node.get("type").is_some())
+            + ["components", "items", "groups"]
+                .into_iter()
+                .flat_map(|key| node[key].as_array().into_iter().flatten())
+                .chain(node.get("accessory"))
+                .map(count)
+                .sum::<usize>()
+    }
+    let count = 1 + parts.iter().map(count).sum::<usize>();
     if strict && (count > COMPONENT_LIMIT || characters > TEXT_LIMIT) {
         return Err(SurfaceError("oversized Discord message"));
     }

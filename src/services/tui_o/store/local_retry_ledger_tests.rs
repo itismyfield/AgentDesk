@@ -585,8 +585,8 @@ fn exclusion_key_storage_preserves_replay() {
         reason: reason.into(),
         settled_coord: None,
     };
-    let closed = CardEntry::Closed {
-        rows: calls[..2]
+    let close = |members: &[UnitKey]| CardEntry::Closed {
+        rows: members
             .iter()
             .map(|call| Row {
                 key: call.clone(),
@@ -595,24 +595,81 @@ fn exclusion_key_storage_preserves_replay() {
             })
             .collect(),
     };
+    let mut replay = reopened;
+    let mut record = |entry| {
+        append(&path, at, &entry).unwrap();
+        replay.apply(at, entry);
+    };
     for entry in [
         exclude(calls[0].clone(), "tool_call_card"),
-        closed.into(),
+        close(&calls[..2]).into(),
         exclude(calls[1].clone(), "tool_call_card"),
         exclude(card_key(&calls[1]), "tool_card_empty"),
         exclude(calls[2].clone(), "tool_call_card"),
         exclude(card_key(&calls[2]), "tool_card_empty"),
     ] {
-        append(&path, at, &entry).unwrap();
+        record(entry);
+    }
+    let pairs = [
+        (
+            "msg_0123456789abcdefABCDEF02:1",
+            "msg_0123456789abcdefABCDEF02:11",
+        ),
+        (
+            "msg_0123456789abcdefABCDEF01:65535",
+            "msg_0123456789abcdefABCDEF01:65536",
+        ),
+        (
+            "msg_0123456789abcdefABCDEF0:0",
+            "msg_0123456789abcdefABCDEF010:0",
+        ),
+        (
+            "01234567-89ab-cdef-0123-456789abcdef",
+            "01234567-89ab-cdef-0123-456789ABCDEF",
+        ),
+        ("ctc_같은앞부분1", "ctc_같은앞부분11"),
+        (
+            "msg_0123456789abcdefABCDEF01:1",
+            "msg_0123456789abcdefABCDEF01:01",
+        ),
+    ];
+    let left = pairs.map(|(name, _)| key(8, Claude, Tool, name));
+    let right = pairs.map(|(_, name)| key(8, Codex, Tool, name));
+    for members in [&right, &left] {
+        record(close(members).into());
+        for call in members {
+            record(exclude(call.clone(), "tool_call_card"));
+        }
+        record(exclude(
+            card_key(members.last().unwrap()),
+            "tool_card_empty",
+        ));
     }
     let reopened = recover(&path, 100).unwrap();
     assert_eq!(reopened.violation(), None);
-    for call in &calls {
+    assert_eq!(reopened, replay);
+    let disposed = reopened.summary_disposed_unit_hashes();
+    for call in calls.iter().chain(&left).chain(&right) {
         assert_eq!(reopened.excluded(call), Some("tool_call_card"));
+        let mut hash = DefaultHasher::new();
+        call.hash(&mut hash);
+        assert!(disposed.contains(&hash.finish()));
     }
-    for expected in [&calls[..2], &calls[2..]] {
-        let key = card_key(expected.last().unwrap());
-        let (_, group) = reopened.tool_cards().find(|(k, _)| **k == key).unwrap();
-        assert!(group.members.iter().map(AsRef::as_ref).eq(expected));
+    for (a, b) in pairs {
+        assert_eq!(reopened.excluded(&key(8, Claude, Tool, b)), None);
+        assert_eq!(reopened.excluded(&key(8, Codex, Tool, a)), None);
+        assert_eq!(reopened.excluded(&key(7, Claude, Tool, a)), None);
     }
+    let expected = [&calls[..2], &calls[2..], &left[..], &right[..]];
+    let mut cards = reopened.tool_cards();
+    for members in expected {
+        let (key, group) = cards.next().unwrap();
+        assert_eq!(key, card_key(members.last().unwrap()));
+        assert!(reopened.tool_card_released(&key));
+        let restored = group
+            .members(prefix(&key))
+            .map(|(scope, call)| call.unit(scope));
+        assert!(restored.eq(members.iter().cloned()));
+    }
+    assert!(cards.next().is_none());
 }
