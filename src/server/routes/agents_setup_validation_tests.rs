@@ -341,7 +341,7 @@ async fn a_refused_edit_leaves_the_prompt_file_alone_pg() {
     };
     let unknown = json!({"provider": "no-such-provider"});
     assert_eq!(refused(AGENT, unknown).await, StatusCode::BAD_REQUEST);
-    let cleared = json!({"discord_channel_cc": ""});
+    let cleared = json!({"discord_channel_id": ""});
     assert_eq!(refused(AGENT, cleared).await, StatusCode::BAD_REQUEST);
     let profile = json!({"auth_profile": 7});
     assert_eq!(refused(AGENT, profile).await, StatusCode::BAD_REQUEST);
@@ -362,7 +362,7 @@ async fn a_provider_change_moves_the_only_channel_and_keeps_several_pg() {
     let agents = Definitions::open("agent provider").await;
     let single = json!({"id": AGENT, "name": "Single", "discord_channel_id": CHANNEL});
     agents.create(single).await.unwrap();
-    let pair = json!({"id": "pair", "name": "Pair", "discord_channel_cc": "201", "discord_channel_cdx": "202"});
+    let pair = json!({"id": "pair", "name": "Pair", "discord_channel_id": "201"});
     agents.create(pair).await.unwrap();
     let mut config = agents.config();
     let mut channel = config.agents[0].channels.get("claude").unwrap().clone();
@@ -385,8 +385,7 @@ async fn a_provider_change_moves_the_only_channel_and_keeps_several_pg() {
     };
     let kept = Some("/srv/kept".to_owned());
     assert_eq!(role(CHANNEL), (ProviderKind::Codex, None, kept));
-    assert_eq!(role("201"), (ProviderKind::Claude, None, None));
-    assert_eq!(role("202"), (ProviderKind::Codex, None, None));
+    assert_eq!(role("201"), (ProviderKind::Codex, None, None));
     let stored = crate::db::agents::load_agent_channel_bindings_pg(&agents.pool, AGENT);
     let stored = await_within(stored, WAIT_CAP).await.unwrap().unwrap();
     assert_eq!(

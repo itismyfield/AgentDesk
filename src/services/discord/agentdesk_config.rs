@@ -95,11 +95,7 @@ impl AgentDefinitionEdit {
         &mut self.config.agents[self.index]
     }
 
-    pub fn rebind(
-        &mut self,
-        provider: Option<&str>,
-        [id, alt, cc, cdx]: [Option<&str>; 4],
-    ) -> Result<(), String> {
+    pub fn rebind(&mut self, provider: Option<&str>, id: Option<&str>) -> Result<(), String> {
         let agent = self.agent();
         let previous = agent.provider.clone();
         if let Some(provider) = provider {
@@ -107,58 +103,31 @@ impl AgentDefinitionEdit {
                 .ok_or_else(|| format!("unsupported provider '{provider}'"))?;
             agent.provider = provider.as_str().to_string();
         }
-        let kind = ProviderKind::from_str(&agent.provider);
-        let primary = match &kind {
-            Some(ProviderKind::Claude | ProviderKind::Codex) | None => "claude".to_string(),
-            Some(provider) => provider.as_str().to_string(),
-        };
-        let mut wanted = std::collections::BTreeMap::new();
-        for (key, value) in [
-            (primary.as_str(), id),
-            ("codex", alt),
-            ("claude", cc),
-            ("codex", cdx),
-        ] {
-            if let Some(value) = value.map(str::trim) {
-                let slot = wanted.entry(key).or_insert(value);
-                if !value.is_empty() {
-                    *slot = value;
-                }
-            }
+        if agent.channels.iter().count() > 1 {
+            return Err("select one channel before editing this agent".into());
         }
-        for (key, value) in wanted {
-            let current = agent.channels.get(key);
+        let mut channel = agent
+            .channels
+            .first_present()
+            .map(|(_, c)| c.clone())
+            .unwrap_or_default();
+        if let Some(value) = id.map(str::trim) {
             if value.is_empty() {
-                if current.is_some() {
-                    return Err(format!("the {key} channel cannot be cleared here"));
-                }
-                continue;
+                return Err("the channel cannot be cleared here".into());
             }
-            if current.and_then(AgentChannelConfig::target).as_deref() == Some(value) {
-                continue;
+            if channel.target().as_deref() != Some(value) {
+                let next = AgentChannelConfig::from(value);
+                channel.id = next.id;
+                channel.name = next.name;
+                channel.aliases.clear();
             }
-            let mut channel = current.cloned().unwrap_or_default();
-            if value.parse::<u64>().is_ok() {
-                channel.id = Some(value.to_string());
-            } else {
-                channel.id = None;
-                channel.name = Some(value.to_string());
-            }
-            agent.channels.insert(key, channel);
         }
-        let targets: HashSet<_> = (agent.channels.iter())
-            .map(|(_, channel)| channel.target())
-            .collect();
-        let foreign = (agent.channels.iter())
-            .find(|(key, channel)| effective_channel_provider(key, channel) != kind);
-        if agent.provider != previous
-            && targets.len() == 1
-            && let Some((_, channel)) = foreign
-        {
-            let mut channel = channel.clone();
-            channel.provider = channel.provider.and(Some(agent.provider.clone()));
+        if agent.provider != previous {
+            channel.provider = None;
             channel.model = None;
             channel.reasoning_effort = None;
+        }
+        if channel.target().is_some() {
             agent.channels = AgentChannels::default();
             agent.channels.insert(&agent.provider, channel);
         }

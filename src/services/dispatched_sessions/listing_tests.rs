@@ -198,8 +198,7 @@ async fn agent_status_event_payload_omits_department_pg() {
     seed_joined_rows(&pool).await;
     sqlx::query(
         "UPDATE agents
-         SET discord_channel_id = '123456789012345', discord_channel_alt = '123456789012346',
-             discord_channel_cc = '123456789012347', discord_channel_cdx = '123456789012348'
+         SET discord_channel_id = '123456789012345'
          WHERE id = 'listing-agent'",
     )
     .execute(&pool)
@@ -228,10 +227,6 @@ async fn agent_status_event_payload_omits_department_pg() {
         assert_eq!(payload.get("status"), Some(&status));
         assert_eq!(payload["avatar_emoji"], "🦊");
         assert_eq!(payload["discord_channel_id"], "123456789012345");
-        assert_eq!(payload["discord_channel_alt"], "123456789012346");
-        assert_eq!(payload["discord_channel_cc"], "123456789012347");
-        assert_eq!(payload["discord_channel_cdx"], "123456789012348");
-        assert_eq!(payload["discord_channel_id_codex"], "123456789012348");
     }
     pool.close().await;
     database.drop().await;

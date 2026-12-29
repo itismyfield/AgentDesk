@@ -506,8 +506,8 @@ mod forum {
             let db = TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
             sqlx::query(
-                "INSERT INTO agents (id, name, provider, discord_channel_id, discord_channel_cc)
-             VALUES ('asker', 'asker', 'claude', $1, $1)",
+                "INSERT INTO agents (id, name, provider, discord_channel_id)
+             VALUES ('asker', 'asker', 'claude', $1)",
             )
             .bind(CHANNEL.to_string())
             .execute(&pool)

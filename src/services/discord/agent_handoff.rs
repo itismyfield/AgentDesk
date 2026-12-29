@@ -627,7 +627,6 @@ mod tests {
             &AgentChannelBindings {
                 provider: Some("codex".into()),
                 discord_channel_id: Some("222".into()),
-                ..Default::default()
             },
             "project-agentdesk",
             "adk-dashboard",
@@ -652,7 +651,6 @@ mod tests {
         let codex = AgentChannelBindings {
             provider: Some("codex".to_string()),
             discord_channel_id: Some("1496250000080000001".to_string()),
-            ..AgentChannelBindings::default()
         };
         let target = resolve_agent_handoff_turn_target(
             &codex,
@@ -673,7 +671,6 @@ mod tests {
         let antigravity = AgentChannelBindings {
             provider: Some("antigravity".to_string()),
             discord_channel_id: Some("1496250000080000000".to_string()),
-            ..AgentChannelBindings::default()
         };
         let target = resolve_agent_handoff_turn_target(
             &antigravity,
@@ -695,8 +692,8 @@ mod tests {
         use crate::services::agents::delegation::{HandoffOrigin, handoff_origin};
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
-        seed_agent(&pool, "sec", Some("7100001"), None).await;
-        seed_agent(&pool, "worker", Some("7100012"), None).await;
+        seed_agent(&pool, "sec", Some("7100001"), "claude").await;
+        seed_agent(&pool, "worker", Some("7100012"), "claude").await;
         let HandoffOrigin {
             metadata,
             delegation,

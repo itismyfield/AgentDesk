@@ -129,14 +129,14 @@ impl Fixture {
             &pool,
             "imessage-notice-agent",
             Some(&channel.to_string()),
-            None,
+            "claude",
         )
         .await;
         crate::db::agents::insert_agent_channels_for_tests(
             &pool,
             "imessage-sender",
             Some(&(channel + 100).to_string()),
-            None,
+            "claude",
         )
         .await;
         let registry = Arc::new(HealthRegistry::new());

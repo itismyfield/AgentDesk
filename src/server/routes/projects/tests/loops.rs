@@ -54,14 +54,13 @@ async fn an_item_moves_from_making_to_verifying_on_its_own_pg() {
 #[tokio::test]
 async fn each_provider_starts_in_its_own_channel_even_after_a_refused_start_pg() {
     let mut world = World::open().await;
-    let channels = json!({"codex": "4343", "antigravity": "4444"});
-    world.channels(channels).await;
+    world.channel("4343").await;
     let server = world.serve(SOON);
     world.deleted.store(5001, Ordering::SeqCst);
     for (provider, parent, thread) in [
-        ("claude", 4242, 5000),
+        ("claude", 4343, 5000),
         ("codex", 4343, 5002),
-        ("antigravity", 4444, 5003),
+        ("antigravity", 4343, 5003),
     ] {
         let writer = json!({"agent": "lab-agent", "provider": provider});
         world.project(provider, writer).await;
@@ -86,7 +85,7 @@ async fn a_turn_that_cannot_start_follows_changes_and_fails_after_ten_minutes_pg
     const LATE: &str = "UPDATE stage_runs SET evidence = evidence
          || jsonb_build_object('error_at', NOW() - INTERVAL '11 minutes') WHERE id = $1";
     let world = World::open().await;
-    world.channels(json!({"codex": "4040"})).await;
+    world.channel("4040").await;
     let server = world.serve(SOON);
     let writer = json!({"agent": "lab-agent", "provider": "codex"});
     world.project("code", writer).await;
@@ -315,9 +314,7 @@ async fn project_thread_runs_on_its_registered_node_with_the_selected_model_pg()
     ] {
         let mut world = World::with(|s| s["workspaces"]["lab"]["nodes"] = json!([node])).await;
         let repo = world.repository();
-        world
-            .channels(json!({"codex":"4343", "antigravity":"4444"}))
-            .await;
+        world.channel("4343").await;
         world.shaped("code", writer.clone(), world::commits).await;
         world.add("code", "fix", "초안").await;
         let leader = tick_engine(&world, Some(world.bots()));
@@ -576,7 +573,7 @@ async fn commit_threads_resume_once_and_review_the_submitted_tree_pg() {
 
     let mut world = World::open().await;
     let repo = world.repository();
-    world.channels(json!({"codex":"4343"})).await;
+    world.channel("4343").await;
     let judged = |body: &mut Value| {
         world::commits(body);
         body["pipeline"]["roles"]["reviewer"] = json!([codex(), claude()]);
@@ -1065,7 +1062,7 @@ async fn manual_repin_delivers_the_new_body_while_another_item_runs_pg() {
 #[tokio::test]
 async fn reopening_one_issue_does_not_wait_for_another_live_worker_pg() {
     let mut world = World::open().await;
-    world.channels(json!({"codex":"4343"})).await;
+    world.channel("4343").await;
     world
         .project("code", json!({"agent":"lab-agent","provider":"codex"}))
         .await;
@@ -1256,7 +1253,7 @@ async fn thread_handoff_waits_for_all_channel_accounts_and_then_for_reset_pg() {
         "provider_auth_fallbacks":{"codex":{"enabled":true,"fallback_profile":"backup"}}
     });
     std::fs::write(org, serde_yaml::to_string(&schema).unwrap()).unwrap();
-    world.channels(json!({"codex":"4343"})).await;
+    world.channel("4343").await;
     world.shaped("code", thread(), thread_writers).await;
     let reset = Utc::now().timestamp() + 3600;
     let full = json!([{"name":"5h","utilization":100,"reset":reset}]);
@@ -1327,7 +1324,7 @@ async fn thread_handoff_waits_for_all_channel_accounts_and_then_for_reset_pg() {
 async fn crossing_the_work_line_during_thread_setup_hands_off_before_input_pg() {
     let mut world = World::open().await;
     let repo = world.repository();
-    world.channels(json!({"codex":"4343"})).await;
+    world.channel("4343").await;
     world.shaped("code", thread(), thread_writers).await;
     world.held.send_replace(true);
     let server = world.serve(SOON);
@@ -1360,7 +1357,7 @@ async fn at_the_weekly_work_line_a_model_still_judges_but_makes_nothing_new_pg()
     let limits = world.site.get("/rate-limits").await;
     assert_eq!(limits["work_line"], json!({"pct":95, "free_sec":10800}));
     let repo = world.repository();
-    world.channels(json!({"codex": "4343"})).await;
+    world.channel("4343").await;
     let tomorrow = Utc::now().timestamp() + 86_400;
     codex_used(
         &world,
@@ -1606,7 +1603,7 @@ async fn deployment_receipt_starts_the_verifier_without_a_coordinator_pg() {
     );
     let verifier = json!({"agent": "lab-agent", "provider": "codex"});
     let found = |pass: bool| json!({"status": "ok", "criteria": [{"id": "done", "pass": pass, "reason": "배포 기록"}]});
-    world.channels(json!({"codex": "4343"})).await;
+    world.channel("4343").await;
     world.flag("deploy_receipt-release.hold");
     world
         .shaped("release", thread(), |body| {
@@ -1673,7 +1670,7 @@ async fn a_deployed_commit_is_verified_once_without_an_evaluation_or_a_coordinat
         source["projects"]["judge_eval"] = json!({"min_samples": 5});
     })
     .await;
-    world.channels(json!({"codex": "4343"})).await;
+    world.channel("4343").await;
     let commit = "a".repeat(40);
     let merged = json!({"status": "ok", "outputs": {"main_commit": commit}});
     let server = world.serve(SOON);

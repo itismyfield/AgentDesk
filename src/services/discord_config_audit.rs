@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{AgentDef, Config};
-use crate::db::agents::AgentChannelColumns;
 use crate::domain::provider::ProviderKind;
 use crate::runtime_layout;
 
@@ -63,9 +62,6 @@ struct ComparableAgent {
     id: String,
     provider: String,
     discord_channel_id: Option<String>,
-    discord_channel_alt: Option<String>,
-    discord_channel_cc: Option<String>,
-    discord_channel_cdx: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -218,29 +214,16 @@ fn compare_comparable_agents(left: &ComparableAgent, right: &ComparableAgent) ->
     if left.discord_channel_id != right.discord_channel_id {
         differing_fields.push("discord_channel_id");
     }
-    if left.discord_channel_alt != right.discord_channel_alt {
-        differing_fields.push("discord_channel_alt");
-    }
-    if left.discord_channel_cc != right.discord_channel_cc {
-        differing_fields.push("discord_channel_cc");
-    }
-    if left.discord_channel_cdx != right.discord_channel_cdx {
-        differing_fields.push("discord_channel_cdx");
-    }
     differing_fields
 }
 
 impl ComparableAgent {
     fn from_yaml(agent: &AgentDef) -> Self {
-        let channels = AgentChannelColumns::from(agent);
         Self {
             id: agent.id.clone(),
             provider: normalize_provider(Some(agent.provider.as_str()))
                 .unwrap_or_else(|| "claude".to_string()),
-            discord_channel_id: channels.id,
-            discord_channel_alt: channels.alt,
-            discord_channel_cc: channels.cc,
-            discord_channel_cdx: channels.cdx,
+            discord_channel_id: crate::services::settings::startup::configured_address(agent),
         }
     }
 }
@@ -266,10 +249,7 @@ mod db_agent_drift_tests {
         ComparableAgent {
             id: id.to_string(),
             provider: provider.to_string(),
-            discord_channel_id: cc.map(str::to_string),
-            discord_channel_alt: cdx.map(str::to_string),
-            discord_channel_cc: cc.map(str::to_string),
-            discord_channel_cdx: cdx.map(str::to_string),
+            discord_channel_id: cc.or(cdx).map(str::to_string),
         }
     }
 
@@ -277,16 +257,13 @@ mod db_agent_drift_tests {
         id: &str,
         provider: &str,
         primary: Option<&str>,
-        cc: Option<&str>,
-        cdx: Option<&str>,
+        _cc: Option<&str>,
+        _cdx: Option<&str>,
     ) -> ComparableAgent {
         ComparableAgent {
             id: id.to_string(),
             provider: provider.to_string(),
             discord_channel_id: primary.map(str::to_string),
-            discord_channel_alt: cdx.map(str::to_string),
-            discord_channel_cc: cc.map(str::to_string),
-            discord_channel_cdx: cdx.map(str::to_string),
         }
     }
     fn yaml_agent_with_provider_channel(provider: &str, provider_channel: &str) -> AgentDef {
@@ -296,15 +273,14 @@ mod db_agent_drift_tests {
             name: provider.to_string(),
             name_ko: None,
             provider: provider.to_string(),
-            channels: {
-                let mut channels = AgentChannels::new()
-                    .with("claude", AgentChannelConfig::from("claude-channel"))
-                    .with("codex", AgentChannelConfig::from("codex-channel"));
-                if !matches!(provider, "claude" | "codex") {
-                    channels.insert(provider, AgentChannelConfig::from(provider_channel));
-                }
-                channels
-            },
+            channels: AgentChannels::new().with(
+                provider,
+                AgentChannelConfig::from(if provider_channel.is_empty() {
+                    format!("{provider}-channel")
+                } else {
+                    provider_channel.to_owned()
+                }),
+            ),
             peer_keywords: Vec::new(),
             peer_directory: true,
             link_previews: false,
@@ -468,7 +444,7 @@ mod db_agent_drift_tests {
         );
         assert_eq!(drift.warnings.len(), 1);
         assert!(
-            drift.warnings[0].contains("discord_channel_id, discord_channel_cc"),
+            drift.warnings[0].contains("discord_channel_id"),
             "warning should name the differing channel fields: {:?}",
             drift.warnings
         );
@@ -539,7 +515,7 @@ mod db_agent_drift_tests {
                 ..ConfigAuditDbSummary::default()
             },
             warnings: vec![
-                "DB agent 'chef-goat' differs from agentdesk.yaml on discord_channel_id, discord_channel_cc; agentdesk.yaml wins"
+                "DB agent 'chef-goat' differs from agentdesk.yaml on discord_channel_id; agentdesk.yaml wins"
                     .to_string(),
             ],
         };

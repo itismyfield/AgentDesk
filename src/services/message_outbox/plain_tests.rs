@@ -155,8 +155,8 @@ async fn plain_enqueue_stays_on_caller_tx_and_task_and_propagates_provider_error
     let (db, pool) = database("plain caller transaction").await;
     let mut tx = pool.begin().await.unwrap();
     sqlx::query(
-        "INSERT INTO agents (id, name, provider, discord_channel_cdx)
-         VALUES ('plain-uncommitted', 'Plain', NULL, $1)",
+        "INSERT INTO agents (id, name, provider, discord_channel_id)
+         VALUES ('plain-uncommitted', 'Plain', 'codex', $1)",
     )
     .bind(CODEX_CHANNEL)
     .execute(&mut *tx)
@@ -204,7 +204,7 @@ async fn plain_enqueue_stays_on_caller_tx_and_task_and_propagates_provider_error
     );
 
     let mut tx = pool.begin().await.unwrap();
-    sqlx::query("ALTER TABLE agents RENAME COLUMN discord_channel_cdx TO cdx_renamed")
+    sqlx::query("ALTER TABLE agents RENAME COLUMN discord_channel_id TO cdx_renamed")
         .execute(&mut *tx)
         .await
         .unwrap();

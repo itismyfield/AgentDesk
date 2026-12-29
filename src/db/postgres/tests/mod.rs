@@ -433,7 +433,7 @@ async fn postgres_migrations_and_startup_reseed_prepare_empty_database() {
     assert_eq!(repo_count, 1);
 
     let agent_row = sqlx::query(
-        "SELECT id, provider, discord_channel_cdx
+        "SELECT id, provider, discord_channel_id
              FROM agents
              WHERE id = $1",
     )
@@ -443,7 +443,7 @@ async fn postgres_migrations_and_startup_reseed_prepare_empty_database() {
     .expect("load seeded postgres agent");
     assert_eq!(agent_row.get::<String, _>("provider"), "codex");
     assert_eq!(
-        agent_row.get::<Option<String>, _>("discord_channel_cdx"),
+        agent_row.get::<Option<String>, _>("discord_channel_id"),
         Some("pg-agent-cdx".to_string())
     );
 

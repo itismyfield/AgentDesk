@@ -408,8 +408,7 @@ async fn status_pg(pool: &sqlx::PgPool) -> Result<OnboardingConnectionStatus, St
     use sqlx::Row;
 
     let agents = sqlx::query(
-        "SELECT id, name, provider, provider_channels, discord_channel_id,
-                discord_channel_alt, discord_channel_cc, discord_channel_cdx
+        "SELECT id, name, provider, discord_channel_id
          FROM agents ORDER BY id",
     )
     .try_map(|row: sqlx::postgres::PgRow| {

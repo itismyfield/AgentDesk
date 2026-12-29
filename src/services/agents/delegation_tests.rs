@@ -47,9 +47,9 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
 
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    seed_agent(&pool, "requester", Some("7000001"), Some("7000002")).await;
-    seed_agent(&pool, "worker-a", Some("7340901"), None).await;
-    seed_agent(&pool, "worker-b", Some("7340902"), None).await;
+    seed_agent(&pool, "requester", Some("7000001"), "claude").await;
+    seed_agent(&pool, "worker-a", Some("7340901"), "claude").await;
+    seed_agent(&pool, "worker-b", Some("7340902"), "claude").await;
     let origin = |worker, channel| {
         let pool = &pool;
         async move {
@@ -217,8 +217,8 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
 
     for moved in [
         "UPDATE agents SET provider = 'codex' WHERE id = 'requester'",
-        "UPDATE agents SET discord_channel_cc = '7349998' WHERE id = 'worker-b'",
-        "UPDATE agents SET discord_channel_cc = '7349997' WHERE id = 'worker-a'",
+        "UPDATE agents SET discord_channel_id = '7349998' WHERE id = 'worker-b'",
+        "UPDATE agents SET discord_channel_id = '7349997' WHERE id = 'worker-a'",
     ] {
         sqlx::query(moved).execute(&pool).await.unwrap();
     }
@@ -690,7 +690,7 @@ async fn a_thread_worker_is_reused_and_cannot_delegate_pg() {
     let pool = db.connect_and_migrate().await;
     let seed = crate::db::agents::insert_agent_channels_for_tests;
     let (parent, asked_in, thread) = (7_100_001_u64, 7_100_002_u64, 7_100_003_u64);
-    seed(&pool, "sec", Some(&parent.to_string()), None).await;
+    seed(&pool, "sec", Some(&parent.to_string()), "claude").await;
     let defaults = DelegationTerms::from_request(true, "sec", None, None, None).unwrap();
     let terms = DelegationTerms {
         thread_parent: Some(parent),
@@ -833,8 +833,8 @@ async fn a_requester_that_cannot_be_woken_still_gets_the_result_and_the_check_pg
     use crate::db::agents::insert_agent_channels_for_tests as seed_agent;
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    seed_agent(&pool, "requester", Some("7000001"), None).await;
-    seed_agent(&pool, "worker-a", Some("7340901"), None).await;
+    seed_agent(&pool, "requester", Some("7000001"), "claude").await;
+    seed_agent(&pool, "worker-a", Some("7340901"), "claude").await;
     let refusing = FakeWaker {
         refuses: true,
         ..Default::default()
@@ -880,8 +880,8 @@ async fn a_claude_result_card_waits_for_its_record_and_then_shows_the_answer_pg(
     use crate::db::agents::insert_agent_channels_for_tests as seed_agent;
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    seed_agent(&pool, "requester", Some("7000001"), None).await;
-    seed_agent(&pool, "worker-a", Some("7340901"), None).await;
+    seed_agent(&pool, "requester", Some("7000001"), "claude").await;
+    seed_agent(&pool, "worker-a", Some("7340901"), "claude").await;
     let secretary = Some(ReportBy::Secretary);
     let terms = DelegationTerms::from_request(true, "requester", secretary, None, None);
     let origin = delegated(&pool, &terms.unwrap()).await;
@@ -960,7 +960,8 @@ fn only_the_report_owner_owes_the_requester_a_reply() {
 async fn a_delegation_answers_where_it_was_asked_and_keeps_its_first_accept_card_pg() {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    crate::db::agents::insert_agent_channels_for_tests(&pool, "sec", Some("7100001"), None).await;
+    crate::db::agents::insert_agent_channels_for_tests(&pool, "sec", Some("7100001"), "claude")
+        .await;
     let ask = |reply_to: Option<(u64, ProviderKind)>| {
         handoff_origin(&pool, "sec", "worker-a", true, Some("G-1"), None, reply_to)
     };
@@ -987,8 +988,8 @@ async fn every_ended_delegation_posts_one_card_and_one_detail_owner_pg() {
     use crate::db::agents::insert_agent_channels_for_tests as seed_agent;
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    seed_agent(&pool, "requester", Some("7000001"), None).await;
-    seed_agent(&pool, "worker-a", Some("7340901"), None).await;
+    seed_agent(&pool, "requester", Some("7000001"), "claude").await;
+    seed_agent(&pool, "worker-a", Some("7340901"), "claude").await;
     const DETAIL: &str = "detail-body-8540";
     let secret = ["ghp", "0123456789abcdefABCDEF0123456789abcd"].join("_");
     let declared = |status: &str| {
@@ -1094,8 +1095,8 @@ async fn an_unfinished_delegation_wakes_its_requester_once_when_its_check_is_due
     use crate::db::agents::insert_agent_channels_for_tests as seed_agent;
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    seed_agent(&pool, "requester", Some("7000001"), None).await;
-    seed_agent(&pool, "worker-a", Some("7340901"), None).await;
+    seed_agent(&pool, "requester", Some("7000001"), "claude").await;
+    seed_agent(&pool, "worker-a", Some("7340901"), "claude").await;
     let now = chrono::Utc::now().timestamp_millis();
     let due = |at| DelegationTerms {
         next_check_at_ms: Some(at),
@@ -1136,8 +1137,8 @@ async fn a_delegation_stored_without_its_requester_belongs_to_the_channels_only_
     use crate::db::agents::insert_agent_channels_for_tests as seed_agent;
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    seed_agent(&pool, "requester", Some("7000001"), None).await;
-    seed_agent(&pool, "worker-a", Some("7340901"), None).await;
+    seed_agent(&pool, "requester", Some("7000001"), "claude").await;
+    seed_agent(&pool, "worker-a", Some("7340901"), "claude").await;
     let origin = DelegationOrigin::new(7_000_001, "worker-a").unwrap().id();
     sqlx::query(
         "INSERT INTO audit_logs (entity_type, entity_id, action, actor)
@@ -1148,7 +1149,10 @@ async fn a_delegation_stored_without_its_requester_belongs_to_the_channels_only_
     .await
     .unwrap();
     let named = requester_agent(&pool, &origin).await;
-    seed_agent(&pool, "sharing", Some("7000001"), None).await;
+    sqlx::query("UPDATE agents SET discord_channel_id=NULL WHERE id='requester'")
+        .execute(&pool)
+        .await
+        .unwrap();
     let shared = requester_agent(&pool, &origin).await;
     pool.close().await;
     db.drop().await;
@@ -1163,8 +1167,8 @@ async fn a_retained_delegation_ends_as_kept_unsent_instead_of_failed_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    seed_agent(&pool, "requester", Some("7000001"), None).await;
-    seed_agent(&pool, "worker-a", Some("7340901"), None).await;
+    seed_agent(&pool, "requester", Some("7000001"), "claude").await;
+    seed_agent(&pool, "worker-a", Some("7340901"), "claude").await;
     let waker = FakeWaker::default();
     for (message, report_by) in [
         (201, ReportBy::ServerCard),

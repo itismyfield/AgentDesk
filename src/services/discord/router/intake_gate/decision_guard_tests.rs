@@ -392,7 +392,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         let body = json!({"role_id":target, "message":"hello"}).to_string();
         let (status, _) = send_to_agent::handle_send_to_agent(registry.as_ref(), Some(&pool), &body, CommandActor::ServerAdmin).await;
         assert_eq!(status, "404 Not Found");
-        sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_cc) VALUES ('remote-bound', 'Remote', 'claude', $1)")
+        sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_id) VALUES ('remote-bound', 'Remote', 'claude', $1)")
             .bind(channel.get().to_string()).execute(&pool).await.unwrap();
         let body = json!({"role_id":"remote-bound", "message":"hello"}).to_string();
         let (status, reply) = send_to_agent::handle_send_to_agent(registry.as_ref(), Some(&pool), &body, CommandActor::ServerAdmin).await;

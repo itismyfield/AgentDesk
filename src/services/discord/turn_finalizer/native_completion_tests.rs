@@ -1138,8 +1138,8 @@ async fn a_thread_turn_ends_as_its_parents_agent_unless_its_session_has_an_owner
     .unwrap();
     crate::config_live_reload::install(config);
     let pool = &fixture.pool;
-    insert_agent_channels_for_tests(pool, "parent-agent", None, None).await;
-    insert_agent_channels_for_tests(pool, "session-owner", None, None).await;
+    insert_agent_channels_for_tests(pool, "parent-agent", None, "claude").await;
+    insert_agent_channels_for_tests(pool, "session-owner", None, "claude").await;
     let shared = fixture.shared(1);
     let port = shared.native_effects();
     for (thread, owner, expected, settings) in [

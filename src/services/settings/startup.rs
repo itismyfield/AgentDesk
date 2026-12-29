@@ -2,65 +2,59 @@ use super::{
     KvSeedAction, RETIRED_CONFIG_KEY_PREFIXES, RETIRED_CONFIG_KEYS, config_default_seed_actions,
 };
 use crate::config::{AgentChannelConfig, AgentDef, ClusterRole, Config};
-use crate::db::agents::{AgentChannelColumns, AgentDefinition};
+use crate::db::agents::AgentDefinition;
 use crate::db::postgres::shared_config::{
     delete_kv_meta, delete_kv_meta_prefix, put_kv_meta_if_absent, shared_config_initialized,
     upsert_kv_meta,
 };
 use crate::db::postgres::{self, PgConnectFailure, register_repo};
-use crate::domain::provider::ProviderKind;
 use sqlx::{PgConnection, PgPool, postgres::PgConnectOptions};
 use std::collections::BTreeSet;
 use std::str::FromStr;
 
-impl From<&AgentDef> for AgentChannelColumns {
-    fn from(agent: &AgentDef) -> Self {
-        let target = |key: &str| agent.channels.get(key).and_then(AgentChannelConfig::target);
-        let cc = target("claude");
-        let cdx = target("codex");
-        let provider_primary = match ProviderKind::from_str(&agent.provider) {
-            Some(ProviderKind::Claude | ProviderKind::Codex) | None => None,
-            Some(_) => target(&agent.provider),
-        };
-        Self {
-            id: provider_primary.or_else(|| cc.clone()),
-            alt: cdx.clone(),
-            cc,
-            cdx,
-        }
-    }
+pub fn configured_address(agent: &AgentDef) -> Option<String> {
+    agent
+        .channels
+        .get(&agent.provider)
+        .or_else(|| agent.channels.first_present().map(|(_, c)| c))
+        .and_then(AgentChannelConfig::target)
 }
 
-fn definition_from_config(agent: &AgentDef) -> AgentDefinition<'_> {
-    let provider_channels: serde_json::Map<String, serde_json::Value> = agent
+fn definition_from_config(agent: &AgentDef) -> Result<AgentDefinition<'_>, String> {
+    let channel = configured_address(agent);
+    if agent
         .channels
         .iter()
-        .filter_map(|(key, channel)| {
-            let provider = ProviderKind::from_str(key).filter(ProviderKind::is_supported)?;
-            Some((provider.as_str().to_string(), channel.target()?.into()))
-        })
-        .collect();
-
-    AgentDefinition {
+        .filter_map(|(_, c)| c.target())
+        .any(|address| Some(&address) != channel.as_ref())
+    {
+        return Err(format!(
+            "agent {} has multiple addresses, select one channel before syncing",
+            agent.id
+        ));
+    }
+    Ok(AgentDefinition {
         id: &agent.id,
         name: &agent.name,
         name_ko: agent.name_ko.as_deref(),
         provider: &agent.provider,
         avatar_emoji: agent.avatar_emoji.as_deref(),
-        channels: AgentChannelColumns::from(agent),
-        provider_channels: serde_json::Value::Object(provider_channels),
+        channel,
         preferred_intake_node_labels: agent
             .preferred_intake_node_labels
             .as_ref()
             .map(|labels| serde_json::json!(labels)),
-    }
+    })
 }
 
 pub async fn sync_agents_from_config_pg(
     pool: &PgPool,
     agents: &[AgentDef],
 ) -> Result<usize, String> {
-    let definitions: Vec<_> = agents.iter().map(definition_from_config).collect();
+    let definitions: Vec<_> = agents
+        .iter()
+        .map(definition_from_config)
+        .collect::<Result<_, _>>()?;
     postgres::sync_agents_from_config_pg(pool, &definitions).await
 }
 
@@ -68,7 +62,7 @@ pub async fn upsert_agent_from_config_pg(
     conn: &mut PgConnection,
     agent: &AgentDef,
 ) -> Result<(), String> {
-    postgres::upsert_agent_from_config_pg(conn, &definition_from_config(agent)).await
+    postgres::upsert_agent_from_config_pg(conn, &definition_from_config(agent)?).await
 }
 
 pub fn database_enabled(config: &Config) -> bool {

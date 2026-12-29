@@ -75,8 +75,9 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
     let kind = crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
     let tui = admit_child_thread(parent, thread, kind);
     let bound = parent.to_string();
-    crate::db::agents::insert_agent_channels_for_tests(&host.pool, AGENT, Some(&bound), None).await;
-    crate::db::agents::insert_agent_channels_for_tests(&host.pool, "expert", None, None).await;
+    crate::db::agents::insert_agent_channels_for_tests(&host.pool, AGENT, Some(&bound), "claude")
+        .await;
+    crate::db::agents::insert_agent_channels_for_tests(&host.pool, "expert", None, "claude").await;
     let outbox = tokio::spawn(crate::server::outbox_worker::message_outbox_loop(
         Arc::new(host.pool.clone()),
         Some(host.registry.clone()),
