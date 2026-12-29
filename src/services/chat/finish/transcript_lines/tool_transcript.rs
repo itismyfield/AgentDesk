@@ -299,9 +299,9 @@ impl ClaudeTools {
         }) else {
             return;
         };
-        if let Some(span) = &note.tool_use_id {
+        if note.tool_use_id.is_some() || crate::services::imsg_reply::channel_role().is_some() {
             events.push(SessionTranscriptEvent {
-                span_id: Some(span.clone()),
+                span_id: note.tool_use_id.clone(),
                 status: Some("completed".into()),
                 ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Task)
             });
@@ -636,16 +636,29 @@ impl WatcherToolState {
         tools
     }
 
+    pub(super) fn observe_codex_user(&mut self, record: &Value) {
+        if record["type"] == "event_msg"
+            && record["payload"]["type"] == "user_message"
+            && crate::services::imsg_reply::channel_role().is_some()
+            && std::mem::replace(&mut self.codex_user_seen, true)
+        {
+            self.transcript_events.push(SessionTranscriptEvent::new(
+                SessionTranscriptEventKind::User,
+            ));
+        }
+    }
+
     pub(in crate::services::chat) fn observe_native_codex_head(
         &mut self,
         head: impl BufRead,
     ) -> Result<(), String> {
         for line in head.split(b'\n') {
             let line = line.map_err(|error| error.to_string())?;
-            if let Ok(record) = serde_json::from_slice::<Value>(&line)
-                && record["type"] == "turn_context"
-            {
-                self.codex_rollout.decode(&record);
+            if let Ok(record) = serde_json::from_slice::<Value>(&line) {
+                self.observe_codex_user(&record);
+                if record["type"] == "turn_context" {
+                    self.codex_rollout.decode(&record);
+                }
             }
         }
         Ok(())
