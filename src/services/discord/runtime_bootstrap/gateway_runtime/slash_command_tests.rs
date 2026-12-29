@@ -213,19 +213,21 @@ impl Rig {
         CommandBot::new(registry, cluster, serenity::GuildId::new(COMMAND_GUILD))
     }
 
-    async fn ready(&self, data: &Data) {
+    async fn ready(&self, data: &Data) -> CommandBot {
         let data_about_bot = serde_json::from_value(json!({
             "v": 10, "user": discord_mock::discord_user_json(discord_mock::BOT_ID, "queue-bot", true),
             "guilds": [], "session_id": "command", "resume_gateway_url": "wss://example.invalid",
             "shard": [0, 1], "application": {"id": discord_mock::BOT_ID.to_string(), "flags": 0}
         }))
         .unwrap();
+        let bot = self.command_bot(data).await;
         serenity::Framework::dispatch(
-            &self.command_bot(data).await,
+            &bot,
             self.ctx.clone(),
             serenity::FullEvent::Ready { data_about_bot },
         )
         .await;
+        bot
     }
 
     async fn invoke_inner(
@@ -1448,11 +1450,25 @@ const COMMAND_CHANNEL: u64 = 940_487_400_011_417;
 const COMMAND_GUILD: u64 = 96_326_000_999;
 
 async fn register_desks(pool: &sqlx::PgPool) {
+    register_workers(pool, true).await;
+}
+
+async fn ready_bot(node: &'static str) -> CommandBot {
+    let rig = command_rig(node, false).await;
+    rig.ready(&data(ProviderKind::Claude)).await
+}
+
+async fn register_workers(pool: &sqlx::PgPool, both_receive: bool) {
     register_intake_worker_provider("claude");
     for (node, role) in [
         ("desk-A", crate::config::ClusterRole::Hub),
         ("desk-B", crate::config::ClusterRole::Runner),
     ] {
+        let _bot = if node == "desk-A" || both_receive {
+            Some(ready_bot(node).await)
+        } else {
+            None
+        };
         let mut cfg = crate::config::Config::default();
         cfg.cluster.instance_id = Some(node.into());
         register_boot_for_tests(pool, &cfg, role).await.unwrap();
@@ -1484,6 +1500,61 @@ async fn command_rig(node: &'static str, reject_ack: bool) -> Rig {
 }
 
 #[test]
+fn command_bot_answers_once_even_when_the_owner_cannot_receive_pg() {
+    isolated(async {
+        use crate::services::cluster::intake_router_hook::owner_record::OwnerIdentity;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let data = command_data(pool.clone());
+        data.shared.settings.write().await.owner_user_id = Some(42);
+        crate::db::channel_home_preferences::write(
+            &pool,
+            &OwnerIdentity::new("claude", &COMMAND_CHANNEL.to_string()),
+            0,
+            uuid::Uuid::new_v4(),
+            Some("desk-B"),
+        )
+        .await
+        .unwrap();
+        let answer_on = async |node: &'static str, name: &str| {
+            command_rig(node, false)
+                .await
+                .invoke(&data, name, None)
+                .await
+        };
+        for (both, gateway) in [(false, "desk-B"), (true, "desk-A")] {
+            register_workers(&pool, both).await;
+            let lease = hold_message_gateway(&data, gateway).await;
+            for (name, title) in [("status", "채널 상태"), ("help", "명령 안내")] {
+                let answer = answer_on("desk-A", name).await;
+                assert_eq!(answer["replies"].as_array().unwrap().len(), 1, "{name}");
+                let messages = answer["messages"].as_array().unwrap();
+                assert_eq!(messages.len(), 1, "{name}");
+                assert!(messages[0].to_string().contains(title), "{answer}");
+                if both {
+                    let other = answer_on("desk-B", name).await;
+                    assert_eq!(other, json!({"replies": [], "messages": []}));
+                }
+            }
+            if !both {
+                let answer = answer_on("desk-A", "cancel-queued").await;
+                assert_eq!(answer["replies"][0]["type"], 4);
+                assert!(
+                    answer["replies"][0]["data"]["content"]
+                        .as_str()
+                        .unwrap()
+                        .contains("실행 컴퓨터")
+                );
+                assert_eq!(answer["messages"], json!([]));
+            }
+            lease.unlock().await.unwrap();
+        }
+        pool.close().await;
+        db.drop().await;
+    });
+}
+
+#[test]
 fn command_bot_only_selected_node_toggles_without_session_pg() {
     isolated(async {
         use crate::services::cluster::intake_router_hook::owner_record::OwnerIdentity;
@@ -1494,6 +1565,7 @@ fn command_bot_only_selected_node_toggles_without_session_pg() {
         let mut cfg = crate::config::Config::default();
         cfg.cluster.instance_id = Some("desk-B".into());
         register_intake_worker_provider("claude");
+        let _bot = ready_bot("desk-B").await;
         register_boot_for_tests(&pool, &cfg, crate::config::ClusterRole::Runner)
             .await
             .unwrap();

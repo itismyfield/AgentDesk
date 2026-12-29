@@ -185,12 +185,15 @@ async fn deferred_report(
         let parts = card["components"][0]["components"].as_array().unwrap();
         let fold = parts.iter().find(|part| part["type"] == 24).unwrap();
         assert_eq!(fold["items"][0]["expanded"], false);
-        assert!(
-            fold["items"][0]["components"][0]["content"]
-                .as_str()
-                .unwrap()
-                .contains("실행 컴퓨터")
-        );
+        let front = parts[0]["content"].as_str().unwrap();
+        assert!(front.contains("**쉬는 중**\n실행 컴퓨터 없음\n"), "{front}");
+        let body = fold["items"][0]["components"][0]["content"]
+            .as_str()
+            .unwrap();
+        assert!(!body.contains("실행 컴퓨터"));
+        for field in ["AI ", "작업 폴더"] {
+            assert!(body.contains(field) && !front.contains(field));
+        }
         let button = &parts.iter().find(|part| part["type"] == 1).unwrap()["components"][0];
         for (user, id) in [(2, 900001), (1, 900002), (1, 900001)] {
             let mut message = discord_mock::user_message(id, "");
@@ -307,6 +310,15 @@ async fn reports_after_a_restart_show_the_stored_session_of_the_thread_pg() {
     use crate::services::discord::host_teardown_fixture_test_host::shared_on;
     let (db, pool) = postgres().await;
     let shared = shared_on(&pool).await;
+    let mut cfg = crate::config::Config::default();
+    cfg.cluster.instance_id = Some("node-a".into());
+    crate::services::cluster::node_registry::register_boot_for_tests(
+        &pool,
+        &cfg,
+        crate::config::ClusterRole::Runner,
+    )
+    .await
+    .unwrap();
     let (parent, thread) = (1_479_671_303_940_000_001, 1_479_671_303_940_000_002);
     for provider in [
         ProviderKind::Claude,
@@ -326,7 +338,7 @@ async fn reports_after_a_restart_show_the_stored_session_of_the_thread_pg() {
                 instance_id: Some(if id == thread { "node-b" } else { "node-a" }),
                 agent_id: None,
                 provider: provider.as_str(),
-                status: "idle",
+                status: if id == thread { "idle" } else { "turn_active" },
                 session_info: None,
                 model: None,
                 tokens: None,
@@ -351,8 +363,9 @@ async fn reports_after_a_restart_show_the_stored_session_of_the_thread_pg() {
         let channel = ChannelId::new(thread);
         let (_, status) = build_status_report(&shared, &provider, channel).await;
         let health = build_health_report(&shared, &provider).await;
-        let (_, parent_status) =
+        let (front, parent_status) =
             build_status_report(&shared, &provider, ChannelId::new(parent)).await;
+        assert!(front.state.contains("작업 중") && front.state.contains("대기 중인 글 확인 불가"));
         assert!(
             parent_status.contains("- 실행 노드: `node-a`"),
             "{parent_status}"
