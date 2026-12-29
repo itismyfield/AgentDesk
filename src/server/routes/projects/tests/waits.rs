@@ -2378,6 +2378,18 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
     }
     tick(1, false).await;
     assert!(world.quiet());
+    {
+        let _scope = tracing::subscriber::set_default(
+            tracing_subscriber::registry().with(ops_alerts::error_layer()),
+        );
+        for id in [cold, unknown, missing] {
+            ops_alerts::held_input(id.get(), 810000000004, 120, &"Modal");
+        }
+        let worker = ClusterRuntime::test_node("worker", false);
+        check_ops_alerts(pool, None, &worker, || start)
+            .await
+            .unwrap();
+    }
     tick(2, true).await;
     tick(3, true).await;
     let posts: i64 = sqlx::query_scalar(
@@ -2390,6 +2402,11 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
     assert_eq!(posts, 0);
     let delivered = world.turn().await;
     assert_eq!((delivered.parent, delivered.channel), (4242, 4242));
+    assert!(
+        !delivered.prompt.contains("810000000004"),
+        "{}",
+        delivered.prompt
+    );
     assert_eq!(delivered.prompt.matches("전달하지 못한").count(), 1);
     assert!(delivered.prompt.contains("대기열") && delivered.prompt.contains("자동"));
     assert!(!delivered.prompt.contains("private") && !delivered.prompt.contains(&test.to_string()));
@@ -2404,6 +2421,12 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
     tick(4, true).await;
     let resolved = world.turn().await;
     assert!(resolved.prompt.contains(&unknown.to_string()));
+    assert!(
+        resolved
+            .prompt
+            .lines()
+            .any(|line| line.contains("worker") && line.contains("810000000004"))
+    );
     assert!(!resolved.prompt.contains(&cold.to_string()));
     world.leave(&resolved).await;
     tick(5, true).await;
@@ -2427,6 +2450,7 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
     assert!(world.quiet());
     tick(300, true).await;
     let unresolved = world.turn().await;
+    assert!(unresolved.prompt.contains("810000000004"));
     assert!(
         unresolved.prompt.contains(&missing.to_string()) && !unresolved.prompt.contains("private")
     );
@@ -2556,6 +2580,98 @@ async fn ops_world(provider: &str) -> World {
     world
 }
 
+async fn held_alert_prompt(world: &mut World) -> String {
+    use crate::server::maintenance::check_ops_alerts;
+    use crate::services::chat::queue::retained_notice::provider_exit;
+    use crate::services::chat::status::HealthRegistry;
+    use crate::services::cluster::node_registry::ClusterRuntime;
+
+    let pool = &world.site.pool;
+    provider_exit(pool, "claude", 4344, "control")
+        .await
+        .unwrap();
+    let bots = world.bots();
+    let registry = HealthRegistry::new();
+    let gateway = ClusterRuntime::test_node("gateway", true);
+    check_ops_alerts(pool, Some((&registry, bots.as_ref())), &gateway, Utc::now)
+        .await
+        .unwrap();
+    world.turn().await.prompt
+}
+
+#[tokio::test]
+async fn workspace_ops_alerts_count_time_across_retries_pg() {
+    use crate::domain::ids::ChannelId;
+    use crate::services::channel_roles::config_projection::remember_channel_name;
+    use crate::services::chat::queue::input_owner::{
+        drive::{Drive, test_clock, wake},
+        refusal::{Cause, Failure, NoKey},
+    };
+    use crate::services::turn_orchestrator::{
+        ChannelMailboxRegistry, RetryWaitCause,
+        queued_head::root_test_support::{ctx, human},
+        test_support::admit_v2_fixture,
+    };
+    use crate::test_support::wait::await_within;
+    use adk_runtime::services::observability::ops_alerts;
+    use tokio::time;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let mut world = ops_world("claude").await;
+    let channel = ChannelId::new(7_438_000_000_002_200);
+    remember_channel_name(channel, "일감");
+    let mailbox = ChannelMailboxRegistry::default().handle(channel);
+    admit_v2_fixture(&mailbox, channel, human(810000000005, 7, "waiting"), &ctx())
+        .await
+        .unwrap();
+    let _scope = tracing::subscriber::set_default(
+        tracing_subscriber::registry().with(ops_alerts::error_layer()),
+    );
+    let (attempt, mut attempts) = tokio::sync::mpsc::unbounded_channel();
+    time::pause();
+    let start = time::Instant::now();
+    let epoch = Utc::now().timestamp_millis() as u64;
+    test_clock::pin(channel.get(), epoch);
+    let drive = Arc::new(Drive {
+        shutdown: None,
+        notice: None,
+        settled: None,
+        mailbox: mailbox.clone(),
+        channel: channel.get(),
+        handoff: Arc::new(move |front| {
+            let (actor, attempt) = (mailbox.clone(), attempt.clone());
+            Box::pin(async move {
+                let now = epoch + start.elapsed().as_millis() as u64;
+                actor
+                    .v2_request(move |slot| {
+                        let owner = slot.as_mut().ok_or("no owner")?;
+                        owner
+                            .claim_turn(front.1.message_id, &front)
+                            .ok_or("no grant")?;
+                        let claim = (&front, owner.claim_number());
+                        owner.enter_retry_wait_claimed(claim, RetryWaitCause::AcpSetup, now)
+                    })
+                    .await?;
+                let _ = attempt.send(());
+                Err(Failure::veto(NoKey::new(Cause::AcpSetup, "setup")))
+            })
+        }),
+    });
+    wake(drive.clone());
+    for _ in 0..3 {
+        await_within(attempts.recv(), Duration::from_secs(65))
+            .await
+            .unwrap();
+    }
+    time::advance(Duration::from_secs(121) - start.elapsed()).await;
+    wake(drive);
+    await_within(attempts.recv(), WAIT_CAP).await.unwrap();
+    time::resume();
+    let prompt = held_alert_prompt(&mut world).await;
+    assert_eq!(prompt.matches("810000000005").count(), 1, "{prompt}");
+    world.site.close().await;
+}
+
 #[tokio::test]
 async fn workspace_ops_alerts_report_each_held_input_once_pg() {
     use crate::domain::ids::{ChannelId, MessageId};
@@ -2564,8 +2680,6 @@ async fn workspace_ops_alerts_report_each_held_input_once_pg() {
         drive::{Drive, wake},
         refusal::{Cause, Failure, NoKey},
     };
-    use crate::services::chat::queue::retained_notice::provider_exit;
-    use crate::services::chat::status::HealthRegistry;
     use crate::services::cluster::node_registry::ClusterRuntime;
     use crate::services::turn_orchestrator::{
         ChannelMailboxRegistry,
@@ -2639,16 +2753,7 @@ async fn workspace_ops_alerts_report_each_held_input_once_pg() {
             .unwrap();
         assert!(world.quiet());
     }
-    provider_exit(pool, "claude", 4344, "control")
-        .await
-        .unwrap();
-    let bots = world.bots();
-    let registry = HealthRegistry::new();
-    let gateway = ClusterRuntime::test_node("gateway", true);
-    check_ops_alerts(pool, Some((&registry, bots.as_ref())), &gateway, Utc::now)
-        .await
-        .unwrap();
-    let prompt = world.turn().await.prompt;
+    let prompt = held_alert_prompt(&mut world).await;
     for (id, node) in [("810000000002", "worker"), ("810000000003", "gateway")] {
         assert_eq!(prompt.matches(id).count(), 1, "{prompt}");
         let line = prompt.lines().find(|line| line.contains(id)).unwrap();

@@ -449,7 +449,9 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
                     }
                     return None;
                 }
-                (Some(DriveBlock::OutstandingClaim), _) if pass.is_some() => return None,
+                (Some(DriveBlock::OutstandingClaim), _) | (None, None) if pass.is_some() => {
+                    return None;
+                }
                 (Some(DriveBlock::TurnRunning), _)
                 | (_, Some(Refusal::BeforeKey(Cause::TurnRunning)))
                 | (None, None) => {

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Instant;
 
@@ -359,6 +359,21 @@ pub fn is_test_channel(config: &Config, channel: ChannelId) -> Result<bool, Chan
     direct
 }
 
+fn skip_channel(
+    config: &Config,
+    recipient: u64,
+    channel: ChannelId,
+    age: chrono::TimeDelta,
+) -> Result<bool, ChannelId> {
+    if channel.get() == recipient {
+        return Ok(true);
+    }
+    match is_test_channel(config, channel) {
+        Err(_) if age.num_seconds() >= 300 => Ok(false),
+        status => status,
+    }
+}
+
 async fn retained(
     tx: &mut Tx,
     config: &Config,
@@ -387,12 +402,9 @@ async fn retained(
         let channel = target
             .strip_prefix("channel:")
             .and_then(|s| s.parse::<ChannelId>().ok());
-        if channel.is_some_and(|id| id.get() == recipient) {
-            continue;
-        }
-        match channel.map(|id| is_test_channel(config, id)) {
+        match channel.map(|id| skip_channel(config, recipient, id, now - created)) {
             Some(Ok(true)) => continue,
-            Some(Err(missing)) if (now - created).num_seconds() < 300 => {
+            Some(Err(missing)) => {
                 unknown.insert(missing);
                 deferred.push(id.to_string());
                 continue;
@@ -527,6 +539,17 @@ async fn health(
 struct Queue {
     waiting: Input,
     active: Option<Input>,
+    #[serde(default)]
+    recent_held: VecDeque<String>,
+    #[serde(default)]
+    deferred: BTreeMap<String, Deferred>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Deferred {
+    channel: u64,
+    created: DateTime<Utc>,
+    line: String,
 }
 
 impl Queue {
@@ -592,6 +615,23 @@ pub struct Input {
 }
 
 impl Input {
+    fn push(
+        &mut self,
+        setting: shared_config::Setting<'_>,
+        incident: &str,
+        line: impl FnOnce() -> String,
+    ) {
+        if self.count == 0 {
+            let label = format!("{}:{}", setting.0, setting.1);
+            self.origin_id = format!("{OPS_ORIGIN_PREFIX}{}", digest(&(label.as_str(), incident)));
+        }
+        self.retry_at = 0;
+        self.count += 1;
+        if self.lines.len() < 25 {
+            self.lines.push(line());
+        }
+    }
+
     fn targets(&self, node: &str, recipient: u64) -> bool {
         self.node == node && self.parent == recipient
     }
@@ -633,33 +673,58 @@ impl Input {
 
 async fn prepare(
     tx: &mut Tx,
-    scope: &str,
-    recipient: u64,
-    ready: bool,
+    (config, scope, recipient, ready): (&Config, &str, u64, bool),
     node: &str,
     alerts: Alerts,
     now: DateTime<Utc>,
+    batch: Option<&Batch>,
+    unknown: &mut BTreeSet<ChannelId>,
 ) -> Result<Option<Input>> {
     let setting = shared_config::Setting("workspace_ops:input", scope);
     let mut queue = decode::<Queue>(setting.read(&mut **tx).await?)?.unwrap_or_default();
     let mut changed = queue.reconcile_active(tx, node, recipient, ready).await?;
-    let input = &mut queue.waiting;
     let log = crate::config::dcserver_log_path().unwrap_or_default();
-    for (incident, body) in alerts {
-        changed = true;
-        if input.count == 0 {
-            let label = format!("{}:{}", setting.0, setting.1);
-            input.origin_id = format!("{OPS_ORIGIN_PREFIX}{}", digest(&(label.as_str(), incident)));
-        }
-        input.retry_at = 0;
-        input.count += 1;
-        if input.lines.len() < 25 {
-            let text = redact_known_secrets(&format!("{node} · 근거 {} · {body}", log.display()))
-                .replace('@', "＠")
-                .replace(char::is_control, " ");
-            input.lines.push(text.chars().take(1000).collect());
+    let line = |body: &str| {
+        let text = redact_known_secrets(&format!("{node} · 근거 {} · {body}", log.display()))
+            .replace('@', "＠")
+            .replace(char::is_control, " ");
+        text.chars().take(1000).collect::<String>()
+    };
+    if let Some(batch) = batch {
+        for (&(channel, message), body) in &batch.entries.held {
+            let id = format!("held:{channel}:{message}");
+            if !queue.recent_held.contains(&id) {
+                queue.deferred.entry(id).or_insert_with(|| {
+                    changed = true;
+                    Deferred {
+                        channel,
+                        created: now,
+                        line: line(body),
+                    }
+                });
+            }
         }
     }
+    let input = &mut queue.waiting;
+    for (incident, body) in alerts {
+        input.push(setting, &incident, || line(&body));
+        changed = true;
+    }
+    queue.deferred.retain(|id, held| {
+        let channel = ChannelId::new(held.channel);
+        match skip_channel(config, recipient, channel, now - held.created) {
+            Err(missing) => {
+                unknown.insert(missing);
+                return true;
+            }
+            Ok(false) => input.push(setting, id, || std::mem::take(&mut held.line)),
+            Ok(true) => {}
+        }
+        queue.recent_held.push_front(id.clone());
+        changed = true;
+        false
+    });
+    queue.recent_held.truncate(LIMIT);
     if ready && queue.active.is_none() && input.count > 0 && input.retry_at <= now.timestamp() {
         input.parent = recipient;
         node.clone_into(&mut input.node);
@@ -733,20 +798,16 @@ pub async fn check(
         key.put(&mut *tx, &serde_json::to_string(&history)?, false)
             .await?;
     }
-    if let Some(batch) = &batch {
-        for (&(channel, message), body) in &batch.entries.held {
-            if channel == recipient || is_test_channel(config, ChannelId::new(channel)) == Ok(true)
-            {
-                continue;
-            }
-            let key = format!("{channel}:{message}");
-            let seen = shared_config::Setting("workspace_ops:held", &key);
-            if seen.insert_if_absent(&mut *tx, "1").await? {
-                alerts.push((format!("held:{key}"), body.clone()));
-            }
-        }
-    }
-    let input = prepare(&mut tx, scope, recipient, ready, node, alerts, now).await?;
+    let input = prepare(
+        &mut tx,
+        (config, scope, recipient, ready),
+        node,
+        alerts,
+        now,
+        batch.as_ref(),
+        &mut unknown,
+    )
+    .await?;
     ensure!(
         crate::config::snapshot().is_some_and(|live| Arc::ptr_eq(&live, config))
             && ops_alerts_since() == Some(activation),
