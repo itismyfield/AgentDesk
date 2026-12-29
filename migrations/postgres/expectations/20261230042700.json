@@ -1,0 +1,5 @@
+[
+  "column:sessions.last_closed_turn_nonce",
+  "function:sessions_close_turn",
+  "trigger:sessions:trg_sessions_close_turn"
+]

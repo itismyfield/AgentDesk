@@ -593,6 +593,11 @@ mod movement_tests {
     }
 
     #[tokio::test]
+    async fn boot_retired_turn_hands_back_the_waiting_input_to_the_original_node_pg() {
+        agy_family(Handback::Retired).await;
+    }
+
+    #[tokio::test]
     async fn refused_handback_keeps_login_wait_through_timeout_and_restart_pg() {
         agy_family(Handback::Interrupted).await;
     }
@@ -604,11 +609,13 @@ mod movement_tests {
 
     enum Handback {
         Local,
+        Retired,
         Interrupted,
         Forwarded,
     }
 
     async fn agy_family(mode: Handback) {
+        use crate::services::session_host::thread_host::DIRECT_FOR_TEST;
         let interrupt = matches!(mode, Handback::Interrupted);
         let _runtime = RuntimeRoot::new();
         let db = TestPostgresDb::create().await;
@@ -771,6 +778,42 @@ mod movement_tests {
                     assert_eq!(cancelled.removed.unwrap().message_id.get(), 819);
                 }
                 let row = admit(820).await;
+                if matches!(mode, Handback::Retired) {
+                    use crate::db::dispatched_sessions::{
+                        hosted_execution::{HostedCasOutcome, HostedObservation, retire_pg},
+                        recorded_turn::BootTurn,
+                    };
+                    let mut host = bound();
+                    host.owner.owner_node = B.into();
+                    host.direct = true;
+                    host.location = None;
+                    let stamp = host.expected.as_mut().unwrap();
+                    stamp.root.pid = 2_000_000_000;
+                    stamp.provider_process = stamp.root.clone();
+                    let raw = test_support::wire(&host);
+                    let id = sqlx::query_scalar(
+                        "UPDATE sessions SET hosted_execution=$1, instance_id=$2
+                        WHERE channel_id=$3 AND hosted_execution IS NULL RETURNING id",
+                    )
+                    .bind(&raw)
+                    .bind(B)
+                    .bind(parent.to_string())
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                    let selector = Uuid::new_v4().to_string();
+                    let nonce = Uuid::new_v4().to_string();
+                    let bind = host.bind_selector_pg(&pool, &selector, None, Some(&nonce), None);
+                    assert!(bind.await.unwrap());
+                    let seen = HostedObservation::for_test(id, Some(raw));
+                    let retire = retire_pg(&pool, &seen, &host.owner, &host.execution_nonce);
+                    assert_eq!(retire.await.unwrap(), HostedCasOutcome::Written);
+                    let mut turns = BootTurn::local_pg(&pool, B, &provider, TOKEN)
+                        .await
+                        .unwrap();
+                    turns.pop().unwrap().settle_pg(&pool).await.unwrap();
+                    DIRECT_FOR_TEST.lock().unwrap().insert(parent);
+                }
                 let delivery = row.id;
                 let _writer = ready_delivery_writer(&pool, &row).await;
                 let item = queue_item(parent, 820, 100, 1, &row.user_text);
@@ -918,6 +961,9 @@ mod movement_tests {
                 &mut cleared,
             )
             .await;
+            if here == B && matches!(mode, Handback::Retired) {
+                DIRECT_FOR_TEST.lock().unwrap().remove(&parent);
+            }
             assert!(
                 matches!(result, Ok(WriteOutcome::Applied(_))),
                 "{result:?}, cleared={cleared}"
@@ -970,7 +1016,12 @@ mod movement_tests {
         use crate::services::cluster::node_registry::force_kill::Authority;
         Authority::register_for_test(&pool, NODE, false, caps).await;
         assert!(resume().await.unwrap());
-        answer(&shared, NODE, delivery, || {}).await;
+        let scope = answer(&shared, NODE, delivery, || {}).await;
+        let channel = parent.to_string();
+        let origin = output::source_origin(Some(&pool), name, &channel, "820", None);
+        let reply = origin.await.unwrap().unwrap().seal("answer");
+        let send = scope.acquire_for_test(&channel, "answer", Some(&reply));
+        drop(send.await.unwrap());
         assert!(!resume().await.unwrap());
         pool.close().await;
         db.drop().await;
