@@ -169,6 +169,18 @@ fn rex_idle_claude_routine_pg() {
 }
 
 #[test]
+fn hc_idle_codex_routine_waits_for_command_pg() {
+    check_idle_scan(
+        concat!(
+            module_path!(),
+            "::hc_idle_codex_routine_waits_for_command_pg"
+        ),
+        IdleScanCase::CodexRoutine,
+        Some(session_host::HostKind::HerdrCore),
+    );
+}
+
+#[test]
 fn rex_idle_codex_pg() {
     check_idle_scan(
         concat!(module_path!(), "::rex_idle_codex_pg"),
@@ -252,6 +264,7 @@ fn rex_idle_reappeared_pg() {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum IdleScanCase {
     Codex,
+    CodexRoutine,
     PendingInput,
     External,
     WithAgy,
@@ -292,13 +305,19 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
     use session_host::registry::session_core_rig_tests::FakeCore;
     use tower::ServiceExt;
 
-    let thread = matches!(
+    let routine = matches!(
         case,
-        IdleScanCase::RoutineThread | IdleScanCase::OrdinaryThread
+        IdleScanCase::RoutineThread | IdleScanCase::CodexRoutine
     );
-    let codex = case == IdleScanCase::Codex;
+    let thread = routine || case == IdleScanCase::OrdinaryThread;
+    let codex = matches!(case, IdleScanCase::Codex | IdleScanCase::CodexRoutine);
     let provider = if codex { "codex" } else { "claude" };
-    let (channel_id, logical) = if codex {
+    let (channel_id, logical) = if codex && thread {
+        (
+            1_234_567_891_234_567,
+            "AgentDesk-codex-idle8128-t1234567891234567",
+        )
+    } else if codex {
         (812807, "AgentDesk-codex-idle8128")
     } else if thread {
         (
@@ -438,24 +457,24 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
                 sqlx::query("INSERT INTO sessions (session_key, provider, status, parent_session_id, spawned_at) VALUES ($1, 'claude', 'turn_active', $2, NOW() - INTERVAL '20 days')")
                     .bind(format!("{key}:child:lost")).bind(id).execute(&pool).await.unwrap();
             }
-            if case == IdleScanCase::RoutineThread {
+            if routine {
                 sqlx::query("UPDATE sessions SET last_heartbeat = NOW() - INTERVAL '75 minutes' WHERE id = $1")
                     .bind(id).execute(&pool).await.unwrap();
                 assert!(!supported().await);
                 sqlx::query("INSERT INTO routines (id, agent_id, script_ref, name) VALUES ('fixture', 'routine-owner', 'script', 'test')")
                     .execute(&pool).await.unwrap();
                 sqlx::query("INSERT INTO routine_runs (id, routine_id, status, action, result_json) VALUES ('run', 'fixture', 'succeeded', 'agent', $1)")
-                    .bind(json!({"reason":"input_enqueued", "provider":"claude", "agent_id":"other-agent", "input_thread_id":channel_id.to_string()}))
+                    .bind(json!({"reason":"input_enqueued", "provider":provider, "agent_id":"other-agent", "input_thread_id":channel_id.to_string()}))
                     .execute(&pool).await.unwrap();
                 assert!(!supported().await);
                 sqlx::query("UPDATE routine_runs SET result_json = $1, turn_id = $2 WHERE id = 'run'")
-                    .bind(json!({"reason":"input_enqueued", "provider":"claude", "agent_id":"routine-owner", "input_thread_id":channel_id.to_string()}))
+                    .bind(json!({"reason":"input_enqueued", "provider":provider, "agent_id":"routine-owner", "input_thread_id":channel_id.to_string()}))
                     .bind(crate::db::turns::discord_turn_id(channel_id, 81))
                     .execute(&pool).await.unwrap();
             }
             assert!(supported().await);
             let idle_minutes = match case {
-                IdleScanCase::RoutineThread => 60,
+                IdleScanCase::RoutineThread | IdleScanCase::CodexRoutine => 60,
                 IdleScanCase::Occupied | IdleScanCase::Unowned | IdleScanCase::Ended => {
                     let mut updated = (*state.config).clone();
                     updated.session_idle.close_minutes = 360;
@@ -494,7 +513,7 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
                 projects.join("project").join(format!("{SID}.jsonl"))
             };
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            let age = if case == IdleScanCase::RoutineThread { 0 } else { idle_minutes + 1 };
+            let age = if routine { 0 } else { idle_minutes + 1 };
             let at = chrono::Utc::now() - chrono::Duration::minutes(i64::from(age));
             let user = json!({"type":"user","uuid":"idle-user","sessionId":SID,"timestamp":at,"message":{"role":"user","content":"done"}});
             let end = json!({"type":"system","subtype":"turn_duration","sessionId":SID,"timestamp":at});
@@ -527,6 +546,16 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
                 .fetch_one(&pool)
             };
             let preserved = || ("idle".to_owned(), "bound".to_owned(), SID.to_owned());
+            let append = |records: &[Value]| {
+                let mut transcript = std::fs::read_to_string(&path).unwrap();
+                for record in records {
+                    let mut record = record.clone();
+                    record["sessionId"] = json!(SID);
+                    record["timestamp"] = json!(at);
+                    transcript += &format!("{record}\n");
+                }
+                std::fs::write(&path, transcript).unwrap();
+            };
             let posting;
             match case {
                 IdleScanCase::PendingInput => {
@@ -571,7 +600,7 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
                         world.lock().unwrap().sessions[0].block_label = json!("renamed");
                     })));
                 }
-                IdleScanCase::RoutineThread => {
+                IdleScanCase::RoutineThread | IdleScanCase::CodexRoutine => {
                     use crate::db::turns::{self, TerminalOutcome, TurnReceipt};
                     use crate::services::discord::session_termination::test_turn;
                     use crate::services::tui_o::writer::{actor::Undelivered, host::{OwedView, process_readiness}};
@@ -610,10 +639,43 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
                     assert_eq!(read_row().await.unwrap(), preserved());
                     posting.send_replace(0);
                     assert!(supported().await);
-                    let token = test_turn::start(&shared, channel, 82, "followup").await;
-                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
-                    assert_eq!(read_row().await.unwrap(), preserved());
-                    test_turn::finish_naturally(&shared, channel, 82, "followup", &token).await;
+                    if codex {
+                        use std::process::Stdio;
+                        use tokio::io::AsyncReadExt;
+                        let mut child = tokio::process::Command::new("sh").args(["-c", r#"python3 -c "$1"; exit $?"#, "sh",
+                            "import os; os.setsid(); os.write(1,b'x'); os.read(0,1)"])
+                            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+                        let mut ready = child.stdout.take().unwrap();
+                        witness_step("command start", ready.read_exact(&mut [0])).await.unwrap();
+                        crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                        let running = read_row().await.unwrap();
+                        assert!(witness_step("command end", child.wait()).await.unwrap().success());
+                        assert_eq!(running, preserved());
+                    } else {
+                        let token = test_turn::start(&shared, channel, 82, "followup").await;
+                        crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                        assert_eq!(read_row().await.unwrap(), preserved());
+                        test_turn::finish_naturally(&shared, channel, 82, "followup", &token).await;
+                        let event = r#"<event nonce="n" kind="task-notification"><task-notification><task-id>task</task-id><tool-use-id>bg</tool-use-id><status>completed</status></task-notification></event nonce="n">"#;
+                        append(&[
+                            json!({"type":"assistant","message":{"content":[
+                                {"type":"tool_use","id":"bg","name":"Bash","input":{"run_in_background":true}}]}}),
+                            json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"bg"}]},
+                                "toolUseResult":{"backgroundTaskId":"task"}}),
+                            json!({"type":"assistant","message":{"content":[{"type":"tool_use","name":"Poll","id":"poll"}]}}),
+                            json!({"type":"attachment","attachment":{"type":"poll_events","envelopes":[
+                                event.replace("task-notification\"", "repl-eval\""), event.replace(">task<", ">other<")]}}),
+                        ]);
+                        crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                        assert_eq!(read_row().await.unwrap(), preserved());
+                        let notice = if kind.is_none() {
+                            json!({"type":"attachment","attachment":{"type":"poll_events","envelopes":[event]}})
+                        } else {
+                            json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"poll"}]},
+                                "toolUseResult":{"eventCount":1,"content":format!("<system>nonces: n</system>\n{event}")}})
+                        };
+                        append(&[notice, end.clone()]);
+                    }
                 }
                 IdleScanCase::External | IdleScanCase::Codex
                 | IdleScanCase::OrdinaryThread | IdleScanCase::LeftOpenBackgroundRow
@@ -654,16 +716,6 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
                     assert!(host::turn_kept(&active, channel, &token).await);
                     assert_eq!(closes(), 0);
                     scan.set_hosted_port(Some(registry));
-                    let append = |records: &[Value]| {
-                        let mut transcript = std::fs::read_to_string(&path).unwrap();
-                        for record in records {
-                            let mut record = record.clone();
-                            record["sessionId"] = json!(SID);
-                            record["timestamp"] = json!(at);
-                            transcript += &format!("{record}\n");
-                        }
-                        std::fs::write(&path, transcript).unwrap();
-                    };
                     append(&[
                         json!({"type":"user","uuid":"background-user","message":{"role":"user","content":"start it"}}),
                         json!({"type":"assistant","message":{"stop_reason":"tool_use","content":[
@@ -816,7 +868,7 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
                     .bind(id).execute(&pool).await.unwrap();
                 assert_eq!(
                     delete_stale_thread_cleanup_row_pg(&pool, &row).await.unwrap(),
-                    case == IdleScanCase::RoutineThread
+                    routine
                 );
             }
             pool.close().await;

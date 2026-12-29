@@ -25,6 +25,8 @@ enum_labels!(
         RuntimeKind => "provider_binding_mismatch",
         ClaudeBackgroundUnknown => "claude_background_unknown",
         ClaudeChildPending => "claude_child_pending",
+        CodexBackgroundUnknown => "codex_background_unknown",
+        CodexChildPending => "codex_child_pending",
         RecheckWitness => "witness_recheck_failed",
         RecheckNonce => "nonce_recheck_failed",
         RecheckBinding => "binding_recheck_failed",
@@ -133,14 +135,14 @@ impl HostedIdleGuard {
 
     pub fn prove_before_close(&self) -> Result<(), IdleCleanupRefusal> {
         let evidence = Evidence::observe(&self.record);
-        let result = self.idle_execution();
+        let result = self.idle_execution(&evidence);
         let now = Instant::now();
         let mut refusals = refusals();
         refusals.retain(|_, last| last.until + MAX_DELAY > now);
         let session = &self.record.owner.logical_key;
         let previous = refusals.remove(session);
         let Err(why) = result else { return result };
-        if why.changed_during_check() {
+        if why.needs_fresh_probe() {
             return result;
         }
         let (delay, until) = previous
@@ -165,10 +167,14 @@ impl HostedIdleGuard {
 }
 
 impl IdleCleanupRefusal {
-    fn changed_during_check(self) -> bool {
+    fn needs_fresh_probe(self) -> bool {
         matches!(
             self,
-            RecheckWitness
+            ClaudeChildPending
+                | CodexChildPending
+                | ClaudeBackgroundUnknown
+                | CodexBackgroundUnknown
+                | RecheckWitness
                 | RecheckNonce
                 | RecheckBinding
                 | RecheckRecordUnavailable
@@ -179,38 +185,22 @@ impl IdleCleanupRefusal {
 }
 
 impl HostedIdleGuard {
-    fn idle_execution(&self) -> Result<(), IdleCleanupRefusal> {
+    fn idle_execution(&self, evidence: &Evidence) -> Result<(), IdleCleanupRefusal> {
         let record = &self.record;
         let owner = &record.owner;
         let session = &owner.logical_key;
-        let nonce = record.execution_nonce.as_str();
-        let nonce_matches = || {
-            matches!(binding_context::observe_spawn_nonce_marker(session),
-                binding_context::SpawnNonceMarker::Known(marked) if marked == nonce)
+        let binding_context::SpawnNonceMarker::Known(marked) = &evidence.marker else {
+            return Err(NonceMarker);
         };
-        require(nonce_matches(), NonceMarker)?;
-        let read_binding = || runtime_binding_for_tmux_session(session);
-        let (provider, context, binding) = (
-            ProviderKind::from_str(&owner.provider),
-            binding_context::execution_context(&owner.provider, nonce),
-            read_binding(),
-        );
-        let provider = provider.ok_or(Provider)?;
-        let context = context.map_err(|_| Context)?;
-        let binding = binding.ok_or(Binding)?;
-        let read_pin = || {
-            let channel = context
-                .channel_id
-                .filter(|_| provider == ProviderKind::Claude)?;
-            binding_context::current_transcript_pin("claude", session, channel, nonce)
-                .map(|(_, pin)| pin)
-        };
-        let pin = read_pin();
-        let path = match &pin {
-            _ if binding.runtime_kind == RuntimeHandoffKind::CodexTui => {
+        require(marked == &record.execution_nonce, NonceMarker)?;
+        let provider = ProviderKind::from_str(&owner.provider).ok_or(Provider)?;
+        let context = evidence.context.as_ref().ok_or(Context)?;
+        let binding = evidence.binding.as_ref().ok_or(Binding)?;
+        let path: &Path = match &evidence.pin {
+            Some(pin) => &pin.path,
+            None if binding.runtime_kind == RuntimeHandoffKind::CodexTui => {
                 Path::new(&binding.output_path)
             }
-            Some(pin) => &pin.path,
             None => Path::new(binding.relay_output_path()),
         };
         let latest = || tui_turn_state::latest_provider_record_unix_nanos(&provider, path);
@@ -227,23 +217,46 @@ impl HostedIdleGuard {
         let quiet = chrono::Utc::now() - chrono::DateTime::from_timestamp_nanos(last);
         let minutes = i64::try_from(self.minutes()).unwrap_or(i64::MAX);
         require(quiet.num_minutes() >= minutes, TooRecent)?;
-        let hosted = (&provider, binding.runtime_kind);
-        let claude = hosted == (&ProviderKind::Claude, RuntimeHandoffKind::ClaudeTui);
-        let codex = hosted == (&ProviderKind::Codex, RuntimeHandoffKind::CodexTui);
-        if claude {
-            match activity::background_for_idle_cleanup(session) {
-                Background::Clear => {}
-                Background::Unknown => return Err(ClaudeBackgroundUnknown),
-                Background::ChildPending => return Err(ClaudeChildPending),
+        let pending = match (&provider, binding.runtime_kind) {
+            (ProviderKind::Claude, RuntimeHandoffKind::ClaudeTui) => {
+                match activity::background_for_idle_cleanup(session) {
+                    Background::Clear => None,
+                    Background::Unknown(reason) => {
+                        tracing::warn!(session, reason, "claude_background_unknown");
+                        return Err(ClaudeBackgroundUnknown);
+                    }
+                    Background::ChildPending => Some(ClaudeChildPending),
+                }
             }
-        } else {
-            require(codex, RuntimeKind)?;
+            (ProviderKind::Codex, RuntimeHandoffKind::CodexTui) => {
+                use crate::services::session_host::{HostLiveness, registry::process_liveness};
+                let expected = record.expected.as_ref().ok_or(CodexBackgroundUnknown)?;
+                let process = &expected.provider_process;
+                let busy = crate::services::process::tree::has_command_session(process.pid)
+                    .map_err(|_| CodexBackgroundUnknown)?;
+                require(
+                    process_liveness(process) == HostLiveness::Live,
+                    CodexBackgroundUnknown,
+                )?;
+                busy.then_some(CodexChildPending)
+            }
+            _ => return Err(RuntimeKind),
+        };
+        if let Some(reason) = pending {
+            let idle = quiet.min(chrono::Utc::now() - self.seen).num_minutes();
+            let limit = crate::config::session_idle().close_minutes;
+            require(
+                self.finished_routine() && idle >= 0 && idle as u64 >= limit,
+                reason,
+            )?;
         }
         require(server().as_ref() == Some(&witness), RecheckWitness)?;
-        require(nonce_matches(), RecheckNonce)?;
-        let current = read_binding();
+        let current = Evidence::observe(record);
+        require(current.marker == evidence.marker, RecheckNonce)?;
         require(
-            current.as_ref() == Some(&binding) && read_pin() == pin,
+            current.binding == evidence.binding
+                && current.pin == evidence.pin
+                && current.context == evidence.context,
             RecheckBinding,
         )?;
         match latest() {

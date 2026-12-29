@@ -327,6 +327,18 @@ done"#,
 
 mod streams;
 
+#[tokio::test]
+async fn only_claude_model_not_found_offers_continuation() {
+    for dialect in Dialect::ALL {
+        let error = json!({"code":-32603,"message":"Internal error","data":{"errorKind":"model_not_found"}});
+        let chunk = streams::text("API Error");
+        let (outcome, journal, _) = streams::sealed(dialect, &[chunk], error).await;
+        assert_eq!(outcome, crate::db::turns::TerminalOutcome::Failed);
+        let offered = streams::shown(&journal).1.contains("모델을 찾지 못했어요.");
+        assert_eq!(offered, dialect == Dialect::Claude);
+    }
+}
+
 const SESSION: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
 const PIPE: &str = r#"import socket, sys, threading
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)

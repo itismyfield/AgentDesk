@@ -687,7 +687,10 @@ impl<'a> LiveReplay<'a> {
             times.map(|(_, ended)| ended),
             quota,
         );
-        if outcome == Outcome::Failed
+        if prompt.claude_model_missing() {
+            footer.push('\n');
+            footer.push_str(crate::services::turn_summary_line::CLAUDE_MODEL_NOTICE);
+        } else if outcome == Outcome::Failed
             && !(prompt.screen_pending.is_some() && matches!(terminal, RecordedTerminal::Refused))
         {
             footer.push('\n');
