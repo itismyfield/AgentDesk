@@ -5,7 +5,7 @@ use std::time::Duration;
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::services::discord::a2ui::{OPENUI, Phase, Surface};
 use crate::services::discord::turn_presence::activity::choice_window::{
-    CHOICE_WINDOWS, ChoiceWindow, TRUST, WindowQuestion, admitted_execution, trust_window_text,
+    CHOICE_WINDOWS, ChoiceWindow, TRUST, WindowQuestion, admitted_execution,
 };
 use adk_runtime::services::agy_acp::relay::launch::{recorded_channels, recorded_state};
 use poise::serenity_prelude::{ComponentInteraction, Context, Http};
@@ -75,6 +75,8 @@ impl Answer {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Prompt {
+    #[serde(default)]
+    first_screen: bool,
     title: String,
     text: String,
     note: Option<String>,
@@ -154,39 +156,44 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
     let choice = window.question.as_ref().map(|q| &q.request);
     let kind = choice.map(|_| Question).or_else(|| record?.kind);
     let claude = window.owner.provider == "claude";
-    let kind_name = match kind {
+    let (kind_name, action) = match kind {
         _ if !claude && !project && choice.is_none() => return None,
-        Some(Question) => "질문",
-        Some(Permission) => "권한 요청",
-        _ if !project => return None,
-        Some(Auth) => "로그인 요청",
-        None => "확인 요청",
+        Some(Question) => ("질문", "질문에 답해 주세요."),
+        Some(Permission) if message == "trust this folder" => {
+            ("권한 요청", "이 폴더를 신뢰할지 직접 선택해 주세요.")
+        }
+        Some(Permission) => ("권한 요청", "권한을 허용할지 직접 선택해 주세요."),
+        _ if !project && !window.first_screen => return None,
+        Some(Auth) => ("로그인 요청", "로그인해 주세요."),
+        None => ("확인 요청", "초기 설정을 확인해 주세요."),
     };
     let provider = if claude { "Claude" } else { "Codex" };
     let mut prompt = Prompt {
+        first_screen: window.first_screen,
         title: format!("{provider} {kind_name}"),
-        waiting: (project && choice.is_none()).then(|| {
-            let msg = whole(message).0;
-            let tool = msg.strip_prefix("approve ").and_then(|s| s.split_once(':'));
-            let msg = match (kind, msg.as_str(), tool) {
-                (Some(Permission), "trust this folder", _) => TRUST.into(),
-                (Some(Permission), _, Some((name, _))) => {
-                    format!("{name} 사용을 허용할지 확인해 주세요.")
-                }
-                _ => msg,
-            };
-            format!(
-                "{kind_name} · {msg} 터미널 목록에서 이 스레드의 {provider} 세션을 열어 답해 주세요."
-            )
-        }),
-        text: if !project && kind == Some(Permission) && message == "trust this folder" {
-            trust_window_text(&window.owner, window.location.as_ref())
-        } else {
-            "터미널에서 답해 주세요. 어떤 요청인지 확인되면 여기에 버튼이 생겨요.".into()
-        },
         reported_at: record.filter(|_| claude).and_then(|r| r.reported_at),
         ..Default::default()
     };
+    if window.first_screen {
+        prompt.text = format!("터미널 목록에서 이 대화의 Claude 창을 열고 {action}");
+        prompt.waiting = project.then(|| prompt.text.clone());
+        return Some(prompt);
+    }
+    prompt.waiting = (project && choice.is_none()).then(|| {
+        let msg = whole(message).0;
+        let tool = msg.strip_prefix("approve ").and_then(|s| s.split_once(':'));
+        let msg = match (kind, msg.as_str(), tool) {
+            (Some(Permission), "trust this folder", _) => TRUST.into(),
+            (Some(Permission), _, Some((name, _))) => {
+                format!("{name} 사용을 허용할지 확인해 주세요.")
+            }
+            _ => msg,
+        };
+        format!(
+            "{kind_name} · {msg} 터미널 목록에서 이 스레드의 {provider} 세션을 열어 답해 주세요."
+        )
+    });
+    prompt.text = "터미널에서 답해 주세요. 어떤 요청인지 확인되면 여기에 버튼이 생겨요.".into();
     let request = choice.cloned().map(|(seq, id, ask)| (seq, id, ask, None));
     let hook = || choice_request(&window.nonce, |asked| claude && asked_in(window, asked));
     let Some((seq, id, asked, agent)) = request.or_else(hook) else {
@@ -577,6 +584,7 @@ struct Worker {
 fn recorded(channel: u64) -> Option<ChoiceWindow> {
     let turn = recorded_state(channel)?;
     Some(ChoiceWindow {
+        first_screen: false,
         opened: turn.execution,
         nonce: turn.execution.simple().to_string(),
         owner: turn.owner?,
@@ -670,7 +678,9 @@ impl Worker {
         let same = here && at.is_some() && card.prompt.reported_at == at;
         if let Some(kept) = card.prompt.kept.clone().filter(|_| same) {
             restore_choice_request(&window.nonce, kept);
-        } else if !here || (!by_text && (!project || card.prompt.request.is_some())) {
+        } else if !here
+            || (!by_text && ((!project && !window.first_screen) || card.prompt.request.is_some()))
+        {
             return Ok(());
         }
         let Some(mut prompt) = describe(window, project) else {
@@ -753,6 +763,7 @@ impl Worker {
                     (false, ..) => RESTARTED,
                     (_, false, _) => "창을 더 확인할 수 없어 닫았어요. 터미널에서 답해 주세요.",
                     (.., State::Clicked) => MOVED,
+                    _ if row.card.prompt.first_screen => "첫 화면의 확인 창이 닫혔어요.",
                     _ => "카드를 누르기 전에 창이 닫혔어요. 터미널이나 일반 글로 답했을 수 있어요.",
                 };
                 self.finish(row, why.to_owned(), seen).await?;

@@ -6,12 +6,6 @@
 # concurrent Unreal Engine build; 07-07 runaway ugrep). The guard refuses an
 # expensive `cargo build --release` when the machine is already saturated, and
 # must be a NO-OP on a clean machine.
-#
-# All assertions run against the real helpers sourced from _defaults.sh. Every
-# OS probe (pgrep / sysctl-load / mem-pressure / ps) is stubbed so the suite is
-# deterministic on ANY machine — including one that happens to have a real
-# cargo/rustc build running while the test executes. Self-contained: no service,
-# no launchd, no real process inspection.
 
 set -euo pipefail
 
@@ -57,7 +51,7 @@ assert_out_contains() {
 
 # Never inherit an operator's real override into the deterministic suite.
 unset AGENTDESK_DEPLOY_FORCE_RESOURCE_PREFLIGHT \
-      AGENTDESK_DEPLOY_MAX_LOADAVG \
+      LANE_HEADROOM_MIN_CPU_IDLE_PCT LANE_HEADROOM_MIN_MEM_FREE_PCT \
       AGENTDESK_DEPLOY_MAX_MEM_PRESSURE_LEVEL \
       AGENTDESK_DEPLOY_HIGH_CPU_PCT 2>/dev/null || true
 
@@ -90,14 +84,27 @@ pgrep() {
   return 1
 }
 
-STUB_NCPU=8
+PROBE_BIN="$(mktemp -d)"
+trap 'rm -r "$PROBE_BIN"' EXIT
+printf '%s\n' '#!/bin/sh' 'echo "CPU usage: 45% user, 10% sys, ${STUB_IDLE:-45}% idle"' >"$PROBE_BIN/top"
+printf '%s\n' '#!/bin/sh' 'echo "System-wide memory free percentage: ${STUB_FREE:-46}%"' >"$PROBE_BIN/memory_pressure"
+for probe in df vm_stat pgrep sysctl; do printf '%s\n' '#!/bin/sh' 'exit 1' >"$PROBE_BIN/$probe"; done
+chmod +x "$PROBE_BIN/"*
+export PATH="$PROBE_BIN:$PATH"
+sysctl() {
+  case "$2" in
+    vm.loadavg) echo "{ ${STUB_LOAD:-1}.00 3.15 3.03 }" ;;
+    hw.ncpu) echo 8 ;;
+    kern.memorystatus_vm_pressure_level) echo "${STUB_PRESSURE:-1}" ;;
+    *) return 1 ;;
+  esac
+}
+
 reset_clean_stubs() {
   PGREP_MATCH=""
   PGREP_LOG=""
-  STUB_NCPU=8
-  unset STUB_LOADAVG STUB_PRESSURE STUB_HIGHCPU STUB_TARGET_PIDS 2>/dev/null || true
+  unset STUB_IDLE STUB_FREE STUB_PRESSURE STUB_HIGHCPU STUB_TARGET_PIDS
   unset AGENTDESK_DEPLOY_FORCE_RESOURCE_PREFLIGHT \
-        AGENTDESK_DEPLOY_MAX_LOADAVG \
         AGENTDESK_DEPLOY_MAX_MEM_PRESSURE_LEVEL \
         AGENTDESK_DEPLOY_HIGH_CPU_PCT 2>/dev/null || true
   # Fixed release root so _preflight_release_binary is deterministic and never
@@ -105,15 +112,6 @@ reset_clean_stubs() {
   # _preflight_release_binary in the sourced _defaults.sh, not by this file.
   # shellcheck disable=SC2034
   ADK_REL="/tmp/adk-preflight-test-release"
-  # Contract mirror for the production probes in scripts/_defaults.sh: these
-  # three are zero-argument functions that print one bare metric (or nothing),
-  # while _preflight_high_cpu_processes accepts the threshold and prints zero or
-  # more tab-separated pid/cpu/etime/time/comm rows. Keep the signatures and
-  # output shapes aligned when changing either side; only data acquisition is
-  # replaced here so the orchestrator remains under deterministic test.
-  _preflight_cpu_count() { printf '%s' "${STUB_NCPU:-8}"; }
-  _preflight_loadavg_1min() { printf '%s' "${STUB_LOADAVG:-1.00}"; }
-  _preflight_mem_pressure_level() { printf '%s' "${STUB_PRESSURE:-1}"; }
   # Deterministic: never shell out to the host's real launchctl.
   _preflight_deploy_target_pids() { [ -n "${STUB_TARGET_PIDS:-}" ] && printf '%s\n' "$STUB_TARGET_PIDS"; return 0; }
   _preflight_high_cpu_processes() {
@@ -131,10 +129,10 @@ PGREP_MATCH="cargo rustc"
 assert_rc "canonical source build defers Cargo to token" 0 _preflight_resource_contention canonical-build-token
 assert_rc "non-token caller still refuses Cargo" 1 _preflight_resource_contention
 assert_rc "unknown serialization does not bypass guard" 1 _preflight_resource_contention unknown
-STUB_LOADAVG=99
-assert_rc "canonical source build still refuses host load" 1 _preflight_resource_contention canonical-build-token
+export STUB_IDLE=29
+assert_rc "canonical source build still refuses low CPU idle" 1 _preflight_resource_contention canonical-build-token
 assert_out_contains "host refusal is distinct from token wait" "host resource contention" _preflight_resource_contention canonical-build-token
-unset STUB_LOADAVG
+unset STUB_IDLE
 STUB_PRESSURE=4
 assert_rc "canonical source build still refuses memory pressure" 1 _preflight_resource_contention canonical-build-token
 unset STUB_PRESSURE
@@ -144,23 +142,6 @@ unset STUB_HIGHCPU
 for PGREP_MATCH in UnrealBuildTool UnrealEditor UnrealEditor-Cmd ShaderCompileWorker; do
   assert_rc "canonical source build still refuses $PGREP_MATCH" 1 _preflight_resource_contention canonical-build-token
 done
-reset_clean_stubs
-
-echo "== Pure numeric helpers =="
-assert_rc "_preflight_num_gt 25 > 21 → true"            0 _preflight_num_gt "25" "21"
-assert_rc "_preflight_num_gt 3.70 > 21 → false"         1 _preflight_num_gt "3.70" "21"
-assert_rc "_preflight_num_gt 21.00 > 21.00 (equal) → false" 1 _preflight_num_gt "21.00" "21.00"
-assert_rc "_preflight_num_gt abc > 21 (non-numeric) → false" 1 _preflight_num_gt "abc" "21"
-assert_rc "_preflight_num_gt 25 > '' (empty) → false"   1 _preflight_num_gt "25" ""
-
-echo "== Default load ceiling = 1.5 × logical CPUs (empty when count unreadable) =="
-STUB_NCPU=8
-assert_eq "default max loadavg for 8 cores" "12.00" "$(_preflight_default_max_loadavg)"
-STUB_NCPU=14
-assert_eq "default max loadavg for 14 cores" "21.00" "$(_preflight_default_max_loadavg)"
-# Unreadable CPU count → NO fabricated ceiling (fail-open, #4255 review #2).
-_preflight_cpu_count() { return 0; }
-assert_eq "default ceiling is empty when CPU count is unreadable" "" "$(_preflight_default_max_loadavg)"
 reset_clean_stubs
 
 echo "== ps duration parser (_preflight_ps_duration_to_seconds) — fails open =="
@@ -174,22 +155,8 @@ assert_eq "malformed 'abc' → empty (fail open)" ""       "$(_preflight_ps_dura
 assert_eq "malformed 4-field 1:2:3:4 → empty"   ""       "$(_preflight_ps_duration_to_seconds '1:2:3:4')"
 assert_eq "empty input → empty"                 ""       "$(_preflight_ps_duration_to_seconds '')"
 
-echo "== Real load-average parse (sysctl shim) =="
-# Restore the REAL parsers, then feed them a low-level `sysctl` shim.
-# shellcheck source=/dev/null
-. "$DEFAULTS_SH"
-sysctl() {
-  case "$*" in
-    *vm.loadavg*) echo "{ 3.70 3.15 3.03 }" ;;
-    *hw.ncpu*) echo 8 ;;
-    *memorystatus_vm_pressure_level*) echo 2 ;;
-    *) return 1 ;;
-  esac
-}
-assert_eq "loadavg parsed from '{ 3.70 ... }'" "3.70" "$(_preflight_loadavg_1min)"
-assert_eq "cpu count parsed from sysctl hw.ncpu" "8" "$(_preflight_cpu_count)"
+STUB_PRESSURE=2
 assert_eq "mem pressure level parsed from sysctl" "2" "$(_preflight_mem_pressure_level)"
-unset -f sysctl
 reset_clean_stubs
 
 echo "== Real high-CPU scan (ps shim) — threshold filter + self-pgid exclusion =="
@@ -255,26 +222,12 @@ assert_rc "INCIDENT 07-05: UnrealEditor build present → refuse" 1 _preflight_r
 assert_out_contains "07-05 refusal names UnrealEditor" "UnrealEditor" _preflight_resource_contention
 reset_clean_stubs
 
-echo "== Load-average gate + env-var threshold override =="
-reset_clean_stubs
-STUB_LOADAVG="25.0"
-export AGENTDESK_DEPLOY_MAX_LOADAVG="10"
-assert_rc "loadavg 25 > ceiling 10 → refuse" 1 _preflight_resource_contention
-assert_out_contains "loadavg refusal names the metric" "load average" _preflight_resource_contention
-export AGENTDESK_DEPLOY_MAX_LOADAVG="100"
-assert_rc "loadavg 25 <= overridden ceiling 100 → pass" 0 _preflight_resource_contention
-reset_clean_stubs
-
-echo "== Fail-OPEN: unreadable CPU count SKIPS the load probe (never blocks) =="
-reset_clean_stubs
-_preflight_cpu_count() { return 0; }   # simulate unreadable hw.ncpu / nproc
-STUB_LOADAVG="99.0"                     # very high load, but no ceiling to compare
-assert_rc "unreadable ncpu + high load + no override → probe skipped, proceeds" 0 _preflight_resource_contention
-assert_out_contains "clear line marks the load ceiling skipped" "skipped" _preflight_resource_contention
-# An explicit operator ceiling needs no core count → the gate STILL evaluates.
-export AGENTDESK_DEPLOY_MAX_LOADAVG="10"
-assert_rc "unreadable ncpu + explicit ceiling 10 + load 99 → refuse" 1 _preflight_resource_contention
-reset_clean_stubs
+echo "== Deploy CPU and memory headroom =="
+STUB_LOAD=399 assert_rc "load 399 with 45% idle and 46% memory free → pass" 0 _preflight_resource_contention
+STUB_IDLE=30 STUB_FREE=25 assert_rc "both floors met despite unavailable disk and swap → pass" 0 _preflight_resource_contention
+STUB_IDLE=unknown STUB_FREE=unknown assert_rc "unreadable probes → proceed" 0 _preflight_resource_contention
+STUB_IDLE=unknown STUB_FREE=24 assert_rc "low free memory still refuses with unreadable CPU" 1 _preflight_resource_contention
+STUB_IDLE=29 STUB_FREE=unknown assert_rc "low CPU idle still refuses with unreadable memory" 1 _preflight_resource_contention
 
 echo "== Memory-pressure gate + env-var threshold override =="
 reset_clean_stubs
@@ -289,15 +242,7 @@ assert_rc "mem pressure 4 < overridden ceiling 5 → pass" 0 _preflight_resource
 reset_clean_stubs
 
 echo "== SUSTAINED runaway → HARD refuse ON ITS OWN (faithful 07-07, no pressure) =="
-# 07-07: a zombie/runaway ugrep pegging ONE core. On a 14-core host that is
-# loadavg ~1 (nowhere near the 21.00 ceiling) and memory is fine — NO system
-# pressure. It refuses purely because it has been CPU-pegged for its whole long
-# life (elapsed 4h, cpu-time ~4h → ratio ~1). This is the shape the old
-# corroboration rule MISSED.
 reset_clean_stubs
-STUB_NCPU=14                # default ceiling 21.00; load 1.00 is far under it
-STUB_LOADAVG="1.00"        # NO load pressure
-STUB_PRESSURE="1"          # NO memory pressure
 STUB_HIGHCPU="$(printf '99999\t95.0\t04:00:00\t03:59:00\tugrep')"
 assert_rc "INCIDENT 07-07: sustained ugrep, no system pressure → refuse" 1 _preflight_resource_contention
 assert_out_contains "07-07 refusal names ugrep" "ugrep" _preflight_resource_contention
@@ -339,12 +284,11 @@ echo "== Corroboration path preserved: hot+BURSTY still refuses under system pre
 # A BURSTY hot process (ratio 0.1, NOT a sustained runaway) refuses only when the
 # machine is under system-wide pressure — proving the multi-process saturation
 # path still fires independently of the runaway rule.
-export AGENTDESK_DEPLOY_MAX_LOADAVG="10"
-STUB_LOADAVG="25.0"
+export STUB_FREE=24
 STUB_HIGHCPU="$(printf '4321\t95.0\t02:00:00\t12:00\tbursty-hog')"
-assert_rc "bursty hot proc + load over ceiling → refuse" 1 _preflight_resource_contention
-assert_out_contains "load-corroborated refusal names the proc" "bursty-hog" _preflight_resource_contention
-assert_out_contains "load-corroborated refusal cites system pressure" "system-wide" _preflight_resource_contention
+assert_rc "bursty hot proc + low free memory → refuse" 1 _preflight_resource_contention
+assert_out_contains "low free memory refusal names the proc" "bursty-hog" _preflight_resource_contention
+assert_out_contains "low free memory refusal cites system pressure" "system-wide resource pressure" _preflight_resource_contention
 reset_clean_stubs
 STUB_PRESSURE="4"
 STUB_HIGHCPU="$(printf '4321\t95.0\t02:00:00\t12:00\tbursty-hog')"
@@ -379,7 +323,6 @@ echo "== Deploy target (release dcserver) never refuses its own deploy (#4255 re
 # so a busy release dcserver locked out its own deploy on every node. The deploy
 # RESTARTS that process; its load is the thing being replaced, not contention.
 reset_clean_stubs
-STUB_NCPU=14; STUB_LOADAVG="1.00"; STUB_PRESSURE="1"   # no system pressure at all
 TARGET_BIN="/tmp/adk-preflight-test-release/bin/agentdesk"
 
 # `ps -ww -o args= -p <pid>` shim: the release binary is MULTI-COMMAND, so argv —
@@ -406,7 +349,6 @@ reset_clean_stubs
 
 # (b) matched by EXACT executable path + `dcserver` argv when launchctl yields no
 # PID (job loaded-but-not-running, or a tmux-fallback dcserver launchd does not own).
-STUB_NCPU=14; STUB_LOADAVG="1.00"; STUB_PRESSURE="1"
 STUB_HIGHCPU="$(printf '77777\t99.0\t12:00\t11:50\t%s' "$TARGET_BIN")"
 assert_rc "deploy target matched by exact path + dcserver argv → proceed" 0 _preflight_resource_contention
 reset_clean_stubs
@@ -414,7 +356,6 @@ reset_clean_stubs
 # (b2) MULTI-COMMAND GUARD (#4255 review r4): a sustained runaway launched from the
 # SAME release binary path but running a different subcommand is NOT the deploy
 # target — the deploy does not restart it, so it must still hard-refuse.
-STUB_NCPU=14; STUB_LOADAVG="1.00"; STUB_PRESSURE="1"
 STUB_HIGHCPU="$(printf '66666\t99.0\t12:00\t11:50\t%s' "$TARGET_BIN")"
 assert_rc "same release binary, non-dcserver subcommand → still refuse" 1 _preflight_resource_contention
 assert_out_contains "non-dcserver subcommand refusal says SUSTAINED" "SUSTAINED" _preflight_resource_contention
@@ -423,24 +364,21 @@ reset_clean_stubs
 # (c) OVER-MATCH GUARD: a dev-tree binary with the SAME basename `agentdesk` at a
 # DIFFERENT path is NOT the deploy target and must still hard-refuse. This is why
 # the whitelist keys on launchd PID / full path and never on `pgrep -x agentdesk`.
-STUB_NCPU=14; STUB_LOADAVG="1.00"; STUB_PRESSURE="1"
 STUB_HIGHCPU="$(printf '31337\t99.0\t12:00\t11:50\t/Users/someone/.adk/dev/bin/agentdesk')"
 assert_rc "dev-tree agentdesk (same basename, other path) → still refuse" 1 _preflight_resource_contention
 assert_out_contains "dev-tree agentdesk refusal says SUSTAINED" "SUSTAINED" _preflight_resource_contention
 reset_clean_stubs
 
 # (d) The whitelist exempts ONLY the target — a foreign runaway alongside it still refuses.
-STUB_NCPU=14; STUB_LOADAVG="1.00"; STUB_PRESSURE="1"
 STUB_HIGHCPU="$(printf '77777\t99.0\t12:00\t11:50\t%s\n99999\t95.0\t04:00:00\t03:59:00\tugrep' "$TARGET_BIN")"
 assert_rc "deploy target + foreign sustained runaway → refuse" 1 _preflight_resource_contention
 assert_out_contains "refusal names the foreign runaway, not the target" "ugrep" _preflight_resource_contention
 reset_clean_stubs
 
-# (e) The whitelist must NOT mask machine-wide signals: load over ceiling still refuses.
-STUB_NCPU=14; STUB_LOADAVG="25.00"; STUB_PRESSURE="1"   # 25.00 > default 21.00 ceiling
+export STUB_IDLE=29
 STUB_HIGHCPU="$(printf '77777\t99.0\t12:00\t11:50\t%s' "$TARGET_BIN")"
-assert_rc "deploy target hot + machine-wide load over ceiling → still refuse" 1 _preflight_resource_contention
-assert_out_contains "machine-wide refusal cites load average" "load average" _preflight_resource_contention
+assert_rc "deploy target hot + low CPU idle → still refuse" 1 _preflight_resource_contention
+assert_out_contains "machine-wide refusal cites CPU idle" "cpu-idle" _preflight_resource_contention
 reset_clean_stubs
 
 echo "== Real launchd PID parser (launchctl shim) =="

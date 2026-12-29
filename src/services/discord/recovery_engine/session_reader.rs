@@ -23,6 +23,7 @@ use crate::services::session_host::{
     HostedUnknown, NoHostedEndpoint, ServerWitness, registry,
     thread_host::{self, PolicyHost, ReattachRoute},
     thread_launch::placed_elsewhere,
+    try_with_tmux_source_authority,
 };
 use crate::services::tui_prompt_dedupe::{admitted_hosted_source_at, hosted_listing};
 
@@ -360,9 +361,8 @@ pub fn reconnect_unless_pending(
         };
         let channel = id.get();
         let route = thread_host::reattach_route(channel);
-        if owns_restart_row(shared, record)
-            && placed_elsewhere(record, route.as_ref().map(|route| &route.endpoint))
-        {
+        let ours = owns_restart_row(shared, record);
+        if ours && placed_elsewhere(record, route.as_ref().map(|route| &route.endpoint)) {
             if !record.is_recorded()
                 && record.external().is_none()
                 && !launch_in_flight(&record.execution_nonce)
@@ -373,29 +373,25 @@ pub fn reconnect_unless_pending(
             }
             return Reconnect::Pending;
         }
-        if record.owner.provider == "codex"
-            && record.location.is_some()
+        if record.location.is_some()
+            && (record.owner.provider == "codex" || ours && record.owner.provider == "claude")
             && !dedupe::hosted_execution_listed(logical)
-            && let Ok(Some(event)) = dedupe::binding_events::latest_logged_read(channel, logical)
-            && matches!(
-                event.new,
-                dedupe::binding_events::BindingTarget::Pending { .. }
-            )
             && matches!(runtime.block_on(load(pool, &record.owner)), HostedLookup::Found(current) if current == *row)
         {
             let order = dedupe::hosted_listing_order(logical);
-            if let Ok(_listed) = order.try_lock() {
-                crate::services::session_host::try_with_tmux_source_authority(
-                    logical,
-                    |authority| {
-                        dedupe::restore_pending_codex_hosted_source(
-                            authority,
-                            channel,
-                            &record.execution_nonce,
-                        );
-                    },
-                );
-            }
+            let _listed = match order.try_lock() {
+                Ok(guard) => guard,
+                Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => return Reconnect::Pending,
+            };
+            let nonce = &record.execution_nonce;
+            try_with_tmux_source_authority(logical, |authority| {
+                if record.owner.provider == "claude" {
+                    dedupe::restore_hosted_execution_under_source_authority(authority, nonce);
+                } else {
+                    dedupe::restore_pending_codex_hosted_source(authority, channel, nonce);
+                }
+            });
         }
         return Reconnect::Pending;
     }
