@@ -72,8 +72,7 @@ pub(super) fn redacted_prompt_manifest_preview(input: &str) -> String {
     });
 
     let redacted = EMAIL_RE.replace_all(input, "[redacted-email]");
-    let redacted =
-        crate::services::discord::formatting::redact_sensitive_for_placeholder(&redacted);
+    let redacted = crate::domain::tool_text::redact_sensitive_for_placeholder(&redacted);
     truncate_prompt_manifest_preview(&redacted, REDACTED_PREVIEW_MAX_BYTES)
 }
 

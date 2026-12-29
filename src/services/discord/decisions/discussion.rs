@@ -1,4 +1,4 @@
-use crate::services::discord::text_reply;
+use crate::services::discord::formatting::text_reply;
 
 use poise::serenity_prelude as discord;
 use sqlx::PgPool;
@@ -90,7 +90,7 @@ pub async fn select(
         return Ok(Selection::Refused);
     };
     let source = if let Some(digest) = &request.work_digest {
-        let Some(ctx) = shared.http.cached_serenity_ctx.get() else {
+        let Some(ctx) = crate::services::discord::outbound::bot_http::context(&shared.http) else {
             return Ok(Selection::Refused);
         };
         if index > 1

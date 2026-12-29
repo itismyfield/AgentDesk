@@ -50,6 +50,10 @@ pub struct Case {
     pub record: HostedExecution,
 }
 impl Case {
+    pub fn channel(n: u64) -> ChannelId {
+        ChannelId::new(5_340_103_000 + n)
+    }
+
     pub async fn new(
         make: fn(Option<sqlx::PgPool>) -> Arc<SharedData>,
         pool: &sqlx::PgPool,
@@ -59,7 +63,7 @@ impl Case {
     ) -> Self {
         let mut shared = make(Some(pool.clone()));
         Arc::get_mut(&mut shared).expect("unshared case").provider = provider.clone();
-        let channel = ChannelId::new(5_340_103_000 + n);
+        let channel = Self::channel(n);
         let logical = format!("AgentDesk-{}-p10-stop-{n}", provider.as_str());
         let nonce = format!("{n:032x}");
         let owner = HostedOwner {
@@ -136,11 +140,10 @@ impl Case {
         let content = if provider == ProviderKind::Claude {
             format!("{}\n", json!({"type":"mode","sessionId":"parent"}))
         } else {
-            format!(
-                "{}\n{}\n",
-                json!({"type":"session_meta","payload":{"id":"parent","source":"cli"}}),
-                json!({"timestamp":chrono::Utc::now(),"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-a"}})
-            )
+            let meta = json!({"type":"session_meta","payload":{"id":"parent","source":"cli"}});
+            let start = json!({"timestamp":chrono::Utc::now(),"type":"event_msg",
+                "payload":{"type":"task_started","turn_id":"turn-a","root_turn_id":"turn-a"}});
+            format!("{meta}\n{start}\n")
         };
         let (dev, ino) = {
             std::fs::write(&path, content).unwrap();

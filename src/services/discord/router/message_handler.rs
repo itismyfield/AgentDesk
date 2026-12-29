@@ -109,10 +109,6 @@ async fn try_start_intake_turn(
     started
 }
 
-pub use self::attachments::describe_attachments;
-pub(super) use self::attachments::{
-    LocalAttachmentPreparationPermit, prepare_admitted_local_attachment,
-};
 #[cfg(all(unix, any(test, feature = "test-support")))]
 pub(in crate::services::discord) use self::headless_turn::owner_start;
 #[cfg(unix)]
@@ -129,6 +125,7 @@ pub mod test_support {
         owner_start_pane, start_owner_headless, start_reserved_headless_turn_admitted,
     };
     pub use super::intake_turn::{Selection, replay_start, session_preparation};
+    pub use super::provider_dispatch::owner_input::owned_busy::handoff as handoff_for_test;
     pub use super::provider_dispatch::{owner_input, start_failure};
 }
 #[cfg(any(test, feature = "test-support"))]

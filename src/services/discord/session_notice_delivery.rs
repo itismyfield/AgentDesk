@@ -18,7 +18,9 @@ pub async fn channel_provider(
             };
             let settings = entry.shared.settings.read().await.clone();
             if !settings.allowed_channel_ids.contains(&channel.get()) {
-                let Some(ctx) = entry.shared.http.cached_serenity_ctx.get() else {
+                let Some(ctx) =
+                    crate::services::discord::outbound::bot_http::context(&entry.shared.http)
+                else {
                     continue;
                 };
                 if !super::provider_handles_channel(&ctx.into(), &provider, &settings, channel)

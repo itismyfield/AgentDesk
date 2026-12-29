@@ -1,7 +1,7 @@
 use super::*;
 use crate::services::cluster::intake_worker_capabilities::GatewayCandidate;
 use crate::services::discord::restart_terminal_proof::{
-    TerminalProof, artifact_proof, file_nonce, persisted_proof, request_artifact_path,
+    TerminalProof, artifact_proof, persisted_proof, request_artifact_path,
 };
 use crate::services::discord::shared_state::gateway_lease_diagnostics::{Diagnostics, LeaseResult};
 use adk_failure_policy::{Failure, RetryBudget, resolve};
@@ -78,9 +78,7 @@ fn runtime_is_idle(shared: &SharedData) -> bool {
             == 0
 }
 
-pub(super) fn restart_file_nonce(root: &std::path::Path, name: &str) -> Option<String> {
-    file_nonce(&root.join(name))
-}
+pub(super) use super::deferred_restart::{publish_restart_terminal, restart_file_nonce};
 
 pub(super) fn try_create_restart_marker(
     root: &std::path::Path,
@@ -135,38 +133,6 @@ pub(super) fn try_create_restart_marker(
             }
         }
     }
-}
-
-pub(super) fn publish_restart_terminal(
-    root: &std::path::Path,
-    nonce: &str,
-    body: &str,
-    parent_dir_flushes: bool,
-) -> std::io::Result<()> {
-    let Some(identity) = request_artifact_path(root, "restart_persisted", nonce) else {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "restart-nonce-unsafe: refusing to publish a terminal artifact",
-        ));
-    };
-    runtime_store::atomic_write(&identity, body).map_err(std::io::Error::other)?;
-    latch_commit(nonce);
-    match runtime_store::fsync_parent_dir(&identity) {
-        Err(error) => {
-            tracing::warn!(%error, "restart persisted parent dir fsync failed; commit proceeds");
-            return Ok(());
-        }
-        Ok(()) if !parent_dir_flushes => return Ok(()),
-        Ok(()) => {}
-    }
-    let staged = root.join(format!(".restart_persisted.idx.{}", uuid::Uuid::new_v4()));
-    if let Err(error) = std::fs::hard_link(&identity, &staged)
-        .and_then(|()| std::fs::rename(&staged, root.join("restart_persisted")))
-    {
-        let _ = std::fs::remove_file(&staged);
-        tracing::warn!(%error, "restart persisted index refresh failed; commit proceeds");
-    }
-    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -61,13 +61,7 @@ pub async fn apply(
     if let Some(session) = shared.core.lock().await.sessions.get_mut(&channel_id) {
         session.restore_provider_session(None);
     }
-    crate::services::discord::thread_api::archive_replaced_session(
-        &shared.http,
-        provider,
-        channel_id,
-        (Some(&replaced), None),
-        None,
-    );
+    shared.archive_replaced_session(provider, channel_id, (Some(&replaced), None));
     *selected.memento_context_loaded = false;
     *selected.reason = REASON;
     #[cfg(unix)]

@@ -109,8 +109,7 @@ impl Host {
         let (proxy, gateway, discord) = discord_mock::start(mock.clone()).await;
         let ctx = discord_mock::serenity_context(proxy, gateway).await;
         let registry = Arc::new(health::HealthRegistry::new());
-        registry
-            .bots
+        crate::services::discord::outbound::bot_http::clients(&registry)
             .register_http(provider.as_str().into(), ctx.http.clone())
             .await;
         registry
@@ -130,8 +129,10 @@ impl Host {
         }
         shared
             .http
-            .cached_serenity_ctx
-            .set(ctx)
+            .gateway
+            .set(crate::services::discord::outbound::bot_http::connection(
+                ctx,
+            ))
             .unwrap_or_else(|_| panic!("context already set"));
         shared
             .http
@@ -615,7 +616,7 @@ fn moved_terminal_resumes_one_session_and_fences_the_previous_turn_pg() {
         internal_api::hook_session(hook(&old, "disconnected"))
             .await
             .unwrap();
-        let http = shared.http.cached_serenity_ctx.get().unwrap().http.clone();
+        let http = crate::services::discord::outbound::bot_http::context(&shared.http).unwrap().http.clone();
         let mut session = Selection::settle(
             (&(&http).into(), shared, &provider),
             (channel, None),

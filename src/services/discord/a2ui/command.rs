@@ -2,7 +2,10 @@ use super::DiscordMessage;
 use crate::domain::message_split::byte_index_at_discord_message_units;
 use crate::services::discord::shared_state::CommandReport;
 use crate::services::discord::{
-    Context, Data, Error, check_auth, id_bridge, picker_components::ephemeral_reply, text_reply,
+    Data, Error, check_auth,
+    formatting::{Context, text_reply},
+    id_bridge,
+    picker_components::ephemeral_reply,
 };
 use poise::serenity_prelude as discord;
 use serde_json::json;

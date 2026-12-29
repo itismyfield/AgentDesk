@@ -1,4 +1,4 @@
-use crate::services::discord::text_reply;
+use crate::services::discord::formatting::text_reply;
 
 use std::future::Future;
 use std::io;
@@ -35,7 +35,7 @@ static SIDECAR_PENDING: LazyLock<dashmap::DashMap<serenity::MessageId, SidecarPe
 
 pub(in crate::services::discord) fn remember_sidecar_pending(
     message_id: serenity::MessageId,
-    ctx: super::Context<'_>,
+    ctx: super::formatting::Context<'_>,
     mac: Option<String>,
     allowed_devices: Vec<String>,
 ) {

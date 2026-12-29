@@ -1,3 +1,4 @@
+use super::recommendation::{actions, option_label};
 use crate::services::discord::a2ui::{CATALOG, DiscordMessage, Surface};
 use crate::services::discord::id_bridge;
 use adk_runtime::services::discord_http::admitted;
@@ -44,7 +45,7 @@ impl Audience {
     }
 
     pub async fn of(shared: &SharedData, request: &RequestRow) -> Option<Self> {
-        let ctx = shared.http.cached_serenity_ctx.get();
+        let ctx = crate::services::discord::outbound::bot_http::context(&shared.http);
         let bot = ctx.map(|ctx| ctx.cache.current_user().id.to_string());
         let posts = request.provider_bot_id.is_none() || request.provider_bot_id == bot;
         let recipient = request.recipient.as_deref().filter(|_| posts);
@@ -527,21 +528,6 @@ fn layout(
         parts.extend(controls(request, ids)?);
     }
     Ok(DiscordMessage::container(parts, json!(mentions)))
-}
-
-pub(super) fn actions(recommended: bool) -> impl Iterator<Item = (usize, &'static str)> {
-    ["이대로 결정", "추천대로", "모두 제외"]
-        .into_iter()
-        .enumerate()
-        .filter(move |(_, label)| recommended || *label != "추천대로")
-}
-
-pub(super) fn option_label(n: usize, label: &str, multiple: bool) -> String {
-    if multiple {
-        format!("{n}. {label:.48}")
-    } else {
-        format!("{n}. {label}").chars().take(80).collect()
-    }
 }
 
 fn controls(request: &RequestRow, ids: &[String]) -> Result<[Value; 2], Error> {

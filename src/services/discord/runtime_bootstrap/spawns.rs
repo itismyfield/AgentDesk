@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::discord::catch_up::catch_up_missed_messages;
 
 use super::deferred_restart::{
     commit_deferred_restart_sentinel, finish_deferred_restart,
@@ -24,7 +25,7 @@ fn orphan_retry_cadence() -> (std::time::Duration, std::time::Duration) {
 }
 
 fn run_bot_spawn_orphan_delete_retry(shared: &Arc<SharedData>, provider: &ProviderKind) {
-    let Some(http) = shared.http.bot() else {
+    let Some(http) = crate::services::discord::outbound::bot_http::bot(&shared.http) else {
         tracing::warn!(
             provider = provider.as_str(),
             "no Discord REST client; recorded subagent cards stay open"
@@ -238,7 +239,9 @@ pub(super) async fn run_bot_spawn_recorded_recovery(shared: &Arc<SharedData>) {
             || crate::services::tui_o::cutover::boot_snapshot()
                 .is_some_and(|boot| boot.agy_acp_enabled())
     });
-    let Some(http) = shared.http.bot().filter(|_| streams) else {
+    let Some(http) =
+        crate::services::discord::outbound::bot_http::bot(&shared.http).filter(|_| streams)
+    else {
         return;
     };
     recovery::adopt_restarted_turns(shared, Some(&http)).await;
@@ -246,7 +249,7 @@ pub(super) async fn run_bot_spawn_recorded_recovery(shared: &Arc<SharedData>) {
     let name = format!("{}:recorded_recovery", shared.provider.as_str());
     crate::services::resident_loops::spawn_resident(name, async move {
         let mut wait = std::time::Duration::from_secs(1);
-        while shared.http.cached_serenity_ctx.get().is_none() {
+        while shared.http.gateway.get().is_none() {
             recovery::recover_pending(&http, &shared, None).await;
             super::super::session_idle_cleanup::cleanup_idle_agy(&shared).await;
             tokio::time::sleep(wait).await;

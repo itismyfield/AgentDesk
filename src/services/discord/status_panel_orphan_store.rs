@@ -581,10 +581,7 @@ pub async fn drain(
         };
         load_pending_entries_in_root(&root, provider, token_hash)
     };
-    let bot = shared
-        .http
-        .cached_serenity_ctx
-        .get()
+    let bot = crate::services::discord::outbound::bot_http::context(&shared.http)
         .map(|ctx| ctx.cache.current_user().id);
     let boot = adk_runtime::services::process_boot::initialize().started_at_ms;
     let mut cleared = 0usize;

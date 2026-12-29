@@ -432,6 +432,13 @@ pub(super) async fn hosted_command_stop_on_row(
         );
         return Some(HostedStop::Refused(refusal));
     }
+    let settle = async |pending| {
+        if shared.native_effects().settle_idle(channel, token).await {
+            HostedStop::Settled
+        } else {
+            pending
+        }
+    };
     let claim = match control::begin(
         shared.restart.native_channel_owners.get(),
         channel.get(),
@@ -446,7 +453,7 @@ pub(super) async fn hosted_command_stop_on_row(
             return None;
         }
         Ok(Authority::AlreadyRequested | Authority::Settled(..)) => {
-            return Some(HostedStop::AlreadyRequested);
+            return Some(settle(HostedStop::AlreadyRequested).await);
         }
         Ok(Authority::Claimed(claim)) => Some(claim),
         Err(detail) => {
@@ -498,6 +505,11 @@ pub(super) async fn hosted_command_stop_on_row(
             tracing::debug!(channel_id = channel.get(), %detail, "native stop confirmation held");
         }
     }
+    let stop = match stop {
+        HostedStop::AlreadyRequested
+        | HostedStop::Requested(HostedDelivery::NotSent(HostedNotSent::Idle)) => settle(stop).await,
+        other => other,
+    };
     let observed = stop.observation();
     let owner = token.hosted_interrupt_state();
     tracing::info!(
@@ -511,7 +523,7 @@ pub(super) async fn hosted_command_stop_on_row(
         delivery = observed.delivery,
         reason = observed.reason,
         settlement = observed.settlement,
-        terminal_confirmed = false,
+        terminal_confirmed = stop == HostedStop::Settled,
         surface = reason,
         "hosted user stop"
     );
@@ -612,6 +624,11 @@ impl LateRun {
                 self.expected.as_ref(),
             );
             let delivery = self.handle.block_on(attempt);
+            if delivery == Some(HostedDelivery::NotSent(HostedNotSent::Idle)) {
+                let ports = shared.native_effects();
+                self.handle
+                    .block_on(ports.settle_idle(self.channel, &token));
+            }
             #[cfg(any(test, feature = "test-support"))]
             crate::services::provider::cancel_token_claude_interrupt::HOSTED_CANCEL_OVERRIDE
                 .set(previous);

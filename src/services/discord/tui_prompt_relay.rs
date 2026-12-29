@@ -18,7 +18,7 @@ use self::injected_prompt_policy::{
 };
 use super::session_notice::injected_prompt_policy;
 pub mod hook_observer;
-mod notice_gateway;
+pub(super) mod notice_gateway;
 mod task_notification_prompt;
 use self::hook_observer::spawn_tui_prompt_relay_observer;
 
@@ -51,16 +51,7 @@ use self::codex_idle_rollout::spawn_codex_idle_rollout_relay;
 
 mod synthetic_start_wiring;
 
-type NoticeSender = Box<
-    dyn Fn(
-            ChannelId,
-            String,
-        )
-            -> futures::future::BoxFuture<'static, Result<crate::domain::ids::MessageId, String>>
-        + Send
-        + Sync,
->;
-
+pub use super::shared_state::NoticeSender;
 #[cfg(unix)]
 mod claude_idle_runtime;
 #[cfg(unix)]
@@ -172,7 +163,7 @@ async fn relay_local_only_control(
         );
         return;
     };
-    let Some(post) = notice_gateway::fallback_notice_sender(&shared.http) else {
+    let Some(post) = (shared.runtime_ports.fallback_notice)(&shared.http) else {
         tracing::warn!(
             provider = %prompt.provider,
             channel_id = channel_id.get(),

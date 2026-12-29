@@ -15,10 +15,127 @@ use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use super::shared_data::HealthRegistry;
+use super::task_notification_delivery::{CardEnsureError, TaskCardEvent};
+use crate::services::routines::discord_port::RoutineInputTarget;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UtilityBotUserIdResolution {
+    Resolved(u64),
+    Unconfigured,
+    Unavailable,
+}
+
+impl UtilityBotUserIdResolution {
+    pub fn user_id(self) -> Option<u64> {
+        match self {
+            Self::Resolved(user_id) => Some(user_id),
+            Self::Unconfigured | Self::Unavailable => None,
+        }
+    }
+}
+
+pub type ManualDeliveryAttempt = Result<(&'static str, String), (&'static str, String)>;
+
+pub enum ManualSend {
+    BeforePost(&'static str, String),
+    BotUnavailable(&'static str, String),
+    Answered(&'static str, String),
+    DiscordFailed(&'static str, String),
+}
+
+impl ManualSend {
+    pub fn attempt(self) -> ManualDeliveryAttempt {
+        match self {
+            Self::BeforePost(status, body) | Self::BotUnavailable(status, body) => {
+                Err((status, body))
+            }
+            Self::Answered(status, body) => Ok((status, body)),
+            Self::DiscordFailed(status, detail) => {
+                let error = format!("Discord send failed: {detail}");
+                let body = serde_json::json!({"ok": false, "error": error});
+                Ok((status, body.to_string()))
+            }
+        }
+    }
+
+    pub fn reply(self) -> (&'static str, String) {
+        self.attempt().unwrap_or_else(std::convert::identity)
+    }
+}
+
+use crate::domain::{bot_role::UtilityBotRole, outbound::key::ManualOutboundDeliveryId};
+use crate::services::discord::command_audit::CommandActor;
+use crate::services::routines::discord_port::RoutineBotHttpResult;
+
+type DeleteMessagePort = for<'a> fn(
+    &'a HealthRegistry,
+    &'a str,
+    ChannelId,
+    MessageId,
+) -> PortFuture<'a, Result<(), String>>;
+type HandoffPort = for<'a> fn(
+    &'a HealthRegistry,
+    &'a sqlx::PgPool,
+    (&'a str, &'a str, &'a str, &'a str),
+    Option<ManualOutboundDeliveryId<'a>>,
+    CommandActor,
+    String,
+) -> PortFuture<'a, ManualSend>;
+
+pub struct RegistryPorts {
+    pub(in crate::services::discord) clients: Box<dyn std::any::Any + Send + Sync>,
+    pub(in crate::services::discord) runtime: RuntimePorts,
+    pub(in crate::services::discord) init: fn(&HealthRegistry),
+    pub(in crate::services::discord) reply: fn(&HealthRegistry, &crate::config::Config),
+    pub(in crate::services::discord) identity:
+        fn(&HealthRegistry, UtilityBotRole) -> PortFuture<'_, UtilityBotUserIdResolution>,
+    pub(in crate::services::discord) routine:
+        for<'a> fn(&'a HealthRegistry, &'a str) -> PortFuture<'a, RoutineBotHttpResult>,
+    pub(in crate::services::discord) channel:
+        for<'a> fn(&'a HealthRegistry, &'a str) -> PortFuture<'a, Result<TurnIo, String>>,
+    pub(in crate::services::discord) delete: DeleteMessagePort,
+    pub(in crate::services::discord) handoff: HandoffPort,
+}
+pub struct RoutineOwner {
+    pub io: crate::services::discord::shared_state::TurnIo,
+    pub owner: Arc<dyn Send + Sync>,
+    pub target: Box<dyn FnOnce() -> RoutineInputTarget + Send + Sync>,
+}
+pub type NoticeSender =
+    Box<dyn Fn(ChannelId, String) -> PortFuture<'static, Result<MessageId, String>> + Send + Sync>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttachmentDescriptor {
+    pub filename: String,
+    pub url: String,
+}
+
 use crate::domain::channel::{ChannelMessage, MarkedMessage};
 use crate::domain::ids::{ChannelId, MessageId, UserId};
 use crate::domain::outbound::OutboundDelivery;
-use crate::services::discord::outbound::bot_http::RuntimeHttpCache;
+use crate::services::cluster::attachment_transfer::{
+    AttachmentMessageIdentity, store::ReadError, uploads::PendingUploads,
+};
+
+#[derive(Default)]
+pub struct RuntimeHttpCache {
+    pub gateway: tokio::sync::OnceCell<Connection>,
+    pub cached_bot_token: tokio::sync::OnceCell<String>,
+}
+pub struct Connection {
+    pub channels: ChannelCache,
+    pub client: Box<dyn std::any::Any + Send + Sync>,
+}
+impl std::fmt::Debug for Connection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Connection").finish_non_exhaustive()
+    }
+}
+impl RuntimeHttpCache {
+    pub fn channel_cache(&self) -> Option<ChannelCache> {
+        self.gateway.get().map(|ctx| ctx.channels.clone())
+    }
+}
 
 use crate::domain::provider::ProviderKind;
 
@@ -30,10 +147,43 @@ use crate::services::turn_host::TurnHost;
 #[cfg(unix)]
 pub use super::native_owners::ChannelOwners;
 
+type PrepareAttachmentsPort = for<'a> fn(
+    Option<&'a sqlx::PgPool>,
+    AttachmentMessageIdentity,
+    &'a [AttachmentDescriptor],
+) -> PortFuture<'a, Result<PendingUploads, ReadError>>;
+type DeliverCardPort = for<'a> fn(
+    &'a Arc<SharedData>,
+    &'a str,
+    ChannelId,
+    &'a TaskCardEvent,
+) -> PortFuture<'a, Result<(), CardEnsureError>>;
+type ProviderSenderPort = for<'a> fn(
+    &'a SharedData,
+    &'a str,
+    ChannelId,
+) -> PortFuture<'a, Option<Result<NoticeSender, String>>>;
+
 type BotPort<A, T> = for<'a> fn(&'a RuntimeHttpCache, A) -> PortFuture<'a, T>;
 type OutboundPort = fn(&SharedData, Option<&str>) -> Option<Arc<dyn OutboundDelivery>>;
 
+#[derive(Clone, Copy)]
 pub struct RuntimePorts {
+    pub refresh_writers: for<'a> fn(
+        &'a Arc<SharedData>,
+        &'a ProviderKind,
+        Option<&'a crate::services::tui_o::shadow::tap::TuiOConfig>,
+    ) -> PortFuture<'a, ()>,
+    pub prepare_owner: fn(&SharedData) -> PortFuture<'_, bool>,
+    pub prepare_attachments: PrepareAttachmentsPort,
+    pub routine_owner: fn(&RuntimeHttpCache) -> Option<RoutineOwner>,
+    pub fallback_notice: fn(&RuntimeHttpCache) -> Option<NoticeSender>,
+    pub deliver_card: DeliverCardPort,
+    pub provider_sender: ProviderSenderPort,
+    #[cfg(unix)]
+    pub start_observing: fn(),
+    #[cfg(unix)]
+    pub observe: fn(&Arc<SharedData>, ChannelId, &std::path::Path),
     pub outbound: OutboundPort,
     pub channel: fn(&RuntimeHttpCache, bool) -> Option<TurnIo>,
     pub message: BotPort<(ChannelId, MessageId), Result<ChannelMessage, String>>,
@@ -399,5 +549,32 @@ pub(in crate::services::discord) mod restart_lifecycle_tests {
                 "consumed token must block any further decrement"
             );
         });
+    }
+}
+
+pub(super) fn should_archive(
+    provider: &ProviderKind,
+    previous: Option<&str>,
+    next: Option<&str>,
+) -> bool {
+    let uuid = |id: &str| uuid::Uuid::parse_str(id.trim()).ok();
+    let Some(old) = previous.map(str::trim).filter(|id| !id.is_empty()) else {
+        return false;
+    };
+    cfg!(unix)
+        && *provider == ProviderKind::Claude
+        && !next
+            .is_some_and(|id| old == id.trim() || uuid(old).is_some_and(|a| Some(a) == uuid(id)))
+}
+impl SharedData {
+    pub fn archive_replaced_session(
+        &self,
+        provider: &ProviderKind,
+        channel: ChannelId,
+        (previous, next): (Option<&str>, Option<&str>),
+    ) {
+        if should_archive(provider, previous, next) {
+            (self.runtime_ports.archive_threads)(&self.http, channel);
+        }
     }
 }

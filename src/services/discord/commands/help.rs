@@ -1,4 +1,4 @@
-use super::super::{Context, Data, Error};
+use super::super::{Data, Error, formatting::Context};
 use super::text_command_match::TEXT_COMMANDS;
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::a2ui::command::reply;
@@ -76,7 +76,7 @@ fn guide(provider: &ProviderKind, commands: &[poise::Command<Data, Error>]) -> S
         .join(" · ");
     lines.push(format!("**에이전트용 글 명령**\n{text}"));
     lines.extend(provider_limits(provider).map(str::to_owned));
-    lines.push(super::risk_tier_summary_for_help());
+    lines.push(super::command_policy::risk_tier_summary_for_help());
     lines.join("\n")
 }
 

@@ -1,8 +1,9 @@
 use super::super::super::prompt_builder::{ChannelContext, build_system_prompt_with_manifest};
 use super::super::super::{DispatchProfile, prompt_builder::PromptProfiles, settings};
-use super::*;
 use crate::domain::ids::{ChannelId, UserId};
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::Data;
+use crate::services::discord::Error;
 
 pub struct PromptBinding {
     pub role: Option<settings::RoleBinding>,
