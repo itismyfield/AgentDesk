@@ -1,4 +1,4 @@
-use crate::services::session_host::current_tmux_owner_marker;
+use crate::services::session_host::{current_tmux_owner_marker, read_host_kind_marker};
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -179,7 +179,12 @@ pub fn observe_binding_hook(
                 Err(reason) => Err(reason),
             };
             match start {
-                Ok(Some(context)) if discovering && current_context("claude", context) => {
+                Ok(Some(context))
+                    if current_context("claude", context)
+                        && (discovering
+                            || read_host_kind_marker(&context.tmux_session)
+                                .names_a_session_host()) =>
+                {
                     return IngressOutcome::Unavailable(UnavailableReason::RestoreNotReady);
                 }
                 Err(reason) => return IngressOutcome::NotDurable(reason),

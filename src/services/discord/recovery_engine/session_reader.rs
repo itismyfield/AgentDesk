@@ -361,10 +361,8 @@ pub fn reconnect_unless_pending(
         };
         let channel = id.get();
         let route = thread_host::reattach_route(channel);
-        if !owns_restart_row(shared, record) {
-            return Reconnect::Pending;
-        }
-        if placed_elsewhere(record, route.as_ref().map(|route| &route.endpoint)) {
+        let ours = owns_restart_row(shared, record);
+        if ours && placed_elsewhere(record, route.as_ref().map(|route| &route.endpoint)) {
             if !record.is_recorded()
                 && record.external().is_none()
                 && !launch_in_flight(&record.execution_nonce)
@@ -376,11 +374,16 @@ pub fn reconnect_unless_pending(
             return Reconnect::Pending;
         }
         if record.location.is_some()
-            && matches!(record.owner.provider.as_str(), "claude" | "codex")
+            && (record.owner.provider == "codex" || ours && record.owner.provider == "claude")
             && !dedupe::hosted_execution_listed(logical)
-            && let Ok(_listed) = dedupe::hosted_listing_order(logical).try_lock()
             && matches!(runtime.block_on(load(pool, &record.owner)), HostedLookup::Found(current) if current == *row)
         {
+            let order = dedupe::hosted_listing_order(logical);
+            let _listed = match order.try_lock() {
+                Ok(guard) => guard,
+                Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => return Reconnect::Pending,
+            };
             let nonce = &record.execution_nonce;
             try_with_tmux_source_authority(logical, |authority| {
                 if record.owner.provider == "claude" {
