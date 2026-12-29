@@ -83,7 +83,10 @@ describe("HomePageView stale session cleanup", () => {
     document.body.append(container);
     const root = createRoot(container);
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const navigate = vi.fn();
+    const currentRoute = () => container.querySelector('[data-testid="current-route"]')?.textContent;
+    const destination = { routine: "/routines", machine: "/settings?category=system", diagnosis: "/agents/diagnosis" }[kind];
+    const machineNotice = () => container.querySelector(`[aria-label="컴퓨터 추가 안내"] [role="${denied ? "alert" : "status"}"]`)
+      ?.textContent?.includes(denied ? "연결 안내를 볼 권한이 없어요." : "허브에서 공유 PostgreSQL과 클러스터를 켠 뒤 다시 열어 주세요.");
     const reads: string[] = [];
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
       const address = String(url);
@@ -104,7 +107,7 @@ describe("HomePageView stale session cleanup", () => {
       const go = useNavigate();
       const [palette, setPalette] = useState(initialPalette);
       const location = useLocation();
-      const open = (next: string) => { navigate(next); void go(next); };
+      const open = (next: string) => { void go(next); };
       return <>
         <output data-testid="current-route">{location.pathname + location.search}</output>
         <Suspense fallback={null}><AppShellRoutes ctx={{
@@ -143,7 +146,7 @@ describe("HomePageView stale session cleanup", () => {
         }
       }
       await type(phrase);
-      expect(navigate).not.toHaveBeenCalled();
+      expect(currentRoute()).toBe("/");
       expect(reads.some((url) => url.endsWith("/cluster/join-instructions") || url.includes("/transcripts?"))).toBe(false);
       const action = options().find((row) => row.querySelector(".aui-command-menu-name")?.textContent === label);
       expect(action).toBeTruthy();
@@ -155,8 +158,6 @@ describe("HomePageView stale session cleanup", () => {
       } else {
         await act(async () => action!.click());
       }
-      expect(navigate).toHaveBeenCalledOnce();
-      expect(navigate).toHaveBeenCalledWith(path);
       if (kind === "routine") {
         if (denied) {
           await until(() => container.textContent?.includes("루틴을 읽을 권한이 없어요."));
@@ -168,7 +169,7 @@ describe("HomePageView stale session cleanup", () => {
           expect(document.querySelector('input[name="script_ref"]')).toBeNull();
         }
       } else if (kind === "machine") {
-        await until(() => container.textContent?.includes(denied ? "연결 안내를 볼 권한이 없어요." : "허브에서 공유 PostgreSQL과 클러스터를 켠 뒤 다시 열어 주세요."));
+        await until(machineNotice);
       } else {
         await until(() => container.querySelector('[data-testid="reply-diagnosis-page"] select'));
         expect(reads.some((url) => url.includes("/transcripts?"))).toBe(false);
@@ -177,12 +178,12 @@ describe("HomePageView stale session cleanup", () => {
         await until(() => container.textContent?.includes("아직 볼 수 있는 턴 기록이 없어요."));
         expect(reads.filter((url) => url.includes("/transcripts?"))).toEqual(["/api/agents/two/transcripts?limit=8"]);
       }
-      expect(container.querySelector('[data-testid="current-route"]')?.textContent).not.toContain("start=");
+      expect(currentRoute()).toBe(destination);
       if (denied) {
         await act(async () => root.render(<QueryClientProvider client={client}><SettingsProvider initialSettings={settings}><ToastProvider><MemoryRouter key="direct" initialEntries={[path]}><Harness initialPalette={false} /></MemoryRouter></ToastProvider></SettingsProvider></QueryClientProvider>));
-        await until(() => container.textContent?.includes(kind === "routine" ? "루틴을 읽을 권한이 없어요." : "연결 안내를 볼 권한이 없어요."));
+        await until(kind === "machine" ? machineNotice : () => container.textContent?.includes("루틴을 읽을 권한이 없어요."));
         expect(document.querySelector('input[name="script_ref"]')).toBeNull();
-        expect(container.querySelector('[data-testid="current-route"]')?.textContent).not.toContain("start=");
+        expect(currentRoute()).toBe(destination);
       }
       expect(fetchSpy.mock.calls.filter(([, init]) => init?.method && init.method !== "GET")).toEqual([]);
     } finally {
