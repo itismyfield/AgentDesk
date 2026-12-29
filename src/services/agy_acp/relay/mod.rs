@@ -140,8 +140,51 @@ fn capture_images(root: &Path, channel: u64, update: &Value) -> Value {
     }
 }
 
+struct Ready {
+    record: Record,
+    frame: Option<Value>,
+    observed_ms: Option<i64>,
+    tool_ended: bool,
+}
+
 impl State {
-    fn append(&mut self, mut record: Record) -> io::Result<Span> {
+    fn append(&mut self, record: Record) -> io::Result<Span> {
+        let ready = self.ready(record);
+        let pos = self.log.append_at(&ready.record, ready.observed_ms)?;
+        self.appended(ready, pos);
+        Ok(pos)
+    }
+
+    fn receive(&mut self, lines: Vec<Vec<u8>>) -> io::Result<()> {
+        let mut batch = Vec::new();
+        for raw in lines {
+            let ready = self.ready(Record::Inbound {
+                tool_images: Value::Null,
+                raw,
+                terminal_at: None,
+            });
+            let numbered = ready.frame.as_ref().is_some_and(|f| f.get("id").is_some());
+            batch.push(ready);
+            if numbered {
+                self.commit(std::mem::take(&mut batch))?;
+            }
+        }
+        self.commit(batch)
+    }
+
+    fn commit(&mut self, batch: Vec<Ready>) -> io::Result<()> {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        let records = batch.iter().map(|ready| (&ready.record, ready.observed_ms));
+        let spans = self.log.append_all(records)?;
+        for (ready, pos) in batch.into_iter().zip(spans) {
+            self.appended(ready, pos);
+        }
+        Ok(())
+    }
+
+    fn ready(&mut self, mut record: Record) -> Ready {
         let frame = self.prompts.frame(&mut record);
         let update = frame
             .as_ref()
@@ -151,12 +194,12 @@ impl State {
                     && frame["method"] == "session/update"
             })
             .map(|frame| &frame["params"]["update"]);
-        let ended = update.filter(|update| {
+        let tool_ended = update.is_some_and(|update| {
             update["sessionUpdate"] == "tool_call_update"
                 && super::wire::tool_open(false, update["status"].as_str()) == Some(false)
         });
         let observed_ms = (matches!(record, Record::Accepted { .. })
-            || ended.is_some()
+            || tool_ended
             || update.is_some_and(|update| update["sessionUpdate"] == "tool_call"))
         .then(|| chrono::Utc::now().timestamp_millis());
         if observed_ms.is_some()
@@ -169,13 +212,20 @@ impl State {
                 &frame["params"]["update"],
             );
         }
-        let pos = self.log.append_at(&record, observed_ms)?;
-        if let Some(update) = ended
-            && let Some(session) = frame
-                .as_ref()
-                .and_then(|frame| frame["params"]["sessionId"].as_str())
+        Ready {
+            record,
+            frame,
+            observed_ms,
+            tool_ended,
+        }
+    }
+
+    fn appended(&mut self, ready: Ready, pos: Span) {
+        let Ready { record, frame, .. } = ready;
+        if let Some(frame) = frame.as_ref().filter(|_| ready.tool_ended)
+            && let Some(session) = frame["params"]["sessionId"].as_str()
         {
-            (self.on_tool_result)(session, update);
+            (self.on_tool_result)(session, &frame["params"]["update"]);
         }
         cancel::observe(&mut self.prompts, &record, frame.as_ref());
         self.idle
@@ -197,7 +247,6 @@ impl State {
                 progress.cancel_at = None;
             }
         });
-        Ok(pos)
     }
 
     fn attach(
@@ -757,7 +806,7 @@ async fn capture(
     shared: &Shared,
     mut progress: watch::Receiver<Progress>,
 ) -> io::Result<()> {
-    let mut source = BufReader::new(stdout);
+    let mut source = BufReader::with_capacity(64 * 1024, stdout);
     loop {
         let mut raw = Vec::new();
         let size = {
@@ -776,13 +825,12 @@ async fn capture(
         if size == 0 {
             return Ok(());
         }
-        shared
-            .append(Record::Inbound {
-                tool_images: Value::Null,
-                raw,
-                terminal_at: None,
-            })
-            .await?;
+        let mut lines = vec![raw];
+        while let Some(end) = source.buffer().iter().position(|byte| *byte == b'\n') {
+            lines.push(source.buffer()[..=end].to_vec());
+            source.consume(end + 1);
+        }
+        shared.with(move |state| state.receive(lines)).await?;
     }
 }
 
