@@ -829,10 +829,15 @@ if test -d "$root/brain/{second}"; then exec 4<"$root/brain/{second}"; fi"#
         )) {
             return;
         }
+        use crate::db::channel_home_preferences as homes;
         use crate::db::dispatched_sessions::hosted_execution::{external, test_support};
+        use crate::services::chat::actions::node::choice;
         use crate::services::chat::external_sessions::{self, AdoptRequest, binding};
         use crate::services::chat::runtime_store::channel_prefs::end_terminal_move;
+        use crate::services::cluster::intake_router_hook::owner_record::OwnerIdentity;
+        use crate::services::cluster::node_registry;
         use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
+        let _runtime = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let root = crate::config::runtime_root().unwrap();
         crate::config::session_hosts::install_for_test(Some("mac-a"), &[]);
         let db = TestPostgresDb::create().await;
@@ -883,6 +888,58 @@ if test -d "$root/brain/{second}"; then exec 4<"$root/brain/{second}"; fi"#
         external_sessions::settle_ended(&shared, &pool, &provider, None).await;
         assert_eq!(bind(window.tool).await, "parent_not_unique");
         assert_eq!(bind(original.tool).await, "parent_not_unique");
+        let away = parent + 1;
+        let mut config = super::thread_child_tests::config(parent);
+        let mut agent = config.agents[0].clone();
+        agent.id = "away-agent".into();
+        agent.channels = serde_json::from_value(
+            json!({"claude":{"id":away.to_string(),"name":"away","runtime":"tui"}}),
+        )
+        .unwrap();
+        config.agents.push(agent);
+        config.cluster.instance_id = Some("mac-b".into());
+        node_registry::register_boot_for_tests(&pool, &config, config.cluster.role)
+            .await
+            .unwrap();
+        config.cluster.instance_id = Some("mac-a".into());
+        let path = crate::runtime_layout::config_file_path(&root);
+        crate::config::save_to_path(&path, &config).unwrap();
+        let refused = async |asked: Option<&str>| {
+            let request = AdoptRequest {
+                pid: original.tool,
+                parent_channel_id: asked.map(Into::into),
+            };
+            let refused = external_sessions::adopt(health.as_ref(), &pool, request).await;
+            let refused = refused.unwrap_err();
+            (refused.code, refused.detail)
+        };
+        let nodes = choice::registry_nodes(Some(&pool)).await.unwrap();
+        let computer = format!("{} (mac-b)", choice::computer_name("mac-b", Some(&nodes)));
+        let hosts = crate::config::session_hosts::force_for_test;
+        let elsewhere = hosts(Some("mac-a"), &[(away, "mac-b")]);
+        for asked in [None, Some(away.to_string()), Some("#away".into())] {
+            let (code, detail) = refused(asked.as_deref()).await;
+            assert_eq!(code, "parent_not_unique");
+            assert!(detail.contains("채널이 없습니다") && !detail.contains("후보"));
+            assert_eq!(detail.contains(&computer), asked.is_some(), "{detail}");
+        }
+        drop(elsewhere);
+        let mixed = hosts(Some("mac-a"), &[(away, "mac-b"), (parent, "mac-a")]);
+        let (code, detail) = refused(Some(&away.to_string())).await;
+        assert_eq!(code, "parent_not_unique");
+        assert!(detail.contains(&computer) && detail.contains(&format!("후보: - ({parent})")));
+        let identity = OwnerIdentity::new("claude", &parent.to_string());
+        let home = Some("mac-b");
+        homes::write(&pool, &identity, 0, uuid::Uuid::new_v4(), home)
+            .await
+            .unwrap();
+        let (code, detail) = refused(Some(&parent.to_string())).await;
+        assert_eq!(code, "parent_not_served");
+        assert!(detail.contains(&computer), "{detail}");
+        homes::write(&pool, &identity, 1, uuid::Uuid::new_v4(), None)
+            .await
+            .unwrap();
+        drop(mixed);
         register(thread + 1).await.unwrap();
         assert!(cutover::child_dormant(thread));
         let config = super::thread_child_tests::config(parent);
