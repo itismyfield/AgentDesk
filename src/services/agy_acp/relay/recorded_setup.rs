@@ -50,6 +50,7 @@ pub(super) struct ResidentSetup {
     pub(super) last_id: u64,
     pub(super) initialized: Option<Value>,
     pub(super) session: Option<String>,
+    pub(super) resumed: bool,
     pub(super) models: ModelOptions,
     pub(super) system_hash: Option<blake3::Hash>,
     pub(super) dialect: Dialect,
@@ -135,6 +136,7 @@ impl ResidentSetup {
                         self.system_hash =
                             self.dialect.opened_system(&params).map(wire::system_hash);
                         self.session = Some(session);
+                        self.resumed = method == "session/resume";
                         self.models.update(&reply);
                     }
                     "session/set_config_option" if same_session => {
