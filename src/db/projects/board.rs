@@ -12,7 +12,7 @@ use super::phases::listed;
 use super::{Activity, Control, Workspaces, missing, runs};
 use crate::db::session_status::{AWAITING_BG, TURN_ACTIVE};
 use crate::domain::lifecycle::STALE_TURN_GRACE;
-use crate::domain::pipeline::{ItemStatus, Priority, ProjectStatus, StopMode};
+use crate::domain::pipeline::{ItemStatus, Priority, ProjectStatus, StopMode, WAIT_LABELS};
 
 pub const TODO: &str = "$todo";
 pub const DONE: &str = "$done";
@@ -333,7 +333,7 @@ pub async fn projects(
     .fetch_all(&mut *conn)
     .await?;
     let ids: Vec<_> = rows.iter().map(|row| row.0.id.clone()).collect();
-    let counted: Vec<(String, String, i64, i64, i64)> = sqlx::query_as(listed!(
+    let counted: Vec<(String, String, i64, i64, i64)> = sqlx::query_as(listed!("NULL",
         "SELECT project_id, place, COUNT(*),
              COUNT(*) FILTER (WHERE waiting->>'reason' <> 'agent_question'), COUNT(pending) FROM listed
          WHERE project_id = ANY($1) AND eval IS NULL
@@ -421,7 +421,7 @@ pub async fn status(conn: &mut PgConnection, name: &str) -> ProjectResult<Value>
             "프로젝트 ID로 다시 조회하세요.",
         ));
     }
-    let items: Vec<Value> = sqlx::query_scalar(listed!(
+    let items: Vec<Value> = sqlx::query_scalar(listed!("$2",
         "SELECT jsonb_build_object(
             'id', i.id, 'title', i.title, 'stage', i.place, 'status', i.status,
             'stage_entered_at', i.since,
@@ -463,6 +463,7 @@ pub async fn status(conn: &mut PgConnection, name: &str) -> ProjectResult<Value>
          WHERE i.project_id=$1 AND i.eval IS NULL ORDER BY i.id"
     ))
     .bind(id)
+    .bind(&*WAIT_LABELS)
     .fetch_all(conn)
     .await
     .map_err(read_unavailable)?;
@@ -479,7 +480,7 @@ async fn controls(conn: &mut PgConnection, id: &str) -> super::error::Result<Pro
             .bind(id)
             .fetch_one(&mut *conn)
             .await?;
-    let rows: Vec<Json<ProjectTaskState>> = sqlx::query_scalar(listed!(
+    let rows: Vec<Json<ProjectTaskState>> = sqlx::query_scalar(listed!("$3",
         "SELECT jsonb_build_object('id', i.id, 'title', i.title, 'number', i.issue_number,
             'revision', i.revision, 'status', i.status, 'run_state', r.state,
             'phases', i.phases, 'waiting', i.waiting, 'pending', i.pending,
@@ -499,7 +500,7 @@ async fn controls(conn: &mut PgConnection, id: &str) -> super::error::Result<Pro
          LEFT JOIN LATERAL (SELECT state FROM stage_runs WHERE item_uid=i.uid AND state <> 'settled'
              ORDER BY state='unknown' DESC, state='started' DESC, reserved_at LIMIT 1) r ON true
          WHERE i.project_id=$1 AND i.eval IS NULL ORDER BY i.id"
-    )).bind(id).bind(can_resume).fetch_all(conn).await?;
+    )).bind(id).bind(can_resume).bind(&*WAIT_LABELS).fetch_all(conn).await?;
     let denied = |check: super::error::Result<()>| {
         check
             .err()
@@ -550,7 +551,7 @@ pub async fn items(
     before: Option<i64>,
     limit: i64,
 ) -> Read<Vec<(i64, ProjectItemCard)>> {
-    let rows: Vec<(i64, Json<ProjectItemCard>)> = sqlx::query_as(listed!(
+    let rows: Vec<(i64, Json<ProjectItemCard>)> = sqlx::query_as(listed!("$7",
         "SELECT i.item_seq, jsonb_build_object(
                     'id', i.id, 'project_id', i.project_id, 'revision', i.revision,
                     'status', i.status, 'title', i.title, 'priority', i.priority, 'board_stage', i.place,
@@ -586,6 +587,7 @@ pub async fn items(
     .bind(by.waiting)
     .bind(before)
     .bind(limit)
+    .bind(&*WAIT_LABELS)
     .fetch_all(&mut *conn)
     .await?;
     let mut cards: Vec<_> = rows

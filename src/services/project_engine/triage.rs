@@ -7,9 +7,7 @@ use serde_json::json;
 use super::{Engine, end, mark};
 use crate::config::Config;
 use crate::db::projects::runs::{self, Open, TOOL_HASH};
-use crate::domain::pipeline::{Executor, Kind, Outcome, Plan, Run, State};
-
-const POSTS_BEFORE_ALERT: usize = 3;
+use crate::domain::pipeline::{Kind, Outcome, Run, State};
 
 impl Engine {
     pub(super) async fn watch(
@@ -34,8 +32,8 @@ impl Engine {
             let waited = !was_resting && now > since + Duration::minutes(super::IDLE_MINUTES);
             let idle = !resting
                 && waited
-                && !full
-                && runs::free(&self.pool, &config.projects.resources, run).await?;
+                && (run.evidence["idle"] == true
+                    || !full && runs::free(&self.pool, &config.projects.resources, run).await?);
             if idle != (run.evidence["idle"] == true) || resting != was_resting {
                 mark(&self.pool, config, run, |run, now| {
                     if run.state != State::Reserved {
@@ -94,26 +92,5 @@ impl Engine {
             .await?;
         }
         Ok(true)
-    }
-
-    pub(super) async fn doubt(&self, config: &Config, open: &Open, plan: &Plan) {
-        for waiting in &plan.waiting {
-            let past = open.case.runs.iter().rev();
-            let past = past.filter(|run| run.at(&waiting.stage, &waiting.key));
-            let unposted = |run: &&Run| {
-                run.executor == Executor::Decision
-                    && run.ended(Outcome::Errored)
-                    && !super::decision::owner_review(run)
-            };
-            let posts = past.take_while(unposted).count();
-            let (about, text) = match waiting.reason {
-                "stuck" => ("stuck", "끝나지 않은 일감에 남은 일이 없습니다."),
-                "retry_after" if posts >= POSTS_BEFORE_ALERT => {
-                    ("unposted", "결정 글을 올리지 못하고 있습니다.")
-                }
-                _ => continue,
-            };
-            self.alert(config, open, about, text).await;
-        }
     }
 }
