@@ -957,15 +957,24 @@ pub async fn produce_recorded<'a>(
     )
     .map_err(problem)?;
     let channel = turn.lease.key.destination.get();
+    let lease = turn.lease;
     let cancel = turn.cancel.clone();
     let failure = match launch_and_prompt(turn, (port, delivery, projection), &mut live).await {
         Ok(plan) => return Ok((plan, live)),
         Err(failure) => failure,
     };
+    let login =
+        matches!(&failure, ProduceFailure::Unsent(reason) if agy_acp::login_required(reason));
+    let waiting = if login {
+        projection.wait_for_login(lease).await?
+    } else {
+        None
+    };
     let retry = match &failure {
         ProduceFailure::TimerWoken => true,
         ProduceFailure::Refused(_) => false,
-        ProduceFailure::Unsent(reason) if streams => !agy_acp::login_required(reason),
+        ProduceFailure::Unsent(_) if login => false,
+        ProduceFailure::Unsent(_) if streams => true,
         ProduceFailure::Unsent(reason) => matches!(
             reason.as_str(),
             "relay_ended"
@@ -980,16 +989,17 @@ pub async fn produce_recorded<'a>(
         ),
         ProduceFailure::Held(_) => return Err(failure),
     };
-    if retry && !crate::services::provider::cancel_requested(cancel.as_deref()) {
+    if waiting == Some(true)
+        || retry && !crate::services::provider::cancel_requested(cancel.as_deref())
+    {
         live.discard_unsent().map_err(problem)?;
         return Err(failure);
     }
     tracing::warn!(channel, ?failure, "agy recorded prompt failed before send");
     let plan = match &failure {
         ProduceFailure::Refused(notice) => live.seal_refused(notice),
-        ProduceFailure::Unsent(reason) if agy_acp::login_required(reason) => {
-            live.seal_unsent(FailureCause::Authentication)
-        }
+        _ if login && waiting.is_none() => live.seal_unsent(FailureCause::Authentication),
+        _ if login => live.seal_refused("계정 인증에 실패했어요. 계정에 다시 로그인한 뒤 새 글을 쓰거나 /node로 컴퓨터를 바꾸면 대기 중인 글부터 보내요."),
         _ => live.seal_unsent(FailureCause::Other),
     }
     .map_err(|error| ProduceFailure::Unsent(problem(error)))?;
@@ -1156,14 +1166,32 @@ fn screen_of(
 
 pub(super) fn hosted_screen(record: &HostedExecution, gate: &Arc<OwnershipGate>) -> Option<Screen> {
     let core = registry::CoreExecution::of(record)?;
-    Some(Screen(Arc::new(Hosted(core, gate.clone()))))
+    Some(Screen(Arc::new(Hosted(core, gate.clone(), record.clone()))))
 }
 
-struct Hosted(registry::CoreExecution, Arc<OwnershipGate>);
+struct Hosted(registry::CoreExecution, Arc<OwnershipGate>, HostedExecution);
 
 impl ScreenHost for Hosted {
     fn status(&self) -> HostStatusObservation {
-        self.0.observed_status(std::time::Instant::now())
+        let observed = self.0.observed_status(std::time::Instant::now());
+        #[cfg(unix)]
+        if let Ok(channel) = self.2.owner.channel_id.parse() {
+            let status = match &observed {
+                HostStatusObservation::Reported(r) => Some(r),
+                HostStatusObservation::Unavailable(_) => return observed,
+                _ => None,
+            };
+            crate::services::chat::watch::activity::choice_window::observe(
+                channel,
+                &self.2.owner,
+                &self.2.location,
+                &self.2.execution_nonce,
+                false,
+                status,
+                None,
+            );
+        }
+        observed
     }
 
     fn start(&self, text: &str, epoch: u64) -> bool {
@@ -1279,6 +1307,7 @@ async fn launch_and_prompt(
         .resuming(turn.placement.selector.as_deref())
         .await?;
     let mut observer = Writer {
+        origin: turn.origin,
         typing_bot: turn.transcript.typing_bot.as_deref(),
         inputs: turn.inputs,
         translations: Translations::default(),
@@ -1396,6 +1425,7 @@ impl<J: Projection + Sync> RecordedObserver for Selected<'_, J> {
 }
 
 struct Writer<'a, 'b, P, L, J> {
+    origin: Option<&'a Origin>,
     typing_bot: Option<&'a str>,
     inputs: &'a [String],
     translations: Translations,
@@ -1473,7 +1503,12 @@ impl<P: LiveTransport, L: DeliveryLease, J: Projection + Sync> RecordedObserver
     }
 
     async fn ready(&mut self) -> Result<(), String> {
-        self.selected.ready().await
+        self.selected.ready().await?;
+        if let Some(origin) = self.origin.take() {
+            let start = origin.start_prompt(self.selected.pool);
+            start.await.map_err(problem)?;
+        }
+        Ok(())
     }
 
     fn heartbeat_interval(&self) -> std::time::Duration {

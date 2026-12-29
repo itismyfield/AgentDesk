@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import contextlib
-import errno
 import http.client
 import io
 import json
-import stat
 import subprocess
 import sys
 import tempfile
@@ -727,16 +725,14 @@ class PostScenarioIdle(unittest.TestCase):
             ]
         }
 
-        with tempfile.TemporaryDirectory() as tmpdir:
-            with patch("run_tui_relay.urllib.request.urlopen", _fake_urlopen_for(payloads)):
-                result = driver.assert_cell_idle(
-                    base_url="http://agentdesk.test",
-                    channel_id="42",
-                    cell="codex-hc",
-                    runtime_root=Path(tmpdir),
-                    timeout_s=1,
-                    poll_interval_s=0,
-                )
+        with patch("run_tui_relay.urllib.request.urlopen", _fake_urlopen_for(payloads)):
+            result = driver.assert_cell_idle(
+                base_url="http://agentdesk.test",
+                channel_id="42",
+                cell="codex-hc",
+                timeout_s=1,
+                poll_interval_s=0,
+            )
         self.assertEqual(result["status"], "idle")
         self.assertEqual(result["mailboxes_seen"], 1)
 
@@ -749,18 +745,15 @@ class PostScenarioIdle(unittest.TestCase):
             ]
         }
 
-        with tempfile.TemporaryDirectory() as tmpdir:
-            with patch("run_tui_relay.urllib.request.urlopen", _fake_urlopen_for(payloads)):
-                result = driver.assert_cell_idle(
-                    base_url="http://agentdesk.test",
-                    channel_id="42",
-                    cell="claude-hc",
-                    runtime_root=Path(tmpdir),
-                    timeout_s=1,
-                    poll_interval_s=0,
-                )
+        with patch("run_tui_relay.urllib.request.urlopen", _fake_urlopen_for(payloads)):
+            result = driver.assert_cell_idle(
+                base_url="http://agentdesk.test",
+                channel_id="42",
+                cell="claude-hc",
+                timeout_s=1,
+                poll_interval_s=0,
+            )
         self.assertEqual(result["status"], "idle")
-        self.assertTrue(result["queue_files_clear"])
         evidence = result["mailbox_idle_evidence"]
         self.assertEqual(evidence["agent_turn_status"], "idle")
         self.assertEqual(evidence["queue_depth"], 0)
@@ -772,25 +765,25 @@ class PostScenarioIdle(unittest.TestCase):
 
     @patch("run_tui_relay.time.sleep")
     def test_post_scenario_idle_uses_product_queue_verdict(self, _sleep):
-        with tempfile.TemporaryDirectory() as root:
-            runtime_root = Path(root)
-            pending = runtime_root / "discord_pending_queue" / "claude" / "fixture" / "42.json"
-            pending.parent.mkdir(parents=True)
-            pending.write_text('{"version": 2, "items": [{"message_id": 1}]}')
-            for verdict, error in ((False, None), (True, assertions.AssertionError),
-                                   (None, driver.HarnessEvidenceError)):
-                with self.subTest(verdict=verdict), patch.object(driver.time, "monotonic", side_effect=(0, 0, 1)):
-                    mailbox = {**_idle_mailbox("42", provider="claude"), "queue_holds_input": verdict}
-                    payloads = {"/api/health/detail": [(200, _health_detail(mailbox))]}
-                    with patch("run_tui_relay.urllib.request.urlopen", _fake_urlopen_for(payloads)):
-                        args = dict(base_url="http://agentdesk.test", channel_id="42", cell="claude-hc",
-                                    runtime_root=runtime_root, timeout_s=0.01, poll_interval_s=0)
-                        if error is None:
-                            self.assertEqual(driver.assert_cell_idle(**args)["status"], "idle")
-                        else:
-                            with self.assertRaisesRegex(error, "queue_holds_input") as raised:
-                                driver.assert_cell_idle(**args)
-                            self.assertIs(type(raised.exception), error)
+        for field, value, error in (
+            ("queue_holds_input", False, None),
+            ("queue_holds_input", True, assertions.AssertionError),
+            ("queue_holds_input", None, driver.HarnessEvidenceError),
+            ("queue_depth", 1, assertions.AssertionError),
+            ("agent_turn_status", "active", assertions.AssertionError),
+        ):
+            with self.subTest(field=field, value=value), patch.object(driver.time, "monotonic", side_effect=(0, 0, 1)):
+                mailbox = {**_idle_mailbox("42", provider="claude"), field: value}
+                payloads = {"/api/health/detail": [(200, _health_detail(mailbox))]}
+                with patch("run_tui_relay.urllib.request.urlopen", _fake_urlopen_for(payloads)):
+                    args = dict(base_url="http://agentdesk.test", channel_id="42", cell="claude-hc",
+                                timeout_s=0.01, poll_interval_s=0)
+                    if error is None:
+                        self.assertEqual(driver.assert_cell_idle(**args)["status"], "idle")
+                    else:
+                        with self.assertRaisesRegex(error, field) as raised:
+                            driver.assert_cell_idle(**args)
+                        self.assertIs(type(raised.exception), error)
 
     def test_wait_timeout_diagnostics_preserve_body_truncation_evidence(self):
         window = assertions.Window(setup_marker_id="1")
@@ -857,17 +850,15 @@ class PostScenarioIdle(unittest.TestCase):
     def test_assert_cell_idle_requires_matching_mailbox(self, _sleep, _clock):
         payloads = {"/api/health/detail": [(200, _health_detail())]}
 
-        with tempfile.TemporaryDirectory() as tmpdir:
-            with patch("run_tui_relay.urllib.request.urlopen", _fake_urlopen_for(payloads)):
-                with self.assertRaises(assertions.AssertionError) as ctx:
-                    driver.assert_cell_idle(
-                        base_url="http://agentdesk.test",
-                        channel_id="42",
-                        cell="codex-hc",
-                        runtime_root=Path(tmpdir),
-                        timeout_s=0.01,
-                        poll_interval_s=0.01,
-                    )
+        with patch("run_tui_relay.urllib.request.urlopen", _fake_urlopen_for(payloads)):
+            with self.assertRaises(assertions.AssertionError) as ctx:
+                driver.assert_cell_idle(
+                    base_url="http://agentdesk.test",
+                    channel_id="42",
+                    cell="codex-hc",
+                    timeout_s=0.01,
+                    poll_interval_s=0.01,
+                )
         self.assertIn("no matching mailbox", str(ctx.exception))
 
     def test_assert_cell_idle_polls_through_transient_health_read_error(self):
@@ -878,46 +869,15 @@ class PostScenarioIdle(unittest.TestCase):
             ]
         }
 
-        with tempfile.TemporaryDirectory() as tmpdir:
-            with patch("run_tui_relay.urllib.request.urlopen", _fake_urlopen_for(payloads)):
-                result = driver.assert_cell_idle(
-                    base_url="http://agentdesk.test",
-                    channel_id="42",
-                    cell="codex-hc",
-                    runtime_root=Path(tmpdir),
-                    timeout_s=1,
-                    poll_interval_s=0,
-                )
-        self.assertEqual(result["status"], "idle")
-
-    @patch("run_tui_relay.time.monotonic", side_effect=(0, 0, 1))
-    @patch("run_tui_relay.time.sleep")
-    def test_assert_cell_idle_fails_on_nonempty_placeholder_file(self, _sleep, _clock):
-        payloads = {
-            "/api/health/detail": [(200, _health_detail(_idle_mailbox("42", provider="codex")))]
-        }
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            placeholder = (
-                Path(tmpdir)
-                / "discord_queued_placeholders"
-                / "codex"
-                / "token-a"
-                / "42.json"
+        with patch("run_tui_relay.urllib.request.urlopen", _fake_urlopen_for(payloads)):
+            result = driver.assert_cell_idle(
+                base_url="http://agentdesk.test",
+                channel_id="42",
+                cell="codex-hc",
+                timeout_s=1,
+                poll_interval_s=0,
             )
-            placeholder.parent.mkdir(parents=True)
-            placeholder.write_text(json.dumps([{"message_id": "1514328827587000000"}]))
-            with patch("run_tui_relay.urllib.request.urlopen", _fake_urlopen_for(payloads)):
-                with self.assertRaises(assertions.AssertionError) as ctx:
-                    driver.assert_cell_idle(
-                        base_url="http://agentdesk.test",
-                        channel_id="42",
-                        cell="codex-hc",
-                        runtime_root=Path(tmpdir),
-                        timeout_s=0.01,
-                        poll_interval_s=0.01,
-                    )
-        self.assertIn("queued_placeholders", str(ctx.exception))
+        self.assertEqual(result["status"], "idle")
 
 
 E51_TIMEOUT = json.loads(
@@ -2513,49 +2473,6 @@ class HarnessOutcomeContract(_OutcomeFixture, unittest.TestCase):
                     self.client.send.assert_not_called()
                     self.client.send_prompt.assert_not_called()
 
-    def test_placeholder_absence_and_read_errors_reach_classified_first_guard(self):
-        provider = Path(self.args.queue_runtime_root) / "discord_queued_placeholders" / driver.cell_provider(self.args.cell)
-        target = provider / "token/99.json"
-        target.parent.mkdir(parents=True)
-        original_stat, original_iter, original_read = Path.stat, Path.iterdir, Path.read_text
-        cases = ("absent-dir", "absent-file", "permission", "io", "wrong-kind",
-                 "iter-create", "iter-consume", "read", "json", "nonempty", "empty")
-        for case in cases:
-            with self.subTest(case=case):
-                target.write_text("{" if case == "json" else "[1]" if case == "nonempty" else "[]")
-                self.client.send_control.reset_mock()
-                def get_stat(path, *a, **k):
-                    if path == provider:
-                        if case == "absent-dir": raise FileNotFoundError(errno.ENOENT, "fixture")
-                        if case in {"permission", "io"}: raise OSError(errno.EACCES if case == "permission" else errno.EIO, "fixture")
-                        if case == "wrong-kind": return SimpleNamespace(st_mode=stat.S_IFREG)
-                    if path == target and case == "absent-file": raise FileNotFoundError(errno.ENOENT, "fixture")
-                    return original_stat(path, *a, **k)
-                def iterate(path):
-                    if path == provider and case == "iter-create": raise OSError(errno.EIO, "iterate")
-                    if path == provider and case == "iter-consume":
-                        def failed():
-                            yield target.parent
-                            raise OSError(errno.EIO, "consume")
-                        return failed()
-                    return original_iter(path)
-                def read(path, *a, **k):
-                    if path == target and case == "read": raise OSError(errno.EIO, "read")
-                    return original_read(path, *a, **k)
-                with patch.object(Path, "stat", get_stat), patch.object(Path, "iterdir", iterate), patch.object(Path, "read_text", read):
-                    rc, report, output = self.main_result(self.scenario(steps=[{"send_discord_prompt": "probe"}], durable=True), self.scenario("E-NEXT"))
-                first = report["scenarios"][0]
-                if case in {"absent-dir", "absent-file", "empty"}:
-                    self.assertEqual(first["status"], "pass")
-                elif case == "nonempty":
-                    self.assertEqual(first["failure_attribution"]["source"], "safety")
-                    self.assertEqual(first["status"], "fail")
-                else:
-                    self.assert_unevaluable(first)
-                    self.assertEqual((rc, len(report["scenarios"])), (1, 1))
-                    self.client.send_control.assert_not_called()
-                    self.assertNotIn("running E-NEXT", output)
-
     def test_required_api_unreadability_and_readable_product_shape(self):
         for response in (FakeRawResponse(200, "bad-json"), FakeResponse(503, {}), urllib.error.URLError("offline")):
             with self.subTest(response=type(response).__name__), patch.object(driver.urllib.request, "urlopen", side_effect=response if isinstance(response, Exception) else None, return_value=response):
@@ -2588,7 +2505,7 @@ class HarnessOutcomeContract(_OutcomeFixture, unittest.TestCase):
                     with patch.object(driver.time, "monotonic", side_effect=lambda: next(ticks)), patch.object(driver, "_read_api_json", side_effect=sequence), patch.object(driver, "_read_health_detail", side_effect=sequence):
                         with self.assertRaises(expected) as caught:
                             if probe == "health": driver.wait_for_health(self.args.base_url, timeout_s=1, poll_interval_s=0, target_channel="99", cell="claude-hc")
-                            else: self.real_idle(base_url=self.args.base_url, channel_id="99", cell="claude-hc", runtime_root=Path(self.args.queue_runtime_root), timeout_s=1, poll_interval_s=0)
+                            else: self.real_idle(base_url=self.args.base_url, channel_id="99", cell="claude-hc", timeout_s=1, poll_interval_s=0)
                         self.assertEqual(isinstance(caught.exception, driver.HarnessEvidenceError), expected is driver.HarnessEvidenceError)
         with patch.object(driver.time, "monotonic", return_value=0), patch.object(driver, "_target_health", side_effect=bad) as attempt:
             with self.assertRaises(assertions.AssertionError) as caught: driver.assert_health(self.args.base_url, {"timeout_s": 1, "poll_interval_s": 0})
@@ -2598,7 +2515,7 @@ class HarnessOutcomeContract(_OutcomeFixture, unittest.TestCase):
         for probe in ("health", "idle"):
             with patch.object(driver, "_read_api_json", side_effect=[bad, (200, _health_detail(_idle_mailbox("99","claude")))]), patch.object(driver, "_read_health_detail", side_effect=[bad, _health_detail(_idle_mailbox("99", "claude"))]):
                 if probe == "health": driver.wait_for_health(self.args.base_url, timeout_s=1, poll_interval_s=0, target_channel="99", cell="claude-hc")
-                else: self.real_idle(base_url=self.args.base_url, channel_id="99", cell="claude-hc", runtime_root=Path(self.args.queue_runtime_root), timeout_s=1, poll_interval_s=0)
+                else: self.real_idle(base_url=self.args.base_url, channel_id="99", cell="claude-hc", timeout_s=1, poll_interval_s=0)
 
 
 class PhasePartialEvidenceContract(_OutcomeFixture, unittest.TestCase):

@@ -1,5 +1,5 @@
 id: E-35
-title: 새 normal Discord response의 exact durable receipt + covering frontier
+title: 새 Discord 본문 응답의 O 장부 게시 영수증 확인
 agent_mode: real_live
 coverage_class: live
 # Manual execution specification; not run in CI. Conditional post-deploy subset (E-1/E-35/E-50/E-51): see README.md.

@@ -194,6 +194,9 @@ impl Activity {
             }
         }
         let params = &frame["params"];
+        if !outgoing && frame["method"] == "$/cancel_request" {
+            self.incoming.remove(&params["requestId"]);
+        }
         let update = &params["update"];
         let kind = update["sessionUpdate"].as_str();
         let new_call = kind == Some("tool_call");
@@ -281,26 +284,31 @@ impl Activity {
             && self.writes.values().all(|setup| allow_setup_debt && *setup)
     }
 
+    fn resting(&self, now: Instant) -> bool {
+        self.tasks.is_empty() && self.wakes_at.is_none_or(|wake| wake <= now)
+    }
+
     fn expired(&self, now: Instant) -> bool {
         let limit = if self.repeating {
             LONG_IDLE
         } else {
             self.dialect.idle_limit()
         };
-        self.quiet()
-            && self.tasks.is_empty()
-            && self.wakes_at.is_none_or(|wake| wake <= now)
-            && now.saturating_duration_since(self.since) >= limit
+        self.quiet() && self.resting(now) && now.saturating_duration_since(self.since) >= limit
     }
 }
 
 impl State {
     pub(super) fn retire_idle(&mut self, header: &Header, end: u64, now: Instant) -> bool {
         let retiring = header == &self.header && self.progress.borrow().retiring;
-        retiring || self.idle.expired(now) && self.retire_quiet(header, end)
+        retiring || self.idle.expired(now) && self.retire_at(header, end)
     }
 
     pub(super) fn retire_quiet(&mut self, header: &Header, end: u64) -> bool {
+        !self.idle.repeating && self.idle.resting(Instant::now()) && self.retire_at(header, end)
+    }
+
+    fn retire_at(&mut self, header: &Header, end: u64) -> bool {
         let progress = *self.progress.borrow();
         if header != &self.header
             || end != progress.end

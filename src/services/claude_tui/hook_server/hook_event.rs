@@ -2,7 +2,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
-pub use crate::services::agent_protocol::choice::{CHOICE_REQUESTS, ChoiceRequest};
+use crate::services::agent_protocol::choice::Pending;
+pub use crate::services::agent_protocol::choice::{
+    CHOICE_REQUESTS, ChoiceRequest, permission_open,
+};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -58,23 +61,6 @@ const KEPT_CALLS: usize = 64;
 
 static SEQ: AtomicU64 = AtomicU64::new(1);
 static EXECUTIONS: LazyLock<Mutex<HashMap<String, Execution>>> = LazyLock::new(Default::default);
-
-impl ChoiceRequest {
-    fn read(tool: &str, input: &Value) -> Option<Self> {
-        if tool != "AskUserQuestion" {
-            let fields = input.as_object()?;
-            let target = match tool {
-                "Bash" => fields.get("command"),
-                "Edit" | "Write" | "Read" => fields.get("file_path"),
-                "WebFetch" => fields.get("url"),
-                _ if tool.starts_with("mcp__") && fields.len() == 1 => fields.values().next(),
-                _ => None,
-            }?;
-            return Some(Self::Permission(tool.into(), target.as_str()?.into()));
-        }
-        Self::single(input, "label")
-    }
-}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Tool {
@@ -134,10 +120,14 @@ pub fn note_choice_hook(nonce: &str, kind: &HookEventKind, payload: &Value) {
     let root = agent.is_none();
     let mut executions = executions();
     if (*kind == HookEventKind::Stop && root) || (*kind == HookEventKind::SubagentStop && !root) {
+        CHOICE_REQUESTS.send_modify(|requests| {
+            requests
+                .live
+                .retain(|_, p| p.nonce != nonce || p.agent.as_str() != agent)
+        });
         if executions.get_mut(nonce).is_some_and(|e| e.retire(agent)) {
             executions.remove(nonce);
         }
-        CHOICE_REQUESTS.send_modify(|version| *version += 1);
         return;
     }
     let Some(name) = payload["tool_name"].as_str() else {
@@ -145,8 +135,11 @@ pub fn note_choice_hook(nonce: &str, kind: &HookEventKind, payload: &Value) {
     };
     let input = &payload["tool_input"];
     let tool = || {
+        if name != "AskUserQuestion" {
+            return None;
+        }
         Some(Tool {
-            detail: ChoiceRequest::read(name, input)?,
+            detail: ChoiceRequest::single(input, "label")?,
             input: INPUTS.hash_one((name, input)),
             agent: agent.map(str::to_owned),
             agent_type: payload["agent_type"].as_str().unwrap_or("").into(),
@@ -158,6 +151,9 @@ pub fn note_choice_hook(nonce: &str, kind: &HookEventKind, payload: &Value) {
             kind,
             HookEventKind::PreToolUse | HookEventKind::PermissionRequest
         )
+        && payload["prompt_id"]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty())
         && execution.prompt != payload["prompt_id"]
     {
         execution.retire(None);
@@ -198,7 +194,6 @@ pub fn note_choice_hook(nonce: &str, kind: &HookEventKind, payload: &Value) {
                 ChoiceRequest::Question { title, .. } if name == "AskUserQuestion" => {
                     payload["tool_response"]["answers"][title].clone()
                 }
-                ChoiceRequest::Permission(tool, _) if name == tool => Value::Null,
                 _ => return,
             };
             if let Some(seq) = seq {
@@ -208,7 +203,7 @@ pub fn note_choice_hook(nonce: &str, kind: &HookEventKind, payload: &Value) {
         _ => return,
     }
     drop(executions);
-    CHOICE_REQUESTS.send_modify(|version| *version += 1);
+    CHOICE_REQUESTS.send_modify(|_| {});
 }
 
 pub fn choice_request(
@@ -248,7 +243,11 @@ pub fn restore_choice_request(nonce: &str, KeptChoice(prompt, id, tool): KeptCho
     if execution.prompt.is_null() {
         execution.prompt = prompt;
     }
-    if !execution.calls.iter().any(|(known, _)| *known == id) {
+    if matches!(tool.detail, ChoiceRequest::Question { .. })
+        && execution.calls.len() < KEPT_CALLS
+        && execution.asked.len() < KEPT_CALLS
+        && !execution.calls.iter().any(|(known, _)| *known == id)
+    {
         let seq = SEQ.fetch_add(1, Ordering::Relaxed);
         execution.asked.push((seq, Some(id.clone()), tool.clone()));
         execution.calls.push((id, tool));
@@ -270,4 +269,83 @@ pub fn settle_choice_request(nonce: &str, seq: u64, id: &str) {
             calls.retain(|(known, call)| known != id || !request.same(call));
         }
     }
+}
+
+struct Open(u64);
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        CHOICE_REQUESTS.send_if_modified(|requests| requests.live.remove(&self.0).is_some());
+    }
+}
+
+pub fn permission_channels() -> Vec<u64> {
+    CHOICE_REQUESTS
+        .borrow()
+        .live
+        .values()
+        .map(|p| p.channel)
+        .collect()
+}
+
+pub fn permission(channel: u64) -> Option<(u64, String, ChoiceRequest)> {
+    let requests = CHOICE_REQUESTS.borrow();
+    let (&seq, p) = requests.live.iter().find(|(_, p)| p.channel == channel)?;
+    Some((seq, p.nonce.clone(), p.question.clone()))
+}
+
+pub fn decide(nonce: &str, seq: u64, allow: bool) -> bool {
+    let mut pending = None;
+    CHOICE_REQUESTS.send_if_modified(|requests| {
+        if requests.live.get(&seq).is_some_and(|p| p.nonce == nonce) {
+            pending = requests.live.remove(&seq);
+        }
+        pending.is_some()
+    });
+    pending.is_some_and(|p| p.sender.send(allow).is_ok())
+}
+
+pub(super) async fn ask(nonce: &str, channel: u64, p: Value, current: impl Fn() -> bool) -> Value {
+    use serde_json::json;
+    let Some(name) = p["tool_name"].as_str().filter(|n| !n.is_empty()) else {
+        return json!({});
+    };
+    let input = &p["tool_input"];
+    if !current() || !input.is_object() {
+        return json!({});
+    }
+    let question = ChoiceRequest::approval(
+        name,
+        input,
+        p["agent_type"].as_str().unwrap_or_default(),
+        Some("allow".into()),
+        Some("deny".into()),
+    );
+    let (sender, mut rx) = tokio::sync::oneshot::channel();
+    let open = Open(SEQ.fetch_add(1, Ordering::Relaxed));
+    CHOICE_REQUESTS.send_modify(|requests| {
+        requests.live.insert(
+            open.0,
+            Pending {
+                channel,
+                nonce: nonce.to_owned(),
+                agent: p["agent_id"].clone(),
+                question,
+                sender,
+            },
+        );
+    });
+    loop {
+        tokio::select! {
+            answer = &mut rx => {
+                if let Ok(allow) = answer && current() {
+                    let behavior = if allow { "allow" } else { "deny" };
+                    return json!({"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":behavior}}});
+                }
+                break;
+            }
+            _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => if !current() { break; }
+        }
+    }
+    json!({})
 }
