@@ -1,6 +1,6 @@
 use sqlx::{PgConnection, PgPool};
 
-use super::resolve_session_locator_pg;
+use super::load_resolved_session;
 use crate::db::agents::resolve_agent_channel_for_provider_pg;
 use crate::db::session_agent_resolution::normalize_thread_channel_id;
 
@@ -16,7 +16,7 @@ pub async fn load_force_kill_session_pg(
     session_key: &str,
 ) -> Result<Option<(String, ForceKillSession)>, String> {
     let selected = select(pool, session_key).await?;
-    Ok(selected.map(|(session, row)| (row.session_key, session)))
+    Ok(selected.map(|(session, row)| (row.execution.primary, session)))
 }
 
 pub struct ForceKillHosted {
@@ -33,24 +33,14 @@ pub async fn load_force_kill_session_hosted_pg(
     let selected = select(pool, session_key).await?;
     Ok(selected.map(|(session, row)| {
         let hosted = ForceKillHosted {
-            execution: KillExecution {
-                row_id: row.id,
-                primary: row.session_key.clone(),
-                owner: row.instance_id,
-                nonce: row.active_turn_nonce,
-                dispatch: row.active_dispatch_id,
-                status: row.status,
-                channel: row.thread_channel_id,
-                agent: row.agent_id,
-                provider: row.provider.clone(),
-            },
-            session_key: row.session_key,
+            session_key: row.execution.primary.clone(),
             identity: [
-                row.provider,
+                row.execution.provider.clone(),
                 row.identity_kind,
                 row.discord_token_hash,
                 row.channel_id,
             ],
+            execution: row.execution,
             hosted: row.hosted_execution,
         };
         (session, hosted)
@@ -59,15 +49,8 @@ pub async fn load_force_kill_session_hosted_pg(
 
 #[derive(sqlx::FromRow)]
 struct ForceKillRow {
-    id: i64,
-    active_turn_nonce: Option<String>,
-    status: Option<String>,
-    active_dispatch_id: Option<String>,
-    agent_id: Option<String>,
-    thread_channel_id: Option<String>,
-    provider: Option<String>,
-    instance_id: Option<String>,
-    session_key: String,
+    #[sqlx(flatten)]
+    execution: KillExecution,
     identity_kind: Option<String>,
     discord_token_hash: Option<String>,
     channel_id: Option<String>,
@@ -78,42 +61,29 @@ async fn select(
     pool: &PgPool,
     session_key: &str,
 ) -> Result<Option<(ForceKillSession, ForceKillRow)>, String> {
-    let resolved_session_key =
-        resolve_session_locator_pg(pool, session_key, "force-kill session").await?;
-    let Some(resolved_session_key) = resolved_session_key else {
-        return Ok(None);
-    };
-    let row = sqlx::query_as::<_, ForceKillRow>(
-        "SELECT id, active_turn_nonce, status, active_dispatch_id, agent_id, thread_channel_id, provider, instance_id,
-                session_key, identity_kind, discord_token_hash, channel_id, hosted_execution
+    let row = load_resolved_session::<ForceKillRow>(
+        pool, session_key, "force-kill session", "postgres session",
+        "SELECT id AS row_id, active_turn_nonce AS nonce, status, active_dispatch_id AS dispatch,
+                agent_id AS agent, thread_channel_id AS channel, provider, instance_id AS owner,
+                session_key AS \"primary\", identity_kind, discord_token_hash, channel_id, hosted_execution
          FROM sessions
          WHERE session_key = $1",
     )
-    .bind(&resolved_session_key)
-    .fetch_optional(pool)
-    .await
-    .map_err(|error| {
-        format!(
-            "load postgres session {session_key}: {}",
-            crate::utils::redact::redact_known_secrets(&error.to_string())
-        )
-    })?;
-
+    .await?;
     let Some(row) = row else {
         return Ok(None);
     };
 
-    let key_provider = crate::domain::session_identity::naming::recorded_provider(
-        None,
-        Some(&resolved_session_key),
-    );
-    let effective_provider = (row.provider.as_deref())
+    let execution = &row.execution;
+    let key_provider =
+        crate::domain::session_identity::naming::recorded_provider(None, Some(&execution.primary));
+    let effective_provider = (execution.provider.as_deref())
         .filter(|stored| !stored.trim().is_empty())
         .or(key_provider.as_ref().map(|provider| provider.as_str()));
     let runtime_channel_id =
-        if let Some(channel_id) = normalize_thread_channel_id(row.thread_channel_id.as_deref()) {
+        if let Some(channel_id) = normalize_thread_channel_id(execution.channel.as_deref()) {
             Some(channel_id)
-        } else if let Some(agent_id) = row.agent_id.as_deref() {
+        } else if let Some(agent_id) = execution.agent.as_deref() {
             resolve_agent_channel_for_provider_pg(pool, agent_id, effective_provider)
             .await
             .map_err(|error| {
@@ -127,15 +97,15 @@ async fn select(
         };
 
     let session = (
-        row.agent_id.clone(),
+        execution.agent.clone(),
         runtime_channel_id,
-        row.provider.clone(),
-        row.instance_id.clone(),
+        execution.provider.clone(),
+        execution.owner.clone(),
     );
     Ok(Some((session, row)))
 }
 
-#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, sqlx::FromRow)]
 #[serde(deny_unknown_fields)]
 pub struct KillExecution {
     row_id: i64,

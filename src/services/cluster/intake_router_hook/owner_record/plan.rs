@@ -21,6 +21,8 @@ pub struct Plan {
 fn context_from_proof(proof: &Value, policy: &str, pair: [String; 2]) -> snapshot::Context {
     snapshot::Context {
         fixed: proof["o_home"].is_string(),
+        site_home: proof["site_home"].as_str().map(str::to_owned),
+        default_fallback: proof["default_fallback"].as_str().map(str::to_owned),
         policy_channel: policy.into(),
         pair,
         gateway: Some(
@@ -91,7 +93,9 @@ pub async fn save_on_tx(
     {
         return Ok(None);
     }
-    let changed = sqlx::query("UPDATE intake_outbox d SET routing_plan=$4,target_instance_id=$5 WHERE d.id=$1 AND d.provider=$2 AND d.channel_id=$3 AND d.routing_state='held' AND d.status='unknown' AND d.claim_owner IS NULL AND d.routing_home_revision=$6 AND d.routing_wait_owner_generation IS NOT DISTINCT FROM $7::BIGINT AND EXISTS(SELECT 1 FROM intake_outbox r WHERE r.id=d.routing_receipt_id AND r.replay_disposition='registered_not_started')")
+    let changed = sqlx::query("UPDATE intake_outbox d SET routing_plan=$4,target_instance_id=$5,
+            execution_requirements=COALESCE((SELECT a->'requirements' FROM jsonb_array_elements($4::jsonb#>'{home_proof,agents}') a WHERE a->>'id'=d.agent_id),'{}'::jsonb)
+        WHERE d.id=$1 AND d.provider=$2 AND d.channel_id=$3 AND d.routing_state='held' AND d.status='unknown' AND d.claim_owner IS NULL AND d.routing_home_revision=$6 AND d.routing_wait_owner_generation IS NOT DISTINCT FROM $7::BIGINT AND EXISTS(SELECT 1 FROM intake_outbox r WHERE r.id=d.routing_receipt_id AND r.replay_disposition='registered_not_started')")
         .bind(delivery).bind(id.provider()).bind(id.raw_channel_id()).bind(sqlx::types::Json(&plan))
         .bind(target).bind(observation.raw_revision).bind(observation.owner.as_ref().map(|o|o.generation))
         .execute(&mut **tx).await?.rows_affected();
@@ -175,14 +179,6 @@ pub(crate) async fn read_on_tx(
 #[cfg(any(test, feature = "test-support"))]
 pub static AFTER_REFRESH: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
-pub(crate) async fn channel_proof(
-    pool: &sqlx::PgPool,
-    id: &OwnerIdentity,
-) -> Result<Option<Value>, sqlx::Error> {
-    sqlx::query_scalar("SELECT routing_plan->'home_proof' FROM intake_outbox WHERE provider=$1 AND channel_id=$2 AND routing_receipt_id IS NOT NULL AND routing_plan IS NOT NULL ORDER BY id DESC LIMIT 1")
-        .bind(id.provider()).bind(id.raw_channel_id()).fetch_optional(pool).await
-}
-
 pub async fn move_unstarted_on_tx(
     tx: &mut Transaction<'_, Postgres>,
     id: &OwnerIdentity,
@@ -219,6 +215,7 @@ pub async fn move_unstarted_on_tx(
             [target.into(), target.into()],
         );
         context.fixed = true;
+        context.default_fallback = None;
         let fresh = snapshot::read_on_tx(tx, id, &context).await?;
         let owner = fresh.owner.as_ref().map(|o| (target, o.generation));
         if !custody::refresh_stage_on_tx(tx, delivery, target, fresh.raw_revision, owner, 0).await?

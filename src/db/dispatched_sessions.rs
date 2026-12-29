@@ -1,6 +1,20 @@
 use serde_json::json;
 use sqlx::PgPool;
 
+macro_rules! session_snapshot {
+    ($channel:literal, $hosted:literal) => {
+        concat!(
+            "SELECT s.id, s.session_key, s.instance_id, s.agent_id, s.provider, s.status,
+                    s.model, s.tokens, s.cwd, s.last_heartbeat, s.session_info,
+                    a.sprite_number, a.avatar_emoji, ",
+            $channel,
+            ", s.thread_channel_id, ",
+            $hosted,
+            " FROM sessions s LEFT JOIN agents a ON s.agent_id = a.id"
+        )
+    };
+}
+
 #[path = "dispatched_sessions/listing.rs"]
 mod listing;
 pub use listing::SessionListingMode;
@@ -37,6 +51,30 @@ async fn resolve_session_locator_pg(
         .map_err(|error| format!("resolve {operation} locator: {error:?}"))
 }
 
+async fn load_resolved_session<T>(
+    pool: &PgPool,
+    session_key: &str,
+    operation: &str,
+    description: &str,
+    sql: &'static str,
+) -> Result<Option<T>, String>
+where
+    T: for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> + Send + Unpin,
+{
+    let Some(resolved) = resolve_session_locator_pg(pool, session_key, operation).await? else {
+        return Ok(None);
+    };
+    sqlx::query_as(sql)
+        .bind(resolved)
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| {
+            let detail = crate::utils::redact::redact_known_secrets(&error.to_string());
+            format!("load {description} {session_key}: {detail}")
+        })
+}
+
+#[derive(sqlx::FromRow)]
 pub struct SessionRebindContext {
     pub resolved_session_key: String,
     pub session_id: i64,
@@ -48,34 +86,15 @@ pub async fn load_session_rebind_context_pg(
     pool: &PgPool,
     session_key: &str,
 ) -> Result<Option<SessionRebindContext>, String> {
-    let resolved_session_key =
-        resolve_session_locator_pg(pool, session_key, "rebind context").await?;
-    let Some(resolved_session_key) = resolved_session_key else {
-        return Ok(None);
-    };
-    let row = sqlx::query_as::<_, (i64, Option<String>, Option<String>)>(
-        "SELECT id, cwd, claude_session_id
-         FROM sessions
-         WHERE session_key = $1",
+    load_resolved_session(
+        pool,
+        session_key,
+        "rebind context",
+        "rebind context for session",
+        "SELECT session_key AS resolved_session_key, id AS session_id, cwd, claude_session_id
+         FROM sessions WHERE session_key = $1",
     )
-    .bind(&resolved_session_key)
-    .fetch_optional(pool)
     .await
-    .map_err(|error| {
-        format!(
-            "load rebind context for session {session_key}: {}",
-            crate::utils::redact::redact_known_secrets(&error.to_string())
-        )
-    })?;
-
-    Ok(row.map(
-        |(session_id, cwd, claude_session_id)| SessionRebindContext {
-            resolved_session_key,
-            session_id,
-            cwd,
-            claude_session_id,
-        },
-    ))
 }
 
 pub async fn load_live_bound_session_ids_pg(
@@ -370,48 +389,17 @@ mod selector_cleanup_tests {
     }
 }
 
-#[derive(sqlx::FromRow)]
-struct SessionEventRow {
-    id: i64,
-    session_key: Option<String>,
-    instance_id: Option<String>,
-    agent_id: Option<String>,
-    provider: Option<String>,
-    status: Option<String>,
-    model: Option<String>,
-    tokens: i64,
-    cwd: Option<String>,
-    last_heartbeat: Option<chrono::DateTime<chrono::Utc>>,
-    session_info: Option<String>,
-    sprite_number: Option<i64>,
-    avatar_emoji: Option<String>,
-    thread_channel_id: Option<String>,
-}
-
 pub async fn load_session_event_payload_pg(
     pool: &PgPool,
     session_key: &str,
 ) -> Result<Option<serde_json::Value>, String> {
-    let row = sqlx::query_as::<_, SessionEventRow>(
-        "SELECT
-            s.id,
-            s.session_key,
-            s.instance_id,
-            s.agent_id,
-            s.provider,
-            s.status,
-            s.model,
-            s.tokens,
-            s.cwd,
-            s.last_heartbeat,
-            s.session_info,
-            a.sprite_number,
-            a.avatar_emoji,
-            s.thread_channel_id
-         FROM sessions s
-         LEFT JOIN agents a ON s.agent_id = a.id
-         WHERE s.session_key = $1",
-    )
+    let row = sqlx::query_as::<_, DispatchedSessionSnapshot>(concat!(
+        session_snapshot!(
+            "NULL::TEXT AS channel_id",
+            "NULL::JSONB AS hosted_execution"
+        ),
+        " WHERE s.session_key = $1"
+    ))
     .bind(session_key)
     .fetch_optional(pool)
     .await
@@ -439,44 +427,19 @@ pub async fn load_session_event_payload_pg(
     }))
 }
 
-#[derive(sqlx::FromRow)]
-struct AgentStatusRow {
-    id: String,
-    name: String,
-    name_ko: Option<String>,
-    status: Option<String>,
-    session_info: Option<String>,
-    cli_provider: Option<String>,
-    avatar_emoji: Option<String>,
-    discord_channel_id: Option<String>,
-    discord_channel_alt: Option<String>,
-    discord_channel_cc: Option<String>,
-    discord_channel_cdx: Option<String>,
-}
-
 pub async fn load_agent_status_payload_pg(
     pool: &PgPool,
     agent_id: &str,
     session_key: &str,
 ) -> Result<Option<serde_json::Value>, String> {
-    let row = sqlx::query_as::<_, AgentStatusRow>(
-        "SELECT
-            a.id,
-            a.name,
-            a.name_ko,
-            s.status,
-            s.session_info,
-            a.provider AS cli_provider,
-            a.avatar_emoji,
-            a.discord_channel_id,
-            a.discord_channel_alt,
-            a.discord_channel_cc,
-            a.discord_channel_cdx
-         FROM agents a
-         LEFT JOIN sessions s
-           ON s.agent_id = a.id
-          AND s.session_key = $2
-         WHERE a.id = $1",
+    sqlx::query_scalar(
+        "SELECT to_jsonb(payload) FROM (
+            SELECT a.id, a.name, a.name_ko, s.status, s.session_info, a.provider AS cli_provider,
+                   a.avatar_emoji, a.discord_channel_id, a.discord_channel_alt, a.discord_channel_cc,
+                   a.discord_channel_cdx, a.discord_channel_cdx AS discord_channel_id_codex
+            FROM agents a LEFT JOIN sessions s ON s.agent_id = a.id AND s.session_key = $2
+            WHERE a.id = $1
+         ) payload",
     )
     .bind(agent_id)
     .bind(session_key)
@@ -484,24 +447,7 @@ pub async fn load_agent_status_payload_pg(
     .await
     .map_err(|error| {
         format!("load postgres agent status payload for {agent_id}/{session_key}: {error}")
-    })?;
-
-    Ok(row.map(|row| {
-        json!({
-            "id": row.id,
-            "name": row.name,
-            "name_ko": row.name_ko,
-            "status": row.status,
-            "session_info": row.session_info,
-            "cli_provider": row.cli_provider,
-            "avatar_emoji": row.avatar_emoji,
-            "discord_channel_id": row.discord_channel_id,
-            "discord_channel_alt": row.discord_channel_alt,
-            "discord_channel_cc": row.discord_channel_cc,
-            "discord_channel_cdx": row.discord_channel_cdx,
-            "discord_channel_id_codex": row.discord_channel_cdx,
-        })
-    }))
+    })
 }
 
 pub async fn session_last_seen_unix_nanos_pg(pool: &PgPool, session_key: &str) -> Option<i64> {

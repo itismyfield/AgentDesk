@@ -9,7 +9,7 @@ use super::retention::{
 };
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
 pub struct PromptManifestStorageStats {
     pub total_stored_bytes: i64,
     pub total_original_bytes: i64,
@@ -17,14 +17,23 @@ pub struct PromptManifestStorageStats {
     pub manifest_count: i64,
     pub layer_count: i64,
     pub oldest_full_content_at: Option<DateTime<Utc>>,
+    #[sqlx(skip)]
     pub retention_horizon_at: Option<DateTime<Utc>>,
+    #[sqlx(skip)]
     pub retention_days: u32,
+    #[sqlx(skip)]
     pub per_layer_max_bytes_adk_provided: u64,
+    #[sqlx(skip)]
     pub per_layer_max_bytes_user_derived: u64,
+    #[sqlx(skip)]
     pub enabled: bool,
+    #[sqlx(skip)]
     pub restart_required_for_config_changes: bool,
+    #[sqlx(skip)]
     pub config_applied_at: String,
+    #[sqlx(skip)]
     pub config_source: String,
+    #[sqlx(skip)]
     pub hot_reload: bool,
 }
 
@@ -35,14 +44,7 @@ pub async fn manifest_storage_stats(
     per_layer_max_bytes_adk_provided: u64,
     per_layer_max_bytes_user_derived: u64,
 ) -> Result<PromptManifestStorageStats> {
-    let (
-        total_stored_bytes,
-        total_original_bytes,
-        truncated_count,
-        layer_count,
-        manifest_count,
-        oldest_full_content_at,
-    ): (i64, i64, i64, i64, i64, Option<DateTime<Utc>>) = sqlx::query_as(
+    let stats = sqlx::query_as::<_, PromptManifestStorageStats>(
         "SELECT
             COALESCE(SUM(
                 COALESCE(OCTET_LENGTH(full_content), 0)
@@ -60,20 +62,9 @@ pub async fn manifest_storage_stats(
     .fetch_one(pool)
     .await?;
 
-    let retention_horizon_at = if enabled && full_content_days > 0 {
-        Some(horizon_for(full_content_days))
-    } else {
-        None
-    };
-
     Ok(PromptManifestStorageStats {
-        total_stored_bytes,
-        total_original_bytes,
-        truncated_count,
-        manifest_count,
-        layer_count,
-        oldest_full_content_at,
-        retention_horizon_at,
+        retention_horizon_at: (enabled && full_content_days > 0)
+            .then(|| horizon_for(full_content_days)),
         retention_days: full_content_days,
         per_layer_max_bytes_adk_provided,
         per_layer_max_bytes_user_derived,
@@ -81,6 +72,6 @@ pub async fn manifest_storage_stats(
         restart_required_for_config_changes: true,
         config_applied_at: PROMPT_MANIFEST_RETENTION_CONFIG_APPLIED_AT.to_string(),
         config_source: PROMPT_MANIFEST_RETENTION_CONFIG_SOURCE.to_string(),
-        hot_reload: false,
+        ..stats
     })
 }
