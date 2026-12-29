@@ -1584,7 +1584,7 @@ fn typed_screen(case: TypedCase) {
                 TypedCase::Unbind | TypedCase::Stop | TypedCase::Remote
             );
         let path = if external {
-            rig.end(&log).await;
+            let _ = retire_recording(rig, &log).await;
             let logs = register_agy(rig, &Uuid::new_v4().to_string(), true).await;
             let path = logs.join("transcript_full.jsonl");
             if !boundary {
