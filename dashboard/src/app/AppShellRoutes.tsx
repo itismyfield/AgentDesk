@@ -1,9 +1,10 @@
-import { Navigate, Route, Routes, useLocation } from "react-router";
+import { useCallback } from "react";
+import { Navigate, Route, Routes, useLocation, useSearchParams } from "react-router";
 
 import type { Agent, CompanySettings, DispatchedSession } from "../types";
 import type { Notification } from "../components/NotificationCenter";
 import type { AgentManagerTab } from "../components/agent-manager/useAgentManagerController";
-import { APP_ROUTES, DEFAULT_ROUTE_PATH, LEGACY_ROUTE_REDIRECTS, legacyRedirectTarget } from "./routes";
+import { APP_ROUTES, DEFAULT_ROUTE_PATH, DIAGNOSIS_PATH, LEGACY_ROUTE_REDIRECTS, legacyRedirectTarget } from "./routes";
 import HomePageView from "../components/home/HomePageView";
 import { lazyRoute } from "./staleChunkReload";
 
@@ -33,6 +34,7 @@ const AuditPageView = lazyRoute(() => import("../components/audit/AuditPageView"
 const CalendarPage = lazyRoute(() => import("../components/calendar/CalendarPage"));
 const DecisionsPage = lazyRoute(() => import("../components/decisions/DecisionsPage"));
 const MyTasksPage = lazyRoute(() => import("../components/tasks/MyTasksPage"));
+const ReplyDiagnosisPage = lazyRoute(() => import("../components/agent-manager/TurnTranscriptPanel").then((module) => ({ default: module.ReplyDiagnosisPage })));
 const MembersPage = lazyRoute(() => import("../components/members/MembersPage"));
 
 function LegacyRedirect({ to }: { to: string }) {
@@ -56,6 +58,13 @@ export default function AppShellRoutes({ ctx }: { ctx: AppShellRoutesContext }) 
     refreshAgents,
     wsConnected,
   } = ctx;
+
+  const [params, setParams] = useSearchParams();
+  const consumeStart = useCallback(() => setParams((previous) => {
+    const next = new URLSearchParams(previous);
+    next.delete("start");
+    return next;
+  }, { replace: true }), [setParams]);
 
   const agentManager = (autoOpenCreate: boolean) => (
     <AgentManagerView
@@ -85,14 +94,15 @@ export default function AppShellRoutes({ ctx }: { ctx: AppShellRoutesContext }) 
       <Route path="/agents" element={agentManager(false)} />
       <Route path="/agents/new" element={agentManager(true)} />
       <Route path="/stats" element={<StatsPageView settings={settings} />} />
-      <Route path="/routines" element={<RoutinesPageView />} />
+      <Route path="/routines" element={<RoutinesPageView autoOpenCreate={params.get("start") === "daily"} onAutoOpenConsumed={consumeStart} />} />
+      <Route path={DIAGNOSIS_PATH} element={<ReplyDiagnosisPage isKo={isKo} />} />
       <Route path="/decisions" element={<DecisionsPage isKo={isKo} agents={agents} />} />
       <Route path="/my-tasks" element={<MyTasksPage isKo={isKo} wsConnected={wsConnected} />} />
       <Route path="/calendar" element={<CalendarPage isKo={isKo} isMobileViewport={isMobileViewport} wsConnected={wsConnected} />} />
       <Route path="/members" element={<MembersPage isKo={isKo} />} />
       <Route path="/projects" element={<ProjectsPage wsConnected={wsConnected} language={settings.language} />} />
       <Route path="/agents/prompts" element={<AuditPageView isKo={isKo} agents={agents} isMobileViewport={isMobileViewport} />} />
-      <Route path="/settings" element={<SettingsView isKo={isKo} language={settings.language} theme={settings.theme} onSaveSettings={handleSettingsSave} onNotify={pushNotification} />} />
+      <Route path="/settings" element={<SettingsView isKo={isKo} language={settings.language} theme={settings.theme} onSaveSettings={handleSettingsSave} onNotify={pushNotification} autoOpenMachine={params.get("start") === "machine" && params.get("category") === "system"} onAutoOpenConsumed={consumeStart} />} />
       {LEGACY_ROUTE_REDIRECTS.map((redirect) => (
         <Route key={redirect.path} path={redirect.path} element={<LegacyRedirect to={redirect.to} />} />
       ))}
