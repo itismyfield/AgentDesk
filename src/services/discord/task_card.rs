@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use crate::domain::ids::{ChannelId, MessageId};
+use crate::services::chat::http::message_text;
 use adk_runtime::services::discord_http::admitted;
 use chrono::{DateTime, Utc};
 use poise::serenity_prelude as serenity;
@@ -247,14 +248,13 @@ async fn history_page(
                 channel_id: message.channel_id.get(),
                 message_id: message.id.get(),
                 author_id: message.author.id.get(),
+                content_hash: content_hash(match message_text(&message) {
+                    "" => text.as_deref().unwrap_or_default(),
+                    body => body,
+                }),
                 nonce: message.nonce.map(|nonce| match nonce {
                     serenity::model::channel::Nonce::String(value) => value,
                     serenity::model::channel::Nonce::Number(value) => value.to_string(),
-                }),
-                content_hash: content_hash(if message.content.is_empty() {
-                    text.as_deref().unwrap_or_default()
-                } else {
-                    &message.content
                 }),
                 has_reference: message.message_reference.is_some(),
                 created_at,

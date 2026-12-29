@@ -103,12 +103,7 @@ mod scenario {
                 .unwrap()
                 .iter()
                 .filter(|m| m["channel_id"] == channel && m["author"]["bot"] == true)
-                .filter_map(|m| {
-                    m["embeds"][0]["description"]
-                        .as_str()
-                        .or_else(|| m["content"].as_str())
-                        .map(str::to_owned)
-                })
+                .map(|m| discord_mock::message_text(m).to_owned())
                 .collect()
         }
     }
@@ -1400,9 +1395,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 .filter_map(|line| serde_json::from_str::<Value>(line).ok())
                 .find(|row| {
                     row["event"]["channel"] == self.channel
-                        && row["event"]["post"]["content"]
-                            .as_str()
-                            .is_some_and(|text| text.contains(answer))
+                        && discord_mock::message_text(&row["event"]["post"]).contains(answer)
                 })
                 .expect("answer POST in requested channel");
             assert!(
@@ -1483,9 +1476,8 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             for line in events.lines() {
                 let row: Value = serde_json::from_str(line).unwrap();
                 let event = &row["event"];
-                if event["channel"] == t.channel
-                    && let Some(text) = event["post"]["content"].as_str()
-                {
+                if event["channel"] == t.channel && event["post"].is_object() {
+                    let text = discord_mock::message_text(&event["post"]);
                     replies.extend(
                         answers
                             .iter()

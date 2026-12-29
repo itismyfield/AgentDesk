@@ -20,6 +20,7 @@ from typing import Any
 
 from .assertions import relay_body
 from .http_auth import request_headers
+from .message_text import visible_messages
 
 
 MESSAGE_FETCH_MAX_ATTEMPTS = 3
@@ -416,6 +417,7 @@ class DiscordClient:
                     raise _fetch_error(status, payload, "expected message array or messages envelope")
                 if not all(isinstance(message, Mapping) for message in messages):
                     raise _fetch_error(status, payload, "message array contains a non-object element")
+                messages = visible_messages(messages)
                 if self.body_observations is not None:
                     for message in messages:
                         if (body := relay_body(message)) is not None:
