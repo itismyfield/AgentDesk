@@ -1,0 +1,1 @@
+agentdesk src/services/discord/runtime_bootstrap/spawns_tests.rs services::discord::runtime_bootstrap::spawns::tests::commit_latch_child agentdesk src/services/discord/connect/spawns_tests.rs services::chat::connect::spawns::tests::commit_latch_child

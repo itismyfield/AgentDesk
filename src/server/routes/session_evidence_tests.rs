@@ -1,6 +1,6 @@
 use super::*;
 use crate::server::routes::api_transport_tests::pg_route_state;
-use crate::services::discord::host_defer_gate::tests::postgres;
+use crate::services::chat::host_defer_gate::tests::postgres;
 use axum::{
     extract::{Path, State},
     http::StatusCode,
@@ -20,7 +20,7 @@ async fn seed(pool: &sqlx::PgPool) {
 #[tokio::test]
 async fn session_evidence_ended_legacy_key_is_not_ambiguous_pg() {
     use crate::domain::provider::ProviderKind;
-    use crate::services::discord::{host_teardown_fixture_test_host::runtime, session_locator};
+    use crate::services::chat::{host_teardown_fixture_test_host::runtime, session_locator};
 
     let root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let _claude_config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(

@@ -10,7 +10,7 @@ use super::agents_turn_target::resolve_agent_turn_target;
 use super::auth::HumanInputCaller;
 use super::respond::{POOL_UNAVAILABLE, Reply, fail};
 use crate::db::decisions::requests::{self, PublicationState};
-use crate::services::discord::decisions::{
+use crate::services::chat::decisions::{
     self, Ask, AskError, followup, publication, requester, worker,
 };
 
@@ -80,7 +80,7 @@ pub async fn ask(
                 if let Err(error) = worker::publish_now(
                     pool,
                     registry.clone(),
-                    crate::services::discord::outbound::bot_http::clients(&registry).clone(),
+                    crate::services::chat::outbound::bot_http::clients(&registry).clone(),
                     request_id,
                 )
                 .await

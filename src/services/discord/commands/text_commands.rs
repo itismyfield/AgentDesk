@@ -1,7 +1,8 @@
 use crate::domain::ids::ChannelId;
-use crate::services::discord::formatting::{Context, text_reply};
-use crate::services::discord::id_bridge;
-use crate::services::discord::outbound::bot_http::provider_http;
+use crate::services::chat::formatting::{Context, text_reply};
+use crate::services::chat::ids;
+use crate::services::chat::outbound::bot_http::provider_http;
+#[path = "text_commands/native_stop.rs"]
 mod native_stop;
 use poise::serenity_prelude as serenity;
 
@@ -11,8 +12,8 @@ use super::text_command_match::{TextCommand, TextCommandMatch, match_text_comman
 
 #[doc = "현재 작업을 중지하고 대화 세션은 유지합니다"]
 #[poise::command(slash_command, rename = "stop")]
-pub(in crate::services::discord) async fn cmd_stop(ctx: Context<'_>) -> Result<(), Error> {
-    let user_id = id_bridge::user_id(ctx.author().id);
+pub(in crate::services::chat) async fn cmd_stop(ctx: Context<'_>) -> Result<(), Error> {
+    let user_id = ids::user_id(ctx.author().id);
     let user_name = &ctx.author().name;
     if !check_auth(user_id, user_name, &ctx.data().shared, &ctx.data().token).await {
         return Ok(());
@@ -28,7 +29,7 @@ pub(super) async fn run_authorized_stop(ctx: Context<'_>) -> Result<(), Error> {
     };
 
     ctx.defer().await?;
-    let channel_id = id_bridge::channel_id(ctx.channel_id());
+    let channel_id = ids::channel_id(ctx.channel_id());
     log_command_received!(channel_id.get(), &ctx.author().name, "/stop");
 
     let (shared, provider) = (&ctx.data().shared, &ctx.data().provider);
@@ -75,11 +76,11 @@ pub(super) async fn run_authorized_stop(ctx: Context<'_>) -> Result<(), Error> {
 
 #[doc = "현재 대화 기록을 비웁니다"]
 #[poise::command(slash_command, rename = "clear")]
-pub(in crate::services::discord) async fn cmd_clear(ctx: Context<'_>) -> Result<(), Error> {
+pub(in crate::services::chat) async fn cmd_clear(ctx: Context<'_>) -> Result<(), Error> {
     ctx.defer().await?;
     let data = ctx.data();
-    let channel = id_bridge::channel_id(ctx.channel_id());
-    let user_id = id_bridge::user_id(ctx.author().id);
+    let channel = ids::channel_id(ctx.channel_id());
+    let user_id = ids::user_id(ctx.author().id);
     let user_name = &ctx.author().name;
     if !check_auth(user_id, user_name, &data.shared, &data.token).await {
         text_reply::say(ctx, "권한이 없어 세션을 초기화하지 않았어요.").await?;
@@ -116,7 +117,7 @@ pub(in crate::services::discord) async fn cmd_clear(ctx: Context<'_>) -> Result<
     Ok(())
 }
 
-pub(in crate::services::discord) async fn clear_from_component(
+pub(in crate::services::chat) async fn clear_from_component(
     ctx: &serenity::Context,
     component: &serenity::ComponentInteraction,
     data: &Data,
@@ -126,8 +127,8 @@ pub(in crate::services::discord) async fn clear_from_component(
             &(&ctx.http).into(),
             &data.shared,
             &data.provider,
-            id_bridge::channel_id(component.channel_id),
-            id_bridge::user_id(component.user.id),
+            ids::channel_id(component.channel_id),
+            ids::user_id(component.user.id),
         )
         .await
     {
@@ -160,9 +161,8 @@ pub async fn handle_text_command(
                 }
                 None => format!("`{name}` 텍스트 명령은 없어졌어요."),
             };
-            let _ =
-                crate::services::discord::http::send_channel_message_reply(&ctx.http, msg, reply)
-                    .await;
+            let _ = crate::services::chat::http::send_channel_message_reply(&ctx.http, msg, reply)
+                .await;
             return Ok(true);
         }
         None => return Ok(false),
@@ -172,7 +172,7 @@ pub async fn handle_text_command(
         TextCommand::Stop => native_stop::handle(ctx, msg, data, channel_id).await,
         TextCommand::TuiMode(mode) => {
             let say = |text: String| async move {
-                crate::services::discord::http::send_channel_message_reply(&ctx.http, msg, text)
+                crate::services::chat::http::send_channel_message_reply(&ctx.http, msg, text)
                     .await
                     .map(|_| ())
                     .map_err(Error::from)
@@ -202,11 +202,11 @@ pub async fn handle_text_command(
                     &data.shared,
                     &data.provider,
                     channel_id,
-                    id_bridge::user_id(msg.author.id),
+                    ids::user_id(msg.author.id),
                 )
                 .await
             {
-                Ok(report) => report.excluding(id_bridge::message_id(msg.id)).reply(),
+                Ok(report) => report.excluding(ids::message_id(msg.id)).reply(),
                 Err(error) => {
                     tracing::warn!(
                         event = "discord_command_failed",
@@ -220,9 +220,8 @@ pub async fn handle_text_command(
                     failure_reply(&error)
                 }
             };
-            let _ =
-                crate::services::discord::http::send_channel_message_reply(&ctx.http, msg, reply)
-                    .await;
+            let _ = crate::services::chat::http::send_channel_message_reply(&ctx.http, msg, reply)
+                .await;
             Ok(true)
         }
         TextCommand::Restart => {

@@ -1,6 +1,6 @@
 use super::*;
 use crate::domain::provider::ProviderKind;
-use crate::services::discord::queue_io::input_owner::drive::claim_turn;
+use crate::services::chat::queue::input_owner::drive::claim_turn;
 use crate::services::turn_orchestrator::{
     ChannelMailboxRegistry, PendingQueueItem, RESTART_SEED_SOURCE,
 };

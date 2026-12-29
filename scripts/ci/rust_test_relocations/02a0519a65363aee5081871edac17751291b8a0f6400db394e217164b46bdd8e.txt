@@ -1,0 +1,1 @@
+adk-discord src/services/discord/mod_tests/idle_cleanup_selector_tests.rs services::discord::idle_cleanup_selector_tests::idle_cleanup_preserves_provider_selector_columns_pg adk-chat src/services/chat/tests/idle_cleanup_selector_tests.rs services::chat::idle_cleanup_selector_tests::idle_cleanup_preserves_provider_selector_columns_pg

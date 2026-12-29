@@ -1,10 +1,10 @@
 use crate::domain::ids::{ChannelId, UserId};
 use crate::domain::provider::ProviderKind;
-use crate::services::discord::commands::cancel_backstop_tests::{
+use crate::services::chat::actions::cancel_backstop_tests::{
     ActionTransport, invoke_real_slash_action_with_options,
 };
-use crate::services::discord::commands::registration::slash_commands;
-use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+use crate::services::chat::actions::registration::slash_commands;
+use crate::services::chat::terminal::relay_e2e::discord_mock;
 
 const MANAGED_CONFIG: &[u8] = b"server: {}\ndiscord:\n  bots:\n    main:\n      token: test-token\n      provider: claude\n      auth: {allow_all_users: true}\n";
 
@@ -34,10 +34,10 @@ fn allowall_status_reports_without_changing_public_access() {
         .build()
         .expect("allowall action runtime");
     runtime.block_on(async {
-        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
+        let shared = crate::services::chat::make_shared_data_for_tests_with_storage(None);
         let owner = UserId::new(42);
         shared.settings.write().await.owner_user_id = Some(owner.get());
-        let data = crate::services::discord::Data {
+        let data = crate::services::chat::Data {
             shared,
             token: "test-token".into(),
             provider: ProviderKind::Claude,
@@ -86,7 +86,7 @@ fn allowall_preserves_inherited_external_config_bytes() {
     std::fs::write(&sentinel, before).unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
-            "services::discord::commands::config::allowall_tests::allowall_status_reports_without_changing_public_access",
+            "services::chat::actions::config::allowall_tests::allowall_status_reports_without_changing_public_access",
             "--exact",
         ])
         .current_dir(cwd.path())

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::super::id_bridge::sdk_channel;
+use super::super::ids::sdk_channel;
 use crate::domain::ids::ChannelId;
 use adk_runtime::services::discord_http::{
     GuildChannelAccess, admitted, build_discord_reqwest_client, discord_proxy,

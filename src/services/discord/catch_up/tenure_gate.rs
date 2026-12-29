@@ -1,1 +1,1 @@
-pub(in crate::services::discord) use crate::services::discord::gateway_tenure::*;
+pub(in crate::services::chat) use crate::services::chat::gateway_tenure::*;

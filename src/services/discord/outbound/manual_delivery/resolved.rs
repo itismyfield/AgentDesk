@@ -1,9 +1,9 @@
 use super::super::send_gate::{ManualOutboundOptions, ManualSend};
 use super::*;
-use crate::services::discord::command_audit;
+use crate::services::chat::command_audit;
 
 #[derive(Clone, Copy)]
-pub(in crate::services::discord::outbound) struct ManualNotification<'a> {
+pub(in crate::services::chat::outbound) struct ManualNotification<'a> {
     pub channel_id: &'a str,
     pub content: &'a str,
     pub bot: &'a str,
@@ -13,7 +13,7 @@ pub(in crate::services::discord::outbound) struct ManualNotification<'a> {
     pub routine_nonce_enabled: bool,
 }
 
-pub(in crate::services::discord::outbound) struct ResolvedManualMessage<'a> {
+pub(in crate::services::chat::outbound) struct ResolvedManualMessage<'a> {
     pub channel_id_raw: u64,
     pub target: &'a str,
     pub notification: ManualNotification<'a>,
@@ -22,7 +22,7 @@ pub(in crate::services::discord::outbound) struct ResolvedManualMessage<'a> {
     pub transcript_source_label: Option<&'a str>,
 }
 
-pub(in crate::services::discord::outbound) async fn send_authorized_manual_message<
+pub(in crate::services::chat::outbound) async fn send_authorized_manual_message<
     C: DiscordOutboundClient,
 >(
     client: &C,

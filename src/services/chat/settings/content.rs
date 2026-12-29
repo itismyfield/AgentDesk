@@ -1,0 +1,538 @@
+mod profile;
+
+use super::*;
+use crate::services::chat::prompt::runtime_guide::{Bindings, Rendered, render_section};
+use crate::services::chat::response_sanitizer::PromptSection;
+use profile::{LoadedPrompt, TRUNCATION_MARKER, read_profile_prompt};
+pub(in crate::services::chat) use profile::{
+    matching_profile_sections, render_profile_prompt_text,
+};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::{Mutex, OnceLock};
+
+#[derive(Clone, Debug)]
+struct RolePromptCacheEntry {
+    modified: Option<SystemTime>,
+    len: u64,
+    content: LoadedPrompt,
+}
+
+static ROLE_PROMPT_CACHE: OnceLock<Mutex<HashMap<PathBuf, RolePromptCacheEntry>>> = OnceLock::new();
+
+fn cap_prompt(mut text: String, path: &Path, max_chars: usize) -> LoadedPrompt {
+    let truncated = text.chars().nth(max_chars).is_some();
+    if truncated {
+        let limit = max_chars - TRUNCATION_MARKER.len();
+        let (end, _) = text.char_indices().nth(limit).expect("over-budget prompt");
+        text.truncate(end);
+        text.push_str(TRUNCATION_MARKER);
+        tracing::warn!(path = %path.display(), max_chars, "prompt exceeded character budget");
+    }
+    LoadedPrompt { text, truncated }
+}
+
+impl RoleBinding {
+    pub(in crate::services::chat) fn inspection_prompt(&self) -> Option<LoadedPrompt> {
+        let (path, _) = resolve_role_prompt_path(Path::new(&self.prompt_file))?;
+        read_role_prompt(&path)
+    }
+
+    pub(in crate::services::chat) fn peer_directory(&self, inspection: bool) -> Option<Rendered> {
+        peer_directory(&self.role_id, !inspection)?.render()
+    }
+}
+
+pub fn load_role_prompt(binding: &RoleBinding) -> Option<String> {
+    load_role_prompt_with_status(binding).map(|prompt| prompt.text)
+}
+
+pub(in crate::services::chat) fn load_role_prompt_with_status(
+    binding: &RoleBinding,
+) -> Option<LoadedPrompt> {
+    let prompt_path = Path::new(&binding.prompt_file);
+    let (resolved_path, metadata) = resolve_role_prompt_path(prompt_path)?;
+    let modified = metadata.modified().ok();
+    let len = metadata.len();
+
+    let cache = ROLE_PROMPT_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(entry) = guard.get(&resolved_path)
+        && entry.modified == modified
+        && entry.len == len
+    {
+        return Some(entry.content.clone());
+    }
+
+    let content = read_role_prompt(&resolved_path)?;
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(
+            resolved_path,
+            RolePromptCacheEntry {
+                modified,
+                len,
+                content: content.clone(),
+            },
+        );
+    }
+    Some(content)
+}
+
+pub fn read_canon_prompt(
+    path: &Path,
+    layer: &str,
+    provider: &str,
+) -> Option<(String, Option<SystemTime>)> {
+    let (path, metadata) = resolve_role_prompt_path(path)?;
+    let content = if layer == "shared_agent_rules" {
+        read_shared_prompt_for_profile(&path, provider)?
+    } else {
+        read_role_prompt(&path)?.text
+    };
+    Some((content, metadata.modified().ok()))
+}
+
+fn read_role_prompt(path: &Path) -> Option<LoadedPrompt> {
+    Some(cap_prompt(fs::read_to_string(path).ok()?, path, 12_000))
+}
+
+fn resolve_role_prompt_path(prompt_path: &Path) -> Option<(PathBuf, fs::Metadata)> {
+    match fs::metadata(prompt_path) {
+        Ok(metadata) if metadata.is_file() => Some((prompt_path.to_path_buf(), metadata)),
+        _ => {
+            let fallback = legacy_prompt_fallback_path(prompt_path)?;
+            let metadata = fs::metadata(&fallback).ok()?;
+            metadata.is_file().then_some((fallback, metadata))
+        }
+    }
+}
+
+pub(super) fn legacy_prompt_fallback_path(path: &Path) -> Option<PathBuf> {
+    let mut rewritten = PathBuf::new();
+    let mut replaced = false;
+
+    for component in path.components() {
+        match component {
+            Component::Normal(name) if name == "role-context" => {
+                rewritten.push("agents");
+                replaced = true;
+            }
+            other => rewritten.push(other.as_os_str()),
+        }
+    }
+
+    replaced.then_some(rewritten)
+}
+
+#[cfg(test)]
+mod role_prompt_cache_tests {
+    use super::*;
+    use crate::domain::memory::ResolvedMemorySettings;
+
+    fn binding(path: &Path) -> RoleBinding {
+        RoleBinding {
+            role_id: "role-cache-test".to_string(),
+            prompt_file: path.display().to_string(),
+            provider: None,
+            model: None,
+            reasoning_effort: None,
+            peer_agents_enabled: false,
+            memory: ResolvedMemorySettings::default(),
+        }
+    }
+
+    #[test]
+    fn system_prompt_inspection_does_not_populate_role_or_peer_caches() {
+        let root = tempfile::tempdir().unwrap();
+        let _root = crate::config::set_agentdesk_root_for_test(root.path());
+        let path = root.path().join("inspection-role.md");
+        fs::write(&path, "uncached role content").unwrap();
+        let mut binding = binding(&path);
+        binding.role_id = format!("inspection-{}", root.path().display());
+        assert_eq!(
+            binding
+                .inspection_prompt()
+                .as_ref()
+                .map(|prompt| prompt.text.as_str()),
+            Some("uncached role content")
+        );
+        assert!(
+            ROLE_PROMPT_CACHE
+                .get()
+                .is_none_or(|cache| !cache.lock().unwrap().contains_key(&path))
+        );
+        assert!(binding.peer_directory(true).is_none());
+        assert!(
+            !peer_guidance_cache()
+                .lock()
+                .unwrap()
+                .entries
+                .contains_key(&binding.role_id)
+        );
+        assert_eq!(
+            load_role_prompt(&binding).as_deref(),
+            Some("uncached role content")
+        );
+        assert!(
+            ROLE_PROMPT_CACHE
+                .get()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .contains_key(&path)
+        );
+    }
+
+    #[test]
+    fn role_prompt_cache_invalidates_when_file_changes() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("role.md");
+        fs::write(&path, "v1").unwrap();
+
+        assert_eq!(load_role_prompt(&binding(&path)).as_deref(), Some("v1"));
+        fs::write(&path, "v2 with different len").unwrap();
+
+        assert_eq!(
+            load_role_prompt(&binding(&path)).as_deref(),
+            Some("v2 with different len")
+        );
+    }
+}
+
+pub fn load_shared_prompt_for_profile(profile: &str) -> Option<String> {
+    load_shared_prompt_with_bindings(profile, std::convert::identity).map(|prompt| prompt.text)
+}
+
+pub(in crate::services::chat) fn load_shared_prompt_with_bindings(
+    profile: &str,
+    render_section: impl Fn(String) -> String,
+) -> Option<LoadedPrompt> {
+    let path_str = agentdesk_config::load_shared_prompt_path().or_else(|| {
+        if org_schema::org_schema_exists() {
+            org_schema::load_shared_prompt_path()
+        } else {
+            None
+        }
+    })?;
+
+    read_profile_prompt(Path::new(&path_str), profile, 12_000, render_section)
+}
+
+fn read_shared_prompt_for_profile(path: &Path, profile: &str) -> Option<String> {
+    read_profile_prompt(path, profile, 12_000, std::convert::identity).map(|prompt| prompt.text)
+}
+
+#[cfg(test)]
+mod shared_prompt_profile_tests {
+    use super::profile::{
+        compact_blank_lines, join_complete_sections_with_limit, matching_profile_sections,
+    };
+
+    fn strip_non_matching_profile_sections(raw: &str, profile: &str) -> String {
+        let sections = matching_profile_sections(raw, profile);
+        compact_blank_lines(&sections.concat())
+    }
+
+    const SAMPLE: &str = "head\n\
+        <!-- profile: all -->\n\
+        always\n\
+        <!-- /profile -->\n\
+        <!-- profile: full -->\n\
+        only-full\n\
+        <!-- /profile -->\n\
+        <!-- profile: review-lite -->\n\
+        only-review\n\
+        <!-- /profile -->\n\
+        <!-- profile: headless -->\n\
+        only-headless\n\
+        <!-- /profile -->\n\
+        tail\n";
+
+    #[test]
+    fn profiles_keep_only_all_unmarked_and_matching_sections() {
+        let full = strip_non_matching_profile_sections(SAMPLE, "full");
+        assert!(full.contains("always"));
+        assert!(full.contains("only-full"));
+        assert!(!full.contains("only-review"));
+        assert!(!full.contains("only-headless"));
+        assert!(full.contains("head"));
+        assert!(full.contains("tail"));
+        assert!(!full.contains("<!-- profile:"));
+
+        let review = strip_non_matching_profile_sections(SAMPLE, "review-lite");
+        assert!(review.contains("always"));
+        assert!(review.contains("only-review"));
+        assert!(!review.contains("only-full"));
+
+        let headless = strip_non_matching_profile_sections(SAMPLE, "headless");
+        assert!(headless.contains("always"));
+        assert!(headless.contains("only-headless"));
+        assert!(!headless.contains("only-full"));
+    }
+
+    #[test]
+    fn unclosed_nonmatching_section_preserves_its_content() {
+        let raw = "before\n<!-- profile: full -->\nUNFINISHED FULL\ntail\n";
+        let out = strip_non_matching_profile_sections(raw, "headless");
+        assert_eq!(out, "before\n<!-- profile: full -->\nUNFINISHED FULL\ntail");
+    }
+
+    #[test]
+    fn nested_close_restores_outer_profile_state() {
+        let raw = "<!-- profile: full -->\nouter-start\n\
+                   <!-- profile: headless -->\ninner-headless\n<!-- /profile -->\n\
+                   OUTER FULL TAIL\n<!-- /profile -->\n";
+        let headless = strip_non_matching_profile_sections(raw, "headless");
+        assert!(!headless.contains("outer-start"));
+        assert!(!headless.contains("inner-headless"));
+        assert!(!headless.contains("OUTER FULL TAIL"));
+        let full = strip_non_matching_profile_sections(raw, "full");
+        assert!(full.contains("outer-start"));
+        assert!(!full.contains("inner-headless"));
+        assert!(full.contains("OUTER FULL TAIL"));
+    }
+
+    #[test]
+    fn character_limit_keeps_only_complete_profile_sections() {
+        let first = format!(
+            "<!-- profile: all -->\n{}\nFIRST SECTION END\n<!-- /profile -->\n",
+            "a".repeat(40)
+        );
+        let second = format!(
+            "<!-- profile: full -->\nSECOND SECTION START\n{}\nSECOND SECTION END\n<!-- /profile -->\n",
+            "b".repeat(80)
+        );
+        let sections = matching_profile_sections(&(first + &second), "full");
+        let first_only = compact_blank_lines(&sections[0]);
+        let (out, truncated) =
+            join_complete_sections_with_limit(&sections, first_only.chars().count() + 1);
+
+        assert!(truncated);
+        assert_eq!(out, first_only);
+        assert!(out.contains("FIRST SECTION END"));
+        assert!(!out.contains("SECOND SECTION START"));
+        assert!(!out.contains("SECOND SECTION END"));
+    }
+}
+
+fn peer_guidance_cache() -> &'static std::sync::Mutex<PeerGuidanceCacheState> {
+    static CELL: std::sync::OnceLock<std::sync::Mutex<PeerGuidanceCacheState>> =
+        std::sync::OnceLock::new();
+    CELL.get_or_init(|| std::sync::Mutex::new(PeerGuidanceCacheState::default()))
+}
+
+#[derive(Default)]
+struct PeerGuidanceCacheState {
+    fingerprint: Option<PeerSourceFingerprint>,
+    entries: HashMap<String, Option<Arc<PeerDirectoryVm>>>,
+}
+
+#[derive(Clone, Debug)]
+struct PeerSourceFingerprint {
+    snapshot: Option<std::sync::Arc<crate::config::Config>>,
+    path: Option<PathBuf>,
+    modified: Option<SystemTime>,
+}
+
+impl PartialEq for PeerSourceFingerprint {
+    fn eq(&self, other: &Self) -> bool {
+        self.path == other.path
+            && self.modified == other.modified
+            && match (&self.snapshot, &other.snapshot) {
+                (Some(left), Some(right)) => std::sync::Arc::ptr_eq(left, right),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
+impl Eq for PeerSourceFingerprint {}
+
+fn current_peer_source_fingerprint() -> PeerSourceFingerprint {
+    let snapshot = crate::config::snapshot();
+    let path = if snapshot.is_some() {
+        None
+    } else {
+        crate::config::runtime_root().map(|root| crate::config::config_path::config_path_in(&root))
+    };
+    let modified = path.as_ref().and_then(|path| {
+        fs::metadata(path)
+            .and_then(|metadata| metadata.modified())
+            .ok()
+    });
+    PeerSourceFingerprint {
+        snapshot,
+        path,
+        modified,
+    }
+}
+
+pub fn render_peer_agent_guidance(current_role_id: &str) -> Option<String> {
+    Some(peer_directory(current_role_id, true)?.render()?.text)
+}
+
+pub(in crate::services::chat) fn render_secretary_delegation(
+    config: &crate::config::Config,
+    scope: crate::config::SecretaryScope,
+    channel_id: ChannelId,
+    current_role_id: Option<&str>,
+) -> Option<Rendered> {
+    let mut peers = agentdesk_config::peer_agents_from_config(config);
+    peers.retain(|agent| Some(agent.role_id.as_str()) != current_role_id);
+    let values = Bindings::default()
+        .value("agent.id", current_role_id.map(str::to_owned))
+        .value("channel.id", Some(channel_id.get().to_string()))
+        .flag("has_peers", !peers.is_empty())
+        .rows(
+            "peers",
+            ["peer.label", "peer.name", "peer.id", "peer.keywords"],
+            peers.iter().map(|peer| {
+                [
+                    Some(peer_label(peer).to_owned()),
+                    Some(peer.display_name.clone()),
+                    Some(peer.role_id.clone()),
+                    peer_keywords(peer),
+                ]
+            }),
+        );
+    let mut section = render_section(PromptSection::SecretaryDelegation, &values)?;
+    if scope == crate::config::SecretaryScope::Agent {
+        section.visibility = crate::db::prompt_manifests::PromptContentVisibility::UserDerived;
+    }
+    Some(section)
+}
+
+struct PeerDirectoryVm {
+    peers: Vec<PeerAgentInfo>,
+}
+
+impl PeerDirectoryVm {
+    fn render(&self) -> Option<Rendered> {
+        let values = Bindings::default().rows(
+            "peers",
+            ["peer.label", "peer.name", "peer.keywords"],
+            self.peers.iter().map(|peer| {
+                [
+                    Some(peer_label(peer).to_owned()),
+                    Some(peer.display_name.clone()),
+                    peer_keywords(peer),
+                ]
+            }),
+        );
+        render_section(PromptSection::Peers, &values)
+    }
+}
+
+fn peer_directory(current_role_id: &str, memoize: bool) -> Option<Arc<PeerDirectoryVm>> {
+    let fingerprint = current_peer_source_fingerprint();
+    if memoize {
+        let guard = peer_guidance_cache()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.fingerprint.as_ref() == Some(&fingerprint) {
+            if let Some(entry) = guard.entries.get(current_role_id) {
+                return entry.clone();
+            }
+        }
+    }
+
+    let configured_peers = match fingerprint.snapshot.as_deref() {
+        Some(config) => agentdesk_config::peer_agents_from_config(config),
+        None => agentdesk_config::load_peer_agents(),
+    };
+    let peers: Vec<PeerAgentInfo> = configured_peers
+        .into_iter()
+        .filter(|agent| agent.role_id != current_role_id)
+        .collect();
+    let directory = (!peers.is_empty()).then(|| Arc::new(PeerDirectoryVm { peers }));
+    if memoize {
+        let mut guard = peer_guidance_cache()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.fingerprint.as_ref() != Some(&fingerprint) {
+            guard.fingerprint = Some(fingerprint);
+            guard.entries.clear();
+        }
+        guard
+            .entries
+            .insert(current_role_id.to_owned(), directory.clone());
+    }
+    directory
+}
+
+fn peer_label(peer: &PeerAgentInfo) -> &str {
+    if peer.identity_label.is_empty() {
+        &peer.role_id
+    } else {
+        &peer.identity_label
+    }
+}
+
+fn peer_keywords(peer: &PeerAgentInfo) -> Option<String> {
+    (!peer.keywords.is_empty()).then(|| peer.keywords[..peer.keywords.len().min(4)].join(", "))
+}
+
+pub fn channel_upload_dir(channel_id: ChannelId) -> Option<std::path::PathBuf> {
+    discord_uploads_root().map(|p| p.join(channel_id.get().to_string()))
+}
+
+pub fn cleanup_old_uploads(max_age: Duration) {
+    let Some(root) = discord_uploads_root() else {
+        return;
+    };
+    if !root.exists() {
+        return;
+    }
+
+    let now = SystemTime::now();
+    let Ok(channels) = fs::read_dir(&root) else {
+        return;
+    };
+
+    for ch in channels.filter_map(|e| e.ok()) {
+        let ch_path = ch.path();
+        if !ch_path.is_dir() {
+            continue;
+        }
+
+        let Ok(files) = fs::read_dir(&ch_path) else {
+            continue;
+        };
+
+        for f in files.filter_map(|e| e.ok()) {
+            let f_path = f.path();
+            if !f_path.is_file() {
+                continue;
+            }
+
+            let should_delete = fs::metadata(&f_path)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|mtime| now.duration_since(mtime).ok())
+                .map(|age| age >= max_age)
+                .unwrap_or(false);
+
+            if should_delete {
+                let _ = fs::remove_file(&f_path);
+            }
+        }
+
+        if fs::read_dir(&ch_path)
+            .ok()
+            .map(|mut it| it.next().is_none())
+            .unwrap_or(false)
+        {
+            let _ = fs::remove_dir(&ch_path);
+        }
+    }
+}
+
+pub fn cleanup_channel_uploads(channel_id: ChannelId) {
+    if let Some(dir) = channel_upload_dir(channel_id) {
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+#[path = "content_snapshot_tests.rs"]
+mod snapshot_tests;

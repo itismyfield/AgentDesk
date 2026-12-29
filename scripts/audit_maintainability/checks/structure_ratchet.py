@@ -10,6 +10,7 @@ from rust_sql_inventory import collect_sql, written_tables
 
 HUB_PATHS = (
     ("config",),
+    ("services", "chat"),
     ("services", "discord"),
     ("services", "provider"),
     ("services", "session_host"),
@@ -88,7 +89,7 @@ def measure_state(graph, state, repo, *, cache_parent=None):
         around[edge["target"]].add(edge["source"])
     counts, lines = [], []
     for node in graph["nodes"]:
-        if any(area(path) == "services/discord" for path in modules.get(node, ())):
+        if any(area(path) in {"services/chat", "services/discord"} for path in modules.get(node, ())):
             near = {node}.union(around[node], *(around[adjacent] for adjacent in around[node]))
             counts.append(len(near) - 1)
             lines.append(sum(sizes[path] for path in files(near)))
@@ -156,20 +157,62 @@ def renamed_modules(repo, base_sha, head_sha, base, head):
     moves = dict(zip(fields[1::3], fields[2::3], strict=True))
     origins = {target: path for path, target in moves.items()}
     old, new = base["module_files"], head["module_files"]
-    old_paths, new_paths = (set().union(*modules.values()) for modules in (old, new))
-    owners = lambda modules, path: {node for node, files in modules.items() if path in files}
+
+    def by_file(modules):
+        result = defaultdict(set)
+        for node, paths in modules.items():
+            for path in paths:
+                result[path].add(node)
+        return result
+
+    before, after = by_file(old), by_file(new)
     within = lambda node, prefix: node == prefix or node.startswith(prefix + "::")
+
     def match(left, right, a, b):
         return len(left) == len(right) and {b + n[len(a):] for n in left if within(n, a)} == right
+
+    def inline_move(left, right, a, b):
+        if not all(within(n, a) for n in left) or not all(within(n, b) for n in right):
+            return None
+        normalized = {b + n[len(a):] for n in left}
+        removed, added = normalized - right, right - normalized
+        if not removed or not added:
+            return None
+        source, target = min(removed, key=len), min(added, key=len)
+        if source.rpartition("::")[0] != target.rpartition("::")[0] or not match(removed, added, source, target):
+            return None
+        origin = a + source[len(b):]
+        for path, destination in moves.items():
+            if path not in before or destination not in after:
+                continue
+            old_membership = {within(n, origin) for n in before[path]}
+            new_membership = {within(n, target) for n in after[destination]}
+            if old_membership != new_membership:
+                return None
+        return origin, target
+
     prefixes = set()
-    for path, target in moves.items():
-        left, right = owners(old, path), owners(new, target)
-        if not left or not right: continue
-        a, b = min(left, key=len), min(right, key=len)
-        if (match(left, right, a, b) and a not in new and b not in old
-                and all(old[n] == [path] for n in left) and all(new[n] == [target] for n in right)):
-            prefixes.add((a, b))
     candidates = defaultdict(set)
+    for path, target in moves.items():
+        left, right = before.get(path), after.get(target)
+        if not left or not right:
+            continue
+        a, b = min(left, key=len), min(right, key=len)
+        if (a in new or b in old or any(old[n] != [path] for n in left)
+                or any(new[n] != [target] for n in right)):
+            continue
+        if not match(left, right, a, b):
+            if a != path + "::crate" or b != target + "::crate":
+                continue
+            pair = inline_move(left, right, a, b)
+            if not pair:
+                continue
+            source, destination = pair
+            prefixes.add(pair)
+            for node in left:
+                renamed = destination + node[len(source):] if within(node, source) else b + node[len(a):]
+                candidates[node].add(renamed)
+        prefixes.add((a, b))
     for a, b in prefixes:
         for node, files in old.items():
             target = b + node[len(a):]
@@ -177,9 +220,9 @@ def renamed_modules(repo, base_sha, head_sha, base, head):
                 continue
             path, destination, root = files[0], new[target][0], node.partition("::crate")[0]
             if (moves.get(path, destination) != destination or origins.get(destination, path) != path
-                    or path != destination and (path in new_paths or destination in old_paths)
+                    or path != destination and (path in after or destination in before)
                     or moves.get(root, root) != target.partition("::crate")[0]
-                    or not match(owners(old, path), owners(new, destination), a, b)):
+                    or not match(before[path], after[destination], a, b)):
                 continue
             candidates[node].add(target)
     inverse = Counter(target for choices in candidates.values() for target in choices)

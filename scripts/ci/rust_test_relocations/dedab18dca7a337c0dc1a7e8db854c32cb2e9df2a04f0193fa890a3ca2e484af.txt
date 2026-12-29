@@ -1,0 +1,1 @@
+agentdesk src/services/discord/mod.rs services::discord::dl_turn_bridge_unix_test_host::judged_stop_tests::stop_empty_and_unreachable_mailboxes_never_borrow_named_authority agentdesk src/services/chat/mod.rs services::chat::dl_turn_bridge_unix_test_host::judged_stop_tests::stop_empty_and_unreachable_mailboxes_never_borrow_named_authority

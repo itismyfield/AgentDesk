@@ -1,4 +1,4 @@
-use crate::services::discord::formatting::text_reply;
+use crate::services::chat::formatting::text_reply;
 
 use std::future::Future;
 use std::io;
@@ -33,7 +33,7 @@ struct SidecarPending {
 static SIDECAR_PENDING: LazyLock<dashmap::DashMap<serenity::MessageId, SidecarPending>> =
     LazyLock::new(dashmap::DashMap::new);
 
-pub(in crate::services::discord) fn remember_sidecar_pending(
+pub(in crate::services::chat) fn remember_sidecar_pending(
     message_id: serenity::MessageId,
     ctx: super::formatting::Context<'_>,
     mac: Option<String>,
@@ -101,7 +101,7 @@ fn local_mac<'a>(
         .map(|(id, _)| id.as_str())
 }
 
-pub(in crate::services::discord) fn sidecar_local_mac() -> Option<&'static str> {
+pub(in crate::services::chat) fn sidecar_local_mac() -> Option<&'static str> {
     local_mac(
         &SIDECAR_MACS,
         crate::services::cluster::node_registry::SELF_INSTANCE_ID
@@ -233,7 +233,7 @@ async fn sidecar_output(mut command: Command, timeout: Duration) -> io::Result<O
     }
 }
 
-pub(in crate::services::discord) async fn list_sidecar_devices_on(mac: &str) -> Vec<String> {
+pub(in crate::services::chat) async fn list_sidecar_devices_on(mac: &str) -> Vec<String> {
     let Some((mut cmd, transport)) =
         sidecar_launcher(mac, &["devices"], "~/bin/SidecarLauncher devices")
     else {
@@ -275,7 +275,7 @@ fn select_option(
     }
 }
 
-pub(in crate::services::discord) fn build_sidecar_components(
+pub(in crate::services::chat) fn build_sidecar_components(
     devices: &[String],
     selected_mac: Option<&str>,
     selected_device: Option<&str>,
@@ -425,7 +425,7 @@ pub(super) async fn handle_sidecar_interaction(
     let user_id = component.user.id;
     let user_name = &component.user.name;
     if !check_auth(
-        super::id_bridge::user_id(user_id),
+        super::ids::user_id(user_id),
         user_name,
         &data.shared,
         &data.token,
@@ -572,6 +572,7 @@ pub(super) async fn handle_sidecar_interaction(
 }
 
 #[cfg(test)]
+#[path = "sidecar_interaction/tests"]
 mod tests {
     use super::*;
 

@@ -38,8 +38,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::config::Config;
+use crate::services::chat::status::HealthRegistry;
 use crate::services::cluster::node_registry;
-use crate::services::discord::health::HealthRegistry;
 
 const MEMORY_HEALTH_STARTUP_REASON: &str = "startup";
 const MESSAGE_OUTBOX_CLAIM_STALE_SECS: i64 = 300;
@@ -129,13 +129,11 @@ pub(crate) async fn run(
 
     let cluster_runtime = node_registry::bootstrap(&config, pg_pool.clone()).await;
     if let Some(registry) = &health_registry {
-        drop(
-            crate::services::discord::runtime_bootstrap::start_command_bot(
-                registry,
-                &cluster_runtime,
-                &config,
-            ),
-        );
+        drop(crate::services::chat::connect::start_command_bot(
+            registry,
+            &cluster_runtime,
+            &config,
+        ));
     }
     let cluster_instance_id = cluster_runtime.instance_id().to_string();
     drop(startup_pg_pool);

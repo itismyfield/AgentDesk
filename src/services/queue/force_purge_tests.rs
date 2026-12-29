@@ -3,7 +3,7 @@ use std::sync::Arc;
 use crate::domain::ids::ChannelId;
 
 use crate::domain::provider::ProviderKind;
-use crate::services::discord::health::HealthRegistry;
+use crate::services::chat::status::HealthRegistry;
 use crate::services::queue::force_purge_channel_mailbox;
 use crate::services::turn_lifecycle::TurnLifecycleTarget;
 use crate::services::turn_orchestrator::{
@@ -165,7 +165,7 @@ mod actorless_purge {
     use crate::domain::ids::ChannelId;
 
     use crate::domain::provider::ProviderKind;
-    use crate::services::discord::health::HealthRegistry;
+    use crate::services::chat::status::HealthRegistry;
     use crate::services::queue::force_purge_channel_mailbox;
     use crate::services::turn_lifecycle::TurnLifecycleTarget;
     use crate::services::turn_orchestrator::ChannelMailboxRegistry;

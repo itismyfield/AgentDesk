@@ -26,7 +26,7 @@ impl CodexHostedPorts for Owed {
         Err("no bound".into())
     }
     fn owner_port(&self) -> crate::services::hosted_launch::OwnerPort {
-        crate::services::discord::SESSION_OWNER_PORT
+        crate::services::chat::SESSION_OWNER_PORT
     }
     #[cfg(unix)]
     fn effort_resume(&self) -> Result<Option<EffortResume>, String> {
@@ -79,7 +79,7 @@ async fn ordinary_codex_hosted_launch_stays_fresh_with_existing_native_selector(
         &turn,
         Some(Path::new("/test")),
         &Owed(Ok(None)),
-        crate::services::discord::SESSION_OWNER_PORT,
+        crate::services::chat::SESSION_OWNER_PORT,
     )
     .unwrap();
     assert!(
@@ -472,7 +472,7 @@ mod greeting {
                 &turn,
                 Some(Path::new("/test")),
                 &ports,
-                crate::services::discord::SESSION_OWNER_PORT,
+                crate::services::chat::SESSION_OWNER_PORT,
             )
         })
     }
@@ -523,7 +523,7 @@ mod greeting {
         };
         use crate::domain::ids::ChannelId;
         use crate::domain::provider::ProviderKind;
-        use crate::services::discord::prompt_builder::{
+        use crate::services::chat::prompt::{
             DispatchProfile, PromptProfiles, build_system_prompt_with_manifest,
             load_channel_recent_context,
         };
@@ -534,7 +534,9 @@ mod greeting {
 
         let env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let (root, env) = binding_context::tests::fixture_after_shared_test_env_lock();
-        crate::services::discord::prompt_builder::runtime_guide::template_fixtures::install_prompt_templates(root.path());
+        crate::services::chat::prompt::runtime_guide::template_fixtures::install_prompt_templates(
+            root.path(),
+        );
         let host_id = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
             "AGENTDESK_INSTANCE_ID",
             "test".as_ref(),
@@ -542,7 +544,7 @@ mod greeting {
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool: sqlx::PgPool = db.connect_and_migrate().await;
         let shared =
-            crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+            crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         let channel = ChannelId::new(CHANNEL);
         sqlx::raw_sql("CREATE FUNCTION report_layer() RETURNS trigger LANGUAGE plpgsql AS $$
             BEGIN PERFORM pg_notify('manifest_8452', (SELECT turn_id FROM prompt_manifests WHERE id = NEW.manifest_id) || ':' || NEW.enabled::text); RETURN NEW; END; $$;
@@ -703,7 +705,7 @@ mod greeting {
                     &turn,
                     Some(&home),
                     &super::Owed(effort),
-                    crate::services::discord::SESSION_OWNER_PORT,
+                    crate::services::chat::SESSION_OWNER_PORT,
                 )
                 .unwrap();
                 let resumed = matches!(case, "resume" | "idle");

@@ -207,7 +207,7 @@ class SqlVersionDependentEscapeAuditTests(unittest.TestCase):
 
         self.assertEqual(findings, [])
         self.assertIn(
-            REPO_ROOT / "src/services/discord/turn_presence/activity/unbound/live_publication.rs",
+            REPO_ROOT / "src/services/chat/watch/activity/unbound/live_publication.rs",
             rust,
         )
         self.assertIn(
@@ -328,6 +328,21 @@ class ModuleLayerBaseTests(AuditRepoCase):
 
 
 class UnwrapPanicAuditTests(AuditRepoCase):
+    def test_relocated_outbound_files_still_reject_unwrap(self) -> None:
+        paths = (
+            "src/services/discord/answer_port.rs",
+            "src/services/discord/answer_port/agy.rs",
+            "src/services/discord/answer_port/agy/recovery.rs",
+            "src/services/discord/answer_port/attachment.rs",
+            "src/services/discord/answer_port/repost.rs",
+            "src/services/chat/finish/done_ledger.rs",
+            "src/services/chat/recovery/restart_report_types.rs",
+        )
+        rc, output = self.run_audit({path: "fn probe() { Some(()).unwrap(); }\n" for path in paths})
+        self.assertEqual(rc, 1, output)
+        for path in paths:
+            self.assertIn(f"{path}:1: new production unwrap/expect", output)
+
     def test_unwrap_panic_respects_inherited_module_cfg(self) -> None:
         directory = "services/discord/outbound"
         parent = f'#[path = "{directory}/parent.rs"]\nmod parent;\n'

@@ -5,7 +5,7 @@ use super::{
     UtilityBotRole, deliver_manual_notification,
 };
 use crate::domain::outbound::port::DispatchMessagePostErrorKind;
-use crate::services::discord::formatting::discord_message_units;
+use crate::services::chat::formatting::discord_message_units;
 
 pub(super) async fn send_resolved_manual_message<C: DiscordOutboundClient>(
     client: &C,

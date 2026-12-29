@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use super::tests::{deliver, get, post, router};
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::provider::ProviderKind;
-use crate::services::discord::health::{HealthRegistry, register_bot_auth_for_tests};
+use crate::services::chat::status::{HealthRegistry, register_bot_auth_for_tests};
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -15,8 +15,8 @@ async fn provider_channels_antigravity_new_session_pg() {
     use crate::server::routes::agents_turn_target::{
         handoff_parent_turn_id, resolve_agent_turn_target,
     };
-    use crate::services::discord::admin_host_guard::tests::api_child;
-    use crate::services::discord::health::test_support::HeadlessHost;
+    use crate::services::chat::admin_host_guard::tests::api_child;
+    use crate::services::chat::status::test_support::HeadlessHost;
 
     if !api_child(concat!(
         module_path!(),
@@ -100,13 +100,13 @@ async fn delegation_parent_uses_verified_requester_thread_pg() {
         delegation::{DelegationTerms, handoff_origin, record_target},
         input_result::metadata_receipt_origins,
     };
-    use crate::services::discord::{
+    use crate::services::chat::{
         admin_host_guard::tests::api_child,
-        health::{
+        input_mailbox_for_test, runtime_store,
+        status::{
             claim_kinded, end_turn,
             test_support::{HeadlessHost, admit_child_thread},
         },
-        input_mailbox_for_test, runtime_store,
     };
     use crate::services::{agent_protocol::RuntimeHandoffKind, turn_orchestrator::ActiveTurnKind};
     use axum::{
@@ -437,12 +437,12 @@ async fn delegation_parent_uses_verified_requester_thread_pg() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn turn_start_refusals_and_new_session_contract_pg() {
     use crate::domain::ids::ChannelId;
-    use crate::services::discord::admin_host_guard::tests::api_child;
-    use crate::services::discord::health::{
+    use crate::services::chat::admin_host_guard::tests::api_child;
+    use crate::services::chat::status::{
         queue_texts,
         test_support::{HeadlessHost, admit_child_thread},
     };
-    use crate::services::discord::{input_mailbox_for_test, input_owner_installed_for_test};
+    use crate::services::chat::{input_mailbox_for_test, input_owner_installed_for_test};
     use crate::services::tui_o::cutover::intake_route;
 
     if !api_child(concat!(
@@ -555,7 +555,7 @@ async fn turn_start_refusals_and_new_session_contract_pg() {
     assert!(clears().await.is_empty());
 
     host.shared.restart.legacy_deferred_begin();
-    let generation = crate::services::discord::runtime_store::generation_path().unwrap();
+    let generation = crate::services::chat::runtime_store::generation_path().unwrap();
     std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
     std::fs::write(generation, "5").unwrap();
     let fresh = json!({
@@ -599,12 +599,12 @@ async fn turn_start_refusals_and_new_session_contract_pg() {
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn owner_channel_deliver_is_admitted_pg() {
-    use crate::services::discord::health::{register_inject_runtime, test_support};
+    use crate::services::chat::status::{register_inject_runtime, test_support};
     use crate::services::turn_orchestrator::QueuePersistenceContext;
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 7_896_402;
-    let _hosted = crate::services::discord::health::HostedReadyChannel::claude(channel);
+    let _hosted = crate::services::chat::status::HostedReadyChannel::claude(channel);
     crate::db::agents::insert_agent_channels_for_tests(
         &pool,
         "owner-deliver-agent",
@@ -615,15 +615,14 @@ async fn owner_channel_deliver_is_admitted_pg() {
     let registry = Arc::new(HealthRegistry::new());
     let shared = register_inject_runtime(&registry, &[channel], Some(pool.clone())).await;
     let _gateway = test_support::gateway_ready_for_tests(&shared, &[channel]).await;
-    let generation = crate::services::discord::runtime_store::generation_path().unwrap();
+    let generation = crate::services::chat::runtime_store::generation_path().unwrap();
     std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
     std::fs::write(generation, "1").unwrap();
     let id = crate::domain::ids::ChannelId::new(channel);
-    crate::services::discord::host_defer_gate::tests::map_channel(&shared, id, "owner-deliver")
-        .await;
-    crate::services::discord::health::end_turn(&shared, channel).await;
+    crate::services::chat::host_defer_gate::tests::map_channel(&shared, id, "owner-deliver").await;
+    crate::services::chat::status::end_turn(&shared, channel).await;
     assert!(
-        crate::services::discord::health::queue_texts(&shared, channel)
+        crate::services::chat::status::queue_texts(&shared, channel)
             .await
             .is_empty()
     );
@@ -708,7 +707,7 @@ async fn origin_retry_recovers_an_audit_when_staging_failed_pg() {
 
 #[cfg(unix)]
 async fn assert_origin_retry_audits_once(staging_failed: bool) {
-    use crate::services::discord::health::{hold_busy_channel, register_inject_runtime};
+    use crate::services::chat::status::{hold_busy_channel, register_inject_runtime};
     use std::sync::atomic::Ordering;
 
     let db = TestPostgresDb::create().await;
@@ -792,7 +791,7 @@ async fn assert_origin_retry_audits_once(staging_failed: bool) {
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn different_origin_ids_accept_equal_text_inside_the_dedup_window_pg() {
-    use crate::services::discord::health::{hold_busy_channel, register_inject_runtime};
+    use crate::services::chat::status::{hold_busy_channel, register_inject_runtime};
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 7_896_401;
@@ -854,7 +853,7 @@ async fn a_reply_queued_behind_a_busy_turn_is_a_claimable_singleton_pg() {
     let seed = crate::db::agents::insert_agent_channels_for_tests;
     seed(&pool, "head-agent", Some(&cc.to_string()), None).await;
     let registry = Arc::new(HealthRegistry::new());
-    use crate::services::discord::health::{end_turn, hold_busy_channel, register_inject_runtime};
+    use crate::services::chat::status::{end_turn, hold_busy_channel, register_inject_runtime};
     let shared = register_inject_runtime(&registry, &[cc], Some(pool.clone())).await;
     let _busy = hold_busy_channel(&shared, cc).await;
     let app = router(Some(pool), Some(registry));
@@ -886,7 +885,7 @@ async fn a_reply_queued_behind_a_busy_turn_is_a_claimable_singleton_pg() {
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn an_http_input_waits_behind_the_queued_agy_input_pg() {
-    use crate::services::discord::health::{
+    use crate::services::chat::status::{
         end_turn, hold_busy_channel, queue_texts, register_inject_runtime_for_provider,
     };
     let db = TestPostgresDb::create().await;
@@ -909,8 +908,7 @@ async fn an_http_input_waits_behind_the_queued_agy_input_pg() {
         ProviderKind::Antigravity,
     )
     .await;
-    let wake =
-        crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
+    let wake = crate::services::chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests;
     let destination = crate::domain::ids::ChannelId::new(channel);
     let previous = wake(destination, Some(Arc::new(|| {})));
     let _busy = hold_busy_channel(&shared, channel).await;
@@ -944,7 +942,7 @@ async fn a_delivery_is_audited_once_through_insert_failures_pg() {
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn turn_start_rejects_dm_user_id_without_starting_in_the_channel_pg() {
-    use crate::services::discord::health::{queue_texts, register_inject_runtime};
+    use crate::services::chat::status::{queue_texts, register_inject_runtime};
 
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -1042,8 +1040,8 @@ mod s1a {
     use super::{Arc, TestPostgresDb, router};
     use crate::db::imsg_reply::{Obligation, read_obligation};
     use crate::domain::provider::ProviderKind;
-    use crate::services::discord::SharedData;
-    use crate::services::discord::health::{
+    use crate::services::chat::SharedData;
+    use crate::services::chat::status::{
         BusyChannel, HealthRegistry, hold_busy_channel, queue_texts, register_inject_runtime,
         set_human_input_auth_for_tests,
     };
@@ -1384,7 +1382,7 @@ mod s1a {
 async fn dashboard_tracks_turn_presence_despite_stale_last_tool_pg() {
     use crate::server::routes::{api_transport_tests::pg_route_state, domains};
     use crate::services::tui_o::turn_mode::TestConfirmation;
-    use adk_discord::services::discord::turn_presence::supervisor::{
+    use adk_chat::services::chat::watch::supervisor::{
         Supervisor,
         tests::{BUSY, Fake, IDLE, tick_settled},
     };
@@ -1466,12 +1464,12 @@ async fn dashboard_tracks_turn_presence_despite_stale_last_tool_pg() {
 async fn new_session_waits_for_the_running_turn_then_starts_the_handoff_pg() {
     use crate::domain::ids::ChannelId;
     use crate::server::routes::agents_turn_target::rotation;
-    use crate::services::discord::admin_host_guard::tests::api_child;
-    use crate::services::discord::health::{
+    use crate::services::chat::admin_host_guard::tests::api_child;
+    use crate::services::chat::input_mailbox_for_test;
+    use crate::services::chat::status::{
         claim_kinded, end_turn, queue_texts,
         test_support::{HeadlessHost, admit_child_thread},
     };
-    use crate::services::discord::input_mailbox_for_test;
     use crate::services::turn_orchestrator::ActiveTurnKind;
 
     if !api_child(concat!(
@@ -1500,7 +1498,7 @@ async fn new_session_waits_for_the_running_turn_then_starts_the_handoff_pg() {
     )
     .await;
     host.hold_owner_wakes();
-    let generation = crate::services::discord::runtime_store::generation_path().unwrap();
+    let generation = crate::services::chat::runtime_store::generation_path().unwrap();
     std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
     std::fs::write(generation, "5").unwrap();
     let app = router(Some(host.pool.clone()), Some(host.registry.clone()));
@@ -1616,10 +1614,10 @@ mod rotation {
     use super::{post, router};
     use crate::domain::provider::ProviderKind;
     use crate::server::routes::agents_turn_target::rotation::advance::advance_all;
-    use crate::services::discord::admin_host_guard::tests::api_child;
-    use crate::services::discord::health::test_support::{HeadlessHost, admit_child_thread};
-    use crate::services::discord::health::{claim_kinded, end_turn};
-    use crate::services::discord::input_mailbox_for_test;
+    use crate::services::chat::admin_host_guard::tests::api_child;
+    use crate::services::chat::input_mailbox_for_test;
+    use crate::services::chat::status::test_support::{HeadlessHost, admit_child_thread};
+    use crate::services::chat::status::{claim_kinded, end_turn};
     use crate::services::tui_o::turn_mode::TestConfirmation;
     use crate::services::turn_orchestrator::ActiveTurnKind;
 
@@ -1646,7 +1644,7 @@ mod rotation {
         .await
         .unwrap();
             host.hold_owner_wakes();
-            let generation = crate::services::discord::runtime_store::generation_path().unwrap();
+            let generation = crate::services::chat::runtime_store::generation_path().unwrap();
             std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
             std::fs::write(generation, "5").unwrap();
             let app = router(Some(host.pool.clone()), Some(host.registry.clone()));

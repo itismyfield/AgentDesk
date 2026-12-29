@@ -1,0 +1,1 @@
+adk-discord src/services/memory/memento_scope_tests.rs services::discord::krx_config_tests::memento_scope_tests::memory_group_override_stays_first_for_automatic_and_anchor_paths adk-chat src/services/memory/memento_scope_tests.rs services::chat::krx_config_tests::memento_scope_tests::memory_group_override_stays_first_for_automatic_and_anchor_paths

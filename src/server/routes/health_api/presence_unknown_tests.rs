@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use super::tests::health_body;
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::discord::health::{
+use crate::services::chat::status::{
     HealthRegistry, seed_long_unknown_for_tests, seed_presence_for_tests,
 };
 use crate::services::tui_o::cutover::test_override;

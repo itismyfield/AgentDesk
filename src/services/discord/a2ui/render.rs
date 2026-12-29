@@ -31,7 +31,7 @@ pub struct DiscordMessage {
 impl DiscordMessage {
     pub fn container(components: Vec<Value>, allowed_mentions: Value) -> Self {
         Self {
-            flags: (1 << 15) | crate::services::discord::http::NO_LINK_PREVIEWS.bits(),
+            flags: (1 << 15) | crate::services::chat::http::NO_LINK_PREVIEWS.bits(),
             allowed_mentions,
             components: [json!({"type": 17, "components": components})],
         }

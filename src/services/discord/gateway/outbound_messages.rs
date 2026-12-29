@@ -1,6 +1,7 @@
 use super::*;
 
 #[cfg(test)]
+#[path = "outbound_messages/placeholder_tests"]
 mod placeholder_tests {
     use super::*;
     use axum::{
@@ -41,7 +42,7 @@ mod placeholder_tests {
         let server = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
-        let shared = crate::services::discord::make_shared_data_for_tests();
+        let shared = crate::services::chat::make_shared_data_for_tests();
         let patch =
             edit_intake_placeholder(http, shared, ChannelId::new(7), MessageId::new(99)).await;
         server.abort();
@@ -137,14 +138,15 @@ pub async fn send_outbound_message_with_nonce_classified(
 }
 
 #[cfg(test)]
+#[path = "outbound_messages/classified_post_tests"]
 mod classified_post_tests {
     use super::*;
     use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePostErrorKind};
-    use crate::services::discord::outbound::{DiscordOutboundClient, OutboundDeduper};
+    use crate::services::chat::outbound::{DiscordOutboundClient, OutboundDeduper};
 
     #[tokio::test]
     async fn zero_channel_nonce_post_returns_error_before_http() {
-        use crate::services::discord::outbound::raw_output::tests as fixture;
+        use crate::services::chat::outbound::raw_output::tests as fixture;
         use crate::test_support::wait::{WAIT_CAP, await_within};
 
         let mock = fixture::Mock::start(vec![fixture::message(9001)]).await;
@@ -287,6 +289,7 @@ pub async fn edit_outbound_message_classified(
 }
 
 #[cfg(test)]
+#[path = "outbound_messages/classified_edit_tests"]
 mod classified_edit_tests {
     use super::*;
 

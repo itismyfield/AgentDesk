@@ -1,6 +1,6 @@
 use crate::domain::ids::ChannelId;
-use crate::services::discord::health::HealthRegistry;
-use crate::services::discord::id_bridge;
+use crate::services::chat::ids;
+use crate::services::chat::status::HealthRegistry;
 use crate::services::routines::discord_port::{RoutineInputClaim, RoutineTurnStartRequest};
 use poise::serenity_prelude as discord;
 use sqlx::{PgPool, Postgres, Transaction};
@@ -10,8 +10,8 @@ use super::runtime::{self, Post};
 use super::{publication, requester};
 use crate::db::decisions::{discussion, requests};
 use crate::db::postgres::PooledAdvisoryLock;
-use crate::services::discord::outbound::bot_http::BotHandles;
-use crate::services::discord::{Error, decision_forums};
+use crate::services::chat::outbound::bot_http::BotHandles;
+use crate::services::chat::{Error, decision_forums};
 const BODY_LIMIT: usize = 1_800;
 const UNANSWERED: (&str, &str) = ("notice", "unanswered-1");
 const UNANSWERED_BODY: &str = "아직 답이 없는 질문입니다 · 위 선택지에서 골라 주세요";
@@ -356,7 +356,7 @@ async fn post(
         None => runtime::binding(pool, &request).await?,
     };
     let shared = registry.bound(logical, &provider).await?;
-    let ctx = crate::services::discord::outbound::bot_http::context(&shared.http);
+    let ctx = crate::services::chat::outbound::bot_http::context(&shared.http);
     let ctx = ctx.ok_or("decision bot unavailable")?;
     if (result || overdue) && row.body_sha256 != digest(body) {
         return Err(Post::NotSent("decision followup body changed".into()));
@@ -411,7 +411,7 @@ async fn post(
             return Ok(serde_json::json!({"ok":true,"turn_id":turn_id}));
         }
         let text = format!("{body}\n{}", footer(followup));
-        return crate::services::discord::http::send_channel_message_pinging_only(
+        return crate::services::chat::http::send_channel_message_pinging_only(
             &ctx.http, logical, &text, None, None,
         )
         .await
@@ -437,12 +437,12 @@ async fn post(
         .transpose()?;
     let prefix = publication::mention(pinged);
     let text = format!("{prefix}{body}\n{}", footer(followup));
-    crate::services::discord::http::send_channel_message_pinging_only(
+    crate::services::chat::http::send_channel_message_pinging_only(
         &ctx.http,
-        id_bridge::channel_id(thread),
+        ids::channel_id(thread),
         &text,
         reply_to,
-        pinged.map(id_bridge::user_id),
+        pinged.map(ids::user_id),
     )
     .await
     .map(receipt)
@@ -459,9 +459,9 @@ async fn notice(
     body: &str,
 ) -> Result<Option<RoutineTurnStartRequest>, Error> {
     use crate::domain::channel::ChannelKind;
-    use crate::services::discord::agentdesk_config::thread_inheritance_enabled;
-    use crate::services::discord::id_bridge::channel_info;
-    use crate::services::discord::outbound::channel::timed_channel_read;
+    use crate::services::chat::agentdesk_config::thread_inheritance_enabled;
+    use crate::services::chat::ids::channel_info;
+    use crate::services::chat::outbound::channel::timed_channel_read;
     use crate::services::session_host::surface_policy::VerifiedSurface;
     use crate::services::tui_o::cutover::writer_policy_channel;
 
@@ -517,7 +517,7 @@ async fn notice(
             return Ok(None);
         }
         if meta.archived
-            && !crate::services::discord::thread_api::reopen_thread(
+            && !crate::services::chat::thread_api::reopen_thread(
                 http,
                 ChannelId::new(channel),
                 false,

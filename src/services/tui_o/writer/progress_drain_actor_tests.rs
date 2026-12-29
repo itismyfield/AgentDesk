@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use crate::services::discord::health::o_verdict_for_tests;
+use crate::services::chat::status::o_verdict_for_tests;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::writer::binding::{BindingCause, BindingTarget};
 use crate::services::tui_o::writer::progress;

@@ -404,10 +404,10 @@ pub(super) fn finish_hold_scan(
 
 pub(super) fn hold_utility_resolution(
     expired: bool,
-    resolution: super::super::health::UtilityBotUserIdResolution,
+    resolution: super::super::status::UtilityBotUserIdResolution,
     ambiguous_command: Option<u64>,
-) -> super::super::health::UtilityBotUserIdResolution {
-    use super::super::health::UtilityBotUserIdResolution::{Resolved, Unavailable, Unconfigured};
+) -> super::super::status::UtilityBotUserIdResolution {
+    use super::super::status::UtilityBotUserIdResolution::{Resolved, Unavailable, Unconfigured};
     match (expired, resolution, ambiguous_command) {
         (true, Unavailable, Some(author)) => Resolved(author),
         (true, Unavailable, None) => Unconfigured,
@@ -425,9 +425,7 @@ pub(super) async fn record_exhausted_hold_expiry<A: super::api::CatchUpDiscordAp
     let claimed = || {
         shared
             .catch_up_retry_pending
-            .get(&crate::services::discord::id_bridge::channel_id(
-                message.channel_id,
-            ))
+            .get(&crate::services::chat::ids::channel_id(message.channel_id))
             .is_some_and(|entry| *entry == prior && entry.deferred_rearms == HOLD_IDLE)
     };
     if !claimed() {

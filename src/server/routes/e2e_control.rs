@@ -11,7 +11,7 @@ use super::AppState;
 use super::respond::{Reply, ok};
 use crate::domain::provider::ProviderKind;
 use crate::error::{AppError, AppResult, ErrorCode};
-use crate::services::discord::e2e_control::{self, DiscordFailureOperation};
+use crate::services::chat::e2e_control::{self, DiscordFailureOperation};
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct DiscordE2eControlRequest {
@@ -160,7 +160,7 @@ mod tests {
     #[tokio::test]
     async fn disabled_surface_is_uniformly_unmounted_for_methods_bodies_and_subpaths() {
         let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let _control = crate::services::discord::e2e_control::TestControlGuard::set(false, [44]);
+        let _control = crate::services::chat::e2e_control::TestControlGuard::set(false, [44]);
         let app = test_api_router();
         let cases = [
             (Method::GET, "/e2e/discord/failures", ""),
@@ -194,7 +194,7 @@ mod tests {
     #[tokio::test]
     async fn enabled_surface_rejects_channels_outside_boot_allowlist() {
         let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let _control = crate::services::discord::e2e_control::TestControlGuard::set(true, [44]);
+        let _control = crate::services::chat::e2e_control::TestControlGuard::set(true, [44]);
         let app = test_api_router();
 
         let injection = app

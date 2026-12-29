@@ -3,7 +3,7 @@ use serde_json::Value;
 
 mod owner_cache;
 
-use crate::services::discord::decisions::requester::HEADER;
+use crate::services::chat::decisions::requester::HEADER;
 
 #[derive(Args)]
 #[command(about = "Ask the operator to decide, and read, answer or close the request")]
@@ -173,7 +173,7 @@ pub(crate) fn owned<T>(
 
 fn read_body(path: &str) -> Result<Value, String> {
     let mut body = super::utils::read_json(path, "decision ask")?;
-    crate::services::discord::decisions::images::upload(&mut body, std::path::Path::new("."))?;
+    crate::services::chat::decisions::images::upload(&mut body, std::path::Path::new("."))?;
     Ok(body)
 }
 
