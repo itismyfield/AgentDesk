@@ -6,6 +6,7 @@ import json
 import sys
 import unittest
 import urllib.error
+from contextlib import nullcontext
 from email.message import Message
 from io import BytesIO
 from pathlib import Path
@@ -345,6 +346,35 @@ class DiscordClientFetchMessages(unittest.TestCase):
         )
         self.addCleanup(error.close)
         return error
+
+    def test_post_clear_pair_count_requires_visible_notice_text(self):
+        from tui_relay import assertions, clear_fresh_session
+
+        author = {"id": assertions.provider_bot_id("claude"), "bot": True}
+        answer = {"id": "10", "author": author, "content": "[E2E:T3]"}
+        record = {"clear_provider_sessions": {"after_clear": {"provider": "claude"}}}
+        text = "-# ⏱️ 1초\n-# 최근 대화 3개를 불러왔어요. 따로 하실 일은 없어요."
+        card = {"title": "새 대화", "color": 0x3498DB, "description": text}
+        missing = "does not report its restored pair count"
+        for content, embeds, valid in (
+            ("", [dict(card, type="rich")], True),
+            ("", [card], True),
+            (text, [], True),
+            ("", [dict(card, description="-# ⏱️ 1초")], False),
+            ("", [dict(card, type="link")], False),
+            ("", [dict(card, color=1)], False),
+            ("", [dict(card, title=None)], False),
+            ("", [card, card], False),
+            ("다른 본문", [card], False),
+        ):
+            with self.subTest(content=content, embeds=embeds):
+                notice = {"id": "11", "author": author, "content": content, "embeds": embeds}
+                self.urlopen.side_effect = [_Response({"messages": [answer, notice]})]
+                window = assertions.Window("9")
+                for row in self.client.fetch_messages("42", after_id="9"):
+                    window.add(row)
+                with nullcontext() if valid else self.assertRaisesRegex(assertions.AssertionError, missing):
+                    clear_fresh_session.assert_pairs_reported({"marker": "[E2E:T3]"}, record=record, window=window)
 
     def test_wrapped_rate_limit_then_final_refetch_ingests_messages(self):
         message = {"id": "10", "content": "final [E2E:EDIT]"}
