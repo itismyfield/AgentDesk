@@ -30,7 +30,7 @@ fn boot_membership_survives_reload_until_restart() {
             "tui_hosting: false"
         };
         std::fs::write(&path, format!(
-            "server: {{}}\nagents:\n  - id: fixture\n    name: Fixture\n    channels:\n      claude: {{id: '41', runtime: tui}}\n      codex: {{id: '42', {codex}}}\ntui_o:\n  writer:\n    channels: {channels}\n"
+            "server: {{}}\nagents:\n  - id: fixture\n    name: Fixture\n    channel: {{id: '41', runtime: tui}}\n  - id: second\n    name: second\n    provider: codex\n    channel: {{id: '42', {codex}}}\ntui_o:\n  writer:\n    channels: {channels}\n"
         )).unwrap();
     };
     write("[41]");
@@ -206,9 +206,7 @@ fn an_unbound_member_holds_claimed_placed_and_discovered_intake() {
 fn tui_bound(writer: serde_json::Value, cluster: serde_json::Value) -> Config {
     serde_json::from_value(serde_json::json!({
         "server": {}, "cluster": cluster, "tui_o": {"writer": writer},
-        "agents": [{"id": "w", "name": "W", "channels": {
-            "claude": {"id": "41", "runtime": "tui"}, "codex": {"id": "42", "runtime": "tui"}
-        }}, {"id": "p", "name": "P", "channels": {"claude": {"id": "43", "tui_hosting": false}}}],
+        "agents": [{"id": "w", "name": "W", "channel":{"id": "41", "runtime": "tui"}}, {"id":"w-1","name":"w-1","provider":"codex","channel":{"id": "42", "runtime": "tui"}}, {"id": "p", "name": "P", "channel":{"id": "43", "tui_hosting": false}}],
     }))
     .unwrap()
 }
@@ -246,7 +244,7 @@ fn explicit_writer_off_refuses_the_boot_while_tui_bindings_exist() {
     }
     let pipe_only: Config = serde_json::from_value(serde_json::json!({
         "server": {}, "tui_o": {"writer": {"all_tui": false, "late_adopt": false}},
-        "agents": [{"id": "p", "name": "P", "channels": {"claude": {"id": "43", "tui_hosting": false}}}],
+        "agents": [{"id": "p", "name": "P", "channel":{"id": "43", "tui_hosting": false}}],
     }))
     .unwrap();
     let boot = BootChannels::validate(&pipe_only).unwrap();
@@ -302,13 +300,8 @@ fn o_home_routes_channel_before_agent_then_gateway() {
                 "enabled": true, "instance_id": local, "gateway_preferred_instance_id": "gateway"
             },
             "agents": [
-                {"id": "one", "name": "One", "o_home": "agent-node", "channels": {
-                    "claude": {"id": "41", "runtime": "tui", "o_home": "worker"},
-                    "codex": {"id": "42", "runtime": "tui"}
-                }},
-                {"id": "two", "name": "Two", "channels": {
-                    "claude": {"id": "43", "runtime": "tui"}
-                }}
+                {"id": "one", "name": "One", "o_home": "agent-node", "channel":{"id": "41", "runtime": "tui", "o_home": "worker"}}, {"id":"one-1","name":"one-1","o_home": "agent-node","provider":"codex","channel":{"id": "42", "runtime": "tui"}},
+                {"id": "two", "name": "Two", "channel":{"id": "43", "runtime": "tui"}}
             ],
             "tui_o": {"writer": {"all_tui": true}}
         }))
@@ -321,21 +314,18 @@ fn o_home_routes_channel_before_agent_then_gateway() {
             })
             .unwrap();
         let _boot = test_override::force_boot(snapshot.clone());
-        assert_eq!(
-            intake_route::worker_required("claude"),
-            local == "worker" || local == "gateway"
-        );
-        assert_eq!(
-            intake_route::worker_required("codex"),
-            local == "agent-node"
-        );
-        assert!(intake_route::routed_home("codex", 41).is_none());
+        for p in ["claude", "codex"] {
+            assert!(intake_route::worker_required(p));
+        }
+        assert!(!intake_route::worker_required("other"));
         let thread = crate::domain::channel::ChannelInfo::thread_for_test(44, 41);
         assert!(crate::services::tui_o::cutover::record_thread_child(
             &thread
         ));
         for (provider, channel, home) in [
             ("claude", 41, "worker"),
+            ("codex", 41, "worker"),
+            ("antigravity", 41, "worker"),
             ("codex", 42, "agent-node"),
             ("claude", 43, "gateway"),
             ("claude", 44, "worker"),
@@ -374,7 +364,7 @@ fn explicit_home_without_a_gateway_does_not_admit_an_unknown_destination() {
         "server": {},
         "cluster": {"enabled": true, "instance_id": "worker"},
         "agents": [{"id":"one", "name":"One", "o_home":"worker",
-            "channels":{"claude":{"id":"41","runtime":"tui"}}}],
+            "channel":{"id":"41","runtime":"tui"}}],
         "tui_o":{"writer":{"all_tui":true}}
     }))
     .unwrap();
@@ -395,7 +385,7 @@ fn agy_routes_to_its_configured_home_without_a_pane() {
         "server": {},
         "cluster":{"enabled":true,"instance_id":"gateway","gateway_preferred_instance_id":"gateway"},
         "agents":[{"id":"moved","name":"Moved","o_home":"worker",
-            "channels":{"antigravity":{"id":"50","runtime":"tui"}}}],
+            "provider":"antigravity","channel":{"id":"50","runtime":"tui"}}],
         "tui_o":{"writer":{"channels":[50],"all_tui":false}}
     })).unwrap();
     let boot = BootChannels::validate(&config).unwrap();
@@ -409,8 +399,8 @@ fn agy_aliases_stay_out_of_pane_kinds_when_seeded() {
         "server": {},
         "cluster":{"enabled":true,"instance_id":"gateway","gateway_preferred_instance_id":"gateway"},
         "agents":[
-            {"id":"one","name":"One","channels":{"agy":"50","antigravity":"51"}},
-            {"id":"two","name":"Two","channels":{"agy":"52","codex":{"id":"53","runtime":"tui"}}}
+            {"id":"one","name":"One","provider":"agy","channel":"50"}, {"id":"one-1","name":"one-1","provider":"antigravity","channel":"51"},
+            {"id":"two","name":"Two","provider":"agy","channel":"52"}, {"id":"two-1","name":"two-1","provider":"codex","channel":{"id":"53","runtime":"tui"}}
         ],
         "tui_o":{"writer":{"channels":[50,51],"all_tui":false}}
     })).unwrap();
@@ -463,7 +453,7 @@ fn agy_acp_standby_leaves_channel_and_thread_unread() {
         let config: Config = serde_json::from_value(serde_json::json!({
             "server": {},
             "cluster":{"enabled":true,"instance_id":local,"gateway_preferred_instance_id":preferred},
-            "agents":[{"id":"one","name":"One","channels":{"agy":"50"}}],
+            "agents":[{"id":"one","name":"One","provider":"agy","channel":"50"}],
             "agy_acp":{"enabled":enabled},
             "tui_o":{"writer":{"channels":[50],"all_tui":false}}
         })).unwrap();

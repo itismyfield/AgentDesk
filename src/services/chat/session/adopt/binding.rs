@@ -533,7 +533,7 @@ async fn finish(
     thread_host::note_live(id, None);
     if let Some(boot) = cutover::boot_snapshot() {
         boot.retire_released(id);
-        boot.install_execution(id, None);
+        boot.observe_for(provider.as_str(), id, Ok(None));
     }
     Ok(())
 }

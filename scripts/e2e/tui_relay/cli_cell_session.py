@@ -26,7 +26,6 @@ def observe_started(driver, context, cell, reply, *, early, late, timeout_s):
     if (
         reply.get("ok") is not True or not reply.get("turn_id")
         or str(reply.get("channel_id")) != channel or reply.get("to_agent_id") != context.to_agent
-        or reply.get("channel_kind") != context.channel_kind
         or reply.get("status") not in {"started", "accepted"}
     ):
         raise SessionEvidenceError("handoff did not admit a new turn on the exact cell binding")

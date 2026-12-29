@@ -190,14 +190,64 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
         ..
     } = context.deps;
     let name = pass.name();
-    let mailbox = mailbox_snapshot(shared, channel_id).await;
-    let (mut arms, mut known) = recovery_known_arms_and_ids(&mailbox);
-    super::super::queue::held_sources::merge_v2_held_sources(
-        shared, channel_id, &mut arms, &mut known,
-    )
+    use crate::db::agents::channel_selection;
+    let select = async {
+        if let Some(pool) = &shared.pg_pool {
+            let id = channel_id.get();
+            let (p, prior) = match channel_selection(pool, id).await? {
+                Some(pair) => pair,
+                None => {
+                    let Some(parent) = session_runtime::known_thread_parent(channel_id) else {
+                        return Ok(None);
+                    };
+                    (
+                        crate::db::agents::channel_ai(pool, id, parent, provider, None).await?,
+                        None,
+                    )
+                }
+            };
+            if prior.is_some() {
+                shared.transfer_waiting(channel_id).await?;
+            }
+            if p != *provider {
+                return shared.channel_runtime(channel_id, &p).await.map(Some);
+            }
+        }
+        Ok(None)
+    }
     .await;
-    let mut settled =
-        settled_ledger_consult::read(provider, channel_id).settle(&mailbox, &mut arms, &mut known);
+    let Ok(target) = select else {
+        pass.defer(
+            context,
+            channel_id,
+            messages.clone().next()?.id.get(),
+            &history,
+            Block::Deferred,
+        );
+        return history.consumed_retry;
+    };
+    let current_bot = context.current_bot_user_id;
+    let mut noticed = classification::noticed_messages(history.scanned, current_bot);
+    let mut arms = HashMap::new();
+    let mut known = HashSet::new();
+    let mut settled = HashSet::new();
+    let mut observed = None;
+    let selected = target.as_ref().map(|t| (&t.shared, &t.provider));
+    for (runtime, p) in std::iter::once((shared, provider)).chain(selected) {
+        let snapshot = mailbox_snapshot(runtime, channel_id).await;
+        observed = Some(snapshot.claim_observation);
+        let (extra, ids) = recovery_known_arms_and_ids(&snapshot);
+        arms.extend(extra);
+        known.extend(ids);
+        queue::held_sources::merge_v2_held_sources(runtime, channel_id, &mut arms, &mut known)
+            .await;
+        let ledger = settled_ledger_consult::read(p, channel_id);
+        settled.extend(ledger.settle(&snapshot, &mut arms, &mut known));
+        if let Some(ctx) = crate::services::chat::outbound::bot_http::context(&runtime.http) {
+            let bot = ctx.cache.current_user().id.get();
+            noticed.extend(classification::noticed_messages(history.scanned, Some(bot)));
+        }
+    }
     settled.extend(&history.delivered);
     scan.merge_dispatched(&mut arms, &mut known);
     let consumed = consumed_commands::read(provider, channel_id);
@@ -212,10 +262,8 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
         history.consumed_retry
     };
     let unanswered = pass.unanswered;
-    let current_bot = context.current_bot_user_id;
     let parent = session_runtime::known_thread_parent(channel_id)
         .unwrap_or_else(|| o_threads::policy_channel(provider, channel_id.get()));
-    let noticed = classification::noticed_messages(history.scanned, current_bot);
     let owned = adk_runtime::services::remote_agent_mailbox::historical_messages(
         shared.pg_pool.as_ref(),
         messages
@@ -461,7 +509,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
         }
         let enqueue = o_threads::enqueue_recovered_message(
             context,
-            (channel_id, mailbox.claim_observation),
+            (channel_id, observed?, target.as_ref()),
             msg,
             &intervention,
             noticed.contains(&mid),

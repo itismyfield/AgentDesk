@@ -26,7 +26,7 @@ impl E2eCells {
     pub fn new() -> Self {
         let mut bindings = BTreeMap::new();
         if let Some(config) = config::snapshot() {
-            for (_, channel) in config.agents.iter().flat_map(|agent| agent.channels.iter()) {
+            for (_, channel) in config.agents.iter().flat_map(|agent| agent.binding()) {
                 let Some(id) = channel
                     .channel_id()
                     .and_then(|id| id.parse::<NonZeroU64>().ok())

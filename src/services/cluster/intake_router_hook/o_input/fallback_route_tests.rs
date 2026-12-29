@@ -287,7 +287,7 @@ fn home_boot(
         "server": {},
         "cluster": {"enabled":true,"instance_id":"mac-a","gateway_preferred_instance_id":"mac-a"},
         "agents":[{"id":"custody-agent","name":"fixture",
-            "channels":{"claude":{"id":channel,"runtime":"tui","o_home":home}}}],
+            "channel":{"id":channel,"runtime":"tui","o_home":home}}],
         "tui_o":{"writer":{"all_tui":true}}
     }))
     .unwrap();

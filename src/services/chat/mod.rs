@@ -48,7 +48,6 @@ pub(crate) mod admin_host_guard {
 #[cfg(test)]
 pub(crate) mod handoff {
     use super::input::HeadlessTurnStartOutcome;
-    use crate::domain::agent_handoff::AgentHandoffChannelKind;
     use crate::domain::provider::ProviderKind;
     pub(crate) use adk_chat::services::chat::handoff::*;
     mod accepted_tests;

@@ -749,7 +749,7 @@ fn run_receipt_kickoff(refused: bool) {
     let config: crate::config::Config = serde_json::from_value(json!({
         "server":{},"providers":{"claude":{"runtime":"tui"}},
         "agents":[{"id":"receipt","name":"Receipt","provider":"claude",
-            "channels":{"claude":{"id":CHANNEL.to_string(),"name":LABEL,"runtime":"tui"}}}],
+            "channel":{"id":CHANNEL.to_string(),"name":LABEL,"runtime":"tui"}}],
         "cluster":{"instance_id":NODE},
         "session_hosts":{"herdr_core":{"endpoints":{(KEY):{ "execution_node":NODE,"socket_path":rig.socket()}},"channels":{(CHANNEL.to_string()):KEY}}},
         "tui_o":{"writer":{"channels":[CHANNEL]},"turn":{"all_owned":false}}

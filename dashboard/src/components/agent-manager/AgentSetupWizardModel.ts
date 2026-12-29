@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
-import type { Agent, CliProvider } from "../../types";
+import { useCallback, useEffect, useEffectEvent, useMemo, useState } from "react";
+import type { Agent } from "../../types";
 import type { DetailPending } from "./AgentOverlay";
 import type { Translator } from "./types";
 import * as api from "../../api";
@@ -12,7 +12,6 @@ import {
   WIZARD_INPUT_STEPS,
   buildSetupBody,
   buildDuplicateBody,
-  detectProviderSuffix,
   validateWizardStep,
   type WizardDraft,
 } from "./setupWizardHelpers";
@@ -89,9 +88,7 @@ export function useAgentSetupWizardState({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [rollback, setRollback] = useState<api.AgentSetupResponse["rolled_back"]>([]);
-  const [providerAuto, setProviderAuto] = useState<string | null>(null);
   const [channelName, setChannelName] = useState<string | null>(null);
-  const providerTouchedRef = useRef(false);
 
   useEffect(() => {
     if (!open) return;
@@ -102,9 +99,7 @@ export function useAgentSetupWizardState({
     setLiveValidationError(null);
     setError(null);
     setRollback([]);
-    setProviderAuto(null);
     setChannelName(null);
-    providerTouchedRef.current = false;
   }, [open, sourceAgent]);
 
   useEffect(() => {
@@ -130,21 +125,6 @@ export function useAgentSetupWizardState({
       clearTimeout(timer);
     };
   }, [draft.channelId, open]);
-
-  useEffect(() => {
-    if (!open) return;
-    const detection = detectProviderSuffix(channelName, draft.agentId);
-    if (detection.provider && detection.suffix) {
-      setProviderAuto(
-        `${detection.suffix} → ${detection.provider} (${detection.source})`,
-      );
-      if (!providerTouchedRef.current && draft.provider !== detection.provider) {
-        setDraft((prev) => ({ ...prev, provider: detection.provider as CliProvider }));
-      }
-    } else {
-      setProviderAuto(null);
-    }
-  }, [channelName, draft.agentId, draft.provider, open]);
 
   const validationByStep = useMemo(() => {
     const valid = WIZARD_INPUT_STEPS.map((step) => validateWizardStep(step, draft, mode).valid);
@@ -271,9 +251,7 @@ export function useAgentSetupWizardState({
     busy,
     error,
     rollback,
-    providerAuto,
     channelName,
-    providerTouchedRef,
     validationByStep,
     currentValid,
     currentStep,

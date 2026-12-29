@@ -43,6 +43,16 @@ pub async fn finish_admitted_local(
         );
         return Ok(super::super::IntakeExecution::ConsumedProtected);
     }
+    let channel = submission.request.channel_id;
+    if !ingress::takes_start(&submission.provider, channel.get())
+        && !deps.shared.ready_for_input(channel, true).await
+    {
+        let Some(owner) = submission.owner else {
+            return Err("provider_reset_pending".into());
+        };
+        owner.hold_before_submit("provider_reset_pending").await;
+        return Ok(super::super::IntakeExecution::Deferred);
+    }
     let source = match submission.origin {
         IntakeOrigin::QueuedDrain(_) => IntakeSource::QueuedDrain,
         _ => IntakeSource::Live,

@@ -65,7 +65,7 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
         if only.is_some() {
             signal_screen(channel, true);
         }
-        let (seat, _, _) = seat(channel, execution, signal)?;
+        let (seat, _, _) = seat(channel, scope.provider.as_str(), execution, signal)?;
         let directory = watch_directory(window.path.parent()?, tx.clone())
             .inspect_err(|error| tracing::warn!(channel,%error,"agy screen watch unavailable"))
             .ok()?;

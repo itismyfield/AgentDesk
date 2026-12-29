@@ -355,12 +355,10 @@ mod tests {
   - id: actual
     name: Actual
     link_previews: true
-    channels:
-      claude: {id: '6551003'}
+    channel: {id: '6551003'}
   - id: split-agent
     name: Split
-    channels:
-      codex: {id: '6551002'}";
+    channel: {id: '6551002'}";
             fixture.install(config, config);
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -377,8 +375,8 @@ mod tests {
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         sqlx::raw_sql(
-            "INSERT INTO agents (id, name, provider, discord_channel_cc, discord_channel_cdx)
-                 VALUES ('split-agent', 'split agent', 'claude', '6551001', '6551002');
+            "INSERT INTO agents (id, name, provider, discord_channel_id)
+                 VALUES ('split-agent', 'split agent', 'claude', '6551002');
              INSERT INTO routines (id, script_ref, name, agent_id, provider, discord_thread_id, status)
                  VALUES ('codex-routine', 'r.js', 'codex routine', 'split-agent', 'codex', '6551009', 'enabled');",
         )

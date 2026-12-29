@@ -266,7 +266,7 @@ fn codex_fast_requires_advertised_priority_and_launch_requests_the_selected_tier
 
 fn codex_channel(channel: ChannelId, model: &str, effort: &str) {
     let yaml = format!(
-        "server: {{}}\nagents:\n  - id: lane\n    name: Lane\n    provider: codex\n    channels:\n      codex: {{id: '{channel}', model: {model}, reasoning_effort: {effort}}}\n"
+        "server: {{}}\nagents:\n  - id: lane\n    name: Lane\n    provider: codex\n    channel: {{id: '{channel}', providers: {{codex: {{model: {model}, reasoning_effort: {effort}}}}}}}\n"
     );
     std::fs::write(crate::config::resolved_config_path(), yaml).unwrap();
 }

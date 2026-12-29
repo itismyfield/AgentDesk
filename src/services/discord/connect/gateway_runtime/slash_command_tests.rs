@@ -1466,7 +1466,7 @@ mod cancel_queued_tests;
 fn bind_command_channel(channel: Value) {
     let mut config = crate::config::Config::default();
     config.agents = serde_json::from_value(json!([{
-        "id":"commands", "name":"commands", "channels":{"claude": channel}
+        "id":"commands", "name":"commands", "channel":channel
     }]))
     .unwrap();
     config.cluster.intake_routing.enabled = true;
@@ -1711,9 +1711,7 @@ fn o_channel_as_seen_by(
         "cluster": {
             "enabled": true, "instance_id": node, "gateway_preferred_instance_id": "desk-A"
         },
-        "agents": [{"id": "commands", "name": "commands", "channels": {
-            "claude": {"id": COMMAND_CHANNEL.to_string(), "runtime": "tui", "o_home": home}
-        }}],
+        "agents": [{"id": "commands", "name": "commands", "channel":{"id": COMMAND_CHANNEL.to_string(), "runtime": "tui", "o_home": home}}],
         "tui_o": {"writer": {"all_tui": true}}
     }))
     .unwrap();
@@ -2076,5 +2074,205 @@ fn command_bot_standby_answers_under_a_parent_bound_by_name_pg() {
         }
         pool.close().await;
         db.drop().await;
+    });
+}
+
+fn command_runtime_with_registry(
+    pool: sqlx::PgPool,
+    registry: &Arc<status::HealthRegistry>,
+    provider: ProviderKind,
+) -> Arc<SharedData> {
+    let mut shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool));
+    let data = Arc::get_mut(&mut shared).unwrap();
+    data.provider = provider.clone();
+    data.settings.get_mut().provider = provider;
+    data.health_registry = Arc::downgrade(registry);
+    data.http.cached_bot_token.set("test-token".into()).unwrap();
+    shared
+}
+
+async fn receiver_with_codex(pool: &sqlx::PgPool) -> (Data, Arc<status::HealthRegistry>) {
+    let registry = Arc::new(status::HealthRegistry::new());
+    let mut receiver = command_data(pool.clone());
+    Arc::get_mut(&mut receiver.shared).unwrap().health_registry = Arc::downgrade(&registry);
+    let codex = command_runtime_with_registry(pool.clone(), &registry, ProviderKind::Codex);
+    registry.register_standby("codex".into(), codex).await;
+    (receiver, registry)
+}
+
+#[test]
+fn resume_returns_to_receiver_while_leaving_selected_ai_pg() {
+    isolated(async {
+        use crate::db::agents::{channel_selection, finish_switch};
+        use crate::domain::provider::ProviderKind::{Claude, Codex};
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let (data, _registry) = receiver_with_codex(&pool).await;
+        let channel = ChannelId::new(COMMAND_CHANNEL);
+        data.choose(channel, &Codex, std::future::ready(Ok(())))
+            .await
+            .unwrap();
+        finish_switch(&pool, channel.get(), &Claude, &Codex)
+            .await
+            .unwrap();
+        let resume = async {
+            data.shared
+                .session_transition_locks
+                .acquire(channel)
+                .await
+                .map(drop)
+                .map_err(|_| "receiver transition busy".into())
+        };
+        data.choose(channel, &Claude, resume)
+            .await
+            .expect("resume on the receiver");
+        assert_eq!(
+            channel_selection(&pool, channel.get()).await.unwrap(),
+            Some((Claude, Some(Codex)))
+        );
+        finish_switch(&pool, channel.get(), &Codex, &Claude)
+            .await
+            .unwrap();
+        let _turn = data
+            .shared
+            .session_transition_locks
+            .acquire(channel)
+            .await
+            .unwrap();
+        data.choose(channel, &Claude, std::future::ready(Ok(())))
+            .await
+            .expect("same AI model save");
+        assert_eq!(
+            channel_selection(&pool, channel.get()).await.unwrap(),
+            Some((Claude, None))
+        );
+        pool.close().await;
+        db.drop().await;
+    });
+}
+
+#[test]
+fn data_choose_before_first_message_inherits_parent_pg() {
+    isolated(async {
+        use crate::db::agents::{channel_selection, finish_switch};
+        use crate::domain::provider::ProviderKind::{Antigravity, Claude, Codex};
+        use crate::services::channel_roles::config_projection::remember_thread_parent;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let (data, _registry) = receiver_with_codex(&pool).await;
+        let parent = ChannelId::new(COMMAND_CHANNEL);
+        let child = ChannelId::new(COMMAND_CHANNEL + 131);
+        let prepare = || std::future::ready(Ok(()));
+        data.choose(parent, &Codex, prepare())
+            .await
+            .expect("first channel choice");
+        assert_eq!(
+            channel_selection(&pool, parent.get()).await.unwrap(),
+            Some((Codex, Some(Claude)))
+        );
+        finish_switch(&pool, parent.get(), &Claude, &Codex)
+            .await
+            .unwrap();
+        remember_thread_parent(child, parent);
+        data.choose(child, &Antigravity, prepare())
+            .await
+            .expect("first thread choice");
+        assert_eq!(
+            channel_selection(&pool, child.get()).await.unwrap(),
+            Some((Antigravity, Some(Codex)))
+        );
+        assert_eq!(
+            channel_selection(&pool, parent.get()).await.unwrap(),
+            Some((Codex, None))
+        );
+        pool.close().await;
+        db.drop().await;
+    });
+}
+
+#[test]
+fn split_gateway_receiver_completes_remote_provider_switch_pg() {
+    isolated(async {
+        use crate::db::agents::{channel_ai, channel_selection, finish_switch};
+        use crate::domain::provider::ProviderKind::{Claude, Codex};
+        use crate::services::chat::{self, connect as boot};
+        use chat::queue::cancel_backstop_test_support::KickoffCompletion;
+        const WORKER: &str = "ADK_TEST_SPLIT_SWITCH_DB";
+        let id = COMMAND_CHANNEL + 132;
+        let channel = ChannelId::new(id);
+        let registry = Arc::new(status::HealthRegistry::new());
+        bind_command_channel(json!({"id": COMMAND_CHANNEL.to_string(), "tui_hosting":false}));
+        let cap = Duration::from_secs(2);
+        if let Ok(url) = std::env::var(WORKER) {
+            let pool = crate::db::postgres::connect_test_pool(&url, "standby")
+                .await
+                .unwrap();
+            let worker = command_runtime_with_registry(pool.clone(), &registry, Codex);
+            boot::register_standby_and_settle_reconcile(&registry, &Codex, &worker, || {
+                boot::spawns::run_bot_spawn_execution_runtime_tasks(&worker, &Codex);
+            })
+            .await;
+            channel_ai(&pool, id, COMMAND_CHANNEL, &Codex, Some(&Claude))
+                .await
+                .unwrap();
+            chat::turn_completion_events::publish_queue_eligible_completion_event(
+                &worker,
+                channel,
+                Some(47),
+            );
+            crate::test_support::wait::poll_within(
+                async || {
+                    (channel_selection(&pool, id).await.unwrap() == Some((Claude, None)))
+                        .then_some(())
+                        .ok_or_else(|| "remote switch still pending".into())
+                },
+                cap,
+                "standby completion",
+            )
+            .await
+            .unwrap();
+            return;
+        }
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let gateway = command_runtime_with_registry(pool.clone(), &registry, Claude);
+        registry.register("claude".into(), gateway.clone()).await;
+        registry
+            .register_standby(
+                "codex".into(),
+                command_runtime_with_registry(pool.clone(), &registry, Codex),
+            )
+            .await;
+        let gate = crate::services::tui_o::ownership::gate("claude");
+        gate.acquired();
+        channel_ai(&pool, id, COMMAND_CHANNEL, &Claude, Some(&Codex))
+            .await
+            .unwrap();
+        finish_switch(&pool, id, &Claude, &Codex).await.unwrap();
+        let _listening = chat::pg_wakeup::listening_for_tests(&pool).await;
+        let done = KickoffCompletion::install(channel);
+        gateway.mailbox(channel);
+        chat::queue::spawn_turn_completion_idle_queue_listener(gateway, Claude);
+        done.listener_ready(cap).await;
+        let name = concat!(
+            module_path!(),
+            "::split_gateway_receiver_completes_remote_provider_switch_pg"
+        );
+        let child = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name.split_once("::").unwrap().1, "--nocapture"])
+            .env(WORKER, &db.database_url)
+            .output()
+            .await
+            .unwrap();
+        gate.lost();
+        let selected = channel_selection(&pool, id).await.unwrap();
+        pool.close().await;
+        db.drop().await;
+        assert!(
+            child.status.success() && String::from_utf8_lossy(&child.stdout).contains("1 passed"),
+            "{}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+        assert_eq!(selected, Some((Claude, None)));
     });
 }

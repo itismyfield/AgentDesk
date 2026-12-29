@@ -301,7 +301,13 @@ impl<'a> LiveReplay<'a> {
         origin: Option<&'a Origin>,
     ) -> Result<Self, Error> {
         Self::start((gate, epoch), (lease, execution), (origin, None), || {
-            Journal::live_recorded(root, lease, (execution, inputs, transcript), origin, true)
+            Journal::live_for(
+                root,
+                lease,
+                (execution, inputs, transcript),
+                origin,
+                Some("antigravity"),
+            )
         })
     }
 
@@ -314,7 +320,7 @@ impl<'a> LiveReplay<'a> {
         origin: Option<&'a Origin>,
     ) -> Result<Self, Error> {
         Self::start((gate, epoch), (lease, execution), (origin, None), || {
-            Journal::live_recorded(root, lease, (execution, &[], None), origin, false)
+            Journal::live_for(root, lease, (execution, &[], None), origin, None)
         })
     }
 

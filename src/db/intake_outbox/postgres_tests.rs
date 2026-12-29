@@ -584,8 +584,8 @@ async fn claim_scopes_on_row_provider_not_agent_provider_for_paired_agent() {
     let pool = pg_db.connect_and_migrate().await;
 
     sqlx::query(
-        "INSERT INTO agents (id, name, provider, discord_channel_id, discord_channel_cc)
-         VALUES ('agent-paired', 'Paired', 'codex', 'ch-cdx', 'ch-cc')",
+        "INSERT INTO agents (id, name, provider, discord_channel_id)
+         VALUES ('agent-paired', 'Paired', 'codex', 'ch-cdx')",
     )
     .execute(&pool)
     .await
