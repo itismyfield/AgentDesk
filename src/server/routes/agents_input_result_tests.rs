@@ -687,15 +687,17 @@ async fn remote_delegation(stop: bool) {
     let h = handoff_origin(&pool, "ask", "work", true, None, None, None)
         .await
         .unwrap();
-    let terms = DelegationTerms {
+    let mut terms = DelegationTerms {
         requester_agent: Some("ask".into()),
         requester_provider: "claude".into(),
         requester_channel: channel,
-        title: crate::services::agents::delegation::request_title(
-            "Check the release\nOther details",
-        ),
         ..Default::default()
     };
+    let request = format!(
+        "Check the release {}\nOther details",
+        "한 턴 전체를 확인하는 시험입니다. ".repeat(200)
+    );
+    terms.set_request(&request);
     record_target(&pool, h.metadata.as_ref(), 7_340_822, &terms, None)
         .await
         .unwrap();
@@ -763,7 +765,7 @@ async fn remote_delegation(stop: bool) {
     let queued = queue_texts(&shared, channel).await;
     assert_eq!(queued.len(), 1, "{queued:?}");
     assert!(queued[0].contains("work") && queued[0].contains("Check the release"));
-    assert!(!queued[0].contains("Other details"));
+    assert!(queued[0].contains(&request));
     assert!(
         queued[0].contains("(success)") && queued[0].contains("first result\nsecond result"),
         "{queued:?}"
