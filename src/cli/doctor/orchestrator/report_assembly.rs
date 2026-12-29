@@ -5,25 +5,17 @@ use super::{
     DoctorSectionReport, DoctorSummary, FixAction, RunContext, repair_response,
 };
 
-fn summarize_checks(checks: &[Check]) -> DoctorSummary {
-    let mut passed = 0;
-    let mut warned = 0;
-    let mut failed = 0;
-
+fn summarize_checks<'a>(checks: impl Iterator<Item = &'a Check>) -> DoctorSummary {
+    let mut summary = DoctorSummary::default();
     for check in checks {
+        summary.total += 1;
         match check.status {
-            CheckStatus::Pass => passed += 1,
-            CheckStatus::Warn => warned += 1,
-            CheckStatus::Fail => failed += 1,
+            CheckStatus::Pass => summary.passed += 1,
+            CheckStatus::Warn => summary.warned += 1,
+            CheckStatus::Fail => summary.failed += 1,
         }
     }
-
-    DoctorSummary {
-        passed,
-        warned,
-        failed,
-        total: checks.len(),
-    }
+    summary
 }
 
 fn doctor_summary_status(summary: &DoctorSummary) -> &'static str {
@@ -43,16 +35,14 @@ fn build_doctor_sections(checks: &[Check]) -> BTreeMap<&'static str, DoctorSecti
     for section in SECTION_NAMES {
         let section_checks = checks
             .iter()
-            .filter(|check| doctor_section_includes_check(section, check))
-            .cloned()
-            .collect::<Vec<_>>();
-        let summary = summarize_checks(&section_checks);
+            .filter(|check| doctor_section_includes_check(section, check));
+        let summary = summarize_checks(section_checks.clone());
         sections.insert(
             section,
             DoctorSectionReport {
                 status: doctor_summary_status(&summary),
                 summary,
-                check_ids: section_checks.iter().map(|check| check.id).collect(),
+                check_ids: section_checks.map(|check| check.id).collect(),
             },
         );
     }
@@ -83,7 +73,7 @@ pub(super) fn build_report(
     actions: &[FixAction],
 ) -> DoctorReport {
     let checks = [checks, &repair_response::verification_checks(actions)].concat();
-    let summary = summarize_checks(&checks);
+    let summary = summarize_checks(checks.iter());
     let sections = build_doctor_sections(&checks);
     let fixes = actions.to_vec();
     let fix_applied = fixes.iter().any(|action| !action.skipped && action.ok);

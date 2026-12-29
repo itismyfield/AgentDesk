@@ -3,6 +3,7 @@ pub(super) async fn build_session_details(
     cwd: Option<&str>,
     cached_session_id: Option<&str>,
     raw_session_id: Option<&str>,
+    missing: &str,
 ) -> String {
     let binding = tmux_name.and_then(crate::services::tui_prompt_dedupe::peek_tmux_runtime_binding);
     let session_id = binding
@@ -10,7 +11,7 @@ pub(super) async fn build_session_details(
         .and_then(|binding| binding.session_id.as_deref())
         .or(raw_session_id)
         .or(cached_session_id)
-        .unwrap_or("없음");
+        .unwrap_or(missing);
     let transcript = binding
         .as_ref()
         .map(|binding| binding.output_path.clone())
@@ -24,11 +25,11 @@ pub(super) async fn build_session_details(
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => "없음".to_owned(),
             Err(error) => format!("확인 불가: {error}"),
         },
-        None => "없음".to_owned(),
+        None => missing.to_owned(),
     };
     let mut text = format!(
         "- cwd: `{}`\n- session_id: `{session_id}`\n- transcript: `{transcript_state}`",
-        cwd.unwrap_or("없음"),
+        cwd.unwrap_or(missing),
     );
     if let Some(path) = transcript {
         text.push_str(&format!("\n- transcript_path: `{path}`"));

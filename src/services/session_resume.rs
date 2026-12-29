@@ -39,10 +39,6 @@ fn start_resume_critical_section_watchdog(
     let provider = provider.as_str().to_string();
     ResumeCriticalSectionWatchdog(tokio::spawn(async move {
         tokio::time::sleep(warn_after).await;
-        crate::services::observability::metrics::record_resume_critical_section_overrun(
-            channel_id.get(),
-            &provider,
-        );
         tracing::warn!(
             channel_id = channel_id.get(),
             provider,

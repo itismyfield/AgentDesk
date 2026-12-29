@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use super::AppState;
+use super::{AppState, respond::Reply};
 use crate::api_caller_observability::{AuthStrength, RequestPrincipal};
 use crate::services::chat::external_sessions::{self, AdoptRequest, Refusal};
 use crate::services::chat::session_termination::{OperatorTerminate, terminate_registered_session};
@@ -23,7 +23,17 @@ pub(super) struct TerminateBody {
     reason: String,
 }
 
-type Reply = (StatusCode, Json<Value>);
+fn unavailable() -> Reply {
+    refused(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "unavailable",
+        "runtime unavailable",
+    )
+}
+
+fn bad_request(detail: &str) -> Reply {
+    refused(StatusCode::BAD_REQUEST, "bad_request", detail)
+}
 
 fn refused(status: StatusCode, result: &str, detail: &str) -> Reply {
     (
@@ -46,21 +56,17 @@ pub(super) async fn terminate(
         return refused(StatusCode::CONFLICT, "disabled", "terminate disabled");
     }
     let Ok(Json(body)) = body else {
-        return refused(StatusCode::BAD_REQUEST, "bad_request", "invalid body");
+        return bad_request("invalid body");
     };
     if [&body.session_key, &body.execution_nonce, &body.reason]
         .iter()
         .any(|field| field.trim().is_empty())
     {
-        return refused(StatusCode::BAD_REQUEST, "bad_request", "empty field");
+        return bad_request("empty field");
     }
     let (Some(registry), Some(pool)) = (state.health_registry.as_deref(), state.pg_pool.clone())
     else {
-        return refused(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "unavailable",
-            "runtime unavailable",
-        );
+        return unavailable();
     };
     let request = OperatorTerminate {
         session_key: body.session_key.clone(),
@@ -92,7 +98,11 @@ fn local_operator(
             "local operator only",
         ));
     }
-    if authenticated(state, principal).is_none() {
+    let token = state.config.server.auth_token.as_deref();
+    let token_mode = token.is_some_and(|token| !token.is_empty());
+    if !principal
+        .is_some_and(|Extension(p)| !token_mode || p.auth_strength == AuthStrength::ServerAdmin)
+    {
         return Err(refused(
             StatusCode::UNAUTHORIZED,
             "unauthorized",
@@ -100,17 +110,6 @@ fn local_operator(
         ));
     }
     Ok(())
-}
-
-fn authenticated(
-    state: &AppState,
-    principal: Option<Extension<RequestPrincipal>>,
-) -> Option<AuthStrength> {
-    let token = state.config.server.auth_token.as_deref();
-    let token_mode = token.is_some_and(|token| !token.is_empty());
-    principal
-        .map(|Extension(principal)| principal.auth_strength)
-        .filter(|strength| !token_mode || *strength == AuthStrength::ServerAdmin)
 }
 
 fn status_of(result: &str) -> StatusCode {
@@ -121,45 +120,24 @@ fn status_of(result: &str) -> StatusCode {
     }
 }
 
-struct Caller<'a> {
-    pool: &'a PgPool,
-}
-
-fn reply(result: Result<Value, Refusal>) -> Reply {
-    match result {
-        Ok(body) => (StatusCode::OK, Json(body)),
-        Err(refusal) => refused(
+fn reply(result: Result<Value, Refusal>) -> Result<Json<Value>, Reply> {
+    result.map(Json).map_err(|refusal| {
+        refused(
             StatusCode::from_u16(refusal.status).unwrap_or(StatusCode::CONFLICT),
             refusal.code,
             &refusal.detail,
-        ),
-    }
+        )
+    })
 }
 
-async fn detached(work: impl Future<Output = Result<Value, Refusal>> + Send + 'static) -> Reply {
-    match tokio::spawn(work).await {
-        Ok(result) => reply(result),
-        Err(error) => reply(Err(Refusal::new(500, "indeterminate", error))),
-    }
-}
-
-impl<'a> Caller<'a> {
-    fn admit(
-        state: &'a AppState,
-        peer: SocketAddr,
-        principal: Option<Extension<RequestPrincipal>>,
-        headers: &HeaderMap,
-    ) -> Result<Self, Reply> {
-        local_operator(state, peer, principal, headers)?;
-        let Some(pool) = state.pg_pool.as_ref() else {
-            return Err(refused(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "unavailable",
-                "runtime unavailable",
-            ));
-        };
-        Ok(Self { pool })
-    }
+fn operator_pool<'a>(
+    state: &'a AppState,
+    peer: SocketAddr,
+    principal: Option<Extension<RequestPrincipal>>,
+    headers: &HeaderMap,
+) -> Result<&'a PgPool, Reply> {
+    local_operator(state, peer, principal, headers)?;
+    state.pg_pool_ref().ok_or_else(unavailable)
 }
 
 pub(super) async fn adopt(
@@ -168,33 +146,20 @@ pub(super) async fn adopt(
     principal: Option<Extension<RequestPrincipal>>,
     headers: HeaderMap,
     body: Result<Json<AdoptRequest>, JsonRejection>,
-) -> Reply {
-    let caller = match Caller::admit(&state, peer, principal, &headers) {
-        Ok(caller) => caller,
-        Err(refusal) => return refusal,
-    };
-    let request = match body {
-        Ok(Json(request)) => request,
-        Err(error) => {
-            return refused(StatusCode::BAD_REQUEST, "bad_request", &error.body_text());
-        }
-    };
+) -> Result<Json<Value>, Reply> {
+    let pool = operator_pool(&state, peer, principal, &headers)?;
+    let Json(request) = body.map_err(|error| bad_request(&error.body_text()))?;
     if is_forwarded_request(&headers) {
-        return refused(
-            StatusCode::BAD_REQUEST,
-            "bad_request",
-            "bind from this process only",
-        );
+        return Err(bad_request("bind from this process only"));
     }
-    let pool = caller.pool.clone();
-    let Some(registry) = state.health_registry.clone() else {
-        return refused(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "unavailable",
-            "runtime unavailable",
-        );
-    };
-    detached(async move { external_sessions::adopt(registry.as_ref(), &pool, request).await }).await
+    let pool = pool.clone();
+    let registry = state.health_registry.clone().ok_or_else(unavailable)?;
+    let work = async move { external_sessions::adopt(registry.as_ref(), &pool, request).await };
+    reply(
+        tokio::spawn(work)
+            .await
+            .unwrap_or_else(|error| Err(Refusal::new(500, "indeterminate", error))),
+    )
 }
 
 pub(super) async fn list(
@@ -202,11 +167,9 @@ pub(super) async fn list(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     principal: Option<Extension<RequestPrincipal>>,
     headers: HeaderMap,
-) -> Reply {
-    match Caller::admit(&state, peer, principal, &headers) {
-        Ok(caller) => reply(external_sessions::list(caller.pool).await),
-        Err(refusal) => refusal,
-    }
+) -> Result<Json<Value>, Reply> {
+    let pool = operator_pool(&state, peer, principal, &headers)?;
+    reply(external_sessions::list(pool).await)
 }
 
 #[derive(Default, Deserialize)]
@@ -222,28 +185,21 @@ pub(super) async fn unbind(
     headers: HeaderMap,
     thread: Result<Path<String>, PathRejection>,
     query: Result<Query<UnbindQuery>, QueryRejection>,
-) -> Reply {
-    let caller = match Caller::admit(&state, peer, principal, &headers) {
-        Ok(caller) => caller,
-        Err(refusal) => return refusal,
-    };
+) -> Result<Json<Value>, Reply> {
+    let pool = operator_pool(&state, peer, principal, &headers)?;
     if let (Ok(Path(key)), Ok(Query(q))) = (&thread, &query)
         && let Some(pid) = q.pid
         && key == "self"
         && !is_forwarded_request(&headers)
     {
-        return reply(external_sessions::binding::release_self(caller.pool, pid).await);
+        return reply(external_sessions::binding::release_self(pool, pid).await);
     }
     let thread = thread.ok().and_then(|Path(key)| key.parse::<u64>().ok());
     let (Some(thread @ 1..), Ok(Query(UnbindQuery { pid: None }))) = (thread, query) else {
-        return refused(
-            StatusCode::BAD_REQUEST,
-            "bad_request",
-            "invalid thread id or query",
-        );
+        return Err(bad_request("invalid thread id or query"));
     };
     reply(
-        external_sessions::binding::request(caller.pool, &thread.to_string())
+        external_sessions::binding::request(pool, &thread.to_string())
             .await
             .unwrap_or_else(|| Err(Refusal::new(404, "not_bound", thread))),
     )

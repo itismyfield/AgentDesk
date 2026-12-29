@@ -22,30 +22,23 @@ pub struct Lease<'a> {
 }
 
 pub async fn begin_posting(pool: &PgPool, lease: Lease<'_>) -> Result<bool, sqlx::Error> {
-    let changed = sqlx::query(
-        "UPDATE message_outbox SET status = 'held', transport_state = 'posting', error = NULL
-          WHERE id = $1 AND status = 'processing' AND claim_owner = $2 AND claimed_at = $3
-            AND transport_state IS NULL",
+    let changed = leased_update!(
+        lease,
+        "status = 'held', transport_state = 'posting', error = NULL",
+        " AND status = 'processing' AND transport_state IS NULL"
     )
-    .bind(lease.id)
-    .bind(lease.claim_owner)
-    .bind(lease.claimed_at)
     .execute(pool)
     .await?;
     Ok(changed.rows_affected() == 1)
 }
 
 pub async fn ack(pool: &PgPool, lease: Lease<'_>, message_id: &str) -> Result<bool, sqlx::Error> {
-    let changed = sqlx::query(
-        "UPDATE message_outbox
-            SET status = 'sent', sent_at = NOW(), transport_state = 'acked',
-                transport_message_id = $4, error = NULL, claim_owner = NULL, claimed_at = NULL
-          WHERE id = $1 AND transport_state IN ('posting', 'unknown')
-            AND claim_owner = $2 AND claimed_at = $3",
+    let changed = leased_update!(
+        lease,
+        "status = 'sent', sent_at = NOW(), transport_state = 'acked',
+         transport_message_id = $4, error = NULL, claim_owner = NULL, claimed_at = NULL",
+        " AND transport_state IN ('posting', 'unknown')"
     )
-    .bind(lease.id)
-    .bind(lease.claim_owner)
-    .bind(lease.claimed_at)
     .bind(message_id)
     .execute(pool)
     .await?;
@@ -71,13 +64,11 @@ pub async fn mark_unknown(
     lease: Lease<'_>,
     error: &str,
 ) -> Result<bool, sqlx::Error> {
-    let changed = sqlx::query(
-        "UPDATE message_outbox SET transport_state = 'unknown', error = $4
-          WHERE id = $1 AND transport_state = 'posting' AND claim_owner = $2 AND claimed_at = $3",
+    let changed = leased_update!(
+        lease,
+        "transport_state = 'unknown', error = $4",
+        " AND transport_state = 'posting'"
     )
-    .bind(lease.id)
-    .bind(lease.claim_owner)
-    .bind(lease.claimed_at)
     .bind(error)
     .execute(pool)
     .await?;
@@ -94,18 +85,15 @@ pub async fn release_not_sent(
         Some((retry_count, backoff_secs)) => ("pending", retry_count, backoff_secs),
         None => ("failed", 0, 0),
     };
-    let changed = sqlx::query(
-        "UPDATE message_outbox
-            SET status = $4, transport_state = NULL, error = $5,
+    let changed = leased_update!(
+        lease,
+        "status = $4, transport_state = NULL, error = $5,
                 retry_count = CASE WHEN $4 = 'pending' THEN $6 ELSE retry_count END,
                 next_attempt_at = CASE WHEN $4 = 'pending'
                                        THEN NOW() + ($7::BIGINT * INTERVAL '1 second') END,
-                claim_owner = NULL, claimed_at = NULL
-          WHERE id = $1 AND transport_state = 'posting' AND claim_owner = $2 AND claimed_at = $3",
+                claim_owner = NULL, claimed_at = NULL",
+        " AND transport_state = 'posting'"
     )
-    .bind(lease.id)
-    .bind(lease.claim_owner)
-    .bind(lease.claimed_at)
     .bind(status)
     .bind(error)
     .bind(retry_count)
