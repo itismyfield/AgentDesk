@@ -92,7 +92,7 @@ fn staged(drive: &Drive) -> bool {
     crate::services::claude_tui::owner_input::pre_key_hold_enabled(drive.channel)
 }
 
-pub(in crate::services::chat) fn wall_ms(channel: u64) -> u64 {
+pub(super) fn wall_ms(channel: u64) -> u64 {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(now) = test_clock::now(channel) {
         return now;

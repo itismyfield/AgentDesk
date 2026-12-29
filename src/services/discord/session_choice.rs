@@ -284,10 +284,8 @@ impl SharedData {
 }
 
 impl Card {
-    fn belongs(&self, shared: &SharedData, provider: &ProviderKind) -> bool {
-        self.bot == shared.token_hash
-            && self.provider == provider.as_str()
-            && self.node == local_node()
+    fn belongs(&self, bot: &str, provider: &ProviderKind) -> bool {
+        self.bot == bot && self.provider == provider.as_str() && self.node == local_node()
     }
 
     fn blocks_input(&self) -> bool {
@@ -902,7 +900,7 @@ impl Worker {
         let channel = self.channel.into();
         let queue = self.shared.queue_persistence_context(&self.provider);
         let mailbox = self.shared.mailbox(channel);
-        let now = super::queue::input_owner::drive::wall_ms(self.channel);
+        let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
         if mailbox
             .v2_check_kept_file(&queue, channel, move |owner| {
                 owner.settle_choice_wait(now, abandoned)
@@ -1126,7 +1124,7 @@ impl Worker {
         abandoned: bool,
     ) -> Result<(), Error> {
         let blocking = row.card.channel == self.channel
-            && row.card.belongs(&self.shared, &self.provider)
+            && row.card.belongs(&self.shared.token_hash, &self.provider)
             && row.card.blocks_input();
         if blocking && !abandoned {
             self.release_queue(false).await?;
@@ -1258,21 +1256,24 @@ impl Worker {
     }
 }
 
-async fn stored_cards(shared: &SharedData, provider: &ProviderKind) -> Result<Vec<Card>, Error> {
-    let pool = shared.pg_pool.as_ref().ok_or("postgres unavailable")?;
+async fn stored_cards(
+    pool: &PgPool,
+    bot: &str,
+    provider: &ProviderKind,
+) -> Result<Vec<Card>, Error> {
     let rows = shared_config::choices(pool).await?;
     Ok(rows
         .iter()
         .filter_map(|raw| serde_json::from_str::<Card>(raw).ok())
-        .filter(|card| card.belongs(shared, provider))
+        .filter(|card| card.belongs(bot, provider))
         .collect())
 }
 
 pub(super) async fn waiting(shared: &SharedData, channel: u64) -> Result<Option<String>, String> {
-    if shared.pg_pool.is_none() {
+    let Some(pool) = &shared.pg_pool else {
         return Ok(None);
-    }
-    let cards = stored_cards(shared, &shared.provider)
+    };
+    let cards = stored_cards(pool, &shared.token_hash, &shared.provider)
         .await
         .map_err(|e| e.to_string())?;
     Ok(cards.into_iter().find_map(|card| {
@@ -1300,7 +1301,8 @@ pub(super) async fn follow(shared: Weak<SharedData>, provider: ProviderKind) {
     let boot = Uuid::new_v4();
     let mut pending: HashMap<_, _> = loop {
         let Some(data) = shared.upgrade() else { return };
-        match stored_cards(&data, &provider).await {
+        let Some(pool) = &data.pg_pool else { return };
+        match stored_cards(pool, &data.token_hash, &provider).await {
             Ok(cards) => {
                 break cards
                     .into_iter()

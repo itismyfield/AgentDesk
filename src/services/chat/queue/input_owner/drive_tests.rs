@@ -208,19 +208,20 @@ fn waiting_message(channel: u64, parent: Option<u64>) {
                 assert!((drive.handoff)(front).await.is_err());
                 item.message_id
             };
-            test_clock::pin(channel, NOTICE_START);
+            let start = chrono::Utc::now().timestamp_millis() as u64 - 1_100_000;
+            test_clock::pin(channel, start);
             let message = block(0).await;
             if parent.is_some() {
                 let (path, namespace) = v2_queue(&context, channel.into()).unwrap();
                 mailbox.v2_adopt(path, namespace).await.unwrap();
                 mailbox
-                    .v2_request(|s| s.as_mut().unwrap().boot_tick(NOTICE_START + 300_000))
+                    .v2_request(move |s| s.as_mut().unwrap().boot_tick(start + 300_000))
                     .await
                     .unwrap();
                 desk.restart(|_| {}).await;
                 card = desk.renewed(1, &card).await;
             }
-            test_clock::pin(channel, NOTICE_START + 700_000);
+            test_clock::pin(channel, start + 700_000);
             settle_due(&drive, true).await.unwrap();
             assert!(matches!(
                 mailbox.v2_input_location(message).await,
@@ -234,14 +235,14 @@ fn waiting_message(channel: u64, parent: Option<u64>) {
                 post.contains(&format!("https://discord.com/channels/12/{channel}/1")),
                 "{post}"
             );
-            test_clock::pin(channel, NOTICE_START + 1_100_000);
+            test_clock::pin(channel, start + 1_100_000);
             assert!(desk.press(1, &card, 1).await);
             desk.closed_with(1, "거절").await;
             if let Some(hook) = hook {
                 let reply = await_within(hook, WAIT_CAP).await.unwrap();
                 assert_eq!(reply["hookSpecificOutput"]["decision"]["behavior"], "deny");
             }
-            test_clock::pin(channel, NOTICE_START + 1_600_000);
+            test_clock::pin(channel, start + 1_600_000);
             settle_due(&drive, false).await.unwrap();
             let (send, mut delivered) = tokio::sync::mpsc::unbounded_channel();
             let submit = handoff(
@@ -261,7 +262,7 @@ fn waiting_message(channel: u64, parent: Option<u64>) {
             assert_eq!(delivered.try_recv().as_deref(), Ok("input 0"));
             assert!(delivered.try_recv().is_err());
             let next = block(1).await;
-            test_clock::pin(channel, NOTICE_START + 2_210_000);
+            test_clock::pin(channel, start + 2_210_000);
             settle_due(&drive, false).await.unwrap();
             assert_eq!(
                 snapshot(&mailbox).await["retained_inputs"][0]["input"]["original"]["message_id"],
