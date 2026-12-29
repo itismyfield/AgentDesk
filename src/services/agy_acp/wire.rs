@@ -108,6 +108,16 @@ pub(super) fn parse_stop_reason(result: &Value) -> StopReason {
     }
 }
 
+pub(super) const COMMAND_KEYS: [&str; 4] =
+    ["CommandLine", "command_line", "commandLine", "command"];
+pub(super) const PATH_KEYS: [&str; 6] = [
+    "AbsolutePath",
+    "TargetFile",
+    "SearchPath",
+    "path",
+    "file_path",
+    "Path",
+];
 pub(super) const TOOL_TEXT_BYTES: usize = 2000;
 
 pub(super) enum SessionUpdate<'a> {
@@ -216,17 +226,25 @@ pub(super) fn approval(p: &Value) -> crate::services::agent_protocol::choice::Ch
             && options.iter().filter(|o| o["optionId"] == id).count() == 1)
             .then(|| id.to_owned())
     };
+    let raw = &call["rawInput"];
+    let unique = |keys: &[&str]| {
+        let mut values = keys.iter().filter_map(|key| raw.get(*key));
+        let first = values.next()?;
+        values.all(|v| v == first).then_some(first)
+    };
+    let input = json!({"command":unique(&COMMAND_KEYS),"file_path":unique(&PATH_KEYS)});
     let kind = call["kind"].as_str().unwrap_or_default();
     let name = p["_meta"]["claudeCode"]["toolName"]
         .as_str()
         .or_else(|| call["_meta"]["claudeCode"]["toolName"].as_str())
+        .filter(|name| kind != "execute" || *name == "Bash")
         .unwrap_or(kind);
     let identified = call["toolCallId"]
         .as_str()
         .is_some_and(|s| !s.trim().is_empty());
     crate::services::agent_protocol::choice::ChoiceRequest::approval(
         name,
-        &call["rawInput"],
+        &input,
         "",
         once("allow_once").filter(|_| identified),
         once("reject_once"),

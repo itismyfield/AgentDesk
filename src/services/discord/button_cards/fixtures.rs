@@ -104,6 +104,12 @@ mod desk {
     pub struct Reply {
         pub patch: Option<Code>,
         pub hold: Option<(Arc<Notify>, Arc<Notify>)>,
+        pub upload: Option<(u64, String)>,
+    }
+
+    fn attachment(content: &str) -> Value {
+        json!([{"id":"501","filename":"command.txt","size":content.len(),
+            "url":"https://example.invalid/command.txt","proxy_url":"https://example.invalid/command.txt"}])
     }
 
     pub struct Desk<'a> {
@@ -303,7 +309,23 @@ mod desk {
                         .unwrap()
                         .hold
                         .take_if(|_| method == Method::POST);
-                    let body: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+                    let mut body: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+                    let mut upload = None;
+                    if bytes.starts_with(b"--") {
+                        let wire = std::str::from_utf8(&bytes).unwrap();
+                        let boundary = wire.lines().next().unwrap();
+                        for part in wire.split(boundary) {
+                            let Some((header, value)) = part.split_once("\r\n\r\n") else {
+                                continue;
+                            };
+                            let value = value.strip_suffix("\r\n").unwrap();
+                            if header.contains("name=\"payload_json\"") {
+                                body = serde_json::from_str(value).unwrap();
+                            } else if header.contains("filename=\"command.txt\"") {
+                                upload = Some(value.to_owned());
+                            }
+                        }
+                    }
                     let mut reply = message();
                     log.send_modify(|log| {
                         let posts = log.iter().filter(|(how, ..)| *how == Method::POST).count();
@@ -311,6 +333,10 @@ mod desk {
                         let id = last.parse().unwrap_or(posts as u64 + 1);
                         reply["id"] = json!(id.to_string());
                         reply["channel_id"] = json!(channel.to_string());
+                        if let Some(content) = upload {
+                            reply["attachments"] = attachment(&content);
+                            discord.lock().unwrap().upload = Some((id, content));
+                        }
                         log.push((method, id, body));
                     });
                     if let Some((entered, release)) = hold {
@@ -502,6 +528,11 @@ mod desk {
             let channel = self.rig.channel.to_string();
             shown["channel_id"] = json!(channel);
             shown["author"]["bot"] = json!(true);
+            if let Some((at, content)) = &self.discord.lock().unwrap().upload
+                && *at == id
+            {
+                shown["attachments"] = attachment(content);
+            }
             let click: ComponentInteraction = serde_json::from_value(json!({
                 "id":"9001","application_id":"99","type":3,"guild_id":"12",
                 "data":{"custom_id":buttons(card)[index].1,"component_type":2},

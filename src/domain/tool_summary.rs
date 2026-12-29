@@ -547,7 +547,7 @@ pub fn choice_text(text: &str) -> (String, bool) {
     (shown, whole)
 }
 
-pub fn permission_text(raw: &str) -> Option<String> {
+pub fn permission_text(raw: &str) -> Option<(String, bool)> {
     static HOME: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             r#"(?i)(^|[\s"'=:;(])(?:[a-z]:[/\\]users[/\\]|/(?:users|home)/)[\p{L}\p{N}_.-]+"#,
@@ -563,15 +563,18 @@ pub fn permission_text(raw: &str) -> Option<String> {
             || embeds_token(s)
             || s.lines().any(credential_executable_line)
     };
-    if raw.chars().nth(SHOWN_CHARS).is_some()
-        || raw.chars().any(unseen)
+    if raw.chars().any(unseen)
         || raw.contains("```")
         || sensitive(raw)
         || sensitive(&raw.replace(['\\', '\'', '"'], ""))
     {
         return None;
     }
-    Some(suppress_links(&HOME.replace_all(raw, "$1~")).replace('@', "@\u{200b}"))
+    let masked = HOME.replace_all(raw, "$1~");
+    Some((
+        suppress_links(&masked).replace('@', "@\u{200b}"),
+        masked != raw,
+    ))
 }
 
 pub fn text(raw: &str, limit: usize) -> Option<String> {

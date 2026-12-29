@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use super::ChoiceRequest;
 use axum::http::{HeaderMap, StatusCode};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
@@ -21,13 +22,36 @@ pub(crate) fn decision(allow: bool) -> Value {
     json!({"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":behavior}}})
 }
 
+pub(crate) fn multiple(p: &Value) -> Option<ChoiceRequest> {
+    let request = ChoiceRequest::single(&p["tool_input"], "label")?;
+    matches!(request, ChoiceRequest::Question { multiple: true, .. }).then_some(request)
+}
+
+pub(crate) fn selection(input: &Value, selected: Value) -> Option<Value> {
+    let labels: Vec<String> = serde_json::from_value(selected).ok()?;
+    if labels.is_empty() {
+        return None;
+    }
+    let title = input["questions"][0]["question"].as_str()?;
+    let mut updated = input.clone();
+    updated["answers"] = json!({(title):labels.join(", ")});
+    let mut reply = decision(true);
+    reply["hookSpecificOutput"]["decision"]["updatedInput"] = updated;
+    Some(reply)
+}
+
 pub(crate) fn identity(wire: &str, session: &str, binding: &str, payload: &Value) -> String {
     let bytes = serde_json::to_vec(&(wire, session, binding, payload)).expect("JSON payload");
     format!("hook-v1/{}", blake3::hash(&bytes))
 }
 
-pub(crate) fn proof(key: &[u8; 32], id: &str, attempt: &str, allow: bool) -> blake3::Hash {
-    blake3::keyed_hash(key, format!("{id}:{attempt}:{allow}").as_bytes())
+pub(crate) fn proof(
+    key: &[u8; 32],
+    id: &str,
+    attempt: &str,
+    answer: impl std::fmt::Display,
+) -> blake3::Hash {
+    blake3::keyed_hash(key, format!("{id}:{attempt}:{answer}").as_bytes())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

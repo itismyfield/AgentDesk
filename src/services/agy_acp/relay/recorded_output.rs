@@ -22,12 +22,29 @@ use crate::services::agy_acp::{
 };
 use crate::services::tui_o::store::agy_delivery::{TurnKey, TurnLease, survey};
 
-fn cancelled_permission(raw: &[u8]) -> bool {
-    serde_json::from_slice::<Value>(raw)
-        .is_ok_and(|v| v["result"]["outcome"]["outcome"] == "cancelled")
-}
-
 const REFUSAL: &str = "\n권한을 확인할 수 없어 요청을 거절했어요.\n";
+
+fn reply_notice(method: &str, params: &Value, raw: &[u8], session: &str) -> Option<String> {
+    let reply: Value = serde_json::from_slice(raw).ok()?;
+    let result = &reply["result"];
+    match method {
+        "session/request_permission" if result["outcome"]["outcome"] == "cancelled" => {
+            Some(REFUSAL.into())
+        }
+        "elicitation/create" if result["action"] == "cancel" && params["sessionId"] == session => {
+            let message = params["message"]
+                .as_str()
+                .filter(|s| s.chars().count() <= 900)
+                .and_then(crate::domain::tool_summary::permission_text)
+                .map(|(text, _)| format!("\n{text}"))
+                .unwrap_or_default();
+            Some(format!(
+                "\n이 질문은 카드로 답할 수 없어 양식을 취소했어요. 대화에서 다시 물어보도록 요청해 주세요.{message}\n"
+            ))
+        }
+        _ => None,
+    }
+}
 
 impl Record {
     pub(in crate::services::agy_acp::relay) fn cancels(&self, session: Option<&str>) -> bool {
@@ -724,15 +741,17 @@ impl Fold {
             }
             Record::Accepted { epoch, action } if entry.span.start != start => {
                 if action.direction == Direction::Response
-                    && let Some((id, method, _)) = self.pending.remove(&action.cause)
+                    && let Some((id, method, params)) = self.pending.remove(&action.cause)
                 {
                     if action.rpc_id.as_ref() != Some(&id)
                         || action.key != format!("reply:{}", action.cause)
                     {
                         return Err(invalid("agy recovered reply changed its cause"));
                     }
-                    if method == "session/request_permission" && cancelled_permission(&action.raw) {
-                        self.session.turn.body.push_str(REFUSAL);
+                    if let Some(notice) =
+                        reply_notice(&method, &params, &action.raw, &prompt.session)
+                    {
+                        self.session.turn.body.push_str(&notice);
                     }
                     self.replies.insert(entry.span.start);
                 }
@@ -1027,9 +1046,9 @@ impl Segments {
         match &entry.record {
             Record::Intent { body, .. } if body["kind"] == AUTONOMOUS_STOP => self.stopping = true,
             Record::Accepted { action, .. } if action.direction == Direction::Response => {
-                if let Some((_, method, _)) = self.unanswered.remove(&action.cause)
-                    && method == "session/request_permission"
-                    && cancelled_permission(&action.raw)
+                if let Some((_, method, params)) = self.unanswered.remove(&action.cause)
+                    && let Some(notice) =
+                        reply_notice(&method, &params, &action.raw, self.session())
                     && self.requests.is_empty()
                     && self.foreground.is_some()
                 {
@@ -1037,7 +1056,7 @@ impl Segments {
                         self.start(entry.span.start);
                         over = true;
                     }
-                    self.session.turn.body.push_str(REFUSAL);
+                    self.session.turn.body.push_str(&notice);
                 }
             }
             Record::Accepted { action, .. }
