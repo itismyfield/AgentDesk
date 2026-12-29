@@ -1250,7 +1250,7 @@ fn permission_reconnect(forged: bool) {
                     "AGENTDESK_BINDING_CONTEXT",
                     context_path("claude", &desk.nonce).unwrap(),
                 )
-                .env(crate::services::agent_protocol::choice::CLAUDE_RM_WAIT, "1")
+                .env("CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIMEOUT", "1")
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .kill_on_drop(true)
