@@ -555,7 +555,7 @@ async fn unlaunched_front(cancel_first: bool) {
     let sink = AcpSink::default();
     let recover = || recover_channels(&shared, None, std::future::ready(Some(sink.clone())));
     if cancel_first {
-        let registry = Arc::new(HealthRegistry::new());
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         registry
             .register(owner.provider.clone(), shared.clone())
             .await;
@@ -1423,7 +1423,7 @@ async fn recorded_sealed_exit(
     } else {
         assert_eq!(
             delivered,
-            ["-# ⚠️ 오류\nprovider가 응답을 완료하지 못했어요."]
+            ["-# 답변 실행 실패\n답을 끝까지 받지 못했어요. 잠시 뒤 다시 보내 주세요."]
         );
     }
     assert!(idle_clear(root.path(), channel.get(), execution));
@@ -1609,7 +1609,7 @@ async fn recorded_sealed_exit(
     );
     assert_eq!(
         *sink.0.lock().unwrap(),
-        ["-# ⚠️ 오류\nprovider가 응답을 완료하지 못했어요."; 2]
+        ["-# 답변 실행 실패\n답을 끝까지 받지 못했어요. 잠시 뒤 다시 보내 주세요."; 2]
     );
     let store_fixture = async |pending: &HostedExecution| {
         sqlx::query(
@@ -1741,7 +1741,7 @@ async fn recorded_sealed_exit(
         assert!(idle_clear(root.path(), channel.get(), execution));
         assert_eq!(
             sink.0.lock().unwrap()[before..],
-            ["-# ⚠️ 오류\nprovider가 응답을 완료하지 못했어요."]
+            ["-# 답변 실행 실패\n답을 끝까지 받지 못했어요. 잠시 뒤 다시 보내 주세요."]
         );
         assert_eq!(stored_state().await, "retired");
     }
@@ -3353,7 +3353,7 @@ async fn clear_active_prompt(
         }
 
         async fn post(&self, channel: u64, piece: &Piece) -> Post {
-            if piece.payload.starts_with("-# ⏹ 중단") {
+            if piece.payload.starts_with("-# 중단했습니다") {
                 let current = self
                     .shared
                     .mailbox(ChannelId::new(channel))
@@ -3630,11 +3630,15 @@ async fn clear_active_prompt(
         assert_eq!(
             posted
                 .iter()
-                .filter(|message| message.starts_with("-# ⏹ 중단"))
+                .filter(|message| message.starts_with("-# 중단했습니다"))
                 .count(),
             if normal_first { 0 } else { 1 }
         );
-        assert!(posted.iter().all(|message| !message.contains("⚠️ 오류")));
+        assert!(
+            posted
+                .iter()
+                .all(|message| !message.contains("답변 실행 실패"))
+        );
     }
     poll_within(
         async || {
@@ -3976,7 +3980,8 @@ async fn restored_input_cleared_without_an_answer_is_reported_and_frees_the_chan
     .await;
     assert_eq!(outcome, IntakeExecution::ConsumedProtected);
     assert_eq!(notices.len(), 1, "{notices:?}");
-    assert!(notices[0].contains("다시 보내 주세요"));
+    assert!(notices[0].contains("자동으로 다시 보내지 않아요"));
+    assert!(notices[0].contains("작업 결과를 먼저 확인해 주세요"));
 }
 
 #[tokio::test(flavor = "current_thread")]

@@ -214,7 +214,7 @@ fn claude_record_rate_limit_precedence_decides_the_footer() {
     {
         assert_eq!(
             render(failure.unwrap().into(), None, None),
-            "-# ⚠️ 오류\n모델 서버에 연결하지 못했어요. 잠시 뒤 같은 요청을 다시 보내 주세요."
+            "-# 답변 실행 실패\n모델 서버에 연결하지 못했어요. 잠시 뒤 같은 요청을 다시 보내 주세요."
         );
     }
     assistant.as_object_mut().unwrap().remove("error");

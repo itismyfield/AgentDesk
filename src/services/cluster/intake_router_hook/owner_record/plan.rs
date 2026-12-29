@@ -134,13 +134,13 @@ pub(super) async fn notify_bound_input(
         (
             "external.unavailable",
             format!("external-input:{delivery}"),
-            "연결한 컴퓨터가 아직 입력을 받을 수 없어 글을 보관했습니다. 준비되면 순서대로 전달합니다.",
+            "컴퓨터가 연결되면 보관한 글을 순서대로 전달해요. 따로 하실 일은 없어요.",
         )
     } else if registered {
         (
             "external.waiting",
             format!("external-wait:bind-{thread}"),
-            "글을 보관했습니다. 원래 창이 열려 있으면 닫아 주세요. 세션이 준비되면 순서대로 전달합니다.",
+            "글을 보관했어요. 원래 창이 열려 있으면 닫아 주세요. 준비되면 순서대로 전달해요.",
         )
     } else {
         return Ok(());
@@ -277,7 +277,8 @@ pub(crate) async fn replan_held(
     Ok(head)
 }
 
-const RELEASED: &str = "보류 중이던 입력을 home 설정이 바뀐 뒤 다시 배정하지 못해 처리하지 않았습니다. 필요하면 다시 보내 주세요.";
+const RELEASED: &str =
+    "기본 컴퓨터가 바뀌어 보관한 글을 처리하지 못했어요. 필요하면 다시 보내 주세요.";
 
 pub(crate) async fn replan_stale(
     pool: &sqlx::PgPool,

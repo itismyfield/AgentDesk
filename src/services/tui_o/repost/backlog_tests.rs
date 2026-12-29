@@ -160,6 +160,7 @@ async fn d4act3_channel_turn_reports_old_backlog_once_across_reopen_pg() {
         tool_card_members: vec![],
         nonce: None,
         local_retry: None,
+        summary: None,
         notice_origin: None,
         reply_to: None,
     };

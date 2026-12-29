@@ -8,11 +8,12 @@ pub(crate) use provider_error_presentation::{codex_terminal_notice, reset_notice
 pub mod quota;
 pub mod recovery;
 
-pub const CANCELLED_MARK: &str = "-# ⏹ 중단";
-pub const FAILED_MARK: &str = "-# ⚠️ 오류";
-pub const CLAUDE_MODEL_NOTICE: &str = "모델을 찾지 못했어요. `/model`에서 모델을 확인해 주세요.";
+pub const CANCELLED_MARK: &str = "-# 중단했습니다";
+pub const FAILED_MARK: &str = "-# 답변 실행 실패";
+pub const CLAUDE_MODEL_NOTICE: &str =
+    "모델을 찾지 못했어요. `/model`에서 모델을 고른 뒤 다시 보내 주세요.";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Outcome {
     Completed,
     Cancelled,
@@ -136,6 +137,17 @@ pub fn render(outcome: Outcome, footer: Footer<'_>) -> String {
     }
     .to_string();
 
+    if outcome == Outcome::Cancelled {
+        line.push_str("\n답변을 멈췄어요. 따로 하실 일은 없어요.");
+    } else if outcome != Outcome::Completed
+        && (footer.elapsed_ms.is_some()
+            || footer.ended.is_some()
+            || name.is_some()
+            || !modes.is_empty()
+            || footer.context_pct.is_some())
+    {
+        line.push_str("\n-# 작업 정보");
+    }
     if let Some(milliseconds) = footer.elapsed_ms {
         line.push_str(if outcome == Outcome::Completed {
             " "
@@ -163,7 +175,12 @@ pub fn render(outcome: Outcome, footer: Footer<'_>) -> String {
         }
     }
     if let Some(percent) = footer.context_pct {
-        line.push_str(&format!(" · 📦 {}%", percent.min(100)));
+        let label = if outcome == Outcome::Completed {
+            "📦"
+        } else {
+            "사용량"
+        };
+        line.push_str(&format!(" · {label} {}%", percent.min(100)));
     }
     if outcome == Outcome::Completed
         && (footer.elapsed_ms.is_some() || footer.ended.is_some())

@@ -214,7 +214,7 @@ pub(super) fn note_claude_activity(
         return;
     };
     if headers.get("x-agentdesk-permission").is_none() {
-        note_choice_hook(&ctx.execution_nonce, kind, payload);
+        note_choice_hook(&ctx.execution_nonce, kind, payload, at);
     }
     let (Some(native), Some(path), Some(channel)) = (
         payload["session_id"].as_str(),
@@ -537,6 +537,7 @@ async fn receive_hook(
         body["additionalContext"] = text.into();
     }
     let approval = event.original_context.as_ref().and_then(|ctx| {
+        let published = relay_published?;
         let channel = ctx.channel_id.filter(|id| *id != 0)?;
         (activity_accepted
             && provider == "claude"
@@ -544,11 +545,10 @@ async fn receive_hook(
             && headers
                 .get("x-agentdesk-permission")
                 .is_some_and(|h| h == "live")
-            && relay_published.is_some_and(|at| {
-                at >= ctx.created_at && at <= Utc::now() + chrono::Duration::seconds(1)
-            })
+            && published >= ctx.created_at
+            && published <= Utc::now() + chrono::Duration::seconds(1)
             && receipt_ticket.is_some())
-        .then(|| (ctx.clone(), channel, event.payload.clone()))
+        .then(|| (ctx.clone(), channel, event.payload.clone(), published))
     });
     let should_drop_broadcast = payload_is_noise
         && !matches!(
@@ -591,17 +591,24 @@ async fn receive_hook(
     }
 
     let receipt = finish_hook_receipt(&state, receipt_ticket, StatusCode::ACCEPTED, body, true);
-    if let Some((ctx, channel, payload)) = approval {
+    if let Some((ctx, channel, payload, published)) = approval {
         let nonce = &ctx.execution_nonce;
         let current = || {
             !crate::services::session_host::execution_detached(nonce)
                 && !crate::services::session_host::execution_closing(nonce)
                 && observation_ingress::current_context("claude", &ctx)
         };
-        return (
-            StatusCode::ACCEPTED,
-            Json(hook_event::ask(nonce, channel, payload, current).await),
-        );
+        let session = query.session_id.as_deref().unwrap_or_default();
+        if current()
+            && let Some(live) =
+                hook_event::Permission::receive(&headers, published, &ctx, session, &payload)
+        {
+            return match hook_event::ask(nonce, channel, payload, live, current).await {
+                Some(body) => (StatusCode::ACCEPTED, Json(body)),
+                None => (StatusCode::TOO_EARLY, Json(json!({}))),
+            };
+        }
+        return (StatusCode::ACCEPTED, Json(json!({})));
     }
     receipt
 }
@@ -697,7 +704,7 @@ pub(crate) mod tests {
         let question = json!({"questions":[{"question":"Proceed?","options":[{"label":"Yes"},{"label":"No"}]}]});
         let root = json!({"prompt_id":"root-1","tool_name":"AskUserQuestion","tool_use_id":"root","tool_input":question});
         let child = json!({"agent_id":"child-a","agent_type":"Explore","tool_name":"AskUserQuestion","tool_use_id":"child","tool_input":question});
-        let hook = |kind, payload: &Value| note_choice_hook(&nonce, &kind, payload);
+        let hook = |kind, payload: &Value| note_choice_hook(&nonce, &kind, payload, Utc::now());
         let matching = |request: &ChoiceRequest| matches!(request, ChoiceRequest::Question { title, .. } if title == "Proceed?");
         for payload in [&root, &child] {
             hook(HookEventKind::PreToolUse, payload);

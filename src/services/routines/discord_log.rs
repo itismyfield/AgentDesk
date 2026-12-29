@@ -526,6 +526,14 @@ fn routine_log_bot_candidates(provider_bot: Option<&str>, agent_id: Option<&str>
 }
 
 fn routine_lifecycle_message(routine: &RoutineRecord, event: RoutineLifecycleEvent) -> String {
+    if matches!(event, RoutineLifecycleEvent::Paused) {
+        let name = compact(&routine.name, 80);
+        return if routine.pause_reason.as_deref() == Some(super::store::PAUSE_REASON_MANUAL) {
+            format!("‘{name}’ 작업을 직접 멈췄어요. 따로 하실 일은 없어요.")
+        } else {
+            presentation::attention_message(routine, "예약 작업이 멈췄어요.")
+        };
+    }
     routine_log_block_message(
         &format!("루틴 {}", event.label()),
         vec![(
@@ -547,7 +555,7 @@ fn stale_paused_message(routine: &RoutineRecord, paused_for_secs: i64) -> String
     presentation::attention_message(
         routine,
         &format!(
-            "일시정지가 {} 지속됨 · 수동 resume 또는 점검이 필요합니다",
+            "{} 동안 멈춰 있어요. 확인 후 작업을 다시 시작해 주세요.",
             humanize_secs(paused_for_secs)
         ),
     )

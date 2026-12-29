@@ -26,7 +26,8 @@ _QUOTA_LINE = (
     rf"|{_WEEKLY_WINDOW}(?: · {_FABLE_WINDOW})?|{_FABLE_WINDOW})(?<=\))"
 )
 
-_RESTORED = r"(?:\n-# \(최근 대화 [1-9]\d*개를 읽어들였습니다\))?"
+_RESTORED = r"(?:\n-# (?:\(최근 대화 [1-9]\d*개를 읽어들였습니다\)|최근 대화 [1-9]\d*개를 불러왔어요\. 따로 하실 일은 없어요\.))?"
+_NOTICE = rf"(?:답변 실행 실패(?:\n-# 작업 정보)?|중단했습니다\n답변을 멈췄어요\. 따로 하실 일은 없어요\.)(?: · {_DURATION})?(?:{_END})?(?:{_MODEL_OR_EFFORT})?(?: · 사용량 {_PERCENT}%)?"
 
 # Retained Discord history may still have one-line summaries with inline quota.
 _OLD = (
@@ -36,7 +37,7 @@ _OLD = (
 )
 _CURRENT = (
     rf"(?:(?:⏱️ {_DURATION}(?:{_END})?(?:{_METADATA})?|✅ 완료(?:{_END})?|✅(?:{_END})?{_METADATA})"
-    rf"(?:{_QUOTA_LINE})?|(?:⏹ 중단|⚠️ 오류)(?: · {_DURATION})?(?:{_END})?(?:{_METADATA})?){_RESTORED}"
+    rf"(?:{_QUOTA_LINE})?|{_NOTICE}|(?:⏹ 중단|⚠️ 오류)(?: · {_DURATION})?(?:{_END})?(?:{_METADATA})?){_RESTORED}"
 )
 TURN_SUMMARY_PATTERN = re.compile(
     rf"\A-# (?:(?P<legacy>{_OLD})|{_CURRENT})\Z"

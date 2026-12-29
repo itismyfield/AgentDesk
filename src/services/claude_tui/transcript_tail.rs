@@ -2,8 +2,6 @@ use chrono::{DateTime, Utc};
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
-pub use crate::services::tui_o::shadow::identity::visible_assistant_block_text;
-
 pub fn claude_transcript_path(
     cwd: &Path,
     session_id: &str,

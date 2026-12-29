@@ -71,6 +71,15 @@ class ChannelTests(unittest.TestCase):
         channel.ack("quoted")
         self.assertEqual(channel.read()["person"], 8)
 
+    def test_quoted_reply_uses_last_registration_for_same_person(self):
+        self.put("sent", is_from_me=1)
+        self.put("reply", thread_originator_guid="sent")
+        with (self.root / "threads.jsonl").open("w") as f:
+            for person, channel in [(7, "1"), (7, "2"), (8, "3")]:
+                target = dict(agent="a", provider="claude", channel_id=channel)
+                print(json.dumps(dict(guid="sent", person=person, target=target)), file=f)
+        self.assertEqual(self.open().read()["target"]["channel_id"], "2")
+
     def test_empty_session_record_falls_back_after_restart(self):
         self.put("reply", is_from_me=1)
         self.put("ask", thread_originator_guid="reply")

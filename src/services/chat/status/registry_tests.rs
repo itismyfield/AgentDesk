@@ -1255,10 +1255,7 @@ mod subagent_card_regressions {
             let body: Value = serde_json::from_str(&call[call.find('{').unwrap()..]).unwrap();
             let components = &body["components"];
             let text = components[0]["components"][0]["content"].as_str().unwrap();
-            assert!(
-                text.starts_with("### Scout\n-# 백그라운드 서브에이전트 · "),
-                "{text}"
-            );
+            assert!(text.starts_with("### Scout\n-# 하위 작업 · "), "{text}");
             assert!(text.contains(status), "{text}");
             assert_eq!(
                 components[0]["components"][1]["components"][0]["custom_id"],

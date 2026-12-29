@@ -45,6 +45,7 @@ fn spool_versions(f: &Fixture, relabel: Option<u32>) -> Vec<u32> {
 #[test]
 fn visible_thinking_realtime_idle_and_rewind_recovery_post_once() {
     run(async |f| {
+        use crate::db::session_transcripts::SessionTranscriptEventKind;
         use crate::services::agent_protocol::{RuntimeHandoffKind, StreamMessage};
         let _owned = crate::services::tui_o::cutover::test_override::force_channels(&[(
             f.pane.channel.get(),
@@ -117,7 +118,14 @@ fn visible_thinking_realtime_idle_and_rewind_recovery_post_once() {
             &mut response,
             &mut tools,
         );
-        assert_eq!(response, "BRANCH_THOUGHTBRANCH_TEXT", "realtime body order");
+        assert_eq!(response, "BRANCH_TEXT");
+        let events = &tools.transcript_events;
+        assert_eq!(events[0].kind, SessionTranscriptEventKind::Thinking);
+        assert!(
+            !serde_json::to_string(events)
+                .unwrap()
+                .contains("BRANCH_THOUGHT")
+        );
         let (tx, rx) = std::sync::mpsc::channel();
         let mut idle = crate::services::claude::hosted_turn::HostedTurnLines::default();
         for line in tail.lines() {
@@ -139,11 +147,11 @@ fn visible_thinking_realtime_idle_and_rewind_recovery_post_once() {
                 _ => None,
             })
             .collect();
-        assert_eq!(
-            hosted_bodies,
-            ["BRANCH_THOUGHT", "BRANCH_TEXT"],
-            "native Hosted body order"
-        );
+        assert_eq!(hosted_bodies, ["BRANCH_TEXT"]);
+        assert!(matches!(
+            frames.first(),
+            Some(StreamMessage::Thinking { summary: None })
+        ));
         assert_eq!(
             crate::services::tui_o::cutover::peek_o_owns_tui_output_for_channel(
                 f.pane.channel.get(),
@@ -357,6 +365,7 @@ fn multipart_anchor_needs_every_piece_posted() {
                 .append_ledger(LedgerEntry::Prepared {
                     tool_card_members: Vec::new(),
                     reply_to: None,
+                    summary: None,
                     notice_origin: None,
                     serial: i as u64,
                     unit_key: p.unit_key.clone(),

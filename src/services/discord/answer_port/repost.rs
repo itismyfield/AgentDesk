@@ -5,7 +5,7 @@ use std::time::Duration;
 use super::super::ids::{sdk_channel, sdk_message};
 use super::rest::{bucket, execute, is_loopback_override, post_hook, retry_after};
 use crate::domain::ids::{ChannelId, MessageId, UserId};
-use crate::services::chat::http::relay_allowed_mentions;
+use crate::services::chat::http::{outbound_text, post_request};
 use adk_runtime::services::discord_http::{REQUEST_LIMIT, rest_admission::admitted};
 use poise::serenity_prelude as serenity;
 use reqwest::StatusCode;
@@ -40,10 +40,7 @@ pub struct RepostHttp {
 
 impl RepostHttp {
     pub async fn send_message(&self, channel: u64, multipart: Multipart) -> PostOutcome {
-        let route = Route::ChannelMessages {
-            channel_id: serenity::ChannelId::new(channel),
-        };
-        let request = Request::new(route, LightMethod::Post);
+        let request = post_request(ChannelId::new(channel));
         let response = match self.request_once(request.multipart(Some(multipart))).await {
             Ok(response) => response,
             Err(error) => return PostOutcome::Uncertain(error),
@@ -135,6 +132,8 @@ struct Author {
 
 #[derive(serde::Deserialize)]
 struct Embed {
+    title: Option<String>,
+    color: Option<u32>,
     footer: Option<Footer>,
     #[serde(default, rename = "type")]
     kind: Option<String>,
@@ -213,10 +212,7 @@ pub async fn create_message(
     guard: &AttemptGuard,
     deadline: Option<Instant>,
 ) -> Result<reqwest::Response, WireOutcome> {
-    let route = Route::ChannelMessages {
-        channel_id: sdk_channel(channel_id),
-    };
-    let request = Request::new(route, LightMethod::Post).body(Some(body));
+    let request = post_request(channel_id).body(Some(body));
     let build = || {
         let built = request.clone().build(client, http.token(), base);
         let built = built.map_err(|error| error.to_string())?.build();
@@ -296,22 +292,10 @@ pub fn repost_message(
     flags: serenity::MessageFlags,
 ) -> serenity::CreateMessage {
     let nonce = envelope.ids.nonce();
-    let message = serenity::CreateMessage::new()
-        .flags(flags)
-        .content(envelope.payload())
-        .allowed_mentions(relay_allowed_mentions())
-        .nonce(serenity::model::channel::Nonce::String(nonce.to_owned()))
-        .enforce_nonce(true);
-    let message = match envelope.reply_to {
-        Some(id) => message.reference_message(
-            serenity::MessageReference::from((
-                serenity::ChannelId::new(envelope.channel),
-                serenity::MessageId::new(id),
-            ))
-            .fail_if_not_exists(false),
-        ),
-        None => message,
-    };
+    let reference = envelope
+        .reply_to
+        .map(|id| (ChannelId::new(envelope.channel), MessageId::new(id)));
+    let message = outbound_text(envelope.payload(), flags, reference, false, Some(nonce));
     if !envelope.additional {
         return message;
     }
@@ -341,7 +325,7 @@ impl BoundedTransport for RepostHttp {
         let channel_id = ChannelId::new(envelope.channel);
         let flags = (self.link_preview_flags)(envelope.body.then_some(channel_id));
         let message = repost_message(envelope, flags);
-        let body = serde_json::to_vec(&message);
+        let body = crate::services::chat::http::notice_bytes(message, envelope.title);
         async move {
             let hold =
                 match acquire_output(scope.as_ref(), channel_id.get(), &payload, origin.as_ref())
@@ -388,6 +372,10 @@ struct Seen {
 
 impl Seen {
     fn observed(self) -> ObservedMessage {
+        let notice = match self.evidence.embeds.as_slice() {
+            [e] if e.footer.is_none() && e.color == Some(0x3498DB) => e.title.clone(),
+            _ => None,
+        };
         let (rich_embeds, footers, nonce) = self.evidence.markers(true);
         ObservedMessage {
             id: self.id.get(),
@@ -395,6 +383,7 @@ impl Seen {
             author_id: self.author.id.get(),
             content: self.content,
             rich_embeds,
+            notice,
             footers,
             nonce,
         }

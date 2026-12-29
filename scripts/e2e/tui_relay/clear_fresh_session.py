@@ -23,7 +23,7 @@ LOCAL_COMMAND_TAGS = ("<command-name>", "<command-message>", "<local-command-")
 CELLS = {"E-50": ["claude-hc"], "E-51": ["codex-hc"]}
 ASSERTION_OPS = ("provider_session_changed", "fresh_session_first_prompt", "restored_context_present",
                  "previous_session_reference", "restored_pairs_reported")
-PAIR_COUNT = re.compile(r"\(최근 대화 [1-9]\d*개를 읽어들였습니다\)")
+PAIR_COUNT = re.compile(r"\(최근 대화 [1-9]\d*개를 읽어들였습니다\)|최근 대화 [1-9]\d*개를 불러왔어요\.")
 
 
 def terminal_identity(runtime_root, provider, channel_id):

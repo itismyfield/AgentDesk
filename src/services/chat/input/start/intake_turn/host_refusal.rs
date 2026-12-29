@@ -51,9 +51,9 @@ pub(super) async fn admitted_owner_uploads(
     } else if *provider == ProviderKind::Antigravity
         && matches!(refusal, HostedRefusal::ProviderUnsupported { .. })
     {
-        "이 채널에서 agy를 사용하려면 관리자에게 ACP 채널 등록을 요청해 주세요."
+        "관리자에게 이 채널에서 대화를 시작할 수 있도록 설정해 달라고 알려 주세요."
     } else {
-        "세션을 준비할 수 없어 요청을 시작하지 못했어요. 잠시 후 다시 시도해 주세요. 문제가 계속되면 관리자에게 문의해 주세요."
+        "요청을 시작하지 못했어요. 잠시 뒤 다시 시도해 주세요. 계속 안 되면 관리자에게 알려 주세요."
     };
     let channels = (channel_id, original_channel_id);
     notify(shared, channels, notice.into()).await;
@@ -72,7 +72,10 @@ pub(super) async fn notify(
     (channel, original): (ChannelId, ChannelId),
     refusal: String,
 ) {
-    if let Err(error) = shared.say(original, &refusal, true).await {
+    if let Err(error) = shared
+        .say_notice(original, &refusal, true, "시작 실패")
+        .await
+    {
         tracing::warn!(channel_id = channel.get(), %error, "intake refusal notice failed");
     }
 }

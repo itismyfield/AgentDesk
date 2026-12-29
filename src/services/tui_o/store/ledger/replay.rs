@@ -37,6 +37,7 @@ struct PreparedSummary {
     nonce: Option<String>,
     local_retry: Option<LocalRetryMark>,
     notice_origin: Option<Box<NoticeOrigin>>,
+    summary: Option<crate::services::turn_summary_line::Outcome>,
     #[serde(default, deserialize_with = "reply_to::present")]
     reply_to: Option<Option<u64>>,
 }
@@ -128,6 +129,7 @@ impl Held {
                         epoch: entry.epoch,
                         nonce: entry.nonce,
                         local_retry: entry.local_retry,
+                        summary: entry.summary,
                         notice_origin: entry.notice_origin,
                         reply_to: entry.reply_to,
                     },
