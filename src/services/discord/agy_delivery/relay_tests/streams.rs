@@ -1156,7 +1156,8 @@ fn concurrent_tool_turns(adopt: bool) {
                 json!({"sessionUpdate":"tool_call_update","toolCallId":"t","status":"completed"}),
             )
             .await;
-        stream.agent.say("tool answer").await;
+        let answer = format!("tool answer {channel}");
+        stream.agent.say(&answer).await;
         stream.agent.end(id).await;
         recovery.await.unwrap();
         if adopt {
@@ -1164,14 +1165,12 @@ fn concurrent_tool_turns(adopt: bool) {
             await_within(published, Duration::from_secs(10)).await;
         }
         let posted = mock.successful_requests_for(channel);
-        assert_eq!(
-            posted
-                .iter()
-                .filter(|request| request.starts_with("POST ") && request.contains("tool answer"))
-                .count(),
-            1,
-            "{dialect:?} {posted:?}"
-        );
+        let answers: Vec<_> = posted
+            .iter()
+            .filter(|request| request.starts_with("POST ") && request.contains("tool answer"))
+            .collect();
+        assert_eq!(answers.len(), 1, "{dialect:?} {posted:?}");
+        assert!(answers[0].contains(&answer), "{dialect:?} {posted:?}");
         assert!(unfinished(root, channel).unwrap().is_empty(), "{dialect:?}");
         let (done, seen) = stream
             .turn(stream.next(), async |agent: &mut Agent| {
