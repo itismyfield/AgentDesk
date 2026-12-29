@@ -120,9 +120,8 @@ pub fn init_tracing() -> Result<()> {
 
 fn init_dcserver_tracing_once() -> Result<()> {
     crate::utils::redact::register_common_env_secrets();
-    let root = crate::config::runtime_root()
+    let log_path = crate::config::dcserver_log_path()
         .ok_or_else(|| anyhow::anyhow!("Failed to resolve AgentDesk runtime root"))?;
-    let log_path = root.join("logs").join("dcserver.stdout.log");
     let writer =
         RotatingLogWriter::new(log_path, dcserver_log_max_bytes(), dcserver_log_max_files())?;
 
