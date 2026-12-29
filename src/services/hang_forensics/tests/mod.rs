@@ -273,7 +273,7 @@ fn the_beacon_constants_are_pinned_in_absolute_units() {
 
 #[test]
 fn the_stale_threshold_matches_the_watchdogs_own_probe_timeout() {
-    use crate::services::discord::health::self_watchdog;
+    use crate::services::chat::status::self_watchdog;
 
     assert_eq!(
         self_watchdog::TCP_TIMEOUT,

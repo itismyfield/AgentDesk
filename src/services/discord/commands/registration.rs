@@ -2,7 +2,7 @@ use super::super::{Data, Error};
 use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude as serenity;
 
-pub(in crate::services::discord) fn slash_commands() -> Vec<poise::Command<Data, Error>> {
+pub(in crate::services::chat) fn slash_commands() -> Vec<poise::Command<Data, Error>> {
     let mut slash_commands = vec![
         super::session::cmd_resume(),
         super::diagnostics::cmd_status(),
@@ -49,7 +49,7 @@ async fn sync_slash_commands<'a, F: Future<Output = ()>>(
     }
 }
 
-pub(in crate::services::discord) async fn register(
+pub(in crate::services::chat) async fn register(
     ctx: &serenity::Context,
     guild: serenity::GuildId,
     commands: &[poise::Command<Data, Error>],
@@ -70,6 +70,7 @@ pub(in crate::services::discord) async fn register(
 }
 
 #[cfg(test)]
+#[path = "registration/slash_command_registration_tests"]
 mod slash_command_registration_tests {
     use super::*;
 

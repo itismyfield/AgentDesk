@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use super::super::tests::health_body;
-use crate::services::discord::health::HealthRegistry;
+use crate::services::chat::status::HealthRegistry;
 
 #[test]
 fn detail_health_carries_one_boot_incarnation_per_process() {

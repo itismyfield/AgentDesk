@@ -1,0 +1,1 @@
+agentdesk src/services/discord/admin_host_guard_tests.rs services::discord::admin_host_guard::tests::a_clear_goes_ahead_on_any_host_while_a_reset_refuses_a_kept_session_pg agentdesk src/services/chat/host/admin_guard_tests.rs services::chat::admin_host_guard::tests::a_clear_goes_ahead_on_any_host_while_a_reset_refuses_a_kept_session_pg

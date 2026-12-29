@@ -20,7 +20,7 @@ pub(super) async fn deliver(
         Some(reply)
             if thread.is_none()
                 && (reattach_route(channel.get()).is_none()
-                    || !crate::services::discord::owner_takes_start(
+                    || !crate::services::chat::owner_takes_start(
                         &request.provider,
                         channel.get(),
                     )) =>

@@ -1,0 +1,1 @@
+agentdesk src/services/discord/commands/node/home_pg_tests.rs services::discord::commands::node::home_pg_tests::movement_tests::windows_node_picker_requires_stream_before_leaving_a_screen_host agentdesk src/services/discord/commands/node/home_pg_tests.rs services::chat::actions::node::home_pg_tests::movement_tests::windows_node_picker_requires_stream_before_leaving_a_screen_host

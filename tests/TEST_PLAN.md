@@ -9,7 +9,7 @@
 
 | Layer | 목적 | 기준 파일/경계 | 실행 명령 |
 | --- | --- | --- | --- |
-| `unit` | 직렬화, 저장, mailbox state 같은 로컬 불변식 검증 | `src/services/discord/*` 개별 테스트 모듈 | 모듈별 `cargo nextest run --lib <module::path>` |
+| `unit` | 직렬화, 저장, mailbox state 같은 로컬 불변식 검증 | `src/services/chat/*` 개별 테스트 모듈 | 모듈별 `cargo nextest run --lib <module::path>` |
 | `state-transition integration` | DB + policy + dispatch 상태 전이 검증 | PostgreSQL이 필요한 lib 시험(`scripts/ci/pg_test_classifier.py`가 분류) | `just test-postgres` (lib 시험 전체를 PG 시험 서버에 대고 실행, `POSTGRES_TEST_DATABASE_URL_BASE` 필요) |
 | `failure-recovery` | restart / reconcile / outbox / delayed-worker 복구 경계 검증 | `scripts/ci/targeted-test-selectors.txt`의 `High-risk recovery` 절 | `cargo nextest run --lib <선택자>` |
 

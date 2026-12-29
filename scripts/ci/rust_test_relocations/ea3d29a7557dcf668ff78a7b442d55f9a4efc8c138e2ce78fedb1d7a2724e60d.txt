@@ -1,0 +1,1 @@
+adk-discord src/services/discord/turn_finalizer/transcript_lines/tests.rs services::discord::turn_finalizer::transcript_lines::tests::native_claude_calls_queued_behind_a_bash_are_timed_from_its_end adk-chat src/services/chat/finish/transcript_lines/tests.rs services::chat::finish::transcript_lines::tests::native_claude_calls_queued_behind_a_bash_are_timed_from_its_end

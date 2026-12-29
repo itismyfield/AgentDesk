@@ -2,9 +2,9 @@ use super::{ActionTransport, invoke_real_slash_action};
 use crate::db::dispatched_sessions::provider_resume_fence;
 use crate::domain::ids::{ChannelId, UserId};
 use crate::domain::provider::ProviderKind;
-use crate::services::discord::host_defer_gate::tests::{map_channel, postgres};
-use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
-use crate::services::discord::{Data, SharedData};
+use crate::services::chat::host_defer_gate::tests::{map_channel, postgres};
+use crate::services::chat::terminal::relay_e2e::discord_mock;
+use crate::services::chat::{Data, SharedData};
 use crate::services::session_resume::ResumeRebindError;
 use std::sync::Arc;
 
@@ -46,7 +46,7 @@ async fn invoke_as(
     replies
 }
 
-pub(in crate::services::discord) async fn slash_clear_for_test(
+pub(in crate::services::chat) async fn slash_clear_for_test(
     shared: Arc<SharedData>,
     provider: ProviderKind,
     channel: ChannelId,
@@ -65,7 +65,7 @@ pub(in crate::services::discord) async fn slash_clear_for_test(
 
 async fn seed_legacy(shared: &Arc<SharedData>, pool: &sqlx::PgPool, channel: ChannelId) -> String {
     map_channel(shared, channel, "slash-clear-fixture").await;
-    let key = crate::services::discord::adk_session::build_adk_session_key(
+    let key = crate::services::chat::adk_session::build_adk_session_key(
         shared,
         channel,
         &ProviderKind::Claude,
@@ -113,7 +113,7 @@ fn unauthorized_slash_clear_keeps_selector_and_fence_unchanged_pg() {
     current_thread().block_on(Box::pin(async {
         let (db, pool) = postgres().await;
         let shared =
-            crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+            crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         shared.settings.write().await.owner_user_id = Some(TEST_OWNER);
         let key = seed_legacy(&shared, &pool, channel).await;
         let replies = invoke_as(
@@ -158,7 +158,7 @@ fn actual_slash_resume_refuses_hosted_and_keeps_clear_fence_pg() {
     current_thread().block_on(Box::pin(async {
         let (db, pool) = postgres().await;
         let shared =
-            crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+            crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         shared.settings.write().await.owner_user_id = Some(TEST_OWNER);
         let key = seed_legacy(&shared, &pool, channel).await;
         let channel_key = channel.get().to_string();

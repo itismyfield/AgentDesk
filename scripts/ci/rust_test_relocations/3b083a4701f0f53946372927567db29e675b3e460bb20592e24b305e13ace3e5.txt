@@ -1,0 +1,1 @@
+adk-discord src/services/discord/health/snapshot/health_observation_tests.rs services::discord::health::snapshot::health_observation::tests::health_mailbox_omits_retired_stall_shadow_verdict adk-chat src/services/chat/status/snapshot/health_observation_tests.rs services::chat::status::snapshot::health_observation::tests::health_mailbox_omits_retired_stall_shadow_verdict

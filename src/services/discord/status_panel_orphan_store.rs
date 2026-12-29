@@ -15,9 +15,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::domain::provider::ProviderKind;
-use crate::services::discord::a2ui::DiscordMessage;
-use crate::services::discord::runtime_store;
-use crate::services::discord::runtime_store::channel_store_path::{
+use crate::services::chat::a2ui::DiscordMessage;
+use crate::services::chat::runtime_store;
+use crate::services::chat::runtime_store::channel_store_path::{
     channel_file_path_in_root, provider_dir_in_root,
 };
 
@@ -568,7 +568,7 @@ pub fn forget_subagent_card(token_hash: &str, channel: u64, message: u64) {
 
 pub async fn drain(
     http: &Arc<serenity::Http>,
-    shared: &Arc<crate::services::discord::SharedData>,
+    shared: &Arc<crate::services::chat::SharedData>,
     provider: &ProviderKind,
     token_hash: &str,
 ) -> usize {
@@ -581,7 +581,7 @@ pub async fn drain(
         };
         load_pending_entries_in_root(&root, provider, token_hash)
     };
-    let bot = crate::services::discord::outbound::bot_http::context(&shared.http)
+    let bot = crate::services::chat::outbound::bot_http::context(&shared.http)
         .map(|ctx| ctx.cache.current_user().id);
     let boot = adk_runtime::services::process_boot::initialize().started_at_ms;
     let mut cleared = 0usize;
@@ -602,4 +602,4 @@ pub async fn drain(
 
 #[cfg(test)]
 #[path = "status_panel_orphan_store_tests.rs"]
-pub(in crate::services::discord) mod tests;
+pub(in crate::services::chat) mod tests;

@@ -51,8 +51,8 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
         "/routines/{id}/hook/{token}",
         post(routines::routine_hook).layer(axum::extract::DefaultBodyLimit::max(64 * 1024)),
     )));
-    if crate::services::discord::e2e_control::enabled() {
-        crate::services::discord::e2e_control::sweep_expired();
+    if crate::services::chat::e2e_control::enabled() {
+        crate::services::chat::e2e_control::sweep_expired();
         router.merge(protected_api_domain(
             Router::new()
                 .route(

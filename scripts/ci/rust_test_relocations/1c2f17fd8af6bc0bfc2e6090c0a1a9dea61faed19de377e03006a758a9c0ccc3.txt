@@ -1,0 +1,1 @@
+agentdesk src/services/discord/runtime_bootstrap/spawns_tests.rs services::discord::runtime_bootstrap::spawns::tests::official_restart_records_one_handoff_for_its_turn_and_generation agentdesk src/services/discord/connect/spawns_tests.rs services::chat::connect::spawns::tests::official_restart_records_one_handoff_for_its_turn_and_generation

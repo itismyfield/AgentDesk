@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use crate::domain::pipeline::{Definition, Tool};
 use crate::domain::provider::ProviderKind;
-use crate::services::discord::model_catalog::known_models;
+use crate::services::chat::models::known_models;
 
 fn choice(value: &str, label: &str, description: &str) -> Value {
     json!({ "value": value, "label": label, "description": description })

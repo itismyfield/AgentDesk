@@ -1,0 +1,1 @@
+adk-discord src/services/discord/commands/node.rs services::discord::commands::node::tests::node_choice_checks_current_status_and_endpoint_before_write adk-chat src/services/discord/commands/node.rs services::chat::actions::node::tests::node_choice_checks_current_status_and_endpoint_before_write

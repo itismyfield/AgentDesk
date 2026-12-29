@@ -1,14 +1,14 @@
 use crate::domain::ids::{ChannelId, MessageId, UserId};
-use crate::services::discord::formatting::text_reply;
-use crate::services::discord::id_bridge;
-use crate::services::discord::outbound::bot_http::provider_http;
+use crate::services::chat::formatting::text_reply;
+use crate::services::chat::ids;
+use crate::services::chat::outbound::bot_http::provider_http;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use poise::serenity_prelude as serenity;
 
-use super::super::model_catalog::is_default_picker_value;
-pub(in crate::services::discord) use super::super::model_catalog::launch::{
+use super::super::models::is_default_picker_value;
+pub(in crate::services::chat) use super::super::models::launch::{
     EffectiveModelSnapshot, effective_model_snapshot, model_grade_replaces_configured_effort,
     model_picker_pending_to_override, resolve_model_for_turn,
 };
@@ -24,7 +24,7 @@ const MODEL_PICKER_SUBMIT_LABEL: &str = "저장";
 const MODEL_PICKER_RESET_LABEL: &str = "기본값";
 const MODEL_PICKER_CANCEL_LABEL: &str = "취소";
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::services::discord) enum ModelPickerAction {
+pub(in crate::services::chat) enum ModelPickerAction {
     Select,
     Submit,
     Reset,
@@ -33,7 +33,7 @@ pub(in crate::services::discord) enum ModelPickerAction {
 
 pub(super) async fn feature_target(ctx: Context<'_>) -> (ProviderKind, Option<String>) {
     let mut name = super::autocomplete::routed_name(ctx).await;
-    let (data, channel) = (ctx.data(), id_bridge::channel_id(ctx.channel_id()));
+    let (data, channel) = (ctx.data(), ids::channel_id(ctx.channel_id()));
     if name.is_none() {
         let http = provider_http(&data.shared.http, ctx.serenity_context());
         name = super::super::session_runtime::fallback_channel_name(&(&http).into(), channel)
@@ -44,8 +44,11 @@ pub(super) async fn feature_target(ctx: Context<'_>) -> (ProviderKind, Option<St
     channel_target(&data.shared, channel, &data.provider, name).await
 }
 
+#[path = "../../chat/actions/config/channel.rs"]
 pub mod channel;
+#[path = "../../chat/actions/effort.rs"]
 pub mod effort;
+#[path = "../../chat/actions/provider_settings.rs"]
 pub mod provider_settings;
 #[cfg(test)]
 #[path = "config"]
@@ -59,7 +62,7 @@ mod provider_settings_host {
             isolate_persistence, test_rt,
         };
         use super::*;
-        use crate::services::discord::make_shared_data_for_tests;
+        use crate::services::chat::make_shared_data_for_tests;
 
         #[test]
         fn truthful_failed_fast_save_never_publishes_or_resets() {
@@ -88,12 +91,11 @@ mod provider_settings_host {
             #[cfg(unix)]
             rt.block_on(async {
                 let discord =
-                    crate::services::discord::admin_host_guard::tests::Recorder::start().await;
-                let _rest = crate::services::discord::shared_state::test_rest::install(
-                    discord.http.clone(),
-                );
+                    crate::services::chat::admin_host_guard::tests::Recorder::start().await;
+                let _rest =
+                    crate::services::chat::shared_state::test_rest::install(discord.http.clone());
                 let reset =
-                    crate::services::discord::commands::control::reset_provider_session_if_pending;
+                    crate::services::chat::actions::control::reset_provider_session_if_pending;
                 for id in [fast, channel] {
                     assert!(
                         reset((&discord.http).into(), &shared, &provider, id, id, None)
@@ -115,13 +117,12 @@ mod provider_settings_host {
                 "AGENTDESK_CONFIG",
                 &config_root.path().join("missing.yaml"),
             );
-            let (db, pool) = crate::services::discord::host_defer_gate::tests::postgres().await;
+            let (db, pool) = crate::services::chat::host_defer_gate::tests::postgres().await;
             super::revision_tests::seed_worker(&pool, "remote-owner", "online").await;
             sqlx::query("INSERT INTO sessions (session_key, provider, channel_id, instance_id, status, last_heartbeat) VALUES ('settings-owner', 'codex', '648640', 'remote-owner', 'idle', NOW())")
             .execute(&pool).await.unwrap();
-            let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(
-                pool.clone(),
-            ));
+            let shared =
+                crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
             let channel = crate::domain::ids::ChannelId::new(648640);
             let error = update_channel_model_override(
                 &shared,
@@ -137,7 +138,7 @@ mod provider_settings_host {
                 "{error}"
             );
             assert!(!shared.overrides.model_overrides.contains_key(&channel));
-            let saved = crate::services::discord::settings::load_bot_settings("test-token");
+            let saved = crate::services::chat::settings::load_bot_settings("test-token");
             assert!(saved.channel_model_overrides.is_empty());
             pool.close().await;
             db.drop().await;
@@ -156,13 +157,13 @@ mod provider_settings_host {
     #[path = "provider_settings_thread_owner_tests.rs"]
     mod thread_owner_tests;
 }
-pub(in crate::services::discord) use channel::{channel_target, session_toggle_reset_line};
-pub(in crate::services::discord) use effort::effort_entry_choices;
+pub(in crate::services::chat) use channel::{channel_target, session_toggle_reset_line};
+pub(in crate::services::chat) use effort::effort_entry_choices;
 #[cfg(any(test, feature = "test-support"))]
 use effort::validate_effort_entry;
 #[cfg(any(test, feature = "test-support"))]
 pub use effort::{channel_model_and_effort, update_channel_effort};
-pub(in crate::services::discord) use provider_settings::{
+pub(in crate::services::chat) use provider_settings::{
     session_endpoint, update_channel_fast_mode, update_channel_model_override,
 };
 
@@ -186,7 +187,7 @@ fn prune_model_picker_pending(shared: &Arc<SharedData>) {
     }
 }
 
-pub(in crate::services::discord) fn remember_model_picker_pending(
+pub(in crate::services::chat) fn remember_model_picker_pending(
     shared: &Arc<SharedData>,
     message_id: MessageId,
     owner_user_id: UserId,
@@ -205,7 +206,7 @@ pub(in crate::services::discord) fn remember_model_picker_pending(
     );
 }
 
-pub(in crate::services::discord) fn clear_model_picker_pending(
+pub(in crate::services::chat) fn clear_model_picker_pending(
     shared: &Arc<SharedData>,
     message_id: MessageId,
 ) {
@@ -227,7 +228,7 @@ impl ModelPickerAction {
     }
 }
 
-pub(in crate::services::discord) fn parse_model_picker_custom_id(
+pub(in crate::services::chat) fn parse_model_picker_custom_id(
     custom_id: &str,
     fallback_channel_id: ChannelId,
 ) -> Option<(ModelPickerAction, ChannelId)> {
@@ -251,7 +252,7 @@ pub(in crate::services::discord) fn parse_model_picker_custom_id(
         })
 }
 
-pub(in crate::services::discord) fn build_model_picker_embed_from_snapshot(
+pub(in crate::services::chat) fn build_model_picker_embed_from_snapshot(
     snapshot: &EffectiveModelSnapshot,
     provider: &ProviderKind,
     pending_model: Option<&str>,
@@ -321,7 +322,7 @@ fn build_model_picker_action_rows(
     ]
 }
 
-pub(in crate::services::discord) async fn build_model_picker_components_from_snapshot(
+pub(in crate::services::chat) async fn build_model_picker_components_from_snapshot(
     snapshot: EffectiveModelSnapshot,
     target_channel_id: ChannelId,
     provider: ProviderKind,
@@ -350,11 +351,11 @@ enum AllowAllAction {
 
 #[doc = "모든 사용자의 봇 사용을 허용하거나 차단합니다 (소유자 전용)"]
 #[poise::command(slash_command, rename = "allowall")]
-pub(in crate::services::discord) async fn cmd_allowall(
+pub(in crate::services::chat) async fn cmd_allowall(
     ctx: Context<'_>,
     #[description = "공개 접근 허용(on), 차단(off), 현재 설정 확인(status)"] action: AllowAllAction,
 ) -> Result<(), Error> {
-    let author_id = id_bridge::user_id(ctx.author().id);
+    let author_id = ids::user_id(ctx.author().id);
     let author_name = &ctx.author().name;
     if !check_auth(
         author_id,
@@ -415,13 +416,15 @@ fn build_allowall_policy_note() -> &'static str {
 }
 
 #[cfg(all(test, unix))]
+#[path = "config/allowall_tests.rs"]
 mod allowall_tests;
 
 #[cfg(test)]
+#[path = "config/session_override_cluster_characterization_tests"]
 mod session_override_cluster_characterization_tests {
     use super::*;
 
-    use crate::services::discord::make_shared_data_for_tests;
+    use crate::services::chat::make_shared_data_for_tests;
 
     const AGENTDESK_ROOT_DIR_ENV: &str = "AGENTDESK_ROOT_DIR";
     const AGENTDESK_CONFIG_ENV: &str = "AGENTDESK_CONFIG";
@@ -448,7 +451,7 @@ mod session_override_cluster_characterization_tests {
         EnvGuard
     }
 
-    pub(in crate::services::discord::commands) fn test_rt() -> tokio::runtime::Runtime {
+    pub(in crate::services::chat::actions) fn test_rt() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -476,11 +479,12 @@ mod session_override_cluster_characterization_tests {
         assert!(result.is_err());
         let current = shared.channel_fast_mode_setting(channel);
         assert!(rt.block_on(current).is_none());
-        let saved = crate::services::discord::settings::load_bot_settings("test-token");
+        let saved = crate::services::chat::settings::load_bot_settings("test-token");
         assert!(saved.channel_fast_modes.is_empty());
         assert!(saved.channel_fast_mode_reset_pending.is_empty());
     }
 }
 
 #[cfg(test)]
+#[path = "config/effort_settings_tests.rs"]
 mod effort_settings_tests;

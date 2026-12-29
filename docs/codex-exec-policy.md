@@ -30,7 +30,7 @@ retired (#8705).
 ## Caller-facing interface
 
 - Turns reach `codex::herdr_turn::execute_planned` through the provider dispatch
-  in `src/services/discord/router/message_handler/provider_dispatch.rs`.
+  in `src/services/chat/input/start/provider_dispatch.rs`.
 - Bounded, non-streaming calls go through
   `provider_exec::execute_simple_with_timeout` or
   `provider_exec::execute_simple_with_timeout_and_context`. New code MUST NOT

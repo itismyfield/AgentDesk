@@ -154,7 +154,7 @@ fn deployment_open(
     root: &FsPath,
     configured_lock: Option<&FsPath>,
 ) -> Result<Option<std::fs::File>, HandoffError> {
-    use crate::services::discord::restart_terminal_proof::{
+    use crate::services::chat::restart_terminal_proof::{
         RestartTerminalProof, file_nonce, terminal_proof,
     };
     let pending = root.join("restart_pending");

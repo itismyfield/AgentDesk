@@ -31,6 +31,10 @@ except ModuleNotFoundError:  # imported from a repo-root unittest
 PRODUCTION_PREFIXES = (
     "src/db/",
     "src/services/discord/outbound/",
+    "src/services/discord/answer_port.rs",
+    "src/services/discord/answer_port/",
+    "src/services/chat/finish/done_ledger.rs",
+    "src/services/chat/recovery/restart_report_types.rs",
     "src/services/issue_announcements.rs",
 )
 

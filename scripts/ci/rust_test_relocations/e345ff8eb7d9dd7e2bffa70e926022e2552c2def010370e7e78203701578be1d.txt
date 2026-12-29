@@ -1,0 +1,1 @@
+adk-discord src/services/discord/turn_presence/activity/unbound/live_snapshot_tests.rs services::discord::turn_presence::activity::unbound::live::snapshot_tests::unbound_registrations_use_snapshot_agents adk-chat src/services/chat/watch/activity/unbound/live_snapshot_tests.rs services::chat::watch::activity::unbound::live::snapshot_tests::unbound_registrations_use_snapshot_agents
