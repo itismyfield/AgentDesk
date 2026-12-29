@@ -6,6 +6,7 @@ import { isMissing } from "../../api/projects";
 import { PageFrame } from "../../app/PageFrame";
 import { IconButton } from "../../kit/free/icon-button-clean";
 import { SegmentedControl } from "../../kit/free/segmented-control-clean";
+import { addDays, seoulDate, seoulInstant } from "../../lib/seoulTime";
 import { SectionErrorRetry } from "../agent-manager/AgentInfoCardSections";
 import { CardBoundary } from "../common/CardBoundary";
 import { Cap, CardSkeleton, KitCard, MeterBar, StatusDot } from "../common/KitPrimitives";
@@ -70,11 +71,32 @@ function ProjectIndex({ isKo, tr }: { isKo: boolean; tr: Tr }) {
   );
 }
 
+const todayInSeoul = () => seoulDate(Date.now());
+
+function subscribeToSeoulDate(notify: () => void) {
+  const schedule = () => {
+    const midnight = seoulInstant(addDays(todayInSeoul(), 1), "00:00");
+    return window.setTimeout(refresh, Date.parse(midnight) - Date.now());
+  };
+  function refresh() {
+    window.clearTimeout(timer);
+    timer = schedule();
+    notify();
+  }
+  let timer = schedule();
+  document.addEventListener("visibilitychange", refresh);
+  return () => {
+    window.clearTimeout(timer);
+    document.removeEventListener("visibilitychange", refresh);
+  };
+}
+
 function ProjectWork({ query, projectId, view, selectedId, onOpen, onClose, language, tr }: {
   query: UseQueryResult<Board, unknown>; projectId: string; view: "board" | "list"; selectedId: string | null; onOpen: (id: string) => void; onClose: () => void; language: string; tr: Tr;
 }) {
   const client = useQueryClient();
   const project = useProject(projectId).data;
+  const today = useSyncExternalStore(subscribeToSeoulDate, todayInSeoul);
   const dock = useDetailDock();
   const controls = dock.dock ? dock.id : undefined;
   if (!project) return null;
@@ -96,7 +118,7 @@ function ProjectWork({ query, projectId, view, selectedId, onOpen, onClose, lang
           onRetry={() => void query.refetch()}
         />
       ) : null}
-      {board ? <View project={project} board={board} selectedId={selectedId} controls={controls} onOpen={onOpen} onMoreFinished={moreFinished} language={language} tr={tr} />
+      {board ? <View project={project} board={board} selectedId={selectedId} controls={controls} onOpen={onOpen} onMoreFinished={moreFinished} today={today} language={language} tr={tr} />
         : query.isError ? null : <KitCard><CardSkeleton label={tr("일감을 불러오는 중", "Loading items")} /></KitCard>}
       {selectedId ? <DetailDockPane dock={dock} label={label} /> : null}
       <DrawerDockContext.Provider value={dock.dock}>
@@ -104,7 +126,7 @@ function ProjectWork({ query, projectId, view, selectedId, onOpen, onClose, lang
           <Drawer open onClose={close} ariaLabel={label} width="min(520px, 100vw)">
             <div className="-mt-1 mb-1 flex justify-end"><IconButton key={selectedId} autoFocus variant="ghost" size="sm" icon={<X aria-hidden />} label={tr("상세 닫기", "Close details")} onClick={close} /></div>
             <CardBoundary key={selectedId} name={tr("일감 내용", "the item")} isKo={language === "ko"}>
-              <ProjectItemPanel project={project} id={selectedId} listed={board?.items.find((item) => item.id === selectedId)} language={language} tr={tr} />
+              <ProjectItemPanel project={project} id={selectedId} listed={board?.items.find((item) => item.id === selectedId)} today={today} language={language} tr={tr} />
             </CardBoundary>
           </Drawer>
         ) : null}

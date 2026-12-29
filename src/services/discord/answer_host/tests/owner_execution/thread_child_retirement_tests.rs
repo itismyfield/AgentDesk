@@ -1012,6 +1012,7 @@ async fn codex_rebind_delivers_the_first_input_once_after_a_failed_seal_pg() {
     std::fs::rename(away, &transcript).unwrap();
     assert!(hosted(&shared, child).await);
     assert_eq!(settled_bind_state(&pool, &shared).await, "released");
+    assert_released_on_boot(&shared, &config, child).await;
     rebind_and_exchange(&shared, child + 10, &session, &transcript)
         .await
         .unwrap();
@@ -1318,6 +1319,8 @@ async fn claude_attached_thread_restarts_by_its_bind_record_pg() {
 }
 
 async fn restart_attached_threads() {
+    use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support as hosted};
+    use crate::services::chat::external_sessions::binding::retire_released;
     use crate::services::chat::runtime_store::channel_prefs::{TerminalMove, begin_terminal_move};
     use crate::services::session_host::{adopted, terminal_switch::restore_choices};
     use crate::services::tui_o::store::InitSource;
@@ -1332,7 +1335,8 @@ async fn restart_attached_threads() {
     let (parent, child) = (73_369_741, 733_697_420_000_001_u64);
     let states = ["registered", "released", "managed"];
     let threads = [child, child + 10, child + 20];
-    stored_threads(root.path(), parent, &threads);
+    let old = child + 30;
+    stored_threads(root.path(), parent, &[child, child + 10, child + 20, old]);
     for (thread, state) in threads.into_iter().zip(states) {
         let session = uuid::Uuid::new_v4().to_string();
         let transcript = root.path().join(format!("{session}.jsonl"));
@@ -1356,6 +1360,20 @@ async fn restart_attached_threads() {
             .await
             .unwrap();
         if state == "registered" {
+            let mut owner = hosted::owner(&old.to_string());
+            owner.owner_node = "mac-a".into();
+            owner.runtime_root = root.path().display().to_string();
+            let mut record = hosted::record(&owner, "old", HostedState::Retired);
+            record.location.as_mut().unwrap().execution_node = owner.owner_node.clone();
+            let old_record = hosted::externally_owned(&record, &transcript, &session);
+            sqlx::query("WITH prior AS (INSERT INTO intake_session_owners
+                (provider,raw_channel_id,owner_instance_id,generation,status,adopted_from_session)
+                VALUES ('claude',$1,'mac-a',1,'released',TRUE))
+                INSERT INTO sessions (session_key,instance_id,provider,identity_kind,discord_token_hash,
+                channel_id,thread_channel_id,status,hosted_execution)
+                VALUES ('previous','mac-a','claude','discord_channel',$2,$1,$1,'disconnected',$3)")
+                .bind(old.to_string()).bind(hosted::TOKEN).bind(hosted::wire(&old_record))
+                .execute(&pool).await.unwrap();
             let moved: TerminalMove = serde_json::from_value(json!({"host":"rex","resume":{
                 "original":{"process":{"pid":1,"start":"then"},"path":transcript,
                     "cwd":root.path(),"node":"mac-a"},
@@ -1375,13 +1393,22 @@ async fn restart_attached_threads() {
     let _hosts = crate::config::session_hosts::force_config_for_test(&config);
     crate::services::tui_o::channel_policy::install(&config).unwrap();
     restore_choices(&pool).await.unwrap();
-    crate::services::chat::external_sessions::binding::retire_released(&pool)
-        .await
-        .unwrap();
+    let read_old = || execution::read(&pool, "claude", old, "mac-a");
+    assert!(retire_released(&closed_pool().await).await.is_err());
+    assert!(read_old().await.is_err());
+    let other = crate::config::session_hosts::force_for_test(Some("mac-b"), &[]);
+    retire_released(&pool).await.unwrap();
+    drop(other);
+    assert!(read_old().await.is_err());
     let (_registry, shared) = runtime(&pool, ProviderKind::Claude, parent, "gateway").await;
+    assert_released_on_boot(&shared, &config, old).await;
+    assert!(read_old().await.unwrap().is_none());
+    retire_released(&pool).await.unwrap();
     native_boot(&shared);
     let _server = serve_bound_child(&shared, parent, child).await;
     assert!(hosted(&shared, child + 20).await);
+    assert!(cutover::child_dormant(old));
+    assert!(cutover::boot_snapshot().unwrap().execution(old).is_none());
     refresh(&shared).await;
     let held = |thread: u64| {
         let held = |line: &&str| {
