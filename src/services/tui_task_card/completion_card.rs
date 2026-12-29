@@ -1,101 +1,47 @@
 use super::{
     TaskNotification, clamp_discord_message_content, decode_entities_once, extract_pr_urls,
-    format_duration_ms, has_completion_body, render_result_preview, sanitize_multiline,
-    sanitize_oneline, status_icon,
+    format_duration_ms, render_result_preview, sanitize_oneline, status_icon,
 };
 
 pub fn format_task_notification_card(note: &TaskNotification, update_count: u64) -> String {
-    let completion = has_completion_body(note);
-    let status = note.status.as_deref().unwrap_or("");
-    let mut header = if completion {
-        let (icon, title) = note_title(note);
-        let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
-        format!("{icon} **{}**", sanitize_oneline(&title))
-    } else if status.is_empty() {
-        "📋 Task event".into()
-    } else {
-        format!("{} Task {status}", status_icon(status))
-    };
+    let (icon, title) = note_title(note);
+    let mut lines = vec![format!("### {icon} {}", sanitize_oneline(&title))];
     if update_count > 1 {
-        if completion {
-            header.push_str(&format!(" · 갱신 {update_count}회"));
-        } else {
-            header.push_str(&format!(" · updated {update_count}x"));
-        }
+        lines.push(format!("갱신 {update_count}회"))
     }
-    let mut lines = vec![header];
-    if !completion && let Some(summary) = note.summary.as_deref().filter(|s| !s.is_empty()) {
-        lines.push(format!(
-            "**{}**",
-            sanitize_multiline(&decode_entities_once(summary))
-        ));
+    let result = decode_entities_once(note.result.as_deref().unwrap_or_default());
+    lines.push(render_result_preview(&result, ""));
+    for url in extract_pr_urls(&result) {
+        lines.push(format!("🔗 {url}"))
     }
-    if let Some(result) = note.result.as_deref().filter(|s| !s.is_empty()) {
-        let result = decode_entities_once(result);
-        let prefix = if update_count > 1 { "최신: " } else { "" };
-        let body = render_result_preview(&result, prefix);
-        if !body.is_empty() {
-            lines.push(String::new());
-            lines.push(body);
-        }
-        for url in extract_pr_urls(&result) {
-            lines.push(format!("🔗 {url}"));
-        }
+    if icon == "❌" {
+        lines.push("작업 기록을 확인해 주세요.".into())
     }
-    let mut footer_parts = Vec::new();
-    if !completion && let Some(task_id) = note.task_id.as_deref().filter(|s| !s.is_empty()) {
-        let short_id = task_id.trim().chars().take(8).collect::<String>();
-        footer_parts.push(format!("task {short_id}"));
-    }
-    if let Some(agents) = note
+    let mut usage = Vec::new();
+    if let Some(n) = note
         .agent_count
         .as_deref()
-        .and_then(|s| s.trim().parse::<u64>().ok())
+        .and_then(|n| n.parse::<u64>().ok())
         .filter(|n| *n > 1)
     {
-        footer_parts.push(if completion {
-            format!("에이전트 {agents}명")
-        } else {
-            format!("{agents} agents")
-        });
+        usage.push(format!("에이전트 {n}명"))
     }
-    if let Some(tool_uses) = note.tool_uses.as_deref().filter(|s| !s.is_empty()) {
-        let count = sanitize_oneline(tool_uses);
-        footer_parts.push(if completion {
-            format!("도구 {count}회")
-        } else {
-            format!("{count} tools")
-        });
+    if let Some(n) = note.tool_uses.as_deref() {
+        usage.push(format!("도구 {}회", sanitize_oneline(n)))
     }
-    if let Some(duration) = note.duration_ms.as_deref().and_then(format_duration_ms) {
-        footer_parts.push(format!("⏱ {duration}"));
-    } else if let Some(duration) = note.duration.as_deref().filter(|s| !s.is_empty()) {
-        footer_parts.push(format!("⏱ {}", sanitize_oneline(duration)));
-    }
-    if completion
-        && let Some(tokens) = note
-            .subagent_tokens
-            .as_deref()
-            .and_then(|raw| raw.trim().parse::<u128>().ok())
+    if let Some(elapsed) = note
+        .duration_ms
+        .as_deref()
+        .and_then(format_duration_ms)
+        .or_else(|| note.duration.as_deref().map(sanitize_oneline))
     {
-        footer_parts.push(format!("🪙 {} 토큰", compact_tokens(tokens)));
+        usage.push(format!("⏱ {elapsed}"))
     }
-    if note.subagent_tokens.is_none()
-        && note.agent_count.is_none()
-        && let Some(usage) = note
-            .usage
-            .as_deref()
-            .filter(|s| !s.is_empty() && !s.contains('<'))
-            .filter(|s| {
-                let normalized = s.to_ascii_lowercase();
-                !normalized.contains(" tok") && !normalized.contains("token")
-            })
-    {
-        footer_parts.push(sanitize_oneline(usage));
+    if let Some(n) = note.subagent_tokens.as_deref().and_then(|n| n.parse().ok()) {
+        usage.push(format!("🪙 {} 토큰", compact_tokens(n)))
     }
-    if !footer_parts.is_empty() {
-        lines.push(String::new());
-        lines.push(format!("-# {}", footer_parts.join(" · ")));
+    if !usage.is_empty() {
+        lines.push(format!("-# {}", usage.join(" · ")))
     }
     clamp_discord_message_content(&lines.join("\n"))
 }
