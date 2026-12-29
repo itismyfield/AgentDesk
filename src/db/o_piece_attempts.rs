@@ -9,7 +9,7 @@ use super::o_piece_delivery::{
 
 pub(crate) const SLOTS: u8 = 3;
 
-enum_labels!(
+crate::db::stored_labels!(
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum AttemptResult {
         Created => "created",
@@ -18,18 +18,9 @@ enum_labels!(
         NotSent => "not_sent",
         Abandoned => "abandoned",
     }
+    fn from_label;
     fn as_str(self) -> &'static str
 );
-
-impl AttemptResult {
-    const ALL: [Self; 5] = [
-        Self::Created,
-        Self::Rejected,
-        Self::Uncertain,
-        Self::NotSent,
-        Self::Abandoned,
-    ];
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Intent {
@@ -37,7 +28,7 @@ pub enum Intent {
     OperatorResume { approval_id: String },
 }
 
-enum_labels!(
+crate::db::stored_labels!(
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum AttemptKind {
         Original => "original",
@@ -45,21 +36,12 @@ enum_labels!(
         AutoReconfirm => "auto_reconfirm",
         OperatorResume => "operator_resume",
     }
+    fn from_label;
     fn as_str(self) -> &'static str
 );
 
-impl AttemptKind {
-    const ALL: [Self; 4] = [
-        Self::Original,
-        Self::PriorRetry,
-        Self::AutoReconfirm,
-        Self::OperatorResume,
-    ];
-}
-
-fn parse<T: Copy>(all: &[T], name: fn(T) -> &'static str, raw: &str) -> Result<T, LedgerError> {
-    let found = all.iter().copied().find(|value| name(*value) == raw);
-    found.ok_or_else(|| LedgerError::Invalid(format!("stored attempt value {raw}")))
+fn parse<T>(raw: &str, read: fn(&str) -> Option<T>) -> Result<T, LedgerError> {
+    read(raw).ok_or_else(|| LedgerError::Invalid(format!("stored attempt value {raw}")))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -274,13 +256,13 @@ async fn attempts_in(
     let rows = key.bind(sqlx::query(sql)).fetch_all(&mut **tx).await?;
     rows.iter()
         .map(|row| -> Result<AttemptRow, LedgerError> {
-            let kind: String = row.try_get("intent")?;
-            let result: Option<String> = row.try_get("result")?;
+            let kind = row.try_get("intent")?;
+            let result: Option<&str> = row.try_get("result")?;
             Ok(AttemptRow {
                 slot: slot_of(row.try_get("slot")?)?,
-                kind: parse(&AttemptKind::ALL, AttemptKind::as_str, &kind)?,
+                kind: parse(kind, AttemptKind::from_label)?,
                 result: result
-                    .map(|raw| parse(&AttemptResult::ALL, AttemptResult::as_str, &raw))
+                    .map(|raw| parse(raw, AttemptResult::from_label))
                     .transpose()?,
             })
         })
