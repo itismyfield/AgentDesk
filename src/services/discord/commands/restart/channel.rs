@@ -1,8 +1,9 @@
+use crate::services::chat::outbound::channel::turn_io;
 use std::sync::Arc;
 
 use poise::serenity_prelude as serenity;
 
-use super::super::super::{Data, Error, SharedData, channel_runs_turn, mailbox_cancel_active_turn};
+use super::super::super::{Data, Error, SharedData};
 #[cfg(unix)]
 use super::hosted;
 use crate::domain::ids::ChannelId;
@@ -10,6 +11,9 @@ use crate::domain::provider::{ProviderInput, ProviderKind};
 #[cfg(unix)]
 use crate::services::chat::queue::input_owner::restart_gate::Gate;
 use crate::services::chat::shared_state::ManagedReset;
+use crate::services::chat::{
+    mailbox_probe::channel_runs_turn, mailbox_stop::mailbox_cancel_active_turn,
+};
 use crate::services::session_host::host_decision::{HostDecision, host_decision};
 #[cfg(unix)]
 use crate::services::session_host::terminal_switch::Switch;
@@ -181,7 +185,7 @@ where
     };
 
     let reset = super::super::control::reset_channel_provider_state(
-        http.into(),
+        turn_io(http),
         shared,
         provider,
         channel_id,

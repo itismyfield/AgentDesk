@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::chat::mailbox_ops::mailbox_snapshot;
 use crate::services::tui_o::ownership::execution::OwnerPermit;
 use std::collections::BTreeMap;
 #[path = "answer_host/owner_port.rs"]
@@ -348,7 +349,7 @@ impl HostIo for GatewayHost {
     fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
         let shared = Arc::clone(&self.shared);
         async move {
-            let mailbox = super::super::mailbox_snapshot(&shared, ChannelId::new(channel)).await;
+            let mailbox = mailbox_snapshot(&shared, ChannelId::new(channel)).await;
             mailbox.cancel_token.is_some() || mailbox.holds_input()
         }
     }

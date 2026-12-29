@@ -1,3 +1,4 @@
+use crate::services::chat::outbound::channel::turn_io;
 use crate::services::chat::status::test_support::queued_for_process;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -101,7 +102,7 @@ async fn clear(
     channel_id: ChannelId,
 ) -> anyhow::Result<ClearReport> {
     let http = Arc::new(serenity::Http::new(""));
-    clear_channel_session_state((&http).into(), shared, provider, channel_id, "/clear").await
+    clear_channel_session_state(turn_io(&http), shared, provider, channel_id, "/clear").await
 }
 
 pub(super) async fn session_state(
@@ -285,7 +286,7 @@ fn a_clear_commits_its_transcript_boundary_whatever_its_queue_write_did_pg() {
         let http = Arc::new(serenity::Http::new(""));
 
         let report =
-            clear_channel_session_state((&http).into(), &shared, &provider, channel_id, "/clear")
+            clear_channel_session_state(turn_io(&http), &shared, &provider, channel_id, "/clear")
                 .await
                 .expect("a clear always commits");
 
@@ -382,7 +383,7 @@ fn a_clear_whose_boundary_write_fails_still_resets_the_session_pg() {
             let (http, provider) = (http.clone(), provider.clone());
             async move {
                 let clear = clear_channel_session_state;
-                clear((&http).into(), &shared, &provider, channel_id, "/clear").await
+                clear(turn_io(&http), &shared, &provider, channel_id, "/clear").await
             }
         };
 

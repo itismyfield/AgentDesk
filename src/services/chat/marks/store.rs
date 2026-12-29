@@ -104,7 +104,7 @@ impl TurnViewReconciler {
                 return None;
             }
             if let Some(route) = self.test_reaction_route.get() {
-                return Some(test_outbound(route.http()));
+                return Some(route.outbound());
             }
             if self.test_http_reactions.load(Ordering::Relaxed) {
                 if !shared.http.gateway.initialized() && shared.http.cached_bot_token.initialized()
@@ -113,15 +113,14 @@ impl TurnViewReconciler {
                 }
                 return lookup(None);
             }
-            let recording = self.test_recording_http.get_or_init(|| {
-                Arc::new(
-                    serenity::HttpBuilder::new("test-recording")
-                        .proxy("http://127.0.0.1:0")
-                        .ratelimiter_disabled(true)
-                        .build(),
-                )
+            let recording = self.test_recording.get_or_init(|| {
+                Arc::new(adk_runtime::services::discord_http::HttpOutbound::new(
+                    reqwest::Client::new(),
+                    "test-recording",
+                    "http://127.0.0.1:0",
+                ))
             });
-            Some(test_outbound(recording))
+            Some(recording.clone())
         };
         lookup
     }

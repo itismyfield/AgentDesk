@@ -2,7 +2,7 @@ use super::*;
 
 const MSG_DEDUP_TTL: std::time::Duration = std::time::Duration::from_secs(60);
 
-use crate::services::chat::shared_state::IntakeStamp as DuplicateStamp;
+use crate::services::chat::shared_state::{DispatchRoutingState, IntakeStamp as DuplicateStamp};
 use tokio::sync::watch;
 type MessageDigests = dashmap::DashMap<String, DuplicateStamp>;
 

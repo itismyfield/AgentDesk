@@ -63,7 +63,12 @@ pub(super) async fn answer<F: Future<Output = Result<(), Error>>>(
     {
         use native::{Mode, STOPS_ANSWER, admit, status};
         let http = provider_http(&data.shared.http, at.0);
-        if let Err(why) = ingress::command_thread(&(&http).into(), at.1).await {
+        if let Err(why) = ingress::command_thread(
+            &crate::services::chat::outbound::channel::turn_io(&http),
+            at.1,
+        )
+        .await
+        {
             tracing::warn!(channel_id = %at.1, %why, "tuimode thread lookup failed");
             return say("상위 채널을 확인하지 못했어요. 잠시 후 다시 시도해 주세요.".into()).await;
         }
@@ -114,8 +119,9 @@ pub(super) async fn answer<F: Future<Output = Result<(), Error>>>(
 pub(in crate::services::chat) mod native {
     use std::sync::Arc;
 
-    use super::super::restart::{hosted::select, known_conversation};
+    use super::super::restart::known_conversation;
     use super::{ChannelId, Data, ProviderKind, ids, ingress, serenity};
+    use crate::services::chat::actions::restart::hosted::select;
     use crate::services::chat::agy_delivery::official_ready;
     use crate::services::chat::official_range;
     use crate::services::chat::previous_provider_session::canonical_lookup;
@@ -191,7 +197,7 @@ pub(in crate::services::chat) mod native {
                 };
                 use futures::FutureExt;
                 let opened = std::panic::AssertUnwindSafe(start_reserved_headless_turn_with_owner(
-                    &(&ctx).into(),
+                    &crate::services::chat::outbound::channel::turn_io(&ctx.http),
                     channel,
                     "",
                     &user.name,

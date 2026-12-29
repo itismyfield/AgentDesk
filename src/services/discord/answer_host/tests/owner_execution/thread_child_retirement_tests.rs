@@ -1292,7 +1292,7 @@ async fn release_during_answer(case: Release) {
     );
     let http = bot_http::bot(&shared.http).unwrap();
     let deps = IntakeDeps {
-        io: (&http).into(),
+        io: crate::services::chat::outbound::channel::turn_io(&http),
         cache: None,
         ctx_for_chained_dispatch: None,
         shared: &shared,

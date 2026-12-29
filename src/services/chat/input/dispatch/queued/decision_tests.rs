@@ -45,7 +45,7 @@ async fn held_input_wakes_when_its_blocked_route_changes_pg() {
     };
     let http = std::sync::Arc::new(serenity::Http::new("Bot blocked-route-test"));
     let deps = crate::services::chat::queue::transport::IntakeDeps {
-        io: (&http).into(),
+        io: crate::services::chat::outbound::channel::turn_io(&http),
         cache: None,
         ctx_for_chained_dispatch: None,
         shared: &shared,
