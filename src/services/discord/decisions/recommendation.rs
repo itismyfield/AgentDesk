@@ -1,12 +1,11 @@
-use std::collections::{BTreeMap, VecDeque};
-use std::sync::Mutex;
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::{AskError, publication};
+use super::publication;
 use crate::db::decisions::requests::{NewRequest, fill_recommendation};
 use crate::services::decision_gate::{
     DecisionRequest, DecisionResult, Feature, NoAnswerReason, Question, Scope, installed,
@@ -19,10 +18,8 @@ pub(super) enum Scores {
 }
 
 const CLEAR_FAILURE: f64 = 0.95;
-type Rejection = ([u8; 32], &'static str, &'static str);
-static REJECTED: Mutex<VecDeque<Rejection>> = Mutex::new(VecDeque::new());
 
-pub(super) async fn review(ask: &NewRequest<'_>) -> Result<Scores, AskError> {
+pub(super) async fn review(ask: &NewRequest<'_>) -> Result<Scores, (&'static str, &'static str)> {
     let Some(gate) = installed() else {
         return Ok(Scores::Skip);
     };
@@ -48,13 +45,8 @@ pub(super) async fn review(ask: &NewRequest<'_>) -> Result<Scores, AskError> {
         .collect();
     let input_text = serde_json::json!([ask.title, ask.context, choices, buttons]).to_string();
     let hash: [u8; 32] = Sha256::digest(&input_text).into();
-    let cache = || {
-        REJECTED
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    };
-    if let Some(&(_, code, message)) = cache().iter().find(|entry| entry.0 == hash) {
-        return Err(AskError::Unclear(code, message));
+    if let Some(refusal) = gate.cached_refusal(hash) {
+        return Err(refusal);
     }
     let score = !ask.multiple
         && !ask
@@ -114,11 +106,9 @@ pub(super) async fn review(ask: &NewRequest<'_>) -> Result<Scores, AskError> {
     } else {
         None
     };
-    if let Some((code, message)) = refusal {
-        let mut recent = cache();
-        recent.truncate(1023);
-        recent.push_front((hash, code, message));
-        return Err(AskError::Unclear(code, message));
+    if let Some(refusal) = refusal {
+        gate.remember_refusal(hash, refusal);
+        return Err(refusal);
     }
     Ok(if score {
         Scores::Ready(probabilities)

@@ -206,7 +206,7 @@ pub(super) fn run(mut args: Args) -> Result<(), String> {
     if args.channel.is_some() && args.task.as_ref().is_none_or(|s| s.trim().is_empty()) {
         return Err("--channel requires --task".into());
     }
-    crate::server::routes::handoff_reason(
+    crate::server::routes::desktop_handoff::handoff_reason(
         args.tried.as_deref(),
         args.blocked.as_deref(),
         args.human_only.as_deref(),

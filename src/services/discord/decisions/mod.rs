@@ -190,7 +190,9 @@ async fn store_on(
     match requests::store_once(tx, &new).await {
         Ok(Stored::Created(id)) => Ok((
             (id, true, Publication::default()),
-            recommendation::review(&new).await?,
+            recommendation::review(&new)
+                .await
+                .map_err(|(code, message)| AskError::Unclear(code, message))?,
         )),
         Ok(Stored::Same(id, publication)) => {
             Ok(((id, false, publication), recommendation::Scores::Skip))

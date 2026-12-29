@@ -3,8 +3,9 @@ mod runtime {
     use super::policy;
     use super::types::*;
     use crate::config::decision_gate::DecisionGateConfig;
+    use std::collections::VecDeque;
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::{Arc, OnceLock};
+    use std::sync::{Arc, Mutex, OnceLock};
     use std::time::Duration;
     use tokio::time::Instant;
 
@@ -138,7 +139,10 @@ mod runtime {
     pub(super) type PolicySource = Arc<dyn Fn() -> Option<DecisionGateConfig> + Send + Sync>;
     static INSTALLED: OnceLock<Arc<DecisionGate>> = OnceLock::new();
 
+    type Refusal = (&'static str, &'static str);
+
     pub struct DecisionGate {
+        refusals: Mutex<VecDeque<([u8; 32], Refusal)>>,
         source: PolicySource,
         keys: [Option<SecretString>; 2],
         client: Option<reqwest::Client>,
@@ -157,6 +161,7 @@ mod runtime {
     impl DecisionGate {
         pub(super) fn new(source: PolicySource, keys: [Option<SecretString>; 2]) -> Self {
             Self {
+                refusals: Mutex::default(),
                 source,
                 keys,
                 client: reqwest::Client::builder()
@@ -188,6 +193,26 @@ mod runtime {
         #[cfg(any(test, feature = "test-support"))]
         pub fn install_for_test(self) -> bool {
             install(Arc::new(self), KeyLookupOutcome::On)
+        }
+
+        pub fn cached_refusal(&self, hash: [u8; 32]) -> Option<Refusal> {
+            let recent = self
+                .refusals
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            recent
+                .iter()
+                .find(|entry| entry.0 == hash)
+                .map(|entry| entry.1)
+        }
+
+        pub fn remember_refusal(&self, hash: [u8; 32], refusal: Refusal) {
+            let mut recent = self
+                .refusals
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            recent.truncate(1023);
+            recent.push_front((hash, refusal));
         }
 
         pub fn availability(&self, scope: &Scope) -> Result<Duration, OffReason> {

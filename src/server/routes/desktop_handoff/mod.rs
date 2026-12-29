@@ -26,6 +26,7 @@ use super::agents_turn_target::resolve_agent_turn_target;
 use super::auth::{HumanInputCaller, is_tailnet_peer};
 use super::respond::present;
 use super::{ApiRouter, AppState, protected_api_domain};
+use crate::db::postgres::shared_config;
 use crate::services::cluster::session_routing::resolve_worker_api_base_url;
 use crate::services::routines::store::ScreenWaitRef;
 use error::HandoffError;
@@ -493,13 +494,14 @@ async fn frame(
     let (token, viewer) = new_secret();
     if let Some(ResumeTarget::Human(agent, payload)) = &session.resume {
         let pool = state.pg_pool_ref().ok_or(HandoffError::Unavailable)?;
-        store::remember(
+        shared_config::remember_handoff_viewer(
             pool,
             &format!("{hash}:{viewer}"),
             json!([agent, payload]),
             session.expires,
         )
-        .await?;
+        .await
+        .map_err(|_| HandoffError::Unavailable)?;
     }
     session.viewer = Some(viewer);
     let cookie =
@@ -658,7 +660,11 @@ async fn done(
                 .then_some(("delivered", None)),
             _ => {
                 let key = format!("{hash}:{viewer}");
-                let (tx, agent, payload) = store::claim(pool, &key).await?;
+                let mut tx = pool.begin().await.map_err(|_| HandoffError::Unavailable)?;
+                let (agent, payload) = shared_config::take_handoff_viewer(&mut tx, &key)
+                    .await
+                    .map_err(|_| HandoffError::Unavailable)?
+                    .ok_or(HandoffError::Closed)?;
                 let caller = HumanInputCaller::CompletedHandoff;
                 let raw = payload.to_string().into();
                 let send =

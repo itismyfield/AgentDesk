@@ -25,8 +25,7 @@ mod decision_inbox;
 mod decisions;
 #[cfg(test)]
 mod decisions_tests;
-mod desktop_handoff;
-pub(crate) use desktop_handoff::handoff_reason;
+pub(crate) mod desktop_handoff;
 pub mod discord;
 pub mod dispatched_sessions;
 pub mod docs;
