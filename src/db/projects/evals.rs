@@ -578,7 +578,8 @@ async fn goal_sample(db: &mut PgConnection, project: &Project, row: &Value) -> R
         )
     } else {
         let (spec,reports): (Value,Value) = sqlx::query_as(
-            "SELECT i.pinned_spec || jsonb_build_object('title',i.title,'repo',i.repo,'level',i.level),
+            "SELECT COALESCE(i.pinned_spec,jsonb_build_object('body',i.body,'acceptance',i.acceptance,
+                    'input',i.input,'skip',i.skip)) || jsonb_build_object('title',i.title,'repo',i.repo,'level',i.level),
                 COALESCE((SELECT jsonb_object_agg(r.stage_id, r.verdict->'report' ORDER BY r.settled_at,r.attempt)
                     FROM stage_runs r WHERE r.item_uid=i.uid AND r.kind='work' AND r.revoked_at IS NULL
                         AND r.outcome='passed' AND r.verdict->'report' IS NOT NULL),'{}'::jsonb)

@@ -142,16 +142,19 @@ pub async fn goals(
             WHERE e.project_id=$1 AND e.kind IN ('goal_started','goal_measuring','goal_measured','goal_review',
                 'goal_answer','goal_wait','goal_asked','goal_selected')
                 AND state->'id'=g->'id' AND (state->>'epoch')::bigint=epoch
-                AND (state->>'pipeline')::bigint=$3
-            ORDER BY e.seq DESC LIMIT 1) last ON true ORDER BY ord")
+                AND (state->>'pipeline')::bigint<=$3
+            ORDER BY (state->>'pipeline')::bigint DESC,e.seq DESC LIMIT 1) last ON true ORDER BY ord")
         .bind(id).bind(Json(goals)).bind(pipeline).fetch_all(db).await?;
     Ok(states
         .into_iter()
         .map(|(goal, epoch, state)| {
-            state.unwrap_or_else(|| {
-                serde_json::json!({"goal":goal,"id":goal["id"],"pipeline":pipeline,
-            "epoch":epoch,"phase":"new","done":0,"more":0})
-            })
+            let last = state.unwrap_or_default();
+            if last["pipeline"] == pipeline {
+                return last;
+            }
+            serde_json::json!({"goal":goal,"id":goal["id"],"pipeline":pipeline,
+                "epoch":epoch,"phase":"new","done":0,"more":last["more"].as_u64().unwrap_or(0),
+                "previous":last["measured"].as_f64().or_else(||last["previous"].as_f64())})
         })
         .collect())
 }

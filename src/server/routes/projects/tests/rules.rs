@@ -373,8 +373,8 @@ async fn question(pool: &sqlx::PgPool) -> Uuid {
 async fn publish(pool: &sqlx::PgPool, id: Uuid) {
     assert!(begin_publication(pool, id, 1, 1, 1, &[]).await.unwrap());
     let posted = PublicationOutcome::Disabled {
-        thread_id: 2,
-        message_id: 3,
+        thread_id: id.as_u64_pair().1,
+        message_id: id.as_u64_pair().0,
     };
     assert!(settle_publication(pool, id, posted).await.unwrap());
 }
@@ -924,5 +924,130 @@ async fn goal_shortfall_is_measured_reviewed_and_asked_once_across_restart_pg() 
             .closed_at
             .is_some()
     );
+    world.site.close().await;
+}
+
+async fn goal_world(ids: &[&str]) -> World {
+    let world = World::open().await;
+    world.channels(json!({"codex":"4343"})).await;
+    world
+        .shaped("code", world::headless(), |body| {
+            body["pipeline"]["stages"]
+                .as_array_mut()
+                .unwrap()
+                .truncate(2);
+            body["project"]["goals"] = ids.iter().map(|id|
+            json!({"id":id,"text":id,"stage":"check","measure":"score","op":">=","value":2})
+        ).collect();
+        })
+        .await;
+    world
+}
+
+#[tokio::test]
+async fn goal_review_repair_independent_choices_pg() {
+    let mut world = goal_world(&["first", "second"]).await;
+    let both = |choice: &str| {
+        json!({"goal_review":"code","goals":[
+        {"id":"first","choice":choice,"reason":"계약 한도"},
+        {"id":"second","choice":choice,"reason":"비용 한도"}]})
+    };
+    tick(&world).await;
+    tick(&world).await;
+    let owner = world.turn().await;
+    let path = "/projects/code";
+    world
+        .site
+        .done(
+            "PATCH",
+            path,
+            json!({"expected_revision":1,"description":"새 설명"}),
+        )
+        .await;
+    world.report(&owner, both("impossible")).await;
+    tick(&world).await;
+    let other = world.turn().await;
+    world.report(&other, both("agree")).await;
+    tick(&world).await;
+    tick(&world).await;
+    let pool = world.site.pool.clone();
+    let list = |kind: &'static str| events::list(&pool, "code", Some(kind), 0);
+    let asked = list("goal_asked").await.unwrap();
+    assert_eq!(asked.len(), 2);
+    let request = |i: usize| {
+        asked[i].payload["request"]
+            .as_str()
+            .unwrap()
+            .parse::<Uuid>()
+            .unwrap()
+    };
+    let from = crate::db::decisions::discussion::requester(&pool, request(0))
+        .await
+        .unwrap();
+    assert_eq!(from.channel, Some(owner.channel.to_string()));
+    select_as_owner(&pool, request(0), 1).await;
+    tick(&world).await;
+    tick(&world).await;
+    assert_eq!(
+        world.site.get(path).await["project"]["goals"][0]["status"],
+        "사용자 답 기다림"
+    );
+    assert_eq!(list("goal_review").await.unwrap().len(), 2);
+    select_as_owner(&pool, request(1), 1).await;
+    tick(&world).await;
+    assert!(world.site.get(path).await["project"].get("goals").is_none());
+    assert_eq!(list("goal_asked").await.unwrap().len(), 2);
+    world.site.close().await;
+}
+
+#[tokio::test]
+async fn goal_review_repair_unstarted_completion_pg() {
+    let mut world = goal_world(&["quality"]).await;
+    world.add("code", "a", "닫힌 이슈").await;
+    let done = crate::domain::pipeline::Action::Finish {
+        reason: "이슈가 닫힘".into(),
+    };
+    let site = &world.site;
+    crate::db::projects::control::act(
+        &site.pool,
+        &site.config.workspaces,
+        ("code", "a"),
+        &done,
+        "tester",
+    )
+    .await
+    .unwrap();
+    tick(&world).await;
+    tick(&world).await;
+    let start = world.turn().await;
+    let answer = |choice: &str, reason: &str| json!({"goal_review":"code","goals":[{"id":"quality","choice":choice,"reason":reason}]});
+    world.report(&start, answer("ok", "확인 가능")).await;
+    tick(&world).await;
+    tick(&world).await;
+    let measured = events::list(&world.site.pool, "code", Some("goal_measured"), 0)
+        .await
+        .unwrap();
+    assert_eq!(measured.len(), 1);
+    assert!(measured[0].payload["error"].is_string());
+    let owner = world.turn().await;
+    world
+        .site
+        .done(
+            "POST",
+            "/projects/code/stop",
+            json!({"mode":"finish","reason":"점검"}),
+        )
+        .await;
+    world
+        .report(&owner, answer("impossible", "산출물 없음"))
+        .await;
+    tick(&world).await;
+    assert!(world.quiet());
+    world
+        .site
+        .done("POST", "/projects/code/resume", json!({"reason":"계속"}))
+        .await;
+    tick(&world).await;
+    assert_ne!(world.turn().await.provider, owner.provider);
     world.site.close().await;
 }

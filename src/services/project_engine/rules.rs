@@ -232,14 +232,14 @@ impl Engine {
             let Some(ending) = end_if_decided(&mut tx, request).await? else {
                 continue;
             };
-            let current = p.current_goal(&post) && states.contains(&post);
+            let current = states.contains(&post);
             let mut actor = String::from("server");
             let mut result = None;
             if let Ending::Chosen { key, .. } = ending {
                 actor=sqlx::query_scalar("SELECT actor_user_id FROM decision_input_events WHERE request_id=$1 AND kind='selection'")
                     .bind(request).fetch_one(&mut *tx).await?;
                 result = Some(if !current {
-                    "목표나 프로젝트가 이미 바뀌어 적용하지 않았어요."
+                    "목표나 단계 정의가 이미 바뀌어 적용하지 않았어요."
                 } else if key.as_deref() == Some("keep") {
                     post["phase"] = json!("add");
                     "목표를 유지하고 담당자에게 새 일감을 요청합니다."
@@ -263,13 +263,6 @@ impl Engine {
                 });
             } else {
                 post["phase"] = json!("closed");
-                let latest: Option<i64>=sqlx::query_scalar(
-                    "SELECT max(e.seq) FROM project_events e JOIN project_items i ON e.item_uid=i.uid
-                     WHERE e.project_id=$1 AND e.kind='item_status' AND e.payload->>'status'='done' AND i.eval IS NULL")
-                    .bind(&p.id).fetch_one(&mut *tx).await?;
-                if let Some(seq) = latest {
-                    post["done"] = json!(seq);
-                }
             }
             if !current {
                 post = json!({"request":request});
@@ -283,21 +276,25 @@ impl Engine {
         if states.is_empty() {
             return Ok(());
         }
-        for mut review in events::pending_reviews(&mut tx, &p.id, false, true).await? {
-            if p.current_goal(&review) {
-                answer_goals(&mut tx, &p, &mut review, None).await?;
+        for review in events::pending_reviews(&mut tx, &p.id, false, true).await? {
+            if answer_goals(&mut tx, &p, &review, &states, None).await? {
                 return Ok(tx.commit().await?);
             }
         }
         if self.bots.is_some() && states.iter().any(|r| r["phase"] == "review") {
-            let retry:Option<Value>=sqlx::query_scalar(
+            let retry:Vec<Value>=sqlx::query_scalar(
                 "SELECT e.payload FROM project_events e WHERE e.project_id=$1 AND e.kind='goal_review'
-                 AND e.payload->'version'=to_jsonb($2::bigint) AND e.payload->'pipeline'=to_jsonb($3::bigint)
+                 AND e.payload->'pipeline'=to_jsonb($2::bigint)
                  AND NOT EXISTS (SELECT 1 FROM project_events s WHERE s.project_id=$1
                    AND s.kind IN ('goal_sent','goal_answer') AND s.payload->'review'=e.payload->'review')
-                 ORDER BY e.seq LIMIT 1")
-                .bind(&p.id).bind(p.revision).bind(p.pipeline_revision).fetch_optional(&mut *tx).await?;
-            if let Some(review) = retry {
+                 ORDER BY e.seq")
+                .bind(&p.id).bind(p.pipeline_revision).fetch_all(&mut *tx).await?;
+            for mut review in retry {
+                let goals = review["goals"].as_array_mut().context("goals")?;
+                goals.retain(|row| states.contains(row));
+                if goals.is_empty() {
+                    continue;
+                }
                 if !admit(review["recipient"][1].as_str().context("provider")?) {
                     return Ok(());
                 }
@@ -310,6 +307,15 @@ impl Engine {
             .bind(&p.id)
             .fetch_optional(&mut *tx)
             .await?;
+        let exhausted = done.is_some()
+            || states.iter().any(|row| row["phase"] == "more")
+                && sqlx::query_scalar::<_, bool>(
+                    "SELECT NOT EXISTS (SELECT 1 FROM project_items WHERE project_id=$1
+                 AND eval IS NULL AND status NOT IN ('done','cancelled'))",
+                )
+                .bind(&p.id)
+                .fetch_one(&mut *tx)
+                .await?;
         let mut waiting = Vec::new();
         let mut measuring = false;
         for mut row in states {
@@ -339,11 +345,20 @@ impl Engine {
                 measuring = true;
                 continue;
             }
+            if phase == "more" && exhausted {
+                row["cancelled"] = json!("추가한 일감이 끝나지 않고 취소되거나 옮겨졌어요.");
+                if row["request"].is_string() {
+                    row["phase"] = json!("closed");
+                } else {
+                    row["phase"] = json!("ask");
+                    row["note"] = row["cancelled"].clone();
+                    row["reference"] = json!(Uuid::new_v4());
+                }
+                events::record(&mut tx, p.at(), "goal_wait", "server", row).await?;
+                return Ok(tx.commit().await?);
+            }
             if matches!(phase, "ok" | "more" | "closed" | "met") {
                 continue;
-            }
-            if row["version"].is_number() && !p.current_goal(&row) {
-                row["phase"] = json!("owner");
             }
             match row["phase"].as_str() {
                 Some("ask") => return Ok(post_goal(&self.pool, config, tx, &p, row).await?),
@@ -400,17 +415,16 @@ impl Engine {
         let target = bots.input_target(&route.0, route.1, true).await?;
         let thread = target.open_thread(route.1, &title).await?;
         for row in &mut waiting {
-            row["version"] = json!(p.revision);
             row["waiting"] = Value::Null;
             row["step"] = json!(step);
             row["phase"] = json!("review");
-            row["thread"] = json!(thread.to_string());
-            row["channel"] = json!(route.1);
             if step == "owner" {
+                row["thread"] = json!(thread.to_string());
+                row["channel"] = json!(route.1);
                 row["provider"] = json!(route.0);
             }
         }
-        let review = json!({"version":p.revision,"pipeline":p.pipeline_revision,"review":id,"goals":waiting,
+        let review = json!({"pipeline":p.pipeline_revision,"review":id,"goals":waiting,
             "recipient":[who,route.0,route.1],"token":digest(&token),"thread":thread.to_string()});
         events::record(&mut tx, p.at(), "goal_review", who, review.clone()).await?;
         tx.commit().await?;
@@ -461,7 +475,9 @@ impl Engine {
             "add" => {
                 "사용자가 목표를 그대로 두고 더 하기로 했어요. 새 일감을 넣고 more와 근거를 내세요."
             }
-            "again" => "다른 의견을 읽고 마지막으로 다시 판단하세요.",
+            "again" => {
+                "앞선 의견과 거절 이유가 있으면 읽고, 근거와 제안을 명확하게 다시 적어 마지막으로 판단하세요."
+            }
             _ if start => "시작 점검입니다. 아직 잰 값이 없으면 현실성과 목표 사이 모순만 보세요.",
             _ => {
                 "마지막 일감이 끝나도 목표를 충족하지 못했어요. 측정과 이전 결과를 비교해 다음 행동을 정하세요."

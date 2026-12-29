@@ -101,7 +101,7 @@ async fn submit_once(
         .map_err(|_| denied())?;
     let recipient = json!([actor, route.0, route.1]);
     let valid = |p: &projects::Project, r: &Value| {
-        p.live()
+        (p.live() || goal.is_some() && p.status == crate::domain::pipeline::ProjectStatus::Active)
             && asker(config, p) == actor
             && r["recipient"] == recipient
             && (r["token"] == digest(&token)
@@ -115,10 +115,10 @@ async fn submit_once(
             return Err(denied());
         }
         if goal.is_some() {
-            if !p.current_goal(&review) {
+            let states = p.goal_states(&mut tx).await?;
+            if !answer_goals(&mut tx, &p, &review, &states, Some(report)).await? {
                 return Err(denied());
             }
-            answer_goals(&mut tx, &p, &mut review, Some(report)).await?;
             tx.commit().await?;
             return Ok(Break(json!({"accepted":true})));
         }
@@ -576,9 +576,10 @@ pub(super) mod settlement {
 pub(crate) async fn answer_goals(
     tx: &mut sqlx::PgConnection,
     p: &projects::Project,
-    review: &mut Value,
+    review: &Value,
+    states: &[Value],
     report: Option<&Value>,
-) -> Result<(), ProjectError> {
+) -> Result<bool, ProjectError> {
     let bad = || {
         invalid(
             "goal_answer_invalid",
@@ -591,12 +592,18 @@ pub(crate) async fn answer_goals(
         .map(|v| {
             v["goals"]
                 .as_array()
-                .filter(|a| a.len() == rows.len())
+                .filter(|a| {
+                    a.len() <= rows.len()
+                        && a.iter().enumerate().all(|(i, answer)| {
+                            rows.iter().any(|r| r["id"] == answer["id"])
+                                && !a[..i].iter().any(|r| r["id"] == answer["id"])
+                        })
+                })
                 .ok_or_else(bad)
         })
         .transpose()?;
     let mut answers = Vec::new();
-    for mut row in rows.iter().cloned() {
+    for mut row in rows.iter().filter(|row| states.contains(row)).cloned() {
         let mut next = "ask";
         if let Some(given) = given {
             let entry = given
@@ -640,12 +647,12 @@ pub(crate) async fn answer_goals(
                             "점검을 시작한 뒤 새 일감을 먼저 넣어 주세요.",
                         ));
                     }
-                    row["more"] = json!(if step == "add" {
-                        0
-                    } else {
-                        row["more"].as_u64().unwrap_or(0) + 1
-                    });
-                    row["reason"] = json!(reason);
+                    if step != "add" {
+                        row["more"] = json!(row["more"].as_u64().unwrap_or(0) + 1);
+                    }
+                    row["first"] = json!({"choice":choice,"reason":reason});
+                    row["other"] = Value::Null;
+                    row["again"] = Value::Null;
                     next = "more";
                 }
                 ("owner" | "again", "unrealistic" | "conflict" | "impossible") => {
@@ -670,8 +677,12 @@ pub(crate) async fn answer_goals(
         row["phase"] = json!(next);
         answers.push(row);
     }
+    if answers.is_empty() {
+        return Ok(false);
+    }
     let answer = json!({"review":review["review"],"goals":answers});
-    events::record(tx, p.at(), "goal_answer", &actor, answer).await
+    events::record(tx, p.at(), "goal_answer", &actor, answer).await?;
+    Ok(true)
 }
 
 fn goal_question(actor: &str, owner: &str, row: &Value) -> Result<Check, ProjectError> {
@@ -764,24 +775,40 @@ pub(crate) async fn post_goal(
 ) -> Result<(), ProjectError> {
     let actor = asker(config, p);
     let owner = digest(&Uuid::new_v4());
-    let check = goal_question(actor, &owner, &row)?;
     tx.rollback().await?;
-    let scores = super::review(pool, &check.1, check.0)
-        .await
-        .map_err(refused)?;
+    let reviewed = async {
+        let check = goal_question(actor, &owner, &row)?;
+        let scores = super::review(pool, &check.1, check.0)
+            .await
+            .map_err(refused)?;
+        Ok::<_, ProjectError>((check, scores))
+    }
+    .await;
     if crate::db::global_stop::current(pool).await?.is_some() {
         return Ok(());
     }
     tx = pool.begin().await?;
     let locked = projects::lock(&mut tx, &p.id).await?;
-    if !locked.live()
-        || !locked.current_goal(&row)
-        || !locked.goal_states(&mut tx).await?.contains(&row)
-    {
+    if !locked.live() || !locked.goal_states(&mut tx).await?.contains(&row) {
         return Ok(());
     }
+    let ready = match reviewed {
+        Ok(ready) => ready,
+        Err(error) if error.cause == projects::Cause::Invalid => {
+            row["phase"] = json!(if row["refusal"].is_null() {
+                "again"
+            } else {
+                "closed"
+            });
+            row["refusal"] = json!(format!("결정 글을 올리지 못했어요. {}", error.message));
+            events::record(&mut tx, locked.at(), "goal_wait", "server", row).await?;
+            return Ok(tx.commit().await?);
+        }
+        Err(error) => return Err(error),
+    };
     let current = goal_question(asker(config, &locked), &owner, &row)?;
-    let (request, created) = save(&mut tx, current, &owner, (check, scores)).await?;
+    let (request, created) = save(&mut tx, current, &owner, ready).await?;
+    row["refusal"] = Value::Null;
     row["request"] = json!(request);
     row["phase"] = json!("user");
     events::record(&mut tx, p.at(), "goal_asked", actor, row).await?;

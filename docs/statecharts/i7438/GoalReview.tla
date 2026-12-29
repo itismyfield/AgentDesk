@@ -1,47 +1,63 @@
 -------------------------- MODULE GoalReview --------------------------
 EXTENDS Naturals
-VARIABLES phase, active, epoch, finish, score, streak, reviews, posts, target, userTarget, posted
-vars == <<phase, active, epoch, finish, score, streak, reviews, posts, target, userTarget, posted>>
+VARIABLES phase, active, epoch, finish, score, streak, reviews, posts, target, userTarget, posted,
+          sibling, pipeline, refused, newer
+vars == <<phase,active,epoch,finish,score,streak,reviews,posts,target,userTarget,posted,
+          sibling,pipeline,refused,newer>>
 Init == /\ phase = "measure" /\ active = TRUE /\ epoch = 0 /\ finish = 0 /\ score = 0
         /\ streak = 0 /\ reviews = 0 /\ posts = 0 /\ target = 2 /\ userTarget = 2 /\ posted = 0
-Advance(p) == /\ phase' = p /\ UNCHANGED <<active,epoch,finish,target,userTarget>>
-Stay(p) == /\ Advance(p) /\ UNCHANGED <<score,streak,reviews,posts,posted>>
+        /\ sibling = "user" /\ pipeline = 0 /\ refused = FALSE /\ newer = FALSE
+Advance(p) == /\ phase' = p /\ UNCHANGED <<active,epoch,finish,target,userTarget,sibling,pipeline,newer>>
+Stay(p) == /\ Advance(p) /\ UNCHANGED <<score,streak,reviews,posts,posted,refused>>
 Measure == /\ phase = "measure"
            /\ \E n \in 0..2 :
-               /\ score' = n
+               /\ score' = IF n = 0 THEN score ELSE n
                /\ streak' = IF n > score THEN 0 ELSE streak
                /\ Advance(IF finish > 0 /\ n >= target THEN "met" ELSE "ready")
-           /\ UNCHANGED <<reviews,posts,posted>>
+           /\ UNCHANGED <<reviews,posts,posted,refused>>
 Review == /\ phase = "ready" /\ Advance("owner") /\ reviews' = reviews+1
-          /\ UNCHANGED <<score,streak,posts,posted>>
+          /\ UNCHANGED <<score,streak,posts,posted,refused>>
 Accept == /\ phase \in {"owner","again"} /\ finish = 0 /\ Stay("work")
-More == /\ phase \in {"owner","again"} /\ streak < 2 /\ Advance("work")
-        /\ streak' = streak+1 /\ UNCHANGED <<score,reviews,posts,posted>>
+More == /\ phase \in {"owner","again"} /\ streak < 2 /\ Advance("more")
+        /\ streak' = streak+1 /\ UNCHANGED <<score,reviews,posts,posted,refused>>
+Cancel == /\ phase = "more" /\ Stay(IF posts = 0 THEN "ask" ELSE "closed")
 Other == /\ phase = "owner" /\ Stay("second")
 Disagree == /\ phase = "second" /\ Stay("again")
-Ask == /\ phase \in {"owner","second","again"} /\ Advance("user")
-       /\ posted' = epoch /\ posts' = posts+1 /\ UNCHANGED <<score,reviews,streak>>
+Propose == /\ phase \in {"owner","second","again"} /\ Stay("ask")
+Reject == /\ phase = "ask" /\ Advance(IF refused THEN "closed" ELSE "again")
+          /\ refused' = TRUE /\ UNCHANGED <<score,streak,reviews,posts,posted>>
+Ask == /\ phase = "ask" /\ Advance("user")
+       /\ posted' = epoch /\ posts' = posts+1 /\ UNCHANGED <<score,reviews,streak,refused>>
 Close == /\ phase = "user" /\ Stay("closed")
-Keep == /\ phase = "user" /\ posted = epoch /\ Advance("work")
-        /\ streak' = 0 /\ UNCHANGED <<score,reviews,posts,posted>>
-Change == /\ epoch = 0 /\ phase # "complete"
-          /\ epoch' = 1 /\ target' = 1 /\ userTarget' = 1 /\ phase' = "changed"
-          /\ streak' = 0 /\ reviews' = 0 /\ posts' = 0 /\ score' = 0
-          /\ UNCHANGED <<active,finish,posted>>
+Keep == /\ phase = "user" /\ posted = epoch /\ Stay("more")
+SiblingChoice == /\ sibling = "user" /\ sibling' = "removed"
+                 /\ UNCHANGED <<phase,active,epoch,finish,score,streak,reviews,posts,target,userTarget,
+                                 posted,pipeline,refused,newer>>
+Reset == /\ phase # "complete" /\ phase' = "changed" /\ reviews' = 0 /\ posts' = 0
+         /\ refused' = FALSE /\ UNCHANGED <<active,finish,posted,sibling,newer>>
+Change == /\ Reset /\ epoch = 0 /\ epoch' = 1 /\ target' = 1 /\ userTarget' = 1
+          /\ streak' = 0 /\ score' = 0 /\ UNCHANGED pipeline
+Save == /\ Reset /\ pipeline = 0 /\ pipeline' = 1
+        /\ UNCHANGED <<epoch,target,userTarget,score,streak>>
 Recheck == /\ phase = "changed" /\ Stay("measure")
 Late == /\ posted # epoch /\ UNCHANGED vars
-Finish == /\ phase \in {"work","closed","met"} /\ finish < 4
-          /\ finish' = finish+1 /\ phase' = "measure" /\ reviews' = 0 /\ posts' = 0
-          /\ UNCHANGED <<score,streak,target,userTarget,epoch,active,posted>>
-Complete == /\ phase = "met" /\ Stay("complete")
+Finish == /\ ~newer /\ phase \in {"work","more","closed","met","user"} /\ finish < 4
+          /\ newer' = TRUE
+          /\ UNCHANGED <<phase,active,epoch,finish,score,streak,reviews,posts,target,userTarget,posted,
+                          sibling,pipeline,refused>>
+ReMeasure == /\ newer /\ phase \in {"work","more","closed","met","ready"} /\ newer' = FALSE
+             /\ finish' = finish+1 /\ phase' = "measure" /\ reviews' = 0 /\ posts' = 0
+             /\ refused' = FALSE /\ UNCHANGED <<score,streak,target,userTarget,epoch,active,posted,sibling,pipeline>>
+Complete == /\ phase = "met" /\ ~newer /\ sibling = "removed" /\ Stay("complete")
 StopResume == /\ active' = ~active
-              /\ UNCHANGED <<phase,epoch,finish,score,streak,reviews,posts,target,userTarget,posted>>
+              /\ UNCHANGED <<phase,epoch,finish,score,streak,reviews,posts,target,userTarget,posted,
+                              sibling,pipeline,refused,newer>>
 Restart == UNCHANGED vars
-Next == Restart \/ StopResume \/ Late \/
-    (active /\ (Measure \/ Review \/ Accept \/ More \/ Other \/ Disagree \/ Ask \/ Close
-                 \/ Keep \/ Change \/ Recheck \/ Finish \/ Complete))
+Next == Restart \/ StopResume \/ Late \/ Accept \/ More \/ Other \/ Disagree \/ Propose \/
+    (active /\ (Measure \/ Review \/ Cancel \/ Reject \/ Ask \/ Close \/ Keep \/ SiblingChoice
+                 \/ Change \/ Save \/ Recheck \/ Finish \/ ReMeasure \/ Complete))
 Spec == Init /\ [][Next]_vars
-NoFalseDone == phase = "complete" => finish > 0 /\ score >= target /\ score # 0
+NoFalseDone == phase = "complete" => finish > 0 /\ score >= target /\ score # 0 /\ ~newer /\ sibling = "removed"
 Once == reviews <= 1 /\ posts <= 1
 UserOnly == target = userTarget
 Bound == streak <= 2

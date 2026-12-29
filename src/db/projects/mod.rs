@@ -129,10 +129,6 @@ impl Project {
         parse_definition(&value)
     }
 
-    pub fn current_goal(&self, row: &Value) -> bool {
-        row["pipeline"] == self.pipeline_revision && row["version"] == self.revision
-    }
-
     pub async fn goal_states(&self, db: &mut PgConnection) -> Result<Vec<Value>> {
         events::goals(db, &self.id, &self.goals, self.pipeline_revision).await
     }

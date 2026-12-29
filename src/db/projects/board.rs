@@ -405,7 +405,11 @@ async fn goals(conn: &mut PgConnection, id: &str) -> ProjectResult<Option<Vec<Pr
         if let Some(reason) = row["error"].as_str() {
             status = format!("재지 못함 · {reason} · {status}");
         }
-        if let Some(reason) = row["waiting"].as_str() {
+        if let Some(reason) = row["waiting"]
+            .as_str()
+            .or_else(|| row["refusal"].as_str())
+            .or_else(|| row["cancelled"].as_str())
+        {
             status.push_str(&format!(" · {reason}"));
         }
         let field = |key: &str| goal[key].as_str().unwrap_or_default().to_owned();
@@ -485,15 +489,6 @@ pub async fn status(conn: &mut PgConnection, name: &str) -> ProjectResult<Value>
     let mut project = json!({"id":id,"name":title});
     if let Some(goals) = goals(conn, id).await? {
         project["goals"] = json!(goals);
-        let activity:Vec<Value>=sqlx::query_scalar(
-            "SELECT jsonb_strip_nulls(jsonb_build_object('seq',e.seq,'kind',e.kind,'run',e.payload->'run',
-                'review',e.payload->'review','step',e.payload#>'{goals,0,step}',
-                'provider',e.payload#>'{recipient,1}','request',q.request_id,'post',d.forum_message_id))
-             FROM project_events e LEFT JOIN decision_requests q ON e.payload->>'request'=q.request_id::text
-             LEFT JOIN decision_publications d ON d.request_id=q.request_id AND d.state='disabled'
-             WHERE e.project_id=$1 AND e.kind IN ('goal_measured','goal_review','goal_answer','goal_asked','project_done')
-             ORDER BY e.seq DESC LIMIT 100").bind(id).fetch_all(&mut *conn).await?;
-        project["goal_activity"] = json!(activity);
     }
     let items: Vec<Value> = sqlx::query_scalar(listed!("$2",
         "SELECT jsonb_build_object(
