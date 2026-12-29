@@ -94,6 +94,7 @@ type HomeLookup = fn(u64) -> Option<(String, bool)>;
 
 pub(crate) static RELATION: OnceLock<fn(u64) -> Relation> = OnceLock::new();
 pub(crate) static AGY: OnceLock<fn(u64) -> bool> = OnceLock::new();
+pub(crate) static EXECUTOR: OnceLock<fn(u64) -> Option<String>> = OnceLock::new();
 pub(crate) static HOME: OnceLock<HomeLookup> = OnceLock::new();
 
 pub(crate) fn selected_home(id: u64) -> Option<String> {

@@ -285,7 +285,8 @@ pub fn writer_policy_channel(channel: u64) -> u64 {
 }
 
 pub(crate) fn install_relation() {
-    use crate::services::session_host::surface_policy::{AGY, HOME, RELATION};
+    use crate::services::session_host::surface_policy::{AGY, EXECUTOR, HOME, RELATION};
+    let _ = EXECUTOR.set(intake_route::relay_executor);
     let _ = AGY.set(|id| with_boot_channels(|b| b.is_some_and(|b| b.agy_target(id).is_some())));
     let _ = HOME.set(|id| {
         with_boot_channels(|boot| {
@@ -315,11 +316,18 @@ fn claim_for_placement(
 ) -> Result<(), intake_route::PlacementHold> {
     use intake_route::PlacementHold;
     with_boot_channels(|snapshot| {
-        let Some(snapshot) = snapshot.filter(|s| !s.channels().is_empty()) else {
+        let Some(snapshot) = snapshot else {
             return Ok(());
         };
         let child = channel.and_then(|channel| snapshot.child(channel));
-        if channel.is_some_and(|channel| !snapshot.channels().contains(&channel)) && child.is_none()
+        if child.is_none()
+            && channel.map_or_else(
+                || snapshot.channels().is_empty(),
+                |id| {
+                    !snapshot.channels().contains(&id)
+                        && !intake_route::matches_provider(snapshot, provider, id)
+                },
+            )
         {
             return Ok(());
         }
