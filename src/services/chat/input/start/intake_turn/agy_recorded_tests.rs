@@ -365,15 +365,37 @@ async fn recover_live(
 
 #[tokio::test]
 async fn agy_unlaunched_boot_runs_front_and_next_once_pg() {
-    Box::pin(unlaunched_front(false)).await;
+    Box::pin(unlaunched_front(Front::Waiting, false)).await;
+}
+
+#[tokio::test]
+async fn agy_unsent_relay_reboot_runs_front_without_a_failure_notice_pg() {
+    Box::pin(unlaunched_front(Front::Waiting, true)).await;
+}
+
+#[tokio::test]
+async fn agy_unsent_relay_reboot_reports_a_lost_front_once_pg() {
+    Box::pin(unlaunched_front(Front::Lost, true)).await;
+}
+
+#[tokio::test]
+async fn agy_unlaunched_boot_reports_a_lost_front_once_pg() {
+    Box::pin(unlaunched_front(Front::Lost, false)).await;
 }
 
 #[tokio::test]
 async fn agy_unlaunched_cancel_skips_front_and_releases_home_pg() {
-    Box::pin(unlaunched_front(true)).await;
+    Box::pin(unlaunched_front(Front::Cancelled, false)).await;
 }
 
-async fn unlaunched_front(cancel_first: bool) {
+#[derive(Clone, Copy, PartialEq)]
+enum Front {
+    Waiting,
+    Cancelled,
+    Lost,
+}
+
+async fn unlaunched_front(state: Front, bound: bool) {
     use super::super::super::receive::busy_inject::payload_tests::AcpSink;
     use crate::db::dispatched_session_canonical_identity::{
         CanonicalSessionIdentity, SessionIdentityKind, upsert_hook_session_with_identity_pg,
@@ -475,7 +497,9 @@ async fn unlaunched_front(cancel_first: bool) {
     );
     assert!(outbox::mark_spawned(&pool, row.id, "worker").await.unwrap());
     let _writer = ready_delivery_writer(&pool, &row).await;
-    admit_fixture(&shared, channel, front, &payload.user_text).await;
+    if state != Front::Lost {
+        admit_fixture(&shared, channel, front, &payload.user_text).await;
+    }
     let input = discord_input(&row.provider, home_id, front.get(), [], &row.user_text);
     let start = || {
         admit_source(
@@ -552,9 +576,12 @@ async fn unlaunched_front(cancel_first: bool) {
         settings.allowed_channel_ids = home.to_vec();
     }
     assert!(clear_idle_direct(&shared, &home, "owner").await.is_err());
+    if bound {
+        reattach_unsent_relay(&shared, root.path(), &owner, execution).await;
+    }
     let sink = AcpSink::default();
     let recover = || recover_channels(&shared, None, std::future::ready(Some(sink.clone())));
-    if cancel_first {
+    if state == Front::Cancelled {
         let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         registry
             .register(owner.provider.clone(), shared.clone())
@@ -591,7 +618,7 @@ async fn unlaunched_front(cancel_first: bool) {
         !custody_open(home_id),
         "boot left the unlaunched input waiting"
     );
-    if !cancel_first {
+    if state == Front::Waiting {
         assert!(start().await.unwrap().unwrap().local);
         assert_eq!(settled_input(root.path(), home_id, key.id).unwrap(), None);
     }
@@ -617,10 +644,54 @@ async fn unlaunched_front(cancel_first: bool) {
         .map(|frame| frame["params"]["prompt"][0]["text"].clone())
         .collect();
     let expected = [json!(payload.user_text), json!("following-input")];
-    assert_eq!(prompts, &expected[usize::from(cancel_first)..]);
+    assert_eq!(prompts, &expected[usize::from(state != Front::Waiting)..]);
+    let posts = sink.0.lock().unwrap().clone();
+    let failed = posts.iter().filter(|post| post.contains("답변 실행 실패"));
+    assert_eq!(failed.count(), usize::from(state == Front::Lost));
     clear_idle_direct(&shared, &home, "owner").await.unwrap();
     pool.close().await;
     db.drop().await;
+}
+
+async fn reattach_unsent_relay(
+    shared: &Arc<SharedData>,
+    root: &std::path::Path,
+    owner: &crate::db::dispatched_sessions::hosted_execution::HostedOwner,
+    execution: uuid::Uuid,
+) {
+    use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+    use crate::services::agy_acp::relay::{Header, Relay};
+    use crate::services::chat::outbound::answer_port::agy::recovery::adopt_restarted_turns;
+    use std::process::Stdio;
+
+    let channel = owner.channel_id.parse().unwrap();
+    let dir = root.join("relay");
+    let mut header = Header::new(channel, execution, "fixture".into());
+    header.owner_node = Some(owner.owner_node.clone());
+    let relay = Relay::create(&dir, header.clone()).unwrap();
+    let child = tokio::process::Command::new("/bin/sh")
+        .args(["-c", "exit 0"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    relay.run(child).await.unwrap();
+    let nonce = execution.simple().to_string();
+    let mut record = test_support::record(owner, &nonce, HostedState::Bound);
+    record.direct = true;
+    record.location = None;
+    let expected = record.expected.as_mut().unwrap();
+    expected.binding_provider.clone_from(&owner.provider);
+    expected.root.pid = 2_000_000_000;
+    record.source_ref.initial_source = Some(format!("{}:{}", header.log_id, dir.display()));
+    sqlx::query("UPDATE sessions SET hosted_execution=$1 WHERE channel_id=$2")
+        .bind(sqlx::types::Json(&record))
+        .bind(&owner.channel_id)
+        .execute(shared.pg_pool.as_ref().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(adopt_restarted_turns(shared, None).await, [channel]);
+    assert!(shared.has_active_recorded_mailbox(channel).await.unwrap());
 }
 
 fn received_by_acp(root: &std::path::Path, text: &str) -> usize {
