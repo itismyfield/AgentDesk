@@ -52,6 +52,7 @@ impl From<SessionPresence> for HostPresence {
 pub enum HostKey {
     Enter,
     Escape,
+    Down,
     AltM,
     CtrlS,
     CtrlU,
@@ -68,6 +69,7 @@ impl HostKey {
         match self {
             Self::Enter => "enter",
             Self::Escape => "esc",
+            Self::Down => "down",
             Self::AltM => "alt+m",
             Self::CtrlS => "ctrl+s",
             Self::CtrlU => "ctrl+u",

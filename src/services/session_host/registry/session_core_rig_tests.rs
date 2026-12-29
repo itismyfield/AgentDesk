@@ -92,6 +92,7 @@ pub struct World {
     pub after_status: Option<fn(&mut World)>,
     pub status_unavailable: bool,
     pub status_reply: Option<Value>,
+    pub viewport: Option<String>,
     pub missed_status: Option<&'static str>,
     pub calls: Vec<String>,
     pub pid: Option<u32>,
@@ -260,6 +261,11 @@ impl World {
                     .filter(|record| wanted.is_null() || &record["labels"]["adk_op"] == wanted);
                 Ok(json!({"terminals": named.collect::<Vec<_>>(), "machines": []}))
             }
+            "terminal.read" => self
+                .viewport
+                .as_ref()
+                .map(|s| json!({"complete":true,"how":"screen","text":s}))
+                .ok_or("unsupported"),
             "terminal.get" => found.map(|index| self.record(index)).ok_or("not_found"),
             "events.subscribe" => found
                 .map(|index| json!({"seq": 1, "channel": null, "terminals": [self.record(index)]}))

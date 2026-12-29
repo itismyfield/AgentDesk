@@ -234,8 +234,11 @@ fn persist_claude_continuation_session_files(
     Ok(true)
 }
 
+pub(crate) const RM_WAIT: &str = "CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIMEOUT";
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ClaudeTuiLaunchSettings<'a> {
+    pub(crate) channel: bool,
     pub(crate) model: Option<&'a str>,
     pub(crate) fast_mode: Option<bool>,
     pub(crate) effort: Option<&'a str>,
@@ -304,6 +307,7 @@ pub(crate) fn prepare_claude_tui_launch_with_continuation_owner(
             launch.fast_mode,
             effort.ultracode(),
             launch.code_mode,
+            launch.channel,
         )?;
         write_launch_script(
             &files.launch_script_path,
@@ -311,7 +315,7 @@ pub(crate) fn prepare_claude_tui_launch_with_continuation_owner(
             &files.hook_settings_path,
             effort,
             owner_first_submit,
-            launch.code_mode.is_some(),
+            launch,
         )
     })();
     if let Err(error) = result {
@@ -381,7 +385,7 @@ fn write_launch_script(
     hook_settings_path: &Path,
     effort: LaunchEffort<'_>,
     owner_first_submit: bool,
-    scoped_code_mode: bool,
+    launch: ClaudeTuiLaunchSettings<'_>,
 ) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| {
@@ -408,8 +412,12 @@ fn write_launch_script(
         .map(|arg| shell_escape(&arg))
         .collect::<Vec<_>>()
         .join(" ");
-    let mut env_exports = String::new();
-    if scoped_code_mode {
+    let mut env_exports = if launch.channel {
+        format!("export {RM_WAIT}=1\n")
+    } else {
+        format!("unset {RM_WAIT}\n")
+    };
+    if launch.code_mode.is_some() {
         env_exports.push_str("unset CLAUDE_CODE_EXPERIMENTAL_CODE_MODE\n");
     }
     effort.append_shell_env(&mut env_exports);
@@ -445,6 +453,7 @@ fn write_launch_script(
 
 pub fn official_env() -> impl Iterator<Item = (String, String)> {
     [
+        (RM_WAIT, "1"),
         ("CLAUDE_CODE_RESUME_PROMPT", "_"),
         ("CLAUDE_CODE_RESUME_INTERRUPTED_TURN", "0"),
         ("CLAUDE_CODE_THINKING_DISPLAY", "summarized"),

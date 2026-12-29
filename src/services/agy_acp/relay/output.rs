@@ -802,6 +802,34 @@ impl TurnOutput {
                     }
                     tool.merge(call, data);
                     tool.merge_stream(&call, data);
+                    if self.dialect == Dialect::Claude
+                        && !history
+                        && tool_progress
+                        && call.status == Some("failed")
+                        && [
+                            &data["_meta"]["claudeCode"]["toolResponse"]["message"],
+                            &data["content"][0]["content"]["text"],
+                            call.raw_output,
+                        ]
+                        .into_iter()
+                        .filter_map(Value::as_str)
+                        .any(|s| {
+                            s.trim_start_matches("Permission denied: ").starts_with(
+                                "A built-in Claude Code safety check denied this command",
+                            )
+                        })
+                    {
+                        let command = tool
+                            .input
+                            .get("command")
+                            .and_then(Value::as_str)
+                            .or(tool.command.as_deref())
+                            .and_then(|s| safe_text(&s.replace(['\n', '\r'], " "), 900))
+                            .unwrap_or_else(|| "(명령 내용을 확인할 수 없어요)".into());
+                        self.body.push_str(&format!(
+                            "\nClaude가 안전 검사에서 다음 명령을 거절했어요. {command}\n"
+                        ));
+                    }
                 } else {
                     tool.merge_agy(call.raw_input);
                     tool.merge(call, data);

@@ -17,6 +17,7 @@ pub use hook_event::{
     CHOICE_REQUESTS, ChoiceRequest, KeptChoice, choice_answer, choice_request, keep_choice_request,
     note_choice_hook, restore_choice_request, settle_choice_request,
 };
+pub use hook_event::{decide, permission, permission_channels, permission_open};
 pub mod adoption_retry;
 pub mod observation_ingress;
 #[cfg(all(test, unix))]
@@ -212,7 +213,9 @@ pub(super) fn note_claude_activity(
     else {
         return;
     };
-    note_choice_hook(&ctx.execution_nonce, kind, payload);
+    if headers.get("x-agentdesk-permission").is_none() {
+        note_choice_hook(&ctx.execution_nonce, kind, payload);
+    }
     let (Some(native), Some(path), Some(channel)) = (
         payload["session_id"].as_str(),
         payload["transcript_path"]
@@ -533,6 +536,18 @@ async fn receive_hook(
     {
         body["additionalContext"] = text.into();
     }
+    let approval = event.original_context.as_ref().and_then(|ctx| {
+        let channel = ctx.channel_id.filter(|id| *id != 0)?;
+        (activity_accepted
+            && provider == "claude"
+            && event.kind == HookEventKind::PermissionRequest
+            && headers
+                .get("x-agentdesk-permission")
+                .is_some_and(|h| h == "live")
+            && relay_published.is_some_and(|at| at >= ctx.created_at && at <= Utc::now())
+            && receipt_ticket.is_some())
+        .then(|| (ctx.clone(), channel, event.payload.clone()))
+    });
     let should_drop_broadcast = payload_is_noise
         && !matches!(
             event.kind,
@@ -573,7 +588,14 @@ async fn receive_hook(
         }
     }
 
-    finish_hook_receipt(&state, receipt_ticket, StatusCode::ACCEPTED, body, true)
+    let receipt = finish_hook_receipt(&state, receipt_ticket, StatusCode::ACCEPTED, body, true);
+    if let Some((ctx, channel, payload)) = approval {
+        return (
+            StatusCode::ACCEPTED,
+            Json(hook_event::ask(ctx, channel, payload).await),
+        );
+    }
+    receipt
 }
 
 fn finish_hook_receipt(

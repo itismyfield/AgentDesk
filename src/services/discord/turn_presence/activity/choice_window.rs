@@ -115,26 +115,49 @@ pub(super) fn note(channel: u64, run: &HostReading, facts: Option<&InputFacts>) 
     }
     let ready = || question(facts?, run.status.as_ref()?);
     let question = ready().filter(|_| run.owner.provider == "codex");
+    observe(
+        channel,
+        &run.owner,
+        &run.location,
+        &run.nonce,
+        run.first_screen,
+        run.status.as_ref(),
+        question,
+    );
+}
+
+pub(in crate::services::discord) fn observe(
+    channel: u64,
+    owner: &HostedOwner,
+    location: &Option<HostedLocation>,
+    nonce: &str,
+    first_screen: bool,
+    status: Option<&Osc7501Record>,
+    question: Option<WindowQuestion>,
+) {
     CHOICE_WINDOWS.send_if_modified(|windows| {
         let active = |r: &&Osc7501Record| r.state == Osc7501State::Blocked || question.is_some();
-        let Some(record) = run.status.as_ref().filter(active) else {
+        let Some(record) = status.filter(active) else {
             return windows.insert(channel, None) != Some(None);
         };
         if let Some(Some(last)) = windows.get_mut(&channel)
-            && last.first_screen == run.first_screen
-            && last.nonce == run.nonce
-            && last.owner == run.owner
+            && last.first_screen == first_screen
+            && last.nonce == nonce
+            && last.owner == *owner
+            && last.location == *location
             && last.question == question
+            && (question.is_some()
+                || last.record.as_ref().and_then(|r| r.reported_at) == record.reported_at)
             && (question.is_some() || last.record.as_ref() == Some(record))
         {
             return last.record.replace(record.clone()).as_ref() != Some(record);
         }
         let window = ChoiceWindow {
-            first_screen: run.first_screen,
+            first_screen,
             opened: uuid::Uuid::new_v4(),
-            nonce: run.nonce.clone(),
-            owner: run.owner.clone(),
-            location: run.location.clone(),
+            nonce: nonce.to_owned(),
+            owner: owner.clone(),
+            location: location.clone(),
             record: Some(record.clone()),
             question,
         };
@@ -157,6 +180,34 @@ pub async fn admitted_execution(
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Option<HostedExecution> {
-    let (run, _) = unbound::hosted_bound::read_view(shared, provider, channel).await?;
-    (run.record.state == HostedState::Bound).then_some(*run.record)
+    if *provider != ProviderKind::Antigravity {
+        let (run, _) = unbound::hosted_bound::read_view(shared, provider, channel).await?;
+        return Some(*run.record);
+    }
+    channel_execution(shared, provider, channel).await
+}
+
+pub async fn channel_execution(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) -> Option<HostedExecution> {
+    use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord};
+    use crate::services::discord::session_canonical_identity::lookup_hosted;
+    let HostedLookup::Found(found) = lookup_hosted(
+        shared.pg_pool.as_ref()?,
+        &shared.token_hash,
+        provider.as_str(),
+        &channel.to_string(),
+    )
+    .await
+    else {
+        return None;
+    };
+    let HostedRecord::Known(record) = found.record else {
+        return None;
+    };
+    (record.state == HostedState::Bound
+        && record.owner.owner_node == crate::config::session_hosts::local_node()?)
+    .then_some(*record)
 }

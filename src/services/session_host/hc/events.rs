@@ -11,6 +11,35 @@ use crate::services::session_host::model::{HostError, HostOscEvent, Osc7501Recor
 
 const SILENCE: Duration = Duration::from_secs(45);
 
+pub(super) fn status(record: &Value, turn: Option<u64>) -> Option<Osc7501Record> {
+    let active: Vec<_> = record["records"]
+        .as_object()
+        .into_iter()
+        .flat_map(|r| r.iter())
+        .filter(|(_, r)| r["state"] == "blocked")
+        .collect();
+    let mut status = record["status"].clone();
+    let mut stamp = record["status_ms"].as_i64();
+    if let Some((id, child)) = active
+        .iter()
+        .copied()
+        .find(|(_, r)| r["kind"] == "permission")
+    {
+        if status["state"] == "blocked" || active.len() > 1 {
+            status = json!({"state":"blocked","kind":"permission","msg":"multiple prompts"});
+        } else {
+            status = child.clone();
+            status["title"] = format!("{}:{}", id, child["title"]).into();
+            if id == "startup/trust" {
+                stamp = stamp.or_else(|| record["created_ms"].as_i64());
+            }
+        }
+    }
+    let mut seen = Osc7501Record::root(&status, turn)?;
+    seen.reported_at = stamp;
+    Some(seen)
+}
+
 pub(super) struct Connector {
     pub(super) socket: CoreSocket,
     pub(super) terminal: String,
@@ -53,7 +82,7 @@ impl OscRawConnector for Connector {
             heard: Instant::now(),
         };
         Ok(OscConnection::Open(
-            Osc7501Record::root(&record["status"], turn),
+            status(record, turn),
             Box::new(connection),
         ))
     }
@@ -87,9 +116,7 @@ impl Connection {
             self.turn = Some(turn);
         }
         match params["type"].as_str()? {
-            "status" | "restarted" => {
-                Osc7501Record::root(&data["status"], self.turn).map(HostOscEvent::Status7501)
-            }
+            "status" | "restarted" => status(data, self.turn).map(HostOscEvent::Status7501),
             "finished" => Some(HostOscEvent::Exited {
                 exit_code: data["exit_code"].as_i64(),
             }),

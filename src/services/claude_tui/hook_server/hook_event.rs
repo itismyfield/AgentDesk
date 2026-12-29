@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
@@ -54,7 +54,7 @@ pub(super) fn original_context(headers: &axum::http::HeaderMap) -> Option<Bindin
     }
 }
 
-const KEPT_CALLS: usize = 64;
+const KEPT_ANSWERS: usize = 64;
 
 static SEQ: AtomicU64 = AtomicU64::new(1);
 static EXECUTIONS: LazyLock<Mutex<HashMap<String, Execution>>> = LazyLock::new(Default::default);
@@ -99,7 +99,6 @@ struct Execution {
     calls: Vec<(String, Tool)>,
     asked: Vec<(u64, Option<String>, Tool)>,
     answers: Vec<(u64, String, Option<String>, Value)>,
-    overflow: HashSet<Option<String>>,
 }
 
 impl Execution {
@@ -108,20 +107,12 @@ impl Execution {
         self.asked.retain(|(_, _, t)| t.agent.as_deref() != agent);
         self.answers
             .retain(|(_, _, owner, _)| owner.as_deref() != agent);
-        self.overflow.remove(&agent.map(str::to_owned));
-        let empty = self.calls.is_empty() && self.asked.is_empty() && self.answers.is_empty();
-        empty && self.overflow.is_empty()
+        self.calls.is_empty() && self.asked.is_empty() && self.answers.is_empty()
     }
 }
 
 fn executions() -> std::sync::MutexGuard<'static, HashMap<String, Execution>> {
     EXECUTIONS.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-fn keep<T>(items: &mut Vec<T>, item: T) -> Option<T> {
-    let lost = (items.len() == KEPT_CALLS).then(|| items.remove(0));
-    items.push(item);
-    lost
 }
 
 pub fn note_choice_hook(nonce: &str, kind: &HookEventKind, payload: &Value) {
@@ -134,6 +125,9 @@ pub fn note_choice_hook(nonce: &str, kind: &HookEventKind, payload: &Value) {
     let root = agent.is_none();
     let mut executions = executions();
     if (*kind == HookEventKind::Stop && root) || (*kind == HookEventKind::SubagentStop && !root) {
+        LIVE.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|_, p| p.nonce != nonce || p.agent.as_str() != agent);
         if executions.get_mut(nonce).is_some_and(|e| e.retire(agent)) {
             executions.remove(nonce);
         }
@@ -158,6 +152,9 @@ pub fn note_choice_hook(nonce: &str, kind: &HookEventKind, payload: &Value) {
             kind,
             HookEventKind::PreToolUse | HookEventKind::PermissionRequest
         )
+        && payload["prompt_id"]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty())
         && execution.prompt != payload["prompt_id"]
     {
         execution.retire(None);
@@ -170,14 +167,12 @@ pub fn note_choice_hook(nonce: &str, kind: &HookEventKind, payload: &Value) {
             execution
                 .calls
                 .retain(|(known, call)| known != id || call.agent.as_deref() != agent);
-            let lost = keep(&mut execution.calls, (id.to_owned(), tool));
-            execution.overflow.extend(lost.map(|(_, t)| t.agent));
+            execution.calls.push((id.to_owned(), tool));
         }
         (HookEventKind::PermissionRequest, _) => {
             let Some(tool) = tool() else { return };
             let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-            let lost = keep(&mut execution.asked, (seq, id.map(str::to_owned), tool));
-            execution.overflow.extend(lost.map(|(_, _, t)| t.agent));
+            execution.asked.push((seq, id.map(str::to_owned), tool));
         }
         (HookEventKind::PostToolUse | HookEventKind::PostToolUseFailure, Some(id)) => {
             let same =
@@ -202,7 +197,10 @@ pub fn note_choice_hook(nonce: &str, kind: &HookEventKind, payload: &Value) {
                 _ => return,
             };
             if let Some(seq) = seq {
-                let _ = keep(&mut execution.answers, (seq, id, call.agent, answer));
+                if execution.answers.len() == KEPT_ANSWERS {
+                    execution.answers.remove(0);
+                }
+                execution.answers.push((seq, id, call.agent, answer));
             }
         }
         _ => return,
@@ -216,7 +214,7 @@ pub fn choice_request(
     shown: impl Fn(&ChoiceRequest) -> bool,
 ) -> Option<(u64, String, ChoiceRequest, Option<String>)> {
     let executions = executions();
-    let Execution { asked, calls, .. } = executions.get(nonce).filter(|e| e.overflow.is_empty())?;
+    let Execution { asked, calls, .. } = executions.get(nonce)?;
     let mut requests = asked.iter().filter(|(_, _, t)| shown(&t.detail));
     let mut matching = calls.iter().filter(|(_, t)| shown(&t.detail));
     let (seq, expected, asked) = requests.next()?;
@@ -270,4 +268,122 @@ pub fn settle_choice_request(nonce: &str, seq: u64, id: &str) {
             calls.retain(|(known, call)| known != id || !request.same(call));
         }
     }
+}
+
+struct Pending {
+    channel: u64,
+    nonce: String,
+    agent: Value,
+    question: ChoiceRequest,
+    sender: tokio::sync::oneshot::Sender<bool>,
+}
+
+static LIVE: LazyLock<Mutex<std::collections::BTreeMap<u64, Pending>>> =
+    LazyLock::new(Default::default);
+
+struct Open(u64);
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        LIVE.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
+        CHOICE_REQUESTS.send_modify(|n| *n += 1);
+    }
+}
+
+pub fn permission_channels() -> Vec<u64> {
+    LIVE.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .map(|p| p.channel)
+        .collect()
+}
+
+pub fn permission_open(nonce: &str) -> bool {
+    LIVE.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .any(|p| p.nonce == nonce)
+}
+
+pub fn permission(channel: u64) -> Option<(u64, String, ChoiceRequest)> {
+    let live = LIVE.lock().ok()?;
+    let (&seq, p) = live.iter().find(|(_, p)| p.channel == channel)?;
+    Some((seq, p.nonce.clone(), p.question.clone()))
+}
+
+pub fn decide(nonce: &str, seq: u64, allow: bool) -> bool {
+    let Ok(mut live) = LIVE.lock() else {
+        return false;
+    };
+    if !live.get(&seq).is_some_and(|p| p.nonce == nonce) {
+        return false;
+    }
+    live.remove(&seq)
+        .is_some_and(|p| p.sender.send(allow).is_ok())
+}
+
+pub(super) async fn ask(ctx: BindingContext, channel: u64, p: Value) -> Value {
+    use serde_json::json;
+    let nonce = &ctx.execution_nonce;
+    let current = || {
+        !crate::services::session_host::execution_detached(nonce)
+            && !crate::services::session_host::execution_closing(nonce)
+            && super::observation_ingress::current_context("claude", &ctx)
+    };
+    let Some(name) = p["tool_name"].as_str().filter(|n| !n.is_empty()) else {
+        return json!({});
+    };
+    let input = &p["tool_input"];
+    if !current() || !input.is_object() {
+        return json!({});
+    }
+    let who = p["agent_type"]
+        .as_str()
+        .or_else(|| p["agent_id"].as_str())
+        .unwrap_or("");
+    let reason = p["permission_reason"]
+        .as_str()
+        .unwrap_or("Claude가 실행 전에 확인을 요청했어요.");
+    let who: String = who
+        .chars()
+        .filter(|c| c.is_alphanumeric() || matches!(*c, '-' | '_' | '.'))
+        .collect();
+    let detail = format!("{who} {name} · {reason}\n{input}");
+    let question = ChoiceRequest::Approval {
+        detail,
+        allow: (name != "Bash"
+            || input["command"]
+                .as_str()
+                .is_some_and(|s| !s.trim().is_empty()))
+        .then(|| "allow".into()),
+        deny: Some("deny".into()),
+    };
+    let (sender, mut rx) = tokio::sync::oneshot::channel();
+    let open = Open(SEQ.fetch_add(1, Ordering::Relaxed));
+    LIVE.lock().unwrap_or_else(|e| e.into_inner()).insert(
+        open.0,
+        Pending {
+            channel,
+            nonce: nonce.clone(),
+            agent: p["agent_id"].clone(),
+            question,
+            sender,
+        },
+    );
+    CHOICE_REQUESTS.send_modify(|n| *n += 1);
+    loop {
+        tokio::select! {
+            answer = &mut rx => {
+                if let Ok(allow) = answer && current() {
+                    let behavior = if allow { "allow" } else { "deny" };
+                    return json!({"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":behavior}}});
+                }
+                break;
+            }
+            _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => if !current() { break; }
+        }
+    }
+    json!({})
 }

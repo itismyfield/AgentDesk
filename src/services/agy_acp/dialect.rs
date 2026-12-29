@@ -112,6 +112,7 @@ impl Dialect {
         };
         let own: &[&str] = match self {
             Self::Claude => &[
+                crate::services::claude_tui::session::RM_WAIT,
                 "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
                 "CLAUDE_CODE_EFFORT_LEVEL",
             ],

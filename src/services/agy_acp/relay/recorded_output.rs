@@ -751,6 +751,10 @@ impl Fold {
                         true
                     }
                     Some(Inbound::Notification { method, params }) => {
+                        if method == "$/cancel_request" {
+                            self.pending
+                                .retain(|_, (id, _, _)| *id != params["requestId"]);
+                        }
                         method == "session/update"
                             && wire::session_update(params, &prompt.session)
                                 .is_some_and(|update| update.is_progress())
@@ -992,6 +996,10 @@ impl Segments {
                 }
                 Some(Inbound::Response { id, .. }) => {
                     self.requests.remove(&id);
+                }
+                Some(Inbound::Notification { method, params }) if method == "$/cancel_request" => {
+                    self.unanswered
+                        .retain(|_, (id, _, _)| *id != params["requestId"]);
                 }
                 Some(Inbound::Notification { method, params }) if method == "session/update" => {
                     if self.opens(&params) {

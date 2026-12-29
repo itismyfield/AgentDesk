@@ -8,6 +8,11 @@ pub static CHOICE_REQUESTS: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watc
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChoiceRequest {
     Permission(String, String),
+    Approval {
+        detail: String,
+        allow: Option<String>,
+        deny: Option<String>,
+    },
     Question {
         title: String,
         options: Vec<(String, String)>,
