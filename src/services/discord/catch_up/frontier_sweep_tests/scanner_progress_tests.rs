@@ -701,6 +701,7 @@ async fn released_thread_recovers_only_unanswered_input_after_a_remote_followup_
     use crate::config::TestEnvVarGuard;
     use crate::db::dispatched_sessions::hosted_execution::{HostedState, external, test_support};
     use crate::services::chat::finish::test_support::native_turn as turn;
+    use crate::services::chat::outbound::bot_http::test_outbound;
     use crate::services::chat::test_fixtures::discord_http::MockDiscord;
     use crate::services::cluster::intake_router_hook::owner_record::{OwnerIdentity, plan};
     use serde_json::json;
@@ -722,7 +723,7 @@ async fn released_thread_recovers_only_unanswered_input_after_a_remote_followup_
         let worker = turn::r3_boot(&path, &authority, &pool, 1);
         worker
             .turn_view_reconciler
-            .record_test_reactions(Arc::new(serenity::Http::new("")));
+            .record_test_reactions(test_outbound(Arc::new(serenity::Http::new(""))));
         let mut owner = test_support::owner(&raw);
         owner.discord_token_hash = worker.token_hash.clone();
         owner.runtime_root = path.display().to_string();
@@ -790,7 +791,7 @@ async fn released_thread_recovers_only_unanswered_input_after_a_remote_followup_
         "auto_archive_duration":60,"archive_timestamp":chrono::Utc::now()}});
     let discord =
         MockDiscord::start_with(Arc::new(move |_, _| Some((200, archived.clone())))).await;
-    let _rest = chat::shared_state::test_rest::install(discord.http.clone());
+    let _rest = chat::outbound::test_rest::install(discord.http.clone());
     let mut api = StrictApi::new(&fx.shared).with_history(
         thread,
         vec![
