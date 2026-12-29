@@ -160,7 +160,12 @@ impl AlarmHealth {
 
     fn clear_halted(&self, channel: u64) {
         let mut active = locked(&self.active);
-        active.remove(&format!("tui_o:halted:{channel}"));
+        let reason = format!("tui_o:halted:{channel}");
+        if active.remove(&reason).is_some()
+            && let Some(warnings) = locked(&self.raised).get_mut(&reason)
+        {
+            warnings.clear();
+        }
         active.remove(&format!("tui_o:blocked:{channel}"));
     }
 
@@ -353,7 +358,17 @@ impl AlarmRouter {
             } => Some(format!("transition_cleanup:{job}")),
             _ => incident,
         };
-        if self.health.latch(&reason, incident.as_deref()) {
+        let warning = match (alarm, &incident) {
+            (
+                WriterAlarm::Halted { detail } | WriterAlarm::HaltedMissingSource { detail, .. },
+                Some(id),
+            ) => Some(format!("{id}:{}", blake3::hash(detail.as_bytes()))),
+            _ => None,
+        };
+        if self
+            .health
+            .latch(&reason, warning.as_deref().or(incident.as_deref()))
+        {
             let message = match alarm {
                 WriterAlarm::BindingMissing => "[tui_o] no binding; writer not started",
                 _ => "[tui_o] writer alarm",
@@ -685,6 +700,48 @@ pub(super) mod tests {
         fn notify(&self, _: u64, _: AlarmNotification, attempt: NotificationAttempt) {
             locked(&self.0).push(attempt);
         }
+    }
+
+    #[test]
+    fn halt_warnings_follow_escalation_and_recovery_at_the_same_position() {
+        let (alarms, recorder, _) = router(Some(ALERT));
+        let missing = || WriterAlarm::HaltedMissingSource {
+            source: source(),
+            detail: "missing".into(),
+        };
+        let logs = crate::logging::tests::capture_logs_with_default_filter(|| {
+            for _ in 0..2 {
+                alarms.raise_halt(FAILING, missing(), (1, 1));
+            }
+            for detail in [
+                "missing-source evidence wait cap reached",
+                "writer recovery exhausted",
+            ] {
+                for _ in 0..2 {
+                    alarms.raise(
+                        FAILING,
+                        WriterAlarm::Halted {
+                            detail: detail.into(),
+                        },
+                    );
+                }
+            }
+            alarms.halt_cleared(FAILING);
+            alarms.raise_halt(FAILING, missing(), (1, 1));
+        });
+        assert_eq!(logs.matches("HaltedMissingSource").count(), 2, "{logs}");
+        assert_eq!(
+            logs.matches("missing-source evidence wait cap reached")
+                .count(),
+            1,
+            "{logs}"
+        );
+        assert_eq!(
+            logs.matches("writer recovery exhausted").count(),
+            1,
+            "{logs}"
+        );
+        assert_eq!(sent(&recorder).len(), 1);
     }
 
     #[test]
