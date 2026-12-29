@@ -756,6 +756,22 @@ async fn a_commit_cannot_be_reviewed_by_another_agent_of_its_provider_pg() {
 
 #[tokio::test]
 async fn a_reason_that_comes_late_reaches_the_attempt_already_begun_pg() {
+    for restart in [false, true] {
+        joined_recheck(restart).await;
+    }
+}
+
+async fn joined_recheck(restart: bool) {
+    use crate::services::claude_tui::owner_input;
+    use crate::services::discord::queue_io::input_owner::{
+        admission::{Admission, admit_with_context},
+        start::original,
+    };
+    use crate::services::discord::runtime_store::allocate_and_publish_process_generation_for_tests;
+    use crate::services::discord::turn_finalizer::test_support::native_turn::*;
+    use crate::services::routines::discord_port::RoutineTurnStartRequest;
+    use std::io::Write;
+
     const WHY: [&str; 2] = ["제목이 빠졌습니다", "버튼이 눌리지 않습니다"];
     let slow = |source: &mut Value| {
         let tools = &mut source["workspaces"]["lab"]["tools"];
@@ -768,6 +784,7 @@ async fn a_reason_that_comes_late_reaches_the_attempt_already_begun_pg() {
         stages.push(slow);
     };
     let mut world = World::with(slow).await;
+    let _generation = allocate_and_publish_process_generation_for_tests(true);
     let server = world.serve(SOON);
     let failure = json!({"class": "default", "reasons": [WHY[1]]});
     let failed = json!({"status": "ok", "measures": {"score": 0}, "failures": [failure]});
@@ -778,6 +795,16 @@ async fn a_reason_that_comes_late_reaches_the_attempt_already_begun_pg() {
     let first = world.turn().await;
     world.write(&first).await;
     let begun = world.turn().await;
+    let channel = begun.channel;
+    let root = world.tools.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let shared = r3_boot(&root, &authority, &world.site.pool, 1);
+    let (f, _, owner) = registered_primary(&shared, &root, channel, &begun.origin).await;
+    let (key, _actor) = b2b_active(&f, &shared).await;
+    let mut source = f.ticket.source.clone().unwrap();
+    let mut file = File::create(&source.transcript).unwrap();
+    writeln!(file, "{}", user("own", FRAME)).unwrap();
+    source.offset = file.metadata().unwrap().len();
     world.called("slow-fix", 1).await;
     world.lift("slow-fix.hold");
     let late = world.turn().await;
@@ -788,10 +815,85 @@ async fn a_reason_that_comes_late_reaches_the_attempt_already_begun_pg() {
         late.prompt
     );
     world.lift("slow-fix.answer");
-    assert_eq!(reasons(&world.write(&late).await), WHY);
+    let mailbox = shared.mailbox(key.channel_id);
+    let rejected = format!("{}:refused", late.origin);
+    for (body, metadata) in [
+        ("joined paste", late.metadata.clone()),
+        ("refused", json!({"human_input":{"origin_id":rejected}})),
+    ] {
+        let mut context = json!({"origin":"headless", "metadata":metadata,
+            "source":RoutineTurnStartRequest::SOURCE});
+        let (item, ticket) = original(&mailbox, ("", channel, body), &mut context)
+            .await
+            .unwrap();
+        let admitted = admit_with_context(&mailbox, &item, ticket, context).await;
+        assert!(matches!(admitted, Admission::Accepted(_)), "{admitted:?}");
+        let input = (item.message_id, body, None);
+        let nonce = item.message_id.to_string();
+        let (id, attempt) =
+            r3_reserve_at(&shared, channel, input, &nonce, &source, false, false).await;
+        r3_owners(&shared)
+            .bind_source(channel, &id, source.clone(), 1)
+            .await
+            .unwrap();
+        if body == "joined paste" {
+            r3_keyed(&shared, channel, &id, &attempt).await;
+        } else {
+            let mut target = source.target.value();
+            target["_attempt"] = json!(attempt);
+            let (_, proof) = owner_input::capture_scope(
+                "claude".into(),
+                target,
+                channel,
+                Arc::new(|_| Ok(())),
+                Arc::new(|_, _| Ok(())),
+                Arc::new(|_| Ok(())),
+                || owner_input::vetoed("turn changed"),
+            );
+            let proof = proof.unwrap();
+            owner
+                .lock()
+                .await
+                .confirm_no_first_key(&id, &proof, false)
+                .await
+                .unwrap();
+            mailbox
+                .v2_request(move |slot| slot.as_mut().unwrap().refuse_not_sent(&attempt, proof))
+                .await
+                .unwrap();
+            owner.lock().await.ack_no_first_key(&id).await.unwrap();
+        }
+    }
+    let delivered = |r: &Value| r["evidence"]["turn_id"] == late.origin;
+    world.until(&late.run(), "run", delivered).await;
+    world.report(&late, pending(Value::Null)).await;
+    let at = world.site.get(&late.run()).await["run"]["check_after"].clone();
+    absorption_before_close(&mut file, "joined paste");
+    let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
+    native_poll(&mut capture, &shared).await;
+    assert!(receipts(&world.site.pool, key).await.is_empty());
+    writeln!(file, "{CLOSE}").unwrap();
+    native_poll(&mut capture, &shared).await;
+    let saved = receipts(&world.site.pool, key).await;
+    assert_eq!(saved.len(), 1);
+    assert!(saved[0].0.contains(&begun.origin));
+    assert!(!saved[0].0.contains(&rejected));
+    assert!(saved[0].0.contains(&late.origin), "{saved:?}");
+    let server = if restart {
+        drop(server);
+        world.serve(SOON)
+    } else {
+        server
+    };
+    let again = world.turn().await;
+    assert!(Utc::now() >= serde_json::from_value::<DateTime<Utc>>(at).unwrap());
+    assert_eq!(again.origin, format!("{}:2", begun.origin));
+    assert_eq!(again.channel, channel);
+    assert_eq!(reasons(&world.write(&again).await), WHY);
     let mut steps = world.steps("code", "fix").await;
     steps.retain(|step| step.starts_with("make"));
     assert_eq!(steps, ["make rejected", "make passed"]);
+    assert!(world.quiet());
     world.close(server).await;
 }
 

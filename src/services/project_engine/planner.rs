@@ -309,6 +309,14 @@ impl Engine {
                     let tended = tokio::time::timeout(TEND_LIMIT, tended).await;
                     if let Err(error) = tended.map_err(Error::from).flatten() {
                         tracing::warn!(run = %run.id, %error, "project run not advanced");
+                        if run.agent().is_some()
+                            && agent::overdue(open, run)
+                            && let Err(error) = self
+                                .stalled(config, run, "재호출 조건을 확인하지 못했어요")
+                                .await
+                        {
+                            tracing::warn!(run = %run.id, %error, "project delay not saved");
+                        }
                     }
                 }
             }
@@ -443,6 +451,11 @@ impl Engine {
             .as_deref()
             .filter(|node| *node != agent::THREADS && run.agent().is_some());
         if worker.is_some_and(|node| run.started_at.is_none() || !room.online.contains(node)) {
+            if agent::overdue(open, run) {
+                return self
+                    .stalled(config, run, "실행 노드가 오프라인이에요")
+                    .await;
+            }
             return Ok(());
         }
         let full = room.slots == 0 && run.agent().is_some() || room.capped.contains(&run.id);

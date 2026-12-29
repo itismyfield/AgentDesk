@@ -66,7 +66,7 @@ macro_rules! listed {
                                  SELECT s->>'name' FROM project_pipeline_revisions v,
                                      jsonb_array_elements(v.definition->'stages') s
                                  WHERE v.id = i.pipeline_revision_id AND s->>'id' = c.stage), '이 단계') END
-                                 || ' 결과를 기다려요'
+                                 || COALESCE(run.delay, ' 결과를 기다려요')
                              WHEN 'deploy' THEN '배포를 기다려요'
                              WHEN 'needs' THEN '앞선 일감을 기다려요' || COALESCE(' · ' || needs.names, '')
                              WHEN 'planned' THEN '프로젝트를 켜면 시작해요'
@@ -101,6 +101,8 @@ macro_rules! listed {
                      ORDER BY r.settled_at DESC LIMIT 1) f ON true
                  LEFT JOIN LATERAL (
                      SELECT r.stage_id, r.executor->>'tool' AS tool, y.why, q.prompt, q.choice_url, r.evidence->>'error' AS repo_error,
+                         ' 재확인이 ' || to_char(COALESCE(r.check_after, (r.evidence->>'recheck_at')::timestamptz)
+                             AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD HH24:MI \"KST\"') || '부터 멈췄어요 · ' || d.why AS delay,
                          max(COALESCE(r.started_at, r.reserved_at))
                              FILTER (WHERE y.why IS DISTINCT FROM 'seat') OVER () AS since,
                          jsonb_agg(jsonb_build_object(
@@ -128,9 +130,13 @@ macro_rules! listed {
                                        (card->>'channel') || '/' || (card->>'message') END AS choice_url
                          FROM (", $crate::db::projects::phases::open_choice!(), ") choice) q ON true
                      CROSS JOIN LATERAL (SELECT r.stage_id IN ('review','design_review') AS is_review) stage
+                     CROSS JOIN LATERAL (SELECT COALESCE(r.evidence->>'recheck_block', CASE
+                         WHEN r.evidence->>'recheck_at' IS NOT NULL AND r.evidence->>'error_at' IS NOT NULL
+                         THEN '에이전트를 다시 부르지 못했어요' END) AS why) d
                      CROSS JOIN LATERAL (SELECT CASE
                          WHEN r.state = 'unknown' THEN 'unknown'
                          WHEN q.prompt IS NOT NULL THEN 'user_reply'
+                         WHEN d.why IS NOT NULL THEN 'result'
                          WHEN r.verdict->'report'->>'status' = 'pending'
                               AND r.verdict->'report'->>'reason' ~* ", $crate::db::projects::phases::person_wait_pattern!(), "
                              THEN 'user_reply'
@@ -159,8 +165,8 @@ macro_rules! listed {
                            AND (t.outcome IS NULL OR t.outcome NOT IN ('cancelled','not_started','superseded'))) n
                      WHERE r.item_uid = i.uid AND r.state <> 'settled' AND r.revoked_at IS NULL
                        AND r.executor->>'type' IS DISTINCT FROM 'decision'
-                     ORDER BY y.why IS NOT DISTINCT FROM 'unknown' DESC, (q.prompt IS NOT NULL) DESC, y.why IS NULL DESC,
-                         y.why IS DISTINCT FROM 'seat' DESC,
+                     ORDER BY y.why IS NOT DISTINCT FROM 'unknown' DESC, (q.prompt IS NOT NULL) DESC,
+                         (d.why IS NOT NULL) DESC, y.why IS NULL DESC, y.why IS DISTINCT FROM 'seat' DESC,
                          stage.is_review DESC, r.reserved_at, r.stage_id LIMIT 1) run ON true
                  LEFT JOIN LATERAL (
                      SELECT string_agg('#' || d.issue_number, ', ' ORDER BY d.issue_number) AS names

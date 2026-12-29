@@ -1317,6 +1317,45 @@ async fn an_immediate_stop_ends_a_turn_and_closes_its_session_pg() {
 }
 
 #[tokio::test]
+async fn an_overdue_project_rechecks_once_when_the_thread_is_idle_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_keyed;
+    let mut world = World::open().await;
+    let server = world.serve(SOON);
+    world.project("code", thread()).await;
+    world.add("code", "old", "초안").await;
+    let first = world.turn().await;
+    let run = world
+        .until(&first.run(), "run", |r| r["state"] == "started")
+        .await;
+    drop(server);
+    let report = json!({"status":"pending","reason":"빌드 중","check_after_s":1});
+    world.report(&first, report).await;
+    let engine = tick_engine(&world, Some(world.bots()));
+    let path = "/projects/code/items/old";
+    let age =
+        "UPDATE stage_runs SET check_after = check_after - INTERVAL '151 seconds' WHERE id=$1";
+    world.sql(age, &run).await;
+    engine.tick(&world.site.config).await.unwrap();
+    let before = world.site.get(path).await["item"]["pending"].clone();
+    world.sql(age, &run).await;
+    engine.tick(&world.site.config).await.unwrap();
+    let card = world.site.get(path).await;
+    let text = card["item"]["pending"]["text"].as_str().unwrap();
+    assert_ne!(Some(text), before["text"].as_str());
+    assert!(text.contains("세션") && text.contains("KST"), "{text}");
+    assert!(world.quiet());
+    seed_session_row_keyed(&world.site.pool, "idle", first.channel, None).await;
+    for _ in 0..4 {
+        engine.tick(&world.site.config).await.unwrap();
+    }
+    let next = world.turn().await;
+    assert_eq!(next.origin, format!("{}:1", first.origin));
+    assert_eq!(next.channel, first.channel);
+    assert!(world.quiet());
+    world.site.close().await;
+}
+
+#[tokio::test]
 async fn a_turn_that_ends_without_a_report_is_asked_once_pg() {
     let mut world = World::open().await;
     let server = world.serve(FALLBACK);

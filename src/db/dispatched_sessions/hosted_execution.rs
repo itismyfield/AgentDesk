@@ -28,6 +28,25 @@ pub(super) const UNOCCUPIED: &str = "s.status IN ('idle', 'disconnected', 'abort
     AND COALESCE(s.active_children, 0) = 0
     AND NOT EXISTS (SELECT 1 FROM sessions child WHERE child.parent_session_id = s.id AND child.closed_at IS NULL)";
 
+pub async fn thread_unoccupied(
+    pool: &PgPool,
+    thread: u64,
+    provider: &str,
+    agent: Option<&str>,
+) -> sqlx::Result<Option<bool>> {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT bool_and({UNOCCUPIED}) FROM sessions s
+         WHERE COALESCE(NULLIF(s.thread_channel_id, ''), s.channel_id) = $1
+           AND s.provider = $2 AND (s.agent_id IS NULL OR s.agent_id = $3)
+           AND s.closed_at IS NULL AND s.status <> 'aborted'"
+    )))
+    .bind(thread.to_string())
+    .bind(provider)
+    .bind(agent)
+    .fetch_one(pool)
+    .await
+}
+
 pub(super) const ROUTINE_THREAD_RUN: &str = "SELECT run.id, run.turn_id
     FROM routines routine JOIN routine_runs run ON run.routine_id = routine.id
     WHERE s.hosted_execution->'owner'->>'channel_id' = s.channel_id
