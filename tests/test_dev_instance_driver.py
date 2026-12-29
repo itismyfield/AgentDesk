@@ -122,6 +122,26 @@ class DriverTests(unittest.TestCase):
                     self.assertEqual(dispatch, f'DISPATCH:{self.root.name}')
                     self.assertRegex(instruction, NO_TOOL_REPLY)
 
+    def test_official_turn_requires_both_prepared_adapters(self):
+        from scripts.dev_instance.files import InstanceError
+        driver, _, _ = self.modules()
+
+        def admit():
+            return driver.admit(self.fixture.base, self.root.name, time.monotonic() + 10,
+                                request=self.request, acp_agents=True)
+
+        for name in ('claude-agent-acp', 'codex-acp'):
+            with self.assertRaisesRegex(InstanceError, name):
+                admit()
+            entry = self.root / 'acp-agents/node_modules/.bin' / name
+            entry.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            entry.touch(mode=0o600)
+            with self.assertRaisesRegex(InstanceError, name):
+                admit()
+            entry.chmod(0o700)
+        self.assertEqual(self.reads, [])
+        self.assertEqual(admit().observed, self.observed)
+
     def test_second_admission_requires_fresh_keeper_witness_for_new_pane_socket(self):
         import os
         import socket
