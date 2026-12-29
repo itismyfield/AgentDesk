@@ -667,7 +667,7 @@ fn exclusion_key_storage_preserves_replay() {
         assert_eq!(key, card_key(members.last().unwrap()));
         assert!(reopened.tool_card_released(&key));
         let restored = group
-            .members(tool_cards::prefix(&key))
+            .members(prefix(&key))
             .map(|(scope, call)| call.unit(scope));
         assert!(restored.eq(members.iter().cloned()));
     }

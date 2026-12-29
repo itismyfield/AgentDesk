@@ -1,25 +1,19 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
-use std::hash::{BuildHasher, RandomState};
+use std::hash::BuildHasher;
 use std::sync::Arc;
 
 use super::exclusion_reason::{
     ExclusionReason, IMAGE_ATTEMPTED, SHARED_REASONS, TOOL_CALL_CARD, TURN_SUMMARY_REPLACED,
 };
-use super::{LedgerState, NativeExclusions, PieceOutcome, TextExclusions};
+use super::{
+    CardKey, CardMap, CompactKey, LedgerState, NativeExclusions, PieceOutcome, Prefix, ResultKey,
+    TextExclusions, prefix,
+};
 use crate::services::tui_o::shadow::{
     ShadowProvider, TURN_SUMMARY_SUFFIX, UnitKey, UnitKeyRef, UnitKind,
 };
 use crate::services::tui_o::size_estimate::map_bytes;
-
-pub(in crate::services::tui_o) type Prefix = (u64, ShadowProvider, UnitKind);
-
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::services::tui_o) enum CompactKey {
-    Tool([u8; 24]),
-    Message([u8; 24], u16),
-    Uuid(uuid::Uuid, bool),
-}
 
 impl CompactKey {
     fn id(id: &str) -> Option<[u8; 24]> {
@@ -61,20 +55,6 @@ impl CompactKey {
         .unwrap();
         text
     }
-}
-
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::services::tui_o) enum ResultKey<S> {
-    Compact(CompactKey),
-    Text(S),
-}
-
-pub(in crate::services::tui_o) type CardKey = ResultKey<Box<str>>;
-pub(in crate::services::tui_o) type CardMap<V> =
-    BTreeMap<Prefix, hashbrown::HashMap<Arc<CardKey>, V, RandomState>>;
-
-pub(in crate::services::tui_o) fn prefix(key: &UnitKey) -> Prefix {
-    (key.channel_id, key.provider, key.kind)
 }
 
 impl<'a> ResultKey<&'a str> {

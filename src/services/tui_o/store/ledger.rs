@@ -15,7 +15,7 @@ use super::rotation::BoundaryEvidence;
 use super::{StoreError, damage};
 use crate::domain::file_sync::fsync_parent_dir;
 use crate::services::cluster::intake_router_hook::owner_record::output::Artifact;
-use crate::services::tui_o::shadow::{SourceId, UnitKey};
+use crate::services::tui_o::shadow::{ShadowProvider, SourceId, UnitKey, UnitKind};
 
 mod byte_estimates;
 pub(in crate::services::tui_o) use byte_estimates::LedgerBytes;
@@ -220,6 +220,29 @@ pub enum PieceDisposition {
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
     pub static PIECE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(in crate::services::tui_o) type Prefix = (u64, ShadowProvider, UnitKind);
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(in crate::services::tui_o) enum CompactKey {
+    Tool([u8; 24]),
+    Message([u8; 24], u16),
+    Uuid(uuid::Uuid, bool),
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(in crate::services::tui_o) enum ResultKey<S> {
+    Compact(CompactKey),
+    Text(S),
+}
+
+pub(in crate::services::tui_o) type CardKey = ResultKey<Box<str>>;
+pub(in crate::services::tui_o) type CardMap<V> =
+    BTreeMap<Prefix, hashbrown::HashMap<Arc<CardKey>, V, RandomState>>;
+
+pub(in crate::services::tui_o) fn prefix(key: &UnitKey) -> Prefix {
+    (key.channel_id, key.provider, key.kind)
 }
 
 type ExclusionReasons = HashMap<Box<str>, exclusion_reason::ExclusionReason>;
