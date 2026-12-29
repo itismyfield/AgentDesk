@@ -191,6 +191,10 @@ pub async fn handle_text_command(
             .await?;
             Ok(true)
         }
+        TextCommand::Terminal(engine) => {
+            super::restart::run_text_terminal(ctx, msg, data, channel_id, engine).await?;
+            Ok(true)
+        }
         TextCommand::Clear => {
             let reply = match ClearCommand::Text
                 .run(

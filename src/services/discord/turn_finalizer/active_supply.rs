@@ -646,7 +646,11 @@ impl Port {
             seen.registrations_fingerprint = registrations_fingerprint(&registrations)?;
             seen.receipts = rows.receipts(&registrations);
             if seen.receipts.is_empty() || round > registrations.len() {
-                seen.evidence = rows.analyze_for_settlement(&registrations, None)?.evidence;
+                seen.evidence = match live {
+                    Some(_) => rows.analyze_for_settlement(&registrations, None)?,
+                    None => rows.analyze_ended(&registrations)?,
+                }
+                .evidence;
                 break;
             }
             let recorded = self.record_receipt(seen.clone(), seen.clone(), origin.clone());
@@ -671,8 +675,12 @@ impl Port {
             }
             return Err("ended input was not answered".into());
         };
-        let run = &seen.evidence[own].run;
-        let lead = position(&|it| it.run == *run && it.ticket.owning_episode.is_some());
+        let asked = &seen.evidence[own];
+        let lead = position(&|it| {
+            it.run == asked.run
+                && it.disposition == asked.disposition
+                && it.ticket.owning_episode.is_some()
+        });
         self.publish(seen.clone(), seen, lead.unwrap_or(own), origin)
             .await
             .map(drop)
