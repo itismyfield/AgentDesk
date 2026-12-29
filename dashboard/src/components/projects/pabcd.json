@@ -28,7 +28,7 @@
       "id": "b",
       "name": "B 구현 변경",
       "needs": ["p"],
-      "run": {"agent": "implementer", "brief": "승인된 계획 범위에서 변경하고 검증 실패 근거를 반영한 커밋을 낸다."},
+      "run": {"agent": "implementer", "brief": "승인된 계획 범위에서 변경하고 검증 실패 사유를 반영한다. 커밋을 일감의 원격 브랜치(item.branch)에 올린 뒤 그 커밋이 브랜치의 최신 커밋인지 확인하고 해시를 제출한다."},
       "outputs": {"commit": "commit"},
       "limit": 5
     },

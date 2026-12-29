@@ -110,16 +110,46 @@ fn pabcd_example_retries_implementation_and_requires_verification_evidence() {
         ("project-agentdesk".into(), "claude".into()),
         ("project-agentdesk".into(), "codex".into()),
     ]);
-    let tools = tools("agentdesk");
-    assert!(
-        Definition::parse(&bound)
-            .unwrap()
-            .check(&Catalog {
-                tools: &tools,
-                threads: &threads,
-            })
-            .is_empty()
-    );
+    let mut clean = Flow::of(bound.clone(), "agentdesk", 0);
+    let ci = clean.case.tools.get_mut("ci_status").unwrap();
+    ci.measures = vec!["required_failed".into(), "required_missing".into()];
+    ci.fail_classes.clear();
+    let problems = clean.case.definition.check(&Catalog {
+        tools: &clean.case.tools,
+        threads: &threads,
+    });
+    assert!(problems.is_empty(), "{problems:?}");
+    let status = clean.drive(|flow, id| {
+        let run = flow.run(id);
+        let input_kind = |stage: &str, output: &str| {
+            let mut refs = run.input.refs.iter();
+            let by = refs.find(|r| r.stage == stage && r.output == output)?;
+            let mut drafts = flow.run(by.run_id).products();
+            drafts.find_map(|d| d.get(output)).map(|a| a.kind)
+        };
+        match run.stage_id.as_str() {
+            "a" | "b" => assert_eq!(input_kind("p", "plan"), Some(OutputKind::File)),
+            "land" => {
+                assert_eq!(run.executor.tool().map(String::as_str), Some("land_pr"));
+                let head = run.review_commit("b").expect("PR에 필요한 구현 커밋");
+                return Some(json!({"status":"ok", "outputs":{"pr":{"pr":1, "head":head}}}));
+            }
+            "c" | "d" => {
+                assert_eq!(input_kind("land", "pr"), Some(OutputKind::Data));
+                assert!(run.review_commit("b").is_some());
+                if run.stage_id == "c" {
+                    assert_eq!(run.executor.tool().map(String::as_str), Some("ci_status"));
+                    return Some(json!({
+                        "status":"ok", "measures":{"required_failed":0, "required_missing":0}
+                    }));
+                }
+            }
+            _ => {}
+        }
+        None
+    });
+    assert_eq!(status, ItemStatus::Done, "{:#?}", clean.trace());
+    finished(&clean);
     for seed in 0..ORDERS {
         let mut flow = Flow::of(bound.clone(), "agentdesk", seed);
         flow.plan();
