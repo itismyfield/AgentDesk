@@ -3055,21 +3055,25 @@ done"#,
         let ask = json!({"options":[{"kind":"allow_once","optionId":"once"}],
             "toolCall":{"toolCallId":"call","kind":"execute","rawInput":{"command":"pwd"}}});
         let header = Header::new(808_121, Uuid::new_v4(), "fixture".into());
-        let destination = 808_121.try_into().unwrap();
-        let key = TurnKey::autonomous(destination, header.execution_nonce, 1);
+        let key = TurnKey::autonomous(808_121.try_into().unwrap(), header.execution_nonce, 1);
         let gate = OwnershipGate::default();
         let epoch = gate.acquired();
-        let source = (Path::new(""), &header, key);
-        assert!(begin_display(source, (&gate, epoch), None));
-        let answer = || TurnDisplay::form((&header, epoch), 1, &ask, true, true);
-        assert_eq!(answer(), Some(None));
-        let shown = recorded_state(808_121).unwrap();
-        shown.permission_shown();
-        tokio::time::advance(Duration::from_secs(89)).await;
-        assert_eq!(answer(), Some(None));
-        tokio::time::advance(Duration::from_secs(2)).await;
-        assert!(!shown.pick("allow".into(), || {}));
-        assert_eq!(answer(), None);
+        assert!(begin_display(
+            (Path::new(""), &header, key),
+            (&gate, epoch),
+            None
+        ));
+        for dialect in Dialect::ALL {
+            let answer = || TurnDisplay::form((&header, epoch), 1, &ask, true, true, dialect);
+            assert_eq!(answer(), Some(None), "{dialect:?}");
+            let shown = recorded_state(808_121).unwrap();
+            shown.permission_shown();
+            tokio::time::advance(Duration::from_secs(89)).await;
+            assert_eq!(answer(), Some(None), "{dialect:?}");
+            tokio::time::advance(Duration::from_secs(2)).await;
+            assert!(!shown.pick("allow".into(), || {}), "{dialect:?}");
+            assert_eq!(answer(), None, "{dialect:?}");
+        }
         let refused = json!({"outcome":{"outcome":"cancelled"}});
         assert_eq!(wire::permission_outcome(wire::plan_exit(&ask)), refused);
     }
