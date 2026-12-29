@@ -88,14 +88,12 @@ pub(crate) async fn check_ops_alerts(
             ),
             None => None,
         };
+        let mut responsible = runtime.is_some() || cluster.leader_epoch().is_some();
         let target = async {
             let (registry, bots) = runtime?;
             let (provider, parent) = route.as_ref().ok()?;
-            if sample.as_ref()?.recipient_busy {
-                return None;
-            }
             if config.cluster.enabled {
-                let local = scheduled_routine_target(
+                let RoutineTarget::Node(node) = scheduled_routine_target(
                     pool,
                     Some(registry),
                     Some(agent),
@@ -104,16 +102,23 @@ pub(crate) async fn check_ops_alerts(
                     cluster,
                 )
                 .await
-                .ok()?;
-                if !matches!(local, RoutineTarget::Node(node) if node == cluster.instance_id()) {
+                .ok()?
+                else {
+                    return None;
+                };
+                responsible = node == cluster.instance_id();
+                if !responsible {
                     return None;
                 }
+            }
+            if sample.as_ref()?.recipient_busy {
+                return None;
             }
             let target = bots.input_target(provider, *parent, false).await.ok()?;
             Some((bots, target))
         }
         .await;
-        let (input, unknown) = ops_alerts::check(
+        let (input, unknown, pending) = ops_alerts::check(
             pool,
             cluster.instance_id(),
             || cluster.leader_epoch(),
@@ -132,6 +137,10 @@ pub(crate) async fn check_ops_alerts(
             )
             .await;
         }
+        anyhow::ensure!(
+            !pending || !responsible || target.is_some(),
+            "workspace ops alerts pending: recipient unavailable"
+        );
         let (Some(input), Some((bots, target))) = (input, target) else {
             return Ok(());
         };
