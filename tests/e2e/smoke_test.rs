@@ -1255,7 +1255,7 @@ mod fake_discord {
                     let event=test.send(marker);
                     test.queued(&event).await;
                 }
-                test.visible("글을 보관했어요. 준비되면 자동으로 전달해요.").await;
+                test.visible("글을 보관했어요. 작업 창에서 질문에 답하면 자동으로 전달해요.").await;
                 test.assert_inputs(&markers[..1]);
                 test.restart().await;
                 test.release();
