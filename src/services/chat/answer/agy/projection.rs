@@ -187,10 +187,6 @@ impl Projection for AgyProjection {
         }
     }
 
-    fn recorded_prompt_ended(&self, lease: TurnLease) {
-        self.0.signal_recorded_prompt_ended(lease.key);
-    }
-
     async fn steering(&self, prompt: &RecordedPrompt) -> Result<SteeredInputs, String> {
         let ((key, execution), completed) = (prompt.ownership(), prompt.completed());
         let pool = self.0.pg_pool.as_ref();

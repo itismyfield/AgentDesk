@@ -39,8 +39,6 @@ pub struct SharedData {
     pub token_hash: String,
     pub health_registry: std::sync::Weak<HealthRegistry>,
     pub known_slash_commands: tokio::sync::OnceCell<std::collections::HashSet<String>>,
-    pub recorded_prompt_ends:
-        tokio::sync::broadcast::Sender<crate::services::tui_o::store::agy_delivery::TurnKey>,
     pub turn_completion_events:
         tokio::sync::broadcast::Sender<turn_completion_events::TurnCompletionEvent>,
     pub turn_view_reconciler: marks::TurnViewReconciler,
@@ -168,13 +166,6 @@ impl SharedData {
             &self.token_hash,
             None,
         )
-    }
-
-    pub fn signal_recorded_prompt_ended(
-        &self,
-        key: crate::services::tui_o::store::agy_delivery::TurnKey,
-    ) {
-        let _ = self.recorded_prompt_ends.send(key);
     }
 
     pub fn mailbox(&self, channel_id: ChannelId) -> ChannelMailboxHandle {
@@ -339,7 +330,6 @@ pub fn make_shared_data_for_tests_with_ports(
         token_hash: crate::utils::discord::discord_token_hash("test-token"),
         health_registry: std::sync::Weak::new(),
         known_slash_commands: tokio::sync::OnceCell::new(),
-        recorded_prompt_ends: tokio::sync::broadcast::channel(256).0,
         turn_completion_events: turn_completion_events::turn_completion_event_bus(),
         turn_view_reconciler: marks::TurnViewReconciler::default(),
         owner_wake: SharedData::wake_owner_drive,
