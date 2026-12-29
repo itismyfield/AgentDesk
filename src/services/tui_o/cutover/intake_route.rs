@@ -10,7 +10,9 @@ pub use input::{
     check_hold, classify_input_placement, for_claimed_input, for_input_placement,
     held_input_channels, observe_input_placement, transient_placement,
 };
-pub(crate) use input::{classify_text_input_placement, selected_codex_input};
+pub(crate) use input::{
+    classify_text_input_placement, resolve_input_channel, selected_codex_input,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IntakeRoute {
@@ -40,7 +42,21 @@ pub fn remote_writer(provider: &str, channel: u64) -> Option<RemoteWriter> {
     super::with_boot_channels(|snapshot| remote_in(snapshot?, provider, channel))
 }
 
+pub(crate) fn relay_executor(channel: u64) -> Option<String> {
+    let permit = super::with_boot_channels(|boot| boot?.execution(channel)?.permit.ok())?;
+    permit.gate().current().epoch()?;
+    super::relayed(channel).then(|| permit.executor.clone())
+}
+
 pub fn configured_home(provider: &str, channel: u64) -> Option<(u64, String, bool)> {
+    read_home(provider, channel, false)
+}
+
+pub(crate) fn site_home(provider: &str, channel: u64) -> Option<(u64, String, bool)> {
+    read_home(provider, channel, true)
+}
+
+fn read_home(provider: &str, channel: u64, site_only: bool) -> Option<(u64, String, bool)> {
     super::with_boot_channels(|snapshot| {
         let boot = snapshot?;
         if provider == "antigravity" {
@@ -48,6 +64,9 @@ pub fn configured_home(provider: &str, channel: u64) -> Option<(u64, String, boo
             boot.agy_target(channel)?;
         } else if boot.kind(channel)? != provider_kind(provider)? {
             return None;
+        }
+        if site_only {
+            return boot.site_home(channel);
         }
         let (policy, home, routed) = boot.configured_home(channel)?;
         Some(
@@ -70,7 +89,7 @@ pub(crate) fn dormant_routed_child(provider: &str, channel: u64, target: &str) -
         && super::with_boot_channels(|boot| boot.is_some_and(|boot| boot.child_dormant(channel)))
 }
 
-pub(crate) async fn routed_home_ready(
+pub async fn routed_home_ready(
     provider: &str,
     channel: u64,
     raw: &str,
@@ -85,9 +104,9 @@ pub(crate) async fn routed_home_ready(
     {
         return false;
     }
-    if !configured_home(provider, channel)
-        .is_some_and(|(policy, home, _)| parent == policy && home == target)
-    {
+    if !configured_home(provider, channel).is_some_and(|(policy, home, _)| {
+        parent == policy && (home == target || relay_executor(channel).as_deref() == Some(target))
+    }) {
         return false;
     }
     if super::child_dormant(channel) && super::claimed_child_input(channel).is_err() {

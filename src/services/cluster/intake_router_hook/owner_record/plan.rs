@@ -21,6 +21,7 @@ pub struct Plan {
 fn context_from_proof(proof: &Value, policy: &str, pair: [String; 2]) -> snapshot::Context {
     snapshot::Context {
         fixed: proof["o_home"].is_string(),
+        default_fallback: proof["default_fallback"].as_str().map(str::to_owned),
         policy_channel: policy.into(),
         pair,
         gateway: Some(
@@ -175,14 +176,6 @@ pub(crate) async fn read_on_tx(
 #[cfg(any(test, feature = "test-support"))]
 pub static AFTER_REFRESH: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
-pub(crate) async fn channel_proof(
-    pool: &sqlx::PgPool,
-    id: &OwnerIdentity,
-) -> Result<Option<Value>, sqlx::Error> {
-    sqlx::query_scalar("SELECT routing_plan->'home_proof' FROM intake_outbox WHERE provider=$1 AND channel_id=$2 AND routing_receipt_id IS NOT NULL AND routing_plan IS NOT NULL ORDER BY id DESC LIMIT 1")
-        .bind(id.provider()).bind(id.raw_channel_id()).fetch_optional(pool).await
-}
-
 pub async fn move_unstarted_on_tx(
     tx: &mut Transaction<'_, Postgres>,
     id: &OwnerIdentity,
@@ -204,6 +197,7 @@ pub async fn move_unstarted_on_tx(
             [target.into(), target.into()],
         );
         context.fixed = true;
+        context.default_fallback = None;
         let fresh = snapshot::read_on_tx(tx, id, &context).await?;
         let owner = fresh.owner.as_ref().map(|o| (target, o.generation));
         if !custody::refresh_stage_on_tx(tx, delivery, target, fresh.raw_revision, owner, 0).await?

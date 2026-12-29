@@ -3,7 +3,7 @@ use crate::db::intake_outbox_status::IntakeOutboxStatus;
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 use crate::services::cluster::intake_router_hook::{
     IntakeBlockedReason, IntakeRouterContext, IntakeRouterDecision, ResolvedSessionOwner,
-    TransientIntake, try_route_intake,
+    TransientIntake,
 };
 use crate::services::cluster::intake_routing_config::OwnerAuthorityChannelOptIn;
 use crate::services::discord::queue_io::transport::IntakeDeps;
@@ -75,6 +75,7 @@ mod submission {
             IntakeBlockedReason::NonPortableAttachmentForeignOwner { .. }
                 | IntakeBlockedReason::NonPortableAttachmentRoutedTarget { .. }
                 | IntakeBlockedReason::AttachmentUnavailable { .. }
+                | IntakeBlockedReason::StreamRequired
                 | IntakeBlockedReason::ExternalSessionUnbound
                 | IntakeBlockedReason::WriterStartupFailed
         )

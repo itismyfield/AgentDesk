@@ -86,7 +86,7 @@ pub(super) async fn admit(
 ) -> Option<IntakeAdmission> {
     let provider = submission.provider.as_str();
     let channel = submission.request.channel_id.get();
-    if intake_route::routed_home(provider, channel).is_some() {
+    if deps.shared.pg_pool.is_none() && intake_route::routed_home(provider, channel).is_some() {
         return None;
     }
     let mut observed = intake_route::observe_input_placement(provider, channel).await;

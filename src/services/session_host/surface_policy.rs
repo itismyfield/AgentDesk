@@ -6,20 +6,25 @@ use super::terminal_choice::{Mode, choices, saved_mode, switch_mode};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 
 pub fn mode(provider: &ProviderKind, channel: u64) -> Result<Mode, String> {
-    resolve_mode(channel, *provider == ProviderKind::Antigravity)
+    resolve_mode(channel, *provider == ProviderKind::Antigravity, false)
 }
 
-fn resolve_mode(channel: u64, agy: bool) -> Result<Mode, String> {
+pub(crate) fn routing_mode(provider: &ProviderKind, channel: u64) -> Result<Mode, String> {
+    resolve_mode(channel, *provider == ProviderKind::Antigravity, true)
+}
+
+fn resolve_mode(channel: u64, agy: bool, routing: bool) -> Result<Mode, String> {
     let relation = relation(channel);
     let policy = match relation {
         Relation::Child { parent } if !has_core_assignment(channel, None) => parent,
         _ => channel,
     };
     let (home, explicit) = terminal_home(policy);
-    let direct = match home.as_ref() {
-        Some(home) => core_on(policy, home).is_none(),
-        None => !has_core_assignment(policy, None),
-    };
+    let direct = !routing
+        && match home.as_ref() {
+            Some(home) => core_on(policy, home).is_none(),
+            None => !has_core_assignment(policy, None),
+        };
     let choices = choices();
     if let Some(error) = &choices.unread {
         return Err(error.clone());
@@ -54,7 +59,7 @@ pub fn current_mode(
 
 pub fn relayed(channel: u64) -> bool {
     let agy = AGY.get().is_some_and(|registered| registered(channel));
-    agy || resolve_mode(channel, false) == Ok(Mode::Stream)
+    agy || resolve_mode(channel, false, false) == Ok(Mode::Stream)
 }
 
 pub fn uses_relay(provider: &ProviderKind, channel: u64) -> bool {
@@ -94,6 +99,7 @@ type HomeLookup = fn(u64) -> Option<(String, bool)>;
 
 pub(crate) static RELATION: OnceLock<fn(u64) -> Relation> = OnceLock::new();
 pub(crate) static AGY: OnceLock<fn(u64) -> bool> = OnceLock::new();
+pub(crate) static EXECUTOR: OnceLock<fn(u64) -> Option<String>> = OnceLock::new();
 pub(crate) static HOME: OnceLock<HomeLookup> = OnceLock::new();
 
 pub(crate) fn selected_home(id: u64) -> Option<String> {
