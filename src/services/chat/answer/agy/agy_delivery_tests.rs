@@ -2413,6 +2413,7 @@ async fn imessage_agy_screen_opener_preserves_the_settled_answer_pg() {
     let root = temp.path();
     let start = chrono::Utc::now();
     let source = TranscriptSource {
+        typing_bot: Some("fixture".into()),
         session_key: "fixture".into(),
         logical_channel: 7,
         channel_name: None,
