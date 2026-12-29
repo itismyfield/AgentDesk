@@ -1,3 +1,4 @@
+use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -62,6 +63,7 @@ pub enum Ordered {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Resume {
+    typing: DisplayFacts,
     pub after: u64,
     pub carried: TurnState,
     pub open_after: Option<u64>,
@@ -88,7 +90,25 @@ impl PreparedPhysicalEnd {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DisplayFacts {
+    pub turn: crate::services::tui_o::turn_mode::TurnTyping,
+    pub started: Option<i64>,
+    pub activity: Option<DateTime<Utc>>,
+    compact: Option<String>,
+}
+
+impl DisplayFacts {
+    fn begin(&mut self, at: u64, time: Option<DateTime<Utc>>) {
+        self.turn.begin(at);
+        self.started = time.map(|t| t.timestamp_millis());
+        self.activity = time;
+        self.compact = None;
+    }
+}
+
 pub struct InputFacts {
+    pub typing: DisplayFacts,
     binding: SourceBinding,
     capture: Capture,
     boundaries: Vec<Boundary>,
@@ -105,10 +125,10 @@ pub struct InputFacts {
     last_close_aborted: Option<bool>,
     last_closed_range: Option<((u64, u64), u64)>,
     open_range: Option<(u64, u64)>,
-    pub last_closed_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub last_closed_at: Option<DateTime<Utc>>,
     local: bool,
     compacting: Option<bool>,
-    pub compact_ends: Vec<(u64, chrono::DateTime<chrono::Utc>, &'static str)>,
+    pub compact_ends: Vec<(u64, DateTime<Utc>, &'static str)>,
     pub question_pending: Option<(String, bool, Option<ChoiceRequest>)>,
     queued: queued::QueuedInputs,
     open_after: Option<u64>,
@@ -169,6 +189,7 @@ impl InputFacts {
         Ok(Self {
             binding,
             capture,
+            typing: DisplayFacts::default(),
             boundaries: Vec::new(),
             local_command: LocalCommand::default(),
             tracker: TurnTracker::starting_at(offset),
@@ -207,6 +228,7 @@ impl InputFacts {
 
     fn carrying(mut self, resume: &Resume) -> Self {
         self.awaiting_boundary = true;
+        self.typing.clone_from(&resume.typing);
         self.carried = resume.carried.clone();
         self.open_after = resume.open_after;
         self.question_pending.clone_from(&resume.question_pending);
@@ -381,6 +403,7 @@ impl InputFacts {
         if prefix && snapshot.is_some() {
             self.tracker = TurnTracker::starting_at(0);
             self.prompts = OpenPrompts::default();
+            self.typing.turn.close();
             self.state = TurnState::Idle;
             self.carried = TurnState::Unknown;
             self.awaiting_boundary = false;
@@ -435,7 +458,7 @@ impl InputFacts {
         !self.local && self.open_turn().is_some()
     }
 
-    fn open_turn(&self) -> Option<Option<&String>> {
+    pub fn open_turn(&self) -> Option<Option<&String>> {
         match (&self.state, &self.carried) {
             (TurnState::Open { native_turn_id }, _) => Some(native_turn_id.as_ref()),
             (_, TurnState::Open { native_turn_id }) if self.awaiting_boundary => {
@@ -686,6 +709,27 @@ impl InputFacts {
                         .take_if(|(call, late, _)| !*late && call == id);
                 }
             }
+            use crate::services::agent_protocol::codex_record::{records_activity, user_input};
+            let time = value["timestamp"]
+                .as_str()
+                .and_then(|s| s.parse::<DateTime<Utc>>().ok());
+            if self.binding.provider == ShadowProvider::Codex
+                && let Some(turn) = self.open_turn().flatten()
+                && records_activity(&value, turn)
+            {
+                if user_input(&value).is_some() || payload["type"] == "user_message" {
+                    self.typing.begin(range.0, time);
+                } else {
+                    self.typing.activity = time;
+                }
+            }
+            if value["subtype"] == "local_command"
+                && let Some(id) = self.typing.compact.as_deref()
+                && !id.is_empty()
+                && value["parentUuid"] == id
+            {
+                self.typing.turn.close();
+            }
             let item = &payload["item"];
             for fact in facts {
                 match &fact {
@@ -736,7 +780,16 @@ impl InputFacts {
                         });
                     }
                 }
-                let local = local_row(self.binding.provider, &fact);
+                let local = match (self.binding.provider, &fact) {
+                    (ShadowProvider::Codex, RecordFact::TurnStart(_)) => {
+                        self.typing.begin(range.0, time);
+                        None
+                    }
+                    (ShadowProvider::Claude, RecordFact::Prompt(true, text)) => {
+                        self.typing.claude_prompt(text, &value, range.0, time)
+                    }
+                    _ => None,
+                };
                 if self.local
                     && self.local_command.pending()
                     && matches!(fact, RecordFact::Prompt(true, _))
@@ -761,6 +814,7 @@ impl InputFacts {
                             };
                             let after = record.end;
                             self.resume = Some(Resume {
+                                typing: self.typing.clone(),
                                 after,
                                 carried,
                                 open_after: self.open_after,
@@ -813,8 +867,7 @@ impl InputFacts {
                         _ => "압축하지 못했어요.",
                     }
                 });
-                let at = value["timestamp"].as_str().and_then(|s| s.parse().ok());
-                if let Some((at, end)) = at.zip(end) {
+                if let Some((at, end)) = time.zip(end) {
                     self.compact_ends.push((record.end, at, end));
                 }
             }
@@ -895,6 +948,7 @@ impl InputFacts {
                 })
             }
             _ if self.state != TurnState::Idle => {
+                self.typing.turn.close();
                 self.open_after = None;
                 let aborted = aborted(self.binding.provider, value);
                 self.last_close_aborted = self.open_range.map(|_| aborted);
@@ -921,27 +975,42 @@ enum LocalRow {
     Compact(bool),
 }
 
-fn local_row(provider: ShadowProvider, fact: &RecordFact) -> Option<LocalRow> {
-    use crate::services::tui_prompt_control as control;
-    let RecordFact::Prompt(true, text) = fact else {
-        return None;
-    };
-    let kind = (provider == ShadowProvider::Claude)
-        .then(|| control::classify_local_only_slash_control(text))??
-        .kind;
-    Some(match kind.as_str() {
-        "/compact" => LocalRow::Compact(
-            control::normalize_local_control_prompt(text)
-                .0
-                .starts_with("<local-command-stdout>"),
-        ),
-        "slash" => LocalRow::Compact(false),
-        "local-command-stdout" => LocalRow::Setting(false),
-        kind if control::OBSERVATION_ONLY_LOCAL_SLASH_COMMANDS.contains(&kind) => {
-            LocalRow::Setting(true)
-        }
-        _ => return None,
-    })
+impl DisplayFacts {
+    fn claude_prompt(
+        &mut self,
+        text: &str,
+        row: &Value,
+        at: u64,
+        time: Option<DateTime<Utc>>,
+    ) -> Option<LocalRow> {
+        use crate::services::tui_prompt_control as control;
+        let Some(command) = control::classify_local_only_slash_control(text) else {
+            if ClaudeRecord::new(row).root_prompt() {
+                self.begin(at, time);
+            }
+            return None;
+        };
+        Some(match command.kind.as_str() {
+            "/compact" => {
+                let done = control::normalize_local_control_prompt(text)
+                    .0
+                    .starts_with("<local-command-stdout>");
+                if done && self.compact.is_some() {
+                    self.turn.close();
+                } else if !done && self.turn.active().is_none() {
+                    self.begin(at, time);
+                    self.compact = Some(row["uuid"].as_str().unwrap_or_default().into());
+                }
+                LocalRow::Compact(done)
+            }
+            "slash" => LocalRow::Compact(false),
+            "local-command-stdout" => LocalRow::Setting(false),
+            kind if control::OBSERVATION_ONLY_LOCAL_SLASH_COMMANDS.contains(&kind) => {
+                LocalRow::Setting(true)
+            }
+            _ => return None,
+        })
+    }
 }
 
 fn scoped_facts(

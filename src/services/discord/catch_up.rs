@@ -18,7 +18,6 @@ use super::shared_state::catch_up_retry::{
     CATCH_UP_RETRY_DEFERRED_REARM_LIMIT, CATCH_UP_RETRY_FETCH_FAILURE_LIMIT, CatchUpRetryState,
 };
 use super::shared_state::{RestartWork, RuntimePorts};
-use super::watch::typing::start_launched_turn;
 use super::*;
 
 fn catch_up_intervention_text(text: &str) -> String {
@@ -477,7 +476,6 @@ pub(crate) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
     archive_threads: ports::archive_threads,
     safety_reset: ports::safety_reset,
     typing: ports::typing,
-    turn_typing: start_launched_turn,
     open_thread: ports::open_thread,
     close_thread: ports::close_thread,
 };
