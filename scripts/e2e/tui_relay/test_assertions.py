@@ -18,6 +18,7 @@ import unittest
 import datetime as dt
 from argparse import Namespace
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -1280,7 +1281,7 @@ class TargetHealthR2Contract(unittest.TestCase):
         with patch.object(driver.urllib.request, "urlopen", _fake_urlopen_for({
             "/api/health": [(200, {"status": "healthy", "ok": True, "fully_recovered": True})],
             "/api/health/detail": [(200, detail)],
-        })), patch.object(driver.time, "sleep"), patch.object(driver, "_runtime_queue_violations", return_value=[]):
+        })), patch.object(driver.time, "sleep"):
             try:
                 result = driver.run_one_cell(scenario=scenario, args=args, run_id="identity-and-bounds", client=client,
                                              cell=args.cell, channel_id=driver.scenario_channel_id(scenario, args), dry_run=False)
@@ -1318,6 +1319,7 @@ class E35CurrentRunContract(unittest.TestCase):
         body, completion = _relay_msg(3, marker), _raw_bot_msg(6, "-# ⏱️ 1초")
         cases = {
             "current": ([body, completion], "pass"), "retired chrome": ([body, _raw_bot_msg(6, "✅ 응답 완료")], "fail"),
+            "missing receipt": ([body, completion], "fail"),
             "stale": ([_relay_msg(3, "[E2E:E35:old-run:OK]"), completion], "fail"),
             "missing": ([_relay_msg(3, "unrelated response"), completion], "fail"),
             "duplicate marker": ([body, _relay_msg(4, marker + " resent"), completion], "fail"),
@@ -1327,7 +1329,16 @@ class E35CurrentRunContract(unittest.TestCase):
         }
         for cell in scenario["cells"]:
             for label, (messages, expected) in cases.items():
-                with self.subTest(cell=cell, case=label):
+                with self.subTest(cell=cell, case=label), tempfile.TemporaryDirectory() as root:
+                    provider = driver.cell_provider(cell)
+                    runtime = Path(root) / "runtime"
+                    if label != "missing receipt":
+                        ledger = Path(root) / "o_store" / "42" / "ledger.jsonl"
+                        ledger.parent.mkdir(parents=True)
+                        unit = {"provider": provider, "channel_id": 42, "kind": "body"}
+                        entries = [{"type": "prepared", "serial": 0, "unit_key": unit},
+                                   {"type": "posted", "serial": 0, "msg_id": 3}]
+                        ledger.write_text("".join(json.dumps({"entry": row}) + "\n" for row in entries))
                     client = MagicMock(base_url="http://agentdesk.test")
                     client.send_control.return_value = {"id": "1"}
                     client.send.return_value = {"id": "2"}
@@ -1338,9 +1349,10 @@ class E35CurrentRunContract(unittest.TestCase):
                     client.fetch_messages.side_effect = [[], messages, messages]
                     args = Namespace(base_url=client.base_url, cell=cell, channel_id="42", thread_channel_id=None,
                                      dry_run=False, reset_before_each=True,
-                                     allow_destructive=False, queue_runtime_root="unused", final_refetches=1)
+                                     allow_destructive=False, queue_runtime_root=runtime, final_refetches=1)
+                    poll = partial(driver.durable_delivery.poll_records, timeout_s=0)
                     with patch.object(driver, "durable_probe_safety_gate", return_value={"status": "idle"}) as safety, \
-                         patch.object(driver.durable_delivery, "poll_records", return_value={"status": "evaluated"}) as receipt, \
+                         patch.object(driver.durable_delivery, "poll_records", poll), \
                          patch.object(driver, "assert_cell_idle", return_value={"status": "idle"}), \
                          patch.object(driver, "reset_channel_state") as reset, patch.object(driver.time, "sleep"):
                         result = driver.run_scenario(scenario, args=args, run_id="current-run", client=client)
@@ -1349,7 +1361,8 @@ class E35CurrentRunContract(unittest.TestCase):
                         self.assertIn(result["failure_attribution"]["source"], ("assertion", "assertions"))
                     client.send.assert_called_once_with("42", driver.wait_timeout.expand_markers(original["steps"][0]["send_discord_prompt"], "current-run"))
                     client.send_prompt.assert_not_called()
-                    receipt.assert_called_once_with(Path("unused"), provider=driver.cell_provider(cell), channel_id="42", message_id="3")
+                    self.assertEqual(result["durable_record_probe"]["status"],
+                                     "failed" if label == "missing receipt" else "evaluated")
                     self.assertEqual(safety.call_count, 2)
                     reset.assert_not_called()
         self.assertEqual(scenario, original)

@@ -617,7 +617,7 @@ class CellResetTest(unittest.TestCase):
     def reset(self, cell="claude-hc", channel="222", deadline_s=0):
         with redirect_stdout(self.output):
             turn_smoke.cell_reset(base_url=self.base_url, cell=cell, channel_id=channel, config_path=self.config,
-                                  runtime_root=self.root, deadline_s=deadline_s)
+                                  deadline_s=deadline_s)
 
     def preflight(self, cell="claude-hc", channel="222"):
         with redirect_stdout(self.output):
@@ -775,18 +775,6 @@ class CellResetTest(unittest.TestCase):
             with self.subTest(key=key, value=value):
                 self.mailbox_overrides["333"] = {key: value}
                 with self.assertRaisesRegex(ValueError, "!clear refused"):
-                    self.reset("codex-hc", "333")
-                self.assertEqual(self.mutations(), [])
-
-    def test_held_input_does_not_override_nonempty_or_unreadable_placeholders(self):
-        self.sessions = []
-        self.queue_holds_input["333"] = True
-        placeholders = self.root / "discord_queued_placeholders" / "codex" / "fixture" / "333.json"
-        placeholders.parent.mkdir(parents=True)
-        for data, error in (("[1]", ValueError), ("[", driver.HarnessEvidenceError)):
-            with self.subTest(data=data):
-                placeholders.write_text(data, encoding="utf-8")
-                with self.assertRaises(error):
                     self.reset("codex-hc", "333")
                 self.assertEqual(self.mutations(), [])
 
