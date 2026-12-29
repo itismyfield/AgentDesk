@@ -5,7 +5,7 @@ use std::time::Instant;
 use serde_json::{Value, json};
 
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::chat::status::{HealthRegistry, build_public_health_snapshot, role_expected};
+use crate::services::chat::status::{build_public_health_snapshot, role_expected};
 use crate::services::tui_o::alarm::{self, AlarmRouter};
 use crate::services::tui_o::cutover::test_override;
 use crate::services::tui_o::writer::WriterAlarm;
@@ -14,7 +14,7 @@ const WRITER_CHANNEL: u64 = 61_325_001;
 const CHANNELS: &[(u64, RuntimeHandoffKind)] = &[(WRITER_CHANNEL, RuntimeHandoffKind::ClaudeTui)];
 
 async fn public_body(standby: bool, channels: Option<&[(u64, RuntimeHandoffKind)]>) -> Value {
-    let registry = HealthRegistry::new();
+    let registry = crate::services::chat::outbound::registry::new_registry();
     let shared = crate::services::chat::make_shared_data_for_tests();
     if standby {
         registry.register_standby("claude".into(), shared).await;

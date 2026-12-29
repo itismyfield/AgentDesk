@@ -358,7 +358,7 @@ pub async fn observe_turn(
     }))
 }
 
-pub(in crate::services::chat) const O_LEASE_TTL: Duration = Duration::from_secs(180);
+pub const O_LEASE_TTL: Duration = Duration::from_secs(180);
 
 pub struct ChannelLeases {
     pub(crate) cell_for: Box<dyn Fn(ChannelId) -> Arc<DeliveryLeaseCell> + Send + Sync>,

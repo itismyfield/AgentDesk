@@ -89,7 +89,7 @@ pub use desk::*;
 mod desk {
     use super::*;
     use crate::services::chat::{
-        adk_session, make_shared_data_for_tests_with_storage, session_choice, shared_state, watch,
+        adk_session, make_shared_data_for_tests_with_storage, outbound, session_choice, watch,
     };
     use crate::services::session_host::registry::session_core_rig_tests::CoreSession;
     use crate::test_support::wait::{WAIT_CAP, await_within};
@@ -171,7 +171,7 @@ mod desk {
             Arc::get_mut(&mut rig.shared).unwrap().provider = provider.clone();
             rig.shared.settings.write().await.provider = provider.clone();
             rig.shared.settings.write().await.owner_user_id = Some(77);
-            let registry = Arc::new(HealthRegistry::new());
+            let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
             if provider == ProviderKind::Codex {
                 Arc::get_mut(&mut rig.shared).unwrap().health_registry = Arc::downgrade(&registry);
                 rig.shared.settings.write().await.allowed_channel_ids = vec![id];
@@ -236,7 +236,7 @@ mod desk {
             }));
             let discord = Arc::new(Mutex::new(Reply::default()));
             let (sent, http, server) = desk_discord(id, parent, discord.clone()).await;
-            let _rest = shared_state::test_rest::install(http.clone());
+            let _rest = outbound::test_rest::install(http.clone());
             let mut desk = Desk {
                 serving: tokio::spawn(session_choice::follow(
                     Arc::downgrade(&rig.shared),

@@ -4,7 +4,7 @@ use crate::domain::provider::ProviderKind;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub(super) fn scan_project_skills<'a>(
+pub fn scan_project_skills<'a>(
     provider: &ProviderKind,
     paths: impl IntoIterator<Item = &'a str>,
 ) -> Vec<(String, String)> {

@@ -8,9 +8,7 @@ use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::provider::ProviderKind;
 #[cfg(unix)]
 use crate::services::chat::status::hold_busy_channel;
-use crate::services::chat::status::{
-    HealthRegistry, queue_texts, register_inject_runtime_for_provider,
-};
+use crate::services::chat::status::{queue_texts, register_inject_runtime_for_provider};
 use crate::services::imsg_reply::agy_input::{self, SELECTED_WRITER, WriterGate, WriterSelection};
 
 use super::tests::{deliver, imsg_reply_obligation_count, post};
@@ -49,7 +47,7 @@ impl Fixture {
         .execute(&pool)
         .await
         .unwrap();
-        let registry = Arc::new(HealthRegistry::new());
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         let shared = register_inject_runtime_for_provider(
             &registry,
             &[destination],
@@ -132,7 +130,7 @@ impl Fixture {
         };
         let channel = crate::domain::ids::ChannelId::new(self.destination);
         let shared = register_inject_runtime_for_provider(
-            &HealthRegistry::new(),
+            &crate::services::chat::outbound::registry::new_registry(),
             &[self.destination],
             Some(self.pool.clone()),
             ProviderKind::Antigravity,
@@ -464,7 +462,7 @@ async fn agy_old_card_releases_next_input_and_reopens_only_that_press_pg() {
                 .unwrap();
         }
         let node = register_inject_runtime_for_provider(
-            &HealthRegistry::new(),
+            &crate::services::chat::outbound::registry::new_registry(),
             &[id],
             Some(pool.clone()),
             ProviderKind::Antigravity,

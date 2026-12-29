@@ -2,6 +2,7 @@ use crate::domain::ids::ChannelId;
 use crate::services::chat::formatting::{Context, text_reply};
 use crate::services::chat::ids;
 use crate::services::chat::outbound::bot_http::provider_http;
+use crate::services::chat::outbound::channel::turn_io;
 #[path = "text_commands/native_stop.rs"]
 mod native_stop;
 use poise::serenity_prelude as serenity;
@@ -91,7 +92,7 @@ pub(in crate::services::chat) async fn cmd_clear(ctx: Context<'_>) -> Result<(),
     let http = provider_http(&data.shared.http, ctx.serenity_context());
     let report = match ClearCommand::Slash
         .run(
-            &(&http).into(),
+            &turn_io(&http),
             &data.shared,
             &data.provider,
             channel,
@@ -124,7 +125,7 @@ pub(in crate::services::chat) async fn clear_from_component(
 ) -> String {
     match ClearCommand::Slash
         .run(
-            &(&ctx.http).into(),
+            &turn_io(&ctx.http),
             &data.shared,
             &data.provider,
             ids::channel_id(component.channel_id),
@@ -198,7 +199,7 @@ pub async fn handle_text_command(
         TextCommand::Clear => {
             let reply = match ClearCommand::Text
                 .run(
-                    &(&ctx.http).into(),
+                    &turn_io(&ctx.http),
                     &data.shared,
                     &data.provider,
                     channel_id,

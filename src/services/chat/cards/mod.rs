@@ -232,7 +232,7 @@ use crate::domain::outbound::key::{
 };
 
 use self::card_post::deliver_card_post_claim;
-pub(crate) use self::card_post::nonce_retry_allowed;
+pub use self::card_post::nonce_retry_allowed;
 use self::inline_delivery::deliver_claim;
 #[cfg(unix)]
 pub const CARD_RETENTION_DAYS: i64 = store::RETENTION_DAYS;
@@ -436,7 +436,7 @@ pub(super) fn stable_nonce(scope: &TaskCardScope, revision: i32) -> String {
     format!("adktn{}", &digest[..20])
 }
 
-pub(crate) fn content_hash(content: &str) -> String {
+pub fn content_hash(content: &str) -> String {
     full_fingerprint(&[content])
 }
 

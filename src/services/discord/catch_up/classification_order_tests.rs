@@ -369,7 +369,7 @@ impl CatchUpDiscordApi for TestCatchUpApi {
         Box::pin(async move {
             if let Some(http) = &self.http {
                 return super::super::resolve_runtime_channel_binding_status(
-                    &http.into(),
+                    &crate::services::chat::outbound::channel::turn_io(http),
                     provider,
                     channel_id,
                 )

@@ -14,7 +14,7 @@ pub async fn shared_on(pool: &PgPool) -> Arc<SharedData> {
 
 pub async fn runtime(pool: &PgPool) -> (Arc<SharedData>, Arc<HealthRegistry>) {
     let shared = shared_on(pool).await;
-    let registry = Arc::new(HealthRegistry::new());
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     registry
         .register("claude".to_string(), shared.clone())
         .await;
@@ -24,7 +24,7 @@ pub async fn runtime(pool: &PgPool) -> (Arc<SharedData>, Arc<HealthRegistry>) {
 #[cfg(unix)]
 pub async fn with_second_bot(pool: &PgPool, other: &str) -> (Arc<SharedData>, Arc<HealthRegistry>) {
     let mut shared = shared_on(pool).await;
-    let registry = Arc::new(HealthRegistry::new());
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     let own = Arc::get_mut(&mut shared).expect("an unshared runtime");
     own.health_registry = std::sync::Arc::downgrade(&registry);
     let mut second = crate::services::chat::make_shared_data_for_tests();

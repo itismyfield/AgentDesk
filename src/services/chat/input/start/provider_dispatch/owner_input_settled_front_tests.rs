@@ -2,9 +2,9 @@ use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
 use crate::domain::ids::{ChannelId, MessageId, UserId};
 use crate::domain::provider::ProviderKind;
 use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::chat::outbound::test_rest;
 use crate::services::chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests;
 use crate::services::chat::queue::input_owner::ingress;
-use crate::services::chat::shared_state::test_rest;
 use crate::services::chat::{Intervention, SharedData};
 use poise::serenity_prelude as serenity;
 use serde_json::{Value, json};
@@ -424,7 +424,7 @@ async fn an_exhausted_forward_leaves_the_front_with_one_resend_reply_pg() {
         "the next input reaches the front"
     );
 
-    let registry = Arc::new(crate::services::chat::status::HealthRegistry::new());
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     standby.settings.write().await.allowed_channel_ids = vec![CHANNEL];
     registry.register("claude".into(), standby.clone()).await;
     let rows: Vec<Value> = sqlx::query_scalar("SELECT to_jsonb(m) FROM message_outbox m")

@@ -209,7 +209,7 @@ mod cancel_queue_preserve_pg_tests {
         pool: &sqlx::PgPool,
         shared: &Arc<crate::services::chat::SharedData>,
     ) -> Router {
-        let registry = crate::services::chat::status::HealthRegistry::new();
+        let registry = crate::services::chat::outbound::registry::new_registry();
         registry.register("claude".into(), shared.clone()).await;
         let mut state = pg_route_state(pool.clone(), Some(AUTH_TOKEN));
         state.health_registry = Some(Arc::new(registry));
@@ -633,7 +633,7 @@ mod cancel_queue_preserve_pg_tests {
             .v2_admit_ticket(queued_user_message(9_761, channel), "t-9761".into())
             .await
             .unwrap();
-        let registry = crate::services::chat::status::HealthRegistry::new();
+        let registry = crate::services::chat::outbound::registry::new_registry();
         registry.register(agy.as_str().into(), shared.clone()).await;
         let mut state = pg_route_state(pool.clone(), Some(AUTH_TOKEN));
         state.health_registry = Some(Arc::new(registry));

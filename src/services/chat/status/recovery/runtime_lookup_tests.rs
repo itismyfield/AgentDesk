@@ -7,7 +7,6 @@ use super::{
     stop_runtime_turn_preserving_watcher,
 };
 use crate::domain::provider::ProviderKind;
-use crate::services::chat::status::HealthRegistry;
 use crate::services::chat::status::recovery::hard_stop_completion_event_tests::capture_warns_async;
 use crate::services::chat::test_fixtures::v2_attempted_front;
 
@@ -19,7 +18,7 @@ async fn hard_stop_lookup_counts_the_v2_owner_waiting_input() {
         let sibling = crate::services::chat::make_shared_data_for_tests();
         let owner = crate::services::chat::make_shared_data_for_tests();
         v2_attempted_front(&owner, &provider, channel, waiting).await;
-        let registry = HealthRegistry::new();
+        let registry = crate::services::chat::outbound::registry::new_registry();
         registry
             .register(provider.as_str().to_string(), Arc::clone(&sibling))
             .await;

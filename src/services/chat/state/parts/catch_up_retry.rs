@@ -104,7 +104,7 @@ pub fn take_catch_up_retry_checkpoint_after_queue_drain(
 }
 
 #[path = "catch_up_retry/scan"]
-pub(in crate::services::chat) mod scan {
+pub mod scan {
     use std::{fs, path::PathBuf};
 
     use serde::{Deserialize, Serialize};
@@ -121,7 +121,7 @@ pub(in crate::services::chat) mod scan {
 
     #[derive(Clone, Copy, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
-    pub(in crate::services::chat) enum Origin {
+    pub enum Origin {
         ObservedFrontier,
         RecentLowerBound,
         ExplicitDiscard,
@@ -146,22 +146,42 @@ pub(in crate::services::chat) mod scan {
         })
     }
 
-    pub(in crate::services::chat) fn read(
-        provider: &ProviderKind,
-        channel: ChannelId,
-    ) -> Option<u64> {
+    pub fn read(provider: &ProviderKind, channel: ChannelId) -> Option<u64> {
         read_with_origin(provider, channel).map(|(after, _)| after)
     }
 
-    pub(in crate::services::chat) fn read_with_origin(
-        provider: &ProviderKind,
-        channel: ChannelId,
-    ) -> Option<(u64, Origin)> {
+    pub fn read_with_origin(provider: &ProviderKind, channel: ChannelId) -> Option<(u64, Origin)> {
         read_at(&path(provider, channel)?, provider, channel)
     }
 
-    pub(in crate::services::chat) fn has_file(provider: &ProviderKind, channel: ChannelId) -> bool {
+    pub fn has_file(provider: &ProviderKind, channel: ChannelId) -> bool {
         path(provider, channel).is_some_and(|path| path.is_file())
+    }
+
+    pub fn remove(provider: &ProviderKind, channel: ChannelId) {
+        let Some(path) = path(provider, channel) else {
+            return;
+        };
+        let lock_path = path.with_extension("json.lock");
+        if !path.exists() && !lock_path.exists() {
+            return;
+        }
+        let result = (|| -> std::io::Result<()> {
+            let guard = CheckpointLock::acquire(&lock_path, true)?;
+            for file in [&path, &lock_path] {
+                match fs::remove_file(file) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            let sync = runtime_store::fsync_parent_dir(&path);
+            drop(guard);
+            sync
+        })();
+        if let Err(error) = result {
+            tracing::warn!(channel_id=channel.get(), %error, "stale scanner progress removal failed");
+        }
     }
 
     fn read_at(
@@ -178,12 +198,7 @@ pub(in crate::services::chat) mod scan {
         .then_some((progress.after, progress.origin))
     }
 
-    pub(in crate::services::chat) fn advance(
-        provider: &ProviderKind,
-        channel: ChannelId,
-        after: u64,
-        origin: Origin,
-    ) {
+    pub fn advance(provider: &ProviderKind, channel: ChannelId, after: u64, origin: Origin) {
         if after == 0 || is_synthetic_headless_message_id_raw(after) {
             return;
         }
