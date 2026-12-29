@@ -1975,13 +1975,8 @@ mod movement_tests {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let mut config = boot_config((NODE, &parent.to_string(), &Claude), HerdrCore, &[]);
-        let mut binding = config.agents[0]
-            .channels
-            .get(Claude.as_str())
-            .unwrap()
-            .clone();
+        let binding = config.agents[0].channel.as_mut().unwrap();
         binding.name = Some("windows-control-fences-fixture".into());
-        config.agents[0].channels.insert(Claude.as_str(), binding);
         config.tui_o = serde_json::from_value(json!({"writer":{"channels":[parent]}})).unwrap();
         let _hosts = force_config_for_test(&config);
         let _boot = force_boot(BootChannels::validate(&config).unwrap());

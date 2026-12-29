@@ -786,7 +786,7 @@ async fn trial_project(acceptance: bool) -> World {
     })
     .await;
     if acceptance {
-        world.channels(json!({"codex":"4343"})).await;
+        world.channel("4343").await;
     }
     world
         .shaped("code", thread(), |body| {
@@ -1058,7 +1058,7 @@ async fn goal_shortfall_is_measured_reviewed_and_asked_once_across_restart_pg() 
         }
     }
     let mut world = World::open().await;
-    world.channels(json!({"codex":"4343"})).await;
+    world.channel("4343").await;
     world
         .shaped("code", world::headless(), |body| {
             body["pipeline"]["stages"]
@@ -1161,7 +1161,7 @@ async fn goal_shortfall_is_measured_reviewed_and_asked_once_across_restart_pg() 
 
 async fn goal_world(ids: &[&str]) -> World {
     let world = World::open().await;
-    world.channels(json!({"codex":"4343"})).await;
+    world.channel("4343").await;
     world
         .shaped("code", world::headless(), |body| {
             body["pipeline"]["stages"]

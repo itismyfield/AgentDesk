@@ -568,10 +568,9 @@ async fn only_one_allowed_writer_can_resend_the_original_in_its_thread_after_res
     let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let _guard = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
     let mut config = crate::config::Config::default();
-    config.agents = serde_yaml::from_str(
-        "[{id: relay, name: Relay, provider: claude, channels: {claude: '41'}}]",
-    )
-    .unwrap();
+    config.agents =
+        serde_yaml::from_str("[{id: relay, name: Relay, provider: claude, channel: '41'}]")
+            .unwrap();
     crate::config_live_reload::install(config);
     let mut f = fixture().await;
     let _rest = test_rest::install(f.http.clone());

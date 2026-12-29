@@ -2668,7 +2668,7 @@ async fn direct_first_commands_without_saved_parent_mode_pg() {
         let config = serde_json::from_value(json!({
             "server": {},
             "cluster":{"enabled":true,"instance_id":"gateway","gateway_preferred_instance_id":"gateway"},
-            "agents":[{"id":"one","name":"One","o_home":home,"channels":{(provider.as_str()):channel}}],
+            "agents":[{"id":"one","name":"One","o_home":home,"provider":provider.as_str(),"channel":channel}],
             "agy_acp":{"enabled":true}, "tui_o":{"writer":{"channels":[parent]}}
         })).unwrap();
         let _boot = test_override::force_boot(BootChannels::validate(&config).unwrap());

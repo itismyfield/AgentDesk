@@ -2595,7 +2595,7 @@ async fn switch_notices() {
     let channel = 940_000_000_027_583;
     let mut config = crate::config::Config::default();
     config.agents = serde_yaml::from_str(&format!(
-        "[{{id: relay, name: Relay, provider: claude, channels: {{claude: '{channel}'}}}}]"
+        "[{{id: relay, name: Relay, provider: claude, channel: '{channel}'}}]"
     ))
     .unwrap();
     crate::config_live_reload::install(config);
