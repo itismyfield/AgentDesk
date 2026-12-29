@@ -134,6 +134,19 @@ impl InteractiveSessionHost for HcHost {
         }
     }
 
+    fn viewport(&self, session: HostSessionRef<'_>) -> Option<String> {
+        let reply = self
+            .socket
+            .call(
+                "terminal.read",
+                json!({"terminal":session.name,"lines":0}),
+                READ_WAIT,
+            )
+            .ok()?;
+        (reply["complete"] == true && reply["how"] == "screen")
+            .then(|| reply["text"].as_str().map(str::to_owned))?
+    }
+
     fn send_keys(
         &self,
         session: HostSessionRef<'_>,
@@ -210,7 +223,7 @@ impl InteractiveSessionHost for HcHost {
             return Ok(None);
         };
         let mut status = if tick.is_some() {
-            Osc7501Record::root(&record["status"], record["turn"].as_u64())
+            super::events::status(&record, record["turn"].as_u64())
         } else {
             None
         };

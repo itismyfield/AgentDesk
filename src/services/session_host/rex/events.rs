@@ -256,7 +256,9 @@ impl Connection {
         }
         let data = &payload["payload"];
         match payload["name"].as_str()? {
-            "program_status_changed" if data["id"].as_str().is_none_or(str::is_empty) => {
+            "program_status_changed"
+                if matches!(data["id"].as_str(), None | Some("" | "startup/trust")) =>
+            {
                 let next = root_status(data);
                 self.status = next.clone().map(Some);
                 next.map(HostOscEvent::Status7501)
@@ -298,7 +300,9 @@ fn status(reply: &Value) -> Result<Option<Osc7501Record>, HostError> {
     let records = reply["records"]
         .as_array()
         .ok_or_else(|| HostError::Protocol("rex status missing".into()))?;
-    Ok(records.iter().find_map(root_status))
+    Ok(records.iter().filter_map(root_status).max_by_key(|r| {
+        r.kind == Some(crate::services::session_host::model::BlockedKind::Permission)
+    }))
 }
 
 impl OscRawConnector for Connector {

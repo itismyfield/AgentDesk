@@ -3,11 +3,39 @@ use serde_json::Value;
 use std::sync::LazyLock;
 use tokio::sync::watch;
 
-pub static CHOICE_REQUESTS: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watch::Sender::new(0));
+pub(crate) const CLAUDE_RM_WAIT: &str = "CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIMEOUT";
+
+#[derive(Default)]
+pub struct Requests {
+    pub(crate) live: std::collections::BTreeMap<u64, Pending>,
+}
+
+pub(crate) struct Pending {
+    pub(crate) channel: u64,
+    pub(crate) nonce: String,
+    pub(crate) agent: Value,
+    pub(crate) question: ChoiceRequest,
+    pub(crate) sender: tokio::sync::oneshot::Sender<bool>,
+}
+
+pub static CHOICE_REQUESTS: LazyLock<watch::Sender<Requests>> = LazyLock::new(Default::default);
+
+pub fn permission_open(nonce: &str) -> bool {
+    CHOICE_REQUESTS
+        .borrow()
+        .live
+        .values()
+        .any(|p| p.nonce == nonce)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChoiceRequest {
     Permission(String, String),
+    Approval {
+        detail: String,
+        allow: Option<String>,
+        deny: Option<String>,
+    },
     Question {
         title: String,
         options: Vec<(String, String)>,

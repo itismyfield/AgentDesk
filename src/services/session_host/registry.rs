@@ -500,7 +500,27 @@ impl CoreExecution {
 
     pub fn submit(&self, text: &str) -> Result<SubmitAck, HostError> {
         let kind = self.host.kind().as_str();
-        let send = || Ok(self.host.submit_input(self.session(), text));
+        let send = || {
+            if crate::services::agent_protocol::choice::permission_open(&self.nonce) {
+                return Err("waiting for permission".into());
+            }
+            match self.observed_status(Instant::now()) {
+                HostStatusObservation::Reported(r)
+                    if r.state == super::model::Osc7501State::Blocked
+                        && (self.expected.binding_provider == "claude"
+                            || r.kind == Some(super::model::BlockedKind::Permission)) =>
+                {
+                    return Err("waiting for a choice".into());
+                }
+                HostStatusObservation::Unavailable(_)
+                    if self.expected.binding_provider == "claude" =>
+                {
+                    return Err("Claude state unavailable".into());
+                }
+                _ => {}
+            }
+            Ok(self.host.submit_input(self.session(), text))
+        };
         let owned = || writer_lease::content(kind, &self.writer(), send);
         let refused = |why| SubmitAck {
             mutation: HostMutation::Refused(why),
@@ -534,13 +554,20 @@ impl CoreExecution {
                 return None;
             }
             match self.host.observe_status(self.session()) {
-                Reported(seen) if seen == window => Some(match text {
-                    Some(label) => self
-                        .host
-                        .submit_input(self.session(), label)
-                        .map(|ack| ack.mutation),
-                    None => self.host.send_keys(self.session(), keys),
-                }),
+                Reported(seen)
+                    if seen == window
+                        && seen.reported_at == window.reported_at
+                        && (seen.kind != Some(super::model::BlockedKind::Permission)
+                            || seen.reported_at.is_some()) =>
+                {
+                    Some(match text {
+                        Some(label) => self
+                            .host
+                            .submit_input(self.session(), label)
+                            .map(|ack| ack.mutation),
+                        None => self.host.send_keys(self.session(), keys),
+                    })
+                }
                 Reported(_) | Exited => None,
                 other => refused(HostRefusal::NotReady(format!("{other:?}"))),
             }

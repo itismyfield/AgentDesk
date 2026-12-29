@@ -189,7 +189,7 @@ pub async fn prompt_on(
         tokio::select! {
             biased;
             _ = update.changed() => Err("agy recorded turn authority changed".into()),
-            result = bounded_setup(deadline, setup, forward) => {
+            result = bounded_setup(launch.header(), deadline, setup, forward) => {
                 result.unwrap_or_else(|| Err("agy recorded turn awaits custody recovery".into()))
             }
         }
@@ -244,6 +244,11 @@ pub fn recorded_state(channel: u64) -> Option<TurnDisplay> {
     let kept = current.log.as_os_str().is_empty() || current.log.is_file();
     let closing =
         crate::services::session_host::execution_closing(&current.execution.simple().to_string());
+    let mut current = current;
+    current.permission_pending |= matches!(
+        current.question,
+        Some((_, _, ChoiceRequest::Approval { .. }))
+    );
     (owned && current.since.is_some() && kept && !closing).then_some(current)
 }
 
@@ -285,13 +290,17 @@ fn begin_display(
         since: None,
         state_since: fresh.then(chrono::Utc::now),
         permission_pending: false,
-        owner: source.filter(|o| o.provider == "codex").cloned(),
+        owner: source.cloned().or_else(|| {
+            prior
+                .filter(|old| old.execution == header.execution_nonce)
+                .and_then(|old| old.owner.clone())
+        }),
         question: None,
         picked: None,
     };
     let prior = entries.insert(header.destination, display);
     if prior.is_some_and(|old| old.question.is_some()) {
-        CHOICE_REQUESTS.send_modify(|n| *n += 1);
+        CHOICE_REQUESTS.send_modify(|_| {});
     }
     true
 }
@@ -333,26 +342,55 @@ impl TurnDisplay {
                     && matches!(&self.terminal, Some(output::RecordedTerminal::Stop(s)) if s.completed()))
     }
 
-    fn form(source: (&Header, u64), cause: u64, p: &Value, active: bool) -> Option<Option<Value>> {
+    fn form(
+        source: (&Header, u64),
+        cause: u64,
+        p: &Value,
+        active: bool,
+        permission: bool,
+    ) -> Option<Option<Value>> {
         let (header, epoch) = source;
         let mut entries = DISPLAYS.lock().ok()?;
         let turn = entries.get_mut(&header.destination)?;
-        turn.owner.as_ref()?;
-        let current = (turn.execution, turn.epoch) == (header.execution_nonce, epoch);
-        if !current || turn.question.as_ref().is_some_and(|q| q.0 != cause) {
+        if !permission && turn.owner.as_ref()?.provider != "codex" {
             return None;
         }
+        let current = (turn.execution, turn.epoch) == (header.execution_nonce, epoch);
+        if !current {
+            return None;
+        }
+        if turn.question.as_ref().is_some_and(|q| q.0 != cause) {
+            return active.then_some(None);
+        }
         let meta = &p["_meta"]["codex"];
-        let asynchronous = meta["delivery"] == "async";
+        let asynchronous = permission || meta["delivery"] == "async";
         let live = active && turn.live_form(asynchronous);
         if live && turn.question.is_some() && turn.picked.is_none() {
             return Some(None);
         }
         if !live || turn.question.is_some() {
-            let (_, key, _) = turn.question.take()?;
-            CHOICE_REQUESTS.send_modify(|n| *n += 1);
+            let (_, key, request) = turn.question.take()?;
+            CHOICE_REQUESTS.send_modify(|_| {});
             let label = turn.picked.take().filter(|_| live)?;
+            if let ChoiceRequest::Approval {
+                ref allow,
+                ref deny,
+                ..
+            } = request
+            {
+                let valid = permission && request == wire::approval(p);
+                let id = if label == "allow" { allow } else { deny };
+                return Some(Some(wire::permission_outcome(
+                    id.as_deref().filter(|_| valid),
+                )));
+            }
             return Some(Some(json!({"action":"accept","content":{(key):label}})));
+        }
+        if permission {
+            turn.since.get_or_insert_with(chrono::Utc::now);
+            turn.question = Some((cause, cause.to_string(), wire::approval(p)));
+            CHOICE_REQUESTS.send_modify(|_| {});
+            return Some(None);
         }
         let schema = &p["requestedSchema"];
         let fields = schema["properties"].as_object()?;
@@ -374,7 +412,7 @@ impl TurnDisplay {
         let request = ChoiceRequest::question(q, "oneOf", "const")?;
         turn.since.get_or_insert_with(chrono::Utc::now);
         turn.question = Some((cause, key.clone(), request));
-        CHOICE_REQUESTS.send_modify(|n| *n += 1);
+        CHOICE_REQUESTS.send_modify(|_| {});
         Some(None)
     }
 }
@@ -1244,6 +1282,7 @@ async fn drive(
         .await
         .map_err(|_| unavailable(launch, request.resume))?;
     let mut driver = Driver {
+        header: launch.header().clone(),
         controller,
         prompt_reader: None,
         prefix: Prefix::open(launch.dir(), launch.header()).map_err(error)?,
@@ -1617,7 +1656,7 @@ pub async fn recover_prompt(
     let (ready, setup) = oneshot::channel();
     let deadline = Instant::now() + Duration::from_secs(10);
     let run = reattach_prompt(relay, prompt, cancel, authority, observer, ready);
-    let read = bounded_setup(deadline, setup, Box::pin(run));
+    let read = bounded_setup(relay.1, deadline, setup, Box::pin(run));
     while_owned(updates, async { read.await.unwrap_or(Ok(None)) }).await
 }
 
@@ -1654,9 +1693,10 @@ async fn reattach_prompt(
     if current.terminal.is_some() {
         return Ok(reader.into_result().0);
     }
-    let (mut pending, cancelling, _) = reader.commands();
+    let (mut pending, cancelling, after) = reader.commands();
     let control = controller.prompt_control(relay.1, prompt.rpc_id, output::prompt_action(key));
     let mut driver = Driver {
+        header: header.clone(),
         controller,
         prompt_reader: Some(reader),
         prefix: Prefix::open(dir, header).map_err(error)?,
@@ -1671,7 +1711,7 @@ async fn reattach_prompt(
     if let Some(gate) = authority.0.handle()
         && let Some(seat) = driver.seat(relay, Some(stop.clone()))
     {
-        driver.reply_pending(None, &mut pending).await?;
+        driver.reply_pending(after, &mut pending).await?;
         let gateway = authority.1;
         let updates = recovery_watch((&gate, gateway))?;
         let (advanced, progress) = watch::channel(());
@@ -1697,7 +1737,7 @@ async fn reattach_prompt(
         return observe_recovered(relay, progress, authority.1, observer, ready).await;
     }
     let forward = async {
-        driver.reply_pending(None, &mut pending).await?;
+        driver.reply_pending(after, &mut pending).await?;
         let seat = driver.seat(relay, cancel.cloned());
         driver
             .follow_recovered(relay, seat.as_ref(), observer)
@@ -1823,8 +1863,17 @@ impl Scan {
                     self.asked.remove(&action.cause);
                 }
                 Record::Inbound { raw, .. } => {
-                    if let Some(Inbound::Request { id, method, params }) = rpc::parse(&raw) {
-                        self.asked.insert(entry.span.start, (id, method, params));
+                    match rpc::parse(&raw) {
+                        Some(Inbound::Request { id, method, params }) => {
+                            self.asked.insert(entry.span.start, (id, method, params));
+                        }
+                        Some(Inbound::Notification { method, params })
+                            if method == "$/cancel_request" =>
+                        {
+                            self.asked
+                                .retain(|_, (id, _, _)| *id != params["requestId"])
+                        }
+                        _ => {}
                     }
                     self.setup.inbound(&raw)?;
                 }
@@ -2022,7 +2071,13 @@ async fn settle(
             Readiness::Blocked(reason) => reason,
             Readiness::Handover if unanswered > 0 => {
                 driver.session.clone_from(&scan.setup.session);
-                driver.reply_pending(None, &mut scan.asked).await?;
+                driver.reply_pending(0, &mut scan.asked).await?;
+                if !scan.asked.is_empty() {
+                    tokio::time::sleep(POLL).await;
+                    end = driver.controller.frontier().await.map_err(error)?;
+                    deadline = Instant::now() + SETTLE;
+                    continue;
+                }
                 answered = true;
                 "activity_not_quiet"
             }
@@ -2063,7 +2118,14 @@ impl Controller {
         segments: &mut output::Segments,
         authority: Authority<'_>,
     ) -> Result<Self, String> {
+        if recorded_state(header.destination).is_none()
+            && let Ok(destination) = header.destination.try_into()
+        {
+            let key = TurnKey::autonomous(destination, header.execution_nonce, segments.last_input);
+            begin_display((dir, header, key), authority, None);
+        }
         let mut driver = Driver {
+            header: header.clone(),
             controller: self,
             prefix: Prefix::open(dir, header).map_err(error)?,
             prompt_reader: None,
@@ -2075,10 +2137,7 @@ impl Controller {
             authority,
         };
         driver
-            .reply_pending(
-                Some((header, segments.last_input)),
-                &mut segments.unanswered,
-            )
+            .reply_pending(segments.last_input, &mut segments.unanswered)
             .await?;
         Ok(driver.controller)
     }
@@ -2098,6 +2157,7 @@ impl Controller {
 }
 
 struct Driver<'a> {
+    header: Header,
     controller: Controller,
     prefix: Prefix,
     prompt_reader: Option<output::PromptReader>,
@@ -2271,14 +2331,24 @@ impl Driver<'_> {
             None,
         )
         .await?;
+        let mut pending = output::PermissionFrames::new();
+        let mut received = None;
         loop {
+            if !pending.is_empty() {
+                self.reply_pending(0, &mut pending).await?;
+            }
+            if pending.is_empty()
+                && let Some(reply) = received.take()
+            {
+                return Ok(reply);
+            }
             if let Some(Inbound::Response {
                 id: response,
                 outcome,
-            }) = self.next().await?
+            }) = self.next(&mut pending).await?
                 && response == id
             {
-                return Ok(outcome);
+                received = Some(outcome);
             }
         }
     }
@@ -2350,8 +2420,7 @@ impl Driver<'_> {
         }
         self.prompt_reader = Some(reader);
         self.cancelling |= cancelling;
-        self.reply_pending(Some((relay.1, after)), &mut pending)
-            .await?;
+        self.reply_pending(after, &mut pending).await?;
         Ok(self.prompt())
     }
 
@@ -2361,11 +2430,23 @@ impl Driver<'_> {
 
     async fn reply_pending(
         &mut self,
-        header: Option<(&Header, u64)>,
+        after: u64,
         pending: &mut output::PermissionFrames,
     ) -> Result<(), String> {
+        let h = &self.header;
+        if let Ok(mut entries) = DISPLAYS.lock()
+            && let Some(t) = entries.get_mut(&h.destination)
+            && (t.execution, t.epoch) == (h.execution_nonce, self.authority.1)
+            && t.question
+                .as_ref()
+                .is_some_and(|q| !pending.contains_key(&q.0))
+        {
+            t.question = None;
+            t.picked = None;
+            CHOICE_REQUESTS.send_modify(|_| {});
+        }
         for (cause, (id, method, params)) in pending.clone() {
-            if self.reply(cause, &id, &method, &params, header).await? {
+            if self.reply(cause, &id, &method, &params, after).await? {
                 pending.remove(&cause);
             }
         }
@@ -2378,7 +2459,7 @@ impl Driver<'_> {
         id: &Value,
         method: &str,
         params: &Value,
-        header: Option<(&Header, u64)>,
+        after: u64,
     ) -> Result<bool, String> {
         let permission = method == "session/request_permission";
         let session = self.session.as_deref();
@@ -2389,10 +2470,14 @@ impl Driver<'_> {
             .filter(|_| permission && matches)
             .map(|prompt| permission_wait(prompt.ownership(), self.authority.1));
         let mut grant = permission && active;
-        let reply = match (method, header) {
-            ("elicitation/create", Some((h, after))) => {
-                let source = (h, self.authority.1);
-                TurnDisplay::form(source, cause, params, active && cause > after)
+        let plan = wire::plan_exit(params);
+        let source = (&self.header, self.authority.1);
+        let reply = match method {
+            "session/request_permission" if plan.is_none() => {
+                TurnDisplay::form(source, cause, params, active, true)
+            }
+            "elicitation/create" => {
+                TurnDisplay::form(source, cause, params, active && cause > after, false)
             }
             _ => None,
         };
@@ -2401,7 +2486,15 @@ impl Driver<'_> {
         }
         loop {
             let reply = if permission {
-                rpc::response(id, wire::permission_outcome(params, !grant))
+                let outcome = if grant {
+                    reply
+                        .clone()
+                        .flatten()
+                        .unwrap_or_else(|| wire::permission_outcome(plan))
+                } else {
+                    wire::permission_outcome(None)
+                };
+                rpc::response(id, outcome)
             } else if let Some(Some(answer)) = &reply {
                 rpc::response(id, answer.clone())
             } else {
@@ -2424,9 +2517,16 @@ impl Driver<'_> {
         }
     }
 
-    async fn next(&mut self) -> Result<Option<Inbound>, String> {
+    async fn next(
+        &mut self,
+        pending: &mut output::PermissionFrames,
+    ) -> Result<Option<Inbound>, String> {
         let mut end = self.prefix.durable_end().map_err(error)?;
         if self.prefix.position() == end {
+            if !pending.is_empty() {
+                tokio::time::sleep(POLL).await;
+                return Ok(None);
+            }
             end = self.controller.after(end).await.map_err(error)?;
         }
         let Some(entry) = self.prefix.next_until(end).map_err(error)? else {
@@ -2434,15 +2534,18 @@ impl Driver<'_> {
         };
         self.cancelling |= entry.record.cancels(self.session.as_deref());
         match entry.record {
-            Record::Inbound { raw, .. } => {
-                let inbound = rpc::parse(&raw);
-                if let Some(Inbound::Request { id, method, params }) = &inbound {
-                    self.reply(entry.span.start, id, method, params, None)
-                        .await?;
-                    return Ok(None);
+            Record::Inbound { raw, .. } => match rpc::parse(&raw) {
+                Some(Inbound::Request { id, method, params }) => {
+                    pending.insert(entry.span.start, (id, method, params));
+                    Ok(None)
                 }
-                Ok(inbound)
-            }
+                Some(Inbound::Notification { method, params }) if method == "$/cancel_request" => {
+                    pending.retain(|_, (id, _, _)| *id != params["requestId"]);
+                    self.reply_pending(0, pending).await?;
+                    Ok(None)
+                }
+                inbound => Ok(inbound),
+            },
             Record::Seal => Err("recorded ACP sealed its committed output".into()),
             _ => Ok(None),
         }

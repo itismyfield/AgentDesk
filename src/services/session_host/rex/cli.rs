@@ -51,10 +51,18 @@ fn failed(exit: Option<i32>, stderr: &str) -> CallFailure {
 }
 
 pub(super) fn root_status(entry: &Value) -> Option<Osc7501Record> {
-    if entry["id"].as_str().is_some_and(|id| !id.is_empty()) {
-        return None;
-    }
     let record = entry.get("record").unwrap_or(entry);
+    let mut trust;
+    let record = match entry["id"].as_str().or_else(|| record["id"].as_str()) {
+        None | Some("") => record,
+        Some("startup/trust") if record["kind"] == "permission" && record["state"] == "blocked" => {
+            trust = record.clone();
+            trust["id"] = Value::Null;
+            trust["title"] = "startup/trust".into();
+            &trust
+        }
+        _ => return None,
+    };
     let mut seen = Osc7501Record::root(record, None)?;
     let at = chrono::DateTime::parse_from_rfc3339(record["updated_at"].as_str().unwrap_or(""));
     seen.reported_at = at.ok().map(|at| at.timestamp_micros());

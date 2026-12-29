@@ -174,7 +174,9 @@ async fn fixture_for(card: Value) -> Fixture {
                         m.callbacks.push(body);
                         status = Code::NO_CONTENT;
                     }
-                    (Method::PATCH, "/api/v10/webhooks/99/t/messages/@original") => {}
+                    (Method::PATCH, "/api/v10/webhooks/99/t/messages/@original") => {
+                        m.edits.push(body);
+                    }
                     (Method::POST, "/api/agents/relay/turn/deliver") => {
                         m.inputs.push(body);
                         let (code, result) = m
@@ -1030,7 +1032,70 @@ fn on_desk(
 
 #[cfg(unix)]
 #[test]
-fn a_pending_folder_trust_window_notifies_the_channel_without_buttons_pg() {
+fn only_authorized_discord_humans_can_pick_pg() {
+    use crate::services::discord::{router, tui_prompt_relay::relay_e2e::discord_mock};
+    use crate::services::session_host::HostKind;
+    use poise::serenity_prelude::{FullEvent, Interaction};
+    on_desk(HostKind::HerdrCore, (86_030_061, None), async |desk| {
+        let shared = desk.rig.shared.clone();
+        shared.settings.write().await.owner_user_id = Some(77);
+        let data = Data {
+            shared,
+            provider: ProviderKind::Claude,
+            token: String::new(),
+        };
+        let f = fixture().await;
+        let (_, url, gateway) = discord_mock::start(discord_mock::DiscordMockState::new()).await;
+        let ctx = discord_mock::serenity_context(format!("http://127.0.0.1:{}", f.port), url).await;
+        ctx.http.set_application_id(99.into());
+        let command = "rm -- /tmp/fixture";
+        let hook = desk.permission("Bash", json!({"tool_input":{"command":command}}));
+        let card = desk.shown(1).await;
+        for (user, guild, bot, accepted) in [
+            (78, 12, false, false),
+            (77, 13, false, false),
+            (77, 12, true, false),
+            (77, 12, false, true),
+        ] {
+            let mut button = f.click(0, 0);
+            button.channel_id = desk.rig.channel.get().into();
+            button.message.id = 1.into();
+            button.message.channel_id = button.channel_id;
+            button.message.author.bot = true;
+            button.user.id = user.into();
+            button.user.bot = bot;
+            button.guild_id = Some(guild.into());
+            button.data.custom_id = buttons(&card)[1].1.clone();
+            let event = FullEvent::InteractionCreate {
+                interaction: Interaction::Component(button),
+            };
+            Box::pin(router::handle_event(&ctx, &event, &data))
+                .await
+                .unwrap();
+            let reply = f.mock.lock().unwrap().edits.pop().unwrap();
+            assert_eq!(
+                reply["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("선택을 받았어요"),
+                accepted,
+                "{user} {guild} {bot}"
+            );
+        }
+        desk.closed_with(1, "거절").await;
+        assert_eq!(
+            hook.await.unwrap()["hookSpecificOutput"]["decision"]["behavior"],
+            "deny"
+        );
+        assert!(desk.keys().is_empty());
+        gateway.abort();
+        f.finish().await;
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pending_folder_trust_requires_a_complete_current_screen_pg() {
     use super::super::turn_presence::activity::choice_window::CHOICE_WINDOWS;
     use crate::services::session_host::{HostKind, registry::attach_command};
     for (kind, id) in [
@@ -1042,19 +1107,23 @@ fn a_pending_folder_trust_window_notifies_the_channel_without_buttons_pg() {
                 "HC_SOCKET",
                 &desk.core.socket(),
             );
+            let screen = "Trust this folder?\n/tmp/i12631-stop-buttons.t6YEtcZM/workspace\nFiles here can run code without asking. Learn more: https://code.claude.com/docs/en/permissions\n❯ No, exit\nYes, I trust this folder\nenter to confirm esc to cancel";
+            desk.core.world().viewport = Some(screen.into());
             desk.ask("permission", "trust this folder").await;
-            let card = desk.card(Method::POST, 1, "Claude 권한 요청").await;
+            let card = desk.shown(1).await;
             let body = card.to_string();
-            assert!(body.contains("터미널 목록"), "{card}");
-            assert!(
-                body.contains("이 폴더를 신뢰할지") && body.contains("선택해 주세요"),
-                "{card}"
-            );
-            assert!(
-                !body.contains(&desk.rig.name()) && !body.contains("test-node"),
-                "{card}"
-            );
-            assert!(!body.contains("버튼이 생겨요"), "{card}");
+            let labels: Vec<_> = buttons(&card).into_iter().map(|b| b.0).collect();
+            if kind == HostKind::HerdrCore {
+                assert_eq!(labels, ["신뢰", "거절"]);
+                assert!(
+                    body.contains("test-node")
+                        && body.contains("/workspace")
+                        && body.contains("훅이 명령")
+                );
+            } else {
+                assert_eq!(labels, ["거절"]);
+                assert!(body.contains("넘겨받"));
+            }
             let at = CHOICE_WINDOWS.borrow()[&id]
                 .as_ref()
                 .unwrap()
@@ -1074,10 +1143,12 @@ fn a_pending_folder_trust_window_notifies_the_channel_without_buttons_pg() {
                 wrong.socket_addr.push_str(".other");
                 assert!(attach_command(&wrong).is_none());
             }
-            assert!(buttons(&card).is_empty());
-            desk.answerable(1).await;
-            desk.tick().await;
             assert_eq!(desk.posts(), 1);
+            if kind == HostKind::HerdrCore {
+                desk.core.world().viewport = Some(screen.replace("/workspace", "/other"));
+                assert!(desk.press(1, &card, 0).await);
+                desk.disabled(1).await;
+            }
             assert!(desk.keys().is_empty());
         });
     }
@@ -1087,47 +1158,45 @@ fn a_pending_folder_trust_window_notifies_the_channel_without_buttons_pg() {
 #[test]
 fn a_permission_window_is_one_card_that_allows_once_or_refuses_pg() {
     use crate::services::session_host::HostKind;
-    for (kind, id, escape) in [
-        (HostKind::HerdrCore, 86_030_001, "esc"),
-        (HostKind::Rex, 86_030_002, "escape"),
+    for (kind, id) in [
+        (HostKind::HerdrCore, 86_030_001),
+        (HostKind::Rex, 86_030_002),
     ] {
         on_desk(kind, (id, None), async |desk| {
-            desk.ask("auth", "approve Bash: make").await;
-            desk.bash("t1", "make").await;
-            desk.ask("permission", "approve Bash: make").await;
-            let first = desk.shown(1).await;
-            assert!(first.to_string().contains("Claude 권한 요청"), "{first}");
-            let labels: Vec<_> = buttons(&first).into_iter().map(|it| it.0).collect();
-            assert_eq!(labels, ["이번 한 번 허용", "거절"]);
-            desk.tick().await;
-            assert!(desk.press(1, &first, 0).await);
-            assert!(!desk.press(1, &first, 1).await);
-            desk.used_bash("t1", "make").await;
-            desk.closed_with(1, "<@77>: 이번 한 번 허용했어요").await;
-            assert_eq!(desk.keys(), ["1"]);
-
-            desk.tick().await;
-            desk.bash("t2", "make").await;
-            desk.ask("permission", "approve Bash: make").await;
-            let again = desk.shown(2).await;
-            assert!(!desk.press(1, &first, 0).await);
-            assert!(!desk.press(2, &first, 0).await);
-
-            desk.bash("t3", "make test").await;
-            desk.ask("permission", "approve Bash: make test").await;
+            let input = json!({"tool_input":{"command":"rm -- /tmp/i12631-stop-buttons.t6YEtcZM"}});
+            let first = desk.permission("Bash", input.clone());
+            let card = desk.shown(1).await;
+            assert!(
+                card.to_string()
+                    .contains("rm -- /tmp/i12631-stop-buttons.t6YEtcZM")
+            );
+            assert_eq!(
+                buttons(&card).into_iter().map(|b| b.0).collect::<Vec<_>>(),
+                ["이번 한 번 허용", "거절"]
+            );
+            let second = desk.permission("Bash", input.clone());
+            assert!(desk.press(1, &card, 0).await);
+            assert!(!desk.press(1, &card, 1).await);
+            assert_eq!(
+                first.await.unwrap()["hookSpecificOutput"]["decision"],
+                json!({"behavior":"allow"})
+            );
+            let next = desk.shown(2).await;
+            assert!(!desk.press(2, &card, 0).await);
+            assert!(!second.is_finished());
+            second.abort();
+            let _ = second.await;
+            desk.disabled(2).await;
+            let third = desk.permission("Bash", input);
             let last = desk.shown(3).await;
-            assert!(desk.order(2, "창이 닫혔어요", 3));
-            assert!(!desk.press(2, &again, 0).await);
-            assert_eq!(desk.keys(), ["1"]);
+            assert!(!desk.press(2, &next, 0).await);
             assert!(desk.press(3, &last, 1).await);
-            let result = desk.disabled(3).await.to_string();
-            assert!(result.contains("거절") && result.contains("창이 닫혔어요"));
-            assert!(!result.contains("거절했어요"));
-            assert_eq!(desk.keys(), ["1", escape]);
+            assert_eq!(
+                third.await.unwrap()["hookSpecificOutput"]["decision"],
+                json!({"behavior":"deny"})
+            );
+            assert!(desk.keys().is_empty());
             assert_eq!(desk.posts(), 3);
-            let calls = desk.core.world().calls.clone();
-            let reads = |call: &String| call.contains("read") || call.contains("screen");
-            assert!(!calls.iter().any(reads), "{calls:?}");
         });
     }
 }
@@ -1345,8 +1414,9 @@ fn a_question_card_gains_its_real_options_when_the_details_arrive_pg() {
         desk.bash("t1", "make").await;
         desk.bash("t2", "make").await;
         desk.ask("permission", "approve Bash: make").await;
-        let twins = desk.card(Method::POST, 2, "터미널에서 답해").await;
-        assert!(buttons(&twins).is_empty());
+        let twins = desk.shown(2).await;
+        assert_eq!(buttons(&twins)[0].0, "거절");
+        assert_eq!(buttons(&twins).len(), 1);
         assert_eq!(desk.posts(), 2);
     });
 }
@@ -1359,7 +1429,7 @@ fn background_subagent_choices_keep_names_and_exact_calls_after_root_stop_pg() {
         let bash = json!({"agent_id":"child-a","agent_type":"Explore\u{200b}","tool_input":{"command":"make"}});
         desk.hook("PreToolUse", "Bash", Some("a1"), bash.clone())
             .await;
-        desk.hook("PermissionRequest", "Bash", None, bash).await;
+        let hook = desk.permission("Bash", bash);
         let question = json!({"agent_id":"child-b","agent_type":"Review","tool_input":{"questions":[{"question":"Which color?","header":"Color","multiSelect":false,"options":[{"label":"Red","description":"warm"},{"label":"Blue","description":"cool"}]}]}});
         desk.hook(
             "PreToolUse",
@@ -1377,13 +1447,8 @@ fn background_subagent_choices_keep_names_and_exact_calls_after_root_stop_pg() {
         .await;
 
         desk.hook("Stop", "", None, json!({})).await;
-        desk.ask("permission", "approve Bash: make").await;
         let card = desk.shown(1).await;
-        assert!(
-            card.to_string()
-                .contains("Claude의 서브에이전트 Explore · 권한 요청"),
-            "{card}"
-        );
+        assert!(card.to_string().contains("Explore"), "{card}");
         assert!(card.to_string().contains("make"), "{card}");
         assert_eq!(
             buttons(&card).into_iter().map(|b| b.0).collect::<Vec<_>>(),
@@ -1391,9 +1456,12 @@ fn background_subagent_choices_keep_names_and_exact_calls_after_root_stop_pg() {
         );
         assert!(desk.press(1, &card, 1).await);
         assert!(!desk.press(1, &card, 1).await);
-        await_within(desk.keyed.notified(), WAIT_CAP).await;
+        assert_eq!(
+            hook.await.unwrap()["hookSpecificOutput"]["decision"]["behavior"],
+            "deny"
+        );
         desk.closed_with(1, "거절").await;
-        assert_eq!(desk.keys(), ["esc"]);
+        assert!(desk.keys().is_empty());
 
         desk.tick().await;
         desk.ask("question", "answer: Which color? (Red · Blue)")
@@ -1415,7 +1483,7 @@ fn background_subagent_choices_keep_names_and_exact_calls_after_root_stop_pg() {
         desk.hook("PostToolUse", "AskUserQuestion", Some("b1"), answered)
             .await;
         desk.closed_with(2, "<@77>: 2. Blue").await;
-        assert_eq!(desk.keys(), ["esc", "2"]);
+        assert_eq!(desk.keys(), ["2"]);
     });
 }
 
@@ -1424,11 +1492,13 @@ fn background_subagent_choices_keep_names_and_exact_calls_after_root_stop_pg() {
 fn a_command_too_long_to_show_can_only_be_refused_pg() {
     let kind = crate::services::session_host::HostKind::HerdrCore;
     on_desk(kind, (86_030_004, None), async |desk| {
-        desk.bash("t1", &format!("echo {}", "a".repeat(1_200)))
-            .await;
-        desk.ask("permission", "permission prompt").await;
+        let pending = desk.permission(
+            "Bash",
+            json!({"tool_input":{"command":format!("echo {}", "a".repeat(1200))}}),
+        );
         let card = desk.shown(1).await;
-        assert!(card.to_string().contains("거절만 누를 수 있어요"));
+        assert!(card.to_string().contains("거절만"));
+        pending.abort();
         let labels: Vec<_> = buttons(&card).into_iter().map(|it| it.0).collect();
         assert_eq!(labels, ["거절"]);
     });
@@ -1452,7 +1522,7 @@ fn a_sent_answer_whose_effect_is_unseen_is_reported_and_never_resent_pg() {
         desk.bash("t2", "ls").await;
         desk.ask("permission", "approve Bash: ls").await;
         desk.card(Method::POST, 2, "ls").await;
-        assert_eq!((desk.keys(), desk.posts()), (vec!["1".to_owned()], 2));
+        assert_eq!((desk.keys(), desk.posts()), (vec!["esc".to_owned()], 2));
 
         let second = desk.shown(2).await;
         assert!(desk.press(2, &second, 0).await);
@@ -1466,7 +1536,7 @@ fn a_sent_answer_whose_effect_is_unseen_is_reported_and_never_resent_pg() {
         desk.ask("permission", "approve Bash: pwd").await;
         desk.shown(3).await;
         assert!(desk.order(2, "결과를 확인하지 못했어요", 3));
-        assert_eq!((desk.keys(), desk.posts()), (vec!["1".to_owned(); 2], 3));
+        assert_eq!((desk.keys(), desk.posts()), (vec!["esc".to_owned(); 2], 3));
     });
 }
 
@@ -1489,9 +1559,9 @@ fn a_click_left_by_an_earlier_server_is_dropped_for_a_new_card_pg() {
         assert!(desk.keys().is_empty());
         assert!(!desk.press(1, &old, 0).await);
         assert!(desk.press(2, &new, 0).await);
-        desk.used_bash("t1", "make").await;
-        desk.closed_with(2, "<@77>: 이번 한 번 허용했어요").await;
-        assert_eq!(desk.keys(), ["1"]);
+        await_within(desk.keyed.notified(), WAIT_CAP).await;
+        desk.closed_with(2, "거절").await;
+        assert_eq!(desk.keys(), ["esc"]);
     });
 }
 
@@ -1513,9 +1583,14 @@ fn a_restart_keeps_the_same_question_answerable_on_its_card_pg() {
             let kept = desk.renewed(1, &again).await;
             assert!(!desk.press(1, &old, 0).await);
             assert!(desk.press(1, &kept, 0).await);
-            desk.used_bash("t1", "make").await;
-            desk.closed_with(1, "<@77>: 이번 한 번 허용했어요").await;
-            assert_eq!((desk.keys(), desk.posts()), (vec!["1".to_owned()], 1));
+            await_within(desk.keyed.notified(), WAIT_CAP).await;
+            desk.closed_with(1, "거절").await;
+            let escape = if kind == HostKind::Rex {
+                "escape"
+            } else {
+                "esc"
+            };
+            assert_eq!((desk.keys(), desk.posts()), (vec![escape.to_owned()], 1));
 
             desk.tick().await;
             let tool = "AskUserQuestion";
@@ -1534,7 +1609,10 @@ fn a_restart_keeps_the_same_question_answerable_on_its_card_pg() {
             asked["tool_response"] = json!({"answers":{"Which color?":"Blue"}});
             desk.hook("PostToolUse", tool, Some("q1"), asked).await;
             desk.closed_with(2, "<@77>: 2. Blue").await;
-            assert_eq!((desk.keys().join(" "), desk.posts()), ("1 2".to_owned(), 2));
+            assert_eq!(
+                (desk.keys().join(" "), desk.posts()),
+                (format!("{escape} 2"), 2)
+            );
         });
     }
 }
@@ -1556,7 +1634,7 @@ fn a_window_first_seen_while_its_card_is_being_read_keeps_that_card_pg() {
                 .execute(&mut *held)
                 .await
                 .unwrap();
-            CHOICE_REQUESTS.send_modify(|version| *version += 1);
+            CHOICE_REQUESTS.send_modify(|_| {});
             let waiting = async || {
                 let read = sqlx::query_scalar::<_, String>(
                     "SELECT query FROM pg_stat_activity
@@ -1576,9 +1654,9 @@ fn a_window_first_seen_while_its_card_is_being_read_keeps_that_card_pg() {
         held.rollback().await.unwrap();
         let kept = desk.renewed(1, &old).await;
         assert!(desk.press(1, &kept, 0).await);
-        desk.used_bash("t1", "make").await;
-        desk.closed_with(1, "<@77>: 이번 한 번 허용했어요").await;
-        assert_eq!((desk.keys(), desk.posts()), (vec!["1".to_owned()], 1));
+        await_within(desk.keyed.notified(), WAIT_CAP).await;
+        desk.closed_with(1, "거절").await;
+        assert_eq!((desk.keys(), desk.posts()), (vec!["esc".to_owned()], 1));
     });
 }
 
@@ -1606,8 +1684,11 @@ fn a_question_that_changed_while_the_server_was_down_is_not_answered_by_its_old_
                 session.ask("permission", "approve Bash: make");
             })
             .await;
-            let bare = desk.card(Method::POST, 3, "터미널에서 답해").await;
-            assert!(buttons(&bare).is_empty());
+            let bare = desk.shown(3).await;
+            assert_eq!(
+                buttons(&bare).into_iter().map(|b| b.0).collect::<Vec<_>>(),
+                ["거절"]
+            );
             assert!(desk.order(2, "서버가 다시 시작돼", 3));
             assert!(!desk.press(2, &old, 0).await);
             assert!(desk.keys().is_empty());
@@ -1650,10 +1731,22 @@ fn only_one_root_call_with_the_displayed_command_can_be_answered_pg() {
         desk.hook("PermissionRequest", "Bash", None, input.clone())
             .await;
         desk.ask("permission", "approve Bash: ls").await;
-        assert!(buttons(&desk.shown(1).await).is_empty());
+        assert_eq!(
+            buttons(&desk.shown(1).await)
+                .into_iter()
+                .map(|b| b.0)
+                .collect::<Vec<_>>(),
+            ["거절"]
+        );
         desk.hook("PreToolUse", "Bash", Some("t2"), input).await;
         desk.ask("permission", "approve Bash: make").await;
-        assert!(buttons(&desk.shown(2).await).is_empty());
+        assert_eq!(
+            buttons(&desk.shown(2).await)
+                .into_iter()
+                .map(|b| b.0)
+                .collect::<Vec<_>>(),
+            ["거절"]
+        );
     });
 }
 
@@ -1683,7 +1776,7 @@ fn working_is_not_tool_proof_pg() {
         let card = desk.shown(1).await;
         assert!(desk.press(1, &card, 0).await);
         let result = desk.disabled(1).await;
-        assert_eq!(desk.keys(), ["1"]);
+        assert_eq!(desk.keys(), ["esc"]);
         let text = result.to_string();
         assert!(text.contains("창이 닫혔어요") && text.contains("결과를 확인하지 못했어요"));
         assert!(!text.contains("허용했어요"));
@@ -1808,33 +1901,26 @@ fn a_stopped_channel_retires_its_choices_pg() {
 fn a_failed_command_can_be_asked_again_pg() {
     let kind = crate::services::session_host::HostKind::HerdrCore;
     on_desk(kind, (86_030_017, None), async |desk| {
-        desk.bash("t1", "make").await;
-        desk.ask("permission", "approve Bash: make").await;
-        let first = desk.shown(1).await;
-        assert!(desk.press(1, &first, 0).await);
-        await_within(desk.keyed.notified(), WAIT_CAP).await;
+        let input = json!({"tool_input":{"command":"make"}});
+        let first = desk.permission("Bash", input.clone());
+        let old = desk.shown(1).await;
+        assert!(desk.press(1, &old, 0).await);
+        assert_eq!(
+            first.await.unwrap()["hookSpecificOutput"]["decision"]["behavior"],
+            "allow"
+        );
         let failed = json!({"tool_input":{"command":"make"},"error":"Exit code 1"});
         desk.hook("PostToolUseFailure", "Bash", Some("t1"), failed)
             .await;
-        desk.closed_with(1, "<@77>: 이번 한 번 허용했어요").await;
-        desk.tick().await;
-        desk.bash("t2", "make").await;
-        desk.ask("permission", "approve Bash: make").await;
-        let second = desk.shown(2).await;
-        let labels: Vec<_> = buttons(&second).into_iter().map(|b| b.0).collect();
-        assert_eq!(labels, ["이번 한 번 허용", "거절"]);
-
-        desk.core.world().sessions[0].report("idle");
-        desk.tick().await;
-        desk.disabled(2).await;
-        desk.bash("t3", "make").await;
-        desk.ask("permission", "approve Bash: make").await;
-        let third = desk.shown(3).await;
-        assert!(!desk.press(2, &second, 0).await);
-        assert!(desk.press(3, &third, 0).await);
-        desk.used_bash("t3", "make").await;
-        desk.closed_with(3, "<@77>: 이번 한 번 허용했어요").await;
-        assert_eq!(desk.keys(), ["1", "1"]);
+        let second = desk.permission("Bash", input);
+        let new = desk.shown(2).await;
+        assert!(!desk.press(2, &old, 0).await);
+        assert!(desk.press(2, &new, 1).await);
+        assert_eq!(
+            second.await.unwrap()["hookSpecificOutput"]["decision"]["behavior"],
+            "deny"
+        );
+        assert!(desk.keys().is_empty());
     });
 }
 
@@ -1861,9 +1947,9 @@ fn a_host_that_misses_the_last_check_reopens_the_card_pg() {
             let reopened = desk.shown(1).await;
             assert!(!desk.press(1, &old, 0).await);
             assert!(desk.press(1, &reopened, 0).await);
-            desk.used_bash("t1", "make").await;
-            desk.closed_with(1, "<@77>: 이번 한 번 허용했어요").await;
-            assert_eq!(desk.keys(), ["1"]);
+            await_within(desk.keyed.notified(), WAIT_CAP).await;
+            desk.closed_with(1, "거절").await;
+            assert_eq!(desk.keys(), ["escape"]);
         });
     }
 }
@@ -1970,8 +2056,8 @@ fn a_failed_save_recovers_the_original_permission_card_pg() {
         let saved = desk.shown(1).await;
         assert_eq!(desk.posts(), 1);
         assert!(desk.press(1, &saved, 0).await);
-        desk.used_bash("t1", "make").await;
-        desk.closed_with(1, "<@77>: 이번 한 번 허용했어요").await;
-        assert_eq!(desk.keys(), ["1"]);
+        await_within(desk.keyed.notified(), WAIT_CAP).await;
+        desk.closed_with(1, "거절").await;
+        assert_eq!(desk.keys(), ["esc"]);
     });
 }

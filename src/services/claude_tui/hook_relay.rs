@@ -137,6 +137,33 @@ where
             );
         }
     };
+    if provider == "claude"
+        && event == "PermissionRequest"
+        && payload["tool_name"] != "AskUserQuestion"
+        && std::env::var(crate::services::agent_protocol::choice::CLAUDE_RM_WAIT).as_deref()
+            == Ok("1")
+    {
+        let now = Utc::now();
+        let request = OrderedHookRelayRequest {
+            request_id: uuid::Uuid::new_v4().to_string(),
+            published_at: now,
+            delivery_deadline: now + chrono::Duration::seconds(5),
+            endpoint: endpoint.into(),
+            provider: provider.into(),
+            event: event.into(),
+            session_id: id.clone(),
+            payload,
+            binding: Some(HookBindingEnvelope::capture(provider)),
+            marker_dir: PathBuf::new(),
+            response: None,
+        };
+        let body = post_hook_event(&request, None, Duration::from_secs(86390), true)
+            .ok()
+            .and_then(|r| r.into_json::<Value>().ok())
+            .filter(|v| v["hookSpecificOutput"]["hookEventName"] == "PermissionRequest")
+            .unwrap_or_else(|| json!({}));
+        return write_hook_stdout(output, &body.to_string());
+    }
     let guide = super::hook_bundle::guide_event(provider, event, &payload);
     if guide || should_wait_for_stop_response(provider, event) {
         let relay_result =
@@ -276,6 +303,7 @@ fn post_hook_event(
     request: &OrderedHookRelayRequest,
     respond_by: Option<DateTime<Utc>>,
     timeout: Duration,
+    live: bool,
 ) -> Result<ureq::Response, RelayFailure> {
     let url = hook_url(
         &request.endpoint,
@@ -302,6 +330,9 @@ fn post_hook_event(
             RELAY_DEADLINE_HEADER,
             &request.delivery_deadline.to_rfc3339(),
         );
+    if live {
+        request_builder = request_builder.set("x-agentdesk-permission", "live");
+    }
     if let Some(respond_by) = respond_by {
         request_builder = request_builder.set(RELAY_RESPOND_BY_HEADER, &respond_by.to_rfc3339());
     }

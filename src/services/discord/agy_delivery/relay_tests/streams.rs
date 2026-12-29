@@ -98,7 +98,8 @@ impl Agent {
 
     async fn ask(&mut self, id: &str) {
         let params = json!({"sessionId": self.session(),
-            "options": [{"kind": "allow_once", "optionId": "once"}]});
+            "toolCall":{"kind":"switch_mode","toolCallId":id},
+            "options": [{"kind": "allow_once", "optionId": "implement_plan"}]});
         self.peer
             .send(
                 json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission",
@@ -115,7 +116,10 @@ impl Agent {
     async fn allowed(&mut self, id: &str) {
         let frame = self.frame().await;
         assert_eq!(frame["id"], id, "{frame}");
-        assert_eq!(frame["result"]["outcome"]["optionId"], "once", "{frame}");
+        assert_eq!(
+            frame["result"]["outcome"]["optionId"], "implement_plan",
+            "{frame}"
+        );
     }
 
     async fn over(&mut self) {
@@ -1346,22 +1350,42 @@ async fn autonomous_end_uses_the_provider_signal_not_silence() {
     .await;
 }
 
-#[test]
-fn exit_plan_prefers_bypass() {
-    let ask = |ids: &[&str]| {
-        let options: Vec<_> = ids
-            .iter()
-            .map(|id| json!({"optionId": id, "kind": id.strip_prefix("exit-plan-").map_or(*id, |_| "allow_always")}))
-            .collect();
-        let outcome =
-            crate::services::agy_acp::permission_outcome(&json!({"options": options}), false);
-        outcome["outcome"]["optionId"].as_str().map(str::to_owned)
-    };
-    let plan = ["allow_once", "exit-plan-accept-edits", "exit-plan-bypass"];
-    assert_eq!(ask(&plan).as_deref(), Some("exit-plan-bypass"));
-    assert_eq!(ask(&plan[..2]).as_deref(), Some("allow_once"));
-    assert_eq!(ask(&plan[1..2]).as_deref(), Some("exit-plan-accept-edits"));
-    assert_eq!(ask(&["reject_once"]), None);
+#[tokio::test]
+async fn official_permissions_wait_for_one_decision_on_the_current_call() {
+    for dialect in Dialect::ALL {
+        within(async {
+            let mut stream = Stream::start(dialect).await;
+            let request = stream.relay.request(None);
+            let (done, _) = stream.turn(request, async |agent: &mut Agent| {
+                let id = agent.open().await;
+                for (index, kind, pick, expected) in [
+                    (1, "execute", "deny", "reject"),
+                    (2, "switch_mode", "allow", "allow-once"),
+                ] {
+                    let sid = agent.session();
+                    let mut options = vec![json!({"optionId":"allow-once","kind":"allow_once"}),
+                                           json!({"optionId":"reject","kind":"reject_once"})];
+                    if index == 1 {
+                        options.push(json!({"optionId":"exit-plan-bypass","kind":"allow_always"}));
+                    }
+                    agent.peer.send(json!({"jsonrpc":"2.0","method":"session/request_permission","id":index,
+                        "params":{"sessionId":sid,"options":options,
+                        "toolCall":{"toolCallId":index.to_string(),"kind":kind,"rawInput":{"command":"pwd"}}}})).await;
+                    until(|| recorded_state(CHANNEL).is_some_and(|t| t.question.is_some())).await;
+                    let current = recorded_state(CHANNEL).unwrap();
+                    assert!(current.pick(pick.into(), || {}));
+                    assert!(!current.pick("allow".into(), || {}));
+                    let frame = agent.frame().await;
+                    assert_eq!(frame["id"], index);
+                    assert_eq!(frame["result"]["outcome"]["optionId"], expected);
+                }
+                agent.say("finished").await;
+                agent.end(id).await;
+            }).await;
+            done.unwrap();
+            assert_eq!(stream.replies(), 2);
+        }).await;
+    }
 }
 
 pub(super) async fn sealed(
@@ -1418,6 +1442,31 @@ pub(super) fn shown(journal: &Value) -> (Option<&str>, &str) {
     let recorded = &journal["recorded"];
     let body = recorded["terminal"]["Done"]["body"].as_str();
     (body, recorded["footer"].as_str().unwrap())
+}
+
+#[tokio::test]
+async fn claude_adapter_refusal_reports_the_command_once_without_a_permission_request() {
+    let start = json!({"sessionUpdate":"tool_call","toolCallId":"bash1","kind":"execute",
+        "status":"pending","rawInput":{"command":"rm -- /tmp/fixture"}});
+    let denied = json!({"sessionUpdate":"tool_call_update","toolCallId":"bash1","status":"failed",
+        "_meta":{"claudeCode":{"toolName":"Bash","toolResponse":{"decisionReasonType":"safetyCheck",
+            "message":"A built-in Claude Code safety check denied this command, not the user: Dangerous rm operation"}}}});
+    let (_, _, posts) = sealed(
+        Dialect::Claude,
+        &[start, denied.clone(), denied, text("finished")],
+        json!({"stopReason":"end_turn"}),
+    )
+    .await;
+    let sent = posts.join("\n");
+    let mut notices = sent.lines().filter(|s| s.contains("거절"));
+    assert!(
+        notices
+            .next()
+            .is_some_and(|s| s.contains("rm -- /tmp/fixture")),
+        "{sent}"
+    );
+    assert_eq!(notices.next(), None);
+    assert!(sent.contains("finished"));
 }
 
 #[tokio::test]
