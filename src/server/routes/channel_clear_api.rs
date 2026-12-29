@@ -66,6 +66,7 @@ pub async fn clear_channel(
         if ids.first() != Some(&channel_id.get()) || body.discord_actor.is_some() {
             return refusal(StatusCode::CONFLICT, "unverified idle clear");
         }
+        tracing::info!(channel_id = channel_id.get(), "idle clear request received");
         let runtime = registry.channel_runtime(channel_id, provider);
         let Ok((http, shared)) = runtime.await else {
             return unavailable();

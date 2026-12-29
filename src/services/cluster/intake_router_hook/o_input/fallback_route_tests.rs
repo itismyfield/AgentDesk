@@ -300,6 +300,68 @@ fn home_input(channel: &str) -> IntakeRouterContext<'_> {
     ctx
 }
 
+#[tokio::test]
+async fn official_thread_starts_on_agent_default_and_keeps_its_owner_pg() {
+    use crate::db::intake_outbox as outbox;
+    use crate::services::session_host::{
+        HostKind::HerdrCore,
+        thread_host::{Mode, begin_move, end_switch},
+    };
+    use crate::services::tui_o::cutover;
+    let _config = install(|_| {});
+    let f = Fixture::new("8486016").await;
+    let _boot = home_boot(&f.channel, None);
+    sqlx::query(r#"UPDATE worker_nodes SET capabilities=jsonb_set(jsonb_set(capabilities,
+        '{execution_readiness,os}', '"windows"'),'{intake_worker,features}',
+        capabilities#>'{intake_worker,features}' || '["direct_relay_v1"]'::jsonb) WHERE instance_id='mac-b'"#)
+        .execute(&f.pool).await.unwrap();
+    let thread = crate::domain::channel::ChannelInfo::thread_for_test(8486017, 8486016);
+    assert!(cutover::record_thread_child(&thread));
+    let mut ctx = home_input("8486017");
+    ctx.mode = IntakeRoutingMode::Enforce;
+    ctx.policy_channel_id = &f.channel;
+    for (message, target) in [("10004", "mac-b"), ("10005", "mac-a")] {
+        sqlx::query("UPDATE agents SET default_execution_node_id=$1 WHERE id='custody-agent'")
+            .bind(target)
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        ctx.user_msg_id = message;
+        if target == "mac-b" {
+            assert!(matches!(
+                try_route_intake(&f.pool, &ctx).await,
+                IntakeRouterDecision::Blocked {
+                    reason: IntakeBlockedReason::StreamRequired
+                }
+            ));
+            begin_move(8486016, HerdrCore, None, Some(Mode::Stream));
+            end_switch(8486016, true);
+        }
+        let pending = forwarded(&f, &ctx).await;
+        assert_eq!(
+            row(&f, pending).await,
+            ("admitted".into(), "mac-b".into(), Some(0))
+        );
+        let claimed = outbox::claim_pending_for_target(&f.pool, "mac-b", "claude", "worker")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(claimed.id, pending);
+        assert!(
+            outbox::mark_accepted(&f.pool, pending, "worker")
+                .await
+                .unwrap()
+        );
+        assert!(
+            outbox::mark_spawned(&f.pool, pending, "worker")
+                .await
+                .unwrap()
+        );
+        assert!(outbox::mark_done(&f.pool, pending, "worker").await.unwrap());
+    }
+    f.finish().await;
+}
+
 async fn finish_switch(f: &Fixture, pending: i64, old: &str, target: &str) {
     assert_eq!(row(f, pending).await.0, "held");
     let work = cleanup::due(&f.pool, "claude", old)

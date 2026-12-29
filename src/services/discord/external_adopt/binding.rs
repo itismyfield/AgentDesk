@@ -465,15 +465,8 @@ async fn finish(
             }
             let fence = close_input(r).await.map_err(|e| e.detail)?;
             if agy && r.is_recorded() {
-                use crate::services::agy_acp::{IdleRelay, end_relay, leave_quiet};
-                use io::ErrorKind::{ConnectionRefused, NotFound};
-                match leave_quiet(r).await {
-                    Ok(true) => {}
-                    Err(e) if matches!(e.kind(), NotFound | ConnectionRefused) => {}
-                    Ok(false) => return Err("agy relay is still busy".into()),
-                    Err(e) => return Err(problem(e)),
-                }
-                let ended = tokio::time::timeout(LOCK_WAIT, end_relay(r, true)).await;
+                use crate::services::agy_acp::{IdleRelay, Retirement, end_relay};
+                let ended = tokio::time::timeout(LOCK_WAIT, end_relay(r, Retirement::Quiet)).await;
                 if ended.map_err(problem)?.map_err(problem)? != IdleRelay::Sealed {
                     return Err("awaiting agy relay seal".into());
                 }

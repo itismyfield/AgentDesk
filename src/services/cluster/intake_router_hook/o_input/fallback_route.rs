@@ -27,23 +27,16 @@ pub(super) async fn route(
             return Some(IntakeRouterDecision::Blocked { reason });
         }
     };
-    let (policy, pair, fixed) = match placements(
-        pool,
-        &id,
-        ctx.provider,
+    let fixed = match fixed_home(pool, &id, ctx.policy_channel_id, ctx.mode, false).await {
+        Ok(home) => home,
+        Err(reason) => return Some(IntakeRouterDecision::Blocked { reason }),
+    };
+    let (policy, pair, fixed) = placements(
         ctx.channel_id,
         ctx.policy_channel_id,
         ctx.leader_instance_id,
-    )
-    .await
-    {
-        Ok(value) => value?,
-        Err(error) => {
-            return Some(IntakeRouterDecision::Blocked {
-                reason: IntakeBlockedReason::postgres("O home history", error),
-            });
-        }
-    };
+        fixed,
+    )?;
     match switch(pool, ctx, &id, &policy, pair, fixed).await {
         Ok(decision) => decision,
         Err(error) => Some(IntakeRouterDecision::Blocked {
@@ -52,34 +45,74 @@ pub(super) async fn route(
     }
 }
 
-async fn placements(
+pub async fn fixed_home(
     pool: &PgPool,
     id: &OwnerIdentity,
-    provider: &str,
+    policy: &str,
+    mode: IntakeRoutingMode,
+    new_thread: bool,
+) -> Result<Option<(u64, String)>, IntakeBlockedReason> {
+    use session_host::thread_host::Mode;
+    let provider = id.provider();
+    let Ok(channel) = id.raw_channel_id().parse() else {
+        return Ok(None);
+    };
+    let Some((parent, home, routed)) = intake_route::configured_home(provider, channel) else {
+        return Ok(None);
+    };
+    type Home = (
+        bool,
+        Option<String>,
+        bool,
+        Option<String>,
+        Option<String>,
+        Option<serde_json::Value>,
+    );
+    let (managed, owner, live, selected, default, node): Home = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "WITH agent AS (SELECT default_execution_node_id AS target FROM {} LIMIT 1)
+         SELECT COALESCE((SELECT routing_plan #>> '{{home_proof,o_home}}' IS NOT NULL FROM intake_outbox
+           WHERE provider=$2 AND channel_id=$3 AND routing_receipt_id IS NOT NULL AND routing_plan IS NOT NULL ORDER BY id DESC LIMIT 1),false),
+           (SELECT owner_instance_id FROM intake_session_owners WHERE provider=$2 AND raw_channel_id=$3 AND status='active'),
+           EXISTS(SELECT 1 FROM sessions WHERE LOWER(BTRIM(provider))=$2 AND channel_id=$3 AND COALESCE(LOWER(BTRIM(status)),'') NOT IN ('disconnected','aborted')),
+           (SELECT home_instance_id FROM channel_home_preferences WHERE provider=$2 AND raw_channel_id=$4),
+           (SELECT target FROM agent), (SELECT jsonb_build_object('capabilities',capabilities) FROM worker_nodes WHERE instance_id=(SELECT target FROM agent))",
+        crate::db::agents::CHANNEL_AGENTS_SQL)))
+        .bind(policy).bind(provider).bind(id.raw_channel_id()).bind(parent.to_string())
+        .fetch_one(pool).await.map_err(|e| IntakeBlockedReason::postgres("O home history", e))?;
+    let kind = crate::domain::provider::ProviderKind::from_str_or_unsupported(provider);
+    let surface = session_host::surface_policy::mode(&kind, channel);
+    let fresh = new_thread || owner.is_none() && !live;
+    let pinned = owner.filter(|_| managed && !new_thread && surface == Ok(Mode::Stream));
+    let direct = || {
+        node.is_some_and(|n| {
+            crate::services::cluster::intake_worker_capabilities::direct_relay(&n)
+                || n["capabilities"]["execution_readiness"]["os"] == "windows"
+        })
+    };
+    let default = default.filter(|_| fresh && mode == IntakeRoutingMode::Enforce);
+    let target = match (pinned.or(selected), default, surface) {
+        (Some(target), _, _) | (_, Some(target), Ok(Mode::Stream)) => target,
+        (_, Some(_), Ok(Mode::Tui)) if direct() => return Err(IntakeBlockedReason::StreamRequired),
+        _ if routed || managed => home,
+        _ => return Ok(None),
+    };
+    Ok(Some((parent, target)))
+}
+
+fn placements(
     channel: &str,
     policy: &str,
     gateway: &str,
-) -> Result<Option<(String, [String; 2], bool)>, sqlx::Error> {
-    let fixed = match channel
-        .parse()
-        .ok()
-        .and_then(|channel| intake_route::configured_home(provider, channel))
-    {
-        Some((policy, home, true)) => Some((policy, home)),
-        Some((policy, home, false)) => match plan::channel_proof(pool, id).await? {
-            Some(proof) if proof["o_home"].is_string() => Some((policy, home)),
-            _ => None,
-        },
-        None => None,
-    };
+    fixed: Option<(u64, String)>,
+) -> Option<(String, [String; 2], bool)> {
     let parent = fixed.as_ref().map(|(parent, _)| parent.to_string());
     let policy = parent.as_deref().unwrap_or(policy);
     let configured = crate::services::cluster::input_fallback_config::current().0;
-    Ok(fixed
+    fixed
         .as_ref()
         .map(|(_, home)| [home.clone(), gateway.into()])
         .or_else(|| configured.pair_for(channel, policy).cloned())
-        .map(|pair| (policy.to_owned(), pair, fixed.is_some())))
+        .map(|pair| (policy.to_owned(), pair, fixed.is_some()))
 }
 
 pub(crate) async fn routine_target(
@@ -93,9 +126,11 @@ pub(crate) async fn routine_target(
     if external::detached(pool, id.raw_channel_id()).await? {
         return Ok(Some(None));
     }
-    let Some((policy, pair, fixed)) =
-        placements(pool, &id, provider, channel, channel, gateway).await?
-    else {
+    let mode = effective_intake_routing_config().mode;
+    let Ok(home) = fixed_home(pool, &id, channel, mode, new_thread).await else {
+        return Ok(Some(None));
+    };
+    let Some((policy, pair, fixed)) = placements(channel, channel, gateway, home) else {
         return Ok(None);
     };
     let (ctx, _) = policy_context(pool, provider, channel, &policy, gateway, pair, fixed).await?;
@@ -225,6 +260,20 @@ async fn switch(
     let mut tx = pool.begin().await?;
     let shared = snapshot::read_on_tx(&mut tx, id, &context).await?;
     tx.commit().await?;
+    if fixed
+        && ctx.mode == IntakeRoutingMode::Enforce
+        && shared.owner.as_ref().is_some_and(|owner| {
+            owner.status == "active" && owner.owner_instance_id != context.pair[0]
+        })
+        && ctx
+            .channel_id
+            .parse()
+            .is_ok_and(session_host::surface_policy::relayed)
+    {
+        return Ok(Some(IntakeRouterDecision::Blocked {
+            reason: IntakeBlockedReason::Transient(TransientIntake::ExecutionRead),
+        }));
+    }
     let target = match shared.target() {
         Target::Selected(target) => target.to_owned(),
         Target::Held(reason) => {

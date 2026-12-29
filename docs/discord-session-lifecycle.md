@@ -13,6 +13,28 @@ Current contract:
 - Idle cleanup closes a session after `session_idle.close_minutes` (90 by default) without checking the terminal composer, so text typed there but not sent can be lost. The conversation is kept.
 - Repeated lifecycle alerts are deduped in `message_outbox` by `(target, reason_code, session_key)` within a short TTL.
 
+## Official mode before the first reply
+
+Claude, Codex and agy use the [same placement rules](operations/agent-execution-node.md).
+A login refusal before prompt delivery leaves the original message in Discord. After signing
+in on the selected computer, send it again. Restarting the server does not resubmit that input.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Preparing
+    Preparing --> Waiting: Temporary transport failure before send
+    Waiting --> Preparing: Retry the same input
+    Preparing --> Answering: Prompt accepted
+    Preparing --> Reporting: Login required before send
+    Reporting --> Idle: Notice delivered and input settled
+    Idle --> Idle: /node blocked by queued input or unconfirmed shutdown
+    Idle --> Moved: /node verifies the family and confirms relay exit
+```
+
+A handback can close a quiet direct relay before its first prompt. The owner still checks
+the queue, delivery records and process exit before releasing the session. A remote request
+failure and a relay that has yet to stop produce different messages.
+
 ## Turn state signals (Refs #8081, #8603)
 
 AgentDesk publishes `working`, `done`, `idle` or `blocked` in `channel_presence` on

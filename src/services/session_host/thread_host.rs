@@ -157,7 +157,13 @@ fn policy_for(channel: u64, relation: impl FnOnce() -> Relation, selected: bool)
         return PolicyHost::Unknown("세션을 실행할 컴퓨터 지정이 보류됐어요");
     }
     let policy = via_parent.unwrap_or(channel);
-    let home = selected.then(|| terminal_home(policy).0).flatten();
+    let home = selected
+        .then(|| {
+            selected_home(policy)
+                .or_else(|| crate::services::tui_o::cutover::intake_route::relay_executor(channel))
+                .or_else(|| terminal_home(policy).0)
+        })
+        .flatten();
     let configured = match (configured, home) {
         (Some(base), Some(node)) => match base.on_node(&node) {
             Some(core) => Some(core),

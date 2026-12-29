@@ -302,14 +302,12 @@ impl State {
 
     pub(super) fn retire_quiet(&mut self, header: &Header, end: u64) -> bool {
         let progress = *self.progress.borrow();
-        if header != &self.header
-            || end != progress.end
-            || progress.exited
-            || progress.retiring
-            || self.input_failed
-            || !self.idle.quiet()
+        if header != &self.header || end != progress.end || self.input_failed || !self.idle.quiet()
         {
             return false;
+        }
+        if progress.retiring || progress.exited {
+            return progress.retiring;
         }
         self.progress
             .send_modify(|progress| progress.retiring = true);

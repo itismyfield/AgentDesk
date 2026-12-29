@@ -342,7 +342,7 @@ async fn retire_idle_agy(
     {
         return Ok(());
     }
-    if end_agy_relay(record, selector.is_none()).await? != IdleRelay::Sealed
+    if end_agy_relay(record, selector.is_none(), false).await? != IdleRelay::Sealed
         || !idle_agy_local(shared, dialect, channel).await
     {
         return Ok(());
@@ -386,14 +386,20 @@ pub async fn agy_custody_settled(
 pub async fn end_agy_relay(
     record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
     setup_only: bool,
+    handback: bool,
 ) -> Result<crate::services::agy_acp::IdleRelay, String> {
-    use crate::services::agy_acp::{IdleRelay, end_relay};
+    use crate::services::agy_acp::{IdleRelay, Retirement, end_relay};
     if record.source_ref.initial_source.is_none() || !agy_custody_settled(record, setup_only).await
     {
         return Ok(IdleRelay::Pending);
     }
     let ended = tokio::time::timeout(std::time::Duration::from_secs(6), async {
-        let relay = end_relay(record, true).await;
+        let mode = if handback && setup_only {
+            Retirement::Quiet
+        } else {
+            Retirement::Expired
+        };
+        let relay = end_relay(record, mode).await;
         if matches!(relay, Ok(IdleRelay::Sealed)) {
             crate::services::session_host::registry::wait_ended(record).await;
         }

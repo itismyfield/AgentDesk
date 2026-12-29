@@ -117,10 +117,14 @@ impl Plan {
         plan
     }
 
+    pub(crate) fn login_required(&self) -> bool {
+        self.recorded.terminal == Terminal::LoginRequired
+    }
+
     pub(super) fn done_body(&self) -> Option<&str> {
         match &self.recorded.terminal {
             Terminal::Done { body, .. } => Some(body.as_str()),
-            Terminal::Failed => None,
+            Terminal::Failed | Terminal::LoginRequired => None,
         }
     }
 
@@ -163,7 +167,7 @@ impl Plan {
         usage: Option<crate::db::turns::TurnTokenUsage>,
     ) -> Result<Self, &'static str> {
         let unsent = seal.last_seq == 0
-            && matches!(&seal.terminal, Terminal::Failed)
+            && matches!(&seal.terminal, Terminal::Failed | Terminal::LoginRequired)
             && recorded_footer.as_deref().is_some_and(shows_failure);
         if seal.key.nonce.is_nil() || (seal.last_seq == 0 && !unsent) {
             return Err("invalid agy seal identity");
@@ -210,6 +214,11 @@ impl Plan {
             }
             Terminal::Done { .. } => return Err("invalid or unsupported agy Done"),
             Terminal::Failed => (Vec::new(), 0, FAILED_FOOTER),
+            Terminal::LoginRequired if unsent => {
+                fingerprint.update(b"login-required");
+                (Vec::new(), 0, FAILED_FOOTER)
+            }
+            Terminal::LoginRequired => return Err("invalid sent login refusal"),
         };
         let footer_text = match recorded_footer.as_deref() {
             Some(text)

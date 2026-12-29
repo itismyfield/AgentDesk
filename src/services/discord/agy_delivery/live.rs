@@ -758,11 +758,14 @@ impl<'a> LiveReplay<'a> {
     }
 
     pub(super) fn seal_unsent(&mut self, cause: FailureCause) -> Result<Plan, Error> {
-        let provider = crate::domain::provider::ProviderKind::Antigravity;
-        self.seal_refused(&failure_notice(&provider, cause, None))
+        let notice = failure_notice(&ProviderKind::Antigravity, cause, None);
+        if cause == FailureCause::Authentication {
+            return self.seal_refused(&format!("글을 AI에 보내지 못했어요. 원문은 채널에 남아 있고 자동으로 다시 보내지 않아요. {notice}"), Terminal::LoginRequired);
+        }
+        self.seal_refused(&notice, Terminal::Failed)
     }
 
-    pub(super) fn seal_refused(&mut self, notice: &str) -> Result<Plan, Error> {
+    pub(super) fn seal_refused(&mut self, notice: &str, terminal: Terminal) -> Result<Plan, Error> {
         if self.journal.state().sealed() {
             let plan = Plan::restore(self.journal.state())?;
             if plan.last_seq != 0 {
@@ -774,7 +777,7 @@ impl<'a> LiveReplay<'a> {
             return Err(damage("agy observed custody cannot be sealed unsent").into());
         }
         let footer = format!("{}\n{notice}", render(Outcome::Failed, Footer::default()));
-        self.save_seal(0, Terminal::Failed, footer, Vec::new(), None)
+        self.save_seal(0, terminal, footer, Vec::new(), None)
     }
 
     pub(super) fn seal_interrupted(&mut self, notice: &str) -> Result<Plan, Error> {
