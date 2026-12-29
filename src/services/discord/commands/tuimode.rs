@@ -189,7 +189,8 @@ pub(in crate::services::discord) mod native {
                     HeadlessTurnReservation,
                     message_handler::start_reserved_headless_turn_with_owner,
                 };
-                if let Err(error) = start_reserved_headless_turn_with_owner(
+                use futures::FutureExt;
+                let opened = std::panic::AssertUnwindSafe(start_reserved_headless_turn_with_owner(
                     &(&ctx).into(),
                     channel,
                     "",
@@ -202,11 +203,15 @@ pub(in crate::services::discord) mod native {
                     None,
                     None,
                     HeadlessTurnReservation::opening(),
-                )
-                .await
-                {
+                ))
+                .catch_unwind()
+                .await;
+                let result = opened
+                    .map_err(|_| "mode opener panicked".to_owned())
+                    .and_then(|start| start.map_err(|error| error.to_string()));
+                if let Err(error) = result {
                     official_range::abandon(pool, selected().await, id).await;
-                    return Err(error.to_string());
+                    return Err(error);
                 }
                 let now = official_range::conversation(selected().await, id).await;
                 Ok::<_, String>(before.is_some() && now != before)

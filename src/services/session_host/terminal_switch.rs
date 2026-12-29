@@ -184,23 +184,16 @@ impl Moving {
             let (Some(open), Some(wanted)) = (self.0.open, outcome.mode) else {
                 return;
             };
-            let lost = match timeout(SETTLE_WAIT, tokio::spawn(open())).await {
-                Ok(Ok(Ok(lost))) => lost,
-                Ok(failed) => {
-                    tracing::warn!(channel, ?failed, "the new mode did not open");
-                    let asked = failed.ok().and_then(Result::err);
-                    if let Some(why) = asked.filter(|why| is_agy_question(why)) {
-                        let _ = outcome.reply.set(("confirmation_required", why));
-                        return;
-                    }
-                    false
-                }
-                Err(_) => {
-                    tracing::warn!(channel, "the new mode is still opening");
-                    false
+            let opened = timeout(SETTLE_WAIT, tokio::spawn(async move { open().await })).await;
+            let reply = match opened {
+                Ok(Ok(Err(why))) if is_agy_question(&why) => ("confirmation_required", why),
+                Ok(Ok(Ok(lost))) => outcome.mode_response(wanted, Some(lost)),
+                failed => {
+                    tracing::warn!(channel, ?failed, "the new mode opening did not complete");
+                    outcome.mode_response(wanted, None)
                 }
             };
-            let _ = outcome.reply.set(outcome.mode_response(wanted, lost));
+            let _ = outcome.reply.set(reply);
             return;
         }
         let pool = &self.0.pool;
@@ -385,7 +378,7 @@ impl Outcome {
         self.reply.get().map_or("answered", |reply| reply.0)
     }
 
-    fn mode_response(&self, wanted: Mode, lost: bool) -> (&'static str, String) {
+    fn mode_response(&self, wanted: Mode, lost: Option<bool>) -> (&'static str, String) {
         if switching(self.channel).is_some() {
             return (
                 "mode_pending",
@@ -401,7 +394,11 @@ impl Outcome {
             ),
         };
         match mode(&self.provider, self.channel) {
-            Ok(now) if now == wanted && lost => (
+            Ok(now) if now == wanted && lost.is_none() => (
+                "mode_confirmed",
+                format!("{to} 바꿨어요. 이전 대화가 이어졌는지는 확인하지 못했어요."),
+            ),
+            Ok(now) if now == wanted && lost == Some(true) => (
                 "answered",
                 format!("{to} 바꿨어요. 이전 대화를 이어 갈 수 없어 새 대화로 시작해요."),
             ),
