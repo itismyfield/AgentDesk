@@ -392,13 +392,22 @@ def tick(config_path, now=None, overrides=None):
         return {"status": record["result"], "run_id": run_id}
 
 
-def hold(config_path, argv):
-    """Manual instance E2E under the same channel lock; no enabled flag or budget is involved."""
+def channel_config():
+    return Path(os.environ.get("AGENTDESK_E2E_CONTINUOUS_CONFIG") or Path.home() / ".adk/e2e-continuous/config.json")
+
+
+def channel_lease(config_path, *, channel_id=None, fd=None):
     config = load_config(config_path)
     state = config.get("state_dir")
     if not isinstance(state, str) or not os.path.isabs(state):
         raise ValueError("state_dir must be an absolute path")
+    if channel_id is not None and channel_id not in config["resource"]["parents"]:
+        raise ValueError("relay channel outside the configured parent pair")
+    return channel_lock.acquire(state, config.get("resource"), fd=fd)
+
+
+def hold(config_path, argv):
     run_id = str(uuid.uuid4())
-    with channel_lock.acquire(Path(state), config.get("resource")) as lease:
+    with channel_lease(channel_config() if config_path is None else config_path) as lease:
         lease.publish_owner({"kind": "manual", "run_id": run_id, "pid": os.getpid(), "since": time.time()})
         return lease.spawn(argv, run_id).returncode

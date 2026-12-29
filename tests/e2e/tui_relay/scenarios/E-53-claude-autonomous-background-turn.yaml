@@ -25,6 +25,10 @@ notes: |
   Record the answer end, last typing_sent and difference for 10 consecutive
   runs per host. Check that the next completion starts typing again and that
   a message joining the turn keeps typing on until the last answer ends.
+  With Code Mode enabled, cover both a human prompt and a completion notice.
+  Include multiple settled evaluations, a completion during the turn and one
+  after it. Verify a Poll with empty envelopes and zero remaining wakes.
+  Report this case as untested if the trace contains no such Poll.
 report_marker_counts:
   - "[E2E:S4:{run_id}:ARMED]"
   - "[E2E:S4:{run_id}:AUTO]"

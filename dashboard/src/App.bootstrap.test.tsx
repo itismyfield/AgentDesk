@@ -260,7 +260,7 @@ describe("dashboard bootstrap", () => {
       [409, "window_closed", "창이 닫혔어요"],
       [403, "direct_only", "맥에서 직접"],
       [403, "handoff_peer_forbidden", "Tailscale"],
-      [410, "handoff_closed", "새 링크"],
+      [410, "handoff_closed", "화면 공유가 끝났어요"],
     ] as const) {
       await mount();
       await frame();
@@ -269,10 +269,10 @@ describe("dashboard bootstrap", () => {
       else await click("Return");
       await reply(Response.json({ error, message: status === 410 ? "아이메시지로 답해 주세요" : null }, { status }));
       expect(container.textContent).toContain(text);
-      if (status === 410) expect(container.textContent).toContain("아이메시지로 답해 주세요");
+      if (status === 410) expect(container.textContent).not.toContain("새 링크");
       expect(revoke).toHaveBeenCalledWith(src);
       await stopped();
-      if (error === "window_closed" || error === "direct_only") {
+      if (error === "window_closed" || error === "direct_only" || error === "handoff_closed") {
         const count = requests.length;
         const finish = button("다 했어요");
         expect(finish).toBeDefined();
@@ -283,10 +283,19 @@ describe("dashboard bootstrap", () => {
         await stopped();
         await mount();
         await reply(Response.json({ error }, { status }));
+        if (status === 410) expect(container.textContent).toContain("새 링크");
         await stopped();
       }
       expect(container.querySelector("button")).toBeNull();
     }
+    await mount();
+    await frame();
+    await click("다 했어요");
+    await reply(Response.json({ error: "handoff_closed", message: "아이메시지로 답해 주세요" }, { status: 410 }));
+    expect(container.textContent).toContain("아이메시지로 답해 주세요");
+    expect(container.querySelector("button")).toBeNull();
+    await stopped();
+
     for (const [result, text] of [
       [Response.json({ ok: true, resume_status: "failed" }), "전달하지 못했어요"],
       [Response.json({ ok: true, resume_status: "unconfirmed" }), "확인할 수 없어요"],
