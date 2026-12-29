@@ -14,6 +14,7 @@ Nothing here runs cargo.
 
 import argparse
 from bisect import bisect_right
+from contextlib import suppress
 from dataclasses import dataclass, field
 from functools import cache
 from hashlib import sha256
@@ -66,26 +67,52 @@ class _SourceSnapshot:
         return self.text
 
 
+_LEX_CODE = ("ci/rust_test_sources.py", "rust_lex.py")
+_VIEW_CODE = (*_LEX_CODE, "generate_inventory_docs.py")
+_PRODUCTION_CODE = (*_LEX_CODE, "rust_cfg.py", "rust_production.py")
+_TOKEN_CODE = (*_PRODUCTION_CODE, "generate_inventory_docs.py")
+SQL_CODE = (*_TOKEN_CODE, "rust_sql_inventory.py", "audit_maintainability/__init__.py",
+            "audit_maintainability/common.py", "audit_maintainability/rust_accessor_scan.py")
+_ANALYZERS = {
+    b"tokens": _TOKEN_CODE,
+    b"sql": SQL_CODE,
+    b"text": (*_PRODUCTION_CODE, "check_config_snapshot_readers.py"),
+    b"views": _VIEW_CODE,
+    b"giant-base-modules": (*_VIEW_CODE, "rust_cfg.py", "giant_file_progress.py",
+                            "audit_maintainability/checks/giant_files.py",
+                            "audit_maintainability/checks/giant_file_ratchet.py"),
+}
+
+
 @cache
-def _analysis_hash():
+def _analysis_hash(kind):
     scripts = Path(__file__).resolve().parents[1]
     digest = sha256(sys.version.encode())
-    for path in sorted(scripts.rglob("*.py")):
-        digest.update(path.relative_to(scripts).as_posix().encode() + b"\0")
-        digest.update(sha256(path.read_bytes()).digest())
+    for name in _ANALYZERS[kind]:
+        digest.update(name.encode() + b"\0")
+        digest.update(sha256((scripts / name).read_bytes()).digest())
     return digest.digest()
 
 
-def _prune(directory):
-    now = time.time()
+@cache
+def _prune(directory, day):
+    marker = directory / f".prune-{day}"
     try:
-        (directory / f".prune-{int(now // 86400)}").touch(exist_ok=False)
+        marker.touch(exist_ok=False)
     except FileExistsError:
         return
-    for entry in directory.iterdir():
-        if entry.suffix == ".marshal" or entry.name.startswith(".prune-"):
-            if now - entry.lstat().st_mtime > 14 * 86400:
-                entry.unlink(missing_ok=True)
+    cutoff = time.time() - 86400
+    deadline = time.monotonic() + 0.1
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            if not (entry.name.endswith(".marshal") or entry.name.startswith(".prune-")):
+                continue
+            with suppress(FileNotFoundError):
+                if entry.is_file(follow_symlinks=False) and entry.stat(follow_symlinks=False).st_mtime < cutoff:
+                    os.unlink(entry.path)
+                    if time.monotonic() >= deadline:
+                        marker.unlink(missing_ok=True)
+                        return
 
 
 def production_cache(repo, parent=None):
@@ -102,8 +129,8 @@ def production_cache(repo, parent=None):
         if parent.is_symlink() or directory.is_symlink():
             return None
         directory.mkdir(parents=True, exist_ok=True)
-        _prune(directory)
-        return directory, _analysis_hash()
+        _prune(directory, int(time.time() // 86400))
+        return directory
     except (OSError, ValueError, subprocess.CalledProcessError):
         return None
 
@@ -115,7 +142,10 @@ def _source_text(data):
 def cached_analysis(cache, kind, path, repo, raw, compute, *, data=None, encode=None, decode=None):
     if cache is None or os.environ.get("GITHUB_ACTIONS") == "true":
         return compute()
-    directory, analyzer = cache
+    try:
+        analyzer = _analysis_hash(kind)
+    except (KeyError, OSError):
+        return compute()
     if data is None:
         try:
             data = path.read_bytes()
@@ -125,13 +155,13 @@ def cached_analysis(cache, kind, path, repo, raw, compute, *, data=None, encode=
         if current != raw:
             return compute()
     key = sha256(analyzer + kind + os.fsencode(path.relative_to(repo).as_posix()) + b"\0" + data).digest()
-    entry = directory / (key.hex() + ".marshal")
+    entry = cache / (key.hex() + ".marshal")
     try:
         stored = entry.read_bytes()
         payload = stored[32:]
         if sha256(key + payload).digest() == stored[:32]:
             value = marshal.loads(payload)
-            if time.time() - entry.stat().st_mtime > 86400:
+            if time.time() - entry.stat().st_mtime > 3600:
                 os.utime(entry, follow_symlinks=False)
             return decode(value) if decode else value
     except (OSError, ValueError, TypeError, EOFError):
@@ -139,7 +169,7 @@ def cached_analysis(cache, kind, path, repo, raw, compute, *, data=None, encode=
     result = compute()
     payload = marshal.dumps(encode(result) if encode else result)
     try:
-        temp = tempfile.NamedTemporaryFile(dir=directory, suffix=".marshal", delete=False)
+        temp = tempfile.NamedTemporaryFile(dir=cache, suffix=".marshal", delete=False)
         try:
             with temp:
                 temp.write(sha256(key + payload).digest() + payload)

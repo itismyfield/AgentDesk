@@ -1,7 +1,9 @@
 """Disk-reader guard fixtures exercise references, and narrow exceptions."""
 import copy
 import os
+import sys
 import tempfile
+import time
 import unittest
 import subprocess
 from unittest.mock import patch
@@ -441,6 +443,75 @@ class ConfigSnapshotReadersTests(unittest.TestCase):
         for source in ('fn f() { "unterminated', '/* comment', 'r###" raw'):
             with self.subTest(source=source):
                 self.assertTrue(guard.lexical_errors('src/case.rs', source))
+
+    @patch.dict(os.environ, GITHUB_ACTIONS='false')
+    def test_production_cache_tracks_analyzer_imports_across_runs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            scripts = Path(guard.__file__).parent
+            for path in scripts.rglob('*.py'):
+                target = root / path.relative_to(scripts)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(path.read_bytes())
+            (root / 'lib.rs').write_text('fn f() { sqlx::query("SELECT 1"); }')
+            program = """
+import sys
+from pathlib import Path
+from ci.rust_test_sources import walk
+root = Path.cwd()
+def report_imports():
+    for module in sys.modules.copy().values():
+        path = getattr(module, '__file__', None)
+        if path and Path(path).is_relative_to(root):
+            print(path)
+inventory = walk(root / 'lib.rs', root, production=True, cache_parent=root)
+report_imports()
+from rust_sql_inventory import collect_sql
+result = collect_sql(root, inventory, cache_parent=root)
+assert result['counts']['literal'] == 1
+report_imports()
+"""
+
+            def scan():
+                imports = subprocess.check_output([sys.executable, '-B', '-c', program], cwd=root, text=True)
+                return imports.splitlines(), set((root / 'production').rglob('*.marshal'))
+
+            imports, entries = scan()
+            self.assertTrue(imports)
+            self.assertTrue(entries)
+            (root / 'unrelated.py').write_text('x = 1')
+            self.assertEqual(scan()[1], entries)
+            for name in sorted(set(imports)):
+                with self.subTest(module=name):
+                    with open(name, 'a') as script:
+                        script.write('\n')
+                    _, updated = scan()
+                    self.assertEqual(len(updated - entries), imports.count(name))
+                    entries = updated
+
+    @patch.dict(os.environ, GITHUB_ACTIONS='false')
+    def test_daily_cleanup_keeps_reused_sources_across_worktrees(self):
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            files = [parent / tree / 'lib.rs' for tree in ('old', 'active', 'other')]
+            for path in files:
+                path.parent.mkdir()
+                path.write_text(f'fn {path.parent.name}() {{}}')
+
+            def scan(path):
+                guard.rust_test_sources.walk(path, path.parent, production=True, cache_parent=parent)
+                return set(parent.rglob('*.marshal'))
+
+            midnight = time.time() // 86400 * 86400
+            with patch('time.time', return_value=midnight + 23 * 3600):
+                old, = scan(files[0])
+                active, = scan(files[1]) - {old}
+                other, = scan(files[2]) - {old, active}
+                for entry in (old, active):
+                    os.utime(entry, (midnight - 1, midnight - 1))
+                scan(files[1])
+            with patch('time.time', return_value=midnight + 86400):
+                self.assertEqual(scan(files[2]), {active, other})
 
     @patch.dict(os.environ, GITHUB_ACTIONS='false')
     def test_production_walk_reuses_only_unchanged_local_sources(self):
