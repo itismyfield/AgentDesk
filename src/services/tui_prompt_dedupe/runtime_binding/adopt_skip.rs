@@ -187,10 +187,16 @@ pub fn install_hosted_execution(logical: &str, nonce: &str) {
     });
 }
 
-pub(crate) fn restore_hosted_execution_under_source_authority(
+pub fn restore_hosted_execution_under_source_authority(
     authority: &TmuxSourceAuthority<'_>,
     nonce: &str,
 ) -> bool {
+    use super::binding_context::{SpawnNonceMarker, observe_spawn_nonce_marker};
+    if crate::services::session_host::execution_closing(nonce)
+        || observe_spawn_nonce_marker(authority.session()) != SpawnNonceMarker::Known(nonce.into())
+    {
+        return false;
+    }
     let mut executions = HOSTED_EXECUTIONS.lock_for_change();
     match executions.entry(authority.session().to_owned()) {
         std::collections::hash_map::Entry::Vacant(entry) => {
