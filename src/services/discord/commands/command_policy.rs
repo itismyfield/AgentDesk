@@ -69,6 +69,7 @@ mod command_policy_tests {
             TextCommand, TextCommandMatch::*, match_text_command, match_text_command_for,
         };
         use super::super::tuimode::TuiMode;
+        use crate::domain::host_observation::HostKind;
         let cases = [
             ("!clear", Some(Kept(TextCommand::Clear))),
             ("  !clear  ", Some(Kept(TextCommand::Clear))),
@@ -110,6 +111,17 @@ mod command_policy_tests {
             ("!tuimode 왜 안 돼?", None),
             ("!tuimode off\n이어서", None),
             ("!tuimode on now", None),
+            (
+                "!terminal hc",
+                Some(Kept(TextCommand::Terminal(HostKind::HerdrCore))),
+            ),
+            (
+                "!terminal rex",
+                Some(Kept(TextCommand::Terminal(HostKind::Rex))),
+            ),
+            ("!terminal", None),
+            ("!terminal tmux", None),
+            ("!terminal rex 왜 안 돼?", None),
         ] {
             assert_eq!(match_text_command_for(text, false), None, "{text:?}");
             assert_eq!(match_text_command_for(text, true), expected, "{text:?}");

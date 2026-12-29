@@ -1,4 +1,5 @@
 use super::tuimode::TuiMode;
+use crate::domain::host_observation::HostKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextCommand {
@@ -6,6 +7,7 @@ pub enum TextCommand {
     Restart,
     Stop,
     TuiMode(Option<TuiMode>),
+    Terminal(HostKind),
 }
 
 pub const TEXT_COMMANDS: [(&str, TextCommand, &str); 3] = [
@@ -78,6 +80,13 @@ pub(super) fn match_text_command_for(text: &str, test_instance: bool) -> Option<
             _ => return None,
         };
         return Some(TextCommandMatch::Kept(TextCommand::TuiMode(mode)));
+    }
+    if test_instance && first == "!terminal" {
+        let engine = HostKind::from_label(words.next()?)?;
+        return match words.next() {
+            None => Some(TextCommandMatch::Kept(TextCommand::Terminal(engine))),
+            Some(_) => None,
+        };
     }
     if let Some((_, command, _)) = TEXT_COMMANDS.iter().find(|(name, ..)| *name == first) {
         if *command == TextCommand::Clear && words.next().is_some() {
