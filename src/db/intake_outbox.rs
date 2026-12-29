@@ -71,39 +71,42 @@ pub struct InsertPendingPayload {
     pub provider: String,
 }
 
-macro_rules! pending_attempt {
-    ($action:ident, $($args:tt)+) => {
-        pending_attempt!(@$action [
+macro_rules! pending_sql {
+    ($columns:literal, $values:literal) => {
+        concat!(
+            "INSERT INTO intake_outbox (
+                target_instance_id, forwarded_by_instance_id, required_labels, channel_id, user_msg_id,
+                request_owner_id, request_owner_name, user_text, reply_context,
+                has_reply_boundary, dm_hint, turn_kind, merge_consecutive, reply_to_user_message,
+                defer_watcher_resume, wait_for_completion, preserve_on_cancel, agent_id, provider,
+                execution_requirements, attachment_refs, replay_source_message_ids, verified_human,
+                status, attempt_no, parent_outbox_id", $columns,
+            ") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+                       $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26",
+            $values, ") RETURNING id"
+        )
+    };
+}
+
+macro_rules! bind_pending {
+    ($query:expr, $row:ident, $target:expr, $attempt:expr, $parent:expr) => {
+        bind_pending!(@fields $query.bind($target), $row,
             forwarded_by_instance_id, required_labels, channel_id, user_msg_id,
             request_owner_id, request_owner_name, user_text, reply_context,
             has_reply_boundary, dm_hint, turn_kind, merge_consecutive, reply_to_user_message,
             defer_watcher_resume, wait_for_completion, preserve_on_cancel, agent_id, provider,
             execution_requirements, attachment_refs, replay_source_message_ids, verified_human
-        ] $($args)+)
-    };
-    (@sql [$($field:ident),+] $columns:literal, $values:literal) => {
-        concat!(
-            "INSERT INTO intake_outbox (target_instance_id, ",
-            $(stringify!($field), ", ",)+
-            "status, attempt_no, parent_outbox_id",
-            $columns,
-            ") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
-                       $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26",
-            $values,
-            ") RETURNING id"
         )
+        .bind(IntakeOutboxStatus::Pending)
+        .bind($attempt)
+        .bind($parent)
     };
-    (@bind [$($field:ident),+] $sql:expr, $row:ident, $target:expr, $attempt:expr, $parent:expr) => {
-        sqlx::query_scalar($sql)
-            .bind($target)
-            $(.bind(&$row.$field))+
-            .bind(IntakeOutboxStatus::Pending)
-            .bind($attempt)
-            .bind($parent)
+    (@fields $query:expr, $row:ident, $($field:ident),+) => {
+        $query $(.bind(&$row.$field))+
     };
 }
 
-const INSERT_PENDING_SQL: &str = pending_attempt!(sql, "", "");
+const INSERT_PENDING_SQL: &str = pending_sql!("", "");
 
 pub async fn insert_pending(
     pool: &PgPool,
@@ -111,16 +114,11 @@ pub async fn insert_pending(
     attempt_no: i32,
     parent_outbox_id: Option<i64>,
 ) -> Result<i64, sqlx::Error> {
-    pending_attempt!(
-        bind,
-        INSERT_PENDING_SQL,
-        payload,
-        &payload.target_instance_id,
-        attempt_no,
-        parent_outbox_id
-    )
-    .fetch_one(pool)
-    .await
+    let target = &payload.target_instance_id;
+    let query = sqlx::query_scalar(INSERT_PENDING_SQL);
+    bind_pending!(query, payload, target, attempt_no, parent_outbox_id)
+        .fetch_one(pool)
+        .await
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

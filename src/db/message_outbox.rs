@@ -5,12 +5,12 @@ use crate::domain::outbound::outbox::OutboxMessage;
 use routine_incident::Lease;
 
 macro_rules! leased_update {
-    ($lease:ident, $set:literal $(, $condition:literal)? $(,)?) => {
+    ($lease:ident, $set:literal, $condition:literal) => {
         sqlx::query(concat!(
             "UPDATE message_outbox SET ",
             $set,
             " WHERE id = $1 AND claim_owner = $2 AND claimed_at = $3",
-            $($condition)?
+            $condition
         ))
         .bind($lease.id)
         .bind($lease.claim_owner)
@@ -187,7 +187,8 @@ pub async fn settle(
                 retry_count = $6,
                 next_attempt_at = NOW() + ($7::bigint * INTERVAL '1 second'),
                 claimed_at = NULL,
-                claim_owner = NULL"
+                claim_owner = NULL",
+        ""
     )
     .bind(status)
     .bind(error)

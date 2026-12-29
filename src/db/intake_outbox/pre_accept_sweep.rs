@@ -315,12 +315,11 @@ impl<'a> PreparedSweep<'a> {
         };
 
         let next_attempt = family_max + 1;
-        let sql = pending_attempt!(
-            sql,
+        let query = sqlx::query_scalar(pending_sql!(
             ", owner_instance_id, owner_generation, admission_kind, routing_plan",
             ", $27, $28, $29, $30"
-        );
-        let new_id = pending_attempt!(bind, sql, source, target, next_attempt, source.id)
+        ));
+        let new_id = bind_pending!(query, source, target, next_attempt, source.id)
             .bind(source.owner_instance_id.as_deref())
             .bind(source.owner_generation)
             .bind(&source.admission_kind)
