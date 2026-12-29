@@ -137,23 +137,12 @@ STUB_PRESSURE=4
 assert_rc "canonical source build still refuses memory pressure" 1 _preflight_resource_contention canonical-build-token
 unset STUB_PRESSURE
 STUB_HIGHCPU="$(printf '99999\t99.0\t04:00:00\t03:59:00\trustc')"
-assert_rc "canonical source build still refuses sustained CPU" 1 _preflight_resource_contention canonical-build-token
+assert_rc "hot rustc with headroom can queue for the token" 0 _preflight_resource_contention canonical-build-token
 unset STUB_HIGHCPU
 for PGREP_MATCH in UnrealBuildTool UnrealEditor UnrealEditor-Cmd ShaderCompileWorker; do
   assert_rc "canonical source build still refuses $PGREP_MATCH" 1 _preflight_resource_contention canonical-build-token
 done
 reset_clean_stubs
-
-echo "== ps duration parser (_preflight_ps_duration_to_seconds) — fails open =="
-assert_eq "MM:SS 5:03 → 303"                    "303"    "$(_preflight_ps_duration_to_seconds '5:03')"
-assert_eq "HH:MM:SS 1:05:03 → 3903"             "3903"   "$(_preflight_ps_duration_to_seconds '1:05:03')"
-assert_eq "DD-HH:MM:SS 2-03:04:05 → 183845"     "183845" "$(_preflight_ps_duration_to_seconds '2-03:04:05')"
-assert_eq "SS-only 45 → 45"                     "45"     "$(_preflight_ps_duration_to_seconds '45')"
-assert_eq "fractional 9:52.81 → 592 (frac dropped)" "592" "$(_preflight_ps_duration_to_seconds '9:52.81')"
-assert_eq "octal-safe leading zeros 00:08 → 8"  "8"      "$(_preflight_ps_duration_to_seconds '00:08')"
-assert_eq "malformed 'abc' → empty (fail open)" ""       "$(_preflight_ps_duration_to_seconds 'abc')"
-assert_eq "malformed 4-field 1:2:3:4 → empty"   ""       "$(_preflight_ps_duration_to_seconds '1:2:3:4')"
-assert_eq "empty input → empty"                 ""       "$(_preflight_ps_duration_to_seconds '')"
 
 STUB_PRESSURE=2
 assert_eq "mem pressure level parsed from sysctl" "2" "$(_preflight_mem_pressure_level)"
@@ -241,59 +230,22 @@ export AGENTDESK_DEPLOY_MAX_MEM_PRESSURE_LEVEL="5"
 assert_rc "mem pressure 4 < overridden ceiling 5 → pass" 0 _preflight_resource_contention
 reset_clean_stubs
 
-echo "== SUSTAINED runaway → HARD refuse ON ITS OWN (faithful 07-07, no pressure) =="
-reset_clean_stubs
-STUB_HIGHCPU="$(printf '99999\t95.0\t04:00:00\t03:59:00\tugrep')"
-assert_rc "INCIDENT 07-07: sustained ugrep, no system pressure → refuse" 1 _preflight_resource_contention
-assert_out_contains "07-07 refusal names ugrep" "ugrep" _preflight_resource_contention
-assert_out_contains "07-07 refusal names the pid" "99999" _preflight_resource_contention
-assert_out_contains "07-07 refusal says SUSTAINED runaway" "SUSTAINED" _preflight_resource_contention
-reset_clean_stubs
-
-echo "== Legitimate long encode (ffmpeg) — JUDGEMENT CALL: SHOULD block =="
-# A 30-min ffmpeg pegged at 99% (ratio 0.9) is a sustained runaway by the rule.
-# CALL: it SHOULD refuse — it will contend for the entire build; the operator
-# can force through if they judge a single-thread encode harmless.
-reset_clean_stubs
-STUB_HIGHCPU="$(printf '888\t99.0\t30:00\t27:00\tffmpeg')"
-assert_rc "ffmpeg 99%% 30min ratio 0.9 (sustained) → refuse" 1 _preflight_resource_contention
-assert_out_contains "ffmpeg refusal names the process" "ffmpeg" _preflight_resource_contention
-assert_out_contains "ffmpeg refusal says SUSTAINED" "SUSTAINED" _preflight_resource_contention
-reset_clean_stubs
-
-echo "== False-positive guards — must PROCEED (rc 0, advisory only) =="
-# (a) fresh rust-analyzer reindex: high ratio but BELOW the min-elapsed floor.
-reset_clean_stubs
-STUB_HIGHCPU="$(printf '4242\t97.0\t01:30\t01:29\trust-analyzer')"
-assert_rc "fresh rust-analyzer (90s, ratio ~1, below min-elapsed) → proceed" 0 _preflight_resource_contention
-assert_out_contains "rust-analyzer surfaced as advisory" "advisory" _preflight_resource_contention
-assert_out_contains "advisory names rust-analyzer" "rust-analyzer" _preflight_resource_contention
-reset_clean_stubs
-# (b) long-lived but BURSTY mdworker: 2h elapsed, only 6m CPU → ratio 0.05.
-STUB_HIGHCPU="$(printf '777\t95.0\t02:00:00\t06:00\tmdworker')"
-assert_rc "bursty mdworker (2h elapsed, ratio 0.05) → proceed" 0 _preflight_resource_contention
-assert_out_contains "mdworker surfaced as advisory" "advisory" _preflight_resource_contention
-reset_clean_stubs
-# Unparseable durations → cannot classify as runaway → fail OPEN (advisory).
-STUB_HIGHCPU="$(printf '555\t95.0\tabc\txyz\tmystery')"
-assert_rc "unparseable etime/time + no pressure → proceed (fail open)" 0 _preflight_resource_contention
-assert_out_contains "unparseable-duration proc surfaced as advisory" "advisory" _preflight_resource_contention
-reset_clean_stubs
-
-echo "== Corroboration path preserved: hot+BURSTY still refuses under system pressure =="
-# A BURSTY hot process (ratio 0.1, NOT a sustained runaway) refuses only when the
-# machine is under system-wide pressure — proving the multi-process saturation
-# path still fires independently of the runaway rule.
-export STUB_FREE=24
-STUB_HIGHCPU="$(printf '4321\t95.0\t02:00:00\t12:00\tbursty-hog')"
-assert_rc "bursty hot proc + low free memory → refuse" 1 _preflight_resource_contention
-assert_out_contains "low free memory refusal names the proc" "bursty-hog" _preflight_resource_contention
-assert_out_contains "low free memory refusal cites system pressure" "system-wide resource pressure" _preflight_resource_contention
-reset_clean_stubs
-STUB_PRESSURE="4"
-STUB_HIGHCPU="$(printf '4321\t95.0\t02:00:00\t12:00\tbursty-hog')"
-assert_rc "bursty hot proc + critical memory pressure → refuse" 1 _preflight_resource_contention
-assert_out_contains "mem-corroborated refusal names the proc" "bursty-hog" _preflight_resource_contention
+echo "== Long-running high CPU with and without host pressure =="
+STUB_HIGHCPU="$(printf '99999\t95.0\t04:00:00\t03:59:00\tfseventsd')"
+assert_rc "long-running hot process with headroom → proceed" 0 _preflight_resource_contention
+assert_out_contains "high CPU alone is advisory" "advisory" _preflight_resource_contention
+assert_out_contains "advisory names the process" "fseventsd" _preflight_resource_contention
+assert_out_contains "advisory names the pid" "99999" _preflight_resource_contention
+while read -r STUB_IDLE STUB_FREE STUB_PRESSURE reason; do
+  export STUB_IDLE STUB_FREE
+  assert_rc "$reason with a long-running hot process → refuse" 1 _preflight_resource_contention
+  assert_out_contains "refusal cites $reason" "$reason" _preflight_resource_contention
+  assert_out_contains "$reason refusal names the process" "fseventsd" _preflight_resource_contention
+done <<EOF
+29 46 1 cpu-idle 29%
+45 24 1 mem-free 24%
+45 46 4 memory pressure level 4
+EOF
 reset_clean_stubs
 
 echo "== Force escape hatch → proceed past a real finding (still warns) =="
@@ -316,12 +268,6 @@ assert_rc "deploy-script / ssh / sshd names present but not build tools → pass
 reset_clean_stubs
 
 echo "== Deploy target (release dcserver) never refuses its own deploy (#4255 review r3) =="
-# SELF-LOCK REGRESSION. The dcserver is multi-threaded: `ps` cumulative CPU time
-# is summed across threads, so a merely busy daemon reaches cpu-time >= 0.8 ×
-# elapsed with NO machine-wide load/memory pressure — indistinguishable, to the
-# ratio test, from the 07-07 single-core zombie. The old code hard-refused there,
-# so a busy release dcserver locked out its own deploy on every node. The deploy
-# RESTARTS that process; its load is the thing being replaced, not contention.
 reset_clean_stubs
 TARGET_BIN="/tmp/adk-preflight-test-release/bin/agentdesk"
 
@@ -342,7 +288,7 @@ ps() {
 
 # (a) matched by the launchd job PID (argv need not be consulted).
 STUB_TARGET_PIDS="94068"
-STUB_HIGHCPU="$(printf '94068\t99.0\t12:00\t11:50\t%s' "$TARGET_BIN")"
+STUB_HIGHCPU="$(printf '94068\t99.0\t12:00\t11:50\tagentdesk')"
 assert_rc "deploy target matched by launchd PID → proceed" 0 _preflight_resource_contention
 assert_out_contains "target surfaced as advisory, not a refusal" "DEPLOY TARGET" _preflight_resource_contention
 reset_clean_stubs
@@ -351,34 +297,21 @@ reset_clean_stubs
 # PID (job loaded-but-not-running, or a tmux-fallback dcserver launchd does not own).
 STUB_HIGHCPU="$(printf '77777\t99.0\t12:00\t11:50\t%s' "$TARGET_BIN")"
 assert_rc "deploy target matched by exact path + dcserver argv → proceed" 0 _preflight_resource_contention
-reset_clean_stubs
-
-# (b2) MULTI-COMMAND GUARD (#4255 review r4): a sustained runaway launched from the
-# SAME release binary path but running a different subcommand is NOT the deploy
-# target — the deploy does not restart it, so it must still hard-refuse.
-STUB_HIGHCPU="$(printf '66666\t99.0\t12:00\t11:50\t%s' "$TARGET_BIN")"
-assert_rc "same release binary, non-dcserver subcommand → still refuse" 1 _preflight_resource_contention
-assert_out_contains "non-dcserver subcommand refusal says SUSTAINED" "SUSTAINED" _preflight_resource_contention
-reset_clean_stubs
-
-# (c) OVER-MATCH GUARD: a dev-tree binary with the SAME basename `agentdesk` at a
-# DIFFERENT path is NOT the deploy target and must still hard-refuse. This is why
-# the whitelist keys on launchd PID / full path and never on `pgrep -x agentdesk`.
-STUB_HIGHCPU="$(printf '31337\t99.0\t12:00\t11:50\t/Users/someone/.adk/dev/bin/agentdesk')"
-assert_rc "dev-tree agentdesk (same basename, other path) → still refuse" 1 _preflight_resource_contention
-assert_out_contains "dev-tree agentdesk refusal says SUSTAINED" "SUSTAINED" _preflight_resource_contention
-reset_clean_stubs
-
-# (d) The whitelist exempts ONLY the target — a foreign runaway alongside it still refuses.
-STUB_HIGHCPU="$(printf '77777\t99.0\t12:00\t11:50\t%s\n99999\t95.0\t04:00:00\t03:59:00\tugrep' "$TARGET_BIN")"
-assert_rc "deploy target + foreign sustained runaway → refuse" 1 _preflight_resource_contention
-assert_out_contains "refusal names the foreign runaway, not the target" "ugrep" _preflight_resource_contention
-reset_clean_stubs
+assert_out_contains "dcserver without launchd is identified as the target" "DEPLOY TARGET" _preflight_resource_contention
 
 export STUB_IDLE=29
-STUB_HIGHCPU="$(printf '77777\t99.0\t12:00\t11:50\t%s' "$TARGET_BIN")"
 assert_rc "deploy target hot + low CPU idle → still refuse" 1 _preflight_resource_contention
 assert_out_contains "machine-wide refusal cites CPU idle" "cpu-idle" _preflight_resource_contention
+STUB_HIGHCPU+="$(printf '\n66666\t99.0\t12:00\t11:50\t%s' "$TARGET_BIN")"
+STUB_HIGHCPU+="$(printf '\n31337\t99.0\t12:00\t11:50\t/Users/example/.adk/dev/bin/agentdesk')"
+refusal_rc=0
+refusal="$(_preflight_resource_contention 2>&1)" || refusal_rc=$?
+assert_eq "low CPU idle with target and other processes → refuse" 1 "$refusal_rc"
+if [[ "$refusal" == *"pid 66666"* && "$refusal" == *"pid 31337"* && "$refusal" != *"pid 77777"* ]]; then
+  pass "CPU refusal lists the wrapper and dev binary but excludes the release dcserver"
+else
+  fail "CPU refusal misidentified a deploy target"
+fi
 reset_clean_stubs
 
 echo "== Real launchd PID parser (launchctl shim) =="

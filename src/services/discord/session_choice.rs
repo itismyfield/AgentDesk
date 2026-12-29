@@ -204,7 +204,9 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
         ..Default::default()
     };
     if window.first_screen || (kind == Some(Permission) && choice.is_none()) {
-        prompt.text = format!("터미널 목록에서 이 대화의 {provider} 창을 열고 {action}");
+        prompt.text = format!(
+            "{kind_name} 단계에서 멈췄어요. 터미널 목록에서 이 대화의 {provider} 창을 열고 {action}"
+        );
         prompt.waiting = project.then(|| prompt.text.clone());
         return Some(prompt);
     }
