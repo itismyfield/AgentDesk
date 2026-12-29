@@ -3,11 +3,12 @@ use super::*;
 #[test]
 fn dashboard_checks_direct_worker_readiness_without_an_http_forwarder() {
     use crate::services::cluster::execution_requirements::tests::ready_node;
+    use crate::services::cluster::intake_router_hook::owner_record::snapshot::direct_worker_ready;
     let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let mut node = ready_node("direct", "windows");
     node["capabilities"]["routing_owner"] = json!({"control":["claude"],"rest":["claude"]});
     let eligible = |node: &mut Value| {
-        attach_diagnostics(node);
+        attach_diagnostics(node, direct_worker_ready);
         node["execution_readiness"]["providers"]["claude"]["eligible"].clone()
     };
     assert_eq!(eligible(&mut node), true);

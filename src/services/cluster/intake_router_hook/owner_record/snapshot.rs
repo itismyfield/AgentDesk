@@ -88,11 +88,18 @@ fn published(node: &Value, kind: &str, provider: &str) -> Availability {
     }
 }
 
-pub(in crate::services::cluster) fn routing_owner(
-    node: &Value,
-    provider: &str,
-) -> [Availability; 2] {
+fn routing_owner(node: &Value, provider: &str) -> [Availability; 2] {
     ["control", "rest"].map(|kind| published(node, kind, provider))
+}
+
+pub fn direct_worker_ready(node: &Value, provider: &str) -> Option<bool> {
+    use crate::services::cluster::intake_worker_capabilities::{
+        direct_relay, node_supports_intake_request,
+    };
+    direct_relay(node).then(|| {
+        node_supports_intake_request(node, provider, true)
+            && routing_owner(node, provider) == [Availability::Available; 2]
+    })
 }
 
 pub(crate) async fn read_on_tx(
