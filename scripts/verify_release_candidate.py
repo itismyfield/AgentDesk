@@ -22,6 +22,7 @@ import traceback
 import uuid
 import zipfile
 
+from e2e.tui_relay.message_text import visible_message, visible_messages
 from install_runtime_assets import install as install_assets
 from package_release import sha256
 from verify_release_artifacts import (
@@ -315,14 +316,18 @@ class Receiver:
             return web.Response(status=204)
         if request.method in ("POST", "PATCH"):
             body = await request.json()
-            if "content" in body:
-                self.messages[mid]["content"] = body["content"]
-                self.deliveries.setdefault(mid, set()).add(body["content"])
+            if "content" in body or "embeds" in body:
+                row = self.messages[mid]
+                row.update({key: body[key] for key in ("content", "embeds") if key in body})
+                self.deliveries.setdefault(mid, set()).add(visible_message(row)["content"])
         return web.json_response(self.messages[mid])
+
+    def texts(self):
+        return {mid: visible_message(row)["content"] for mid, row in self.messages.items()}
 
     def count(self, token):
         received = sum(max(text.count(token) for text in edits) for edits in self.deliveries.values())
-        visible = sum(row["content"].count(token) for row in self.messages.values())
+        visible = sum(text.count(token) for text in self.texts().values())
         require(received <= 1, "duplicate reply")
         return visible
 
@@ -601,12 +606,12 @@ class Trial:
                 require(followup["session_key"] == before["turn"]["session_key"]
                         and followup["turn_id"] != before["turn"]["turn_id"], "lost conversation")
             require(self.receiver.count(self.answer) == self.receiver.count(self.delivered) == 1, "reply count")
-            first, = (mid for mid, row in self.receiver.messages.items() if self.answer in row["content"])
+            first, = (mid for mid, text in self.receiver.texts().items() if self.answer in text)
             base = self.env["AGENTDESK_DISCORD_API_BASE_URL"]
             async with self.client.get(f"{base}/api/v10/channels/{CHANNEL}/messages", params={"after": first},
                                        headers={"Authorization": "Bot provider"}) as response:
                 response.raise_for_status()
-                newer = await response.json()
+                newer = visible_messages(await response.json())
                 require(all(int(row["id"]) > int(first) for row in newer)
                         and any(self.delivered in row["content"] for row in newer), "invalid reply history")
         elif self.stage == "upgrade_once":

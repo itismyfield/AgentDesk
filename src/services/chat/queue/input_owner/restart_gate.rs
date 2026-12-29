@@ -10,6 +10,7 @@ struct Held {
     since: Arc<Instant>,
     mode: bool,
     choice: Option<u64>,
+    operation: Option<Operation>,
 }
 static ACTIVE: LazyLock<Mutex<HashMap<Key, Held>>> = LazyLock::new(Default::default);
 use super::drive::WARN_AFTER as SLOW;
@@ -41,6 +42,10 @@ pub fn forget_for_tests(operation: &Operation) {
 }
 
 pub async fn wait_completed(operation: &Operation) -> Option<String> {
+    wait_for(operation, false).await
+}
+
+async fn wait_for(operation: &Operation, matching_only: bool) -> Option<String> {
     let key = (operation.namespace().into(), operation.channel());
     let mut observed = None;
     loop {
@@ -55,6 +60,9 @@ pub async fn wait_completed(operation: &Operation) -> Option<String> {
             let Some(current) = active.get(&key) else {
                 return None;
             };
+            if matching_only && current.operation.as_ref() != Some(operation) {
+                return None;
+            }
             let first = observed.get_or_insert_with(|| current.since.clone());
             Arc::ptr_eq(first, &current.since)
         };
@@ -94,7 +102,7 @@ pub struct Gate {
 
 impl Gate {
     pub fn begin(shared: &Arc<SharedData>, channel: ChannelId, mode: bool) -> Result<Self, String> {
-        shared.acquire_restart_gate(channel, mode, None)
+        shared.acquire_restart_gate(channel, mode, None, None)
     }
 
     fn owns(&self, held: &Held) -> bool {
@@ -103,6 +111,31 @@ impl Gate {
 }
 
 impl SharedData {
+    #[cfg(unix)]
+    pub(in crate::services::chat) fn begin_mode_switch(
+        self: &Arc<Self>,
+        channel: ChannelId,
+        id: &str,
+    ) -> impl Future<Output = Result<(Gate, Operation), String>> + use<> {
+        use crate::services::session_host::terminal_choice::SwitchInProgress;
+        let operation = Operation::new(self.provider.as_str(), &self.token_hash, channel.get(), id);
+        let gate = self.acquire_restart_gate(channel, true, None, operation.as_ref().ok().cloned());
+        let idle = SwitchInProgress::check(channel.get());
+        async move {
+            let operation = operation.map_err(|_| "전환 요청을 확인하지 못했어요.")?;
+            if let Some(response) = completed(&operation) {
+                return Err(response);
+            }
+            let Ok(gate) = gate else {
+                let previous = wait_for(&operation, true).await;
+                return Err(previous.unwrap_or_else(|| SwitchInProgress.to_string()));
+            };
+            idle.and_then(|_| SwitchInProgress::check(channel.get()))
+                .map_err(|e| e.to_string())?;
+            Ok((gate, operation))
+        }
+    }
+
     fn restart_key(&self, channel: ChannelId) -> Key {
         (
             format!("{}/{}", self.provider.as_str(), self.token_hash),
@@ -115,6 +148,7 @@ impl SharedData {
         channel: ChannelId,
         mode: bool,
         choice: Option<u64>,
+        operation: Option<Operation>,
     ) -> Result<Gate, String> {
         let _grant = mode.then(|| self.restart.input_grants.lock_grants());
         let key = self.restart_key(channel);
@@ -131,6 +165,7 @@ impl SharedData {
                 since: since.clone(),
                 mode,
                 choice,
+                operation,
             },
         );
         Ok(Gate {
@@ -153,7 +188,7 @@ impl SharedData {
         }
         let id = id.parse().map_err(|_| "전환 요청을 확인하지 못했어요.")?;
         let gate = self
-            .acquire_restart_gate(channel, false, Some(id))
+            .acquire_restart_gate(channel, false, Some(id), None)
             .map_err(|_| "다른 요청을 처리하고 있어요.")?;
         let turn = self
             .mailbox(channel)

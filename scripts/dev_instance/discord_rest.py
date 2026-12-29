@@ -11,6 +11,8 @@ import urllib.error
 import urllib.request
 import uuid
 
+from scripts.e2e.tui_relay.message_text import visible_messages
+
 from .discord_http import USER_AGENT
 from .files import InstanceError, _open_dir, open_attempt_text, read_regular_text
 from .identity import _credential, _transport, recheck_credentials
@@ -129,7 +131,7 @@ class Client:
         result = self._request('command','GET',f'/channels/{target}/messages?after={snowflake(after)}&limit=100')
         if type(result) is not list or any(type(row) is not dict or row.get('channel_id') != target for row in result):
             raise InstanceError('observed message channel mismatch')
-        return result
+        return visible_messages(result)
 
     def message(self, target, message_id):
         if target not in self.prompt_targets:

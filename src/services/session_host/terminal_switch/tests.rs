@@ -622,7 +622,11 @@ async fn mode_switch_restarts_at_each_durable_boundary() {
             Some(conversation.clone()),
             unopened(),
         );
-        assert!(again.await.is_err(), "{provider:?}");
+        assert_eq!(
+            again.await.err().as_deref(),
+            Some("전환 중이에요. 전환이 끝난 뒤 다시 시도해 주세요."),
+            "{provider:?}"
+        );
         assert_eq!(switch_mode(channel), Some(Mode::Stream), "{provider:?}");
 
         let arrived = settle_move(&rig.pool, channel, Some("herdr_core")).await;
