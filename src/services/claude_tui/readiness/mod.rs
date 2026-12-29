@@ -127,7 +127,7 @@ fn ledger() -> MutexGuard<'static, Ledger> {
     LEDGER.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-pub(crate) fn stopped_in(
+pub fn stopped_in(
     source: &crate::services::tui_o::shadow::SourceId,
     nonce: &str,
     range: std::ops::Range<u64>,

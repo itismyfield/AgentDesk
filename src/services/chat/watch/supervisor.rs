@@ -907,6 +907,15 @@ pub struct LiveEffects {
     pub provider: ProviderKind,
 }
 
+impl LiveEffects {
+    pub(super) fn relay_typing(&self, channel: u64) -> Option<(uuid::Uuid, u64)> {
+        use crate::services::tui_o::cutover::intake_route::relay_gate;
+        use adk_runtime::services::agy_acp::relay::launch::recorded_typing;
+        let gate = with_boot_channels(|boot| relay_gate(boot?, self.provider.as_str(), channel))?;
+        recorded_typing(channel, &gate, &self.shared.token_hash)
+    }
+}
+
 #[async_trait]
 impl Effects for LiveEffects {
     fn notice_scope(&self, channel: u64) -> notice_store::Scope {
@@ -963,7 +972,7 @@ impl Effects for LiveEffects {
     }
 
     async fn typing(&self, channel: u64, turn: (uuid::Uuid, u64)) -> Result<(), String> {
-        if !self.supervises(channel) && super::typing::active(self, channel) != Some(turn) {
+        if !self.supervises(channel) && self.relay_typing(channel) != Some(turn) {
             return Err("typing owner changed".into());
         }
         (self.shared.runtime_ports.typing)(&self.shared.http, ChannelId::new(channel)).await

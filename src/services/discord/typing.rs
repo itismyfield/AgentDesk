@@ -1,15 +1,9 @@
 use super::super::SharedData;
 use super::supervisor::{LiveEffects, Supervisor, TICK};
 use crate::domain::provider::ProviderKind;
-use crate::services::tui_o::cutover::{intake_route::relay_gate, with_boot_channels};
-use adk_runtime::services::agy_acp::relay::launch::{TYPING_CHANGED, recorded_typing};
+use adk_runtime::services::agy_acp::relay::launch::TYPING_CHANGED;
 use std::sync::Arc;
 use tokio::time::Instant;
-
-pub(super) fn active(effects: &LiveEffects, channel: u64) -> Option<(uuid::Uuid, u64)> {
-    let gate = with_boot_channels(|boot| relay_gate(boot?, effects.provider.as_str(), channel))?;
-    recorded_typing(channel, &gate, &effects.shared.token_hash)
-}
 
 pub(in crate::services::chat) fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
     let effects = Arc::new(LiveEffects {
@@ -22,7 +16,7 @@ pub(in crate::services::chat) fn spawn(shared: &Arc<SharedData>, provider: &Prov
         loop {
             changed.borrow_and_update();
             let now = Instant::now();
-            sender.sync_recorded(now, |channel| active(&effects, channel));
+            sender.sync_recorded(now, |channel| effects.relay_typing(channel));
             let next = now + TICK;
             let due = sender.earliest_deadline().map_or(next, |due| due.min(next));
             tokio::select! {
@@ -43,6 +37,7 @@ mod tests {
         use adk_runtime::services::agy_acp::relay::launch::{
             prompt_recorded,
             recorded_fixture::{Observation, TestRelay},
+            recorded_typing,
         };
         use adk_runtime::services::tui_o::ownership::OwnershipGate;
         use adk_test_support::test_support::wait::{WAIT_CAP, await_within};

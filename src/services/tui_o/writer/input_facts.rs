@@ -94,7 +94,7 @@ impl PreparedPhysicalEnd {
 pub struct DisplayFacts {
     pub turn: crate::services::tui_o::turn_mode::TurnTyping,
     pub started: Option<i64>,
-    activity: Option<DateTime<Utc>>,
+    pub activity: Option<DateTime<Utc>>,
     compact: Option<String>,
 }
 
@@ -450,23 +450,6 @@ impl InputFacts {
         }
     }
 
-    pub fn typing_stopped(&self, nonce: &str, through: u64) -> bool {
-        use crate::services::claude_tui::readiness::stopped_in;
-        use crate::services::codex_tui::readiness::stop_hook_matches;
-        let source = &self.binding.source;
-        let Some(start) = self.typing.turn.active() else {
-            return false;
-        };
-        match self.binding.provider {
-            ShadowProvider::Claude => stopped_in(source, nonce, start - 1..through),
-            ShadowProvider::Codex => self
-                .open_turn()
-                .flatten()
-                .zip(self.typing.activity)
-                .is_some_and(|(turn, at)| stop_hook_matches(&source.path, nonce, turn, Some(at))),
-        }
-    }
-
     pub fn open_window(&self) -> Option<(u64, Option<String>)> {
         Some((self.open_after?, self.open_turn()?.cloned()))
     }
@@ -475,7 +458,7 @@ impl InputFacts {
         !self.local && self.open_turn().is_some()
     }
 
-    fn open_turn(&self) -> Option<Option<&String>> {
+    pub fn open_turn(&self) -> Option<Option<&String>> {
         match (&self.state, &self.carried) {
             (TurnState::Open { native_turn_id }, _) => Some(native_turn_id.as_ref()),
             (_, TurnState::Open { native_turn_id }) if self.awaiting_boundary => {
@@ -726,7 +709,7 @@ impl InputFacts {
                         .take_if(|(call, late, _)| !*late && call == id);
                 }
             }
-            use crate::services::codex_tui::busy_inject::{records_activity, user_input};
+            use crate::services::agent_protocol::codex_record::{records_activity, user_input};
             let time = value["timestamp"]
                 .as_str()
                 .and_then(|s| s.parse::<DateTime<Utc>>().ok());

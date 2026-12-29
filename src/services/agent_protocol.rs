@@ -5,6 +5,7 @@ use std::sync::OnceLock;
 
 pub mod choice;
 pub(crate) mod claude_record;
+pub(crate) mod codex_record;
 mod handoff_kind;
 pub use handoff_kind::RuntimeHandoffKind;
 

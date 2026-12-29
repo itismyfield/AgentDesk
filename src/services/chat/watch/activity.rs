@@ -127,6 +127,26 @@ impl Watch {
         Some((self.display.scope, self.display.turn.active()?))
     }
 
+    fn typing_stopped(&self, nonce: &str) -> bool {
+        use crate::services::claude_tui::readiness::stopped_in;
+        use crate::services::codex_tui::readiness::stop_hook_matches;
+        let Some(facts) = self.facts() else {
+            return false;
+        };
+        let source = &facts.binding().source;
+        let Some(start) = self.display.turn.active() else {
+            return false;
+        };
+        match facts.binding().provider {
+            ShadowProvider::Claude => stopped_in(source, nonce, start - 1..self.through),
+            ShadowProvider::Codex => facts
+                .open_turn()
+                .flatten()
+                .zip(facts.typing.activity)
+                .is_some_and(|(turn, at)| stop_hook_matches(&source.path, nonce, turn, Some(at))),
+        }
+    }
+
     fn close_typing(&mut self) {
         self.display.turn.close();
         match &mut self.outcome {
@@ -785,10 +805,7 @@ impl HostReading {
                 .and_then(|s| s.reported_at)
                 .zip(guard.facts().and_then(|f| f.typing.started))
                 .is_some_and(|(at, start)| at < start);
-            if (rest && !guard.display.rest_settled && !stale)
-                || guard
-                    .facts()
-                    .is_some_and(|f| f.typing_stopped(&next.nonce, guard.through))
+            if (rest && !guard.display.rest_settled && !stale) || guard.typing_stopped(&next.nonce)
             {
                 guard.close_typing();
             } else if fallback
@@ -991,9 +1008,7 @@ fn judge_with_policy(
         guard.display.turn = facts.typing.turn.with_closures(guard.display.turn);
     }
     if let notice_identity::ExecutionIdentity::Nonce(nonce) = &guard.notice.identity
-        && guard
-            .facts()
-            .is_some_and(|facts| facts.typing_stopped(nonce, guard.through))
+        && guard.typing_stopped(nonce)
     {
         guard.close_typing();
     }
