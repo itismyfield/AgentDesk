@@ -1186,6 +1186,38 @@ async fn agy_restart_settles_tool_edits_and_delivers_the_remaining_reply_once() 
     }
 }
 
+#[test]
+fn concurrent_boot_migrates_the_pending_journal_once() {
+    use crate::services::tui_o::store::agy_delivery::{Journal, holds_recorded, journal_channels};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let lease = turn_lease(7, 100);
+    let execution = Uuid::new_v4();
+    drop(
+        Journal::live_for(
+            root,
+            lease,
+            (execution, &[], None),
+            None,
+            Some("antigravity"),
+        )
+        .unwrap(),
+    );
+    let old = root.join("o_store/7/agy-delivery");
+    std::fs::rename(old.join("antigravity/100.json"), old.join("100.json")).unwrap();
+    let barrier = std::sync::Barrier::new(3);
+    std::thread::scope(|scope| {
+        for _ in 0..3 {
+            scope.spawn(|| {
+                barrier.wait();
+                assert_eq!(journal_channels(root).unwrap(), [7]);
+                assert!(holds_recorded(root, lease.key, execution).unwrap());
+            });
+        }
+    });
+    assert!(!old.join("100.json").exists());
+}
+
 #[tokio::test]
 async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
     use crate::services::agy_acp::relay::output::RenderedActivity;

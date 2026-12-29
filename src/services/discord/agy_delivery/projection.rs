@@ -529,6 +529,10 @@ impl Projection for AgyProjection {
         if lease.key.discord_message().is_some() {
             super::autonomous::signal_screen(channel.get(), true);
         }
+        shared
+            .transfer_waiting(channel)
+            .await
+            .map_err(|e| e.to_string())?;
         let (mailbox, adopted) =
             crate::services::discord::queue_io::waiting_inputs::adopt_waiting_queue(
                 shared, provider, channel,

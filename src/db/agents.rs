@@ -363,6 +363,10 @@ pub async fn update_channel<T>(
     Ok(out)
 }
 
+pub async fn has_open_session(pool: &PgPool, id: u64, p: &str) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions WHERE provider=$1 AND COALESCE(NULLIF(thread_channel_id,''),channel_id)=$2 AND closed_at IS NULL)").bind(p).bind(id.to_string()).fetch_one(pool).await
+}
+
 pub async fn background(pool: &PgPool, id: u64, p: &str) -> sqlx::Result<bool> {
     sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions WHERE provider=$1 AND (channel_id=$2 OR thread_channel_id=$2) AND status='awaiting_bg')").bind(p).bind(id.to_string()).fetch_one(pool).await
 }
@@ -370,8 +374,10 @@ pub async fn background(pool: &PgPool, id: u64, p: &str) -> sqlx::Result<bool> {
 pub async fn answering(pool: &PgPool, channel: u64, p: &str) -> sqlx::Result<bool> {
     let done =
         crate::db::turns::input_recorded_sql("('discord:'||r.channel_id||':'||r.user_msg_id)");
-    sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT EXISTS(SELECT 1 FROM sessions WHERE provider=$1 AND channel_id=$2 AND status IN ('working','turn_active'))
-        OR EXISTS(SELECT 1 FROM intake_outbox r WHERE r.provider=$1 AND r.channel_id=$2 AND r.replay_disposition='started_unclassified' AND r.replay_request_key LIKE 'discord:%' AND NOT {done})")))
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT EXISTS(SELECT 1 FROM sessions WHERE provider=$1 AND (channel_id=$2 OR thread_channel_id=$2) AND status IN ('working','turn_active'))
+        OR EXISTS(SELECT 1 FROM intake_outbox r WHERE r.provider=$1 AND r.channel_id=$2 AND r.replay_request_key LIKE 'discord:%' AND NOT {done}
+        AND (r.replay_disposition='started_unclassified' OR r.replay_disposition='registered_not_started' AND EXISTS(
+        SELECT 1 FROM intake_outbox d WHERE d.routing_receipt_id=r.id AND d.routing_state IN ('held','admitted'))))")))
     .bind(p).bind(channel.to_string()).fetch_one(pool).await
 }
 

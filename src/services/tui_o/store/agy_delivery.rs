@@ -750,6 +750,10 @@ impl<'a> Journal<'a> {
 
     fn lock(dir: &Path, key: TurnKey) -> Result<durable::LockedFile, StoreError> {
         let path = dir.join(format!("{}.lock", key.id));
+        Ok(durable::LockedFile::try_lock(Self::lock_file(path)?)?)
+    }
+
+    fn lock_file(path: PathBuf) -> Result<fs::File, StoreError> {
         #[cfg(unix)]
         let file = {
             use std::os::unix::fs::OpenOptionsExt;
@@ -774,7 +778,7 @@ impl<'a> Journal<'a> {
             }
             file
         };
-        Ok(durable::LockedFile::try_lock(file)?)
+        Ok(file)
     }
 
     pub fn state(&self) -> &State {
@@ -969,6 +973,8 @@ pub fn journal_channels(root: &Path) -> Result<Vec<u64>, StoreError> {
                 && directory_exists(&entry.path().join(DIR), true)?
             {
                 let old = entry.path().join(DIR);
+                let _migration =
+                    durable::LockedFile::lock(Journal::lock_file(old.join("migration.lock"))?)?;
                 for state in read_dir_states(&old, channel.get())? {
                     let Some(live) = &state.live else { continue };
                     let _lock = Journal::lock(&old, state.key)?;

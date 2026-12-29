@@ -48,11 +48,11 @@ pub fn expects_recorded_writer(
 
 pub fn admission(
     shared: &SharedData,
-    (resolved, provider): (&ProviderKind, &ProviderKind),
+    provider: &ProviderKind,
     logical: ChannelId,
     turn: (ChannelId, MessageId),
 ) -> Option<bool> {
-    (resolved == provider && expects_recorded_writer(provider, turn.0, logical))
+    expects_recorded_writer(provider, turn.0, logical)
         .then(|| ready_candidate(shared, provider, turn.0).is_some())
 }
 

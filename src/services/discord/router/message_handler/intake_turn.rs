@@ -6,9 +6,7 @@ use crate::domain::outbound::intent::direct_intent;
 use crate::services::cluster::attachment_transfer::{materialize, uploads::Upload};
 use crate::services::discord::mailbox_finish::release_unstarted_turn;
 use crate::services::discord::previous_provider_session::{self, ExpiryTarget};
-use crate::services::discord::{
-    adk_session, e2e_channels, model_catalog, session_identity, session_locator,
-};
+use crate::services::discord::{adk_session, model_catalog, session_identity, session_locator};
 use crate::services::provider::session_prompt;
 use crate::services::session_host::surface_policy::uses_relay;
 use crate::services::turn_host::{ExecutionMode, TurnHost};
@@ -85,40 +83,13 @@ pub(super) async fn handle_text_message(
             let settings = shared.settings.read().await;
             (settings.provider.clone(), settings.allowed_tools.clone())
         };
-        let early_channel_name = shared
-            .core
-            .lock()
-            .await
-            .sessions
-            .get(&channel_id)
-            .and_then(|session| session.channel_name.clone());
         let early_thread_parent = super::super::super::resolve_thread_parent(io, channel_id).await;
-        let agy_ready = {
-            let early_resolved_channel_name = if early_channel_name.is_none() {
-                let (channel_name, _) = resolve_channel_category(io, cache, channel_id).await;
-                channel_name
-            } else {
-                None
-            };
-            let early_role_binding = resolve_thread_role_binding(
-                channel_id,
-                early_channel_name
-                    .as_deref()
-                    .or(early_resolved_channel_name.as_deref()),
-                early_thread_parent.as_ref(),
-            )
-            .role_binding;
-            let early_provider = early_role_binding
-                .as_ref()
-                .and_then(|binding| binding.provider.clone())
-                .unwrap_or_else(|| settings_provider.clone());
-            agy_recorded::admission(
-                shared,
-                (&early_provider, &settings_provider),
-                early_thread_parent.as_ref().map_or(channel_id, |(parent, _)| *parent),
-                (channel_id, user_msg_id),
-            )
-        };
+        let agy_ready = agy_recorded::admission(
+            shared,
+            &settings_provider,
+            early_thread_parent.as_ref().map_or(channel_id, |(parent, _)| *parent),
+            (channel_id, user_msg_id),
+        );
         let inbound = (channel_id, channel_id);
         let input = (preloaded_uploads, agy_ready);
         let channel = channel_lookup.as_ref().and_then(|read| read.as_ref().ok()?.as_ref());
@@ -392,15 +363,6 @@ pub(super) async fn handle_text_message(
         let memory_scope_channel_id = resolved_role_binding.memory_channel_id(channel_id);
         let role_binding = resolved_role_binding.role_binding;
 
-        let provider = if route.role.is_some() || e2e_channels::is_e2e_channel(channel_id) {
-            role_binding
-                .as_ref()
-                .and_then(|rb| rb.provider.clone())
-                .unwrap_or(provider)
-        } else {
-            provider
-        };
-
         let mut session = Selection::settle(
             (io, shared, &provider),
             (channel_id, final_thread_parent.as_ref()),
@@ -574,6 +536,11 @@ pub(super) async fn handle_text_message(
             Err(refused) => {
                 release_unstarted_turn(shared, channel_id, &cancel_token).await;
                 clear_view("attachment_prepare_failed").await;
+                if let Some(owner) = start.owner {
+                    owner.hold_before_submit("prepare_failed").await;
+                    let _ = shared.transfer_waiting(channel_id).await;
+                    return Ok(IntakeExecution::Deferred);
+                }
                 return Err(match refused {
                     Unprepared::Uploads(error) => error.into(),
                     Unprepared::NoConversation => "agy has no conversation to compact".into(),
@@ -639,6 +606,7 @@ pub struct Selection {
     pub fast_mode_channel: ChannelId,
     pub cleared: bool,
     pub expired: bool,
+    reset_refused: bool,
     pub prep_started: std::time::Instant,
 }
 
@@ -704,19 +672,25 @@ impl Selection {
         ))
         .unwrap_or(DispatchProfile::Full);
         let fast_mode_channel = feature_key(shared, channel, parent).await;
-        if let Some(start) = pending_reset {
-            use crate::services::discord::commands::control::reset_provider_session_if_pending;
-            let _ = reset_provider_session_if_pending(
+        use crate::services::discord::{
+            commands::control::reset_provider_session_if_pending as reset,
+            shared_state::ManagedReset,
+        };
+        let reset_refused = if pending_reset.is_some() {
+            let pending = reset(
                 io.clone(),
                 shared,
                 provider,
                 channel,
                 fast_mode_channel,
-                Some(start),
-            )
-            .await;
-        }
+                pending_reset,
+            );
+            matches!(pending.await, Some(ManagedReset::Refused(_)))
+        } else {
+            false
+        };
         let mut selection = Self {
+            reset_refused,
             project,
             path,
             session_id,
@@ -732,6 +706,10 @@ impl Selection {
             expired: false,
             prep_started: std::time::Instant::now(),
         };
+        if reset_refused {
+            selection.mark_expired();
+            return selection;
+        }
         selection.refresh(shared, channel).await;
         selection.channel_name = session_channel_name(shared, channel)
             .await
@@ -775,6 +753,9 @@ impl Selection {
         transition: &tokio::sync::OwnedMutexGuard<()>,
         claimed: Option<&Arc<CancelToken>>,
     ) -> Result<(), &'static str> {
+        if self.reset_refused {
+            return Err("provider_reset_pending");
+        }
         if let Some(name) = self.channel_name.as_deref() {
             let preferred = adk_session::build_namespaced_session_key(
                 &shared.token_hash,

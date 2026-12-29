@@ -173,30 +173,28 @@ mod live {
         )
     }
 }
-pub async fn offered(data: &Data, live: &LiveText<'_>) -> bool {
-    if !crate::services::discord::queue_io::input_owner::ingress::assigned(
-        &data.shared,
-        live.channel_id,
-    )
-    .await
-    {
-        return false;
-    }
+pub async fn offered((receiver, data): (&Data, &Data), live: &LiveText<'_>) -> bool {
+    let p = data.provider.as_str();
     if let Some(pool) = &data.shared.pg_pool
         && !crate::db::agents::channel_snapshot(pool, live.channel_id.get())
             .await
-            .is_ok_and(|s| s["read"][data.provider.as_str()]["from"].is_null())
+            .is_ok_and(|s| {
+                s["previous"].is_null()
+                    && (s["provider"].is_null() || s["provider"] == p)
+                    && s["reset"][p] != true
+                    && s["read"][p]["from"].is_null()
+            })
     {
         return false;
     }
     if let Some(offer) = acp_steer::offer(data, live).await {
-        settle(data, live, offer).await;
+        settle((receiver, data), live, offer).await;
         return true;
     }
     false
 }
 
-pub async fn settle(data: &Data, live: &LiveText<'_>, offer: BusyOffer) {
+pub async fn settle((receiver, data): (&Data, &Data), live: &LiveText<'_>, offer: BusyOffer) {
     let shared = &data.shared;
     let (channel, message) = (live.channel_id, live.message_id);
     match offer {
@@ -204,8 +202,7 @@ pub async fn settle(data: &Data, live: &LiveText<'_>, offer: BusyOffer) {
             let _ = shared.say(channel, UNCONFIRMED_NOTICE, true).await;
         }
         BusyOffer::Joined => {
-            let advance = crate::services::discord::advance_last_message_checkpoint;
-            advance(shared, &data.provider, channel, message);
+            receiver.checkpoint(channel, message);
             let target = TurnViewTarget::intake_user_message(channel, message);
             let identity = TurnViewIdentity::IntakeShared;
             shared

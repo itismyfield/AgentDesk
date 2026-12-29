@@ -633,6 +633,19 @@ impl Owner {
         }
     }
 
+    pub fn claim_transfer(&mut self, front: Front) -> Option<(Front, u64)> {
+        if self.front_outstanding()
+            || !crate::services::tui_input::input_key::is_discord_key(front.1.message_id)
+            || !self.front().is_some_and(|now| is_front(&now, &front))
+        {
+            return None;
+        }
+        self.held = None;
+        self.front_grant = Some(front.clone());
+        let claimed = self.claim_turn(front.1.message_id, &front)?;
+        Some((claimed, self.claim_number()))
+    }
+
     pub fn grant_number_of(&self, front: &Front) -> Option<u64> {
         let granted = (self.front_grant.as_ref()).is_some_and(|g| is_front(g, front));
         (granted && self.front_claim.is_none()).then_some(self.grant_number)

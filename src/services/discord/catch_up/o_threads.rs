@@ -190,7 +190,7 @@ pub(super) fn classification_text(text: &str, message: &Message) -> String {
 
 pub(super) async fn enqueue_recovered_message<A: CatchUpDiscordApi + ?Sized>(
     context: &SweepContext<'_, A>,
-    (channel_id, observed): (ChannelId, ClaimObservation),
+    (channel_id, observed, target): (ChannelId, ClaimObservation, Option<&Data>),
     msg: &Message,
     intervention_text: &str,
     already_noticed: bool,
@@ -233,63 +233,29 @@ pub(super) async fn enqueue_recovered_message<A: CatchUpDiscordApi + ?Sized>(
         id_bridge::channel_id(msg.channel_id) == channel_id && prompt_origin(msg).verified_human(),
     );
     let enqueue = async move {
-        let select = async {
-            let Some(pool) = shared.pg_pool.as_ref() else {
-                return Ok(None);
-            };
-            let Some((p, _)) = crate::db::agents::channel_selection(pool, channel_id.get()).await?
-            else {
-                return Ok(None);
-            };
-            if p == *provider {
-                return Ok(None);
+        let refuse = |error: String| MailboxEnqueueOutcome {
+            persistence_error: Some(error),
+            ..Default::default()
+        };
+        let (shared, provider) = if let Some(target) = target {
+            if !target.shared.accepts_input(&intervention).await {
+                return refuse("선택한 AI에 대한 권한이 없습니다.".into());
             }
-            let target = shared.channel_runtime(channel_id, &p).await?;
-            let auth = target.shared.settings.read().await;
-            if !(if msg.author.bot {
-                auth.allowed_bot_ids.contains(&msg.author.id.get())
-            } else {
-                super::super::settings::user_is_authorized(&auth, msg.author.id.get())
-            }) {
-                return Err("선택한 AI에 대한 권한이 없습니다.".into());
-            }
-            drop(auth);
-            let claim = target
-                .shared
-                .mailbox(channel_id)
-                .try_snapshot()
-                .await
-                .map_err(|_| "대기열을 확인하지 못했어요.")?
-                .claim_observation;
-            Ok::<_, super::super::Error>(Some((target, claim)))
-        }
-        .await;
-        let (shared, provider, observed) = match &select {
-            Ok(Some((target, claim))) => (&target.shared, &target.provider, *claim),
-            Ok(None) => (shared, provider, observed),
-            Err(error) => {
-                return MailboxEnqueueOutcome {
-                    persistence_error: Some(error.to_string()),
-                    ..Default::default()
-                };
-            }
+            (&target.shared, &target.provider)
+        } else {
+            (shared, provider)
         };
         if has_attachments(msg) {
             match router::intake_dispatch::prepare_catch_up_uploads(shared, provider, msg).await {
                 Ok(uploads) => intervention.pending_uploads = uploads,
-                Err(error) => {
-                    return MailboxEnqueueOutcome {
-                        persistence_error: Some(error),
-                        ..Default::default()
-                    };
-                }
+                Err(error) => return refuse(error),
             }
         }
         if intake_route::unread_writer(provider.as_str(), channel_id.get()).is_some() {
-            return MailboxEnqueueOutcome {
-                persistence_error: Some("O execution moved to another node".into()),
-                ..Default::default()
-            };
+            return refuse("O execution moved to another node".into());
+        }
+        if !shared.ready_for_input(channel_id, false).await {
+            return refuse("채널 담당 전환 중".into());
         }
         api.enqueue_intervention(shared, provider, channel_id, intervention, observed)
             .await

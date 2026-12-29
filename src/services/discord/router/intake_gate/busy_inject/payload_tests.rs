@@ -180,16 +180,16 @@ pub async fn steer_bot(
     let mailbox = shared.mailbox(channel);
     let queue = || mailbox.v2_request(|slot| slot.as_ref().map(|owner| owner.json()).transpose());
     let before = queue().await.unwrap();
-    assert!(offered(&data, &input).await);
+    assert!(offered((&data, &data), &input).await);
     crate::services::discord::commands::while_switching(shared, channel, async {
         let next = message(channel.get(), "first after switch", 0);
-        assert!(!offered(&data, &live(&next, &[])).await);
-        assert!(offered(&data, &input).await);
+        assert!(!offered((&data, &data), &live(&next, &[])).await);
+        assert!(offered((&data, &data), &input).await);
     })
     .await;
     assert_eq!(queue().await.unwrap(), before);
     assert!(mock.written_texts().is_empty());
-    settle(&data, &input, BusyOffer::Held).await;
+    settle((&data, &data), &input, BusyOffer::Held).await;
     assert!(mock.written_texts().iter().any(|text| text == "❓ 보낸 글이 전달됐는지 확인하지 못했습니다. 중복이면 무시하세요."));
     server.abort();
     bot

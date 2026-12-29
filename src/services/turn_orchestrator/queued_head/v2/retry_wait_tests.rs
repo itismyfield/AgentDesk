@@ -50,6 +50,22 @@ fn wait(owner: &Owner) -> RetryWait {
 }
 
 #[test]
+fn switch_can_move_a_held_message_but_cannot_take_an_active_claim() {
+    let dir = queue_dir();
+    let mut owner = adopt(&dir);
+    admit(&mut owner, 10);
+    admit(&mut owner, 11);
+    refuse(&mut owner, unstarted("waiting"), 0);
+    let front = owner.front().unwrap();
+    let (original, number) = owner.claim_transfer(front.clone()).unwrap();
+    assert!(owner.claim_transfer(front).is_none());
+    owner.hand_off_claimed((&original, number), 0).unwrap();
+    drop(owner);
+    let mut restored = adopt(&dir);
+    assert_eq!(claim(&mut restored).0.1.message_id, 11);
+}
+
+#[test]
 fn restored_wait_keeps_attempts_and_consumes_overdue_once() {
     let dir = queue_dir();
     let mut owner = adopt(&dir);

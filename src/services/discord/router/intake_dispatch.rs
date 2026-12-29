@@ -183,6 +183,7 @@ mod dispatch {
         deps: &IntakeDeps<'_>,
         admission: IntakeAdmission,
         submission: IntakeSubmission,
+        receiver: &crate::services::discord::Data,
     ) -> Result<(), crate::services::discord::Error> {
         mark_forwarded_recv(&admission, &submission);
         let waits = matches!(
@@ -195,15 +196,10 @@ mod dispatch {
             finish_admission(deps, admission, submission).await?;
             return Ok(());
         }
-        let (provider, request) = (submission.provider.clone(), &submission.request);
+        let request = &submission.request;
         let (channel_id, message_id) = (request.channel_id, request.user_msg_id);
         let checkpoint = move || {
-            crate::services::discord::advance_last_message_checkpoint(
-                deps.shared,
-                &provider,
-                channel_id,
-                message_id,
-            );
+            receiver.checkpoint(channel_id, message_id);
         };
         finish_deferred(deps, admission, submission, checkpoint).await
     }

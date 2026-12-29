@@ -183,7 +183,10 @@ pub(super) async fn selected_destination(snapshot: &BootChannels, channel: u64) 
     else {
         return false;
     };
-    matches!(lookup(channel).await, Ok(Some(read)) if read.id.get()==channel && snapshot.record_agy_thread(&read))
+    matches!(lookup(channel).await, Ok(Some(read)) if read.id.get()==channel && {
+        cutover::record_thread_child(&read);
+        snapshot.relay_target(channel).is_some()
+    })
 }
 
 pub(super) async fn check_owner(
