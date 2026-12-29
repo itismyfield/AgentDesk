@@ -1,11 +1,16 @@
 // @vitest-environment happy-dom
 
-import { act } from "react";
+import { act, Suspense, useState } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import CommandPalette from "../CommandPalette";
 import { createRoot } from "react-dom/client";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, useLocation, useNavigate } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getDispatchedSessions } from "../../api/agentActivity";
-import type { Agent, DispatchedSession } from "../../types";
+import { DEFAULT_SETTINGS, type Agent, type DispatchedSession } from "../../types";
+import AppShellRoutes from "../../app/AppShellRoutes";
+import { SettingsProvider } from "../../contexts/SettingsContext";
+import { ToastProvider } from "../common/overlay/ToastProvider";
 import HomePageView from "./HomePageView";
 import { loadHomeHealth, loadHomeRoutines, loadHomeUsage, reconcileStaleSessionTurn, stopAgentTurn } from "./useHomeData";
 
@@ -15,13 +20,16 @@ let mockWorkspaceAgents: Agent[] = [];
 let mockAgentsRetry: (() => void) | null = null;
 const useLiveReadMock = vi.hoisted(() => vi.fn((_load?: unknown) => ({ data: null as unknown, failed: false, at: 1 })));
 
-vi.mock("../../api/agentActivity", () => ({
+vi.mock("../../api/agentActivity", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../api/agentActivity")>(),
   getDispatchedSessions: vi.fn(async () => mockSessions),
 }));
 vi.mock("../../contexts/WorkspaceContext", () => ({
   useWorkspaceAgents: () => mockWorkspaceAgents,
   useWorkspaceAgentsRetry: () => mockAgentsRetry,
   useWorkspace: () => ({
+    agents: mockWorkspaceAgents,
+    agentsFailed: false,
     sessions: mockSessions,
     setSessions: setSessionsMock,
     sessionsFailed: false,
@@ -62,6 +70,126 @@ describe("HomePageView stale session cleanup", () => {
     mockWorkspaceAgents = [];
     mockAgentsRetry = null;
     document.body.innerHTML = "";
+  });
+
+  it.each([
+    ["매일 아침", "루틴 만들기", "/routines?start=daily", "routine", false],
+    ["다른 컴퓨터", "컴퓨터 연결", "/settings?category=system&start=machine", "machine", false],
+    ["답변이 안 와", "대화 진단", "/agents/diagnosis", "diagnosis", false],
+    ["매일 아침", "루틴 만들기", "/routines?start=daily", "routine", true],
+    ["다른 컴퓨터", "컴퓨터 연결", "/settings?category=system&start=machine", "machine", true],
+  ] as const)("opens %s only after selection (%s, %s, %s, denied=%s)", async (phrase, label, path, kind, denied) => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const navigate = vi.fn();
+    const reads: string[] = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      const address = String(url);
+      reads.push(address);
+      if (init?.method && init.method !== "GET") throw new Error("Unexpected mutation");
+      if (address.endsWith("/api/routines")) return Response.json(denied ? { error: "forbidden" } : { routines: [] }, { status: denied ? 403 : 200 });
+      if (address.endsWith("/api/cluster/nodes")) return Response.json({ cluster: { enabled: false }, nodes: [] });
+      if (address.endsWith("/api/cluster/join-instructions")) return Response.json(denied ? { error: "forbidden" } : { status: "cluster_disabled" }, { status: denied ? 403 : 200 });
+      if (address.includes("/transcripts?")) return Response.json({ transcripts: [] });
+      return Response.json({}, { status: 403 });
+    });
+    const settings = { ...DEFAULT_SETTINGS, language: "ko" as const };
+    if (kind === "diagnosis") mockWorkspaceAgents = [
+      { id: "one", name: "One", name_ko: "하나" } as Agent,
+      { id: "two", name: "Two", name_ko: "둘" } as Agent,
+    ];
+    function Harness({ initialPalette = true }: { initialPalette?: boolean }) {
+      const go = useNavigate();
+      const [palette, setPalette] = useState(initialPalette);
+      const location = useLocation();
+      const open = (next: string) => { navigate(next); void go(next); };
+      return <>
+        <output data-testid="current-route">{location.pathname + location.search}</output>
+        <Suspense fallback={null}><AppShellRoutes ctx={{
+          agents: [], agentsPageTab: "agents", agentsWithDispatched: [], handleSettingsSave: async () => {},
+          isKo: true, isMobileViewport: false, navigateToRoute: open, openDefaultAgentInfo: vi.fn(),
+          pushNotification: () => "", setAgentsPageTab: vi.fn(), settings, visibleDispatchedSessions: [],
+          wsConnected: false, refreshAgents: vi.fn(),
+        }} /></Suspense>
+        {palette && <CommandPalette agents={kind === "diagnosis" ? mockWorkspaceAgents : []} sessions={kind === "diagnosis" ? [{ id: "session", name: "fixture session", session_key: "fixture session", status: "idle", provider: "claude" } as DispatchedSession] : []} routines={[]} configEntries={[]} routes={[]} isKo onSelectAgent={vi.fn()} onNavigate={open} onClose={() => setPalette(false)} />}
+      </>;
+    }
+    const until = async (check: () => unknown) => {
+      for (let i = 0; i < 80 && !check(); i++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 5)); });
+      expect(check()).toBeTruthy();
+    };
+    try {
+      await act(async () => root.render(<QueryClientProvider client={client}><SettingsProvider initialSettings={settings}><ToastProvider><MemoryRouter><Harness /></MemoryRouter></ToastProvider></SettingsProvider></QueryClientProvider>));
+      const homeActions = [...container.querySelectorAll<HTMLAnchorElement>('[data-testid="home-start-actions"] a')];
+      const options = () => [...container.querySelectorAll<HTMLElement>('[role="option"]')];
+      expect(homeActions).toHaveLength(5);
+      for (const action of homeActions) {
+        expect(options().some((row) => row.querySelector(".aui-command-menu-name")?.textContent === action.querySelector("strong")?.textContent &&
+          row.querySelector(".aui-command-menu-hint")?.textContent === action.querySelector("span")?.textContent)).toBe(true);
+      }
+      const homeAction = homeActions.find((action) => action.querySelector("strong")?.textContent === label);
+      expect(homeAction?.getAttribute("href")).toBe(path);
+      const input = container.querySelector<HTMLInputElement>('[role="combobox"]')!;
+      const type = (value: string) => act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      if (kind === "diagnosis") {
+        for (const [query, expected] of [["하나", "하나"], ["fixture session", "fixture session"], ["rateLimitWarningPct", "rateLimitWarningPct"]]) {
+          await type(query);
+          expect(options().some((row) => row.textContent?.includes(expected))).toBe(true);
+        }
+      }
+      await type(phrase);
+      expect(navigate).not.toHaveBeenCalled();
+      expect(reads.some((url) => url.endsWith("/cluster/join-instructions") || url.includes("/transcripts?"))).toBe(false);
+      const action = options().find((row) => row.querySelector(".aui-command-menu-name")?.textContent === label);
+      expect(action).toBeTruthy();
+      if (kind === "diagnosis") {
+        const key = (value: string) => act(async () => input.dispatchEvent(new KeyboardEvent("keydown", { key: value, bubbles: true })));
+        for (let step = 0; step < options().length && input.getAttribute("aria-activedescendant") !== action!.id; step++) await key("ArrowDown");
+        expect(input.getAttribute("aria-activedescendant")).toBe(action!.id);
+        await key("Enter");
+      } else {
+        await act(async () => action!.click());
+      }
+      expect(navigate).toHaveBeenCalledOnce();
+      expect(navigate).toHaveBeenCalledWith(path);
+      if (kind === "routine") {
+        if (denied) {
+          await until(() => container.textContent?.includes("루틴을 읽을 권한이 없어요."));
+          expect(document.querySelector('input[name="script_ref"]')).toBeNull();
+        } else {
+          await until(() => document.querySelector('input[name="script_ref"]'));
+          expect(document.querySelector<HTMLInputElement>('input[name="script_ref"]')?.value).toBe("");
+          await act(async () => [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === "취소")!.click());
+          expect(document.querySelector('input[name="script_ref"]')).toBeNull();
+        }
+      } else if (kind === "machine") {
+        await until(() => container.textContent?.includes(denied ? "연결 안내를 볼 권한이 없어요." : "허브에서 공유 PostgreSQL과 클러스터를 켠 뒤 다시 열어 주세요."));
+      } else {
+        await until(() => container.querySelector('[data-testid="reply-diagnosis-page"] select'));
+        expect(reads.some((url) => url.includes("/transcripts?"))).toBe(false);
+        const chooser = container.querySelector<HTMLSelectElement>('[data-testid="reply-diagnosis-page"] select')!;
+        await act(async () => { chooser.value = "two"; chooser.dispatchEvent(new Event("change", { bubbles: true })); });
+        await until(() => container.textContent?.includes("아직 볼 수 있는 턴 기록이 없어요."));
+        expect(reads.filter((url) => url.includes("/transcripts?"))).toEqual(["/api/agents/two/transcripts?limit=8"]);
+      }
+      expect(container.querySelector('[data-testid="current-route"]')?.textContent).not.toContain("start=");
+      if (denied) {
+        await act(async () => root.render(<QueryClientProvider client={client}><SettingsProvider initialSettings={settings}><ToastProvider><MemoryRouter key="direct" initialEntries={[path]}><Harness initialPalette={false} /></MemoryRouter></ToastProvider></SettingsProvider></QueryClientProvider>));
+        await until(() => container.textContent?.includes(kind === "routine" ? "루틴을 읽을 권한이 없어요." : "연결 안내를 볼 권한이 없어요."));
+        expect(document.querySelector('input[name="script_ref"]')).toBeNull();
+        expect(container.querySelector('[data-testid="current-route"]')?.textContent).not.toContain("start=");
+      }
+      expect(fetchSpy.mock.calls.filter(([, init]) => init?.method && init.method !== "GET")).toEqual([]);
+    } finally {
+      await act(async () => root.unmount());
+      client.clear();
+      fetchSpy.mockRestore();
+    }
   });
 
   it("leaves an unlinked session that has rested for 10 days out of the home page", async () => {
