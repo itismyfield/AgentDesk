@@ -606,7 +606,7 @@ async fn read_now(
                     && reattach_route(channel.get()).as_ref() == Some(&read.route)
                 {
                     choice_window::note(channel.get(), &read, None);
-                    if read.first_screen {
+                    if read.first_screen && *provider == ProviderKind::Claude {
                         use Osc7501State::Blocked;
                         let nonce = read.nonce;
                         match (read.liveness, read.status.map(|s| s.state)) {
@@ -743,7 +743,11 @@ impl HostReading {
         };
         let (status, liveness) = CoreExecution::of(&record).map_or((None, Unknown), read);
         Self {
-            first_screen: record.state == HostedState::Pending && record.owner.provider == "claude",
+            first_screen: record.state == HostedState::Pending
+                && (record.owner.provider == "claude"
+                    || status
+                        .as_ref()
+                        .is_some_and(|r| r.status_id.as_deref() == Some("startup/trust"))),
             nonce: record.execution_nonce,
             route,
             turn: status.as_ref().and_then(|r| r.turn),
@@ -1418,7 +1422,7 @@ pub async fn admitted_session(
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Option<String> {
-    choice_window::admitted_execution(shared, provider, channel)
+    choice_window::admitted_execution(shared, provider, channel, None)
         .await
         .map(|run| run.owner.logical_key)
 }
