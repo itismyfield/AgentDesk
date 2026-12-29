@@ -10,7 +10,7 @@ pub fn format_task_notification_card(note: &TaskNotification, update_count: u64)
         lines.push(format!("갱신 {update_count}회"))
     }
     let result = decode_entities_once(note.result.as_deref().unwrap_or_default());
-    lines.push(render_result_preview(&result, ""));
+    lines.push(render_result_preview(&result));
     for url in extract_pr_urls(&result) {
         lines.push(url.to_string())
     }

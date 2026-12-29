@@ -16,7 +16,6 @@ pub struct TaskNotification {
     pub status: Option<String>,
     pub summary: Option<String>,
     pub result: Option<String>,
-    pub usage: Option<String>,
     pub duration: Option<String>,
     pub tool_uses: Option<String>,
     pub subagent_tokens: Option<String>,
@@ -46,7 +45,6 @@ pub fn parse_task_notification(raw: &str) -> TaskNotification {
         subagent_tokens: extract_tag(usage_inner, &["subagent-tokens", "subagent_tokens"]),
         agent_count: extract_tag(usage_inner, &["agent-count", "agent_count"]),
         duration_ms: extract_tag(usage_inner, &["duration-ms", "duration_ms"]),
-        usage,
     }
 }
 
@@ -142,21 +140,20 @@ pub fn status_icon(status: &str) -> &'static str {
         "completed" | "complete" | "done" | "success" | "succeeded" => "✅",
         "failed" | "error" | "errored" => "❌",
         "cancelled" | "canceled" | "stopped" => "🛑",
-        "" => "📋",
         _ => "📋",
     }
 }
 
-fn render_result_preview(result: &str, prefix: &str) -> String {
+fn render_result_preview(result: &str) -> String {
     if let Some(summary) = summarize_json_result(result) {
-        return format!("{prefix}{summary}");
+        return summary;
     }
-    let preview = markdown_preview(result);
-    if preview.is_empty() {
-        String::new()
-    } else {
-        blockquote_preview(&preview, prefix)
-    }
+    let rendered = markdown_preview(result)
+        .lines()
+        .map(|line| format!("> {line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    truncate_preview_at_boundary(&rendered, RESULT_PREVIEW_BUDGET)
 }
 
 fn summarize_json_result(result: &str) -> Option<String> {
@@ -355,22 +352,6 @@ fn is_markdown_decoration_line(line: &str) -> bool {
         && trimmed
             .chars()
             .all(|ch| matches!(ch, '-' | '*' | '_' | '=' | '|' | ':' | ' '))
-}
-
-fn blockquote_preview(preview: &str, first_line_prefix: &str) -> String {
-    let rendered = preview
-        .lines()
-        .enumerate()
-        .map(|(idx, line)| {
-            if idx == 0 {
-                format!("> {first_line_prefix}{line}")
-            } else {
-                format!("> {line}")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    truncate_preview_at_boundary(&rendered, RESULT_PREVIEW_BUDGET)
 }
 
 pub fn clamp_discord_message_content(value: &str) -> String {
