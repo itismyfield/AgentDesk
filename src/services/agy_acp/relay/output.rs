@@ -1,5 +1,7 @@
 #[path = "recorded_output.rs"]
 mod recorded;
+#[path = "tool_card.rs"]
+mod tool_card;
 pub(crate) use recorded::UNSENT;
 pub(super) use recorded::{
     AUTONOMOUS_STOP, PermissionFrames, PromptReader, session_start_intent, system_intent, timer_key,
@@ -17,11 +19,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::{Entry, Record};
-use crate::domain::tool_summary::code_mode::is_script_command;
-use crate::domain::tool_summary::{
-    class, description_text, plain_tool_summary, safe_tool_summary, shell_comment_split,
-    text as safe_text, tool_key,
-};
+use crate::domain::tool_summary::{class, plain_tool_summary, text as safe_text, tool_key};
 use crate::services::agy_acp::{
     dialect::Dialect,
     model::ModelOptions,
@@ -266,115 +264,6 @@ impl Tool {
                 .card_name()
                 .is_some_and(|name| tool_key(name) == "update_steps"))
     }
-
-    fn summary_input(&self) -> String {
-        let location = self.locations.first().filter(|_| self.locations.len() == 1);
-        let mut input = json!({
-            "ServerName": self.mcp_server,
-            "ToolName": self.mcp_tool,
-            "Action": self.task_action,
-            "command": self.command,
-            "path": self.path.as_deref().or_else(|| location.map(|item| item.path.as_str())),
-            "offset": location
-                .filter(|item| self.path.as_deref().is_none_or(|path| path == item.path.as_str()))
-                .and_then(|item| item.line),
-            "query": self.query,
-            "url": self.url,
-        });
-        if let Some(fields) = input.as_object_mut() {
-            fields.extend(self.input.clone());
-            if let Some(end) = fields.remove("EndLine").and_then(|v| v.as_u64())
-                && let Some(start) = fields.get("offset").and_then(Value::as_u64)
-                && start > 0
-                && end >= start
-            {
-                fields.insert("limit".into(), (end - start + 1).into());
-            }
-            if let Some(summary) = fields.remove("toolSummary")
-                && class(self.card_name().unwrap_or_default()) == "Bash"
-                && self
-                    .command
-                    .as_deref()
-                    .and_then(shell_comment_split)
-                    .is_none()
-                && summary
-                    .as_str()
-                    .is_some_and(|text| description_text(text, true).is_some())
-            {
-                fields.insert("description".into(), summary);
-            }
-        }
-        input.to_string()
-    }
-
-    pub fn image_summary(&self) -> Option<String> {
-        let name = self.card_name()?;
-        safe_tool_summary(name, &self.summary_input(), self.cwd.as_deref())
-    }
-
-    fn card(&self, cards: &mut ActivityTools, dialect: Dialect, id: &str) {
-        let codex = dialect == Dialect::Codex;
-        let script = codex
-            && is_script_command(id)
-            && (self.kind.as_deref() == Some("execute")
-                || self.name.as_deref() == Some("exec_command"));
-        let fallback_title = self.title.as_deref().filter(|_| {
-            codex
-                && self.name.as_deref() == Some("exec_command")
-                && matches!(self.kind.as_deref(), Some("read" | "search"))
-                && self.command.is_none()
-                && !self.input.contains_key("cmd")
-        });
-        let status = match self.status.as_deref() {
-            Some("completed") if script => '·',
-            Some("completed") => '✓',
-            Some("failed") => '✗',
-            Some("cancelled" | "canceled") => '·',
-            _ => '?',
-        };
-        let listing = fallback_title.and_then(listing_summary);
-        let input = listing.as_deref().map_or_else(
-            || self.summary_input(),
-            |command| json!({"command": command}).to_string(),
-        );
-        cards.push(
-            if script {
-                "exec"
-            } else {
-                self.card_name().unwrap_or_default()
-            },
-            &input,
-            self.cwd.as_deref(),
-            status,
-            self.exit_code,
-            fallback_title.filter(|_| listing.is_none()),
-        );
-    }
-}
-
-fn listing_summary(title: &str) -> Option<String> {
-    if title == "List files" {
-        return Some("ls".into());
-    }
-    let path = title.strip_prefix("List files in '")?.strip_suffix('\'')?;
-    if path.is_empty()
-        || !path
-            .chars()
-            .all(|c| c.is_alphanumeric() || "-_.~/".contains(c))
-    {
-        return None;
-    }
-    description_text(title, true)?;
-    let prefix = if path.starts_with(['/', '~'])
-        || matches!(path, "." | "..")
-        || path.starts_with("./")
-        || path.starts_with("../")
-    {
-        ""
-    } else {
-        "./"
-    };
-    Some(format!("ls {prefix}{path}"))
 }
 
 #[derive(Debug, PartialEq, Eq)]

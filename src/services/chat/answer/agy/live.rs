@@ -1254,9 +1254,6 @@ pub(super) fn visible_cards(
         join,
         |ordinal, end, text| speech_cards(ordinal, end, &render_speech(output, text).0),
     );
-    if cards.is_empty() {
-        return Vec::new();
-    }
     use crate::services::tui_o::writer::tool_images::{ImageBody, image_label};
     let mut visible = Vec::new();
     for activity in cards {
