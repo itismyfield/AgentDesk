@@ -1532,6 +1532,77 @@ async fn command_rig(node: &'static str, reject_ack: bool) -> Rig {
 }
 
 #[test]
+fn node_picker_returns_only_to_the_opener_after_gateway_handoff_pg() {
+    isolated(async {
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        register_desks(&pool).await;
+        let data = command_data(pool.clone());
+        data.shared.settings.write().await.owner_user_id = Some(42);
+        let _local = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+            "AGENTDESK_INSTANCE_ID",
+            "desk-B".as_ref(),
+        );
+        let lease = hold_message_gateway(&data, "desk-B").await;
+        let opener = command_rig("desk-B", false).await;
+        let opened = opener.invoke(&data, "node", None).await;
+        let card = &opened["messages"][0]["components"][0]["components"];
+        let picker = card
+            .as_array()
+            .unwrap()
+            .iter()
+            .find_map(|row| row["components"][0]["custom_id"].as_str())
+            .unwrap();
+        lease.unlock().await.unwrap();
+        let lease = hold_message_gateway(&data, "desk-A").await;
+        let leader = command_rig("desk-A", false).await;
+        let mut user = serenity::User::default();
+        user.id = serenity::UserId::new(42);
+        let mut channel = opener.payload.clone();
+        channel["id"] = json!(COMMAND_CHANNEL.to_string());
+        let id = (chrono::Utc::now().timestamp_millis() as u64 - 1_420_070_400_000) << 22;
+        let event = Interaction::Component(
+            serde_json::from_value(json!({
+                "id":id.to_string(),"application_id":discord_mock::BOT_ID.to_string(),
+                "guild_id":COMMAND_GUILD.to_string(),"channel_id":COMMAND_CHANNEL.to_string(),
+                "channel":channel,"user":user,"token":"fixture-token","version":1,"locale":"ko",
+                "entitlements":[],"attachment_size_limit":8388608,
+                "message":discord_mock::history_message_json(7678003,"",true),
+                "data":{"custom_id":picker,"component_type":3,"values":["removed-node"]}
+            }))
+            .unwrap(),
+        );
+        let standby = CommandBot::new(
+            Arc::new(crate::services::chat::outbound::registry::new_registry()),
+            ClusterRuntime::test_node("desk-A", true),
+            serenity::GuildId::new(COMMAND_GUILD),
+            Some(pool.clone()),
+        );
+        standby.receive(&leader.ctx, &event).await;
+        assert!(leader.replies.lock().unwrap().is_empty());
+        opener
+            .command_bot(&data)
+            .await
+            .receive(&opener.ctx, &event)
+            .await;
+        assert_eq!(opener.replies.lock().unwrap().last().unwrap()["type"], 6);
+        assert!(
+            opener
+                .messages
+                .lock()
+                .unwrap()
+                .last()
+                .unwrap()
+                .to_string()
+                .contains("다른 컴퓨터")
+        );
+        lease.unlock().await.unwrap();
+        pool.close().await;
+        db.drop().await;
+    });
+}
+
+#[test]
 fn command_bot_answers_once_even_when_the_owner_cannot_receive_pg() {
     isolated(async {
         use crate::services::chat::{

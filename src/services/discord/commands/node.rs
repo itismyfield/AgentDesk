@@ -39,7 +39,13 @@ pub(in crate::services::chat) use choice::channel_node_override;
 use choice::*;
 
 pub(in crate::services::chat) fn is_node_picker_custom_id(custom_id: &str) -> bool {
-    custom_id == NODE_PICKER_CUSTOM_ID
+    custom_id == NODE_PICKER_CUSTOM_ID || node_picker_target(custom_id).is_some()
+}
+
+pub(in crate::services::chat) fn node_picker_target(custom_id: &str) -> Option<&str> {
+    custom_id
+        .strip_prefix(NODE_PICKER_CUSTOM_ID)?
+        .strip_prefix(':')
 }
 
 fn node_option(
@@ -71,7 +77,9 @@ fn build_node_picker_components(
     let visible = nodes.iter().take(NODE_PICKER_MAX_OPTIONS - 1);
     options.extend(visible.map(|node| node_option(node, selected_instance_id)));
     let kind = serenity::CreateSelectMenuKind::String { options };
-    let menu = serenity::CreateSelectMenu::new(NODE_PICKER_CUSTOM_ID, kind)
+    let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+    let tag = super::super::gateway_holder::gateway_instance_tag(&local);
+    let menu = serenity::CreateSelectMenu::new(format!("{NODE_PICKER_CUSTOM_ID}:{tag}"), kind)
         .placeholder("실행할 컴퓨터 선택")
         .min_values(1)
         .max_values(1);
