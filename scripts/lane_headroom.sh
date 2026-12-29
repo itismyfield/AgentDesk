@@ -6,7 +6,6 @@
 #   • stdout line 1 is EXACTLY `HEADROOM: OK` or `HEADROOM: NO <reason>[ <reason>...]`
 #     (reason tokens never contain a space, so line 1 stays parseable by field).
 #   • rc 0 = OK (a new lane may start), rc 1 = NO (hold), rc 2 = usage error.
-#   • stdout line 2+ is per-probe human detail. Machine callers read line 1 / rc only.
 #
 # WHY A SCRIPT AND NOT PROSE
 # The same thresholds used to live as prose in two places (the shared prompt's

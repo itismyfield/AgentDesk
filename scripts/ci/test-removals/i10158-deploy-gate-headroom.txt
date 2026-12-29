@@ -1,0 +1,1 @@
+# Shell tests/test_deploy_preflight_resources_4255.sh | removed | #10158 부하 평균의 수치 비교·코어 수·상한 계산·파싱 전용 단언을 삭제하고 배포의 CPU·메모리 여유 판정과 측정 실패 동작을 검사한다.
