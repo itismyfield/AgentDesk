@@ -33,7 +33,7 @@ fn presentation(key: &UnitKey, end: Option<Outcome>) -> (bool, Option<&'static s
     let body = key.kind == UnitKind::Body;
     let title = match end.filter(|_| body || key.is_turn_summary()) {
         Some(Outcome::ModelUnavailable) => Some("모델 확인"),
-        Some(Outcome::Cancelled) => Some("답변 중단"),
+        Some(Outcome::Cancelled | Outcome::Interrupted) => Some("답변 중단"),
         Some(Outcome::Completed) => Some("새 대화"),
         Some(_) => Some("답변 확인"),
         None => None,
@@ -620,7 +620,44 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         if !self.executed(origin.as_ref()) {
             return self.record_stale(&piece.unit_key, settled_coord);
         }
+        let retry_notice = presentation(&piece.unit_key, piece.summary).1 == Some("답변 확인")
+            && ledger
+                .unsent_original(&piece.unit_key, piece.index)
+                .is_none();
         let reply_to = match self.reply_for(piece).await {
+            Ok(_) if retry_notice => {
+                use super::reply_anchor::ReplyRef;
+                use crate::domain::provider_error::FailureCause;
+                use crate::services::turn_summary_line::failure_notice;
+                let opener = match &piece.reply {
+                    Some(ReplyRef::At(coord))
+                        if !piece.unit_key.native_key.ends_with("#safety_classifier")
+                            && ![FailureCause::Conversation, FailureCause::Safety]
+                                .into_iter()
+                                .any(|cause| piece.payload == failure_notice(cause, None)) =>
+                    {
+                        self.reply_anchors
+                            .as_ref()
+                            .and_then(|anchors| anchors.single_opener(coord))
+                    }
+                    _ => None,
+                };
+                match (opener, self.port.output_scope()) {
+                    (Some(id), Some(scope)) => sqlx::query_scalar::<_, bool>(
+                        "SELECT EXISTS (SELECT 1 FROM intake_outbox WHERE provider=$1
+                         AND channel_id=$2 AND user_msg_id=$3 AND turn_kind='foreground'
+                         AND verified_human IS TRUE)",
+                    )
+                    .bind(&scope.provider)
+                    .bind(self.channel.to_string())
+                    .bind(id.to_string())
+                    .fetch_one(&scope.pool)
+                    .await
+                    .unwrap_or(false)
+                    .then_some(id),
+                    _ => None,
+                }
+            }
             Ok(reply_to) => reply_to,
             Err(step) => return step,
         };

@@ -15,6 +15,7 @@ use tokio::sync::Notify;
 #[derive(Default)]
 struct Mock {
     attachment_pool: Option<PgPool>,
+    originals: Vec<Value>,
     sent: Vec<Value>,
     sent_paths: Vec<String>,
     multipart: Vec<u8>,
@@ -139,6 +140,13 @@ async fn mock_http() -> (Http, u16, tokio::task::JoinHandle<()>, Arc<Mutex<Mock>
             let events = events.clone();
             async move {
                 if method == Method::GET {
+                    if let Some(id) = uri.path().strip_prefix("/api/v10/channels/42/messages/") {
+                        let m = events.lock().unwrap();
+                        return match m.originals.iter().find(|row| row["id"] == id) {
+                            Some(row) => (Code::OK, Json(row.clone())),
+                            None => (Code::NOT_FOUND, Json(json!({"message":"Unknown Message","code":10008}))),
+                        };
+                    }
                     return match uri.path() {
                         "/api/v10/channels/42" => (Code::OK, Json(json!({"id":"42","type":11,"name":"thread","guild_id":"12","parent_id":"41"}))),
                         "/api/v10/channels/86030061" => (Code::OK, Json(json!({"id":"86030061","type":0,"name":"desk","guild_id":"12"}))),
@@ -198,7 +206,7 @@ async fn mock_http() -> (Http, u16, tokio::task::JoinHandle<()>, Arc<Mutex<Mock>
                         m.sent.push(body);
                         m.sent_paths.push(path.to_owned());
                     }
-                    (Method::PATCH, "/api/v10/channels/42/messages/8" | "/api/v10/channels/42/messages/9" | "/api/v10/channels/42/messages/10") => {
+                    (Method::PATCH, "/api/v10/channels/42/messages/8" | "/api/v10/channels/42/messages/9" | "/api/v10/channels/42/messages/10" | "/api/v10/channels/42/messages/11") => {
                         m.edits.push(body);
                         status = m.patch.unwrap_or(Code::OK);
                     }
@@ -293,6 +301,7 @@ impl Fixture {
             &self.pool,
             &self.click(rev, index),
             "claude",
+            None,
             |id, agent| id == 41 && agent == "relay",
         )
         .await
@@ -315,7 +324,7 @@ impl Fixture {
         select.data.kind = Kind::StringSelect {
             values: values.iter().map(|v| v.to_string()).collect(),
         };
-        let accepted = accept(&self.pool, &select, "claude", |_, _| true).await;
+        let accepted = accept(&self.pool, &select, "claude", None, |_, _| true).await;
         assert!(accepted.unwrap().is_some());
         self.recover().await.unwrap();
     }
@@ -458,14 +467,14 @@ async fn a2ui_openui_card_post_and_single_delivery() {
     };
     let c = f.click(0, 1);
     assert!(
-        accept(&f.pool, &c, "claude", |_, _| owned_elsewhere
+        accept(&f.pool, &c, "claude", None, |_, _| owned_elsewhere
             .allows_human_input(9))
         .await
         .unwrap()
         .is_none()
     );
     assert!(
-        accept(&f.pool, &c, "claude", |_, _| false)
+        accept(&f.pool, &c, "claude", None, |_, _| false)
             .await
             .unwrap()
             .is_none()
@@ -547,7 +556,11 @@ async fn claude_continue_button_delivers_once_across_restart_pg() {
     button.message.id = post.id.into();
     button.data.custom_id = buttons[0]["custom_id"].as_str().unwrap().into();
     let enabled = |id, agent: &str| id == 42 && agent == "relay";
-    let press = async |pool: &PgPool| accept(pool, &button, "claude", enabled).await.unwrap();
+    let press = async |pool: &PgPool| {
+        accept(pool, &button, "claude", None, enabled)
+            .await
+            .unwrap()
+    };
     let (a, b) = tokio::join!(press(&f.pool), press(&f.pool));
     assert_ne!(a.is_some(), b.is_some());
     f.token = a.or(b).unwrap();
@@ -559,6 +572,128 @@ async fn claude_continue_button_delivers_once_across_restart_pg() {
     let inputs = f.mock.lock().unwrap().inputs.clone();
     assert_eq!(inputs.len(), 1);
     assert_eq!(inputs[0]["text"], "이어서 진행해 주세요.");
+    f.finish().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn expired_and_failed_notices_resend_each_surviving_input_once_after_restart_pg() {
+    use crate::services::chat::{
+        http, make_shared_data_for_tests_with_storage, outbound::answer_port::GatewayPort,
+    };
+    use crate::services::tui_o::writer::{DiscordPort, PostOutcome};
+    use crate::services::turn_summary_line::{Footer, Outcome, render};
+    use poise::serenity_prelude::Permissions;
+    let _guard = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    let mut config = crate::config::Config::default();
+    config.agents = serde_yaml::from_str(
+        "[{id: relay, name: Relay, provider: claude, channels: {claude: '41'}}]",
+    )
+    .unwrap();
+    crate::config_live_reload::install(config);
+    let mut f = fixture().await;
+    let mut notices = Vec::new();
+    for (index, text) in ["expired", "failed", "deleted"].into_iter().enumerate() {
+        let id = 940_000_000_037_583 + index as u64;
+        let mut original = message();
+        original["id"] = json!(id.to_string());
+        original["content"] = json!(text);
+        original["author"]["id"] = json!("9");
+        if text != "deleted" {
+            f.mock.lock().unwrap().originals.push(original.clone());
+        }
+        let posted = if text == "expired" {
+            let source = serde_json::from_value(original).unwrap();
+            http::send_notice(
+                &f.http,
+                ChannelId::new(42),
+                "하루가 지났어요.",
+                "입력 만료",
+                Some(&source),
+            )
+            .await
+            .unwrap()
+            .id
+            .get()
+        } else {
+            let port = GatewayPort::new(f.http.clone(), 99);
+            let notice = render(Outcome::ConnectionFailed, Footer::default());
+            let PostOutcome::Created(post) = port
+                .post_origin_reply(42, notice, None, Some(id), None, (false, Some("답변 확인")))
+                .await
+            else {
+                panic!("missing failure notice")
+            };
+            post.id
+        };
+        let sent = f.mock.lock().unwrap().sent.last().unwrap().clone();
+        assert_eq!(sent["message_reference"]["message_id"], id.to_string());
+        if text != "expired" {
+            assert!(
+                sent["embeds"][0]["fields"]
+                    .to_string()
+                    .contains("두 번 실행")
+            );
+        }
+        notices.push((posted, sent, text));
+    }
+    f.pool.close().await;
+    f.pool = f.db.connect_and_migrate().await;
+    let shared = make_shared_data_for_tests_with_storage(Some(f.pool.clone()));
+    shared.settings.write().await.owner_user_id = Some(9);
+    shared.settings.write().await.allowed_user_ids = vec![10];
+    let data = Data {
+        shared,
+        token: String::new(),
+        provider: ProviderKind::Claude,
+    };
+    for (posted, sent, text) in notices {
+        let mut click = f.click(0, 0);
+        click.message.id = posted.into();
+        click.channel = Some(
+            serde_json::from_value(json!({"id":"42","type":11,"parent_id":"41","name":"thread"}))
+                .unwrap(),
+        );
+        let choices = buttons(&sent);
+        assert_eq!(choices.len(), 1, "{sent}");
+        assert_eq!(choices[0].0, "다시 보내기");
+        click.data.custom_id = choices[0].1.clone();
+        let scope = async {
+            let press = async |i: &ComponentInteraction| select(&f.http, i, &data).await;
+            click.member.get_or_insert_default().permissions = Some(Permissions::SEND_MESSAGES);
+            assert!(
+                press(&click)
+                    .await
+                    .unwrap_err()
+                    .to_string()
+                    .contains("권한")
+            );
+            click.member.as_mut().unwrap().permissions =
+                Some(Permissions::SEND_MESSAGES_IN_THREADS);
+            let mut other = click.clone();
+            other.user.id = 10.into();
+            let (one, two) = tokio::join!(press(&click), press(&other));
+            if text == "deleted" {
+                for attempt in [one, two] {
+                    assert!(attempt.unwrap_err().to_string().contains("삭제"));
+                }
+            } else {
+                assert_ne!(one.unwrap(), two.unwrap());
+                let edit = f.mock.lock().unwrap().edits.last().unwrap().clone();
+                assert!(edit.get("embeds").is_none() && edit.get("content").is_none());
+                assert_eq!(buttons(&edit)[0].0, "보냄");
+            }
+            assert!(!matches!(press(&click).await, Ok(true)));
+        };
+        super::super::local_api::with_scoped_for_tests(f.port, Some(f.pool.clone()), scope).await;
+    }
+    let inputs = f.mock.lock().unwrap().inputs.clone();
+    assert_eq!(inputs.len(), 2);
+    assert_eq!(inputs[0]["text"], "expired");
+    assert_eq!(inputs[1]["text"], "failed");
+    drop(data);
     f.finish().await;
 }
 
@@ -1083,7 +1218,9 @@ async fn modal_roundtrip(select: bool) {
         pick.data.kind = Kind::StringSelect {
             values: vec!["late".into()],
         };
-        let accepted = accept(&f.pool, &pick, "claude", |_, _| true).await.unwrap();
+        let accepted = accept(&f.pool, &pick, "claude", None, |_, _| true)
+            .await
+            .unwrap();
         assert!(accepted.is_some());
         f.recover().await.unwrap();
         let mock = f.mock.lock().unwrap();

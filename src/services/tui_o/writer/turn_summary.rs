@@ -596,7 +596,21 @@ impl TurnSummaryRun {
         {
             payload.push_str(&reset_notice(reset));
         }
-        let summary = (!completed || restored_pairs.is_some()).then_some(outcome);
+        let summary = (work.is_empty()
+            && (!completed || restored_pairs.is_some())
+            && !matches!(
+                failure,
+                Some(
+                    FailureEvidence::Excluded
+                        | FailureEvidence::Recorded(
+                            FailureCause::Conversation | FailureCause::Safety
+                        )
+                        | FailureEvidence::Diagnostic(
+                            FailureCause::Conversation | FailureCause::Safety
+                        )
+                )
+            ))
+        .then_some(outcome);
         if let Some(pairs) = restored_pairs {
             payload.push_str(&format!("\n-# {}", recovery::notice(pairs)));
         }

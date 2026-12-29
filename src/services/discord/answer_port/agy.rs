@@ -127,7 +127,10 @@ impl Transport for GatewayPort {
                         .unwrap_or(channel),
                 )
             }),
-            reply_to: piece.reply_to,
+            reply_to: piece.reply_to.filter(|id| {
+                piece.title != Some("답변 확인")
+                    || self.verified_alarm_input == Some((channel, *id))
+            }),
             ..self.clone()
         };
         let result = port

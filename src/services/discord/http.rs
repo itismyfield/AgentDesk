@@ -223,6 +223,9 @@ pub async fn send_notice(
         channel_message_builder(None, content, None, None).map_err(serenity::Error::Other)?;
     if let Some(original) = reply {
         message = message.reference_message(original);
+        if title == "입력 만료" && super::ids::prompt_origin(original).verified_human() {
+            message = message.button(super::button_cards::resend_button(original.id.get()));
+        }
     }
     let embed = crate::domain::outbound::intent::notice_embed(title);
     post_embedded(http, channel, message, Some(&embed)).await
@@ -540,7 +543,24 @@ pub(super) fn notice_bytes(
     title: Option<&str>,
 ) -> serde_json::Result<Vec<u8>> {
     let embed = title.map(crate::domain::outbound::intent::notice_embed);
-    serde_json::to_vec(&with_embed(serde_json::to_value(message)?, embed.as_ref()))
+    let mut payload = with_embed(serde_json::to_value(message)?, embed.as_ref());
+    if title == Some("답변 확인") {
+        payload["embeds"][0]["fields"] = serde_json::json!([{
+            "name":"다시 보내기 전 확인",
+            "value":"이미 시작한 일이 두 번 실행될 수 있어요. 자동으로 다시 보내지 않아요."
+        }]);
+        if payload["components"].as_array().is_none_or(Vec::is_empty)
+            && let Some(id) = payload["message_reference"]["message_id"]
+                .as_str()
+                .and_then(|id| id.parse().ok())
+                .filter(|id| crate::domain::human_input::is_real_discord_message_id_value(*id))
+        {
+            payload["components"] = serde_json::json!([serenity::CreateActionRow::Buttons(vec![
+                super::button_cards::resend_button(id)
+            ])]);
+        }
+    }
+    serde_json::to_vec(&payload)
 }
 
 pub(super) fn notice_card(embeds: &[serenity::Embed]) -> Option<&serenity::Embed> {
