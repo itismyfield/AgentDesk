@@ -11,6 +11,13 @@
 "src/services/chat/input/start/intake_turn/**" = 700
 "src/services/chat/prompt/**" = 700
 "src/services/discord/connect/**" = 700
+"src/services/discord/answer_host.rs" = 700
+"src/services/discord/answer_host/**" = 700
+"src/services/chat/recovery/boot/**" = 700
+"src/services/chat/input/boot.rs" = 700
+"src/services/chat/input/boot_native.rs" = 700
+"src/services/chat/input/delivery_sweep.rs" = 700
+"src/services/chat/input/delivery_sweep/**" = 700
 "src/services/provider_stream/mod.rs" = 109
 
 # Frozen test-residue ceilings for the parent_test_residue check (#4267).

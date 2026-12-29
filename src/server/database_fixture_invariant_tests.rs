@@ -40,15 +40,15 @@ mod tests {
             include_str!("routes/memory_api.rs"),
         ),
         (
-            "services::chat::mod_tests::idle_cleanup_selector_tests",
+            "services::chat::tests::idle_cleanup_selector_tests",
             include_str!("../services/chat/tests/idle_cleanup_selector_tests.rs"),
         ),
         (
-            "services::chat::connect::gateway_handback_integration_tests",
+            "services::discord::connect::gateway_handback_integration_tests",
             include_str!("../services/discord/connect/gateway_handback_integration_tests.rs"),
         ),
         (
-            "services::chat::connect::gateway_lease_recovery_tests",
+            "services::discord::connect::gateway_lease_recovery_tests",
             include_str!("../services/discord/connect/gateway_lease_recovery_tests.rs"),
         ),
         (

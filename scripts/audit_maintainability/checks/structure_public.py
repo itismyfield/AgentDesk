@@ -4,7 +4,7 @@ from ..common import USE_TREE, _use_paths
 
 CORE = {
     ("services", name)
-    for name in ("discord", "provider", "session_host", "turn_orchestrator", "tui_o", "routines")
+    for name in ("chat", "discord", "provider", "session_host", "turn_orchestrator", "tui_o", "routines")
 } | {("server", "routes")}
 ITEMS = {"fn", "struct", "enum", "union", "trait", "type", "const", "static", "mod", "macro"}
 ALIAS = re.compile(r"\s+as\s+((?:r#)?[A-Za-z_]\w*)")
