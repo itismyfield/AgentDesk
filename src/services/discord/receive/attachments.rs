@@ -129,8 +129,9 @@ mod attachment_tests {
             url: url.clone(),
         }];
         let permit = super::LocalAttachmentPreparationPermit::after_local_admission(
-            &shared,
-            &shared.provider,
+            crate::domain::provider::ProviderKind::Claude
+                .descriptor()
+                .unwrap(),
         )
         .unwrap();
         let outcome = tokio::time::timeout(
