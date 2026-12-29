@@ -20,7 +20,11 @@ impl std::fmt::Display for HoldReason {
         match self {
             Self::RelationUnresolved => f.write_str("스레드 부모 미확인"),
             Self::ProviderUnknown => f.write_str("provider 미확인"),
-            Self::Execution(detail) => write!(f, "현재 실행 미확인: {detail}"),
+            Self::Execution(detail) => f.write_str(match detail.as_str() {
+                "no database" => "현재 실행 미확인: 데이터베이스 연결 없음",
+                "no token" => "현재 실행 미확인: 봇 인증 정보 없음",
+                _ => "현재 세션의 실행 기록을 확인하지 못했어요",
+            }),
         }
     }
 }

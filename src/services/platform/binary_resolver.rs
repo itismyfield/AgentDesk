@@ -1,9 +1,9 @@
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use crate::runtime_layout::expand_user_path;
@@ -46,33 +46,32 @@ pub struct BinaryVersionProbe {
     pub skipped_candidate_failures: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct BinaryProbeCandidateKey {
-    resolved_path: Option<String>,
-    canonical_path: Option<String>,
-    source: Option<String>,
-    modified: Option<SystemTime>,
-    len: Option<u64>,
+#[derive(PartialEq, Eq)]
+struct Executable {
+    path: PathBuf,
+    modified: SystemTime,
+    len: u64,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
 }
 
-impl BinaryProbeCandidateKey {
-    fn new(candidate: &BinaryResolution) -> Self {
-        let metadata = candidate
-            .resolved_path
-            .as_deref()
-            .and_then(|path| std::fs::metadata(path).ok());
-        Self {
-            resolved_path: candidate.resolved_path.clone(),
-            canonical_path: candidate.canonical_path.clone(),
-            source: candidate.source.clone(),
-            modified: metadata.as_ref().and_then(|meta| meta.modified().ok()),
-            len: metadata.map(|meta| meta.len()),
-        }
-    }
+fn executable(path: &Path) -> Option<Executable> {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    let path = path.canonicalize().ok()?;
+    let file = path.metadata().ok()?;
+    Some(Executable {
+        path,
+        modified: file.modified().ok()?,
+        len: file.len(),
+        #[cfg(unix)]
+        identity: (file.dev(), file.ino(), file.ctime(), file.ctime_nsec()),
+    })
 }
 
-type BinaryProbeCacheKey = (String, Vec<BinaryProbeCandidateKey>);
-static PROBED_BINARY_CACHE: LazyLock<Mutex<HashMap<BinaryProbeCacheKey, BinaryVersionProbe>>> =
+type VersionResult = (Option<String>, Option<String>);
+type VersionSlot = Arc<parking_lot::Mutex<Option<(Executable, VersionResult)>>>;
+static VERSIONS: LazyLock<dashmap::DashMap<(String, PathBuf), VersionSlot>> =
     LazyLock::new(Default::default);
 
 pub fn git_binary() -> &'static OsString {
@@ -152,7 +151,7 @@ fn resolve_provider_binary_unsealed(provider: &str) -> BinaryResolution {
     if candidates.len() == 1 {
         return candidates.remove(0);
     }
-    cached_probe_provider_binary_candidates(provider, candidates).resolution
+    probe_provider_binary_candidates(candidates).resolution
 }
 
 pub(crate) fn resolve_claude_binary_sealed(_: ClaudeSeal) -> BinaryResolution {
@@ -210,33 +209,7 @@ pub fn probe_provider_binary_version(provider: &str) -> BinaryVersionProbe {
     if candidates.len() == 1 {
         return probe_single_provider_resolution(candidates.remove(0));
     }
-    cached_probe_provider_binary_candidates(provider, candidates)
-}
-
-fn cached_probe_provider_binary_candidates(
-    provider: &str,
-    candidates: Vec<BinaryResolution>,
-) -> BinaryVersionProbe {
-    let key: BinaryProbeCacheKey = (
-        normalize_name(provider),
-        candidates
-            .iter()
-            .map(BinaryProbeCandidateKey::new)
-            .collect(),
-    );
-    if let Some(cached) = PROBED_BINARY_CACHE
-        .lock()
-        .ok()
-        .and_then(|cache| cache.get(&key).cloned())
-    {
-        return cached;
-    }
-
-    let probe = probe_provider_binary_candidates(candidates);
-    if let Ok(mut cache) = PROBED_BINARY_CACHE.lock() {
-        cache.insert(key, probe.clone());
-    }
-    probe
+    probe_provider_binary_candidates(candidates)
 }
 
 fn probe_provider_binary_candidates(candidates: Vec<BinaryResolution>) -> BinaryVersionProbe {
@@ -592,6 +565,20 @@ pub fn probe_resolved_binary_version(
         }
         command
     };
+    let path = PathBuf::from(command.get_program());
+    let slot = VERSIONS
+        .entry((resolution.requested_binary.clone(), path.clone()))
+        .or_default()
+        .clone();
+    let mut cached = slot.lock();
+    let current = executable(&path);
+    if let Some((_, version)) = cached
+        .as_ref()
+        .filter(|(old, _)| Some(old) == current.as_ref())
+    {
+        return version.clone();
+    }
+    *cached = None;
     command.arg("--version");
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
 
@@ -602,19 +589,28 @@ pub fn probe_resolved_binary_version(
         }
         Err(_) => return (None, Some("version_probe_spawn_failed".to_string())),
     };
-    let failure = match output_within(child, VERSION_PROBE_TIMEOUT, "version probe", kill_child) {
+    let failure = |reason: &str| (None, Some(reason.to_owned()));
+    let result = match output_within(child, VERSION_PROBE_TIMEOUT, "version probe", kill_child) {
         Ok(output) if output.status.success() => {
             let stdout = &output.stdout[..output.stdout.len().min(VERSION_PROBE_MAX_OUTPUT_BYTES)];
             let stdout = String::from_utf8_lossy(stdout).trim().to_string();
-            if !stdout.is_empty() {
-                return (Some(stdout), None);
+            if stdout.is_empty() {
+                failure("version_probe_empty")
+            } else {
+                (Some(stdout), None)
             }
-            "version_probe_empty"
         }
-        Err(error) if error.kind() == std::io::ErrorKind::TimedOut => "version_probe_timeout",
-        Ok(_) | Err(_) => "version_probe_failed",
+        Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+            failure("version_probe_timeout")
+        }
+        Ok(_) | Err(_) => failure("version_probe_failed"),
     };
-    (None, Some(failure.to_string()))
+    if let Some(stamp) = current
+        && executable(&path).as_ref() == Some(&stamp)
+    {
+        *cached = Some((stamp, result.clone()));
+    }
+    result
 }
 
 pub async fn async_resolve_binary_with_login_shell(name: &str) -> Option<String> {
@@ -781,7 +777,7 @@ fn resolve_login_shell_path_os() -> Option<OsString> {
 #[cfg(unix)]
 fn login_shell_path(shell: &Path) -> Option<OsString> {
     let env_cmd = format!(
-        "printf '%s' '{delimiter}'; command env; printf '%s' '{delimiter}'; exit",
+        r#"printf '%s' '{delimiter}' "$PATH" '{delimiter}'; exit"#,
         delimiter = SHELL_ENV_DELIMITER
     );
     let child = Command::new(shell)
@@ -800,11 +796,7 @@ fn login_shell_path(shell: &Path) -> Option<OsString> {
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let (_, after_start) = stdout.split_once(SHELL_ENV_DELIMITER)?;
-    let (env_block, _) = after_start.split_once(SHELL_ENV_DELIMITER)?;
-    let path = env_block
-        .lines()
-        .find_map(|line| line.strip_prefix("PATH="))?
-        .trim();
+    let (path, _) = after_start.split_once(SHELL_ENV_DELIMITER)?;
     (!path.is_empty()).then(|| path.into())
 }
 
@@ -923,6 +915,25 @@ mod tests {
         assert!(probe.resolution.attempts.iter().any(|attempt| {
             attempt.contains("selected_candidate_version:") && attempt.contains("codex-cli 0.142.3")
         }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn version_runs_once_until_the_executable_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("codex");
+        write_fake_version_binary(&path, "1.0.0");
+        std::fs::write(&path, "#!/bin/sh\nprintf x >> \"$0.runs\"\necho 1.0.0\n").unwrap();
+        let resolution =
+            finalize_resolution("codex".into(), path.clone(), "current_path".into(), vec![]);
+        let read = || probe_resolved_binary_version(&path, &resolution).0.unwrap();
+        assert_eq!(read(), "1.0.0");
+        assert_eq!(read(), "1.0.0");
+        assert_eq!(std::fs::read(path.with_extension("runs")).unwrap(), b"x");
+        let next = dir.path().join("update");
+        write_fake_version_binary(&next, "2.0.0");
+        std::fs::rename(next, &path).unwrap();
+        assert_eq!(read(), "2.0.0");
     }
 
     #[cfg(unix)]

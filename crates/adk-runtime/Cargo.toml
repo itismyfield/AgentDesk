@@ -69,6 +69,7 @@ which = "8.0.2"
 zstd = { version = "=0.13.4", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
+tungstenite = "0.29"
 sha2 = { version = "0.10", features = ["asm"] }
 
 [target.'cfg(windows)'.dependencies]

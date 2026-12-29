@@ -155,7 +155,10 @@ pub fn format_ssh_direct_prompt_notification(
 
 fn raw_prompt_notice(header: &str, prompt: &str) -> String {
     let prompt = normalize_line_separators(&strip_terminal_controls(prompt));
-    crate::domain::message_split::bounded_raw_code_block_notice(header, &prompt)
+    crate::domain::message_split::bounded_raw_code_block_notice(
+        header,
+        super::public_input(&prompt),
+    )
 }
 
 pub fn format_direct_prompt_notification(

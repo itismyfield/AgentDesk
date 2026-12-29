@@ -182,6 +182,7 @@ pub async fn bootstrap(config: &Config, pg_pool: Option<PgPool>) -> ClusterRunti
     };
     let boot = BootRegistration::from_config(config);
     super::machine_resources::spawn(
+        instance_id.clone(),
         config.cluster.heartbeat_interval_secs,
         config.cluster.api_base_url.as_deref(),
     );
