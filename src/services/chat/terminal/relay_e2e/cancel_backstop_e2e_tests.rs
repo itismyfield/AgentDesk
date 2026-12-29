@@ -81,7 +81,7 @@ fn a_restart_kicks_the_persisted_input_and_a_refused_host_keeps_it() {
         assert_eq!(persisted.len(), 1);
         assert_eq!(persisted[0].message_id.get(), queued);
         let mut shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-        let registry = Arc::new(chat::status::HealthRegistry::new());
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         Arc::get_mut(&mut shared).unwrap().health_registry = std::sync::Arc::downgrade(&registry);
         {
             let mut settings = shared.settings.write().await;

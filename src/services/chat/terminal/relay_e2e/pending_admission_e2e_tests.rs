@@ -107,9 +107,11 @@ async fn start_waiting(h: &RelayE2eHarness, message: u64, text: &str) -> impl Si
         std::time::Instant::now(),
     );
     let deps = IntakeDeps {
-        io: (&h.ctx.http).into(),
+        io: crate::services::chat::outbound::channel::turn_io(&h.ctx.http),
         cache: None,
-        ctx_for_chained_dispatch: Some((&h.ctx).into()),
+        ctx_for_chained_dispatch: Some(crate::services::chat::outbound::channel::turn_io(
+            &h.ctx.http,
+        )),
         shared,
         token: "test-token",
     };

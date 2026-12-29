@@ -422,7 +422,7 @@ pub fn conclude(
     })
 }
 
-pub(super) mod settlement {
+pub mod settlement {
     use super::{Uuid, runtime};
     use crate::services::message_outbox::{
         OutboxMessage,
@@ -446,11 +446,11 @@ pub(super) mod settlement {
         }
     }
 
-    pub(in crate::services::chat::decisions) fn digest(body: &str) -> String {
+    pub fn digest(body: &str) -> String {
         hex::encode(Sha256::digest(body.as_bytes()))
     }
 
-    pub(in crate::services::chat::decisions) async fn queue(
+    pub async fn queue(
         tx: &mut Transaction<'_, Postgres>,
         request: Uuid,
         (kind, key): (&str, &str),
@@ -499,8 +499,8 @@ pub(super) mod settlement {
         Ok(true)
     }
 
-    pub(in crate::services::chat::decisions) const RESULT: (&str, &str) = ("conclusion", "result");
-    pub(in crate::services::chat::decisions) fn result_line(body: &str) -> String {
+    pub const RESULT: (&str, &str) = ("conclusion", "result");
+    pub fn result_line(body: &str) -> String {
         format!("이렇게 처리했어요: {body}")
     }
 

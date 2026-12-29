@@ -3,6 +3,7 @@ use crate::db::chat_cards as cards;
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::services::chat::a2ui::{Control, Phase, RenderedSurface, Surface, SurfaceError};
 use crate::services::chat::outbound::bot_http;
+use crate::services::chat::outbound::channel::turn_io;
 use axum::http::StatusCode as Code;
 use poise::serenity_prelude::{
     ActionRowComponent, ComponentInteraction, ComponentInteractionDataKind as Kind, Context, Http,
@@ -50,7 +51,7 @@ async fn logical(registry: &HealthRegistry, id: ChannelId) -> Option<ChannelId> 
     for (_, shared) in registry.unbound_runtime_snapshot().await.entries {
         if let Some(http) = bot_http::bot(&shared.http)
             && let Ok(Some(parent)) =
-                session_runtime::checked_thread_parent(&(&http).into(), id).await
+                session_runtime::checked_thread_parent(&turn_io(&http), id).await
         {
             return Some(parent);
         }

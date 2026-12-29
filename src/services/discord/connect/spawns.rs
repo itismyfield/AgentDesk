@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::chat::catch_up::catch_up_missed_messages;
+use crate::services::chat::mailbox_ops::mailbox_restart_drain_all;
 
 use super::deferred_restart::{
     commit_deferred_restart_sentinel, finish_deferred_restart,
@@ -150,7 +151,8 @@ pub fn run_bot_spawn_deferred_restart_poller(
 
                     loop {
                         tokio::time::sleep(DEFERRED_RESTART_POLL_INTERVAL).await;
-                        if committed_nonce().as_deref() == Some(nonce.as_str()) {
+                        if super::commit_latch::committed_nonce().as_deref() == Some(nonce.as_str())
+                        {
                             cancellation_guard.disarm();
                             break;
                         }

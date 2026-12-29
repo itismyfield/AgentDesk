@@ -3,9 +3,7 @@ use std::sync::Arc;
 use super::{HealthRegistry, UnboundRuntimeSnapshot};
 
 impl HealthRegistry {
-    pub(in crate::services::chat) async fn unbound_runtime_snapshot(
-        &self,
-    ) -> UnboundRuntimeSnapshot {
+    pub async fn unbound_runtime_snapshot(&self) -> UnboundRuntimeSnapshot {
         let providers = self.providers.lock().await;
         UnboundRuntimeSnapshot {
             generation: self.registration_generation(),

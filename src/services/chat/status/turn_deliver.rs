@@ -518,7 +518,10 @@ mod tests {
 
     #[tokio::test]
     async fn only_listed_authors_of_an_owned_bot_pass_even_when_allow_all_is_on() {
-        let (open_bot, ownerless) = (HealthRegistry::new(), HealthRegistry::new());
+        let (open_bot, ownerless) = (
+            crate::services::chat::outbound::registry::new_registry(),
+            crate::services::chat::outbound::registry::new_registry(),
+        );
         register_bot_auth_for_tests(&open_bot, "claude", 6_245_001, Some(100), vec![200], true)
             .await;
         register_bot_auth_for_tests(&ownerless, "claude", 6_245_001, None, vec![200], true).await;
