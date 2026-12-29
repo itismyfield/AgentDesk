@@ -66,7 +66,7 @@ pub async fn managed_reset_refusal(
         return Some(refusal.to_owned());
     }
     if recreate_session || explicit_session_key.is_some() {
-        return Some("no reset operation for a named session is authorized".into());
+        return Some("이름이 지정된 세션은 초기화할 수 없어요.".into());
     }
     if !reset_provider_state {
         return None;
@@ -85,7 +85,7 @@ pub async fn managed_reset_refusal(
         }
     }
     if super::host_defer_gate::nameless_channel_deferred(shared, provider, channel_id.get()).await {
-        return Some("the channel's process state is unverified".into());
+        return Some("이 채널의 실행 상태를 확인하지 못했어요.".into());
     }
     None
 }

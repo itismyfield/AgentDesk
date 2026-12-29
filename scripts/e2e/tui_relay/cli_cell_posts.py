@@ -30,19 +30,11 @@ def handoff_args(ctx, body, expect_reply, *, start=False):
     return [*argv, "--start-turn"] if start else argv
 
 
-def handoff_content(from_id: str, to_id: str, message: str, expect_reply: bool) -> str:
-    quoted = message.replace("\n", "\n> ")
-    prefix = f"↪ {from_id} → {to_id} · 요청\n\n> {quoted}\n\n──────────\n"
-    if expect_reply:
-        return prefix + (
-            f"📨 **회신 필수 계약**: 이 핸드오프는 회신을 요구합니다. 작업/검토를 마치면 결과·결론을 요청자 `{from_id}`에게 반드시 회신하세요. "
-            f'회신은 `agentdesk send-to-agent --from <self> --to {from_id} --message "..." --expect-reply false` '
-            "로 보냅니다(현재 요청의 callback 정보·채널 규칙 우선)."
-        )
-    return prefix + (
-        "📭 **회신 불필요 계약**: 이 핸드오프는 회신을 요구하지 않습니다. "
-        "별도 보고 없이 처리하세요(중대한 이슈를 발견한 경우에만 자율적으로 회신)."
-    )
+def _post_text(row):
+    if row.get("content"):
+        yield row["content"]
+    for component in row.get("components") or ():
+        yield from _post_text(component)
 
 
 def long_content(marker: str) -> str:
@@ -82,7 +74,7 @@ def observe_posts(
             mid = _snowflake(row.get("id"))
             if mid <= anchor:
                 continue
-            body = row.get("content") or ""
+            body = "\n".join(_post_text(row))
             author = row.get("author") or {}
             if mid != receipt and (
                 marker not in body or (str(author.get("id")) != str(bot_id) and not (
