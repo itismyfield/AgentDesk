@@ -1,6 +1,7 @@
 use crate::domain::ids::ChannelId;
+use crate::services::discord::formatting::text_reply;
 use crate::services::discord::id_bridge;
-use crate::services::discord::text_reply;
+use crate::services::discord::outbound::bot_http::provider_http;
 use poise::serenity_prelude as serenity;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 use std::sync::Arc;
@@ -8,7 +9,7 @@ use std::sync::Arc;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 use crate::services::session_host::terminal_switch::Switch;
 
-use super::super::{Context, Data, Error, check_auth};
+use super::super::{Data, Error, check_auth, formatting::Context};
 
 mod channel;
 #[cfg(unix)]
@@ -70,7 +71,7 @@ pub(in crate::services::discord) async fn cmd_restart(ctx: Context<'_>) -> Resul
     let say = |text: String| async move { text_reply::say(ctx, text).await.map_err(Error::from) };
     let serenity_ctx = ctx.serenity_context();
     restart_channel(
-        &ctx.data().shared.provider_http(serenity_ctx),
+        &provider_http(&ctx.data().shared.http, serenity_ctx),
         ctx.data(),
         id_bridge::channel_id(ctx.channel_id()),
         (user_name, command_name, ctx.id()),

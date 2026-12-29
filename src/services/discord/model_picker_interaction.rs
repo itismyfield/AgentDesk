@@ -1,15 +1,13 @@
 use crate::domain::ids::ChannelId;
+use crate::services::discord::formatting::text_reply;
 use crate::services::discord::id_bridge;
-use crate::services::discord::text_reply;
 
 use std::time::{Duration, Instant};
 
 use poise::serenity_prelude as serenity;
 
-use crate::domain::provider::ProviderKind;
 use crate::services::discord::model_catalog::is_default_picker_value;
 
-use super::commands::channel_settings::{SettingOutcome, SettingOutcome::*, SettingResult, Target};
 use super::picker_components::{ephemeral_reply, private_followup, selected_string_value};
 use super::{Data, Error, check_auth};
 
@@ -44,143 +42,7 @@ pub(super) async fn persist_model_picker_notice(
         .map_err(|(_, error)| error)
 }
 
-pub(super) async fn set_model(target: Target<'_>, value: String) -> SettingResult {
-    let provider = &target.shared.provider;
-    if !super::commands::provider_supports_model_override(provider) {
-        return (
-            Refused,
-            "Model override is unavailable for this channel’s provider.".into(),
-        );
-    }
-    let model = if value.trim() == "default" {
-        None
-    } else {
-        match validated_model(provider.clone(), value).await {
-            Ok(Ok(model)) => Some(model),
-            Ok(Err(reason)) => return (Refused, reason),
-            Err(error) => return (Failed, error.to_string()),
-        }
-    };
-    let save = save_model(
-        target.shared,
-        target.token,
-        target.channel,
-        provider,
-        Some(model),
-    );
-    save.await
-        .unwrap_or_else(|(outcome, error)| (outcome, error.to_string()))
-}
-
-fn validated_model(
-    provider: ProviderKind,
-    value: String,
-) -> tokio::task::JoinHandle<Result<String, String>> {
-    tokio::task::spawn_blocking(move || super::commands::validate_model_input(&provider, &value))
-}
-
-async fn save_model(
-    shared: &std::sync::Arc<super::SharedData>,
-    token: &str,
-    channel: ChannelId,
-    provider: &ProviderKind,
-    next: Option<Option<String>>,
-) -> Result<SettingResult, (SettingOutcome, std::io::Error)> {
-    shared
-        .check_settings_owner(provider, channel)
-        .await
-        .map_err(|error| (Refused, error))?;
-    if next.is_some() && super::e2e_control::is_e2e_channel(channel) {
-        return Ok((
-            Refused,
-            "E2E 채널의 모델은 채널 설정 파일에서 지정합니다.".into(),
-        ));
-    }
-    let Some(model) = next else {
-        return Ok((Unchanged, model_picker_no_change_notice()));
-    };
-    let update = super::commands::config::update_channel_model_override;
-    let change = match update(shared, token, channel, provider, model.clone()).await {
-        Ok(Some(change)) => change,
-        Ok(None) => return Ok((Unchanged, model_picker_no_change_notice())),
-        Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
-            return Err((Refused, error));
-        }
-        Err(error) => return Err((Failed, error)),
-    };
-    let saved = model.as_deref();
-    let key = channel.get().to_string();
-    let relaunch = shared
-        .settings
-        .read()
-        .await
-        .channel_relaunch_pending
-        .contains(&key);
-    let relayed = crate::services::session_host::surface_policy::uses_relay;
-    let mut notice = model_picker_change_notice(
-        (provider, relayed(provider, channel.get())),
-        saved,
-        relaunch,
-        shared
-            .overrides
-            .model_session_reset_pending
-            .contains(&channel),
-    );
-    if change.effort_reset {
-        notice.push_str(match saved {
-            Some(_) => "\n저장된 effort를 지우고 effort도 모델 이름의 등급으로 바꿨습니다.",
-            None => "\n기본 모델이 저장된 effort를 지원하지 않아 effort도 기본값으로 되돌렸습니다.",
-        });
-    } else if super::commands::config::model_grade_replaces_configured_effort(
-        shared, channel, provider,
-    )
-    .await
-    {
-        notice.push_str("\n상위 채널이나 설정 파일의 effort 대신 모델 이름의 등급으로 실행합니다.");
-    }
-    Ok((Deferred, notice))
-}
-
-fn model_picker_change_notice(
-    (provider, relayed): (&crate::domain::provider::ProviderKind, bool),
-    saved: Option<&str>,
-    relaunch: bool,
-    reset_pending: bool,
-) -> String {
-    if relayed && !reset_pending {
-        return format!("{} 다음 턴부터 적용됩니다.", model_picker_saved(saved));
-    }
-    let mut notice = if relaunch {
-        let model = saved.map_or_else(|| "기본값".to_string(), |model| format!("`{model}`"));
-        format!(
-            "모델 설정을 {model}(으)로 저장했습니다. 다음 새 턴 시작 때 같은 세션에 적용하고, 실행 중에 바꿀 수 없으면 TUI를 재기동합니다(맥락 유지, 수 초). 진행 중인 턴에 합류하는 메시지는 기존 모델로 처리됩니다."
-        )
-    } else {
-        let session_note = if reset_pending {
-            "다음 사용자 턴 시작 전 세션 리셋이 필요합니다(맥락 소실). 리셋 후 새 세션에 반영됩니다."
-        } else {
-            "현재 대화는 유지됩니다. 저장한 모델은 TUI를 다시 띄우거나 새 세션을 시작할 때 적용됩니다."
-        };
-        format!("{} {session_note}", model_picker_saved(saved))
-    };
-    if (relaunch || !reset_pending) && provider.supports_resume() {
-        notice.push_str(
-            " 기존 세션 ID가 있으면 `/restart`로 대화를 유지한 채 바로 적용할 수 있습니다.",
-        );
-    }
-    notice
-}
-
-fn model_picker_saved(saved_model: Option<&str>) -> String {
-    match saved_model {
-        Some(model) => format!("모델 설정을 `{model}`로 저장했습니다."),
-        None => "모델 설정을 기본값으로 저장했습니다.".to_string(),
-    }
-}
-
-fn model_picker_no_change_notice() -> String {
-    "변경 사항이 없습니다. 현재 모델 설정을 유지합니다.".to_string()
-}
+use super::model_catalog::settings::{save_model, validated_model};
 pub(super) async fn handle_model_picker_interaction(
     ctx: &serenity::Context,
     component: &serenity::ComponentInteraction,
@@ -212,7 +74,7 @@ pub(super) async fn handle_model_picker_interaction(
         .await;
     }
 
-    let Some((action, target_channel_id)) = super::commands::parse_model_picker_custom_id(
+    let Some((action, target_channel_id)) = super::commands::config::parse_model_picker_custom_id(
         &component.data.custom_id,
         display_channel_id,
     ) else {
@@ -261,7 +123,7 @@ pub(super) async fn handle_model_picker_interaction(
         .await;
 
     let notice = match action {
-        super::commands::ModelPickerAction::Select => {
+        super::commands::config::ModelPickerAction::Select => {
             let Some(selected) = selected_string_value(&component.data.kind) else {
                 return private_followup(ctx, component, UNSUPPORTED).await;
             };
@@ -288,8 +150,9 @@ pub(super) async fn handle_model_picker_interaction(
             }
             "선택을 임시 저장했습니다. `저장`을 눌러 적용하세요."
         }
-        super::commands::ModelPickerAction::Submit | super::commands::ModelPickerAction::Reset => {
-            let next_override = if action == super::commands::ModelPickerAction::Reset {
+        super::commands::config::ModelPickerAction::Submit
+        | super::commands::config::ModelPickerAction::Reset => {
+            let next_override = if action == super::commands::config::ModelPickerAction::Reset {
                 Some(None)
             } else {
                 let pending = data
@@ -309,7 +172,7 @@ pub(super) async fn handle_model_picker_interaction(
             )
             .await;
             if result.is_ok() {
-                super::commands::clear_model_picker_pending(&data.shared, message_id);
+                super::commands::config::clear_model_picker_pending(&data.shared, message_id);
             }
             match model_picker_save_result_response(result) {
                 serenity::CreateInteractionResponse::UpdateMessage(edit) => {
@@ -326,8 +189,8 @@ pub(super) async fn handle_model_picker_interaction(
             }
             return Ok(());
         }
-        super::commands::ModelPickerAction::Cancel => {
-            super::commands::clear_model_picker_pending(&data.shared, message_id);
+        super::commands::config::ModelPickerAction::Cancel => {
+            super::commands::config::clear_model_picker_pending(&data.shared, message_id);
             component.delete_response(ctx).await?;
             return Ok(());
         }
@@ -342,13 +205,13 @@ pub(super) async fn handle_model_picker_interaction(
 
     let snapshot =
         super::commands::config::effective_model_snapshot(&data.shared, target_channel_id).await;
-    let embed = super::commands::build_model_picker_embed_from_snapshot(
+    let embed = super::commands::config::build_model_picker_embed_from_snapshot(
         &snapshot,
         &provider,
         pending_model.as_deref(),
         Some(notice),
     );
-    let components = super::commands::build_model_picker_components_from_snapshot(
+    let components = super::commands::config::build_model_picker_components_from_snapshot(
         snapshot,
         target_channel_id,
         provider,

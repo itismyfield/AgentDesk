@@ -5,6 +5,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 
 use super::health::{self, HealthRegistry};
 use super::router::{HeadlessTurnStartError, HeadlessTurnStartOutcome};
+pub use super::shared_state::{ManualDeliveryAttempt, ManualSend};
 use crate::db::agents::AgentChannelBindings;
 use crate::domain::agent_handoff::{AgentHandoffChannelKind, HandoffMessageKind, InterruptPolicy};
 use crate::domain::bot_role::UtilityBotRole;
@@ -12,11 +13,6 @@ use crate::domain::outbound::key::ManualOutboundDeliveryId;
 use crate::domain::provider::ProviderKind;
 use crate::services::agents::delegation::DelegationTerms;
 use crate::services::discord::command_audit::CommandActor;
-use crate::services::discord::outbound::send_gate::{
-    ManualOutboundOptions, ManualSend, send_manual_message,
-};
-use crate::services::message_outbox::source_registry::SendCallerClass;
-
 mod thread_worker;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -512,16 +508,12 @@ pub async fn send_agent_handoff(
     );
     let target = format!("channel:{channel_id}");
     let command = UtilityBotRole::Command.alias();
-    let sent = send_manual_message(
+    let sent = (registry.bots.handoff)(
         registry,
-        Some(pg_pool),
+        pg_pool,
         (&target, &content, from_agent_id, command),
-        (None, delivery_id),
-        ManualOutboundOptions {
-            command_audit_actor: Some(audit_actor),
-            ..Default::default()
-        },
-        SendCallerClass::LoopbackInternal,
+        delivery_id,
+        audit_actor,
     )
     .await;
     let response_json = sent_response(sent)?;

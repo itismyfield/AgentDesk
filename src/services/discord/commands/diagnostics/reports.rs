@@ -6,7 +6,7 @@ use crate::domain::ids::ChannelId;
 
 use super::super::super::adk_session::build_namespaced_session_key;
 use super::super::super::admin_host_guard::diagnostic_pane;
-use super::super::super::formatting::truncate_str;
+use super::super::super::formatting::tool_markdown::truncate_str;
 use super::super::super::runtime_store;
 use super::super::super::session_locator::current_row;
 use super::super::super::{

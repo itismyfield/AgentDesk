@@ -186,7 +186,13 @@ impl Rig {
 
     #[cfg(unix)]
     async fn invoke_cancel(&self, data: &Data, id: Option<&str>) -> Value {
-        let _ = data.shared.http.cached_serenity_ctx.set(self.ctx.clone());
+        let _ =
+            data.shared
+                .http
+                .gateway
+                .set(crate::services::discord::outbound::bot_http::connection(
+                    self.ctx.clone(),
+                ));
         self.invoke_inner(
             data,
             "cancel-queued",

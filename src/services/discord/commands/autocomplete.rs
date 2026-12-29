@@ -1,4 +1,4 @@
-use super::super::{Context, check_auth};
+use super::super::{check_auth, formatting::Context};
 use crate::services::discord::id_bridge;
 use poise::serenity_prelude::{AutocompleteChoice, CreateAutocompleteResponse};
 use std::{

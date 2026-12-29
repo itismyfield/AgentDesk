@@ -6,7 +6,7 @@ use futures::FutureExt;
 #[cfg(any(test, feature = "test-support"))]
 use futures::future::BoxFuture;
 
-use super::super::super::SharedData;
+use super::super::super::{Error, SharedData};
 use crate::db::dispatched_sessions::hosted_execution::{
     self, HostedState,
     resume_plan::{self, OperatorSource, OperatorTarget},
@@ -49,12 +49,12 @@ pub async fn run<Warn, WarnFut, Say, SayFut>(
     switch: Option<GuardedSwitch>,
     warn: Warn,
     say: Say,
-) -> Result<(), super::Error>
+) -> Result<(), Error>
 where
     Warn: FnOnce() -> WarnFut,
-    WarnFut: std::future::Future<Output = Result<(), super::Error>>,
+    WarnFut: std::future::Future<Output = Result<(), Error>>,
     Say: FnOnce(String) -> SayFut,
-    SayFut: std::future::Future<Output = Result<(), super::Error>>,
+    SayFut: std::future::Future<Output = Result<(), Error>>,
 {
     let (switch, gate) = switch.unzip();
     let operation = match Operation::new(provider.as_str(), &shared.token_hash, channel.get(), id) {
@@ -512,15 +512,13 @@ async fn resume_inner(
                         if !epoch.unchanged() {
                             return Err(HostedResumeError::TransitionBusy);
                         }
-                        crate::services::discord::thread_api::archive_replaced_session(
-                            &mirror.http,
+                        mirror.archive_replaced_session(
                             &request.provider,
                             request.channel,
                             (
                                 request.current_session.as_deref(),
                                 Some(&pin.source.session_id),
                             ),
-                            None,
                         );
                         Ok(HostedResumeResult {
                             cwd: pin.cwd,

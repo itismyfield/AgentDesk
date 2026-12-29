@@ -66,3 +66,58 @@ pub fn delivery_record_rollout_health_json() -> serde_json::Value {
         "configuration_warnings": [],
     })
 }
+
+pub mod registry {
+    use super::bot_http::{BotHandles, clients};
+    use crate::services::discord::health::{HealthRegistry, REGISTRY_FACTORY, reply_bots};
+    use std::sync::Arc;
+    pub fn install() {
+        let _ = REGISTRY_FACTORY.set(new_registry);
+    }
+    pub fn new_registry() -> HealthRegistry {
+        use super::send_gate::{ManualOutboundOptions, send_manual_message};
+        use crate::services::discord::{catch_up::RUNTIME_PORTS, shared_state::RegistryPorts};
+        use crate::services::message_outbox::source_registry::SendCallerClass;
+        HealthRegistry::with_ports(RegistryPorts {
+            clients: Box::new(Arc::new(BotHandles::default())),
+            runtime: RUNTIME_PORTS,
+            init: |r| reply_bots::init_utility_bots(clients(r)),
+            reply: |r, c| reply_bots::init_reply_bots(clients(r), c),
+            identity: |r, role| Box::pin(clients(r).utility_bot_user_id_resolution(role)),
+            routine: |r, bot| Box::pin(clients(r).routine_bot(bot)),
+            channel: |r, bot| {
+                Box::pin(async move {
+                    let http = clients(r)
+                        .resolve_bot_http(bot)
+                        .await
+                        .map_err(|(_, body)| body)?;
+                    Ok((&http).into())
+                })
+            },
+            delete: |r, bot, c, m| {
+                Box::pin(async move {
+                    let http = clients(r)
+                        .resolve_bot_http(bot)
+                        .await
+                        .map_err(|(_, body)| body)?;
+                    super::super::http::delete_channel_message(&http, c, m)
+                        .await
+                        .map_err(|error| error.to_string())
+                })
+            },
+            handoff: |r, pool, text, id, actor| {
+                Box::pin(send_manual_message(
+                    r,
+                    Some(pool),
+                    text,
+                    (None, id),
+                    ManualOutboundOptions {
+                        command_audit_actor: Some(actor),
+                        ..Default::default()
+                    },
+                    SendCallerClass::LoopbackInternal,
+                ))
+            },
+        })
+    }
+}

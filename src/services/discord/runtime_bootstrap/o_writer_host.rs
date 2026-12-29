@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 mod owner_port;
 #[cfg(all(test, unix))]
 mod thread_lookup_tests;
-pub(super) use owner_port::prepare as prepare_owner_rest;
+pub(in crate::services::discord) use owner_port::prepare as prepare_owner_rest;
 type ExecutionPermits = BTreeMap<u64, Result<Arc<OwnerPermit>, String>>;
 use crate::services::discord::id_bridge::channel_info;
 use adk_runtime::services::discord_http::admitted;
@@ -148,7 +148,9 @@ impl HostIo for GatewayHost {
                 return scoped_port(http, port, scope);
             }
             loop {
-                if let Some(ctx) = shared.http.cached_serenity_ctx.get() {
+                if let Some(ctx) =
+                    crate::services::discord::outbound::bot_http::context(&shared.http)
+                {
                     let bot_id = ctx.cache.current_user().id.get();
                     return scoped_port(Arc::clone(&ctx.http), bot_id, scope);
                 }
@@ -473,7 +475,7 @@ fn install_thread_lookup(shared: &Arc<SharedData>, provider: &ProviderKind) {
         Arc::new(move |channel| {
             let shared = Arc::clone(&shared);
             Box::pin(async move {
-                let http = shared.http.bot();
+                let http = crate::services::discord::outbound::bot_http::bot(&shared.http);
                 let http = http.ok_or_else(|| "Discord REST is not ready".to_string())?;
                 let channel = serenity::ChannelId::new(channel);
                 match admitted(channel.to_channel(&http)).await {
@@ -699,7 +701,7 @@ mod legacy_busy_tests {
     }
 }
 
-pub(super) fn spawn_execution(
+pub(in crate::services::discord) fn spawn_execution(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     config: Option<&TuiOConfig>,
@@ -718,19 +720,10 @@ pub(super) fn spawn_execution(
     drop(host::keep_stoppable(started));
 }
 
-pub fn execution_candidates() -> host::OwnedChannels {
-    let snapshot = crate::services::tui_o::cutover::boot_snapshot();
-    crate::services::tui_o::cutover::boot_ownership()
-        .into_iter()
-        .filter(|(ch, _, _)| {
-            snapshot
-                .as_ref()
-                .is_some_and(|snapshot| snapshot.execution(*ch).is_some())
-        })
-        .collect()
-}
+pub use super::owner_execution::execution_candidates;
+use super::owner_execution::gateway_candidates;
 
-pub(super) async fn resume_gateway(
+pub(in crate::services::discord) async fn resume_gateway(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     config: Option<&TuiOConfig>,
@@ -743,58 +736,4 @@ pub(super) async fn resume_gateway(
     };
     let started = host::start_managed(shadow, true, owned, || parts(shared, provider, config));
     drop(host::keep_stoppable(started));
-}
-
-pub(super) async fn gateway_candidates(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-) -> Option<host::OwnedChannels> {
-    let serving = || {
-        !shared
-            .restart
-            .shutting_down
-            .load(std::sync::atomic::Ordering::Acquire)
-            && !shared
-                .restart
-                .restart_pending
-                .load(std::sync::atomic::Ordering::Acquire)
-    };
-    if &shared.provider != provider || !serving() {
-        return None;
-    }
-    let registry = shared.health_registry()?;
-    let gate = crate::services::tui_o::ownership::gate(provider.as_str());
-    let observed = gate.current();
-    if !matches!(
-        observed,
-        crate::services::tui_o::ownership::GatewayOwnership::Owned { .. }
-    ) {
-        return None;
-    }
-    let allowed = shared.settings.read().await.allowed_channel_ids.clone();
-    let entries = registry.provider_entries_snapshot().await;
-    let mut gateways = entries.iter().filter(|entry| {
-        entry.role == health::ProviderRuntimeRole::Gateway
-            && entry.name.eq_ignore_ascii_case(provider.as_str())
-    });
-    if !gateways
-        .next()
-        .is_some_and(|entry| Arc::ptr_eq(&entry.shared, shared))
-        || gateways.next().is_some()
-    {
-        return None;
-    }
-    let snapshot = crate::services::tui_o::cutover::boot_snapshot()?;
-    let owned = crate::services::tui_o::cutover::boot_ownership()
-        .into_iter()
-        .filter(|(channel, _, _)| {
-            snapshot.execution(*channel).is_none()
-                && (allowed.is_empty()
-                    || allowed.contains(&snapshot.writer_policy_channel(*channel)))
-        })
-        .collect();
-    if !serving() || gate.current() != observed {
-        return None;
-    }
-    Some(owned)
 }

@@ -161,8 +161,8 @@ pub(super) async fn deliver(
         return DeliveryAttempt::BeforePost("retired_source".into(), "retired_source".into());
     }
     if row.source == crate::services::message_outbox::routine_incident::DECISION_FOLLOWUP {
-        let send = crate::services::discord::decisions::followup::send;
-        return send(registry, &registry.bots, pg_pool, row.id, &row.content)
+        use crate::services::discord::{decisions::followup::send, outbound::bot_http::clients};
+        return send(registry, clients(registry), pg_pool, row.id, &row.content)
             .await
             .into();
     }

@@ -1,11 +1,14 @@
 use super::super::effort_capability::{DEFAULT_EFFORT, for_model};
 use super::provider_settings::session_endpoint;
-use super::*;
+use crate::domain::provider::ProviderKind;
+use crate::services::discord::SharedData;
 use crate::services::discord::model_catalog::effort::LEVELS as EFFORT_LEVELS;
 #[cfg(any(test, feature = "test-support"))]
 use crate::services::discord::model_catalog::launch::channel_launch_settings;
+use crate::services::discord::model_catalog::launch::resolve_model_for_turn;
 pub use crate::services::discord::model_catalog::launch::{model_for_write, session_facts};
 use std::io;
+use std::sync::Arc;
 
 pub fn check_saved_model(
     settings: &super::super::super::DiscordBotSettings,

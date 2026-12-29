@@ -1,5 +1,5 @@
 use super::super::formatting::send_long_message_reply_ctx;
-use super::super::{Context, Error};
+use super::super::{Error, formatting::Context};
 use crate::receipt;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, poise::ChoiceParameter)]
