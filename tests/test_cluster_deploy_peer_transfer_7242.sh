@@ -69,6 +69,8 @@ case "${1:-}" in
     *) exit 2 ;;
 esac
 STUB
+printf '%s\n' '#!/bin/sh' 'echo "CPU usage: ${FAKE_IDLE:-45}% idle"' >"$WORK/tools/top"
+printf '%s\n' '#!/bin/sh' 'echo "System-wide memory free percentage: ${FAKE_FREE:-46}%"' >"$WORK/tools/memory_pressure"
 cat >"$WORK/tools/cargo" <<'STUB'
 #!/usr/bin/env bash
 echo "${BUILD_NODE:-build}" >>"$TRACE"
@@ -272,8 +274,6 @@ _resolve_default_release_binary() {
 _cleanup_owned_pg_tunnel_preflight() { :; }
 _rollback_pg_tunnel_migration() { :; }
 _preflight_builder_pids() { :; }
-_preflight_cpu_count() { echo 4; }
-_preflight_loadavg_1min() { echo "$FAKE_LOAD"; }
 _preflight_mem_pressure_level() { echo 1; }
 _preflight_high_cpu_processes() { :; }
 _preflight_deploy_target_pids() { :; }
@@ -580,7 +580,7 @@ PY
 )
 
 run_entry_case() (
-    local scenario=$1 rc=0 expected_rc=1 reason='load average' expected_builds=0
+    local scenario=$1 rc=0 expected_rc=1 reason='cpu-idle' expected_builds=0
     local release="$WORK/leader" repo="$WORK/repo" entry=scripts/entry.sh
     local stdout="$WORK/$scenario.log" helper
     local -a args=()
@@ -593,10 +593,10 @@ run_entry_case() (
     fi
     local source="$release/bin/agentdesk"
     export AGENTDESK_DEPLOY_TEST_MODE=1 AGENTDESK_DEPLOY_NO_DETACH=1
-    export AGENTDESK_DEPLOY_SKIP_FRESHNESS=1 AGENTDESK_DEPLOY_MAX_LOADAVG=5
+    export AGENTDESK_DEPLOY_SKIP_FRESHNESS=1
     export AGENTDESK_ROOT_DIR="$release" AGENTDESK_REPO_DIR="$repo"
     export HOME="$WORK/home/$scenario"
-    export FAKE_LOAD=9
+    unset FAKE_IDLE FAKE_FREE LANE_HEADROOM_MIN_CPU_IDLE_PCT LANE_HEADROOM_MIN_MEM_FREE_PCT
     unset TMUX TMUX_PANE FIXTURE_HOSTNAME AGENTDESK_DEPLOY_DETACHED_CHILD
     unset AGENTDESK_DEPLOY_PEERS AGENTDESK_DEPLOY_PEERS_FILE
     unset AGENTDESK_CONFIG AGENTDESK_DEPLOY_BINARY AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR AGENTDESK_DEPLOY_TARGET_SHA
@@ -612,7 +612,7 @@ run_entry_case() (
     python3 "$WORK/repo/scripts/release_source.py" seal "$source" "$EXPECTED_SHA" aarch64-apple-darwin
     case "$scenario" in
         external-with-peers|external-explicit-cluster)
-            export FAKE_LOAD=1 FIXTURE_CLUSTER_ENTRY=1
+            export FIXTURE_CLUSTER_ENTRY=1
             export AGENTDESK_DEPLOY_BINARY="$WORK/good-binary"
             printf 'peer\n' >"$peers_file"
             printf 'fixture-builder\n' >"$builder_file"
@@ -624,7 +624,7 @@ run_entry_case() (
             fi
             ;;
         detached-root-*)
-            export FAKE_LOAD=1 AGENTDESK_DEPLOY_SKIP_BUILD_CACHE_CLEANUP=1
+            export AGENTDESK_DEPLOY_SKIP_BUILD_CACHE_CLEANUP=1
             export TMUX=fixture AGENTDESK_REPORT_CHANNEL_ID=1 AGENTDESK_REPORT_PROVIDER=fixture
             export AGENTDESK_DEPLOY_DELAY_SECS=0
             printf 'fixture-builder\n' >"$builder_file"
@@ -642,12 +642,12 @@ run_entry_case() (
             fi
             ;;
         reject-peers-only|reject-check-role)
-            export FAKE_LOAD=1 TMUX=fixture AGENTDESK_REPORT_CHANNEL_ID=1 AGENTDESK_REPORT_PROVIDER=fixture
+            export TMUX=fixture AGENTDESK_REPORT_CHANNEL_ID=1 AGENTDESK_REPORT_PROVIDER=fixture
             args=("--${scenario#reject-}")
             expected_rc=2 reason="${args[0]} is no longer supported"
             ;;
         builder-unconfigured|builder-mismatch|builder-override)
-            export FAKE_LOAD=1 AGENTDESK_DEPLOY_SKIP_BUILD_CACHE_CLEANUP=1
+            export AGENTDESK_DEPLOY_SKIP_BUILD_CACHE_CLEANUP=1
             expected_rc=0 expected_builds=1 reason='Building release binary'
             if [ "$scenario" != builder-unconfigured ]; then
                 printf '# fixture builder\n\n  fixture-builder  # short hostname\n' >"$builder_file"
@@ -660,7 +660,7 @@ run_entry_case() (
             fi
             ;;
         cluster-default|cluster-disabled|cluster-no-file|cluster-empty-file)
-            export FAKE_LOAD=1 AGENTDESK_DEPLOY_SKIP_BUILD_CACHE_CLEANUP=1 FIXTURE_CLUSTER_ENTRY=1 BUILD_NODE=leader-build
+            export AGENTDESK_DEPLOY_SKIP_BUILD_CACHE_CLEANUP=1 FIXTURE_CLUSTER_ENTRY=1 BUILD_NODE=leader-build
             export AGENTDESK_PEER_REPO_DIR="$WORK/repo"
             case "$scenario" in
                 cluster-default|cluster-disabled) printf '# fixture peers\n  peer  # local alias\n' >"$peers_file" ;;
@@ -672,7 +672,9 @@ run_entry_case() (
             expected_rc=0
             reason='Building release binary'
             ;;
-        high-load-install|high-load-dashboard)
+        low-headroom-install|low-headroom-dashboard)
+            export FAKE_FREE=24
+            reason='mem-free'
             printf 'fixture-builder\n' >"$builder_file"
             export AGENTDESK_DEPLOY_PEER_INVOCATION=1 AGENTDESK_DEPLOY_TARGET_SHA="$EXPECTED_SHA"
             local compatibility signature
@@ -694,16 +696,16 @@ binary = (root / "agentdesk").read_bytes()
     format=1, source_sha=sha, platform=platform, signature=signature,
     profile="release", size=len(binary), sha256=hashlib.sha256(binary).hexdigest())))
 PYMANIFEST
-            if [ "$scenario" = high-load-install ]; then
+            if [ "$scenario" = low-headroom-install ]; then
                 expected_rc=0
                 reason='verified; using signed release binary'
             else
                 rm -f "$release/dashboard/dist/.build-commit"
             fi
             ;;
-        high-load-source) ;;
+        low-headroom-source) export FAKE_IDLE=29 ;;
         peer-leg-no-artifact)
-            export AGENTDESK_DEPLOY_PEER_INVOCATION=1 FAKE_LOAD=1
+            export AGENTDESK_DEPLOY_PEER_INVOCATION=1
             reason='DEPLOY_FAILED_PEER: no signed binary received'
             ;;
         *) fail "unknown entry case $scenario" ;;
@@ -748,11 +750,11 @@ PYMANIFEST
                 ! grep -Ex 'presync|transfer|activate|peer-health' "$TRACE" || fail "$scenario dispatched a peer"
             fi
             ;;
-        high-load-dashboard)
-            grep -q 'verified; using signed release binary' "$stdout" || fail "$scenario checked load before binary selection"
+        low-headroom-dashboard)
+            grep -q 'verified; using signed release binary' "$stdout" || fail "$scenario checked resources before binary selection"
             ! grep -qx dependencies "$TRACE" || fail "$scenario reached dependency installation"
             ;;
-        high-load-install)
+        low-headroom-install)
             grep -qx restart "$TRACE" || fail "$scenario did not reach activation"
             ! grep -qx dependencies "$TRACE" || fail "$scenario installed dashboard dependencies"
             ! grep -qx hostname "$TRACE" || fail "$scenario checked the build host while installing a binary"
@@ -769,7 +771,7 @@ PYMANIFEST
 
 run_scenario() {
     case "$1" in
-        builder-*|cluster-*|external-*|detached-root-*|reject-*|high-load-*|peer-leg-no-artifact) run_entry_case "$1" ;;
+        builder-*|cluster-*|external-*|detached-root-*|reject-*|low-headroom-*|peer-leg-no-artifact) run_entry_case "$1" ;;
         *) run_case "$1" ;;
     esac
 }
@@ -783,7 +785,7 @@ else
         builder-unconfigured builder-mismatch builder-override \
         external-with-peers external-explicit-cluster detached-root-mismatch detached-root-match detached-root-override \
         reject-peers-only reject-check-role \
-        high-load-install high-load-source high-load-dashboard no-fallback no-fallback-unavailable no-fallback-old-checkout \
+        low-headroom-install low-headroom-source low-headroom-dashboard no-fallback no-fallback-unavailable no-fallback-old-checkout \
         default-success fallback-value-not-one peer-leg-no-artifact; do
         run_scenario "$scenario"
         count=$((count + 1))
