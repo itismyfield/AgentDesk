@@ -77,17 +77,39 @@ const submit = read.extend({
   text: z.string().min(1).max(1400).refine(x => x.isWellFormed()),
 })
 const status = z.object({ state: z.enum(['waiting', 'running', 'final', 'declined', 'expired', 'failed']) })
+const probe = z.object({
+  state: z.literal('waiting'),
+  agents: z.array(z.object({ id: submit.shape.agent, name: z.string().min(1).optional() })).optional(),
+})
+const postWork = (cfg: Config, principal: string, action: object) =>
+  replyPost(cfg, JSON.stringify({ principal, action }), 4000, '/work')
+async function agentField(cfg: Config, principal: string) {
+  try {
+    const reply = await postWork(cfg, principal, { tool: 'probe' })
+    if (reply.status !== 200) return
+    const { agents } = probe.parse(JSON.parse(reply.body))
+    if (!agents) return { type: 'string' }
+    if (agents.length) return {
+      type: 'string',
+      enum: agents.map(a => a.id),
+      description: agents.map(({ id, name }) => name ? `${id} (${name})` : id).join(', '),
+    }
+  } catch {}
+}
 async function work(cfg: Config, principal: string, tool: string, params: unknown) {
   const input = (tool === 'submit_work' ? submit : read).safeParse(params)
-  if (tool !== 'probe' && !input.success) return answer('invalid arguments', true)
+  if (!input.success) return answer('invalid arguments', true)
   try {
     const action = { tool, ...input.data }
     const privateValues = [cfg.work?.token, cfg.publishToken, cfg.clientSecret]
     const containsSecret = (s: string) => privateValues.some(value => value && s.includes(value))
     if ('text' in action && typeof action.text === 'string' && containsSecret(action.text)) return answer('invalid arguments', true)
-    const reply = await replyPost(cfg, JSON.stringify({ principal, action }), 4000, '/work')
+    const reply = await postWork(cfg, principal, action)
     if (reply.status === 400) return answer('Revise the invalid work input.', true)
-    if (reply.status === 409) return answer('Request ID conflict. Retry the original request or use a new ID.', true)
+    if (reply.status === 409) return answer(
+      'Request ID conflict. Check work_status with the original ID. If waiting or running, keep that ID. ' +
+      'If the previous task has ended, submit new work with a fresh random UUID.', true,
+    )
     if (reply.status === 429) return answer(
       tool === 'submit_work'
         ? 'This submission was not accepted. If you have an earlier request, it is unaffected. ' +
@@ -111,7 +133,8 @@ async function work(cfg: Config, principal: string, tool: string, params: unknow
 async function toolsFor(mail: Mailbox, grant: Set<string>, principal?: string) {
   if (!principal) return available(mail, grant)
   const tools = []
-  if (!(await work(mail.s.cfg, principal, 'probe', {})).isError) {
+  const agent = await agentField(mail.s.cfg, principal)
+  if (agent) {
     if (grant.has(workScopes[0])) tools.push({
       name: 'submit_work', annotations: { readOnlyHint: false },
       description: [
@@ -119,7 +142,7 @@ async function toolsFor(mail: Mailbox, grant: Set<string>, principal?: string) {
         'Generate a new random UUID for request_id once per task and reuse it on retries.',
         'The waiting state is normal until the owner presses Start.',
       ].join(' '),
-      inputSchema: objectSchema({ ...requestKey, agent: { type: 'string' }, text: { type: 'string', maxLength: 1400 } }),
+      inputSchema: objectSchema({ ...requestKey, agent, text: { type: 'string', maxLength: 1400 } }),
     })
     if (grant.has(workScopes[1])) for (const name of ['work_status', 'work_result']) tools.push({
       name, inputSchema: objectSchema(requestKey), annotations: { readOnlyHint: true },
