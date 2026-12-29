@@ -278,30 +278,34 @@ pub(super) async fn provider_data(
     id: ChannelId,
     payload: Option<&serenity::PartialChannel>,
     command: &str,
-) -> Result<Data, ()> {
+) -> Result<Data, &'static str> {
     let runtimes = registry.provider_runtimes().await;
     if runtimes.is_empty() {
-        return Err(());
+        return Err("no_provider_runtime");
     }
     let providers = runtimes
         .iter()
         .filter_map(|r| crate::services::chat::outbound::bot_http::context(&r.http))
         .collect::<Vec<_>>();
-    let policy = channel_policy(ctx, Some(guild), id, payload, command, Some(&providers)).await?;
+    let policy = channel_policy(ctx, Some(guild), id, payload, command, Some(&providers))
+        .await
+        .map_err(|_| "channel_policy")?;
     if direct_role_binding(policy.binding, policy.provider_name.as_deref()).is_none()
         && crate::config::remote_agents::binding(policy.binding.get()).is_none()
         && crate::config::remote_agents::binding(id.get()).is_none()
     {
-        return Err(());
+        return Err("unbound_channel");
     }
     let mut selected = None;
     for shared in runtimes {
         let provider = shared.provider.clone();
         if validates(&*shared.settings.read().await, &provider, &policy) {
             if selected.is_some() {
-                return Err(());
+                return Err("multiple_providers");
             }
-            let token = shared.http.cached_bot_token.get().ok_or(())?.clone();
+            let Some(token) = shared.http.cached_bot_token.get().cloned() else {
+                return Err("provider_not_ready");
+            };
             selected = Some(Data {
                 shared,
                 provider,
@@ -309,7 +313,7 @@ pub(super) async fn provider_data(
             });
         }
     }
-    selected.ok_or(())
+    selected.ok_or("no_matching_provider")
 }
 
 fn target_provider(ctx: Context<'_>, channel: &ChannelPolicy) -> Option<ProviderKind> {

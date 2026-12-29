@@ -334,7 +334,7 @@ fn with_forwarding(mut report: ReadinessReport, node: &Value) -> ReadinessReport
     report.reasons.into()
 }
 
-pub fn attach_diagnostics(node: &mut Value) {
+pub fn attach_diagnostics(node: &mut Value, direct_worker_ready: fn(&Value, &str) -> Option<bool>) {
     let now = chrono::Utc::now().timestamp_millis();
     let reports: BTreeMap<_, _> = node
         .pointer("/capabilities/intake_worker/providers")
@@ -344,7 +344,16 @@ pub fn attach_diagnostics(node: &mut Value) {
         .filter_map(Value::as_str)
         .map(|p| {
             let report = evaluate(node, p, Some(&expected_auth_profile(p, "", "")), now);
-            (p.to_owned(), with_forwarding(report, node))
+            let report = match direct_worker_ready(node, p) {
+                None => with_forwarding(report, node),
+                Some(true) => report,
+                Some(false) => {
+                    let mut reasons = report.reasons;
+                    reasons.push("direct_worker_unavailable".into());
+                    reasons.into()
+                }
+            };
+            (p.to_owned(), report)
         })
         .collect();
     if let Ok(probe) = evidence(node, now) {

@@ -35,11 +35,16 @@ async fn accept_card_uses_the_requesting_channels_bot() {
     use serde_json::{Value, json};
 
     use crate::services::agents::delegation::{
-        CardOrigin, Click, Delegation, DelegationOrigin, parse_click,
+        CardOrigin, Click, Delegation, DelegationOrigin, DelegationTerms, parse_click,
     };
     use crate::services::chat::{
-        delegation_card::post_accept_card, gateway_context_for_test, make_shared_data_for_tests,
-        terminal::relay_e2e::discord_mock, test_fixtures::discord_http::MockDiscord,
+        delegation_card::{edit, post_accept_card},
+        gateway_context_for_test, make_shared_data_for_tests,
+        terminal::relay_e2e::discord_mock,
+        test_fixtures::{
+            BOT_ID,
+            discord_http::{MockDiscord, message_json},
+        },
     };
     use crate::test_support::wait::{WAIT_CAP, await_within};
 
@@ -50,6 +55,7 @@ async fn accept_card_uses_the_requesting_channels_bot() {
     let channel = delegation.origin.requester_channel;
     let provider = delegation.requester_provider.as_str();
     let registry = crate::services::chat::outbound::registry::new_registry();
+    let editor = crate::services::chat::outbound::registry::new_registry();
     let other_bot = await_within(
         MockDiscord::start_with(Arc::new(|method, _| {
             (*method == Method::POST).then(|| {
@@ -64,6 +70,12 @@ async fn accept_card_uses_the_requesting_channels_bot() {
     .await;
     let owner_bot = await_within(
         MockDiscord::start_with(Arc::new(|method, path| {
+            if *method == Method::POST {
+                return Some((
+                    200,
+                    message_json(90, 101, BOT_ID, "", "2026-12-05T14:08:00Z"),
+                ));
+            }
             (*method == Method::GET && path.ends_with("/channels/101")).then(|| {
                 (
                     200,
@@ -103,6 +115,9 @@ async fn accept_card_uses_the_requesting_channels_bot() {
             .set(crate::services::chat::outbound::bot_http::connection(ctx))
             .ok()
             .unwrap();
+        if allowed_channel == channel {
+            editor.register(provider.to_owned(), shared.clone()).await;
+        }
         registry.register(provider.to_owned(), shared).await;
         crate::services::chat::outbound::bot_http::clients(&registry)
             .register_http(provider.to_owned(), http)
@@ -110,8 +125,11 @@ async fn accept_card_uses_the_requesting_channels_bot() {
     }
     server.abort();
 
+    let request = format!("할 일\n{}끝", "다음 항목을 확인해 주세요. ".repeat(70));
+    let mut terms = DelegationTerms::default();
+    terms.set_request(&request);
     let result = await_within(
-        post_accept_card(&registry, &delegation, 103, "할 일", None),
+        post_accept_card(&registry, &delegation, 103, &terms, None),
         WAIT_CAP,
     )
     .await;
@@ -136,17 +154,18 @@ async fn accept_card_uses_the_requesting_channels_bot() {
         1,
         "the channel owner must receive one card POST"
     );
-    result.expect("post the accept card");
+    let address = result.expect("post the accept card");
 
     let payload: Value = serde_json::from_str(payloads[0]).unwrap();
     let parts = &payload["components"][0]["components"];
-    assert!(
-        parts[0]["content"]
-            .as_str()
-            .unwrap()
-            .starts_with("### 할 일")
-    );
-    let buttons = parts[1]["components"].as_array().unwrap();
+    assert_eq!(parts[1]["type"], 24);
+    let item = &parts[1]["items"][0];
+    assert_eq!(item["expanded"], false);
+    assert_eq!(item["components"][0]["content"], request);
+    let visible = parts[0]["content"].as_str().unwrap();
+    assert!(visible.starts_with("### 위임 · 할 일") && visible.contains("**접수**"));
+    assert!(!visible.contains("다음 항목"));
+    let buttons = parts[2]["components"].as_array().unwrap();
     assert_eq!(buttons.len(), 2);
     assert_eq!(buttons[0]["url"], "https://discord.com/channels/999/103");
     {
@@ -159,6 +178,57 @@ async fn accept_card_uses_the_requesting_channels_bot() {
             }),
             "missing {label} button for the delegation origin"
         );
+    }
+    let mut state = json!({
+        "card":address,"title":terms.title,"start":10,"done":75,"answer":77,
+        "request":format!("할 일 {}", "📚".repeat(2400)),
+        "result":format!("확인 기록 {}\n출력 하나\n출력 둘", "🔍".repeat(2300)),
+        "preview":"출력 하나\n출력 둘","action":"서명해 주세요."
+    });
+    for phase in ["success", "failed", "mixed"] {
+        state["phase"] = json!(if phase == "mixed" { "partial" } else { phase });
+        state["mixed"] = json!(phase == "mixed");
+        await_within(edit(&editor, &delegation.origin, 103, &state), WAIT_CAP)
+            .await
+            .unwrap();
+        let calls = owner_bot.requests_for(channel);
+        let body = calls
+            .last()
+            .unwrap()
+            .strip_prefix("PATCH /api/v10/channels/101/messages/90 ")
+            .unwrap();
+        let payload: Value = serde_json::from_str(body).unwrap();
+        let parts = &payload["components"][0]["components"];
+        let visible = parts[0]["content"].as_str().unwrap();
+        let items = parts[1]["items"].as_array().unwrap();
+        let content = |i: usize| items[i]["components"][0]["content"].as_str().unwrap();
+        assert!(visible.contains("1분 5초"));
+        assert!(items.iter().all(|item| item["expanded"] == false));
+        assert!(content(0).starts_with("할 일 📚") && content(0).contains("/999/103)"));
+        if phase == "mixed" {
+            assert!(
+                !["확인 기록", "출력 하나", "서명"]
+                    .iter()
+                    .any(|s| body.contains(s))
+            );
+            continue;
+        }
+        assert!(
+            ["출력 하나", "출력 둘", "서명해 주세요."]
+                .iter()
+                .all(|s| visible.contains(s))
+        );
+        if phase == "success" {
+            assert!(!visible.contains("확인 기록"));
+            assert!(content(1).starts_with("확인 기록 🔍") && content(1).contains("/999/103/77)"));
+        } else {
+            assert!(visible.contains("실패") && visible.contains("확인 기록"));
+            assert_eq!(items.len(), 1);
+        }
+        let size = (0..items.len())
+            .map(|i| content(i).encode_utf16().count())
+            .sum::<usize>();
+        assert!(visible.encode_utf16().count() + size <= 4000);
     }
 }
 

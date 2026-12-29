@@ -80,12 +80,24 @@ pub(crate) async fn home_rows(
     .fetch_one(&mut **tx).await
 }
 
-fn published(node: &Value, kind: &str, provider: &str) -> Availability {
-    match node["capabilities"]["routing_owner"][kind].as_array() {
-        None => Availability::Unknown,
-        Some(list) if list.iter().any(|p| p.as_str() == Some(provider)) => Availability::Available,
-        Some(_) => Availability::Unavailable,
+fn worker_ready(node: &Value, provider: &str) -> Option<bool> {
+    if !crate::services::cluster::node_registry::node_supports_intake_request(node, provider, true)
+    {
+        return Some(false);
     }
+    let published = |kind: &str| {
+        node["capabilities"]["routing_owner"][kind]
+            .as_array()
+            .map(|list| list.iter().any(|p| p.as_str() == Some(provider)))
+    };
+    let control = published("control")?;
+    let rest = published("rest")?;
+    Some(control && rest)
+}
+
+pub fn direct_worker_ready(node: &Value, provider: &str) -> Option<bool> {
+    use crate::services::cluster::intake_worker_capabilities::direct_relay;
+    direct_relay(node).then(|| worker_ready(node, provider) == Some(true))
 }
 
 pub(crate) async fn read_on_tx(
@@ -161,26 +173,13 @@ pub(crate) async fn read_observed(
         {
             continue;
         }
-        let worker = crate::services::cluster::node_registry::node_supports_intake_request(
-            node,
-            id.provider(),
-            true,
-        );
         let ready = readiness::evaluate(node, id.provider(), context.auth_profile.as_deref(), now)
             .eligible
             && requirements.iter().all(|r| r.explain(node, now).is_empty());
-        let owner = [
-            published(node, "control", id.provider()),
-            published(node, "rest", id.provider()),
-        ];
-        availability[index] = if !worker || !ready {
-            Availability::Unavailable
-        } else if owner.contains(&Availability::Unknown) {
-            Availability::Unknown
-        } else if owner.contains(&Availability::Unavailable) {
-            Availability::Unavailable
-        } else {
-            Availability::Available
+        availability[index] = match (ready, worker_ready(node, id.provider())) {
+            (false, _) | (_, Some(false)) => Availability::Unavailable,
+            (true, Some(true)) => Availability::Available,
+            (true, None) => Availability::Unknown,
         };
     }
     proof["policy_channel"] = context.policy_channel.clone().into();
