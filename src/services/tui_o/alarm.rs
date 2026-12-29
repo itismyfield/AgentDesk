@@ -1181,15 +1181,19 @@ mod postgres_tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn transferred_writer_does_not_announce_a_stall_but_the_new_owner_can_pg() {
+        use crate::domain::host_observation::HostKind;
         use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
         use crate::services::cluster::intake_router_hook::owner_record::{
             TransferOutcome, transfer_owner_in_tx,
         };
+        use crate::services::session_host::thread_host::{Mode, note_live};
         use crate::services::tui_o::{
             channel_policy, cutover,
             ownership::execution,
+            shadow::ShadowProvider,
             writer::{
                 deliver::{ChannelWriter, Step},
+                host::{self, HostParts, test_io::TestHost},
                 test_support::{CHANNEL, Harness, piece},
             },
         };
@@ -1233,6 +1237,22 @@ mod postgres_tests {
 
         let new = read("new").await.unwrap().unwrap();
         boot.install_execution(CHANNEL, Some(Ok(new.clone())));
+        let io = TestHost::new([]);
+        *io.permit.lock().unwrap() = Some(new.clone());
+        let start = || {
+            host::start(ShadowProvider::Codex, false, || HostParts {
+                io: io.clone(),
+                gate: new.gate(),
+                runtime_root: None,
+                readiness: Arc::default(),
+            })
+        };
+        note_live(CHANNEL, Some((HostKind::HerdrCore, Mode::Stream)));
+        let _ = start();
+        let after_move = io.alarms.0.lock().unwrap().clone();
+        note_live(CHANNEL, Some((HostKind::HerdrCore, Mode::Tui)));
+        let _ = start();
+        note_live(CHANNEL, None);
         let mut current = writer(&new);
         boot.suspend_execution_observation(CHANNEL, execution::ReadError::temporary("read failed"));
         for _ in 0..2 {
@@ -1242,6 +1262,11 @@ mod postgres_tests {
         db.drop().await;
         assert!(h.port.posts().is_empty());
         assert!(stale.is_empty(), "{stale:?}");
+        assert!(after_move.is_empty(), "{after_move:?}");
+        assert!(matches!(
+            io.alarms.0.lock().unwrap().as_slice(),
+            [(CHANNEL, WriterAlarm::Halted { .. })]
+        ));
         assert!(matches!(
             super::tests::sent(&recorder).as_slice(),
             [(CHANNEL, _)]

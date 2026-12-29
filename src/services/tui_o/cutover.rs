@@ -37,9 +37,12 @@ pub fn boot_ownership() -> Vec<(u64, Option<RuntimeHandoffKind>, Option<Candidat
             let blocked = snapshot
                 .execution(channel)
                 .is_some_and(|view| view.permit.is_err());
-            let candidate = snapshot
-                .output_candidate(channel)
-                .filter(|_| hosted && !blocked && !snapshot.child_dormant(channel));
+            let candidate = snapshot.output_candidate(channel).filter(|candidate| {
+                hosted
+                    && !blocked
+                    && !snapshot.child_dormant(channel)
+                    && (!relayed(channel) || candidate.peek().owned())
+            });
             (channel, kind, candidate)
         };
         snapshot.output_channels().into_iter().map(judged).collect()
