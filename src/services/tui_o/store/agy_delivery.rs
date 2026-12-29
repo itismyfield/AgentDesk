@@ -971,6 +971,7 @@ impl TurnLease {
             pool,
             execution.map(|execution| execution.simple().to_string()),
             tokens,
+            crate::config::session_hosts::local_node(),
         )
         .await
         .map_err(|error| error.to_string())
