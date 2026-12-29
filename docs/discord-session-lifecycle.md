@@ -97,6 +97,13 @@ button click from the owner or an explicitly allowed user. It checks the applica
 guild, channel, message and card revision. It rejects bots, system users and webhooks. Before
 dispatch it checks the user, bot, guild, channel binding and execution owner again.
 
+When the server saves a button selection, it logs one `choice_answered` event at INFO.
+The event includes the channel and message IDs, provider, prompt kind, choice and
+elapsed milliseconds since Discord created the card. An option uses its number.
+The event omits user names, labels, commands and paths. A card with buttons that
+closes without a selection has `choice=closed_without_click`. This can happen when
+someone answers in the terminal. The server cannot infer which answer they gave.
+
 Claude channel launches set `CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIMEOUT=1` for new sessions,
 resumed sessions and the official adapter. Other Claude launches clear the inherited variable.
 In the terminal this keeps the [removal prompt](https://code.claude.com/docs/en/permission-modes#time-limits-and-denials-in-auto-and-bypasspermissions-modes)
@@ -105,7 +112,7 @@ and identified permission prompts. A bound Claude session can deliver a reserved
 when the only signal is a timestamped permission status with no ID, title or message.
 The host must report the same timestamp and window before it receives a choice key.
 
-- **Folder trust** uses a single blocked permission record, a matching execution and an absolute working directory. The host identifies Codex by `startup/trust`. Claude can also report the OSC message `trust this folder`. The same Claude signal can include the repository and home directory, so the card warns about both. The card shows the execution computer, directory and the risk of running hooks. The server rechecks ownership, location, directory, status and timestamp before sending keys. The host cannot compare and send atomically. Local keyboard input can still change the selection between checks. Other pending sessions stay ineligible for ordinary input.
+- **Folder trust** uses a single blocked permission record, a matching execution and an absolute working directory. The host identifies Codex by `startup/trust`. Claude can also report the OSC message `trust this folder`. The card shows the execution computer, directory and the risk of running hooks. For Claude in a Git worktree, it also shows the whole repository that trust covers. The server reads Git's directory pointers to identify the primary checkout. If it cannot verify or safely display that path, the card warns that trust may include the repository and home directory. The server rechecks ownership, location, directory, status and timestamp before sending keys. The host cannot compare and send atomically. Local keyboard input can still change the selection between checks. Other pending sessions stay ineligible for ordinary input.
 - **Permission details** show the command or the tool and file name. Edit text, file contents, search terms, prompts and third-party arguments stay out of the card and its stored copy. The user can inspect private details at the execution computer and choose once or refuse. Unsafe or incomplete command text leaves only refusal. The acknowledgement confirms that AgentDesk received the selection. The connection may close before the provider receives it.
 - **Terminal prompts** do not supply button labels through status text. When a permission card has no live request, Discord cannot deliver a refusal either. Answer in the terminal or use `!stop` to stop the turn. Model, safeguard and usage-limit menus without ordered choices cannot be answered from Discord.
 - **Claude screen** sends the answer to the individual live `PermissionRequest` hook. A subagent can ask while the root is working. A running hook can reconnect to the same endpoint for up to 90 seconds after a disconnect. The overall wait is limited to 86,390 seconds. Each attempt has a separate receipt. The hook checks a keyed response bound to that attempt and the original request before returning a decision. A terminal answer remains possible. Hooks launched before this change cannot reconnect. A single-select question with 1–9 options must match the recorded title and ordered labels and fit on the card.

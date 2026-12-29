@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -152,6 +153,43 @@ fn permission_window(channel: u64, live: &ChoiceWindow) -> Option<(Uuid, i64)> {
     .then_some((window.opened, record.window_stamp()?))
 }
 
+fn repository_scope(dir: &Path) -> Option<String> {
+    use super::models::bounded_cache_file::read_regular_file_bounded;
+    let pointer = |path: &Path| {
+        let text = String::from_utf8(read_regular_file_bounded(path, 4096)?).ok()?;
+        Some(text.trim_end_matches(['\r', '\n']).to_owned())
+    };
+    let dir = dir.canonicalize().ok()?;
+    let work = dir
+        .ancestors()
+        .find(|p| p.join(".git").symlink_metadata().is_ok())?;
+    let marker = work.join(".git");
+    let common = if marker.symlink_metadata().ok()?.is_dir() {
+        marker
+    } else {
+        let link = pointer(&marker)?;
+        let admin = work
+            .join(link.strip_prefix("gitdir: ")?)
+            .canonicalize()
+            .ok()?;
+        let resolve = |name| admin.join(pointer(&admin.join(name))?).canonicalize().ok();
+        let common = resolve("commondir")?;
+        if admin.parent()? != common.join("worktrees") || resolve("gitdir")? != marker {
+            return None;
+        }
+        common
+    };
+    if common.file_name()? != ".git"
+        || !common.join("objects").is_dir()
+        || !common.join("HEAD").is_file()
+    {
+        return None;
+    }
+    let path = common.parent()?.to_str()?;
+    (choice_text(path).1 && !path.chars().any(char::is_control))
+        .then(|| format!("신뢰하면 이 저장소 전체를 믿어요.\n```\n{path}\n```\n"))
+}
+
 fn permission_prompt(window: &ChoiceWindow, core: &CoreExecution, project: bool) -> Option<Prompt> {
     let record = window.record.as_ref()?;
     if !window.folder_trust()
@@ -174,9 +212,12 @@ fn permission_prompt(window: &ChoiceWindow, core: &CoreExecution, project: bool)
     {
         return None;
     }
-    let scope = claude
-        .then_some("저장소와 홈 폴더가 함께 포함될 수 있어요. ")
-        .unwrap_or_default();
+    let scope = if claude {
+        repository_scope(&dir)
+            .unwrap_or_else(|| "저장소와 홈 폴더가 함께 포함될 수 있어요. ".into())
+    } else {
+        String::new()
+    };
     prompt.text = format!(
         "{TRUST}\n컴퓨터 {node}\n```\n{path}\n```\n{scope}신뢰하면 폴더 설정과 훅이 명령을 실행할 수 있어요. 터미널 목록에서 직접 확인할 수도 있어요."
     );
@@ -312,6 +353,34 @@ impl SharedData {
 }
 
 impl Card {
+    fn question_kind(&self) -> Option<(&'static str, &'static str)> {
+        Some(match self.prompt.choices.first()? {
+            Answer::Trust => ("folder_trust", "폴더 신뢰 요청"),
+            Answer::Option(..) => ("question", "질문"),
+            Answer::AllowOnce | Answer::Deny => ("permission", "권한 요청"),
+        })
+    }
+
+    fn log_answer(&self) {
+        let Some((kind, _)) = self.question_kind() else {
+            return;
+        };
+        let choice = match self
+            .picked
+            .and_then(|(index, _)| self.prompt.choices.get(index))
+        {
+            Some(Answer::AllowOnce) => "allow_once".to_owned(),
+            Some(Answer::Deny) => "deny".to_owned(),
+            Some(Answer::Trust) => "trust".to_owned(),
+            Some(Answer::Option(number, _)) => format!("option_{number}"),
+            None => "closed_without_click".to_owned(),
+        };
+        let posted = MessageId::new(self.message).created_at();
+        let elapsed_ms = (chrono::Utc::now() - posted).num_milliseconds().max(0);
+        tracing::info!(parent: None, event = "choice_answered", channel_id = self.channel,
+            message_id = self.message, kind, %choice, elapsed_ms, provider = %self.provider);
+    }
+
     fn belongs(&self, bot: &str, provider: &ProviderKind) -> bool {
         self.bot == bot && self.provider == provider.as_str() && self.node == local_node()
     }
@@ -458,6 +527,11 @@ impl Row {
         let done =
             shared_config::change_choice(pool, &self.card.nonce, &self.raw, Some(&raw)).await?;
         if done {
+            if self.card.state == State::Open
+                && matches!(card.state, State::Clicked | State::Closed)
+            {
+                card.log_answer();
+            }
             *self = Self { raw, card };
         }
         Ok(done)
@@ -1323,11 +1397,7 @@ pub(super) async fn waiting(shared: &SharedData, channel: u64) -> Result<Option<
         if card.channel != channel || card.state == State::Closed || !card.blocks_input() {
             return None;
         }
-        let question = match card.prompt.choices.first()? {
-            Answer::Trust => "폴더 신뢰 요청",
-            Answer::Option(..) => "질문",
-            _ => "권한 요청",
-        };
+        let (_, question) = card.question_kind()?;
         let link = format!("https://discord.com/channels/{}/{channel}/{}", card.guild?, card.message);
         if card.state != State::Open {
             return Some(format!("[위 {question}]({link})에 보낸 답을 확인하고 있어요."));
