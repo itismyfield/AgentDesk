@@ -4,30 +4,17 @@ use std::future::Future;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 
 use super::drive::Front;
-use super::refusal::{Cause, Failure, Refusal};
+use super::refusal::{Failure, Refusal};
 use crate::logging::observation::{self, Change};
 use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, ChannelMailboxSnapshot, RecoveryDoneSignal,
 };
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Reason(Refusal);
-
-impl Reason {
-    pub(super) fn of(failure: &Failure) -> Self {
-        Self(failure.proof())
-    }
-
-    pub(super) fn waits_for_custody_retry(&self) -> bool {
-        self.0 == Refusal::BeforeKey(Cause::CustodyRetry)
-    }
-}
-
 pub struct Episode {
     ticket: Option<String>,
     message: u64,
     queued_generation: u64,
-    reason: Reason,
+    reason: Refusal,
     actor: Weak<RecoveryDoneSignal>,
     host: Option<u64>,
 }
@@ -54,7 +41,7 @@ impl Episode {
             ticket: front.0.clone(),
             message: front.1.message_id,
             queued_generation: front.1.queued_generation,
-            reason: Reason::of(error),
+            reason: error.proof(),
             actor: Arc::downgrade(mailbox.recovery_done()),
             host: crate::services::tui_o::writer::host::process_readiness().hosted_by(channel),
         }
@@ -78,7 +65,7 @@ pub fn front_wait(snapshot: &ChannelMailboxSnapshot, channel: u64) -> Option<Fro
     let held = || {
         let recent = recent();
         let hold = recent.get(&channel)?;
-        ((hold.message, hold.queued_generation) == front.source).then(|| match hold.reason.0 {
+        ((hold.message, hold.queued_generation) == front.source).then(|| match hold.reason {
             Refusal::BeforeKey(cause) => format!("{cause:?}"),
             Refusal::Unknown => "Unknown".to_owned(),
         })
