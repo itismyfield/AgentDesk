@@ -2,9 +2,10 @@
 EXTENDS Naturals, FiniteSets, Sequences
 CONSTANT Version
 Before == Version = "before"
-VARIABLES phase, pending, taken, tool, ack, fresh, quiet, recovered, exited, owned, releasing
+VARIABLES phase, pending, taken, tool, ack, fresh, quiet, recovered, exited, owned, boundary
+releasing == boundary # "open"
 turn == <<phase,pending,taken,tool,ack,fresh,quiet,recovered,exited,owned>>
-vars == <<turn,releasing>>
+vars == <<turn,boundary>>
 Ids == 1..4
 Tasks == {"foreground", "job/1"}
 Words(i) == CASE i \in {1,4} -> <<"fox">>
@@ -12,7 +13,7 @@ Words(i) == CASE i \in {1,4} -> <<"fox">>
               [] OTHER -> <<"one","two","three">>
 Candidates(w) == {i \in pending : Words(i) = w}
 First(w) == CHOOSE i \in Candidates(w) : \A j \in Candidates(w) : i <= j
-Init == /\ releasing = FALSE
+Init == /\ boundary = "open"
         /\ phase \in (IF Version = "fixed" THEN {"active","idle"} ELSE {"active"}) /\ pending = Ids /\ taken = <<>>
         /\ ack = "none" /\ fresh = FALSE /\ quiet = FALSE /\ exited = FALSE
         /\ recovered \in BOOLEAN /\ tool \in SUBSET Tasks /\ owned \in BOOLEAN
@@ -96,11 +97,13 @@ DirectOwned == phase \in {"typed","awaiting","settled"} => owned /\ pending = Id
 DirectOrder == [][(phase \in {"typed","awaiting"}) => phase' # "active"]_vars
 DirectEvidence == [][(phase = "awaiting" /\ phase' = "settled") => (TypedProof /\ UNCHANGED <<ack,fresh>>)]_vars
 ExitSettles == (phase = "awaiting" /\ exited) ~> (phase = "settled")
-RequestUnbind == /\ phase \in {"idle","typed","awaiting","settled"} /\ ~releasing /\ releasing' = TRUE
+RequestUnbind == /\ phase \in {"idle","typed","awaiting","settled"} /\ ~releasing /\ boundary' = "requested"
                  /\ UNCHANGED turn
+Freeze == /\ boundary = "requested" /\ boundary' = "fixed" /\ UNCHANGED turn
+NoReopen == [][(boundary = "fixed") => boundary' = "fixed"]_vars
 ReleaseWaits == [][(~releasing /\ releasing') => UNCHANGED turn]_vars
 NoNewInput == [][(releasing /\ phase \in {"idle","settled"}) => phase' \in {"idle","settled","detached"}]_vars
-Unbind == /\ phase \in {"idle","settled"} /\ releasing /\ phase' = "detached"
+Unbind == /\ phase \in {"idle","settled"} /\ boundary = "fixed" /\ phase' = "detached"
           /\ UNCHANGED <<pending,taken,tool,ack,fresh,quiet,recovered,exited,owned>>
 Released == releasing ~> (phase = "detached")
 TaskDoesNotBlock == (phase = "awaiting" /\ "job/1" \in tool /\ ~exited)
@@ -114,7 +117,7 @@ Advance == TypedTerminal \/ LateReply \/ TypedExit \/ Provisional \/ TypedReady 
            \/ Seal \/ Discover \/ PostInput \/ Restart \/ FinishTyped \/ Admit \/ IdleAgain \/ UNCHANGED turn
            \/ ((Version # "fixed" \/ ~BackgroundReady)
                /\ (Consume \/ Stop \/ Observe \/ Close \/ (Version = "fixed" /\ (Boundary \/ Retry))))
-Next == RequestUnbind \/ (Advance /\ UNCHANGED releasing)
+Next == RequestUnbind \/ Freeze \/ (Advance /\ UNCHANGED boundary)
 KnownRequest == /\ phase # "wrongCut"
                 /\ \A g \in Groups : Match(Bodies(g)) = g
                 /\ Match(<<Words(1),<<"outside">>,Words(2)>>) = <<>>
@@ -124,7 +127,7 @@ Accounting == /\ pending \cup {taken[i] : i \in DOMAIN taken} = Ids
 ToolEnded == phase = "cancelled" => exited \/ tool = {} \/ (quiet /\ tool = {"job/1"})
 SafeStop == phase = "cancelled" => exited \/ ack # "failed"
 Evidence == [][(phase' = "cancelled" /\ phase # "cancelled") => Proof]_vars
-Spec == Init /\ [][Next]_vars /\ WF_turn(Seal) /\ WF_turn(PostInput) /\ WF_turn(TypedReady) /\ WF_turn(FinishTyped) /\ WF_turn(Unbind)
+Spec == Init /\ [][Next]_vars /\ WF_turn(Seal) /\ WF_turn(PostInput) /\ WF_turn(TypedReady) /\ WF_turn(FinishTyped) /\ WF_vars(Freeze) /\ WF_turn(Unbind)
 TypedFinishes == (phase = "typed") ~> (phase = "settled")
 RecoveredFinishes == /\ (recovered /\ phase \in {"stopping","boundary"} /\ quiet /\ fresh /\ tool = {})
                         ~> (phase \in {"cancelled","refused"})

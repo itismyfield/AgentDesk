@@ -949,18 +949,16 @@ impl Screen {
                 s.kind != "USER_INPUT" && !(turn.answered && s.kind == "SYSTEM_MESSAGE")
             }) {
                 let planner = row.kind == "PLANNER_RESPONSE";
-                if (planner || row.kind == "GENERIC") && row.cancelled() {
-                    if planner {
-                        say(&mut prompt.output, &row.content, false);
-                    }
-                    terminal = Some(Stop(StopReason::Cancelled));
-                } else if row.kind == "ERROR_MESSAGE"
-                    || planner && matches!(row.status.as_str(), "ERROR" | "FAILED")
-                {
-                    terminal = Some(Refused);
+                let cancelled = (planner || row.kind == "GENERIC") && row.cancelled();
+                let failed = row.kind == "ERROR_MESSAGE"
+                    || planner && matches!(row.status.as_str(), "ERROR" | "FAILED");
+                if cancelled && planner {
+                    say(&mut prompt.output, &row.content, false);
                 }
                 turn.apply(row, &mut prompt.output, &mut prompt.steered);
-                if terminal.is_some() {
+                if cancelled || failed {
+                    let stop = Stop(StopReason::Cancelled);
+                    terminal = Some(if cancelled { stop } else { Refused });
                     break;
                 }
                 if turn.answered && unspoken(&prompt.output) {
@@ -969,11 +967,8 @@ impl Screen {
             }
             let finished = rest && !log.partial && (turn.answered || expired);
             if steps.peek().is_some() || gone || finished {
-                terminal.get_or_insert(if turn.answered {
-                    Stop(StopReason::EndTurn)
-                } else {
-                    Refused
-                });
+                let answer = Stop(StopReason::EndTurn);
+                terminal.get_or_insert(if turn.answered { answer } else { Refused });
             }
             if let Some(end) = terminal {
                 prompt.terminal = Some((turn.last.saturating_add(1), end));

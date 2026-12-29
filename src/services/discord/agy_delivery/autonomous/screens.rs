@@ -4,7 +4,10 @@ use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, external};
 use crate::services::{
     agy_acp::relay::launch::Screen,
     discord::{
-        external_adopt::binding::{Window, screen_window, settle_ended},
+        external_adopt::binding::{
+            Change::{Close, Read},
+            Window, screen_window, settle_ended,
+        },
         queue_dispatch::canary_workspace::watch_directory,
     },
     session_host::{
@@ -50,7 +53,7 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
                 (key, Some((host, r)), window)
             }
             HostedRecord::Legacy if original && registered() => {
-                let window = Window::load(scope.pool, channel).await.ok()??;
+                let window = Window::update(scope.pool, channel, Read).await.ok()??;
                 (conversation, None, window)
             }
             _ => {
@@ -58,10 +61,8 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
                 return None;
             }
         };
-        let mut start = window.start.filter(|start| *start < window.limit())?;
-        if window.limit() != u64::MAX && !external::detached(scope.pool, &id).await.ok()? {
-            return None;
-        }
+        let mut start = window.start.unwrap_or_default();
+        (start < window.limit()).then_some(())?;
         let (tx, mut changed) = watch::channel(true);
         let signal = Some(((conversation, epoch), tx.clone()));
         if only.is_some() {
@@ -127,51 +128,47 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
                 };
                 let timeout = expired
                     && (host.is_some() || external::detached(&pool, &id).await.unwrap_or(false));
-                let turns = survey(&watcher.root, channel).ok()?;
                 let mut sent = HashSet::new();
-                for state in turns {
-                    if state.autonomous() && !state.is_terminal() {
-                        continue;
-                    }
-                    if !state.sealed() && !state.is_terminal() {
-                        continue 'wake;
+                for state in survey(&watcher.root, channel).ok()? {
+                    match (state.is_terminal(), state.autonomous(), state.sealed()) {
+                        (false, true, _) => continue,
+                        (false, _, false) => continue 'wake,
+                        _ => {}
                     }
                     let same = state.recorded_source().is_ok_and(|(seal, _)| {
                         matches!(seal.terminal, Terminal::Done { conversation: id, .. } if id == conversation)
                     });
-                    let live = state
-                        .live
-                        .filter(|t| same || t.execution_nonce == execution);
-                    if let Some(live) = live {
+                    let Some(live) = state.live else { continue };
+                    if same || live.execution_nonce == execution {
                         sent.extend(live.screen_inputs);
                     }
                 }
                 let source = (dest, execution, conversation);
                 let at = (window.path.clone(), start);
                 let limit = async {
-                    window = Window::load(&pool, channel)
-                        .await?
-                        .filter(|w| w.path == window.path)
-                        .ok_or("agy window changed")?;
+                    let next = Window::update(&pool, channel, Read).await?;
+                    let same = next.filter(|w| w.path == window.path);
+                    window = same.ok_or("agy window changed")?;
                     Ok(window.limit())
                 };
                 let read = Screen::typed(at, source, &sent, (rest, timeout, gone), limit);
                 let (end, prompts) = read.await.ok()?;
-                for prompt in prompts {
-                    let post = watcher.post(&prompt, &mut shown);
+                pending = prompts.last().is_some_and(|p| p.terminal.is_none());
+                for prompt in &prompts {
+                    let post = watcher.post(prompt, &mut shown);
                     post.await.ok()?.then_some(())?;
-                    pending = prompt.terminal.is_none();
                 }
-                if !pending && end >= window.limit() {
-                    let closed = window.close(&pool, &id, end).await?;
+                if !pending && (end >= window.limit() || gone && window.limit() == u64::MAX) {
+                    let close = Window::update(&pool, channel, Close(&window, end));
+                    if close.await.ok()?.is_none() {
+                        changed.mark_changed();
+                        continue;
+                    }
                     drop(_lock);
-                    if closed {
+                    if window.limit() != u64::MAX {
                         settle_ended(shared, &pool, &shared.provider, Some(&id)).await;
                     }
-                    return Some(closed);
-                }
-                if gone && window.limit() == u64::MAX {
-                    return window.close(&pool, &id, end).await;
+                    return Some(true);
                 }
                 if !pending {
                     start = end;

@@ -1277,6 +1277,9 @@ async fn register_agy(rig: &mut Rig, conversation: &str, live: bool) -> PathBuf 
     rig.channel += 25;
     rig.owner.channel_id = rig.channel.to_string();
     rig.owner.logical_key.push_str("-thread");
+    let window = crate::services::discord::external_adopt::binding::Window::initial(&path)
+        .await
+        .unwrap();
     let mut tx = rig.pool.begin().await.unwrap();
     external::register(
         &mut tx,
@@ -1289,13 +1292,7 @@ async fn register_agy(rig: &mut Rig, conversation: &str, live: bool) -> PathBuf 
     .await
     .unwrap()
     .unwrap();
-    crate::services::discord::external_adopt::binding::remember_window(
-        &mut *tx,
-        rig.channel,
-        &path,
-    )
-    .await
-    .unwrap();
+    window.store(&mut *tx, rig.channel).await.unwrap();
     tx.commit().await.unwrap();
     let pid = std::process::id();
     let start = if live {
@@ -1398,6 +1395,11 @@ fn agy_typed_screen_stops_keep_partial_text_and_distinguish_failure_pg() {
 }
 
 #[test]
+fn agy_typed_screen_recovers_a_remote_unbind_after_watch_failure_pg() {
+    typed_screen(TypedCase::Remote);
+}
+
+#[test]
 fn agy_typed_screen_delivers_the_reply_before_external_unbind_pg() {
     typed_screen(TypedCase::Unbind);
 }
@@ -1487,6 +1489,7 @@ enum TypedCase {
     Offline,
     Canceled,
     Stop,
+    Remote,
     Unbind,
     Restart,
     Discord,
@@ -1505,7 +1508,10 @@ fn typed_screen(case: TypedCase) {
     settled_turn(Dialect::Agy, "one", async |rig: &mut Rig, log: Log| {
         let _home =
             crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &rig.root);
-        let path = if matches!(case, TypedCase::Unbind | TypedCase::Stop) {
+        let path = if matches!(
+            case,
+            TypedCase::Unbind | TypedCase::Stop | TypedCase::Remote
+        ) {
             rig.end(&log).await;
             let logs = register_agy(rig, &Uuid::new_v4().to_string(), true).await;
             let path = logs.join("transcript_full.jsonl");
@@ -1558,19 +1564,31 @@ fn typed_screen(case: TypedCase) {
             let connect = std::future::ready(Some(recovery_tests::share(&rig.wire)));
             recovery_ports::recover_channels(&shared, None, connect).await;
         };
-        if !matches!(case, TypedCase::Offline) {
+        if !matches!(case, TypedCase::Offline | TypedCase::Remote) {
             resume().await;
         }
-        let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
         let input = serde_json::json!({"type":"USER_INPUT","step_index":2,"status":"DONE","content":"<USER_REQUEST>\nfrom terminal\n</USER_REQUEST>"});
         let answer = serde_json::json!({"type":"PLANNER_RESPONSE","step_index":3,"status":"DONE","content":"terminal answer"}).to_string();
+        if matches!(case, TypedCase::Remote) {
+            writeln!(file, "{{}}").unwrap();
+            use crate::services::discord::external_adopt::binding::switch_window;
+            switch_window(&rig.pool, channel, false).await.unwrap();
+            switch_window(&rig.pool, channel, true).await.unwrap();
+        }
         writeln!(file, "{input}").unwrap();
         let expect = async |text: &str| {
             tokio::time::timeout(Duration::from_secs(5), rig.posted(text))
                 .await
                 .unwrap_or_else(|_| panic!("missing {text}: {:?}", contents(&rig.wire)));
         };
-        if matches!(case, TypedCase::Unbind | TypedCase::Stop) {
+        if matches!(
+            case,
+            TypedCase::Unbind | TypedCase::Stop | TypedCase::Remote
+        ) {
             use crate::services::discord::external_adopt::binding;
             use crate::test_support::wait::poll_within;
             let released = async || {
@@ -1586,6 +1604,56 @@ fn typed_screen(case: TypedCase) {
                     .unwrap();
             };
             let typed = |i, word| serde_json::json!({"type":"USER_INPUT","step_index":i,"status":"DONE","content":format!("<USER_REQUEST>\n{word}\n</USER_REQUEST>")});
+            if matches!(case, TypedCase::Remote) {
+                use crate::services::discord::{
+                    shared_state::test_rest,
+                    test_fixtures::{
+                        discord_http::{MockDiscord, message_json},
+                        discord_user_json,
+                    },
+                };
+                let logs = path.parent().unwrap();
+                let hidden = logs.with_extension("offline");
+                std::fs::rename(logs, &hidden).unwrap();
+                resume().await;
+                {
+                    let _remote = crate::config::session_hosts::force_for_test(Some("node-b"), &[]);
+                    unbind().await;
+                }
+                std::fs::rename(&hidden, logs).unwrap();
+                writeln!(file, "{answer}").unwrap();
+                let next = Arc::new(std::sync::atomic::AtomicU64::new(900_001));
+                let mock = MockDiscord::start_with_request(move |_, uri, body| {
+                    let value = if uri.path().ends_with("/users/@me") {
+                        discord_user_json(9, "fixture", true)
+                    } else {
+                        let value: serde_json::Value =
+                            serde_json::from_slice(body).unwrap_or_default();
+                        let id = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        message_json(
+                            id,
+                            channel,
+                            9,
+                            value["content"].as_str().unwrap_or_default(),
+                            "2026-10-02T00:00:00+00:00",
+                        )
+                    };
+                    std::future::ready(Some((200, value)))
+                })
+                .await;
+                let _rest = test_rest::install(mock.http.clone());
+                binding::settle_ended(&shared, &rig.pool, &shared.provider, None).await;
+                poll_within(released, Duration::from_secs(5), "recover remote unbind")
+                    .await
+                    .unwrap();
+                let posted = mock.successful_requests_for(channel).join("\n");
+                for text in ["from terminal", "terminal answer"] {
+                    assert_eq!(posted.matches(text).count(), 1, "{posted}");
+                }
+                gate.lost();
+                end_switch(channel, false);
+                return;
+            }
             if matches!(case, TypedCase::Stop) {
                 let part = serde_json::json!({"type":"PLANNER_RESPONSE","step_index":3,"status":"INTERRUPTED","content":"partial paragraph"});
                 let failure =
@@ -1643,6 +1711,9 @@ fn typed_screen(case: TypedCase) {
             )
             .unwrap();
             unbind().await;
+            binding::switch_window(&rig.pool, channel, true)
+                .await
+                .unwrap();
             resume().await;
             expect("unbind reserved").await;
             let done = poll_within(
@@ -1803,7 +1874,10 @@ fn a_restarted_screen_keeps_published_cards_and_finishes_once_pg() {
         )
         .unwrap();
         use crate::services::discord::external_adopt::binding;
-        binding::remember_window(&rig.pool, CHANNEL, &path)
+        binding::Window::initial(&path)
+            .await
+            .unwrap()
+            .store(&rig.pool, CHANNEL)
             .await
             .unwrap();
         let log = path.clone();

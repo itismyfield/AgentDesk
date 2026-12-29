@@ -6,12 +6,14 @@ stateDiagram-v2
   [*] --> Idle
   Idle --> Following: Discord 글 접수
   Idle --> Typed: 연결 이후 해제 경계까지 완성된 직접 입력 발견
-  Idle --> Detached: 해제 요청 시 남은 답 없음
+  Idle --> Requested: 해제 요청을 공유 저장소에 기록
+  Requested --> Detached: 소유 노드가 경계를 고정하고 미전달 글이 없음을 확인
   Typed --> Awaiting: 입력 표시를 한 번 게시
   Typed --> Typed: 재시작 후 같은 턴의 영수증 대조
   Awaiting --> Awaiting: 재시작, 작업 중 응답, 권한 확인 또는 외부 창의 무변경
-  Typed --> Typed: 해제 요청과 끝 위치를 함께 저장
+  Typed --> Typed: 소유 노드가 해제 요청을 보고 끝 위치를 고정
   Awaiting --> Awaiting: 해제 뒤 현재 답만 게시, 재시작해도 같은 위치 적용
+  Awaiting --> Awaiting: 종료 시 경계가 바뀌면 다시 읽고, 감시가 끊기면 기존 정산에서 복구
   Awaiting --> Interrupted: 작성 또는 도구 중단 기록
   Interrupted --> Settled: 부분 답과 중단 표시
   Awaiting --> Failed: 실패 기록

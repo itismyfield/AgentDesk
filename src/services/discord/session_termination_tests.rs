@@ -672,6 +672,9 @@ mod external_adoption {
             provider: &ProviderKind,
         ) -> Result<(), external::AdoptRefusal> {
             let (key, owner) = external_adopt::destination(&self.place, provider).unwrap();
+            let window = binding::Window::initial(&self.cwd.join("transcript.jsonl"))
+                .await
+                .unwrap();
             let mut tx = self.pool.begin().await.unwrap();
             external::register(
                 &mut tx,
@@ -684,9 +687,7 @@ mod external_adoption {
             .await
             .unwrap()?;
             if *provider == ProviderKind::Antigravity {
-                binding::remember_window(&mut *tx, THREAD, &self.cwd.join("transcript.jsonl"))
-                    .await
-                    .unwrap();
+                window.store(&mut *tx, THREAD).await.unwrap();
             }
             tx.commit().await.unwrap();
             Ok(())

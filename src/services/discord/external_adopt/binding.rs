@@ -3,6 +3,7 @@ use crate::db::postgres::shared_config::Setting;
 use crate::services::agy_acp::relay::launch::Screen;
 use crate::services::channel_roles;
 use crate::services::cluster::intake_router_hook::owner_record::plan;
+use crate::services::discord::agy_delivery::autonomous;
 use crate::services::discord::runtime_store::channel_prefs::{TerminalMove, begin_terminal_move};
 use crate::services::discord::shared_state::ChannelOwners;
 use crate::services::session_host::{
@@ -31,7 +32,7 @@ pub(in crate::services::discord) async fn state(
     .await
 }
 
-#[derive(serde::Serialize, Deserialize)]
+#[derive(serde::Serialize, Deserialize, PartialEq)]
 pub(crate) struct Window {
     pub(crate) path: PathBuf,
     pub(crate) edges: Vec<u64>,
@@ -42,74 +43,117 @@ fn problem(error: impl std::fmt::Debug) -> String {
     format!("{error:?}")
 }
 
-impl Window {
-    pub(crate) async fn load(pool: &PgPool, id: u64) -> Result<Option<Self>, String> {
-        let key = id.to_string();
-        let setting = Setting("agy_window", &key);
-        let value = setting.read(pool).await.map_err(problem)?;
-        let Some(value) = value else { return Ok(None) };
-        let mut window: Self = serde_json::from_str(&value).map_err(problem)?;
-        if window.start.is_none() {
-            window = window.mark(pool, id, false).await?;
-        }
-        Ok(Some(window))
-    }
-
-    fn checkpoint(&self) -> Result<u64, String> {
-        use crate::services::codex_tui::session::checkpoint;
-        match self.path.metadata() {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
-            Ok(meta) => checkpoint::at(&self.path, meta.len()).map_err(problem),
-            Err(e) => Err(problem(e)),
-        }
-    }
-
-    pub(crate) fn limit(&self) -> u64 {
-        if self.edges.len() % 2 == 1 {
-            u64::MAX
-        } else {
-            self.edges.last().copied().unwrap_or(0)
-        }
-    }
-
-    async fn mark(mut self, db: impl PgExecutor<'_>, id: u64, renew: bool) -> Result<Self, String> {
-        let end = self.checkpoint()?;
-        if renew {
-            self.edges.extend([end, end]);
-        } else if self.start.replace(end).is_some() {
-            self.edges.push(end);
-        }
-        let value = serde_json::to_string(&self).map_err(problem)?;
-        let key = id.to_string();
-        let setting = Setting("agy_window", &key);
-        setting.put(db, &value, false).await.map_err(problem)?;
-        Ok(self)
-    }
-
-    pub(crate) async fn close(mut self, pool: &PgPool, id: &str, end: u64) -> Option<bool> {
-        let before = serde_json::to_string(&self).ok()?;
-        if self.limit() == u64::MAX {
-            self.edges.push(end);
-        }
-        self.start = self.edges.last().copied();
-        let after = serde_json::to_string(&self).ok()?;
-        let key = Setting("agy_window", id);
-        key.exchange(pool, &before, &after).await.ok()
-    }
+#[derive(Clone, Copy)]
+pub(crate) enum Change<'a> {
+    Read,
+    Attach(&'a Path),
+    Switch(bool),
+    Close(&'a Window, u64),
 }
 
-pub(crate) async fn remember_window(
-    db: impl sqlx::PgExecutor<'_>,
-    id: u64,
-    transcript: &Path,
-) -> Result<Window, String> {
-    Window {
-        path: transcript.with_file_name("transcript_full.jsonl"),
-        edges: Vec::new(),
-        start: Some(0),
+impl Window {
+    pub(crate) fn limit(&self) -> u64 {
+        match self.edges.chunks(2).next_back() {
+            Some([_, end]) => *end,
+            _ => u64::MAX,
+        }
     }
-    .mark(db, id, false)
-    .await
+
+    pub(crate) async fn initial(transcript: &Path) -> Result<Self, String> {
+        let path = transcript.with_file_name("transcript_full.jsonl");
+        let measure = move || {
+            use crate::services::codex_tui::session::checkpoint;
+            let start = match path.metadata() {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                Ok(meta) => Some(checkpoint::at(&path, meta.len()).map_err(problem)?),
+                Err(e) => return Err(problem(e)),
+            };
+            let edges = start.into_iter().collect();
+            Ok(Self { path, edges, start })
+        };
+        let task = tokio::task::spawn_blocking(measure);
+        task.await.map_err(problem)?
+    }
+
+    pub(crate) async fn store(&self, db: impl PgExecutor<'_>, id: u64) -> Result<(), String> {
+        let key = Setting("agy_window", &id.to_string());
+        let value = serde_json::to_string(self).map_err(problem)?;
+        key.put(db, &value, false).await.map_err(problem)
+    }
+
+    pub(crate) async fn update(
+        pool: &PgPool,
+        id: u64,
+        change: Change<'_>,
+    ) -> Result<Option<Self>, String> {
+        use Change::*;
+        let thread = id.to_string();
+        let key = Setting("agy_window", &thread);
+        let mut sample: Option<(_, Self)> = None;
+        loop {
+            let mut tx = pool.begin().await.map_err(problem)?;
+            let owner = sqlx::query_as::<_, (bool,bool)>(
+                "SELECT coalesce(s.instance_id=$2,false) AND e.bind_state <> 'released', e.release_requested
+                 FROM external_threads e LEFT JOIN sessions s ON s.channel_id=e.thread_id
+                 WHERE e.thread_id=$1 AND e.bind_state IS NOT NULL FOR UPDATE OF e")
+                .bind(&thread).bind(crate::config::session_hosts::local_node())
+                .fetch_optional(&mut *tx).await.map_err(problem)?;
+            let (local, releasing) = owner.unwrap_or((true, false));
+            if !local {
+                return Ok(None);
+            }
+            let raw = key.lock_preference(&mut tx).await.map_err(problem)?;
+            let decode = |s: &str| serde_json::from_str::<Self>(s).map_err(problem);
+            let mut current = raw.as_deref().map(decode).transpose()?;
+            let open = current.as_ref().is_some_and(|w| w.limit() == u64::MAX);
+            let path = match (change, current.as_mut()) {
+                (Close(expected, end), Some(w)) if w == expected && !(releasing && open) => {
+                    w.edges.extend(w.edges.is_empty().then_some(0));
+                    w.edges.extend(open.then_some(end));
+                    w.start = w.edges.last().copied();
+                    None
+                }
+                (Close(..), _) => return Ok(None),
+                (_, Some(w)) if releasing && open => Some(w.path.as_path()),
+                _ if releasing => return Ok(current),
+                (Attach(path), w) if w.as_ref().is_none_or(|w| w.path != path) => Some(path),
+                (Switch(screen), Some(w)) if screen || open => Some(w.path.as_path()),
+                _ => return Ok(current),
+            };
+            if let Some(path) = path {
+                let version = (releasing, raw);
+                let Some((_, mut fresh)) = sample.filter(|(v, _)| v == &version) else {
+                    tx.rollback().await.map_err(problem)?;
+                    sample = Some((version, Self::initial(path).await?));
+                    continue;
+                };
+                if let Some(mut w) = current.filter(|w| w.path == fresh.path) {
+                    let last = w.edges.last().copied().unwrap_or(0);
+                    let end = match fresh.start {
+                        None if w.edges.is_empty() => return Ok(None),
+                        Some(end) if end >= last => end,
+                        _ => return Err("agy transcript missing or truncated".into()),
+                    };
+                    w.edges.extend(w.edges.is_empty().then_some(0));
+                    w.edges.push(end);
+                    if !releasing && open && matches!(change, Switch(true)) {
+                        w.edges.push(end);
+                    } else if !releasing {
+                        w.start = Some(end);
+                    }
+                    fresh = w;
+                }
+                current = Some(fresh);
+            }
+            let window = current.ok_or("agy window disappeared")?;
+            window.store(&mut *tx, id).await?;
+            tx.commit().await.map_err(problem)?;
+            if releasing && open || !releasing && matches!(change, Switch(false)) {
+                autonomous::signal_screen(id, releasing);
+            }
+            return Ok(Some(window));
+        }
+    }
 }
 
 pub(crate) async fn screen_window(pool: &PgPool, id: u64, raw: &str) -> Result<Window, String> {
@@ -118,29 +162,20 @@ pub(crate) async fn screen_window(pool: &PgPool, id: u64, raw: &str) -> Result<W
     let folder = agy_profile().ok_or("agy profile unavailable")?;
     let path = Screen::transcript(&folder.join(Folder::Shared.name()), raw)
         .ok_or("invalid agy conversation")?;
-    if let Some(window) = Window::load(pool, id).await?.filter(|w| w.path == path) {
-        return Ok(window);
-    }
-    remember_window(pool, id, &path).await
+    let w = Window::update(pool, id, Change::Attach(&path)).await?;
+    w.filter(|w| w.path == path)
+        .ok_or("agy window changed".into())
 }
 
 pub(crate) async fn switch_window(pool: &PgPool, id: u64, screen: bool) -> Result<(), String> {
-    if !screen {
-        crate::services::discord::agy_delivery::autonomous::signal_screen(id, false);
-    }
-    if let Some(window) = Window::load(pool, id).await? {
-        let open = window.edges.len() % 2 == 1;
-        if screen || open {
-            window.mark(pool, id, screen && open).await?;
-        }
-    }
-    Ok(())
+    let switch = Change::Switch(screen);
+    Window::update(pool, id, switch).await.map(drop)
 }
 
 pub(crate) async fn agy_notice(pool: &PgPool, id: u64) -> Result<bool, String> {
     let root = crate::config::runtime_root().ok_or("runtime root is missing")?;
     use crate::services::discord::agy_delivery::Plan;
-    let window = Window::load(pool, id).await?;
+    let window = Window::update(pool, id, Change::Read).await?;
     tokio::task::spawn_blocking(move || {
         let turns = store::agy_delivery::survey(&root, id).map_err(problem)?;
         if !turns.iter().all(Plan::delivered) {
@@ -150,7 +185,7 @@ pub(crate) async fn agy_notice(pool: &PgPool, id: u64) -> Result<bool, String> {
         let sent = logs.flat_map(|live| live.screen_inputs).collect();
         let Some(w) = window else { return Ok(false) };
         match Screen::missed(&w.path, &w.edges, &sent) {
-            Ok(true) if w.limit() != u64::MAX && w.start.is_some_and(|s| s < w.limit()) => {
+            Ok(true) if w.limit() != u64::MAX && w.start.unwrap_or_default() < w.limit() => {
                 Err("agy input awaits delivery".into())
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -225,6 +260,11 @@ pub(super) async fn bind(
     use crate::services::cluster::intake_router_hook::owner_record::{
         OwnerIdentity, custody, read_latest_owner_in_tx,
     };
+    let window = if provider == ProviderKind::Antigravity {
+        Some(Window::initial(&original.path).await.map_err(unavailable)?)
+    } else {
+        None
+    };
     let mut tx = pool.begin().await.map_err(unavailable)?;
     let id = OwnerIdentity::new(provider.as_str(), &parent.to_string());
     custody::lock(&mut tx, &id).await.map_err(unavailable)?;
@@ -260,10 +300,8 @@ pub(super) async fn bind(
         place.discard().await;
         return Err(refusal.into());
     }
-    if provider == ProviderKind::Antigravity {
-        remember_window(&mut *tx, thread, &original.path)
-            .await
-            .map_err(unavailable)?;
+    if let Some(window) = window {
+        window.store(&mut *tx, thread).await.map_err(unavailable)?;
     }
     let moved = TerminalMove {
         host: host.as_str().into(),
@@ -309,37 +347,14 @@ pub async fn release_self(pool: &PgPool, pid: u32) -> Result<Value, Refusal> {
 }
 
 pub async fn request(pool: &PgPool, thread: &str) -> Option<Result<Value, Refusal>> {
-    let release = async {
-        let mut tx = pool.begin().await.map_err(unavailable)?;
-        let Some(state) = external::request_release(&mut *tx, thread)
-            .await
-            .map_err(unavailable)?
-        else {
-            return Ok(None);
-        };
-        let key = Setting("agy_window", thread);
-        if state != "released"
-            && let Some(value) = key.lock_preference(&mut tx).await.map_err(unavailable)?
-        {
-            let mut window: Window = serde_json::from_str(&value).map_err(unavailable)?;
-            if window.limit() == u64::MAX {
-                let end = window.checkpoint().map_err(unavailable)?;
-                window.edges.push(end);
-                let value = serde_json::to_string(&window).map_err(unavailable)?;
-                key.put(&mut *tx, &value, false)
-                    .await
-                    .map_err(unavailable)?;
-            }
-        }
-        tx.commit().await.map_err(unavailable)?;
-        if let Ok(id) = thread.parse() {
-            crate::services::discord::agy_delivery::autonomous::signal_screen(id, true);
-        }
-        Ok(Some(
-            json!({"ok":true,"thread_id":thread,"state":state,"release_requested":true}),
-        ))
-    };
-    release.await.transpose()
+    let id = thread.parse().ok()?;
+    let state = external::request_release(pool, thread).await.transpose()?;
+    if state.is_ok()
+        && let Err(e) = Window::update(pool, id, Change::Read).await
+    {
+        return Some(Err(unavailable(e)));
+    }
+    Some(state.map(|state| json!({"ok":true,"thread_id":thread,"state":state,"release_requested":true})).map_err(unavailable))
 }
 
 pub async fn settle_ended(
@@ -403,6 +418,12 @@ pub async fn settle_ended(
         let Ok(session) = raw else { continue };
         let owners = shared.restart.native_channel_owners.get();
         if let Err(error) = finish(owners, pool, provider, id, moved, session).await {
+            if *provider == ProviderKind::Antigravity
+                && !autonomous::watching_screen(id)
+                && let Some(io) = shared.turn_io()
+            {
+                (io.replay.wake)(shared, id);
+            }
             tracing::warn!(id, error, "binding release held");
         }
     }
@@ -501,7 +522,7 @@ async fn finish(
         return Err("awaiting writer".into());
     }
     if agy {
-        crate::services::discord::agy_delivery::autonomous::signal_screen(id, false);
+        autonomous::signal_screen(id, false);
     }
     if let Some(fence) = closing.0.take() {
         fence.detach();
