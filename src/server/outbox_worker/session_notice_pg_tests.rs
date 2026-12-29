@@ -311,8 +311,8 @@ async fn eligible_lifecycle_notice_pins_provider_display_and_deduplicates_after_
         format!("Bot {PROVIDER}"),
         "designated notice must post with the owning provider, never notify"
     );
-    assert_eq!(posts[0].1["content"], display["content"]);
-    assert_inline(posts[0].1["content"].as_str().unwrap());
+    assert_eq!(posts[0].1["embeds"][0]["title"], "새 대화");
+    assert_eq!(posts[0].1["content"], ORIGINAL);
     assert_eq!(
         sqlx::query_scalar::<_, String>("SELECT status FROM message_outbox WHERE id=$1")
             .bind(id)
@@ -365,18 +365,18 @@ async fn eligible_lifecycle_notice_pins_provider_display_and_deduplicates_after_
     assert_eq!(posts.len(), 2);
     assert_eq!(posts[1].0, format!("Bot {PROVIDER}"));
     let content = posts[1].1["content"].as_str().unwrap();
-    assert_inline(content);
+    assert_eq!(posts[1].1["embeds"][0]["title"], "대기열 가득 참");
     let (visible, marked) =
         crate::domain::outbound::alert_origin::strip_operational_alert_origin(content);
     assert!(
         marked,
         "overflow provider POST must retain its non-turn origin"
     );
-    assert_eq!(
-        visible,
+    assert_eq!(visible, "⚠️ queue overflow");
+    assert_inline(
         designation(&pool, overflow).await.unwrap()["content"]
             .as_str()
-            .unwrap()
+            .unwrap(),
     );
     reopened.close().await;
     pool.close().await;
@@ -455,7 +455,8 @@ async fn designated_unknown_owner_retries_without_notify_fallback_pg() {
         format!("Bot {PROVIDER}"),
         "a null hint must resolve the actual owner at retry, never the notify bot"
     );
-    assert_inline(posts[0].1["content"].as_str().unwrap());
+    assert_eq!(posts[0].1["embeds"][0]["title"], "새 대화");
+    assert_eq!(posts[0].1["content"], ORIGINAL);
     assert_eq!(
         designation(&pool, id).await,
         Some(display),

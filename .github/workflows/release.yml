@@ -11,15 +11,6 @@ on:
       - 'scripts/release_source.py'
       - 'scripts/verify_release_artifacts.py'
       - 'scripts/verify_release_candidate.py'
-      - 'scripts/dev-instance.sh'
-      - 'scripts/dev_instance/**'
-      - 'scripts/lib/deploy_rollback.sh'
-      - 'scripts/lib/deploy_source.sh'
-      - 'scripts/_defaults.sh'
-      - 'scripts/agy_acp_rollback.py'
-      - 'tests/fixtures/hc_t14_fake_provider.py'
-      - 'tests/e2e/hc_owner.py'
-      - 'tests/fixtures/pipeline/store.yaml'
       - 'tests/test_package_release.py'
   workflow_dispatch:
     inputs:
@@ -37,7 +28,7 @@ permissions:
 
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -239,6 +230,7 @@ jobs:
           echo "10efdba04b80f46be9c13a68fc28f9293084456f778f60c49f1ed0e4e6eedbee  hc" | sha256sum -c -
           chmod 700 hc
       - name: Install and exercise the archived candidate
+        timeout-minutes: ${{ runner.os == 'Linux' && 6 || 3 }}
         shell: bash
         env:
           RELEASE_TARGET: ${{ matrix.target }}

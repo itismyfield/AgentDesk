@@ -6,6 +6,41 @@ use crate::services::cluster::intake_router_hook::owner_record::event::{self, St
 
 pub(super) const UNRESOLVED: &str = "409 Conflict";
 
+pub(super) fn notice_title(row: &PendingMessageOutboxRow) -> Option<&'static str> {
+    let session = row.session_key.as_deref().unwrap_or_default();
+    let origin = session
+        .strip_prefix("tui_o:")
+        .and_then(|s| s.split(':').next());
+    Some(match (row.source.as_str(), row.reason_code.as_deref()?) {
+        ("queue_overflow_notice", "queue_overflow.evict") => "대기열 가득 참",
+        ("retained_input_notice", "retained.unconfirmed" | "refused.readiness_unproven")
+        | ("retained_input_notice", "provider.exit" | "pending.unproven") => "입력 보관",
+        ("lifecycle_notifier", "external.unavailable" | "external.waiting")
+        | ("lifecycle_notifier", "external.unbound")
+        | ("routing_transition", "routing.to_peer" | "routing.to_home") => "연결 준비",
+        ("system", "remote_agent.registration_failed") => "접수 실패",
+        ("lifecycle_notifier", "intake.forward_exhausted") => "전달 실패",
+        ("system", "remote_agent.timeout") => "답변 기한 만료",
+        ("system", "remote_agent.delivery_unknown") => "접수 확인",
+        ("lifecycle_notifier", "lifecycle.session_resume_failed") => "새 대화",
+        ("tui_o_alarm", code)
+            if origin? == row.target.strip_prefix("channel:")?
+                && crate::services::tui_o::alarm::user_alarm(
+                    code.strip_prefix("tui_o.writer_alarm.")?,
+                ) =>
+        {
+            "출력 정지"
+        }
+        ("system", "project_done") => "프로젝트 완료",
+        ("routine-runtime", "routine_paused" | "routine_paused_stale") => "예약 작업 정지",
+        ("routine-runtime", "routine_run_attention" | "routine_consecutive_failures") => {
+            "예약 작업 확인"
+        }
+        ("lifecycle_notifier", "effort.restart_interrupted") => "설정 적용",
+        _ => return None,
+    })
+}
+
 pub(super) async fn deliver(
     registry: &HealthRegistry,
     pg_pool: &PgPool,
@@ -42,14 +77,13 @@ pub(super) async fn deliver(
     let nonce = event.nonce.clone();
     let content =
         crate::domain::outbound::alert_origin::prepend_operational_alert_origin(&event.content);
-    let message_id = match crate::services::chat::outbound::send_gate::post_routing_notice(
-        registry, channel, &content, &event.bot, &nonce,
-    )
-    .await
-    {
-        Ok(message_id) => message_id,
-        Err((status, error)) => return (status.into(), error),
-    };
+    use crate::services::chat::outbound::send_gate::post_routing_notice;
+    let title = notice_title(row);
+    let message_id =
+        match post_routing_notice(registry, channel, &content, &event.bot, &nonce, title).await {
+            Ok(message_id) => message_id,
+            Err((status, error)) => return (status.into(), error),
+        };
     match event::record_sent(pg_pool, row.id, &event.nonce, &message_id).await {
         Ok(true) => sent(&message_id),
         Ok(false) => (
@@ -109,6 +143,7 @@ pub(super) async fn deliver_owned(
         return Err(refused("mailbox destination mismatch"));
     }
     let target = (owner.channel, owner.guild, owner.bot);
+    let recipient = (owner.channel, owner.bot);
     if owner.publication {
         use crate::config::remote_agents::{binding, publication};
         if publication().map(|p| (p.channel_id, p.guild_id, p.reply_bot_user_id)) != Some(target) {
@@ -125,6 +160,7 @@ pub(super) async fn deliver_owned(
         }
     }
     let parts = crate::domain::message_split::mailbox_parts(&row.content);
+    let title = notice_title(row).filter(|_| parts.len() == 1);
     for (index, part) in parts.into_iter().enumerate().skip(owner.confirmed.len()) {
         let http =
             send_gate::resolve_original_bot_http(registry, target, owner.publication).await?;
@@ -136,7 +172,7 @@ pub(super) async fn deliver_owned(
         }
         let message = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            send_gate::mailbox_receipt(http, (owner.channel, owner.bot), &content, &nonce, started),
+            send_gate::mailbox_receipt(http, recipient, &content, &nonce, started, title),
         )
         .await
         .map_err(retryable)??;

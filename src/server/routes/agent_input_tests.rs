@@ -1023,7 +1023,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             let card = writes.iter().find(|w| w.contains(url)).unwrap();
             assert!(card.contains("버튼을 눌러 주세요") && card.contains("ExampleApp"));
             assert!(card.contains("기기 확인이 필요해요") && !card.contains("private attempt"));
-            assert!(card.contains("KST") && !card.contains("private instructions"));
+            assert!(card.contains("한국 시간") && !card.contains("private instructions"));
             assert!(!card.contains("private label") && !card.contains("private value"));
             let actual = (card.contains("window.jpg"), card.contains("filename="));
             if actual != (attach, attach) {
@@ -1649,11 +1649,9 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         create["human_only"] = json!("verification");
         complete(&app, create, &auth, "delivered").await;
         let writes = bot.requests_for(channel);
-        assert!(
-            writes
-                .iter()
-                .any(|w| w.contains("/handoff/") && w.contains("KST") && w.contains("본인 인증"))
-        );
+        assert!(writes.iter().any(|w| w.contains("/handoff/")
+            && w.contains("한국 시간")
+            && w.contains("본인 인증")));
         assert!(writes.iter().all(|w| !w.contains("continue exact channel")));
         let messages = queue_texts(&runtime, channel).await;
         await_within(release.wait(), WAIT_CAP).await;

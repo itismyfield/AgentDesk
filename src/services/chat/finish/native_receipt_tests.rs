@@ -1861,7 +1861,7 @@ async fn codex_exit_after_replacement(received: bool) {
     let notices = notices().await;
     assert_eq!(notices.len(), usize::from(received), "{notices:?}");
     if received {
-        assert!(notices[0].contains("공급자 프로세스가 종료되어"));
+        assert!(notices[0].contains("작업이 끝나 답변이 멈췄어요"));
     }
     retired(&owner, &id, ResultKind::Cancelled).await;
     pool.close().await;
@@ -2202,8 +2202,10 @@ async fn codex_native_completion_saves_the_answer_and_session_pg() {
     db.drop().await;
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].1.as_deref(), Some("completed"));
+    let nonce = source.target["execution_nonce"].as_str().unwrap();
+    let execution = crate::domain::outbound::key::outbound_full_fingerprint(&[nonce]);
     let span = json!({"kind":"task","tool_name":"CommandExecution","is_error":false,
-        "span_id":"command","offset_ms":100,"exec_ms":250});
+        "span_id":"command","offset_ms":100,"exec_ms":250,"execution_id":execution});
     assert_eq!(
         (answers, selector),
         (

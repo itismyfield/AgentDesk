@@ -162,11 +162,25 @@ async fn a_delegation_handoff_carries_the_origin_and_requester_route_pg() {
     assert_eq!(delegation.requester_provider, ProviderKind::Antigravity);
 
     let supplied = Some("G-1");
-    let (metadata, caller_delegation) =
-        admit_origin(&pool, "sec", "worker-a", true, supplied, None)
-            .await
-            .unwrap();
-    let caller_delegation = caller_delegation.unwrap();
+    let HandoffOrigin {
+        metadata,
+        delegation,
+        mut route,
+        ..
+    } = handoff_origin(&pool, "sec", "worker-a", true, supplied, None, None)
+        .await
+        .unwrap();
+    record_target(
+        &pool,
+        metadata.as_ref(),
+        9,
+        &DelegationTerms::default(),
+        route.as_mut(),
+    )
+    .await
+    .unwrap();
+    route.unwrap().commit().await.unwrap();
+    let caller_delegation = delegation.unwrap();
     assert_eq!(metadata_origin_id(metadata.as_ref()).as_deref(), supplied);
     assert_eq!(caller_delegation.origin.id(), "G-1");
     assert_eq!(caller_delegation.origin.requester_channel, 7_100_001);
@@ -175,12 +189,7 @@ async fn a_delegation_handoff_carries_the_origin_and_requester_route_pg() {
         caller_delegation.requester_provider,
         ProviderKind::Antigravity
     );
-    let control = FakeControl {
-        expected_input: Some(("worker-a", "G-1")),
-        state: Mutex::new(Some(json!({"consumption": "consumed", "channel_id": "9",
-                "execution_id": "discord:9:5", "terminal": null}))),
-        ..Default::default()
-    };
+    let control = FakeControl::default();
     let actor = Actor {
         owner: Some(7),
         user: 7,
@@ -269,9 +278,6 @@ async fn delegation_reserved_origins_do_not_block_result_cards_pg() {
 
 #[derive(Default)]
 struct FakeControl {
-    expected_input: Option<(&'static str, &'static str)>,
-    state: Mutex<Option<Value>>,
-    reads: AtomicUsize,
     stops: AtomicUsize,
     stopped: Mutex<Vec<String>>,
     answer: Mutex<Option<Value>>,
@@ -279,17 +285,6 @@ struct FakeControl {
 
 #[async_trait::async_trait]
 impl DelegationControl for FakeControl {
-    async fn input_result(&self, agent: &str, origin: &str) -> Result<Value, String> {
-        if let Some(expected) = self.expected_input {
-            assert_eq!((agent, origin), expected);
-        }
-        self.reads.fetch_add(1, Ordering::SeqCst);
-        self.state
-            .lock()
-            .unwrap()
-            .clone()
-            .ok_or("input_result_unavailable".into())
-    }
     async fn stop(&self, origin_id: &str) -> Result<Value, String> {
         self.stops.fetch_add(1, Ordering::SeqCst);
         self.stopped.lock().unwrap().push(origin_id.to_string());
@@ -327,16 +322,7 @@ async fn card_controls_obey_only_the_owner_and_stop_only_a_running_delegation() 
     for (user, channel) in [(8, 42), (7, 43)] {
         assert!(press(Click::Stop, user, channel).await.contains("소유자만"));
     }
-    assert_eq!((count(&control.reads), count(&control.stops)), (0, 0));
-
-    assert!(
-        press(Click::Stop, 7, 42)
-            .await
-            .contains("중단하지 않았습니다")
-    );
-    let running = json!({"consumption": "consumed", "channel_id": "9",
-        "execution_id": "discord:9:5", "terminal": null});
-    *control.state.lock().unwrap() = Some(running);
+    assert_eq!(count(&control.stops), 0);
     assert!(press(Click::Stop, 7, 42).await.contains("중단했습니다"));
     assert_eq!(*control.stopped.lock().unwrap(), [origin.id()]);
     let unconfirmed = json!({"result": "unconfirmed", "reason": "still_running"});
@@ -347,20 +333,11 @@ async fn card_controls_obey_only_the_owner_and_stop_only_a_running_delegation() 
     *control.answer.lock().unwrap() = Some(refused);
     let kept = press(Click::Stop, 7, 42).await;
     assert!(
-        kept.contains("받아들여지지 않았습니다: not_recorded"),
+        kept.contains("확인하지 못했습니다") && !kept.contains("not_recorded"),
         "{kept}"
     );
-
-    let ended = json!({"consumption": "consumed", "channel_id": "9",
-        "terminal": {"outcome": "cancelled", "confirmed_at": "2026-11-21T00:00:00Z"}});
-    *control.state.lock().unwrap() = Some(ended);
-    let again = press(Click::Stop, 7, 42).await;
-    assert!(again.contains("중단할 실행이 없어요"), "{again}");
-    assert_eq!(count(&control.stops), 3);
-
-    let waiting = json!({"consumption": "accepted", "channel_id": "9", "execution_id": null,
-        "terminal": null});
-    *control.state.lock().unwrap() = Some(waiting);
+    *control.answer.lock().unwrap() = Some(json!({"result":"already_ended"}));
+    assert!(press(Click::Stop, 7, 42).await.contains("작업 채널"));
     let removed = json!({"result": "cancelled_before_start"});
     *control.answer.lock().unwrap() = Some(removed);
     assert!(press(Click::Stop, 7, 42).await.contains("시작 전에 취소"));
@@ -382,11 +359,7 @@ agents:
 "#,
     )
     .unwrap();
-    let control = FakeControl {
-        state: Mutex::new(Some(json!({"consumption": "consumed", "channel_id": "51",
-                "execution_id": "discord:51:5", "terminal": null}))),
-        ..Default::default()
-    };
+    let control = FakeControl::default();
     let press_in = |click, origin: &DelegationOrigin, user, channel, parent: Option<u64>| {
         let actor = Actor::for_card_click(
             Some(&config),
@@ -401,12 +374,7 @@ agents:
     let press = |click, origin: &DelegationOrigin, user, channel| {
         press_in(click, origin, user, channel, None)
     };
-    let calls = || {
-        (
-            control.reads.load(Ordering::SeqCst),
-            control.stops.load(Ordering::SeqCst),
-        )
-    };
+    let calls = || control.stops.load(Ordering::SeqCst);
     let origin = DelegationOrigin::new(42, "worker-a").unwrap();
     {
         let click = Click::Stop;
@@ -418,14 +386,14 @@ agents:
             );
         }
     }
-    assert_eq!(calls(), (0, 0));
+    assert_eq!(calls(), 0);
 
     assert!(
         press(Click::Stop, &origin, 8, 42)
             .await
             .contains("중단했습니다")
     );
-    assert_eq!(calls(), (1, 1));
+    assert_eq!(calls(), 1);
 
     let fallback_origin = DelegationOrigin::new(44, "worker-a").unwrap();
     assert!(
@@ -433,7 +401,7 @@ agents:
             .await
             .contains("중단했습니다")
     );
-    assert_eq!(calls(), (2, 2));
+    assert_eq!(calls(), 2);
 
     let in_thread = DelegationOrigin::new(4201, "worker-a").unwrap();
     for (user, channel, parent, allowed) in [
@@ -450,7 +418,7 @@ agents:
             "{user} {channel} {parent:?}"
         );
     }
-    assert_eq!(calls(), (4, 4));
+    assert_eq!(calls(), 4);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -580,6 +548,7 @@ struct FakeWaker {
     ids: Mutex<Vec<String>>,
     edits: Mutex<Vec<(u64, u64, Value)>>,
     refuses: bool,
+    deleted: bool,
     wakes: Mutex<Vec<(String, u64, String)>>,
 }
 
@@ -592,14 +561,17 @@ impl RequesterWaker for FakeWaker {
             .push((o.requester_channel, worker, details.clone()));
         Ok(())
     }
-    async fn wake(&self, _pool: &PgPool, wake: RequesterWake) -> Result<(), String> {
+    async fn wake(&self, _pool: &PgPool, wake: RequesterWake) -> Result<WakeOutcome, String> {
         self.ids.lock().unwrap().push(wake.origin_id);
         let seen = (wake.requester_agent, wake.channel, wake.prompt);
         self.wakes.lock().unwrap().push(seen);
         if self.refuses {
             return Err("no runtime".into());
         }
-        Ok(())
+        if self.deleted {
+            return Ok(WakeOutcome::TargetUnavailable);
+        }
+        Ok(WakeOutcome::Submitted)
     }
 }
 
@@ -654,7 +626,7 @@ async fn a_claude_result_card_waits_for_its_record_and_then_shows_the_answer_pg(
     .execute(&pool)
     .await
     .unwrap();
-    for expected in [1, 0] {
+    for expected in [1, 0, 0] {
         let published = wake_overdue_delegations(&pool, Some(&waker)).await.unwrap();
         assert_eq!(published, expected);
     }
@@ -853,11 +825,12 @@ async fn background_delegation_waits_for_its_own_last_tool_and_reply_pg() {
         .await
         .unwrap();
     };
-    let tool =
-        |id: &str| json!({"kind":"tool_use","span_id":id,"content":"{\"run_in_background\":true}"});
+    let a = json!({"kind":"task","status":"running","span_id":"A"});
+    let b = json!({"kind":"tool_use","span_id":"B","status":"running","tool_name":"Bash",
+        "content":r#"{"run_in_background":true}"#});
     save(
         turn,
-        json!([tool("A"),tool("B"),{"kind":"assistant","content":"started","status":"success"}]),
+        json!([a,b,{"kind":"assistant","content":"started","status":"success"}]),
     )
     .await;
     let receipt = TurnReceipt {
@@ -921,6 +894,7 @@ async fn claude_background_followup_closed_before_parent_persist_completes_deleg
     let tool = |id: &str| Event {
         span_id: Some(id.into()),
         tool_name: Some("Bash".into()),
+        status: Some("running".into()),
         content: r#"{"run_in_background":true}"#.into(),
         ..Event::new(Kind::ToolUse)
     };
@@ -992,6 +966,37 @@ async fn claude_background_followup_closed_before_parent_persist_completes_deleg
 }
 
 #[tokio::test]
+async fn a_deleted_requester_does_not_receive_an_old_reply_after_reconnect_pg() {
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    crate::db::agents::insert_agent_channels_for_tests(&pool, "requester", Some("7000001"), None)
+        .await;
+    let origin = delegated(&pool, &DelegationTerms::default()).await;
+    end_turn(
+        &pool,
+        "discord:7340901:607",
+        &[&origin],
+        TerminalOutcome::Cancelled,
+    )
+    .await;
+    let gone = FakeWaker {
+        deleted: true,
+        ..Default::default()
+    };
+    wake_overdue_delegations(&pool, Some(&gone)).await.unwrap();
+    assert_eq!(gone.wakes.into_inner().unwrap().len(), 1);
+    pool.close().await;
+    let restored = db.connect_and_migrate().await;
+    let owner = FakeWaker::default();
+    wake_overdue_delegations(&restored, Some(&owner))
+        .await
+        .unwrap();
+    assert!(owner.wakes.into_inner().unwrap().is_empty());
+    restored.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn failed_non_owner_node_does_not_lock_out_capable_node_edit_or_wake_pg() {
     struct Missing;
     #[async_trait::async_trait]
@@ -999,7 +1004,7 @@ async fn failed_non_owner_node_does_not_lock_out_capable_node_edit_or_wake_pg() 
         async fn edit(&self, _: &DelegationOrigin, _: u64, _: &Value) -> Result<(), String> {
             Err("original mailbox bot unavailable".into())
         }
-        async fn wake(&self, _: &PgPool, _: RequesterWake) -> Result<(), String> {
+        async fn wake(&self, _: &PgPool, _: RequesterWake) -> Result<WakeOutcome, String> {
             Err("local_blocked".into())
         }
     }
@@ -1154,12 +1159,12 @@ async fn failed_requester_wakes_retry_without_another_notification_pg() {
         async fn edit(&self, _: &DelegationOrigin, _: u64, _: &Value) -> Result<(), String> {
             Ok(())
         }
-        async fn wake(&self, _: &PgPool, wake: RequesterWake) -> Result<(), String> {
+        async fn wake(&self, _: &PgPool, wake: RequesterWake) -> Result<WakeOutcome, String> {
             self.0.send(wake.origin_id).unwrap();
             match self.1.fetch_add(1, Ordering::SeqCst) {
                 0 => Err("busy".into()),
                 1 => panic!("requester task lost"),
-                _ => Ok(()),
+                _ => Ok(WakeOutcome::Submitted),
             }
         }
     }

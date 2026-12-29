@@ -9,12 +9,16 @@ pub fn write_claude_launch_settings(
     ultracode: Option<bool>,
     code_mode: Option<bool>,
     channel: bool,
+    ask_permission: bool,
 ) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|error| format!("create hook settings dir {}: {error}", parent.display()))?;
     }
     let mut settings = render_claude_hook_settings(config);
+    if ask_permission {
+        settings["permissions"]["ask"] = serde_json::json!(["Bash(printf adk-card-check)"]);
+    }
     if channel {
         settings["showThinkingSummaries"] = Value::Bool(true);
         settings["hooks"]["PermissionRequest"][0]["hooks"][0]["timeout"] = Value::from(86400);

@@ -365,6 +365,7 @@ fn multipart_anchor_needs_every_piece_posted() {
                 .append_ledger(LedgerEntry::Prepared {
                     tool_card_members: Vec::new(),
                     reply_to: None,
+                    summary: None,
                     notice_origin: None,
                     serial: i as u64,
                     unit_key: p.unit_key.clone(),

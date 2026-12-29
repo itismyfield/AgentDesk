@@ -97,6 +97,7 @@ async fn local_retry_publishing_checks_an_excluded_root_once_without_reposting()
         LedgerEntry::Prepared {
             tool_card_members: Vec::new(),
             reply_to: None,
+            summary: None,
             notice_origin: None,
             serial: 0,
             unit_key: unit_key.clone(),

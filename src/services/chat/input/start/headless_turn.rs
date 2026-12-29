@@ -4,6 +4,7 @@ use super::*;
 use crate::services::chat::adk_session::build_namespaced_session_key;
 use crate::services::chat::decision_drain;
 use crate::services::turn_host::ExecutionMode;
+use crate::services::turn_orchestrator::queued_head::v2_types::StartFailureKind;
 
 mod admission;
 pub(in crate::services::chat) use admission::owner_start;
@@ -34,7 +35,7 @@ impl HeadlessTurnReservation {
             request.channel_name_hint.clone(),
             None,
             self,
-            None,
+            &mut None,
             true,
         ))
         .await
@@ -55,11 +56,21 @@ pub async fn start_reserved_headless_turn_admitted(
     channel_name_hint: Option<String>,
     is_dm_hint: Option<bool>,
     reservation: HeadlessTurnReservation,
-    owner: Option<super::OwnerTurn>,
+    owner: &mut Option<super::OwnerTurn>,
     prepared_hosted: bool,
 ) -> Result<HeadlessTurnStartOutcome, HeadlessTurnStartError> {
+    let reject = |kind: StartFailureKind, reason| {
+        #[cfg(unix)]
+        if let Some(owner) = owner.as_ref() {
+            owner.reject_start(kind, "invalid_target");
+        }
+        #[cfg(windows)]
+        let _ = kind;
+        HeadlessTurnStartError::InvalidTarget(reason)
+    };
     if is_dm_hint == Some(true) || metadata.as_ref().is_some_and(retired_dm_target) {
-        return Err(HeadlessTurnStartError::InvalidTarget(
+        return Err(reject(
+            StartFailureKind::EndpointNotLocal,
             "DM turn targets are retired".into(),
         ));
     }
@@ -88,7 +99,8 @@ pub async fn start_reserved_headless_turn_admitted(
     .await
     .map_err(|error| HeadlessTurnStartError::Internal(error.to_string()))?
     {
-        return Err(HeadlessTurnStartError::InvalidTarget(
+        return Err(reject(
+            StartFailureKind::EndpointNotLocal,
             crate::config::remote_agents::LOCAL_BLOCKED.into(),
         ));
     }
@@ -97,14 +109,14 @@ pub async fn start_reserved_headless_turn_admitted(
         (settings.provider.clone(), settings.allowed_tools.clone())
     };
     let early_channel_name = super::intake_turn::session_channel_name(shared, channel_id).await;
-    let selected = shared.turn_io();
+    let selected = owner.is_none().then(|| shared.turn_io()).flatten();
     let io = selected.as_ref().unwrap_or(gateway);
     let early_thread_parent =
         session_runtime::resolve_thread_parent_and_record(io, channel_id).await;
-    if reservation.http_input
-        && is_dm_hint == Some(false)
-        && early_thread_parent.as_ref().map(|parent| parent.0)
-            != metadata_parent_channel_id(metadata.as_ref())
+    let expected_parent = metadata_parent_channel_id(metadata.as_ref());
+    if ((reservation.http_input && is_dm_hint == Some(false))
+        || (owner.is_some() && expected_parent.is_some()))
+        && early_thread_parent.as_ref().map(|parent| parent.0) != expected_parent
     {
         return Err(HeadlessTurnStartError::Internal(
             "thread_parent_unverified".into(),
@@ -114,7 +126,8 @@ pub async fn start_reserved_headless_turn_admitted(
         .as_ref()
         .is_some_and(|(parent, _)| crate::config::remote_agents::binding(parent.get()).is_some())
     {
-        return Err(HeadlessTurnStartError::InvalidTarget(
+        return Err(reject(
+            StartFailureKind::EndpointNotLocal,
             crate::config::remote_agents::LOCAL_BLOCKED.into(),
         ));
     }
@@ -166,11 +179,14 @@ pub async fn start_reserved_headless_turn_admitted(
         .and_then(|binding| binding.provider.clone())
         .unwrap_or(settings_provider);
     if provider != shared.provider {
-        return Err(HeadlessTurnStartError::InvalidTarget(format!(
-            "headless provider mismatch: mailbox={} execution={}",
-            shared.provider.as_str(),
-            provider.as_str()
-        )));
+        return Err(reject(
+            StartFailureKind::ProviderUnsupported,
+            format!(
+                "headless provider mismatch: mailbox={} execution={}",
+                shared.provider.as_str(),
+                provider.as_str()
+            ),
+        ));
     }
     if provider == ProviderKind::Antigravity
         && let Some(remote) = crate::services::tui_o::cutover::intake_route::unread_writer(
@@ -200,6 +216,9 @@ pub async fn start_reserved_headless_turn_admitted(
         reservation,
     };
     if let Some(outcome) = replay_request.early().await? {
+        if let Some(owner) = owner.take() {
+            owner.settle(OwnedEnd::HandOff).await;
+        }
         return Ok(outcome);
     }
     let local_channel = early_thread_parent.as_ref().map_or(channel_id, |p| p.0);
@@ -293,7 +312,7 @@ pub async fn start_reserved_headless_turn_admitted(
         return Err(HeadlessTurnStartError::InvalidTarget(refusal.to_string()));
     }
     if queue_only {
-        if let Some(owner) = owner {
+        if let Some(owner) = owner.take() {
             owner.hold_before_submit("writer_not_ready").await;
             return Err(HeadlessTurnStartError::original_start_deferred());
         }
@@ -327,7 +346,7 @@ pub async fn start_reserved_headless_turn_admitted(
     let (session_transition_guard, cancel_token) = match claimed {
         Ok(claim) => claim,
         Err(busy) => {
-            if let Some(owner) = owner {
+            if let Some(owner) = owner.take() {
                 owner.hold_before_submit("headless_turn_claim_lost").await;
                 return Err(HeadlessTurnStartError::original_start_deferred());
             }
@@ -370,12 +389,10 @@ pub async fn start_reserved_headless_turn_admitted(
                 drop(session_transition_guard);
                 unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
                 #[cfg(unix)]
-                if let Some(owner) = owner {
-                    if thread.cwd.is_some() || early_thread_parent.is_some() {
-                        owner.missing_workspace();
-                    } else {
-                        owner.hold_before_submit("headless_workspace_missing").await;
-                    }
+                if let Some(owner) = owner.as_ref()
+                    && (thread.cwd.is_some() || early_thread_parent.is_some())
+                {
+                    owner.missing_workspace();
                 }
                 let notice = session_runtime::missing_workspace_notice(workspace.as_deref());
                 return Err(HeadlessTurnStartError::Internal(notice));
@@ -445,18 +462,17 @@ pub async fn start_reserved_headless_turn_admitted(
         drop(session_transition_guard);
         unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
         #[cfg(unix)]
-        if let Some(owner) = owner {
+        if let Some(owner) = owner.take() {
             owner.hold_before_submit(reason).await;
         }
         return Err(HeadlessTurnStartError::original_start_deferred());
     }
     #[cfg(unix)]
-    let owner = owner.map(|mut owner| {
-        if session.expired {
-            owner.guard_expired_start();
-        }
-        owner
-    });
+    if session.expired
+        && let Some(owner) = owner.as_mut()
+    {
+        owner.guard_expired_start();
+    }
     drop(session_transition_guard);
     let receipt = session
         .tmux
@@ -502,7 +518,7 @@ pub async fn start_reserved_headless_turn_admitted(
         uploads: &pending_uploads,
         session,
         cancel: cancel_token.clone(),
-        owner,
+        owner: owner.take(),
         recorded: recorded_candidate,
         headless: true,
         compact: reservation.agy_compact,
@@ -511,6 +527,7 @@ pub async fn start_reserved_headless_turn_admitted(
     let prepared = match start.prepare(context, turn, None).await {
         Ok(prepared) => prepared,
         Err(refused) => {
+            *owner = start.owner.take();
             unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
             return Err(match refused {
                 Unprepared::Uploads(error) => HeadlessTurnStartError::Internal(error),
@@ -521,7 +538,11 @@ pub async fn start_reserved_headless_turn_admitted(
         }
     };
     let turn_id = reservation.turn_id(channel_id);
-    if !replay_request.checked_start(&cancel_token).await? {
+    let checked = replay_request.checked_start(&cancel_token).await;
+    if checked.is_err() {
+        *owner = start.owner.take();
+    }
+    if !checked? {
         if let Some(owner) = start.owner.take() {
             owner.settle(OwnedEnd::HandOff).await;
         }

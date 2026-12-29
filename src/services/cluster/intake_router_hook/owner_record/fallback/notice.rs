@@ -58,24 +58,27 @@ pub(crate) fn prepare(
     };
     let content = if returned && home_changed {
         format!(
-            "home 설정을 적용해 이 채널의 입력을 {}에서 처리합니다.",
+            "기본 컴퓨터가 바뀌어 이제 {}에서 글을 처리해요.",
             home_label
         )
     } else if returned {
         format!(
-            "{} 연결이 돌아와 이 채널의 입력을 다시 {}에서 처리합니다.",
+            "{} 연결이 돌아와 다시 {}에서 글을 처리해요.",
             home_label, home_label
         )
     } else {
         format!(
-            "{}에서 입력을 받을 수 없어 {}에서 처리합니다.",
+            "{}에서 글을 받을 수 없어 {}에서 처리해요.",
             home_label, target_label
         )
     };
     let content = if new_session {
-        format!("{content} {}의 새 세션을 사용합니다.", target_label)
+        format!(
+            "{content} {}에서 새 대화를 시작해요. 따로 하실 일은 없어요.",
+            target_label
+        )
     } else {
-        content
+        format!("{content} 따로 하실 일은 없어요.")
     };
     let target = format!("channel:{}", event.identity.raw_channel_id());
     let session_key = format!("routing-transition:{key}");

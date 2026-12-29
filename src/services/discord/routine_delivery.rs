@@ -24,21 +24,26 @@ impl BotHandles {
 pub fn routine_owner(
     cache: &RuntimeHttpCache,
 ) -> Option<crate::services::chat::status::routine_ports::RoutineOwner> {
-    let http = super::outbound::bot_http::context(cache)?.http.clone();
+    let http = super::outbound::bot_http::bot(cache)?;
+    let owner: Arc<dyn Send + Sync> = cache.routine_identity.clone();
     Some(crate::services::chat::status::routine_ports::RoutineOwner {
         io: turn_io(&http),
-        owner: http.clone(),
-        target: Box::new(move || routine_http_target(http)),
+        owner: owner.clone(),
+        target: Box::new(move || input_target(http, owner)),
     })
 }
 pub fn routine_http_target(http: Arc<Http>) -> RoutineInputTarget {
+    input_target(http.clone(), http)
+}
+
+fn input_target(http: Arc<Http>, owner: Arc<dyn Send + Sync>) -> RoutineInputTarget {
     let open = http.clone();
     let read = http.clone();
     let reopen = http.clone();
     let category = http.clone();
     let notice = http.clone();
     RoutineInputTarget::new(
-        http,
+        owner,
         move |parent, name, private, strict| {
             let http = open.clone();
             Box::pin(async move {

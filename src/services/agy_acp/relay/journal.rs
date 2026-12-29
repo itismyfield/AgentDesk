@@ -1,7 +1,7 @@
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 #[cfg(unix)]
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -11,6 +11,9 @@ use uuid::Uuid;
 #[cfg(unix)]
 use crate::domain::file_sync::fsync_parent_dir;
 use crate::services::platform::private_file::create_private;
+pub(super) use crate::services::platform::private_file::open_private;
+#[cfg(unix)]
+use crate::services::platform::private_file::private;
 #[cfg(windows)]
 use crate::services::platform::private_file::windows as private_windows;
 use crate::services::tui_o::store::{append_file_synced, replace_private};
@@ -273,36 +276,8 @@ pub(super) fn check_socket(dir: &Path) -> io::Result<PathBuf> {
     Ok(endpoint)
 }
 
-#[cfg(unix)]
-fn private(meta: &fs::Metadata, mode: u32) -> io::Result<()> {
-    if meta.permissions().mode() & 0o777 != mode || meta.uid() != unsafe { libc::geteuid() } {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "invalid relay ownership or mode",
-        ));
-    }
-    Ok(())
-}
-
 pub(super) fn replace_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
     replace_private(path, &serde_json::to_vec(value)?)
-}
-
-pub(super) fn open_private(path: &Path) -> io::Result<File> {
-    #[cfg(windows)]
-    let file = private_windows::open(path)?;
-    #[cfg(unix)]
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
-    let meta = file.metadata()?;
-    #[cfg(unix)]
-    private(&meta, 0o600)?;
-    if !meta.is_file() {
-        return Err(invalid("invalid relay file"));
-    }
-    Ok(file)
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]

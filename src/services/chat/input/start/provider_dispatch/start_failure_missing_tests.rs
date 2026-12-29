@@ -54,7 +54,7 @@ async fn a_discarded_claims_failed_reason_is_retried_once_by_the_existing_outbox
         async move {
             let value:serde_json::Value=serde_json::from_slice(&body).unwrap_or_default();
             let failed=post_fails.load(Ordering::SeqCst);
-            if value["content"].as_str().is_some_and(|s| s.contains("이 입력을 폐기했습니다")) {recorded.lock().unwrap().push((!failed,value));}
+            if value["content"].as_str().is_some_and(|s| s.contains("이전 대화를 이어가지 못해 글을 처리하지 못했어요")) {recorded.lock().unwrap().push((!failed,value));}
             if failed {return (axum::http::StatusCode::FORBIDDEN,axum::Json(json!({"code":50013,"message":"fixture transport unavailable"})));}
             (axum::http::StatusCode::OK,axum::Json(json!({"id":"900002","channel_id":"8212202","content":"reason","author":{"id":"42","username":"fixture","discriminator":"0001","avatar":null},"timestamp":"2026-11-17T00:00:00+00:00","edited_timestamp":null,"tts":false,"mention_everyone":false,"mentions":[],"mention_roles":[],"attachments":[],"embeds":[],"pinned":false,"type":0})))
         }
@@ -439,10 +439,10 @@ async fn live_host_change_preserves_input_and_explains_recovery_once_after_resta
                 .unwrap();
         assert_eq!(posted.len(), 1);
         for instruction in [
-            "호스트",
+            "컴퓨터",
             "보관",
-            "세션을 종료",
-            "설정을 변경",
+            "대화를 끝낸",
+            "설정을 확인",
             "재시작",
             "다시 보내",
         ] {
@@ -474,7 +474,7 @@ fn missing_attached_folder_keeps_each_input_and_releases_the_queue_pg() {
         let id = 8212225;
         let channel = ChannelId::new(id);
         let provider = ProviderKind::Codex;
-        let host = HeadlessHost::with_provider(&[channel], provider.clone()).await;
+        let host = HeadlessHost::with_transport(&[channel], provider.clone(), false).await;
         let ready = HostedReadyChannel::codex(id);
         host.hold_owner_wakes();
         let folder = tempfile::tempdir().unwrap();
@@ -511,8 +511,83 @@ fn missing_attached_folder_keeps_each_input_and_releases_the_queue_pg() {
         }
         let posts: Vec<String> = sqlx::query_scalar("SELECT content FROM message_outbox WHERE target = $1")
             .bind(format!("channel:{channel}")).fetch_all(&host.pool).await.unwrap();
-        assert_eq!(posts.iter().filter(|p| p.contains("원문을 보관했습니다")).count(), 2);
+        assert_eq!(posts.iter().filter(|p| p.contains("원문을 보관했어요")).count(), 2);
         drop((ready,mailbox));
+        host.close().await;
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn unsubmitted_headless_input_resumes_before_the_next_message_pg() {
+    use super::super::owner_input::start_granted_front;
+    use crate::services::chat::admin_host_guard::tests::{api_child, intake_replay_rt};
+    use crate::services::chat::input::start::HeadlessHost;
+    use crate::services::chat::queue::input_owner::drive::grant_stalled_for_tests;
+    use crate::services::chat::status::HostedReadyChannel;
+    use crate::services::turn_orchestrator::test_support::queue_item;
+    if !api_child(concat!(
+        module_path!(),
+        "::unsubmitted_headless_input_resumes_before_the_next_message_pg"
+    )) {
+        return;
+    }
+    intake_replay_rt().block_on(async {
+        let id = 8212237;
+        let channel = ChannelId::new(id);
+        let provider = ProviderKind::Codex;
+        let host = HeadlessHost::with_provider(&[channel], provider.clone()).await;
+        let ready = HostedReadyChannel::codex(id);
+        host.hold_owner_wakes();
+        let mailbox = host.shared.mailbox(channel);
+        mailbox
+            .v2_ensure_channel(&host.shared.queue_persistence_context(&provider), channel)
+            .await
+            .unwrap();
+        let retired = json!({"origin":"headless","source":"api","request_owner":7,"is_dm":true});
+        mailbox
+            .v2_admit_ticket_with_context(
+                queue_item(id, 41, 7, 1, "retired"),
+                "retired".into(),
+                retired,
+            )
+            .await
+            .unwrap();
+        let context = json!({"origin":"headless","source":"api","request_owner":7,
+            "metadata":{"parent_channel_id":"8212236"}});
+        mailbox
+            .v2_admit_ticket_with_context(
+                queue_item(id, 42, 7, 1, "first"),
+                "queued".into(),
+                context,
+            )
+            .await
+            .unwrap();
+        mailbox
+            .v2_admit_ticket(queue_item(id, 43, 7, 1, "next"), "next".into())
+            .await
+            .unwrap();
+        let retired = grant_stalled_for_tests(mailbox.clone(), id).await.unwrap();
+        assert_eq!(retired.1.message_id, 41);
+        assert!(
+            start_granted_front(host.shared.clone(), channel, retired)
+                .await
+                .is_err()
+        );
+        let front = grant_stalled_for_tests(mailbox.clone(), id).await.unwrap();
+        assert_eq!(front.1.message_id, 42);
+        let state = mailbox
+            .v2_request(|slot| slot.as_ref().unwrap().json())
+            .await
+            .unwrap();
+        let kept = &state["retained_inputs"][0];
+        assert_eq!(kept["input"]["original"]["text"], "retired");
+        assert!(kept["reason"].to_string().contains("invalid_target"));
+        let started = start_granted_front(host.shared.clone(), channel, front);
+        assert!(started.await.is_err());
+        let retry = grant_stalled_for_tests(mailbox.clone(), id).await.unwrap();
+        assert_eq!((retry.1.message_id, retry.1.text.as_str()), (42, "first"));
+        drop((ready, mailbox));
         host.close().await;
     });
 }
@@ -616,7 +691,7 @@ fn queued_start_after_a_host_change_is_kept_with_instructions_pg() {
                     .unwrap();
             let told = posted
                 .iter()
-                .map(|text| text.contains("세션을 종료") && text.contains("다시 보내"))
+                .map(|text| text.contains("대화를 끝낸") && text.contains("다시 보내"))
                 .collect::<Vec<_>>();
             seen.push((provider, kept, told));
             drop((hosts, boot, mailbox));
