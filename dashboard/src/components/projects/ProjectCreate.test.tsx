@@ -10,6 +10,8 @@ import { STORAGE_KEYS } from "../../lib/storageKeys";
 import ProjectsPage from "./ProjectsPage";
 import { projectFixture } from "./projectFixtures";
 import { projectListKey } from "./projectQueries";
+import { freshDefinition, PABCD_DRAFT, type Definition } from "./pipelineDefinition";
+import pabcd from "./pabcd.json";
 import { ProjectScopeProvider } from "./workspaces";
 
 vi.mock("../../contexts/WorkspaceContext", () => ({ useWorkspaceAgents: () => [] }));
@@ -21,6 +23,24 @@ const source = projectFixture({ workspace_id: "lab", name: "기존".repeat(100),
 const made = projectFixture({ id: fields.id, name: fields.name, workspace_id: "lab", status: "planned", counts: { total: 0, todo: 0, active: 0, done: 0, waiting: 0, pending: 0 } });
 const writes: unknown[] = [];
 let projects: Project[];
+let savedDefinition: Definition | undefined;
+let hasVerificationTool: boolean;
+const previewCalls: unknown[] = [];
+const choice = (value: string, label = value) => ({ value, label, description: "" });
+const candidates = ["claude", "codex"].map(provider => ({
+  ...choice(`owner/${provider}//`, provider), provider, by: { agent: "owner", provider },
+}));
+function draftOptions(definition: Definition) {
+  return {
+    roles: Object.keys(definition.roles ?? {}).map(role => ({ ...choice(role), models: candidates })),
+    stages: definition.stages.map(s => choice(s.id, s.name)), failures: [choice("default")],
+    actions: [
+      choice("", "에이전트에게 맡기기"), { ...choice("write", "문서 작성"), outputs: { result: "data" }},
+      { ...choice("ci_status", "필수 검사"), measures: ["required_failed", "required_missing", "required_skipped", "tests_executed"].map(m => ({ ...choice(m), boolean: false, unit: "" })) },
+    ].filter(action => hasVerificationTool || action.value !== "ci_status"),
+    operators: [choice("=="), choice(">=")], booleans: [choice("true"), choice("false")],
+  };
+}
 let client: QueryClient;
 let root: Root;
 let container: HTMLDivElement;
@@ -46,6 +66,9 @@ beforeEach(async () => {
     matches: window.innerWidth <= Number(query.match(/max-width: (\d+)px/)?.[1]), addEventListener() {}, removeEventListener() {},
   }));
   writes.length = 0;
+  previewCalls.length = 0;
+  savedDefinition = undefined;
+  hasVerificationTool = true;
   projects = [projectFixture({ id: "other", name: "다른 공간" })];
   const workspace = { project_count: 0, nodes: [], tools: ["write"] };
   const workspaces = [
@@ -53,15 +76,27 @@ beforeEach(async () => {
     { ...workspace, id: "lab", name: "연구", order: 1, decision_agent: "owner" },
   ];
   vi.stubGlobal("fetch", async (path: string, init: RequestInit) => {
+    if (path === "/api/projects/pipeline/options") {
+      const body = JSON.parse(String(init.body));
+      previewCalls.push(body);
+      return Response.json(draftOptions(body.definition));
+    }
     if (init.method && init.method !== "GET") {
       writes.push([init.method, path, JSON.parse(String(init.body))]);
       if (projects.includes(source)) return Response.json({ error: "중복된 식별자" }, { status: 409 });
+      savedDefinition = JSON.parse(String(init.body)).pipeline;
       projects.push(made);
       return Response.json({ project: made }, { status: 201 });
     }
     if (path === "/api/workspaces") return Response.json({ workspaces });
     if (path.startsWith("/api/projects?")) return Response.json({ projects, next_cursor: null });
     if (path === "/api/projects/draft") return Response.json({ project: made });
+    if (path === "/api/projects/draft/pipeline/revisions") return Response.json({ revisions: [] });
+    if (path === "/api/projects/draft/pipeline" && savedDefinition) return Response.json({
+      pipeline: { id: "revision", project_id: made.id, revision: 1, actor: "owner", reason: "draft",
+        created_at: made.created_at, definition: savedDefinition },
+      options: draftOptions(savedDefinition),
+    });
     return Response.json({ items: [], next_cursor: null });
   });
   container = document.body.appendChild(document.createElement("div"));
@@ -139,3 +174,90 @@ it("copies only a local definition by keyboard at 390px and keeps a rejected dra
   for (const [name, value] of Object.entries(fields)) expect(field(name).value).toBe(value);
   expect(container.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
 });
+
+const click = (element: HTMLElement | undefined | null) => act(async () => {
+  expect(element).toBeTruthy();
+  element!.click();
+});
+const stage = (id: string) => container.querySelector<HTMLButtonElement>(`[data-stage-id="${id}"]`);
+const byLabel = (label: string) => container.querySelector<HTMLElement>(`[aria-label="${label}"]`);
+async function pick(label: string, option: string) {
+  const el = label ? byLabel(label) : container.querySelector<HTMLElement>('[role="combobox"]');
+  await click(el);
+  const selected = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(el => el.textContent === option);
+  await click(selected);
+  await settle();
+}
+async function stageText(label: string, value: string) {
+  const el = byLabel(label) as HTMLInputElement;
+  await act(async () => {
+    expect(el).toBeTruthy();
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, value);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+async function append(name: string, needs: string[]) {
+  await click(button("단계 추가"));
+  await click([...document.querySelectorAll<HTMLButtonElement>("[data-add-item]")].find(el => el.textContent?.includes("문서 작성")));
+  await stageText("표시 이름", name);
+  for (const parent of needs) await pick("앞 단계 추가", parent);
+  await click(byLabel("설정 닫기"));
+}
+
+it.each([["빈 초안", 0], ["PABCD 예제 복제", 5]] as const)(
+  "edits %s without execution, saves parallel paths and reloads the independent definition", async (mode, initial) => {
+    await openDraft();
+    const original = structuredClone(pabcd);
+    const sibling = freshDefinition(PABCD_DRAFT);
+    await pick("", mode);
+    expect(previewCalls).toHaveLength(1);
+    expect(container.querySelectorAll("[data-stage-id]")).toHaveLength(initial);
+    expect(button("초안 저장")?.hasAttribute("disabled")).toBe(true);
+    if (initial) {
+      hasVerificationTool = false;
+      await act(async () => client.invalidateQueries({ queryKey: ["project-draft-options"] }));
+      await settle();
+      expect(container.textContent).toContain("ci_status 도구가 필요해요");
+      expect(button("초안 저장")?.hasAttribute("disabled")).toBe(true);
+      hasVerificationTool = true;
+      await act(async () => client.invalidateQueries({ queryKey: ["project-draft-options"] }));
+      await settle();
+      for (const id of ["p", "a", "b", "d"]) {
+        await click(stage(id));
+        await pick("담당 후보 추가", id === "a" ? "codex" : "claude");
+        if (id === "a") await stageText("승인 조건 1", "복제본에서만 바꾼 승인 기준");
+        await click(byLabel("설정 닫기"));
+      }
+    } else {
+      await append("시작", []);
+    }
+    const parent = initial ? "D 완료 기록" : "시작";
+    await append("분기 하나", [parent]);
+    await append("분기 둘", [parent]);
+    await append("합류", ["분기 하나", "분기 둘"]);
+    expect(writes).toEqual([]);
+    expect(pabcd).toEqual(original);
+    expect(sibling).toEqual(freshDefinition(PABCD_DRAFT));
+    await click(button("초안 저장"));
+    await settle();
+    expect(writes).toHaveLength(1);
+    const [method, path, body] = writes[0] as [string, string, { project: typeof project; pipeline: Definition; pipeline_from?: string }];
+    expect([method, path, body.project.status]).toEqual(["POST", "/api/projects", "planned"]);
+    expect(body.pipeline_from).toBeUndefined();
+    const names = new Map(body.pipeline.stages.map(s => [s.name, s.id]));
+    expect(body.pipeline.stages.find(s => s.name === "합류")?.needs).toEqual([names.get("분기 하나"), names.get("분기 둘")]);
+    if (initial) {
+      expect(body.pipeline.roles?.reviewer?.[0]?.provider).toBe("codex");
+      expect(body.pipeline.stages.find(s => s.id === "a")?.criteria).toEqual([{ id: "scope", text: "복제본에서만 바꾼 승인 기준" }, original.stages[1].criteria?.[1]]);
+      expect(body.pipeline.stages.find(s => s.id === "c")?.pass).toEqual(original.stages[3].pass);
+    }
+    expect(pabcd).toEqual(original);
+    expect(sibling).toEqual(freshDefinition(PABCD_DRAFT));
+    await click([...container.querySelectorAll<HTMLElement>('[role="tab"]')].find(el => el.textContent === "파이프라인"));
+    await settle();
+    const join = names.get("합류");
+    for (const branch of ["분기 하나", "분기 둘"]) {
+      expect(container.querySelector(`[data-edge-id="${names.get(branch)}:${join}"]`)).toBeTruthy();
+    }
+    expect(writes).toHaveLength(1);
+  });

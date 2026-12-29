@@ -1,4 +1,5 @@
 import type { Action, Candidate, Choice, Pipeline, PipelineOptions } from "../../api/projects";
+import pabcd from "./pabcd.json";
 
 export type Gate = { measure: string; op: string; value: number | boolean | string };
 export type Stage = {
@@ -17,8 +18,40 @@ export type Stage = {
   skip_if?: unknown;
   timeout_min?: number;
 };
-export type Definition = { stages: Stage[]; roles?: Record<string, Candidate[]> };
+export type Definition = { pipeline?: string; stages: Stage[]; roles?: Record<string, Candidate[]> };
 export type Editable = Pipeline & { options?: PipelineOptions };
+
+export const EMPTY_DRAFT = "$blank";
+export const PABCD_DRAFT = "$pabcd";
+export const isCanvasDraft = (source: string) => source === EMPTY_DRAFT || source === PABCD_DRAFT;
+
+export function freshDefinition(source: string): Definition {
+  return source === PABCD_DRAFT
+    ? structuredClone(pabcd) as Definition
+    : { pipeline: "draft", stages: [], roles: { implementer: [] } };
+}
+
+export function draftProblems(def: Definition, options: PipelineOptions): string[] {
+  const missing = new Set<string>();
+  if (!def.stages.length) missing.add("단계를 추가해 주세요.");
+  for (const s of def.stages) {
+    if (!s.name.trim()) missing.add("단계 이름을 적어 주세요.");
+    if (s.run.agent) {
+      const candidates = def.roles?.[s.run.agent] ?? [];
+      const role = findChoice(options.roles, s.run.agent);
+      if (!candidates.length || candidates.some(c => !findChoice(role?.models, modelKey(c)))) {
+        missing.add(`${s.name}: 사용할 담당 후보를 선택해 주세요.`);
+      }
+      if (Array.isArray(s.criteria) && s.criteria.some(c => !c.text.trim())) missing.add(`${s.name}: 승인 조건을 적어 주세요.`);
+    } else if (s.run.tool && !findChoice(options.actions, s.run.tool)) {
+      missing.add(`${s.name}: 작업 공간에 ${s.run.tool} 도구가 필요해요.`);
+    }
+    if (s.pass?.some(g => g.value == null || !findChoice(workOf(s, options)?.measures, g.measure))) {
+      missing.add(`${s.name}: 사용할 수 있는 합격 조건을 채워 주세요.`);
+    }
+  }
+  return [...missing];
+}
 
 export function stagesOf(pipeline: Pipeline): Stage[] | null {
   const stages = (pipeline.definition as Definition | undefined)?.stages;
