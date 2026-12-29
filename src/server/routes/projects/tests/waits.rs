@@ -1331,15 +1331,14 @@ async fn an_overdue_project_rechecks_once_when_the_thread_is_idle_pg() {
     let report = json!({"status":"pending","reason":"빌드 중","check_after_s":1});
     world.report(&first, report).await;
     let engine = tick_engine(&world, Some(world.bots()));
-    let tick = || engine.tick(&world.site.config);
     let path = "/projects/code/items/old";
     let age =
         "UPDATE stage_runs SET check_after = check_after - INTERVAL '151 seconds' WHERE id=$1";
     world.sql(age, &run).await;
-    tick().await.unwrap();
+    engine.tick(&world.site.config).await.unwrap();
     let before = world.site.get(path).await["item"]["pending"].clone();
     world.sql(age, &run).await;
-    tick().await.unwrap();
+    engine.tick(&world.site.config).await.unwrap();
     let card = world.site.get(path).await;
     let text = card["item"]["pending"]["text"].as_str().unwrap();
     assert_ne!(Some(text), before["text"].as_str());
@@ -1347,7 +1346,7 @@ async fn an_overdue_project_rechecks_once_when_the_thread_is_idle_pg() {
     assert!(world.quiet());
     seed_session_row_keyed(&world.site.pool, "idle", first.channel, None).await;
     for _ in 0..4 {
-        tick().await.unwrap();
+        engine.tick(&world.site.config).await.unwrap();
     }
     let next = world.turn().await;
     assert_eq!(next.origin, format!("{}:1", first.origin));
