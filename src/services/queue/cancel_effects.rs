@@ -478,6 +478,7 @@ async fn commit_drop(
     receipt: &crate::db::turns::TurnReceipt<'_>,
     retained_reason: Option<&str>,
 ) -> Result<(), sqlx::Error> {
+    use crate::services::imsg_reply::agy_input;
     use adk_runtime::services::agy_acp::steering;
     let mut tx = pool.begin().await?;
     steering::input_fence(&mut tx, receipt.channel_id).await?;
@@ -528,8 +529,9 @@ async fn commit_drop(
                        THEN EXCLUDED.retained_reason ELSE turns.retained_reason END,
                    terminal_outcome = COALESCE(turns.terminal_outcome, EXCLUDED.terminal_outcome),
                    terminal_confirmed_at =
-                       COALESCE(turns.terminal_confirmed_at, EXCLUDED.terminal_confirmed_at)";
-    sqlx::query(sql)
+                       COALESCE(turns.terminal_confirmed_at, EXCLUDED.terminal_confirmed_at)
+              RETURNING retained_reason";
+    let saved = sqlx::query_scalar::<_, Option<String>>(sql)
         .bind(receipt.turn_id)
         .bind(receipt.channel_id)
         .bind(receipt.provider)
@@ -538,8 +540,15 @@ async fn commit_drop(
         .bind(receipt.outcome.as_str())
         .bind(retained_reason)
         .bind(steered)
-        .execute(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await?;
+    if saved.flatten().as_deref() == Some(agy_input::MISMATCH)
+        && retained_reason == Some(agy_input::MISMATCH)
+        && receipt.provider == "antigravity"
+        && let [origin] = receipt.consumed_origin_ids
+    {
+        agy_input::reject(&mut tx, receipt, origin).await?;
+    }
     tx.commit().await?;
     Ok(())
 }
