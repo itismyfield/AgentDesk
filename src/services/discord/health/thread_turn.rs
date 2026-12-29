@@ -10,12 +10,14 @@ use crate::db::dispatched_sessions::hosted_execution::{
 use crate::domain::human_input::HumanInputError;
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
+use crate::services::discord::session_runtime::{self, synthetic_thread_channel_name};
 use crate::services::session_host;
+use crate::services::turn_host::{self, TurnHost};
 
 const START_READY_CAP: std::time::Duration = std::time::Duration::from_secs(5);
 
 pub(super) enum ThreadHost {
-    Live,
+    Live { channel_name: String },
     Cold { channel_name: String },
 }
 
@@ -155,12 +157,7 @@ impl ThreadTurnRuntime {
         {
             return Ok(false);
         }
-        self.start_name = Some(
-            super::super::session_runtime::synthetic_thread_channel_name(
-                &parent.name,
-                self.channel,
-            ),
-        );
+        self.start_name = Some(synthetic_thread_channel_name(&parent.name, self.channel));
         Ok(true)
     }
 
@@ -226,70 +223,68 @@ impl ThreadTurnRuntime {
     }
 
     pub(super) async fn host(&self) -> Result<ThreadHost, &'static str> {
+        use super::super::host_key_derivation::derive_hosted_lookup;
         self.check_ready().await?;
         let shared = &self.shared;
         let channel = self.channel.get();
         let pool = shared.pg_pool.as_ref().ok_or("thread_owner_unverified")?;
         let known = {
             let core = shared.core.lock().await;
-            core.sessions.get(&self.channel).map(|session| {
-                let id = session.session_id.clone().filter(|id| !id.is_empty());
-                (session.channel_name.clone(), id)
-            })
+            core.sessions
+                .get(&self.channel)
+                .map(|session| (session.channel_name.clone(), session.current_path.clone()))
         };
-        let (channel_name, session_id) = match known {
-            Some((name, session_id)) => (name.ok_or("thread_boot_unverified")?, session_id),
-            None => (self.unstarted_name().await?, None),
+        let (channel_name, _path, _parent_name) = match known {
+            Some((name, path)) => (name.ok_or("thread_boot_unverified")?, path, None),
+            None => {
+                let io = shared.gateway_io().ok_or("thread_runtime_unavailable")?;
+                let parent = session_runtime::resolve_thread_parent_and_record(&io, self.channel)
+                    .await
+                    .filter(|(parent, _)| *parent == self.parent)
+                    .ok_or("thread_parent_conflict")?;
+                let name = parent.1.ok_or("thread_parent_unnamed")?;
+                (
+                    synthetic_thread_channel_name(&name, self.channel),
+                    None,
+                    Some(name),
+                )
+            }
         };
-        let logical = shared.provider.build_tmux_session_name(&channel_name);
-        let lookup = super::super::host_key_derivation::derive_hosted_lookup(
-            pool,
-            std::slice::from_ref(&shared.token_hash),
-            &shared.provider,
-            channel,
-            &logical,
-        )
-        .await;
+        let provider = &shared.provider;
+        let hash = &shared.token_hash;
+        let logical = provider.build_tmux_session_name(&channel_name);
+        let hashes = std::slice::from_ref(hash);
+        let lookup = derive_hosted_lookup(pool, hashes, provider, channel, &logical).await;
         let record = match lookup {
             HostedLookup::Found(row) => row.record,
             HostedLookup::Missing => HostedRecord::Legacy,
             _ => return Err("thread_host_unverified"),
         };
-        if shared.provider != ProviderKind::Antigravity
-            && crate::services::session_host::surface_policy::relayed(channel)
+        if *provider != ProviderKind::Antigravity && session_host::surface_policy::relayed(channel)
         {
             return Ok(match record {
-                HostedRecord::Known(row) if row.state == HostedState::Bound => ThreadHost::Live,
+                HostedRecord::Known(row) if row.state == HostedState::Bound => {
+                    ThreadHost::Live { channel_name }
+                }
                 _ => ThreadHost::Cold { channel_name },
             });
         }
-        let key = super::super::session_locator::current_row(
-            pool,
-            &shared.token_hash,
-            &shared.provider,
-            channel,
-        )
-        .await
-        .map_err(|_| "thread_host_unverified")?
-        .map(|(_, key)| key)
-        .unwrap_or_else(|| {
-            super::super::adk_session::build_namespaced_session_key(
-                &shared.token_hash,
-                &shared.provider,
-                &logical,
-            )
-        });
-        let host =
-            crate::services::turn_host::for_turn(Some(pool), &shared.provider, channel, Some(&key))
-                .await;
-        let live = match (record, host) {
-            (_, crate::services::turn_host::TurnHost::Refused(reason))
-                if cfg!(windows) && shared.provider == ProviderKind::Antigravity =>
+        let key = super::super::session_locator::current_row(pool, hash, provider, channel)
+            .await
+            .map_err(|_| "thread_host_unverified")?
+            .map(|(_, key)| key)
+            .unwrap_or_else(|| {
+                super::super::adk_session::build_namespaced_session_key(hash, provider, &logical)
+            });
+        let host = turn_host::for_turn(Some(pool), provider, channel, Some(&key)).await;
+        match (record, host) {
+            (_, TurnHost::Refused(reason))
+                if cfg!(windows) && *provider == ProviderKind::Antigravity =>
             {
-                return Err(reason.reason_code());
+                Err(reason.reason_code())
             }
             #[cfg(unix)]
-            (record, crate::services::turn_host::TurnHost::Hosted(plan))
+            (record, TurnHost::Hosted(plan))
                 if !plan.bootstrap
                     && plan.child_fresh(channel)
                     && plan
@@ -297,68 +292,72 @@ impl ThreadTurnRuntime {
                         .as_ref()
                         .map_or(record == HostedRecord::Legacy, |row| row.record == record) =>
             {
-                return Ok(ThreadHost::Cold { channel_name });
+                Ok(ThreadHost::Cold { channel_name })
             }
             #[cfg(unix)]
-            (HostedRecord::Known(row), crate::services::turn_host::TurnHost::Hosted(plan)) => {
+            (HostedRecord::Known(row), TurnHost::Hosted(plan)) => {
+                use session_host::registry;
                 let local = crate::config::session_hosts::local_node();
                 let root = crate::config::runtime_root();
                 let ours = row.state == HostedState::Bound
                     && row.owner.logical_key == logical
                     && row.owner.channel_id == channel.to_string()
-                    && row.owner.discord_token_hash == shared.token_hash
-                    && row.owner.provider == shared.provider.as_str()
+                    && row.owner.discord_token_hash == *hash
+                    && row.owner.provider == provider.as_str()
                     && root.as_deref() == Some(std::path::Path::new(&row.owner.runtime_root))
                     && local.as_deref() == Some(row.owner.owner_node.as_str())
                     && local.as_deref() == Some(plan.endpoint.execution_node.as_str())
                     && plan.places(&row);
-                let switched_on = plan.switched_on(&shared.provider);
+                let switched_on = plan.switched_on(provider);
                 let same = !plan.bootstrap
                     && plan.row.is_some_and(|observed| {
                         observed.record == HostedRecord::Known(row.clone())
                     });
-                if !ours || !same || !switched_on {
+                let verified = ours && same && switched_on;
+                if !verified || (row.direct && !registry::execution_alive(&row).await) {
                     return Err("thread_execution_unverified");
                 }
-                let alive = session_host::registry::execution_alive(&row).await;
-                if alive && session_id.is_none() {
-                    self.restore_session(&channel_name).await?;
+                let live = tokio::task::spawn_blocking(move || registry::working_dir(&row))
+                    .await
+                    .ok()
+                    .flatten()
+                    .ok_or("thread_execution_unverified")?;
+                let path = match _path {
+                    Some(path) => path,
+                    None => self.restore_workspace(&channel_name, _parent_name).await?,
+                };
+                let expected = std::fs::canonicalize(path).map_err(|_| "thread_boot_unverified")?;
+                if !expected.is_dir() || live.canonicalize().ok() != Some(expected) {
+                    return Err("thread_boot_unverified");
                 }
-                alive.then_some(ThreadHost::Live)
+                Ok(ThreadHost::Live { channel_name })
             }
-            _ => None,
-        };
-        live.ok_or("thread_execution_unverified")
+            _ => Err("thread_execution_unverified"),
+        }
     }
 
     #[cfg(unix)]
-    async fn restore_session(&self, channel_name: &str) -> Result<(), &'static str> {
+    async fn restore_workspace(
+        &self,
+        channel_name: &str,
+        parent_name: Option<String>,
+    ) -> Result<String, &'static str> {
+        use super::super::router::message_handler::provider_isolation::resolve_thread_workspace;
         let shared = &self.shared;
         let io = shared.gateway_io().ok_or("thread_runtime_unavailable")?;
-        super::super::session_runtime::auto_restore_session(shared, self.channel, &io).await;
+        session_runtime::auto_restore_session(shared, self.channel, &io).await;
         let core = shared.core.lock().await;
-        core.sessions
-            .get(&self.channel)
-            .filter(|session| session.channel_name.as_deref() == Some(channel_name))
-            .filter(|session| session.current_path.is_some())
-            .map(drop)
+        if let Some(session) = core.sessions.get(&self.channel) {
+            return session
+                .current_path
+                .clone()
+                .filter(|_| session.channel_name.as_deref() == Some(channel_name))
+                .ok_or("thread_boot_unverified");
+        }
+        drop(core);
+        let parent = (self.parent, parent_name);
+        resolve_thread_workspace(self.channel, Some(channel_name), Some(&parent))
             .ok_or("thread_boot_unverified")
-    }
-
-    async fn unstarted_name(&self) -> Result<String, &'static str> {
-        use crate::services::discord::session_runtime::{
-            resolve_thread_parent_and_record, synthetic_thread_channel_name,
-        };
-        let io = self
-            .shared
-            .gateway_io()
-            .ok_or("thread_runtime_unavailable")?;
-        let (_, parent_name) = resolve_thread_parent_and_record(&io, self.channel)
-            .await
-            .filter(|(parent, _)| *parent == self.parent)
-            .ok_or("thread_parent_conflict")?;
-        let parent_name = parent_name.ok_or("thread_parent_unnamed")?;
-        Ok(synthetic_thread_channel_name(&parent_name, self.channel))
     }
 
     pub(super) async fn check_owner(&self, pool: &sqlx::PgPool) -> Result<(), &'static str> {
