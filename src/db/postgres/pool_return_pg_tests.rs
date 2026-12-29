@@ -33,6 +33,41 @@ async fn idle(pool: &PgPool) {
     .expect("one-slot pool returned its connection");
 }
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[tokio::test(flavor = "current_thread")]
+async fn idle_connection_releases_large_buffers_and_remains_usable_pg() {
+    fn allocated() -> usize {
+        // SAFETY: mallinfo2 takes no arguments and returns a snapshot by value.
+        let info = unsafe { libc::mallinfo2() };
+        info.uordblks + info.hblkhd
+    }
+
+    let db = TestPostgresDb::create().await;
+    let pool = runtime_options().connect(&db.database_url).await.unwrap();
+    idle(&pool).await;
+    let before = allocated();
+    let pid = {
+        let text = "x".repeat(32 * 1024 * 1024);
+        let (pid, reply): (i32, String) = sqlx::query_as("SELECT pg_backend_pid(), $1::text")
+            .bind(&text)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(reply == text);
+        pid
+    };
+    idle(&pool).await;
+    let retained = allocated().saturating_sub(before);
+    let next: (i32, i32) = sqlx::query_as("SELECT pg_backend_pid(), 42")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    db.drop().await;
+    assert_eq!(next, (pid, 42));
+    assert!(retained <= 8 * 1024 * 1024, "retained {retained} bytes");
+}
+
 async fn insert_marker(pool: &PgPool) {
     sqlx::query("INSERT INTO pool_return_markers VALUES ('after-return')")
         .execute(pool)
