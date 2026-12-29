@@ -1913,7 +1913,9 @@ mod movement_tests {
         use crate::services::session_host::thread_host::{
             DIRECT_FOR_TEST, Mode, begin_move, end_switch,
         };
-        use chat::actions::{ClearCommand, channel_control::receiver::consume};
+        use chat::actions::{
+            ClearCommand, SESSION_CLEARED_RESPONSE, channel_control::receiver::consume,
+        };
         use chat::pg_wakeup::{self, Topic};
         let parent = 7930730_u64;
         let channel = ChannelId::new(parent);
@@ -2045,6 +2047,7 @@ mod movement_tests {
             .unwrap();
         let ((), queued) = tokio::join!(biased;serve(None),move_back());
         assert_eq!(rejection(queued.unwrap_err()), "unproven");
+        assert_eq!(worker.mailbox(channel).snapshot().await.queue_depth(), 1);
         placement(&pool, &pick, parent, B).await;
         let clear = async |cmd: ClearCommand| {
             cmd.run(&io, &sender, &Claude, channel, pick.owner)
@@ -2053,9 +2056,15 @@ mod movement_tests {
         };
         let ((), slash) = tokio::join!(biased;serve(None),clear(ClearCommand::Slash(101)));
         assert!(slash.confirmed(), "{slash:?}");
+        assert_eq!(
+            slash.reply(),
+            format!("{SESSION_CLEARED_RESPONSE}\n대기 메시지 1건을 비웠어요.")
+        );
+        assert_eq!(worker.mailbox(channel).snapshot().await.queue_depth(), 0);
         assert_eq!(clear(ClearCommand::Slash(101)).await.reply(), slash.reply());
         let ((), text) = tokio::join!(biased;serve(None),clear(ClearCommand::Text(102)));
         assert!(text.confirmed(), "{text:?}");
+        assert_eq!(text.reply(), SESSION_CLEARED_RESPONSE);
         assert_eq!(clear(ClearCommand::Text(102)).await.reply(), text.reply());
         placement(&pool, &pick, parent, B).await;
         let ((), moved) = tokio::join!(biased;serve(None),move_back());
