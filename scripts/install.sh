@@ -413,7 +413,7 @@ PY_DATABASE
 }
 
 database_guidance() {
-  fail "PostgreSQL is missing or unreachable. Check the service, host, port, database and user. For an existing database set AGENTDESK_INSTALL_DATABASE_URL to postgres://user:password@host:port/dbname without options (percent-encode special characters). Otherwise manually prepare a dedicated local PostgreSQL service, role and database first. For existing installations check the saved database settings. Unset DATABASE_URL before checking. Re-run --diagnose."
+  fail "${1:-Could not verify the PostgreSQL connection.} Check the service, host, port, database and user. For an existing database set AGENTDESK_INSTALL_DATABASE_URL to postgres://user:password@host:port/dbname without options (percent-encode special characters). Otherwise manually prepare a dedicated local PostgreSQL service, role and database first. For existing installations check the saved database settings. Unset DATABASE_URL before checking. Re-run --diagnose."
 }
 
 check_database() {
@@ -421,8 +421,41 @@ check_database() {
   if [ ! -f "$CONFIG_PATH" ]; then
     input=$(render_database_config input) || database_guidance
   fi
-  (unset AGENTDESK_CONFIG
-   AGENTDESK_ROOT_DIR="$INSTALL_DIR" "$binary" onboarding --input - <<< "$input") >/dev/null 2>&1 || database_guidance
+  local response rc=0 reason
+  response=$(unset AGENTDESK_CONFIG
+    AGENTDESK_ROOT_DIR="$INSTALL_DIR" "$binary" onboarding --input - <<< "$input" 2>/dev/null) || rc=$?
+  reason=$(python3 -I -B -c '
+import json, sys
+try:
+    result = json.load(sys.stdin)
+except ValueError:
+    result = {}
+if not isinstance(result, dict):
+    result = {}
+field = result.get("field")
+if field == "input":
+    print("unsupported")
+elif field == "database":
+    if result.get("state") == "ready":
+        print("ready")
+    else:
+        action = str(result.get("action"))
+        for reason in ("Authentication failed", "Database does not exist", "Connection refused",
+                       "Connection timed out", "Database schema is newer than this binary", "Connection failed",
+                       "Unset DATABASE_URL"):
+            if action.startswith(reason):
+                print(reason + ".")
+                break
+        else:
+            print("Check the PostgreSQL settings.")
+' <<< "$response")
+  case "$reason" in
+    ready) [ "$rc" = 0 ] && return 0 ;;
+    unsupported) fail "This AgentDesk binary rejected the database diagnostic. Update AgentDesk and re-run --diagnose." ;;
+    "") ;;
+    *) database_guidance "$reason" ;;
+  esac
+  fail "Cannot verify PostgreSQL with this binary. Check the installation, update AgentDesk and re-run --diagnose."
 }
 
 finish_install() {

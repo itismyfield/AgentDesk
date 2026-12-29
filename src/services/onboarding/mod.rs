@@ -1280,7 +1280,9 @@ async fn collect_onboarding_conflicts_pg(
         }
 
         let matches_name = |name: &String| {
-            name == &mapping.channel_name || name == &mapping.requested_channel_name
+            let name = channel::text_channel_name(name);
+            name == channel::text_channel_name(&mapping.channel_name)
+                || name == channel::text_channel_name(&mapping.requested_channel_name)
         };
         let existing = match onboarding_agent_index(&config, &mapping.role_id, mapping.kind) {
             Ok(index) => index.map(|index| &config.agents[index]),
@@ -1305,17 +1307,6 @@ async fn collect_onboarding_conflicts_pg(
                     mapping.channel_name, mapping.role_id
                 ));
             }
-        }
-        if mapping.channel_id.is_empty()
-            && (configured_id.is_some() || stored.is_some_and(|a| a.2.is_some()))
-            && !resolved_channels
-                .iter()
-                .any(|c| c.role_id == mapping.role_id && !c.channel_id.is_empty())
-        {
-            conflicts.push(format!(
-                "Recheck the existing channel for '{}' before creating another",
-                mapping.role_id
-            ));
         }
         if reuse && let Some(agent) = existing {
             if mapping
@@ -1573,7 +1564,9 @@ fn validate_complete_request(
         } else {
             (
                 false,
-                desired_channel_name(mapping).map_err(|e| ctx.bad_request(e))?,
+                channel::text_channel_name(
+                    &desired_channel_name(mapping).map_err(|e| ctx.bad_request(e))?,
+                ),
             )
         };
         if !targets.insert(key) {
@@ -2594,6 +2587,21 @@ mod role_map_retirement_tests {
         persist_onboarding_pg(pool.begin().await.unwrap(), &body, "claude", &stored)
             .await
             .unwrap();
+        let create = [ResolvedChannelMapping {
+            channel_id: String::new(),
+            resolution: ChannelResolutionKind::CreatedChannel,
+            ..channels[0].clone()
+        }];
+        for (policy, allowed) in [
+            (OnboardingRerunPolicy::ReuseExisting, false),
+            (OnboardingRerunPolicy::ReplaceExisting, true),
+        ] {
+            let conflicts =
+                collect_onboarding_conflicts_pg(&pool, root.path(), "codex", &create, policy)
+                    .await
+                    .unwrap();
+            assert_eq!(conflicts.is_empty(), allowed, "{conflicts:?}");
+        }
         let requested = [ResolvedChannelMapping {
             kind: Some(OnboardingAgentKind::Secretary),
             description: Some("new description".to_string()),

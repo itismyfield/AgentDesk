@@ -1,6 +1,7 @@
 import type { SelectableOnboardingGuild as Guild } from "./onboardingDraft";
 import { useState, useEffect, useCallback, useRef } from "react";
 import {
+  discordChannelName,
   readOnboardingDraft,
   type AgentDef,
   type BotInfo,
@@ -101,7 +102,7 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
   const hasSelectedGuild = Boolean(guild && required && !required.includes("selected_guild"));
   const unverified = channelAssignments.some((a) => a.channelId
     ? !guild?.channels.some((c) => c.id === a.channelId)
-    : guild?.channels.some((c) => c.name === a.channelName.trim().replace(/^#/, "")));
+    : guild?.channels.some((c) => discordChannelName(c.name) === discordChannelName(a.channelName)));
   const channelAssignmentsReady = Boolean(!unverified && required && !required.includes("channel_assignments"));
   const newChannelCount = channelAssignments.filter((assignment) => !assignment.channelId).length;
   const ownerIdValid = !ownerId.trim() || /^\d{17,20}$/.test(ownerId.trim());
@@ -314,6 +315,10 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
     uniqueProviders,
     validatedProviderCount,
   });
+
+  if (!draftSyncReady) {
+    return <div role="status">{error || tr("저장된 설정을 확인하고 있어요.", "Checking saved setup.")}</div>;
+  }
 
   const stepProps = { goToStep, stepHeadingRef, tr };
 

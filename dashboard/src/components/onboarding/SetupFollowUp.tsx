@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { z } from "zod";
 
 import type { OnboardingCompletionState, OnboardingConnectionStatus, OnboardingMemoryResponse } from "../../api/generated/dashboardResponses";
-import { readLocalStorageValue, writeLocalStorageValue } from "../../lib/useLocalStorage";
+import { readLocalStorageValue, removeLocalStorageValue, writeLocalStorageValue } from "../../lib/useLocalStorage";
 import { ONBOARDING_DRAFT_STORAGE_KEY } from "../onboardingDraft";
 import { ApiRequestError, request } from "../../api/httpClient";
 import { CopyWell } from "../agent-manager/CardDetailParts";
@@ -70,18 +70,23 @@ type ReplyPhase = "idle" | "waiting" | "expired" | "failed" | "received";
 function replyTarget(status: OnboardingConnectionStatus): Target | null {
   if (!status.completed || status.partial_apply || !status.guild_id) return null;
   const saved = status.completion_state as OnboardingCompletionState | null;
+  if (saved && (saved.stage !== "completed" || saved.guild_id !== status.guild_id)) return null;
   const first = saved?.channels?.[0];
-  const agent = first
-    ? status.agents.find((a) => a.agent_id === first.role_id && a.channel_id === first.channel_id)
-    : status.agents.find((a) => a.channel_id);
-  if (saved && (saved.stage !== "completed" || saved.guild_id !== status.guild_id || !first)) return null;
-  if (!agent?.agent_id || !agent.channel_id || !/^[1-9]\d*$/.test(agent.channel_id)) return null;
+  const connected = status.agents.filter((a) => a.agent_id && /^[1-9]\d*$/.test(a.channel_id ?? ""));
+  const agent = connected.find((a) => a.agent_id === first?.role_id) ?? connected[0];
+  if (!agent?.channel_id) return null;
+  const name = first?.role_id === agent.agent_id && first.channel_id === agent.channel_id ? first.channel_name : null;
   return {
     agent: agent.agent_id,
     channel: agent.channel_id,
-    label: first?.channel_name ? `#${first.channel_name} (${agent.channel_id})` : agent.channel_id,
+    label: name ? `#${name} (${agent.channel_id})` : agent.channel_id,
     key: [ONBOARDING_DRAFT_STORAGE_KEY, "reply", status.guild_id, agent.agent_id, agent.channel_id].join(":"),
   };
+}
+
+function transient(error: unknown) {
+  if (error instanceof ApiRequestError) return error.status === 408 || error.status === 429 || error.status >= 500;
+  return error instanceof TypeError || (error instanceof Error && error.message.startsWith("Request timeout:"));
 }
 
 function FirstReply({ target, tr }: { target: Target; tr: Tr }) {
@@ -103,11 +108,12 @@ function FirstReply({ target, tr }: { target: Target; tr: Tr }) {
       if (signal.aborted) return;
       control.abort();
       active.current = null;
+      if (savedAttempt(key)?.origin_id === origin_id) removeLocalStorageValue(key);
       setPhase(state);
       setAnswer(text);
     };
     const remaining = until - Date.now();
-    if (remaining <= 0 || remaining > replyWindow) return finish("expired");
+    if (remaining <= 0 || remaining > replyWindow) return finish("idle");
     const deadline = setTimeout(() => finish("expired"), remaining);
     signal.addEventListener("abort", () => {
       clearTimeout(timer);
@@ -133,8 +139,9 @@ function FirstReply({ target, tr }: { target: Target; tr: Tr }) {
             ? finish("received", text) : finish("failed");
         }
       } catch (error) {
-        if (!(error instanceof ApiRequestError && error.status === 404 &&
-          (error.body as { error?: string })?.error === "origin_not_found")) return finish("failed");
+        const pending = error instanceof ApiRequestError && error.status === 404 &&
+          (error.body as { error?: string })?.error === "origin_not_found";
+        if (!pending && !transient(error)) return finish("failed");
       }
       if (current()) timer = setTimeout(() => void poll(), 1500);
     };
@@ -143,9 +150,10 @@ function FirstReply({ target, tr }: { target: Target; tr: Tr }) {
     writeLocalStorageValue(key, attempt);
     if (!current()) return;
     const prompt = "AgentDesk 연결 확인입니다. 도구를 사용하거나 작업을 수행하지 말고 짧게 인사해 주세요.";
-    void request(`${base}/turn/start`, { ...postOptions({ channel_id: channel, origin_id, prompt }), ...options },
-      z.object({ ok: z.literal(true), channel_id: z.literal(channel) }))
-      .then(poll, () => finish("failed"));
+    void request(`${base}/turn/start`, {
+      ...options, method: "POST", body: JSON.stringify({ channel_id: channel, origin_id, prompt }),
+    }, z.object({ ok: z.literal(true), channel_id: z.literal(channel) }))
+      .then(poll, (error) => transient(error) ? poll() : finish("failed"));
   }, [agent, channel, key]);
 
   useEffect(() => {
@@ -184,7 +192,7 @@ export function SetupFollowUp({ channel, tr }: { channel?: string; tr: Tr }) {
   const [restart, setRestart] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
-    void request("/api/onboarding/status", { signal: controller.signal, maxRetries: 0, suppressErrorToast: true }, "OnboardingConnectionStatus")
+    void request("/api/onboarding/status", { signal: controller.signal, suppressErrorToast: true }, "OnboardingConnectionStatus")
       .then((status) => {
         if (controller.signal.aborted) return;
         setRestart(Boolean(status.bot_restart_required));

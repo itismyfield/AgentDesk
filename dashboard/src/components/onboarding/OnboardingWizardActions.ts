@@ -231,13 +231,13 @@ export function useOnboardingWizardActions({
           Boolean(channel.id && channel.name)),
       }));
       if (!guilds.length) throw new Error();
-      setError("");
+      if (commandToken.trim()) setError("");
       setGuilds(guilds);
-      if (guilds.length === 1 && !selectedGuild) setSelectedGuild(guilds[0].id);
+      if (guilds.length === 1) setSelectedGuild((prev) => prev || guilds[0].id);
     } catch {
-      if (current === channelCheck.current) setError(tr("채널 목록을 확인하지 못했어요. 봇의 서버 참여와 권한을 확인한 뒤 다시 불러오세요.", "Could not verify channels. Check bot membership and permissions, then reload."));
+      if (current === channelCheck.current && commandToken.trim()) setError(tr("채널 목록을 확인하지 못했어요. 봇의 서버 참여와 권한을 확인한 뒤 다시 불러오세요.", "Could not verify channels. Check bot membership and permissions, then reload."));
     }
-  }, [commandToken, providerBots, selectedGuild, setError, setGuilds, setSelectedGuild, tr]);
+  }, [commandToken, providerBots, setError, setGuilds, setSelectedGuild, tr]);
 
   function selectTemplate(key: string) {
     const template = TEMPLATES.find((item) => item.key === key);

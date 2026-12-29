@@ -477,7 +477,6 @@ pub async fn run(input: Option<Value>) -> Result<(Value, bool), Reply> {
             ));
         }
     }
-    let mut pending_draft = None;
     let mut body = if let Some(saved) = saved {
         if database.is_some() || apply {
             return Err(invalid(
@@ -533,12 +532,8 @@ pub async fn run(input: Option<Value>) -> Result<(Value, bool), Reply> {
         if database.is_none() && !config.database.enabled {
             required.push("database");
         }
-        if executing && install.is_none() {
-            if required.is_empty() {
-                pending_draft = Some(draft.clone().redact_secrets());
-            } else if !apply {
-                save_onboarding_draft(&root, &draft.clone().redact_secrets()).map_err(disk)?;
-            }
+        if executing && install.is_none() && (!apply || required.is_empty()) {
+            save_onboarding_draft(&root, &draft.clone().redact_secrets()).map_err(disk)?;
         }
         if let Some(field) = required.first() {
             let guidance = match *field {
@@ -602,9 +597,6 @@ pub async fn run(input: Option<Value>) -> Result<(Value, bool), Reply> {
     })?;
     let pool = bootstrap(&config).await?;
     let (_lease, targets) = check(&mut plan, Some(&pool), apply).await?;
-    if let Some(draft) = pending_draft {
-        save_onboarding_draft(&root, &draft).map_err(disk)?;
-    }
     let channel = if restoring {
         let db = status_pg(&pool)
             .await

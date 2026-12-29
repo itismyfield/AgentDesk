@@ -268,6 +268,8 @@ export function pickPreferredOnboardingDraft(
     : meaningfulLocal;
 }
 
+export const discordChannelName = (name: string) => name.trim().replace(/^#+/, "").trim().replace(/\s+/g, "-").toLowerCase();
+
 export function restoreServerDraftLocation(
   serverDraft: OnboardingDraft,
   statusData: OnboardingDraftLocation & Partial<Pick<OnboardingConnectionStatus, "agents">>,
@@ -287,7 +289,7 @@ export function restoreServerDraftLocation(
   restored.channelAssignments = restored.channelAssignments.map((assignment) => {
     if (assignment.channelId || !restored.agents.some((a) => a.id === assignment.agentId)) return assignment;
     const saved = matchingPlan?.channels.find((c) =>
-      c.role_id === assignment.agentId && c.requested_channel_name === assignment.channelName.trim().replace(/^#/, ""));
+      c.role_id === assignment.agentId && discordChannelName(c.requested_channel_name) === discordChannelName(assignment.channelName));
     if (saved && saved.channel_id) return { ...assignment, channelId: saved.channel_id };
     if (state?.partial_apply || statusData.guild_id !== restored.selectedGuild ||
         restored.channelAssignments.filter((a) => a.agentId === assignment.agentId).length !== 1) return assignment;

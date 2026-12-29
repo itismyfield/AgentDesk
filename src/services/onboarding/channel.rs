@@ -247,6 +247,13 @@ pub(super) fn saved_onboarding_bot_token() -> Option<String> {
     crate::credential::resolve_bot_token("provider", token)
 }
 
+pub(super) fn text_channel_name(name: &str) -> String {
+    name.split_whitespace()
+        .collect::<Vec<_>>()
+        .join("-")
+        .to_lowercase()
+}
+
 pub(super) fn load_existing_completion_for_request(
     ctx: &CompleteErrorContext,
     root: &Path,
@@ -262,10 +269,10 @@ pub(super) fn load_existing_completion_for_request(
     {
         let mut original = body.clone();
         for target in &mut original.channels {
+            let name = text_channel_name(target.channel_name.trim().trim_start_matches('#'));
             if let Some(prior) = state.channels.iter().find(|c| {
                 c.role_id == target.role_id
-                    && c.requested_channel_name
-                        == target.channel_name.trim().trim_start_matches('#')
+                    && text_channel_name(&c.requested_channel_name) == name
                     && (c.channel_id.is_empty() || c.channel_id == target.channel_id.trim())
                     && (c.created || c.resolution == ChannelResolutionKind::CreatedChannel)
             }) {
@@ -372,7 +379,7 @@ pub(super) async fn create_missing(
             .filter(|id| id.parse::<std::num::NonZeroU64>().is_ok())
         else {
             return Err(fail_and_persist_completion_state(ctx, root, &mut intent,
-                "Discord creation unconfirmed. Refresh the list and select the matching channel before retrying.".into()));
+                "Discord creation unconfirmed. Refresh the list. Select the matching channel if present, otherwise retry the same plan.".into()));
         };
         target.channel_id = id.into();
         target.created = true;
@@ -437,13 +444,13 @@ fn resolve_targets(
         "Check View Channel, Read Message History, Send Messages and Manage Channels for creation";
     let mut resolved = Vec::new();
     for m in &body.channels {
-        let name = super::desired_channel_name(m)?;
+        let name = text_channel_name(&super::desired_channel_name(m)?);
         let provided = super::is_discord_channel_id(&m.channel_id);
         let prior = checkpoint.and_then(|s| {
             s.channels.iter().find(|c| {
                 c.role_id == m.role_id
-                    && c.requested_channel_name == name
-                    && (!provided || c.channel_id == m.channel_id.trim())
+                    && text_channel_name(&c.requested_channel_name) == name
+                    && (!provided || c.channel_id.is_empty() || c.channel_id == m.channel_id.trim())
             })
         });
         let wanted = prior
@@ -452,7 +459,10 @@ fn resolve_targets(
             .or_else(|| provided.then_some(m.channel_id.trim()));
         let mut matches = channels.iter().filter(|c| {
             c.text
-                && wanted.map_or(c.name == name, |v| c.id.to_string() == v)
+                && wanted.map_or_else(
+                    || text_channel_name(&c.name) == name,
+                    |v| c.id.to_string() == v,
+                )
                 && m.category
                     .as_ref()
                     .is_none_or(|v| c.parent_id.is_some_and(|p| p.to_string() == *v))
@@ -461,15 +471,10 @@ fn resolve_targets(
         if matches.next().is_some() || (wanted.is_some() && current.is_none()) {
             return Err("Select a unique text channel in this guild and category".into());
         }
-        if checkpoint.is_some_and(|s| {
-            s.channels.iter().any(|c| {
-                c.channel_id.is_empty()
-                    && c.role_id == m.role_id
-                    && c.requested_channel_name == name
-            })
-        }) && current.is_none_or(|c| c.name != name)
+        if prior.is_some_and(|c| c.channel_id.is_empty())
+            && current.is_some_and(|c| text_channel_name(&c.name) != name)
         {
-            return Err("Channel creation was interrupted. Refresh the list and select the channel by ID before retrying".into());
+            return Err("Select the channel matching the interrupted creation".into());
         }
         let scope = match (&m.category, current) {
             (Some(parent), None) => Some(
@@ -656,6 +661,38 @@ mod tests {
             create_payload("dev-gem", &plain),
             json!({"name": "dev-gem", "type": 0, "topic": "test topic"})
         );
+    }
+
+    #[test]
+    fn rejected_creation_can_be_retried_when_no_channel_exists() {
+        use super::super::{
+            OnboardingCompletionStage, OnboardingRerunPolicy, build_onboarding_completion_state,
+        };
+        let mut body = request();
+        body.channels[0].category = None;
+        body.channels[0].channel_name = "My Channel".into();
+        let intent = resolve_targets(&body, None, &[], |_, _| true).unwrap();
+        let state = build_onboarding_completion_state(
+            "request",
+            "111",
+            "codex",
+            OnboardingRerunPolicy::ReuseExisting,
+            OnboardingCompletionStage::ChannelsResolved,
+            true,
+            &intent,
+        );
+        let retry = resolve_targets(&body, Some(&state), &[], |_, creating| creating).unwrap();
+        assert_eq!(retry[0].resolution, ChannelResolutionKind::CreatedChannel);
+        assert!(retry[0].channel_id.is_empty());
+        let listed = [GuildChannelAccess {
+            id: 777,
+            name: "my-channel".into(),
+            text: true,
+            ..Default::default()
+        }];
+        let found = resolve_targets(&body, Some(&state), &listed, |_, creating| !creating).unwrap();
+        assert_eq!(found[0].channel_id, "777");
+        assert_eq!(found[0].resolution, ChannelResolutionKind::ExistingChannel);
     }
 
     #[test]
