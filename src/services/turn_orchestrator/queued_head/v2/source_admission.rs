@@ -944,19 +944,6 @@ impl super::super::super::ChannelMailboxHandle {
         })
         .await
     }
-
-    pub async fn v2_exact_turn(
-        &self,
-        original: PendingQueueItem,
-        ticket: String,
-    ) -> Result<TurnBind, String> {
-        let ticket = Ticket::new(&ticket)?;
-        self.v2_request(move |slot| {
-            let owner = slot.as_ref().ok_or("V2 not adopted")?;
-            owner.exact_turn(&ticket, &original)
-        })
-        .await
-    }
 }
 
 impl Owner {
@@ -986,6 +973,16 @@ impl Owner {
         let canonical = canonical(original);
         let whole = digest(&canonical);
         let receipt = ticket.receipt_for(&whole);
+        let mut execution = execution;
+        if execution["metadata"]["imessage_channel"].is_object() {
+            let busy = self.snapshots().find_map(|snap| {
+                let saved = Self::context_in(snap, &receipt)?.execution.as_ref()?;
+                saved.pointer("/metadata/imessage_channel/busy")?.as_bool()
+            });
+            if let Some(busy) = busy {
+                execution["metadata"]["imessage_channel"]["busy"] = busy.into();
+            }
+        }
         let expected = super::super::v2_types::AdmissionContext {
             original: Some(canonical),
             execution: Some(execution),
@@ -1037,45 +1034,7 @@ impl Owner {
     }
 }
 
-impl super::super::super::ChannelMailboxHandle {
-    pub async fn v2_admit_ticket_with_context(
-        &self,
-        original: PendingQueueItem,
-        ticket: String,
-        context: serde_json::Value,
-    ) -> Result<Admitted, AdmitError> {
-        let ticket = Ticket::new(&ticket).map_err(AdmitError::NotCommitted)?;
-        if original.queued_generation == 0 {
-            return Err(AdmitError::NotCommitted(
-                "the original's queued generation is unsettled".into(),
-            ));
-        }
-        self.v2_request(move |slot| {
-            Ok(match slot.as_mut() {
-                Some(owner) => owner.admit_with_context(&original, ticket, context),
-                None => Err(AdmitError::NotCommitted("V2 not adopted".into())),
-            })
-        })
-        .await
-        .map_err(|_| AdmitError::Pending)?
-    }
-
-    pub async fn v2_admission_context(
-        &self,
-        original: PendingQueueItem,
-        ticket: String,
-    ) -> Result<Option<serde_json::Value>, String> {
-        let ticket = Ticket::new(&ticket)?;
-        self.v2_request(move |slot| {
-            let owner = slot.as_ref().ok_or("V2 not adopted")?;
-            owner.exact_turn(&ticket, &original)?;
-            let receipt = ticket.receipt(&original);
-            Ok(Owner::context_in(&owner.snapshot, &receipt).and_then(|c| c.execution.clone()))
-        })
-        .await
-    }
-}
-
+mod context;
 #[cfg(test)]
 mod context_tests;
 pub(crate) mod restart_seed;

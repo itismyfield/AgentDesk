@@ -144,9 +144,46 @@ pub fn resolve_repo_dir_for_id(
 }
 
 pub(crate) fn verified_repo_dir(id: &str) -> bool {
-    !id.is_empty()
-        && id.trim() == id
-        && resolve_repo_mapping(id, configured_repo_dir(id), true).is_ok()
+    static NO_SHOW_SCOPE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    const SPECIAL: [&str; 4] = ["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_CONFIG"];
+    const KEYS: &str =
+        r"^(remote\.origin\.url|core\.(abbrev|(loose)?compression)|pack\.compression)$";
+
+    if id.is_empty() || id.trim() != id {
+        return false;
+    }
+    let Some(dir) = configured_repo_dir(id) else {
+        return resolve_repo_mapping(id, None, true).is_ok();
+    };
+    let original = || check_mapping(id, dir.clone(), true).is_ok();
+    if NO_SHOW_SCOPE.get().is_some() || SPECIAL.iter().any(|key| std::env::var_os(key).is_some()) {
+        return original();
+    }
+    let output = git_command()
+        .args(["config", "-z", "--show-scope", "--get-regexp", KEYS])
+        .current_dir(&dir)
+        .output();
+    let Ok(output) = output else { return false };
+    if output.status.code() == Some(129) {
+        let _ = NO_SHOW_SCOPE.set(());
+        return original();
+    }
+    if !output.status.success() {
+        return false;
+    }
+    let value = String::from_utf8_lossy(&output.stdout);
+    let fields: Vec<_> = value.split_terminator('\0').collect();
+    if !value.ends_with('\0') || !fields.len().is_multiple_of(2) {
+        return original();
+    }
+    let local = matches!(fields.as_slice(), ["local" | "worktree", _]);
+    fields
+        .rchunks_exact(2)
+        .map(|pair| pair[1].split_once('\n').unwrap_or((pair[1], "")))
+        .find(|(key, _)| *key == "remote.origin.url")
+        .and_then(|(_, url)| super::parse_github_repo_from_remote(url))
+        .is_some_and(|actual| actual.eq_ignore_ascii_case(id))
+        && (local || ensure_git_worktree(&dir).is_ok())
 }
 
 pub(super) fn resolve_repo_mapping(

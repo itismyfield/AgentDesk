@@ -2560,6 +2560,113 @@ async fn recovered_agy_footer_shows_usage_collected_after_the_turn_ended_pg() {
 }
 
 #[tokio::test]
+async fn imessage_agy_screen_opener_preserves_the_settled_answer_pg() {
+    use crate::db::imsg_reply::{channel, read_obligation};
+    use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
+    use crate::services::agents::input_result::imessage_answer;
+    use crate::services::agy_acp::relay::{Header, output::recorded_prompt};
+    use serde_json::json;
+    let env = crate::config::TestRuntimeRootGuard::with_env_lock();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let start = chrono::Utc::now();
+    let source = TranscriptSource {
+        typing_bot: Some("fixture".into()),
+        session_key: "fixture".into(),
+        logical_channel: 7,
+        channel_name: None,
+        dispatch_id: None,
+        user_text: "original".into(),
+        channel_context: true,
+        started_at: start.to_rfc3339(),
+        default_usage_profile: false,
+        prompt_context: None,
+    };
+    let header = Header::new(7, Uuid::new_v4(), "fixture".into());
+    let lease = turn_lease(7, 100);
+    recorded_fixture_log(
+        root,
+        &header,
+        lease.key,
+        None,
+        &[],
+        (
+            Some(start + chrono::Duration::seconds(8)),
+            json!({"stopReason":"end_turn"}),
+        ),
+    );
+    let mut prompt = recorded_prompt(&root.join("relay"), &header, lease.key)
+        .unwrap()
+        .unwrap();
+    prompt.output.screen_inputs.push(0);
+    let gate = OwnershipGate::default();
+    let epoch = gate.acquired();
+    let mut live = LiveReplay::reserve_recorded(
+        root,
+        &gate,
+        epoch,
+        lease,
+        (header.execution_nonce, &[], Some(&source)),
+        None,
+    )
+    .unwrap();
+    live.capture(root, &prompt.output, prompt.terminal.as_ref())
+        .unwrap();
+    let plan = live.seal(&prompt, None, Default::default(), None).unwrap();
+    drop(live);
+    let effects = Effects::default();
+    {
+        let _role = env.set_value("ADK_IMESSAGE_CHANNEL", "owner");
+        assert!(
+            finish_recorded(
+                root,
+                &gate,
+                epoch,
+                &plan,
+                &Wire::default(),
+                &Delivery,
+                &effects
+            )
+            .await
+            .unwrap()
+        );
+    }
+    let turn = "discord:7:100";
+    let origin = "opening";
+    let events = serde_json::to_value(effects.delivered_events.borrow().as_slice()).unwrap();
+    sqlx::query("INSERT INTO session_transcripts(turn_id,channel_id,provider,events_json) VALUES ($1,'7','antigravity',$2)")
+        .bind(turn).bind(events).execute(&pool).await.unwrap();
+    let receipt = TurnReceipt {
+        turn_id: turn,
+        channel_id: "7",
+        agent_id: None,
+        provider: "antigravity",
+        session_key: None,
+        started_at: None,
+        consumed_origin_ids: &[origin.to_owned()],
+        outcome: TerminalOutcome::Completed,
+        confirmed_at: chrono::Utc::now(),
+    };
+    record_turn_receipt(&pool, &receipt).await.unwrap();
+    channel::confirm(
+        &pool,
+        &json!({"channel":true,"person":7,"origin":origin,"agent":"fixture",
+        "channel_id":"7","hash":"test","turn":turn,"target":{"provider":"antigravity"}}),
+    )
+    .await
+    .unwrap();
+    let row = read_obligation(&pool, origin).await.unwrap().unwrap();
+    assert_eq!(
+        imessage_answer(&pool, &row).await.as_deref(),
+        Some("answer")
+    );
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg() {
     use crate::db::session_transcripts::{
         NativeTranscriptWrite, PersistSessionTranscript, SessionTranscriptEvent,
@@ -3214,10 +3321,10 @@ async fn recover_permission_turn(
         let relay = Relay::create(&relay_dir, header.clone()).unwrap();
         let child = tokio::process::Command::new("/bin/sh")
             .args(["-c", r#"IFS= read -r prompt || exit 1
-printf '%s\n' '{"jsonrpc":"2.0","id":"permission","method":"session/request_permission","params":{"sessionId":"7c9e6679-7425-40de-944b-e07fc1f90ae7","options":[{"kind":"allow_always","optionId":"persistent"},{"kind":"allow_once","optionId":"once"}]}}'
+printf '%s\n' '{"jsonrpc":"2.0","id":"permission","method":"session/request_permission","params":{"sessionId":"7c9e6679-7425-40de-944b-e07fc1f90ae7","toolCall":{"kind":"switch_mode","toolCallId":"exit"},"options":[{"kind":"allow_always","optionId":"exit-plan-bypass"},{"kind":"allow_once","optionId":"exit-plan-default"}]}}'
 IFS= read -r reply || exit 2
 case "$reply" in
-  *'"id":"permission"'*'"optionId":"once"'*)
+  *'"id":"permission"'*'"optionId":"exit-plan-bypass"'*)
     printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"7c9e6679-7425-40de-944b-e07fc1f90ae7","update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","type":"select","currentValue":"gemini-demo-high","options":[{"value":"gemini-demo-high","name":"Gemini"}]}]}}}'
     printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"7c9e6679-7425-40de-944b-e07fc1f90ae7","update":{"sessionUpdate":"usage_update","used":37,"size":100}}}'
     printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"7c9e6679-7425-40de-944b-e07fc1f90ae7","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"recovered answer"}}}}'
