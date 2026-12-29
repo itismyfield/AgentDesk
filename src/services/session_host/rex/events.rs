@@ -1,5 +1,6 @@
 use std::collections::HashMap;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind, Read, Write};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
@@ -21,10 +22,12 @@ pub(super) struct Connector {
 }
 
 struct Connection {
-    wire: WebSocket<UnixStream>,
+    wire: WebSocket<TimedSocket>,
+    endpoint: (u64, u64),
     session: String,
     block: String,
     status: Option<Option<Osc7501Record>>,
+    observed: Option<(Instant, Value)>,
 }
 
 type Reading = Result<Option<(Value, Option<Osc7501Record>)>, HostError>;
@@ -35,15 +38,44 @@ fn transport<T>(_: T) -> HostError {
     HostError::Transport("rex control disconnected".into())
 }
 
-fn remaining(deadline: Instant) -> Result<std::time::Duration, HostError> {
-    deadline
-        .checked_duration_since(Instant::now())
-        .filter(|d| !d.is_zero())
-        .ok_or(HostError::Timeout)
+struct TimedSocket {
+    stream: UnixStream,
+    deadline: Instant,
+}
+
+impl TimedSocket {
+    fn left(&self) -> io::Result<std::time::Duration> {
+        self.deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| ErrorKind::TimedOut.into())
+    }
+}
+
+impl Read for TimedSocket {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.stream.set_read_timeout(Some(self.left()?))?;
+        self.stream.read(buf)
+    }
+}
+
+impl Write for TimedSocket {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.stream.set_write_timeout(Some(self.left()?))?;
+        self.stream.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
+    }
+}
+
+fn endpoint(path: &Path) -> Result<(u64, u64), HostError> {
+    let info = path.metadata().map_err(transport)?;
+    Ok((info.dev(), info.ino()))
 }
 
 impl RexCli {
-    pub(super) fn query(&self, handle: &str, method: &str, with_status: bool) -> Reading {
+    pub(super) fn query(&self, handle: &str, method: &str, tick: Option<Instant>) -> Reading {
         static POOL: LazyLock<Mutex<Pool>> = LazyLock::new(Default::default);
         let now = Instant::now();
         let deadline = now + READ_WAIT;
@@ -62,13 +94,15 @@ impl RexCli {
         let mut held = slot.try_lock_until(deadline).ok_or(HostError::Timeout)?;
         let previous = held.take();
         let mut read = |mut conn: Connection| -> Reading {
-            let reply = conn.read_query(handle, method, with_status, deadline)?;
+            let reply = conn.read_query(handle, method, tick, deadline)?;
             if reply.is_some() {
                 *held = Some(conn);
             }
             Ok(reply)
         };
-        if let Some(conn) = previous {
+        if let Some(conn) = previous
+            && conn.endpoint == endpoint(&self.socket)?
+        {
             match read(conn) {
                 Err(HostError::Transport(_)) => {}
                 answer => return answer,
@@ -83,19 +117,22 @@ impl RexCli {
 
 impl Connection {
     fn open(path: &Path, handle: &str, deadline: Instant) -> Result<Option<Self>, HostError> {
-        let wait = Some(remaining(deadline)?);
-        let socket = UnixStream::connect(path).map_err(transport)?;
-        socket.set_read_timeout(wait).map_err(transport)?;
-        socket.set_write_timeout(wait).map_err(transport)?;
+        let endpoint = endpoint(path)?;
+        let socket = TimedSocket {
+            stream: UnixStream::connect(path).map_err(transport)?,
+            deadline,
+        };
         let request = ClientRequestBuilder::new("ws://rex/api/control".parse().unwrap())
             .with_sub_protocol("rex.control.v1");
         let (wire, _) = tungstenite::client(request, socket).map_err(transport)?;
         let (session, block) = handle.split_once('|').unwrap_or((handle, ""));
         let mut conn = Self {
             wire,
+            endpoint,
             session: session.into(),
             block: block.into(),
             status: None,
+            observed: None,
         };
         conn.send(
             json!({"type":"hello","client":{"kind":"cli","name":"agentdesk"},"api_revision":31}),
@@ -122,10 +159,10 @@ impl Connection {
 
     fn receive(&mut self, deadline: Instant) -> Result<Value, HostError> {
         loop {
-            self.wire
-                .get_ref()
-                .set_read_timeout(Some(remaining(deadline)?))
-                .map_err(transport)?;
+            if Instant::now() >= deadline {
+                return Err(HostError::Timeout);
+            }
+            self.wire.get_mut().deadline = deadline;
             match self.wire.read() {
                 Ok(Message::Text(frame)) => {
                     return serde_json::from_str(&frame)
@@ -152,6 +189,7 @@ impl Connection {
         payload: Value,
         deadline: Instant,
     ) -> Result<Option<Value>, HostError> {
+        self.wire.get_mut().deadline = deadline;
         self.request(method, payload)?;
         loop {
             let frame = self.receive(deadline)?;
@@ -171,9 +209,14 @@ impl Connection {
         &mut self,
         handle: &str,
         method: &str,
-        with_status: bool,
+        tick: Option<Instant>,
         deadline: Instant,
     ) -> Reading {
+        if let Some((at, sample)) = &self.observed
+            && Some(*at) == tick
+        {
+            return Ok(Some((sample.clone(), self.status.clone().flatten())));
+        }
         let input = if method == "session.list" {
             json!({})
         } else if method.starts_with("session.") {
@@ -186,12 +229,13 @@ impl Connection {
         };
         if method == STATUS {
             self.status = Some(status(&reply)?);
-        } else if with_status && self.status.is_none() {
+        } else if tick.is_some() && self.status.is_none() {
             let Some(initial) = self.call(STATUS, input, deadline)? else {
                 return Ok(None);
             };
             self.status = Some(status(&initial)?);
         }
+        self.observed = tick.map(|at| (at, reply.clone()));
         Ok(Some((reply, self.status.clone().flatten())))
     }
 

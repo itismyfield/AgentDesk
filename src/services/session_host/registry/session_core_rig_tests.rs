@@ -917,6 +917,18 @@ impl RexCall {
     }
 }
 
+use tungstenite::handshake::server::{Callback, ErrorResponse, Request, Response};
+
+struct RexProtocol;
+
+impl Callback for RexProtocol {
+    fn on_request(self, _: &Request, mut res: Response) -> Result<Response, ErrorResponse> {
+        res.headers_mut()
+            .insert("sec-websocket-protocol", "rex.control.v1".parse().unwrap());
+        Ok(res)
+    }
+}
+
 struct RexPeer {
     socket: tungstenite::WebSocket<UnixStream>,
     subscription: Option<Subscription>,
@@ -924,15 +936,9 @@ struct RexPeer {
 
 impl RexPeer {
     fn accept(stream: UnixStream) -> Option<Self> {
-        use tungstenite::handshake::server::{Request, Response};
         stream.set_nonblocking(false).ok()?;
         stream.set_read_timeout(Some(Duration::from_secs(1))).ok()?;
-        let socket = tungstenite::accept_hdr(stream, |_: &Request, mut res: Response| {
-            res.headers_mut()
-                .insert("sec-websocket-protocol", "rex.control.v1".parse().unwrap());
-            Ok(res)
-        })
-        .ok()?;
+        let socket = tungstenite::accept_hdr(stream, RexProtocol).ok()?;
         socket.get_ref().set_nonblocking(true).ok()?;
         Some(Self {
             socket,

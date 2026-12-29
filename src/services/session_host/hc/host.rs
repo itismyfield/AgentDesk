@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -204,12 +204,12 @@ impl InteractiveSessionHost for HcHost {
     fn snapshot(
         &self,
         session: HostSessionRef<'_>,
-        with_status: bool,
+        tick: Option<Instant>,
     ) -> Result<Option<SessionProcesses>, HostError> {
         let Some(record) = self.record(session)?.filter(|it| it["state"] == "live") else {
             return Ok(None);
         };
-        let mut status = if with_status {
+        let mut status = if tick.is_some() {
             Osc7501Record::root(&record["status"], record["turn"].as_u64())
         } else {
             None

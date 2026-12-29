@@ -339,15 +339,15 @@ pub fn live_process(
     host: &dyn InteractiveSessionHost,
     session: HostSessionRef<'_>,
 ) -> Result<Option<ProcessStamp>, HostError> {
-    Ok(stamped(host, session, false)?.map(|(stamp, _)| stamp))
+    Ok(stamped(host, session, None)?.map(|(stamp, _)| stamp))
 }
 
 fn stamped(
     host: &dyn InteractiveSessionHost,
     session: HostSessionRef<'_>,
-    with_status: bool,
+    tick: Option<Instant>,
 ) -> Result<Option<(ProcessStamp, SessionProcesses)>, HostError> {
-    let Some(now) = host.snapshot(session, with_status)? else {
+    let Some(now) = host.snapshot(session, tick)? else {
         return Ok(None);
     };
     match process_stamp(now.root) {
@@ -629,13 +629,13 @@ impl CoreExecution {
         )
     }
 
-    fn snapshot(&self, with_status: bool) -> Result<Option<SessionProcesses>, HostError> {
-        Ok(stamped(self.host(), self.session(), with_status)?
+    fn snapshot(&self, tick: Option<Instant>) -> Result<Option<SessionProcesses>, HostError> {
+        Ok(stamped(self.host(), self.session(), tick)?
             .and_then(|(stamp, now)| (stamp == self.expected.root).then_some(now)))
     }
 
-    pub fn observed_status(&self) -> HostStatusObservation {
-        match self.snapshot(true) {
+    pub fn observed_status(&self, tick: Instant) -> HostStatusObservation {
+        match self.snapshot(Some(tick)) {
             Ok(Some(now)) => now.status.map_or(
                 HostStatusObservation::Silent,
                 HostStatusObservation::Reported,
@@ -646,7 +646,7 @@ impl CoreExecution {
     }
 
     pub fn liveness(&self) -> HostLiveness {
-        match self.snapshot(false) {
+        match self.snapshot(None) {
             Ok(now) => now.is_some().into(),
             Err(_) => HostLiveness::ProbeError,
         }
@@ -665,7 +665,7 @@ impl CoreExecution {
     }
 
     fn kept_dir(&self) -> Option<Option<PathBuf>> {
-        match self.snapshot(false).ok()? {
+        match self.snapshot(None).ok()? {
             Some(now) => now.cwd.map(Some),
             None => Some(None),
         }

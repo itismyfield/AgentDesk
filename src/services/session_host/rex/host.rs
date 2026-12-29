@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -54,7 +54,7 @@ impl RexHost {
     }
 
     fn blocks(&self, session: &str) -> Result<Option<Vec<Value>>, HostError> {
-        let listed = self.cli.query(session, "session.list_blocks", false)?;
+        let listed = self.cli.query(session, "session.list_blocks", None)?;
         Ok(listed.and_then(|(it, _)| it["blocks"].as_array().cloned()))
     }
 
@@ -102,13 +102,13 @@ impl RexHost {
     fn view(&self, session: &str) -> Result<Option<Value>, HostError> {
         Ok(self
             .cli
-            .query(session, "session.view", false)?
+            .query(session, "session.view", None)?
             .map(|(v, _)| v))
     }
     fn listed(&self) -> Result<Vec<Value>, HostError> {
         let mut reply = self
             .cli
-            .query("", "session.list", false)?
+            .query("", "session.list", None)?
             .map(|(v, _)| v)
             .unwrap_or_default();
         match reply["sessions"].take() {
@@ -265,7 +265,7 @@ impl InteractiveSessionHost for RexHost {
     }
 
     fn observe_status(&self, session: HostSessionRef<'_>) -> HostStatusObservation {
-        match self.cli.query(session.name, STATUS, false) {
+        match self.cli.query(session.name, STATUS, None) {
             Err(error) => HostStatusObservation::Unavailable(error),
             Ok(None) => HostStatusObservation::Exited,
             Ok(Some((_, status))) => status.map_or(
@@ -279,7 +279,7 @@ impl InteractiveSessionHost for RexHost {
         let reply = match self.cli.query(
             session.name,
             "com.superlogical.terminal.program_resume_records",
-            false,
+            None,
         ) {
             Ok(Some((reply, _))) => reply,
             Ok(None) => {
@@ -318,13 +318,11 @@ impl InteractiveSessionHost for RexHost {
     fn snapshot(
         &self,
         session: HostSessionRef<'_>,
-        with_status: bool,
+        tick: Option<Instant>,
     ) -> Result<Option<SessionProcesses>, HostError> {
-        let Some((now, status)) = self.cli.query(
-            session.name,
-            "com.superlogical.terminal.process",
-            with_status,
-        )?
+        let Some((now, status)) =
+            self.cli
+                .query(session.name, "com.superlogical.terminal.process", tick)?
         else {
             return Ok(None);
         };

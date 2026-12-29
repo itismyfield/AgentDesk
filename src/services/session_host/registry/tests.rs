@@ -399,6 +399,7 @@ fn seven_rex_sessions_share_process_evidence_without_launching_a_reader() {
         .count();
     assert_eq!((calls, started), (names.len(), 0));
     for state in ["working", "done"] {
+        let tick = Instant::now();
         for (i, name) in names.iter().enumerate() {
             core.world().sessions[i].report(state);
             let host = core.host();
@@ -406,9 +407,10 @@ fn seven_rex_sessions_share_process_evidence_without_launching_a_reader() {
                 kind: host.kind(),
                 name,
             };
-            let (stamp, sample) = stamped(&*host, session, true).unwrap().unwrap();
+            let (stamp, sample) = stamped(&*host, session, Some(tick)).unwrap().unwrap();
             assert_eq!(stamp.pid, std::process::id());
-            assert_eq!(sample.foreground, Some(stamp.pid));
+            let other = core.host().snapshot(session, Some(tick)).unwrap().unwrap();
+            assert_eq!(other.foreground, Some(stamp.pid));
             assert_eq!(sample.status.unwrap().rests(), state == "done");
         }
     }

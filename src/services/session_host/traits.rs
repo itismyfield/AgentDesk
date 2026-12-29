@@ -161,7 +161,7 @@ pub trait InteractiveSessionHost: Send + Sync {
     }
 
     fn observe_status(&self, session: HostSessionRef<'_>) -> HostStatusObservation {
-        match self.snapshot(session, true) {
+        match self.snapshot(session, Some(Instant::now())) {
             Ok(Some(now)) => now.status.map_or(
                 HostStatusObservation::Silent,
                 HostStatusObservation::Reported,
@@ -191,7 +191,7 @@ pub trait InteractiveSessionHost: Send + Sync {
     fn snapshot(
         &self,
         _session: HostSessionRef<'_>,
-        _with_status: bool,
+        _tick: Option<Instant>,
     ) -> Result<Option<SessionProcesses>, HostError> {
         Err(HostError::Unsupported(self.kind(), "snapshot"))
     }
@@ -199,7 +199,7 @@ pub trait InteractiveSessionHost: Send + Sync {
         &self,
         session: HostSessionRef<'_>,
     ) -> Result<Option<SessionProcesses>, HostError> {
-        self.snapshot(session, false)
+        self.snapshot(session, None)
     }
     fn execution_pid(&self, session: HostSessionRef<'_>) -> Result<Option<u32>, HostError> {
         Ok(self.processes(session)?.map(|now| now.root))
