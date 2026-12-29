@@ -626,7 +626,6 @@ mod worktree_reuse_channel_isolation_tests {
             "init -b main",
             "config user.name Test",
             "config user.email test@example.invalid",
-            "config branch.autoSetupMerge false",
             "remote add origin .",
             "remote add team .",
             "commit --allow-empty -m #1",
@@ -644,38 +643,50 @@ mod worktree_reuse_channel_isolation_tests {
         ] {
             git(repo, command);
         }
-        let check = |name: &str, expected: i64| {
-            let (path, _) = super::create_git_worktree(repo, name, "codex").unwrap();
+        let check = |parent: &str, name: &str, expected: i64| {
+            let (path, _) = super::create_git_worktree(parent, name, "codex").unwrap();
             assert_eq!(
                 git(&path, "log -1 --format=%s").trim(),
                 format!("#{expected}"),
                 "{name}"
             );
             let issues = (1..=expected).collect::<Vec<_>>();
-            for dir in [repo, path.as_str()] {
+            for dir in [parent, path.as_str()] {
                 assert_eq!(
                     git_mainline_issue_numbers(dir).unwrap(),
                     issues,
                     "{name} {dir}"
                 );
             }
+            path
         };
-        check("team-head", 4);
-        git(repo, "remote set-head team -d");
-        check("team-main", 3);
-        git(repo, "branch -rd team/main");
-        check("team-topic", 2);
-        git(repo, "branch --set-upstream-to=topic");
-        check("local-upstream", 1);
+        check(repo, "team-head", 4);
         git(repo, "branch --set-upstream-to=origin/main");
-        check("origin-feature", 1);
+        let old = check(repo, "origin-feature", 1);
+        git(repo, "branch --set-upstream-to=team/topic");
+        git(repo, "remote set-head team -d");
+        check(repo, "team-main", 3);
+        check(&old, "old-origin", 3);
+        git(&old, "switch -c feat/task");
+        check(&old, "feature-parent", 3);
+        git(&old, "switch --detach");
+        check(&old, "detached-parent", 3);
+        git(&old, "switch -c wt/untracked");
+        check(&old, "untracked-parent", 3);
+        git(repo, "branch -rd team/main");
+        let topic = check(repo, "team-topic", 2);
+        git(repo, "branch --set-upstream-to=team/trunk");
+        check(&topic, "changed-upstream", 4);
+        git(repo, "branch --set-upstream-to=topic");
+        check(repo, "local-upstream", 1);
         git(repo, "switch main");
         git(repo, "branch --set-upstream-to=origin/main");
-        check("origin-main", 1);
+        check(repo, "origin-main", 1);
+        check(&topic, "reverse-remote", 1);
         git(repo, "fetch origin trunk");
         git(repo, "remote set-head origin trunk");
         git(repo, "switch --detach");
-        check("detached", 4);
+        check(repo, "detached", 4);
     }
 
     async fn seed_session(

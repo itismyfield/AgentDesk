@@ -66,18 +66,14 @@ pub fn upstream_base_ref(repo_dir: &str, usage: BaseRefUse) -> Result<String, St
         Err(error) if error.status_code() == Some(1) => Ok(String::new()),
         Err(error) => Err(error.to_string()),
     };
-    let tracking = |head: &str| -> Result<_, String> {
-        let target = query(&["symbolic-ref", "--quiet", head])?;
-        let Some(branch) = target.strip_prefix("refs/heads/") else {
-            return Ok((String::new(), String::new()));
-        };
-        let remote = query(&["config", "--get", &format!("branch.{branch}.remote")])?;
-        Ok((branch.to_owned(), remote))
+    let head = query(&["symbolic-ref", "--quiet", "main-worktree/HEAD"])?;
+    let (branch, remote) = match head.strip_prefix("refs/heads/") {
+        Some(branch) => (
+            branch,
+            query(&["config", "--get", &format!("branch.{branch}.remote")])?,
+        ),
+        None => ("", String::new()),
     };
-    let (mut branch, mut remote) = tracking("HEAD")?;
-    if branch.starts_with("wt/") && remote.is_empty() {
-        (branch, remote) = tracking("main-worktree/HEAD")?;
-    }
     let remote = match remote.as_str() {
         "" | "." => "origin",
         name => name,
