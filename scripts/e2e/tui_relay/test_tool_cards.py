@@ -56,8 +56,10 @@ class ToolCardRelayTests(unittest.TestCase):
     def test_parallel_shell_card_requires_three_visible_calls(self):
         cards = importlib.import_module("tui_relay.tool_cards")
         batch = "-# ▸ Bash  Bash · printf one · Bash · Bash  ·"
-        self.assertEqual(cards.tool_card_body(message(batch), min_calls=3), batch)
+        for complete in (batch, "-# ▸ Bash ×3  ✓", "-# ▸ REPL  (Bash 3)  ✓"):
+            self.assertEqual(cards.tool_card_body(message(complete), min_calls=3), complete)
         for incomplete in ("-# ▸ Bash  Bash · printf one · Bash  ·",
+                           "-# ▸ REPL  task 3 · next (Bash 2)  ✓",
                            "-# ▸ Bash  printf one ×3  ✓", batch + "\nanswer"):
             self.assertIsNone(cards.tool_card_body(message(incomplete), min_calls=3))
 
