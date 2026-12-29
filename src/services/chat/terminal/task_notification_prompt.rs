@@ -34,30 +34,60 @@ pub(super) async fn deliver_notification(
     injected_class: InjectedPromptClass,
     event: &TaskCardEvent,
 ) {
-    let footer_only = matches!(injected_class, InjectedPromptClass::TaskNotificationEvent)
+    if matches!(injected_class, InjectedPromptClass::TaskNotificationEvent)
         && event.supports_footer_deferral()
-        && adk_runtime::services::tui_task_card::parse_task_notification(&prompt.prompt)
-            .is_background_status();
-    if footer_only {
-        let event = &event.named();
-        if let Err(error) =
-            super::super::cards::record_footer_only(shared.pg_pool.as_ref(), event).await
+    {
+        let note = adk_runtime::services::tui_task_card::parse_task_notification(&prompt.prompt);
+        #[cfg(unix)]
+        if prompt.provider == "claude"
+            && note.kind() == "subagent"
+            && adk_runtime::services::tui_task_card::has_completion_body(&note)
+            && note
+                .status
+                .as_deref()
+                .is_some_and(super::super::subagent_events::notification_is_terminal)
+            && note
+                .agent_count
+                .as_deref()
+                .is_none_or(|n| n.parse() == Ok(1u64))
         {
-            tracing::warn!(
-                provider = %prompt.provider,
-                channel_id = channel_id.get(),
-                error = %error,
-                "failed to persist footer-owned task notification"
-            );
+            use crate::services::tui_prompt_dedupe::peek_tmux_runtime_binding;
+            let path = match &prompt.hosted_source {
+                Some(pin) => {
+                    (shared.runtime_ports.observe)(shared, channel_id, &pin.source.path);
+                    Some(pin.source.path.clone())
+                }
+                None => peek_tmux_runtime_binding(&prompt.tmux_session_name)
+                    .map(|binding| binding.output_path.into()),
+            };
+            let id = prompt.source_event_id.as_deref();
+            if let Some(path) = path
+                && super::super::subagent_card::owns_notice(channel_id, path, id, &note).await
+            {
+                return;
+            }
+        }
+        if note.is_background_status() {
+            let event = &event.named();
+            if let Err(error) =
+                super::super::cards::record_footer_only(shared.pg_pool.as_ref(), event).await
+            {
+                tracing::warn!(
+                    provider = %prompt.provider,
+                    channel_id = channel_id.get(),
+                    error = %error,
+                    "failed to persist footer-owned task notification"
+                );
+                return;
+            }
+            if let Err(error) = event
+                .enqueue_footer_only_marker(shared.pg_pool.as_ref())
+                .await
+            {
+                tracing::warn!(channel_id = channel_id.get(), %error, "background completion outbox handoff failed");
+            }
             return;
         }
-        if let Err(error) = event
-            .enqueue_footer_only_marker(shared.pg_pool.as_ref())
-            .await
-        {
-            tracing::warn!(channel_id = channel_id.get(), %error, "background completion outbox handoff failed");
-        }
-        return;
     }
 
     if let Err(error) =

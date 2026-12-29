@@ -27,7 +27,9 @@ _QUOTA_LINE = (
 )
 
 _RESTORED = r"(?:\n-# (?:\(최근 대화 [1-9]\d*개를 읽어들였습니다\)|최근 대화 [1-9]\d*개를 불러왔어요\. 따로 하실 일은 없어요\.))?"
-_NOTICE = rf"(?:답변 실행 실패(?:\n-# 작업 정보)?|중단했습니다\n답변을 멈췄어요\. 따로 하실 일은 없어요\.)(?: · {_DURATION})?(?:{_END})?(?:{_MODEL_OR_EFFORT})?(?: · 사용량 {_PERCENT}%)?"
+_STOPPED = r"답변을 멈췄어요\. 따로 하실 일은 없어요\."
+_INFO = rf"(?: · {_DURATION})?(?:{_END})?(?:{_MODEL_OR_EFFORT})?(?: · 사용량 {_PERCENT}%)?"
+_NOTICE = rf"(?:답변 실행 실패(?:\n-# 작업 정보)?|중단했습니다\n{_STOPPED}){_INFO}"
 
 # Retained Discord history may still have one-line summaries with inline quota.
 _OLD = (
@@ -40,7 +42,7 @@ _CURRENT = (
     rf"(?:{_QUOTA_LINE})?|{_NOTICE}|(?:⏹ 중단|⚠️ 오류)(?: · {_DURATION})?(?:{_END})?(?:{_METADATA})?){_RESTORED}"
 )
 TURN_SUMMARY_PATTERN = re.compile(
-    rf"\A-# (?:(?P<legacy>{_OLD})|{_CURRENT})\Z"
+    rf"\A(?:-# (?:(?P<legacy>{_OLD})|{_CURRENT})|{_STOPPED}(?:\n-# 작업 정보{_INFO})?{_RESTORED})\Z"
 )
 
 
@@ -59,4 +61,7 @@ def is_turn_summary(content: str) -> bool:
 
 def turn_summary_body(message: dict) -> str | None:
     content = message.get("content")
+    embeds = message.get("embeds") or []
+    if not content and len(embeds) == 1 and embeds[0].get("color") == 0x3498DB and embeds[0].get("title"):
+        content = embeds[0].get("description")
     return content if is_turn_summary(content) else None

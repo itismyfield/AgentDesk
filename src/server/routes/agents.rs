@@ -539,7 +539,8 @@ pub async fn agent_handoff(
         thread_worker::runs_in_own_thread,
     };
     use crate::services::chat::handoff::{ThreadWorkerHandoff, start_agent_handoff_turn};
-    let delegates = body.delegation == Some(true);
+    let delegates =
+        body.delegation == Some(true) || body.source.as_deref().map(str::trim) != Some("imessage");
     let own_thread = runs_in_own_thread(delegates, &body.from_agent_id, &to_agent_id);
     let refuse = |(status, error): (u16, &str)| {
         not_echoed(error);
@@ -572,6 +573,9 @@ pub async fn agent_handoff(
             return refuse(refusal);
         }
         use super::agents_turn_target::{delegation_requester, delegation_worker};
+        if delegates && body.requester_channel_id.is_none() {
+            body.requester_channel_id = body.from_channel_id.map(|id| id.to_string());
+        }
         let requested = body.requester_channel_id.as_deref();
         let requester =
             match delegation_requester(pool, registry, &body.from_agent_id, delegates, requested)
@@ -724,6 +728,7 @@ pub async fn agent_handoff(
     let result = async {
         if let Some((context, owner)) = remote {
             drop(route);
+            body.delegation = Some(true);
             body.metadata = metadata;
             body.interrupt_policy = None;
             return requester

@@ -5,7 +5,7 @@ use std::time::Duration;
 use super::super::ids::{sdk_channel, sdk_message};
 use super::rest::{bucket, execute, is_loopback_override, post_hook, retry_after};
 use crate::domain::ids::{ChannelId, MessageId, UserId};
-use crate::services::chat::http::{outbound_text, post_request};
+use crate::services::chat::http::{notice_card, outbound_text, post_request, visible_text};
 use adk_runtime::services::discord_http::{REQUEST_LIMIT, rest_admission::admitted};
 use poise::serenity_prelude as serenity;
 use reqwest::StatusCode;
@@ -131,23 +131,9 @@ struct Author {
 }
 
 #[derive(serde::Deserialize)]
-struct Embed {
-    title: Option<String>,
-    color: Option<u32>,
-    footer: Option<Footer>,
-    #[serde(default, rename = "type")]
-    kind: Option<String>,
-}
-
-#[derive(serde::Deserialize)]
-struct Footer {
-    text: String,
-}
-
-#[derive(serde::Deserialize)]
 struct MessageEvidence {
     #[serde(default)]
-    embeds: Vec<Embed>,
+    embeds: Vec<serenity::Embed>,
     #[serde(default)]
     components: serde_json::Value,
     #[serde(default)]
@@ -186,7 +172,7 @@ async fn settle(response: reqwest::Response) -> WireOutcome {
             Ok(posted) => WireOutcome::Created(CreatedMessage {
                 id: posted.id.get(),
                 author_id: posted.author.id.get(),
-                content: posted.content,
+                content: visible_text(&posted.content, &posted.evidence.embeds).to_owned(),
                 footers: posted.evidence.markers(false).1,
             }),
             Err(error) => WireOutcome::Uncertain(format!("unreadable success body: {error}")),
@@ -372,16 +358,16 @@ struct Seen {
 
 impl Seen {
     fn observed(self) -> ObservedMessage {
-        let notice = match self.evidence.embeds.as_slice() {
-            [e] if e.footer.is_none() && e.color == Some(0x3498DB) => e.title.clone(),
-            _ => None,
-        };
+        let notice = notice_card(&self.evidence.embeds)
+            .filter(|e| e.footer.is_none())
+            .and_then(|e| e.title.clone());
+        let content = visible_text(&self.content, &self.evidence.embeds).to_owned();
         let (rich_embeds, footers, nonce) = self.evidence.markers(true);
         ObservedMessage {
             id: self.id.get(),
             channel_id: self.channel_id.get(),
             author_id: self.author.id.get(),
-            content: self.content,
+            content,
             rich_embeds,
             notice,
             footers,

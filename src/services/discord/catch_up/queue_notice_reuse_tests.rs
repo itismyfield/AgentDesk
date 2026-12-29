@@ -87,6 +87,12 @@ async fn phase_one_recovery_reuses_this_bots_notice_reply_to_the_message() {
         let mut previous = notice(channel_id, posted, q);
         if old {
             previous.content = "큐에 들어갔습니다".into();
+        } else {
+            previous.embeds = serde_json::from_value(serde_json::json!([
+                {"title":"전달 대기","color":0x3498DB,"description":previous.content}
+            ]))
+            .unwrap();
+            previous.content.clear();
         }
         let seen = vec![human(channel_id, q), previous];
         let (enqueued, phase1) = sweep(channel_id, checkpoint, seen, true).await;
