@@ -813,17 +813,34 @@ mod managed_root_recursion_tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn managed_worktree_survives_until_merged_on_the_project_remote() {
-        with_managed_root_env(|repo, _, _, wt| {
-            git(repo, &["remote", "add", "origin", "."]);
+        use crate::config::snapshot_reader_support::{Fixture, isolated};
+
+        isolated(|| {
+            let fixture = Fixture::new();
+            let (_, _, wt) = setup_repo_with_managed_worktree(fixture.root());
+            let wt = wt.as_path();
+            let repo = &fixture.root().join("agentdesk");
+            let url = "https://github.com/Test/AgentDesk.git";
+            git(repo, &["remote", "add", "origin", url]);
             git(repo, &["remote", "add", "team", "."]);
             git(repo, &["fetch", "team"]);
-            git(repo, &["branch", "--set-upstream-to=team/main"]);
-            git(wt, &["switch", "-c", "wt/task"]);
-            git(wt, &["commit", "--allow-empty", "-m", "task"]);
             git(
                 repo,
-                &["fetch", "origin", "wt/task:refs/remotes/origin/main"],
+                &[
+                    "worktree",
+                    "add",
+                    "--track",
+                    "-b",
+                    "registered",
+                    "../linked/agentdesk",
+                    "team/main",
+                ],
             );
+            let yaml = "github:\n  repo_dirs: {'test/agentdesk': '../linked/agentdesk'}";
+            fixture.install(yaml, yaml);
+            git(wt, &["switch", "-c", "wt/task"]);
+            git(wt, &["commit", "--allow-empty", "-m", "task"]);
+            git(repo, &["fetch", ".", "wt/task:refs/remotes/origin/main"]);
 
             let assert_kept = || {
                 let kept = super::cleanup_managed_candidate(wt).unwrap_err();
@@ -832,12 +849,28 @@ mod managed_root_recursion_tests {
             };
             assert_kept();
 
-            git(repo, &["fetch", "--force", "origin", "main"]);
+            git(
+                repo,
+                &["fetch", "--force", ".", "main:refs/remotes/origin/main"],
+            );
             git(repo, &["merge", "--ff-only", "wt/task"]);
             git(repo, &["branch", "team/main"]);
             assert_kept();
 
             git(repo, &["fetch", "team"]);
+            super::cleanup_managed_candidate(wt).unwrap();
+            assert!(!wt.exists());
+
+            git(repo, &["clone", ".", "../other/agentdesk"]);
+            let other = fixture.root().join("other/agentdesk");
+            git(&other, &["remote", "set-url", "origin", url]);
+            git(
+                &other,
+                &["worktree", "add", "--detach", wt.to_str().unwrap(), "main"],
+            );
+            git(&other, &["branch", "-rd", "origin/main"]);
+            assert_kept();
+            git(&other, &["fetch", ".", "main:refs/remotes/origin/main"]);
             super::cleanup_managed_candidate(wt).unwrap();
             assert!(!wt.exists());
         });

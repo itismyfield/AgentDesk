@@ -113,7 +113,8 @@ pub async fn restore_thread_session(
                 let data = deps.shared.core.lock().await;
                 data.sessions
                     .get(&effective_channel_id)
-                    .and_then(|session| session.current_path.clone())
+                    .and_then(crate::services::discord::session_runtime::session_workspace)
+                    .map(|path| path.to_owned())
             };
             if let Some(path) = parent_path {
                 bootstrap_thread_session(
