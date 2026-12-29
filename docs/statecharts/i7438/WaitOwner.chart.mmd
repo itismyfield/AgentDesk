@@ -1,0 +1,15 @@
+stateDiagram-v2
+    state "진행 가능" as Clear
+    state "기한·이벤트·기존 절차 대기" as Automatic
+    state "조치 필요" as Action
+    state "운영 알림에 포함" as Queued
+    [*] --> Clear
+    Clear --> Automatic : A 기존 절차가 풀어 주는 원인
+    Automatic --> Clear : B 해제
+    Clear --> Action : C 조치가 필요한 새 원인
+    Action --> Action : D 같은 원인 재계획
+    Action --> Action : E 아직 5분 미만이거나 발송 보류
+    Action --> Queued : F 5분 경과 후 표시와 대기열 함께 저장
+    Queued --> Queued : G 같은 원인 지속 또는 전달 재시도
+    Action --> Clear : H 해제 또는 원인 교체
+    Queued --> Clear : H 해제 또는 원인 교체

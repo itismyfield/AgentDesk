@@ -20,7 +20,7 @@ use crate::domain::decision_options::AskOption;
 use crate::domain::pipeline::WorkspaceConfig;
 use crate::domain::pipeline::{
     Candidate, Case, Definition, Desk, Executor, Failure, ItemStatus, Outcome, Plan, Run, Stage,
-    StageView, State, Tool,
+    StageView, State, Tool, WaitReason as W,
 };
 use crate::utils::github_links::pull_request;
 
@@ -34,7 +34,7 @@ const TOKEN: &str = "token";
 pub const TOOL_HASH: &str = "tool_hash";
 
 pub type Seats = BTreeMap<String, u32>;
-pub type Load<'a> = dyn Fn(&Stage, &str, &Candidate) -> Result<usize, &'static str> + Sync + 'a;
+pub type Load<'a> = dyn Fn(&Stage, &str, &Candidate) -> Result<usize, W> + Sync + 'a;
 
 #[derive(Clone, Copy)]
 pub struct Seat<'a> {
@@ -46,7 +46,7 @@ pub struct Seat<'a> {
 pub const NO_SEAT: Seat<'static> = Seat {
     only: None,
     seat: false,
-    load: &|_, _, _| Err("seat"),
+    load: &|_, _, _| Err(W::Seat),
 };
 
 pub struct Open {
@@ -278,7 +278,7 @@ impl Open {
         };
         let open = fresh.as_mut().unwrap_or(self);
         let free = !seat.seat || files_available(conn, open).await?;
-        let plan = open.replan_with_files(seat, free);
+        let plan = open.replan_with_files(seat, free, false);
         if let Some(fresh) = fresh {
             if plan.reserved.is_empty() {
                 self.item.status_reason = fresh.item.status_reason;
@@ -290,10 +290,10 @@ impl Open {
     }
 
     pub(super) fn replan(&mut self, seat: Seat<'_>) -> Plan {
-        self.replan_with_files(seat, true)
+        self.replan_with_files(seat, true, true)
     }
 
-    fn replan_with_files(&mut self, seat: Seat<'_>, files_available: bool) -> Plan {
+    fn replan_with_files(&mut self, seat: Seat<'_>, files_available: bool, partial: bool) -> Plan {
         if let Some(condition) = &self.item.hold_condition {
             let until = match condition {
                 Condition::After {
@@ -302,16 +302,7 @@ impl Open {
                 Condition::Decision { after, .. } => (*after).filter(|at| *at > self.case.now),
                 _ => None,
             };
-            return Plan {
-                status: self.item.status,
-                waiting: vec![crate::domain::pipeline::Waiting {
-                    stage: self.item.board_stage.clone(),
-                    key: String::new(),
-                    reason: "hold_condition",
-                    until,
-                }],
-                ..Plan::default()
-            };
+            return self.wait_on_item(W::HoldCondition, until, partial);
         }
         if self
             .case
@@ -325,9 +316,7 @@ impl Open {
             return Plan::default();
         }
         if self.workspace.is_none() {
-            let reason = json!([{"reason": "workspace_missing"}]);
-            self.item.status_reason = Some(json!({"waiting": reason}));
-            return Plan::default();
+            return self.wait_on_item(W::WorkspaceMissing, None, false);
         }
         let plan = self.case.plan(&Desk {
             only: seat.only,
@@ -347,15 +336,54 @@ impl Open {
         if plan.released {
             self.item.released_at.get_or_insert(self.case.now);
         }
+        self.remember(&plan, partial);
+        plan
+    }
+
+    fn wait_on_item(&mut self, reason: W, until: Option<DateTime<Utc>>, partial: bool) -> Plan {
+        let mut plan = Plan {
+            status: self.item.status,
+            ..Plan::default()
+        };
+        plan.wait(("", ""), reason, until);
+        if !partial {
+            self.remember(&plan, false);
+        }
+        plan
+    }
+
+    fn remember(&mut self, plan: &Plan, partial: bool) {
+        let old = self.before.status_reason.as_ref();
+        let old = old.and_then(|v| v["waiting"].as_array());
         let mut reason = Map::new();
         if !plan.waiting.is_empty() {
-            reason.insert("waiting".to_owned(), json!(plan.waiting));
+            let mut waits = Vec::new();
+            for w in &plan.waiting {
+                let mut entry = json!(w);
+                let same = |v: &&Value| v["stage"] == w.stage && v["key"] == w.key;
+                let mut past = old.into_iter().flatten().filter(same);
+                if partial
+                    && w.reason == W::Seat
+                    && let Some(previous) = past.next()
+                {
+                    waits.push(previous.clone());
+                    continue;
+                }
+                let before = past.find(|v| v["reason"] == entry["reason"]);
+                let since = before.and_then(|v| v["since"].as_i64());
+                entry["since"] = json!(since.unwrap_or_else(|| self.case.now.timestamp_micros()));
+                if w.reason.action().is_some() {
+                    entry["alerted"] =
+                        json!(since.is_some() && before.is_some_and(|v| v["alerted"] == true));
+                }
+                waits.push(entry);
+            }
+            reason.insert("waiting".to_owned(), Value::Array(waits));
         }
         if self.blocked {
             reason.insert("blocked_by".to_owned(), json!(self.needs));
         }
         self.item.status_reason = (!reason.is_empty()).then_some(Value::Object(reason));
-        plan
     }
 
     fn place(&mut self) {
@@ -631,7 +659,8 @@ pub async fn plan(
     let mut tx = pool.begin().await?;
     let mut open = open(&mut tx, uid, true, workspaces).await?;
     let ask = open.startable_without_hold() && !open.blocked && open.workspace.is_some();
-    waiting::release_hold(&mut tx, &mut open.item, &mut open.case, ask, actor).await?;
+    let impossible =
+        waiting::release_hold(&mut tx, &mut open.item, &mut open.case, ask, actor).await?;
     open.before
         .hold_condition
         .clone_from(&open.item.hold_condition);
@@ -639,7 +668,11 @@ pub async fn plan(
     if seat.only.is_none() && open.project.live() && open.item.eval.is_none() {
         waiting::reconsider(&mut tx, &open.item, &mut open.case, open.blocked, seat.seat).await?;
     }
-    let plan = open.reserve(&mut tx, workspaces, seat).await?;
+    let plan = if impossible {
+        open.wait_on_item(W::HoldImpossible, None, false)
+    } else {
+        open.reserve(&mut tx, workspaces, seat).await?
+    };
     open.save(&mut tx, actor).await?;
     tx.commit().await?;
     let mut runs = open.case.runs;
