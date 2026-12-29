@@ -348,7 +348,8 @@ async fn an_unanswered_first_review_before_implementation_is_asked_again_pg() {
 
 #[tokio::test]
 async fn an_owner_turn_that_ended_without_a_choice_is_asked_again_pg() {
-    let mut world = manual_limits().await;
+    let mut world = ops_world("claude").await;
+    world.auto_limit.store(false, Ordering::SeqCst);
     let server = world.serve(SOON);
     world.shaped("code", headless(), strict).await;
     world.add("code", "fix", "제목").await;
@@ -373,9 +374,14 @@ async fn an_owner_turn_that_ended_without_a_choice_is_asked_again_pg() {
             .await;
     }
     let retry = world.turn().await;
-    let alerts = "SELECT COUNT(*) FROM message_outbox WHERE reason_code = 'project_engine'";
-    let alerts = sqlx::query_scalar::<_, i64>(alerts).fetch_one(&world.site.pool);
-    assert_eq!(alerts.await.unwrap(), 0);
+    check_waits(&world, Utc::now() + TimeDelta::minutes(6)).await;
+    let alert = world.turn().await;
+    assert!(
+        alert.prompt.contains("제출하지 않고 끝났습니다"),
+        "{}",
+        alert.prompt
+    );
+    world.leave(&alert).await;
     world.answer_limit(&retry, "retry").await;
     world.status("code", "fix", "done").await;
     world.close(server).await;
@@ -884,15 +890,11 @@ async fn a_question_that_cannot_be_posted_is_tried_again_less_and_less_often_pg(
         assert_eq!(ended["outcome"], "errored");
         let paused = until - at(&ended["settled_at"]);
         assert_eq!(paused, TimeDelta::minutes(minutes));
-        let told = async || {
-            let alerts = "SELECT COUNT(*) FROM message_outbox WHERE reason_code = 'project_engine'";
-            let alerts = sqlx::query_scalar::<_, i64>(alerts).fetch_one(&world.site.pool);
-            match alerts.await.unwrap() {
-                alerts if alerts == i64::from(minutes >= 15) => Ok(()),
-                alerts => Err(format!("{alerts} alerts after {minutes} minutes")),
-            }
-        };
-        poll_within(told, WAIT_CAP, "one alert").await.unwrap();
+        let waits = item["status_reason"]["waiting"].as_array().unwrap();
+        assert_eq!(
+            waits.iter().any(|w| w["reason"] == "unposted"),
+            minutes >= 15
+        );
         let later =
             "UPDATE stage_runs SET settled_at = settled_at - INTERVAL '1 hour' WHERE id = $1";
         channel(Some("4242")).await;
@@ -2523,16 +2525,28 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
     assert_ne!(first.origin, second.origin);
     assert!(world.quiet());
 
-    sqlx::query("INSERT INTO message_outbox(target,content,bot,source)
-                 SELECT 'channel:4343','input','codex','retained_input_notice' FROM generate_series(1,26)")
-        .execute(pool).await.unwrap();
-    tick(1140, true).await;
-    tick(1200, true).await;
-    let turn = world.turn().await;
-    world.leave(&turn).await;
-    let capped = turn.prompt;
-    assert_eq!(capped.matches("<#4343>").count(), 24);
-    assert!(capped.contains("2건") && world.quiet());
+    for (total, shown, ticks) in [(25, 25, [1110, 1120]), (26, 24, [1140, 1200])] {
+        sqlx::query(
+            "INSERT INTO message_outbox(target,content,bot,source)
+             SELECT 'channel:4343','input','codex','retained_input_notice' FROM generate_series(1,$1)",
+        )
+        .bind(total)
+        .execute(pool)
+        .await
+        .unwrap();
+        for at in ticks {
+            tick(at, true).await;
+        }
+        let turn = world.turn().await;
+        world.leave(&turn).await;
+        assert_eq!(turn.prompt.matches("<#4343>").count(), shown, "{total}건");
+        if total == 25 {
+            assert!(!turn.prompt.contains("추가 운영 알림"));
+        } else {
+            assert!(turn.prompt.contains("추가 운영 알림 2건"));
+        }
+        assert!(world.quiet());
+    }
 
     for at in [1260, 1560] {
         if at == 1560 {
@@ -2595,7 +2609,7 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
     world.site.close().await;
 }
 
-async fn ops_world(provider: &str) -> World {
+pub(super) async fn ops_world(provider: &str) -> World {
     for id in [4343, 4344, 4345] {
         crate::services::channel_roles::config_projection::remember_channel_name(
             crate::domain::ids::ChannelId::new(id),
@@ -2613,6 +2627,148 @@ async fn ops_world(provider: &str) -> World {
         .await
         .unwrap();
     world
+}
+
+pub(super) async fn check_waits(world: &World, now: DateTime<Utc>) {
+    use crate::server::maintenance::check_ops_alerts;
+    use crate::services::chat::status::HealthRegistry;
+    use crate::services::cluster::node_registry::ClusterRuntime;
+    let bots = world.bots();
+    let registry = HealthRegistry::new();
+    let node = ClusterRuntime::test_node("local", true);
+    check_ops_alerts(
+        &world.site.pool,
+        Some((&registry, bots.as_ref())),
+        &node,
+        || now,
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn project_wait_owner_keeps_time_across_full_seats_and_reports_only_actionable_items_pg() {
+    use crate::db::projects::runs;
+    use crate::domain::pipeline::WaitReason;
+    use crate::services::chat::queue::retained_notice;
+    let mut world = ops_world("claude").await;
+    world.channels(json!({"codex": "4343"})).await;
+    world
+        .shaped("code", thread(), |draft| {
+            draft["pipeline"]["roles"]["writer"] = json!([thread(), codex_thread()]);
+        })
+        .await;
+    let path = "/projects/code/items/";
+    let mut start = None;
+    for i in 0..=27 {
+        let id = format!("work-{i:02}");
+        world.add("code", &id, "초안").await;
+        let path = format!("{path}{id}");
+        let uid = world.site.get(&path).await["item"]["uid"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        for &seat in if i < 2 {
+            &[true, false, true][..]
+        } else {
+            &[true][..]
+        } {
+            let slot = runs::Seat {
+                only: None,
+                seat,
+                load: &|_, _, by| {
+                    if i == 0 && by.provider == "claude" {
+                        Err(WaitReason::AgentRunsFull)
+                    } else {
+                        Err(WaitReason::ProviderPaused)
+                    }
+                },
+            };
+            runs::plan(
+                &world.site.pool,
+                &world.site.config.workspaces,
+                uid,
+                slot,
+                "server",
+            )
+            .await
+            .unwrap();
+            let wait = &world.site.get(&path).await["item"]["status_reason"]["waiting"][0];
+            if i == 0 {
+                assert_eq!(wait["reason"], "agent_runs_full");
+            } else if i == 1 {
+                assert_eq!(wait["reason"], "provider_paused");
+                let at = wait["since"].as_i64().unwrap();
+                assert_eq!(*start.get_or_insert(at), at);
+            }
+        }
+    }
+    let start = DateTime::from_timestamp_micros(start.unwrap()).unwrap();
+    check_waits(&world, start + TimeDelta::seconds(299)).await;
+    assert!(world.quiet());
+    let mut seen = String::new();
+    let retry_at = Utc::now() + TimeDelta::minutes(6);
+    for now in [
+        start + TimeDelta::seconds(300),
+        retry_at,
+        Utc::now() + TimeDelta::minutes(7),
+    ] {
+        check_waits(&world, now).await;
+        let mut turn = world.turn().await;
+        if now == retry_at {
+            world.finish_turn(&turn, TerminalOutcome::Failed).await;
+            for id in [4344, 4345] {
+                retained_notice::provider_exit(&world.site.pool, "claude", id, &id.to_string())
+                    .await
+                    .unwrap();
+            }
+            check_waits(&world, now).await;
+            turn = world.turn().await;
+            assert_eq!(turn.prompt.matches("work-").count(), 24);
+            assert!(turn.prompt.contains("추가 운영 알림 2건"));
+        }
+        seen.push_str(&turn.prompt);
+        world.leave(&turn).await;
+    }
+    assert!(!seen.contains("work-00"), "{seen}");
+    for i in 1..=27 {
+        assert_eq!(seen.matches(&format!("work-{i:02}")).count(), 1, "{seen}");
+    }
+    check_waits(&world, Utc::now() + TimeDelta::minutes(8)).await;
+    assert!(world.quiet());
+    world.site.close().await;
+}
+
+#[tokio::test]
+async fn project_wait_owner_reports_a_lost_assigned_node_once_pg() {
+    let mut world = ops_world("claude").await;
+    world.project("code", thread()).await;
+    world.add("code", "lost", "초안").await;
+    let mut config = (*world.site.config).clone();
+    config.workspaces.get_mut("lab").unwrap().nodes = vec!["there".into()];
+    world.node = "there";
+    let worker = tick_engine(&world, Some(world.bots()));
+    worker.tick(&config).await.unwrap();
+    worker.tick(&config).await.unwrap();
+    assert_eq!(
+        item_runs(&world, "code", "lost").await[0]["node_id"],
+        "there"
+    );
+    world.node = "here";
+    let leader = tick_engine(&world, Some(world.bots()));
+    leader.tick(&config).await.unwrap();
+    let now = Utc::now();
+    check_waits(&world, now + TimeDelta::minutes(4)).await;
+    assert!(world.quiet());
+    check_waits(&world, now + TimeDelta::minutes(5)).await;
+    let turn = world.turn().await;
+    assert!(turn.prompt.contains("lost"), "{}", turn.prompt);
+    world.leave(&turn).await;
+    leader.tick(&config).await.unwrap();
+    check_waits(&world, now + TimeDelta::minutes(6)).await;
+    assert!(world.quiet());
+    world.site.close().await;
 }
 
 async fn held_alert_prompt(world: &mut World) -> String {
