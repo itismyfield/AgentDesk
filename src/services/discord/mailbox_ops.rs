@@ -58,6 +58,9 @@ pub async fn mailbox_custody_pending(
                 let names = |item: &crate::services::turn_orchestrator::PendingQueueItem| {
                     item.message_id == input.get() || item.source_message_ids.contains(&input.get())
                 };
+                if owner.first_screen().is_some() && snapshot.items.first().is_some_and(names) {
+                    return Ok(false);
+                }
                 let delivered = |head: &InputAttempt| {
                     received.iter().any(|(key, members)| {
                         head.attempt.as_ref() == Some(&key.attempt)

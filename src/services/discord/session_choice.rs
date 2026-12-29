@@ -5,7 +5,7 @@ use std::time::Duration;
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::services::discord::a2ui::{OPENUI, Phase, Surface};
 use crate::services::discord::turn_presence::activity::choice_window::{
-    CHOICE_WINDOWS, ChoiceWindow, TRUST, WindowQuestion, admitted_execution, trust_window_text,
+    CHOICE_WINDOWS, ChoiceWindow, TRUST, WindowQuestion, admitted_execution,
 };
 use adk_runtime::services::agy_acp::relay::launch::{recorded_channels, recorded_state};
 use poise::serenity_prelude::{ComponentInteraction, Context, Http};
@@ -147,6 +147,14 @@ fn whole(text: &str) -> (String, bool) {
     (shown, whole)
 }
 
+const FOLDER_PROMPT: &str = "Claude가 이 폴더를 신뢰할지 묻고 있어요. 터미널 목록에서 이 대화의 Claude 창을 열고 직접 선택해 주세요.";
+
+fn folder_trust(window: &ChoiceWindow) -> bool {
+    window.record.as_ref().is_some_and(|r| {
+        r.kind == Some(BlockedKind::Permission) && r.message() == "trust this folder"
+    })
+}
+
 fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
     use BlockedKind::*;
     let record = window.record.as_ref();
@@ -179,8 +187,8 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
                 "{kind_name} · {msg} 터미널 목록에서 이 스레드의 {provider} 세션을 열어 답해 주세요."
             )
         }),
-        text: if !project && kind == Some(Permission) && message == "trust this folder" {
-            trust_window_text(&window.owner, window.location.as_ref())
+        text: if !project && folder_trust(window) {
+            FOLDER_PROMPT.into()
         } else {
             "터미널에서 답해 주세요. 어떤 요청인지 확인되면 여기에 버튼이 생겨요.".into()
         },
@@ -659,7 +667,9 @@ impl Worker {
         let same = here && at.is_some() && card.prompt.reported_at == at;
         if let Some(kept) = card.prompt.kept.clone().filter(|_| same) {
             restore_choice_request(&window.nonce, kept);
-        } else if !here || (!by_text && (!project || card.prompt.request.is_some())) {
+        } else if !here
+            || (!by_text && ((!project && !folder_trust(window)) || card.prompt.request.is_some()))
+        {
             return Ok(());
         }
         let Some(mut prompt) = describe(window, project) else {
@@ -742,6 +752,7 @@ impl Worker {
                     (false, ..) => RESTARTED,
                     (_, false, _) => "창을 더 확인할 수 없어 닫았어요. 터미널에서 답해 주세요.",
                     (.., State::Clicked) => MOVED,
+                    _ if row.card.prompt.text == FOLDER_PROMPT => "폴더 확인 창이 닫혔어요.",
                     _ => "카드를 누르기 전에 창이 닫혔어요. 터미널이나 일반 글로 답했을 수 있어요.",
                 };
                 self.finish(row, why.to_owned(), seen).await?;

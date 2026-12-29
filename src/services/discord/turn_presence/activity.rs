@@ -512,6 +512,28 @@ async fn read_now(
     #[cfg(unix)]
     let tick = _quiet.map_or_else(Instant::now, |(_, now)| now.into_std());
     #[cfg(unix)]
+    use crate::services::claude_tui::busy_inject::Screen;
+    #[cfg(unix)]
+    let observe = async |nonce: &str, screen: Screen| {
+        let Some(mailbox) = shared.mailbox_peek(channel) else {
+            return;
+        };
+        let nonce = nonce.to_owned();
+        let observed = mailbox
+            .v2_request(move |slot| match slot {
+                Some(owner) => owner.observe_first_screen(&nonce, screen),
+                None => Ok(false),
+            })
+            .await;
+        match observed {
+            Ok(true) => shared.owner_wake(channel),
+            Err(error) => tracing::warn!(%channel, %error, "first screen observation not recorded"),
+            _ => {}
+        }
+    };
+    #[cfg(unix)]
+    let mut awaiting_start = None;
+    #[cfg(unix)]
     let (bound, admitted) = match _quiet {
         Some((quiet, now)) => {
             use crate::db::dispatched_sessions::hosted_execution::HostedState;
@@ -521,6 +543,19 @@ async fn read_now(
                     tokio::task::spawn_blocking(move || HostReading::read(pending, tick)).await
                     && reattach_route(channel.get()).as_ref() == Some(&read.route)
                 {
+                    if *provider == ProviderKind::Claude {
+                        let status = read.status.as_ref().map(|s| s.state);
+                        let signal = match (read.liveness, status) {
+                            (SessionLiveness::Missing, _) => Some(Screen::Gone),
+                            (_, Some(Osc7501State::Blocked)) => Some(Screen::Blocked),
+                            _ => None,
+                        };
+                        if let Some(signal) = signal {
+                            observe(&read.nonce, signal).await;
+                        } else if read.liveness != SessionLiveness::ProbeFailed {
+                            awaiting_start = Some(read.nonce.clone());
+                        }
+                    }
                     choice_window::note(channel.get(), &read, None);
                 }
             } else if run.is_none() {
@@ -547,6 +582,17 @@ async fn read_now(
             {
                 let read = unbound::live::read(shared, provider, channel, watch.clone());
                 let (observed, stamp) = Box::pin(read).await;
+                if _quiet.is_some()
+                    && *provider == ProviderKind::Claude
+                    && observed.reason != "superseded"
+                    && let Some((nonce, signal)) = stamp
+                        .snapshot
+                        .as_ref()
+                        .and_then(|s| s.first_screen_signal())
+                    && (awaiting_start.as_deref() == Some(nonce) || signal == Screen::Gone)
+                {
+                    observe(nonce, signal).await;
+                }
                 return Reading {
                     observed,
                     notice: stamp.notice.clone(),

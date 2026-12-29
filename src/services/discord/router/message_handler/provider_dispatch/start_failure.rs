@@ -363,7 +363,7 @@ impl Failure {
             && !stopped
             && let Some((cause, read)) = pending
         {
-            self.wait_for_retry(turn.channel_id, cause, read);
+            self.wait_for_retry(turn.channel_id, turn.provider, cause, read);
         }
         if stopped || unsent {
             let cleanup =
@@ -414,7 +414,13 @@ impl Failure {
             .is_ok()
     }
 
-    pub fn wait_for_retry(&self, channel: u64, cause: RetryWaitCause, mut read: CauseRead) {
+    pub fn wait_for_retry(
+        &self,
+        channel: u64,
+        provider: &ProviderKind,
+        cause: RetryWaitCause,
+        mut read: CauseRead,
+    ) {
         let (front, number) = (self.front.clone(), self.number);
         let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
         use crate::services::session_host::hosted_run;
@@ -425,10 +431,20 @@ impl Failure {
             })
         });
         let blocked = read() == Screen::Blocked;
+        let claude = *provider == ProviderKind::Claude;
         let mailbox = self.mailbox.clone();
         let entered = self.mailbox.v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("V2 not adopted")?;
-            if blocked && owner.owns_claim(&front, number) {
+            if !owner.owns_claim(&front, number) {
+                return Ok(());
+            }
+            if claude
+                && let Some(nonce) = cause.nonce()
+                && (blocked || owner.first_screen() == Some(nonce))
+            {
+                owner.observe_first_screen(nonce, Screen::Blocked)?;
+                owner.hold_front(&front)?;
+            } else if blocked {
                 owner.end_episode_for_turn(&front)?;
                 owner.hold_front(&front)?;
                 held_watch::arm(channel, read);
