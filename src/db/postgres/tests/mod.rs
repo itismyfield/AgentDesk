@@ -601,6 +601,7 @@ async fn production_literal_sql_prepares_against_migrated_schema_pg() {
     struct Site {
         path: String,
         line: usize,
+        call: String,
         #[serde(flatten)]
         candidate: Candidate,
     }
@@ -610,7 +611,7 @@ async fn production_literal_sql_prepares_against_migrated_schema_pg() {
     enum Candidate {
         Literal { sql: String },
         Composed { sqls: Vec<String> },
-        Nonliteral { reason: String },
+        Nonliteral { argument: String, reason: String },
         UnsupportedKind,
         Error { reason: String },
     }
@@ -646,6 +647,7 @@ async fn production_literal_sql_prepares_against_migrated_schema_pg() {
     for Site {
         path,
         line,
+        call,
         candidate,
     } in inventory.rows
     {
@@ -658,9 +660,9 @@ async fn production_literal_sql_prepares_against_migrated_schema_pg() {
                 counts.composed += 1;
                 sqls
             }
-            Candidate::Nonliteral { reason } => {
+            Candidate::Nonliteral { argument, reason } => {
                 counts.nonliteral += 1;
-                unclassified.push(format!("{path}:{line}: {reason}"));
+                unclassified.push(format!("{path}:{line}: {call}({argument}): {reason}"));
                 continue;
             }
             Candidate::UnsupportedKind => {

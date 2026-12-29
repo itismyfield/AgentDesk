@@ -230,7 +230,19 @@ pub async fn advance_pending(pool: &PgPool, provider: &str) -> Result<bool, sqlx
     for id in ids {
         advance(pool, id).await?;
     }
-    let stale:Vec<(String,serde_json::Value)>=sqlx::query_as("SELECT d.channel_id,d.routing_plan->'home_proof' FROM intake_outbox d WHERE d.provider=$1 AND d.routing_state='held' AND d.routing_plan IS NOT NULL AND d.routing_home_revision<>COALESCE((SELECT revision FROM channel_home_preferences h WHERE h.provider=d.provider AND h.raw_channel_id=d.channel_id),0) AND NOT EXISTS(SELECT 1 FROM intake_outbox h WHERE h.provider=d.provider AND h.channel_id=d.channel_id AND h.routing_state='held' AND h.id<d.id) ORDER BY d.id LIMIT 32")
+    let stale: Vec<(String, serde_json::Value)> = sqlx::query_as(
+        "SELECT d.channel_id,p.proof FROM intake_outbox d
+         CROSS JOIN LATERAL (SELECT d.routing_plan->'home_proof' AS proof) p
+         WHERE d.provider=$1 AND d.routing_state='held' AND d.routing_plan IS NOT NULL
+           AND (d.routing_home_revision<>COALESCE((SELECT revision FROM channel_home_preferences h WHERE h.provider=d.provider AND h.raw_channel_id=d.channel_id),0)
+             OR (p.proof->>'policy_channel'<>d.channel_id AND COALESCE((p.proof#>>'{parent,revision}')::bigint,0)
+                 <>COALESCE((SELECT revision FROM channel_home_preferences h WHERE h.provider=d.provider AND h.raw_channel_id=p.proof->>'policy_channel'),0))
+             OR EXISTS(SELECT 1 FROM jsonb_array_elements(p.proof->'agents') old_agent
+                 LEFT JOIN agents a ON a.id=old_agent->>'id'
+                 WHERE a.id IS NULL OR a.default_execution_node_id IS DISTINCT FROM old_agent->>'home'
+                   OR COALESCE(a.execution_requirements,'null'::jsonb) IS DISTINCT FROM old_agent->'requirements'))
+           AND NOT EXISTS(SELECT 1 FROM intake_outbox h WHERE h.provider=d.provider AND h.channel_id=d.channel_id AND h.routing_state='held' AND h.id<d.id)
+         ORDER BY d.id LIMIT 32")
         .bind(provider).fetch_all(pool).await?;
     for (channel, proof) in stale {
         let id = OwnerIdentity::new(provider, &channel);

@@ -38,28 +38,8 @@ pub async fn list_dispatched_session_snapshots_pg(
             " WHERE COALESCE(LOWER(BTRIM(s.status)), '') NOT IN ('aborted', 'disconnected')"
         }
     };
-    let mut query = QueryBuilder::<Postgres>::new(
-        "SELECT
-            s.id,
-            s.session_key,
-            s.instance_id,
-            s.agent_id,
-            s.provider,
-            s.status,
-            s.model,
-            s.tokens,
-            s.cwd,
-            s.last_heartbeat,
-            s.session_info,
-            a.sprite_number,
-            a.avatar_emoji,
-            s.channel_id,
-            s.thread_channel_id,
-            s.hosted_execution
-         FROM sessions s
-         LEFT JOIN agents a ON s.agent_id = a.id",
-    );
-
+    let mut query =
+        QueryBuilder::<Postgres>::new(session_snapshot!("s.channel_id", "s.hosted_execution"));
     let rows = query
         .push(filter)
         .push(" ORDER BY s.id")
