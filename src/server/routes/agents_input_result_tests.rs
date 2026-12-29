@@ -577,8 +577,8 @@ async fn worker_without_gateway_receives_one_delegation_result_after_transfer_pg
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let peer = db.connect_and_migrate().await;
-    bind(&pool, "ask", Some("7340821"), None).await;
-    bind(&pool, "work", None, Some("7340822")).await;
+    bind(&pool, "ask", Some("7340821"), "claude").await;
+    bind(&pool, "work", Some("7340822"), "codex").await;
     let worker = Arc::new(HealthRegistry::new());
     let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
     shared
