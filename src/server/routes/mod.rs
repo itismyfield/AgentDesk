@@ -263,6 +263,29 @@ pub(crate) use queue_api::forwarding_tests::{
     app_with as cancel_route_test_app, post as cancel_route_test_post,
 };
 
+async fn watcher_snapshot(
+    registry: Option<&HealthRegistry>,
+    provider: Option<&crate::domain::provider::ProviderKind>,
+    channel: u64,
+) -> Option<crate::services::chat::status::WatcherStateSnapshot> {
+    let registry = registry?;
+    match provider {
+        Some(provider) => {
+            registry
+                .snapshot_watcher_state_for_provider(provider, channel)
+                .await
+        }
+        None => registry.snapshot_watcher_state(channel).await,
+    }
+}
+
+fn channel_registry(state: &AppState) -> Result<&HealthRegistry, respond::Reply> {
+    state
+        .health_registry
+        .as_deref()
+        .ok_or_else(respond::registry_unavailable)
+}
+
 fn pg_pool(state: &AppState) -> crate::error::AppResult<&sqlx::PgPool> {
     state.pg_pool_ref().ok_or_else(|| {
         AppError::new(
