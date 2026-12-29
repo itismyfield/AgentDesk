@@ -199,13 +199,15 @@ async fn reserve_busy_input(shared: &Arc<SharedData>, channel: ChannelId, pane: 
     use sha2::{Digest, Sha256};
     use std::os::unix::fs::MetadataExt;
 
-    let rollout = crate::config::runtime_root().unwrap().join("rollout.jsonl");
+    let rollout = crate::config::runtime_root()
+        .unwrap()
+        .join(format!("{channel}.jsonl"));
     std::fs::write(&rollout, "").unwrap();
     let file = std::fs::metadata(&rollout).unwrap();
     let message = channel.get() + 1;
     let item: PendingQueueItem = queue_item(channel.get(), message, 7, 1, "continue");
     let attempt = serde_json::from_value(json!({
-        "nonce": "abcdef12", "provider": "codex",
+        "nonce": "abcdef12", "provider": shared.provider.as_str(),
         "target": {"host": "herdr_core", "owner": pane, "root": "/fixture",
             "execution_nonce": "execution-7651"},
         "source": {"kind": "existing", "session_id": "native-7651", "transcript": rollout,
@@ -240,11 +242,16 @@ async fn reserve_busy_input(shared: &Arc<SharedData>, channel: ChannelId, pane: 
     let owners = shared.restart.native_channel_owners.get().unwrap();
     let owner = owners.channel(channel.get()).await.unwrap();
     let mut store = owner.lock().await;
-    let (_, permit) = store
+    let (id, permit) = store
         .prepare_first_key(&mailbox, &key, &original, 10_000)
         .await
         .unwrap();
     drop(permit.consume(&key).unwrap());
+    drop(store);
+    if shared.provider == ProviderKind::Claude {
+        use crate::services::chat::finish::test_support::native_turn::r3_authorized;
+        r3_authorized(shared, channel.get(), &id, &key).await;
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -300,4 +307,56 @@ async fn a_restarted_codex_channel_announces_typed_input_but_not_its_recorded_di
         let posts = posts.iter().filter(|call| call.starts_with("POST "));
         assert_eq!(posts.count(), notices, "{text}");
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn claude_hook_announces_only_typed_input_on_either_side_of_registration() {
+    use crate::services::chat::input::test_fixture::StoredRuntime;
+    use crate::services::tui_input::human_frame::plain_inject;
+    use crate::services::tui_prompt_dedupe as dedupe;
+
+    let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let api = Recorder::start().await;
+    let _rest = crate::services::chat::outbound::test_rest::install(api.http.clone());
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
+    let stored = StoredRuntime::at(root.path());
+    let mut shared = crate::services::chat::make_shared_data_for_tests_with_storage(None);
+    let runtime = Arc::get_mut(&mut shared).unwrap();
+    runtime.provider = ProviderKind::Claude;
+    runtime.health_registry = Arc::downgrade(&registry);
+    stored.attach(&shared);
+    registry.register("claude".into(), shared.clone()).await;
+    let mut observed = dedupe::subscribe_observed_prompts();
+    let mut counts = Vec::new();
+    for late in [false, true] {
+        let channel = ChannelId::new(7_651_000_110 + u64::from(late));
+        shared.settings.write().await.allowed_channel_ids = vec![channel.get()];
+        let pane = format!("claude-hook-{}", uuid::Uuid::new_v4());
+        let sent = plain_inject("discord", "7", "ann", "abcdef12", "continue");
+        if !late {
+            reserve_busy_input(&shared, channel, &pane, &sent).await;
+        }
+        for text in [sent.as_str(), "continue"] {
+            dedupe::observe_prompt_by_tmux("claude", &pane, text);
+            if late && text == sent {
+                reserve_busy_input(&shared, channel, &pane, &sent).await;
+            }
+            while let Ok(prompt) = observed.try_recv() {
+                if prompt.tmux_session_name == pane {
+                    let decision = relay_observed_prompt_injected_prompt_decision(&prompt.prompt);
+                    synthetic_start_wiring::post_passive_prompt_notice(
+                        &shared, &prompt, channel, &decision, None,
+                    )
+                    .await;
+                }
+            }
+            counts.push(
+                api.take()
+                    .iter()
+                    .filter(|call| call.starts_with("POST ") && call.contains("tui direct input"))
+                    .count(),
+            );
+        }
+    }
+    assert_eq!(counts, [0, 1, 0, 1]);
 }
