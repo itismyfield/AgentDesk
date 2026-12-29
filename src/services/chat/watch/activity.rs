@@ -372,7 +372,7 @@ impl Reading {
     pub async fn supervised_for_tests(shared: &Arc<SharedData>, channel: ChannelId) -> Self {
         let quiet = unbound::live::Quiet::new(None);
         let tick = Some((&quiet, tokio::time::Instant::now()));
-        reading_now_supervised(shared, &ProviderKind::Claude, channel, tick).await
+        reading_now_supervised(shared, &shared.provider, channel, tick).await
     }
 
     pub fn unwatched_for_tests(
