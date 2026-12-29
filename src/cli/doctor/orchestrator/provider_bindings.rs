@@ -142,7 +142,7 @@ pub(super) fn build_provider_checks(cfg: &config::Config, snapshot: &HealthSnaps
         .map(|provider| provider.as_str().to_owned())
         .collect();
     configured.extend(providers.iter().map(|(name, _)| name.to_string()));
-    let runtime = runtime_checks::build_check_runtime().ok();
+    let runtime = build_check_runtime().ok();
     let mut checks = vec![runtime_checks::check_runtime_path()];
     checks.extend(provider_registry().iter().filter_map(|entry| {
         let provider = entry.kind()?;

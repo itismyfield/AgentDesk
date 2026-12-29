@@ -77,7 +77,7 @@ pub(super) fn check_routine_script_registration(cfg: &config::Config) -> Check {
         return routine_script_registration_check(tmpl, &dirs_display, 0, &[]);
     }
 
-    let runtime = match super::runtime_checks::build_check_runtime() {
+    let runtime = match super::build_check_runtime() {
         Ok(runtime) => runtime,
         Err(error) => {
             return tmpl

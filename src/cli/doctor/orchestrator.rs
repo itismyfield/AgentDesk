@@ -29,6 +29,8 @@ mod disk_usage;
 use disk_usage::check_disk_usage;
 mod configuration_audit;
 mod optional_connector_checks;
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+use crate::cli::dcserver;
 use crate::config;
 use crate::domain::provider::ProviderKind;
 use optional_connector_checks::build_optional_connector_checks;
@@ -367,6 +369,12 @@ enum HealthFailure {
     Status(u16),
 }
 
+fn build_check_runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+}
+
 fn dcserver_log_hint() -> String {
     crate::config::dcserver_log_path()
         .map(|path| path.display().to_string())
@@ -500,6 +508,42 @@ fn snapshot_is_healthy(snapshot: &HealthSnapshot) -> bool {
     ok && db
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+const READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+#[cfg(target_os = "macos")]
+fn restart_service() -> Option<Result<String, String>> {
+    let label = dcserver::current_dcserver_launchd_label();
+    dcserver::is_launchd_job_loaded(&label).then(|| {
+        dcserver::restart_launchd_dcserver_and_verify(&label, READY_TIMEOUT)
+            .map(|()| format!("launchd kickstart succeeded for {label}"))
+            .map_err(|e| format!("launchd kickstart failed for {label}: {e}"))
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn restart_service() -> Option<Result<String, String>> {
+    (dcserver::is_systemd_service_enabled() || dcserver::is_systemd_service_active()).then(|| {
+        dcserver::restart_systemd_dcserver_and_verify(READY_TIMEOUT)
+            .map(|()| "systemd --user restart succeeded for agentdesk-dcserver".to_string())
+            .map_err(|e| format!("systemd --user restart failed: {e}"))
+    })
+}
+
+#[cfg(target_os = "windows")]
+fn restart_service() -> Option<Result<String, String>> {
+    dcserver::is_windows_service_installed().then(|| {
+        dcserver::restart_windows_dcserver_and_verify(READY_TIMEOUT)
+            .map(|()| "Windows service restart succeeded for AgentDeskDcserver".to_string())
+            .map_err(|e| format!("Windows service restart failed: {e}"))
+    })
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+fn restart_service() -> Option<Result<String, String>> {
+    None
+}
+
 fn apply_service_fix(snapshot: &HealthSnapshot, options: &DoctorOptions) -> Option<FixAction> {
     if snapshot_is_healthy(snapshot) {
         return None;
@@ -513,7 +557,7 @@ fn apply_service_fix(snapshot: &HealthSnapshot, options: &DoctorOptions) -> Opti
             "rerun with --fix --allow-restart to permit service restart",
         ));
     }
-    let result = service_manager::restart()?;
+    let result = restart_service()?;
     Some(FixAction::from_result(
         "service_restart",
         "Service Restart",
