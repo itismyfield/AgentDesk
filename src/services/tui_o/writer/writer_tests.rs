@@ -203,6 +203,59 @@ async fn restart_during_footer_post_delivers_the_footer_and_next_reply_once() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn thinking_refusal_does_not_block_the_next_reply() {
+    for provider in [ShadowProvider::Claude, ShadowProvider::Codex] {
+        let h = Harness::new();
+        h.gate.acquired();
+        let mut writer = h.writer();
+        let mut thought = piece("thinking", "-# 💭 생각\nfirst");
+        let Derived::Piece(first) = &mut thought else {
+            unreachable!()
+        };
+        first.unit_key.provider = provider;
+        assert_eq!(writer.deliver(&thought).await, Step::Done);
+        let Derived::Piece(next) = &mut thought else {
+            unreachable!()
+        };
+        next.index = 1;
+        next.payload = "continued".into();
+        h.port
+            .replies
+            .lock()
+            .unwrap()
+            .push_back(Reply::Refused(403));
+        assert_eq!(writer.deliver(&thought).await, Step::Done);
+        drop(writer);
+        let mut writer = h.writer();
+        assert_eq!(writer.deliver(&thought).await, Step::Done);
+        assert_eq!(writer.deliver(&piece("reply", "answer")).await, Step::Done);
+        assert_eq!(h.port.posts(), ["-# 💭 생각\nfirst", "continued", "answer"]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_thought_found_on_restart_does_not_hide_the_missing_reply() {
+    let h = Harness::new();
+    h.gate.acquired();
+    let mut writer = h.writer();
+    let thought = piece("thinking", "-# 💭 생각\nprogress");
+    h.port
+        .replies
+        .lock()
+        .unwrap()
+        .extend([Reply::CreatedUnseen, Reply::Unsent]);
+    assert!(futures::poll!(Box::pin(writer.deliver(&thought))).is_pending());
+    drop(writer);
+    let mut writer = h.writer();
+    let start = tokio::time::Instant::now();
+    writer.settle_open().await.unwrap();
+    assert!(start.elapsed() < confirm::FIRST_LOOK);
+    assert_eq!(writer.deliver(&piece("reply", "answer")).await, Step::Done);
+    assert_eq!(outcome(&mut writer, "reply"), Some(PieceOutcome::NotFound));
+    assert_eq!(h.port.posts(), ["-# 💭 생각\nprogress", "answer"]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn restart_misses_a_prepared_tool_line_without_reading_history_or_delaying_the_reply() {
     let key = UnitKey {
         kind: UnitKind::Tool,

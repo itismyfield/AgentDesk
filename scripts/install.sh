@@ -13,6 +13,7 @@
 #   5. Opens the web dashboard for onboarding
 #
 # ──────────────────────────────────────────────────────────────────────────────
+set +x
 set -euo pipefail
 
 REPO="${AGENTDESK_INSTALL_REPO:-itismyfield/AgentDesk}"
@@ -21,6 +22,7 @@ INSTALL_DIR="${AGENTDESK_INSTALL_DIR:-$DEFAULT_INSTALL_DIR}"
 LAUNCHD_LABEL="${AGENTDESK_LAUNCHD_LABEL:-}"
 INSTALL_PORT="${AGENTDESK_INSTALL_PORT:-}"
 CODESIGN_IDENTITY="${AGENTDESK_CODESIGN_IDENTITY:-}"
+unset DATABASE_URL_INPUT DATABASE_CONFIG
 DATABASE_URL_INPUT="${AGENTDESK_INSTALL_DATABASE_URL:-}"
 unset AGENTDESK_INSTALL_DATABASE_URL
 DATABASE_CONFIG=""
@@ -346,7 +348,7 @@ verify_release_archive() {
 }
 
 render_database_config() {
-  AGENTDESK_INSTALL_DATABASE_URL="$DATABASE_URL_INPUT" python3 - <<'PY_DATABASE'
+  AGENTDESK_INSTALL_DATABASE_URL="$DATABASE_URL_INPUT" python3 -I -B - "${1:-yaml}" <<'PY_DATABASE'
 import json
 import os
 import re
@@ -378,10 +380,82 @@ if (
     sys.exit(1)
 if not fields["password"]:
     del fields["password"]
+if sys.argv[1] == "input":
+    print(json.dumps({"diagnose": "database", "database": fields}))
+    sys.exit(0)
+if sys.argv[1] == "connect":
+    import ctypes as c
+    for key in list(os.environ):
+        if key.startswith("PG"):
+            del os.environ[key]
+    fields.update(connect_timeout=5, passfile=os.devnull)
+    for library in ("libpq.so.5", "libpq.5.dylib", "/opt/homebrew/opt/libpq/lib/libpq.5.dylib", "/usr/local/opt/libpq/lib/libpq.5.dylib"):
+        try:
+            pq = c.CDLL(library)
+            break
+        except OSError:
+            continue
+    else:
+        sys.exit("Cannot verify PostgreSQL. Make libpq available or use agentdesk onboarding --input - with the database diagnostic.")
+    array = c.c_char_p * (len(fields) + 1)
+    pq.PQconnectdbParams.restype = c.c_void_p
+    conn = c.c_void_p(pq.PQconnectdbParams(array(*(k.encode() for k in fields)), array(*(str(v).encode() for v in fields.values())), 0))
+    if not conn:
+        sys.exit(1)
+    try:
+        sys.exit(0 if pq.PQstatus(conn) == 0 else 1)
+    finally:
+        pq.PQfinish(conn)
 lines = ["database:", "  enabled: true"]
 lines += [f"  {key}: {json.dumps(value, ensure_ascii=False)}" for key, value in fields.items()]
 sys.stdout.buffer.write("\n".join(lines).encode("utf-8"))
 PY_DATABASE
+}
+
+database_guidance() {
+  fail "${1:-Could not verify the PostgreSQL connection.} Check the service, host, port, database and user. For an existing database set AGENTDESK_INSTALL_DATABASE_URL to postgres://user:password@host:port/dbname without options (percent-encode special characters). Otherwise manually prepare a dedicated local PostgreSQL service, role and database first. For existing installations check the saved database settings. Unset DATABASE_URL before checking. Re-run --diagnose."
+}
+
+check_database() {
+  local binary="$1" input='{"diagnose":"database"}'
+  if [ ! -f "$CONFIG_PATH" ]; then
+    input=$(render_database_config input) || database_guidance
+  fi
+  local response rc=0 reason
+  response=$(unset AGENTDESK_CONFIG
+    AGENTDESK_ROOT_DIR="$INSTALL_DIR" "$binary" onboarding --input - <<< "$input" 2>/dev/null) || rc=$?
+  reason=$(python3 -I -B -c '
+import json, sys
+try:
+    result = json.load(sys.stdin)
+except ValueError:
+    result = {}
+if not isinstance(result, dict):
+    result = {}
+field = result.get("field")
+if field == "input":
+    print("unsupported")
+elif field == "database":
+    if result.get("state") == "ready":
+        print("ready")
+    else:
+        action = str(result.get("action"))
+        for reason in ("Authentication failed", "Database does not exist", "Connection refused",
+                       "Connection timed out", "Database schema is newer than this binary", "Connection failed",
+                       "Unset DATABASE_URL"):
+            if action.startswith(reason):
+                print(reason + ".")
+                break
+        else:
+            print("Check the PostgreSQL settings.")
+' <<< "$response")
+  case "$reason" in
+    ready) [ "$rc" = 0 ] && return 0 ;;
+    unsupported) fail "This AgentDesk binary rejected the database diagnostic. Update AgentDesk and re-run --diagnose." ;;
+    "") ;;
+    *) database_guidance "$reason" ;;
+  esac
+  fail "Cannot verify PostgreSQL with this binary. Check the installation, update AgentDesk and re-run --diagnose."
 }
 
 finish_install() {
@@ -475,6 +549,7 @@ install_runtime() {
     install_source_record write "$INSTALL_STAGE/agentdesk" "$witness"
   fi
   "$INSTALL_STAGE/agentdesk" --version
+  check_database "$INSTALL_STAGE/agentdesk"
   python3 "$INSTALL_SUPPORT_DIR/install_runtime_assets.py" "$source" "$INSTALL_DIR" \
     --contract "$INSTALL_SUPPORT_DIR/runtime-assets.txt"
   if [ -d "$source/dashboard/dist" ]; then
@@ -593,16 +668,30 @@ echo -e "${BOLD}═══ AgentDesk Installer ═══${NC}"
 echo ""
 
 # ── Check dependencies ────────────────────────────────────────────────────────
-if ! command -v curl &>/dev/null; then
+if [ "${1:-}" != --diagnose ] && ! command -v curl &>/dev/null; then
   fail "curl is required but not found"
 fi
 if ! command -v python3 &>/dev/null; then
   fail "python3 is required for runtime asset installation"
 fi
 
-if [ "$OS" = darwin ] && [ ! -f "$CONFIG_PATH" ]; then
-  DATABASE_CONFIG=$(render_database_config) ||
-    fail "A new install needs PostgreSQL. Set AGENTDESK_INSTALL_DATABASE_URL to postgres://user:password@host:port/dbname without options, percent-encode special characters, and re-run. Nothing was changed."
+if [ -f "$CONFIG_PATH" ]; then
+  info "Using the saved PostgreSQL settings. Install URL ignored."
+elif [ "$OS" = darwin ] || [ "${1:-}" = --diagnose ]; then
+  DATABASE_CONFIG=$(render_database_config) || database_guidance
+fi
+if [ "${1:-}" = --diagnose ]; then
+  if [ -x "$INSTALL_DIR/bin/agentdesk" ]; then
+    check_database "$INSTALL_DIR/bin/agentdesk"
+  elif [ -x "$INSTALL_DIR/agentdesk" ]; then
+    check_database "$INSTALL_DIR/agentdesk"
+  elif [ -f "$CONFIG_PATH" ]; then
+    fail "Cannot verify saved PostgreSQL settings without the installed binary. Run agentdesk onboarding --input - with the database diagnostic."
+  else
+    render_database_config connect || database_guidance
+  fi
+  ok "PostgreSQL connection verified. Next check AI installation and sign-in in setup."
+  exit 0
 fi
 
 INSTALL_DIR="$(normalize_install_dir "$INSTALL_DIR")"

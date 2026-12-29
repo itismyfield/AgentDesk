@@ -11,7 +11,9 @@ DEPLOY_BUILT_SOURCE_SHA="$(printf '%040d' 1)"
 advance=0
 _migration_floor_may_advance() { [ "$advance" = 1 ]; }
 ssh() {
-    cat >sent.ps1
+    local frame
+    IFS= read -r frame && [[ $frame == *. ]] || { echo incomplete-script; return 1; }
+    printf '%s' "${frame%.}" | base64 -d >sent.ps1
     echo "${*: -1}" >>calls
     case "$mode" in
         offline) echo unreachable; return 255 ;;

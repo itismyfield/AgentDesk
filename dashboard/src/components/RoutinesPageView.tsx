@@ -6,7 +6,7 @@ import { useSettings } from "../contexts/SettingsContext";
 import { useI18n } from "../i18n";
 import { SegmentedControl } from "../kit/free/segmented-control-clean";
 
-export default function RoutinesPageView() {
+export default function RoutinesPageView({ autoOpenCreate = false, onAutoOpenConsumed }: { autoOpenCreate?: boolean; onAutoOpenConsumed?: () => void } = {}) {
   const [view, setView] = useState<"schedule" | "archive">("schedule");
   const { settings } = useSettings();
   const { language, locale, t } = useI18n(settings.language);
@@ -21,7 +21,7 @@ export default function RoutinesPageView() {
           <SegmentedControl
             aria-label={t({ ko: "루틴 보기", en: "Routine view", ja: "ルーチン表示", zh: "例程视图" })}
             variant="tray"
-            value={view}
+            value={autoOpenCreate ? "schedule" : view}
             onChange={setView}
             options={[
               { value: "schedule", label: t({ ko: "시간표", en: "Timetable", ja: "スケジュール", zh: "排程" }) },
@@ -31,7 +31,8 @@ export default function RoutinesPageView() {
         </div>
       }
     >
-      <RoutinesTimelineWidget archive={view === "archive"} t={t} localeTag={locale} language={language} />
+      <RoutinesTimelineWidget archive={view === "archive" && !autoOpenCreate} t={t} localeTag={locale} language={language}
+        autoOpenCreate={autoOpenCreate} onAutoOpenConsumed={() => { setView("schedule"); onAutoOpenConsumed?.(); }} />
     </PageFrame>
   );
 }

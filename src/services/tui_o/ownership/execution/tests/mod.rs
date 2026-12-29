@@ -5,6 +5,17 @@ use crate::services::cluster::intake_router_hook::owner_record::{
 use crate::services::tui_prompt_dedupe::binding_context::{BindingContext, PreparedIncarnation};
 use serde_json::json;
 
+pub fn fresh_permit(provider: &str, channel: u64, executor: &str) -> Arc<OwnerPermit> {
+    Arc::new(OwnerPermit {
+        pool: sqlx::postgres::PgPoolOptions::new().connect_lazy_with(Default::default()),
+        identity: OwnerIdentity::new(provider, &channel.to_string()),
+        executor: executor.into(),
+        generation: 1,
+        session_ref: SessionRef::Fresh,
+        gate: OwnershipGate::for_execution(1).shared(),
+    })
+}
+
 pub async fn admission(pool: &PgPool, provider: &str, channel: u64, target: &str) -> i64 {
     sqlx::query("INSERT INTO agents(id,name,provider) VALUES('custody-agent','owner fixture',$1) ON CONFLICT(id) DO NOTHING")
         .bind(provider).execute(pool).await.unwrap();
