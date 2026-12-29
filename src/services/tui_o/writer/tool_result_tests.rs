@@ -622,7 +622,7 @@ async fn tool_image_post_attachment_refusal_skips_only_that_attachment() {
     let mut writer = harness.writer();
     let ledger = writer.store().ledger();
     assert!(matches!(ledger.piece(0).unwrap().outcome.as_ref(),
-        Some(PieceOutcome::Unresolved(reason)) if reason == "image_refused:403"));
+        Some(PieceOutcome::Unresolved(reason)) if reason.as_str() == "image_refused:403"));
     assert!(matches!(
         ledger.piece(1).unwrap().outcome,
         Some(PieceOutcome::Posted(_))

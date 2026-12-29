@@ -121,7 +121,7 @@ def _crate(root, repo, coverage, external, local_crates, occurrences=None, refer
         offsets = [t.start for t in tokens]
         rel = source.relative_to(repo).as_posix()
         if structure is not None:
-            structure_ratchet.observe_file_size(structure["files"], rel, inv.source_texts[source])
+            structure_ratchet.observe_file_size(structure["files"], rel, inv.source_texts[source], source)
         if reference_expressions and rel not in expressions:
             expressions[rel] = _call_expressions(source, raw=inv.source_texts[source])
         scopes, owners, metadata, openings = [], [outer], [], {}
@@ -602,7 +602,7 @@ def analyze(repo: Path, *, occurrence_projection: list[dict] | None = None,
                     if owner in public:
                         public[owner].setdefault("members", set()).add((item, kind, name))
         graph["structure"] = structure_ratchet.measure(graph, structure["hub_routes"])
-        graph["structure"] |= structure_ratchet.measure_state(graph, structure, repo_path)
+        graph["structure"] |= structure_ratchet.measure_state(graph, structure, repo_path, cache_parent=cache_parent)
         graph["structure"]["public"] = structure_public.surface(public)
         graph["structure"]["giants"] = structure_ratchet.giant_files(structure["files"])
     return graph

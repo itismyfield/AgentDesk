@@ -1287,6 +1287,7 @@ fn osc7501_finished_background_turn_stays_idle_after_a_restart_pg() {
         lock(&WATCHES).remove(&id);
         let mut restarted = read().await.observed;
         for _ in 0..100 {
+            assert_ne!(restarted.activity, Activity::Busy, "{restarted:?}");
             if restarted.activity == Activity::Idle {
                 break;
             }

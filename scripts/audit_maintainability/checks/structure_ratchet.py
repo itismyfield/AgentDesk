@@ -76,9 +76,9 @@ def observe_state(state, path, modules, tokens, source):
                 state["statics"].add((path, token.start))
 
 
-def measure_state(graph, state, repo):
+def measure_state(graph, state, repo, *, cache_parent=None):
     modules, sizes, tables = state["modules"], state["files"], defaultdict(set)
-    for row in collect_sql(repo, state["sources"])["rows"]:
+    for row in collect_sql(repo, state["sources"], cache_parent=cache_parent)["rows"]:
         for table in written_tables(row):
             tables[table].add(area(row["path"]))
     files = lambda nodes: set().union(*(modules.get(node, ()) for node in nodes))
@@ -141,9 +141,9 @@ def measure(graph, routes):
     return {"cyclic_edges": cyclic_edges, "hubs": hubs}
 
 
-def observe_file_size(files, path, source):
+def observe_file_size(files, path, source, source_path):
     if path not in files:
-        files[path] = split_prod_test_lines(source)[0]
+        files[path] = split_prod_test_lines(source, source_path)[0]
 
 
 def giant_files(files):
