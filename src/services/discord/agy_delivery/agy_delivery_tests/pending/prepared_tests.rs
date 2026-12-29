@@ -620,7 +620,7 @@ fn settled_on(
             .await
             .unwrap();
             let request = rig.request(first);
-            let placement = rig.prepare(&request).await.unwrap();
+            let placement = Box::pin(rig.prepare(&request)).await.unwrap();
             assert!(!placement.reattach && !placement.resumes());
             let log = rig.serve(&placement);
             let running = log.2.clone();
@@ -632,10 +632,10 @@ fn settled_on(
             };
             assert_eq!(rig.texts(), [answer]);
             record_custody_scan(&root, [channel]);
-            check(&mut rig, log).await;
+            Box::pin(check(&mut rig, log)).await;
             running.abort();
         };
-        await_within(turns, WAIT_CAP).await;
+        await_within(Box::pin(turns), WAIT_CAP).await;
     });
     if direct {
         DIRECT_FOR_TEST.lock().unwrap().remove(&channel);
@@ -1632,7 +1632,7 @@ fn typed_screen(case: TypedCase) {
         let resume = async || {
             gate.acquired();
             let connect = std::future::ready(Some(recovery_tests::share(&rig.wire)));
-            recovery_ports::recover_channels(&shared, None, connect).await;
+            Box::pin(recovery_ports::recover_channels(&shared, None, connect)).await;
         };
         if !boundary && !matches!(case, TypedCase::Offline | TypedCase::Remote) {
             resume().await;
@@ -1651,6 +1651,14 @@ fn typed_screen(case: TypedCase) {
             (state.as_deref() == Some("released"))
                 .then_some(())
                 .ok_or_else(|| format!("still {state:?}"))
+        };
+        let settle = || {
+            Box::pin(binding::settle_ended(
+                &shared,
+                &rig.pool,
+                &shared.provider,
+                None,
+            ))
         };
         let unbind = async || {
             binding::request(&rig.pool, &rig.owner.channel_id)
@@ -1711,7 +1719,7 @@ fn typed_screen(case: TypedCase) {
                 _ => unreachable!(),
             }
             if !matches!(case, TypedCase::Legacy(false)) {
-                binding::settle_ended(&shared, &rig.pool, &shared.provider, None).await;
+                settle().await;
             }
             poll_within(released, Duration::from_secs(5), "finish disconnect")
                 .await
@@ -1777,7 +1785,7 @@ fn typed_screen(case: TypedCase) {
                 })
                 .await;
                 let _rest = test_rest::install(mock.http.clone());
-                binding::settle_ended(&shared, &rig.pool, &shared.provider, None).await;
+                settle().await;
                 let private = serde_json::json!({"type":"PLANNER_RESPONSE","step_index":5,"status":"DONE","content":"private answer"});
                 writeln!(file, "{}\n{private}", typed(4, "private request")).unwrap();
                 poll_within(released, Duration::from_secs(5), "recover remote unbind")
