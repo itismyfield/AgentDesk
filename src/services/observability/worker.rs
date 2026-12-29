@@ -8,13 +8,21 @@ use tracing::Instrument as _;
 use super::events;
 use super::pg_io::{
     insert_events_pg, insert_events_pg_row_isolated, insert_quality_events_pg,
-    insert_quality_events_pg_row_isolated, insert_snapshots_pg,
+    insert_quality_events_pg_row_isolated, insert_snapshots_pg, insert_turn_completion,
 };
 use super::retention::spawn_retention_sweep;
 use super::{
     EVENT_BATCH_SIZE, EVENT_FLUSH_INTERVAL, ObservabilityRuntime, QueuedEvent, QueuedQualityEvent,
     RETENTION_SWEEP_INTERVAL, SNAPSHOT_FLUSH_INTERVAL, SnapshotRow, WorkerMessage, runtime,
 };
+
+pub(super) async fn store_turn_completion(
+    conn: &mut sqlx::PgConnection,
+    quality: Option<&QueuedQualityEvent>,
+    finished: &QueuedEvent,
+) -> anyhow::Result<()> {
+    insert_turn_completion(conn, quality, finished).await
+}
 
 pub(super) fn worker_sender() -> Option<mpsc::UnboundedSender<WorkerMessage>> {
     let runtime = runtime();
