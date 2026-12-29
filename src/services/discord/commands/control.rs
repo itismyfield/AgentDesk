@@ -239,37 +239,55 @@ impl clear_audit::ClearAudit<'_> {
 
 use crate::services::turn_orchestrator::native_settlement::{IdleBlock, IdleFailure, IdleResult};
 
-impl crate::services::discord::commands::control::IdleClear<'_> {
+use crate::db::dispatched_sessions::hosted_execution::HostedState;
+use crate::domain::ids::ChannelId;
+use crate::services::discord::session_idle_cleanup as idle;
+use clear_audit::ClearAudit;
+
+impl IdleClear<'_> {
     pub async fn run(self, channels: &[u64], actor: &str) -> IdleResult {
-        #[cfg(unix)]
-        {
-            let owners = self.1.restart.native_channel_owners.get().ok_or(false)?;
-            if !owners.clear_ready {
-                return Err(false.into());
-            }
-        }
         #[cfg(windows)]
-        crate::services::discord::commands::control::WINDOWS_RELAY
-            .get()
-            .ok_or(false)?;
+        WINDOWS_RELAY.get().ok_or(false)?;
         clear_idle(self.1, channels, actor).await
     }
 }
 
 fn blocked(channel: u64, reason: &'static str) -> IdleFailure {
-    IdleFailure::Blocked(IdleBlock::new(channel, reason))
+    refused(channel, reason, false)
+}
+
+fn refused(channel: u64, reason: &'static str, partial: bool) -> IdleFailure {
+    IdleFailure::Blocked(IdleBlock {
+        partial,
+        ..IdleBlock::new(channel, reason)
+    })
+}
+
+async fn finish_idle(
+    shared: &SharedData,
+    audit: ClearAudit<'_>,
+    report: ClearReport,
+) -> Result<(), IdleFailure> {
+    let id = report.channel_id;
+    let failed = || refused(id, "clear_failed", true);
+    let finish = clear_teardown::finish(shared, &shared.provider, id.into(), report);
+    let report = finish.await.map_err(|_| failed())?;
+    audit.finish(&report).await;
+    if report.confirmed() && report.conversation_reset {
+        return Ok(());
+    }
+    let why = report.failed.first().copied().unwrap_or("clear_failed");
+    Err(refused(id, why, true))
 }
 
 #[cfg(unix)]
 async fn clear_idle(shared: &Arc<SharedData>, channels: &[u64], actor: &str) -> IdleResult {
-    use crate::domain::ids::ChannelId;
-
     use crate::services::hosted_launch::runtime_marker::{Release, release};
     use crate::services::session_host::thread_host::{Mode, switching_to};
-    use clear_audit::ClearAudit;
     use native::settlement::{prepare, settle};
     let pool = shared.pg_pool.as_ref().ok_or(false)?;
-    let owners = shared.restart.native_channel_owners.get().ok_or(false)?;
+    let native = shared.restart.native_channel_owners.get();
+    let owners = native.filter(|o| o.clear_ready).ok_or(false)?;
     let provider = &shared.provider;
     crate::services::agy_acp::dialect::Dialect::named(provider.as_str()).ok_or(false)?;
     let mut family = std::collections::BTreeMap::new();
@@ -284,15 +302,16 @@ async fn clear_idle(shared: &Arc<SharedData>, channels: &[u64], actor: &str) -> 
         if super::super::queue_io::input_owner::restart_gate::held(shared, channel).is_some() {
             return Err(blocked(id, "transition"));
         }
-        let driver = owner
-            .clear_driver
-            .try_lock()
-            .map_err(|_| blocked(id, "clear_driver"))?;
+        let lock = owner.clear_driver.try_lock();
+        let driver = lock.map_err(|_| blocked(id, "clear_driver"))?;
         let ready = prepare(shared, channel, owner, false, true);
         let ready = Box::pin(ready).await.map_err(|e| blocked(id, e.0))?;
         held.insert(id, (order, driver, ready));
     }
     for (&id, (_, _, ready)) in &held {
+        if uses_relay(provider, id) && !idle::move_idle(shared, id.into()) {
+            return Err(blocked(id, "custody"));
+        }
         let mailbox = shared.mailbox(ChannelId::new(id));
         check_idle(&mailbox, ready.fence.as_deref())
             .await
@@ -304,22 +323,21 @@ async fn clear_idle(shared: &Arc<SharedData>, channels: &[u64], actor: &str) -> 
         let partial = !ended.is_empty();
         let (_order, _driver, ready) = held.remove(&id).ok_or(partial)?;
         let mut audit = ClearAudit::new(pool, channel, actor, "/node");
-        let clear = settle(ready, Some(&mut audit));
-        let progress = Box::pin(clear).await.map_err(|error| {
-            tracing::warn!(channel_id = id, reason = error.0, "idle clear failed");
-            partial
-        })?;
-        let report = ClearReport {
-            channel_id: channel.get(),
-            ..ClearReport::from_native(&progress)
-        };
-        let report = clear_teardown::finish(shared, provider, channel, report)
-            .await
-            .map_err(|_| true)?;
-        audit.finish(&report).await;
-        if !report.confirmed() || !report.conversation_reset {
-            return Err(true.into());
+        if let Some(host) = ready.fence.as_ref().and_then(|f| f.host.as_ref())
+            && host.execution.is_recorded()
+            && host.execution.state == HostedState::Bound
+        {
+            idle::release_for_move(&host.execution, false)
+                .await
+                .map_err(|why| refused(id, why, partial || why == "retiring"))?;
         }
+        let clear = settle(ready, Some(&mut audit));
+        let progress = Box::pin(clear)
+            .await
+            .map_err(|error| refused(id, error.0, partial))?;
+        let mut report = ClearReport::from_native(&progress);
+        report.channel_id = id;
+        finish_idle(shared, audit, report).await?;
         if crate::services::session_host::terminal_choice::switch_mode(id).is_some() {
             let settle_move = crate::services::discord::runtime_store::channel_prefs::settle_move;
             let arrived = switching_to(id, Mode::Stream).map(|host| host.as_str());
@@ -350,21 +368,14 @@ pub async fn clear_idle_direct(
     actor: &str,
 ) -> IdleResult {
     use crate::db::dispatched_sessions::hosted_execution::{
-        HostedCasOutcome, HostedLookup, HostedRecord, HostedState, retire_pg,
+        HostedCasOutcome, HostedLookup, HostedRecord, retire_pg,
     };
     use crate::db::dispatched_sessions::rotation_selector::{
         SelectorClear, capture_selector_pg, clear_absent_selector_pg, clear_selector_pg,
     };
-    use crate::domain::ids::ChannelId;
     use crate::services::discord::previous_provider_session::canonical_lookup;
-    use crate::services::discord::session_idle_cleanup as idle;
     use crate::services::turn_orchestrator::native_settlement::ClearHostTarget;
-    use crate::services::{
-        agy_acp::{IdleRelay, dialect::Dialect},
-        hosted_launch,
-        session_host::registry,
-    };
-    use clear_audit::ClearAudit;
+    use crate::services::{agy_acp::dialect::Dialect, hosted_launch, session_host::registry};
     let pool = shared.pg_pool.as_ref().ok_or(false)?;
     let provider = shared.provider.as_str();
     let hash = &shared.token_hash;
@@ -377,13 +388,13 @@ pub async fn clear_idle_direct(
     for id in ordered {
         let channel = ChannelId::new(id);
         let epoch = hosted_launch::clear_epoch::begin_clear(provider, hash, id);
-        let transition = shared
+        let lock = shared
             .session_transition_locks
             .lock(channel)
-            .try_lock_owned()
-            .map_err(|_| blocked(id, "transition"))?;
+            .try_lock_owned();
+        let transition = lock.map_err(|_| blocked(id, "transition"))?;
         if epoch.overlapped_startup()
-            || !idle::agy_delivery_idle(shared, channel)
+            || !idle::move_idle(shared, channel)
             || shared.has_active_recorded_mailbox(id).await.unwrap_or(true)
         {
             return Err(blocked(id, "delivery"));
@@ -391,9 +402,7 @@ pub async fn clear_idle_direct(
         let row = match canonical_lookup(pool, hash, &shared.provider, channel).await {
             HostedLookup::Missing => None,
             HostedLookup::Found(row) => Some(row),
-            HostedLookup::Unknown(_) | HostedLookup::Conflict(_) => {
-                return Err(blocked(id, "host_lookup"));
-            }
+            _ => return Err(blocked(id, "host_lookup")),
         };
         let mut setup = None;
         if let Some(row) = &row {
@@ -416,11 +425,7 @@ pub async fn clear_idle_direct(
                             let Ok(Some(ids)) = row.provider_session_ids(pool).await else {
                                 return Err(blocked(id, "provider_session"));
                             };
-                            let setup_only = ids.raw_provider_session_id.is_none();
-                            if !idle::agy_custody_settled(record, setup_only).await {
-                                return Err(blocked(id, "custody"));
-                            }
-                            setup = Some(setup_only);
+                            setup = Some(ids.raw_provider_session_id.is_none());
                         }
                         (HostedState::Retired, false)
                             if matches!(hosted_launch::relay_inactive(record), Ok(true)) => {}
@@ -445,18 +450,14 @@ pub async fn clear_idle_direct(
             && let HostedRecord::Known(record) = &row.record
         {
             if let Some(setup_only) = setup {
-                match idle::end_agy_relay(record, *setup_only).await {
-                    Ok(IdleRelay::Pending) | Err(_) => return Err(partial.into()),
-                    Ok(IdleRelay::Retiring) => return Err(true.into()),
-                    Ok(IdleRelay::Sealed) => {}
-                }
-                if !idle::agy_delivery_idle(shared, channel)
-                    || !matches!(
-                        retire_pg(pool, row, &record.owner, &record.execution_nonce).await,
-                        Ok(HostedCasOutcome::Written)
-                    )
+                idle::release_for_move(record, *setup_only)
+                    .await
+                    .map_err(|why| refused(id, why, partial || why == "retiring"))?;
+                let retire = retire_pg(pool, row, &record.owner, &record.execution_nonce);
+                if !idle::move_idle(shared, channel)
+                    || !matches!(retire.await, Ok(HostedCasOutcome::Written))
                 {
-                    return Err(true.into());
+                    return Err(refused(id, "retire_changed", true));
                 }
                 hosted_launch::note_ended(&record.owner);
             }
@@ -473,42 +474,36 @@ pub async fn clear_idle_direct(
         let nonce = proof
             .as_ref()
             .map(|target| target.execution.execution_nonce.as_str());
-        clear_teardown::close_agy_journal(shared, &shared.provider, id, nonce)
-            .await
-            .map_err(|_| partial || row.is_some())?;
+
         let request = uuid::Uuid::new_v4();
         if let Some(row) = row {
             let expected = nonce.map(|n| (n, None));
             let channel_id = id.to_string();
             let session = row.session_id();
             let capture = capture_selector_pg(pool, session, provider, hash, &channel_id, expected);
-            let snapshot = capture.await.map_err(|_| true)?.ok_or(true)?;
+            let Some(snapshot) = capture.await.ok().flatten() else {
+                return Err(refused(id, "selector_capture", true));
+            };
             let cleared = clear_selector_pg(pool, &snapshot, request).await;
             if !matches!(cleared, Ok(SelectorClear::Cleared)) {
-                return Err(true.into());
+                return Err(refused(id, "selector", true));
             }
         } else if !matches!(
             clear_absent_selector_pg(pool, provider, hash, id, request).await,
             Ok(true)
         ) {
-            return Err(partial.into());
+            return Err(refused(id, "absent_selector", partial));
         }
         native::clear_session_memory(shared, channel)
             .await
-            .map_err(|_| true)?;
+            .map_err(|_| refused(id, "memory", true))?;
         let report = ClearReport {
             channel_id: id,
             conversation_reset: true,
             discarded: Some(Default::default()),
             ..Default::default()
         };
-        let report = clear_teardown::finish(shared, &shared.provider, channel, report)
-            .await
-            .map_err(|_| true)?;
-        audit.finish(&report).await;
-        if !report.confirmed() {
-            return Err(true.into());
-        }
+        finish_idle(shared, audit, report).await?;
         results.push(proof);
     }
     Ok(results)

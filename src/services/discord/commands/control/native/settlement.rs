@@ -415,7 +415,8 @@ fn idle_host(host: &HostedExecution, channel: u64) -> bool {
     let mode = crate::services::session_host::terminal_choice::switch_mode(channel);
     if host.state == HostedState::Bound {
         return HostedRun::rests(&run)
-            || mode.is_some() && run.liveness() == HostLiveness::DeadOrAbsent;
+            || (mode.is_some() || host.is_recorded())
+                && run.liveness() == HostLiveness::DeadOrAbsent;
     }
     let nonce = host.execution_nonce.as_str();
     if !pending_window(host) || launch_in_flight(nonce) || not_held(nonce).is_err() {

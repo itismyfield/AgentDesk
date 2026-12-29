@@ -253,6 +253,13 @@ pub trait Projection {
 
     fn recorded_prompt_ended(&self, _: TurnLease) {}
 
+    fn wait_for_login(
+        &self,
+        _: TurnLease,
+    ) -> impl Future<Output = Result<Option<bool>, String>> + Send {
+        std::future::ready(Ok(None))
+    }
+
     fn steering(
         &self,
         _: &crate::services::agy_acp::relay::output::RecordedPrompt,

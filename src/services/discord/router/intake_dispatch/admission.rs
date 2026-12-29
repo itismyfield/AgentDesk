@@ -110,7 +110,11 @@ pub(super) async fn admit_after_remote_check(
         let front = submission.owner.as_ref().map(|owner| {
             let head = &owner.claim().front().1;
             let queue = &deps.shared.token_hash;
-            serde_json::json!([queue, head.queued_generation, head.created_at_wall_time_ms])
+            use crate::services::session_host::surface_policy::uses_relay;
+            let key =
+                serde_json::json!([queue, head.queued_generation, head.created_at_wall_time_ms]);
+            let relay = uses_relay(&submission.provider, request.channel_id.get());
+            (key, relay)
         });
         let stored =
             routed::admit_source(pool, &input, None, front, intake_route::input_writer).await;

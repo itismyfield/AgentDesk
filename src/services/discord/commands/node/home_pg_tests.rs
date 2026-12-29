@@ -612,13 +612,31 @@ mod movement_tests {
         let mut owner = test_support::owner(&parent.to_string());
         owner.provider = provider.as_str().into();
         owner.runtime_root = crate::config::runtime_root().unwrap().display().to_string();
+        let root = std::path::Path::new(&owner.runtime_root);
+        discord::agy_delivery::record_custody_scan(root, [parent, child]);
         let bound = || {
-            let nonce = Uuid::new_v4().to_string();
-            let mut record = test_support::record(&owner, &nonce, HostedState::Bound);
+            use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
+            use crate::services::agy_acp::{
+                lifecycle_tests::fake_launch, plan::RecordedStdio, relay::launch::RelayLaunch,
+            };
+            let plan = RecordedStdio {
+                logical_channel: parent,
+                core: None,
+                owner: owner.clone(),
+                identity: SessionIdentityKind::DiscordChannel,
+                execution_nonce: Uuid::new_v4(),
+            };
+            let mut record = test_support::record(&owner, &plan.nonce(), HostedState::Bound);
             record.expected.as_mut().unwrap().binding_provider = owner.provider.clone();
-            let journal = std::path::Path::new(&owner.runtime_root).join("ar/ended");
-            record.source_ref.initial_source =
-                Some(format!("{}:{}", Uuid::new_v4(), journal.display()));
+            let launch = RelayLaunch::prepare(
+                &root.join("ar"),
+                plan,
+                &fake_launch(_runtime.root.path(), "uuid"),
+                "idle".into(),
+                std::path::Path::new("/bin/false"),
+            )
+            .unwrap();
+            record.source_ref.initial_source = launch.cancel_source();
             record
         };
         test_support::insert_session(&pool, &bound()).await;
@@ -630,6 +648,7 @@ mod movement_tests {
             provider: provider.as_str().into(),
             updated_at: Instant::now(),
         };
+        let mut waiting = None;
         for (here, next) in [(NODE, Some(B)), (B, None)] {
             config.cluster.instance_id = Some(here.into());
             crate::config_live_reload::install(config.clone());
@@ -657,6 +676,64 @@ mod movement_tests {
                     assert_eq!(permit.generation, expected.generation);
                     assert!(permit.gate().current().epoch().is_some());
                 }
+                use crate::services::cluster::intake_router_hook::owner_record::input_start::admit_source;
+                use crate::services::tui_o::cutover::intake_route::input_writer;
+                use crate::services::turn_orchestrator::test_support::queue_item;
+                let mut payload = output::tests::payload(&parent.to_string(), "820", NODE);
+                payload.provider = provider.as_str().into();
+                sqlx::query(
+                    "INSERT INTO agents(id,name,provider) VALUES('custody-agent','fixture',$1)",
+                )
+                .bind(&payload.provider)
+                .execute(&pool)
+                .await
+                .unwrap();
+                let delivery = custody::stage(
+                    &pool,
+                    custody::StageRequest {
+                        payload: &payload,
+                        home_revision: 1,
+                        wait_generation: Some(0),
+                        grace_seconds: 0,
+                    },
+                )
+                .await
+                .unwrap();
+                assert!(
+                    custody::promote(
+                        &pool,
+                        delivery,
+                        B,
+                        Some((B, 0)),
+                        custody::SwitchReadiness::Wait
+                    )
+                    .await
+                    .unwrap()
+                );
+                let row = spawn(&pool, B, &payload.provider).await;
+                let _writer = ready_delivery_writer(&pool, &row).await;
+                let mailbox = shared.mailbox(parent.into());
+                let item = queue_item(parent, 820, 100, 1, &row.user_text);
+                mailbox
+                    .v2_admit_ticket(item, "original-820".into())
+                    .await
+                    .unwrap();
+                let input = discord::router::replay_admission::discord_input(
+                    &payload.provider,
+                    parent,
+                    820,
+                    [],
+                    &row.user_text,
+                );
+                let admission = admit_source(
+                    &pool,
+                    &input,
+                    None,
+                    Some((json!([TOKEN, 1, 1]), true)),
+                    input_writer,
+                );
+                assert!(admission.await.unwrap().unwrap().local);
+                waiting = Some(delivery);
             }
             let mut cleared = false;
             if here == NODE {
@@ -706,6 +783,24 @@ mod movement_tests {
             pick.revision += 1;
             pick.operation = Uuid::new_v4();
         }
+        config.cluster.instance_id = Some(NODE.into());
+        crate::config_live_reload::install(config.clone());
+        let _local = local(NODE);
+        let _hosts = force_config_for_test(&config);
+        let _boot = force_boot(BootChannels::validate(&config).unwrap());
+        let delivery = waiting.unwrap();
+        let resume = || {
+            custody::promote(
+                &pool,
+                delivery,
+                NODE,
+                Some((NODE, 1)),
+                custody::SwitchReadiness::Wait,
+            )
+        };
+        assert!(resume().await.unwrap());
+        answer(&shared, NODE, delivery, || {}).await;
+        assert!(!resume().await.unwrap());
         pool.close().await;
         db.drop().await;
     }

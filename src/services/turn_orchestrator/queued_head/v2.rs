@@ -535,9 +535,51 @@ impl Owner {
             .then(|| (self.snapshot.front_ticket(), original.clone()))
     }
 
+    pub fn routed_items(
+        &mut self,
+        release: Option<String>,
+    ) -> Result<(String, Vec<PendingQueueItem>), String> {
+        let mut next = self.snapshot.clone();
+        let items = std::mem::take(&mut next.items);
+        let busy = self.front_outstanding() || self.pending.is_some();
+        if items.is_empty() || busy || next.holds_input() {
+            return Err("queue is busy".into());
+        }
+        let fingerprint = self.fingerprint()?;
+        if let Some(expected) = release {
+            if fingerprint != expected {
+                return Err("queue changed during handback".into());
+            }
+            for bind in items.iter().flat_map(|item| &item.entry.binds) {
+                next.admission_receipts.retain(|r| r != &bind.receipt);
+            }
+            next.login_wait = None;
+            self.commit(next)?;
+        }
+        Ok((fingerprint, items))
+    }
+
+    pub fn wait_for_login(&mut self, message: u64) -> Result<Option<bool>, String> {
+        let Some(front) = self.front().filter(|f| f.1.message_id == message) else {
+            return Ok(None);
+        };
+        self.end_episode_for_turn(&front)?;
+        let mut next = self.snapshot.clone();
+        let notified = next.login_wait.is_some_and(|(id, _)| id == message);
+        next.login_wait = Some((message, next.admission_sequence));
+        self.commit(next)?;
+        self.revoke_front();
+        self.held = Some(message);
+        Ok(Some(notified))
+    }
+
     fn front_block(&self, original: &PendingQueueItem) -> Option<DriveBlock> {
         if self.snapshot.head_injection.is_some() {
             Some(DriveBlock::HeadInjection)
+        } else if self.snapshot.login_wait
+            == Some((original.message_id, self.snapshot.admission_sequence))
+        {
+            Some(DriveBlock::RetryWait)
         } else if self.effort_blocks(Some(original)) {
             Some(DriveBlock::EffortRestart)
         } else {
@@ -599,7 +641,8 @@ impl Owner {
         let Some(head) = items.next() else {
             return Vec::new();
         };
-        if !self.person_at(0) {
+        let waiting = self.snapshot.login_wait.map(|(id, _)| id);
+        if !self.person_at(0) || waiting == Some(head.message_id) {
             return Vec::new();
         }
         let people = (1..self.snapshot.items.len())
@@ -617,20 +660,19 @@ impl Owner {
     }
 
     pub fn grant_front(&mut self, front: &Front) -> Result<bool, String> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static GRANTS: AtomicU64 = AtomicU64::new(1);
         self.held = None;
-        match self.front() {
-            Some(now) if is_front(&now, front) && self.retry_waiting(&now) => Ok(false),
-            Some(now) if is_front(&now, front) => {
-                {
-                    use std::sync::atomic::{AtomicU64, Ordering};
-                    static GRANTS: AtomicU64 = AtomicU64::new(1);
-                    self.grant_number = GRANTS.fetch_add(1, Ordering::Relaxed);
-                }
-                self.front_grant = Some(now);
-                Ok(true)
-            }
-            _ => Err("not the owner's unattempted front".into()),
+        let now = self
+            .front()
+            .filter(|now| is_front(now, front))
+            .ok_or("not the owner's unattempted front")?;
+        if self.retry_waiting(&now) {
+            return Ok(false);
         }
+        self.grant_number = GRANTS.fetch_add(1, Ordering::Relaxed);
+        self.front_grant = Some(now);
+        Ok(true)
     }
 
     pub fn grant_number_of(&self, front: &Front) -> Option<u64> {
