@@ -761,6 +761,28 @@ pub fn during_grant<T>(reader: Option<&GrantFence>, f: impl FnOnce() -> T) -> Op
     }
 }
 
+pub(crate) async fn prefer_idle_imessage(mailbox: &ChannelMailboxHandle, front: &Front) -> Attempt {
+    use super::refusal::{Failure, NoKey};
+    if crate::services::imsg_reply::channel_role().is_none() {
+        return Ok(());
+    }
+    let granted = front.clone();
+    let moved = mailbox
+        .v2_request(move |slot| {
+            slot.as_mut()
+                .ok_or("V2 not adopted")?
+                .prefer_imessage(&granted)
+        })
+        .await?;
+    if moved {
+        return Err(Failure::veto(NoKey::new(
+            Cause::FrontChanged,
+            "imessage first",
+        )));
+    }
+    Ok(())
+}
+
 async fn grant(drive: &Drive, stalled: bool, pass: Pass) -> Option<(Front, bool)> {
     use crate::services::session_host::surface_policy::uses_relay;
     use ProviderKind::{Antigravity, Claude, Codex};
@@ -780,9 +802,6 @@ async fn grant(drive: &Drive, stalled: bool, pass: Pass) -> Option<(Front, bool)
                 return Ok(Err(None));
             }
             let owner = slot.as_mut().ok_or("V2 not adopted")?;
-            if !running {
-                owner.prefer_imessage()?;
-            }
             let mut front = owner.front();
             if (stalled || recheck) && owner.front_outstanding() {
                 return Ok(Err(owner.front_state()));

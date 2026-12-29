@@ -2,6 +2,7 @@ import contextlib
 import hashlib
 import json
 import os
+import signal
 import sqlite3
 import sys
 import tempfile
@@ -51,10 +52,14 @@ class Channel:
                        for p in config["people"]}
         self.path = root / "channel.json"
         self.state = json.loads(self.path.read_text())
-        if self.state["last"]:
-            found = db.execute("SELECT guid FROM message WHERE ROWID=?", (self.state["last"],)).fetchone()
-            if found != (self.state["guid"],):
-                raise ValueError("cursor mismatch")
+        if "people" not in self.state:
+            old = self.state
+            pending = old.pop("pending", None)
+            self.state = {"people": {str(p): old.copy() for p in self.people}}
+            if pending:
+                self.state["turn"] = str(pending["person"])
+                self.state["people"][self.state["turn"]]["pending"] = pending
+        self.cursors = self.state["people"]
 
     def relation(self, person, guid):
         with contextlib.suppress(FileNotFoundError):
@@ -93,36 +98,50 @@ class Channel:
     def read(self):
         self.db.execute("BEGIN")
         try:
+            self.error = None
             rows = []
             for person, params in self.people.items():
+                pos = self.cursors.get(str(person))
+                if not pos or (pos["last"] and self.db.execute("SELECT guid FROM message WHERE ROWID=?",
+                        (pos["last"],)).fetchone() != (pos["guid"],)):
+                    self.error = "cursor"
+                    continue
                 row = self.db.execute("SELECT m.ROWID,m.guid,m.thread_originator_guid" + SCOPE +
                     "AND m.is_from_me=0 AND m.handle_id=p.handle_id AND m.ROWID>:last ORDER BY m.ROWID LIMIT 1",
-                    dict(params, last=self.state["last"])).fetchone()
+                    dict(params, last=pos["last"])).fetchone()
                 if row:
                     rows.append((*row, person))
-            if not rows:
-                return None
-            row, guid, quote, person = min(rows)
-            text, blob = self.db.execute("SELECT text,attributedBody FROM message WHERE ROWID=?", (row,)).fetchone()
-            text = (text or (decode(blob) if blob else "")).replace("\ufffc", "").strip()
+            turn = self.state.get("turn")
+            rows.sort(key=lambda r: (str(r[3]) <= turn, str(r[3])) if turn else r[0])
+            for row, guid, quote, person in rows:
+                key = str(person)
+                pending = self.cursors[key].get("pending")
+                if not pending:
+                    target = self.target(person, row, quote)
+                    if target is ...:
+                        continue
+                    pending = dict(guid=guid, last=row, person=person, target=target)
+                if (row, guid, person) != (pending["last"], pending["guid"], pending["person"]):
+                    self.error = "cursor"
+                    continue
+                text, blob = self.db.execute("SELECT text,attributedBody FROM message WHERE ROWID=?", (row,)).fetchone()
+                if not text and isinstance(blob, bytes):
+                    with contextlib.suppress(IndexError, ValueError):
+                        text = decode(blob)
+                if turn != key or not self.cursors[key].get("pending"):
+                    self.state["turn"] = key
+                    self.cursors[key]["pending"] = pending
+                    store(self.path, self.state)
+                return dict(pending, text=(text or "").replace("\ufffc", "").strip())
         finally:
             self.db.rollback()
-        if not self.state.get("pending"):
-            target = self.target(person, row, quote)
-            if target is ...:
-                return None
-            self.state["pending"] = dict(guid=guid, last=row, person=person, target=target)
-            store(self.path, self.state)
-        pending = self.state["pending"]
-        if (row, guid, person) != (pending["last"], pending["guid"], pending["person"]):
-            raise ValueError("unconfirmed cursor")
-        return dict(pending, text=text)
 
     def ack(self, guid):
-        pending = self.state["pending"]
+        key = self.state["turn"]
+        pending = self.cursors[key]["pending"]
         if guid != pending["guid"]:
             raise ValueError("ack mismatch")
-        self.state = dict(last=pending["last"], guid=guid)
+        self.cursors[key] = dict(last=pending["last"], guid=guid)
         store(self.path, self.state)
 
     def digest(self, params, body):
@@ -160,13 +179,13 @@ class Channel:
         if not done.exists() or done.read_text().strip().lower() not in ('ok', 'sent'):
             return False
         hits = self.db.execute("SELECT m.guid,m.ROWID" + SCOPE +
-            "AND m.is_from_me=1 AND m.is_sent=1 AND m.ROWID>:before AND m.text=:body LIMIT 2",
-            dict(params, before=info["before"], body=job["body"])).fetchall()
-        if len(hits) != 1:
-            return False
-        guid, row = hits[0]
-        relation = self.relation(person, guid)
-        if relation and relation.get("action") != key:
+            "AND m.is_from_me=1 AND m.is_sent=1 AND m.ROWID>:before AND m.text=:body ORDER BY m.ROWID",
+            dict(params, before=info["before"], body=job["body"]))
+        for guid, row in hits:
+            relation = self.relation(person, guid)
+            if not relation or relation.get("action") == key:
+                break
+        else:
             return False
         if not relation:
             with (self.root / "threads.jsonl").open("a") as f:
@@ -197,7 +216,9 @@ def run():
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     db = sqlite3.connect((Path.home() / "Library/Messages/chat.db").as_uri() + "?mode=ro", uri=True)
     channel = Channel(db, root, config)
+    signal.alarm(30)
     for line in sys.stdin:
+        signal.alarm(30)
         if not (root / "channel.enabled").exists():
             return
         command = json.loads(line)
@@ -205,8 +226,11 @@ def run():
             channel.ack(command["ack"])
         job = command.get("send")
         sent = bool(job and job['person'] in channel.people and channel.send(job))
-        print(json.dumps(dict(sent=sent, event=channel.read())), flush=True)
+        print(json.dumps(dict(sent=sent, event=channel.read(), error=channel.error)), flush=True)
 
 
 if __name__ == "__main__":
-    run()
+    try:
+        run()
+    except (BlockingIOError, ValueError) as error:
+        print(json.dumps({"error": "locked" if isinstance(error, BlockingIOError) else "invalid"}), flush=True)

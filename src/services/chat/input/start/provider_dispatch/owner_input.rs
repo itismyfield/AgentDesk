@@ -1,7 +1,7 @@
 use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::queue::input_owner::drive::{
-    Drive, Front, FrontClaim, Handoff, Settled as Owed, claim_turn,
+    Drive, Front, FrontClaim, Handoff, Settled as Owed, claim_turn, prefer_idle_imessage,
 };
 use crate::services::chat::queue::input_owner::refusal::{Attempt, Cause, Failure, NoKey};
 use crate::services::chat::queue::input_owner::target::front_context;
@@ -252,14 +252,13 @@ pub fn owner_drive(
             let synthetic = !channel_input(origin, kept.as_ref());
             let relayed = uses_relay(&provider, channel);
             let shared = runtime.as_ref();
-            let handed = |front| {
-                let hand = |front| async {
-                    if relayed && let Some(shared) = shared {
-                        acp_input::wait_for_turn(shared, &mailbox, channel, &front).await?;
-                    }
-                    idle(front).await
-                };
-                decision_drain::hand_front(pool.as_ref(), &mailbox, kept.as_ref(), front, hand)
+            let handed = async |front| {
+                if relayed && let Some(shared) = shared {
+                    acp_input::wait_for_turn(shared, &mailbox, channel, &front).await?;
+                }
+                prefer_idle_imessage(&mailbox, &front).await?;
+                decision_drain::hand_front(pool.as_ref(), &mailbox, kept.as_ref(), front, &*idle)
+                    .await
             };
             let result = if !synthetic
                 && shared.is_some_and(|data| {

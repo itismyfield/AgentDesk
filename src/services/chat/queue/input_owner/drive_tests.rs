@@ -1495,6 +1495,7 @@ fn idle_observer_and_transition_refusals_keep_the_cap_across_restart() {
 async fn imessage_idle_grant_runs_first_as_one_turn() {
     use crate::services::chat::queue::input_owner::admission::{self, Admission};
     let _root = TestRuntimeRootGuard::with_isolated_config();
+    let _role = _root.set_value("ADK_IMESSAGE_CHANNEL", "owner");
     let channel = 7_272_983;
     let registry = ChannelMailboxRegistry::default();
     let mailbox = owner(&registry, channel, 1).await;
@@ -1510,10 +1511,63 @@ async fn imessage_idle_grant_runs_first_as_one_turn() {
     let front = grant_stalled_for_tests(mailbox.clone(), channel)
         .await
         .unwrap();
+    if cfg!(windows) {
+        prefer_idle_imessage(&mailbox, &front).await.unwrap_err();
+    } else {
+        use crate::services::chat::input::start::provider_dispatch::owner_input::owner_drive;
+        let drive = owner_drive(
+            (mailbox.clone(), None),
+            (ProviderKind::Claude, channel),
+            Arc::new(|_| panic!("delivered the waiting Discord input first")),
+            None,
+        );
+        (drive.handoff)(front).await.unwrap_err();
+    }
+    let front = grant_stalled_for_tests(mailbox.clone(), channel)
+        .await
+        .unwrap();
     assert_eq!(front.1.text, "input 1");
     let claim = claim_turn(&mailbox, front.1.message_id, &front)
         .await
         .unwrap()
         .unwrap();
     assert!(claim.followers().is_empty());
+}
+
+#[tokio::test]
+async fn imessage_held_by_a_survived_turn_keeps_the_person_in_front() {
+    use crate::services::chat::queue::input_owner::admission::{self, Admission};
+    let _root = TestRuntimeRootGuard::with_isolated_config();
+    let channel = 7_272_984;
+    let registry = ChannelMailboxRegistry::default();
+    let mailbox = owner(&registry, channel, 0).await;
+    let context = json!({"origin":"headless","source":"imessage","metadata":{
+        "interrupt_policy":"next_turn","human_input":{"origin_id":"synthetic-1"},
+        "imessage_channel":{"channel":true}}});
+    let first = admission::admit_with_context(
+        &mailbox,
+        &original(channel, 1),
+        AdmissionTicket::new(),
+        context,
+    )
+    .await;
+    assert!(matches!(first, Admission::Accepted(_)), "{first:?}");
+    let second = admit(&mailbox, &original(channel, 2), AdmissionTicket::new()).await;
+    assert!(matches!(second, Admission::Accepted(_)), "{second:?}");
+    let front = grant_stalled_for_tests(mailbox.clone(), channel)
+        .await
+        .unwrap();
+    assert_eq!(front.1.text, "input 1");
+    let moved = mailbox
+        .v2_request(move |slot| {
+            let owner = slot.as_mut().unwrap();
+            owner.end_episode_for_turn(&front)?;
+            owner.hold_front(&front)?;
+            owner.prefer_person(&front)
+        })
+        .await
+        .unwrap();
+    assert!(moved);
+    let next = grant_stalled_for_tests(mailbox, channel).await.unwrap();
+    assert_eq!(next.1.text, "input 2");
 }

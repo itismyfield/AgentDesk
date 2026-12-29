@@ -100,6 +100,7 @@ pub(super) async fn dispatch(
         )));
     }
     wait_for_turn(shared, mailbox, channel, front).await?;
+    prefer_idle_imessage(mailbox, front).await?;
     idle(front.clone()).await
 }
 

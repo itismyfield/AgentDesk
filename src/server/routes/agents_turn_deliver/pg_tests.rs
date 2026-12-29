@@ -1869,3 +1869,42 @@ mod rotation {
         f.close().await;
     }
 }
+
+#[tokio::test]
+async fn imessage_retry_on_new_owner_routes_missing_quote_to_personal_default_pg() {
+    use super::channel::accept;
+    use crate::db::imsg_reply::read_obligation;
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    crate::db::agents::insert_agent_channels_for_tests(&pool, "personal", Some("701"), None).await;
+    let broadcast_tx = crate::eventbus::new_broadcast();
+    let mut state = super::AppState {
+        pg_pool: Some(pool.clone()),
+        config: Default::default(),
+        batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
+        broadcast_tx,
+        health_registry: None,
+        cluster_instance_id: Some("first".into()),
+    };
+    let cfg = json!({"people":[{"id":7,"target":{"agent":"personal","provider":"claude","channel_id":"701"}}]});
+    let mut event = json!({"guid":"quoted","person":7,"text":"","target":{
+        "agent":"gone","provider":"claude","channel_id":"702"}});
+    {
+        let env = crate::config::TestRuntimeRootGuard::with_env_lock();
+        let _role = env.set_value("ADK_IMESSAGE_CHANNEL", "owner");
+        assert!(accept(&state, &cfg, &event).await.is_none());
+        assert!(read_obligation(&pool, "quoted").await.unwrap().is_none());
+        state.cluster_instance_id = Some("second".into());
+        state.health_registry = Some(Arc::new(HealthRegistry::new()));
+        accept(&state, &cfg, &event).await.unwrap();
+        accept(&state, &cfg, &event).await.unwrap();
+        let row = read_obligation(&pool, "quoted").await.unwrap().unwrap();
+        assert_eq!(row.channel_id, "701");
+        assert_eq!(row.agent_id, "personal");
+        event["text"] = json!("changed");
+        assert!(accept(&state, &cfg, &event).await.is_none());
+    }
+    drop(state);
+    pool.close().await;
+    db.drop().await;
+}

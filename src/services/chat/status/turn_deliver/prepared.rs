@@ -30,6 +30,7 @@ impl HealthRegistry {
         request: HumanInputRequest,
         thread: Option<&ThreadTurnRuntime>,
         writer: Option<&agy_input::WriterSelection>,
+        claim: impl std::future::Future<Output = Result<(), String>>,
     ) -> Result<(), String> {
         use crate::services::chat::input::start::provider_dispatch::owner_input;
         use crate::services::chat::queue::input_owner::{ingress, origin::InputOrigin, start};
@@ -83,7 +84,7 @@ impl HealthRegistry {
                 origin,
                 (&original, ticket.clone()),
                 context,
-                std::future::ready(Ok(()))
+                claim
             )
             .await,
             Some(ingress::Intake::Accepted)

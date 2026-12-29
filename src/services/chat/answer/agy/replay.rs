@@ -403,16 +403,6 @@ impl<'a> Replay<'a> {
                     .map(|live| (live.execution_nonce, live.inputs.clone()));
                 let execution = live.as_ref().map(|(execution, _)| *execution);
                 let mut metadata = TranscriptMetadata::recorded(plan.stamp().recorded);
-                if state
-                    .live
-                    .as_ref()
-                    .is_some_and(|live| !live.screen_inputs.is_empty())
-                    && crate::services::imsg_reply::channel_role().is_some()
-                {
-                    metadata.events.push(SessionTranscriptEvent::new(
-                        SessionTranscriptEventKind::User,
-                    ));
-                }
                 if !plan.body.is_empty() {
                     metadata.answer = state.receipts.first().map(|r| r.message.get());
                 }

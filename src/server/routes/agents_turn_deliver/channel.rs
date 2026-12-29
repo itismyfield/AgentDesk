@@ -25,16 +25,19 @@ pub(crate) fn start(path: Option<std::ffi::OsString>, state: impl FnOnce() -> Ap
     let state = state();
     tokio::spawn(async move {
         let Ok(raw) = tokio::fs::read(path).await else {
+            tracing::warn!("imessage config unreadable");
             return;
         };
         let Ok(cfg) = serde_json::from_slice::<Value>(&raw) else {
+            tracing::warn!("imessage config malformed");
             return;
         };
-        if !cfg["people"].as_array().is_some_and(|v| !v.is_empty()) {
+        if cfg["people"].as_array().is_none_or(Vec::is_empty) {
             return;
         }
         loop {
             let _ = connection(&state, &cfg).await;
+            tracing::warn!("imessage connection closed");
             sleep(TICK * 2).await;
         }
     });
@@ -84,6 +87,11 @@ async fn connection(state: &AppState, cfg: &Value) -> Option<()> {
         })
         .await
         .ok()??;
+        match reply["error"].as_str() {
+            Some("locked") => tracing::warn!("imessage reader locked"),
+            Some(_) => tracing::warn!("imessage cursor or input invalid"),
+            None => {}
+        }
         if reply["sent"] == true {
             journal::sent(
                 pool,
@@ -99,6 +107,9 @@ async fn connection(state: &AppState, cfg: &Value) -> Option<()> {
         {
             ack = event["guid"].clone();
         } else {
+            if event.is_object() {
+                tracing::warn!("imessage admission pending");
+            }
             sleep(TICK).await
         }
     }
@@ -108,7 +119,7 @@ fn digest(v: &Value) -> String {
     format!("{:x}", Sha256::digest(v.to_string()))
 }
 
-async fn accept(state: &AppState, cfg: &Value, event: &Value) -> Option<()> {
+pub(super) async fn accept(state: &AppState, cfg: &Value, event: &Value) -> Option<()> {
     let pool = state.pg_pool_ref()?;
     let id = event["guid"].as_str()?;
     let person = event["person"].as_i64().filter(|p| *p > 0)?;
@@ -116,43 +127,68 @@ async fn accept(state: &AppState, cfg: &Value, event: &Value) -> Option<()> {
         .as_array()?
         .iter()
         .find(|p| p["id"] == person)?;
-    let target = if event["target"].is_object() {
-        &event["target"]
-    } else {
-        &user["target"]
-    };
-    let agent = target["agent"].as_str()?;
-    let mut request = json!({"kind":"imessage_channel","person":person,"origin":id,"target":target,"text":event["text"]});
+    let mut request = json!({"kind":"imessage_channel","person":person,"origin":id,"target":event["target"],"text":event["text"]});
     let fingerprint = digest(&request);
     let confirmed = || read_obligation(pool, id);
     if let Some(row) = confirmed().await.ok()? {
         return (row.admission_result?["fingerprint"] == fingerprint).then_some(());
     }
-    let context = state.into();
-    let owner = card::handoff_owner(
-        &context,
-        pool,
-        agent,
-        target["provider"].as_str()?,
-        target["channel_id"].as_str()?,
-    )
-    .await
-    .ok()?;
-    let owner = owner.as_deref().or(state.cluster_instance_id.as_deref())?;
-    request["owner"] = owner.into();
-    request["fingerprint"] = fingerprint.into();
+    request["fingerprint"] = fingerprint.clone().into();
     let scope = format!("imsg:{id}");
     let setting = Setting("approved", &scope);
-    let proof = digest(&request);
-    if !setting.insert_if_absent(pool, &proof).await.ok()?
-        && setting.read(pool).await.ok()?? != proof
+    let context = state.into();
+    let default = &user["target"];
+    let previous = setting.read(pool).await.ok()?.unwrap_or_default();
+    if !request["target"].is_object()
+        || previous
+            .trim_start_matches('!')
+            .starts_with(&format!("{fingerprint}/{}", digest(default)))
     {
-        return None;
+        request["target"] = default.clone();
     }
-    match forwarding::resolve_forward_target(&context, Some(owner), pool).await {
-        ForwardResolution::Local => receive(state, &request).await?,
-        ForwardResolution::Forward(node) => {
-            forwarding::trusted_request(
+    loop {
+        let dest = &request["target"];
+        let channel = dest["channel_id"].as_str()?;
+        if crate::db::dispatched_sessions::hosted_execution::external::detached(pool, channel)
+            .await
+            .ok()?
+        {
+            if dest == default {
+                return None;
+            }
+            request["target"] = default.clone();
+            continue;
+        }
+        let owner = card::handoff_owner(
+            &context,
+            pool,
+            dest["agent"].as_str()?,
+            dest["provider"].as_str()?,
+            channel,
+        )
+        .await
+        .ok()?;
+        let owner = owner.as_deref().or(state.cluster_instance_id.as_deref())?;
+        let route = forwarding::resolve_forward_target(&context, Some(owner), pool).await;
+        if matches!(route, ForwardResolution::Unavailable { .. }) {
+            return None;
+        }
+        request["owner"] = owner.into();
+        let offer = approval(&request)?;
+        let claimed = format!("!{offer}");
+        if !setting.insert_if_absent(pool, &offer).await.ok()? {
+            let old = setting.read(pool).await.ok()??;
+            if old != claimed
+                && old != offer
+                && !(old.starts_with(&format!("{fingerprint}/"))
+                    && setting.exchange(pool, &old, &offer).await.ok()?)
+            {
+                return None;
+            }
+        }
+        let status = match route {
+            ForwardResolution::Local => receive(state, &request).await?,
+            ForwardResolution::Forward(node) => forwarding::trusted_request(
                 &context,
                 &node,
                 reqwest::Method::POST,
@@ -163,38 +199,61 @@ async fn accept(state: &AppState, cfg: &Value, event: &Value) -> Option<()> {
             .send()
             .await
             .ok()?
-            .error_for_status()
-            .ok()?;
+            .status(),
+            ForwardResolution::Unavailable { .. } => return None,
+        };
+        if status == StatusCode::GONE && request["target"] != *default {
+            request["target"] = default.clone();
+            continue;
         }
-        ForwardResolution::Unavailable { .. } => return None,
+        if !status.is_success()
+            || confirmed().await.ok()??.admission_result?["fingerprint"] != fingerprint
+        {
+            return None;
+        }
+        setting.delete_value(pool, &claimed).await.ok()?;
+        return Some(());
     }
-    if confirmed().await.ok()??.admission_result?["fingerprint"] != request["fingerprint"] {
-        return None;
-    }
-    setting.delete_value(pool, &proof).await.ok()?;
-    Some(())
 }
 
-pub(super) async fn receive(state: &AppState, request: &Value) -> Option<()> {
+fn approval(request: &Value) -> Option<String> {
+    Some(format!(
+        "{}/{}/{}",
+        request["fingerprint"].as_str()?,
+        digest(&request["target"]),
+        digest(request)
+    ))
+}
+
+pub(super) async fn receive(state: &AppState, request: &Value) -> Option<StatusCode> {
     let pool = state.pg_pool_ref()?;
     imsg_reply::channel_role()?;
     let local = state.cluster_instance_id.as_deref()?;
     let origin_id = request["origin"].as_str()?;
-    let proof = digest(request);
-    if request["owner"] != local
-        || Setting("approved", &format!("imsg:{origin_id}"))
-            .read(pool)
-            .await
-            .ok()??
-            != proof
-    {
+    let scope = format!("imsg:{origin_id}");
+    let setting = Setting("approved", &scope);
+    let offer = approval(request)?;
+    let claimed = format!("!{offer}");
+    let old = setting.read(pool).await.ok()??;
+    if request["owner"] != local || (old != offer && old != claimed) {
         return None;
     }
+    let claim = async {
+        if setting
+            .exchange(pool, &old, &claimed)
+            .await
+            .unwrap_or(false)
+        {
+            Ok(())
+        } else {
+            Err("approval changed".to_string())
+        }
+    };
     let dest = &request["target"];
     let agent_id = dest["agent"].as_str()?;
     let provider = dest["provider"].as_str()?;
     let registry = state.health_registry.as_deref()?;
-    let target = resolve_agent_turn_target(
+    let target = match resolve_agent_turn_target(
         pool,
         Some(registry),
         agent_id,
@@ -202,7 +261,15 @@ pub(super) async fn receive(state: &AppState, request: &Value) -> Option<()> {
         Some(dest["channel_id"].as_str()?),
     )
     .await
-    .ok()?;
+    {
+        Ok(target) => target,
+        Err((StatusCode::FORBIDDEN | StatusCode::NOT_FOUND | StatusCode::GONE, _))
+            if old == offer =>
+        {
+            return Some(StatusCode::GONE);
+        }
+        Err(_) => return None,
+    };
     let channel_id = target.channel_id;
     let logical = target.logical_channel();
     if target.provider.as_str() != provider || dest["channel_id"] != channel_id.to_string() {
@@ -226,12 +293,14 @@ pub(super) async fn receive(state: &AppState, request: &Value) -> Option<()> {
             logical,
         )
     } else {
-        proof
+        digest(request)
     };
     let data = json!({"channel":true,"origin":origin_id,"agent":agent_id,"channel_id":channel_id.to_string(),
         "person":author_id,"target":dest,"hash":hash,"fingerprint":request["fingerprint"],"unsupported":text.is_empty()});
     if text.is_empty() {
-        return journal::confirm(pool, &data).await.ok();
+        claim.await.ok()?;
+        journal::confirm(pool, &data).await.ok()?;
+        return Some(StatusCode::NO_CONTENT);
     }
     let input = HumanInputRequest {
         channel_id: ChannelId::new(channel_id),
@@ -246,7 +315,7 @@ pub(super) async fn receive(state: &AppState, request: &Value) -> Option<()> {
         ),
     };
     registry
-        .admit_imessage(input, target.thread.as_ref(), writer.as_ref())
+        .admit_imessage(input, target.thread.as_ref(), writer.as_ref(), claim)
         .await
         .ok()?;
     super::super::imessage_input_notice::echo(
@@ -256,5 +325,5 @@ pub(super) async fn receive(state: &AppState, request: &Value) -> Option<()> {
         Some(text),
     )
     .await;
-    Some(())
+    Some(StatusCode::NO_CONTENT)
 }

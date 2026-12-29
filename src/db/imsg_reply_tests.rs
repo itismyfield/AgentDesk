@@ -130,3 +130,33 @@ async fn imessage_channel_busy_retry_and_restart_pg() {
     );
     f.close().await;
 }
+
+#[tokio::test]
+async fn imessage_new_busy_notice_after_unconfirmed_answer_pg() {
+    let f = Fixture::create().await;
+    let input = |id: &str| {
+        json!({"channel":true,"person":7,"origin":id,"agent":"fixture",
+        "channel_id":"31","message":id,"hash":"test","busy":true,"turn":id})
+    };
+    channel::confirm(&f.pool, &input("a")).await.unwrap();
+    let notice = channel::next_send(&f.pool).await.unwrap().unwrap();
+    channel::sent(
+        &f.pool,
+        serde_json::from_value(notice["id"].clone()).unwrap(),
+    )
+    .await
+    .unwrap();
+    channel::answer(&f.pool, "a", "response").await.unwrap();
+    assert_eq!(
+        channel::next_send(&f.pool).await.unwrap().unwrap()["body"],
+        "response"
+    );
+    channel::confirm(&f.peer, &input("b")).await.unwrap();
+    let mut seen = false;
+    for _ in 0..2 {
+        let retry = channel::next_send(&f.peer).await.unwrap().unwrap();
+        seen |= retry["body"] == notice["body"] && retry["id"] != notice["id"];
+    }
+    assert!(seen);
+    f.close().await;
+}

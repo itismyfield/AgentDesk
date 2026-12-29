@@ -36,7 +36,9 @@ pub async fn confirm(pool: &PgPool, data: &Value) -> sqlx::Result<()> {
             "INSERT INTO imsg_reply_actions(id,origin_id,purpose,action_key,receipt)
              SELECT $1,$2,'progress','channel',$3 WHERE NOT EXISTS (
               SELECT 1 FROM imsg_reply_actions a JOIN imsg_reply_obligations o USING(origin_id)
-              WHERE o.person_id=$4 AND o.resolution='open' AND a.purpose='progress' AND a.action_key='channel')")
+              WHERE o.person_id=$4 AND o.resolution='open' AND a.purpose='progress' AND a.action_key='channel'
+              AND NOT EXISTS (SELECT 1 FROM imsg_reply_actions f WHERE f.origin_id=a.origin_id
+                AND f.purpose='final' AND f.action_key='channel'))")
             .bind(Uuid::new_v4()).bind(key).bind(json!({"body":"하던 일이 끝나면 답할게요"}))
             .bind(person).execute(&mut *tx).await?;
     }

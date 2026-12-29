@@ -138,6 +138,56 @@ class ChannelTests(unittest.TestCase):
         self.assertFalse(self.open().send(job))
         self.assertEqual(path.read_text(), "in flight")
 
+    def test_unacknowledged_quote_does_not_block_peer_after_restart(self):
+        self.put("old", is_from_me=1)
+        self.put("ask", thread_originator_guid="old")
+        self.put("peer", 5, 3)
+        self.put("next", 5, 3)
+        target = dict(agent="gone", provider="claude", channel_id="404")
+        (self.root / "threads.jsonl").write_text(json.dumps(dict(guid="old", person=7, target=target))+"\n")
+        event = self.open().read()
+        self.assertEqual(event["target"], target)
+        self.assertEqual(self.open().read()["guid"], "peer")
+        self.open().ack("peer")
+        self.assertEqual(self.open().read(), event)
+        self.assertEqual(self.open().read()["guid"], "next")
+        self.open().ack("next")
+        self.assertEqual(self.open().read(), event)
+
+    def test_replaced_cursor_only_stops_affected_person(self):
+        self.put("first")
+        self.open().read()
+        self.open().ack("first")
+        self.db.execute("UPDATE message SET guid='replaced'")
+        self.put("blocked")
+        self.put("peer", 5, 3)
+        self.assertEqual(self.open().read()["guid"], "peer")
+        self.open().ack("peer")
+        self.assertIsNone(self.open().read())
+
+    def test_invalid_attributed_body_does_not_stop_reader(self):
+        self.put("bad", attributedBody=b"broken")
+        self.db.execute("UPDATE message SET text=NULL")
+        self.put("next")
+        self.assertEqual(self.open().read()["text"], "")
+        self.open().ack("bad")
+        self.assertEqual(self.open().read()["guid"], "next")
+
+    def test_identical_replies_have_distinct_receipts(self):
+        jobs = [dict(person=7, id=f"00000000-0000-4000-8000-00000000000{i}", target=None, body="ok")
+                for i in (1, 2)]
+        for job in jobs:
+            self.open().send(job)
+            (self.root / "done" / (job["id"]+".result")).write_text("ok")
+        self.put("first", is_from_me=1)
+        self.put("second", is_from_me=1)
+        self.db.execute("UPDATE message SET text='ok'")
+        self.db.commit()
+        for job in jobs:
+            self.assertTrue(self.open().send(job))
+        rows = [json.loads(line) for line in (self.root / "threads.jsonl").read_text().splitlines()]
+        self.assertEqual([(r["guid"], r["action"]) for r in rows], list(zip(("first", "second"), [j["id"] for j in jobs])))
+
     def test_disconnect_and_restart(self):
         self.put("a")
         self.put("b")
