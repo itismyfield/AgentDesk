@@ -965,6 +965,15 @@ async fn recorded_sealed_exit(
         .await
         .unwrap();
     }
+    let assert_idle = async || {
+        let saved: (String, Option<String>) = sqlx::query_as(
+        "SELECT status, active_turn_nonce FROM sessions WHERE session_key='agy-recorded-fixture'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+        assert_eq!(saved, ("idle".into(), None));
+    };
     if completion_key.is_some() && !restart {
         assert!(
             Box::pin(recover_custody(
@@ -987,6 +996,14 @@ async fn recorded_sealed_exit(
             .store(false, Ordering::Release);
         let adopted = recovery::adopt_restarted_turns(&shared, None).await;
         assert_eq!(adopted, [channel.get()]);
+        assert_idle().await;
+        assert!(custody_open(channel.get()));
+        assert!(
+            !shared
+                .has_active_recorded_mailbox(channel.get())
+                .await
+                .unwrap()
+        );
         let connect = std::future::ready(Some(sink.clone()));
         Box::pin(recover_channels(&shared, Some(channel.get()), connect)).await;
         assert!(!shared.restart.reconcile_done.load(Ordering::Acquire));
@@ -1093,13 +1110,7 @@ async fn recorded_sealed_exit(
             "SELECT input_tokens, cache_create_tokens, cache_read_tokens, output_tokens FROM turns WHERE turn_id=$1"
         ).bind(&turn_id).fetch_one(&pool).await.unwrap();
     assert_eq!(usage, answered.then_some((15, 2, 3, 7)).unwrap_or_default());
-    let saved: (String, Option<String>) = sqlx::query_as(
-        "SELECT status, active_turn_nonce FROM sessions WHERE session_key='agy-recorded-fixture'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(saved, ("idle".into(), None));
+    assert_idle().await;
     if source.is_some() {
         let (tokens, warning, reports): (Option<i64>, Option<String>, i64) = sqlx::query_as(
             "SELECT (SELECT tokens FROM sessions WHERE session_key='agy-recorded-fixture'),
