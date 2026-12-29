@@ -88,6 +88,9 @@ pub(super) async fn notify_blocked_intake(
         } => format!(
             "⛔ 서버 `{target}`로 이 첨부파일을 보낼 수 없습니다. 원본 파일을 새 메시지로 다시 첨부하세요."
         ),
+        IntakeBlockedReason::StreamRequired => {
+            crate::services::chat::actions::node::choice::STREAM_REQUIRED.to_owned()
+        }
         IntakeBlockedReason::ExternalSessionUnbound => UNBOUND.1.to_owned(),
         IntakeBlockedReason::WriterStartupFailed => {
             "⛔ 세션을 시작할 수 없어 이 글을 처리하지 못했어요.".to_owned()
