@@ -51,8 +51,6 @@ pub async fn diagnostic_pane(
     .unwrap_or(("probe-failed", None))
 }
 
-pub use super::shared_state::ManagedReset;
-
 pub async fn managed_reset_refusal(
     shared: &SharedData,
     provider: &ProviderKind,

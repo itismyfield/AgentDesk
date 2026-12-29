@@ -300,7 +300,8 @@ pub(super) async fn attempt_clean_standby_promotion(
         };
     }
 
-    let runtimes = crate::services::discord::health::registry_for(shared)
+    let runtimes = shared
+        .health_registry()
         .expect("registered standby keeps the process health registry alive")
         .provider_runtimes()
         .await;

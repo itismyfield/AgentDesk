@@ -12,10 +12,9 @@ use std::sync::{Arc, atomic::Ordering};
 
 use super::{
     Data, Error, SharedData,
+    health::HealthRegistry,
     http::{dispatch_channel_card, dispatch_channel_edit},
-    session_runtime,
-    shared_state::health_ports::RuntimeHealth,
-    text_reply,
+    session_runtime, text_reply,
 };
 use crate::domain::provider::ProviderKind;
 use crate::services::{
@@ -36,7 +35,7 @@ fn binding(id: ChannelId) -> Option<(String, ProviderKind)> {
     Some((agent.id.clone(), binding_provider(agent, key, ch)?))
 }
 
-async fn logical(registry: &impl RuntimeHealth, id: ChannelId) -> Option<ChannelId> {
+async fn logical(registry: &HealthRegistry, id: ChannelId) -> Option<ChannelId> {
     if let Some(parent) = session_runtime::known_thread_parent(id) {
         return Some(parent.into());
     }
@@ -44,7 +43,7 @@ async fn logical(registry: &impl RuntimeHealth, id: ChannelId) -> Option<Channel
         return Some(id);
     }
     for (_, shared) in registry.unbound_runtime_snapshot().await.entries {
-        if let Some(http) = shared.serenity_http_or_token_fallback()
+        if let Some(http) = shared.http.bot()
             && let Ok(Some(parent)) =
                 session_runtime::checked_thread_parent(&(&http).into(), id).await
         {
@@ -114,7 +113,7 @@ async fn post_charts(
 }
 
 pub async fn post(
-    registry: &impl RuntimeHealth,
+    registry: &HealthRegistry,
     pool: &PgPool,
     id: ChannelId,
     card: &Value,
@@ -124,7 +123,7 @@ pub async fn post(
     let http = registry
         .shared_for_provider_on_channel(&provider, parent)
         .await
-        .and_then(|s| s.serenity_http_or_token_fallback())
+        .and_then(|s| s.http.bot())
         .ok_or(Code::SERVICE_UNAVAILABLE)?;
     let target = (agent.as_str(), provider.as_str());
     publish(pool, &http, (id, parent), target, card).await
@@ -256,25 +255,50 @@ async fn load<'a>(
     }))
 }
 
-async fn accept<'a>(
+fn continuation_token(message: u64) -> String {
+    format!("{message:032x}")
+}
+
+async fn accept(
     pool: &PgPool,
-    i: &'a ComponentInteraction,
+    i: &ComponentInteraction,
     provider: &str,
     enabled: impl FnOnce(u64, &str) -> bool,
-) -> Result<Option<&'a str>, Error> {
+) -> Result<Option<String>, Error> {
     let values = match &i.data.kind {
         Kind::Button => None,
         Kind::StringSelect { values } => Some(values.as_slice()),
         _ => return Ok(None),
     };
-    let t = Trigger::from(i);
+    let custom;
+    let mut t = Trigger::from(i);
+    if t.id == "a2c:continue" && provider == "claude" && values.is_none() {
+        let parent = session_runtime::interaction_binding(t.channel, i.channel.as_ref())
+            .filter(|id| *id != t.channel);
+        let Some((agent, ProviderKind::Claude)) = binding(parent.unwrap_or(t.channel)) else {
+            return Ok(None);
+        };
+        let token = continuation_token(t.message.get());
+        let card = json!({"version":"1.0","createSurface":{"surfaceId":"continue","catalogId":super::a2ui::CATALOG,"oneShot":true,
+            "components":[{"id":"root","component":"Button","child":"label","action":{"event":{"name":"continue"}}},
+                {"id":"label","component":"Text","text":"이어서 하기"}]}});
+        sqlx::query("INSERT INTO discord_chat_cards
+            (card_token,channel_id,parent_channel_id,agent_id,provider,card_message_id,snapshot,expires_at)
+            VALUES($1,$2,$3,$4,'claude',$5,$6,now()+interval '24 hours') ON CONFLICT DO NOTHING")
+            .bind(&token).bind(t.channel.get() as i64).bind(parent.map(|p| p.get() as i64)).bind(agent)
+            .bind(t.message.get() as i64).bind(card).execute(pool).await?;
+        custom = format!("a2c:{token}:0:0");
+        t.id = &custom;
+    }
     let Some(mut card) = load(pool, &t, "a2c", provider, enabled).await? else {
         return Ok(None);
     };
     let Ok(action) = card.surface.activate(card.index, values) else {
         return Ok(None);
     };
-    commit(pool, t, provider, card, "a2ui", action).await
+    Ok(commit(pool, t, provider, card, "a2ui", action)
+        .await?
+        .map(str::to_owned))
 }
 
 async fn commit<'a>(
@@ -294,9 +318,14 @@ async fn commit<'a>(
     let user = i64::try_from(t.user.id.get())?;
     let channel = i64::try_from(t.channel.get())?;
     let payload = action.map(|action| {
+        let text = if token == continuation_token(t.message.get()) {
+            "이어서 진행해 주세요.".to_owned()
+        } else {
+            action.to_string()
+        };
         json!({
             "origin_id":format!("{origin}:{token}:r{}:{index}",revision+1),
-            "text":action.to_string(),"channel_id":channel.to_string(),"provider":provider,
+            "text":text,"channel_id":channel.to_string(),"provider":provider,
             "author_discord_user_id":user.to_string(),"source":"a2ui_card","oneShot":close
         })
     });
@@ -433,7 +462,10 @@ async fn project(pool: &PgPool, http: &Http, token: &str, card: &Card) -> Result
         (_, Some(reason)) => Phase::Refused(reason),
         _ => Phase::Live,
     };
-    let body = surface.card(token, card.revision, phase)?.message;
+    let mut body = json!(surface.card(token, card.revision, phase)?.message);
+    if token == continuation_token(card.card_message_id as u64) {
+        body = json!({"components":[body["components"][0]["components"][0]]});
+    }
     let id = ChannelId::new(card.channel_id as u64);
     let message = MessageId::new(card.card_message_id as u64);
     let sql = match dispatch_channel_edit(http, id, message, body).await {
@@ -449,7 +481,7 @@ async fn project(pool: &PgPool, http: &Http, token: &str, card: &Card) -> Result
     Ok(())
 }
 
-pub(super) fn recover(shared: &Arc<SharedData>, registry: &Arc<impl RuntimeHealth>) {
+pub(super) fn recover(shared: &Arc<SharedData>, registry: &Arc<HealthRegistry>) {
     let (shared, registry) = (Arc::downgrade(shared), Arc::downgrade(registry));
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(15));
@@ -681,7 +713,7 @@ async fn select(http: &Http, i: &ComponentInteraction, data: &Data) -> Result<bo
     let Some(token) = accept(pool, i, data.provider.as_str(), enabled).await? else {
         return Ok(false);
     };
-    resume(pool, http, token).await
+    resume(pool, http, &token).await
 }
 
 pub(super) async fn component(

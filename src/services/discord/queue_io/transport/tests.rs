@@ -167,51 +167,44 @@ async fn rest_queue_routing_preserves_thread_parent_and_dm_policy() {
 #[tokio::test]
 async fn a_global_stop_keeps_the_waiting_input_and_resume_starts_it_once() {
     use crate::services::discord::queue_io::input_owner::drive::{self, Drive};
-    use crate::services::discord::shared_data::make_shared_data_for_tests_with_ports;
-    use crate::services::discord::shared_data::test_fixture::{ROUTER_PORTS, RUNTIME_PORTS};
-    use crate::services::discord::shared_state::RouterPorts;
-
-    let ports = RouterPorts {
-        owner_wake: |shared, channel| {
-            let mailbox = shared.mailbox(channel);
-            let runtime = shared.clone();
-            drive::wake(Arc::new(Drive {
-                shutdown: Some(shared.restart.grant_fence()),
-                mailbox: mailbox.clone(),
-                channel: channel.get(),
-                settled: None,
-                notice: None,
-                handoff: Arc::new(move |front| {
-                    let (shared, mailbox) = (runtime.clone(), mailbox.clone());
-                    Box::pin(async move {
-                        let claim = drive::claim_turn(&mailbox, front.1.message_id, &front)
-                            .await?
-                            .expect("the owner's grant was spent after resume");
-                        let started = mailbox_try_start_turn_behind_queue(
-                            &shared,
-                            channel,
-                            Arc::new(CancelToken::new()),
-                            UserId::new(front.1.author_id),
-                            MessageId::new(front.1.message_id),
-                            Some(front.clone()),
-                        )
-                        .await;
-                        assert!(started, "the claimed input starts its turn");
-                        let handed_off = mailbox.v2_request(move |slot| {
-                            let owner = slot.as_mut().unwrap();
-                            owner
-                                .hand_off_claimed((&front, claim.number()), 0)
-                                .map_err(String::from)
-                        });
-                        Ok(handed_off.await?)
-                    })
-                }),
-            }));
-        },
-        ..ROUTER_PORTS
+    let mut shared =
+        crate::services::discord::shared_data::test_fixture::make_shared_data_for_tests();
+    Arc::get_mut(&mut shared).unwrap().owner_wake = |shared, channel| {
+        let mailbox = shared.mailbox(channel);
+        let runtime = shared.clone();
+        drive::wake(Arc::new(Drive {
+            shutdown: Some(shared.restart.grant_fence()),
+            mailbox: mailbox.clone(),
+            channel: channel.get(),
+            settled: None,
+            notice: None,
+            handoff: Arc::new(move |front| {
+                let (shared, mailbox) = (runtime.clone(), mailbox.clone());
+                Box::pin(async move {
+                    let claim = drive::claim_turn(&mailbox, front.1.message_id, &front)
+                        .await?
+                        .expect("the owner's grant was spent after resume");
+                    let started = mailbox_try_start_turn_behind_queue(
+                        &shared,
+                        channel,
+                        Arc::new(CancelToken::new()),
+                        UserId::new(front.1.author_id),
+                        MessageId::new(front.1.message_id),
+                        Some(front.clone()),
+                    )
+                    .await;
+                    assert!(started, "the claimed input starts its turn");
+                    let handed_off = mailbox.v2_request(move |slot| {
+                        let owner = slot.as_mut().unwrap();
+                        owner
+                            .hand_off_claimed((&front, claim.number()), 0)
+                            .map_err(String::from)
+                    });
+                    Ok(handed_off.await?)
+                })
+            }),
+        }));
     };
-    let shared =
-        make_shared_data_for_tests_with_ports(None, Default::default(), ports, RUNTIME_PORTS);
     shared.settings.write().await.allowed_channel_ids = vec![42002];
     let (channel, provider) = (ChannelId::new(42002), ProviderKind::Claude);
     let mailbox = shared.mailbox(channel);

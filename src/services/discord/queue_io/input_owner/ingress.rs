@@ -509,7 +509,12 @@ pub async fn intake(
             ),
         ),
     };
-    let raw = (shared.router_ports.owned_original)(request, bot, uploads, durable_context);
+    let raw = crate::services::discord::router::input_payload::owned_original(
+        request,
+        bot,
+        uploads,
+        durable_context,
+    );
     admit_raw(
         shared,
         provider,
@@ -598,7 +603,7 @@ async fn admit_raw(
         }
         if idle_head || queued.is_none() || !super::drive::notify_follower(channel.get(), &mailbox)
         {
-            (shared.router_ports.owner_wake)(shared, channel);
+            shared.owner_wake(channel);
         }
     }
     Some((intake, location))

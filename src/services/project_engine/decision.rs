@@ -175,12 +175,16 @@ impl Engine {
         let no_choice = !can_retry && !escalate;
         let known = &run.evidence["limit_review"];
         let assigned = known["recipient"] == recipient;
+        let hold = &run.evidence["hold_review"];
         if assigned && no_choice && known["thread"].is_string() && known["token"].is_null() {
             return Ok(());
         }
         if assigned && let Some(thread) = review_thread(run) {
             let origin = known["origin"].as_str().context("origin")?;
-            if let Some(turn) = find_origin_receipt(pool, origin, who, &[thread.into()]).await? {
+            let Some(turn) = find_origin_receipt(pool, origin, who, &[thread.into()]).await? else {
+                return Ok(());
+            };
+            if !hold.is_object() {
                 let done = |fresh: &mut Open| {
                     let Some(current) = fresh.case.runs.iter_mut().find(|by| *by == run) else {
                         return Ok(());
@@ -194,8 +198,32 @@ impl Engine {
                     Ok(())
                 };
                 runs::change(pool, spaces, run.item_uid, false, ACTOR, done).await?;
+                return Ok(());
             }
-            return Ok(());
+        } else if assigned && hold.is_object() {
+            let since = known["asked_at"]
+                .as_str()
+                .and_then(|at| at.parse().ok())
+                .unwrap_or(run.reserved_at);
+            if open.case.now < since + chrono::Duration::minutes(super::IDLE_MINUTES) {
+                return Ok(());
+            }
+        }
+        if hold.is_object() && (known["origin"].is_string() || hold["escalate"] == true) {
+            let mut tx = pool.begin().await?;
+            let mut fresh = runs::open(&mut tx, run.item_uid, true, spaces).await?;
+            if !fresh.admits(run) || asker(config, &fresh.project) != who {
+                return Ok(());
+            }
+            let Some(current) = fresh.case.runs.iter_mut().find(|r| *r == run) else {
+                return Ok(());
+            };
+            current.evidence["limit_review"]["token"] = Value::Null;
+            current.evidence["limit_review"]["escalation"] = json!(true);
+            runs::change_open(&mut tx, &mut fresh, ACTOR, |_| Ok(())).await?;
+            let ask = run.input.ask.clone().context("question")?;
+            let conclusion = DecisionConclusion::Hold(who.into(), route.1, ask);
+            return (self.close_decision)(tx, id, conclusion).await;
         }
         if !open.admits(run) || !admit(&route.0) {
             return Ok(());
@@ -207,7 +235,7 @@ impl Engine {
             let Some(current) = fresh.case.runs.iter_mut().find(|by| *by == run) else {
                 return Ok(None);
             };
-            current.evidence["limit_review"] = json!({"origin":origin,"recipient":recipient,"token":digest(&token),"topic":ask.question});
+            current.evidence["limit_review"] = json!({"origin":origin,"recipient":recipient,"token":digest(&token),"topic":ask.question,"asked_at":fresh.case.now});
             Ok(Some(current.clone()))
         };
         let (pending, _) = runs::change(pool, spaces, run.item_uid, false, ACTOR, reserve).await?;
@@ -215,7 +243,9 @@ impl Engine {
             return Ok(());
         };
         let claim = (&open.project, Some(pending));
-        let retry = if can_retry {
+        let retry = if hold.is_object() {
+            r#"앞 작업의 결과가 꼭 필요하거나, 이벤트로 대신할 수 없는 한도 초기화·그 시각에만 가능한 일·사용자 지정 시각이면 {"hold_choice":"wait","reason":"근거"}로 허락하세요. 그 외에는 {"hold_choice":"go","reason":"근거"}로 풀고, 사용자만 정할 일이면 decision을 내세요."#
+        } else if can_retry {
             r#"같은 단계에서 바로 고칠 수 있으면 일감당 한 번만 {"choice":"retry","reason":"이유"}을 내고 묻지 마세요."#
         } else if escalate {
             "재시도 없이 사용자에게 물으세요."
@@ -277,6 +307,9 @@ impl Engine {
                     .await;
             }
             Some(Ending::PostFailed) => (Outcome::Errored, "결정 글을 올리지 못했어요."),
+            Some(_) if run.evidence["hold_review"].is_object() => {
+                (Outcome::Errored, "보류 결정을 받지 못했어요.")
+            }
             Some(Ending::Expired) => (Outcome::Stopped, "결정 기한이 지났어요."),
             Some(Ending::Closed) => (Outcome::Stopped, "고르지 않고 닫았어요."),
         };

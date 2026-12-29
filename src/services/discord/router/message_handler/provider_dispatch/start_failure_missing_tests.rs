@@ -457,7 +457,7 @@ async fn live_host_change_preserves_input_and_explains_recovery_once_after_resta
 #[cfg(unix)]
 #[test]
 fn queued_start_after_a_host_change_is_kept_with_instructions_pg() {
-    use super::super::owner_input::start_idle;
+    use super::super::owner_input::start_granted_front;
     use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support as rows};
     use crate::services::discord::admin_host_guard::tests::{api_child, intake_replay_rt};
     use crate::services::discord::catch_up::classification_order_tests::agy_boot;
@@ -530,7 +530,7 @@ fn queued_start_after_a_host_change_is_kept_with_instructions_pg() {
                 })
                 .await
                 .unwrap();
-            let started = start_idle(host.shared.clone(), channel, front);
+            let started = start_granted_front(host.shared.clone(), channel, front);
             assert!(await_within(started, WAIT_CAP).await.is_err());
             notice::drain_synchronously_for_tests(&host.pool, &mailbox, provider.as_str(), id)
                 .await

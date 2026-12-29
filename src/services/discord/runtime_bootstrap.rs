@@ -1,4 +1,4 @@
-use super::catch_up::tenure_gate::boot_catch_up;
+use super::catch_up::boot_catch_up;
 use super::startup_doctor::StartupDoctorEffects;
 use super::{health, *};
 use crate::services::cluster::node_registry::GatewayWaiterGuard;
@@ -139,8 +139,6 @@ pub struct GatewayLeaseTask {
 }
 
 pub struct RunBotContext {
-    #[cfg(unix)]
-    pub native_clear_ports: fn() -> crate::services::discord::shared_state::NativeClearPorts,
     pub replay_restart: Option<crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot>,
     pub global_active: Arc<std::sync::atomic::AtomicUsize>,
     pub global_finalizing: Arc<std::sync::atomic::AtomicUsize>,
@@ -239,8 +237,6 @@ pub async fn run_bot(token: &str, provider: ProviderKind, context: RunBotContext
         crate::services::imsg_reply::agy_input::install_writer_lookup(agy_imessage_writer);
     }
     let RunBotContext {
-        #[cfg(unix)]
-        native_clear_ports,
         replay_restart,
         global_active,
         global_finalizing,
@@ -277,7 +273,7 @@ pub async fn run_bot(token: &str, provider: ProviderKind, context: RunBotContext
         ),
     }
 
-    let initial_skills = scan_skills(&provider, None);
+    let initial_skills = super::skills_scan::scan_project_skills(&provider, None);
     let skill_count = initial_skills.len();
     tracing::info!(
         "  ✓ {} bot ready — Skills loaded: {}",
@@ -346,12 +342,7 @@ pub async fn run_bot(token: &str, provider: ProviderKind, context: RunBotContext
     if !reconcile
         .native_boot(
             &shared,
-            queued_recovery::prepare_native_boot(
-                &shared,
-                &provider,
-                #[cfg(unix)]
-                native_clear_ports,
-            ),
+            queued_recovery::prepare_native_boot(&shared, &provider),
         )
         .await
     {

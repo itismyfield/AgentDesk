@@ -220,7 +220,7 @@ async fn start_front_logging(
         .finish();
     let result = {
         let _log = tracing::subscriber::set_default(subscriber);
-        let start = super::super::start_idle(shared.clone(), channel, front);
+        let start = super::super::start_granted_front(shared.clone(), channel, front);
         crate::test_support::wait::await_within(start, crate::test_support::wait::WAIT_CAP).await
     };
     let log = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
@@ -534,7 +534,7 @@ async fn i9101_revoked_local_and_writer_claims_stay_unsent() {
 
 #[test]
 fn setting_wait_keeps_input_through_transition_and_restart_pg() {
-    use super::super::{install_root_recovery_launch, recover, start_idle};
+    use super::super::{install_root_recovery_launch, recover, start_granted_front};
     use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support as rows};
     use crate::services::discord::queue_io::input_owner::admission::{
         Admission, AdmissionTicket, admit,
@@ -576,8 +576,8 @@ fn setting_wait_keeps_input_through_transition_and_restart_pg() {
                     let data = Arc::get_mut(&mut shared).unwrap();
                     data.provider = provider.clone();
                     data.token_hash = format!("setting-{}-{restart}", provider.as_str());
-                    data.router_ports.attach_restarted_hosted_source =
-                        |_, _, _, _| Box::pin(async { HostedSourceAttach::NoBaseline });
+                    data.attach_restarted_hosted_source =
+                        Some(|_, _, _, _| Box::pin(async { HostedSourceAttach::NoBaseline }));
                     data.http
                         .cached_bot_token
                         .set("setting-wait".into())
@@ -622,14 +622,14 @@ fn setting_wait_keeps_input_through_transition_and_restart_pg() {
                     Admission::Accepted(_)
                 ));
                 let front = grant_front(&shared).await;
-                let start = start_idle(shared.clone(), channel, front);
+                let start = start_granted_front(shared.clone(), channel, front);
                 assert!(await_within(start, WAIT_CAP).await.is_err());
                 assert_eq!(items(&shared).await, [MESSAGE], "{provider:?}");
                 let (sent, delivered) = tokio::sync::oneshot::channel();
                 let _launch = install_root_recovery_launch(
                     channel,
                     Box::new(move |owner, text| {
-                        let input = (owner.front().1.message_id, text.to_owned());
+                        let input = (owner.claim().front().1.message_id, text.to_owned());
                         tokio::spawn(async move {
                             owner.complete_locally().await;
                             sent.send(input).unwrap();
@@ -741,14 +741,14 @@ async fn answer_front(
     shared: &Arc<SharedData>,
     front: crate::services::discord::queue_io::input_owner::drive::Front,
 ) -> (u64, String) {
-    use super::super::{install_root_recovery_launch, start_idle};
+    use super::super::{install_root_recovery_launch, start_granted_front};
     use crate::test_support::wait::{WAIT_CAP, await_within};
     let channel = ChannelId::new(CHANNEL);
     let (sent, answered) = tokio::sync::oneshot::channel();
     let _launch = install_root_recovery_launch(
         channel,
         Box::new(move |owner, text| {
-            let input = (owner.front().1.message_id, text.to_owned());
+            let input = (owner.claim().front().1.message_id, text.to_owned());
             tokio::spawn(async move {
                 owner.complete_locally().await;
                 sent.send(input).unwrap();
@@ -756,13 +756,17 @@ async fn answer_front(
             Ok(())
         }),
     );
-    let _ = await_within(start_idle(shared.clone(), channel, front), WAIT_CAP).await;
+    let _ = await_within(
+        start_granted_front(shared.clone(), channel, front),
+        WAIT_CAP,
+    )
+    .await;
     await_within(answered, WAIT_CAP).await.unwrap()
 }
 
 #[test]
 fn unread_imessage_binding_leaves_the_front_for_the_next_recheck_pg() {
-    use super::super::start_idle;
+    use super::super::start_granted_front;
     use crate::services::discord::queue_io::input_owner::drive::grant_stalled_for_tests;
     use crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
     use crate::test_support::wait::{WAIT_CAP, await_within};
@@ -780,7 +784,7 @@ fn unread_imessage_binding_leaves_the_front_for_the_next_recheck_pg() {
         };
         rename("imsg_reply_obligations", "imsg_reply_unread").await;
         let front = grant_front(&fixture.shared).await;
-        let start = start_idle(fixture.shared.clone(), channel, front);
+        let start = start_granted_front(fixture.shared.clone(), channel, front);
         let refused = await_within(start, WAIT_CAP).await.unwrap_err();
         assert!(String::from(refused).contains("origin lookup failed"));
         rename("imsg_reply_unread", "imsg_reply_obligations").await;

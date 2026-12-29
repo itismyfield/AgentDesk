@@ -1,12 +1,12 @@
 use super::*;
 use crate::services::cluster::intake_turn::IntakeExecution;
 use crate::services::discord::agy_delivery::SettledInput;
-use crate::services::discord::agy_delivery::recovery_ports::ReplayIo;
 use crate::services::discord::queue_io::QueueReleaseWatch;
 use crate::services::discord::queue_io::kick_after_transition;
 use crate::services::discord::router::intake_dispatch::replay_admission::{
     self as admission, StartStop,
 };
+use crate::services::discord::shared_state::ReplayIo;
 use crate::services::turn_orchestrator::HeadlessTurnStartError;
 
 pub enum OwnedEnd {
@@ -17,18 +17,14 @@ pub enum OwnedEnd {
     Deferred(&'static str),
 }
 
-pub trait OwnedInput: Send + 'static {
-    fn settle(self, end: OwnedEnd) -> impl std::future::Future<Output = ()> + Send;
-}
-
 type Checked = Result<(), Result<IntakeExecution, Error>>;
 
-pub fn check<'a, O: OwnedInput>(
+pub fn check<'a>(
     shared: &'a Arc<SharedData>,
     provider: &'a ProviderKind,
     turn: &'a ExecutionContext,
     cancel_token: &'a Arc<CancelToken>,
-    owner: &'a mut Option<O>,
+    owner: &'a mut Option<OwnerTurn>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Checked> + Send + 'a>> {
     Box::pin(async move {
         let Some(pool) = shared
@@ -146,12 +142,12 @@ pub async fn stop_unowned_setup(
     }
 }
 
-pub async fn settle_owner_setup<O: OwnedInput>(
+pub async fn settle_owner_setup(
     replay: &ReplayIo,
     shared: &Arc<SharedData>,
     state: &ExecutionContext,
     cancel: &Arc<CancelToken>,
-    owner: O,
+    owner: OwnerTurn,
     error: SetupError,
 ) {
     use crate::services::provider::CancelSource;

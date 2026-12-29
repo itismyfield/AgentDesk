@@ -2,7 +2,7 @@ use super::{IntakeOrigin, IntakeSubmission, SourceDisposition, dispatch_text_int
 use crate::domain::provider::ProviderKind;
 
 pub async fn dispatch_skill_intake(
-    deps: &super::super::message_handler::IntakeDeps<'_>,
+    deps: &crate::services::discord::queue_io::transport::IntakeDeps<'_>,
     provider: ProviderKind,
     channel_id: crate::domain::ids::ChannelId,
     user_msg_id: crate::domain::ids::MessageId,

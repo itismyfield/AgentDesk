@@ -22,7 +22,7 @@ mod idle_queue_backlog_tests {
 
     fn shared_with_wake() -> Arc<crate::services::discord::SharedData> {
         let mut shared = make_shared_data_for_tests();
-        Arc::get_mut(&mut shared).unwrap().router_ports.owner_wake = |_, channel| {
+        Arc::get_mut(&mut shared).unwrap().owner_wake = |_, channel| {
             cancel_backstop_test_support::record_owner_wake(channel);
             assert!(cancel_backstop_test_support::run_owner_wake_for_tests(
                 channel

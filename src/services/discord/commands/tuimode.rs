@@ -3,7 +3,7 @@ use crate::domain::ids::ChannelId;
 #[cfg(unix)]
 use crate::domain::provider::ProviderKind;
 #[cfg(unix)]
-use crate::services::discord::health::is_e2e_cell;
+use crate::services::discord::health::e2e_cells::E2eCells;
 use crate::services::discord::id_bridge;
 #[cfg(unix)]
 use crate::services::discord::queue_io::input_owner::restart_gate::Gate;
@@ -79,7 +79,7 @@ pub(super) async fn answer<F: Future<Output = Result<(), Error>>>(
             TuiMode::Off => native::Mode::Stream,
         });
         let agy = data.provider == ProviderKind::Antigravity;
-        if agy && wanted == Some(native::Mode::Tui) && !is_e2e_cell(at.1.get()) {
+        if agy && wanted == Some(native::Mode::Tui) && !E2eCells::is_configured_cell(at.1.get()) {
             return say(NOT_READY.into()).await;
         }
         let old = agy && super::restart::keeps_old(data, at.1).await;
@@ -102,7 +102,6 @@ pub(in crate::services::discord) mod native {
     use poise::serenity_prelude as serenity;
 
     use super::super::super::{Data, Error};
-    use super::super::config::provider_settings::ProviderSettingsExt;
     use super::super::restart::{hosted::select, known_conversation, run_switch};
     use super::{Gate, ProviderKind};
     use crate::domain::ids::ChannelId;
@@ -157,16 +156,23 @@ pub(in crate::services::discord) mod native {
                 let id = channel.get();
                 let pool = (shared.pg_pool.as_ref()).ok_or("database unavailable")?;
                 let before = official_range::conversation(selected().await, id).await;
-                let open = shared.router_ports.open_conversation;
-                if let Err(error) = open(
+                use crate::services::discord::router::{
+                    HeadlessTurnReservation,
+                    message_handler::start_reserved_headless_turn_with_owner,
+                };
+                if let Err(error) = start_reserved_headless_turn_with_owner(
                     &(&ctx).into(),
+                    channel,
+                    "",
+                    &user.name,
+                    crate::services::discord::id_bridge::user_id(user.id),
                     &shared,
                     &token,
-                    channel,
-                    (
-                        &user.name,
-                        crate::services::discord::id_bridge::user_id(user.id),
-                    ),
+                    None,
+                    None,
+                    None,
+                    None,
+                    HeadlessTurnReservation::opening(),
                 )
                 .await
                 {

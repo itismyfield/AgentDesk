@@ -191,7 +191,6 @@ pub fn resolve_transcript_binding_stall(
     tmux_session: Option<&str>,
     bound_output_path: Option<&str>,
     bound_session_id: Option<&str>,
-    is_e2e_cell: fn(u64) -> bool,
     tmux_session_alive: Option<bool>,
     turn: TurnFacts,
 ) -> TranscriptBindingStall {
@@ -245,7 +244,7 @@ pub fn resolve_transcript_binding_stall(
             Transition::Changed(previous) => previous,
             _ => "none",
         };
-        if is_e2e_cell(turn.channel_id) {
+        if super::e2e_cells::E2eCells::is_configured_cell(turn.channel_id) {
             tracing::debug!(
                 provider = provider_name,
                 channel_id = turn.channel_id,
