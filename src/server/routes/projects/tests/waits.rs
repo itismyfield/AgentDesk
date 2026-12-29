@@ -941,7 +941,6 @@ async fn a_stopped_project_starts_nothing_until_it_resumes_pg() {
         let question = world.question(mode, &asks).await;
         world.add(mode, &works, "초안").await;
         world.called(&format!("land-{works}"), 1).await;
-        world.add(mode, &late, "초안").await;
         let path = format!("/projects/{mode}");
         let stop = json!({"mode": mode, "reason": "점검"});
         let stopping = world.site.done("POST", &format!("{path}/stop"), stop).await;
@@ -951,6 +950,7 @@ async fn a_stopped_project_starts_nothing_until_it_resumes_pg() {
         }
         let stopped = |project: &Value| project["control"] == "stopped";
         world.until(&path, "project", stopped).await;
+        world.add(mode, &late, "초안").await;
         world.pass("other", &format!("{mode}-probe")).await;
         let steps = world.trace(mode, &works, "running").await;
         assert_eq!(steps, ["make passed", "check passed", ended]);
