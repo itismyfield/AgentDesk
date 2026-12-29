@@ -215,10 +215,7 @@ async fn an_unregistered_member_starts_no_writer_and_rebinding_resumes_its_store
                 usize::from(pending),
                 "{alarms}"
             );
-            assert_eq!(
-                crate::services::tui_o::alarm::health_reasons().contains(&missing),
-                pending
-            );
+            assert!(!crate::services::tui_o::alarm::health_reasons().contains(&missing));
         }
         let boot = reboot();
         assert!(boot.channels().contains(&CHANNEL));

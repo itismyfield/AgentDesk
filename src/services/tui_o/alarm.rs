@@ -362,7 +362,7 @@ impl AlarmRouter {
         let halt =
             |key: String| activate(position.map(|(serial, seq)| format!("{key}:{serial}:{seq}")));
         let incident = match alarm {
-            WriterAlarm::ResumeChromeSkipped { .. } => None,
+            WriterAlarm::ResumeChromeSkipped { .. } | WriterAlarm::BindingMissing => None,
             WriterAlarm::BindingPending { seq, committed_at } => {
                 track(format!("binding:{seq}:{}", committed_at.to_rfc3339()))
             }
