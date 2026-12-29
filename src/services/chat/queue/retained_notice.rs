@@ -4,6 +4,8 @@ use crate::services::message_outbox::{
     OutboxMessage, enqueue_outbox_pg_returning_id_with_persistent_dedupe,
 };
 use crate::services::tui_input::input_key::{is_discord_key, is_real_discord_message_id_value};
+#[cfg(unix)]
+use crate::services::turn_orchestrator::{PendingQueueItem, pending_queue_item_to_intervention};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::time::{Instant, timeout_at};
@@ -36,8 +38,53 @@ async fn enqueue_notice(
 
 type Lookup<'a> = Option<(&'a SharedData, Instant)>;
 
-async fn original_detail(input: &Value, target: u64, lookup: Lookup<'_>) -> Option<String> {
+#[cfg(unix)]
+pub(crate) fn original(
+    items: &[PendingQueueItem],
+    channel: ChannelId,
+    message: u64,
+) -> Option<PendingQueueItem> {
+    let item = items
+        .iter()
+        .find(|item| item.message_id == message || item.source_message_ids.contains(&message))?;
+    if item.author_is_bot
+        || item.channel_id.is_some_and(|c| c != channel.get())
+        || !is_real_discord_message_id_value(message)
+    {
+        return None;
+    }
+    let mut single = item.clone();
+    if item.source_message_ids.len() > 1 {
+        let merged = pending_queue_item_to_intervention(
+            item.clone(),
+            std::time::SystemTime::now(),
+            std::time::Instant::now(),
+        );
+        let parts = merged.source_text_segments();
+        if !item.pending_uploads.is_empty() || parts.iter().any(|part| part.text.is_empty()) {
+            return None;
+        }
+        single.text = parts
+            .into_iter()
+            .find(|part| part.message_id.get() == message)?
+            .text;
+        single.message_id = message;
+        single.source_message_ids = vec![message];
+        single.source_text_segments.clear();
+    }
+    (!single.text.trim().is_empty() || !single.pending_uploads.is_empty()).then_some(single)
+}
+
+pub(crate) fn excerpt(content: &str) -> String {
     use crate::services::chat::{session_notice::preview, tui_task_card::truncate_chars_ascii};
+    let raw = crate::utils::redact::redact_known_secrets(content);
+    let visible = raw.split("||").next().unwrap_or_default();
+    let visible = visible.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text = preview(&truncate_chars_ascii(&visible, 72)).replace('@', "＠");
+    crate::domain::outbound::intent::notice_links(&text, true).into_owned()
+}
+
+async fn original_detail(input: &Value, target: u64, lookup: Lookup<'_>) -> Option<String> {
     let (shared, until) = lookup?;
     let original = &input["original"];
     let id = input["identity"]["primary"]
@@ -64,13 +111,9 @@ async fn original_detail(input: &Value, target: u64, lookup: Lookup<'_>) -> Opti
     {
         return None;
     }
-    let raw = crate::utils::redact::redact_known_secrets(&msg.content);
-    let visible = raw.split("||").next()?;
-    let visible = visible.split_whitespace().collect::<Vec<_>>().join(" ");
-    let text = preview(&truncate_chars_ascii(&visible, 72)).replace('@', "＠");
+    let text = excerpt(&msg.content);
     let mut detail = String::new();
     if !text.is_empty() {
-        let text = crate::domain::outbound::intent::notice_links(&text, true);
         detail = format!("\n원문: {text}");
     }
     let guild = match msg.guild_id {

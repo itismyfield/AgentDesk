@@ -28,6 +28,7 @@ use crate::services::tui_o::writer::{
     },
     input_notices::NoticeOrigin,
 };
+use crate::services::turn_orchestrator::PendingQueueItem;
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, AttemptPhase, Barrier, ChannelSettlement, ChannelStore, Control, Disposition,
     EffectReason, NativeControlResult, Receipt, ReceiptKind, Refusal, StoreError,
@@ -246,18 +247,8 @@ pub async fn restart_ended(
     channel: ChannelId,
     nonce: &str,
 ) -> Result<(), String> {
-    settle_restart(shared, channel, nonce, move |message| async move {
-        shared
-            .lifecycle_notice(
-                channel,
-                Some(crate::domain::ids::MessageId::new(message)),
-                "대화를 옮기느라 답을 받지 못했어요. 필요하면 다시 보내 주세요.",
-                format!("restart-{nonce}"),
-                format!("restart-{message}"),
-                Some("전달 실패"),
-            )
-            .await
-            .map(drop)
+    settle_restart(shared, channel, nonce, |message, original| {
+        crate::services::chat::button_cards::restart_notice(shared, channel, message, original)
     })
     .await
 }
@@ -287,7 +278,7 @@ pub async fn settle_restart<R: Future<Output = Result<(), String>>>(
     shared: &Arc<SharedData>,
     channel: ChannelId,
     nonce: &str,
-    reply: impl Fn(u64) -> R,
+    reply: impl Fn(u64, Option<PendingQueueItem>) -> R,
 ) -> Result<(), String> {
     use crate::services::chat::marks::TurnViewState::Queued;
     let Some(owners) = shared.restart.native_channel_owners.get() else {
@@ -304,14 +295,19 @@ pub async fn settle_restart<R: Future<Output = Result<(), String>>>(
             let queue = slot.as_mut().ok_or("native queue unavailable")?;
             queue.recover()?;
             let held = queue.snapshot.retained_inputs.iter().rev();
-            Ok(held.filter_map(|entry| entry.untold_native()).collect())
+            Ok(held
+                .filter_map(|entry| {
+                    let key = entry.untold_native()?;
+                    Some((key, entry.input.members().cloned().collect::<Vec<_>>()))
+                })
+                .collect())
         })
         .await?;
     let view = &shared.turn_view_reconciler;
     let queued = |msg: u64| view.native_marker(shared, channel, msg.into(), Queued);
     let mut markers = Vec::new();
     let result = async {
-        for key in inputs {
+        for (key, items) in inputs {
             let mut store = owner.lock().await;
             let id = AttemptId {
                 namespace: store.namespace().into(),
@@ -345,7 +341,10 @@ pub async fn settle_restart<R: Future<Output = Result<(), String>>>(
                 let mut store = owner.lock().await;
                 if store.restart_group(&id, nonce).is_some() {
                     for message in originals {
-                        reply(message).await?;
+                        let original = crate::services::chat::queue::retained_notice::original(
+                            &items, channel, message,
+                        );
+                        reply(message, original).await?;
                     }
                     super::native_control::cancel_attempt(&mut store, &id).await?;
                 }
@@ -507,22 +506,25 @@ pub async fn recover_ended(
     let ordinary = clear.is_none();
     let restarting =
         crate::services::chat::queue::input_owner::restart_gate::held(shared, channel).is_some();
-    let ended = mailbox
+    let (ended, mut deferred) = mailbox
         .v2_request(move |slot| {
             let queue = slot.as_mut().ok_or("native queue unavailable")?;
             queue.recover()?;
-            Ok(candidates
-                .into_iter()
-                .filter_map(|(id, group, cancel)| {
-                    (protected.as_ref() != Some(&id)
-                        && !(cancel
-                            && ordinary
-                            && (restarting
-                                || queue.restarting(&group.0.attempt.target.execution_nonce)))
-                        && queue.holds_native_group(&group))
-                    .then_some((id, cancel))
-                })
-                .collect::<Vec<_>>())
+            let mut ended = Vec::new();
+            for (id, group, cancel) in candidates {
+                if protected.as_ref() == Some(&id) || !queue.holds_native_group(&group) {
+                    continue;
+                }
+                if cancel
+                    && ordinary
+                    && (restarting || queue.restarting(&group.0.attempt.target.execution_nonce))
+                {
+                    deferred.insert(id);
+                } else {
+                    ended.push((id, cancel));
+                }
+            }
+            Ok((ended, deferred))
         })
         .await?;
     let mut complete = true;
