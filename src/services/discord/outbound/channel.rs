@@ -1,7 +1,7 @@
 use crate::domain::ids::ChannelId;
 use crate::logging::intake_stage::Span;
 use crate::services::channel_roles::config_projection::remember_channel_identity;
-use crate::services::chat::ids::{self, channel_info};
+use crate::services::chat::ids::{self, channel_info, is_actual_thread_kind};
 use crate::services::chat::outbound::rest::channel as fetch_channel;
 use crate::services::chat::session_runtime::known_thread_parent;
 use crate::services::chat::shared_state::channel::{ChannelRead, GuildKind, ReadFailure};
@@ -84,14 +84,6 @@ pub async fn timed_channel_read(
         });
     }
     response
-}
-
-pub fn is_actual_thread_kind(kind: poise::serenity_prelude::ChannelType) -> bool {
-    use poise::serenity_prelude::ChannelType;
-    matches!(
-        kind,
-        ChannelType::PublicThread | ChannelType::PrivateThread | ChannelType::NewsThread
-    )
 }
 
 pub fn interaction_binding(
