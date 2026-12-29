@@ -119,15 +119,12 @@ export class VoiceBudget {
     this.db.prepare('INSERT OR REPLACE INTO voice_quota(model,day) VALUES(?,?)').run(model, this.quotaDay())
     if (this.selected === model) this.ttsModel(this.selected)
   }
-  private used(model?: string) {
-    const day = this.quotaDay()
-    if (model && this.db.prepare('SELECT 1 FROM voice_quota WHERE model=? AND day=?').get(model, day)) return 100
-    const rows = this.db.prepare('SELECT at FROM voice_usage WHERE at>? AND (model=? OR (? IS NULL AND trial=1))')
-      .all(this.now() - 25 * 3600_000, model ?? null, model ?? null)
-    return rows.filter(r => pacific.format(Number(r.at)) === day).length
-  }
   available(model: typeof ttsModels[number]) {
-    return Math.max(0, Math.min(100 - this.used(model), this.trial ? 6 - this.used() : Infinity))
+    const day = this.quotaDay()
+    if (this.db.prepare('SELECT 1 FROM voice_quota WHERE model=? AND day=?').get(model, day)) return 0
+    const rows = this.db.prepare('SELECT at FROM voice_usage WHERE at>? AND model=?').all(this.now() - 25 * 3600_000, model)
+    const used = rows.filter(r => pacific.format(Number(r.at)) === day).length
+    return Math.max(0, 100 - used - (this.trial ? 40 : 0))
   }
   ttsModel(preferred: typeof ttsModels[number]) {
     const current = this.selected ?? preferred
@@ -161,10 +158,10 @@ export class VoiceBudget {
     const experiment = this.experiment
     let id: number | bigint
     try {
-      const row = this.db.prepare(`INSERT INTO voice_usage(month,call,model,experiment,micros,at,trial)
-        SELECT ?,?,?,?,?,?,? WHERE (SELECT coalesce(sum(micros),0) FROM voice_usage WHERE month=?)<=?
+      const row = this.db.prepare(`INSERT INTO voice_usage(month,call,model,experiment,micros,at)
+        SELECT ?,?,?,?,?,? WHERE (SELECT coalesce(sum(micros),0) FROM voice_usage WHERE month=?)<=?
         AND (?=0 OR (SELECT coalesce(sum(micros),0) FROM voice_usage WHERE experiment=1)<=?)`)
-        .run(this.month, this.callId, model, Number(!!experiment), maximum, now, Number(!!tts && this.trial), this.month, this.monthly - maximum,
+        .run(this.month, this.callId, model, Number(!!experiment), maximum, now, this.month, this.monthly - maximum,
           Number(!!experiment), defaults.experimentMicros - (experiment?.previousMicros ?? 0) - maximum)
       if (!row.changes || !validMicros(maximum)) throw new Error()
       id = row.lastInsertRowid

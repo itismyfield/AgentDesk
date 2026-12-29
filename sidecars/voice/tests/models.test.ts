@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { modelConfig, price, ttsFrameBytes, type InteractionRequest, type VoiceTransport } from '../src/model_config.ts'
+import { modelConfig, price, ttsFrameBytes, ttsModels, type InteractionRequest, type VoiceTransport } from '../src/model_config.ts'
 import { classify, turnRequest, VoiceScope, type Classified } from '../src/classify.ts'
 import { openVoiceDb, VoiceBudget } from '../src/budget.ts'
 import { voiceTransport } from '../src/transport.ts'
@@ -363,11 +363,15 @@ test('voice_daily_trial_budget_survives_restart_and_spares_human_calls', async t
       return audio(request)
     }), () => {}, false)
   }
-  for (let i = 0; i < 7; i++) await ask(true)
-  assert.equal(count, 6)
+  for (const model of ttsModels) {
+    for (let i = 0; i < 59; i++) w.budget.reserve(model, 100)({ inputTokens: 1, outputTokens: 1, thoughtTokens: 0 })
+  }
+  for (let i = 0; i < 3; i++) await ask(true)
+  assert.equal(count, 2)
+  assert.deepEqual(ttsModels.map(model => w.budget.available(model)), [40, 40])
   await ask(false)
-  assert.equal(count, 7)
+  assert.equal(count, 3)
   clock += 86400000
   await ask(true)
-  assert.equal(count, 8)
+  assert.equal(count, 4)
 })
