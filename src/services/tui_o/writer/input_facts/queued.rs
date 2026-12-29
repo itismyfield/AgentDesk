@@ -106,7 +106,7 @@ impl QueuedInputs {
                 {
                     if let Some(offset) = dequeue_target(
                         &self.inputs[head..],
-                        &exact,
+                        exact.as_str(),
                         |i| i.stage == Stage::Waiting,
                         |i| i.body.as_deref().filter(|_| i.exact),
                     ) {

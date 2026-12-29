@@ -123,7 +123,7 @@ pub(crate) fn analyze_batch(
                         (
                             record.range,
                             record.value["uuid"].as_str(),
-                            &frame_hashes(&body),
+                            &frame_hashes(&body).into(),
                         ),
                     ) {
                         Ok(Some(barrier)) => {
@@ -289,7 +289,7 @@ pub(crate) fn analyze_batch(
                     {
                         taken += match_dequeue(
                             &mut inputs[head..],
-                            (&body, next.range.1),
+                            (body.as_str(), next.range.1),
                             |owner| accepts_row(registered[owner], &next.value),
                             &registered,
                             &member,

@@ -33,15 +33,16 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             .evidence
             .iter()
             .filter(|(id, _)| !state.settled.contains_key(*id))
-            .filter_map(|(_, input)| {
+            .filter_map(|(id, input)| {
                 let key = input.unit_key.as_ref()?;
                 let raw = input.raw_record()?;
                 (admitted.contains(key)
                     && !blocked.contains(key)
                     && !state.imported.contains_key(key)
                     && input.payload.is_some()
-                    && input.origin.is_some()
-                    && !before_migration_floor(state, &input.record, raw, input.origin.as_deref()))
+                    && input.origin_at(id).is_some_and(|origin| {
+                        !before_migration_floor(state, &origin.record, raw, Some(&origin))
+                    }))
                 .then_some(key)
             })
             .collect();

@@ -19,6 +19,8 @@ mod enqueued;
 #[cfg(unix)]
 mod receipt;
 #[cfg(unix)]
+use receipt::{FrameHash, Hashes};
+#[cfg(unix)]
 pub mod receipt_note;
 #[cfg(unix)]
 pub mod terminal;
@@ -157,20 +159,32 @@ fn dequeue_key(body: &str) -> &str {
     crate::services::claude_tui::busy_inject::pasted_inner(body).unwrap_or(body)
 }
 
-pub(super) fn dequeue_target<I>(
+pub(super) trait DequeueKey: Eq + ToOwned {
+    fn key(&self) -> &Self {
+        self
+    }
+}
+
+impl DequeueKey for str {
+    fn key(&self) -> &Self {
+        dequeue_key(self)
+    }
+}
+
+pub(super) fn dequeue_target<I, K: DequeueKey + ?Sized>(
     inputs: &[I],
-    body: &str,
+    body: &K,
     queued: impl Fn(&I) -> bool,
-    exact: impl Fn(&I) -> Option<&str>,
+    exact: impl Fn(&I) -> Option<&K>,
 ) -> Option<usize> {
-    let body = dequeue_key(body);
-    if dequeue_key(exact(inputs.first()?)?) == body {
+    let body = body.key();
+    if exact(inputs.first()?)?.key() == body {
         return Some(0);
     }
     let mut possible = inputs
         .iter()
         .enumerate()
-        .filter(|(_, i)| queued(i) && exact(i).is_none_or(|key| dequeue_key(key) == body));
+        .filter(|(_, i)| queued(i) && exact(i).is_none_or(|key| key.key() == body));
     match (possible.next(), possible.next()) {
         (Some((at, i)), None) if exact(i).is_some() => Some(at),
         _ => None,
@@ -355,18 +369,32 @@ mod projection {
 
     #[derive(Clone)]
     enum Event {
-        Enqueue(Vec<String>),
-        Withdraw(Vec<String>),
-        Delivered(Vec<String>),
+        Enqueue(Hashes),
+        Withdraw(Hashes),
+        Delivered(Hashes),
         WithdrawAll,
         Dequeue,
-        Absorbed(Vec<String>),
-        Human(Vec<String>),
-        Command(Vec<String>),
+        Absorbed(Hashes),
+        Human(Hashes),
+        Command(Hashes),
         Prompt {
-            hashes: Vec<String>,
+            hashes: Hashes,
             followed_by_reply: bool,
         },
+    }
+    impl Event {
+        fn heap_bytes(&self) -> usize {
+            match self {
+                Self::Enqueue(hashes)
+                | Self::Withdraw(hashes)
+                | Self::Delivered(hashes)
+                | Self::Absorbed(hashes)
+                | Self::Human(hashes)
+                | Self::Command(hashes)
+                | Self::Prompt { hashes, .. } => hashes.heap_bytes(),
+                Self::WithdrawAll | Self::Dequeue => 0,
+            }
+        }
     }
     enum Edge {
         Opened {
@@ -386,10 +414,10 @@ mod projection {
         typed: bool,
         notification: bool,
         event: Option<Event>,
-        boundaries: Vec<Edge>,
-        receipt: Option<receipt::Fact>,
-        absorbed_hashes: Option<Vec<String>>,
-        interrupt: Option<Vec<String>>,
+        boundaries: Box<[Edge]>,
+        receipt: Option<Box<receipt::Fact>>,
+        absorbed_hashes: Option<Hashes>,
+        interrupt: Option<Hashes>,
     }
     impl Fact {
         fn closing(range: (u64, u64), disposition: Disposition) -> Self {
@@ -400,11 +428,11 @@ mod projection {
                 typed: false,
                 notification: false,
                 event: None,
-                boundaries: vec![Edge::Closed {
+                boundaries: Box::new([Edge::Closed {
                     range,
                     disposition,
                     partial_refusal: None,
-                }],
+                }]),
                 receipt: None,
                 absorbed_hashes: None,
                 interrupt: None,
@@ -435,7 +463,12 @@ mod projection {
     impl Projection {
         pub fn size(&self) -> (usize, usize) {
             let heap = self.facts.iter().map(|fact| {
-                fact.row.as_ref().map_or(0, String::len) + size_of_val(fact.boundaries.as_slice())
+                fact.row.as_ref().map_or(0, String::len)
+                    + size_of_val(fact.boundaries.as_ref())
+                    + fact.receipt.as_deref().map_or(0, receipt::Fact::bytes)
+                    + fact.event.as_ref().map_or(0, Event::heap_bytes)
+                    + fact.absorbed_hashes.as_ref().map_or(0, Hashes::heap_bytes)
+                    + fact.interrupt.as_ref().map_or(0, Hashes::heap_bytes)
             });
             (
                 self.facts.len(),
@@ -482,7 +515,9 @@ mod projection {
             } else if !decoder.partial.is_empty() || decoder.projection.through != through {
                 Err("native prefix ends inside a record or has incomplete coverage".into())
             } else {
-                Ok(decoder.projection)
+                let mut projection = decoder.projection;
+                projection.facts.shrink_to_fit();
+                Ok(projection)
             };
             Ok((capture, result))
         }
@@ -562,7 +597,7 @@ mod projection {
                 &self
                     .facts
                     .iter()
-                    .filter_map(|f| f.receipt.as_ref())
+                    .filter_map(|f| f.receipt.as_deref())
                     .collect::<Vec<_>>(),
                 registrations,
             )
@@ -817,19 +852,20 @@ mod projection {
                 && queued
                     .as_ref()
                     .is_some_and(|queued| super::typed(queued, value).is_some());
+            let hashes = |body: &str| Hashes::from(frame_hashes(body));
             let event = queued.map(|event| match event {
                 QueueRecord::Enqueue(b) => {
-                    Event::Enqueue(b.as_deref().map(frame_hashes).unwrap_or_default())
+                    Event::Enqueue(b.as_deref().map(hashes).unwrap_or_default())
                 }
-                QueueRecord::Withdraw(b) => Event::Withdraw(frame_hashes(&b)),
-                QueueRecord::Delivered(b) => Event::Delivered(frame_hashes(&b)),
+                QueueRecord::Withdraw(b) => Event::Withdraw(hashes(&b)),
+                QueueRecord::Delivered(b) => Event::Delivered(hashes(&b)),
                 QueueRecord::WithdrawAll => Event::WithdrawAll,
                 QueueRecord::Dequeue => Event::Dequeue,
-                QueueRecord::Absorbed(b) => Event::Absorbed(frame_hashes(&b)),
-                QueueRecord::Human(b) => Event::Human(frame_hashes(&b)),
-                QueueRecord::Command(b) => Event::Command(frame_hashes(&b)),
+                QueueRecord::Absorbed(b) => Event::Absorbed(hashes(&b)),
+                QueueRecord::Human(b) => Event::Human(hashes(&b)),
+                QueueRecord::Command(b) => Event::Command(hashes(&b)),
                 QueueRecord::Prompt(b) => Event::Prompt {
-                    hashes: frame_hashes(&b),
+                    hashes: hashes(&b),
                     followed_by_reply: false,
                 },
             });
@@ -865,11 +901,12 @@ mod projection {
                     row: value["uuid"].as_str().map(str::to_string),
                     receipt: (!strict)
                         .then(|| receipt::read(value, line, range))
-                        .flatten(),
+                        .flatten()
+                        .map(Box::new),
                     absorbed_hashes: window::absorbed_hashes(value),
                     interrupt: strict.then(|| terminal::interrupt_hashes(value)).flatten(),
                     event,
-                    boundaries,
+                    boundaries: boundaries.into_boxed_slice(),
                     meta,
                     typed,
                     notification: claude.native_notification(),
