@@ -1,4 +1,5 @@
 use super::id_bridge;
+use crate::db::chat_cards as cards;
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::services::discord::a2ui::{Control, Phase, RenderedSurface, Surface, SurfaceError};
 use axum::http::StatusCode as Code;
@@ -170,13 +171,11 @@ async fn publish(
                 post_charts(http, id, &rendered).await?
             };
             if controls {
-                let insert = sqlx::query("INSERT INTO discord_chat_cards
-                    (card_token,channel_id,parent_channel_id,agent_id,provider,card_message_id,snapshot,expires_at)
-                    VALUES($1,$2,$3,$4,$5,$6,jsonb_set($7::jsonb,'{createSurface,oneShot}',
-                        COALESCE($7::jsonb#>'{createSurface,oneShot}','true')),now()+interval '24 hours')")
-                    .bind(&token).bind(id.get() as i64).bind((parent!=id).then_some(parent.get() as i64))
-                    .bind(agent).bind(provider).bind(message.id.get() as i64).bind(surface.snapshot());
-                if insert.execute(pool).await.is_err() {
+                let parent = (parent != id).then_some(parent.get());
+                let at = (id.get(), parent, message.id.get());
+                let inserted =
+                    cards::publish(pool, &token, at, (agent, provider), surface.snapshot());
+                if !matches!(inserted.await, Ok(true)) {
                     if let Ok(closed) = surface.card(&token, 0, Phase::Disabled) {
                         let _ = dispatch_channel_edit(
                             http,
@@ -292,13 +291,13 @@ async fn accept(
     enabled: impl FnOnce(u64, &str) -> bool,
 ) -> Result<Option<String>, Error> {
     let values = match &i.data.kind {
-        Kind::Button => None,
+        Kind::Button | Kind::Unknown(26) => None,
         Kind::StringSelect { values } => Some(values.as_slice()),
         _ => return Ok(None),
     };
     let custom;
     let mut t = Trigger::from(i);
-    if t.id == "a2c:continue" && provider == "claude" && values.is_none() {
+    if t.id == "a2c:continue" && provider == "claude" && matches!(i.data.kind, Kind::Button) {
         let parent = session_runtime::interaction_binding(t.channel, i.channel.as_ref())
             .filter(|id| *id != t.channel);
         let Some((agent, ProviderKind::Claude)) = binding(parent.unwrap_or(t.channel)) else {
@@ -308,11 +307,8 @@ async fn accept(
         let card = json!({"version":"1.0","createSurface":{"surfaceId":"continue","catalogId":super::a2ui::CATALOG,"oneShot":true,
             "components":[{"id":"root","component":"Button","child":"label","action":{"event":{"name":"continue"}}},
                 {"id":"label","component":"Text","text":"이어서 하기"}]}});
-        sqlx::query("INSERT INTO discord_chat_cards
-            (card_token,channel_id,parent_channel_id,agent_id,provider,card_message_id,snapshot,expires_at)
-            VALUES($1,$2,$3,$4,'claude',$5,$6,now()+interval '24 hours') ON CONFLICT DO NOTHING")
-            .bind(&token).bind(t.channel.get() as i64).bind(parent.map(|p| p.get() as i64)).bind(agent)
-            .bind(t.message.get() as i64).bind(card).execute(pool).await?;
+        let at = (t.channel.get(), parent.map(|p| p.get()), t.message.get());
+        cards::publish(pool, &token, at, (&agent, provider), card).await?;
         custom = format!("a2c:{token}:0:0");
         t.id = &custom;
     }
@@ -355,25 +351,10 @@ async fn commit<'a>(
             "author_discord_user_id":user.to_string(),"source":"a2ui_card","oneShot":close
         })
     });
-    let won = sqlx::query(
-        "UPDATE discord_chat_cards SET revision=revision+1,snapshot=$6,
-        pending_origin=$7::jsonb->>'origin_id',pending_user_id=$8,pending_payload=$7,
-        delivery_state=CASE WHEN $7 IS NULL THEN 'idle' ELSE 'pending' END
-        WHERE card_token=$1 AND channel_id=$2 AND card_message_id=$3 AND provider=$4 AND revision=$5
-        AND displayed_revision=revision AND status='active' AND expires_at>clock_timestamp()
-        AND delivery_state IN ('idle','confirmed')",
-    )
-    .bind(token)
-    .bind(channel)
-    .bind(t.message.get() as i64)
-    .bind(provider)
-    .bind(revision)
-    .bind(surface.snapshot())
-    .bind(payload)
-    .bind(user)
-    .execute(pool)
-    .await?;
-    Ok((won.rows_affected() == 1).then_some(token))
+    let at = (channel, t.message.get() as i64, user);
+    let snapshot = surface.snapshot();
+    let won = cards::press(pool, token, at, provider, revision, snapshot, payload).await?;
+    Ok(won.then_some(token))
 }
 
 #[derive(sqlx::FromRow)]
@@ -433,15 +414,7 @@ async fn resume(pool: &PgPool, http: &Http, token: &str) -> Result<bool, Error> 
     Ok(card.refused.is_none())
 }
 
-pub async fn claim_pending(pool: &PgPool, local: &str, body: &Value) -> bool {
-    let claim = sqlx::query("UPDATE discord_chat_cards SET delivery_state='unknown'
-          WHERE card_token=split_part($1,':',2) AND pending_origin=$1 AND pending_payload=$3 AND delivery_state='pending' AND status='active'
-          AND expires_at>clock_timestamp() AND EXISTS (SELECT FROM intake_session_owners o WHERE o.provider=discord_chat_cards.provider
-          AND o.raw_channel_id=discord_chat_cards.channel_id::text AND o.status='active' AND o.owner_instance_id=$2)")
-        .bind(body["origin_id"].as_str()).bind(local).bind(body);
-    let updated = claim.execute(pool).await;
-    updated.is_ok_and(|r| r.rows_affected() == 1)
-}
+pub use crate::db::chat_cards::claim_pending;
 
 pub async fn settle(
     pool: &PgPool,
@@ -460,21 +433,9 @@ pub async fn settle(
         _ => return Err("card delivery pending".into()),
     };
     let closed = state == "confirmed" && body["oneShot"] == true;
-    sqlx::query(
-        "UPDATE discord_chat_cards SET delivery_state=CASE WHEN $3='idle' AND EXISTS(
-                SELECT 1 FROM imsg_reply_obligations WHERE origin_id=pending_origin
-                AND admission!='refused') THEN 'unknown' ELSE $3 END,
-            status=CASE WHEN $4 THEN 'closed' ELSE 'active' END,
-            displayed_revision=LEAST(displayed_revision,revision-1),pending_payload=COALESCE($5,pending_payload)
-            WHERE card_token=split_part($1,':',2) AND pending_origin=$1 AND delivery_state=$2",
-    )
-    .bind(body["origin_id"].as_str())
-    .bind(previous)
-    .bind(state)
-    .bind(closed)
-    .bind(refused.map(|reason| json!({"refused":reason})))
-    .execute(pool)
-    .await?;
+    let refusal = refused.map(|reason| json!({"refused":reason}));
+    let origin = body["origin_id"].as_str();
+    cards::settle(pool, origin, previous, state, closed, refusal).await?;
     Ok(())
 }
 
@@ -494,16 +455,12 @@ async fn project(pool: &PgPool, http: &Http, token: &str, card: &Card) -> Result
     }
     let id = ChannelId::new(card.channel_id as u64);
     let message = MessageId::new(card.card_message_id as u64);
-    let sql = match dispatch_channel_edit(http, id, message, body).await {
-        Ok(_) => "UPDATE discord_chat_cards SET displayed_revision=$2 WHERE card_token=$1",
-        Err(e) if done && matches!(super::decision_forums::status(&e), Some(403 | 404)) => {
-            "UPDATE discord_chat_cards SET status='closed',expires_at=now() WHERE card_token=$1 AND revision=$2"
-        }
+    let gone = match dispatch_channel_edit(http, id, message, body).await {
+        Ok(_) => false,
+        Err(e) if done && matches!(super::decision_forums::status(&e), Some(403 | 404)) => true,
         Err(e) => return Err(e.into()),
     };
-    let shown = card.revision - i64::from(!done);
-    let update = sqlx::query(sql).bind(token).bind(shown);
-    update.execute(pool).await?;
+    cards::displayed(pool, token, card.revision - i64::from(!done), gone).await?;
     Ok(())
 }
 

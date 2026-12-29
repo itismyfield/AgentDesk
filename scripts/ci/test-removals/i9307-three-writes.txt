@@ -1,0 +1,8 @@
+adk-runtime db::o_channel_activation::fence_tests::fenced_rows_count_pending_and_processing_headless_bodies_only_pg | removed | Refs #9307. 옛 답변 발송 대기 건수 조회를 두 실행 진입점에서 삭제했다. 입력과 원격 세션 차단 시험은 유지한다.
+adk-discord services::discord::krx_tui_o_test_host::host_start::first_init::claude_takeover::a_prelaunch_init_waits_while_legacy_owes_a_bound_sessions_answer | removed | Refs #9307. 더는 생성되지 않는 옛 답변 대기 행 때문에 시작을 미루는 동작을 삭제했다. 재시작 뒤 새 출력만 보내는 시험은 유지한다.
+adk-discord services::discord::outbound::manual_delivery::headless_nonce::tests::flag_is_compiled_default_off_and_only_explicitly_enabled | removed | Refs #9307. 옛 발송 경로의 환경변수와 판정 함수를 삭제했다.
+adk-discord services::discord::outbound::manual_delivery::headless_nonce::tests::nonce_requires_flag_source_and_complete_durable_identity | removed | Refs #9307. 옛 발송의 식별자만 삭제했다. 루틴 재전송의 같은 행 식별은 유지한다.
+adk-discord services::discord::outbound::manual_delivery::resolved::origin_tests::output_origin_unstamped_consumer_holds_existing_fences_until_send_pg | removed | Refs #9307. 출처 표식 없는 옛 발송이 모든 공급자 실행권을 잠그던 경로를 삭제했다.
+adk-discord services::discord::outbound::manual_delivery::resolved::origin_tests::output_origin_unstamped_consumer_refuses_a_retired_gemini_receipt_pg | removed | Refs #9307. 옛 답변은 출처 등록 단계에서 거절하므로 표식 없는 소비자가 사라졌다.
+agentdesk server::outbox_worker::guard_retry_pg_tests::output_origin_guard_database_error_retries_after_json_read_pg | removed | Refs #9307. 옛 답변의 출처 읽기와 그 실패에 따른 재시도 분기를 삭제했다.
+agentdesk server::outbox_worker::guard_retry_pg_tests::output_origin_confirmed_denials_remain_held_on_real_drain_pg | removed | Refs #9307. 옛 답변의 전달 보류 분기를 삭제했다. 원격 진행 메시지와 최종 답변의 전달 시험은 유지한다.
