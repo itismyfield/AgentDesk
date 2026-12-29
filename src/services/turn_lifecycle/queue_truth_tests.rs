@@ -8,7 +8,7 @@ async fn queue_truth_lost_actor_is_not_a_measured_empty_queue() {
     let temp = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(temp.path());
     let shared = crate::services::chat::make_shared_data_for_tests();
-    let registry = crate::services::chat::status::HealthRegistry::new();
+    let registry = crate::services::chat::outbound::registry::new_registry();
     registry.register("claude".into(), shared.clone()).await;
     let (mailboxes, token) = shared.queue_fixture_parts();
     for (i, drop_reply) in [false, true].into_iter().enumerate() {
@@ -180,7 +180,7 @@ pub(crate) mod policy_observability {
         Arc::get_mut(&mut shared)
             .unwrap()
             .set_token_hash_for_test("invalid\0path");
-        let registry = crate::services::chat::status::HealthRegistry::new();
+        let registry = crate::services::chat::outbound::registry::new_registry();
         registry.register("claude".into(), shared.clone()).await;
         let (mailboxes, token) = shared.queue_fixture_parts();
         let channel = ChannelId::new(6038742);

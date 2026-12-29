@@ -14,10 +14,10 @@ pub struct IntakeDeps<'a> {
 }
 
 pub struct QueueTransport<'a> {
-    pub(in crate::services::chat) io: TurnIo,
-    pub(in crate::services::chat) cache: Option<ChannelCache>,
-    pub(in crate::services::chat) gateway: Option<TurnIo>,
-    pub(in crate::services::chat) token: &'a str,
+    pub io: TurnIo,
+    pub cache: Option<ChannelCache>,
+    pub gateway: Option<TurnIo>,
+    pub token: &'a str,
 }
 
 impl<'a> QueueTransport<'a> {

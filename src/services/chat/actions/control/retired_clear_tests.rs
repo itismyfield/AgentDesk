@@ -247,7 +247,7 @@ mod retired_selector {
             let clear = super::super::super::clear_channel_session_state;
             let provider = ProviderKind::Claude;
             clear(
-                (&http).into(),
+                crate::services::chat::outbound::channel::turn_io(&http),
                 &self.shared,
                 &provider,
                 self.channel,
@@ -426,7 +426,7 @@ mod retired_selector {
             let command = super::super::super::clear_audit::ClearCommand::Text;
             let reply = command
                 .run(
-                    &(&http).into(),
+                    &crate::services::chat::outbound::channel::turn_io(&http),
                     &data.shared,
                     &data.provider,
                     seeded.channel,
@@ -668,7 +668,7 @@ mod retired_selector {
         tokio::spawn(async move {
             let http = Arc::new(poise::serenity_prelude::Http::new(""));
             super::super::super::clear_channel_session_state(
-                (&http).into(),
+                crate::services::chat::outbound::channel::turn_io(&http),
                 &shared,
                 &ProviderKind::Claude,
                 channel,

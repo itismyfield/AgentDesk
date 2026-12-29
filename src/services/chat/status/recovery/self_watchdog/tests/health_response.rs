@@ -5,7 +5,6 @@ use super::super::policy::{
     Decision, Reason, WatchdogEvent, WatchdogPolicy, WatchdogState, reduce,
 };
 use crate::services::chat::host_teardown_gate::test_support::nameless_turn;
-use crate::services::chat::status::HealthRegistry;
 use crate::services::chat::status::snapshot::health_observation::pg_tests::{
     Db, gateway, http_get, runtime, serve,
 };
@@ -18,7 +17,7 @@ fn db_slow_http_response_resets_watchdog_streak() {
         .enable_all()
         .build()
         .unwrap();
-    let registry = std::sync::Arc::new(HealthRegistry::new());
+    let registry = std::sync::Arc::new(crate::services::chat::outbound::registry::new_registry());
     let shared = main.block_on(gateway(&registry));
     parked.block_on(nameless_turn(&shared, ChannelId::new(6_871_370_001)));
     main.block_on(async {

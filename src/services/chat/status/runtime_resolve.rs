@@ -253,12 +253,10 @@ mod direct_channel_candidate_tests {
     #[tokio::test]
     async fn delegation_parent_requires_one_active_bound_turn() {
         use crate::domain::ids::{MessageId, UserId};
-        use crate::services::chat::{
-            mailbox_try_start_turn, make_shared_data_for_tests, status::HealthRegistry,
-        };
+        use crate::services::chat::{mailbox_try_start_turn, make_shared_data_for_tests};
         use crate::services::provider::CancelToken;
         use std::sync::Arc;
-        let registry = HealthRegistry::new();
+        let registry = crate::services::chat::outbound::registry::new_registry();
         let bindings = crate::db::agents::AgentChannelBindings {
             discord_channel_cc: Some("41".into()),
             discord_channel_cdx: Some("42".into()),
@@ -295,10 +293,10 @@ mod direct_channel_candidate_tests {
 
     #[tokio::test]
     async fn worker_claimant_uses_channel_owner_credentials_without_gateway() {
-        use crate::services::chat::{make_shared_data_for_tests, status::HealthRegistry};
+        use crate::services::chat::make_shared_data_for_tests;
         use std::sync::Arc;
         for owner_has_credentials in [true, false] {
-            let registry = Arc::new(HealthRegistry::new());
+            let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
             let mut claimant = make_shared_data_for_tests();
             Arc::get_mut(&mut claimant).unwrap().health_registry =
                 std::sync::Arc::downgrade(&registry);
@@ -355,7 +353,7 @@ pub mod owner_runtime_for_tests {
     use std::sync::Arc;
 
     pub async fn registered(provider: &str) -> (Arc<HealthRegistry>, Arc<SharedData>) {
-        let registry = Arc::new(HealthRegistry::new());
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         let mut shared = make_shared_data_for_tests();
         let data = Arc::get_mut(&mut shared).unwrap();
         data.provider = ProviderKind::from_str_or_unsupported(provider);

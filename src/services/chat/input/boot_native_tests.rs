@@ -124,7 +124,7 @@ async fn refused_native_boot_releases_doctor_but_shutdown_does_not() {
     let _hold = ClaudeHold::exclusive().await;
     for shutdown in [false, true] {
         let claude = barrier(3);
-        let registry = Arc::new(crate::services::chat::status::HealthRegistry::new());
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         registry.register_standby("codex".into(), barrier(3)).await;
         let effects = Arc::new(Count::default());
         let reconcile = ReconcileBarrier::new(2, registry, 0, effects.clone());
@@ -570,7 +570,7 @@ async fn preferred_wait_sigterm_child(dir: &std::path::Path) {
         println!("PREFERRED_LEASE_HELD");
     };
     let reconcile = ReconcileBarrier::inactive(Arc::new(
-        crate::services::chat::status::HealthRegistry::new(),
+        crate::services::chat::outbound::registry::new_registry(),
     ));
     let mut breaker =
         GatewayHandbackBreaker::with_sources("claude", TOKEN, None, || 0, Default::default);

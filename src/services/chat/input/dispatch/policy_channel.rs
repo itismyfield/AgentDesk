@@ -118,7 +118,7 @@ mod tests {
         );
         let shared = crate::services::chat::make_shared_data_for_tests();
         let deps = IntakeDeps {
-            io: (&http).into(),
+            io: crate::services::chat::outbound::channel::turn_io(&http),
             cache: None,
             ctx_for_chained_dispatch: None,
             shared: &shared,
@@ -192,7 +192,7 @@ mod tests {
                 );
                 let parent_metadata =
                     crate::services::chat::session_runtime::resolve_thread_parent(
-                        &(&http).into(),
+                        &crate::services::chat::outbound::channel::turn_io(&http),
                         child,
                     )
                     .await
@@ -227,8 +227,11 @@ mod tests {
                 Err(IntakeBlockedReason::RoutingDependencyFailed { detail })
                     if detail.starts_with("Discord channel policy lookup failed:")));
         assert_eq!(
-            crate::services::chat::session_runtime::resolve_thread_parent(&(&http).into(), child)
-                .await,
+            crate::services::chat::session_runtime::resolve_thread_parent(
+                &crate::services::chat::outbound::channel::turn_io(&http),
+                child
+            )
+            .await,
             Some((parent, None)),
             "best-effort parent lookup keeps its error behavior"
         );

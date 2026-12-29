@@ -26,7 +26,13 @@ fn input(id: MessageId, sources: &[MessageId]) -> Intervention {
 async fn clear(shared: &Arc<SharedData>, channel: ChannelId) -> ClearReport {
     let http = Arc::new(serenity::Http::new(""));
 
-    let clear = clear_channel_session_state((&http).into(), shared, &PROVIDER, channel, "/clear");
+    let clear = clear_channel_session_state(
+        crate::services::chat::outbound::channel::turn_io(&http),
+        shared,
+        &PROVIDER,
+        channel,
+        "/clear",
+    );
     clear.await.expect("a clear always commits")
 }
 
@@ -684,7 +690,7 @@ async fn actual_user_default_clear_waiting(retired: bool) {
     .unwrap();
     let http = std::sync::Arc::new(poise::serenity_prelude::Http::new(""));
     let report = super::super::clear_channel_session_state(
-        (&http).into(),
+        crate::services::chat::outbound::channel::turn_io(&http),
         &shared,
         &provider,
         channel,

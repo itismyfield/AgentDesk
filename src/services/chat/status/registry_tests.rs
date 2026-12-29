@@ -1,9 +1,10 @@
 use super::*;
+use poise::serenity_prelude as serenity;
 use std::path::Path;
 
 #[tokio::test]
 async fn utility_bot_user_id_cache_rejects_stale_http_after_reload() {
-    let registry = HealthRegistry::new();
+    let registry = crate::services::chat::outbound::registry::new_registry();
     let role = UtilityBotRole::Command;
     let runtime = crate::services::chat::outbound::bot_http::clients(&registry).utility_bot(role);
     assert_eq!(
@@ -12,16 +13,18 @@ async fn utility_bot_user_id_cache_rejects_stale_http_after_reload() {
             .await,
         UtilityBotUserIdResolution::Unconfigured
     );
-    registry
+    crate::services::chat::outbound::bot_http::clients(&registry)
         .set_utility_bot_http_for_tests(role, Arc::new(serenity::Http::new("Bot old-token")))
         .await;
     let old = runtime.client().clone();
-    registry
+    crate::services::chat::outbound::bot_http::clients(&registry)
         .set_utility_bot_http_for_tests(role, Arc::new(serenity::Http::new("Bot new-token")))
         .await;
     old.user_id.set(11).unwrap();
     assert!(runtime.client().user_id.get().is_none());
-    registry.set_utility_bot_user_id_for_tests(role, 22).await;
+    crate::services::chat::outbound::bot_http::clients(&registry)
+        .set_utility_bot_user_id_for_tests(role, 22)
+        .await;
     assert_eq!(registry.utility_bot_user_id(role).await, Some(22));
 }
 
@@ -46,7 +49,7 @@ async fn accept_card_uses_the_requesting_channels_bot() {
     };
     let channel = delegation.origin.requester_channel;
     let provider = delegation.requester_provider.as_str();
-    let registry = HealthRegistry::new();
+    let registry = crate::services::chat::outbound::registry::new_registry();
     let other_bot = await_within(
         MockDiscord::start_with(Arc::new(|method, _| {
             (*method == Method::POST).then(|| {
@@ -827,10 +830,10 @@ mod subagent_card_regressions {
                 WAIT_CAP,
             )
             .await;
-            let _rest = crate::services::chat::shared_state::test_rest::install(mock.http.clone());
+            let _rest = crate::services::chat::outbound::test_rest::install(mock.http.clone());
             let shared = crate::services::chat::make_shared_data_for_tests();
             let clear = actions::clear_channel_session_state(
-                (&mock.http).into(),
+                crate::services::chat::outbound::channel::turn_io(&mock.http),
                 &shared,
                 &ProviderKind::Claude,
                 ChannelId::new(clearing),
