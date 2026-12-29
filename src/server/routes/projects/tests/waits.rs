@@ -1317,6 +1317,181 @@ async fn an_immediate_stop_ends_a_turn_and_closes_its_session_pg() {
 }
 
 #[tokio::test]
+async fn an_overdue_project_rechecks_once_when_the_thread_is_idle_pg() {
+    let mut world = World::open().await;
+    let server = world.serve(SOON);
+    world.project("code", thread()).await;
+    world.add("code", "old", "초안").await;
+    let first = world.turn().await;
+    let run = world
+        .until(&first.run(), "run", |r| r["state"] == "started")
+        .await;
+    drop(server);
+    let report = json!({"status":"pending","reason":"빌드 중","check_after_s":1});
+    world.report(&first, report).await;
+    let engine = tick_engine(&world, Some(world.bots()));
+    let path = "/projects/code/items/old";
+    let age =
+        "UPDATE stage_runs SET check_after = check_after - INTERVAL '151 seconds' WHERE id=$1";
+    world.sql(age, &run).await;
+    engine.tick(&world.site.config).await.unwrap();
+    let before = world.site.get(path).await["item"]["pending"].clone();
+    world.sql(age, &run).await;
+    tick_engine(&world, None)
+        .tick(&world.site.config)
+        .await
+        .unwrap();
+    let card = world.site.get(path).await;
+    let text = card["item"]["pending"]["text"].as_str().unwrap();
+    assert_ne!(Some(text), before["text"].as_str());
+    assert!(text.contains("봇") && text.contains("KST"), "{text}");
+    assert!(world.quiet());
+    world.busy.store(true, Ordering::SeqCst);
+    for _ in 0..2 {
+        engine.tick(&world.site.config).await.unwrap();
+    }
+    let card = world.site.get(path).await;
+    assert!(
+        card["item"]["pending"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("다시 부르지 못했어요"),
+        "{card}"
+    );
+    world
+        .report(
+            &first,
+            json!({"status":"pending","reason":"빌드 중","check_after_s":600}),
+        )
+        .await;
+    engine.tick(&world.site.config).await.unwrap();
+    assert!(world.quiet());
+    let card = world.site.get(path).await;
+    assert!(
+        !card["item"]["pending"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("멈췄어요"),
+        "{card}"
+    );
+    world.sql(DUE, &run).await;
+    for _ in 0..4 {
+        engine.tick(&world.site.config).await.unwrap();
+    }
+    let next = world.turn().await;
+    assert_eq!(next.origin, format!("{}:1", first.origin));
+    assert_eq!(next.channel, first.channel);
+    assert!(world.quiet());
+    world.site.close().await;
+}
+
+#[tokio::test]
+async fn an_overdue_project_checks_its_worker_before_recalling_pg() {
+    use crate::services::cluster::node_registry::register_boot_for_tests;
+    use crate::services::discord::health::HealthRegistry;
+    use crate::services::session_forwarding::loopback_seam::allow_loopback_for_test;
+    use axum::response::{IntoResponse, Response};
+    let mut world = World::with(|s| s["workspaces"]["lab"]["nodes"] = json!(["here"])).await;
+    let server = world.serve(SOON);
+    world.project("code", thread()).await;
+    world.add("code", "old", "초안").await;
+    let first = world.turn().await;
+    let run = world
+        .until(&first.run(), "run", |r| r["state"] == "started")
+        .await;
+    drop(server);
+    assert_eq!(run["node_id"], "here");
+    world.report(&first, pending(Value::Null)).await;
+    world
+        .sql(
+            "UPDATE stage_runs SET check_after = NOW() - INTERVAL '6 minutes' WHERE id=$1",
+            &run,
+        )
+        .await;
+    let pool = world.site.pool.clone();
+    crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_keyed(
+        &pool,
+        "handoff",
+        first.channel,
+        None,
+    )
+    .await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _permit = allow_loopback_for_test(addr);
+    let mut config = (*world.site.config).clone();
+    let cluster = &mut config.cluster;
+    cluster.enabled = true;
+    cluster.instance_id = Some("here".into());
+    cluster.api_base_url = Some(format!("http://{addr}"));
+    cluster.nodes.insert(
+        "here".into(),
+        crate::config::ClusterNodeConfig {
+            trusted_forward_origin: cluster.api_base_url.clone(),
+            allow_private_forwarding: true,
+            allow_insecure_http_forwarding: true,
+        },
+    );
+    register_boot_for_tests(&pool, &config, crate::config::ClusterRole::Runner)
+        .await
+        .unwrap();
+    install(config.clone());
+    let mut state = world.site.state.clone();
+    state.health_registry = Some(Arc::new(HealthRegistry::new()));
+    let api = domains::runtime::project_runs(state.clone()).with_state(state);
+    let queued = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let waiting = queued.clone();
+    let handoff = axum::middleware::map_response(move |response: Response| {
+        let (pool, queued) = (pool.clone(), waiting.clone());
+        async move {
+            if response.status().is_success() {
+                if queued.load(Ordering::SeqCst) {
+                    return axum::Json(true).into_response();
+                }
+                sqlx::query("UPDATE sessions SET status='turn_active' WHERE session_key='handoff' AND status='idle'")
+                    .execute(&pool).await.unwrap();
+            }
+            response
+        }
+    });
+    let app = Router::new().nest("/api", api).layer(handoff);
+    let remote = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap()
+    });
+    let mut leader = tick_engine(&world, Some(world.bots()));
+    leader.node = "leader".into();
+    for reason in ["이전 입력", "세션"] {
+        leader.tick(&config).await.unwrap();
+        let card = world.site.get("/projects/code/items/old").await;
+        assert!(
+            card["item"]["pending"]["text"]
+                .as_str()
+                .unwrap()
+                .contains(reason),
+            "{card}"
+        );
+        queued.store(false, Ordering::SeqCst);
+        leader.bots = None;
+    }
+    sqlx::query("UPDATE sessions SET status='aborted' WHERE session_key='handoff'")
+        .execute(&world.site.pool)
+        .await
+        .unwrap();
+    leader.tick(&config).await.unwrap();
+    let worker = world.serve_node(SOON, false);
+    assert_eq!(world.turn().await.origin, format!("{}:1", first.origin));
+    leader.tick(&config).await.unwrap();
+    assert!(world.quiet());
+    remote.abort();
+    world.close(worker).await;
+}
+
+#[tokio::test]
 async fn a_turn_that_ends_without_a_report_is_asked_once_pg() {
     let mut world = World::open().await;
     let server = world.serve(FALLBACK);

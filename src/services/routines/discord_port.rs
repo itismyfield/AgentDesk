@@ -158,6 +158,23 @@ pub enum RoutineNotice {
     Detection(String),
 }
 
+pub(crate) async fn forward_receipt(pool: &sqlx::PgPool, owner: &str, path: &str) -> Result<bool> {
+    use crate::services::session_forwarding::{
+        ForwardCallerContext, ForwardResolution, resolve_forward_target, trusted_request,
+    };
+    let ctx = ForwardCallerContext::from_live_globals(Some(pool.clone()));
+    let ForwardResolution::Forward(target) = resolve_forward_target(&ctx, Some(owner), pool).await
+    else {
+        anyhow::bail!("previous node unavailable")
+    };
+    let response = trusted_request(&ctx, &target, reqwest::Method::GET, path)
+        .map_err(|_| anyhow!("receipt request unavailable"))?
+        .send()
+        .await?
+        .error_for_status()?;
+    Ok(response.json::<bool>().await?)
+}
+
 pub trait RoutineBotHttpPort: Send + Sync {
     fn previous_input<'a>(
         &'a self,
