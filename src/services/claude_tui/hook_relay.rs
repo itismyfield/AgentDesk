@@ -304,6 +304,7 @@ impl Permission {
 
     pub fn receive(
         headers: &axum::http::HeaderMap,
+        published: DateTime<Utc>,
         ctx: &crate::services::tui_prompt_dedupe::binding_context::BindingContext,
         session: &str,
         payload: &Value,
@@ -311,7 +312,6 @@ impl Permission {
         use crate::services::tui_prompt_dedupe::binding_context::context_path;
         let get = |name: &str| headers.get(name)?.to_str().ok();
         let attempt = get(RELAY_REQUEST_ID_HEADER)?.to_owned();
-        let published = super::hook_server::activity_published_at(headers)?;
         let Some(header) = headers.get(QUESTION) else {
             return Some(Self {
                 started: published,

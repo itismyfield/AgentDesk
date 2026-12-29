@@ -192,7 +192,7 @@ pub fn hook_receiver_router_with_state(state: HookServerState) -> Router {
         .with_state(state)
 }
 
-pub(super) fn activity_published_at(headers: &HeaderMap) -> Option<DateTime<Utc>> {
+fn activity_published_at(headers: &HeaderMap) -> Option<DateTime<Utc>> {
     let value = headers.get(relay_receipts::RELAY_PUBLISHED_AT_HEADER)?;
     value.to_str().ok()?.parse().ok()
 }
@@ -537,6 +537,7 @@ async fn receive_hook(
         body["additionalContext"] = text.into();
     }
     let approval = event.original_context.as_ref().and_then(|ctx| {
+        let published = relay_published?;
         let channel = ctx.channel_id.filter(|id| *id != 0)?;
         (activity_accepted
             && provider == "claude"
@@ -544,11 +545,10 @@ async fn receive_hook(
             && headers
                 .get("x-agentdesk-permission")
                 .is_some_and(|h| h == "live")
-            && relay_published.is_some_and(|at| {
-                at >= ctx.created_at && at <= Utc::now() + chrono::Duration::seconds(1)
-            })
+            && published >= ctx.created_at
+            && published <= Utc::now() + chrono::Duration::seconds(1)
             && receipt_ticket.is_some())
-        .then(|| (ctx.clone(), channel, event.payload.clone()))
+        .then(|| (ctx.clone(), channel, event.payload.clone(), published))
     });
     let should_drop_broadcast = payload_is_noise
         && !matches!(
@@ -591,7 +591,7 @@ async fn receive_hook(
     }
 
     let receipt = finish_hook_receipt(&state, receipt_ticket, StatusCode::ACCEPTED, body, true);
-    if let Some((ctx, channel, payload)) = approval {
+    if let Some((ctx, channel, payload, published)) = approval {
         let nonce = &ctx.execution_nonce;
         let current = || {
             !crate::services::session_host::execution_detached(nonce)
@@ -601,7 +601,7 @@ async fn receive_hook(
         use super::hook_relay::Permission;
         let session = query.session_id.as_deref().unwrap_or_default();
         if current()
-            && let Some(live) = Permission::receive(&headers, &ctx, session, &payload)
+            && let Some(live) = Permission::receive(&headers, published, &ctx, session, &payload)
         {
             return match hook_event::ask(nonce, channel, payload, live, current).await {
                 Some(body) => (StatusCode::ACCEPTED, Json(body)),
