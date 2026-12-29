@@ -12,17 +12,7 @@ const API_FRICTION_ISSUE: &str = "COALESCE(last_event_at, updated_at, created_at
      AND NOT EXISTS (SELECT 1 FROM api_friction_events e \
          WHERE e.fingerprint = api_friction_issues.fingerprint)";
 
-const CAPS: [(&str, &str, i32); 10] = [
-    (
-        "session_transcripts_archive",
-        CREATED_AT,
-        TRANSCRIPT_ARCHIVE_RETENTION_DAYS,
-    ),
-    (
-        "turns_archive",
-        "finished_at < NOW() - ($1::INT || ' days')::INTERVAL",
-        TURNS_ARCHIVE_RETENTION_DAYS,
-    ),
+const CAPS: [(&str, &str, i32); 8] = [
     (
         "audit_logs",
         "timestamp < NOW() - ($1::INT || ' days')::INTERVAL",
@@ -62,6 +52,10 @@ const CAPS: [(&str, &str, i32); 10] = [
 ];
 
 pub(super) async fn retain(pool: &PgPool, report: &mut RetentionReport) -> Result<()> {
+    let expired = crate::db::session_transcripts::expire_archive(pool).await?;
+    report.record("session_transcripts_archive", "delete", expired);
+    let expired = crate::db::turns::expire_archive(pool).await?;
+    report.record("turns_archive", "delete", expired);
     for (table, aged, days) in CAPS {
         retain_table_by_where(pool, report, table, aged, days).await?;
     }

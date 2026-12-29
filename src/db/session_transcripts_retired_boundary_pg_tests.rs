@@ -10,7 +10,7 @@ pub(super) async fn advance_legacy_boundary(
     let result = sqlx::query(
         "UPDATE channel_session_clear_boundaries
          SET cleared_at = NOW(), clear_generation = clear_generation + 1,
-             cleared_through_id = (SELECT MAX(id) FROM session_transcripts WHERE channel_id = $1)
+             cleared_through_id = (SELECT MAX(id) FROM transcript_records WHERE channel_id = $1)
          WHERE channel_id = $1",
     )
     .bind(channel_id)
@@ -94,7 +94,7 @@ async fn clear_prompt_context_survives_upgrade_and_expires_at_the_next_legacy_cl
         "INSERT INTO channel_session_clear_boundaries
              (channel_id, cleared_at, cleared_through_id, clear_generation, recent_context)
          SELECT $1, NOW(), COALESCE(MAX(id), 0), 1, $2
-         FROM session_transcripts WHERE channel_id = $1",
+         FROM transcript_records WHERE channel_id = $1",
     )
     .bind(CHANNEL)
     .bind(sqlx::types::Json(&prior))

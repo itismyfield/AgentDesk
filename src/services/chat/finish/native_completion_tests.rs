@@ -375,7 +375,7 @@ async fn a_closed_run_keeps_its_transcript_when_only_later_rows_arrive_during_it
         assert!(fired.get(), "{case}");
         assert!(shared.native_effects().drive(&owner, &id).await.unwrap());
         let stored: Option<(Option<String>, String)> = sqlx::query_as(
-            "SELECT session_key, assistant_message FROM session_transcripts WHERE turn_id = $1",
+            "SELECT session_key, assistant_message FROM transcript_records WHERE turn_id = $1",
         )
         .bind(turn(&run))
         .fetch_optional(&fixture.pool)

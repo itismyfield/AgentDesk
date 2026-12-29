@@ -116,6 +116,7 @@ pub struct ChannelStore {
     pub(super) namespace: String,
     settlement: ChannelSettlement,
     flight: Option<(u64, usize, Worker)>,
+    warned_publication: Option<u64>,
     size: usize,
     lineage: Option<uuid::Uuid>,
     slot: Arc<Slot>,
@@ -201,6 +202,7 @@ impl ChannelStore {
                 namespace: namespace.into(),
                 settlement,
                 flight: None,
+                warned_publication: None,
                 size: bytes.len(),
                 lineage,
                 slot,
@@ -311,6 +313,27 @@ impl ChannelStore {
     }
 
     pub async fn resume_publication(&mut self) -> Result<Option<u64>, StoreError> {
+        let revision = self.settlement.pending.as_ref().map(|next| next.revision);
+        let result = self.confirm_publication().await;
+        if let Err(detail) = &result {
+            if let Some(revision) = revision
+                && self.warned_publication != Some(revision)
+            {
+                self.warned_publication = Some(revision);
+                tracing::warn!(
+                    channel_id = self.settlement.channel(),
+                    revision,
+                    ?detail,
+                    "native publication pending"
+                );
+            }
+        } else {
+            self.warned_publication = None;
+        }
+        result
+    }
+
+    async fn confirm_publication(&mut self) -> Result<Option<u64>, StoreError> {
         #[cfg(unix)]
         if self.flight.is_none()
             && let Some(next) = self.settlement.pending.as_ref()
@@ -909,5 +932,65 @@ impl State {
         }
         let _ = (namespace, channel);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(unix)]
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn resuming_an_unconfirmed_publication_warns_once_until_recovery() {
+        use crate::services::runtime_store::durable_publish::flush_probe::{Plan, Step, Watch};
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("runtime")).unwrap();
+        let root =
+            adk_runtime::services::dcserver_singleton::acquire_for_tests(dir.path()).unwrap();
+        let mut store =
+            ChannelStore::open(&root, dir.path(), "codex", 42, Budget::default()).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        for ordinal in 1..=2 {
+            let fault = Watch::new(
+                &dir.path().canonicalize().unwrap(),
+                Plan {
+                    fail: vec![Step::ParentSync],
+                    ..Plan::default()
+                },
+            );
+            let revision = store
+                .apply(
+                    store.settlement().epoch(),
+                    SettlementEvent::CloseSource { ordinal },
+                )
+                .unwrap();
+            assert!(matches!(
+                store.wait_commit(),
+                Err(StoreError::Unconfirmed(_))
+            ));
+            let warnings = crate::logging::tests::capture_logs_with_default_filter(|| {
+                for _ in 0..2 {
+                    assert!(matches!(
+                        runtime.block_on(store.resume_publication()),
+                        Err(StoreError::Unconfirmed(_))
+                    ));
+                }
+            });
+            assert_eq!(
+                warnings.lines().filter(|l| l.contains("WARN")).count(),
+                1,
+                "{warnings}"
+            );
+            drop(fault);
+            assert_eq!(
+                runtime.block_on(store.resume_publication()).unwrap(),
+                revision
+            );
+            assert_eq!(runtime.block_on(store.resume_publication()).unwrap(), None);
+        }
     }
 }

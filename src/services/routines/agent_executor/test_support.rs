@@ -7,7 +7,7 @@ pub async fn assert_assistant_transcript(
     messages: Option<(&str, &str)>,
 ) {
     let stored: Option<(String, String, String, String, String)> = sqlx::query_as(
-        "SELECT channel_id, session_key, provider, user_message, assistant_message FROM session_transcripts WHERE turn_id=$1",
+        "SELECT channel_id, session_key, provider, user_message, assistant_message FROM transcript_records WHERE turn_id=$1",
     )
     .bind(turn)
     .fetch_optional(pool)
