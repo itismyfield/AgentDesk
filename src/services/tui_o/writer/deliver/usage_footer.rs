@@ -104,19 +104,18 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         {
             let record = PieceRecord {
                 details: PieceDetails {
+                    prepared_at: chrono::Utc::now(),
                     notice_origin: piece.notice_origin.clone(),
                     payload: piece.payload.clone(),
                     ..PieceDetails::default()
                 }
                 .into(),
-                outcome_at: None,
                 unit_key: piece.unit_key.clone(),
                 piece_index: piece.index,
                 posted_payload_nonblank: false,
                 posted_payload_thinking: false,
                 anchor_id,
                 epoch: 0,
-                prepared_at: chrono::Utc::now(),
                 outcome: None,
             };
             let gate = hook.original(serial, record).await;
