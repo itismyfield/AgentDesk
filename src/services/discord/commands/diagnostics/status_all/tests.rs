@@ -178,6 +178,70 @@ async fn report_from(
 
 #[cfg(unix)]
 #[tokio::test]
+async fn crash_without_a_recoverable_turn_leaves_the_session_and_peer_idle_pg() {
+    use crate::domain::{ids::ChannelId, provider::ProviderKind};
+    use crate::services::chat::{
+        actions::build_status_report, connect::native_input::prepare_native_boot,
+        mailbox_try_start_turn, make_shared_data_for_tests_with_storage,
+    };
+    let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let (db, pool) = postgres().await;
+    let provider = ProviderKind::Antigravity;
+    let channel = ChannelId::new(12520001);
+    let runtime = || {
+        let mut shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let data = Arc::get_mut(&mut shared).unwrap();
+        data.provider = provider.clone();
+        data.token_hash = crate::utils::discord::discord_token_hash(provider.as_str());
+        shared
+    };
+    let peer = runtime();
+    let original = runtime();
+    let turn = Arc::new(crate::services::provider::CancelToken::new());
+    assert!(mailbox_try_start_turn(&original, channel, turn.clone(), 7.into(), 20.into()).await);
+    node(
+        &pool,
+        "runner",
+        json!({}),
+        [json!({
+            "session_key":"parent", "channel_id":channel.to_string(), "provider":provider.as_str(),
+            "status":"turn_active", "turn_start_nonce":turn.turn_nonce()
+        })],
+    )
+    .await;
+    drop(turn);
+    drop(original);
+    let report = async || build_status_report(&peer, &provider, channel).await.0.state;
+    assert!(report().await.contains("작업 중"));
+    node(&pool, "runner", json!({}), []).await;
+    {
+        let _hosts = crate::config::session_hosts::force_for_test(Some("runner"), &[]);
+        let restarted = runtime();
+        let owner =
+            adk_runtime::services::dcserver_singleton::acquire_for_tests(root.path()).unwrap();
+        assert!(restarted.restart.replay_restart.set(owner).is_ok());
+        restarted
+            .restart
+            .reconcile_done
+            .store(false, std::sync::atomic::Ordering::Release);
+        assert!(prepare_native_boot(&restarted, &provider).await);
+    }
+    let key = format!("antigravity/{}/runner:parent", peer.token_hash);
+    let row = crate::db::dispatched_sessions::load_session_event_payload_pg(&pool, &key)
+        .await
+        .unwrap()
+        .unwrap();
+    let status = report().await;
+    assert!(
+        row["status"] == "idle" && status.contains("쉬는 중"),
+        "{} {status}",
+        row["status"]
+    );
+    db.drop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn status_all_lists_remote_work_before_the_first_presence_sample_pg() {
     let (db, pool) = postgres().await;
     let thread = 10u64.pow(15).to_string();
