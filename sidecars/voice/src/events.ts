@@ -22,6 +22,7 @@ export type VoiceEvent =
     ))
 
 export interface VoiceCall {
+  waitForSend?(signal: AbortSignal): Promise<void> | undefined
   play(frame: VoiceFrame): boolean
   stopPlayback(): void
   leave(): void

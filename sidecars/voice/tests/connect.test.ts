@@ -10,6 +10,7 @@ import { openVoiceDb, prune, VoiceBudget } from '../src/budget.ts'
 import { notice, written, unanswered, running } from '../src/fillers.ts'
 import { prepareModels } from '../src/listen.ts'
 import { connectVoice } from '../src/connect.ts'
+import { roomChat } from '../src/chat.ts'
 import phrases from '../config/phrases.ko.json' with { type: 'json' }
 import { startAssistant } from '../src/main.ts'
 import { clipSettings, modelConfig, ttsFrameBytes, ttsModels } from '../src/model_config.ts'
@@ -95,11 +96,14 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
   t.after(() => db.close())
   for (const model of ttsModels) for (const text of [written, unanswered])
     db.prepare('INSERT INTO voice_clips(text,settings,pcm) VALUES(?,?,?)').run(text, clipSettings(model, 'Kore'), Buffer.from(text, 'utf16le'))
+  const discord = lab(dir.path)
   async function start() {
-    const session: ReturnType<typeof connectVoice> = connectVoice({ callId: randomUUID(), ownerId: owner, generation: 1, channelId: channel,
+    const callId = randomUUID()
+    const chat = roomChat(db, discord.http, 'test', assert.fail).open(callId, settings.VOICE_CHANNEL_ID, 'bot', assert.fail)
+    const session: ReturnType<typeof connectVoice> = connectVoice({ callId, ownerId: owner, generation: 1, channelId: channel,
       parentId: parent, guildId: snow(6), agentId: 'agent', ownerVerified: true, externalConsent: true }, {
       api, config: modelConfig({ voice: state.voice }), budget: new VoiceBudget(db), authorized: () => state.allowed,
-      failed() { state.failures++ },
+      changed: chat.changed, failed() { state.failures++ },
       call: { leave() {}, stopPlayback() {
         if (playing !== undefined) { playing = undefined; void session.receive({ type: 'playbackStopped', generation: 1, userId: owner, reason: 'interrupted' }) }
       }, play(frame) { played.push(frame.pcm16.toString('utf16le')); playing = frame.pcm16.length; return true } },
@@ -147,7 +151,7 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
   }
   let session = await start()
   return {
-    db, state, posts, cancels, closed, classified, spoken, played, commands: () => posts.filter(x => x.bot === 'command'),
+    db, state, posts, cancels, closed, classified, spoken, played, chat: discord.chat, commands: () => posts.filter(x => x.bot === 'command'),
     async begin(text: string, userId = owner) {
       state.text = text
       await session.receive({ type: 'frame', userId, generation: 1, pcm16: Buffer.alloc(640, 12) })
@@ -187,14 +191,49 @@ function seedPhrases(file: string) {
   for (const text of Object.values(phrases).flat()) clips.run(text, clipSettings(tts, voice), Buffer.from(text, 'utf16le'))
 }
 
+test('voice_classification_reaches_all_thirty_fillers_in_order', async t => {
+  const f = await room(t, seedPhrases)
+  await f.drain()
+  f.played.length = 0
+  const questions: string[] = [], expected: string[] = []
+  for (const [answer, question, group, follow] of [
+    ['research', '보고서 찾아줘', 'work', undefined],
+    ['status', '진행 상황은?', 'check', undefined],
+    ['chat', '고양이 다리는 몇 개야?', 'neutral', 'wait'],
+    ['think', '세 명이 나눠 낼 금액을 계산해 줘', 'think', 'late'],
+  ] as const) {
+    for (let i = 0; i < phrases[follow ?? group].length; i++) {
+      const ready = Promise.withResolvers<void>()
+      Object.assign(f.state, { answer, replyWait: ready.promise })
+      questions.push(question)
+      await f.say(question)
+      await f.drain()
+      expected.push(phrases[group][i % phrases[group].length])
+      if (follow) {
+        t.mock.timers.tick(1500)
+        await f.drain()
+        expected.push(phrases[follow][i])
+      }
+      ready.resolve()
+      await setImmediate()
+      await f.drain()
+    }
+  }
+  assert.deepEqual(f.classified, questions)
+  const played = f.played.filter(text => expected.includes(text))
+  assert.equal(new Set(played).size, 30)
+  assert.deepEqual(played, expected)
+})
+
 test('voice_cached_fillers_keep_the_previous_answer_and_enter_history_when_finished', async t => {
   const f = await room(t, seedPhrases)
   await f.drain()
   f.played.length = f.spoken.length = 0
   const first = Promise.withResolvers<void>()
   Object.assign(f.state, { answer: 'chat', reply: '앞 답변.', replyWait: first.promise })
-  await f.say('앞 질문')
-  assert.deepEqual(f.played, [phrases.think[0]])
+  await f.say('고양이 다리는 몇 개야?')
+  assert.match(f.played[0], /^음, 잠깐만\.|^오케이, 들었어\. 잠깐만 기다려줘\./)
+  assert.deepEqual(f.played, [phrases.neutral[0]])
   await f.progress(4)
   await f.begin('다음 질문')
   first.resolve()
@@ -206,7 +245,7 @@ test('voice_cached_fillers_keep_the_previous_answer_and_enter_history_when_finis
   await setImmediate()
   assert.equal(f.played.at(-1), '앞 답변.')
   await f.drain()
-  const before = [phrases.think[0], '앞 답변.', phrases.think[1]]
+  const before = [phrases.neutral[0], '앞 답변.', phrases.neutral[1]]
   assert.deepEqual(f.played, before)
   t.mock.timers.tick(1499)
   await setImmediate()
@@ -216,7 +255,7 @@ test('voice_cached_fillers_keep_the_previous_answer_and_enter_history_when_finis
   ready.resolve()
   await setImmediate()
   await f.drain()
-  const heard = [...before, phrases.late[0], '다음 답변.']
+  const heard = [...before, phrases.wait[0], '다음 답변.']
   assert.deepEqual(f.played, heard)
   assert.deepEqual(f.spoken, ['앞 답변.', '다음 답변.'])
   f.state.answer = 'stop_speaking'
@@ -224,18 +263,18 @@ test('voice_cached_fillers_keep_the_previous_answer_and_enter_history_when_finis
   assert.deepEqual(f.played, heard)
   assert.deepEqual(f.posts, [])
 
-  for (const text of phrases.think) f.db.prepare('DELETE FROM voice_clips WHERE text=?').run(text)
+  for (const text of phrases.neutral) f.db.prepare('DELETE FROM voice_clips WHERE text=?').run(text)
   const later = Promise.withResolvers<void>()
   Object.assign(f.state, { answer: 'chat', reply: '문구 없는 답변.', replyWait: later.promise })
   await f.say('준비 안 된 문구 질문')
   assert.deepEqual(f.played, heard)
   t.mock.timers.tick(1500)
   await f.drain()
-  assert.deepEqual(f.played, [...heard, phrases.late[1]])
+  assert.deepEqual(f.played, [...heard, phrases.wait[1]])
   later.resolve()
   await setImmediate()
   await f.drain()
-  assert.deepEqual(f.played, [...heard, phrases.late[1], '문구 없는 답변.'])
+  assert.deepEqual(f.played, [...heard, phrases.wait[1], '문구 없는 답변.'])
 
   const wanted = Object.values(phrases).flat()
   const records = f.db.prepare('SELECT transcript FROM voice_log').all()
@@ -258,13 +297,13 @@ test('cutting a late filler keeps the pending decision and the latest answer', a
   await setImmediate()
   f.state.decision.publication = 'disabled'
   await f.poll()
-  for (const text of phrases.think) f.db.prepare('DELETE FROM voice_clips WHERE text=?').run(text)
+  for (const text of phrases.neutral) f.db.prepare('DELETE FROM voice_clips WHERE text=?').run(text)
   Object.assign(f.state, { reply: '새 답변.', replyWait: latest.promise })
   t.mock.timers.tick(100)
   await setImmediate()
   await f.drain()
   assert.ok(f.played.some(text => text.startsWith('방금 말한 일은 네가 골라 줘야 시작해.')))
-  assert.equal(f.played.filter(text => phrases.late.includes(text)).length, 0)
+  assert.equal(f.played.filter(text => phrases.wait.includes(text)).length, 0)
   const already = f.played.length
   t.mock.timers.tick(1500)
   await f.drain()
@@ -272,7 +311,7 @@ test('cutting a late filler keeps the pending decision and the latest answer', a
   await f.drain()
   const late = f.played.slice(already)
   assert.equal(late.length, 2)
-  assert.ok(late.every(text => phrases.late.includes(text)))
+  assert.ok(late.every(text => phrases.wait.includes(text)))
   latest.resolve(); old.resolve()
   await setImmediate()
   await f.drain()
@@ -490,7 +529,7 @@ test('voice_transcript_expires', async t => {
   assert.ok(read('voice_usage').length > 0)
 })
 
-test('voice_interrupted_reply_is_not_heard', async t => {
+test('voice_interrupted_reply_keeps_the_started_sentence_on_departure', async t => {
   const f = await room(t)
   f.state.answer = 'status'
   f.state.active = message
@@ -504,7 +543,7 @@ test('voice_interrupted_reply_is_not_heard', async t => {
   await f.progress(2)
   await f.leave()
   const log = f.db.prepare("SELECT transcript FROM recent_voice_log WHERE speaker='assistant'")
-  assert.deepEqual(log.all().map(r => r.transcript).slice(1), ['지금 작업이 돌고 있어.'])
+  assert.deepEqual(log.all().map(r => r.transcript), [notice, '지금 작업이 돌고 있어.', '지금 확인된 작업은 없어. (말하다가 끊김)'])
 })
 
 test('voice conversational synthesis failure is counted once without replay or incomplete text history', async t => {
@@ -587,7 +626,8 @@ test('voice_uncertain_stop_still_silences_the_reply', async t => {
     assert.ok(f.spoken.includes('조회 완료.'))
     assert.ok(!f.played.some(text => /둘째 문장|조회 완료/.test(text)))
     assert.deepEqual([f.cancels, f.posts], [[], []])
-    assert.equal(f.db.prepare("SELECT count(*) AS count FROM voice_log WHERE speaker='assistant' AND transcript LIKE '%문장이야%'").get()!.count, 0)
+    const lines = f.db.prepare("SELECT transcript FROM voice_log WHERE speaker='assistant' AND transcript LIKE '%문장이야%'").all()
+    assert.deepEqual(lines.map(l => l.transcript), ['첫 문장이야. (말하다가 끊김)'])
   })
 })
 
@@ -782,7 +822,7 @@ test('voice_failed_turn_is_told_aloud_and_claims_a_note_only_after_it_is_sent', 
 test('voice_daily_switch_moves_cached_and_live_speech_together', async t => {
   const f = await room(t, file => {
     using db = openVoiceDb(dirname(file))
-    for (const tts of ttsModels) for (const text of phrases.think)
+    for (const tts of ttsModels) for (const text of phrases.neutral)
       db.prepare('INSERT INTO voice_clips(text,settings,pcm) VALUES(?,?,?)')
         .run(text, clipSettings(tts, 'Kore'), Buffer.from(tts, 'utf16le'))
   })
@@ -1129,6 +1169,69 @@ test('voice_denied_classification_ends_the_call_before_answering', async t => {
   await voice!.finished
 })
 
+test('voice_saved_intro_waits_until_the_connection_can_send', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.UTC(2026, 11, 10) })
+  using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
+  const f = lab(dir.path), joinVoice = f.gateway.join
+  {
+    using db = openVoiceDb(dir.path)
+    db.prepare('INSERT INTO voice_clips(text,settings,pcm) VALUES(?,?,?)')
+      .run(notice, clipSettings(modelConfig().tts, modelConfig().voice), Buffer.alloc(ttsFrameBytes, 7))
+  }
+  const ready = Promise.withResolvers<void>()
+  let canSend = false, frames = 0, heard: unknown
+  f.gateway.join = (...args) => ({ ...joinVoice(...args), waitForSend: () => ready.promise, send(packet) {
+    if (canSend && !packet.equals(Buffer.from([0xf8, 0xff, 0xfe]))) frames++
+    return canSend
+  } })
+  const voice = await startAssistant(settings, f.gateway, async (url, init) => {
+    if (url.endsWith('/api/decision')) return Response.json({ answer: 'chat', confidence: 1 })
+    if (new URL(url).pathname === '/v1beta/interactions') {
+      const body = JSON.parse(String(init.body))
+      if (body.response_format.type === 'text') heard = JSON.parse(body.input).conversation
+    }
+    return f.http(url, init)
+  }, f.models)
+  await f.join()
+  await setImmediate()
+  t.mock.timers.tick(700)
+  canSend = true
+  ready.resolve()
+  await setImmediate()
+  t.mock.timers.tick(200)
+  f.speak()
+  await setImmediate()
+  t.mock.timers.tick(1000)
+  await setImmediate()
+  await voice!.stop()
+  assert.equal(frames, 1)
+  assert.deepEqual(heard, [{ role: 'assistant', text: notice }])
+  assert.equal([...f.chat.values()].join('\n').split(notice).length, 2)
+  assert.deepEqual((await voice!.finished).noticeDrops, {})
+})
+
+test('voice_interrupted_intro_and_reply_reach_chat_and_the_next_question_in_spoken_order', async t => {
+  const f = await room(t)
+  const question = '통화 내용이 어디에 남는다고 했지?', next = '방금 어디라고 했어?'
+  Object.assign(f.state, { answer: 'chat', reply: '이 방 채팅이야. 하나야. 둘이야. 셋이야. 넷이야.' })
+  await f.progress(12)
+  await f.say(question, owner, true)
+  const first = '이 방 채팅이야. '
+  await f.progress(Buffer.byteLength(first, 'utf16le'))
+  await f.finishClip()
+  await f.progress(2)
+  await f.say('응', owner, true)
+  const sent = '하나야. 둘이야. 셋이야.'
+  await f.progress(Buffer.byteLength(sent, 'utf16le') - 2)
+  await f.say(next, owner, true)
+  const intro = notice + ' (말하다가 끊김)', reply = sent + ' (말하다가 끊김)'
+  assert.deepEqual(f.state.contexts.map(c => c.conversation.map(l => l.text)), [[intro], [intro, question, first, reply]])
+  assert.ok(f.state.scenes[0].recent.some(l => l.text.includes(notice)))
+  assert.equal(f.state.scenes.at(-1)?.recent.at(-1)?.text, sent)
+  assert.deepEqual([...f.chat.values()].join('\n').split('\n').filter(s => /^(비서|주인) · /.test(s)),
+    ['비서 · ' + intro, '주인 · ' + question, '비서 · ' + first, '비서 · ' + reply, '주인 · ' + next])
+})
+
 test('voice_owner_questions_before_and_during_intro_get_answered', async t => {
   for (const [answer, line] of [['backchannel', '응'], ['not_for_me', '지금 들려?'], ['side_talk', '민지야, 문 좀 닫아줘']] as const) {
     await t.test(answer, async child => {
@@ -1138,6 +1241,7 @@ test('voice_owner_questions_before_and_during_intro_get_answered', async t => {
       await f.say(line, owner, true)
       await f.drain()
       assert.equal(f.played.includes(f.state.reply), answer !== 'side_talk')
+      if (answer === 'backchannel') assert.deepEqual(f.state.contexts[0].conversation, [])
       assert.deepEqual([f.posts, f.cancels, f.state.approvals], [[], [], 0])
     })
   }
@@ -1277,12 +1381,12 @@ test('voice_interrupted_result_is_marked_without_unheard_words', async t => {
   const f = await room(t)
   await f.say('자료 찾아 줘')
   await f.drain()
-  f.result(message, '아직 다 못 읽은 결과야.')
+  f.result(message, '첫 결과야. 아직 다 못 읽은 결과야.')
   await f.poll()
   await f.progress(2)
   f.state.answer = 'chat'
   await f.say('다시 말해 줘', owner, true)
   const history = f.state.contexts.at(-1)!.conversation.map(l => l.text)
-  assert.ok(history.includes('(말하다가 끊김)'))
-  assert.ok(!history.includes('아직 다 못 읽은 결과야.'))
+  assert.ok(history.includes('첫 결과야. (말하다가 끊김)'))
+  assert.ok(!history.some(l => l.includes('아직 다 못 읽은 결과야.')))
 })

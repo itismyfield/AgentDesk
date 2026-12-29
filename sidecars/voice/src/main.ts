@@ -86,6 +86,7 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
   let checking = 0, denied = false, cleaning = Promise.resolve()
   let farewell: { generation: number; bytes: number; accepted: number; resolve(): void } | undefined
   const done = Promise.withResolvers<void>()
+  const noticeDrops: Record<string, number> = {}
   function failed() { failures++ }
   function detach() {
     const previous = session
@@ -192,12 +193,14 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
         return
       }
       if (event.type === 'error' && event.fatal) return fatal()
+      if (event.type === 'error' && event.stage === 'send') failed()
       if (event.type === 'participant' && event.userId === ownerId && !event.present) return void stop()
       if (event.type === 'left') return detach()
       if (event.type === 'joined') {
         session = connectVoice({ ...binding, generation: event.generation }, {
           budget, call: call!, config, split: env.VOICE_SPLIT !== '0', lateMs, api: checked, interaction,
           prepared: prepared!, failed, authorized: () => !stopped, changed: record!.changed,
+          noticeDropped(reason) { noticeDrops[reason] = (noticeDrops[reason] ?? 0) + 1 },
         })
       }
       void session?.receive(event).catch(fatal)
@@ -214,7 +217,7 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
       try {
         const timing = db.prepare(`SELECT end_ms,asr_ms,classified_ms,text_ms,sound_ms,reason FROM voice_answers
           JOIN voice_log USING(ref) WHERE call=? ORDER BY voice_log.rowid`).all(budget.callId)
-        return { failures, limitReached, totals: budget.totals(), usage: budget.usage(), timing }
+        return { failures, noticeDrops, limitReached, totals: budget.totals(), usage: budget.usage(), timing }
       } finally { db.close() }
     })
     return { stop: () => stop(), finished }
