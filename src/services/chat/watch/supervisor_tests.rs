@@ -658,7 +658,7 @@ async fn recorded_acp_presence_follows_only_the_current_destination() {
                     socket_addr: root.path().join("absent").display().to_string(),
                     session_name: "fixture".into(),
                 },
-                witness: ServerWitness::for_test(1),
+                witness: Some(ServerWitness::for_test(1)),
             }),
             owner,
             identity: SessionIdentityKind::DiscordChannel,

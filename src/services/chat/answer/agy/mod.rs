@@ -60,6 +60,7 @@ pub(crate) mod recovery_tests {
     pub(crate) fn seal(
         root: &std::path::Path,
         prompt: &crate::services::agy_acp::relay::output::RecordedPrompt,
+        seconds: Option<i64>,
     ) -> (
         crate::db::turns::TerminalOutcome,
         serde_json::Value,
@@ -77,8 +78,10 @@ pub(crate) mod recovery_tests {
             LiveReplay::reserve_recorded(root, &gate, epoch, lease, source, None).unwrap();
         live.capture(root, &prompt.output, prompt.terminal.as_ref())
             .unwrap();
+        let start = chrono::DateTime::UNIX_EPOCH;
+        let times = seconds.map(|n| (start, start + chrono::Duration::seconds(n)));
         let outcome = live
-            .seal(prompt, None, Default::default(), None)
+            .seal(prompt, times, Default::default(), None)
             .unwrap()
             .outcome();
         drop(live);

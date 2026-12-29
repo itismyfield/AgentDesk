@@ -342,11 +342,12 @@ impl RecoveryTurn {
         use crate::services::agy_acp::relay::output::RecordedPrompt;
         use crate::services::session_host::HostRecovery;
         let (key, execution) = (self.lease.key, self.execution);
-        let read_host = boot_recovery::host_read(&record);
+        let read_host = (*scope.provider == ProviderKind::Antigravity)
+            .then(|| boot_recovery::host_read(&record));
         let Ok(Some(record)) = tokio::task::spawn_blocking(move || {
             let (dir, header) = boot_recovery::verified_relay(&record, execution)?;
-            let gone = read_host(&record) == Some(HostRecovery::Gone);
-            let prompt = RecordedPrompt::read_for_recovery(&dir, &header, key, gone)
+            let check_exit = read_host.is_none_or(|read| read(&record) == Some(HostRecovery::Gone));
+            let prompt = RecordedPrompt::read_for_recovery(&dir, &header, key, check_exit)
                 .ok()?
                 .0?;
             (prompt.ownership() == (key, execution) && prompt.terminal.is_some()).then_some(record)

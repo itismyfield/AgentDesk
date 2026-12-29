@@ -605,13 +605,19 @@ pub async fn replace_quiet(
 }
 
 #[cfg(unix)]
-fn relay_core(target: ChannelEndpoint) -> Result<RelayCore, String> {
-    let core =
-        registry::core_host(target.host, &target.socket_path)?.ok_or("no local session core")?;
-    core.answers().map_err(problem)?;
-    let witness = core.server_witness().map_err(problem)?;
-    let endpoint = turn_host::launch_endpoint(target);
-    Ok(RelayCore { endpoint, witness })
+async fn relay_core(target: ChannelEndpoint) -> Result<RelayCore, String> {
+    tokio::task::spawn_blocking(move || {
+        let core = registry::core_host(target.host, &target.socket_path)?
+            .ok_or("no local session core")?;
+        core.answers().map_err(problem)?;
+        let witness = Some(core.server_witness().map_err(problem)?);
+        Ok(RelayCore {
+            endpoint: turn_host::launch_endpoint(target),
+            witness,
+        })
+    })
+    .await
+    .map_err(problem)?
 }
 
 pub async fn prepare_recorded(
@@ -681,8 +687,13 @@ pub async fn prepare_recorded(
                 return Err(unsettled.into());
             }
             let expected = record.clone();
-            running =
-                match tokio::task::spawn_blocking(move || registry::recorded_liveness(&expected))
+            let active = dialect.streams()
+                && relay_spec(record)
+                    .ok_or("agy relay source is missing")?
+                    .writer_active()
+                    .map_err(problem)?;
+            running = active
+                || match tokio::task::spawn_blocking(move || registry::recorded_liveness(&expected))
                     .await
                     .map_err(problem)?
                 {
@@ -740,13 +751,15 @@ pub async fn prepare_recorded(
         return Err("agy recorded resume selector is invalid".into());
     }
 
-    let core = match seat {
+    let core = match &seat {
         RecordedSeat::Direct => None,
         #[cfg(unix)]
-        RecordedSeat::Core(target) => {
-            let core = tokio::task::spawn_blocking(move || relay_core(target)).await;
-            Some(core.map_err(problem)??)
-        }
+        RecordedSeat::Core(target) if !dialect.streams() => Some(relay_core(target.clone()).await?),
+        #[cfg(unix)]
+        RecordedSeat::Core(target) => Some(RelayCore {
+            endpoint: turn_host::launch_endpoint(target.clone()),
+            witness: None,
+        }),
         #[cfg(windows)]
         RecordedSeat::Core(_) => return Err("no local session core".into()),
     };
@@ -785,18 +798,27 @@ pub async fn prepare_recorded(
             RelayLaunch::on_screen(place.clone(), &provider_launch, settings.clone(), true);
         resident_launch = Some(resident.map_err(problem)?);
     } else if let Some(source) = source {
-        let reopened = RelayLaunch::reopen(&root, place.clone(), &source, &provider_launch);
-        let retired = match &reopened {
-            Ok(launch) => inspect_bound(pool, &current, launch, selector.as_deref()).await?,
-            Err(_) if dialect.streams() => Some(replace_quiet(pool, &current).await?),
-            Err(error) => return Err(problem(error).into()),
+        let (launch, changed) =
+            RelayLaunch::resident(&root, place.clone(), &source, &provider_launch)
+                .map_err(problem)?;
+        let retired = match inspect_bound(pool, &current, &launch, selector.as_deref()).await? {
+            None if changed && dialect.streams() => Some(replace_quiet(pool, &current).await?),
+            None if changed => return Err("relay source differs from the launch".into()),
+            retired => retired,
         };
         if let Some(retired) = retired {
             current = retired;
             place.execution_nonce = Uuid::new_v4();
         } else {
-            resident_launch = reopened.ok();
+            resident_launch = Some(launch);
         }
+    }
+    #[cfg(unix)]
+    if dialect.streams()
+        && resident_launch.is_none()
+        && let RecordedSeat::Core(target) = seat
+    {
+        place.core = Some(relay_core(target).await?);
     }
     let enabled = dialect.streams() || agy_acp::ENABLED.load(std::sync::atomic::Ordering::Relaxed);
     let execution =
@@ -987,7 +1009,7 @@ pub async fn produce_recorded<'a>(
                 | "cli_launch_failed"
                 | "agy recorded turn awaits custody recovery"
         ),
-        ProduceFailure::Held(_) => return Err(failure),
+        ProduceFailure::Held(_) | ProduceFailure::Disconnected(_) => return Err(failure),
     };
     if waiting == Some(true)
         || retry && !crate::services::provider::cancel_requested(cancel.as_deref())
