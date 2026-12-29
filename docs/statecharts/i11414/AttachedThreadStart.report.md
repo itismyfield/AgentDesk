@@ -12,12 +12,12 @@
 |---|---|---|
 | Init | 부모와 다른 폴더를 쓰는 외부 대화, 일반 자식, 설정 폴더를 바꾼 채널 중 하나 | D/external_adopt/binding.rs:163, M/provider_isolation.rs:72, D/session_runtime/restore_cwd.rs:13 |
 | Register | 원래 대화의 번호와 폴더, 스레드 등록, 첫 이동 요청을 함께 저장 | D/external_adopt/binding.rs:230,255, src/db/dispatched_sessions/hosted_execution/external.rs:159,175 |
-| TakeOver | 원래 창이 끝난 뒤 첫 전달에 성공하면 관리 중으로 전환하고 이동 요청 삭제 | D/external_adopt/wait.rs:12, M/intake_turn.rs:650, src/services/runtime_store/channel_prefs.rs:147, src/db/dispatched_sessions/hosted_execution/external.rs:234 |
+| TakeOver | 원래 창이 끝난 뒤 첫 전달에 성공하면 관리 중으로 전환하고 이동 요청 삭제 | D/external_adopt/wait.rs:12, M/intake_turn.rs:643, src/services/runtime_store/channel_prefs.rs:147, src/db/dispatched_sessions/hosted_execution/external.rs:234 |
 | Restart | 이동 요청을 복원하고 실행이 살아 있는지 확인한다. 관리 중인 스레드는 이동 요청이 이미 없어도 연결을 유지한다 | src/services/session_host/terminal_switch.rs:34,91, D/recovery_engine/session_reader.rs:144,528,587 |
 | Resolve | 준비 단계가 부모 작업 트리나 다른 실행의 위치로 연결 폴더를 바꾸지 않는다 | src/services/session_host/host_decision.rs:106, D/session_runtime/restore_cwd.rs:383, src/db/dispatched_sessions/provider_session_selector.rs:131 |
-| Resolve | 스레드·공급자·봇이 맞는 저장 폴더를 읽고 캐시 경로와 대조한다. 일반 자식과 일반 채널은 기존 선택 순서를 따른다 | src/db/dispatched_sessions/hosted_execution/external.rs:182, M/intake_turn.rs:139,164,221,282,650,686, M/headless_turn.rs:340,351, M/provider_isolation.rs:72,177 |
-| Refuse | 폴더가 없으면 부모로 재시도하지 않는다. 대기열에서는 미전달 안내를 보내고 직접 입력은 폴더 안내를 쓴다. 자동 실행은 시작 전 예약을 해제하고 오류를 돌려준다 | D/session_runtime.rs:49,97, M/intake_turn.rs:172,326, M/provider_dispatch/owner_input.rs:1161, D/queue_io/retained_notice.rs:117, M/headless_turn.rs:366 |
-| Dispatch | 선택한 폴더로 전달한다. Codex의 실행 조건 비교와 이전 대화 검증, Claude의 기록 확인을 유지한다 | M/intake_turn.rs:828,1262,1353, M/provider_dispatch.rs:111,327,373, src/services/codex/hosted_turn/replacement.rs:29,69, src/services/codex/hosted_turn/restart_intent.rs:211, src/services/claude/hosted_turn/handoff.rs:183, D/agy_delivery/producer.rs:1331 |
+| Resolve | 스레드·공급자·봇이 맞는 저장 폴더를 읽고 캐시 경로와 대조한다. 일반 자식과 일반 채널은 기존 선택 순서를 따른다 | src/db/dispatched_sessions/hosted_execution/external.rs:182, M/intake_turn.rs:139,158,216,275,643,685, M/headless_turn.rs:341,352, M/provider_isolation.rs:72,177 |
+| Refuse | 폴더가 없으면 부모로 재시도하지 않는다. 대기열에서는 미전달 안내를 보내고 직접 입력은 폴더 안내를 쓴다. 자동 실행은 시작 전 예약을 해제하고 오류를 돌려준다 | D/session_runtime.rs:49,97, M/intake_turn.rs:169,321, M/provider_dispatch/owner_input.rs:1161, D/queue_io/retained_notice.rs:117, M/headless_turn.rs:368 |
+| Dispatch | 선택한 폴더로 전달한다. Codex의 실행 조건 비교와 이전 대화 검증, Claude의 기록 확인을 유지한다 | M/intake_turn.rs:821,1255,1346, M/provider_dispatch.rs:111,327,373, src/services/codex/hosted_turn/replacement.rs:29,69, src/services/codex/hosted_turn/restart_intent.rs:211, src/services/claude/hosted_turn/handoff.rs:183, D/agy_delivery/producer.rs:1331 |
 
 ## 시작 경계의 전체 호출부
 
@@ -25,12 +25,12 @@
 |---|---|---|
 | 일반 입력 전 복원 | D/router/intake_gate.rs:634 | D/router/intake_dispatch/attachment.rs:98,119 → D/session_runtime.rs:336,353 |
 | 첨부 준비 전 복원 | D/router/intake_dispatch/attachment.rs:82 | 같은 복원과 자식 초기화 판정 |
-| 로컬 입력 | D/router/message_handler.rs:149 | M/intake_turn.rs:32 → 136 → 396 |
-| 작업 노드 입력 | M/intake_turn/worker_entry.rs:43 | M/intake_turn.rs:32 → 136 → 396 |
-| 준비한 사람 입력 | M/headless_turn.rs:24 | M/headless_turn.rs:45 → 183 → 415 |
-| 예약된 자동 입력 | M/headless_turn/entrypoints.rs:18 | M/headless_turn.rs:45 → 183 → 415 |
-| 대기열 소유자가 재개한 자동 입력 | M/headless_turn/entrypoints.rs:61 | M/headless_turn.rs:45 → 183 → 415 |
-| 공급자 실행 | M/intake_turn.rs:1186 | agy 기록 입력은 M/intake_turn.rs:1262, 터미널 입력은 M/intake_turn.rs:1353 → M/provider_dispatch.rs:111 |
+| 로컬 입력 | D/router/message_handler.rs:149 | M/intake_turn.rs:32 → 136 → 389 |
+| 작업 노드 입력 | M/intake_turn/worker_entry.rs:43 | M/intake_turn.rs:32 → 136 → 389 |
+| 준비한 사람 입력 | M/headless_turn.rs:24 | M/headless_turn.rs:45 → 184 → 416 |
+| 예약된 자동 입력 | M/headless_turn/entrypoints.rs:18 | M/headless_turn.rs:45 → 184 → 416 |
+| 대기열 소유자가 재개한 자동 입력 | M/headless_turn/entrypoints.rs:61 | M/headless_turn.rs:45 → 184 → 416 |
+| 공급자 실행 | M/intake_turn.rs:1179 | agy 기록 입력은 M/intake_turn.rs:1255, 터미널 입력은 M/intake_turn.rs:1346 → M/provider_dispatch.rs:111 |
 
 ## 검증 범위
 

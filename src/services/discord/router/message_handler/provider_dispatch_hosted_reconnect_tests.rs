@@ -91,7 +91,8 @@ async fn attached_thread_keeps_its_conversation_after_restart_pg() {
             let shared = restarted(&rig);
             let id = ChannelId::new(channel);
             let target = (id, Some(&parent));
-            let context = (shared.as_ref(), &provider);
+            let hash = shared.token_hash.as_str();
+            let context = (shared.pg_pool.as_ref(), &provider, hash);
             let thread = Selection::thread(context, id, target.1).await.unwrap();
             let state = (None, false, folder.path().display().to_string());
             let ctx = (&(&http).into(), &shared, &provider);

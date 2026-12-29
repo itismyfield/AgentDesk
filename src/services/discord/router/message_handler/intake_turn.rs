@@ -132,7 +132,7 @@ pub(super) async fn handle_text_message(
         ) {
             return Err("input owner unavailable".into());
         }
-        let context = (shared.as_ref(), &settings_provider);
+        let context = (shared.pg_pool.as_ref(), &settings_provider, shared.token_hash.as_str());
         let thread = Selection::thread(context, channel_id, early_thread_parent.as_ref()).await?;
         let session_info = {
             let mut data = shared.core.lock().await;
@@ -155,28 +155,23 @@ pub(super) async fn handle_text_message(
             match session_info {
                 Some(info) => (info.0, info.1, info.2, false),
                 None => 'auto_start: {
-                    let ch_name = {
+                    let workspace = if let Some(cwd) = &thread.cwd {
+                        Some(cwd.clone())
+                    } else {
                         let data = shared.core.lock().await;
-                        data.sessions
-                            .get(&channel_id)
-                            .and_then(|s| s.channel_name.clone())
-                    };
-                    let workspace = thread.cwd.clone().or_else(|| {
-                        let parent = early_thread_parent.as_ref().map(|(id, name)| {
-                            let name = name.clone().or_else(|| {
-                                shared.core.try_lock().ok()?.sessions.get(id)?.channel_name.clone()
-                            });
-                            (*id, name)
-                        });
+                        let name = |id: ChannelId| data.sessions.get(&id)?.channel_name.clone();
+                        let parent = early_thread_parent.as_ref()
+                            .map(|(id, n)| (*id, n.clone().or_else(|| name(*id))));
+                        let ch_name = name(channel_id);
+                        drop(data);
                         resolve_thread_workspace(channel_id, ch_name.as_deref(), parent.as_ref())
-                    });
-                    if let Some(ws_path) = workspace.as_ref().filter(|path| std::path::Path::new(path).is_dir()) {
-                        let ws = std::path::Path::new(ws_path);
+                    };
+                    if let Some(ws) = workspace.as_deref().map(std::path::Path::new).filter(|p| p.is_dir()) {
                         {
                             let canonical = ws
                                 .canonicalize()
                                 .map(|p| p.display().to_string())
-                                .unwrap_or_else(|_| ws_path.clone());
+                                .unwrap_or_else(|_| ws.display().to_string());
                             let (ch_name_api, cat_name) =
                                 resolve_channel_category(io, cache, channel_id).await;
                             let ch_name = match super::super::super::resolve_thread_parent(
@@ -268,9 +263,7 @@ pub(super) async fn handle_text_message(
                                 } else {
                                     None
                                 };
-                                let provider_isolation_applied =
-                                    provider_isolation_required && fresh_worktree;
-                                (wt_info, provider_isolation_applied)
+                                (wt_info, provider_isolation_required && fresh_worktree)
                             };
                             let selected_worktree = wt_info.is_some();
                             let eff_path = wt_info
@@ -648,13 +641,13 @@ pub struct Selection {
 
 impl Selection {
     pub(super) async fn thread(
-        (shared, provider): (&SharedData, &ProviderKind),
+        (pool, provider, token_hash): (Option<&sqlx::PgPool>, &ProviderKind, &str),
         channel: ChannelId,
         parent: Option<&(ChannelId, Option<String>)>,
     ) -> anyhow::Result<ThreadStart> {
         use crate::db::dispatched_sessions::hosted_execution::external::bound_cwd;
         use crate::services::session_host::thread_host::hosted_parent;
-        let Some(pool) = shared.pg_pool.as_ref() else {
+        let Some(pool) = pool else {
             return Ok(ThreadStart::default());
         };
         let project = if let Some((id, _)) = parent {
@@ -673,7 +666,7 @@ impl Selection {
             );
             stage.cwd.clone()
         } else if parent.is_some() || matches!(hosted_parent(channel.get()), Ok(Some(_))) {
-            bound_cwd(pool, channel.get(), provider.as_str(), &shared.token_hash).await?
+            bound_cwd(pool, channel.get(), provider.as_str(), token_hash).await?
         } else {
             None
         };

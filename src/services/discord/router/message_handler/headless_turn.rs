@@ -179,7 +179,8 @@ pub async fn start_reserved_headless_turn_admitted(
             remote.owner
         )));
     }
-    let context = (shared.as_ref(), &provider);
+    let hash = shared.token_hash.as_str();
+    let context = (shared.pg_pool.as_ref(), &provider, hash);
     let thread = Selection::thread(context, channel_id, early_thread_parent.as_ref())
         .await
         .map_err(|e| HeadlessTurnStartError::Internal(e.to_string()))?;
