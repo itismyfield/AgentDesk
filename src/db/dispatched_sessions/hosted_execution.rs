@@ -34,12 +34,12 @@ pub async fn thread_unoccupied(
     provider: &str,
     agent: Option<&str>,
 ) -> sqlx::Result<Option<bool>> {
-    sqlx::query_scalar(&format!(
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT bool_and({UNOCCUPIED}) FROM sessions s
          WHERE COALESCE(NULLIF(s.thread_channel_id, ''), s.channel_id) = $1
            AND s.provider = $2 AND (s.agent_id IS NULL OR s.agent_id = $3)
            AND s.closed_at IS NULL AND s.status <> 'aborted'"
-    ))
+    )))
     .bind(thread.to_string())
     .bind(provider)
     .bind(agent)
