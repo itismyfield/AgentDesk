@@ -95,80 +95,20 @@ pub async fn prepare_native_boot(shared: &Arc<SharedData>, provider: &ProviderKi
             return false;
         }
     }
-    if let Err(error) = settle_interrupted_turns(shared, provider).await {
-        tracing::warn!(%error, "interrupted session recovery incomplete");
+    if let (Some(pool), Some(root)) = (&shared.pg_pool, crate::config::runtime_root()) {
+        use crate::services::chat::{agy_delivery::boot_recovery::RecoveryScope, mailbox_probe};
+        let scope = RecoveryScope {
+            root: &root,
+            pool,
+            provider,
+            token_hash: &shared.token_hash,
+        };
+        let running = |channel| mailbox_probe::channel_runs_turn(shared, channel);
+        if let Err(error) = scope.settle_interrupted_turns(running).await {
+            tracing::warn!(%error, "interrupted session recovery incomplete");
+        }
     }
     true
-}
-
-async fn settle_interrupted_turns(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-) -> Result<(), sqlx::Error> {
-    use crate::db::dispatched_sessions::hosted_execution::HostedRecord;
-    use crate::services::chat::{agy_delivery, mailbox_probe::channel_runs_turn};
-    let (Some(pool), Some(node), Some(root)) = (
-        shared.pg_pool.as_ref(),
-        crate::config::session_hosts::local_node(),
-        crate::config::runtime_root(),
-    ) else {
-        return Ok(());
-    };
-    if !agy_delivery::idle_scan_complete(&root) {
-        return Ok(());
-    }
-    let scope = agy_delivery::boot_recovery::RecoveryScope {
-        root: &root,
-        pool,
-        provider,
-        token_hash: &shared.token_hash,
-    };
-    let rows = sqlx::query_as::<_, (i64, String, String, Option<serde_json::Value>)>(
-        "SELECT id, xmin::text, channel_id, hosted_execution FROM sessions
-          WHERE instance_id=$1 AND provider=$2 AND discord_token_hash=$3
-            AND identity_kind='discord_channel' AND channel_id IS NOT NULL
-            AND status IN ('turn_active','working') AND closed_at IS NULL
-            AND active_dispatch_id IS NULL",
-    )
-    .bind(&node)
-    .bind(provider.as_str())
-    .bind(scope.token_hash)
-    .fetch_all(pool)
-    .await?;
-    for (id, version, channel, raw) in rows {
-        let Ok(channel) = channel.parse::<std::num::NonZeroU64>() else {
-            continue;
-        };
-        match HostedRecord::decode(raw.as_ref()) {
-            HostedRecord::Legacy => {}
-            HostedRecord::Known(record)
-                if record.external().is_none()
-                    && scope.owns(&record, channel.get(), Some(&node)) => {}
-            _ => continue,
-        }
-        if channel_runs_turn(shared, channel.into()).await {
-            continue;
-        }
-        let root = root.clone();
-        let turns =
-            tokio::task::spawn_blocking(move || agy_delivery::unfinished_all(&root, channel.get()));
-        if !matches!(turns.await, Ok(Ok(open)) if open.is_empty()) {
-            continue;
-        }
-        sqlx::query(
-            "UPDATE sessions SET
-                status=CASE WHEN hosted_execution->>'state'='retired'
-                            THEN session_idle_status(sessions, hosted_execution) ELSE 'idle' END,
-                active_turn_nonce=CASE WHEN hosted_execution->>'state'='retired' THEN active_turn_nonce END
-              WHERE id=$1 AND xmin::text=$2
-                AND NOT replay_session_held(current_replay_receipt_id, active_dispatch_id)",
-        )
-        .bind(id)
-        .bind(version)
-        .execute(pool)
-        .await?;
-    }
-    Ok(())
 }
 
 #[cfg(unix)]
