@@ -18,17 +18,7 @@ async fn a_restart_reconnects_a_running_core_session_and_retires_an_ended_one_pg
         let logical = &record.owner.logical_key;
         let nonce = &record.execution_nonce;
         let restart = || {
-            dedupe::release_hosted_execution(logical, nonce);
-            dedupe::binding_events::forget_channel_for_tests(channel);
-            let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(
-                Some(rig.pool.clone()),
-            );
-            let runtime = Arc::get_mut(&mut shared).unwrap();
-            runtime.token_hash = record.owner.discord_token_hash.clone();
-            runtime.restart.current_generation = 1;
-            tokio::task::block_in_place(|| {
-                reconnect_restarted_sessions_with_shared(&shared, &ProviderKind::Claude)
-            });
+            let _shared = restarted(&rig);
             dedupe::admitted_hosted_source_at(channel, logical, nonce)
         };
         assert!(restart(), "{kind:?}: {:?}", reconnect_counts());
@@ -47,6 +37,104 @@ fn shared_for(rig: &Rig) -> Arc<crate::services::discord::SharedData> {
     data.token_hash = rig.record().owner.discord_token_hash;
     data.provider = rig.provider.clone();
     shared
+}
+
+fn restarted(rig: &Rig) -> Arc<crate::services::discord::SharedData> {
+    let record = rig.record();
+    dedupe::release_hosted_execution(&record.owner.logical_key, &record.execution_nonce);
+    dedupe::binding_events::forget_channel_for_tests(rig.channel);
+    let mut shared = shared_for(rig);
+    Arc::get_mut(&mut shared)
+        .unwrap()
+        .restart
+        .current_generation = 1;
+    tokio::task::block_in_place(|| {
+        reconnect_restarted_sessions_with_shared(&shared, &rig.provider)
+    });
+    shared
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn attached_thread_keeps_its_conversation_after_restart_pg() {
+    use super::intake_turn::Selection;
+    use super::unverified_thread_resume::tests::selector_api;
+    use crate::services::discord::{adk_session, internal_api};
+    use crate::services::session_host::hosted_turn_launch::tests::{NODE, bind_resume, everywhere};
+    use crate::services::session_host::terminal_switch::restore_choices;
+    use crate::test_support::wait::{WAIT_CAP, poll_within};
+    let http = Arc::new(super::serenity::Http::new("fixture"));
+    let parent = (ChannelId::new(1141400), Some("parent".into()));
+    let folder = tempfile::tempdir().unwrap();
+    for ended in [false, true] {
+        for (kind, provider, channel) in everywhere(if ended { 1141490 } else { 1141480 }) {
+            let (mut rig, _, _writer) = bind_resume::outside(provider.clone(), kind, channel).await;
+            let _node = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+                "AGENTDESK_INSTANCE_ID",
+                NODE.as_ref(),
+            );
+            rig.turn().unwrap();
+            let record = rig.record();
+            if ended {
+                if provider == ProviderKind::Codex {
+                    use crate::services::codex::hosted_turn::restart_intent::capture;
+                    poll_within(
+                        async || capture(channel, Ok(&record), "restart".into()),
+                        WAIT_CAP,
+                        "first reply captured",
+                    )
+                    .await
+                    .unwrap();
+                }
+                rig.core(kind).world().sessions[0].end(Some(0));
+            }
+            restore_choices(&rig.pool).await.unwrap();
+            let shared = restarted(&rig);
+            let id = ChannelId::new(channel);
+            let target = (id, (!ended).then_some(&parent));
+            let hash = shared.token_hash.as_str();
+            let context = (shared.pg_pool.as_ref(), &provider, hash);
+            if !ended {
+                use crate::db::dispatched_sessions::load_provider_session_ids_pg;
+                let key = rig.session_key();
+                let ids = load_provider_session_ids_pg(&rig.pool, &key, Some(provider.as_str()))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let other = folder.path().to_str().unwrap();
+                let text = channel.to_string();
+                let owner = (&provider, text.as_str(), hash);
+                let hosted = serde_json::to_value(&record).unwrap();
+                let write =
+                    ids.save_hosted_cwd_pg(&rig.pool, (ids.id, &key), owner, &hosted, other);
+                assert_eq!(write.await.unwrap().rows_affected(), 0);
+                let write = ids.save_channel_cwd_pg(&rig.pool, &provider, &text, other);
+                assert_eq!(write.await.unwrap().rows_affected(), 0);
+            }
+            let thread = Selection::thread(context, id, target.1).await.unwrap();
+            let state = (None, false, folder.path().display().to_string());
+            let ctx = (&(&http).into(), &shared, &provider);
+            let session = Selection::settle(ctx, target, thread, state, "restart", None).await;
+            let (port, server) = selector_api(&rig.pool).await;
+            let key = rig.session_key();
+            let fetch = adk_session::fetch_provider_session_id(&key, &provider, port);
+            let selected = internal_api::with_scoped_for_tests(port, None, fetch).await;
+            server.abort();
+            rig.prompt = "두 번째 질문";
+            let cancel = Arc::new(super::CancelToken::new());
+            let delivered = rig.turn_at(cancel, selected.as_deref(), &session.path);
+            assert_eq!(delivered, Ok(()), "{kind:?} {provider:?} ended={ended}");
+            let world = rig.core(kind).world();
+            let last = world.sessions.last().unwrap();
+            assert_eq!(
+                last.conversation,
+                bind_resume::ID,
+                "{kind:?} {provider:?} ended={ended}"
+            );
+            assert_eq!(last.cwd, world.sessions[0].cwd);
+            assert_eq!(world.sessions.len(), 1 + usize::from(ended));
+            assert_eq!(last.typed.last().unwrap().trim(), rig.prompt);
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

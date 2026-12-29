@@ -85,9 +85,9 @@ pub(in crate::services::discord::router::message_handler) async fn planned_sessi
     metadata: Option<&serde_json::Value>,
     cold_parent: Option<&str>,
 ) -> Option<String> {
-    use crate::services::discord::session_locator;
+    use crate::services::discord::{commands::session::resume_key::resume_key, session_locator};
     let Some(name) = hint.filter(|name| !name.trim().is_empty()) else {
-        return build_adk_session_key(shared, channel, provider, None).await;
+        return resume_key(shared, channel, provider).await;
     };
     if cold_parent.is_none()
         && let Some(key) = build_adk_session_key(shared, channel, provider, None).await
