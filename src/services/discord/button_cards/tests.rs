@@ -1054,7 +1054,7 @@ fn check_discord_pick() {
     use crate::services::chat::{input, terminal::relay_e2e::discord_mock};
     use crate::services::session_host::HostKind;
     use poise::serenity_prelude::{FullEvent, Interaction};
-    on_desk(HostKind::HerdrCore, (86_030_061, None), async |desk| {
+    with_registered_desk(HostKind::HerdrCore, 86_030_061, async |desk| {
         let shared = desk.rig.shared.clone();
         shared.settings.write().await.owner_user_id = Some(77);
         let data = Data {
@@ -1069,6 +1069,37 @@ fn check_discord_pick() {
         let command = "rm -- /tmp/fixture";
         let hook = desk.permission("Bash", json!({"tool_input":{"command":command}}));
         let card = desk.shown(1).await;
+        let _active = crate::services::chat::status::claim_kinded(
+            &data.shared,
+            desk.rig.channel.get(),
+            crate::services::turn_orchestrator::ActiveTurnKind::UserOrAgent,
+        )
+        .await;
+        let registry = data.shared.health_registry().unwrap();
+        bot_http::clients(&registry)
+            .set_utility_bot_user_id_for_tests(
+                crate::domain::bot_role::UtilityBotRole::Command,
+                201,
+            )
+            .await;
+        data.shared.settings.write().await.allowed_bot_ids = vec![202];
+        for author in [201u64, 202] {
+            let mut new_message: poise::serenity_prelude::Message =
+                serde_json::from_value(message()).unwrap();
+            new_message.id = (1_400_000_000_000_000_000 + author).into();
+            new_message.channel_id = desk.rig.channel.get().into();
+            new_message.guild_id = Some(12.into());
+            new_message.author.id = author.into();
+            new_message.author.bot = true;
+            new_message.content = "허용".into();
+            let event = FullEvent::Message { new_message };
+            Box::pin(input::handle_event(&ctx, &event, &data))
+                .await
+                .unwrap();
+            assert!(!hook.is_finished() && desk.keys().is_empty());
+            assert_eq!(buttons(&desk.shown(1).await), buttons(&card));
+            assert!(desk.core.world().sessions[0].typed.is_empty());
+        }
         for (user, guild, bot, webhook, accepted) in [
             (78, 12, false, false, false),
             (77, 13, false, false, false),
@@ -1085,13 +1116,17 @@ fn check_discord_pick() {
             button.user.id = user.into();
             button.user.bot = bot;
             button.guild_id = Some(guild.into());
-            button.data.custom_id = buttons(&card)[1].1.clone();
+            button.data.custom_id = buttons(&card)[usize::from(accepted)].1.clone();
             let event = FullEvent::InteractionCreate {
                 interaction: Interaction::Component(button),
             };
             Box::pin(input::handle_event(&ctx, &event, &data))
                 .await
                 .unwrap();
+            if !accepted {
+                assert!(!hook.is_finished() && desk.keys().is_empty());
+                assert_eq!(buttons(&desk.shown(1).await), buttons(&card));
+            }
             let reply = mock.lock().unwrap().edits.pop().unwrap();
             assert_eq!(
                 reply["content"]
@@ -1207,20 +1242,32 @@ fn permission_reconnect(forged: bool) {
     if let Ok(endpoint) = std::env::var(ENDPOINT) {
         return hook_relay::run_cli(&endpoint, "claude", "PermissionRequest", "parent").unwrap();
     }
+    use Reconnect::*;
+    #[derive(Clone, Copy)]
+    enum Reconnect {
+        AnswerAfter,
+        StopWhileDown,
+        AnswerBefore,
+        NoAnswer,
+        Unverified,
+    }
     let cases = [
         (
             HostKind::HerdrCore,
             86_030_071,
             Some(86_030_072),
-            false,
-            false,
+            AnswerAfter,
         ),
-        (HostKind::Rex, 86_030_073, None, true, false),
-        (HostKind::Rex, 86_030_075, None, false, true),
+        (HostKind::Rex, 86_030_073, None, StopWhileDown),
+        (HostKind::Rex, 86_030_075, None, AnswerBefore),
+        (HostKind::Rex, 86_030_076, None, NoAnswer),
     ];
-    let spoof = [(HostKind::Rex, 86_030_074, None, false, false)];
+    let spoof = [(HostKind::Rex, 86_030_074, None, Unverified)];
     let trials = if forged { &spoof[..] } else { &cases[..] };
-    for &(kind, id, parent, stopped, clicked) in trials {
+    for &(kind, id, parent, trial) in trials {
+        let stopped = matches!(trial, StopWhileDown);
+        let clicked = matches!(trial, AnswerBefore);
+        let unanswered = matches!(trial, NoAnswer);
         on_desk(kind, (id, parent), async |desk| {
             let disconnect = Arc::new(Notify::new());
             let signal = disconnect.clone();
@@ -1272,7 +1319,7 @@ fn permission_reconnect(forged: bool) {
             desk.stop().await;
             if clicked {
                 assert!(desk.press(1, &old, 1).await);
-            } else if !forged && !stopped {
+            } else if matches!(trial, AnswerAfter) {
                 tokio::time::sleep(std::time::Duration::from_millis(5100)).await;
             }
             disconnect.notify_one();
@@ -1292,9 +1339,16 @@ fn permission_reconnect(forged: bool) {
                         card = desk.renewed(1, &old) => card,
                         _ = hook.wait() => panic!("hook exited before the original card was restored"),
                     };
-                    assert!(!desk.press(1, &old, 0).await);
-                    assert!(desk.press(1, &card, 1).await);
-                    assert!(!desk.press(1, &card, 0).await);
+                    if unanswered {
+                        tokio::time::sleep(std::time::Duration::from_millis(5100)).await;
+                        assert!(hook.try_wait().unwrap().is_none());
+                        assert_eq!(buttons(&desk.shown(1).await), buttons(&card));
+                        desk.hook("Stop", "", None, json!({})).await;
+                    } else {
+                        assert!(!desk.press(1, &old, 0).await);
+                        assert!(desk.press(1, &card, 1).await);
+                        assert!(!desk.press(1, &card, 0).await);
+                    }
                 }
             }
             let output = await_within(hook.wait_with_output(), WAIT_CAP)
@@ -1302,7 +1356,7 @@ fn permission_reconnect(forged: bool) {
                 .unwrap();
             assert!(output.status.success());
             let stdout = String::from_utf8(output.stdout).unwrap();
-            let expected = if stopped || forged {
+            let expected = if stopped || forged || unanswered {
                 json!({})
             } else {
                 json!({"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny"}}})
@@ -1405,7 +1459,7 @@ fn codex_thread_question_after_done_accepts_one_click_and_retires_on_text_pg() {
         (86_031_416, HostKind::Rex),
     ] {
         provider_desk(
-            ProviderKind::Codex,
+            Some(ProviderKind::Codex),
             kind,
             (id, Some(id - 1)),
             false,
@@ -2263,7 +2317,7 @@ fn a_failed_save_recovers_the_original_permission_card_pg() {
 #[test]
 fn codex_permission_without_options_waits_for_terminal_input_pg() {
     provider_desk(
-        ProviderKind::Codex,
+        Some(ProviderKind::Codex),
         crate::services::session_host::HostKind::HerdrCore,
         (86_032_402, None),
         false,
