@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type PointerEvent } from "react";
-import { closed, keys, reply, requestHandoff, unconfirmed, windowClosed, type End, type Frame, type Input } from "./handoffApi";
+import { closed, keys, reply, requestHandoff, sharingEnded, windowClosed, type End, type Frame, type Input } from "./handoffApi";
 import "./HandoffPage.css";
 
 type Display = Pick<Frame, "width" | "height"> & {
@@ -150,6 +150,7 @@ function useHandoff(id: string, finish: (end: End) => void) {
         const first = await requestHandoff(id, "screen", request.signal);
         if (opening !== request) return;
         if ("title" in first) return end(first);
+        if ("closed" in first) return mode === "opening" ? end(first.closed) : stopWindow(sharingEnded);
         if ("windowStopped" in first) return stopWindow(first.windowStopped);
         if (!("blob" in first)) throw new Error();
         mode = "active";
@@ -165,7 +166,7 @@ function useHandoff(id: string, finish: (end: End) => void) {
         ws.onclose = ({ code }) => {
           if (socket !== ws) return;
           socket = undefined;
-          if (code === 4001) return end(closed());
+          if (code === 4001) return stopWindow(sharingEnded);
           if (code === 4002) return stopWindow(windowClosed);
           if (code === 4003) return end({ title: "다른 창에서 연결했어요", message: "새로 연결한 창에서 계속해 주세요." });
           retry();
@@ -194,6 +195,7 @@ function useHandoff(id: string, finish: (end: End) => void) {
         const result = await requestHandoff(id, action === "done" ? action : action.input, request.signal);
         if (stopped) return;
         if ("title" in result) return end(result);
+        if ("closed" in result) return action === "done" ? end(result.closed) : stopWindow(sharingEnded);
         if ("windowStopped" in result) return stopWindow(result.windowStopped);
         if ("refused" in result) return setNotice(result.refused);
         if (action !== "done") {
@@ -203,7 +205,10 @@ function useHandoff(id: string, finish: (end: End) => void) {
         }
       } catch {
         if (stopped) return;
-        if (action === "done") return end(unconfirmed);
+        if (action === "done") return stopWindow({
+          title: "완료 접수를 확인할 수 없어요",
+          message: "연결이 돌아오면 다시 눌러 주세요.",
+        });
         setNotice("입력 결과를 확인할 수 없어요. 화면을 확인해 주세요.");
       } finally {
         window.clearTimeout(timeout);
