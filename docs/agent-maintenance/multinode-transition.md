@@ -342,8 +342,7 @@ A nonterminal provider runs as a process rather than starting a terminal session
 - feature: `multinode / memory_cache`
 - canonical_modules: backend selection is in `src/services/memory/mod.rs`
   (`build_resolved_memory_backend`). Process-local telemetry includes observability globals in `src/services/observability/mod.rs`
-  (`OBSERVABILITY_RUNTIME`) and `src/services/observability/metrics.rs`
-  (`GLOBAL_COUNTERS`).
+  (`OBSERVABILITY_RUNTIME`).
 - legacy_modules: none.
 - do_not_edit_without_migration_plan: process-global memory and observability
   cache state, especially observability global registries.
@@ -366,7 +365,7 @@ A nonterminal provider runs as a process rather than starting a terminal session
 | GitHub issue/body mutation local | `src/github/mod.rs` (`comment_issue_with`, `create_issue_with_options`), `src/server/routes/github.rs` (`create_issue`) | Multiple nodes can create, close, comment, or edit issue bodies unless calls are leader-only or idempotent. |
 | Provider executions are node-owned | session reader and the provider execution context | A transport or endpoint lookup failure does not grant reassignment or termination. |
 | MCP routing local | `src/services/mcp_config.rs` (`provider_has_mcp_server`, `sync_codex_mcp_servers`), `src/services/memory/memento.rs` (`initialize_session`) | MCP availability, config mutation, and cached MCP session IDs are node/provider local. |
-| Memory/cache local | `src/services/observability/metrics.rs` (`GLOBAL_COUNTERS`) | Process-local telemetry caches must not be treated as cluster truth. |
+| Memory/cache local | `src/services/observability/mod.rs` (`OBSERVABILITY_RUNTIME`) | Process-local telemetry caches must not be treated as cluster truth. |
 
 ## Leader-Only Side Effects
 
@@ -393,7 +392,7 @@ A nonterminal provider runs as a process rather than starting a terminal session
   (`provider_has_mcp_server`, `sync_codex_mcp_servers`),
   `src/services/memory/memento.rs` (`initialize_session`).
 - Local telemetry capture and cache state: `src/services/observability/mod.rs`
-  (`OBSERVABILITY_RUNTIME`), `src/services/observability/metrics.rs` (`GLOBAL_COUNTERS`).
+  (`OBSERVABILITY_RUNTIME`).
 
 ## Required Invariants
 
