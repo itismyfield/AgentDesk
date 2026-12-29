@@ -53,8 +53,8 @@ File and line numbers below refer to `d19243f127762083436c96c74888df8ee3436155`.
 - `src/db/dispatched_sessions/key_promotion.rs`
 - `src/db/dispatched_sessions/provider_resume_fence.rs:138`
 - `src/db/dispatched_sessions/thread_gc.rs:33`
-- `src/services/discord/session_locator.rs:58`
-- `src/services/discord/turn_presence/activity/unbound/live_publication.rs:38`
+- `src/services/chat/session/locator.rs:58`
+- `src/services/chat/watch/activity/unbound/live_publication.rs:38`
 - `migrations/postgres/0101_canonical_discord_session_identity.sql:41,59,71`
 
 ### `intake_outbox`
@@ -84,12 +84,12 @@ File and line numbers below refer to `d19243f127762083436c96c74888df8ee3436155`.
 - `src/services/cluster/intake_router_hook/owner_record/output.rs:108,119,214,235`
 - `src/services/cluster/intake_router_hook/owner_record/plan.rs:98,111,138,152,224,229`
 - `src/services/cluster/intake_worker/o_input.rs:50`
-- `src/services/discord/commands/control/clear_teardown/execution_cleanup.rs`, line 340
-- `src/services/discord/runtime_bootstrap/intake_delivery_sweep.rs:101`
-- `src/services/discord/runtime_bootstrap/owner_cleanup.rs:289,348,480,488,516,635`
-- `src/services/discord/runtime_bootstrap/owner_execution.rs:306,314`
-- `src/services/discord/runtime_bootstrap/queued_recovery_held.rs:160` (removed, #9307)
-- `src/services/discord/session_idle_cleanup.rs:512`
+- `src/services/chat/actions/control/clear_teardown/execution_cleanup.rs`, line 340
+- `src/services/chat/input/delivery_sweep.rs:101`
+- `src/services/chat/recovery/boot/owner_cleanup.rs:289,348,480,488,516,635`
+- `src/services/chat/recovery/boot/owner_execution.rs:306,314`
+- `src/services/chat/recovery/boot/queued_held.rs:160` (removed, #9307)
+- `src/services/chat/session/idle_cleanup.rs:512`
 - `src/services/tui_o/ownership/execution.rs:211,265`
 - `migrations/postgres/0080_intake_outbox_provider.sql:20,29,41,64`
 - `migrations/postgres/0126_execution_capacity.sql:15`
@@ -113,11 +113,11 @@ File and line numbers below refer to `d19243f127762083436c96c74888df8ee3436155`.
 - `src/services/cluster/intake_router_hook/owner_record/event.rs:105,145,201,241,251,289,303`
 - `src/services/cluster/intake_router_hook/owner_record/input_start.rs`, lines 48, 119
 - `src/services/cluster/intake_router_hook/owner_record/output.rs:108`
-- `src/services/discord/commands/control/clear_teardown/execution_cleanup.rs`, line 340
-- `src/services/discord/commands/session_owner.rs:180`
-- `src/services/discord/runtime_bootstrap/owner_cleanup.rs:294,372,431,449,463,595,690,709`
-- `src/services/discord/runtime_bootstrap/owner_execution.rs:329`
-- `src/services/discord/runtime_bootstrap/queued_recovery_held.rs:166` (removed, #9307; lines 166, 168)
+- `src/services/chat/actions/control/clear_teardown/execution_cleanup.rs`, line 340
+- `src/services/chat/actions/session_owner.rs:180`
+- `src/services/chat/recovery/boot/owner_cleanup.rs:294,372,431,449,463,595,690,709`
+- `src/services/chat/recovery/boot/owner_execution.rs:329`
+- `src/services/chat/recovery/boot/queued_held.rs:166` (removed, #9307; lines 166, 168)
 - `src/services/message_outbox.rs:631`
 - `src/services/tui_o/ownership/execution.rs:213`
 

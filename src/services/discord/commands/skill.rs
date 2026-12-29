@@ -1,11 +1,11 @@
 use crate::domain::ids::MessageId;
-use crate::services::discord::formatting::text_reply;
-use crate::services::discord::id_bridge;
+use crate::services::chat::formatting::text_reply;
+use crate::services::chat::ids;
 use poise::serenity_prelude as serenity;
 
+use super::super::input::{SourceDisposition, dispatch::dispatch_skill_intake};
 use super::super::outbound::confirmation::send_command_confirmation_message;
-use super::super::queue_io::transport::QueueTransport;
-use super::super::router::{SourceDisposition, intake_dispatch::dispatch_skill_intake};
+use super::super::queue::transport::QueueTransport;
 use super::super::{
     Error, auto_restore_session, channel_runs_turn, check_auth, formatting::Context,
 };
@@ -33,7 +33,7 @@ fn format_local_skill_prompt(provider_name: &str, skill: &str, args_str: &str) -
     }
 }
 
-pub(in crate::services::discord) fn build_provider_skill_prompt(
+pub(in crate::services::chat) fn build_provider_skill_prompt(
     provider: &ProviderKind,
     skill: &str,
     args_str: &str,
@@ -93,7 +93,7 @@ async fn run_skill_slash_command(
     skill: String,
     args: Option<String>,
 ) -> Result<(), Error> {
-    let user_id = id_bridge::user_id(ctx.author().id);
+    let user_id = ids::user_id(ctx.author().id);
     let user_name = &ctx.author().name;
     if !check_auth(user_id, user_name, &ctx.data().shared, &ctx.data().token).await {
         return Ok(());
@@ -125,7 +125,7 @@ async fn run_skill_slash_command(
 
     let workspace = auto_restore_session(
         &ctx.data().shared,
-        id_bridge::channel_id(ctx.channel_id()),
+        ids::channel_id(ctx.channel_id()),
         &ctx.serenity_context().into(),
     )
     .await;
@@ -144,7 +144,7 @@ async fn run_skill_slash_command(
     };
 
     if !skill_exists {
-        let channel_id = id_bridge::channel_id(ctx.channel_id());
+        let channel_id = ids::channel_id(ctx.channel_id());
         let serenity_ctx = ctx.serenity_context();
         ctx.defer_ephemeral().await?;
         let data = ctx.data();
@@ -164,7 +164,7 @@ async fn run_skill_slash_command(
     let has_session = {
         let data = ctx.data().shared.core.lock().await;
         data.sessions
-            .get(&id_bridge::channel_id(ctx.channel_id()))
+            .get(&ids::channel_id(ctx.channel_id()))
             .and_then(|s| s.current_path.as_ref())
             .is_some()
     };
@@ -175,7 +175,7 @@ async fn run_skill_slash_command(
         return Ok(());
     }
 
-    if channel_runs_turn(&ctx.data().shared, id_bridge::channel_id(ctx.channel_id())).await {
+    if channel_runs_turn(&ctx.data().shared, ids::channel_id(ctx.channel_id())).await {
         text_reply::say(ctx, "이미 작업 중이에요. 멈추려면 `/stop`을 실행해 주세요.").await?;
         return Ok(());
     }
@@ -184,7 +184,7 @@ async fn run_skill_slash_command(
     let data = ctx.data();
     let confirm_id = send_command_confirmation_message(
         &data.token,
-        id_bridge::channel_id(ctx.channel_id()),
+        ids::channel_id(ctx.channel_id()),
         format!("스킬 실행 요청 · `/{skill}`"),
     )
     .await?;
@@ -203,9 +203,9 @@ async fn dispatch_confirmed_skill(
     let disposition = dispatch_skill_intake(
         &deps,
         data.provider.clone(),
-        id_bridge::channel_id(ctx.channel_id()),
+        ids::channel_id(ctx.channel_id()),
         confirm_id,
-        id_bridge::user_id(ctx.author().id),
+        ids::user_id(ctx.author().id),
         ctx.author().name.clone(),
         prompt,
     )
@@ -224,7 +224,7 @@ async fn dispatch_confirmed_skill(
 
 #[doc = "선택한 스킬을 실행합니다"]
 #[poise::command(slash_command, rename = "skill")]
-pub(in crate::services::discord) async fn cmd_skill(
+pub(in crate::services::chat) async fn cmd_skill(
     ctx: Context<'_>,
     #[description = "실행할 스킬 이름"]
     #[autocomplete = "autocomplete_skill"]
@@ -235,4 +235,5 @@ pub(in crate::services::discord) async fn cmd_skill(
 }
 
 #[cfg(all(test, unix))]
+#[path = "skill/stop_response_tests.rs"]
 mod stop_response_tests;

@@ -2,8 +2,8 @@ use std::process::{Command, Stdio};
 
 use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
-use crate::services::discord::host_teardown_fixture_test_host::runtime;
-use crate::services::discord::host_teardown_gate::test_support::{
+use crate::services::chat::host_teardown_fixture_test_host::runtime;
+use crate::services::chat::host_teardown_gate::test_support::{
     Stored, busy_turn, channel_key, mailbox_turn_active, nameless_turn, seed, turn_kept,
 };
 use crate::services::process::reaping::CommandReapExt;

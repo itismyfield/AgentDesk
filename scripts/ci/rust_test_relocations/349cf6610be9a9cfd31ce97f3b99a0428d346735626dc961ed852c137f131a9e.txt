@@ -1,0 +1,1 @@
+adk-discord src/services/discord/session_termination_tests.rs services::discord::session_termination::tests::external_adoption::unbind_during_answer_survives_restart_and_blocks_old_thread_pg adk-chat src/services/chat/session/terminate_tests.rs services::chat::session_termination::tests::external_adoption::unbind_during_answer_survives_restart_and_blocks_old_thread_pg

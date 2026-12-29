@@ -1,7 +1,7 @@
-<!-- doc-path-refs: removed src/services/discord/router/thread_binding.rs -->
+<!-- doc-path-refs: removed src/services/chat/input/thread_binding.rs -->
 # Decision 포럼 설계 (#8211)
 
-<!-- doc-path-refs: proposed src/cli/args/decision.rs src/db/decisions/followups.rs src/db/decisions/messages.rs src/db/decisions/selection.rs src/server/routes/agents_turn_deliver/decision.rs src/services/discord/decisions/action_handle.rs src/services/discord/decisions/classify.rs src/services/discord/decisions/component.rs src/services/discord/decisions/lifecycle.rs src/services/discord/decisions/opinion.rs src/services/discord/decisions/scan.rs src/services/discord/decisions/thread_target.rs src/services/discord/decisions/transport.rs -->
+<!-- doc-path-refs: proposed src/cli/args/decision.rs src/db/decisions/followups.rs src/db/decisions/messages.rs src/db/decisions/selection.rs src/server/routes/agents_turn_deliver/decision.rs src/services/chat/decisions/action_handle.rs src/services/chat/decisions/classify.rs src/services/chat/decisions/component.rs src/services/chat/decisions/lifecycle.rs src/services/chat/decisions/opinion.rs src/services/chat/decisions/scan.rs src/services/chat/decisions/thread_target.rs src/services/chat/decisions/transport.rs -->
 
 설계 기준 코드는 `1161162a18`이다. 이 문서는 #8211 설계 개정 3(독립 리뷰 P0 0·P1 0·P2 3)의 요지이며, 리뷰 P2 3건을 다음 조각의 수용 조건으로 넣었다. 줄 번호는 설계 기준 코드의 좌표이며 이후 편집으로 밀릴 수 있다.
 
@@ -241,98 +241,98 @@ E행은 설계 기준 코드 좌표, N행은 새 지점이다(`NEW`). 기존 mes
 | E07 | 기존 src/server/routes/agents_turn_deliver/origin_admission.rs | 동일 origin INSERT 승자만 실행. preflight 거부/unknown을 새 admission으로 재실행하지 않음 |
 | E08 | 기존 src/services/imsg_reply/admission.rs:125, src/db/imsg_reply.rs:146 | admission 및 종료 tombstone. not_started만 CAS, failed/unknown_closed는 replay 결과만 |
 | E09 | 기존 src/server/routes/agents_input_result.rs:35, src/services/agents/input_result.rs:69 | 전송 중 재시작 때 1회 기존 증거 조회. 주기적 전달 재시도/결과 polling 없음 |
-| E10 | 기존 src/services/discord/health/turn_deliver.rs:199, src/services/discord/health/turn_deliver/prepared.rs:11 | 현재 세션 ResolvePresent/NormalizeAbsent/정상 busy. 일반 fallback enqueue와 decision 실패를 분기 |
-| E11 | 기존 src/services/discord/health/turn_deliver.rs:459 | 정상 busy 원본 하나: user_instruction/author_is_bot=false, stable origin 보존 |
-| E12 | 기존 src/services/discord/queue_io/input_owner/origin.rs:25, :49 | 입력 출처·안정 ID. 지금 사람=Discord/Imessage, identity도 imessage 전용 |
+| E10 | 기존 src/services/chat/status/turn_deliver.rs:199, src/services/chat/status/turn_deliver/prepared.rs:11 | 현재 세션 ResolvePresent/NormalizeAbsent/정상 busy. 일반 fallback enqueue와 decision 실패를 분기 |
+| E11 | 기존 src/services/chat/status/turn_deliver.rs:459 | 정상 busy 원본 하나: user_instruction/author_is_bot=false, stable origin 보존 |
+| E12 | 기존 src/services/chat/queue/input_owner/origin.rs:25, :49 | 입력 출처·안정 ID. 지금 사람=Discord/Imessage, identity도 imessage 전용 |
 | E13 | 기존 src/services/turn_orchestrator/queued_head/v2.rs:61 | person_input; decision은 현 상태에서 사람 입력으로 분류되지 않음 |
-| E14 | 기존 src/services/discord/queue_io/input_owner/start.rs:13, src/services/discord/router/turn_start.rs:29 | Decision 안정 ticket. 요청 세션 identity로 막지 않음, imessage bytes 유지 |
-| E15 | 기존 src/services/discord/queue_io/input_owner/admission.rs:85 | Submit/queued; admit_with_context, 같은 ticket 재조회/재접수 |
-| E16 | 기존 src/services/discord/queue_io/input_owner/pump.rs:43 | 실제 reserve/physical writer 경계. 정상 대기 후 현재 session 다시 해석 |
+| E14 | 기존 src/services/chat/queue/input_owner/start.rs:13, src/services/chat/input/turn_start.rs:29 | Decision 안정 ticket. 요청 세션 identity로 막지 않음, imessage bytes 유지 |
+| E15 | 기존 src/services/chat/queue/input_owner/admission.rs:85 | Submit/queued; admit_with_context, 같은 ticket 재조회/재접수 |
+| E16 | 기존 src/services/chat/queue/input_owner/pump.rs:43 | 실제 reserve/physical writer 경계. 정상 대기 후 현재 session 다시 해석 |
 | E17 | 기존 src/services/turn_orchestrator/queued_head/v2.rs:229, :245 | original/ticket 한 snapshot. decision 실패만 exact original 제거 |
 | E18 | 기존 src/services/turn_orchestrator/queued_head/v2/attempt.rs:92 | 기존 MayHaveSent commit 경계. 요청 당시 nonce 검사 추가 없음, 시도 중 재시작은 재전송 금지 |
-| E19 | 기존 src/services/discord/queue_io/input_owner/cold.rs:10 | 실제 production effect. PG single-write/closed 검사와 현 physical pin, 과거 request pin 아님 |
+| E19 | 기존 src/services/chat/queue/input_owner/cold.rs:10 | 실제 production effect. PG single-write/closed 검사와 현 physical pin, 과거 request pin 아님 |
 | E20 | 기존 src/services/turn_orchestrator/queued_head/v2/retained.rs:58 | 기존 retain_not_sent(:166)/requeueable(:283)는 decision 종료의 반례 근거. decision 전용 discard 분기 필요 |
-| E21 | 기존 src/services/discord/queue_io/input_owner/recovery.rs:8 | Boot의 requeue_known_not_sent(:23) 전에 decision terminal 제외/제거. 원래 입력 재큐잉 금지 |
-| E22 | 기존 src/services/discord/runtime_bootstrap/queued_recovery.rs:26 | 일반 큐 복원도 origin→PG 상태 확인. not_started/정상 busy 원본/unknown을 구별 |
-| E23 | 기존 src/services/discord/runtime_bootstrap/spawns.rs:211 | worker 시작: 부팅의 미시도 선택 1회, input retry_due 없음. projection repair만 주기 가능 |
+| E21 | 기존 src/services/chat/queue/input_owner/recovery.rs:8 | Boot의 requeue_known_not_sent(:23) 전에 decision terminal 제외/제거. 원래 입력 재큐잉 금지 |
+| E22 | 기존 src/services/chat/recovery/boot/queued.rs:26 | 일반 큐 복원도 origin→PG 상태 확인. not_started/정상 busy 원본/unknown을 구별 |
+| E23 | 기존 src/services/discord/connect/spawns.rs:211 | worker 시작: 부팅의 미시도 선택 1회, input retry_due 없음. projection repair만 주기 가능 |
 | E24 | 기존 src/services/turn_orchestrator/incarnation.rs:18, :32 | mailbox incarnation. 기존 actor handle을 보존하고 callback을 채널로 재해석하지 않음 |
 | E25 | 기존 src/services/turn_orchestrator/registry_purge.rs | actor 교체가 새 전달권을 만들지 않음. failed tombstone은 PG에 남음 |
-| E26 | 기존 src/services/discord/router/intake_gate.rs:128 | Click 진입: InteractionCreate → message component. 일반 채팅 intake와 분리 |
-| E27 | 기존 src/services/discord/router/intake_gate/component_events.rs:12 | 신규 decision namespace를 기존 component 라우팅에 추가할 지점 |
-| E28 | 기존 src/services/discord/router/herdr_consent.rs:128 | ACK/글 바인딩 검사 형태 재사용. 원래 target live 검사는 선택 INSERT 조건에서 제외 |
-| E30 | 기존 src/services/discord/router/herdr_consent/transport.rs:49, src/services/discord/http.rs:306 | Render·버튼 비활성화. send helper는 일반 메시지용, 최초 forum post는 별도 어댑터 필요 |
-| E31 | 기존 src/services/discord/runtime_bootstrap/gateway_runtime.rs:113, src/services/discord/runtime_bootstrap/orphan_recovery.rs:32 | gateway 이벤트 수신. utility bot은 agent runtime launch 제외 가능 |
-| E32 | 기존 src/services/discord/health/runtime_resolve.rs:233 | 요청 채널을 소유하는 provider bot 선택. 포럼 ID로 runtime을 고르면 안 됨 |
-| E33 | 기존 src/services/discord/discord_io.rs:64, src/services/discord/settings/read.rs의 `bot_settings_from_entries` | actor=current owner 검사와 설정 투영. allow_all_users/일반 allowed_user는 결정 권한 아님 |
-| E34 | 기존 src/services/discord/commands/control.rs:705, src/services/turn_orchestrator/queued_head/v2/control.rs:191 | CancelClear: 정확한 미시도 decision 원본만 종결. 선택 기록·다른 입력 불변 |
-| E35 | 기존 src/services/discord/commands/control.rs:510, src/services/turn_orchestrator/queued_head/v2/clear.rs:17 | 명시 clear로 제거된 원본은 종결. 단순 세션 교체는 현재 세션 해석, request pin 거부 아님 |
-| E36 | 기존 src/services/discord/commands/control.rs:619, src/services/turn_orchestrator/herdr_user_stop.rs:14 | Stop은 기존 실행기 intent. 실패 입력 재큐잉/선택 삭제/새 kill 권한 없음 |
+| E26 | 기존 src/services/discord/receive.rs:128 | Click 진입: InteractionCreate → message component. 일반 채팅 intake와 분리 |
+| E27 | 기존 src/services/discord/receive/component_events.rs:12 | 신규 decision namespace를 기존 component 라우팅에 추가할 지점 |
+| E28 | 기존 src/services/chat/input/herdr_consent.rs:128 | ACK/글 바인딩 검사 형태 재사용. 원래 target live 검사는 선택 INSERT 조건에서 제외 |
+| E30 | 기존 src/services/chat/input/herdr_consent/transport.rs:49, src/services/discord/http.rs:306 | Render·버튼 비활성화. send helper는 일반 메시지용, 최초 forum post는 별도 어댑터 필요 |
+| E31 | 기존 src/services/discord/connect/gateway_runtime.rs:113, src/services/chat/recovery/boot/orphans.rs:32 | gateway 이벤트 수신. utility bot은 agent runtime launch 제외 가능 |
+| E32 | 기존 src/services/chat/status/runtime_resolve.rs:233 | 요청 채널을 소유하는 provider bot 선택. 포럼 ID로 runtime을 고르면 안 됨 |
+| E33 | 기존 src/services/discord/discord_io.rs:64, src/services/chat/settings/read.rs의 `bot_settings_from_entries` | actor=current owner 검사와 설정 투영. allow_all_users/일반 allowed_user는 결정 권한 아님 |
+| E34 | 기존 src/services/chat/actions/control.rs:705, src/services/turn_orchestrator/queued_head/v2/control.rs:191 | CancelClear: 정확한 미시도 decision 원본만 종결. 선택 기록·다른 입력 불변 |
+| E35 | 기존 src/services/chat/actions/control.rs:510, src/services/turn_orchestrator/queued_head/v2/clear.rs:17 | 명시 clear로 제거된 원본은 종결. 단순 세션 교체는 현재 세션 해석, request pin 거부 아님 |
+| E36 | 기존 src/services/chat/actions/control.rs:619, src/services/turn_orchestrator/herdr_user_stop.rs:14 | Stop은 기존 실행기 intent. 실패 입력 재큐잉/선택 삭제/새 kill 권한 없음 |
 | E37 | 기존 API src/server/routes/queue_api.rs:209, src/server/routes/agents_stop.rs:4 | HTTP Cancel/stop 인접 경로. 기존 결과·receipt를 읽어 결정 상태 갱신 |
 | E38 | 기존 src/services/tui_input/target_epoch.rs, src/services/turn_host.rs:182 | 현재 물리 실행기 fence만 유지. 요청 시점 session fence 제거. Herdr start는 #8125 |
-| E39 | 기존 src/services/discord/router/message_handler/intake_turn/adk_thread.rs | thread의 현재 부모/category·정확한 thread 세션 시작은 #8125 계약 소비 |
+| E39 | 기존 src/services/chat/input/start/intake_turn/adk_thread.rs | thread의 현재 부모/category·정확한 thread 세션 시작은 #8125 계약 소비 |
 | E40 | 기존 src/config.rs:195, src/db/postgres.rs:25 | 새 설정 타입 연결·migration 부팅. 운영 설정 파일을 읽거나 바꾸지 않음 |
-| E41 | 기존 src/services/discord/queue_dispatch/kickoff.rs:116 (삭제됨, #9307; 당시 116·272·280행) | DrainCurrent(non-owner); 실패 뒤 무조건 restore_dequeued_head하지 않도록 decision 결과 분기 |
-| E42 | 기존 src/services/discord/router/intake_dispatch/queued.rs:85, :291 | 원본 origin으로 PG 선택/논리 route 복원. queued_submission의 metadata 소실을 source=queued로 우회하지 않음 |
-| E43 | 기존 src/services/discord/router/intake_dispatch/queued.rs:337 (삭제됨, #9307; 당시 46·337행); src/services/discord/router/intake_dispatch/queued/race_loss.rs:17 (삭제됨, #9307) | finish/restore/race loss 경로. 정상 busy만 원본 복귀, 확정 실패는 Finalize |
-| E44 | 기존 src/services/discord/queue_io/queued_head_inject.rs:122 | 현재 source=queued/metadata=None. decision origin 감지 후 검증 context 복원과 closed 검사 |
-| E45 | 기존 src/services/discord/queue_dispatch/kickoff.rs:380 (삭제됨, #9307), src/services/discord/runtime_bootstrap/queued_recovery.rs:70 | 재시작 non-owner drain 진입. failed 원본 제외, 정상 wait는 같은 ticket으로 현재 세션 해석 |
+| E41 | 기존 src/services/chat/queue/dispatch/kickoff.rs:116 (삭제됨, #9307; 당시 116·272·280행) | DrainCurrent(non-owner); 실패 뒤 무조건 restore_dequeued_head하지 않도록 decision 결과 분기 |
+| E42 | 기존 src/services/chat/input/dispatch/queued.rs:85, :291 | 원본 origin으로 PG 선택/논리 route 복원. queued_submission의 metadata 소실을 source=queued로 우회하지 않음 |
+| E43 | 기존 src/services/chat/input/dispatch/queued.rs:337 (삭제됨, #9307; 당시 46·337행); src/services/chat/input/dispatch/queued/race_loss.rs:17 (삭제됨, #9307) | finish/restore/race loss 경로. 정상 busy만 원본 복귀, 확정 실패는 Finalize |
+| E44 | 기존 src/services/chat/queue/queued_head_inject.rs:122 | 현재 source=queued/metadata=None. decision origin 감지 후 검증 context 복원과 closed 검사 |
+| E45 | 기존 src/services/chat/queue/dispatch/kickoff.rs:380 (삭제됨, #9307), src/services/chat/recovery/boot/queued.rs:70 | 재시작 non-owner drain 진입. failed 원본 제외, 정상 wait는 같은 ticket으로 현재 세션 해석 |
 | E46 | 기존 `agent_handoff` (`src/server/routes/agents.rs`) | handoff HTTP source 전달. decision source 명시 거절 |
-| E47 | 기존 src/services/discord/agent_handoff.rs:529, :564, src/services/discord/health/headless_turn.rs:100 | handoff 내부 source ingress→공통 headless. HTTP 우회 호출도 앞에서 decision 거절; HandoffDecision 대조 |
-| E48 | 기존 src/services/discord/router/thread_binding.rs:80, :89, :95; src/services/discord/http.rs:306 | 기존 helper는 locked 거부/unarchive만, edit helper는 message PATCH만. 새 transport가 Unlock→Unarchive→Render 수행 |
+| E47 | 기존 src/services/chat/handoff.rs:529, :564, src/services/chat/status/headless_turn.rs:100 | handoff 내부 source ingress→공통 headless. HTTP 우회 호출도 앞에서 decision 거절; HandoffDecision 대조 |
+| E48 | 기존 src/services/chat/input/thread_binding.rs:80, :89, :95; src/services/discord/http.rs:306 | 기존 helper는 locked 거부/unarchive만, edit helper는 message PATCH만. 새 transport가 Unlock→Unarchive→Render 수행 |
 | N01 | 신규 src/server/routes/decisions.rs:NEW ask/get | PostBegin/GET/입력별 상태. ask의 requester capability hash를 저장, GET에는 raw cap 없음 |
 | N02 | 신규 src/cli/decision.rs:NEW ask/get | ask/get 및 후속 reply/close 래퍼. 같은 요청자 scope의 cap 자동 사용 |
 | N03 | 신규 src/services/discord/decision_forums.rs:NEW resolve_or_create | category forum 해석·동시 생성 방지. 원래 provider 앱은 게시 담당 |
 | N04 | 신규 src/db/decision_forums.rs:NEW reserve/reconcile | forum 생성 may-have-sent는 재POST 금지 |
 | N05 | 신규 src/db/decisions.rs:NEW create; src/db/decisions/selection.rs:NEW choose_once | 선택 CAS는 request당 1개 유지. 의견은 별도 event row; 버튼/숫자/이름 선택이 같은 CAS |
-| N06 | 신규 src/services/discord/decisions/action_handle.rs:NEW codec | decision namespace; 최초 choice CAS가 일회성 소비 권한 |
-| N07 | 신규 src/services/discord/decisions/component.rs:NEW handle | ACK·정상/동일/다른/타인 클릭, live target 검사 전에 선택 보존 |
-| N08 | 신규 src/services/discord/decisions/transport.rs:NEW create/reconcile/edit | provider 최초 글·같은 메시지 편집. 새 글 재게시로 상태 복구 금지 |
+| N06 | 신규 src/services/chat/decisions/action_handle.rs:NEW codec | decision namespace; 최초 choice CAS가 일회성 소비 권한 |
+| N07 | 신규 src/services/chat/decisions/component.rs:NEW handle | ACK·정상/동일/다른/타인 클릭, live target 검사 전에 선택 보존 |
+| N08 | 신규 src/services/chat/decisions/transport.rs:NEW create/reconcile/edit | provider 최초 글·같은 메시지 편집. 새 글 재게시로 상태 복구 금지 |
 | N09 | 신규 src/services/discord/decisions/worker.rs:NEW publish_projection | 입력별 의견/실패 표시와 lifecycle revision 수렴. 입력을 다시 실행하지 않음 |
 | N10 | 신규 src/services/discord/decisions/worker.rs:NEW deliver_selected_once | event당 deliver_once. selection 1개, opinion은 message ID별 1개 |
 | N11 | 신규 src/services/discord/decisions/worker.rs:NEW recover_once | event별 not_started 1회/정상 busy 원본/unknown 닫기. 스캔은 이미 처리한 event를 재주입하지 않음 |
 | N12 | 신규 src/server/routes/agents_turn_deliver/decision.rs:NEW authorize_selected | PG actor/text/원문 hash/논리 route/event kind/closed 상태 검증 |
-| N13 | 확장 src/services/discord/queue_io/input_owner/origin.rs:NEW Decision/decision_identity | 사용자 입력 신뢰·stable origin. request-session identity 해시 금지 |
+| N13 | 확장 src/services/chat/queue/input_owner/origin.rs:NEW Decision/decision_identity | 사용자 입력 신뢰·stable origin. request-session identity 해시 금지 |
 | N14 | 신규 src/services/turn_orchestrator/queued_head/v2/decision.rs:NEW finalize_decision_once | 정확한 event 실행권 종결. request close는 해당 request의 아직 쓰지 않은 event만 종결 |
-| N15 | 신규 src/services/discord/decisions/thread_target.rs:NEW resolve_current | #8125 뒤 같은 thread 현재 세션·없으면 정상화, 부모 category 규칙 |
+| N15 | 신규 src/services/chat/decisions/thread_target.rs:NEW resolve_current | #8125 뒤 같은 thread 현재 세션·없으면 정상화, 부모 category 규칙 |
 | N16 | 확장 src/db/decisions.rs:NEW close_execution_once | event tombstone와 request ingress/close fence. raw 실패 의견 payload는 폐기 |
-| N17 | 신규 src/services/discord/health/turn_deliver/decision_target.rs:NEW resolve_current/normalize_once | 정상화 최대 1회, old request session 재현 요구 없음; 정상화 실패는 폐기 |
-| N18 | 신규 src/services/discord/queue_io/decision_drain.rs:NEW recover_context/finish | non-owner 일반·부팅·queued_head_inject의 PG provenance 복원·현재 세션 해석·실패 폐기 |
-| N19 | 신규 src/services/discord/queue_io/decision_drain.rs:NEW reject_handoff_source; 기존 agent_handoff.rs에 호출 연결 | source=decision handoff는 backend 호출 전에 거절; 모델 HandoffDecision은 금지 우회 대조 |
-| N20 | 신규 src/services/discord/decisions/transport.rs:NEW make_editable | 모더레이터 announce로 동일 thread의 필요한 flags만 변경, provider로 본문 편집; 닫힘 desired flags 재적용 |
-| E49 | 기존 src/services/discord/router/intake_gate.rs:165, :179, :227 | MessageCreate의 60초 메모리 dedup/일반 thread 승격 전에 decision ingress로 분기·소비 |
-| E50 | 기존 src/services/discord/runtime_bootstrap.rs:103, src/services/discord/runtime_bootstrap/gateway_runtime.rs:81 | GUILD_MESSAGES/MESSAGE_CONTENT 코드 경로. 앱의 실제 승인 상태는 별도이며 REST도 우회 아님 |
+| N17 | 신규 src/services/chat/status/turn_deliver/decision_target.rs:NEW resolve_current/normalize_once | 정상화 최대 1회, old request session 재현 요구 없음; 정상화 실패는 폐기 |
+| N18 | 신규 src/services/chat/queue/decision_drain.rs:NEW recover_context/finish | non-owner 일반·부팅·queued_head_inject의 PG provenance 복원·현재 세션 해석·실패 폐기 |
+| N19 | 신규 src/services/chat/queue/decision_drain.rs:NEW reject_handoff_source; 기존 agent_handoff.rs에 호출 연결 | source=decision handoff는 backend 호출 전에 거절; 모델 HandoffDecision은 금지 우회 대조 |
+| N20 | 신규 src/services/chat/decisions/transport.rs:NEW make_editable | 모더레이터 announce로 동일 thread의 필요한 flags만 변경, provider로 본문 편집; 닫힘 desired flags 재적용 |
+| E49 | 기존 src/services/discord/receive.rs:165, :179, :227 | MessageCreate의 60초 메모리 dedup/일반 thread 승격 전에 decision ingress로 분기·소비 |
+| E50 | 기존 src/services/discord/connect.rs:103, src/services/discord/connect/gateway_runtime.rs:81 | GUILD_MESSAGES/MESSAGE_CONTENT 코드 경로. 앱의 실제 승인 상태는 별도이며 REST도 우회 아님 |
 | E51 | 기존 src/services/discord/catch_up/phase1_sweep.rs:302, :315, :398 | after/before 페이지 조회 재사용 형태. decision은 별도 PG cursor로 전체 구간 증거를 보존 |
 | E52 | 기존 `src/services/discord/catch_up/settled_frontier.rs` `SettledFrontier::settle`, `SettledFrontier::seal` | 기존 checkpoint/봉인 개념 대조. gateway high ID만으로 decision scan cursor를 올리지 않음 |
 | E53 | 기존 src/server/routes/auth.rs:228, :260 | HumanInputCaller는 host/server 인증이며 requester ownership 증거는 아님 |
 | E54 | 기존 src/services/tui_prompt_dedupe/binding_context.rs:113, :207, :272 | CLI 현재 agent/channel namespace 선택에 사용. base64 context만으로 후속 API 권한 부여 금지 |
 | E55 | 기존 src/services/discord/http.rs:174, src/services/discord/outbound/transport.rs:22 | 동일 후속 메시지 nonce 재사용. recent nonce만으로 재시작 후 영구 중복 방지를 주장하지 않음 |
-| E56 | 기존 src/services/discord/health.rs:469, `src/cli/direct.rs`의 `cmd_discord_thread_archive` | announce REST client는 scoped thread archive/unlock/lock에만 재사용, 글/버튼/답글은 provider |
-| N21 | 신규 src/services/discord/decisions/classify.rs:NEW classify_reply | 숫자/표시 이름 exact match는 선택, 나머지 원문은 의견, 봇·비운영자 무시 |
+| E56 | 기존 src/services/chat/status.rs:469, `src/cli/direct.rs`의 `cmd_discord_thread_archive` | announce REST client는 scoped thread archive/unlock/lock에만 재사용, 글/버튼/답글은 provider |
+| N21 | 신규 src/services/chat/decisions/classify.rs:NEW classify_reply | 숫자/표시 이름 exact match는 선택, 나머지 원문은 의견, 봇·비운영자 무시 |
 | N22 | 확장 src/services/discord/decisions/ingress.rs:NEW handle_message | GatewayObserve. 등록된 decision thread는 일반 agent intake로 절대 fallthrough하지 않음 |
-| N23 | 신규 src/services/discord/decisions/scan.rs:NEW scan_threads | PeriodicScan. 창 anchor/before/covered cursor와 재스캔, 이미 처리한 message key는 실행하지 않음 |
+| N23 | 신규 src/services/chat/decisions/scan.rs:NEW scan_threads | PeriodicScan. 창 anchor/before/covered cursor와 재스캔, 이미 처리한 message key는 실행하지 않음 |
 | N24 | 신규 src/db/decisions/messages.rs:NEW observe_once/commit_scan_window | ledger unique(thread,message_id), 분류/accept/ignore를 durable 저장한 구간만 checkpoint |
-| N25 | 신규 src/services/discord/decisions/opinion.rs:NEW forward_once | opinion stable origin·raw content 그대로, 정상화 1회·실패 폐기, 성공 확인 뒤 의견 전달됨 |
-| N26 | 신규 src/services/discord/decisions/lifecycle.rs:NEW seal/close_request | 선택은 신규 접수 봉인, explicit close는 새 write 차단·미시도 원본 종결 |
+| N25 | 신규 src/services/chat/decisions/opinion.rs:NEW forward_once | opinion stable origin·raw content 그대로, 정상화 1회·실패 폐기, 성공 확인 뒤 의견 전달됨 |
+| N26 | 신규 src/services/chat/decisions/lifecycle.rs:NEW seal/close_request | 선택은 신규 접수 봉인, explicit close는 새 write 차단·미시도 원본 종결 |
 | N27 | 확장 src/server/routes/decisions.rs:NEW reply | POST /api/decisions/{id}/reply. scoped cap+idempotency, 논리 상태 불변 |
 | N28 | 확장 src/server/routes/decisions.rs:NEW close | POST /api/decisions/{id}/close. 결론 저장→출력→archive/lock, no input after close |
 | N29 | 확장 src/cli/args/decision.rs:NEW Reply/Close, src/cli/decision.rs:NEW reply/close | ref는 현재 requester scope에서만 해석, 모호하면 UUID 선택 필요 |
-| N30 | 신규 src/services/discord/decisions/requester.rs:NEW authorize_capability | PG hash로 request/agent/logical channel/action scope 결정. body agent 문자열은 권한 아님 |
+| N30 | 신규 src/services/chat/decisions/requester.rs:NEW authorize_capability | PG hash로 request/agent/logical channel/action scope 결정. body agent 문자열은 권한 아님 |
 | N31 | 신규 src/cli/decision/owner_cache.rs:NEW prepare/store/load | ask 전 자동 cap 생성·사설 저장. 일반 출력/GET/로그에 cap 노출 금지 |
 | N32 | 신규 src/db/decisions/followups.rs:NEW begin_once/settle | reply/close idempotency·may-have-posted·동일 message 재확인, 새 POST 재시도 큐 없음 |
 | N33 | 신규 src/services/discord/decisions/followup.rs:NEW post/restore_lifecycle | 닫힌 글 reply도 논리 gate 유지, 임시 editable 뒤 기존 archived/locked flags 복원 |
-| N34 | 확장 src/services/discord/decisions/scan.rs:NEW boot_scan, src/services/discord/decisions/worker.rs:NEW recover_event | 복구 scan과 입력 attempt 재시작 분리. 닫힌 thread 최종 scan은 ignored_closed만 기록 |
+| N34 | 확장 src/services/chat/decisions/scan.rs:NEW boot_scan, src/services/discord/decisions/worker.rs:NEW recover_event | 복구 scan과 입력 attempt 재시작 분리. 닫힌 thread 최종 scan은 ignored_closed만 기록 |
 | E57 | 기존 src/server/routes/agents_turn_deliver.rs:136, :226; src/server/routes/agents.rs:660 | 일반 text trim 전 검증된 decision raw 경로. OpinionRawPreserved의 API 경계 |
-| E58 | 기존 src/services/discord/router/message_handler/headless_turn.rs:54, :711 | prompt.trim 및 sanitize_user_input 대조. 승인된 opinion만 raw body 유지 child로 호출 교체 |
-| E59 | 기존 src/services/discord/router/message_handler/intake_turn.rs:762 | non-owner/일반 drain prompt sanitizer. PG 승인 event 복원 후 같은 raw 정책 |
-| E60 | 기존 src/services/tui_input/human_frame.rs:36, :42, :71; src/services/discord/router/response_format.rs:161 | idle/CRLF 정규화·plain_inject·author wrapper 경계. 일반 형식 유지, 승인 의견 원문 정책만 분리 |
-| E61 | 기존 src/services/discord/health/turn_deliver/inject/queued_reconcile.rs:374; src/ui/ai_screen.rs:43 | receipt frame 재구성도 전송한 raw 정책과 일치. 일반 sanitizer를 전역 삭제하지 않음 |
-| N35 | 확장 src/services/discord/decisions/opinion.rs:NEW validated_raw_payload | 원본/hash/승인 provenance 유지. 분류용 trim과 전달 문자열 분리 |
+| E58 | 기존 src/services/chat/input/start/headless_turn.rs:54, :711 | prompt.trim 및 sanitize_user_input 대조. 승인된 opinion만 raw body 유지 child로 호출 교체 |
+| E59 | 기존 src/services/chat/input/start/intake_turn.rs:762 | non-owner/일반 drain prompt sanitizer. PG 승인 event 복원 후 같은 raw 정책 |
+| E60 | 기존 src/services/tui_input/human_frame.rs:36, :42, :71; src/services/chat/input/answer_style.rs:161 | idle/CRLF 정규화·plain_inject·author wrapper 경계. 일반 형식 유지, 승인 의견 원문 정책만 분리 |
+| E61 | 기존 src/services/chat/status/turn_deliver/inject/queued_reconcile.rs:374; src/ui/ai_screen.rs:43 | receipt frame 재구성도 전송한 raw 정책과 일치. 일반 sanitizer를 전역 삭제하지 않음 |
+| N35 | 확장 src/services/chat/decisions/opinion.rs:NEW validated_raw_payload | 원본/hash/승인 provenance 유지. 분류용 trim과 전달 문자열 분리 |
 | N36 | 확장 src/services/tui_input/human_frame.rs:NEW preserved_decision_body | 실제 idle/busy/receipt 모두 같은 원문 frame 정책. metadata 자기 선언만으로 우회 불가 |
-| E62 | 기존 src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:179 owner_drive | writer_boot_held면 held_watch/hold_start. 저장 context 읽기보다 앞선다. P2-1 종결 child 연결 |
-| E63 | 기존 src/services/discord/router/message_handler/provider_dispatch/start_failure.rs:127, :209 | 시작 실패를 handoff_start_failed로 넘기고 retry_start/owner wake. decision은 P2-1 세 갈래 |
+| E62 | 기존 src/services/chat/input/start/provider_dispatch/owner_input.rs:179 owner_drive | writer_boot_held면 held_watch/hold_start. 저장 context 읽기보다 앞선다. P2-1 종결 child 연결 |
+| E63 | 기존 src/services/chat/input/start/provider_dispatch/start_failure.rs:127, :209 | 시작 실패를 handoff_start_failed로 넘기고 retry_start/owner wake. decision은 P2-1 세 갈래 |
 | E64 | 기존 src/services/turn_orchestrator/queued_head/v2/start_failure.rs:100 start_failed | opaque 실패는 원본 유지, 그 밖은 KnownNotSent retained와 retained_retry_required 안내. decision은 종결 |
-| E65 | 기존 src/services/discord/runtime_bootstrap/queued_recovery_held.rs:159 (삭제됨, #9307) settle_once | 확보한 HeldRestore.queue를 나중에 다시 merge. merge 시점에도 terminal 검사 |
-| E66 | 기존 src/services/discord/queue_io/input_owner/notice.rs:68 → src/services/discord/queue_io/retained_notice.rs:32 | 원문 보관·재전송 전제 안내. decision 원본에는 내지 않음 |
+| E65 | 기존 src/services/chat/recovery/boot/queued_held.rs:159 (삭제됨, #9307) settle_once | 확보한 HeldRestore.queue를 나중에 다시 merge. merge 시점에도 terminal 검사 |
+| E66 | 기존 src/services/chat/queue/input_owner/notice.rs:68 → src/services/chat/queue/retained_notice.rs:32 | 원문 보관·재전송 전제 안내. decision 원본에는 내지 않음 |
 | E67 | 기존 src/services/claude_tui/input.rs:126 plan_prompt_submit | CRLF·단독 CR→LF. P2-2 보존 정책을 여기까지 전달 |
 | E68 | 기존 src/services/codex_tui/input.rs plan_prompt_submit | 같은 정규화. P2-2 |
 | E69 | 기존 src/services/codex_tui/input/submission.rs:10 owned_prompt_plan | 위 결과로 bracketed paste 구성. owner 경로도 같은 변형. P2-2 |
@@ -368,6 +368,6 @@ stateDiagram-v2
 - #8125의 최종 thread/Herdr 정상화 helper 계약은 설계 기준 코드에 아직 없다. §13 P2-3의 최소 계약으로 확인한다.
 - 영구 PG/queue/Discord 장애·삭제된 글·moderation 권한 부재에서는 표시 수렴을 무조건 보장하지 않는다. commit 안 된 실행·종결을 성공으로 쓰지 않는다.
 
-<!-- doc-path-refs: removed src/services/discord/router/herdr_consent.rs src/services/discord/router/herdr_consent/transport.rs -->
+<!-- doc-path-refs: removed src/services/chat/input/herdr_consent.rs src/services/chat/input/herdr_consent/transport.rs -->
 
-<!-- doc-path-refs: removed src/services/discord/queue_io/queued_head_inject.rs src/services/discord/health/turn_deliver/inject/queued_reconcile.rs -->
+<!-- doc-path-refs: removed src/services/chat/queue/queued_head_inject.rs src/services/chat/status/turn_deliver/inject/queued_reconcile.rs -->

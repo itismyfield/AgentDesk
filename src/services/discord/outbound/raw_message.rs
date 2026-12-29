@@ -1,6 +1,6 @@
 use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePostErrorKind};
 
-use crate::services::discord::http::relay_message_payload;
+use crate::services::chat::http::relay_message_payload;
 use adk_runtime::services::discord_http::{discord_api_url, rest_admission::admitted};
 use poise::serenity_prelude::MessageFlags;
 

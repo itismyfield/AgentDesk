@@ -1,0 +1,1 @@
+agentdesk src/services/discord/restart_report_tests.rs services::discord::restart_report::tests::production_path_preserves_attempt_and_fresh_bridge_channel agentdesk src/services/chat/recovery/restart_report_tests.rs services::chat::restart_report::tests::production_path_preserves_attempt_and_fresh_bridge_channel

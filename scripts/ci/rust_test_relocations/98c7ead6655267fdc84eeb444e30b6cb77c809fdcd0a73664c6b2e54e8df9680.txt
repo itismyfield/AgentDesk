@@ -1,0 +1,1 @@
+adk-discord src/services/discord/turn_view_reconciler/tests.rs services::discord::turn_view_reconciler::tests::thread_parent_retry_transient_keeps_persisted_pending_and_retries adk-chat src/services/chat/marks/tests.rs services::chat::marks::tests::thread_parent_retry_transient_keeps_persisted_pending_and_retries

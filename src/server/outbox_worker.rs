@@ -2,8 +2,8 @@ pub(super) mod claim;
 pub(super) mod settle;
 
 use super::{drain_message_outbox_batch_once, outbox_actionable_delivery};
-use crate::services::discord::health::HealthRegistry;
-use crate::services::discord::pg_wakeup::{self, Topic};
+use crate::services::chat::pg_wakeup::{self, Topic};
+use crate::services::chat::status::HealthRegistry;
 use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::Duration;

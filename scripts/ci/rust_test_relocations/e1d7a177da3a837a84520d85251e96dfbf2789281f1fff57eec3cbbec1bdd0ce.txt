@@ -1,0 +1,1 @@
+adk-discord src/services/discord/adk_session.rs services::discord::adk_session::compact_threshold_tests::codex_compact_percent_reads_kv_rows_and_reports_each_outage_once adk-chat src/services/chat/session/key.rs services::chat::adk_session::compact_threshold_tests::codex_compact_percent_reads_kv_rows_and_reports_each_outage_once

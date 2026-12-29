@@ -1,9 +1,9 @@
 use crate::domain::ids::{ChannelId, UserId};
 use crate::domain::provider::ProviderKind;
-use crate::services::discord::commands::cancel_backstop_tests::{
+use crate::services::chat::actions::cancel_backstop_tests::{
     ActionTransport, invoke_real_slash_action,
 };
-use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+use crate::services::chat::terminal::relay_e2e::discord_mock;
 
 #[test]
 fn resume_without_a_channel_name_does_not_blame_the_workspace() {
@@ -11,7 +11,7 @@ fn resume_without_a_channel_name_does_not_blame_the_workspace() {
     let _env = crate::config::set_agentdesk_root_for_test(root.path());
     let channel = ChannelId::new(discord_mock::CHANNEL_ID);
     assert!(
-        crate::services::discord::settings::resolve_workspace(channel, None).as_deref()
+        crate::services::chat::settings::resolve_workspace(channel, None).as_deref()
             == workspace.to_str(),
         "the fixture binds a workspace"
     );
@@ -21,10 +21,10 @@ fn resume_without_a_channel_name_does_not_blame_the_workspace() {
         .build()
         .expect("resume action runtime");
     runtime.block_on(async {
-        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
+        let shared = crate::services::chat::make_shared_data_for_tests_with_storage(None);
         let owner = UserId::new(42);
         shared.settings.write().await.owner_user_id = Some(owner.get());
-        let data = crate::services::discord::Data {
+        let data = crate::services::chat::Data {
             shared,
             token: "test-token".into(),
             provider: ProviderKind::Claude,

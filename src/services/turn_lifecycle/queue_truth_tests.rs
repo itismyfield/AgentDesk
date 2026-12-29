@@ -7,8 +7,8 @@ async fn queue_truth_lost_actor_is_not_a_measured_empty_queue() {
     use crate::services::turn_orchestrator::{ChannelMailboxRegistry, QueuePersistenceContext};
     let temp = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(temp.path());
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let registry = crate::services::discord::health::HealthRegistry::new();
+    let shared = crate::services::chat::make_shared_data_for_tests();
+    let registry = crate::services::chat::status::HealthRegistry::new();
     registry.register("claude".into(), shared.clone()).await;
     let (mailboxes, token) = shared.queue_fixture_parts();
     for (i, drop_reply) in [false, true].into_iter().enumerate() {
@@ -61,7 +61,7 @@ async fn queue_truth_lost_actor_is_not_a_measured_empty_queue() {
 
 #[test]
 fn compute_queue_preserved_detects_disk_and_memory_loss() {
-    use crate::services::discord::health::PendingQueueSnapshot;
+    use crate::services::chat::status::PendingQueueSnapshot;
 
     let pre = PendingQueueSnapshot {
         queue_depth: 1,
@@ -154,7 +154,7 @@ pub(crate) mod policy_observability {
                     std::process::id()
                 ),
             };
-            let registry = None::<&crate::services::discord::health::HealthRegistry>;
+            let registry = None::<&crate::services::chat::status::HealthRegistry>;
             stop_turn_preserving_queue_without_cancel_event(
                 registry,
                 &target,
@@ -176,11 +176,11 @@ pub(crate) mod policy_observability {
     async fn queue_truth_disk_stat_error_is_unmeasured() {
         let temp = tempfile::tempdir().unwrap();
         let _root = crate::config::set_agentdesk_root_for_test(temp.path());
-        let mut shared = crate::services::discord::make_shared_data_for_tests();
+        let mut shared = crate::services::chat::make_shared_data_for_tests();
         Arc::get_mut(&mut shared)
             .unwrap()
             .set_token_hash_for_test("invalid\0path");
-        let registry = crate::services::discord::health::HealthRegistry::new();
+        let registry = crate::services::chat::status::HealthRegistry::new();
         registry.register("claude".into(), shared.clone()).await;
         let (mailboxes, token) = shared.queue_fixture_parts();
         let channel = ChannelId::new(6038742);
@@ -193,7 +193,7 @@ pub(crate) mod policy_observability {
             disk_path.try_exists().unwrap_err().kind(),
             std::io::ErrorKind::InvalidInput
         );
-        let observed = crate::services::discord::health::snapshot_pending_queue_state(
+        let observed = crate::services::chat::status::snapshot_pending_queue_state(
             &registry, "claude", channel,
         )
         .await

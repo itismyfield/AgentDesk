@@ -1,10 +1,10 @@
 use super::DiscordMessage;
 use crate::domain::message_split::byte_index_at_discord_message_units;
-use crate::services::discord::shared_state::CommandReport;
-use crate::services::discord::{
+use crate::services::chat::shared_state::CommandReport;
+use crate::services::chat::{
     Data, Error, check_auth,
     formatting::{Context, text_reply},
-    id_bridge,
+    ids,
     picker_components::ephemeral_reply,
 };
 use poise::serenity_prelude as discord;
@@ -87,12 +87,9 @@ pub(crate) async fn report(
         let reports = &ctx.data().shared.dispatch.command_reports;
         reports.retain(|_, d| d.created.elapsed() < TTL);
         reports.insert(
-            (
-                id_bridge::channel_id(ctx.channel_id()),
-                id_bridge::message_id(id),
-            ),
+            (ids::channel_id(ctx.channel_id()), ids::message_id(id)),
             CommandReport {
-                owner: id_bridge::user_id(ctx.author().id),
+                owner: ids::user_id(ctx.author().id),
                 created: Instant::now(),
                 body,
             },
@@ -107,19 +104,12 @@ pub(crate) async fn open(
     data: &Data,
 ) -> Result<(), Error> {
     let user = &event.user;
-    if !check_auth(
-        id_bridge::user_id(user.id),
-        &user.name,
-        &data.shared,
-        &data.token,
-    )
-    .await
-    {
+    if !check_auth(ids::user_id(user.id), &user.name, &data.shared, &data.token).await {
         return ephemeral_reply(ctx, event, "이 봇을 사용할 권한이 없어요.").await;
     }
     let key = (
-        id_bridge::channel_id(event.channel_id),
-        id_bridge::message_id(event.message.id),
+        ids::channel_id(event.channel_id),
+        ids::message_id(event.message.id),
     );
     let report = data
         .shared
@@ -131,7 +121,7 @@ pub(crate) async fn open(
     let Some((owner, body)) = report else {
         return ephemeral_reply(ctx, event, "기한이 지났어요. 명령을 다시 실행해 주세요.").await;
     };
-    if owner != id_bridge::user_id(user.id) {
+    if owner != ids::user_id(user.id) {
         return ephemeral_reply(ctx, event, "명령을 실행한 사람만 자세히 볼 수 있어요.").await;
     }
     let reply = text_reply::response()

@@ -1,6 +1,6 @@
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::domain::provider::ProviderKind;
-use crate::services::discord::health::HealthRegistry;
+use crate::services::chat::status::HealthRegistry;
 use crate::services::message_outbox::forward_exhausted;
 use crate::services::message_outbox::recovery_refusal::{CORRELATION, REASON, SOURCE};
 

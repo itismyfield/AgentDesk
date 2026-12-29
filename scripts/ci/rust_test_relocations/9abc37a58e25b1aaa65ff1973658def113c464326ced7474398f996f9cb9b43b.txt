@@ -1,0 +1,1 @@
+agentdesk src/services/discord/admin_host_guard_tests.rs services::discord::admin_host_guard::tests::a_nameless_channel_clears_whatever_its_own_row_says_pg agentdesk src/services/chat/host/admin_guard_tests.rs services::chat::admin_host_guard::tests::a_nameless_channel_clears_whatever_its_own_row_says_pg

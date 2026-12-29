@@ -1,12 +1,12 @@
 # #8328 1단계 설계 (w5): owner 입력 바쁜 중 주입 — S1(Claude 바로 합류 + 답 anchor 귀속) 먼저, S2(Codex 항상 Tab + 채널 lease)는 뒤로
 
 <!-- doc-path-refs: removed src/services/cluster/execution_capacity.rs src/services/cluster/execution_capacity/store.rs src/services/cluster/execution_capacity/tests.rs -->
-<!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs src/services/discord/router/intake_gate/stale_turn.rs -->
-<!-- doc-path-refs: removed src/services/discord/session_relay_sink/task_notification_context.rs src/services/discord/turn_finalizer/operator_release.rs -->
-<!-- doc-path-refs: removed src/services/discord/turn_finalizer/reconcile.rs -->
+<!-- doc-path-refs: removed src/services/chat/recovery/restore_inflight.rs src/services/discord/receive/stale_turn.rs -->
+<!-- doc-path-refs: removed src/services/chat/session_relay_sink/task_notification_context.rs src/services/chat/finish/operator_release.rs -->
+<!-- doc-path-refs: removed src/services/chat/finish/reconcile.rs -->
 <!-- doc-path-refs: removed src/services/codex_tui/busy_inject/screen.rs -->
 
-<!-- doc-path-refs: proposed src/services/claude_tui/hosting/deferred_source.rs src/services/cluster/execution_capacity/channel_lease.rs src/services/tui_input/human_frame/history/v2/key_admit.rs src/services/codex_tui/busy_inject/tab_protocol.rs src/services/discord/recovery_engine/awaiting_echo_boot.rs src/services/discord/router/message_handler/intake_turn/owned_busy/late_start.rs src/services/discord/router/message_handler/provider_dispatch/owner_input/inject.rs src/services/turn_orchestrator/queued_head/v2/awaiting_echo.rs -->
+<!-- doc-path-refs: proposed src/services/claude_tui/hosting/deferred_source.rs src/services/cluster/execution_capacity/channel_lease.rs src/services/tui_input/human_frame/history/v2/key_admit.rs src/services/codex_tui/busy_inject/tab_protocol.rs src/services/chat/recovery/awaiting_echo_boot.rs src/services/chat/input/start/intake_turn/owned_busy/late_start.rs src/services/chat/input/start/provider_dispatch/owner_input/inject.rs src/services/turn_orchestrator/queued_head/v2/awaiting_echo.rs -->
 
 ## #9791 적용 기준
 
@@ -37,7 +37,7 @@ Claude와 Codex 입력은 화면을 읽지 않는다. Claude는 권한 창이나
   - 설계 리뷰 i8328-design-4(`c603bfb08c`, P1 3·P2 1)와 사용자 결정 i8328-s1-scope-1126 c(S1 범위 유지): w5에서 S1 P1 세 건을 닫는다(아래 "w5 반영").
   - 입력: 설계 준비 보고서, 0단계 실측(`report-e2e-1.md`), Codex Tab 실측(`report-tab-1.md`, `logs/tab-1/`), 코디 요약(`coord-note-tab-for-design.md`), 이슈 #8328
 - 운영 코드는 바꾸지 않는다. 바뀌는 것은 문서·모델·cfg·보고서·색인 행뿐이다. cargo는 0회다.
-- 약어. 경로는 `src/services/discord/` 기준이다.
+- 약어. 경로는 `src/services/chat/` 기준이다.
   - OI = `router/message_handler/provider_dispatch/owner_input.rs` (1795줄, giant)
   - OB = `router/message_handler/intake_turn/owned_busy.rs` (813줄)
   - IG = `router/intake_gate.rs` (1419줄, giant)
@@ -164,7 +164,7 @@ match origin:
   사람, Codex: 지금 경로 그대로(S1). 항상 Tab은 S2(§13.1)
 ```
 
-`inject::hand`(새 child `src/services/discord/router/message_handler/provider_dispatch/owner_input/inject.rs`)의 순서:
+`inject::hand`(새 child `src/services/chat/input/start/provider_dispatch/owner_input/inject.rs`)의 순서:
 1. 전이 잠금 `session_transition_locks.try_lock_owned()`. 키를 다 누를 때까지 쥔다. 실패하면 `session_transition_busy`. 지금은 OI:264-269, 280에 busy 가지 전용으로만 있다.
 2. 보류 조건(§2.2). 걸리면 `NotSent(<사유>)`이고 front는 남는다. composer 소유 판정(H1, §7.1)은 키를 누를 composer 잠금 안에서 한다.
 3. 장부 고르기. 이것은 관문이 아니다.
@@ -213,7 +213,7 @@ match origin:
 | OI:625-672 `into_busy_pane` | 외부 턴 pane 주입 | 삭제(자기 턴 장부의 `execute_owned` busy 가지가 대신한다) |
 | OI:1704-1740 Codex 경로 넷 | `CodexIdle`·`CodexBusy|CodexHerdrBusy`의 `read_turn` 관문(1714-1720) | host별 Tab 하나로 합치고 `read_turn` 관문은 삭제 |
 | `owner_input/busy_turn.rs` | 맨 StreamingTurn | inject.rs로 합침 |
-| OB:33-97 `running`, OB:349-398 `legacy_diagnostic`(호출 IT:1698), OB:399-470 `late` 사람 가지(호출 OI:1251) | busy 재판정 | 삭제. 기계 시작 늦은 읽기와 `unwound`(OB:511)는 child `src/services/discord/router/message_handler/intake_turn/owned_busy/late_start.rs`로 이동 |
+| OB:33-97 `running`, OB:349-398 `legacy_diagnostic`(호출 IT:1698), OB:399-470 `late` 사람 가지(호출 OI:1251) | busy 재판정 | 삭제. 기계 시작 늦은 읽기와 `unwound`(OB:511)는 child `src/services/chat/input/start/intake_turn/owned_busy/late_start.rs`로 이동 |
 | OB:99-200 `early` busy 주입(OB:197) | | 삭제(Missing 복구만 남김) |
 | `queue_io/input_owner/target.rs:44-57,81-88` | Codex 경로 넷 | Codex tmux·herdr 하나씩으로 |
 | `effect/codex.rs` `idle_codex`(Enter) | | Tab 절차로 교체 |
@@ -280,7 +280,7 @@ U3로 H5에 포함된다. 조각 S1-E에서 `restore_inflight.rs`의 `restore_in
 | # | 진입점 | 지금 검사 | source가 없을 때 지금 | S1 목표 |
 |---|---|---|---|---|
 | E1 | V2 attempt source 만들기 OI:114-123 | live `(path, Some(session))`면 `std::fs::metadata(path)?` | live 값은 있는데 파일이 아직 없으면 `?`로 Err → 키 0 | metadata 실패면 `pre_source`로 만든다. 등록 지점 OI:1275-1280 `(host, session, None)`은 그대로 |
-| E2 | O writer owner 경로 `Producer::wrap` `src/services/discord/router/message_handler/provider_dispatch/owner_input/native_input.rs:71-109` → `native_prepare::pin_source` → `src/services/discord/turn_finalizer/native_binding.rs:18-106` | `ticket.source`가 없으면 binding log에서 같은 owner의 `Bound` 기록을 찾는다(`native_binding.rs:31-40`). 이어서 execution nonce(41-43), launch path·provider root(59-68), pre_source 기대값(69-79), 파일 경계(80-88, `boundary` 108-130)를 본다 | `Bound`가 없으면 "cold source binding not recorded" → `effect::unsent` → 키 0 | `Bound`가 없으면 **지연 pin**을 만든다. 세대 검사는 지킨다: `binding_context::execution_context("claude", target.execution_nonce)`가 같은 tmux session·channel이고 `observe_spawn_nonce_marker`가 Known(nonce)이어야 한다. 아니면 키 0(pane 교체 대조군) |
+| E2 | O writer owner 경로 `Producer::wrap` `src/services/chat/input/start/provider_dispatch/owner_input/native_input.rs:71-109` → `native_prepare::pin_source` → `src/services/chat/finish/native_binding.rs:18-106` | `ticket.source`가 없으면 binding log에서 같은 owner의 `Bound` 기록을 찾는다(`native_binding.rs:31-40`). 이어서 execution nonce(41-43), launch path·provider root(59-68), pre_source 기대값(69-79), 파일 경계(80-88, `boundary` 108-130)를 본다 | `Bound`가 없으면 "cold source binding not recorded" → `effect::unsent` → 키 0 | `Bound`가 없으면 **지연 pin**을 만든다. 세대 검사는 지킨다: `binding_context::execution_context("claude", target.execution_nonce)`가 같은 tmux session·channel이고 `observe_spawn_nonce_marker`가 Known(nonce)이어야 한다. 아니면 키 0(pane 교체 대조군) |
 | E3 | V2 slot `Owner::pin_source` `src/services/turn_orchestrator/queued_head/v2/cold_source.rs:15-56` | `pin.binding_seq == 0`·`session_id` 빈 값이면 "source pin lineage changed"(40-44) | 지연 pin을 거절 | `PreKeyPin`(`src/services/turn_orchestrator/queued_head/v2_types/cold_source.rs:7-15`)에 선택 필드 `deferred_after_seq: Option<u64>`(serde default)를 더한다. Some이면 binding_seq·session·transcript 검사를 건너뛰고, ticket·head·episode·provider·`PreSource` 검사는 그대로 둔다. 옛 기록에는 이 필드가 없어 None으로 읽히므로 전환 장치가 필요 없다 |
 | E4 | Herdr `BusyObservation::admits` `src/services/claude_tui/host_input/busy.rs:245-261`(호출 `busy/herdr.rs:80-86`) | 관찰 source 경로 == 요청 transcript, `context.logical == request.session`, 읽기 상태 Busy·Idle, 다시 읽은 source id == 관찰 source id | 관찰 source가 None이면 false → `busy_source_unavailable` 보류 | 요청이 `pre_source`(transcript None)면 source 비교를 건너뛴다. 남기는 것: `context.logical`, pane target·writer(`Context` `target`·`writer`·`attempt_target`, `busy/herdr.rs:280-299`), 읽기 가능 상태. source가 결합된 요청은 지금처럼 비교한다 |
 | E5 | Herdr adapter `claude_tui/host_input/busy/herdr.rs:53-68` | `std::fs::metadata(request.transcript)` → `history::register(who, transcript, offset, frame)` | `TranscriptUnavailable` | `Request.transcript: Option<&Path>`. owner 범위면 `key_admit`(§5.5.2) → 키 |
@@ -340,8 +340,8 @@ U3로 H5에 포함된다. 조각 S1-E에서 `restore_inflight.rs`의 `restore_in
 순환 대기 해소: 첫 입력이 transcript를 만드는 경우 G1·E2·E5–E7 모두 키 전에 source를 묻지 않는다. 모델 `TargetFresh` GREEN, `CurrentFresh`·`RequireIdleObserverBeforeKey`·`RequireTranscriptFresh`·`PinSourceFirst` RED(`NoCircularWait`).
 
 **P2-1 (리뷰 i8328-design-5, S1-B가 닫는다).** 진입 관문을 지난 뒤에도 source를 다시 요구하는 사슬이 둘 있다.
-- Idle 전송: `src/services/discord/queue_io/input_owner/effect.rs:216-229` `idle_claude` → `src/services/claude_tui/input.rs` (T3 이전 360–370행) `send_warm_followup_owned` → [T3 이전 submission](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/input/submission.rs#L35-L37)(`wait_for_prompt_ready`)·`:171-192`(`readiness::observe`·`reserve`). warm follow-up 준비 증명이 source 관찰에 기대면 G1을 고쳐도 여기서 키가 0이 된다.
-- Herdr 재시도: `src/services/claude_tui/host_input/busy/herdr.rs:41-44`(모달 보류의 probe) → `src/services/claude_tui/host_input/busy.rs:206-212` `probe`(`read.state == Busy || idle_verified`일 때만 `Screen::Ready`) → `src/services/discord/queue_io/input_owner/held_watch.rs:65-69` `verdict`·`:140-149`(Ready여야 Wake). `read()`가 source를 요구하므로(G2) source가 없으면 Ready가 되지 않고 보류가 풀리지 않는다.
+- Idle 전송: `src/services/chat/queue/input_owner/effect.rs:216-229` `idle_claude` → `src/services/claude_tui/input.rs` (T3 이전 360–370행) `send_warm_followup_owned` → [T3 이전 submission](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/input/submission.rs#L35-L37)(`wait_for_prompt_ready`)·`:171-192`(`readiness::observe`·`reserve`). warm follow-up 준비 증명이 source 관찰에 기대면 G1을 고쳐도 여기서 키가 0이 된다.
+- Herdr 재시도: `src/services/claude_tui/host_input/busy/herdr.rs:41-44`(모달 보류의 probe) → `src/services/claude_tui/host_input/busy.rs:206-212` `probe`(`read.state == Busy || idle_verified`일 때만 `Screen::Ready`) → `src/services/chat/queue/input_owner/held_watch.rs:65-69` `verdict`·`:140-149`(Ready여야 Wake). `read()`가 source를 요구하므로(G2) source가 없으면 Ready가 되지 않고 보류가 풀리지 않는다.
 
 계약: **허용한 `pre_source` 입력의 전송·보류 해제에 source 생성이 다시 필수 조건으로 들어오지 않는다.** S1-B는 두 사슬이 G2의 `key_ready()`와 같은 검사(실행 세대·spawn nonce·출력 준비·모달 아님)로 판정하게 하고, 시험은 source 없는 Herdr·tmux 입력에서 전송 1·보류 해제 1을 본다.
 
@@ -350,7 +350,7 @@ U3로 H5에 포함된다. 조각 S1-E에서 `restore_inflight.rs`의 `restore_in
 | 진입점 | 소비하는 상태 | S1 계약 |
 |---|---|---|
 | 키 전 `Producer::wrap` → `pin_source`(E2·E3) | BindingIntent 생성 | recorded 또는 지연 pin. 실패면 키 0, `release_unkeyed_source`(`native_binding.rs:134-160`)가 no-key proof로 정리 |
-| 늦은 결합 `retry_source_bindings`([native_supply (묶음 A 기록 L602)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_supply.rs#L602)) | BindingIntent·selected | §5.5.3 단일 확정 → history binding → ACK |
+| 늦은 결합 `retry_source_bindings`([native_supply (묶음 A 기록 L602)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/chat/finish/native_supply.rs#L602)) | BindingIntent·selected | §5.5.3 단일 확정 → history binding → ACK |
 | J2 receipt `observe` → `port.inner.receipt`(`tui_o/writer/rotation/owe.rs:594-617`) | MembershipReceipt | 등록 ticket과 user 행을 잇는다. receipt를 다 기록한 뒤 같은 poll에서 `settle_anchors`가 evidence 축약의 ticket→run 관계(`input_facts/native/projection/membership.rs`)로 run별 opener·합류를 다시 계산한다. anchor는 ticket `key.identity.primary`다. 행 id가 있는 결합은 그 행의 기록된 exact receipt가, 행 id 없는 흡수는 유일한 exact enqueue가 있어야 하고, trim한 class hash로만 맞는 행은 결합하지 않는다 |
 | `anchor_bindings`·`LedgerEntry::ReplyTo`(§5.2) | 결합 기록 | 게시·재게시·로컬 재시도가 같은 anchor를 쓴다 |
 | Idle 전송 `idle_claude` → `send_warm_followup_owned` → `submission::send`, Herdr 재시도 `probe` → `held_watch::verdict`(§5.5.4 P2-1) | 키 허가·보류 해제 | 허용한 `pre_source` 입력의 전송·보류 해제에 source 생성이 다시 필수 조건으로 들어오지 않는다(S1-B) |
@@ -433,7 +433,7 @@ i8328tab1은 답 대상 99건 중 본문·native 턴 일치 87건을 보고했�
 | I6 | HTTP start·deliver | `agents_turn_deliver.rs:137` → OI:713 | **보관**(409 유지) | 기존 |
 | I7 | Decision | `decision_target.rs:52` | **보관**(턴 경계, PG journal) | 기존 |
 | I8 | iMessage | `origin_admission.rs:24` | **바로 주입**(reply_context 이동) | iMessage 답 경로(reply_context) + Discord anchor가 있으면 그것 |
-| I9 | effort 이어가기 | [T3 이전 tmux](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/commands/effort_restart/tmux.rs)의 `admit` | **보관**(H6) | 기존 |
+| I9 | effort 이어가기 | [T3 이전 tmux](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/chat/actions/effort_restart/tmux.rs)의 `admit` | **보관**(H6) | 기존 |
 | I10 | 재시작 seed | `restart_seed.rs:95` | **보관**(greeting_permit) | 기존 |
 | I11 | 첨부 대기 | `ingress.rs` Hold::Uploads | **보관**(H4) 뒤 바로 주입 | I1 |
 | I12 | 스레드 입력 | IG:228, 스레드마다 V2 owner | 스레드 채널마다 I1. THREAD-GUARD(IG:870-926)는 명시 보류로 유지 | 스레드 안 자기 메시지 |
@@ -485,9 +485,9 @@ U 결정(코드 근거, w1 그대로):
 | A3 | clear | `commands/control.rs`의 `cmd_clear`·`clear_channel_session_state_with_audit`, V2 `clear.rs:17,154`, `session_idle_cleanup.rs:87,180` | `protected`(`v2/clear.rs:39-43`)에 귀속 대기 id 포함. clear 뒤 새 source id에는 옛 결합이 이어지지 않는다(§8). composer 미준비는 Hc | S1-C |
 | A4a | `/stop`·`!stop` | `commands/control.rs:674`, `judged_stop.rs:352,449-458` | busy child를 inject로 옮겨 native stop 확인 유지. 흡수 전 Esc 회수(`Withdraw`)는 미전송 종료 + 재전송 요청 | S1-D |
 | A4b | agent/Herdr stop | `agents_stop.rs:45`, `codex_stop_delivery.rs:251,417,772` | Codex Tab 입력이 연 턴의 stop을 `anchor_bindings`·`awaiting_echo` 근거로 허용(지금은 later native turn이라 409) | S2 |
-| A5a | stale release | [stale_turn.rs · L219](https://github.com/itismyfield/AgentDesk/blob/82702fe252aa8efe01f36d7d066d36a207a4a630/src/services/discord/router/intake_gate/stale_turn.rs#L219), [stale_turn.rs · L286](https://github.com/itismyfield/AgentDesk/blob/82702fe252aa8efe01f36d7d066d36a207a4a630/src/services/discord/router/intake_gate/stale_turn.rs#L286) | 고아 행 해제 유지, 입력 결정권은 뺌 ◆ | S1-E |
+| A5a | stale release | [stale_turn.rs · L219](https://github.com/itismyfield/AgentDesk/blob/82702fe252aa8efe01f36d7d066d36a207a4a630/src/services/discord/receive/stale_turn.rs#L219), [stale_turn.rs · L286](https://github.com/itismyfield/AgentDesk/blob/82702fe252aa8efe01f36d7d066d36a207a4a630/src/services/discord/receive/stale_turn.rs#L286) | 고아 행 해제 유지, 입력 결정권은 뺌 ◆ | S1-E |
 | A5b | lease release | `turn_finalizer/operator_release.rs`의 `active_lease`·`identity`, `release_on`, `OperatorRelease::claim` | inspect에 `awaiting_echo` 노출 ◆ | S1-C |
-| A6 | #4030 demotion | `foreign_recovery (T3 이전),365`, [T3 이전 destructive cancel gate](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/destructive_cancel_gate.rs#L234) | `awaiting_echo`가 있으면 pane을 살아 있음으로 봄 ◆ | S1-C |
+| A6 | #4030 demotion | `foreign_recovery (T3 이전),365`, [T3 이전 destructive cancel gate](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/chat/destructive_cancel_gate.rs#L234) | `awaiting_echo`가 있으면 pane을 살아 있음으로 봄 ◆ | S1-C |
 | A7 | presence wake | `supervisor.rs:657,695,884` | wake 조건에서 토큰 제외(owner 보관 front), unknown 알림 조건에 `awaiting_echo` 추가, ➕는 합류 결합 뒤에만 ◇ | S1-A(➕), S1-C(wake·알림) |
 | A8 | #3277 deadline | `turn_finalizer/reconcile.rs:223,270,331` | 토큰 턴 유지, 귀속 대기는 자기 deadline ◆ | S1-C |
 | A9 | #8430 상한 | | 안전망 유지. 모달·작업 중 화면에는 미적용(U1) | 별도 |
@@ -497,7 +497,7 @@ U 결정(코드 근거, w1 그대로):
 
 ## 10. #8432·#8430 경계
 
-- #8432와 겹치는 함수(표시만): `health/turn_deliver.rs:131,166`, [stale_turn.rs · L219-L302](https://github.com/itismyfield/AgentDesk/blob/82702fe252aa8efe01f36d7d066d36a207a4a630/src/services/discord/router/intake_gate/stale_turn.rs#L219-L302), `turn_finalizer/operator_release.rs`의 `active_lease`·`identity`·`matching_inflight`·`release_on`·`OperatorRelease::{clear_late_projection, claim}`, `turn_finalizer/reconcile.rs`, `foreign_recovery (T3 이전),365`. 구현은 #8432가 착지한 main 위에서 새 브랜치로 시작한다.
+- #8432와 겹치는 함수(표시만): `health/turn_deliver.rs:131,166`, [stale_turn.rs · L219-L302](https://github.com/itismyfield/AgentDesk/blob/82702fe252aa8efe01f36d7d066d36a207a4a630/src/services/discord/receive/stale_turn.rs#L219-L302), `turn_finalizer/operator_release.rs`의 `active_lease`·`identity`·`matching_inflight`·`release_on`·`OperatorRelease::{clear_late_projection, claim}`, `turn_finalizer/reconcile.rs`, `foreign_recovery (T3 이전),365`. 구현은 #8432가 착지한 main 위에서 새 브랜치로 시작한다.
 - 목표 경로는 입력 liveness를 토큰 해제에 기대지 않는다(`Target8432` GREEN). 그래도 Cancel·stop·lease 손잡이 때문에 #8432는 필요하다.
 - #8430은 안전망으로 남는다.
 
@@ -570,8 +570,8 @@ S1은 `execution_capacity`를 건드리지 않는다(§1.1). Codex 파일도 건
 
 ### S1-C — 귀속 대기 손잡이와 인접 경로 (w3 A2의 Claude 부분)
 - 파일(prod 11개):
-  - 새 child: `src/services/turn_orchestrator/queued_head/v2/awaiting_echo.rs`(+180: `AwaitingAcceptance`·`AcceptedAwaitingNative`, 철회 증거), `src/services/discord/recovery_engine/awaiting_echo_boot.rs`(+45)
-  - 수정: `v2_types.rs`(+12), `v2.rs`(+20), `v2/clear.rs`(+8), `v2/attempt.rs`(+10, 수락 전이가 `confirmation_deadline_ms`를 끝냄), `herdr_terminate.rs`(+25), `judged_stop.rs`(+25), [당시 턴 임대 모듈](https://github.com/itismyfield/AgentDesk/blob/82702fe252aa8efe01f36d7d066d36a207a4a630/src/services/discord/turn_lease.rs)(+15), `turn_presence/supervisor.rs`(+15), `v2/retained.rs`(+30)
+  - 새 child: `src/services/turn_orchestrator/queued_head/v2/awaiting_echo.rs`(+180: `AwaitingAcceptance`·`AcceptedAwaitingNative`, 철회 증거), `src/services/chat/recovery/awaiting_echo_boot.rs`(+45)
+  - 수정: `v2_types.rs`(+12), `v2.rs`(+20), `v2/clear.rs`(+8), `v2/attempt.rs`(+10, 수락 전이가 `confirmation_deadline_ms`를 끝냄), `herdr_terminate.rs`(+25), `judged_stop.rs`(+25), [당시 턴 임대 모듈](https://github.com/itismyfield/AgentDesk/blob/82702fe252aa8efe01f36d7d066d36a207a4a630/src/services/chat/turn_lease.rs)(+15), `turn_presence/supervisor.rs`(+15), `v2/retained.rs`(+30)
 - 예상: prod 11파일 / 순 +385.
 - RED 계획:
   1. clear protected, terminate 정산, boot 재결합.
@@ -582,7 +582,7 @@ S1은 `execution_capacity`를 건드리지 않는다(§1.1). Codex 파일도 건
 
 ### S1-D — Claude 사람 입력 단일 경로 (w3 A3)
 - 파일(prod 12개):
-  - 새 child: `src/services/discord/router/message_handler/provider_dispatch/owner_input/inject.rs`(+290), `src/services/discord/router/message_handler/intake_turn/owned_busy/late_start.rs`(이동 +60)
+  - 새 child: `src/services/chat/input/start/provider_dispatch/owner_input/inject.rs`(+290), `src/services/chat/input/start/intake_turn/owned_busy/late_start.rs`(이동 +60)
   - 수정·삭제: OI(-210), `busy_turn.rs`(삭제 -41), OB(-250), IT(-20), WF(관찰자 본문 송신을 `claim_then_send` 안으로 +10), `busy_retry.rs`(+5), [당시 `composer_owner_for`](https://github.com/itismyfield/AgentDesk/blob/82702fe252aa8efe01f36d7d066d36a207a4a630/src/services/claude_tui/busy_inject/ownership.rs#L74-L90)(+15, #9791에서 키 전 초안 보류 폐기), `queue_io/input_owner/effect/claude.rs`(-10, 제출 뒤 알림 → 키 전 거절), `claude_tui/host_input/busy/herdr.rs`(owner 경로에서 C-s 안 씀 -8), `claude_tui/busy_inject.rs`(같음 -5)
 - 예상: prod 12파일 / 순 약 -165.
 - RED 계획:
@@ -718,10 +718,10 @@ S2 = Codex 항상 Tab + 채널 lease·slot 공유 표. S1 착지 뒤 별도 설�
 
 ### 13.6 w3 조각 원문 (S2 출발점)
 
-#### w3 A2 (Codex 부분만 S2: Hq 수락 표시, [T3 이전 destructive cancel gate](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/destructive_cancel_gate.rs), Codex 수락 시험)
+#### w3 A2 (Codex 부분만 S2: Hq 수락 표시, [T3 이전 destructive cancel gate](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/chat/destructive_cancel_gate.rs), Codex 수락 시험)
 - 파일(prod 12개):
-  - 새 child: `src/services/turn_orchestrator/queued_head/v2/awaiting_echo.rs`(+200: `AwaitingAcceptance`·`AcceptedAwaitingNative`, 철회 증거), `src/services/discord/recovery_engine/awaiting_echo_boot.rs`(+50)
-  - 수정: `v2_types.rs`(+12), `v2.rs`(+20), `v2/clear.rs`(+8), `v2/attempt.rs`(+10, 수락 전이가 `confirmation_deadline_ms`를 끝냄), `herdr_terminate.rs`(+25), `judged_stop.rs`(+35), [당시 턴 임대 모듈](https://github.com/itismyfield/AgentDesk/blob/82702fe252aa8efe01f36d7d066d36a207a4a630/src/services/discord/turn_lease.rs)(+15), `turn_presence/supervisor.rs`(+15), `v2/retained.rs`(+30), [T3 이전 destructive cancel gate](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/destructive_cancel_gate.rs)(+10)
+  - 새 child: `src/services/turn_orchestrator/queued_head/v2/awaiting_echo.rs`(+200: `AwaitingAcceptance`·`AcceptedAwaitingNative`, 철회 증거), `src/services/chat/recovery/awaiting_echo_boot.rs`(+50)
+  - 수정: `v2_types.rs`(+12), `v2.rs`(+20), `v2/clear.rs`(+8), `v2/attempt.rs`(+10, 수락 전이가 `confirmation_deadline_ms`를 끝냄), `herdr_terminate.rs`(+25), `judged_stop.rs`(+35), [당시 턴 임대 모듈](https://github.com/itismyfield/AgentDesk/blob/82702fe252aa8efe01f36d7d066d36a207a4a630/src/services/chat/turn_lease.rs)(+15), `turn_presence/supervisor.rs`(+15), `v2/retained.rs`(+30), [T3 이전 destructive cancel gate](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/chat/destructive_cancel_gate.rs)(+10)
 - 예상: prod 12파일 / 순 +430.
 - RED 계획:
   1. clear protected, terminate 정산, Hq 수락 표시, boot 재결합.
@@ -763,4 +763,4 @@ S2 = Codex 항상 Tab + 채널 lease·slot 공유 표. S1 착지 뒤 별도 설�
 
 <!-- doc-path-refs: removed routines/agent_executor/owner_input.rs -->
 
-<!-- doc-path-refs: removed src/services/discord/health/turn_deliver/inject/herdr.rs -->
+<!-- doc-path-refs: removed src/services/chat/status/turn_deliver/inject/herdr.rs -->

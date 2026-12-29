@@ -67,7 +67,7 @@ layer to manage.
 
 ### `GATEWAY-LEASE` distribution
 
-`src/services/discord/runtime_bootstrap.rs::discord_gateway_lock_id()` builds
+`src/services/discord/connect.rs::discord_gateway_lock_id()` builds
 one lock id per bot token by stripping the literal `discord_` prefix from the
 SHA-256 token hash and folding the remaining 16 hex characters into the lower
 48 bits of a fixed prefix. This means:

@@ -1,0 +1,1 @@
+adk-discord src/services/discord/turn_presence/activity_tests/effect_tests.rs services::discord::turn_presence::activity::tests::effects::s1_partial_eof_and_append_after_snapshot_hold_effects adk-chat src/services/chat/watch/activity_tests/effect_tests.rs services::chat::watch::activity::tests::effects::s1_partial_eof_and_append_after_snapshot_hold_effects

@@ -1,6 +1,6 @@
 use crate::domain::ids::ChannelId;
 
-use super::{ProviderKind, health::HealthRegistry, outbound::send_gate};
+use super::{ProviderKind, outbound::send_gate, status::HealthRegistry};
 
 pub async fn channel_provider(
     registry: &HealthRegistry,
@@ -19,7 +19,7 @@ pub async fn channel_provider(
             let settings = entry.shared.settings.read().await.clone();
             if !settings.allowed_channel_ids.contains(&channel.get()) {
                 let Some(ctx) =
-                    crate::services::discord::outbound::bot_http::context(&entry.shared.http)
+                    crate::services::chat::outbound::bot_http::context(&entry.shared.http)
                 else {
                     continue;
                 };
@@ -47,7 +47,7 @@ pub async fn channel_provider(
 
 #[cfg(any(test, feature = "test-support"))]
 pub async fn register_test_provider(
-    registry: &super::health::HealthRegistry,
+    registry: &super::status::HealthRegistry,
     provider: &str,
     channel: u64,
     http: std::sync::Arc<poise::serenity_prelude::Http>,

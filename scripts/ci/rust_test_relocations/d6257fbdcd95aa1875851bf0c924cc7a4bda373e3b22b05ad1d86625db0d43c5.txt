@@ -1,0 +1,1 @@
+adk-discord src/services/discord/model_catalog/effort.rs services::discord::model_catalog::effort::tests::named_codex_home_is_read_again_without_ambient_cache_fallback adk-chat src/services/chat/models/effort.rs services::chat::models::effort::tests::named_codex_home_is_read_again_without_ambient_cache_fallback
