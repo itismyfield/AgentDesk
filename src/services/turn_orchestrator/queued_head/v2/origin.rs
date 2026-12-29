@@ -87,12 +87,17 @@ impl SnapshotV2 {
         let Some(attempt) = &input.attempt else {
             return;
         };
-        let origins = (self.admission_binds.iter())
-            .filter(|bind| bind.for_attempt(attempt))
-            .flat_map(origins_of)
-            .collect();
+        let origins = self.attempt_origins(attempt);
         let message_id = input.original.message_id;
         self.owe(message_id, origins, outcome, at_ms, retained_reason);
+    }
+
+    pub(super) fn attempt_origins(&self, attempt: &super::AttemptIdentity) -> Vec<String> {
+        self.admission_binds
+            .iter()
+            .filter(|bind| bind.for_attempt(attempt))
+            .flat_map(origins_of)
+            .collect()
     }
 
     pub(super) fn owe(
