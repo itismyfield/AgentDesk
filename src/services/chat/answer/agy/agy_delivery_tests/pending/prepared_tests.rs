@@ -1003,6 +1003,46 @@ fn claude_clear_unconfirmed_before_restart_starts_fresh_only_after_exit_pg() {
 }
 
 #[test]
+fn official_resume_without_its_file_opens_a_new_conversation_pg() {
+    for opens in [false, true] {
+        official_turns(async |rig: &Rig, log: Log| {
+            let known = rig.selector().await;
+            assert!(known.is_some());
+            rig.end(&log).await;
+            let mut shared = make_shared_data_for_tests_with_storage(Some(rig.pool.clone()));
+            Arc::get_mut(&mut shared).unwrap().provider = rig.dialect.provider();
+            let projection = AgyProjection(shared);
+            let request = rig.request("two");
+            let mut placement = rig.prepare(&request).await.unwrap();
+            rig.serve(&placement);
+            if opens {
+                let turn = turn_lease(rig.channel, rig.channel + 9).key;
+                let place = (&rig.pool, &rig.gate, id(rig.epoch));
+                let opened = open_recorded(
+                    &placement,
+                    &request,
+                    place,
+                    (turn, &CancelToken::new()),
+                    &projection,
+                );
+                opened.await.unwrap();
+                placement = rig.prepare(&request).await.unwrap();
+                assert!(placement.reattach);
+            }
+            let sent = rig.produce_with(&request, placement, rig.channel + 11, &projection);
+            let plan = sent.await.unwrap();
+            let told = plan.footer.payload.contains("새 세션을 시작했습니다");
+            assert_eq!(told, !opens, "{}", plan.footer.payload);
+            assert!(rig.finish(&plan).await);
+            let opened = rig.selector().await;
+            assert!(opened.is_some() && opened != known);
+            assert_eq!(rig.received(), ["one", "two"]);
+            assert_eq!(rig.texts(), ["answer to one", "answer to two"]);
+        });
+    }
+}
+
+#[test]
 fn official_resume_keeps_selector_until_absence_pg() {
     official_turns(async |rig: &Rig, log: Log| {
         let refuse = rig.root.join("refuse");
