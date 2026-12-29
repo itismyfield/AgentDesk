@@ -395,11 +395,8 @@ fn write_launch_script(
         })?;
     }
     let mut args = launch_args(config, hook_settings_path, effort);
-    if launch.ask_permission
-        && args
-            .first()
-            .is_some_and(|arg| arg == "--dangerously-skip-permissions")
-    {
+    let bypass = "--dangerously-skip-permissions";
+    if launch.ask_permission && args.first().is_some_and(|arg| arg == bypass) {
         args.remove(0);
     }
     let state_plugin = hook_settings_path.with_file_name("claude-session-state-plugin");

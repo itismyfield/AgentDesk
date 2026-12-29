@@ -192,7 +192,7 @@ pub fn hook_receiver_router_with_state(state: HookServerState) -> Router {
         .with_state(state)
 }
 
-fn activity_published_at(headers: &HeaderMap) -> Option<DateTime<Utc>> {
+pub(super) fn activity_published_at(headers: &HeaderMap) -> Option<DateTime<Utc>> {
     let value = headers.get(relay_receipts::RELAY_PUBLISHED_AT_HEADER)?;
     value.to_str().ok()?.parse().ok()
 }
@@ -214,7 +214,7 @@ pub(super) fn note_claude_activity(
         return;
     };
     if headers.get("x-agentdesk-permission").is_none() {
-        note_choice_hook(&ctx.execution_nonce, kind, payload);
+        note_choice_hook(&ctx.execution_nonce, kind, payload, at);
     }
     let (Some(native), Some(path), Some(channel)) = (
         payload["session_id"].as_str(),
@@ -598,10 +598,17 @@ async fn receive_hook(
                 && !crate::services::session_host::execution_closing(nonce)
                 && observation_ingress::current_context("claude", &ctx)
         };
-        return (
-            StatusCode::ACCEPTED,
-            Json(hook_event::ask(nonce, channel, payload, current).await),
-        );
+        use super::hook_relay::Permission;
+        let session = query.session_id.as_deref().unwrap_or_default();
+        if current()
+            && let Some(live) = Permission::receive(&headers, &ctx, session, &payload)
+        {
+            return match hook_event::ask(nonce, channel, payload, live, current).await {
+                Some(body) => (StatusCode::ACCEPTED, Json(body)),
+                None => (StatusCode::TOO_EARLY, Json(json!({}))),
+            };
+        }
+        return (StatusCode::ACCEPTED, Json(json!({})));
     }
     receipt
 }
@@ -697,7 +704,7 @@ pub(crate) mod tests {
         let question = json!({"questions":[{"question":"Proceed?","options":[{"label":"Yes"},{"label":"No"}]}]});
         let root = json!({"prompt_id":"root-1","tool_name":"AskUserQuestion","tool_use_id":"root","tool_input":question});
         let child = json!({"agent_id":"child-a","agent_type":"Explore","tool_name":"AskUserQuestion","tool_use_id":"child","tool_input":question});
-        let hook = |kind, payload: &Value| note_choice_hook(&nonce, &kind, payload);
+        let hook = |kind, payload: &Value| note_choice_hook(&nonce, &kind, payload, Utc::now());
         let matching = |request: &ChoiceRequest| matches!(request, ChoiceRequest::Question { title, .. } if title == "Proceed?");
         for payload in [&root, &child] {
             hook(HookEventKind::PreToolUse, payload);
