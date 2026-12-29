@@ -22,6 +22,9 @@ def session_binding(context):
 
 
 def observe_started(driver, context, cell, reply, *, early, late, timeout_s):
+    from scripts.dev_instance.profile import snowflake
+    from scripts.dev_instance.turn_evidence import provider_input
+
     channel, provider = context.channel_id, context.to_agent
     if (
         reply.get("ok") is not True or not reply.get("turn_id")
@@ -30,10 +33,12 @@ def observe_started(driver, context, cell, reply, *, early, late, timeout_s):
         or reply.get("status") not in {"started", "accepted"}
     ):
         raise SessionEvidenceError("handoff did not admit a new turn on the exact cell binding")
+    origin, card = reply.get("origin_id"), reply.get("accept_card")
+    if not isinstance(origin, str) or not origin.strip():
+        raise SessionEvidenceError("handoff has no delegation origin")
+    snowflake(card.get("message_id") if isinstance(card, dict) else None)
     identity = driver.turn_identity_from_send_response(reply, channel_id=channel)
     root = context.root / "runtime"
-    from scripts.dev_instance.turn_evidence import provider_input
-
     hold = driver.wait_for_provider_hold_state(
         runtime_root=root, provider=provider, channel_id=channel, expected_identity=identity,
         source=lambda: provider_input(context.root, provider, early), input_marker=early,

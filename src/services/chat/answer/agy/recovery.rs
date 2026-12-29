@@ -13,7 +13,6 @@ use super::live::{
 use super::plan::Plan;
 use super::replay::{self, Error, Progress, Projection, Replay, TurnLease};
 use super::translate::{ThoughtPiece, Translations};
-use crate::domain::provider_error::FailureCause;
 use crate::services::agy_acp::dialect::Dialect;
 use crate::services::agy_acp::relay::{
     Header,
@@ -129,7 +128,8 @@ pub async fn recover_custody(
     let source = Recovery::Relay(dir, header, host, false);
     let at = (root, channel);
     let authority = (gate, epoch);
-    recover(at, source, authority, cancel, port, delivery, projection).await
+    let turn = (cancel, false);
+    recover(at, source, authority, turn, port, delivery, projection).await
 }
 
 #[derive(Clone, Copy)]
@@ -142,7 +142,7 @@ pub(super) async fn recover(
     (root, channel): (&Path, u64),
     source: Recovery<'_>,
     (gate, epoch): (&OwnershipGate, u64),
-    cancel: Option<&Arc<CancelToken>>,
+    (cancel, waiting): (Option<&Arc<CancelToken>>, bool),
     port: &impl LatePort,
     delivery: &impl DeliveryLease,
     projection: &impl Projection,
@@ -302,7 +302,7 @@ pub(super) async fn recover(
                 if unsent || vacant.is_some() {
                     plan = Some(
                         activity
-                            .seal_unsent(FailureCause::Other)
+                            .seal_recovered(waiting)
                             .map_err(failed("unsent seal held"))?,
                     );
                 }
@@ -871,8 +871,8 @@ pub(super) fn seal_unbound(
     root: &Path,
     gate: &OwnershipGate,
     epoch: u64,
-    lease: TurnLease,
-    execution: Uuid,
+    (lease, execution): (TurnLease, Uuid),
+    waiting: bool,
 ) -> Result<(), StoreError> {
     let states = survey(root, lease.key.destination.get())?;
     let Some(live) = states
@@ -884,7 +884,7 @@ pub(super) fn seal_unbound(
         return Ok(());
     };
     LiveReplay::open_recorded(root, gate, epoch, lease, execution, live.origin.as_ref())
-        .and_then(|mut activity| activity.seal_unsent(FailureCause::Other))
+        .and_then(|mut activity| activity.seal_recovered(waiting))
         .map_err(failed("unbound seal held"))?;
     drop(Translations::take((lease.key, execution)));
     Ok(())

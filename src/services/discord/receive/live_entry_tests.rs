@@ -113,11 +113,12 @@ async fn discord_http(State(state): State<HttpState>, request: Request<Body>) ->
             .await
             .unwrap();
         let body: Value = serde_json::from_slice(&body).unwrap();
+        let content = body["content"].as_str().unwrap_or_default();
         state
             .notices
             .lock()
             .unwrap()
-            .push(body["content"].as_str().unwrap_or_default().to_string());
+            .push(discord_mock::displayed_text(&body, content).to_owned());
         if matches!(body["content"].as_str(), Some("..." | "⠋ 계속 처리 중")) {
             return (
                 StatusCode::FORBIDDEN,
@@ -125,10 +126,10 @@ async fn discord_http(State(state): State<HttpState>, request: Request<Body>) ->
             )
                 .into_response();
         }
-        let mut reply = discord_mock::user_message(
-            940_632_699_000_001,
-            body["content"].as_str().unwrap_or_default(),
-        );
+        let mut reply = discord_mock::user_message(940_632_699_000_001, content);
+        if let Some(embeds) = body.get("embeds") {
+            reply.embeds = serde_json::from_value(embeds.clone()).unwrap();
+        }
         reply.channel_id = serenity::ChannelId::new(channel.unwrap());
         reply.guild_id = Some(serenity::GuildId::new(96_326_000_999));
         reply.author.bot = true;

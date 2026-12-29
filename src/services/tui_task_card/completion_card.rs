@@ -5,7 +5,7 @@ use super::{
 
 pub fn format_task_notification_card(note: &TaskNotification, update_count: u64) -> String {
     let (icon, title) = note_title(note);
-    let mut lines = vec![format!("### 작업 집계 · {}", sanitize_oneline(&title))];
+    let mut lines = vec!["### 작업 집계".into(), sanitize_oneline(&title)];
     if update_count > 1 {
         lines.push(format!("갱신 {update_count}회"))
     }

@@ -1054,7 +1054,11 @@ async fn mixed_delegations_never_relay_another_answer_pg() {
         .await;
     let mut keys = Vec::new();
     for i in 1..=3 {
-        let origin = delegated(&pool, &DelegationTerms::default()).await;
+        let terms = DelegationTerms {
+            title: request_title(&format!("Review item {i}")),
+            ..Default::default()
+        };
+        let origin = delegated(&pool, &terms).await;
         keep_accept_card(
             &pool,
             &DelegationOrigin::parse(&origin).unwrap(),
@@ -1081,11 +1085,18 @@ async fn mixed_delegations_never_relay_another_answer_pg() {
     let wakes = waker.wakes.into_inner().unwrap();
     assert_eq!((edits.len(), wakes.len()), (3, 3));
     assert!(edits.iter().all(|e| e.2["preview"] == ""));
-    assert!(
-        wakes
-            .iter()
-            .all(|e| e.2.contains("<#7340901>") && !e.2.contains("unrelated answer"))
-    );
+    for i in 1..=3 {
+        assert_eq!(
+            wakes
+                .iter()
+                .filter(|w| w.2.contains(&format!("Review item {i}")))
+                .count(),
+            1
+        );
+    }
+    assert!(wakes.iter().all(|e| e.2.contains("worker-a")
+        && e.2.contains("<#7340901>")
+        && !e.2.contains("unrelated answer")));
     pool.close().await;
     db.drop().await;
 }

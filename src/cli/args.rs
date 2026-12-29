@@ -1541,7 +1541,8 @@ echo '{"structuredContent":{"windows":[{"pid":41,"window_id":93,"title":"Editor 
                     "--start-turn --no-prefix --channel-kind cdx",
                     "/api/agents/b%2Fc/handoff",
                     serde_json::json!({
-                        "from_agent_id":"a","prompt":"hi","channel_kind":"cdx","prefix":false,"expect_reply":reply,"source":"cli:send-to-agent"
+                        "from_agent_id":"a","prompt":"hi","channel_kind":"cdx","prefix":false,
+                        "expect_reply":reply,"source":"cli:send-to-agent","delegation":true
                     }),
                 ),
             ] {

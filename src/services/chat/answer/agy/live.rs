@@ -768,6 +768,21 @@ impl<'a> LiveReplay<'a> {
     }
 
     pub(super) fn seal_refused(&mut self, notice: &str) -> Result<Plan, Error> {
+        self.seal_unstarted(format!(
+            "{}\n{notice}",
+            render(Outcome::Failed, Footer::default())
+        ))
+    }
+
+    pub(super) fn seal_recovered(&mut self, waiting: bool) -> Result<Plan, Error> {
+        if waiting {
+            self.seal_unstarted(String::new())
+        } else {
+            self.seal_unsent(FailureCause::Other)
+        }
+    }
+
+    fn seal_unstarted(&mut self, footer: String) -> Result<Plan, Error> {
         if self.journal.state().sealed() {
             let plan = Plan::restore(self.journal.state())?;
             if plan.last_seq != 0 {
@@ -778,7 +793,6 @@ impl<'a> LiveReplay<'a> {
         if !self.cards().is_empty() {
             return Err(damage("agy observed custody cannot be sealed unsent").into());
         }
-        let footer = format!("{}\n{notice}", render(Outcome::Failed, Footer::default()));
         self.save_seal(0, Terminal::Failed, footer, Vec::new(), None)
     }
 

@@ -36,7 +36,8 @@ pub(super) fn noticed_messages(
 ) -> std::collections::HashSet<u64> {
     use crate::services::chat::queue::input_owner::ingress::Hold;
     let own = |message: &&poise::serenity_prelude::Message| {
-        Some(message.author.id.get()) == bot_user_id && Hold::is_notice(&message.content)
+        Some(message.author.id.get()) == bot_user_id
+            && Hold::is_notice(super::super::http::message_text(message))
     };
     (scanned.iter().filter(own))
         .filter_map(|notice| notice.message_reference.as_ref())

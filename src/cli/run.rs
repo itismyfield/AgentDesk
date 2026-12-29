@@ -239,6 +239,7 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             }
             let endpoint = if args.start_turn {
                 body["source"] = "cli:send-to-agent".into();
+                body["delegation"] = true.into();
                 body["prompt"] = args.message.into();
                 "handoff"
             } else {
