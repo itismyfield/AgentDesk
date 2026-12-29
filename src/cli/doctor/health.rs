@@ -5,7 +5,7 @@ use super::contract::Severity;
 use crate::domain::fix_safety::FixSafety;
 use crate::services::chat::startup_doctor::LATEST_STARTUP_DOCTOR_ENDPOINT;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub(crate) struct ClassifiedReason {
     pub(crate) raw: String,
     pub(crate) subsystem: &'static str,
@@ -15,60 +15,20 @@ pub(crate) struct ClassifiedReason {
     pub(crate) next_step: String,
 }
 
-impl ClassifiedReason {
-    fn new(
-        raw: &str,
-        subsystem: &'static str,
-        severity: Severity,
-        fix_safety: FixSafety,
-        summary: impl Into<String>,
-        next_step: impl Into<String>,
-    ) -> Self {
-        Self {
-            raw: raw.to_string(),
-            subsystem,
-            severity,
-            fix_safety,
-            summary: summary.into(),
-            next_step: next_step.into(),
-        }
-    }
-
-    fn evidence(&self) -> Value {
-        json!({
-            "raw": self.raw,
-            "subsystem": self.subsystem,
-            "severity": self.severity.as_str(),
-            "fix_safety": self.fix_safety.as_str(),
-            "summary": self.summary,
-            "next_step": self.next_step,
-        })
-    }
-}
-
 fn startup_doctor_report_next_step() -> String {
     format!("inspect the startup doctor report via {LATEST_STARTUP_DOCTOR_ENDPOINT}")
 }
 
 fn format_bytes(bytes_str: &str) -> String {
-    bytes_str
-        .parse::<u64>()
-        .ok()
-        .map(|b| {
-            const KB: u64 = 1024;
-            const MB: u64 = KB * 1024;
-            const GB: u64 = MB * 1024;
-            if b >= GB {
-                format!("{:.1} GB", b as f64 / GB as f64)
-            } else if b >= MB {
-                format!("{:.1} MB", b as f64 / MB as f64)
-            } else if b >= KB {
-                format!("{:.1} KB", b as f64 / KB as f64)
-            } else {
-                format!("{b} B")
-            }
-        })
-        .unwrap_or_else(|| bytes_str.to_string())
+    let Ok(bytes) = bytes_str.parse::<u64>() else {
+        return bytes_str.to_string();
+    };
+    for (size, unit) in [(1 << 30, "GB"), (1 << 20, "MB"), (1 << 10, "KB")] {
+        if bytes >= size {
+            return format!("{:.1} {unit}", bytes as f64 / size as f64);
+        }
+    }
+    format!("{bytes} B")
 }
 
 pub(crate) fn classify_degraded_reason(raw: &str) -> ClassifiedReason {
@@ -76,13 +36,17 @@ pub(crate) fn classify_degraded_reason(raw: &str) -> ClassifiedReason {
     use Severity::{Error, Warning};
     const PROVIDER: &str = "provider_runtime";
     const WORKER: &str = "worker_recovery";
-    let reason = |subsystem: &'static str,
-                  severity: Severity,
-                  fix_safety: FixSafety,
-                  summary: String,
-                  next_step: String| {
-        ClassifiedReason::new(raw, subsystem, severity, fix_safety, summary, next_step)
+    let reason = |subsystem, severity, fix_safety, summary, next_step| ClassifiedReason {
+        raw: raw.to_string(),
+        subsystem,
+        severity,
+        fix_safety,
+        summary,
+        next_step,
     };
+    let warning =
+        |subsystem, summary, next_step| reason(subsystem, Warning, ReadOnly, summary, next_step);
+    let provider_warning = |summary, next_step| warning(PROVIDER, summary, next_step);
     let parts: Vec<&str> = raw.split(':').collect();
     match parts.as_slice() {
         ["provider", provider, "disconnected"] => reason(
@@ -99,10 +63,7 @@ pub(crate) fn classify_degraded_reason(raw: &str) -> ClassifiedReason {
             format!("provider {provider} restart is pending"),
             "wait for restart completion or run explicit operator restart".to_string(),
         ),
-        ["provider", provider, "reconcile_in_progress"] => reason(
-            PROVIDER,
-            Warning,
-            ReadOnly,
+        ["provider", provider, "reconcile_in_progress"] => provider_warning(
             format!("provider {provider} reconcile is still in progress"),
             "wait for reconcile completion before dispatching new work".to_string(),
         ),
@@ -115,31 +76,19 @@ pub(crate) fn classify_degraded_reason(raw: &str) -> ClassifiedReason {
                 "inspect {provider} recovery/reconcile progress in dcserver logs; deploys stay blocked until it completes"
             ),
         ),
-        ["provider", provider, "gateway_standby"] => reason(
-            PROVIDER,
-            Warning,
-            ReadOnly,
+        ["provider", provider, "gateway_standby"] => provider_warning(
             format!("provider {provider} runs as standby without a gateway session"),
             format!("confirm which node holds the {provider} gateway singleton lease"),
         ),
-        ["provider", provider, "tui_output_requires_gateway"] => reason(
-            PROVIDER,
-            Warning,
-            ReadOnly,
+        ["provider", provider, "tui_output_requires_gateway"] => provider_warning(
             format!("provider {provider} leaves its TUI writer channels to the gateway"),
             format!("confirm the {provider} gateway node is up to serve those channels"),
         ),
-        ["provider", provider, "deferred_hooks_backlog", count] => reason(
-            PROVIDER,
-            Warning,
-            ReadOnly,
+        ["provider", provider, "deferred_hooks_backlog", count] => provider_warning(
             format!("provider {provider} has deferred hook backlog {count}"),
             format!("inspect deferred hook backlog for provider {provider}"),
         ),
-        ["provider", provider, "recovering_channels", count] => reason(
-            PROVIDER,
-            Warning,
-            ReadOnly,
+        ["provider", provider, "recovering_channels", count] => provider_warning(
             format!("provider {provider} is recovering {count} channel(s)"),
             "wait for recovery or inspect stale recovery markers".to_string(),
         ),
@@ -166,10 +115,8 @@ pub(crate) fn classify_degraded_reason(raw: &str) -> ClassifiedReason {
                 "inspect global active counter tracking in dcserver logs".to_string(),
             )
         }
-        ["no_providers_registered"] => reason(
+        ["no_providers_registered"] => warning(
             "provider_registry",
-            Warning,
-            ReadOnly,
             "no providers are currently registered".to_string(),
             "register a provider via the dashboard or check agentdesk.yaml".to_string(),
         ),
@@ -187,10 +134,8 @@ pub(crate) fn classify_degraded_reason(raw: &str) -> ClassifiedReason {
             format!("startup doctor reported {count} warning(s)"),
             startup_doctor_report_next_step(),
         ),
-        ["disk_low_free_bytes", bytes] => reason(
+        ["disk_low_free_bytes", bytes] => warning(
             "disk",
-            Warning,
-            ReadOnly,
             format!("disk has low free bytes: {}", format_bytes(bytes)),
             "free up disk space or increase disk capacity".to_string(),
         ),
@@ -212,10 +157,8 @@ pub(crate) fn classify_degraded_reason(raw: &str) -> ClassifiedReason {
                 "inspect dcserver logs for {worker}; a dcserver restart is required to recover it"
             ),
         ),
-        _ => reason(
+        _ => warning(
             "health",
-            Warning,
-            ReadOnly,
             raw.to_string(),
             "inspect detailed health payload".to_string(),
         ),
@@ -223,12 +166,7 @@ pub(crate) fn classify_degraded_reason(raw: &str) -> ClassifiedReason {
 }
 
 pub(crate) fn reasons_evidence(reasons: &[ClassifiedReason]) -> Value {
-    json!({
-        "degraded_reasons": reasons
-            .iter()
-            .map(ClassifiedReason::evidence)
-            .collect::<Vec<_>>()
-    })
+    json!({"degraded_reasons": reasons})
 }
 
 pub(crate) fn is_loopback_base_url(base: &str) -> bool {
