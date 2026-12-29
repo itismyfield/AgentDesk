@@ -68,6 +68,7 @@ fn output_piece(
         },
         index: 0,
         payload: payload.into(),
+        summary: None,
         notice_origin: None,
         reply: None,
     })
@@ -85,6 +86,7 @@ async fn agy_post_checks_current_db_owner_pg() {
     let payload = "answer";
     let nonce = "agy:0123456789abcdef01234";
     let mut piece = Piece {
+        title: None,
         attachment: None,
         source: 0..payload.len(),
         payload: payload.into(),
@@ -259,6 +261,7 @@ async fn owner_repost_real_http_revocation_preserves_unresolved_and_stops_pg() {
         .append_ledger(LedgerEntry::Prepared {
             tool_card_members: Vec::new(),
             reply_to: None,
+            summary: None,
             notice_origin: None,
             serial: 0,
             unit_key: UnitKey {
@@ -288,8 +291,10 @@ async fn owner_repost_real_http_revocation_preserves_unresolved_and_stops_pg() {
     let key = PieceKey::new(ledger.piece(0).unwrap().unit_key.clone(), 0).unwrap();
     let stored = ledger.output_origin(0).cloned();
     assert!(stored.is_some());
-    assert_eq!(RepostWriter::output_origin(&writer, &key), stored);
-    assert_eq!(RepostWriter::reply_to(&writer, &key), Some(4242));
+    envelope.output_origin = None;
+    RepostWriter::restore_metadata(&writer, &key, &mut envelope);
+    assert_eq!(envelope.output_origin, stored);
+    assert_eq!(envelope.reply_to, Some(4242));
     RepostWriter::record(&mut writer, &denied).await;
     assert!(
         matches!(denied.outcome_for_test(), WireOutcome::Withheld(_)),

@@ -16,7 +16,7 @@ use super::send::{
     hand_over,
 };
 use crate::services::tui_o::ownership::OwnershipGate;
-use crate::services::tui_o::shadow::{UnitKey, UnitKind};
+use crate::services::tui_o::shadow::UnitKey;
 use crate::services::tui_o::writer::deliver::POST_TIMEOUT;
 
 const MARKER_CANNOT_TRAVEL: &str = "the marker cannot travel";
@@ -27,15 +27,7 @@ pub trait RepostWriter {
     type Lease: Send + 'static;
     fn settle_open(&mut self) -> impl Future<Output = bool> + Send;
     fn guard(&self) -> Result<(), String>;
-    fn output_origin(
-        &self,
-        _key: &PieceKey,
-    ) -> Option<crate::services::cluster::intake_router_hook::owner_record::output::Artifact> {
-        None
-    }
-    fn reply_to(&self, _key: &PieceKey) -> Option<u64> {
-        None
-    }
+    fn restore_metadata(&self, _key: &PieceKey, _envelope: &mut RepostEnvelope) {}
 
     fn try_lease(&self) -> Option<Self::Lease>;
     fn gate(&self) -> Arc<OwnershipGate>;
@@ -160,9 +152,8 @@ pub async fn start<W: RepostWriter>(
     }
     let channel = key.unit().channel_id;
     let mut envelope = RepostEnvelope::additional(channel, permit.payload.clone(), ids);
-    envelope.body = key.unit().kind == UnitKind::Body;
-    envelope.output_origin = writer.output_origin(key);
-    envelope.reply_to = writer.reply_to(key);
+    envelope.body = key.unit().kind == crate::services::tui_o::shadow::UnitKind::Body;
+    writer.restore_metadata(key, &mut envelope);
     let gate = writer.gate();
     let admitted = Arc::new(AtomicU64::new(0));
     let (observed, writer_live, deadline) = (gate.subscribe(), writer.live(), permit.deadline);

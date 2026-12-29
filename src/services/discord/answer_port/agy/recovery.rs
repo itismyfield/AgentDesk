@@ -22,12 +22,18 @@ impl answer_port::GatewayPort {
             send: Arc::new(move |channel, content| {
                 let http = send.clone();
                 Box::pin(async move {
-                    crate::services::chat::http::send_channel_message(&http, channel, content)
-                        .await
-                        .map(drop)
-                        .map_err(|error| -> Box<dyn std::error::Error + Send + Sync> {
-                            Box::new(error)
-                        })
+                    crate::services::chat::http::send_notice(
+                        &http,
+                        channel,
+                        content,
+                        "결과 미확인",
+                        None,
+                    )
+                    .await
+                    .map(drop)
+                    .map_err(
+                        |error| -> Box<dyn std::error::Error + Send + Sync> { Box::new(error) },
+                    )
                 })
             }),
             wake: Arc::new(move |shared, channel| wake_timer(&wake, shared, channel)),

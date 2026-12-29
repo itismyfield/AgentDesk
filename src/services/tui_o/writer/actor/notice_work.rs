@@ -381,6 +381,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 unit_key,
                 payload,
                 index: 0,
+                summary: None,
                 notice_origin: Some(origin),
                 reply: None,
             };

@@ -267,17 +267,17 @@ async fn settle(
         Terminal::TimedOut => (
             "timed_out",
             "remote_agent.timeout",
-            "외부 에이전트의 답변 시간이 지났습니다.",
+            "답변을 기다릴 시간이 지났어요. 원래 대화에서 진행 상황을 확인해 주세요.",
         ),
         Terminal::Rejected => (
             "registration_failed",
             "remote_agent.registration_failed",
-            "외부 에이전트 우편함에 요청을 등록하지 못했습니다.",
+            "다른 대화에 요청을 전달하지 못했어요. 다시 보내 주세요.",
         ),
         Terminal::Unknown => (
             "delivery_unknown",
             "remote_agent.delivery_unknown",
-            "외부 에이전트의 요청 접수를 확인하지 못했습니다. 중복을 막기 위해 다시 보내지 않습니다.",
+            "접수 여부를 몰라 자동으로 다시 보내지 않아요. 원래 대화에서 요청을 확인해 주세요.",
         ),
     };
     let outbox_id = enqueue(tx, row, reason, content).await?;

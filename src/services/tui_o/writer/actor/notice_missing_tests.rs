@@ -7,6 +7,7 @@ fn piece(evidence: &NoticeEvidence) -> Derived {
         unit_key: evidence.unit_key.clone().unwrap(),
         index: 0,
         payload: evidence.payload.clone().unwrap(),
+        summary: None,
         notice_origin: evidence.origin.clone(),
         reply: None,
     })

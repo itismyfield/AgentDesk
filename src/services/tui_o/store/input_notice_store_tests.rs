@@ -142,6 +142,7 @@ fn input_notice_origin_survives_read_only_observer_for_legacy_and_current_prepar
                 epoch: 3,
                 nonce: None,
                 local_retry: None,
+                summary: None,
                 notice_origin: origin.clone(),
             })
             .unwrap();
@@ -311,6 +312,7 @@ fn notice_replay_does_not_retain_duplicate_prompt() {
             epoch: 3,
             nonce: None,
             local_retry: None,
+            summary: None,
             notice_origin: Some(origin.clone()),
         })
         .unwrap();

@@ -458,11 +458,7 @@ async fn expired_unattempted_wake_watch_keeps_its_failure_receipt_without_a_pers
     assert_eq!(drain(&pool, &handle, "claude", CHANNEL, None).await, Ok(1));
     let posted = posts(&pool).await;
     assert_eq!(posted.len(), 1, "{posted:?}");
-    assert!(
-        posted[0]
-            .0
-            .contains("전달되지 않은 것을 확인해 원문을 보관했습니다")
-    );
+    assert!(posted[0].0.contains("글을 전달하지 못해 원문을 보관했어요"));
     let snapshot = handle
         .v2_request(|slot| slot.as_ref().ok_or("no owner")?.json())
         .await
@@ -513,11 +509,7 @@ async fn expired_unattempted_http_without_origin_owes_one_retained_notice_pg() {
     let posted = posts(&pool).await;
     assert_eq!(posted.len(), 1, "{posted:?}");
     assert_eq!(posted[0].2, "retained_input_notice");
-    assert!(
-        posted[0]
-            .0
-            .contains("전달되지 않은 것을 확인해 원문을 보관했습니다")
-    );
+    assert!(posted[0].0.contains("글을 전달하지 못해 원문을 보관했어요"));
     assert!(!posted[0].0.contains(input.text.as_str()));
     let snapshot = handle
         .v2_request(|slot| slot.as_ref().ok_or("no owner")?.json())

@@ -54,7 +54,6 @@ pub fn shared_outbound_deduper() -> &'static OutboundDeduper {
 pub fn install_engine_ports() {
     adk_runtime::services::discord_http::install(
         transport::engine_http_deliver,
-        transport::ENGINE_HTTP_EDIT,
         rest::guild_channel_access,
     );
 }

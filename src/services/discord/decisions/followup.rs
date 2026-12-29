@@ -235,7 +235,7 @@ pub async fn remind_result(pool: &PgPool, id: Uuid) -> Result<bool, Error> {
     if !discussion::lock_result_due(&mut tx, id).await? {
         return Ok(false);
     }
-    let body = format!("하루가 지난 결정 {id}의 처리 결과가 아직 없어요.");
+    let body = format!("결정 #{id}의 결과가 하루째 올라오지 않았어요. 논의 글을 확인해 주세요.");
     let created = queue(&mut tx, id, RESULT_DUE, &body, None)
         .await
         .map_err(|error| format!("decision result reminder: {error:?}"))?;
@@ -412,7 +412,12 @@ async fn post(
         }
         let text = format!("{body}\n{}", footer(followup));
         return crate::services::chat::http::send_channel_message_pinging_only(
-            &ctx.http, logical, &text, None, None,
+            &ctx.http,
+            logical,
+            &text,
+            None,
+            None,
+            Some("결론 대기"),
         )
         .await
         .map(receipt)
@@ -443,6 +448,7 @@ async fn post(
         &text,
         reply_to,
         pinged.map(ids::user_id),
+        None,
     )
     .await
     .map(receipt)
