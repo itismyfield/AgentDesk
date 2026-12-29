@@ -1,9 +1,48 @@
-use super::SharedData;
+use super::{Arc, CancelToken, SharedData};
 use crate::domain::ids::ChannelId;
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, ChannelStore, Command, Control, Disposition, EffectCapture, EffectClaim,
     EffectConfirmation, EffectReason, OriginalGroup,
 };
+
+impl super::native_effects::NativeEffectPorts<'_> {
+    pub async fn settle_idle(&self, channel: ChannelId, token: &Arc<CancelToken>) {
+        let (Some(nonce), Some(mailbox)) = (token.turn_nonce(), self.shared.mailbox_peek(channel))
+        else {
+            return;
+        };
+        let Ok(current) = mailbox.try_snapshot().await else {
+            return;
+        };
+        let (Some(active), Some(message)) = (current.cancel_token, current.active_user_message_id)
+        else {
+            return;
+        };
+        if !Arc::ptr_eq(&active, token) || current.active_turn_nonce.as_deref() != Some(nonce) {
+            return;
+        }
+        let Some(owners) = self.shared.restart.native_channel_owners.get() else {
+            return;
+        };
+        let Ok(Some(owner)) = owners.existing(channel.get()).await else {
+            return;
+        };
+        let active = super::active_supply::active_hosted(
+            &*owner.lock().await,
+            self.shared.provider.as_str(),
+            true,
+            true,
+        );
+        let mut matching = active.iter().filter(|(_, ticket)| {
+            ticket.owning_episode.as_ref().is_some_and(|episode| {
+                episode.turn_nonce == nonce && episode.user_message_id == message.get()
+            })
+        });
+        if let (Some((id, _)), None) = (matching.next(), matching.next()) {
+            self.settle_if_answered(&owner, id).await;
+        }
+    }
+}
 
 impl crate::services::discord::native_owners::ChannelOwner {
     pub async fn cancel_owned(&self, id: &AttemptId) -> Result<(), String> {

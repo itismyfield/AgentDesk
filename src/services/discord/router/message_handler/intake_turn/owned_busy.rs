@@ -1,7 +1,7 @@
 use super::*;
 use crate::services::claude_tui::host_input::busy::{BusyObservation, BusyProbe, BusyState};
 use crate::services::discord::grant_fence::GrantFence;
-use crate::services::discord::queue_io::input_owner::{claude_handoff, held_watch};
+use crate::services::discord::queue_io::input_owner::{claude_handoff, held_watch, restart_gate};
 
 #[path = "owned_busy/missing_watch.rs"]
 mod missing_watch;
@@ -48,36 +48,21 @@ pub(super) async fn handoff(
         async move {
             let transition =
                 runtime.map(|shared| shared.session_transition_locks.lock(id).try_lock_owned());
-            if runtime.is_some_and(|shared| {
-                crate::services::discord::queue_io::input_owner::restart_gate::inflight(
-                    provider.as_str(),
-                    &shared.token_hash,
-                    channel,
-                )
-            }) {
-                hold_start(mailbox, id, &front).await;
-                return Err(Failure::veto(NoKey::new(
-                    Cause::WriterBoot,
-                    "writer_boot_held",
-                )));
+            let veto = |cause, reason| Failure::veto(NoKey::new(cause, reason));
+            if let Some(shared) = runtime {
+                if restart_gate::inflight(provider.as_str(), &shared.token_hash, channel) {
+                    hold_start(mailbox, id, &front).await;
+                    return Err(veto(Cause::WriterBoot, "writer_boot_held"));
+                }
+                if ingress::restart_held(shared, id) {
+                    return Err(veto(Cause::RestartRecovery, "restart_recovery"));
+                }
             }
-            if runtime.is_some_and(|shared| {
-                crate::services::discord::queue_io::input_owner::ingress::restart_held(shared, id)
-            }) {
-                return Err(Failure::veto(NoKey::new(
-                    Cause::RestartRecovery,
-                    "restart_recovery",
-                )));
-            }
-            let _transition = transition.transpose().map_err(|_| {
-                Failure::veto(NoKey::new(Cause::SessionSwitch, "session_transition_busy"))
-            })?;
-            hand_running(
-                (mailbox.clone(), pool, provider.clone(), runtime.cloned()),
-                row,
-                (front, origin),
-            )
-            .await
+            let _transition = transition
+                .transpose()
+                .map_err(|_| veto(Cause::SessionSwitch, "session_transition_busy"))?;
+            let at = (mailbox.clone(), pool, provider.clone(), runtime.cloned());
+            hand_running(at, row, (front, origin)).await
         }
     })
     .await;

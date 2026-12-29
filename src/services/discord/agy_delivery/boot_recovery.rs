@@ -106,7 +106,7 @@ fn relay_source(record: &HostedExecution) -> Option<(u64, uuid::Uuid, PathBuf)> 
     ))
 }
 
-fn verified_relay(record: &HostedExecution, nonce: uuid::Uuid) -> Option<Relay> {
+pub(super) fn verified_relay(record: &HostedExecution, nonce: uuid::Uuid) -> Option<Relay> {
     let (channel, log, dir) = relay_source(record)?;
     let root = Path::new(&record.owner.runtime_root).canonicalize().ok()?;
     if !dir.canonicalize().ok()?.starts_with(root) {
@@ -165,18 +165,6 @@ pub struct RecoveryTurn {
 }
 
 impl RecoveryTurn {
-    pub async fn recorded_end(&self, record: HostedExecution) -> bool {
-        use crate::services::agy_acp::relay::output::recorded_prompt;
-        let (key, execution) = (self.lease.key, self.execution);
-        tokio::task::spawn_blocking(move || {
-            let (dir, header) = verified_relay(&record, execution)?;
-            let prompt = recorded_prompt(&dir, &header, key).ok()??;
-            (prompt.ownership() == (key, execution) && prompt.terminal.is_some()).then_some(())
-        })
-        .await
-        .is_ok_and(|ended| ended.is_some())
-    }
-
     fn same(&self, current: &Self) -> bool {
         current.restarted && current.lease == self.lease && current.execution == self.execution
     }
