@@ -1,0 +1,1 @@
+adk-discord src/services/discord/prompt_builder/memory_scope_tests.rs services::discord::prompt_builder::dispatch_contract_tests::memory_scope_tests::registered_template_binding_rejects_missing_context adk-chat src/services/chat/prompt/memory_scope_tests.rs services::chat::prompt::dispatch_contract_tests::memory_scope_tests::registered_template_binding_rejects_missing_context

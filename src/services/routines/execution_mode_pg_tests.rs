@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use crate::db::test_postgres_db::TestPostgresDb;
-use crate::services::discord::test_fixtures::discord_http::{MockDiscord, message_json};
+use crate::services::chat::test_fixtures::discord_http::{MockDiscord, message_json};
 use crate::services::routines::RoutineScriptLoader;
 use crate::services::routines::discord_port::{
     RoutineBotHttpPort, RoutineBotHttpResult, RoutineInputTarget, RoutineNotice,
@@ -496,7 +496,7 @@ async fn script_run_boot_recovery_interrupts_without_dispatch_or_notice_pg() {
     let pool = db.connect_and_migrate().await;
     let store = store(&pool);
     let loader = RoutineScriptLoader::new().unwrap();
-    let logger = crate::services::discord::health::routine_ports::build_routine_discord_logger(
+    let logger = crate::services::chat::status::routine_ports::build_routine_discord_logger(
         Arc::new(pool.clone()),
         None,
     );
@@ -736,7 +736,7 @@ impl RoutineBotHttpPort for InputBotHttp {
     fn resolve<'a>(&'a self, _: &'a str) -> BoxFuture<'a, RoutineBotHttpResult> {
         Box::pin(async {
             Ok(
-                crate::services::discord::health::routine_delivery::routine_http_target(
+                crate::services::chat::status::routine_delivery::routine_http_target(
                     self.http.clone(),
                 ),
             )
@@ -761,7 +761,7 @@ impl RoutineBotHttpPort for InputBotHttp {
                 anyhow::bail!("test preflight refused");
             }
             Ok(
-                crate::services::discord::health::routine_delivery::routine_http_target(
+                crate::services::chat::status::routine_delivery::routine_http_target(
                     self.http.clone(),
                 ),
             )
@@ -785,7 +785,7 @@ impl RoutineBotHttpPort for InputBotHttp {
                     "parent must be available for the first notice before the turn starts",
                 );
             }
-            let result = crate::services::discord::health::HealthRegistry::new()
+            let result = crate::services::chat::status::HealthRegistry::new()
                 .post_notice(target, channel, content)
                 .await;
             self.completed_posts.fetch_add(1, Ordering::SeqCst);
@@ -988,7 +988,7 @@ pub(crate) async fn assert_source_handoff(
 
 fn assert_non_turn(body: &str) {
     use crate::domain::message_split::discord_message_units;
-    use adk_discord::services::discord::turn_admission::{
+    use adk_chat::services::chat::turn_admission::{
         has_non_turn_provenance, is_allowed_turn_sender,
     };
 
@@ -1505,7 +1505,7 @@ async fn prompt_post_failure_keeps_routine_succeeded_and_records_run_error_pg() 
 
 #[tokio::test(flavor = "current_thread")]
 async fn prompt_post_uses_one_deadline_and_timeout_does_not_block_turn_start_pg() {
-    use crate::services::discord::test_fixtures::discord_http::serve_recording_rest;
+    use crate::services::chat::test_fixtures::discord_http::serve_recording_rest;
     use poise::serenity_prelude::HttpBuilder;
     use tokio::time::{self, Duration as StdDuration, Instant};
 

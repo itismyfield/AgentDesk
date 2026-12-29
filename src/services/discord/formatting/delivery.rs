@@ -87,13 +87,12 @@ fn build_attachment_inline(text: &str, summary: Option<&str>) -> String {
 }
 
 #[cfg(test)]
+#[path = "delivery/attachment_delivery_tests"]
 mod attachment_delivery_tests {
     use super::build_long_message_attachment;
     use crate::domain::message_split::DISCORD_MSG_LIMIT;
     use crate::domain::outbound::alert_origin::prepend_operational_alert_origin;
-    use crate::services::discord::turn_admission::{
-        has_non_turn_provenance, is_allowed_turn_sender,
-    };
+    use crate::services::chat::turn_admission::{has_non_turn_provenance, is_allowed_turn_sender};
 
     const ANNOUNCE_ID: u64 = 1_001;
 
@@ -120,6 +119,7 @@ mod attachment_delivery_tests {
 }
 
 #[cfg(test)]
+#[path = "delivery/discord_unit_tests"]
 mod discord_unit_tests {
     use super::discord_message_units;
     use crate::domain::message_split::DISCORD_MSG_LIMIT;

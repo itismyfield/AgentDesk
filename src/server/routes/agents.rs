@@ -24,9 +24,9 @@ use crate::services::agents::serialization::{
 };
 use crate::services::agents::turn::{AgentTurnStatus, load_agent_turn_status_pg};
 use crate::services::automation::list::Automations;
-use crate::services::discord::agent_handoff::{AgentCommandRequest, send_agent_handoff};
-use crate::services::discord::command_audit::CommandActor;
-use crate::services::discord::health::turn_busy;
+use crate::services::chat::command_audit::CommandActor;
+use crate::services::chat::handoff::{AgentCommandRequest, send_agent_handoff};
+use crate::services::chat::status::turn_busy;
 use crate::services::observability::session_inventory::{
     derive_visual_status, load_child_inventory_by_parent_key_pg,
 };
@@ -450,20 +450,18 @@ pub async fn start_agent_turn(
     }
 }
 
-fn start_error(
-    error: crate::services::discord::HeadlessTurnStartError,
-) -> (StatusCode, Json<Value>) {
+fn start_error(error: crate::services::chat::HeadlessTurnStartError) -> (StatusCode, Json<Value>) {
     match error {
-        crate::services::discord::HeadlessTurnStartError::Conflict(error)
-        | crate::services::discord::HeadlessTurnStartError::SetupFailed(error) => (
+        crate::services::chat::HeadlessTurnStartError::Conflict(error)
+        | crate::services::chat::HeadlessTurnStartError::SetupFailed(error) => (
             StatusCode::CONFLICT,
             Json(json!({"ok": false, "error": error, "status": "conflict"})),
         ),
-        crate::services::discord::HeadlessTurnStartError::InvalidTarget(error) => (
+        crate::services::chat::HeadlessTurnStartError::InvalidTarget(error) => (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(json!({"ok": false, "error": error, "status": "invalid_target"})),
         ),
-        crate::services::discord::HeadlessTurnStartError::Internal(error) => {
+        crate::services::chat::HeadlessTurnStartError::Internal(error) => {
             fail(StatusCode::SERVICE_UNAVAILABLE, error)
         }
     }
@@ -608,7 +606,7 @@ pub async fn agent_handoff(
         DelegationTerms, HandoffOrigin, forget_refused, handoff_origin, require_superseded_stopped,
         thread_worker::runs_in_own_thread,
     };
-    use crate::services::discord::agent_handoff::{ThreadWorkerHandoff, start_agent_handoff_turn};
+    use crate::services::chat::handoff::{ThreadWorkerHandoff, start_agent_handoff_turn};
     let delegates = body.delegation == Some(true);
     let own_thread = runs_in_own_thread(delegates, &body.from_agent_id, &to_agent_id);
     let refuse = |(status, error): (u16, &str)| {
@@ -791,7 +789,7 @@ pub async fn agent_handoff(
             .await;
             let mut value = response.to_value();
             if let Some(delegation) = delegation {
-                use crate::services::discord::delegation_card::accept_card;
+                use crate::services::chat::delegation_card::accept_card;
                 let worker = response.channel_id_num;
                 let card = accept_card(
                     pool,

@@ -7,7 +7,7 @@ mod smoke_test;
 mod test_runtime_process;
 
 #[cfg(target_os = "linux")]
-#[path = "../../src/services/discord/tui_prompt_relay/relay_e2e/discord_mock.rs"]
+#[path = "../../src/services/chat/terminal/relay_e2e/discord_mock.rs"]
 mod discord_mock;
 
 #[cfg(target_os = "linux")]
@@ -1016,7 +1016,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
 
         pub(crate) async fn agy_clear_held_journal(restart: bool) {
             use crate::discord_mock::NoteAnswer;
-            use adk_discord::services::discord::agy_delivery::unfinished_all;
+            use adk_chat::services::chat::agy_delivery::unfinished_all;
 
             const CARD: &str = "undelivered-card9802";
             let mut t = Self::start_for(

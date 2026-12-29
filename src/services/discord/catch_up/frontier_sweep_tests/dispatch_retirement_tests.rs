@@ -3,8 +3,8 @@ use crate::db::turns::{
     TerminalOutcome, TurnReceipt, discord_delivery_origin, discord_turn_id, record_turn_receipt,
 };
 use crate::domain::ids::UserId;
-use crate::services::discord::catch_up::scan_progress::clear_channel_discarding_catch_up_backlog;
-use crate::services::discord::catch_up::scan_progress::{self as progress, Origin};
+use crate::services::chat::catch_up::scan_progress::clear_channel_discarding_catch_up_backlog;
+use crate::services::chat::catch_up::scan_progress::{self as progress, Origin};
 use crate::test_support::wait::{WAIT_CAP, await_within};
 
 #[tokio::test(flavor = "current_thread")]
@@ -28,7 +28,7 @@ async fn check_shared_delivery_frontier(phase2: bool) {
         .connect_with((*pool.connect_options()).clone())
         .await
         .unwrap();
-    fx.shared = discord::make_shared_data_for_tests_with_storage(Some(connection_pool.clone()));
+    fx.shared = chat::make_shared_data_for_tests_with_storage(Some(connection_pool.clone()));
     {
         let mut settings = fx.shared.settings.write().await;
         settings.owner_user_id = Some(OWNER_ID);
@@ -128,7 +128,7 @@ async fn phase2_pg_retries_preserve_retirement_and_recover_both_unread_pages_pg(
         .connect_with((*pool.connect_options()).clone())
         .await
         .unwrap();
-    fx.shared = discord::make_shared_data_for_tests_with_storage(Some(scan_pool.clone()));
+    fx.shared = chat::make_shared_data_for_tests_with_storage(Some(scan_pool.clone()));
     {
         let mut settings = fx.shared.settings.write().await;
         settings.owner_user_id = Some(OWNER_ID);
@@ -183,7 +183,7 @@ async fn phase2_pg_retries_preserve_retirement_and_recover_both_unread_pages_pg(
 }
 
 async fn set_receipt_scan_pool(fx: &mut Fixture, pool: &sqlx::PgPool) {
-    fx.shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    fx.shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let mut settings = fx.shared.settings.write().await;
     settings.owner_user_id = Some(OWNER_ID);
     settings.allow_all_users = true;
@@ -359,7 +359,7 @@ async fn i7441a2_failed_dispatch_is_retired_without_settlement_pg() {
         crate::db::dispatch_test_db::DispatchPostgresTestDb::create("dispatch_retirement", case)
             .await;
     let pool = db.connect_and_migrate().await;
-    fx.shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    fx.shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     {
         let mut settings = fx.shared.settings.write().await;
         settings.owner_user_id = Some(OWNER_ID);
@@ -385,16 +385,16 @@ async fn i7441a2_failed_dispatch_is_retired_without_settlement_pg() {
             );
         }
         assert!(
-            discord::mailbox_try_start_turn(
+            chat::mailbox_try_start_turn(
                 &fx.shared,
                 channel,
-                Arc::new(discord::CancelToken::new()),
+                Arc::new(chat::CancelToken::new()),
                 UserId::new(HUMAN_ID),
                 message
             )
             .await
         );
-        let persistence = discord::queue_persistence_context(&fx.shared, &fx.provider, channel);
+        let persistence = chat::queue_persistence_context(&fx.shared, &fx.provider, channel);
         fx.shared.mailbox(channel).finish_turn(persistence).await;
         let api = StrictApi::new(&fx.shared).with_history(channel, vec![human(channel, message)]);
         fx.sweep(&api).await;
@@ -419,29 +419,29 @@ async fn i7441a2_failed_dispatch_is_retired_without_settlement_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn i7441a2_failed_or_corrupt_dispatch_proof_rescans() {
-    use crate::services::discord::runtime_store::dispatched;
+    use crate::services::chat::runtime_store::dispatched;
     let fx = Fixture::new().await;
     for corrupt in [false, true] {
         let channel = ChannelId::new(if corrupt { 7_441_322 } else { 7_441_321 });
         let (before, message) = (id(1, 700), id(2, 30));
         fx.seed_checkpoint(channel, before);
         fx.shared.last_message_ids.insert(channel, message.get());
-        let path = discord::runtime_store::last_message_root()
+        let path = chat::runtime_store::last_message_root()
             .unwrap()
             .join(fx.provider.as_str())
             .join("dispatched_inputs.json");
-        let failure = (!corrupt).then(|| discord::runtime_store::rename_fault::Armed::new(&path));
+        let failure = (!corrupt).then(|| chat::runtime_store::rename_fault::Armed::new(&path));
         assert!(
-            discord::mailbox_try_start_turn(
+            chat::mailbox_try_start_turn(
                 &fx.shared,
                 channel,
-                Arc::new(discord::CancelToken::new()),
+                Arc::new(chat::CancelToken::new()),
                 UserId::new(HUMAN_ID),
                 message
             )
             .await
         );
-        discord::mailbox_finish_turn(&fx.shared, &fx.provider, channel).await;
+        chat::mailbox_finish_turn(&fx.shared, &fx.provider, channel).await;
         drop(failure);
         if corrupt {
             std::fs::write(path, b"torn{").unwrap();

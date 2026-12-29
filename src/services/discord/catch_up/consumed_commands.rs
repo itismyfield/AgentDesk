@@ -11,7 +11,7 @@ use serenity::MessageReferenceKind;
 use super::super::{MailboxEnqueueOutcome, runtime_store};
 use super::handled_command::TextCommandEvidence;
 use crate::domain::provider::ProviderKind;
-use crate::services::discord::commands::is_text_command;
+use crate::services::chat::actions::is_text_command;
 use crate::services::turn_orchestrator::EnqueueRefusalReason;
 
 pub(super) const MAX_CONSUMED_PER_CHANNEL: usize = 1024;
@@ -45,7 +45,7 @@ fn load(path: &Path) -> Vec<u64> {
     })
 }
 
-pub(in crate::services::discord) async fn record(
+pub(in crate::services::chat) async fn record(
     provider: &ProviderKind,
     channel_id: ChannelId,
     message_id: MessageId,
@@ -113,7 +113,7 @@ impl ConsumedCommands {
                     reference.kind == MessageReferenceKind::Default
                         && reference
                             .message_id
-                            .map(crate::services::discord::id_bridge::message_id)
+                            .map(crate::services::chat::ids::message_id)
                             == Some(message_id)
                 })
         });
@@ -153,14 +153,15 @@ impl ConsumedCommands {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) mod test_gate {
+#[path = "consumed_commands/test_gate"]
+pub(in crate::services::chat) mod test_gate {
     use std::sync::{Arc, Mutex};
 
     use crate::domain::ids::MessageId;
     use tokio::sync::Notify;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub(in crate::services::discord) enum Stage {
+    pub(in crate::services::chat) enum Stage {
         BeforeLock,
         AfterRead,
     }
@@ -174,7 +175,7 @@ pub(in crate::services::discord) mod test_gate {
 
     static GATES: Mutex<Vec<Gate>> = Mutex::new(Vec::new());
 
-    pub(in crate::services::discord) fn hold(
+    pub(in crate::services::chat) fn hold(
         stage: Stage,
         message_id: u64,
     ) -> (Arc<Notify>, Arc<Notify>) {

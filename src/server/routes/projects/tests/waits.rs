@@ -13,7 +13,7 @@ use super::*;
 use crate::config_live_reload::install;
 use crate::db::decisions::discussion::Admission;
 use crate::db::turns::TerminalOutcome;
-use crate::services::discord::pg_wakeup::FALLBACK;
+use crate::services::chat::pg_wakeup::FALLBACK;
 use crate::services::provider_usage::snapshots::refresh_provider_pressure_from_db;
 use crate::test_support::wait::{WAIT_CAP, poll_within};
 
@@ -510,12 +510,12 @@ async fn an_open_limit_follows_the_current_owner_and_channel_pg() {
 async fn project_limit_waits_for_its_own_turn_pg() {
     use crate::domain::ids::{ChannelId, MessageId, UserId};
     use crate::domain::provider::ProviderKind;
-    use crate::services::discord::queue_io::input_owner::{
+    use crate::services::chat::queue::input_owner::{
         admission::{Admission as OwnerAdmission, admit_with_context},
         drive::grant_stalled_for_tests,
         start::original,
     };
-    use crate::services::discord::runtime_store::allocate_and_publish_process_generation_for_tests;
+    use crate::services::chat::runtime_store::allocate_and_publish_process_generation_for_tests;
     use crate::services::provider::CancelToken;
     use crate::services::routines::discord_port::RoutineTurnStartRequest;
     use crate::services::turn_orchestrator::{ChannelMailboxRegistry, QueuePersistenceContext};
@@ -1387,8 +1387,8 @@ async fn an_overdue_project_rechecks_once_when_the_thread_is_idle_pg() {
 
 #[tokio::test]
 async fn an_overdue_project_checks_its_worker_before_recalling_pg() {
+    use crate::services::chat::status::HealthRegistry;
     use crate::services::cluster::node_registry::register_boot_for_tests;
-    use crate::services::discord::health::HealthRegistry;
     use crate::services::session_forwarding::loopback_seam::allow_loopback_for_test;
     use axum::response::{IntoResponse, Response};
     let mut world = World::with(|s| s["workspaces"]["lab"]["nodes"] = json!(["here"])).await;
@@ -2284,9 +2284,9 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
     use crate::domain::ids::ChannelId;
     use crate::server::maintenance::check_ops_alerts;
     use crate::services::channel_roles::config_projection::remember_channel_name;
+    use crate::services::chat::queue::retained_notice;
+    use crate::services::chat::status::{HealthRegistry, register_inject_runtime};
     use crate::services::cluster::node_registry::ClusterRuntime;
-    use crate::services::discord::health::{HealthRegistry, register_inject_runtime};
-    use crate::services::discord::queue_io::retained_notice;
     use crate::services::turn_orchestrator::{
         queued_head::root_test_support::human, test_support::admit_v2_fixture,
     };
@@ -2330,7 +2330,7 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
     let start = Utc::now();
     let registry = HealthRegistry::new();
     let channel = ChannelId::new(7_438_000_000_002_100);
-    adk_discord::services::discord::session_runtime::remember_thread_parent_for_tests(
+    adk_chat::services::chat::session_runtime::remember_thread_parent_for_tests(
         channel,
         ChannelId::new(4343),
     );
@@ -2398,7 +2398,7 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
 
     assert!(!delivered.prompt.contains("답하는 도중"));
     world.leave(&delivered).await;
-    adk_discord::services::discord::session_runtime::remember_thread_parent_for_tests(cold, test);
+    adk_chat::services::chat::session_runtime::remember_thread_parent_for_tests(cold, test);
     remember_channel_name(cold, "스레드");
     remember_channel_name(unknown, "운영");
     tick(4, true).await;
@@ -2410,7 +2410,7 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
     assert!(world.quiet());
 
     let mailbox = shared.mailbox(channel);
-    let persistence = adk_discord::services::discord::queue_dispatch::persistence_context(
+    let persistence = adk_chat::services::chat::queue_dispatch::persistence_context(
         &shared,
         &crate::domain::provider::ProviderKind::Claude,
         channel,
@@ -2560,13 +2560,13 @@ async fn ops_world(provider: &str) -> World {
 async fn workspace_ops_alerts_report_each_held_input_once_pg() {
     use crate::domain::ids::{ChannelId, MessageId};
     use crate::server::maintenance::check_ops_alerts;
-    use crate::services::cluster::node_registry::ClusterRuntime;
-    use crate::services::discord::health::HealthRegistry;
-    use crate::services::discord::queue_io::input_owner::{
+    use crate::services::chat::queue::input_owner::{
         drive::{Drive, wake},
         refusal::{Cause, Failure, NoKey},
     };
-    use crate::services::discord::queue_io::retained_notice::provider_exit;
+    use crate::services::chat::queue::retained_notice::provider_exit;
+    use crate::services::chat::status::HealthRegistry;
+    use crate::services::cluster::node_registry::ClusterRuntime;
     use crate::services::turn_orchestrator::{
         ChannelMailboxRegistry,
         queued_head::root_test_support::{ctx, human},
@@ -2667,10 +2667,10 @@ async fn workspace_ops_alerts_report_each_held_input_once_pg() {
 #[tokio::test]
 async fn workspace_ops_alerts_follow_the_parent_without_a_receipt_pg() {
     use crate::server::maintenance::check_ops_alerts;
+    use crate::services::chat::queue::retained_notice::provider_exit;
+    use crate::services::chat::status::HealthRegistry;
     use crate::services::cluster::intake_router_hook::owner_record;
     use crate::services::cluster::node_registry::ClusterRuntime;
-    use crate::services::discord::health::HealthRegistry;
-    use crate::services::discord::queue_io::retained_notice::provider_exit;
 
     for provider in ["claude", "codex"] {
         let mut world = ops_world(provider).await;
@@ -2738,11 +2738,11 @@ async fn workspace_ops_alerts_follow_the_parent_without_a_receipt_pg() {
 async fn workspace_ops_alerts_wait_for_the_parent_and_survive_restart_pg() {
     use crate::domain::provider::ProviderKind;
     use crate::server::maintenance::check_ops_alerts;
-    use crate::services::cluster::node_registry::ClusterRuntime;
-    use crate::services::discord::health::{
+    use crate::services::chat::queue::retained_notice::provider_exit;
+    use crate::services::chat::status::{
         HealthRegistry, end_turn, hold_busy_channel, register_inject_runtime_for_provider,
     };
-    use crate::services::discord::queue_io::retained_notice::provider_exit;
+    use crate::services::cluster::node_registry::ClusterRuntime;
     use tokio::time;
 
     for kind in [ProviderKind::Claude, ProviderKind::Codex] {
@@ -2881,9 +2881,9 @@ async fn workspace_ops_alerts_retry_rejections_without_repeating_notices_pg() {
     use crate::domain::ids::ChannelId;
     use crate::server::maintenance::check_ops_alerts;
     use crate::services::channel_roles::config_projection::remember_channel_name;
+    use crate::services::chat::queue::{input_owner, retained_notice};
+    use crate::services::chat::status::HealthRegistry;
     use crate::services::cluster::node_registry::ClusterRuntime;
-    use crate::services::discord::health::HealthRegistry;
-    use crate::services::discord::queue_io::{input_owner, retained_notice};
     use crate::services::turn_orchestrator::{
         ChannelMailboxRegistry, QueuePersistenceContext, queued_head::v2_types::StartFailureKind,
     };

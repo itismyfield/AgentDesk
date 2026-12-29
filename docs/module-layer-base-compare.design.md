@@ -179,7 +179,7 @@ move = [
   { section = "reverse_dependencies", old_id = "<sha256>", new_id = "<sha256>", reason = "a::x를 b::x로 이동" },
 ]
 reclassify = [
-  { prefix = "services::discord::tmux_error_detect", reason = "known 층 정교화" },
+  { prefix = "services::provider_error_text", reason = "known 층 정교화" },
 ]
 analyzer = [
   { digest = "<sha256>", reverse_removed = 0, reverse_added = 0, reason = "#8188 생성기 수리" },

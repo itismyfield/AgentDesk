@@ -1,0 +1,1 @@
+adk-discord src/services/discord/commands/control/clear_entry_tests.rs services::discord::commands::control::clear_entry_tests::first_thread_command_sets_the_next_mode_without_a_window_pg adk-chat src/services/chat/actions/control/clear_entry_tests.rs services::chat::actions::control::clear_entry_tests::first_thread_command_sets_the_next_mode_without_a_window_pg

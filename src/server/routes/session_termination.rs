@@ -10,10 +10,8 @@ use sqlx::PgPool;
 
 use super::AppState;
 use crate::api_caller_observability::{AuthStrength, RequestPrincipal};
-use crate::services::discord::external_adopt::{self, AdoptRequest, Refusal};
-use crate::services::discord::session_termination::{
-    OperatorTerminate, terminate_registered_session,
-};
+use crate::services::chat::external_sessions::{self, AdoptRequest, Refusal};
+use crate::services::chat::session_termination::{OperatorTerminate, terminate_registered_session};
 use crate::services::session_forwarding::is_forwarded_request;
 use crate::services::session_host::operation_policy::terminate_enabled;
 
@@ -196,7 +194,7 @@ pub(super) async fn adopt(
             "runtime unavailable",
         );
     };
-    detached(async move { external_adopt::adopt(registry.as_ref(), &pool, request).await }).await
+    detached(async move { external_sessions::adopt(registry.as_ref(), &pool, request).await }).await
 }
 
 pub(super) async fn list(
@@ -206,7 +204,7 @@ pub(super) async fn list(
     headers: HeaderMap,
 ) -> Reply {
     match Caller::admit(&state, peer, principal, &headers) {
-        Ok(caller) => reply(external_adopt::list(caller.pool).await),
+        Ok(caller) => reply(external_sessions::list(caller.pool).await),
         Err(refusal) => refusal,
     }
 }
@@ -234,7 +232,7 @@ pub(super) async fn unbind(
         && key == "self"
         && !is_forwarded_request(&headers)
     {
-        return reply(external_adopt::binding::release_self(caller.pool, pid).await);
+        return reply(external_sessions::binding::release_self(caller.pool, pid).await);
     }
     let thread = thread.ok().and_then(|Path(key)| key.parse::<u64>().ok());
     let (Some(thread @ 1..), Ok(Query(UnbindQuery { pid: None }))) = (thread, query) else {
@@ -245,7 +243,7 @@ pub(super) async fn unbind(
         );
     };
     reply(
-        external_adopt::binding::request(caller.pool, &thread.to_string())
+        external_sessions::binding::request(caller.pool, &thread.to_string())
             .await
             .unwrap_or_else(|| Err(Refusal::new(404, "not_bound", thread))),
     )

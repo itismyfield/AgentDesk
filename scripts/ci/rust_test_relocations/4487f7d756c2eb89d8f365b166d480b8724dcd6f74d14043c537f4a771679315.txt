@@ -1,0 +1,1 @@
+adk-discord src/services/discord/settings/write.rs services::discord::settings::write::runtime_settings_tests::file_only_credentials_do_not_launch_a_bot_or_resolve_a_token adk-chat src/services/chat/settings/write.rs services::chat::settings::write::runtime_settings_tests::file_only_credentials_do_not_launch_a_bot_or_resolve_a_token

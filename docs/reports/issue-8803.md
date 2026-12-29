@@ -8,7 +8,7 @@
 | --- | --- | ---: | ---: |
 | queued_head_admission_order_survives_duplicate_and_reopen | adk-engine | 11 | 0.690 |
 | a_durable_card_disposition_survives_channel_off_before_restart | adk-runtime | 9 | 0.414 |
-| restart_replay_host_reuses_source_keys_and_preserves_settlement_order | adk-discord | 1 | 0.925 |
+| restart_replay_host_reuses_source_keys_and_preserves_settlement_order | adk-chat | 1 | 0.925 |
 
 ## 기준 3 · 야간 퍼징 두 대상 모두 충돌 0건
 

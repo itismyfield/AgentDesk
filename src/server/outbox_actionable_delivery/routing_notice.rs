@@ -1,8 +1,8 @@
 use sqlx::PgPool;
 
 use super::PendingMessageOutboxRow;
+use crate::services::chat::status::HealthRegistry;
 use crate::services::cluster::intake_router_hook::owner_record::event::{self, Step};
-use crate::services::discord::health::HealthRegistry;
 
 pub(super) const UNRESOLVED: &str = "409 Conflict";
 
@@ -42,7 +42,7 @@ pub(super) async fn deliver(
     let nonce = event.nonce.clone();
     let content =
         crate::domain::outbound::alert_origin::prepend_operational_alert_origin(&event.content);
-    let message_id = match crate::services::discord::outbound::send_gate::post_routing_notice(
+    let message_id = match crate::services::chat::outbound::send_gate::post_routing_notice(
         registry, channel, &content, &event.bot, &nonce,
     )
     .await
@@ -96,7 +96,7 @@ pub(super) async fn deliver_owned(
     pool: &PgPool,
     row: &PendingMessageOutboxRow,
 ) -> Result<(String, String), (&'static str, String)> {
-    use crate::services::discord::outbound::send_gate;
+    use crate::services::chat::outbound::send_gate;
     use adk_runtime::services::remote_agent_mailbox::{Error, destination};
     let refused = |reason: &str| ("422 Unprocessable Entity", reason.to_owned());
     let mut owner = match destination(pool, row.id, &row.content).await {
@@ -115,7 +115,7 @@ pub(super) async fn deliver_owned(
             return Err(refused("publication destination mismatch"));
         }
         let name = binding(owner.channel).and_then(|b| b.reply_bot.as_deref());
-        if crate::services::discord::outbound::bot_http::clients(registry)
+        if crate::services::chat::outbound::bot_http::clients(registry)
             .reply_bot_identity(name)
             .await
             .map_err(retryable)?

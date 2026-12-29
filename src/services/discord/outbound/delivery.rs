@@ -7,13 +7,13 @@ use crate::domain::outbound::key::OutboundOperationKey;
 use crate::domain::outbound::policy::DISCORD_MESSAGE_HARD_LIMIT_CHARS as DISCORD_HARD_LIMIT_CHARS;
 use crate::domain::outbound::port::DispatchMessagePostError;
 use crate::domain::outbound::result::{DeliveredMessage, DeliveryResult, FallbackUsed};
-use crate::services::discord::formatting::{
+use crate::services::chat::formatting::{
     byte_index_at_discord_message_units, discord_message_units,
 };
 
 const DISCORD_SAFE_LIMIT_CHARS: usize = 1900;
 
-pub(in crate::services::discord) async fn deliver_outbound<C: DiscordOutboundClient>(
+pub(in crate::services::chat) async fn deliver_outbound<C: DiscordOutboundClient>(
     client: &C,
     dedup: &OutboundDeduper,
     message: DiscordOutboundMessage,
@@ -194,8 +194,8 @@ mod tests {
     use crate::domain::outbound::intent::OutboundIntent;
     use crate::domain::outbound::key::OutboundTargetKey;
     use crate::domain::outbound::port::DispatchMessagePostErrorKind;
-    use crate::services::discord::outbound::message::DiscordOutboundMessage;
-    use crate::services::discord::outbound::policy::DiscordOutboundPolicy;
+    use crate::services::chat::outbound::message::DiscordOutboundMessage;
+    use crate::services::chat::outbound::policy::DiscordOutboundPolicy;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -537,7 +537,7 @@ mod tests {
 
     #[tokio::test]
     async fn shared_deduper_blocks_same_key_across_producers() {
-        use crate::services::discord::outbound::shared_outbound_deduper;
+        use crate::services::chat::outbound::shared_outbound_deduper;
 
         let client = MockClient::default();
         let suffix = uuid::Uuid::new_v4();

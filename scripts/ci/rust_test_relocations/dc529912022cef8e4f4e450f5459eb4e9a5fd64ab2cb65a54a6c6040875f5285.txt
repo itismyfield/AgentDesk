@@ -1,0 +1,1 @@
+adk-discord src/services/discord/model_catalog/effort.rs services::discord::model_catalog::effort::tests::codex_effort_metadata_is_exact_model_specific_and_canonical adk-chat src/services/chat/models/effort.rs services::chat::models::effort::tests::codex_effort_metadata_is_exact_model_specific_and_canonical

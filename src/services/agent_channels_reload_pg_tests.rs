@@ -36,12 +36,12 @@ fn install_default(provider: &str) {
 #[tokio::test]
 async fn default_reload_during_binding_query_is_observed_after_await_pg() {
     if !child(
-        "services::discord::host_key_derivation::ke_session_tests::agent_channels_reload_pg::default_reload_during_binding_query_is_observed_after_await_pg",
+        "services::chat::host_key_derivation::ke_session_tests::agent_channels_reload_pg::default_reload_during_binding_query_is_observed_after_await_pg",
         "ADK_AGENT_CHANNELS_PG_CHILD",
     ) {
         return;
     }
-    let (db, pool) = crate::services::discord::host_defer_gate::tests::postgres().await;
+    let (db, pool) = crate::services::chat::host_defer_gate::tests::postgres().await;
     sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_cc, discord_channel_cdx) VALUES ('live-default', 'live-default', NULL, 'cc', 'cdx')")
         .execute(&pool).await.unwrap();
     let mut lock = pool.begin().await.unwrap();

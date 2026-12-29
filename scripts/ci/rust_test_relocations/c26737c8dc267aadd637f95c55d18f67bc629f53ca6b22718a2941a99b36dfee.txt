@@ -1,0 +1,1 @@
+adk-discord src/services/discord/turn_admission.rs services::discord::turn_admission::allowed_turn_sender_tests::allowed_bot_accepts_body_and_attachments adk-chat src/services/chat/input/admission.rs services::chat::turn_admission::allowed_turn_sender_tests::allowed_bot_accepts_body_and_attachments

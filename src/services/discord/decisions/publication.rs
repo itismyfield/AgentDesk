@@ -1,6 +1,6 @@
 use super::recommendation::{actions, option_label};
-use crate::services::discord::a2ui::{CATALOG, DiscordMessage, Surface};
-use crate::services::discord::id_bridge;
+use crate::services::chat::a2ui::{CATALOG, DiscordMessage, Surface};
+use crate::services::chat::ids;
 use adk_runtime::services::discord_http::admitted;
 use discord::http::{LightMethod, Request, Route};
 use discord::{ChannelId, GuildId, Http, UserId};
@@ -12,11 +12,11 @@ use uuid::Uuid;
 use crate::db::decisions::discussion;
 use crate::db::decisions::requests::{self, Lifecycle, PublicationOutcome, RequestRow};
 use crate::domain::bot_role::UtilityBotRole;
-use crate::services::discord::decision_forums::resolve_or_create;
-use crate::services::discord::http::ArchivedPublicPage;
-use crate::services::discord::outbound::bot_http::BotHandles;
-use crate::services::discord::outbound::o_writer_repost_io::{send_limited, wire_client};
-use crate::services::discord::{DiscordBotSettings, Error, SharedData, decision_forums};
+use crate::services::chat::decision_forums::resolve_or_create;
+use crate::services::chat::http::ArchivedPublicPage;
+use crate::services::chat::outbound::bot_http::BotHandles;
+use crate::services::chat::outbound::repost::{send_limited, wire_client};
+use crate::services::chat::{DiscordBotSettings, Error, SharedData, decision_forums};
 use crate::services::tui_o::repost::send::AttemptGuard;
 
 pub const BUTTON: &str = "decision:";
@@ -45,7 +45,7 @@ impl Audience {
     }
 
     pub async fn of(shared: &SharedData, request: &RequestRow) -> Option<Self> {
-        let ctx = crate::services::discord::outbound::bot_http::context(&shared.http);
+        let ctx = crate::services::chat::outbound::bot_http::context(&shared.http);
         let bot = ctx.map(|ctx| ctx.cache.current_user().id.to_string());
         let posts = request.provider_bot_id.is_none() || request.provider_bot_id == bot;
         let recipient = request.recipient.as_deref().filter(|_| posts);
@@ -243,9 +243,9 @@ pub async fn reconcile(
             continue;
         }
         let starter = thread.id.get().into();
-        let Ok(starter) = crate::services::discord::http::channel_message_value(
+        let Ok(starter) = crate::services::chat::http::channel_message_value(
             http,
-            id_bridge::channel_id(thread.id),
+            ids::channel_id(thread.id),
             starter,
         )
         .await
@@ -378,9 +378,9 @@ async fn render(
     let controls = (request.button_handles.as_slice(), disabled);
     let mut message = json!(layout(request, &sections, controls, mentions)?);
     message["content"] = Value::Null;
-    crate::services::discord::http::dispatch_channel_edit(
+    crate::services::chat::http::dispatch_channel_edit(
         http,
-        id_bridge::channel_id(thread),
+        ids::channel_id(thread),
         starter,
         message,
     )
@@ -573,8 +573,7 @@ pub async fn verified_card(
 ) -> Result<bool, Error> {
     let thread = parsed(&request.publication.forum_thread_id)?;
     let starter = parsed(&request.publication.forum_message_id)?;
-    let message =
-        crate::services::discord::http::channel_message_value(http, thread, starter).await?;
+    let message = crate::services::chat::http::channel_message_value(http, thread, starter).await?;
     let parts = &message["components"][0]["components"];
     let Some(raw) = parts[0]["content"].as_str() else {
         return Ok(false);

@@ -1,5 +1,5 @@
-use crate::services::discord::health::HealthRegistry;
-use crate::services::discord::outbound::bot_http;
+use crate::services::chat::outbound::bot_http;
+use crate::services::chat::status::HealthRegistry;
 use std::sync::{Arc, atomic::Ordering};
 use std::time::Duration;
 
@@ -13,9 +13,9 @@ use super::{discussion as replies, followup, publication};
 use crate::db::decisions::discussion;
 use crate::db::decisions::requests::{self, Lifecycle, PublicationState, RequestRow};
 use crate::db::postgres::PooledAdvisoryLock;
-use crate::services::discord::outbound::bot_http::BotHandles;
-use crate::services::discord::queue_io::waiting_inputs::load_waiting_queue;
-use crate::services::discord::{Error, SharedData, decision_drain};
+use crate::services::chat::outbound::bot_http::BotHandles;
+use crate::services::chat::queue::waiting_inputs::load_waiting_queue;
+use crate::services::chat::{Error, SharedData, decision_drain};
 
 const SWEEP: Duration = Duration::from_secs(15);
 const FIRST_POST: Duration = Duration::from_secs(10);
