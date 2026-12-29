@@ -1,5 +1,6 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -13,7 +14,9 @@ use crate::services::tui_o::shadow::{
     CODEX_BODYLESS_ABORT_VERSION, CODEX_ERROR_FOOTER_VERSION, ShadowProvider, SourceId,
     TURN_SUMMARY_SUFFIX, UnitKey, UnitKeyRef, UnitKind,
 };
-use crate::services::tui_o::store::ledger::exclusion_reason::TURN_SUMMARY_REPLACED;
+use crate::services::tui_o::store::ledger::{
+    CardSnapshot, ResultKey, exclusion_reason::TURN_SUMMARY_REPLACED, prefix,
+};
 use crate::services::tui_prompt_dedupe::{
     binding_context::verified_codex_execution_root, binding_events as p5,
 };
@@ -33,7 +36,9 @@ pub struct SummaryInputs {
 }
 
 pub(super) struct TurnSummaryRun {
-    inputs: SummaryInputs,
+    turn_marks: Box<[Box<str>]>,
+    disposed: Disposed,
+    context_window: Option<u64>,
     pub(super) codex_profile_for_sessions: fn(&Path) -> Option<String>,
     pub(super) codex_subscription_check: fn(&str) -> bool,
     channel: u64,
@@ -88,6 +93,23 @@ fn codex_footer_root(
     )
 }
 
+struct Disposed {
+    hashes: Box<[u64]>,
+    calls: Arc<CardSnapshot>,
+}
+
+impl Disposed {
+    fn contains(&self, key: &UnitKey) -> bool {
+        self.calls
+            .get(&prefix(key))
+            .is_some_and(|calls| calls.excluded(ResultKey::parse(&key.native_key)))
+            || self
+                .hashes
+                .binary_search(&UnitKeyRef::from(key).unit_hash())
+                .is_ok()
+    }
+}
+
 impl TurnSummaryRun {
     pub(super) fn current_thoughts(&mut self) -> Option<&mut Thoughts> {
         self.open
@@ -103,9 +125,23 @@ impl TurnSummaryRun {
             .map(|turn| &mut turn.thoughts)
     }
 
-    pub(super) fn new(channel: u64, provider: ShadowProvider, inputs: SummaryInputs) -> Self {
+    pub(super) fn new(
+        channel: u64,
+        provider: ShadowProvider,
+        inputs: SummaryInputs,
+        calls: Arc<CardSnapshot>,
+    ) -> Self {
         Self {
-            inputs,
+            turn_marks: inputs
+                .turn_marks
+                .into_iter()
+                .map(String::into_boxed_str)
+                .collect(),
+            disposed: Disposed {
+                hashes: inputs.disposed.into_iter().collect(),
+                calls,
+            },
+            context_window: inputs.context_window,
             codex_profile_for_sessions: |_| None,
             codex_subscription_check: |_| false,
             channel,
@@ -228,11 +264,7 @@ impl TurnSummaryRun {
             let mut unit_key = first.clone();
             unit_key.kind = UnitKind::Tool;
             unit_key.native_key.push_str(TURN_SUMMARY_SUFFIX);
-            if self
-                .inputs
-                .disposed
-                .contains(&UnitKeyRef::from(&unit_key).unit_hash())
-            {
+            if self.disposed.contains(&unit_key) {
                 return work;
             }
             if turn.eligible {
@@ -375,11 +407,11 @@ impl TurnSummaryRun {
         let mut mark = key.clone();
         mark.kind = UnitKind::Tool;
         mark.native_key.push_str("#turn");
-        turn.eligible = !self
-            .inputs
-            .disposed
-            .contains(&UnitKeyRef::from(key).unit_hash())
-            || self.inputs.turn_marks.contains(&mark.native_key);
+        turn.eligible = !self.disposed.contains(key)
+            || self
+                .turn_marks
+                .binary_search_by(|text| text.as_ref().cmp(&mark.native_key))
+                .is_ok();
         turn.first = Some(key.clone());
         if !turn.eligible {
             return Vec::new();
@@ -508,7 +540,7 @@ impl TurnSummaryRun {
             .used
             .zip(
                 turn.context_window
-                    .or(self.inputs.context_window)
+                    .or(self.context_window)
                     .filter(|window| *window > 0),
             )
             .map(|(used, window)| {

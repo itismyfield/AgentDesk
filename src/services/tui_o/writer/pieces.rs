@@ -162,7 +162,17 @@ impl UnitDeriver {
     }
 
     pub fn with_turn_summary(mut self, inputs: SummaryInputs) -> Self {
-        self.summary = Some(TurnSummaryRun::new(self.channel, self.provider, inputs));
+        let calls = self
+            .cards
+            .as_ref()
+            .map(|cards| cards.calls.clone())
+            .unwrap_or_default();
+        self.summary = Some(TurnSummaryRun::new(
+            self.channel,
+            self.provider,
+            inputs,
+            calls,
+        ));
         self
     }
 
