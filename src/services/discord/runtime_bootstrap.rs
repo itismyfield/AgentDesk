@@ -193,10 +193,14 @@ fn bot_boot_settings() -> crate::config::Config {
 }
 
 #[cfg(unix)]
-pub fn agy_imessage_writer(
+pub fn install_agy_imessage_writer() {
+    crate::services::imsg_reply::agy_input::install_writer_lookup(agy_imessage_writer);
+}
+
+#[cfg(unix)]
+fn agy_imessage_writer(
     provider: &ProviderKind,
     destination: u64,
-    logical_channel: u64,
 ) -> Option<crate::services::imsg_reply::agy_input::WriterGate> {
     use crate::services::imsg_reply::agy_input::{WriterGate, WriterSelection};
     use crate::services::{
@@ -207,7 +211,6 @@ pub fn agy_imessage_writer(
     if !crate::services::agy_acp::plan::allows_input(enabled, provider) {
         return None;
     }
-    crate::services::turn_host::recorded_seat(destination, logical_channel)?;
     let ready = || {
         let target = cutover::boot_snapshot()?.agy_target(destination)?;
         let root = crate::config::runtime_root()?;
@@ -229,7 +232,7 @@ pub fn agy_imessage_writer(
 pub async fn run_bot(token: &str, provider: ProviderKind, context: RunBotContext) {
     #[cfg(unix)]
     if provider == ProviderKind::Antigravity {
-        crate::services::imsg_reply::agy_input::install_writer_lookup(agy_imessage_writer);
+        install_agy_imessage_writer();
     }
     let RunBotContext {
         replay_restart,
