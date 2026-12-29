@@ -296,7 +296,10 @@ export function connectVoice(input: Binding, ports: Ports) {
     speech(userId) {
       if (userId !== ownerId) return
       const id = player.observe({ type: 'speechStart', userId, generation })
-      if (id !== undefined) return (decision = 'backchannel') => player.speechDecision(generation, id, decision)
+      if (id !== undefined) return (decision = 'backchannel') => {
+        work.speechDecision(decision)
+        player.speechDecision(generation, id, decision)
+      }
     },
     record(turn) {
       log.run(reference(turn), turn.userId, turn.text, turn.confidence)
