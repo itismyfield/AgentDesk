@@ -184,23 +184,25 @@ pub async fn admitted_execution(
         let (run, _) = unbound::hosted_bound::read_view(shared, provider, channel).await?;
         return Some(*run.record);
     }
-    channel_execution(shared, provider, channel).await
+    channel_execution(
+        shared.pg_pool.as_ref()?,
+        &shared.token_hash,
+        provider,
+        channel,
+    )
+    .await
 }
 
 pub async fn channel_execution(
-    shared: &SharedData,
+    pool: &sqlx::PgPool,
+    bot: &str,
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Option<HostedExecution> {
     use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord};
     use crate::services::discord::session_canonical_identity::lookup_hosted;
-    let HostedLookup::Found(found) = lookup_hosted(
-        shared.pg_pool.as_ref()?,
-        &shared.token_hash,
-        provider.as_str(),
-        &channel.to_string(),
-    )
-    .await
+    let HostedLookup::Found(found) =
+        lookup_hosted(pool, bot, provider.as_str(), &channel.to_string()).await
     else {
         return None;
     };

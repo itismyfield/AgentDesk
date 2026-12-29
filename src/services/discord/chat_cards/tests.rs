@@ -1634,7 +1634,7 @@ fn a_window_first_seen_while_its_card_is_being_read_keeps_that_card_pg() {
                 .execute(&mut *held)
                 .await
                 .unwrap();
-            CHOICE_REQUESTS.send_modify(|version| *version += 1);
+            CHOICE_REQUESTS.send_modify(|_| {});
             let waiting = async || {
                 let read = sqlx::query_scalar::<_, String>(
                     "SELECT query FROM pg_stat_activity

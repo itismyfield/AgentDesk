@@ -501,7 +501,7 @@ impl CoreExecution {
     pub fn submit(&self, text: &str) -> Result<SubmitAck, HostError> {
         let kind = self.host.kind().as_str();
         let send = || {
-            if crate::services::claude_tui::hook_server::permission_open(&self.nonce) {
+            if crate::services::agent_protocol::choice::permission_open(&self.nonce) {
                 return Err("waiting for permission".into());
             }
             match self.observed_status(Instant::now()) {

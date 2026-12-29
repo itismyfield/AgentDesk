@@ -501,7 +501,7 @@ mod desk {
             .unwrap();
             session_choice::click(
                 self.rig.pool(),
-                &self.rig.shared,
+                self.rig.shared.choice_access(),
                 &click,
                 &self.rig.shared.provider,
             )

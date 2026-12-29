@@ -2,7 +2,10 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
-pub use crate::services::agent_protocol::choice::{CHOICE_REQUESTS, ChoiceRequest};
+use crate::services::agent_protocol::choice::Pending;
+pub use crate::services::agent_protocol::choice::{
+    CHOICE_REQUESTS, ChoiceRequest, permission_open,
+};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -125,13 +128,14 @@ pub fn note_choice_hook(nonce: &str, kind: &HookEventKind, payload: &Value) {
     let root = agent.is_none();
     let mut executions = executions();
     if (*kind == HookEventKind::Stop && root) || (*kind == HookEventKind::SubagentStop && !root) {
-        LIVE.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .retain(|_, p| p.nonce != nonce || p.agent.as_str() != agent);
+        CHOICE_REQUESTS.send_modify(|requests| {
+            requests
+                .live
+                .retain(|_, p| p.nonce != nonce || p.agent.as_str() != agent)
+        });
         if executions.get_mut(nonce).is_some_and(|e| e.retire(agent)) {
             executions.remove(nonce);
         }
-        CHOICE_REQUESTS.send_modify(|version| *version += 1);
         return;
     }
     let Some(name) = payload["tool_name"].as_str() else {
@@ -206,7 +210,7 @@ pub fn note_choice_hook(nonce: &str, kind: &HookEventKind, payload: &Value) {
         _ => return,
     }
     drop(executions);
-    CHOICE_REQUESTS.send_modify(|version| *version += 1);
+    CHOICE_REQUESTS.send_modify(|_| {});
 }
 
 pub fn choice_request(
@@ -270,58 +274,38 @@ pub fn settle_choice_request(nonce: &str, seq: u64, id: &str) {
     }
 }
 
-struct Pending {
-    channel: u64,
-    nonce: String,
-    agent: Value,
-    question: ChoiceRequest,
-    sender: tokio::sync::oneshot::Sender<bool>,
-}
-
-static LIVE: LazyLock<Mutex<std::collections::BTreeMap<u64, Pending>>> =
-    LazyLock::new(Default::default);
-
 struct Open(u64);
 
 impl Drop for Open {
     fn drop(&mut self) {
-        LIVE.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&self.0);
-        CHOICE_REQUESTS.send_modify(|n| *n += 1);
+        CHOICE_REQUESTS.send_if_modified(|requests| requests.live.remove(&self.0).is_some());
     }
 }
 
 pub fn permission_channels() -> Vec<u64> {
-    LIVE.lock()
-        .unwrap_or_else(|e| e.into_inner())
+    CHOICE_REQUESTS
+        .borrow()
+        .live
         .values()
         .map(|p| p.channel)
         .collect()
 }
 
-pub fn permission_open(nonce: &str) -> bool {
-    LIVE.lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .values()
-        .any(|p| p.nonce == nonce)
-}
-
 pub fn permission(channel: u64) -> Option<(u64, String, ChoiceRequest)> {
-    let live = LIVE.lock().ok()?;
-    let (&seq, p) = live.iter().find(|(_, p)| p.channel == channel)?;
+    let requests = CHOICE_REQUESTS.borrow();
+    let (&seq, p) = requests.live.iter().find(|(_, p)| p.channel == channel)?;
     Some((seq, p.nonce.clone(), p.question.clone()))
 }
 
 pub fn decide(nonce: &str, seq: u64, allow: bool) -> bool {
-    let Ok(mut live) = LIVE.lock() else {
-        return false;
-    };
-    if !live.get(&seq).is_some_and(|p| p.nonce == nonce) {
-        return false;
-    }
-    live.remove(&seq)
-        .is_some_and(|p| p.sender.send(allow).is_ok())
+    let mut pending = None;
+    CHOICE_REQUESTS.send_if_modified(|requests| {
+        if requests.live.get(&seq).is_some_and(|p| p.nonce == nonce) {
+            pending = requests.live.remove(&seq);
+        }
+        pending.is_some()
+    });
+    pending.is_some_and(|p| p.sender.send(allow).is_ok())
 }
 
 pub(super) async fn ask(ctx: BindingContext, channel: u64, p: Value) -> Value {
@@ -362,17 +346,18 @@ pub(super) async fn ask(ctx: BindingContext, channel: u64, p: Value) -> Value {
     };
     let (sender, mut rx) = tokio::sync::oneshot::channel();
     let open = Open(SEQ.fetch_add(1, Ordering::Relaxed));
-    LIVE.lock().unwrap_or_else(|e| e.into_inner()).insert(
-        open.0,
-        Pending {
-            channel,
-            nonce: nonce.clone(),
-            agent: p["agent_id"].clone(),
-            question,
-            sender,
-        },
-    );
-    CHOICE_REQUESTS.send_modify(|n| *n += 1);
+    CHOICE_REQUESTS.send_modify(|requests| {
+        requests.live.insert(
+            open.0,
+            Pending {
+                channel,
+                nonce: nonce.clone(),
+                agent: p["agent_id"].clone(),
+                question,
+                sender,
+            },
+        );
+    });
     loop {
         tokio::select! {
             answer = &mut rx => {

@@ -398,19 +398,29 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
     Some(prompt)
 }
 
+pub(super) struct Access<'a> {
+    bot: &'a str,
+    settings: &'a tokio::sync::RwLock<super::DiscordBotSettings>,
+    io: TurnIo,
+}
+
+impl SharedData {
+    pub(super) fn choice_access(&self) -> Option<Access<'_>> {
+        Some(Access {
+            bot: &self.token_hash,
+            settings: &self.settings,
+            io: self.turn_io()?,
+        })
+    }
+}
+
 impl Card {
-    async fn authorized(
-        &self,
-        shared: &SharedData,
-        io: &TurnIo,
-        channel: ChannelId,
-        user: u64,
-    ) -> bool {
+    async fn authorized(&self, access: &Access<'_>, channel: ChannelId, user: u64) -> bool {
         self.channel == channel.get()
-            && self.bot == shared.token_hash
+            && self.bot == access.bot
             && self.guild.is_some()
             && self.guild
-                == guild(shared, io, channel, &self.provider, Some(user))
+                == guild(access, channel, &self.provider, Some(user))
                     .await
                     .ok()
                     .flatten()
@@ -542,15 +552,15 @@ impl Row {
 }
 
 async fn guild(
-    shared: &SharedData,
-    io: &TurnIo,
+    access: &Access<'_>,
     channel: ChannelId,
     provider: &str,
     user: Option<u64>,
 ) -> Result<Option<u64>, Error> {
     use super::settings::bot_settings_allow_channel;
     use crate::domain::channel::ChannelKind;
-    let Some(info) = io
+    let Some(info) = access
+        .io
         .channel(channel)
         .await?
         .filter(|c| c.id == channel && !c.closed)
@@ -558,7 +568,7 @@ async fn guild(
         return Ok(None);
     };
     let parent = info.parent_id.filter(|_| info.kind == ChannelKind::Thread);
-    let settings = shared.settings.read().await;
+    let settings = access.settings.read().await;
     if user.is_some_and(|id| !settings.allows_human_input(id))
         || settings.provider.as_str() != provider
         || !(bot_settings_allow_channel(&settings, channel)
@@ -583,7 +593,7 @@ async fn guild(
 
 pub(super) async fn click(
     pool: &PgPool,
-    shared: &SharedData,
+    access: Option<Access<'_>>,
     i: &ComponentInteraction,
     provider: &ProviderKind,
 ) -> Result<bool, Error> {
@@ -621,11 +631,11 @@ pub(super) async fn click(
         && card.message == i.message.id.get()
         && card.provider == provider.as_str()
         && index < card.prompt.choices.len();
-    let Some(io) = shared.turn_io() else {
+    let Some(access) = access else {
         return Ok(false);
     };
     let channel = super::id_bridge::channel_id(i.channel_id);
-    if !current || !card.authorized(shared, &io, channel, i.user.id.get()).await {
+    if !current || !card.authorized(&access, channel, i.user.id.get()).await {
         return Ok(false);
     }
     row.change(pool, |card| {
@@ -646,7 +656,7 @@ pub(super) async fn component(
     i.defer_ephemeral(ctx).await?;
     let taken = match &data.shared.pg_pool {
         Some(pool) if ctx.http.application_id() == Some(i.application_id) => {
-            click(pool, &data.shared, i, &data.provider).await
+            click(pool, data.shared.choice_access(), i, &data.provider).await
         }
         Some(_) => Ok(false),
         None => Err("postgres unavailable".into()),
@@ -840,7 +850,8 @@ struct Worker {
 }
 
 async fn recorded(
-    shared: &SharedData,
+    pool: &PgPool,
+    bot: &str,
     provider: &ProviderKind,
     channel: u64,
 ) -> Option<ChoiceWindow> {
@@ -848,7 +859,7 @@ async fn recorded(
     let request = turn.question?;
     let nonce = turn.execution.simple().to_string();
     let owner = if matches!(request.2, ChoiceRequest::Approval { .. }) {
-        let run = channel_execution(shared, provider, channel.into()).await?;
+        let run = channel_execution(pool, bot, provider, channel.into()).await?;
         if run.execution_nonce != nonce || turn.owner.is_some_and(|o| o != run.owner) {
             return None;
         }
@@ -894,9 +905,14 @@ impl Worker {
                 }),
             }));
         }
-        if let Some(window) = recorded(&self.shared, &self.provider, self.channel)
-            .await
-            .filter(ours)
+        if let Some(window) = recorded(
+            &self.pool,
+            &self.shared.token_hash,
+            &self.provider,
+            self.channel,
+        )
+        .await
+        .filter(ours)
         {
             return Some(Some(window));
         }
@@ -967,15 +983,9 @@ impl Worker {
             *opened == window.opened && (prompt.request.is_none() || &prompt.request == request)
         });
         if !answered
-            && let Some(io) = self.shared.turn_io()
-            && let Some(server) = guild(
-                &self.shared,
-                &io,
-                self.channel.into(),
-                self.provider.as_str(),
-                None,
-            )
-            .await?
+            && let Some(access) = self.shared.choice_access()
+            && let Some(server) =
+                guild(&access, self.channel.into(), self.provider.as_str(), None).await?
         {
             self.post(&http, window, prompt, server).await?;
             return Ok(Some(Duration::ZERO));
@@ -1161,7 +1171,6 @@ impl Worker {
     async fn answer(&mut self, row: &mut Row, window: &ChoiceWindow) -> Result<Duration, Error> {
         let (at, user) = row.card.picked.ok_or("session choice lost its pick")?;
         let channel = ChannelId::new(self.channel);
-        let io = self.shared.turn_io().ok_or("discord client unavailable")?;
         let (shared, provider) = (self.shared.clone(), self.provider.clone());
         let (pool, window) = (self.pool.clone(), window.clone());
         let mut claimed = row.clone();
@@ -1169,21 +1178,29 @@ impl Worker {
         let (sent, claimed) = tokio::task::spawn_blocking(move || {
             let card = claimed.card.clone();
             let shared = &shared;
+            let Some(access) = shared.choice_access() else {
+                return (Sent::Unread, claimed);
+            };
             let owner = || {
                 if window.location.is_none() {
-                    runtime.block_on(channel_execution(shared, &provider, channel))
+                    runtime.block_on(channel_execution(
+                        &pool,
+                        &shared.token_hash,
+                        &provider,
+                        channel,
+                    ))
                 } else {
                     runtime.block_on(admitted_execution(shared, &provider, channel))
                 }
             };
             let claim = || {
-                if !runtime.block_on(card.authorized(shared, &io, channel, user)) {
+                if !runtime.block_on(card.authorized(&access, channel, user)) {
                     return false;
                 }
                 let claim = claimed.change(&pool, |card| card.state = State::Sending);
                 runtime.block_on(claim).unwrap_or(false)
             };
-            let wake = || Some(|| (io.replay.wake)(shared, channel.get()));
+            let wake = || Some(|| (access.io.replay.wake)(shared, channel.get()));
             let sent = send(&window, &card, at, owner, claim, wake);
             (sent, claimed)
         })

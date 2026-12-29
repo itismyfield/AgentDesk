@@ -300,7 +300,7 @@ fn begin_display(
     };
     let prior = entries.insert(header.destination, display);
     if prior.is_some_and(|old| old.question.is_some()) {
-        CHOICE_REQUESTS.send_modify(|n| *n += 1);
+        CHOICE_REQUESTS.send_modify(|_| {});
     }
     true
 }
@@ -370,7 +370,7 @@ impl TurnDisplay {
         }
         if !live || turn.question.is_some() {
             let (_, key, request) = turn.question.take()?;
-            CHOICE_REQUESTS.send_modify(|n| *n += 1);
+            CHOICE_REQUESTS.send_modify(|_| {});
             let label = turn.picked.take().filter(|_| live)?;
             if let ChoiceRequest::Approval {
                 ref allow,
@@ -389,7 +389,7 @@ impl TurnDisplay {
         if permission {
             turn.since.get_or_insert_with(chrono::Utc::now);
             turn.question = Some((cause, cause.to_string(), wire::approval(p)));
-            CHOICE_REQUESTS.send_modify(|n| *n += 1);
+            CHOICE_REQUESTS.send_modify(|_| {});
             return Some(None);
         }
         let schema = &p["requestedSchema"];
@@ -412,7 +412,7 @@ impl TurnDisplay {
         let request = ChoiceRequest::question(q, "oneOf", "const")?;
         turn.since.get_or_insert_with(chrono::Utc::now);
         turn.question = Some((cause, key.clone(), request));
-        CHOICE_REQUESTS.send_modify(|n| *n += 1);
+        CHOICE_REQUESTS.send_modify(|_| {});
         Some(None)
     }
 }
@@ -2443,7 +2443,7 @@ impl Driver<'_> {
         {
             t.question = None;
             t.picked = None;
-            CHOICE_REQUESTS.send_modify(|n| *n += 1);
+            CHOICE_REQUESTS.send_modify(|_| {});
         }
         for (cause, (id, method, params)) in pending.clone() {
             if self.reply(cause, &id, &method, &params, after).await? {
