@@ -9,7 +9,6 @@ use sqlx::PgPool;
 use tokio::sync::mpsc;
 
 pub mod events;
-pub mod metrics;
 pub mod ops_alerts;
 pub mod session_inventory;
 pub mod turn_lifecycle;
@@ -46,14 +45,10 @@ pub fn record_campaign_node_limit_near(campaign_id: &str, node_count: usize) {
         warn_threshold = NODE_WARN_THRESHOLD,
         "campaign_node_limit_near"
     );
-    emit::emit_event(
+    emit::emit_signal(
         "campaign_node_limit_near",
         None,
-        None,
-        None,
-        None,
         Some("warn"),
-        None,
         serde_json::json!({
             "campaign_id": campaign_id,
             "node_count": node_count,

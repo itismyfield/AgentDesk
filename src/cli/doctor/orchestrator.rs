@@ -15,7 +15,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use super::contract::{DoctorProfile, SecurityExposure, Severity};
 use super::{health, mailbox};
@@ -30,6 +29,7 @@ mod disk_usage;
 use disk_usage::check_disk_usage;
 mod configuration_audit;
 mod optional_connector_checks;
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 use crate::cli::dcserver;
 use crate::config;
 use crate::domain::provider::ProviderKind;
@@ -47,37 +47,33 @@ pub(crate) struct DoctorOptions {
     pub(crate) artifact_path: Option<PathBuf>,
 }
 
-enum_labels!(
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    enum CheckGroup {
-        Core => "core",
-        ProviderRuntime => "provider_runtime",
-        OptionalConnectors => "optional_connectors",
-    }
-    fn as_str(self) -> &'static str
-);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum CheckGroup {
+    Core,
+    ProviderRuntime,
+    OptionalConnectors,
+}
 
 impl CheckGroup {
     fn default_subsystem(self) -> &'static str {
         match self {
-            CheckGroup::Core => "server",
-            CheckGroup::ProviderRuntime => "provider_runtime",
-            CheckGroup::OptionalConnectors => "optional_connectors",
+            Self::Core => "server",
+            Self::ProviderRuntime => "provider_runtime",
+            Self::OptionalConnectors => "optional_connectors",
         }
     }
 }
 
-enum_labels!(
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    enum CheckStatus {
-        Pass => "pass",
-        Warn => "warn",
-        Fail => "fail",
-    }
-    fn as_str(self) -> &'static str
-);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum CheckStatus {
+    Pass,
+    Warn,
+    Fail,
+}
 
-#[derive(Clone)]
+#[derive(Clone, Serialize)]
 struct Check {
     id: &'static str,
     group: CheckGroup,
@@ -85,6 +81,7 @@ struct Check {
     status: CheckStatus,
     severity: Severity,
     subsystem: &'static str,
+    ok: bool,
     detail: String,
     guidance: Option<String>,
     path: Option<String>,
@@ -96,104 +93,15 @@ struct Check {
     security_exposure: SecurityExposure,
 }
 
-impl Serialize for Check {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeStruct;
-        let mut out = serializer.serialize_struct("Check", 16)?;
-        out.serialize_field("id", self.id)?;
-        out.serialize_field("group", self.group.as_str())?;
-        out.serialize_field("name", self.name)?;
-        out.serialize_field("status", self.status.as_str())?;
-        out.serialize_field("severity", &self.severity)?;
-        out.serialize_field("subsystem", self.subsystem)?;
-        out.serialize_field("ok", &matches!(self.status, CheckStatus::Pass))?;
-        out.serialize_field("detail", &self.detail)?;
-        out.serialize_field("guidance", &self.guidance)?;
-        out.serialize_field("path", &self.path)?;
-        out.serialize_field("expected", &self.expected)?;
-        out.serialize_field("actual", &self.actual)?;
-        out.serialize_field("next_steps", &self.next_steps)?;
-        out.serialize_field("evidence", &self.evidence)?;
-        out.serialize_field("fix_safety", &self.fix_safety)?;
-        out.serialize_field("security_exposure", &self.security_exposure)?;
-        out.end()
-    }
-}
-
 impl Check {
-    fn new(
-        id: &'static str,
-        group: CheckGroup,
-        name: &'static str,
-        status: CheckStatus,
-        detail: impl Into<String>,
-        guidance: Option<String>,
-    ) -> Self {
-        let (severity, fix_safety) = match status {
-            CheckStatus::Pass => (Severity::Info, FixSafety::ReadOnly),
-            CheckStatus::Warn => (Severity::Warning, FixSafety::ReadOnly),
-            CheckStatus::Fail => (Severity::Error, FixSafety::NotFixable),
-        };
-        Self {
-            id,
-            group,
-            name,
-            status,
-            severity,
-            subsystem: group.default_subsystem(),
-            detail: detail.into(),
-            guidance,
-            path: None,
-            expected: None,
-            actual: None,
-            next_steps: Vec::new(),
-            evidence: None,
-            fix_safety,
-            security_exposure: SecurityExposure::None,
-        }
-    }
-
+    #[cfg(test)]
     fn ok(
         id: &'static str,
         group: CheckGroup,
         name: &'static str,
         detail: impl Into<String>,
     ) -> Self {
-        Self::new(id, group, name, CheckStatus::Pass, detail, None)
-    }
-
-    fn warn(
-        id: &'static str,
-        group: CheckGroup,
-        name: &'static str,
-        detail: impl Into<String>,
-        guidance: impl Into<String>,
-    ) -> Self {
-        Self::new(
-            id,
-            group,
-            name,
-            CheckStatus::Warn,
-            detail,
-            Some(guidance.into()),
-        )
-    }
-
-    fn fail(
-        id: &'static str,
-        group: CheckGroup,
-        name: &'static str,
-        detail: impl Into<String>,
-        guidance: impl Into<String>,
-    ) -> Self {
-        Self::new(
-            id,
-            group,
-            name,
-            CheckStatus::Fail,
-            detail,
-            Some(guidance.into()),
-        )
+        CheckTemplate::new(id, group, name).ok(detail)
     }
 
     fn with_path(mut self, path: impl Into<String>) -> Self {
@@ -247,10 +155,9 @@ struct CheckTemplate {
     id: &'static str,
     group: CheckGroup,
     name: &'static str,
-    subsystem: Option<&'static str>,
+    subsystem: &'static str,
     path: Option<String>,
-    fix_safety: Option<FixSafety>,
-    security_exposure: Option<SecurityExposure>,
+    security_exposure: SecurityExposure,
     evidence: Option<Value>,
 }
 
@@ -260,16 +167,15 @@ impl CheckTemplate {
             id,
             group,
             name,
-            subsystem: None,
+            subsystem: group.default_subsystem(),
             path: None,
-            fix_safety: None,
-            security_exposure: None,
+            security_exposure: SecurityExposure::None,
             evidence: None,
         }
     }
 
     fn with_subsystem(mut self, subsystem: &'static str) -> Self {
-        self.subsystem = Some(subsystem);
+        self.subsystem = subsystem;
         self
     }
 
@@ -278,13 +184,8 @@ impl CheckTemplate {
         self
     }
 
-    fn with_fix_safety(mut self, fix_safety: FixSafety) -> Self {
-        self.fix_safety = Some(fix_safety);
-        self
-    }
-
     fn with_security_exposure(mut self, security_exposure: SecurityExposure) -> Self {
-        self.security_exposure = Some(security_exposure);
+        self.security_exposure = security_exposure;
         self
     }
 
@@ -293,39 +194,42 @@ impl CheckTemplate {
         self
     }
 
-    fn apply(&self, mut check: Check) -> Check {
-        if let Some(subsystem) = self.subsystem {
-            check = check.with_subsystem(subsystem);
+    fn finish(self, status: CheckStatus, detail: String, guidance: Option<String>) -> Check {
+        let (severity, fix_safety) = match status {
+            CheckStatus::Pass => (Severity::Info, FixSafety::ReadOnly),
+            CheckStatus::Warn => (Severity::Warning, FixSafety::ReadOnly),
+            CheckStatus::Fail => (Severity::Error, FixSafety::NotFixable),
+        };
+        Check {
+            id: self.id,
+            group: self.group,
+            name: self.name,
+            status,
+            severity,
+            subsystem: self.subsystem,
+            ok: status == CheckStatus::Pass,
+            detail,
+            guidance,
+            path: self.path,
+            expected: None,
+            actual: None,
+            next_steps: Vec::new(),
+            evidence: self.evidence,
+            fix_safety,
+            security_exposure: self.security_exposure,
         }
-        if let Some(path) = &self.path {
-            check = check.with_path(path.clone());
-        }
-        if let Some(fix_safety) = self.fix_safety {
-            check = check.with_fix_safety(fix_safety);
-        }
-        if let Some(security_exposure) = self.security_exposure {
-            check = check.with_security_exposure(security_exposure);
-        }
-        if let Some(evidence) = &self.evidence {
-            check = check.with_evidence(evidence.clone());
-        }
-        check
     }
 
-    fn ok(&self, detail: impl Into<String>) -> Check {
-        self.apply(Check::ok(self.id, self.group, self.name, detail))
+    fn ok(self, detail: impl Into<String>) -> Check {
+        self.finish(CheckStatus::Pass, detail.into(), None)
     }
 
-    fn warn(&self, detail: impl Into<String>, guidance: impl Into<String>) -> Check {
-        self.apply(Check::warn(
-            self.id, self.group, self.name, detail, guidance,
-        ))
+    fn warn(self, detail: impl Into<String>, guidance: impl Into<String>) -> Check {
+        self.finish(CheckStatus::Warn, detail.into(), Some(guidance.into()))
     }
 
-    fn fail(&self, detail: impl Into<String>, guidance: impl Into<String>) -> Check {
-        self.apply(Check::fail(
-            self.id, self.group, self.name, detail, guidance,
-        ))
+    fn fail(self, detail: impl Into<String>, guidance: impl Into<String>) -> Check {
+        self.finish(CheckStatus::Fail, detail.into(), Some(guidance.into()))
     }
 }
 
@@ -345,21 +249,23 @@ struct FixAction {
 }
 
 impl FixAction {
-    fn new(
-        id: &'static str,
-        name: &'static str,
-        status: &'static str,
-        ok: bool,
-        detail: impl Into<String>,
-        fix_safety: FixSafety,
-        safety_gate: &'static str,
-    ) -> Self {
+    fn from_result(id: &'static str, name: &'static str, result: Result<String, String>) -> Self {
+        let ok = result.is_ok();
+        let (detail, status, fix_safety, safety_gate) = match result {
+            Ok(detail) => (
+                detail,
+                "applied",
+                FixSafety::SafeLocalRepair,
+                "safe_local_repair",
+            ),
+            Err(detail) => (detail, "failed", FixSafety::NotFixable, "repair_failed"),
+        };
         Self {
             id,
             name,
             status,
             ok,
-            detail: detail.into(),
+            detail,
             skipped: false,
             requires_explicit_consent: false,
             fix_safety,
@@ -369,30 +275,6 @@ impl FixAction {
         }
     }
 
-    fn ok(id: &'static str, name: &'static str, detail: impl Into<String>) -> Self {
-        Self::new(
-            id,
-            name,
-            "applied",
-            true,
-            detail,
-            FixSafety::SafeLocalRepair,
-            "safe_local_repair",
-        )
-    }
-
-    fn fail(id: &'static str, name: &'static str, detail: impl Into<String>) -> Self {
-        Self::new(
-            id,
-            name,
-            "failed",
-            false,
-            detail,
-            FixSafety::NotFixable,
-            "repair_failed",
-        )
-    }
-
     fn skipped(
         id: &'static str,
         name: &'static str,
@@ -400,33 +282,19 @@ impl FixAction {
         fix_safety: FixSafety,
         reason: impl Into<String>,
     ) -> Self {
-        let mut action = Self::new(
+        Self {
             id,
             name,
-            "skipped",
-            true,
-            detail,
+            status: "skipped",
+            ok: true,
+            detail: detail.into(),
+            skipped: true,
+            requires_explicit_consent: !matches!(fix_safety, FixSafety::ReadOnly),
             fix_safety,
-            "explicit_consent_required",
-        );
-        action.skipped = true;
-        action.requires_explicit_consent = !matches!(fix_safety, FixSafety::ReadOnly);
-        action.skipped_reason = Some(reason.into());
-        action
-    }
-
-    fn partial(id: &'static str, name: &'static str, detail: impl Into<String>) -> Self {
-        let mut action = Self::new(
-            id,
-            name,
-            "partial_repair",
-            false,
-            detail,
-            FixSafety::ExplicitRestartRequired,
-            "partial_repair_requires_operator",
-        );
-        action.requires_explicit_consent = true;
-        action
+            safety_gate: "explicit_consent_required",
+            skipped_reason: Some(reason.into()),
+            evidence: None,
+        }
     }
 
     fn with_safety_gate(mut self, safety_gate: &'static str) -> Self {
@@ -440,7 +308,7 @@ impl FixAction {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 pub(crate) struct DoctorSummary {
     passed: usize,
     warned: usize,
@@ -483,6 +351,12 @@ struct HealthSnapshot {
 enum HealthFailure {
     RemoteBlocked,
     Status(u16),
+}
+
+fn build_check_runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
 }
 
 fn dcserver_log_hint() -> String {
@@ -618,89 +492,61 @@ fn snapshot_is_healthy(snapshot: &HealthSnapshot) -> bool {
     ok && db
 }
 
-fn apply_service_fix(snapshot: &HealthSnapshot, options: &DoctorOptions) -> Vec<FixAction> {
-    const READY_TIMEOUT: Duration = Duration::from_secs(30);
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+const READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
+#[cfg(target_os = "macos")]
+fn restart_service() -> Option<Result<String, String>> {
+    let label = dcserver::current_dcserver_launchd_label();
+    dcserver::is_launchd_job_loaded(&label).then(|| {
+        dcserver::restart_launchd_dcserver_and_verify(&label, READY_TIMEOUT)
+            .map(|()| format!("launchd kickstart succeeded for {label}"))
+            .map_err(|e| format!("launchd kickstart failed for {label}: {e}"))
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn restart_service() -> Option<Result<String, String>> {
+    (dcserver::is_systemd_service_enabled() || dcserver::is_systemd_service_active()).then(|| {
+        dcserver::restart_systemd_dcserver_and_verify(READY_TIMEOUT)
+            .map(|()| "systemd --user restart succeeded for agentdesk-dcserver".to_string())
+            .map_err(|e| format!("systemd --user restart failed: {e}"))
+    })
+}
+
+#[cfg(target_os = "windows")]
+fn restart_service() -> Option<Result<String, String>> {
+    dcserver::is_windows_service_installed().then(|| {
+        dcserver::restart_windows_dcserver_and_verify(READY_TIMEOUT)
+            .map(|()| "Windows service restart succeeded for AgentDeskDcserver".to_string())
+            .map_err(|e| format!("Windows service restart failed: {e}"))
+    })
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+fn restart_service() -> Option<Result<String, String>> {
+    None
+}
+
+fn apply_service_fix(snapshot: &HealthSnapshot, options: &DoctorOptions) -> Option<FixAction> {
     if snapshot_is_healthy(snapshot) {
-        return Vec::new();
+        return None;
     }
-
     if !options.allow_restart {
-        return vec![FixAction::skipped(
+        return Some(FixAction::skipped(
             "service_restart",
             "Service Restart",
             "skipped dcserver service restart",
             FixSafety::ExplicitRestartRequired,
             "rerun with --fix --allow-restart to permit service restart",
-        )];
+        ));
     }
-
-    #[cfg(target_os = "macos")]
-    {
-        let label = dcserver::current_dcserver_launchd_label();
-        if dcserver::is_launchd_job_loaded(&label) {
-            return vec![
-                match dcserver::restart_launchd_dcserver_and_verify(&label, READY_TIMEOUT) {
-                    Ok(()) => FixAction::ok(
-                        "service_restart",
-                        "Service Restart",
-                        format!("launchd kickstart succeeded for {label}"),
-                    ),
-                    Err(e) => FixAction::fail(
-                        "service_restart",
-                        "Service Restart",
-                        format!("launchd kickstart failed for {label}: {e}"),
-                    ),
-                },
-            ];
-        }
-        return Vec::new();
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        if dcserver::is_systemd_service_enabled() || dcserver::is_systemd_service_active() {
-            return vec![
-                match dcserver::restart_systemd_dcserver_and_verify(READY_TIMEOUT) {
-                    Ok(()) => FixAction::ok(
-                        "service_restart",
-                        "Service Restart",
-                        "systemd --user restart succeeded for agentdesk-dcserver",
-                    ),
-                    Err(e) => FixAction::fail(
-                        "service_restart",
-                        "Service Restart",
-                        format!("systemd --user restart failed: {e}"),
-                    ),
-                },
-            ];
-        }
-        return Vec::new();
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        if dcserver::is_windows_service_installed() {
-            return vec![
-                match dcserver::restart_windows_dcserver_and_verify(READY_TIMEOUT) {
-                    Ok(()) => FixAction::ok(
-                        "service_restart",
-                        "Service Restart",
-                        "Windows service restart succeeded for AgentDeskDcserver",
-                    ),
-                    Err(e) => FixAction::fail(
-                        "service_restart",
-                        "Service Restart",
-                        format!("Windows service restart failed: {e}"),
-                    ),
-                },
-            ];
-        }
-        return Vec::new();
-    }
-
-    #[allow(unreachable_code)]
-    Vec::new()
+    let result = restart_service()?;
+    Some(FixAction::from_result(
+        "service_restart",
+        "Service Restart",
+        result,
+    ))
 }
 
 mod fix_apply;
