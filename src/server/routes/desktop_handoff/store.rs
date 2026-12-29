@@ -18,6 +18,7 @@ pub(super) struct Session {
     pub pid: i32,
     pub window_id: u64,
     pub viewer: Option<String>,
+    pub expires: chrono::DateTime<chrono::Utc>,
     pub capture: Capture,
     pub active_stream: Option<oneshot::Sender<()>>,
     pub resume: Option<ResumeTarget>,
