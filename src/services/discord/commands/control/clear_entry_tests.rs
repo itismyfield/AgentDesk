@@ -2530,12 +2530,22 @@ async fn direct_home_receives_the_first_clear_without_a_thread_owner_pg() {
 
 #[tokio::test]
 async fn direct_first_commands_without_saved_parent_mode_pg() {
+    use crate::services::discord::commands::node::choice::{NodeChoice, node_selection_rejection};
     use crate::services::discord::host_defer_gate::host_decision_of;
+    use crate::services::discord::queue_io::input_owner::{ingress, origin::Execution};
     use crate::services::tui_o::{channel_policy::BootChannels, cutover::test_override};
     use ProviderKind::{Antigravity, Claude, Codex};
     use serde_json::json;
     use session_host::{host_decision::HostDecision, surface_policy, thread_host};
     let target = "direct-worker";
+    let node = NodeChoice {
+        instance_id: target.into(),
+        hostname: None,
+        status: "online".into(),
+        session_api_routable: true,
+        labels: Vec::new(),
+        direct: true,
+    };
     for (parent, provider, moved) in [
         (7_583_940, Claude, false),
         (7_583_950, Codex, false),
@@ -2565,7 +2575,9 @@ async fn direct_first_commands_without_saved_parent_mode_pg() {
             thread_host::begin_move(child.get(), HerdrCore, None, Some(thread_host::Mode::Tui));
             thread_host::end_switch(child.get(), true);
         }
+        assert_eq!(node_selection_rejection(&node, &provider, parent), None);
         for id in [parent, child.get()] {
+            assert_eq!(ingress::execution(&provider, id), Execution::Acp);
             assert_eq!(
                 host_decision_of(rig.shared(), &provider, id).await,
                 HostDecision::Unconfigured
