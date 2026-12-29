@@ -890,7 +890,7 @@ printf '%s\n' "$SELECTED" "$@""#,
                 let until = choose(Some(id)).unwrap_err();
                 assert!((earliest..=chrono::Utc::now().timestamp() + 600).contains(&until));
             };
-            sample([0, 0, 70, 5], 3);
+            sample([80, 0, 70, 5], 3);
             check_retry(&ids[3]);
             assert!(preview(chosen.clone()).unwrap_err().contains("한도"));
             assert_eq!(choose(None).unwrap().as_ref(), Some(&ids[2]));
