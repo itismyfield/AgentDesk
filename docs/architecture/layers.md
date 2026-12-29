@@ -119,7 +119,9 @@ base는 항상 main 이력 위의 commit이며 정하지 못하면 skip 대신 e
 
 CI에서 `MODULE_LAYER_BASE_REF`가 있으면 거부한다. base는 `git archive`로 푼 base 트리를
 후보의 측정 코드로 재고, 측정 코드가 바뀐 후보는 base의 측정 코드로도 한 번 더 잰다.
-로컬만 `$(git rev-parse --git-common-dir)/adk-module-layer-cache/`에 base 측정을 캐시한다.
+로컬에서만 `$(git rev-parse --git-common-dir)/adk-module-layer-cache/`에 base 측정을 캐시한다.
+그 아래 `production/`에서 층·접근자 검사는 Rust 파일별 운영 토큰과 진단을 공유하고,
+설정 읽기 검사는 운영 텍스트를 재사용한다. CI에서는 두 캐시 모두 읽거나 쓰지 않는다.
 
 ## 측정 식별자
 
