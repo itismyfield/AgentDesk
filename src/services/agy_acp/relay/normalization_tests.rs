@@ -8,6 +8,8 @@ use super::{Action, Direction, Header, Prefix, Record, Relay};
 #[cfg(test)]
 use crate::services::agy_acp::dialect::Dialect;
 use crate::services::agy_acp::{rpc, wire};
+#[cfg(test)]
+use crate::services::tui_o::store::tool_card_switch::Level;
 
 #[cfg(test)]
 impl TurnOutput {
@@ -15,6 +17,7 @@ impl TurnOutput {
         self.render_with_speech(
             finished,
             &Default::default(),
+            |_| (Level::Detail, false),
             |_, _| true,
             |_, _, _| Vec::new(),
         )
@@ -566,7 +569,13 @@ fn payloads(turn: &TurnOutput) -> Vec<String> {
         }]
     };
     let cards = turn
-        .render_with_speech(true, &Default::default(), |_, _| true, spoken)
+        .render_with_speech(
+            true,
+            &Default::default(),
+            |_| (Level::Detail, false),
+            |_, _| true,
+            spoken,
+        )
         .into_iter();
     cards.map(|card| card.payload).collect()
 }
@@ -686,6 +695,146 @@ async fn a_relay_whose_group_survives_the_kill_ends_without_a_seal() {
 }
 
 #[test]
+fn official_and_screen_turns_post_the_same_cards_thoughts_and_footer() {
+    use crate::services::claude_tui::hook_bundle::statusline::{record_dir, record_path};
+    use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider};
+    use crate::services::tui_o::writer::pieces::{
+        Derived, SummaryInputs, ToolCardInputs, UnitDeriver,
+    };
+    use crate::services::turn_summary_line::Outcome;
+    use chrono::{Duration, Utc};
+
+    let start = Utc::now() - Duration::seconds(2);
+    let end = start + Duration::seconds(1);
+    let reset = start + Duration::minutes(50) + Duration::seconds(30);
+    let session = Uuid::new_v4().to_string();
+    let thought = "확인 중입니다.\n".repeat(240);
+    let path = "missing-file";
+    let mut screen = Vec::new();
+    let mut official = Vec::new();
+    for provider in [ShadowProvider::Claude, ShadowProvider::Codex] {
+        let claude = provider == ShadowProvider::Claude;
+        let mut writer = UnitDeriver::new(41, provider)
+            .with_tool_cards(ToolCardInputs {
+                known: Default::default(),
+                recorded_cards: Default::default(),
+                switch: std::sync::Arc::new(|| true.into()),
+            })
+            .with_turn_summary(SummaryInputs {
+                turn_marks: Default::default(),
+                disposed: Default::default(),
+                context_window: Some(100),
+            });
+        let mut feed = |mut row: Value| {
+            row["timestamp"] = json!(start);
+            if row["type"] == "system" || row["payload"]["type"] == "task_complete" {
+                row["timestamp"] = json!(end);
+            }
+            for item in writer.derive(&CapturedRecord {
+                start: 0,
+                end: 1,
+                line: serde_json::to_vec(&row).unwrap(),
+            }) {
+                match item {
+                    Derived::Piece(piece) => screen.push(piece.payload),
+                    Derived::Excluded { .. } => (),
+                    other => panic!("{other:?}"),
+                }
+            }
+        };
+        let mut log = agent(if claude {
+            "claude-agent-acp"
+        } else {
+            "codex-acp"
+        });
+        log.append(&[prompt(1), chunk("agent_thought_chunk", &thought)]);
+        if claude {
+            std::fs::create_dir_all(record_dir()).unwrap();
+            let file = record_path(&record_dir(), &session);
+            std::fs::write(
+                &file,
+                json!({"session_id":session,"model":{"id":"claude-sonnet-4-6"},"fast_mode":true,"rate_limits":{
+                    "five_hour":{"used_percentage":24,"resets_at":reset.timestamp()}
+                }})
+                .to_string(),
+            )
+            .unwrap();
+            feed(json!({"type":"user","sessionId":session,"message":{"content":"question"}}));
+            feed(
+                json!({"type":"assistant","apiBlockIndex":0,"effort":"high","message":{
+                    "id":"a","model":"claude-sonnet-4-6","usage":{"input_tokens":28},"content":[
+                    {"type":"thinking","thinking":thought},
+                    {"type":"tool_use","id":"run","name":"Bash","input":{"command":"pwd"}}
+                ]}}),
+            );
+            feed(
+                json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"run"}]}}),
+            );
+            feed(json!({"type":"system","subtype":"stop_hook_summary","sessionId":session}));
+            std::fs::remove_file(file).unwrap();
+            log.append(&[
+                update(json!({"sessionUpdate":"config_option_update","configOptions":[
+                    {"id":"model","type":"select","currentValue":"claude-sonnet-4-6"},
+                    {"id":"effort","type":"select","currentValue":"high","options":[{"value":"high"}]},
+                    {"id":"fast","type":"select","currentValue":"on"}
+                ]})),
+                update(json!({"sessionUpdate":"usage_update","used":28,"size":100})),
+                update(json!({"sessionUpdate":"tool_call","toolCallId":"run","kind":"execute",
+                    "rawInput":{"command":"pwd"},"status":"completed"})),
+                rpc::notification("quota/status_update", json!({"pools":[
+                    {"poolId":"plan","meters":[{"meterId":"five_hour","usedPercent":24,"resetsAt":reset}]},
+                    {"poolId":"seven_day_fable","meters":[{"meterId":"seven_day","usedPercent":31,"resetsAt":reset}]}
+                ]})),
+            ]);
+        } else {
+            feed(json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"t"}}));
+            feed(
+                json!({"type":"response_item","payload":{"type":"reasoning","id":"r",
+                "summary":[{"type":"summary_text","text":thought}]}}),
+            );
+            feed(
+                json!({"type":"response_item","payload":{"type":"custom_tool_call","id":"c","call_id":"call",
+                "name":"exec","input":format!("await tools.exec_command({{cmd:'ls ./{path}'}})")}}),
+            );
+            feed(
+                json!({"type":"event_msg","payload":{"type":"item_completed","turn_id":"t",
+                "item":{"type":"CommandExecution","id":"exec-a","exit_code":2}}}),
+            );
+            feed(
+                json!({"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"call"}}),
+            );
+            feed(json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"t"}}));
+            log.append(&[
+                update(json!({"sessionUpdate":"tool_call","toolCallId":"exec-a","name":"exec_command",
+                    "kind":"read","title":format!("List files in '{path}'"),"status":"in_progress"})),
+                update(json!({"sessionUpdate":"tool_call_update","toolCallId":"exec-a","status":"failed"})),
+            ]);
+        }
+        let turn = log.append(&[done(1)]);
+        official.extend(payloads(turn));
+        let quota = turn.stream_quota((turn.dialect.id(), None), 41, start);
+        official.push(turn.summary_footer(
+            Outcome::Completed,
+            Some(1000),
+            Some(start),
+            Some(end),
+            quota,
+        ));
+    }
+    assert!(
+        screen
+            .iter()
+            .any(|line| line.contains("Sonnet 4.6 (high, fast) · 📦 28%\n-# 5h 24%"))
+    );
+    assert!(
+        screen
+            .iter()
+            .any(|line| line.contains("ls ./missing-file") && line.ends_with('✗'))
+    );
+    assert_eq!(official, screen);
+}
+
+#[test]
 fn acp_activity_preserves_order_and_updates_existing_card_identity() {
     let mut log = Recording::new();
     let live = log
@@ -777,7 +926,7 @@ fn acp_activity_preserves_order_and_updates_existing_card_identity() {
     ];
     assert_eq!(
         payloads(codex.append(&listing)),
-        ["-# ▸ Bash  Bash · List files in 'x'  ✗"]
+        ["-# ▸ Bash  Bash · ls ./x  ✗"]
     );
     for mut other in [agent("claude-agent-acp"), Recording::new()] {
         assert_eq!(payloads(other.append(&listing)), ["-# ▸ Bash  exit 1  ✗"]);
@@ -1056,7 +1205,9 @@ fn acp_usage_is_scoped_to_current_turn_and_not_terminal() {
         assert_eq!(turn.responses.len(), 1);
         let shown = footer(turn, Some(profile), now);
         assert!(
-            shown.contains("\n-# 5h 13% (") && shown.contains("7d 24% · Fable 7d 31% ("),
+            shown.contains("\n-# 5h 13% (")
+                && shown.contains("7d 24% (")
+                && !shown.contains("Fable"),
             "{shown}"
         );
     }
@@ -1065,7 +1216,7 @@ fn acp_usage_is_scoped_to_current_turn_and_not_terminal() {
     replay.advance(false).unwrap();
     let resumed = footer(&replay.current.unwrap().output, None, five);
     assert!(
-        resumed.contains("\n-# 7d 24% · Fable 7d 31% ("),
+        resumed.contains("\n-# 7d 24% (") && !resumed.contains("Fable"),
         "{resumed}"
     );
     let partial = log.append(&[status(json!([
@@ -1076,7 +1227,7 @@ fn acp_usage_is_scoped_to_current_turn_and_not_terminal() {
         {"poolId":"extra_usage","meters":[{"meterId":"seven_day","usedPercent":95,"resetsAt":week}]},
         {"poolId":"seven_day_fable","meters":[{"meterId":"seven_day","usedPercent":32,"resetsAt":week}]}
     ]))]);
-    assert!(footer(partial, None, now).contains("\n-# Fable 7d 32% ("));
+    assert_eq!(footer(partial, None, now).lines().count(), 1);
     let cleared = log.append(&[status(json!([])), prompt(3), done(3)]);
     assert_eq!(footer(cleared, None, now).lines().count(), 1);
 }
