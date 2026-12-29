@@ -7,24 +7,15 @@ const LIST_STALE_DISPATCHED_SQL: &str = "SELECT id FROM public.intake_outbox
 const LIST_STALE_SPAWNED_SQL: &str = "SELECT id FROM public.intake_outbox
  WHERE status = $1 AND spawned_at < $2 ORDER BY spawned_at ASC, id ASC LIMIT $3";
 
-const DURABLE_INFLIGHT_SESSION_SCOPE_SQL: &str = "s.status = 'turn_active'";
-
-fn durable_inflight_liveness_case_sql(fresh_param: usize, absence_param: usize) -> String {
-    format!(
-        "CASE
-           WHEN s.last_heartbeat >= ${fresh_param} THEN 2
-           WHEN s.last_heartbeat IS NULL OR s.last_heartbeat >= ${absence_param} THEN 1
-           ELSE 0
-         END"
-    )
-}
-
 pub fn durable_inflight_liveness_sql() -> String {
-    let liveness = durable_inflight_liveness_case_sql(2, 3);
-    let scope = DURABLE_INFLIGHT_SESSION_SCOPE_SQL;
+    let scope = "s.status = 'turn_active'";
     format!(
         "SELECT ROW(count(s.id), count(s.id) FILTER (WHERE {scope}),
-                    COALESCE(MAX({liveness}) FILTER (WHERE {scope}), 0)::smallint)
+                    COALESCE(MAX(CASE
+                        WHEN s.last_heartbeat >= $2 THEN 2
+                        WHEN s.last_heartbeat IS NULL OR s.last_heartbeat >= $3 THEN 1
+                        ELSE 0
+                    END) FILTER (WHERE {scope}), 0)::smallint)
            FROM public.intake_outbox io
            LEFT JOIN public.sessions s ON s.channel_id = io.channel_id
           WHERE io.id = $1"
@@ -78,10 +69,6 @@ impl DurableInflightLiveness {
     }
 }
 
-fn normalize_limit(limit: i64) -> i64 {
-    limit.clamp(1, 500)
-}
-
 #[derive(Clone, Copy)]
 pub enum SettlementPhase {
     Dispatched,
@@ -109,7 +96,7 @@ impl SettlementPhase {
         sqlx::query_scalar(query)
             .bind(self.status())
             .bind(cutoff)
-            .bind(normalize_limit(limit))
+            .bind(limit.clamp(1, 500))
             .fetch_all(pool)
             .await
     }
