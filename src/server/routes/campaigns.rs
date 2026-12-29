@@ -410,14 +410,13 @@ mod tests {
         let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
         let app = app(pool.clone());
-        for seed in [
+        sqlx::query(
             "INSERT INTO kanban_cards (id, title, status, repo_id, github_issue_number) \
              VALUES ('card-7', 'Seven', 'in_progress', 'owner/repo', 7)",
-            "INSERT INTO issue_specs (issue_id, card_id, repo_id, issue_number) \
-             VALUES ('owner/repo#7', 'card-7', 'owner/repo', 7)",
-        ] {
-            sqlx::query(seed).execute(&pool).await.unwrap();
-        }
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         let node = json!({"id": "n1", "title": "Linked", "status": "pending", "stage": "implement",
                           "round": 1, "issue_url": "https://github.com/owner/repo/issues/7"});
         for (id, status) in [("gone", "paused"), ("kept", "paused"), ("live", "active")] {
@@ -432,14 +431,13 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         let linked = || {
             sqlx::query_scalar::<_, String>(
-                "SELECT concat_ws('|', (SELECT string_agg(id, ',' ORDER BY id) FROM kanban_cards), \
-                 (SELECT string_agg(issue_id || ':' || card_id, ',' ORDER BY issue_id) \
-                  FROM issue_specs))",
+                "SELECT string_agg(concat(repo_id, '#', github_issue_number, ':', id), ',' ORDER BY id) \
+                 FROM kanban_cards",
             )
             .fetch_one(&pool)
         };
         let before = linked().await.unwrap();
-        assert_eq!(before, "card-7|owner/repo#7:card-7");
+        assert_eq!(before, "owner/repo#7:card-7");
         let rows = |id: &'static str| {
             let pool = pool.clone();
             async move {

@@ -41,13 +41,6 @@ async fn seed_session(pool: &PgPool, key: &str, status: &str, heartbeat: Option<
 
 async fn seed_joined_rows(pool: &PgPool) {
     sqlx::query(
-        "INSERT INTO departments (id, name, name_ko, color)
-         VALUES ('listing-department', 'Engineering', '개발', '#123456')",
-    )
-    .execute(pool)
-    .await
-    .unwrap();
-    sqlx::query(
         "INSERT INTO agents (id, name, department, provider, sprite_number, avatar_emoji)
          VALUES ('listing-agent', 'Listing Agent', 'listing-department', 'claude', 17, '🦊')",
     )

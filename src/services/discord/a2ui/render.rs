@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 pub const OPENUI: &str = "https://openui.com/catalogs/channels";
-const TEXT_LIMIT: usize = 4000;
+pub(crate) const TEXT_LIMIT: usize = 4000;
 const COMPONENT_LIMIT: usize = 40;
 
 static IMAGE_URL: LazyLock<Regex> = LazyLock::new(|| {
