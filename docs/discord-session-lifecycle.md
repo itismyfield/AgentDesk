@@ -36,6 +36,21 @@ A waiting first message follows the updated default. Clearing the default return
 to the original execution site without requiring a new message.
 After a screen-mode refusal, select official mode in `/tuimode` and resend the message.
 
+## Disconnecting an external session
+
+`agentdesk unbind`, the [unbind API](../src/server/routes/session_termination.rs) and a Discord thread deletion
+request the same release. Changing conversations in the original window also requests release. Closing
+that window alone lets AgentDesk resume the conversation in the thread.
+
+The request survives a restart. AgentDesk waits for the current answer and any pending posts to settle,
+then clears the execution record and session IDs, releases input ownership and queues the notice in one
+transaction. The old thread stops accepting input. You can [bind the same conversation](design/i11414-bind-session.design.md)
+to a new thread.
+
+At startup, AgentDesk checks older threads that predate the release marker. It records the release once
+when the local execution is retired, the session is disconnected and the matching owner has released it.
+Unreadable records, conflicting owners and executions belonging to another computer stay on hold.
+
 ## Discord typing (Refs #10926)
 
 For each execution and source, `tui_o/turn_mode.rs` tracks the latest instruction position plus one (M) and the last one closed (K). Both start at zero. Discord typing is active while M > K. Input admission and queue ownership still use their own turn evidence.

@@ -1,4 +1,7 @@
 use crate::domain::provider::ProviderCompactionAdapter;
+use crate::domain::provider::ProviderInput;
+#[cfg(unix)]
+use crate::services::provider::runtime::ProviderRuntimeExt;
 use std::collections::HashSet;
 
 use crate::domain::provider::{ProviderKind, public_provider_catalog};
@@ -30,12 +33,7 @@ fn provider_exec_registry_conformance_invariant() {
             "{} execution adapter is wired to another provider",
             entry.id
         );
-        assert_eq!(
-            execution_adapter.supported_capabilities(),
-            entry.capabilities,
-            "{} declared capabilities do not match its execution adapter",
-            entry.id
-        );
+        check_registration(entry, execution_adapter).unwrap();
 
         let compaction_adapter = provider
             .compaction_adapter()
@@ -84,6 +82,9 @@ fn provider_exec_registry_conformance_invariant() {
             crate::domain::provider::ProviderExecutionAdapter::StreamJsonCli(
                 crate::domain::provider::StreamJsonDialectId::Agy,
             ) => (Conversations, AcpOption, None),
+            crate::domain::provider::ProviderExecutionAdapter::SimpleCli { .. } => {
+                panic!("a test CLI escaped into the installed registry")
+            }
         };
         assert_eq!(
             (features.transcript, features.resume, features.usage),
@@ -168,6 +169,20 @@ fn provider_exec_registry_conformance_invariant() {
             .all(|entry| entry.context_window_tokens.is_some())
     );
     let encoded_catalog = serde_json::to_string(&catalog).unwrap();
+    assert_eq!(
+        encoded_catalog,
+        include_str!("../../../tests/fixtures/provider/public_catalog.json").trim()
+    );
+    for entry in provider_registry() {
+        for input in [ProviderInput::Resume, ProviderInput::Attachment] {
+            assert!(entry.require(input).is_ok());
+            assert!(
+                ProviderKind::Unsupported(entry.id.into())
+                    .require(input)
+                    .is_err()
+            );
+        }
+    }
     for secret_field in ["credential_paths", "env_keys", "auth_check_argv"] {
         assert!(!encoded_catalog.contains(secret_field));
     }
@@ -187,4 +202,255 @@ fn provider_exec_registry_conformance_invariant() {
     assert!(!agy.supports_tool_stream);
     assert!(!agy.supports_tui_hosting);
     assert!(agy.context_window_tokens.is_none());
+}
+
+fn check_registration(
+    entry: &super::registry::ProviderRegistryEntry,
+    adapter: crate::domain::provider::ProviderExecutionAdapter,
+) -> Result<(), String> {
+    if adapter.supported_capabilities() != entry.capabilities
+        || entry.capabilities.supports_resume != entry.session_features.resume.is_ok()
+    {
+        return Err(format!(
+            "{} declared capabilities do not match its execution adapter",
+            entry.id
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+mod cli {
+    use super::*;
+    use crate::domain::provider::{ProviderCatalogEntry, ProviderDescriptor};
+    use crate::services::provider::CancelToken;
+    use crate::services::provider::registry::{
+        ProviderRegistryEntry,
+        fixture::{LIMITED, descriptor, registration},
+    };
+    use crate::services::provider_exec::SimpleExecution;
+    use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
+    use std::{
+        fs, os::unix::fs::PermissionsExt, path::Path, process::Command, sync::Arc, time::Duration,
+    };
+
+    fn executable(root: &Path, name: &str, body: &str) -> std::path::PathBuf {
+        let path = root.join(name);
+        let script =
+            format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo '1.2.3'; exit; fi\n{body}\n");
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        path
+    }
+
+    async fn run(cli: SimpleExecution, prompt: &str) -> Result<String, String> {
+        await_within(
+            cli.run(
+                prompt.into(),
+                WAIT_CAP,
+                "test".into(),
+                None,
+                Arc::new(CancelToken::new()),
+            ),
+            WAIT_CAP,
+        )
+        .await
+    }
+
+    async fn interrupted(cli: SimpleExecution, timeout: bool) {
+        use crate::services::process::{ProcessGroupProbe, process_group_probe, process_is_alive};
+        let token = Arc::new(CancelToken::new());
+        let budget = if timeout {
+            Duration::from_secs(2)
+        } else {
+            WAIT_CAP
+        };
+        let running = cli.run("hold".into(), budget, "test".into(), None, token.clone());
+        let interrupt = async {
+            let pid = poll_within(
+                async || {
+                    token
+                        .child_pid_value()
+                        .filter(|pid| process_is_alive(*pid))
+                        .ok_or_else(|| "waiting for CLI".into())
+                },
+                WAIT_CAP,
+                "CLI started",
+            )
+            .await
+            .unwrap();
+            if !timeout {
+                token.publish_cancel("explicit_stop");
+            }
+            pid
+        };
+        let (result, pid) = tokio::join!(await_within(running, WAIT_CAP), interrupt);
+        let reason = result.unwrap_err();
+        assert!(
+            reason.contains(if timeout { "timed out" } else { "cancelled" }),
+            "{reason}"
+        );
+        assert!(!process_is_alive(pid));
+        assert_eq!(process_group_probe(pid), ProcessGroupProbe::Gone);
+    }
+
+    async fn check_cli(entry: ProviderRegistryEntry, path: &Path) -> Result<(), String> {
+        check_registration(&entry, entry.execution_adapter)?;
+        let public = ProviderCatalogEntry::from_descriptor(&entry);
+        let command = || Command::new(path);
+        for (input, prompt, enabled, reason) in [
+            (
+                ProviderInput::Resume,
+                "resume",
+                public.supports_resume,
+                public.resume_unavailable_reason,
+            ),
+            (
+                ProviderInput::Attachment,
+                "attach",
+                public.supports_attachments.unwrap(),
+                public.attachments_unavailable_reason,
+            ),
+        ] {
+            if enabled {
+                let reply = run(entry.with_command(Some(input), command)?, prompt).await?;
+                if reply != "answer" {
+                    return Err(format!("unexpected {prompt} reply"));
+                }
+            } else {
+                let rejected = entry.with_command(Some(input), || panic!("prepared {prompt}"));
+                let message = rejected.err().ok_or("admitted unsupported input")?;
+                assert_eq!(Some(message), reason.as_deref());
+                assert!(!message.is_empty());
+            }
+        }
+        Ok(())
+    }
+
+    async fn installed(root: &Path) {
+        use crate::config::TestEnvVarGuard;
+        use crate::services::agy_acp::{
+            lifecycle_tests::fake_launch,
+            relay::{
+                self,
+                launch::{
+                    prompt_recorded,
+                    recorded_fixture::{Observation, TestRelay},
+                },
+            },
+        };
+        use crate::services::tui_o::ownership::OwnershipGate;
+        let claude = executable(
+            root,
+            "claude",
+            r#"IFS= read -r input
+[ "$input" = hello ] || exit 12
+echo answer"#,
+        );
+        let codex = executable(
+            root,
+            "codex",
+            r#"for prompt do :; done
+case "$prompt" in
+hold) exec /bin/sleep 12 ;;
+fail) exit 23 ;;
+hello) echo '{"type":"item.completed","item":{"type":"agent_message","text":"answer"}}' ;;
+*) exit 12 ;;
+esac"#,
+        );
+        let _claude =
+            TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_CLAUDE_PATH", &claude);
+        let _codex =
+            TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_CODEX_PATH", &codex);
+        let cli = |kind: ProviderKind| kind.registry_entry().unwrap().simple_execution();
+        for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+            assert_eq!(run(cli(provider), "hello").await.unwrap(), "answer");
+        }
+        interrupted(cli(ProviderKind::Codex), false).await;
+        assert!(
+            run(cli(ProviderKind::Codex), "fail")
+                .await
+                .unwrap_err()
+                .contains("23")
+        );
+        assert!(
+            run(cli(ProviderKind::Antigravity), "hello")
+                .await
+                .unwrap_err()
+                .contains("ACP")
+        );
+        let mut relay = TestRelay::start(root, &fake_launch(root, "uuid"));
+        let gate = OwnershipGate::default();
+        let mut seen = Observation::default();
+        let response = prompt_recorded(
+            &relay.launch,
+            relay.request(None),
+            (&gate, gate.acquired()),
+            &mut seen,
+        );
+        await_within(response, WAIT_CAP).await.unwrap();
+        assert_eq!(seen.terminal.as_deref(), Some("hello"));
+        assert_eq!(relay.accepted("session/prompt"), 1);
+        let close = relay::close(relay.launch.dir(), relay.launch.header().clone());
+        assert!(await_within(close, WAIT_CAP).await.unwrap());
+        await_within(&mut relay.running, WAIT_CAP)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn provider_cli_checks_declared_features_against_execution() {
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let tmp = tempfile::tempdir_in("/tmp").unwrap();
+        let path = executable(
+            root.path(),
+            "single",
+            r#"[ -z "$AGENTDESK_ROOT_DIR" ] || exit 19
+IFS= read -r input
+case "$input" in
+new) echo answer ;;
+repeat) echo answer; echo answer ;;
+hold) exec /bin/sleep 12 ;;
+resume|attach|fail) echo answer; exit 23 ;;
+*) exit 12 ;;
+esac"#,
+        );
+        let link = root.path().join("cli-link");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        let cli = || LIMITED.with_command(None, || Command::new(&link)).unwrap();
+        assert!(ProviderKind::from_str(LIMITED.id).is_none());
+        assert!(
+            ProviderKind::Unsupported(LIMITED.id.into())
+                .registry_entry()
+                .is_none()
+        );
+        assert!(
+            !public_provider_catalog()
+                .iter()
+                .any(|row| row.id == LIMITED.id)
+        );
+        let limited = ProviderCatalogEntry::from_descriptor(&LIMITED);
+        assert!(!limited.supports_resume);
+        assert_eq!(limited.supports_attachments, Some(false));
+        check_cli(LIMITED, &path).await.unwrap();
+        for prompt in ["new", "repeat"] {
+            assert_eq!(run(cli(), prompt).await.unwrap(), "answer");
+        }
+        for timeout in [false, true] {
+            interrupted(cli(), timeout).await;
+        }
+        assert!(run(cli(), "fail").await.unwrap_err().contains("23"));
+        const RESUME: ProviderDescriptor = descriptor(true, false);
+        const ATTACH: ProviderDescriptor = descriptor(false, true);
+        for entry in [registration(&RESUME), registration(&ATTACH)] {
+            let result = check_cli(entry, &path).await;
+            assert!(
+                result.is_err(),
+                "advertised feature exited 23 but conformance accepted the registration"
+            );
+            assert!(result.unwrap_err().contains("23"));
+        }
+        installed(tmp.path()).await;
+    }
 }

@@ -446,6 +446,7 @@ async fn boot_catch_up_with_api<A: CatchUpDiscordApi + ?Sized, R: Future>(
 use super::connect::answer_host;
 use super::terminal::notice_gateway;
 pub(crate) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
+    provider_descriptor: crate::domain::provider::ProviderKind::descriptor,
     refresh_writers: |shared, provider, config| {
         Box::pin(async move {
             answer_host::resume_gateway(shared, provider, config).await;

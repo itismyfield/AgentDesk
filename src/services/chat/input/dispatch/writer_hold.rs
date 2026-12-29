@@ -7,6 +7,20 @@ pub async fn admit_text_intake(
     deps: &IntakeDeps<'_>,
     submission: &IntakeSubmission,
 ) -> IntakeAdmission {
+    if (!submission.attachments.is_empty()
+        || !submission.preloaded_uploads.is_empty()
+        || submission.has_nonportable_uploads)
+        && let Err(reason) = deps.shared.require_input(
+            &submission.provider,
+            crate::domain::provider::ProviderInput::Attachment,
+        )
+    {
+        return IntakeAdmission::Blocked {
+            reason: IntakeBlockedReason::AttachmentUnavailable {
+                detail: reason.into(),
+            },
+        };
+    }
     let request = &submission.request;
     let channel = request.channel_id.get();
     let routing = crate::logging::intake_stage::Span::start(request.user_msg_id.get(), "route");

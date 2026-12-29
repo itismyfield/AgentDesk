@@ -36,7 +36,6 @@ pub(in crate::services::chat) async fn cmd_resume(
     }
 
     log_command_received!(ctx.channel_id().get(), user_name, "/resume");
-    ctx.defer().await?;
 
     let channel_id = ids::channel_id(ctx.channel_id());
     let (provider, session_id) = match session_id.as_deref().and_then(|s| s.split_once('|')) {
@@ -48,6 +47,15 @@ pub(in crate::services::chat) async fn cmd_resume(
         ),
         None => (ctx.data().provider.clone(), session_id),
     };
+    if let Err(reason) = ctx
+        .data()
+        .shared
+        .require_input(&provider, crate::domain::provider::ProviderInput::Resume)
+    {
+        text_reply::say(ctx, reason).await?;
+        return Ok(());
+    }
+    ctx.defer().await?;
     let target = ctx
         .data()
         .authorized_target(channel_id, user_id, user_name, &provider)

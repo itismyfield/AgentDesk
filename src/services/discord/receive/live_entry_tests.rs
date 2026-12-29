@@ -703,9 +703,7 @@ fn with_gateway(
         return;
     }
     let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let base = Path::new(crate::runtime_layout::REPO_ROOT).join("target/c2b-live-gate");
-    std::fs::create_dir_all(&base).unwrap();
-    let scratch = tempfile::tempdir_in(base).unwrap();
+    let scratch = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(scratch.path()).unwrap();
     let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
         "AGENTDESK_ROOT_DIR",
@@ -1446,6 +1444,95 @@ fn forwarded_inputs_reach_live_intake() {
                     ));
                     Ok(input::IntakeExecution::Executed)
                 });
+                use crate::services::provider::registry::fixture::{LIMITED, LIMITED_DESCRIPTOR};
+                use crate::test_support::wait::{WAIT_CAP, await_within};
+                let (mut direct, mut limited) = live_fixture(branch, root).await;
+                Arc::get_mut(&mut limited)
+                    .unwrap()
+                    .runtime_ports
+                    .provider_descriptor = |_| Ok(&LIMITED_DESCRIPTOR);
+                assert!(
+                    limited
+                        .http
+                        .gateway
+                        .set(bot_http::connection(transport.ctx.clone()))
+                        .is_ok()
+                );
+                limited
+                    .http
+                    .cached_bot_token
+                    .set("test-token".into())
+                    .unwrap();
+                let limited = Data {
+                    shared: limited,
+                    token: data.token.clone(),
+                    provider: data.provider.clone(),
+                };
+                let channel = ids::channel_id(direct.channel_id);
+                direct.id = serenity::MessageId::new(message.id.get() - 3);
+                let forwarded = forwarded_inputs(direct.clone()).remove(1);
+                direct
+                    .attachments
+                    .clone_from(&forwarded.message_snapshots[0].attachments);
+                let url = direct.attachments[0].url.clone();
+                let history = || async {
+                    let core = limited.shared.core.lock().await;
+                    core.sessions.get(&channel).unwrap().history.len()
+                };
+                let before = history().await;
+                for input in [direct, forwarded] {
+                    transport.send(&limited, input).await;
+                    assert!(
+                        input::start::TEST_DOWNLOADS.with(|map| map.borrow().contains_key(&url))
+                    );
+                    assert!(delivered.borrow().is_empty());
+                    assert!(!root.join("process-calls").exists());
+                    assert!(nothing_waits(&limited, channel).await);
+                    assert_eq!(history().await, before);
+                }
+                let public = crate::domain::provider::ProviderCatalogEntry::from_descriptor(
+                    &LIMITED_DESCRIPTOR,
+                );
+                let reason = public.attachments_unavailable_reason.unwrap();
+                let count = transport
+                    .notices
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|body| body.contains(&reason))
+                    .count();
+                assert_eq!(count, 2);
+                let mut text = message.clone();
+                text.id = serenity::MessageId::new(message.id.get() - 1);
+                text.content = "new conversation".into();
+                transport.send(&limited, text).await;
+                wait_started(&delivered, 1).await;
+                let (_, prompt, files) = delivered.borrow_mut().pop().unwrap();
+                assert_eq!(files, 0);
+                let cli = LIMITED
+                    .with_command(None, || {
+                        let mut command = std::process::Command::new("/bin/sh");
+                        command.args([
+                            "-c",
+                            r#"IFS= read -r input
+[ "$input" = "new conversation" ] || exit 11
+echo final
+echo final"#,
+                        ]);
+                        command
+                    })
+                    .unwrap();
+                let result = cli.run(
+                    prompt,
+                    WAIT_CAP,
+                    "conversation".into(),
+                    None,
+                    Arc::new(CancelToken::new()),
+                );
+                let reply = await_within(result, WAIT_CAP).await.unwrap();
+                limited.shared.say(channel, &reply, false).await.unwrap();
+                let posts = transport.notices.lock().unwrap().clone();
+                assert_eq!(posts.iter().filter(|s| s.as_str() == "final").count(), 1);
                 let messages = forwarded_inputs(message);
                 for (started, msg) in messages.iter().enumerate() {
                     transport.send(&data, msg.clone()).await;

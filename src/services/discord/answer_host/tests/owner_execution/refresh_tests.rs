@@ -18,6 +18,19 @@ async fn closed_pool() -> sqlx::PgPool {
 }
 
 #[cfg(unix)]
+async fn assert_released_on_boot(shared: &SharedData, config: &crate::config::Config, id: u64) {
+    use crate::services::chat::external_sessions::binding;
+    let root = crate::config::runtime_root().unwrap();
+    let boot = BootChannels::reboot_from_store_for_test(config, &root).unwrap();
+    let _boot = cutover::test_override::force_boot(boot.clone());
+    let pool = shared.pg_pool.as_ref().unwrap();
+    binding::retire_released(pool).await.unwrap();
+    super::super::super::owner_execution::prepare(&shared.provider, Some(pool)).await;
+    assert!(boot.child_retired(id));
+    assert!(boot.execution(id).is_none());
+}
+
+#[cfg(unix)]
 const BOOT_GATEWAY: &str = "boot-gateway";
 
 #[cfg(unix)]
@@ -841,6 +854,7 @@ if test -d "$root/brain/{second}"; then exec 4<"$root/brain/{second}"; fi"#
             tx.commit().await.unwrap();
             Ok::<_, external::AdoptRefusal>(())
         };
+        super::thread_child_tests::booted(&root, parent, thread);
         register(thread).await.unwrap();
         let name = provider.build_tmux_session_name(&id);
         let context =
@@ -870,6 +884,10 @@ if test -d "$root/brain/{second}"; then exec 4<"$root/brain/{second}"; fi"#
         assert_eq!(bind(window.tool).await, "parent_not_unique");
         assert_eq!(bind(original.tool).await, "parent_not_unique");
         register(thread + 1).await.unwrap();
+        assert!(cutover::child_dormant(thread));
+        let config = super::thread_child_tests::config(parent);
+        assert_released_on_boot(&shared, &config, thread).await;
+        assert_eq!(bind(original.tool).await, "session_already_bound");
         pool.close().await;
     }
 }

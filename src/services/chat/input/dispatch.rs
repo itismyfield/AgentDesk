@@ -98,6 +98,7 @@ mod submission {
         pub(super) admission: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
         pub(super) channel_id: crate::domain::ids::ChannelId,
         pub(super) request_owner: crate::domain::ids::UserId,
+        pub(super) provider: ProviderKind,
         pub(super) prepared_uploads: PendingUploads,
     }
 
@@ -106,6 +107,7 @@ mod submission {
             Self {
                 delivery: None,
                 admission: None,
+                provider: submission.provider.clone(),
                 channel_id: submission.request.channel_id,
                 request_owner: submission.request.request_owner,
                 prepared_uploads: Vec::new(),
@@ -113,7 +115,8 @@ mod submission {
         }
 
         pub(super) fn permits_submission(&self, submission: &IntakeSubmission) -> bool {
-            self.channel_id == submission.request.channel_id
+            self.provider == submission.provider
+                && self.channel_id == submission.request.channel_id
                 && self.request_owner == submission.request.request_owner
         }
     }
