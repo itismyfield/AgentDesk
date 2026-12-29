@@ -212,6 +212,22 @@ pub async fn send_channel_message(
     dispatch_channel_message(http, channel_id, message).await
 }
 
+pub async fn send_notice(
+    http: &serenity::Http,
+    channel: ChannelId,
+    content: &str,
+    title: &str,
+    reply: Option<&Message>,
+) -> serenity::Result<Message> {
+    let mut message =
+        channel_message_builder(None, content, None, None).map_err(serenity::Error::Other)?;
+    if let Some(original) = reply {
+        message = message.reference_message(original);
+    }
+    let embed = crate::domain::outbound::intent::notice_embed(title);
+    post_embedded(http, channel, message, Some(&embed)).await
+}
+
 pub async fn send_channel_message_reply(
     http: &serenity::Http,
     original: &Message,
@@ -230,12 +246,14 @@ pub async fn send_channel_message_pinging_only(
     content: &str,
     reply_to: Option<MessageId>,
     pinged: Option<crate::domain::ids::UserId>,
+    title: Option<&str>,
 ) -> serenity::Result<Message> {
     let reference = reply_to.map(|id| (channel_id, id));
     let message = channel_message_builder(Some(channel_id), content, reference, None)
         .map_err(serenity::Error::Other)?
         .allowed_mentions(serenity::CreateAllowedMentions::new().users(pinged.map(sdk_user)));
-    post_message(http, channel_id, message).await
+    let embed = title.map(crate::domain::outbound::intent::notice_embed);
+    post_embedded(http, channel_id, message, embed.as_ref()).await
 }
 
 pub async fn dispatch_channel_message(
@@ -470,6 +488,13 @@ pub(super) fn post_request(channel_id: ChannelId) -> Request<'static> {
     )
 }
 
+pub(super) fn notice_bytes(
+    message: CreateMessage,
+    title: Option<&str>,
+) -> serde_json::Result<Vec<u8>> {
+    let embed = title.map(crate::domain::outbound::intent::notice_embed);
+    serde_json::to_vec(&with_embed(serde_json::to_value(message)?, embed.as_ref()))
+}
 pub(super) fn with_embed(
     mut payload: serde_json::Value,
     embed: Option<&serde_json::Value>,
@@ -1057,7 +1082,7 @@ mod tests {
                             .await
                             .unwrap();
                             super::send_channel_message_pinging_only(
-                                &mock.http, channel, text, None, None,
+                                &mock.http, channel, text, None, None, None,
                             )
                             .await
                             .unwrap();

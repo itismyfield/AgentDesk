@@ -122,7 +122,7 @@ pub(in crate::services::chat) fn classify_catch_up_message(
     if existing_ids.contains(&msg.message_id) {
         return CatchUpClassification::Duplicate;
     }
-    if is_restart_gap_notice(&msg.trimmed_text) {
+    if msg.author_is_bot && is_restart_gap_notice(&msg.trimmed_text) {
         return CatchUpClassification::SelfAuthored;
     }
     if msg.trimmed_text.is_empty() {

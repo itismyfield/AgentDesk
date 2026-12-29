@@ -25,7 +25,8 @@ pub struct Screen(pub Arc<dyn ScreenHost>);
 
 impl Screen {
     pub fn is_notice(text: &str) -> bool {
-        text == UNREAD || crate::services::session_host::model::is_agy_question(text)
+        matches!(text, UNREAD | "화면 agy의 상태를 읽지 못하고 있어요.")
+            || crate::services::session_host::model::is_agy_question(text)
     }
 
     pub(crate) fn steer(&self, text: &str, tool: Option<&(PathBuf, u64)>) -> bool {
@@ -80,11 +81,11 @@ impl Screen {
 }
 
 pub(super) const ENDED: &str =
-    "화면 agy가 끝나서 답을 끝까지 받지 못했어요. 다시 보내면 같은 대화를 다시 열어요.";
-pub(super) const UNREAD: &str = "화면 agy의 상태를 읽지 못하고 있어요.";
-pub(super) const STALLED: &str =
-    "화면 agy가 답을 마치지 않고 멈췄어요. 터미널 화면을 확인해 주세요.";
-pub(super) const CUT: &str = "답이 끝나기 전에 터미널에서 다른 글이 들어와 여기서 멈췄어요.";
+    "작업 창이 닫혀 답을 끝까지 받지 못했어요. 같은 대화를 이어가려면 다시 보내 주세요.";
+pub(super) const UNREAD: &str = "작업 창의 상태를 읽지 못했어요. 창이 열려 있는지 확인해 주세요.";
+pub(super) const STALLED: &str = "답이 끝나기 전에 멈췄어요. 작업 창을 확인해 주세요.";
+pub(super) const CUT: &str =
+    "작업 창에 새 글이 들어와 답을 멈췄어요. 남은 답은 작업 창에서 확인해 주세요.";
 
 #[derive(Default, Deserialize)]
 #[serde(default)]

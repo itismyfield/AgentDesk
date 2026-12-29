@@ -211,6 +211,7 @@ pub(super) async fn recover(
             if follow.is_some() || screen.is_some() {
                 let (steps, observed) = tokio::sync::mpsc::unbounded_channel();
                 let mut resumed = ResumedTurn {
+                    pool: screen.map(|s| s.pool).or_else(|| projection.usage_pool()),
                     follow: matches!(source, Recovery::Relay(.., true)),
                     inputs: &live.inputs,
                     screen: screen.map(|screen| (screen, live.cards.as_slice())),
@@ -501,6 +502,7 @@ enum ResumedStep {
 }
 
 struct ResumedTurn<'a> {
+    pool: Option<&'a sqlx::PgPool>,
     follow: bool,
     inputs: &'a [String],
     screen: Option<(ScreenRecovery<'a>, &'a [Card])>,
@@ -571,8 +573,10 @@ impl RecordedObserver for ResumedTurn<'_> {
     }
 
     async fn observed(&mut self, prompt: &RecordedPrompt) -> Result<(), String> {
-        if let Some((screen, cards)) = &mut self.screen {
-            super::live::delegation_progress(screen.pool, self.inputs, prompt).await;
+        if let Some(pool) = self.pool {
+            super::live::delegation_progress(pool, self.inputs, prompt).await;
+        }
+        if let Some((_, cards)) = &mut self.screen {
             self.changes
                 .verify_screen(self.root, self.channel, prompt, cards)?;
             *cards = &[];
@@ -841,7 +845,7 @@ pub(super) fn seal_unbound(
     Ok(())
 }
 
-const INTERRUPTED: &str = "화면 agy의 답을 끝까지 옮기지 못했어요. 답은 터미널 화면에 남아 있어요.";
+const INTERRUPTED: &str = "답을 끝까지 옮기지 못했어요. 작업 창에서 남은 답을 확인해 주세요.";
 
 pub(super) fn seal_interrupted(
     root: &Path,

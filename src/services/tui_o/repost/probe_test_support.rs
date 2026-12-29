@@ -19,6 +19,7 @@ pub fn message(id: u64, author: u64, content: &str) -> ObservedMessage {
         author_id: author,
         content: content.into(),
         rich_embeds: 0,
+        notice: None,
         footers: Vec::new(),
         nonce: None,
     }

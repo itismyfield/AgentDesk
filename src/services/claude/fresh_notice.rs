@@ -20,31 +20,15 @@ pub(super) fn announce_hosted(
     requested: &str,
     lost: Lost<'_>,
 ) {
-    let (reason, missing, why, next) = match lost {
+    let (reason, missing, why) = match lost {
         Lost::Missing(missing) => (
             "transcript_missing",
             Some(missing.display().to_string()),
-            " 기록을 찾지 못해",
-            "시작했습니다",
+            "이전 대화 기록을 찾지 못해",
         ),
-        Lost::Unresumable => (
-            "resume_never_started",
-            None,
-            "을 이어받지 못해",
-            "전환합니다",
-        ),
-        Lost::OtherAccount => (
-            "other_account",
-            None,
-            "은 이 계정에서 이어받을 수 없어",
-            "시작했습니다",
-        ),
-        Lost::Replaced => (
-            "transcript_replaced",
-            None,
-            "의 기록 파일이 바뀌어",
-            "시작했습니다",
-        ),
+        Lost::Unresumable => ("resume_never_started", None, "이전 대화를 잇지 못해"),
+        Lost::OtherAccount => ("other_account", None, "이 계정에서 이전 대화를 잇지 못해"),
+        Lost::Replaced => ("transcript_replaced", None, "이전 대화 기록이 바뀌어"),
     };
     tracing::warn!(
         channel_id = channel,
@@ -54,14 +38,12 @@ pub(super) fn announce_hosted(
         reason,
         "Claude resume unavailable; launching a fresh session instead"
     );
-    let Some(short) = claim(channel, requested) else {
+    if !claim(channel, requested) {
         return;
     };
     let target = format!("channel:{channel}");
     let session_key = format!("claude_resume_lost:{requested}");
-    let content = format!(
-        "♻️ 이전 세션 {short}{why} 새 세션으로 {next}. 이전 대화 맥락은 이어지지 않습니다."
-    );
+    let content = format!("{why} 새 대화를 시작했어요. 필요한 내용을 다시 알려 주세요.");
     let pool = pool.clone();
     let deadline = crate::utils::bridge_deadline::current();
     let (done, settled) = std::sync::mpsc::sync_channel(1);
@@ -91,12 +73,11 @@ pub async fn announce_unverified(pool: Option<&sqlx::PgPool>, channel: u64, requ
         reason = %"thread_unverified_provider_session",
         "Claude thread session has no verified binding; launching a fresh session instead"
     );
-    let (Some(short), Some(pool)) = (claim(channel, requested), pool) else {
+    let (true, Some(pool)) = (claim(channel, requested), pool) else {
         return;
     };
-    let content = format!(
-        "♻️ 이전 세션({short})은 이 스레드에서 이어받을 수 없어 새 세션으로 시작했습니다. 스레드의 최근 대화만 전달됩니다."
-    );
+    let content =
+        "이전 대화를 잇지 못해 이 글타래의 최근 대화만 전달해요. 필요한 내용을 다시 알려 주세요.";
     let (target, session_key) = (
         format!("channel:{channel}"),
         format!("claude_resume_unverified:{requested}"),
@@ -106,22 +87,22 @@ pub async fn announce_unverified(pool: Option<&sqlx::PgPool>, channel: u64, requ
         &target,
         Some(&session_key),
         REASON,
-        &content,
+        content,
     );
     if let Err(error) = queued.await {
         tracing::warn!(channel_id = channel, %error, "unverified thread resume notice was not queued");
     }
 }
 
-fn claim(channel: u64, requested: &str) -> Option<String> {
+fn claim(channel: u64, requested: &str) -> bool {
     let claimed = (ANNOUNCED.lock().unwrap_or_else(PoisonError::into_inner))
         .insert((channel, requested.to_string()));
     if !claimed {
-        return None;
+        return false;
     }
     #[cfg(any(test, feature = "test-support"))]
     (POSTED.lock().unwrap_or_else(PoisonError::into_inner)).push(requested.to_string());
-    Some(requested.chars().take(8).collect())
+    true
 }
 
 #[cfg(any(test, feature = "test-support"))]

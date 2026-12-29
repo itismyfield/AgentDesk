@@ -353,6 +353,7 @@ pub enum Activity {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RenderedActivity {
+    pub notice: bool,
     pub ordinal: usize,
     pub tool_end: Option<usize>,
     pub piece: usize,
@@ -372,6 +373,7 @@ pub(super) enum Step {
 
 #[derive(Debug, Default)]
 pub struct TurnOutput {
+    pub notice_ends: BTreeSet<usize>,
     pub screen_inputs: Vec<u64>,
     pub body: String,
     pub activity: Vec<(usize, Activity)>,
@@ -660,6 +662,7 @@ impl TurnOutput {
             };
             rendered.extend(payloads.into_iter().enumerate().map(|(piece, payload)| {
                 RenderedActivity {
+                    notice: false,
                     ordinal,
                     tool_end,
                     piece,

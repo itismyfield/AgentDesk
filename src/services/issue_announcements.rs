@@ -358,10 +358,10 @@ pub fn render_active_card(
 ) -> String {
     let assignee = agent_id
         .and_then(trim_non_empty)
-        .map(|agent_id| format!("agent:{agent_id}"))
-        .unwrap_or_else(|| "unassigned".to_string());
+        .map(|agent_id| agent_id.to_owned())
+        .unwrap_or_else(|| "미정".to_string());
     format!(
-        "📋 **새 이슈 #{issue_number}** — {title}\n> 상태: 🟡 open\n> 담당: {assignee}\n> 발행: <t:{}:R>",
+        "일감 #{issue_number} ‘{title}’을 등록했어요.\n담당은 {assignee} · <t:{}:R>\n따로 하실 일은 없어요.",
         created_at.timestamp()
     )
 }
@@ -373,14 +373,14 @@ pub fn render_completed_card(
 ) -> String {
     let completion = match event.kind {
         IssueCompletionKind::Merged => match (event.pr_number, event.pr_url.as_deref()) {
-            (Some(number), Some(url)) => format!("머지: PR #{number} {url}"),
-            (Some(number), None) => format!("머지: PR #{number}"),
-            (None, _) => "머지: PR merged".to_string(),
+            (Some(number), Some(url)) => format!("변경 사항을 반영했어요. PR #{number} {url}"),
+            (Some(number), None) => format!("변경 사항을 반영했어요. PR #{number}"),
+            (None, _) => "변경 사항을 반영했어요.".to_string(),
         },
-        IssueCompletionKind::Closed => "종료: issue closed".to_string(),
+        IssueCompletionKind::Closed => "일감을 닫았어요.".to_string(),
     };
     format!(
-        "✅ **#{} 완료** — {title}\n> {completion}\n> 소요: {}\n> 발행: <t:{}:R>",
+        "일감 #{} ‘{title}’을 마쳤어요. {completion}\n걸린 시간 {} · 등록 <t:{}:R>\n따로 하실 일은 없어요.",
         event.issue_number,
         format_elapsed(Utc::now().signed_duration_since(row.created_at)),
         row.created_at.timestamp()
@@ -415,6 +415,7 @@ pub async fn send_issue_announcement_message(
     let channel_id_num = channel_id
         .parse::<u64>()
         .map_err(|error| format!("invalid issue announcement channel id {channel_id}: {error}"))?;
+    let content = crate::domain::outbound::alert_origin::prepend_operational_alert_origin(content);
     let mut message = OutboundIntent::new(
         correlation_id,
         event_id,
@@ -427,7 +428,14 @@ pub async fn send_issue_announcement_message(
         message.operation = crate::domain::outbound::OutboundOperationKey::Edit { message_id };
         message.policy = DiscordOutboundPolicy::preserve_inline_content().without_idempotency();
     }
-    match client.deliver(message).await {
+    match client
+        .deliver(message.notice(if edit_message_id.is_some() {
+            "일감 완료"
+        } else {
+            "새 일감"
+        }))
+        .await
+    {
         DeliveryResult::Sent { messages, .. }
         | DeliveryResult::Fallback { messages, .. }
         | DeliveryResult::Duplicate {

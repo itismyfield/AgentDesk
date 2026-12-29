@@ -42,14 +42,13 @@ pub(super) async fn deliver(
     let nonce = event.nonce.clone();
     let content =
         crate::domain::outbound::alert_origin::prepend_operational_alert_origin(&event.content);
-    let message_id = match crate::services::chat::outbound::send_gate::post_routing_notice(
-        registry, channel, &content, &event.bot, &nonce,
-    )
-    .await
-    {
-        Ok(message_id) => message_id,
-        Err((status, error)) => return (status.into(), error),
-    };
+    use crate::services::chat::outbound::send_gate::post_routing_notice;
+    let title = super::notice_title(row);
+    let message_id =
+        match post_routing_notice(registry, channel, &content, &event.bot, &nonce, title).await {
+            Ok(message_id) => message_id,
+            Err((status, error)) => return (status.into(), error),
+        };
     match event::record_sent(pg_pool, row.id, &event.nonce, &message_id).await {
         Ok(true) => sent(&message_id),
         Ok(false) => (
@@ -109,6 +108,7 @@ pub(super) async fn deliver_owned(
         return Err(refused("mailbox destination mismatch"));
     }
     let target = (owner.channel, owner.guild, owner.bot);
+    let recipient = (owner.channel, owner.bot);
     if owner.publication {
         use crate::config::remote_agents::{binding, publication};
         if publication().map(|p| (p.channel_id, p.guild_id, p.reply_bot_user_id)) != Some(target) {
@@ -125,6 +125,7 @@ pub(super) async fn deliver_owned(
         }
     }
     let parts = crate::domain::message_split::mailbox_parts(&row.content);
+    let title = super::notice_title(row).filter(|_| parts.len() == 1);
     for (index, part) in parts.into_iter().enumerate().skip(owner.confirmed.len()) {
         let http =
             send_gate::resolve_original_bot_http(registry, target, owner.publication).await?;
@@ -136,7 +137,7 @@ pub(super) async fn deliver_owned(
         }
         let message = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            send_gate::mailbox_receipt(http, (owner.channel, owner.bot), &content, &nonce, started),
+            send_gate::mailbox_receipt(http, recipient, &content, &nonce, started, title),
         )
         .await
         .map_err(retryable)??;

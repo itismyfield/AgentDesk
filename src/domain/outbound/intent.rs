@@ -14,7 +14,15 @@ pub struct OutboundIntent {
     pub policy: DiscordOutboundPolicy,
 }
 
+pub fn notice_embed(title: &str) -> serde_json::Value {
+    serde_json::json!({"title":title,"color":0x3498DB})
+}
 impl OutboundIntent {
+    pub fn notice(mut self, title: &str) -> Self {
+        self.embed = Some(notice_embed(title));
+        self
+    }
+
     pub fn new(
         correlation_id: impl Into<String>,
         semantic_event_id: impl Into<String>,

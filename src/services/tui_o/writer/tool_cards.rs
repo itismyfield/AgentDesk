@@ -657,6 +657,7 @@ fn piece(unit_key: UnitKey, payload: String, tool_card_members: Vec<String>) -> 
         unit_key,
         index: 0,
         payload,
+        summary: None,
         notice_origin: None,
         reply: None,
     })

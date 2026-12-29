@@ -19,12 +19,13 @@ use crate::services::chat::status::HealthRegistry;
 
 use crate::services::message_outbox::source_registry::{SendCallerClass, validate_send_source_for};
 
+use super::manual_delivery::TextStyle;
 pub(super) fn production_manual_outbound_client(
     http: std::sync::Arc<serenity::Http>,
 ) -> SerenityManualOutboundClient {
     SerenityManualOutboundClient {
         http,
-        untrusted_text: false,
+        style: TextStyle::Text(false),
         preview_parent: None,
         handoff: None,
     }
@@ -61,10 +62,11 @@ pub async fn post_routing_notice(
     content: &str,
     bot: &str,
     nonce: &str,
+    title: Option<&str>,
 ) -> Result<String, (&'static str, String)> {
     let channel = ChannelId::new(channel_id);
     let http = resolve_manual_bot_http(registry, bot, channel, &Default::default()).await?;
-    post_stored_notice(http, channel_id, content, nonce, false)
+    post_stored_notice(http, channel_id, content, nonce, false, title)
         .await
         .map_err(|(_, reason)| ("500 Internal Server Error", reason))
 }
@@ -74,11 +76,14 @@ pub async fn post_stored_notice(
     channel_id: u64,
     content: &str,
     nonce: &str,
-    untrusted_text: bool,
+    quiet: bool,
+    title: Option<&str>,
 ) -> Result<String, (&'static str, String)> {
+    let title =
+        title.filter(|_| crate::domain::message_split::discord_message_units(content) <= 2000);
     super::manual_delivery::post_with_stored_nonce(
         &SerenityManualOutboundClient {
-            untrusted_text,
+            style: TextStyle::new(quiet, title),
             ..production_manual_outbound_client(http)
         },
         ChannelId::new(channel_id),
@@ -94,12 +99,13 @@ pub async fn mailbox_receipt(
     content: &str,
     nonce: &str,
     started: Option<chrono::DateTime<chrono::Utc>>,
+    title: Option<&str>,
 ) -> Result<String, (&'static str, String)> {
     use super::super::cards::{
         CardPostReconcile, content_hash, gateway::reconcile_post, nonce_retry_allowed,
     };
     let Some(start) = started.filter(|t| !nonce_retry_allowed(*t, chrono::Utc::now())) else {
-        return post_stored_notice(http, channel, content, nonce, true).await;
+        return post_stored_notice(http, channel, content, nonce, true, title).await;
     };
     match reconcile_post(
         &http,
@@ -425,7 +431,7 @@ pub async fn send_manual_message<'a>(
     registry: &HealthRegistry,
     pg_pool: Option<&PgPool>,
     (target, content, source, bot): (&'a str, &'a str, &'a str, &'a str),
-    (summary, delivery_id): (Option<&'a str>, Option<ManualOutboundDeliveryId<'a>>),
+    (mut summary, delivery_id): (Option<&'a str>, Option<ManualOutboundDeliveryId<'a>>),
     mut options: ManualOutboundOptions,
     caller: SendCallerClass,
 ) -> ManualSend {
@@ -441,7 +447,13 @@ pub async fn send_manual_message<'a>(
         Ok(http) => http,
         Err((status, body)) => return ManualSend::BotUnavailable(status, body),
     };
+    let title = if options.trusted_internal_outbox {
+        summary.take()
+    } else {
+        None
+    };
     let outbound_client = SerenityManualOutboundClient {
+        style: TextStyle::new(false, title),
         preview_parent,
         handoff: options.handoff.take(),
         ..production_manual_outbound_client(http)

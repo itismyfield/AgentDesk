@@ -84,6 +84,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                         unit_key: original.unit_key.clone(),
                         index: original.piece_index,
                         payload: original.payload.clone(),
+                        summary: original.summary,
                         notice_origin: original.notice_origin.clone(),
                         reply: ledger
                             .reply_to(rejected_serial)
@@ -105,6 +106,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             let record = PieceRecord {
                 details: PieceDetails {
                     prepared_at: chrono::Utc::now(),
+                    summary: piece.summary,
                     notice_origin: piece.notice_origin.clone(),
                     payload: piece.payload.clone(),
                     ..PieceDetails::default()

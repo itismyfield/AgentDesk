@@ -118,6 +118,7 @@ impl Transport for GatewayPort {
             return post_result(outcome, "attachment");
         }
         let port = Self {
+            title: piece.title,
             agy_correlation: Some(Correlation::from(piece)),
             preview_source: (!piece.source.is_empty()).then(|| {
                 ChannelId::new(
@@ -224,11 +225,15 @@ impl crate::services::chat::agy_delivery::LiveTransport for GatewayPort {
         let echo_hash = hash_echo(&next.payload);
         let http = self.http.clone();
         let payload = next.payload.clone();
+        let title = next.title;
         let bot = self.bot_id;
         let request = async move {
             let edit = serenity::EditMessage::new()
                 .content(payload)
                 .allowed_mentions(serenity::CreateAllowedMentions::new());
+            let embed = title.map(crate::domain::outbound::intent::notice_embed);
+            let edit =
+                crate::services::chat::http::with_embed(serde_json::json!(edit), embed.as_ref());
             match crate::services::chat::http::dispatch_channel_edit(
                 &http,
                 ChannelId::new(channel),
@@ -459,6 +464,7 @@ mod tests {
     fn correlation_matches_trimmed_echo() {
         let payload = "  one\ntwo\n";
         let piece = Piece {
+            title: None,
             source: 0..payload.len(),
             payload: payload.into(),
             payload_hash: hash(payload),

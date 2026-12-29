@@ -136,7 +136,7 @@ pub enum Hold {
 
 pub const TRANSIENT_HELD: &str = "NotSent(\"intake_transient_held\")";
 
-const QUEUE_NOTICE: &str = "큐에 들어갔습니다";
+const QUEUE_NOTICE: &str = "글을 보관했어요. 준비되면 자동으로 전달해요. 따로 하실 일은 없어요.";
 
 impl Hold {
     #[cfg(any(test, feature = "test-support"))]
@@ -159,7 +159,7 @@ impl Hold {
     }
 
     pub fn is_notice(text: &str) -> bool {
-        text.trim() == QUEUE_NOTICE
+        matches!(text.trim(), QUEUE_NOTICE | "큐에 들어갔습니다")
     }
 
     #[cfg(unix)]
@@ -321,7 +321,7 @@ async fn held_once(
     }
     use crate::domain::outbound::intent::direct_intent;
     let message = MessageId::new(original.item.message_id);
-    let mut notice = direct_intent(channel, &hold.notice(), true);
+    let mut notice = direct_intent(channel, &hold.notice(), true).notice("전달 대기");
     notice.reference = Some((channel, message));
     shared.deliver(notice).await.is_ok()
 }

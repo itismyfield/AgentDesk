@@ -35,10 +35,14 @@ mod retry {
     use super::{ProviderKind, intake_route, ownership, queue};
     use crate::services::chat::{SharedData, task_supervisor};
 
-    pub const STARTING_NOTICE_TEXT: &str =
+    const OLD_STARTING_NOTICE_TEXT: &str =
         "세션을 준비하는 중이에요. 준비되면 이 글을 바로 처리할게요.";
-    pub const NOTICE_TEXT: &str =
+    const OLD_NOTICE_TEXT: &str =
         "잠시 연결이 불안정해 입력을 보관했어요. 연결이 돌아오면 이어서 처리할게요.";
+    pub const STARTING_NOTICE_TEXT: &str =
+        "대화를 준비하고 있어요. 준비되면 바로 처리해요. 따로 하실 일은 없어요.";
+    pub const NOTICE_TEXT: &str =
+        "연결이 불안정해 글을 보관했어요. 연결되면 이어서 처리해요. 따로 하실 일은 없어요.";
     pub const RECHECK: Duration = Duration::from_secs(2);
     const DISCORD_TIMEOUT: Duration = Duration::from_secs(5);
     type Source = (String, String, ChannelId, MessageId);
@@ -416,7 +420,9 @@ mod retry {
                 };
                 let mut message = direct_intent(channel, text, false);
                 message.nonce = Some(marker.clone());
-                message.embed = Some(serde_json::json!({"footer":{"text":marker}}));
+                let mut embed = crate::domain::outbound::intent::notice_embed("연결 준비");
+                embed["footer"] = serde_json::json!({"text":marker});
+                message.embed = Some(embed);
                 match shared.outbound()?.deliver(message).await {
                     DeliveryResult::TransientFailure {
                         reason: error,
@@ -530,7 +536,12 @@ mod retry {
         let wanted = MarkedMessage {
             channel,
             after: input,
-            texts: &[NOTICE_TEXT, STARTING_NOTICE_TEXT],
+            texts: &[
+                NOTICE_TEXT,
+                STARTING_NOTICE_TEXT,
+                OLD_NOTICE_TEXT,
+                OLD_STARTING_NOTICE_TEXT,
+            ],
             footer: format!("hold-{input}"),
         };
         let find = (shared.runtime_ports.marked_message)(&shared.http, wanted);

@@ -254,9 +254,9 @@ fn cancel_queued_live_just_notified_front_is_present_and_cancelable() {
             .await
         );
         assert!(rig.messages.lock().unwrap().iter().any(|message| {
-            message["content"]
-                .as_str()
-                .is_some_and(|text| text.contains("큐에 들어갔습니다"))
+            message["content"].as_str().is_some_and(|text| {
+                text.contains("글을 보관했어요. 준비되면 자동으로 전달해요. 따로 하실 일은 없어요.")
+            })
         }));
         rig.writes.lock().unwrap().clear();
         handle

@@ -2,9 +2,7 @@ use crate::domain::ids::ChannelId;
 use sqlx::PgPool;
 
 use super::super::PendingMessageOutboxRow;
-use crate::services::chat::outbound::send_gate::{
-    ManualDeliveryAttempt, ManualOutboundOptions, attempt_manual_delivery,
-};
+use crate::services::chat::outbound::send_gate::ManualDeliveryAttempt;
 use crate::services::chat::status::HealthRegistry;
 
 #[derive(serde::Deserialize)]
@@ -76,35 +74,6 @@ async fn deliver_marked(
         Ok(provider) => provider,
         Err(error) => return unavailable(error),
     };
-    let options = ManualOutboundOptions {
-        allow_unbound_internal_channel: true,
-        trusted_internal_outbox: true,
-        channel_owner_provider: Some(provider.clone()),
-        ..Default::default()
-    };
-    let content = if crate::services::message_outbox::is_non_turn_operational_alert(
-        &row.source,
-        row.reason_code.as_deref(),
-    ) {
-        crate::domain::outbound::alert_origin::prepend_inline_operational_alert_origin(
-            &notice.content,
-        )
-    } else {
-        notice.content
-    };
-    let (correlation_id, semantic_event_id) = row.delivery_ids();
-    attempt_manual_delivery(
-        registry,
-        Some(pg_pool),
-        (&row.target, &content, &row.source, provider.as_str()),
-        (
-            None,
-            Some(crate::domain::outbound::key::ManualOutboundDeliveryId {
-                correlation_id: &correlation_id,
-                semantic_event_id: &semantic_event_id,
-            }),
-        ),
-        options,
-    )
-    .await
+    let owner = Some((provider.clone(), notice.content.as_str()));
+    super::deliver_with_bot(registry, pg_pool, row, provider.as_str(), owner).await
 }

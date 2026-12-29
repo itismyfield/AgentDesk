@@ -93,7 +93,9 @@ fn queue_notices(posts: &Posts) -> usize {
     let posts = posts.lock().unwrap();
     posts
         .iter()
-        .filter(|body| body["content"] == "큐에 들어갔습니다")
+        .filter(|body| {
+            body["content"] == "글을 보관했어요. 준비되면 자동으로 전달해요. 따로 하실 일은 없어요."
+        })
         .count()
 }
 

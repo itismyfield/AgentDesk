@@ -1129,6 +1129,7 @@ async fn agy_restart_settles_tool_edits_and_delivers_the_remaining_reply_once() 
         let mut live =
             LiveReplay::reserve_recorded(root, &f.gate, f.epoch(), f.lease, turn, None).unwrap();
         let running = output::RenderedActivity {
+            notice: false,
             ordinal: 0,
             piece: 0,
             tool_end: None,
@@ -1199,6 +1200,7 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
     let port = Wire::default();
     let effects = Effects::default();
     let revision = |text: &str| RenderedActivity {
+        notice: false,
         tool_end: None,
         ordinal: 0,
         piece: 0,
@@ -1366,6 +1368,7 @@ async fn clear_discards_only_unposted_changes_of_the_retired_execution() {
     let execution = Uuid::new_v4();
     let successor = Uuid::new_v4();
     let card = |ordinal, text: &str| RenderedActivity {
+        notice: false,
         tool_end: None,
         ordinal,
         piece: 0,
@@ -1619,6 +1622,7 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
         .unwrap();
         live.queue(
             crate::services::agy_acp::relay::output::RenderedActivity {
+                notice: false,
                 tool_end: None,
                 ordinal: 0,
                 piece: 0,
@@ -1644,6 +1648,7 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
         .unwrap();
         live.queue(
             crate::services::agy_acp::relay::output::RenderedActivity {
+                notice: false,
                 tool_end: None,
                 ordinal: 0,
                 piece: 0,
@@ -1897,6 +1902,7 @@ async fn one_boot_pass_closes_an_orphan_before_the_pool_takes_back_its_connectio
     .unwrap()
     .queue(
         crate::services::agy_acp::relay::output::RenderedActivity {
+            notice: false,
             tool_end: None,
             ordinal: 0,
             piece: 0,
@@ -1983,7 +1989,7 @@ async fn recorded_unsent_custody_releases_only_the_old_turn_and_wakes_its_next_i
     assert!(recovery::sealed_plans(root.path(), 7).unwrap().is_empty());
     assert_eq!(
         wire.messages.lock().unwrap()[0].content,
-        "-# ⚠️ 오류\nprovider가 응답을 완료하지 못했어요."
+        "-# 답변 실행 실패\n답을 끝까지 받지 못했어요. 잠시 뒤 다시 보내 주세요."
     );
     assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
     assert!(effects.session.get().is_none());
@@ -2062,7 +2068,7 @@ async fn vacant_bound_relay_recovers_an_unsent_reservation_after_epoch_loss() {
             assert_eq!(port.calls.load(Ordering::Relaxed), 1);
             assert_eq!(
                 port.messages.lock().unwrap()[0].content,
-                "-# ⚠️ 오류\nprovider가 응답을 완료하지 못했어요."
+                "-# 답변 실행 실패\n답을 끝까지 받지 못했어요. 잠시 뒤 다시 보내 주세요."
             );
             assert!(effects.session.get().is_none());
             assert_eq!(effects.releases.get(), 1);
@@ -2222,7 +2228,7 @@ async fn recorded_seal_without_prompt_response_replays_failed_once_and_releases(
             assert_eq!(port.calls.load(Ordering::Relaxed), 1);
             assert_eq!(
                 port.messages.lock().unwrap()[0].content,
-                "-# ⚠️ 오류\nprovider가 응답을 완료하지 못했어요."
+                "-# 답변 실행 실패\n답을 끝까지 받지 못했어요. 잠시 뒤 다시 보내 주세요."
             );
             assert!(matches!(
                 effects.calls.borrow().as_slice(),
@@ -4003,6 +4009,7 @@ async fn lost_activity_card_is_posted_again_once_after_history_proves_it_absent(
     let mut live =
         LiveReplay::reserve_recorded(root.path(), &gate, epoch, lease, source, None).unwrap();
     let card = |ordinal, payload: &str| RenderedActivity {
+        notice: false,
         tool_end: None,
         ordinal,
         piece: 0,

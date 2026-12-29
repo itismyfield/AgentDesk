@@ -68,6 +68,7 @@ fn output_piece(
         },
         index: 0,
         payload: payload.into(),
+        summary: None,
         notice_origin: None,
         reply: None,
     })
@@ -85,6 +86,7 @@ async fn agy_post_checks_current_db_owner_pg() {
     let payload = "answer";
     let nonce = "agy:0123456789abcdef01234";
     let mut piece = Piece {
+        title: None,
         attachment: None,
         source: 0..payload.len(),
         payload: payload.into(),
@@ -259,6 +261,7 @@ async fn owner_repost_real_http_revocation_preserves_unresolved_and_stops_pg() {
         .append_ledger(LedgerEntry::Prepared {
             tool_card_members: Vec::new(),
             reply_to: None,
+            summary: None,
             notice_origin: None,
             serial: 0,
             unit_key: UnitKey {

@@ -829,23 +829,18 @@ fn clock() -> String {
     chrono::Local::now().format("%H:%M").to_string()
 }
 
-fn unknown_notice(reason: &str) -> String {
-    let text = match reason {
-        "open_without_progress" => "답변이 끝났는지 확인하지 못해 진행 표시를 멈췄어요. 답이 오지 않고 세션이 멈춘 것을 확인했다면 메시지를 다시 보내 주세요.".to_owned(),
-        _ => format!("터미널 턴 상태를 확인하지 못해 진행 표시를 멈췄습니다 (사유: {reason}). 새 외부 입력은 실행 상태를 다시 확인하며, 전달할 수 없으면 사유를 알리고 폐기합니다."),
-    };
-    crate::services::chat::session_notice::subtext("⚠️", &format!("{} {text}", clock()))
+fn unknown_notice(_reason: &str) -> String {
+    format!(
+        "{} 답변이 끝났는지 몰라 진행 표시를 멈췄어요. 작업 창을 확인한 뒤 멈췄다면 다시 보내 주세요.",
+        clock()
+    )
 }
 
-fn held_notice(reason: &str) -> String {
-    let text = match reason {
-        "legacy_tui_gate" => format!(
-            "{} 진행 표시는 끝났지만 대기열이 Legacy TUI 판정에 막혀 있습니다.",
-            clock()
-        ),
-        _ => format!("{} 대기열이 진행되지 않아 확인이 필요합니다.", clock()),
-    };
-    crate::services::chat::session_notice::subtext("⚠️", &text)
+fn held_notice(_reason: &str) -> String {
+    format!(
+        "{} 대기 중인 글을 전달하지 못하고 있어요. 작업 창을 확인해 주세요.",
+        clock()
+    )
 }
 
 async fn waiting_input(
@@ -971,7 +966,9 @@ impl Effects for LiveEffects {
     }
 
     async fn notice(&self, channel: u64, text: String) -> Result<(), String> {
-        self.shared.say(ChannelId::new(channel), &text, false).await
+        self.shared
+            .say_notice(ChannelId::new(channel), &text, false, "진행 확인")
+            .await
     }
 
     async fn inject_target(&self, session: &str) -> Option<(String, String)> {

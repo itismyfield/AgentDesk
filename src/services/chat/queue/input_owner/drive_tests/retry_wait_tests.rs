@@ -636,7 +636,7 @@ async fn delay_notices_update_one_message_and_never_repeat_a_stage() {
     let registry = ChannelMailboxRegistry::default();
     let start = NOTICE_START;
 
-    let wait = "기다리는 동안 준비되면 자동으로 전달합니다. 대기 시간이 지나면 알려 드릴게요.";
+    let wait = "준비되면 자동으로 전달해요.";
     let channel = 7_272_791;
     let _on = owner_input::force_pre_key_hold_for_test(channel);
     let (notice, calls) = recorded(|_| answered(Ok(Some(900))));
@@ -663,7 +663,7 @@ async fn delay_notices_update_one_message_and_never_repeat_a_stage() {
             panic!("{calls:?}");
         };
         assert_eq!(*reply_to, Some(original(channel, 0).message_id));
-        assert!(content.contains("전달하지 못하고"), "{content}");
+        assert!(content.contains("전달하지 못했어요"), "{content}");
         assert!(content.contains(wait), "{content}");
         assert!(crate::services::chat::queue::retained_notice::is_non_turn(
             content
@@ -1141,7 +1141,7 @@ async fn native_delivery_clears_its_posted_delay_notice_across_a_failed_edit_and
             let Some(Request::Patch { content, .. }) = calls.last() else {
                 panic!("{calls:?}");
             };
-            assert!(content.contains("전달했습니다"), "{content}");
+            assert!(content.contains("전달했어요"), "{content}");
             assert!(!content.contains("기다리"), "{content}");
         }
         assert!(submissions.try_recv().is_err(), "submitted once");

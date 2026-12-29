@@ -357,7 +357,10 @@ impl Engine {
         let Ok((_, channel)) = target else {
             return;
         };
-        let content = format!("{} / {}: {text}", item.project_id, item.id);
+        let content = format!(
+            "{} 프로젝트의 ‘{}’ 일감을 진행하지 못했어요. 열린 일감과 결정 글을 확인해 주세요.",
+            open.project.name, item.id
+        );
         let session = format!("project:{}:{about}", item.uid);
         let message = OutboxMessage {
             target: &format!("channel:{channel}"),

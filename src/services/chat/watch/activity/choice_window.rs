@@ -58,11 +58,8 @@ pub fn trust_window_text(owner: &HostedOwner, location: Option<&HostedLocation>)
             && crate::utils::redact::redact_known_secrets(value) == value)
             .then(|| format!("`{value}`"))
     };
-    let node = safe(&owner.owner_node).unwrap_or_else(|| "AgentDesk가 도는 컴퓨터".into());
-    let session = safe(&owner.logical_key).unwrap_or_else(|| match owner.provider.as_str() {
-        "claude" => "이 채널의 Claude".into(),
-        _ => "이 채널의 agy".into(),
-    });
+    let node = safe(&owner.owner_node).unwrap_or_else(|| "작업 중인 컴퓨터".into());
+    let session = safe(&owner.logical_key).unwrap_or_else(|| "이 채널의 작업".into());
     let open = location
         .and_then(|at| {
             let route = owner.channel_id.parse().ok().and_then(reattach_route)?;
@@ -73,7 +70,7 @@ pub fn trust_window_text(owner: &HostedOwner, location: Option<&HostedLocation>)
                 ))
             .then_some(())?;
             if let Some(cmd) = registry::attach_command(at) {
-                return Some(format!("같은 엔진 서버에 연결된 터미널에서 `{cmd}`로 열고"));
+                return Some(format!("터미널에서 `{cmd}`로 열고"));
             }
             let engine = route.endpoint.host.label();
             let ids = registry::pane_ids(at)?
@@ -87,7 +84,7 @@ pub fn trust_window_text(owner: &HostedOwner, location: Option<&HostedLocation>)
         })
         .unwrap_or_else(|| "터미널 목록에서 열고".into());
     format!(
-        "{TRUST_WAIT} {node}에서 {session} 세션을 {open} 창에 표시된 폴더를 본 뒤 직접 답해 주세요. {TRUST}"
+        "{TRUST_WAIT} {node}에서 {session} 창을 {open} 창에 표시된 폴더를 본 뒤 직접 답해 주세요. {TRUST}"
     )
 }
 

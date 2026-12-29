@@ -210,7 +210,7 @@ fn error(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-const KEPT: &str = "이전 agy 대화를 열지 못했어요. 대화 파일은 남아 있어 새 대화로 바꾸지 않았어요. 잠시 뒤 다시 보내 주세요.";
+const KEPT: &str = "이전 대화를 열지 못했어요. 대화 파일은 남아 있어 새 대화로 바꾸지 않았어요. 잠시 뒤 다시 보내 주세요.";
 
 type Owner = (TurnKey, uuid::Uuid);
 type Source<'a> = (&'a Path, &'a Header, TurnKey);
@@ -491,6 +491,7 @@ async fn wait_for_permission(
     let _pending = permission_wait(prompt.ownership(), epoch);
     let notice = screen_question(observer, Some(BlockedKind::Permission));
     say(&mut prompt.output, &notice, true);
+    prompt.output.notice_ends.insert(prompt.output.body.len());
     observer.observed(prompt).await?;
     observer.on_handed_off();
     let mut beat = Instant::now();
@@ -578,6 +579,7 @@ impl ScreenTurn {
             say(answer, "", true);
         }
         say(answer, &text, true);
+        answer.notice_ends.insert(answer.body.len());
         self.shown = Some(text);
     }
 
@@ -778,7 +780,7 @@ async fn drive_screen(
         }
         say(
             &mut prompt.output,
-            "기다리던 글은 화면 agy에 전달하지 못했어요.",
+            "기다리던 글을 작업 창에 전달하지 못했어요. 다시 보내 주세요.",
             false,
         );
         prompt.screen_pending = Some(Vec::new());
@@ -1096,7 +1098,7 @@ impl Screen {
                 if stopped == Some(RecordedTerminal::Refused) {
                     say(
                         &mut prompt.output,
-                        "화면 agy의 중단 요청이 전달됐는지 확인하지 못했어요.",
+                        "중단 요청이 전달됐는지 확인하지 못했어요. 작업 창을 확인해 주세요.",
                         false,
                     );
                 } else if stopped.is_some() {

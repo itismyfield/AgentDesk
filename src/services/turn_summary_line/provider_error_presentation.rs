@@ -6,7 +6,7 @@ use crate::domain::provider_error::FailureCause;
 
 mod quota_reset;
 
-const PROVIDER_FAILURE_SUMMARY: &str = "provider가 응답을 완료하지 못했어요.";
+const PROVIDER_FAILURE_SUMMARY: &str = "답을 끝까지 받지 못했어요. 잠시 뒤 다시 보내 주세요.";
 
 pub(super) fn cause_and_action(cause: FailureCause) -> Option<(&'static str, &'static str)> {
     match cause {
@@ -31,8 +31,8 @@ pub(super) fn cause_and_action(cause: FailureCause) -> Option<(&'static str, &'s
             "`/clear`로 새 대화를 시작한 뒤 다시 보내 주세요.",
         )),
         FailureCause::Safety => Some((
-            "안전 검토로 응답이 차단되었어요.",
-            "요청 내용을 검토한 뒤 다시 보내 주세요.",
+            "안전 검토로 답변이 멈췄어요.",
+            "요청 내용을 고쳐서 다시 보내 주세요.",
         )),
         FailureCause::Other => None,
     }
@@ -47,17 +47,13 @@ pub fn failure_notice(
         Some((_, action)) if cause == FailureCause::Limit => {
             format!("{}\n{action}", quota_summary(provider, reset))
         }
-        Some((summary, action)) if cause == FailureCause::Safety => {
-            format!("{} {summary} {action}", provider.display_name())
-        }
         Some((cause, action)) => format!("{cause} {action}"),
         None => PROVIDER_FAILURE_SUMMARY.to_owned(),
     }
 }
 
-fn quota_summary(provider: &ProviderKind, reset: Option<DateTime<Utc>>) -> String {
-    let provider = provider.display_name();
-    let mut summary = format!("{provider} 계정 사용량 한도에 도달했어요.");
+fn quota_summary(_provider: &ProviderKind, reset: Option<DateTime<Utc>>) -> String {
+    let mut summary = String::from("계정 사용량 한도에 도달했어요.");
     if let Some(reset) = reset {
         summary.push_str(&reset_notice(reset));
     }
@@ -66,7 +62,7 @@ fn quota_summary(provider: &ProviderKind, reset: Option<DateTime<Utc>>) -> Strin
 
 pub(crate) fn reset_notice(reset: DateTime<Utc>) -> String {
     let reset = reset.with_timezone(&Seoul).format("%Y-%m-%d %H:%M:%S KST");
-    format!("\n재설정 시각은 {reset}입니다.")
+    format!("\n재설정 시각은 {reset}이에요.")
 }
 
 pub(crate) fn codex_terminal_notice(
@@ -75,17 +71,14 @@ pub(crate) fn codex_terminal_notice(
     observed: Option<DateTime<Utc>>,
     fallback: impl FnOnce() -> Option<DateTime<Utc>>,
 ) -> String {
-    let summary = match cause {
+    match cause {
         FailureCause::Limit => {
             let reset = diagnostics
                 .into_iter()
                 .find_map(|err| quota_reset::from_error(err, observed))
                 .or_else(fallback);
-            let summary = quota_summary(&ProviderKind::Codex, reset);
-            format!("{PROVIDER_FAILURE_SUMMARY}\n{summary}")
+            failure_notice(&ProviderKind::Codex, cause, reset)
         }
-        FailureCause::Connection => PROVIDER_FAILURE_SUMMARY.to_owned(),
         cause => failure_notice(&ProviderKind::Codex, cause, None),
-    };
-    format!("⚠️ {summary}")
+    }
 }

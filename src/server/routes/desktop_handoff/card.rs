@@ -1,3 +1,7 @@
+use poise::serenity_prelude::{CreateEmbed, CreateMessage};
+fn screen_embed(title: &str) -> CreateEmbed {
+    CreateEmbed::new().title(title).colour(0x3498DB)
+}
 use super::error::HandoffError;
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::ids::{ChannelId, MessageId};
@@ -51,10 +55,17 @@ impl Request {
         fs::create_dir_all(&dir).map_err(|_| unavailable)?;
         let marker = tempfile::NamedTempFile::new_in(&dir).map_err(|_| unavailable)?;
         marker.as_file().try_lock().map_err(|_| unavailable)?;
-        let posted =
-            http::dispatch_untrusted_channel_text(&http, channel, "화면을 준비하고 있어요.".into())
-                .await
-                .map_err(|_| unavailable)?;
+        let posted = http::dispatch_channel_message_with_policy(
+            &http,
+            channel,
+            CreateMessage::new()
+                .content("화면을 준비하고 있어요. 따로 하실 일은 없어요.")
+                .embed(screen_embed("화면 준비")),
+            true,
+            None,
+        )
+        .await
+        .map_err(|_| unavailable)?;
         let message = message_id(posted.id);
         let path = dir.join(format!("{channel}-{message}"));
         let Ok(lock) = marker.persist_noclobber(&path) else {
@@ -83,9 +94,12 @@ impl Card {
             .with_timezone(&chrono_tz::Asia::Seoul)
             .format("%H:%M:%S")
             .to_string();
-        let content = format!("{task}\n{app} · {time} KST까지\n<{url}>");
+        let content = format!(
+            "{task}\n{app} · 한국 시간 {time}까지 아래 링크로 화면을 열어 주세요.\n<{url}>"
+        );
         let mut edit = EditMessage::new()
             .content(content)
+            .embed(screen_embed("화면 시청"))
             .allowed_mentions(CreateAllowedMentions::new());
         if let Some(bytes) = preview {
             edit = edit.new_attachment(CreateAttachment::bytes(bytes, "window.jpg"));
@@ -98,7 +112,7 @@ impl Card {
     }
 
     pub async fn close(self, reason: &str) {
-        let edit = json!({"content":reason,"attachments":[],"embeds":[]});
+        let edit = json!({"content":format!("{reason} 따로 하실 일은 없어요."),"attachments":[],"embeds":[screen_embed("시청 종료")]});
         for _ in 0..2 {
             match http::dispatch_channel_edit(&self.http, self.channel, self.message, &edit).await {
                 Ok(message) if message.attachments.is_empty() => return self.forget(),

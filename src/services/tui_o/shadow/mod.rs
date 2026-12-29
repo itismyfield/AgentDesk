@@ -30,9 +30,22 @@ pub const IDENTITY_VERSION: u32 = CODEX_ASYNC_QUESTION_VERSION;
 
 pub use crate::domain::unit_identity::{ShadowProvider, UnitKey, UnitKind};
 
+use crate::services::turn_summary_line::Outcome;
 impl UnitKey {
     pub(super) fn is_turn_summary(&self) -> bool {
         self.kind == UnitKind::Tool && self.native_key.ends_with(TURN_SUMMARY_SUFFIX)
+    }
+
+    pub(super) fn presentation(&self, end: Option<Outcome>) -> (bool, Option<&'static str>) {
+        let body = self.kind == UnitKind::Body;
+        let title = match end.filter(|_| body || self.is_turn_summary()) {
+            Some(Outcome::ModelUnavailable) => Some("모델 확인"),
+            Some(Outcome::Cancelled) => Some("답변 중단"),
+            Some(Outcome::Completed) => Some("새 대화"),
+            Some(_) => Some("답변 확인"),
+            None => None,
+        };
+        (body, title)
     }
 
     pub(super) fn card_last_member(&self) -> Option<&str> {

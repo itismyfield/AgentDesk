@@ -134,6 +134,14 @@ pub enum BlockedKind {
 }
 
 pub fn agy_question(kind: Option<BlockedKind>) -> String {
+    match kind {
+        Some(BlockedKind::Auth) => "작업 창에서 로그인해 주세요.",
+        Some(BlockedKind::Permission) => "작업 창에서 요청한 권한을 확인하고 직접 선택해 주세요.",
+        _ => "작업 창에서 질문을 확인하고 답해 주세요.",
+    }
+    .to_owned()
+}
+fn old_question(kind: Option<BlockedKind>) -> String {
     let asked = match kind {
         Some(BlockedKind::Auth) => "로그인을",
         Some(BlockedKind::Permission) => "폴더 신뢰나 권한을",
@@ -144,7 +152,9 @@ pub fn agy_question(kind: Option<BlockedKind>) -> String {
 
 pub fn is_agy_question(text: &str) -> bool {
     let kinds = [None, Some(BlockedKind::Auth), Some(BlockedKind::Permission)];
-    kinds.into_iter().any(|kind| agy_question(kind) == text)
+    kinds
+        .into_iter()
+        .any(|kind| agy_question(kind) == text || old_question(kind) == text)
 }
 
 #[derive(Clone, Eq)]

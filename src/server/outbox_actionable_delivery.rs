@@ -91,32 +91,92 @@ pub(super) fn delivery_options(
     )
 }
 
+fn notice_title(row: &PendingMessageOutboxRow) -> Option<&'static str> {
+    let session = row.session_key.as_deref().unwrap_or_default();
+    let origin = session
+        .strip_prefix("tui_o:")
+        .and_then(|s| s.split(':').next());
+    Some(match (row.source.as_str(), row.reason_code.as_deref()?) {
+        ("queue_overflow_notice", "queue_overflow.evict") => "대기열 가득 참",
+        ("retained_input_notice", "retained.unconfirmed" | "refused.readiness_unproven")
+        | ("retained_input_notice", "provider.exit" | "pending.unproven") => "입력 보관",
+        ("lifecycle_notifier", "external.unavailable" | "external.waiting")
+        | ("lifecycle_notifier", "external.unbound")
+        | ("routing_transition", "routing.to_peer" | "routing.to_home") => "연결 준비",
+        ("system", "remote_agent.registration_failed") => "접수 실패",
+        ("lifecycle_notifier", "intake.forward_exhausted") => "전달 실패",
+        ("system", "remote_agent.timeout") => "답변 기한 만료",
+        ("system", "remote_agent.delivery_unknown") => "접수 확인",
+        ("lifecycle_notifier", "lifecycle.session_resume_failed") => "새 대화",
+        ("tui_o_alarm", code)
+            if origin? == row.target.strip_prefix("channel:")?
+                && crate::services::tui_o::alarm::user_alarm(
+                    code.strip_prefix("tui_o.writer_alarm.")?,
+                ) =>
+        {
+            "출력 정지"
+        }
+        ("system", "project_done") => "프로젝트 완료",
+        ("system", "project_engine") => "일감 점검",
+        ("routine-runtime", "routine_paused" | "routine_paused_stale") => "예약 작업 정지",
+        ("routine-runtime", "routine_run_attention" | "routine_consecutive_failures") => {
+            "예약 작업 확인"
+        }
+        ("lifecycle_notifier", "effort.restart_interrupted") => "설정 적용",
+        _ => return None,
+    })
+}
+
 async fn deliver_with_bot(
     registry: &HealthRegistry,
     pg_pool: &PgPool,
     row: &PendingMessageOutboxRow,
     bot: &str,
+    marked: Option<(crate::domain::provider::ProviderKind, &str)>,
 ) -> ManualDeliveryAttempt {
-    let options = match delivery_options(row) {
+    let mut options = match delivery_options(row) {
         Ok(options) => options,
         Err(error) => return Err(("400 Bad Request", error.to_string())),
     };
     let (correlation_id, semantic_event_id) = row.delivery_ids();
-    let content = delivery_content(&row.content, &row.source, row.reason_code.as_deref());
-    adk_runtime::services::observability::ops_alerts::untracked(attempt_manual_delivery(
+    let title = notice_title(row);
+
+    let session = marked.is_some();
+    let display = marked.and_then(|(owner, text)| {
+        options.channel_owner_provider = Some(owner);
+        title.is_none().then_some(text)
+    });
+    let reason = row.reason_code.as_deref();
+    let content = match display {
+        None => delivery_content(&row.content, &row.source, reason),
+        Some(text)
+            if crate::services::message_outbox::is_non_turn_operational_alert(
+                &row.source,
+                reason,
+            ) =>
+        {
+            crate::domain::outbound::alert_origin::prepend_inline_operational_alert_origin(text)
+        }
+        Some(text) => text.into(),
+    };
+    let delivery = attempt_manual_delivery(
         registry,
         Some(pg_pool),
         (&row.target, &content, &row.source, bot),
         (
-            None,
+            title.filter(|_| crate::domain::message_split::discord_message_units(&content) <= 2000),
             Some(crate::domain::outbound::key::ManualOutboundDeliveryId {
                 correlation_id: &correlation_id,
                 semantic_event_id: &semantic_event_id,
             }),
         ),
         options,
-    ))
-    .await
+    );
+    if session {
+        delivery.await
+    } else {
+        adk_runtime::services::observability::ops_alerts::untracked(delivery).await
+    }
 }
 
 fn retired(row: &PendingMessageOutboxRow) -> bool {
@@ -179,7 +239,7 @@ pub(super) async fn deliver(
         ),
     };
     let attempt =
-        DeliveryAttempt::from(deliver_with_bot(registry, pg_pool, row, primary_bot.as_ref()).await);
+        DeliveryAttempt::from(deliver_with_bot(registry, pg_pool, row, &primary_bot, None).await);
     let (status, error) = attempt.response();
     if !should_fallback_to_notify(
         status,
@@ -203,6 +263,7 @@ pub(super) async fn deliver(
         pg_pool,
         row,
         crate::domain::bot_role::UtilityBotRole::Notify.alias(),
+        None,
     )
     .await
     .into()

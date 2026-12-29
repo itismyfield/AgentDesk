@@ -185,6 +185,8 @@ pub struct CardImage {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Card {
+    #[serde(skip)]
+    pub notice: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<CardImage>,
     pub ordinal: usize,

@@ -8,7 +8,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::time::{Instant, timeout_at};
 
-pub const HOST_CHANGE: &str = "기존 세션의 호스트와 현재 설정이 달라 입력을 전달하지 못했습니다. 관리자에게 이전 호스트에서 세션을 종료하고 필요하면 호스트 설정을 변경한 뒤 서버를 재시작해 달라고 요청해 주세요. 서버가 종료를 확인할 때까지 이전 호스트에 연결할 수 있어야 합니다.";
+pub const HOST_CHANGE: &str = "대화를 시작한 컴퓨터와 지금 설정이 달라요. 관리자에게 이전 컴퓨터에서 대화를 끝낸 뒤 설정을 확인하고 다시 시작해 달라고 알려 주세요. 종료가 확인될 때까지 연결을 유지해 주세요.";
 
 async fn enqueue_notice(
     pool: &sqlx::PgPool,
@@ -112,26 +112,25 @@ pub async fn enqueue(
     let host_change;
     let body = match kind {
         _ if refused => {
-            "⚠️ 세션이 끝내 준비되지 않아 이 입력은 전달하지 못했습니다. 원문은 보관하지 않으며 자동으로 다시 보내지 않습니다. 필요하면 같은 내용을 새 메시지로 보내 주세요."
+            "대화가 준비되지 않아 글을 전달하지 못했어요. 원문을 보관하지 않으니 새 글로 다시 보내 주세요."
         }
         _ if entry["reason"]["reason"] == "readiness_cap: first_screen_closed" => {
-            "Claude 확인 창이 닫혀 이 글을 전달하지 못했어요. 다시 보내려면 새 글로 올려 주세요."
+            "확인 창이 닫혀 글을 전달하지 못했어요. 새 글로 다시 보내 주세요."
         }
         _ if entry["disposition"] == "opaque_unsent" => {
-            "⚠️ 일부 출처가 이미 접수되어 이 묶음은 추가로 전달하지 않고 보관했습니다. 다음 입력은 계속 처리합니다. 필요한 새 부분을 따로 보내 주세요. 전체를 다시 보내면 중복 실행될 수 있습니다."
+            "일부 글은 이미 접수돼 나머지를 보관했어요. 중복 실행을 막으려면 필요한 새 부분을 따로 보내 주세요."
         }
         Some("retained_retry_required")
             if entry["reason"]["reason"] == "start_rejected: hosted_session_unconfigured" =>
         {
-            host_change =
-                format!("⚠️ {HOST_CHANGE} 원문은 보관했습니다. 재시작 후 다시 보내 주세요.");
+            host_change = format!("{HOST_CHANGE} 원문은 보관했어요. 재시작 후 다시 보내 주세요.");
             host_change.as_str()
         }
         Some("retained_retry_required") => {
-            "⚠️ 이 입력은 전달되지 않은 것을 확인해 원문을 보관했습니다. 필요하면 같은 내용을 다시 보내 주세요."
+            "글을 전달하지 못해 원문을 보관했어요. 필요하면 다시 보내 주세요."
         }
         _ => {
-            "⚠️ 이 입력은 전달 여부를 확인하지 못해 원문을 보관했습니다. 다음 입력은 계속 처리합니다. 자동으로 다시 보내지 않습니다. 같은 내용을 새 메시지로 보내면 중복 실행될 수 있습니다."
+            "전달 여부를 확인하지 못해 원문을 보관했어요. 자동으로 다시 보내지 않아요. 중복 실행을 막으려면 결과를 먼저 확인해 주세요."
         }
     };
     let reason_code = if refused {
@@ -152,7 +151,7 @@ pub async fn provider_exit(
     nonce: &str,
 ) -> Result<i64, String> {
     let key = format!("provider-exit:{nonce}");
-    let body = "⚠️ 공급자 프로세스가 종료되어 진행 중이던 응답이 끝났습니다. 이어서 진행하려면 새 메시지를 보내 주세요.";
+    let body = "작업이 끝나 답변이 멈췄어요. 이어서 진행하려면 새 글을 보내 주세요.";
     enqueue_notice(pool, provider, channel, body, "provider.exit", &key).await
 }
 
@@ -163,7 +162,7 @@ pub async fn pending_unproven(
     nonce: &str,
 ) -> Result<i64, String> {
     let key = format!("pending-unproven:{channel}:{nonce}");
-    let body = "⚠️ Claude 세션의 시작 또는 종료를 확인하지 못해 입력을 대기열에 보관하고 있습니다. 상태가 확인되면 자동으로 이어집니다.";
+    let body = "대화 상태를 확인하는 동안 글을 보관해요. 확인되면 자동으로 이어가요. 따로 하실 일은 없어요.";
     enqueue_notice(pool, "claude", channel, body, "pending.unproven", &key).await
 }
 

@@ -558,6 +558,7 @@ fn said(message: &str, text: &str) -> Value {
 fn payloads(turn: &TurnOutput) -> Vec<String> {
     let spoken = |ordinal, body_offset, text: &str| {
         vec![RenderedActivity {
+            notice: false,
             tool_end: None,
             ordinal,
             piece: 0,

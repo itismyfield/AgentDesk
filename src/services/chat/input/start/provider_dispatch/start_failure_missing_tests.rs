@@ -511,7 +511,7 @@ fn missing_attached_folder_keeps_each_input_and_releases_the_queue_pg() {
         }
         let posts: Vec<String> = sqlx::query_scalar("SELECT content FROM message_outbox WHERE target = $1")
             .bind(format!("channel:{channel}")).fetch_all(&host.pool).await.unwrap();
-        assert_eq!(posts.iter().filter(|p| p.contains("원문을 보관했습니다")).count(), 2);
+        assert_eq!(posts.iter().filter(|p| p.contains("원문을 보관했어요")).count(), 2);
         drop((ready,mailbox));
         host.close().await;
     });

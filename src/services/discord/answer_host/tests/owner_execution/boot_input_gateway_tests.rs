@@ -718,7 +718,7 @@ async fn boot_input_recovery_clears_writer_starting_notice_pg() {
 
     const CASE: &str =
         "boot_input_gateway_tests::boot_input_recovery_clears_writer_starting_notice_pg";
-    const HELD: &str = "세션을 준비하는 중이에요. 준비되면 이 글을 바로 처리할게요.";
+    const HELD: &str = "대화를 준비하고 있어요. 준비되면 바로 처리해요. 따로 하실 일은 없어요.";
     if !cutover::test_override::isolated_binding_case(&format!(
         "{}::{CASE}",
         module_path!().rsplit_once("::").unwrap().0,
@@ -915,7 +915,8 @@ async fn boot_input_recovery_keeps_writer_after_lease_socket_eof_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn writer_boot_native_gateway_redelivery_starts_one_original_after_ready_pg() {
     const CASE: &str = "boot_input_gateway_tests::writer_boot_native_gateway_redelivery_starts_one_original_after_ready_pg";
-    const HELD: &str = "잠시 연결이 불안정해 입력을 보관했어요. 연결이 돌아오면 이어서 처리할게요.";
+    const HELD: &str =
+        "연결이 불안정해 글을 보관했어요. 연결되면 이어서 처리해요. 따로 하실 일은 없어요.";
     if !cutover::test_override::isolated_binding_case(&format!(
         "{}::{CASE}",
         module_path!().rsplit_once("::").unwrap().0
@@ -1766,7 +1767,7 @@ async fn restored_custody_notice_reservation_reconciles_discord_history_pg() {
                     .await
                     .unwrap();
                     assert_eq!(read_delivery(), json!("ReservedMarked"));
-                    assert_eq!(f.gateway_posts.post_count(f.channel, notice), 0);
+assert_eq!(f.gateway_posts.post_count(f.channel,"연결이 불안정해 글을 보관했어요. 연결되면 이어서 처리해요. 따로 하실 일은 없어요."),0);
                 }
                 if marked {
                     poll_within(
@@ -1811,7 +1812,7 @@ async fn restored_custody_notice_reservation_reconciles_discord_history_pg() {
                     assert_eq!(f.gateway_posts.history_reads(), 0);
                 }
                 assert_eq!(
-                    f.gateway_posts.post_count(f.channel, notice),
+f.gateway_posts.post_count(f.channel,"연결이 불안정해 글을 보관했어요. 연결되면 이어서 처리해요. 따로 하실 일은 없어요."),
                     usize::from(!existing)
                 );
                 lock.rollback().await.unwrap();
@@ -1972,7 +1973,7 @@ async fn check_owner_returns(f: &mut Fixture, parent: u64) {
                 stamp.clone(),
                 Some((90101 + round * 2) as u64),
                 None,
-                true,
+                (true, None),
             )
         };
         let sent = post().await;
@@ -2083,6 +2084,7 @@ async fn i9307_owner_change_recovers_withheld_reply_once_pg() {
         index: 0,
         payload: "saved answer".into(),
         tool_card_members: vec![],
+        summary: None,
         notice_origin: None,
         reply: Some(ReplyRef::Fixed(90100)),
     });

@@ -454,7 +454,7 @@ async fn restart_keyed_keeps_hourglass_and_notifies_once_without_resend_pg() {
         assert!(
             rows[0]
                 .1
-                .contains("이 입력은 전달 여부를 확인하지 못해 원문을 보관했습니다")
+                .contains("전달 여부를 확인하지 못해 원문을 보관했어요")
                 && rows[0].1.contains("자동으로 다시 보내지 않습니다"),
             "{rows:?}"
         );
@@ -2194,7 +2194,7 @@ async fn codex_exit_mid_turn(status_written: bool, core: Option<&FakeCore>) {
     };
     let notices = exit_notices(&pool, channel).await;
     assert_eq!(notices.len(), 1, "{notices:?}");
-    assert!(notices[0].contains("공급자 프로세스가 종료되어"));
+    assert!(notices[0].contains("작업이 끝나 답변이 멈췄어요"));
     let next = NextCodexLaunch(hosted_resume(&shared, turn.channel_id).await.unwrap());
     let at = record.location.as_ref().unwrap();
     let launch = launch_of_for_test(

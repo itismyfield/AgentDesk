@@ -92,6 +92,8 @@ pub enum LedgerEntry {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         notice_origin: Option<Box<NoticeOrigin>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<crate::services::turn_summary_line::Outcome>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         #[serde(deserialize_with = "reply_to::present")]
         reply_to: Option<Option<u64>>,
     },
@@ -690,6 +692,7 @@ impl LedgerState {
                 nonce,
                 local_retry,
                 notice_origin,
+                summary,
                 reply_to,
             } => {
                 self.tool_cards.settle_membership(&unit_key);
@@ -706,6 +709,7 @@ impl LedgerState {
                             piece.next_send(previous) == local_retry
                                 && piece.payload == payload
                                 && piece.notice_origin == notice_origin
+                                && piece.summary == summary
                         },
                     );
                     if !valid {
@@ -742,6 +746,7 @@ impl LedgerState {
                         nonce,
                         local_retry,
                         notice_origin,
+                        summary,
                         retry_at: None,
                     }),
                 };
@@ -1079,6 +1084,7 @@ mod tests {
             reply_to: None,
             nonce: None,
             local_retry: None,
+            summary: None,
             notice_origin: None,
             serial,
             unit_key,

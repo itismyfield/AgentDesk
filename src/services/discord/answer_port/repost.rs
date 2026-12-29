@@ -132,6 +132,8 @@ struct Author {
 
 #[derive(serde::Deserialize)]
 struct Embed {
+    title: Option<String>,
+    color: Option<u32>,
     footer: Option<Footer>,
     #[serde(default, rename = "type")]
     kind: Option<String>,
@@ -323,7 +325,7 @@ impl BoundedTransport for RepostHttp {
         let channel_id = ChannelId::new(envelope.channel);
         let flags = (self.link_preview_flags)(envelope.body.then_some(channel_id));
         let message = repost_message(envelope, flags);
-        let body = serde_json::to_vec(&message);
+        let body = crate::services::chat::http::notice_bytes(message, envelope.title);
         async move {
             let hold =
                 match acquire_output(scope.as_ref(), channel_id.get(), &payload, origin.as_ref())
@@ -370,6 +372,10 @@ struct Seen {
 
 impl Seen {
     fn observed(self) -> ObservedMessage {
+        let notice = match self.evidence.embeds.as_slice() {
+            [e] if e.footer.is_none() && e.color == Some(0x3498DB) => e.title.clone(),
+            _ => None,
+        };
         let (rich_embeds, footers, nonce) = self.evidence.markers(true);
         ObservedMessage {
             id: self.id.get(),
@@ -377,6 +383,7 @@ impl Seen {
             author_id: self.author.id.get(),
             content: self.content,
             rich_embeds,
+            notice,
             footers,
             nonce,
         }
