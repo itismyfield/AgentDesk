@@ -10,6 +10,7 @@ const CLOSED_MESSAGE: &str =
 pub(super) enum HandoffError {
     Forbidden,
     BadRequest,
+    Reason(&'static str),
     Closed,
     Unavailable,
     NodeNotServing,
@@ -21,10 +22,17 @@ pub(super) enum HandoffError {
     NoFocusedTextInput,
 }
 
+impl From<sqlx::Error> for HandoffError {
+    fn from(_: sqlx::Error) -> Self {
+        Self::Unavailable
+    }
+}
+
 impl IntoResponse for HandoffError {
     fn into_response(self) -> Response {
         let (status, error) = match self {
             Self::Forbidden => (StatusCode::FORBIDDEN, "handoff_peer_forbidden"),
+            Self::Reason(_) => (StatusCode::BAD_REQUEST, "handoff_reason_required"),
             Self::BadRequest => (StatusCode::BAD_REQUEST, "invalid_handoff_request"),
             Self::Closed => (StatusCode::GONE, "handoff_closed"),
             Self::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, "handoff_unavailable"),
@@ -36,6 +44,7 @@ impl IntoResponse for HandoffError {
             Self::NoFocusedTextInput => (StatusCode::CONFLICT, "no_focused_text_input"),
         };
         let message = match self {
+            Self::Reason(message) => Some(message),
             Self::Closed => Some(CLOSED_MESSAGE),
             Self::Restarting => Some("배포나 재시작이 끝난 뒤 다시 요청해 주세요."),
             _ => None,
