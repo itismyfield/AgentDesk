@@ -1182,11 +1182,11 @@ fn a_permission_window_is_one_card_that_allows_once_or_refuses_pg() {
     ] {
         on_desk(kind, (id, None), async |desk| {
             let command = concat!(
-                r#"rm -- "/Users/alice/a b" /home/bob/project @scope https://example.invalid/ "#,
+                r#"rm -- "/Users/alice/a b" /home/replace_me/project @scope https://example.invalid/ "#,
                 r#"src/services/discord/session_choice ./target/debug/build/agentdesk-cache "#,
                 r#"/Users/alice/.adk/wt/rvtmp-rv-i12631-stop-buttons-945ff9e "#,
                 r#"/tmp/a65c8795-7549-4337-88d7-3ab8e7d9c14f /Users/alice/my\ dir "#,
-                r#"C:\Users\bob\work C:/Users/bob/more /home/bob /Users/alice"#
+                r#"C:\Users\replace_me\work C:/Users/replace_me/more /home/replace_me /Users/alice"#
             );
             let input =
                 json!({"tool_input":{"command":command,"description":"private-description"}});
@@ -1205,7 +1205,7 @@ fn a_permission_window_is_one_card_that_allows_once_or_refuses_pg() {
             assert!(shown.contains(
                 r#"/tmp/a65c8795-7549-4337-88d7-3ab8e7d9c14f ~/my\\ dir ~\\work ~/more ~ ~"#
             ));
-            assert!(!shown.contains("alice") && !shown.contains("bob"));
+            assert!(!shown.contains("alice") && !shown.contains("replace_me"));
             assert!(!shown.contains("private-description"));
             assert_eq!(
                 buttons(&card).into_iter().map(|b| b.0).collect::<Vec<_>>(),
@@ -1537,7 +1537,10 @@ fn a_command_too_long_to_show_can_only_be_refused_pg() {
             (2, "rm -- a\u{200b}b".into()),
             (3, "curl --token=private-value".into()),
             (4, "curl https://user:private-value@example.invalid/".into()),
-            (5, "rm -- /home/bob/private-value_ghp_faketoken".into()),
+            (
+                5,
+                "rm -- /home/replace_me/private-value_ghp_faketoken".into(),
+            ),
             (6, r"curl --to\ken=private-value".into()),
             (
                 7,
