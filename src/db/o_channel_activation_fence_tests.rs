@@ -336,7 +336,7 @@ async fn intake_fence_uses_app_role_update_privilege_and_rejects_select_only_pg(
     match result {
         Err(sqlx::Error::Database(error)) => assert_eq!(error.code().as_deref(), Some("42501")),
         Err(error) => panic!("expected LOCK permission denial, got {error}"),
-        Ok((hold, _, _)) => {
+        Ok((hold, _)) => {
             hold.release().await?;
             panic!("SELECT-only role must not acquire SHARE fence");
         }
