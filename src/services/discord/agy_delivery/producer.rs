@@ -1164,16 +1164,13 @@ struct Hosted(registry::CoreExecution, Arc<OwnershipGate>);
 
 impl ScreenHost for Hosted {
     fn status(&self) -> HostStatusObservation {
-        match self.0.gone() {
-            true => HostStatusObservation::Exited,
-            false => self.0.host().observe_status(self.0.session()),
-        }
+        self.0.observed_status()
     }
 
     fn start(&self, text: &str, epoch: u64) -> bool {
         self.1.admit(|now| {
             now == epoch
-                && matches!(self.status(), HostStatusObservation::Reported(now) if now.rests())
+                && matches!(self.0.host().observe_status(self.0.session()), HostStatusObservation::Reported(now) if now.rests())
                 && !matches!(self.submit(text), HostMutation::Refused(_))
         }) == Some(true)
     }

@@ -398,6 +398,24 @@ fn seven_rex_sessions_share_process_evidence_without_launching_a_reader() {
         .unwrap()
         .count();
     assert_eq!((calls, started), (names.len(), 0));
+    for state in ["working", "done"] {
+        for (i, name) in names.iter().enumerate() {
+            core.world().sessions[i].report(state);
+            let host = core.host();
+            let session = HostSessionRef {
+                kind: host.kind(),
+                name,
+            };
+            let (stamp, sample) = stamped(&*host, session, true).unwrap().unwrap();
+            assert_eq!(stamp.pid, std::process::id());
+            assert_eq!(sample.foreground, Some(stamp.pid));
+            assert_eq!(sample.status.unwrap().rests(), state == "done");
+        }
+    }
+    let count = |method: &str| core.world().calls.iter().filter(|m| *m == method).count();
+    assert_eq!(count("com.superlogical.terminal.process"), 3 * names.len());
+    assert_eq!(count("com.superlogical.terminal.program_status"), 0);
+    assert_eq!(count("session.attach"), names.len());
     core.world().restarts += 1;
     assert!(read(&names[0]).unwrap().is_some());
     core.reachable(false);

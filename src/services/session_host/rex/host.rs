@@ -4,9 +4,9 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::cli::{MUTATION_WAIT, READ_WAIT, RexCli, Terminal};
-use super::events::Connector;
-use crate::services::session_host::call_failure::{CallFailure, found};
+use super::cli::{MUTATION_WAIT, RexCli, Terminal};
+use super::events::{Connector, STATUS};
+use crate::services::session_host::call_failure::CallFailure;
 use crate::services::session_host::event_stream::ReconnectingOscStream;
 use crate::services::session_host::hosted::pane_probe::{HostOs, ProcessOs};
 use crate::services::session_host::model::{
@@ -54,14 +54,8 @@ impl RexHost {
     }
 
     fn blocks(&self, session: &str) -> Result<Option<Vec<Value>>, HostError> {
-        let params = json!({"session_id": session});
-        let listed = found(self.cli.api("session.list_blocks", &params, READ_WAIT))?;
-        Ok(listed.and_then(|it| it["blocks"].as_array().cloned()))
-    }
-
-    fn process(&self, handle: &str) -> Result<Option<Value>, HostError> {
-        let read = Terminal::of(handle).and_then(|target| self.cli.terminal(target, "process"));
-        Ok(found(read)?.filter(|it| it["last_exit"].is_null() && !it["child"].is_null()))
+        let listed = self.cli.query(session, "session.list_blocks", false)?;
+        Ok(listed.and_then(|(it, _)| it["blocks"].as_array().cloned()))
     }
 
     fn press(&self, session: HostSessionRef<'_>, keys: &[&str]) -> Result<(), CallFailure> {
@@ -97,23 +91,29 @@ impl RexHost {
     fn living(&self, session: &str, block: &str) -> Result<Option<CreatedSession>, CallFailure> {
         let handle = format!("{session}|{block}");
         let process = self
-            .process(&handle)
+            .processes(HostSessionRef {
+                kind: self.kind(),
+                name: &handle,
+            })
             .map_err(|error| CallFailure::Unknown(format!("{error:?}")))?;
         Ok(process.map(|_| CreatedSession { handle }))
     }
 
     fn view(&self, session: &str) -> Result<Option<Value>, HostError> {
-        let session = json!({"session_id": session});
-        found(self.cli.api("session.view", &session, READ_WAIT))
+        Ok(self
+            .cli
+            .query(session, "session.view", false)?
+            .map(|(v, _)| v))
     }
-
-    fn listed(&self) -> Result<Vec<Value>, CallFailure> {
-        let mut reply = self.cli.api("session.list", &json!({}), READ_WAIT)?;
+    fn listed(&self) -> Result<Vec<Value>, HostError> {
+        let mut reply = self
+            .cli
+            .query("", "session.list", false)?
+            .map(|(v, _)| v)
+            .unwrap_or_default();
         match reply["sessions"].take() {
             Value::Array(sessions) => Ok(sessions),
-            _ => Err(CallFailure::Unknown(
-                "session.list named no sessions".into(),
-            )),
+            _ => Err(HostError::Protocol("session.list named no sessions".into())),
         }
     }
 }
@@ -132,7 +132,7 @@ impl InteractiveSessionHost for RexHost {
     }
 
     fn answers(&self) -> Result<(), HostError> {
-        Ok(self.listed().map(drop)?)
+        self.listed().map(drop)
     }
 
     fn create(&self, spec: &CreateSpec<'_>) -> Result<CreatedSession, CreateError> {
@@ -265,11 +265,10 @@ impl InteractiveSessionHost for RexHost {
     }
 
     fn observe_status(&self, session: HostSessionRef<'_>) -> HostStatusObservation {
-        let read = Terminal::of(session.name).and_then(|target| self.cli.status(target));
-        match found(read) {
+        match self.cli.query(session.name, STATUS, false) {
             Err(error) => HostStatusObservation::Unavailable(error),
             Ok(None) => HostStatusObservation::Exited,
-            Ok(Some(status)) => status.map_or(
+            Ok(Some((_, status))) => status.map_or(
                 HostStatusObservation::Silent,
                 HostStatusObservation::Reported,
             ),
@@ -277,11 +276,18 @@ impl InteractiveSessionHost for RexHost {
     }
 
     fn observe_resume_command(&self, session: HostSessionRef<'_>) -> HostResumeObservation {
-        let read = Terminal::of(session.name)
-            .and_then(|target| self.cli.terminal(target, "program_resume_records"));
-        let reply = match read {
-            Ok(reply) => reply,
-            Err(failure) => return HostResumeObservation::Unavailable(failure.into()),
+        let reply = match self.cli.query(
+            session.name,
+            "com.superlogical.terminal.program_resume_records",
+            false,
+        ) {
+            Ok(Some((reply, _))) => reply,
+            Ok(None) => {
+                return HostResumeObservation::Unavailable(HostError::Protocol(
+                    "terminal missing".into(),
+                ));
+            }
+            Err(error) => return HostResumeObservation::Unavailable(error),
         };
         let records = reply["records"].as_array().into_iter().flatten();
         let chosen = records
@@ -306,7 +312,6 @@ impl InteractiveSessionHost for RexHost {
         Ok(Box::new(ReconnectingOscStream::new(Connector {
             cli: self.cli.clone(),
             handle: session.name.to_owned(),
-            opening: None,
         })))
     }
 
@@ -315,14 +320,17 @@ impl InteractiveSessionHost for RexHost {
         session: HostSessionRef<'_>,
         with_status: bool,
     ) -> Result<Option<SessionProcesses>, HostError> {
-        let Some(now) = self.process(session.name)? else {
+        let Some((now, status)) = self.cli.query(
+            session.name,
+            "com.superlogical.terminal.process",
+            with_status,
+        )?
+        else {
             return Ok(None);
         };
-        let status = if with_status {
-            self.cli.status(Terminal::of(session.name)?)?
-        } else {
-            None
-        };
+        if !now["last_exit"].is_null() || now.get("child").is_some_and(Value::is_null) {
+            return Ok(None);
+        }
         SessionProcesses::of(&now["child"], &now["foreground"], status).map(Some)
     }
 }
