@@ -61,7 +61,4 @@ def is_turn_summary(content: str) -> bool:
 
 def turn_summary_body(message: dict) -> str | None:
     content = message.get("content")
-    embeds = message.get("embeds") or []
-    if not content and len(embeds) == 1 and embeds[0].get("color") == 0x3498DB and embeds[0].get("title"):
-        content = embeds[0].get("description")
     return content if is_turn_summary(content) else None

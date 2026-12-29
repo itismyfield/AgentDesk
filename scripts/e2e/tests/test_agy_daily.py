@@ -276,7 +276,8 @@ class AgyChannel:
         return row
 
     def fetch_messages(self, _channel, *, after_id=None, limit=100):
-        return [dict(row) for row in self.messages if int(row["id"]) > int(after_id or 0)][:limit]
+        rows = [dict(row) for row in self.messages if int(row["id"]) > int(after_id or 0)][:limit]
+        return HARNESS.discord.visible_messages(rows)
 
     wait_for_message = HARNESS.discord.DiscordClient.wait_for_message
 

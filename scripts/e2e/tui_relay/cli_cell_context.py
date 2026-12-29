@@ -19,6 +19,8 @@ from scripts.dev_instance.identity import _transport, recheck_credentials
 from scripts.dev_instance.manifest import API_PORTS, child_environment
 from scripts.dev_instance.profile import snowflake
 
+from .message_text import visible_messages
+
 
 SCENARIO = "cli-cell-smoke"
 BINDINGS = ("discord_channel_id", "discord_channel_alt", "discord_channel_cc",
@@ -60,7 +62,7 @@ class CellMessages:
         rows = client._request("command", "GET", f"/channels/{channel_id}/messages?limit={limit}{after}")
         if type(rows) is not list or any(type(row) is not dict or row.get("channel_id") != channel_id for row in rows):
             raise InstanceError("Discord read returned unverified channel rows")
-        return rows
+        return visible_messages(rows)
 
 
 def _identity(info):

@@ -301,8 +301,7 @@ impl DiscordMockState {
             .or_insert_with(|| MintedMessage {
                 channel,
                 reply_to: None,
-                content: displayed_text(&message, message["content"].as_str().unwrap_or_default())
-                    .to_owned(),
+                content: message_text(&message).to_owned(),
             });
         self.history.lock().expect("mock history").push(message);
     }
@@ -505,11 +504,16 @@ fn history_page(history: &[Value], query: &HistoryQuery) -> Option<Vec<Value>> {
     Some(page)
 }
 
+pub(crate) fn message_text(message: &Value) -> &str {
+    displayed_text(message, message["content"].as_str().unwrap_or_default())
+}
+
 pub(crate) fn displayed_text<'a>(payload: &'a Value, content: &'a str) -> &'a str {
     if content.is_empty()
         && let Some([card]) = payload["embeds"].as_array().map(Vec::as_slice)
         && card["color"] == adk_runtime::domain::outbound::intent::NOTICE_COLOR
         && card["title"].is_string()
+        && (card["type"].is_null() || card["type"] == "rich")
     {
         return card["description"].as_str().unwrap_or_default();
     }
