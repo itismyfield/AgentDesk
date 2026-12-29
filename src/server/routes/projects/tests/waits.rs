@@ -2641,7 +2641,7 @@ async fn project_wait_owner_keeps_time_across_full_seats_and_reports_only_action
     world.channels(json!({"codex": "4343"})).await;
     world
         .shaped("code", thread(), |draft| {
-            draft["pipeline"]["roles"]["writer"] = json!([thread(), world::codex()]);
+            draft["pipeline"]["roles"]["writer"] = json!([thread(), codex_thread()]);
         })
         .await;
     let path = "/projects/code/items/";
