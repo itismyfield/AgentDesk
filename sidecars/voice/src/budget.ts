@@ -119,15 +119,12 @@ export class VoiceBudget {
     this.db.prepare('INSERT OR REPLACE INTO voice_quota(model,day) VALUES(?,?)').run(model, this.quotaDay())
     if (this.selected === model) this.ttsModel(this.selected)
   }
-  private used(model?: string) {
-    const day = this.quotaDay()
-    if (model && this.db.prepare('SELECT 1 FROM voice_quota WHERE model=? AND day=?').get(model, day)) return 100
-    const rows = this.db.prepare('SELECT at FROM voice_usage WHERE at>? AND (model=? OR (? IS NULL AND trial=1))')
-      .all(this.now() - 25 * 3600_000, model ?? null, model ?? null)
-    return rows.filter(r => pacific.format(Number(r.at)) === day).length
-  }
   available(model: typeof ttsModels[number]) {
-    return Math.max(0, Math.min(100 - this.used(model), this.trial ? 6 - this.used() : Infinity))
+    const day = this.quotaDay()
+    if (this.db.prepare('SELECT 1 FROM voice_quota WHERE model=? AND day=?').get(model, day)) return 0
+    const rows = this.db.prepare('SELECT at FROM voice_usage WHERE at>? AND model=?').all(this.now() - 25 * 3600_000, model)
+    const used = rows.filter(r => pacific.format(Number(r.at)) === day).length
+    return Math.max(0, 100 - used - (this.trial ? 40 : 0))
   }
   ttsModel(preferred: typeof ttsModels[number]) {
     const current = this.selected ?? preferred

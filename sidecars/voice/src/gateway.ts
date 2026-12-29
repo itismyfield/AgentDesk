@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { once } from 'node:events'
 import { hostname, homedir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -18,7 +19,7 @@ export interface Transport {
     send(packet: GatewaySendPayload): boolean
     close(): void
   }
-  join(options: Parameters<typeof joinVoiceChannel>[0], status: (state: Status) => void, failed: () => void): AudioLink
+  join(options: Parameters<typeof joinVoiceChannel>[0], status: (state: Status) => void, failed: () => void): AudioLink & Pick<VoiceCall, 'waitForSend'>
 }
 
 export const discord: Transport = {
@@ -44,6 +45,13 @@ export const discord: Transport = {
   },
   join(options, status, failed) {
     const voice = joinVoiceChannel(options)
+    function canSend() {
+      if (voice.state.status !== Status.Ready) return false
+      const network = voice.state.networking.state
+      if (network.code !== NetworkingStatusCode.Ready) return false
+      const dave = network.dave
+      return !!(dave?.protocolVersion && dave.session?.ready && dave.session.canEncrypt)
+    }
     voice.on('error', failed)
     voice.on('stateChange', (prev, next) => {
       if (next.status === prev.status) return
@@ -56,14 +64,10 @@ export const discord: Transport = {
     if (voice.state.status === Status.Disconnected) queueMicrotask(failed)
     return {
       receiver: voice.receiver,
-      send(packet) {
-        if (voice.state.status !== Status.Ready) return false
-        const network = voice.state.networking.state
-        if (network.code !== NetworkingStatusCode.Ready) return false
-        const dave = network.dave
-        if (!dave?.protocolVersion || !dave.session?.ready || !dave.session.canEncrypt) return false
-        return voice.playOpusPacket(packet) === true
+      async waitForSend(signal) {
+        while (!canSend()) await once(voice, 'transitioned', { signal })
       },
+      send: packet => canSend() && voice.playOpusPacket(packet) === true,
       stop() { voice.setSpeaking(false) },
       destroy() { if (voice.state.status !== Status.Destroyed) voice.destroy() },
     }
@@ -88,7 +92,7 @@ export function startVoice(
   let db = store
   let self: string, session: string | undefined
   let conflict = false
-  let link: AudioLink | undefined
+  let link: ReturnType<Transport['join']> | undefined
   let audio: ReturnType<typeof connectAudio> | undefined
   let adapter: DiscordGatewayAdapterLibraryMethods | undefined
   let generation = 0
@@ -287,6 +291,7 @@ export function startVoice(
 
   armDeadline()
   return {
+    waitForSend: signal => link?.waitForSend?.(signal),
     play: frame => audio?.play(frame) ?? false,
     stopPlayback: () => audio?.stop(),
     leave,
