@@ -92,7 +92,7 @@ pub trait EvidencePort: Send + Sync {
             Vec<super::super::input_facts::native::Barrier>,
             Vec<super::super::input_facts::native::Barrier>,
         ),
-        _idle: bool,
+        _idle: Option<super::super::input_facts::native::Idle>,
         _origin: super::super::input_notices::NoticeOrigin,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
         Box::pin(async { Err("native abstention unavailable".into()) })

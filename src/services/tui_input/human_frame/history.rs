@@ -19,6 +19,14 @@ pub fn transcript_frame<'a>(provider: &str, frame: &'a str) -> std::borrow::Cow<
     }
 }
 
+pub fn submitted_frame<'a>(provider: &str, frame: &'a str) -> std::borrow::Cow<'a, str> {
+    if provider == "codex" {
+        frame.trim().into()
+    } else {
+        transcript_frame(provider, frame)
+    }
+}
+
 pub fn frame_digests(frame: &str) -> ([u8; 32], String) {
     (Sha256::digest(frame).into(), hash(frame.trim()))
 }
