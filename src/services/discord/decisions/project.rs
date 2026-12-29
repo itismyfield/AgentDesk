@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
+use std::ops::ControlFlow::{self, Break, Continue};
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use sqlx::{PgPool, PgTransaction};
 use uuid::Uuid;
@@ -37,6 +37,8 @@ fn draft<'a>(open: &'a Open, run: &Run, key: &str) -> Option<&'a Draft> {
     drafts.find(|draft| draft.name == name)
 }
 
+type Check = (u64, Ask, Vec<(String, String)>);
+
 pub async fn submit(
     pool: &PgPool,
     config: &Config,
@@ -46,6 +48,28 @@ pub async fn submit(
     report: &Value,
     owner: &str,
 ) -> Result<Value, ProjectError> {
+    let auth = (actor, token, owner);
+    let mut ready = None;
+    loop {
+        let (channel, mut ask, files) =
+            match submit_once(pool, config, id, auth, report, ready).await? {
+                Break(reply) => return Ok(reply),
+                Continue(check) => check,
+            };
+        let scores = super::review(pool, &ask, channel).await.map_err(refused)?;
+        ask.images = previews(id, &files).await?;
+        ready = Some(((channel, ask, files), scores));
+    }
+}
+
+async fn submit_once(
+    pool: &PgPool,
+    config: &Config,
+    id: Uuid,
+    (actor, token, owner): (&str, Option<&str>, &str),
+    report: &Value,
+    ready: Option<(Check, recommendation::Scores)>,
+) -> Result<ControlFlow<Value, Check>, ProjectError> {
     let denied = || conflict("token_mismatch", "이 점검을 맡은 쪽만 제출할 수 있습니다.");
     if crate::db::global_stop::current(pool).await?.is_some() {
         return Err(denied());
@@ -66,7 +90,7 @@ pub async fn submit(
             && r["token"] == digest(&token)
     };
     let spec = &report["decision"];
-    let scope = (actor, route.1, owner);
+    let channel = route.1;
     let mut created = None;
     if let Some(project) = report["rule_review"].as_str() {
         let p = projects::lock(&mut tx, project).await?;
@@ -86,12 +110,20 @@ pub async fn submit(
             }
             let changes = left.iter().filter_map(|edit| edit["key"].as_str());
             let keys = changes.chain(["keep"]).map(|key| (key, None)).collect();
-            let (request, ask) = ask_for_run(&mut tx, scope, id, spec, keys, None).await?;
-            created = ask;
+            let ask = ask_for_run(actor, id, spec, keys, owner, false)?;
+            let check = (channel, ask, vec![]);
+            let Some(ready) = ready else {
+                tx.rollback().await?;
+                return Ok(Continue(check));
+            };
+            let (request, saved) = save(&mut tx, check, owner, ready).await?;
+            created = saved;
             if review["request"].is_string() {
-                return Ok(json!({"accepted":true,"request_id":request}));
+                return Ok(Break(json!({"accepted":true,"request_id":request})));
             }
             review["request"] = json!(request);
+        } else if ready.is_some() {
+            return Err(denied());
         } else {
             let (ready, left) =
                 prepare(pool, &mut tx, config, &p, &report["proposals"], None).await?;
@@ -107,11 +139,13 @@ pub async fn submit(
             return Err(approval(&review));
         }
         let request = &review["request"];
-        return Ok(json!({"accepted":true,"revision":p.pipeline_revision,"request_id":request}));
+        return Ok(Break(
+            json!({"accepted":true,"revision":p.pipeline_revision,"request_id":request}),
+        ));
     }
     let uid = runs::get(pool, id).await?.item_uid;
-    let whole = report.get("hold_choice").is_some();
-    let mut open = runs::open(&mut tx, uid, whole, &config.workspaces).await?;
+    let hold = report.get("hold_choice");
+    let mut open = runs::open(&mut tx, uid, hold.is_some(), &config.workspaces).await?;
     let active = |r: &Run| r.id == id && r.open();
     let index = open.case.runs.iter().position(active).ok_or_else(denied)?;
     let run = &open.case.runs[index];
@@ -120,37 +154,32 @@ pub async fn submit(
         return Err(denied());
     }
     let (retry, escalate) = review_options(&open, run);
-    if let Some(choice) = report.get("hold_choice") {
-        if !run.evidence["hold_review"].is_object() || !review["escalation"].is_null() {
-            return Err(denied());
-        }
+    if hold.is_some() || report["choice"] == "retry" {
         let reason = report["reason"]
             .as_str()
             .filter(|why| !why.trim().is_empty());
-        let choice = choice.as_str().unwrap_or_default();
-        if reason.is_none() || !matches!(choice, "wait" | "go") {
-            return Err(invalid(
-                "hold_choice_invalid",
-                "wait 또는 go와 이유를 적으세요.",
-            ));
-        }
-        let approve = |fresh: &mut Open| Ok(fresh.case.choose(id, choice, reason)?);
-        runs::change_open(&mut tx, &mut open, actor, approve).await?;
+        let pending = review["escalation"].is_null();
+        let choice = if let Some(hold) = hold {
+            if !run.evidence["hold_review"].is_object() || !pending {
+                return Err(denied());
+            }
+            let choice = hold.as_str().unwrap_or_default();
+            if reason.is_none() || !matches!(choice, "wait" | "go") {
+                let why = "wait 또는 go와 이유를 적으세요.";
+                return Err(invalid("hold_choice_invalid", why));
+            }
+            choice
+        } else {
+            if !retry || reason.is_none() || !pending {
+                let why = "재시도는 허용된 일감마다 이유를 적어 한 번만 가능합니다.";
+                return Err(invalid("retry_refused", why));
+            }
+            "retry"
+        };
+        let choose = |fresh: &mut Open| Ok(fresh.case.choose(id, choice, reason)?);
+        runs::change_open(&mut tx, &mut open, actor, choose).await?;
         tx.commit().await?;
-        return Ok(json!({"accepted":true}));
-    }
-    if report["choice"] == "retry" {
-        let reason = report["reason"]
-            .as_str()
-            .filter(|why| !why.trim().is_empty());
-        if !retry || reason.is_none() || !review["escalation"].is_null() {
-            let why = "재시도는 허용된 일감마다 이유를 적어 한 번만 가능합니다.";
-            return Err(invalid("retry_refused", why));
-        }
-        let retry = |fresh: &mut Open| Ok(fresh.case.choose(id, "retry", reason)?);
-        runs::change_open(&mut tx, &mut open, actor, retry).await?;
-        tx.commit().await?;
-        return Ok(json!({"accepted":true}));
+        return Ok(Break(json!({"accepted":true})));
     }
     if !escalate {
         return Err(conflict(
@@ -168,31 +197,33 @@ pub async fn submit(
         };
         let whole = draft.outputs.values().next().map(|by: &Artifact| &by.hash);
         if let Some(hash) = draft.preview.as_ref().or(whole) {
-            match internal_api::artifact(hash, IMAGE_BYTES).await {
-                Ok(bytes) => images.push((key.clone(), bytes)),
-                Err(error) => tracing::warn!(run = %run.id, hash, %error, "preview left out"),
-            }
+            images.push((key.clone(), hash.clone()));
         }
     }
-
-    let (request, created) = ask_for_run(&mut tx, scope, id, spec, keys, Some(images)).await?;
+    let ask = ask_for_run(actor, id, spec, keys, owner, true)?;
+    let check = (channel, ask, images);
+    let Some(ready) = ready else {
+        tx.rollback().await?;
+        return Ok(Continue(check));
+    };
+    let (request, created) = save(&mut tx, check, owner, ready).await?;
     let posted = |fresh: &mut Open| {
         fresh.case.runs[index].evidence["limit_review"]["escalation"] = json!(request);
         Ok(())
     };
     runs::change_open(&mut tx, &mut open, actor, posted).await?;
     finish(pool, tx, created).await?;
-    Ok(json!({"accepted":true,"request_id":request}))
+    Ok(Break(json!({"accepted":true,"request_id":request})))
 }
 
 async fn finish(
     pool: &PgPool,
     tx: PgTransaction<'_>,
-    created: Option<(Uuid, Ask)>,
+    created: Option<(Uuid, recommendation::Scores)>,
 ) -> Result<(), ProjectError> {
     tx.commit().await?;
-    if let Some((id, ask)) = created {
-        recommendation::fill(pool, id, (&ask.title, &ask.context), &ask.options).await;
+    if let Some((id, scores)) = created {
+        recommendation::fill(pool, id, scores).await;
         runtime::wake();
     }
     Ok(())
@@ -207,14 +238,14 @@ fn approval(review: &Value) -> ProjectError {
     .with_context("keep", "keep")
 }
 
-async fn ask_for_run(
-    tx: &mut PgTransaction<'_>,
-    (agent, channel, owner): (&str, u64, &str),
+fn ask_for_run(
+    agent: &str,
     id: Uuid,
     spec: &Value,
     mut keys: BTreeMap<&str, Option<i16>>,
-    pictures: Option<Vec<(String, Vec<u8>)>>,
-) -> Result<(Uuid, Option<(Uuid, Ask)>), ProjectError> {
+    owner: &str,
+    stage: bool,
+) -> Result<Ask, ProjectError> {
     let field = |value: &Value, name: &str| {
         value[name]
             .as_str()
@@ -256,36 +287,65 @@ async fn ask_for_run(
     if !requester::well_formed(owner) {
         return Err(invalid("decision_owner", "소유 권한이 없습니다."));
     }
-    let stage_run_id = pictures.as_ref().map(|_| id);
-    let images = tokio::task::spawn_blocking(move || {
-        let pictures = pictures.unwrap_or_default();
-        let read = |by: &&(String, Vec<u8>)| images::image_format(&by.1).is_some();
-        pictures.iter().filter(read).map(|(key, bytes)| {
-            json!({"file": STANDARD.encode(bytes), "place": format!("option:{key}")})
-        }).collect()
-    });
-    let ask = Ask {
+    Ok(Ask {
         agent_id: agent.to_owned(),
         record_only: true,
         request_ref: id.to_string(),
         title,
         context,
-        images: images.await.map_err(|e| invalid("image", e.to_string()))?,
+        images: images::empty(),
         options,
-        stage_run_id,
+        stage_run_id: stage.then_some(id),
         ..Default::default()
-    };
+    })
+}
+
+async fn previews(id: Uuid, files: &[(String, String)]) -> Result<Value, ProjectError> {
+    let mut pictures = Vec::new();
+    for (key, hash) in files {
+        match internal_api::artifact(hash, IMAGE_BYTES).await {
+            Ok(bytes) => pictures.push((key.clone(), bytes)),
+            Err(error) => tracing::warn!(run = %id, hash, %error, "preview left out"),
+        }
+    }
+    tokio::task::spawn_blocking(move || {
+        let read = |by: &&(String, Vec<u8>)| images::image_format(&by.1).is_some();
+        pictures.iter().filter(read).map(|(key, bytes)| {
+            json!({"file": STANDARD.encode(bytes), "place": format!("option:{key}")})
+        }).collect()
+    })
+    .await
+    .map_err(|e| invalid("image", e.to_string()))
+}
+
+async fn save(
+    tx: &mut PgTransaction<'_>,
+    (channel, current, files): Check,
+    owner: &str,
+    ((checked, ask, previews), scores): (Check, recommendation::Scores),
+) -> Result<(Uuid, Option<(Uuid, recommendation::Scores)>), ProjectError> {
+    if channel != checked || files != previews || current.options != ask.options {
+        return Err(conflict(
+            "decision_changed",
+            "검토 대상이 바뀌었습니다. 다시 제출하세요.",
+        ));
+    }
     let (request, created, _) = store_on(tx, &ask, (channel, channel), owner)
         .await
-        .map_err(|e| match e {
-            AskError::Invalid(code) => invalid(
-                code,
-                "칸과 선택지를 확인하고 전체 글을 1,400자 안으로 줄이세요.",
-            ),
-            AskError::Conflict => conflict("decision_conflict", "이미 제출한 물음입니다."),
-            AskError::Storage(e) => e.into(),
-        })?;
-    Ok((request, created.then_some((request, ask))))
+        .map_err(refused)?;
+    Ok((request, created.then_some((request, scores))))
+}
+
+fn refused(error: AskError) -> ProjectError {
+    match error {
+        AskError::Unclear(code, message) => invalid(code, message),
+        AskError::Invalid(code) => invalid(
+            code,
+            "칸과 선택지를 확인하고 전체 글을 1,400자 안으로 줄이세요.",
+        ),
+        AskError::Conflict => conflict("decision_conflict", "이미 제출한 물음입니다."),
+        AskError::Storage(e) => e.into(),
+    }
 }
 
 pub fn conclude(
