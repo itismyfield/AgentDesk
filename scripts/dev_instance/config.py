@@ -307,7 +307,7 @@ def build_org(root: Path, profile: dict, claude_login=None) -> dict:
                        "prompt_file": str(root / "config/agents" / f"{provider}.md"),
                        "workspace": str(root / "home/workspaces" / provider),
                        "peer_agents": peers, "auth_profile": f"test-{provider}"}
-            for provider in PROVIDERS if channel_agent(profile, provider) == provider
+            for provider in PROVIDERS
         },
         "channels": {"by_id": {
             channel: {"agent": channel_agent(profile, provider), "provider": provider, "peer_agents": peers,

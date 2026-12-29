@@ -17,7 +17,7 @@ from . import discord_rest
 from .turn_evidence import admission_witness, transcript_request
 from .driver_admission import IdentityRefused, admit
 from .files import InstanceError, safe_absolute, save_attempt_text, _open_parent
-from .identity import request_json
+from .identity import redact_log, request_json
 from .manifest import child_environment
 from .resources import live_terminals
 from .profile import PROFILE_NAME, channel_agent, snowflake
@@ -79,11 +79,7 @@ def preserve_instance_log(manifest, provider='claude'):
     child_environment(manifest, {})
     root, limit = Path(manifest['root']), 8*1024*1024
     data = instance_log(manifest)
-    content = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', data.decode('utf-8', errors='replace'))
-    content = re.sub(r'https?://[^\s\"<>]+|[\w.!#$%&*+/=?^`{|}~-]+@[\w.-]+[.][A-Za-z]{2,}', '<redacted>', content)
-    content = re.sub(r'(?<![A-Za-z0-9_-])(?:mfa[.][A-Za-z0-9_-]{80,100}|[A-Za-z0-9_-]{23,28}[.][A-Za-z0-9_-]{6}[.][A-Za-z0-9_-]{27,45}|[A-Za-z0-9_-]{40,})(?![A-Za-z0-9_-])', '<redacted>', content)
-    content = re.sub(r"(?im)((?:token|password|authorization|api[_-]?key|(?:client[_-]?)?secret|(?:set[-_])?cookie|private[_-]?key)[\"']?\s*[=:]\s*)[^\r\n]+", r'\1<redacted>', content)
-    content = re.sub(r"(?im)^.*\b(?:account|organization|subscription)\w*[\"']?\s*[:=].*$", '<redacted>', content)
+    content = redact_log(data)
     relative = f'outputs/{provider}-instance-startup-{uuid.uuid4().hex}.log'
     save_attempt_text(root, relative, content)
     return {'status': 'SAVED', 'path': relative, 'source_bytes': len(data), 'limit_bytes': limit, 'redacted': True}

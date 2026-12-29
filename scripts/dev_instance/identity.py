@@ -215,6 +215,27 @@ def recheck_credentials(root, observed, names=None):
             raise InstanceError('observed credential was replaced')
 
 
+def redact_log(data):
+    content = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', data.decode('utf-8', errors='replace'))
+    content = re.sub(r'https?://[^\s\"<>]+|(?<![\w.!#$%&*+/=?^`{|}~-])[\w.!#$%&*+/=?^`{|}~-]+@[\w.-]+[.][A-Za-z]{2,}', '<redacted>', content)
+    content = re.sub(r'(?<![A-Za-z0-9_-])(?:mfa[.][A-Za-z0-9_-]{80,100}|[A-Za-z0-9_-]{23,28}[.][A-Za-z0-9_-]{6}[.][A-Za-z0-9_-]{27,45}|[A-Za-z0-9_-]{40,})(?![A-Za-z0-9_-])', '<redacted>', content)
+    content = re.sub(r"(?im)((?:token|password|authorization|api[_-]?key|(?:client[_-]?)?secret|(?:set[-_])?cookie|private[_-]?key)[\"']?\s*[=:]\s*)[^\r\n]+", r'\1<redacted>', content)
+    content = re.sub(r"(?im)^.*\b(?:account|organization|subscription)\w*[\"']?\s*[:=].*$", '<redacted>', content)
+    return re.sub(r"(?i)\b(?:bearer|bot)[ \t]+[^\s]+", "<redacted>", content)
+
+
+def gateway_log_tail(root, observed, data):
+    try:
+        for item in observed:
+            metadata, token = _credential(root, item["name"], read=True)
+            if metadata != {key: item[key] for key in _FIELDS}:
+                return []
+            data = data.replace(token, b"<redacted>")
+    except (InstanceError, OSError):
+        return []
+    return [line[:1024] for line in redact_log(data).splitlines()[-40:]]
+
+
 def run_payload(manifest, source, digest, observed):
     metadata = os.fstat(source.fileno())
     source.seek(0)

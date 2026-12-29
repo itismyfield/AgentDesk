@@ -132,7 +132,10 @@ def main(argv=None):
         diagnostic = reason if type(error) is InstanceError and not set("/\\\r\n").intersection(reason) else type(error).__name__
         if isinstance(error, OSError):
             diagnostic += f" errno={error.errno}"
-        print(json.dumps({"status": "REJECTED", "reason": reason, "diagnostic": diagnostic}))
+        result = {"status": "REJECTED", "reason": reason, "diagnostic": diagnostic}
+        if getattr(args, "command", None) == "up" and hasattr(error, "gateway_log_tail"):
+            result["gateway_log_tail"] = error.gateway_log_tail
+        print(json.dumps(result))
         return 2
 
 

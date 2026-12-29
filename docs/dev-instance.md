@@ -79,7 +79,8 @@ Claude만 비서가 되며 두 시험 에이전트만 동료 목록에 참여한
 프로필에 `project_goals`를 직접 지정하면 그 값이 우선한다.
 
 목표 점검을 켜면 Claude 담당자 한 명이 Claude와 Codex 채널을
-각각의 모델과 인증 프로필로 사용한다. 두 담당자가 필요한 `peer_agents`와는 함께 쓸 수 없다.
+각각의 모델과 인증 프로필로 사용한다. 서버가 두 인증 경로를 확인할 수 있도록
+조직 목록에는 Claude와 Codex 항목을 모두 유지한다. 두 담당자가 필요한 `peer_agents`와는 함께 쓸 수 없다.
 `goalcheck` 작업공간의 `draft`는 첫 일감(`first`)에 한 쪽, 나머지에 두 쪽을 만들고
 `count`는 산출물의 쪽수(`pages`)를 잰다. 기본 프로필은 두 담당자와 `lab`만 사용한다.
 
@@ -267,6 +268,9 @@ resources JSON은 `postgres_bin`, `initdb_bin`, `psql_bin`, `hc_bin`의 안전�
 `startup_timeout` 상한은 600초다. `--stop-grace`는 30초 이내로 resources의 `stop_grace`와 일치해야 한다.
 stdin 첫 줄에 아래 형식의 비밀 없는 admission JSON을 미리 넣어 live 검증을 명시한다.
 네 application ID는 서로 달라야 하고 준비한 시험 앱과 일치해야 한다.
+서버가 건강 확인을 통과하지 못하면 `up`의 거절 응답에 `gateway_log_tail`이 포함된다.
+서버 표준 오류의 마지막 40줄을 줄마다 최대 1,024자로 제한하고 시험 봇 열쇠와 민감한 값을 가린다.
+인증 파일의 동일성을 재확인할 수 없으면 빈 목록을 반환한다.
 
 ```json
 {"kind":"admission","schema":1,"identities":{"claude_bot_token":"900001","codex_bot_token":"900002","command_bot_token":"900006","notify_bot_token":"900003"}}
