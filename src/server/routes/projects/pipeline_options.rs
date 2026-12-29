@@ -117,12 +117,36 @@ fn models(threads: &[Value], sized: bool) -> Vec<Value> {
     options.into_values().collect()
 }
 
-pub(super) fn list(tools: &BTreeMap<String, Tool>, source: &Value, threads: &[Value]) -> Value {
+pub(super) fn bounded_draft(source: &Value) -> bool {
+    source["stages"]
+        .as_array()
+        .is_some_and(|stages| stages.len() <= 30 && stages.iter().all(Value::is_object))
+        && source.get("roles").is_none_or(|roles| {
+            roles.as_object().is_some_and(|roles| {
+                roles.len() <= 100
+                    && roles.iter().all(|(name, rows)| {
+                        !name.is_empty()
+                            && name.len() <= 100
+                            && rows.as_array().is_some_and(|rows| {
+                                rows.len() <= 100 && rows.iter().all(Value::is_object)
+                            })
+                    })
+            })
+        })
+}
+
+pub(super) fn list(
+    tools: &BTreeMap<String, Tool>,
+    source: &Value,
+    threads: &[Value],
+    draft: bool,
+) -> Value {
     let stages = source["stages"].as_array().map_or(&[][..], Vec::as_slice);
     let definition = Definition::parse(source).ok();
     let mut roles = Vec::new();
     for (id, candidates) in source["roles"].as_object().into_iter().flatten() {
-        if candidates[0].is_object() {
+        if candidates[0].is_object() || (draft && candidates.as_array().is_some_and(Vec::is_empty))
+        {
             let (label, description) = role(id);
             let mut item = choice(id, label, description);
             let sized = definition.as_ref().is_some_and(|by| by.takes_model(id));
