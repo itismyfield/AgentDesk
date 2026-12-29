@@ -3049,6 +3049,82 @@ async fn workspace_ops_alerts_follow_the_parent_without_a_receipt_pg() {
 }
 
 #[tokio::test]
+async fn workspace_ops_alerts_report_quiet_errors_per_channel_pg() {
+    use adk_runtime::services::observability::ops_alerts;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let mut world = ops_world("claude").await;
+    let start = Utc::now();
+    crate::logging::test_capture::pin_callsite_interest();
+    for (minutes, channel, expected) in [
+        (0, 4343_u64, "새 오류"),
+        (0, 4344, "새 오류"),
+        (1, 4343, ""),
+        (90, 4343, "오류 재발"),
+        (90, 4344, "오류 재발"),
+        (449, 4343, ""),
+        (450, 4344, "오류 재발"),
+        (540, 4343, "오류 재발"),
+    ] {
+        let subscriber = tracing_subscriber::registry().with(ops_alerts::error_layer());
+        let _scope = tracing::subscriber::set_default(subscriber);
+        if minutes == 0 {
+            tracing::error!(
+                channel_id = channel,
+                channel = 4345_u64,
+                "clear write not landed"
+            );
+        } else if minutes == 90 {
+            tracing::error!(channel = ?crate::domain::ids::ChannelId::new(channel), "clear write not landed");
+        } else {
+            tracing::error!(channel = %channel, "clear write not landed");
+        }
+        check_waits(&world, start + TimeDelta::minutes(minutes)).await;
+        if !expected.is_empty() {
+            let turn = world.turn().await;
+            assert_eq!(turn.prompt.matches(expected).count(), 1);
+            assert!(turn.prompt.contains(&format!("<#{channel}>")));
+            world.leave(&turn).await;
+        }
+        assert!(world.quiet());
+    }
+    world.site.close().await;
+}
+
+#[tokio::test]
+async fn workspace_ops_alerts_distinguish_stopped_writers_pg() {
+    use crate::services::tui_o::{alarm::AlarmRouter, cutover::test_override, writer::WriterAlarm};
+    if !test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::workspace_ops_alerts_distinguish_stopped_writers_pg"
+    )) {
+        return;
+    }
+    let mut world = ops_world("codex").await;
+    let router = AlarmRouter::for_process(None, None);
+    let start = Utc::now();
+    check_waits(&world, start).await;
+    for (channel, seconds) in [(4343, 1), (4344, 3601)] {
+        let now = start + TimeDelta::seconds(seconds);
+        let alarm = WriterAlarm::Halted {
+            detail: "stopped".into(),
+        };
+        router.raise_at_for_test(channel, &alarm, std::time::Instant::now());
+        check_waits(&world, now).await;
+        check_waits(&world, now + TimeDelta::seconds(299)).await;
+        assert!(world.quiet());
+        check_waits(&world, now + TimeDelta::seconds(300)).await;
+        let turn = world.turn().await;
+        assert_eq!(turn.prompt.matches("tui_o:halted:").count(), 1);
+        assert!(turn.prompt.contains(&format!("tui_o:halted:{channel}")));
+        world.leave(&turn).await;
+        check_waits(&world, now + TimeDelta::seconds(600)).await;
+        assert!(world.quiet());
+    }
+    world.site.close().await;
+}
+
+#[tokio::test]
 async fn workspace_ops_alerts_wait_for_the_parent_and_survive_restart_pg() {
     use crate::domain::provider::ProviderKind;
     use crate::server::maintenance::check_ops_alerts;
@@ -3090,9 +3166,11 @@ async fn workspace_ops_alerts_wait_for_the_parent_and_survive_restart_pg() {
         sample(&registry, 10).await.unwrap();
         sample(&registry, 309).await.unwrap();
         assert!(world.quiet());
-        check_ops_alerts(pool, Some((&registry, &registry)), &node, || clock(310))
-            .await
-            .unwrap();
+        let unavailable =
+            check_ops_alerts(pool, Some((&registry, &registry)), &node, || clock(310))
+                .await
+                .unwrap_err();
+        assert!(unavailable.to_string().contains("recipient unavailable"));
         runtime
             .restart
             .reconcile_done
@@ -3160,7 +3238,8 @@ async fn workspace_ops_alerts_wait_for_the_parent_and_survive_restart_pg() {
             provider_exit(pool, provider, id, &id.to_string())
                 .await
                 .unwrap();
-            tick(&registry).await.unwrap();
+            let blocked = tick(&registry).await.unwrap_err();
+            assert!(blocked.to_string().contains("recipient unavailable"));
             assert!(world.quiet());
         }
         end_turn(&runtime, 4242).await;
