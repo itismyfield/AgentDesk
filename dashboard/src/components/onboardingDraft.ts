@@ -268,7 +268,9 @@ export function pickPreferredOnboardingDraft(
     : meaningfulLocal;
 }
 
-export const discordChannelName = (name: string) => name.trim().replace(/^#+/, "").trim().replace(/\s+/g, "-").toLowerCase();
+export const discordChannelName = (name: string) => name
+  .replace(/\p{P}/gu, (ch) => ch === "-" || ch === "_" ? ch : "")
+  .trim().replace(/\s+/g, "-").toLowerCase();
 
 export function restoreServerDraftLocation(
   serverDraft: OnboardingDraft,

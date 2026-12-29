@@ -261,7 +261,7 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
         );
         return agents.map((agent) => {
           const existing = previousByAgent.get(agent.id);
-          const recommendedName = `${agent.id}-${suffix}`;
+          const recommendedName = discordChannelName(`${agent.id}-${suffix}`);
           return {
             agentId: agent.id,
             agentName: agent.name,

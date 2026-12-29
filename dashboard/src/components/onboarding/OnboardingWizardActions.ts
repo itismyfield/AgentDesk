@@ -362,13 +362,19 @@ export function useOnboardingWizardActions({
           onComplete();
         }
       } else {
-        const retryHint =
-          data.partial_apply || data.completion_state?.partial_apply
+        const progress = data.completion_state;
+        let retryHint = "";
+        if (data.partial_apply || progress?.partial_apply) {
+          retryHint = progress?.stage === "channels_resolved" && !progress.channels.some((c) => c.created)
             ? tr(
+                "채널 목록을 다시 확인하세요. 새 채널이 없으면 다시 시도하거나 다른 채널을 선택할 수 있어요.",
+                "Refresh the channel list. If the new channel is absent, retry or choose another channel.",
+              )
+            : tr(
                 "일부만 적용됐어요. 같은 내용으로 다시 마치면 이미 만든 Discord 채널을 이어서 써요.",
                 "Setup was partially applied. Retrying with the same payload will reuse the existing Discord channels.",
-              )
-            : "";
+              );
+        }
         setError([data.error || tr("설정을 저장하지 못했어요.", "Failed to save"), retryHint].filter(Boolean).join(" "));
       }
     } catch {

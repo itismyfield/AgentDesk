@@ -349,3 +349,27 @@ it("checks the current channel after a lost start response and a temporary resul
     vi.useRealTimers();
   }
 });
+
+it("reports a rejected test send immediately without looking up an unaccepted turn", async () => {
+  replies = {
+    "GET /api/onboarding/status": { completed: true, guild_id: "98765", partial_apply: false,
+      agents: [{ agent_id: "helper", channel_id: "5678" }], bot_restart_required: true },
+    "GET /api/doctor/startup/latest": { artifact: null },
+    "GET /api/onboarding/memory": { connected: true },
+  };
+  const original = fetch;
+  const lookup = vi.fn();
+  vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+    if (url.endsWith("/turn/start")) return new Response("{}", { status: 503 });
+    if (url.includes("/input-result?")) {
+      lookup();
+      return new Response(JSON.stringify({ error: "origin_not_found" }), { status: 404 });
+    }
+    return original(url, init);
+  });
+  await show(<SetupFollowUp tr={ko} />);
+  await click("시험 전송");
+  expect(container.textContent).toContain("답변을 확인하지 못했어요");
+  expect(button("다시 전송")).toBeDefined();
+  expect(lookup).not.toHaveBeenCalled();
+});

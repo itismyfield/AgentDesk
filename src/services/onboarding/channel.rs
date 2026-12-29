@@ -248,10 +248,20 @@ pub(super) fn saved_onboarding_bot_token() -> Option<String> {
 }
 
 pub(super) fn text_channel_name(name: &str) -> String {
-    name.split_whitespace()
+    static PUNCTUATION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"[\p{P}--[_-]]").expect("channel name punctuation")
+    });
+    PUNCTUATION
+        .replace_all(name, "")
+        .split_whitespace()
         .collect::<Vec<_>>()
         .join("-")
         .to_lowercase()
+}
+
+fn protects_plan(state: &OnboardingCompletionState) -> bool {
+    state.stage != super::OnboardingCompletionStage::ChannelsResolved
+        || state.channels.iter().any(|c| c.created)
 }
 
 pub(super) fn load_existing_completion_for_request(
@@ -287,6 +297,9 @@ pub(super) fn load_existing_completion_for_request(
             .as_ref()
             != Some(&state.request_fingerprint)
         {
+            if !protects_plan(state) {
+                return Ok(None);
+            }
             return Err(ctx.reply(
                 StatusCode::CONFLICT, Some(state),
                 Some("Restore the interrupted plan. For an unconfirmed creation, explicitly select the matching Discord channel and recheck permissions.".into()),
@@ -378,8 +391,17 @@ pub(super) async fn create_missing(
             .and_then(|value| value["id"].as_str())
             .filter(|id| id.parse::<std::num::NonZeroU64>().is_ok())
         else {
-            return Err(fail_and_persist_completion_state(ctx, root, &mut intent,
-                "Discord creation unconfirmed. Refresh the list. Select the matching channel if present, otherwise retry the same plan.".into()));
+            let action = if protects_plan(&intent) {
+                "Keep the same plan and select any unconfirmed channel by ID if present."
+            } else {
+                "Retry if absent or choose an existing channel instead."
+            };
+            return Err(fail_and_persist_completion_state(
+                ctx,
+                root,
+                &mut intent,
+                format!("Discord creation unconfirmed. Refresh the channel list. {action}"),
+            ));
         };
         target.channel_id = id.into();
         target.created = true;
@@ -663,14 +685,13 @@ mod tests {
         );
     }
 
-    #[test]
-    fn rejected_creation_can_be_retried_when_no_channel_exists() {
+    fn interrupted_creation(name: &str) -> (CompleteBody, OnboardingCompletionState) {
         use super::super::{
             OnboardingCompletionStage, OnboardingRerunPolicy, build_onboarding_completion_state,
         };
         let mut body = request();
         body.channels[0].category = None;
-        body.channels[0].channel_name = "My Channel".into();
+        body.channels[0].channel_name = name.into();
         let intent = resolve_targets(&body, None, &[], |_, _| true).unwrap();
         let state = build_onboarding_completion_state(
             "request",
@@ -681,6 +702,12 @@ mod tests {
             true,
             &intent,
         );
+        (body, state)
+    }
+
+    #[test]
+    fn rejected_creation_can_be_retried_when_no_channel_exists() {
+        let (body, state) = interrupted_creation("My Channel");
         let retry = resolve_targets(&body, Some(&state), &[], |_, creating| creating).unwrap();
         assert_eq!(retry[0].resolution, ChannelResolutionKind::CreatedChannel);
         assert!(retry[0].channel_id.is_empty());
@@ -693,6 +720,84 @@ mod tests {
         let found = resolve_targets(&body, Some(&state), &listed, |_, creating| !creating).unwrap();
         assert_eq!(found[0].channel_id, "777");
         assert_eq!(found[0].resolution, ChannelResolutionKind::ExistingChannel);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn rejected_creation_does_not_block_a_different_plan() {
+        use super::super::{
+            OnboardingCompletionStage, build_onboarding_completion_state,
+            save_onboarding_completion_state, validate_complete_request,
+        };
+        use axum::{Router, routing::post};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let _env = root.set_value("AGENTDESK_DISCORD_API_BASE_URL", &base);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let app = Router::new().route(
+            "/api/v10/guilds/222/channels",
+            post(move || async move {
+                if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                    (StatusCode::BAD_REQUEST, Json(json!({"code":30013})))
+                } else {
+                    (StatusCode::OK, Json(json!({"id":"888"})))
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut body = request();
+        body.guild_id = "222".into();
+        body.command_token = Some("command-token".into());
+        body.channels[0].category = None;
+        let (ctx, fp) = validate_complete_request(&body, "codex").ok().unwrap();
+        let mut other = body.clone();
+        other.channels[0].channel_id = "777".into();
+        other.channels[0].channel_name = "general".into();
+        let changed = requested_channel_fingerprint(&other, "codex").unwrap();
+        let mut targets = resolve_targets(&body, None, &[], |_, _| true).unwrap();
+        for created in [false, true] {
+            let result = create_missing(&body, &ctx, root.path(), &fp, &mut targets, |progress| {
+                let state = build_onboarding_completion_state(
+                    &fp,
+                    "222",
+                    "codex",
+                    ctx.policy.applied,
+                    OnboardingCompletionStage::ChannelsResolved,
+                    true,
+                    progress,
+                );
+                save_onboarding_completion_state(root.path(), &state).unwrap();
+                Ok(state)
+            })
+            .await;
+            assert_eq!(calls.load(Ordering::SeqCst), if created { 2 } else { 1 });
+            assert_eq!(result.is_ok(), created);
+            let next = load_existing_completion_for_request(&ctx, root.path(), &changed, &other);
+            assert_eq!(
+                next.err().map(|e| e.0),
+                created.then_some(StatusCode::CONFLICT)
+            );
+        }
+        server.abort();
+    }
+
+    #[test]
+    fn interrupted_creation_recognizes_a_channel_without_punctuation() {
+        let (body, state) = interrupted_creation("dev.cc");
+        let listed = [GuildChannelAccess {
+            id: 777,
+            name: "devcc".into(),
+            text: true,
+            ..Default::default()
+        }];
+        let retry = resolve_targets(&body, Some(&state), &listed, |_, _| true).unwrap();
+        assert_eq!(retry[0].channel_id, "777");
+        assert_eq!(retry[0].resolution, ChannelResolutionKind::ExistingChannel);
     }
 
     #[test]

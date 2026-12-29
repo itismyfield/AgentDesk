@@ -1562,12 +1562,15 @@ fn validate_complete_request(
         let key = if is_discord_channel_id(&mapping.channel_id) {
             (true, mapping.channel_id.trim().to_owned())
         } else {
-            (
-                false,
-                channel::text_channel_name(
-                    &desired_channel_name(mapping).map_err(|e| ctx.bad_request(e))?,
-                ),
-            )
+            let name = channel::text_channel_name(
+                &desired_channel_name(mapping).map_err(|e| ctx.bad_request(e))?,
+            );
+            if name.is_empty() {
+                return Err(
+                    ctx.bad_request("Choose a channel name with more than punctuation".into())
+                );
+            }
+            (false, name)
         };
         if !targets.insert(key) {
             return Err(ctx.bad_request("duplicate channel".into()));

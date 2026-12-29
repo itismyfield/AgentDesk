@@ -84,8 +84,7 @@ function replyTarget(status: OnboardingConnectionStatus): Target | null {
   };
 }
 
-function transient(error: unknown) {
-  if (error instanceof ApiRequestError) return error.status === 408 || error.status === 429 || error.status >= 500;
+function lostResponse(error: unknown) {
   return error instanceof TypeError || (error instanceof Error && error.message.startsWith("Request timeout:"));
 }
 
@@ -141,7 +140,9 @@ function FirstReply({ target, tr }: { target: Target; tr: Tr }) {
       } catch (error) {
         const pending = error instanceof ApiRequestError && error.status === 404 &&
           (error.body as { error?: string })?.error === "origin_not_found";
-        if (!pending && !transient(error)) return finish("failed");
+        const unavailable = error instanceof ApiRequestError &&
+          (error.status === 408 || error.status === 429 || error.status >= 500);
+        if (!pending && !unavailable && !lostResponse(error)) return finish("failed");
       }
       if (current()) timer = setTimeout(() => void poll(), 1500);
     };
@@ -153,7 +154,7 @@ function FirstReply({ target, tr }: { target: Target; tr: Tr }) {
     void request(`${base}/turn/start`, {
       ...options, method: "POST", body: JSON.stringify({ channel_id: channel, origin_id, prompt }),
     }, z.object({ ok: z.literal(true), channel_id: z.literal(channel) }))
-      .then(poll, (error) => transient(error) ? poll() : finish("failed"));
+      .then(poll, (error) => lostResponse(error) ? poll() : finish("failed"));
   }, [agent, channel, key]);
 
   useEffect(() => {
