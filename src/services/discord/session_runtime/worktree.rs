@@ -1,7 +1,7 @@
 use super::super::runtime_store::worktrees_root;
 use super::restore_cwd::restore_thread_worktree_path_from_db;
 use super::*;
-use crate::services::git::GitCommand;
+use crate::services::git::{BaseRefUse, GitCommand, upstream_base_ref};
 
 pub use crate::services::discord::health::state::session::WorktreeInfo;
 
@@ -65,7 +65,7 @@ pub fn create_git_worktree(
         .map_err(|e| format!("Failed to create worktree base dir: {}", e))?;
     let wt_dir = wt_base.join(format!("{}-{}-{}", provider, safe_name, ts));
     let wt_path = wt_dir.display().to_string();
-    let base_ref = git_upstream_base_ref(repo_path);
+    let base_ref = upstream_base_ref(repo_path, BaseRefUse::NewSession)?;
 
     GitCommand::new()
         .repo(repo_path)
@@ -83,44 +83,6 @@ pub fn create_git_worktree(
         branch
     );
     Ok((wt_path, branch))
-}
-
-fn git_upstream_base_ref(repo_path: &str) -> String {
-    if let Some(branch) = crate::services::git::origin_default_branch(repo_path) {
-        return format!("origin/{branch}");
-    }
-    if GitCommand::new()
-        .repo(repo_path)
-        .args(["rev-parse", "--verify", "origin/main"])
-        .run_output()
-        .is_ok()
-    {
-        return "origin/main".to_string();
-    }
-
-    if GitCommand::new()
-        .repo(repo_path)
-        .args(["fetch", "origin", "main", "--depth=1"])
-        .run_output()
-        .is_ok()
-    {
-        if GitCommand::new()
-            .repo(repo_path)
-            .args(["rev-parse", "--verify", "origin/main"])
-            .run_output()
-            .is_ok()
-        {
-            tracing::info!(
-                "git fetch origin main --depth=1 succeeded for repo {repo_path}; using origin/main as base ref"
-            );
-            return "origin/main".to_string();
-        }
-    }
-
-    tracing::warn!(
-        "origin/main unavailable for repo {repo_path} even after fetch attempt; falling back to local 'main'"
-    );
-    "main".to_string()
 }
 
 fn git_command_output(repo_path: &str, args: &[&str]) -> Result<std::process::Output, String> {
