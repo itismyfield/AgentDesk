@@ -107,6 +107,7 @@ pub(super) fn execution_complete(
     found || unadmitted()
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub async fn recover_custody(
     root: &Path,
     channel: u64,
@@ -121,14 +122,11 @@ pub async fn recover_custody(
     delivery: &impl DeliveryLease,
     projection: &impl Projection,
 ) -> Result<bool, StoreError> {
-    let Some(epoch) = gate.current().epoch().filter(|_| idle_scan_complete(root)) else {
+    let Some(epoch) = gate.current().epoch() else {
         return Ok(false);
     };
     let (dir, header, host, cancel) = relay;
-    if header.destination != channel {
-        return Ok(false);
-    }
-    let source = Recovery::Relay(dir, header, host);
+    let source = Recovery::Relay(dir, header, host, false);
     let at = (root, channel);
     let authority = (gate, epoch);
     recover(at, source, authority, cancel, port, delivery, projection).await
@@ -136,7 +134,7 @@ pub async fn recover_custody(
 
 #[derive(Clone, Copy)]
 pub(super) enum Recovery<'a> {
-    Relay(&'a Path, &'a Header, Option<HostRecovery>),
+    Relay(&'a Path, &'a Header, Option<HostRecovery>, bool),
     Screen(ScreenRecovery<'a>),
 }
 
@@ -150,7 +148,15 @@ pub(super) async fn recover(
     projection: &impl Projection,
 ) -> Result<bool, StoreError> {
     let execution = match source {
-        Recovery::Relay(_, header, _) => header.execution_nonce,
+        Recovery::Relay(_, header, ..) => {
+            if header.destination != channel
+                || !idle_scan_complete(root)
+                || gate.current().epoch() != Some(epoch)
+            {
+                return Ok(false);
+            }
+            header.execution_nonce
+        }
         Recovery::Screen(screen) => screen.turn.execution,
     };
     let mut settled = true;
@@ -178,7 +184,7 @@ pub(super) async fn recover(
         if plan.is_none() {
             let key = state.lease().key;
             let (mut prompt, unsent, attached) = match source {
-                Recovery::Relay(dir, header, host) => {
+                Recovery::Relay(dir, header, host, _) => {
                     let gone = host == Some(HostRecovery::Gone);
                     let (prompt, unsent) = snapshot(dir, header, key, gone).await?;
                     let same = cancel.is_none_or(|token| {
@@ -205,6 +211,7 @@ pub(super) async fn recover(
             if follow.is_some() || screen.is_some() {
                 let (steps, observed) = tokio::sync::mpsc::unbounded_channel();
                 let mut resumed = ResumedTurn {
+                    follow: matches!(source, Recovery::Relay(.., true)),
                     inputs: &live.inputs,
                     screen: screen.map(|screen| (screen, live.cards.as_slice())),
                     root,
@@ -494,6 +501,7 @@ enum ResumedStep {
 }
 
 struct ResumedTurn<'a> {
+    follow: bool,
     inputs: &'a [String],
     screen: Option<(ScreenRecovery<'a>, &'a [Card])>,
     root: &'a Path,
@@ -512,6 +520,10 @@ impl ResumedTurn<'_> {
 }
 
 impl RecordedObserver for ResumedTurn<'_> {
+    fn follow_until_terminal(&self) -> bool {
+        self.follow
+    }
+
     #[cfg(unix)]
     fn screen_permission(&self) -> Option<String> {
         use crate::services::discord::turn_presence::activity::choice_window::trust_window_text;

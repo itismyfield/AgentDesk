@@ -59,7 +59,8 @@ impl LedgerState {
                     })
             }),
             notices: map_bytes(self.input_notices.evidence.iter(), |(id, evidence)| {
-                source_heap_bytes(&id.0)
+                size_of_val(evidence.as_ref())
+                    + source_heap_bytes(&id.0)
                     + evidence.raw_record().map_or(0, <[u8]>::len)
                     + evidence.payload.as_ref().map_or(0, String::len)
             }),

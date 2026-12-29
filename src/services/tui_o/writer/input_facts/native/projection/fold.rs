@@ -7,18 +7,19 @@ use std::collections::HashMap;
 
 #[derive(Default)]
 pub(super) struct BodyIndex {
-    by_hash: HashMap<String, Vec<usize>>,
+    by_hash: HashMap<FrameHash, Vec<usize>>,
 }
 
 impl BodyIndex {
-    pub(super) fn push(&mut self, at: usize, hashes: &[String]) {
-        for hash in hashes {
+    pub(super) fn push(&mut self, at: usize, hashes: &Hashes) {
+        for hash in hashes.0.iter() {
             self.by_hash.entry(hash.clone()).or_default().push(at);
         }
     }
 
-    pub(super) fn candidates(&self, query: &[String]) -> Vec<usize> {
+    pub(super) fn candidates(&self, query: &Hashes) -> Vec<usize> {
         let mut found: Vec<usize> = query
+            .0
             .iter()
             .filter_map(|hash| self.by_hash.get(hash))
             .flatten()
@@ -30,11 +31,11 @@ impl BodyIndex {
     }
 }
 
-fn exact(record: &Fact) -> Option<&str> {
-    record.receipt.as_ref()?.hashes.last().map(String::as_str)
+fn exact(record: &Fact) -> Option<&FrameHash> {
+    record.receipt.as_ref()?.hashes.0.last()
 }
 
-fn replacement(record: &Fact) -> Option<&[String]> {
+fn replacement(record: &Fact) -> Option<&Hashes> {
     match &record.event {
         Some(Event::Prompt {
             hashes,
@@ -49,8 +50,8 @@ fn replacement(record: &Fact) -> Option<&[String]> {
     }
 }
 
-pub(super) fn same_body(a: &[String], b: &[String]) -> bool {
-    b.iter().any(|hash| a.contains(hash))
+pub(super) fn same_body(a: &Hashes, b: &Hashes) -> bool {
+    b.0.iter().any(|hash| a.0.contains(hash))
 }
 
 type MembershipRecorder<'a> = &'a mut dyn FnMut(&Registration, (u64, u64), Option<&str>);
@@ -68,7 +69,7 @@ pub(super) fn reduce(
     let superseding_rows: Vec<_> = records
         .iter()
         .filter_map(|f| {
-            let hashes = f.interrupt.as_deref().or_else(|| replacement(f))?;
+            let hashes = f.interrupt.as_ref().or_else(|| replacement(f))?;
             Some((f.range, f.row.as_deref()?, hashes))
         })
         .collect();
@@ -80,7 +81,11 @@ pub(super) fn reduce(
         .collect();
     let mut frames = BodyIndex::default();
     for (i, registration) in registered.iter().enumerate() {
-        frames.push(i, std::slice::from_ref(&registration.frame_hash));
+        frames
+            .by_hash
+            .entry(registration.frame_hash.as_str().into())
+            .or_default()
+            .push(i);
     }
     let mut enqueues = BodyIndex::default();
     for (at, fact) in records.iter().enumerate() {
@@ -88,7 +93,7 @@ pub(super) fn reduce(
             enqueues.push(at, body);
         }
     }
-    let unique_enqueue = |owner: usize, body: &[String]| {
+    let unique_enqueue = |owner: usize, body: &Hashes| {
         let start = receipt::source_offset(registered[owner]);
         enqueues
             .candidates(body)
@@ -98,7 +103,7 @@ pub(super) fn reduce(
             .count()
             == 1
     };
-    let exact_enqueue = |body: &[String], start: u64, owner: usize| {
+    let exact_enqueue = |body: &Hashes, start: u64, owner: usize| {
         enqueues.candidates(body).into_iter().any(|index| {
             let enqueue = &records[index];
             enqueue.range.0 == start
@@ -110,7 +115,7 @@ pub(super) fn reduce(
     };
     let mut bodies = BodyIndex::default();
     let mut fifo_head = 0;
-    let mut inputs: Vec<Input<'_, Vec<String>>> = vec![];
+    let mut inputs: Vec<Input<'_, &Hashes, FrameHash>> = vec![];
     let mut run: Option<Run> = None;
     let mut last_boundary = 0;
     let mut member: Vec<Option<Member>> = vec![None; registered.len()];
@@ -158,7 +163,7 @@ pub(super) fn reduce(
             }
         }
         let mut opened_members = Vec::new();
-        for boundary in &record.boundaries {
+        for boundary in record.boundaries.iter() {
             match boundary {
                 Edge::Opened {
                     range,
@@ -193,7 +198,7 @@ pub(super) fn reduce(
                             continue;
                         }
                         let prompt_matches = record.event.as_ref()
-                        .is_some_and(|event| matches!(event, Event::Prompt { hashes: body, .. } if same_body(body, &input.body)));
+                        .is_some_and(|event| matches!(event, Event::Prompt { hashes: body, .. } if same_body(body, input.body)));
                         member[owner] = Some(Member {
                             absorbed_range: input.absorbed_range,
                             run: opened.clone(),
@@ -248,7 +253,7 @@ pub(super) fn reduce(
             }
         }
         let eligible = |i: usize| receipt::source_offset(registered[i]) <= record.range.0;
-        let candidate = |body: &[String], receipt: bool| {
+        let candidate = |body: &Hashes, receipt: bool| {
             let candidates: Vec<_> = frames
                 .candidates(body)
                 .into_iter()
@@ -270,8 +275,8 @@ pub(super) fn reduce(
                 let owner = candidate(body, false).filter(|&i| unique_enqueue(i, body));
                 bodies.push(inputs.len(), body);
                 inputs.push(Input {
-                    exact: exact(record).map(Into::into),
-                    body: body.clone(),
+                    exact: exact(record).map(std::borrow::Cow::Borrowed),
+                    body,
                     owner,
                     start: record.range.0,
                     stage: Stage::Waiting,
@@ -446,7 +451,7 @@ pub(super) fn reduce(
                     bodies.push(inputs.len(), body);
                     inputs.push(Input {
                         exact: None,
-                        body: body.clone(),
+                        body,
                         owner: Some(owner),
                         start: record.range.0,
                         stage: Stage::Attached,

@@ -134,27 +134,53 @@ pub(in crate::services::discord) fn cmd_terminal() -> poise::Command<Data, Error
 
 #[poise::command(slash_command)]
 async fn terminal(ctx: Context<'_>, engine: usize) -> Result<(), Error> {
-    let kind = hosted_kinds()
+    let engine = hosted_kinds()
         .nth(engine)
         .ok_or("선택한 터미널을 찾지 못했어요.")?;
-    let engine = kind.label();
     authorize_command!(ctx, "/terminal");
     ctx.defer().await?;
     let say = |text: String| async move { text_reply::say(ctx, text).await.map_err(Error::from) };
-    #[cfg(unix)]
-    let by = (&*ctx.id().to_string(), ctx.author().name.as_str());
-    #[cfg(unix)]
-    let switched = switch_terminal(
+    choose_terminal(
         ctx.data(),
         id_bridge::channel_id(ctx.channel_id()),
-        engine,
-        by,
+        engine.label(),
+        (&ctx.id().to_string(), &ctx.author().name),
         say,
     )
-    .await;
+    .await
+}
+
+pub(super) async fn run_text_terminal(
+    ctx: &serenity::Context,
+    msg: &serenity::Message,
+    data: &Data,
+    channel_id: ChannelId,
+    engine: &str,
+) -> Result<(), Error> {
+    let say = |text: String| async move {
+        crate::services::discord::http::send_channel_message_reply(&ctx.http, msg, text)
+            .await
+            .map(|_| ())
+            .map_err(Error::from)
+    };
+    let by = (&*msg.id.get().to_string(), msg.author.name.as_str());
+    choose_terminal(data, channel_id, engine, by, say).await
+}
+
+async fn choose_terminal<SayFut: Future<Output = Result<(), Error>>>(
+    data: &Data,
+    channel_id: ChannelId,
+    engine: &str,
+    by: (&str, &str),
+    say: impl Fn(String) -> SayFut,
+) -> Result<(), Error> {
+    #[cfg(unix)]
+    return switch_terminal(data, channel_id, engine, by, say).await;
     #[cfg(not(unix))]
-    let switched = say(format!("이 플랫폼에는 {engine}이(가) 없어요.")).await;
-    switched
+    {
+        let _ = (data, channel_id, by);
+        say(format!("이 플랫폼에는 {engine}이(가) 없어요.")).await
+    }
 }
 
 #[cfg(test)]

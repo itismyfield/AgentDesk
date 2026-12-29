@@ -7,21 +7,21 @@ pub(super) fn strict(facts: &[RecordFact]) -> bool {
     matches!(facts, [RecordFact::Idle(None)])
 }
 
-pub(super) fn interrupt_hashes(value: &Value) -> Option<Vec<String>> {
+pub(super) fn interrupt_hashes(value: &Value) -> Option<Hashes> {
     match classify(value)? {
-        QueueRecord::Prompt(body) => Some(frame_hashes(&body)),
+        QueueRecord::Prompt(body) => Some(frame_hashes(&body).into()),
         _ => None,
     }
 }
 
-pub(super) type SupersedingRow<'a> = ((u64, u64), &'a str, &'a [String]);
+pub(super) type SupersedingRow<'a> = ((u64, u64), &'a str, &'a Hashes);
 
 pub(super) fn superseding(registration: &Registration, rows: &[SupersedingRow<'_>]) -> bool {
     registration.barrier.as_ref().is_some_and(|barrier| {
         rows.iter().any(|(range, row, hashes)| {
             barrier.foreign_range == [range.0, range.1]
                 && barrier.foreign_row == *row
-                && barrier.foreign_hashes == *hashes
+                && hashes.matches(&barrier.foreign_hashes)
         })
     })
 }
@@ -58,7 +58,7 @@ pub(super) fn foreign_prompt(
     binding: &SourceBinding,
     owner: &Registration,
     (membership, member_row): ((u64, u64), Option<&str>),
-    (range, row, hashes): ((u64, u64), Option<&str>, &[String]),
+    (range, row, hashes): ((u64, u64), Option<&str>, &Hashes),
 ) -> Result<Option<Barrier>, ()> {
     let Some(row) = row else { return Err(()) };
     let Some(member_row) = member_row else {
@@ -89,7 +89,7 @@ pub(super) fn foreign_prompt(
         membership_row: member_row.into(),
         foreign_range: [range.0, range.1],
         foreign_row: row.into(),
-        foreign_hashes: hashes.to_vec(),
+        foreign_hashes: hashes.strings(),
         through: range.1,
         registrations_fingerprint: String::new(),
     }))

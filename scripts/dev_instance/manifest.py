@@ -27,6 +27,8 @@ MANIFEST_NAME = "manifest.json"
 RECEIPT_NAME = "receipt.json"
 HOST_DIRS = ("runtime/tmux", "runtime/hc", "hc-home")
 ACP_INSTALL_TIMEOUT = 180
+ACP_AGENT_BIN = Path("acp-agents/node_modules/.bin")
+ACP_AGENT_NAMES = ("claude-agent-acp", "codex-acp")
 
 
 def reject_database_env(ambient):
@@ -277,9 +279,9 @@ def _install_acp_agents(root, manifest, ambient):
     run("npm ci", Path(npm).absolute(), "ci", "--omit=dev", "--omit=optional", "--ignore-scripts",
         "--no-bin-links", "--no-audit", "--no-fund")
     modules = directory / "node_modules"
-    binaries = safe_absolute(modules / ".bin")
+    binaries = safe_absolute(root / ACP_AGENT_BIN)
     binaries.mkdir(mode=0o700)
-    for name in ("claude-agent-acp", "codex-acp"):
+    for name in ACP_AGENT_NAMES:
         entry = modules / "@agentclientprotocol" / name / "dist/index.js"
         command = shlex.join([str(node), str(entry)])
         write_private_text(root, (binaries / name).relative_to(root), f'#!/bin/sh\nexec {command} "$@"\n')

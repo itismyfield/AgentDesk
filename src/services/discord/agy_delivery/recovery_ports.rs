@@ -141,7 +141,7 @@ pub async fn recover_channels<P: LatePort>(
         async move { port.await.map(|p| p.late_port()) }
     };
     let (lease, projection) = ports();
-    boot_recovery::recover_pending(
+    Box::pin(boot_recovery::recover_pending(
         scope,
         only,
         connect,
@@ -152,7 +152,7 @@ pub async fn recover_channels<P: LatePort>(
             |channel| shared.has_active_recorded_mailbox(channel),
         ),
         |channel| shared.try_agy_boot_host(channel).map(Some),
-    )
+    ))
     .await
 }
 
