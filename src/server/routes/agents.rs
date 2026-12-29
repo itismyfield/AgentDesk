@@ -533,7 +533,7 @@ pub async fn agent_message(
 }
 
 mod handoff;
-pub use handoff::{AgentHandoffBody, AgentHandoffRequest};
+pub use handoff::AgentHandoffRequest;
 
 pub async fn agent_handoff(
     State(state): State<super::AppState>,
