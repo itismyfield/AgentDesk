@@ -111,7 +111,7 @@ pub(super) async fn run_text_restart(
     .await
 }
 
-use crate::domain::host_observation::{HostKind, hosted_kinds};
+use crate::domain::host_observation::hosted_kinds;
 
 pub(in crate::services::discord) fn cmd_terminal() -> poise::Command<Data, Error> {
     let mut command = terminal();
@@ -134,7 +134,7 @@ pub(in crate::services::discord) fn cmd_terminal() -> poise::Command<Data, Error
 
 #[poise::command(slash_command)]
 async fn terminal(ctx: Context<'_>, engine: usize) -> Result<(), Error> {
-    let kind = hosted_kinds()
+    let engine = hosted_kinds()
         .nth(engine)
         .ok_or("선택한 터미널을 찾지 못했어요.")?;
     authorize_command!(ctx, "/terminal");
@@ -143,7 +143,7 @@ async fn terminal(ctx: Context<'_>, engine: usize) -> Result<(), Error> {
     choose_terminal(
         ctx.data(),
         id_bridge::channel_id(ctx.channel_id()),
-        kind,
+        engine.label(),
         (&ctx.id().to_string(), &ctx.author().name),
         say,
     )
@@ -155,7 +155,7 @@ pub(super) async fn run_text_terminal(
     msg: &serenity::Message,
     data: &Data,
     channel_id: ChannelId,
-    kind: HostKind,
+    engine: &str,
 ) -> Result<(), Error> {
     let say = |text: String| async move {
         crate::services::discord::http::send_channel_message_reply(&ctx.http, msg, text)
@@ -164,17 +164,16 @@ pub(super) async fn run_text_terminal(
             .map_err(Error::from)
     };
     let by = (&*msg.id.get().to_string(), msg.author.name.as_str());
-    choose_terminal(data, channel_id, kind, by, say).await
+    choose_terminal(data, channel_id, engine, by, say).await
 }
 
 async fn choose_terminal<SayFut: Future<Output = Result<(), Error>>>(
     data: &Data,
     channel_id: ChannelId,
-    kind: HostKind,
+    engine: &str,
     by: (&str, &str),
     say: impl Fn(String) -> SayFut,
 ) -> Result<(), Error> {
-    let engine = kind.label();
     #[cfg(unix)]
     return switch_terminal(data, channel_id, engine, by, say).await;
     #[cfg(not(unix))]
