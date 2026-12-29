@@ -28,54 +28,16 @@ pub(in crate::services::chat) async fn cmd_stop(ctx: Context<'_>) -> Result<(), 
 }
 
 pub(super) async fn run_authorized_stop(ctx: Context<'_>) -> Result<(), Error> {
-    use super::stop;
-    use crate::services::session_forwarding::{
-        ForwardCallerContext, revalidate_local_cancel_owner,
-    };
-
     ctx.defer().await?;
-    let channel_id = ids::channel_id(ctx.channel_id());
-    log_command_received!(channel_id.get(), &ctx.author().name, "/stop");
-
-    let (shared, provider) = (&ctx.data().shared, &ctx.data().provider);
-    let forward = ForwardCallerContext::from_live_globals(shared.pg_pool.clone());
-    match stop::forward_cancel(&forward, channel_id).await {
-        Ok(Some(answer)) => {
-            text_reply::say(ctx, answer).await?;
-            log_info_event!(
-                "discord_cancel_acknowledged",
-                channel_id = channel_id.get(),
-                provider = provider.as_str(),
-                status = "acknowledged",
-            );
-            return Ok(());
-        }
-        Ok(None) => {}
-        Err((axum::http::StatusCode::NOT_FOUND, _)) => {
-            text_reply::say(ctx, stop::NO_ACTIVE_TURN_RESPONSE).await?;
-            return Ok(());
-        }
-        Err((_, error)) => {
-            tracing::error!(channel_id = channel_id.get(), error = %error, "/stop remote cancel failed closed");
-            text_reply::say(ctx, stop::FORWARD_FAILED).await?;
-            return Ok(());
-        }
+    let channel = ids::channel_id(ctx.channel_id());
+    log_command_received!(channel.get(), &ctx.author().name, "/stop");
+    let data = ctx.data();
+    let actor = ids::user_id(ctx.author().id);
+    let (answer, local) = super::stop::discord_stop(data, channel, actor, ctx.id(), None).await;
+    let notice = text_reply::say(ctx, answer).await;
+    if let Some(reply) = local {
+        reply.finish(&data.shared, &data.provider, channel).await;
     }
-
-    if let Err(error) = revalidate_local_cancel_owner(&forward, &channel_id.to_string(), None).await
-    {
-        tracing::error!(channel_id = channel_id.get(), error = %error, "/stop owner moved before local mutation");
-        text_reply::say(
-            ctx,
-            "중지 요청 중 owner가 변경됐어요. 잠시 후 다시 시도해 주세요.",
-        )
-        .await?;
-        return Ok(());
-    }
-
-    let reply = stop::run_slash_stop(shared, provider, channel_id).await;
-    let notice = text_reply::say(ctx, reply.text()).await;
-    reply.finish(shared, provider, channel_id).await;
     notice.map_err(Into::into)
 }
 

@@ -621,7 +621,7 @@ async fn a_claude_result_card_waits_for_its_record_and_then_shows_the_answer_pg(
     let events = json!([
         {"kind": "assistant", "status": "success", "content": "progress"},
         {"kind": "tool_use", "tool_name": "Read"},
-        {"kind": "assistant", "status": "success", "content": "Final: 42"},
+        {"kind": "assistant", "status": "success", "content": "Calculation\nSix times seven\nFinal: 42"},
     ]);
     sqlx::query(
         "INSERT INTO session_transcripts (turn_id, channel_id, provider, events_json)
@@ -635,8 +635,13 @@ async fn a_claude_result_card_waits_for_its_record_and_then_shows_the_answer_pg(
         let published = wake_overdue_delegations(&pool, Some(&waker)).await.unwrap();
         assert_eq!(published, expected);
     }
-    assert_eq!(waker.edits.lock().unwrap()[0].2["preview"], "Final: 42");
-    assert_eq!(waker.edits.lock().unwrap().len(), 1);
+    let edits = waker.edits.into_inner().unwrap();
+    assert_eq!(edits.len(), 1);
+    assert_eq!(edits[0].2["preview"], "Six times seven\nFinal: 42");
+    assert_eq!(
+        edits[0].2["result"],
+        "Calculation\nSix times seven\nFinal: 42"
+    );
     let attempts = waker.ids.into_inner().unwrap();
     assert_eq!(attempts.len(), 2);
     assert_eq!(attempts[0], attempts[1]);
@@ -1105,7 +1110,7 @@ async fn mixed_delegations_never_relay_another_answer_pg() {
         ("discord:7340901:762", [keys[1].as_str(), keys[2].as_str()]),
     ] {
         sqlx::query("INSERT INTO session_transcripts(turn_id,channel_id,provider,events_json) VALUES ($1,'7340901','antigravity',$2)")
-            .bind(turn).bind(json!([{"kind":"result","status":"success","content":"unrelated answer"}])).execute(&pool).await.unwrap();
+            .bind(turn).bind(json!([{"kind":"result","status":"success","content":"unrelated answer start\nline two\nunrelated answer end"}])).execute(&pool).await.unwrap();
         end_turn(&pool, turn, &ids, TerminalOutcome::Completed).await;
     }
     let waker = FakeWaker::default();
@@ -1114,6 +1119,11 @@ async fn mixed_delegations_never_relay_another_answer_pg() {
     let wakes = waker.wakes.into_inner().unwrap();
     assert_eq!((edits.len(), wakes.len()), (3, 3));
     assert!(edits.iter().all(|e| e.2["preview"] == ""));
+    assert!(
+        edits
+            .iter()
+            .all(|e| !e.2.to_string().contains("unrelated answer"))
+    );
     for i in 1..=3 {
         assert_eq!(
             wakes

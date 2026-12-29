@@ -632,7 +632,6 @@ pub async fn agent_handoff(
         let mut terms = terms.with_parent(parent_turn_id.as_deref());
         let thread_parent = requester.as_ref().map(|target| target.logical_channel());
         if let Some(d) = &prepared.delegation {
-            terms.title = crate::services::agents::delegation::request_title(&body.prompt);
             terms.requester_channel = d.origin.requester_channel;
             terms.requester_provider = d.requester_provider.as_str().to_owned();
             if let Ok(automations) = Automations::new(&state) {
@@ -657,7 +656,6 @@ pub async fn agent_handoff(
         mut route,
         ..
     } = prepared;
-    let card_title = requester.terms.title.clone();
     let thread_parent = requester.parent;
     let reused = requester.reused.as_ref();
     let mut remote = None;
@@ -726,11 +724,14 @@ pub async fn agent_handoff(
                 .await;
         }
         let Requester {
-            terms,
+            mut terms,
             private,
             reused,
             ..
         } = requester;
+        if delegation.is_some() {
+            terms.set_request(&body.prompt);
+        }
         let header = body
             .prefix
             .unwrap_or(true)
@@ -819,16 +820,8 @@ pub async fn agent_handoff(
                     value["channel_id"] = json!(worker.to_string());
                 } else {
                     use crate::services::chat::delegation_card::accept_card;
-                    let card = accept_card(
-                        pool,
-                        registry,
-                        &d,
-                        worker,
-                        card_id,
-                        &card_title,
-                        thread_parent,
-                    )
-                    .await;
+                    let card =
+                        accept_card(pool, registry, &d, worker, card_id, thread_parent).await;
                     value["accept_card"] = match card {
                         Ok(message_id) => json!({"message_id": message_id}),
                         Err(error) => json!({"error": error}),

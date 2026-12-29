@@ -12,7 +12,7 @@ const SAFE_OPEN_FLAGS: i32 = libc::O_NONBLOCK | libc::O_NOFOLLOW;
 #[cfg(windows)]
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
-pub(super) fn read_regular_file_bounded(path: &Path, max_bytes: usize) -> Option<Vec<u8>> {
+pub(crate) fn read_regular_file_bounded(path: &Path, max_bytes: usize) -> Option<Vec<u8>> {
     read_regular_file_bounded_after_open(path, max_bytes, || {})
 }
 

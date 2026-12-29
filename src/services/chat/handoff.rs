@@ -467,11 +467,11 @@ pub(super) fn public_handoff(
     let short = |s: &str| {
         super::formatting::truncate_chars(&s.split_whitespace().collect::<Vec<_>>().join(" "), 40)
     };
+    let source = origin.map(|name| format!(" · {name}")).unwrap_or_default();
     format!(
-        "**{} → {}** · {}\n{}",
+        "**{} → {}**{source}\n{}",
         short(from_agent_id),
         short(to_agent_id),
-        origin.unwrap_or("보낸 채널 미상"),
         super::session_notice::public_input(message)
     )
 }

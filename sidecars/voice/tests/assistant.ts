@@ -30,6 +30,7 @@ export function lab(stateDir: string) {
       return { send: () => true, close() { closed = true } }
     },
     join(_, status) {
+      calls.push('join')
       ready = () => status(VoiceConnectionStatus.Ready)
       reconnect = () => { status(VoiceConnectionStatus.Connecting); ready() }
       return {
@@ -75,10 +76,15 @@ export function lab(stateDir: string) {
       },
       close() {},
     }),
-    async join() {
+    async join(present = true) {
       receive({ op: 10, s: null, t: null, d: { heartbeat_interval: 600000 } })
       dispatch('READY', { user: { id: 'bot' } })
-      dispatch('GUILD_CREATE', { id: guild, channels: [{ id: room, type: 2 }], voice_states: [{ user_id: owner, channel_id: room }] })
+      dispatch('GUILD_CREATE', { id: guild, channels: [{ id: room, type: 2 }], voice_states: present ? [{ user_id: owner, channel_id: room }] : [] })
+      await setImmediate()
+      if (present && !closed) ready()
+    },
+    async arrive() {
+      dispatch('VOICE_STATE_UPDATE', { guild_id: guild, user_id: owner, channel_id: room })
       await setImmediate()
       if (!closed) ready()
     },

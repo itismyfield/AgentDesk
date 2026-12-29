@@ -11,6 +11,7 @@ use super::{AppState, pg_pool};
 use crate::error::{AppError, AppResult};
 use crate::services::{
     cluster::{
+        intake_router_hook::owner_record::snapshot::direct_worker_ready,
         machine_resources, node_registry,
         readiness::{self, ProviderObservation},
         session_routing,
@@ -71,7 +72,7 @@ pub async fn list_nodes(
     match node_registry::list_worker_nodes(pool, lease_ttl_secs).await {
         Ok(mut nodes) => {
             for node in &mut nodes {
-                readiness::attach_diagnostics(node);
+                readiness::attach_diagnostics(node, direct_worker_ready);
                 node["forwarding_diagnostics"] = probe::diagnostics(
                     &state.config.cluster,
                     node,

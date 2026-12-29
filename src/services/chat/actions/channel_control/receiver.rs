@@ -1,7 +1,13 @@
 use super::{ChannelClearBody, Reply};
 use crate::domain::ids::ChannelId;
+use crate::domain::provider::ProviderKind;
 use crate::services::chat::{
-    actions::{control::IdleClear, node::movement::verify_family},
+    actions::{
+        control::IdleClear, node::movement::verify_family, session_owner::remote_clear_owner,
+        stop::run_slash_stop,
+    },
+    queue::input_owner::ingress,
+    settings::author_authorized,
     status::{ChannelClearError, HealthRegistry},
 };
 use crate::services::turn_orchestrator::native_settlement::{IdleBlock, IdleFailure};
@@ -18,6 +24,58 @@ pub async fn receive(
     bot: Option<&str>,
 ) -> Reply {
     let provider = body.provider.as_deref();
+    if body.reason.trim() == "/stop" {
+        let (Some(user), Some(kind), None, None, Some(_)) = (
+            body.discord_actor,
+            provider.and_then(ProviderKind::from_str),
+            &body.idle_family,
+            operation,
+            local,
+        ) else {
+            return Reply::error(409, "invalid_request");
+        };
+        let mut checked = Ok(());
+        for worker in registry.all_shared_for_provider(&kind).await {
+            if bot.is_none_or(|token| token == worker.token_hash)
+                && let Some(io) = worker.turn_io()
+            {
+                checked = ingress::command_thread(&io, channel).await;
+                if checked.is_ok() {
+                    break;
+                }
+            }
+        }
+        if checked.is_err() {
+            return Reply::error(409, "unresolved");
+        }
+        let Some(shared) = registry
+            .shared_for_provider_on_channel(&kind, channel)
+            .await
+        else {
+            return Reply::error(503, "not_ready");
+        };
+        if shared.provider != kind
+            || bot.is_some_and(|token| token != shared.token_hash)
+            || !author_authorized(&shared, user.get()).await
+        {
+            return Reply::error(403, "owner");
+        }
+        if bot.is_none() {
+            let Some(pool) = &shared.pg_pool else {
+                return Reply::error(503, "not_ready");
+            };
+            if !matches!(
+                remote_clear_owner(&shared, pool, &kind, channel).await,
+                Ok(None)
+            ) {
+                return Reply::error(409, "owner");
+            }
+        }
+        let stop = run_slash_stop(&shared, &kind, channel).await;
+        let answer = stop.wire();
+        stop.finish(&shared, &kind, channel).await;
+        return Reply(200, answer, None);
+    }
     if let Some(ids) = &body.idle_family {
         let invalid = || Reply::error(409, "unverified idle clear");
         if ids.first() != Some(&channel.get()) || body.discord_actor.is_some() {

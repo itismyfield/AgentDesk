@@ -606,7 +606,7 @@ async fn handoff_restores_reply_contract_only_for_the_receiving_session_pg() {
         Handoff::Duplicate
     ));
     let parts = &posted["components"][0]["components"];
-    let full = format!("**alice → bob** · 보낸 채널 미상\n{request}");
+    let full = format!("**alice → bob**\n{request}");
     let front = parts[0]["content"].as_str().unwrap();
     assert!(full.starts_with(front) && front.chars().count() == 200);
     assert_eq!(parts[1]["type"], 24);

@@ -29,6 +29,7 @@ const LISTED_DAYS: i32 = 7;
 const TARGET_AUDIT_TYPE: &str = "delegation_target";
 const TARGET_PREFIX: &str = "channel=";
 const TITLE_CHARS: usize = 40;
+pub const CARD_TEXT_LIMIT: usize = 4000;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
@@ -41,6 +42,8 @@ pub struct DelegationTerms {
     pub requester_user: Option<String>,
     pub silent: bool,
     pub title: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub request: String,
     pub requester_channel: u64,
     pub requester_provider: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -50,6 +53,11 @@ pub struct DelegationTerms {
 }
 
 impl DelegationTerms {
+    pub fn set_request(&mut self, prompt: &str) {
+        self.request = masked_text(prompt);
+        self.title = title(&self.request);
+    }
+
     pub fn from_request(
         delegation: bool,
         requester_agent: &str,
@@ -645,6 +653,25 @@ pub async fn record_target(
     .map_err(|error| format!("record delegation target failed: {error}"))
 }
 
+pub async fn recorded_request(
+    pool: &PgPool,
+    origin: &DelegationOrigin,
+    worker: u64,
+) -> Result<DelegationTerms, String> {
+    let (action, terms): (String, sqlx::types::Json<DelegationTerms>) = sqlx::query_as(
+        "SELECT action, detail FROM audit_logs WHERE entity_type=$1 AND entity_id=$2 ORDER BY id LIMIT 1",
+    )
+    .bind(TARGET_AUDIT_TYPE)
+    .bind(origin.reference())
+    .fetch_one(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    if recorded_target(&action) != Some(worker) {
+        return Err("delegation target changed".into());
+    }
+    Ok(terms.0)
+}
+
 pub async fn keep_accept_card(
     pool: &PgPool,
     origin: &DelegationOrigin,
@@ -796,20 +823,22 @@ fn clip(text: &str, limit: usize) -> (String, bool) {
 }
 
 pub fn request_title(prompt: &str) -> String {
-    let masked = crate::domain::tool_text::redact_sensitive_for_placeholder(prompt);
-    let masked = without_secrets(&masked);
+    title(&masked_text(prompt))
+}
+
+fn title(masked: &str) -> String {
     let first_line = masked.trim().lines().next().unwrap_or_default();
     format!("위임 · {}", clip(first_line.trim_end(), TITLE_CHARS).0)
 }
 
-fn without_secrets(text: &str) -> String {
-    let masked = crate::utils::redact::redact_known_secrets(text);
+fn masked_text(text: &str) -> String {
+    let masked = crate::domain::tool_text::redact_sensitive_for_placeholder(text);
+    let masked = crate::utils::redact::redact_known_secrets(&masked);
     crate::domain::tool_summary::redact_token_prefixes(&masked)
 }
 
 fn short_text(text: &str) -> String {
-    let text = crate::domain::tool_text::redact_sensitive_for_placeholder(text);
-    let (cut, clipped) = clip(&without_secrets(&text), 160);
+    let (cut, clipped) = clip(&masked_text(text), 160);
     format!("{cut}{}", if clipped { "…" } else { "" })
 }
 
@@ -993,8 +1022,15 @@ async fn wake_requester(
             }
             _ => {}
         }
-        let title = state["title"].as_str().unwrap_or_default();
-        let assignment = format!("담당 에이전트 · {}\n{title}", origin.worker_agent);
+        let request = state
+            .get("request")
+            .unwrap_or(&state["title"])
+            .as_str()
+            .unwrap_or_default();
+        let assignment = format!(
+            "담당 에이전트 · {}\n맡긴 내용\n{request}",
+            origin.worker_agent
+        );
         let wake = RequesterWake {
             requester_agent,
             channel: origin.requester_channel,
@@ -1300,13 +1336,13 @@ async fn finish(
                 last = Some(result);
             }
         };
+        work.mixed |= events.as_ref().is_ok_and(user_input);
         if turn.terminal_outcome != "completed" {
             select();
             work.partial |= seen.len() > 1;
             continue;
         }
         let events = events.unwrap_or_default();
-        work.mixed |= user_input(&events);
         let next = work.jobs(pool, &turn, agent, &events).await?;
         let mut replies = Vec::new();
         for child in children(pool, &turn, agent).await? {
@@ -1382,13 +1418,19 @@ async fn finish(
         result.summary.as_deref().unwrap_or_default()
     };
     let phase = if hidden { "partial" } else { result.status };
-    let mut done = json!({"done":at,"phase":phase,"preview":preview(text),"overdue":false});
+    let body = masked_text(text.trim());
+    let mut done = json!({"done":at,"phase":phase,"preview":preview(&body),"overdue":false});
+    if !body.is_empty() && done["preview"] != body {
+        done["result"] = json!(clip(&body, CARD_TEXT_LIMIT).0);
+    } else if body.is_empty() && !hidden && matches!(phase, "failed" | "cancelled") {
+        done["preview"] = json!(state["preview"].as_str().unwrap_or_default());
+    }
     if work.mixed {
         done["mixed"] = json!(true)
     } else if missing && !work.partial {
         done["missing"] = json!(true)
     } else if !hidden && let Some(action) = result.next_human_action {
-        done["action"] = json!(short_text(&action))
+        done["action"] = json!(clip(&masked_text(&action), CARD_TEXT_LIMIT).0)
     }
     if !state["done"].is_null() {
         if state["missing"] != true || text.is_empty() || missing {

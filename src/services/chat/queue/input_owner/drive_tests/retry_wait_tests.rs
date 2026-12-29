@@ -460,6 +460,72 @@ fn pass_signals() -> (Settled, tokio::sync::mpsc::UnboundedReceiver<()>) {
     (settled, passes)
 }
 
+#[test]
+fn card_wait_restarts_the_held_input_warning_clock_pg() {
+    use crate::services::chat::button_cards::fixtures::with_desk;
+    use crate::services::session_host::HostKind;
+
+    let channel = 86_039_108;
+    let thread = (channel, Some(86_039_109));
+    with_desk(HostKind::HerdrCore, thread, false, async |desk| {
+        desk.folder().await;
+        let card = desk.shown(1).await;
+        desk.restart(|_| {}).await;
+        let card = desk.renewed(1, &card).await;
+        let log = tempfile::NamedTempFile::new().unwrap();
+        crate::logging::test_capture::pin_callsite_interest();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(log.reopen().unwrap())
+            .finish();
+        let _capture = tracing::subscriber::set_default(subscriber);
+        let registry = ChannelMailboxRegistry::default();
+        let mailbox = owner(&registry, channel, 1).await;
+        let (settled, mut passes) = pass_signals();
+        let drive = Arc::new(Drive {
+            shutdown: None,
+            channel,
+            mailbox: mailbox.clone(),
+            notice: Some(DelayNotice::Discord(desk.rig.shared.clone())),
+            settled: Some(settled),
+            handoff: Arc::new(move |front| {
+                let actor = mailbox.clone();
+                Box::pin(async move {
+                    actor
+                        .v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front))
+                        .await?;
+                    Err(Failure::veto(NoKey::new(
+                        Cause::PaneUnavailable,
+                        "pane unavailable",
+                    )))
+                })
+            }),
+        });
+        let mut check = async |seconds, expected: usize| {
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(seconds)).await;
+            tokio::time::resume();
+            for _ in 0..2 {
+                wake(drive.clone());
+                await_within(passes.recv(), WAIT_CAP).await.unwrap();
+            }
+            let events = std::fs::read_to_string(log.path()).unwrap();
+            assert_eq!(
+                events.matches("owner front held for 120 seconds").count(),
+                expected
+            );
+        };
+        check(0, 0).await;
+        check(121, 0).await;
+        assert!(desk.press(1, &card, 1).await);
+        desk.closed_with(1, "거절").await;
+        check(0, 0).await;
+        check(110, 0).await;
+        check(11, 1).await;
+        check(121, 1).await;
+    });
+}
+
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn a_front_held_behind_a_persons_screen_is_never_timed_by_its_watch() {
     use crate::services::claude_tui::busy_inject::Screen;

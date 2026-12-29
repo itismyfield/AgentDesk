@@ -275,21 +275,23 @@ pub(super) async fn provider_data(
     id: ChannelId,
     payload: Option<&serenity::PartialChannel>,
     command: &str,
-) -> Result<Data, ()> {
+) -> Result<Data, &'static str> {
     let runtimes = registry.provider_runtimes().await;
     if runtimes.is_empty() {
-        return Err(());
+        return Err("no_provider_runtime");
     }
     let providers = runtimes
         .iter()
         .filter_map(|r| crate::services::chat::outbound::bot_http::context(&r.http))
         .collect::<Vec<_>>();
-    let policy = channel_policy(ctx, Some(guild), id, payload, command, Some(&providers)).await?;
+    let policy = channel_policy(ctx, Some(guild), id, payload, command, Some(&providers))
+        .await
+        .map_err(|_| "channel_policy")?;
     if direct_role_binding(policy.binding, policy.provider_name.as_deref()).is_none()
         && crate::config::remote_agents::binding(policy.binding.get()).is_none()
         && crate::config::remote_agents::binding(id.get()).is_none()
     {
-        return Err(());
+        return Err("unbound_channel");
     }
     policy.runtime(registry, None).await
 }
@@ -299,7 +301,7 @@ impl ChannelPolicy {
         self,
         registry: &status::HealthRegistry,
         target: Option<&ProviderKind>,
-    ) -> Result<Data, ()> {
+    ) -> Result<Data, &'static str> {
         let mut selected = None;
         for shared in registry.provider_runtimes().await {
             let p = &shared.provider;
@@ -309,14 +311,19 @@ impl ChannelPolicy {
             };
             if matches && validates(&*shared.settings.read().await, p, &self) {
                 if selected.is_some() {
-                    return Err(());
+                    return Err("multiple_providers");
                 }
                 selected = Some(shared.clone());
             }
         }
-        let shared = selected.ok_or(())?;
+        let shared = selected.ok_or("no_matching_provider")?;
         Ok(Data {
-            token: shared.http.cached_bot_token.get().ok_or(())?.clone(),
+            token: shared
+                .http
+                .cached_bot_token
+                .get()
+                .ok_or("provider_not_ready")?
+                .clone(),
             provider: shared.provider.clone(),
             shared,
         })
@@ -416,7 +423,7 @@ impl SharedData {
         policy
             .runtime(&registry, Some(provider))
             .await
-            .map_err(|()| "선택한 AI의 봇 연결을 확인해 주세요.".into())
+            .map_err(|_| "선택한 AI의 봇 연결을 확인해 주세요.".into())
     }
 }
 impl Data {

@@ -1,7 +1,6 @@
 use super::super::stop::{self, TEXT_STOP};
 use super::*;
 use crate::services::chat::stop::{CommandStop, begin_user_stop};
-use crate::services::session_forwarding::ForwardCallerContext;
 
 pub(super) async fn handle(
     ctx: &serenity::Context,
@@ -15,21 +14,16 @@ pub(super) async fn handle(
         stop::finish_native_stop(shared, provider, channel_id, TEXT_STOP, stop).await;
         return Ok(true);
     }
-    let remote = if matches!(local, CommandStop::NoActiveTurn | CommandStop::HostRefused)
+    let reply = if matches!(local, CommandStop::NoActiveTurn | CommandStop::HostRefused)
         && shared.pg_pool.is_some()
     {
-        let forward = ForwardCallerContext::from_live_globals(shared.pg_pool.clone());
-        match stop::forward_cancel(&forward, channel_id).await {
-            Ok(reply) => reply,
-            Err((_, error)) => {
-                tracing::warn!(channel_id = channel_id.get(), %error, "!stop remote cancel failed");
-                Some(stop::FORWARD_FAILED.into())
-            }
-        }
+        let actor = ids::user_id(msg.author.id);
+        stop::discord_stop(data, channel_id, actor, msg.id.get(), Some(local))
+            .await
+            .0
     } else {
-        None
+        stop::command_text(&local).into()
     };
-    let reply = remote.unwrap_or_else(|| stop::command_text(&local).into());
     let _ = crate::services::chat::http::send_channel_message_reply(&ctx.http, msg, reply).await;
     Ok(true)
 }

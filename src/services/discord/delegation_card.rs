@@ -7,14 +7,31 @@ use serde_json::Value;
 
 use super::status::HealthRegistry;
 use super::{Data, Error};
-use crate::services::agents::delegation::{
-    Actor, Click, Delegation, DelegationControl, click_reply, parse_click,
+use super::{
+    http,
+    outbound::{manual_delivery::folded_item, send_gate},
 };
-
-use super::{http, outbound::send_gate};
 use crate::domain::ids::{ChannelId, MessageId};
-use crate::services::agents::delegation::DelegationOrigin;
+use crate::domain::message_split::{
+    byte_index_at_discord_message_units as unit_end, discord_message_units as units,
+};
+use crate::services::agents::delegation::{
+    Actor, CARD_TEXT_LIMIT, Click, Delegation, DelegationControl, DelegationOrigin,
+    DelegationTerms, click_reply, parse_click, recorded_request,
+};
 use serde_json::json;
+
+const BODY_UNITS: usize = CARD_TEXT_LIMIT - 24;
+const FOLD_RESERVE: usize = 256;
+
+fn fit(text: &str, limit: usize, url: &str) -> String {
+    if units(text) <= limit {
+        return text.to_owned();
+    }
+    let link = format!("…\n[작업 보기]({url})");
+    let end = unit_end(text, limit.saturating_sub(units(&link)));
+    format!("{}{link}", &text[..end])
+}
 
 fn card(origin: &DelegationOrigin, worker: u64, state: &Value) -> Value {
     let start = state["start"].as_i64().unwrap_or_default();
@@ -28,7 +45,7 @@ fn card(origin: &DelegationOrigin, worker: u64, state: &Value) -> Value {
     );
     let quiet = "따로 하실 일은 없어요.";
     let check = "작업 내용을 확인해 주세요.";
-    let (label, color, mut action) = match state["phase"].as_str() {
+    let (label, color, default_action) = match state["phase"].as_str() {
         _ if done.is_none() && state["hold"] == true => {
             ("이관 대기", "실패", "앞선 작업이 멈췄는지 확인해 주세요.")
         }
@@ -55,22 +72,56 @@ fn card(origin: &DelegationOrigin, worker: u64, state: &Value) -> Value {
         "### {title}\n<#{}> → <#{worker}>\n**{label}** · {elapsed}",
         origin.requester_channel
     );
-    if state["mixed"] != true {
-        let preview = state["preview"].as_str().unwrap_or_default();
+    let guild = state["card"]["guild"].as_u64().unwrap_or_default();
+    let success = state["phase"] == "success" && state["mixed"] != true;
+    let task = format!("https://discord.com/channels/{guild}/{worker}");
+    let mut url = task.clone();
+    if success && let Some(id) = state["answer"].as_u64() {
+        url.push_str(&format!("/{id}"));
+    }
+    let output = |key: &str| {
+        state[key]
+            .as_str()
+            .filter(|s| state["mixed"] != true && !s.is_empty())
+    };
+    let request = state["request"].as_str().unwrap_or_default();
+    let preview = output("preview").unwrap_or_default();
+    let result = output("result").unwrap_or_default();
+    let (reason, answer) = match state["phase"].as_str() {
+        Some("failed" | "cancelled" | "retained") => (result, ""),
+        _ => ("", result),
+    };
+    let room = BODY_UNITS.saturating_sub(units(&text) + units(preview) + 8);
+    let visible =
+        room.saturating_sub(units(request).min(FOLD_RESERVE) + units(answer).min(FOLD_RESERVE));
+    let action = fit(
+        output("action").unwrap_or(default_action),
+        visible - units(reason).min(visible / 2),
+        &task,
+    );
+    let reason_limit = visible.saturating_sub(units(&action));
+    if !reason.is_empty() && units(reason) <= reason_limit + units(preview) {
+        text.push_str(&format!("\n{reason}"));
+    } else {
+        if !reason.is_empty() {
+            text.push_str(&format!("\n{}", fit(reason, reason_limit, &task)));
+        }
         for line in preview.lines().take(2) {
             text.push_str(&format!("\n> {line}"));
         }
-        action = state["action"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .unwrap_or(action);
     }
     text.push_str(&format!("\n{action}"));
-    let guild = state["card"]["guild"].as_u64().unwrap_or_default();
-    let success = state["phase"] == "success" && state["mixed"] != true;
-    let mut url = format!("https://discord.com/channels/{guild}/{worker}");
-    if success && let Some(id) = state["answer"].as_u64() {
-        url.push_str(&format!("/{id}"));
+    let room = BODY_UNITS.saturating_sub(units(&text));
+    let request = fit(request, room - units(answer).min(room / 2), &task);
+    let answer = fit(answer, room.saturating_sub(units(&request)), &url);
+    let mut parts = Vec::new();
+    let items: Vec<_> = [("맡긴 내용", request), ("작업 결과", answer)]
+        .into_iter()
+        .filter(|(_, body)| !body.is_empty())
+        .map(|(label, body)| folded_item(label, json!({"type":10,"content":body})))
+        .collect();
+    if !items.is_empty() {
+        parts.push(json!({"type":24,"items":items}));
     }
     let mut buttons = vec![
         json!({"type":2,"style":5,"label":if success{"전체 답 보기"}else{"작업 보기"},"url":url}),
@@ -80,11 +131,9 @@ fn card(origin: &DelegationOrigin, worker: u64, state: &Value) -> Value {
             json!({"type":2,"style":4,"label":"중단","custom_id":Click::Stop.custom_id(origin)}),
         );
     }
-    let row = json!({"type":1,"components":buttons});
+    parts.push(json!({"type":1,"components":buttons}));
     json!(super::status_panel_orphan_store::subagent_message(
-        &text,
-        color,
-        Some(row)
+        &text, color, parts
     ))
 }
 
@@ -94,13 +143,13 @@ pub async fn accept_card(
     delegation: &Delegation,
     worker: u64,
     existing: Option<String>,
-    title: &str,
     parent: Option<u64>,
 ) -> Result<String, String> {
     if let Some(id) = existing {
         return Ok(id);
     }
-    let address = post_accept_card(registry, delegation, worker, title, parent).await?;
+    let terms = recorded_request(pool, &delegation.origin, worker).await?;
+    let address = post_accept_card(registry, delegation, worker, &terms, parent).await?;
     crate::services::agents::delegation::keep_accept_card(
         pool,
         &delegation.origin,
@@ -114,7 +163,7 @@ pub async fn post_accept_card(
     registry: &HealthRegistry,
     delegation: &Delegation,
     worker: u64,
-    title: &str,
+    terms: &DelegationTerms,
     parent: Option<u64>,
 ) -> Result<Value, String> {
     use sha2::{Digest, Sha256};
@@ -139,8 +188,10 @@ pub async fn post_accept_card(
         return Err("delegation thread changed".into());
     }
     let guild = at.guild_id.get();
-    let state =
-        json!({"card":{"guild":guild},"title":title,"start":chrono::Utc::now().timestamp()});
+    let state = json!({
+        "card":{"guild":guild},"title":terms.title,"request":terms.request,
+        "start":chrono::Utc::now().timestamp()
+    });
     let mut payload = card(origin, worker, &state);
     let nonce = hex::encode(Sha256::digest(format!("delegation-accept:{}", origin.id())));
     payload["nonce"] = json!(&nonce[..24]);

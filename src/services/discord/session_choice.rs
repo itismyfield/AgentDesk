@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -100,6 +101,7 @@ struct Card {
     bot: String,
     nonce: String,
     opened: Uuid,
+    permission_window: Option<(Uuid, i64)>,
     guild: Option<u64>,
     channel: u64,
     message: u64,
@@ -124,6 +126,70 @@ fn asked_in(window: &ChoiceWindow, asked: &ChoiceRequest) -> bool {
     record.kind == Some(BlockedKind::Question) && record.says(&collapsed(&answer))
 }
 
+fn permission_window(channel: u64, live: &ChoiceWindow) -> Option<(Uuid, i64)> {
+    let (_, id, request) = &live.question.as_ref()?.request;
+    let ChoiceRequest::Approval {
+        detail, private, ..
+    } = request
+    else {
+        return None;
+    };
+    let windows = CHOICE_WINDOWS.borrow();
+    let window = windows.get(&channel)?.as_ref()?;
+    let record = window.record.as_ref()?;
+    let same = if let Some(source) = &record.status_id {
+        source == id
+    } else {
+        let (tool, command) = detail.split_once('\n')?;
+        !private && record.says(&format!("approve {tool}: {command}"))
+    };
+    (same
+        && live.location.is_some()
+        && window.nonce == live.nonce
+        && window.owner == live.owner
+        && window.location == live.location
+        && !window.first_screen
+        && record.kind == Some(BlockedKind::Permission))
+    .then_some((window.opened, record.window_stamp()?))
+}
+
+fn repository_scope(dir: &Path) -> Option<String> {
+    use super::models::bounded_cache_file::read_regular_file_bounded;
+    let pointer = |path: &Path| {
+        let text = String::from_utf8(read_regular_file_bounded(path, 4096)?).ok()?;
+        Some(text.trim_end_matches(['\r', '\n']).to_owned())
+    };
+    let dir = dir.canonicalize().ok()?;
+    let work = dir
+        .ancestors()
+        .find(|p| p.join(".git").symlink_metadata().is_ok())?;
+    let marker = work.join(".git");
+    let common = if marker.symlink_metadata().ok()?.is_dir() {
+        marker
+    } else {
+        let link = pointer(&marker)?;
+        let admin = work
+            .join(link.strip_prefix("gitdir: ")?)
+            .canonicalize()
+            .ok()?;
+        let resolve = |name| admin.join(pointer(&admin.join(name))?).canonicalize().ok();
+        let common = resolve("commondir")?;
+        if admin.parent()? != common.join("worktrees") || resolve("gitdir")? != marker {
+            return None;
+        }
+        common
+    };
+    if common.file_name()? != ".git"
+        || !common.join("objects").is_dir()
+        || !common.join("HEAD").is_file()
+    {
+        return None;
+    }
+    let path = common.parent()?.to_str()?;
+    (choice_text(path).1 && !path.chars().any(char::is_control))
+        .then(|| format!("신뢰하면 이 저장소 전체를 믿어요.\n```\n{path}\n```\n"))
+}
+
 fn permission_prompt(window: &ChoiceWindow, core: &CoreExecution, project: bool) -> Option<Prompt> {
     let record = window.record.as_ref()?;
     if !window.folder_trust()
@@ -146,9 +212,12 @@ fn permission_prompt(window: &ChoiceWindow, core: &CoreExecution, project: bool)
     {
         return None;
     }
-    let scope = claude
-        .then_some("저장소와 홈 폴더가 함께 포함될 수 있어요. ")
-        .unwrap_or_default();
+    let scope = if claude {
+        repository_scope(&dir)
+            .unwrap_or_else(|| "저장소와 홈 폴더가 함께 포함될 수 있어요. ".into())
+    } else {
+        String::new()
+    };
     prompt.text = format!(
         "{TRUST}\n컴퓨터 {node}\n```\n{path}\n```\n{scope}신뢰하면 폴더 설정과 훅이 명령을 실행할 수 있어요. 터미널 목록에서 직접 확인할 수도 있어요."
     );
@@ -284,6 +353,34 @@ impl SharedData {
 }
 
 impl Card {
+    fn question_kind(&self) -> Option<(&'static str, &'static str)> {
+        Some(match self.prompt.choices.first()? {
+            Answer::Trust => ("folder_trust", "폴더 신뢰 요청"),
+            Answer::Option(..) => ("question", "질문"),
+            Answer::AllowOnce | Answer::Deny => ("permission", "권한 요청"),
+        })
+    }
+
+    fn log_answer(&self) {
+        let Some((kind, _)) = self.question_kind() else {
+            return;
+        };
+        let choice = match self
+            .picked
+            .and_then(|(index, _)| self.prompt.choices.get(index))
+        {
+            Some(Answer::AllowOnce) => "allow_once".to_owned(),
+            Some(Answer::Deny) => "deny".to_owned(),
+            Some(Answer::Trust) => "trust".to_owned(),
+            Some(Answer::Option(number, _)) => format!("option_{number}"),
+            None => "closed_without_click".to_owned(),
+        };
+        let posted = MessageId::new(self.message).created_at();
+        let elapsed_ms = (chrono::Utc::now() - posted).num_milliseconds().max(0);
+        tracing::info!(parent: None, event = "choice_answered", channel_id = self.channel,
+            message_id = self.message, kind, %choice, elapsed_ms, provider = %self.provider);
+    }
+
     fn belongs(&self, bot: &str, provider: &ProviderKind) -> bool {
         self.bot == bot && self.provider == provider.as_str() && self.node == local_node()
     }
@@ -376,6 +473,14 @@ impl Card {
         if self.nonce != window.nonce {
             return false;
         }
+        if let Some((opened, stamp)) = self.permission_window
+            && let Some(record) = &window.record
+        {
+            return (self.boot != boot || opened == window.opened)
+                && prompt.reported_at == Some(stamp)
+                && record.kind == Some(BlockedKind::Permission)
+                && !window.folder_trust();
+        }
         if self.boot != boot || self.opened != window.opened {
             return matches!(self.state, State::Sending | State::Closed)
                 && self.picked.is_some()
@@ -422,6 +527,11 @@ impl Row {
         let done =
             shared_config::change_choice(pool, &self.card.nonce, &self.raw, Some(&raw)).await?;
         if done {
+            if self.card.state == State::Open
+                && matches!(card.state, State::Clicked | State::Closed)
+            {
+                card.log_answer();
+            }
             *self = Self { raw, card };
         }
         Ok(done)
@@ -850,9 +960,10 @@ impl Worker {
                 .as_ref()
                 .filter(|(w, p)| row.card.shows(self.boot, w, p));
             let wait = self.advance(&mut row, same, now.is_none()).await?;
-            let uncertain = row.card.result.as_deref() == Some(DELIVERY_UNKNOWN);
-            let retain = same.is_some_and(|(window, _)| window.answers_by_text() || uncertain)
-                || (uncertain && seen.is_none());
+            let keep = row.card.permission_window.is_some()
+                || row.card.result.as_deref() == Some(DELIVERY_UNKNOWN);
+            let retain = same.is_some_and(|(window, _)| window.answers_by_text() || keep)
+                || (keep && seen.is_none());
             if !row.settle(&self.pool, &http, retain).await? {
                 if let Some((w, _)) = same
                     && w.location.is_none()
@@ -1016,6 +1127,7 @@ impl Worker {
             bot: self.shared.token_hash.clone(),
             nonce: window.nonce,
             opened: window.opened,
+            permission_window: None,
             guild: Some(server),
             channel: self.channel,
             message: 0,
@@ -1174,15 +1286,20 @@ impl Worker {
                     runtime.block_on(current)
                 }
             };
+            let mut permission = None;
             let claim = || {
                 if !runtime.block_on(card.authorized(&access, channel, user)) {
                     return false;
                 }
+                permission = permission_window(card.channel, &window);
                 let claim = claimed.change(&pool, |card| card.state = State::Sending);
                 runtime.block_on(claim).unwrap_or(false)
             };
             let wake = || Some(|| (access.io.replay.wake)(shared, channel.get()));
             let sent = send(&window, &card, at, owner, claim, wake);
+            if matches!(sent, Sent::Confirmed(_)) {
+                claimed.card.permission_window = permission;
+            }
             (sent, claimed)
         })
         .await?;
@@ -1280,11 +1397,7 @@ pub(super) async fn waiting(shared: &SharedData, channel: u64) -> Result<Option<
         if card.channel != channel || card.state == State::Closed || !card.blocks_input() {
             return None;
         }
-        let question = match card.prompt.choices.first()? {
-            Answer::Trust => "폴더 신뢰 요청",
-            Answer::Option(..) => "질문",
-            _ => "권한 요청",
-        };
+        let (_, question) = card.question_kind()?;
         let link = format!("https://discord.com/channels/{}/{channel}/{}", card.guild?, card.message);
         if card.state != State::Open {
             return Some(format!("[위 {question}]({link})에 보낸 답을 확인하고 있어요."));

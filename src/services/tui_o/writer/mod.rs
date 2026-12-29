@@ -274,6 +274,7 @@ pub enum WriterAlarm {
     },
     BindingPending {
         seq: u64,
+        committed_at: chrono::DateTime<chrono::Utc>,
     },
     BoundaryPending {
         source: SourceId,
