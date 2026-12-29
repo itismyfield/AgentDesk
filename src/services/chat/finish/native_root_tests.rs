@@ -1662,24 +1662,6 @@ async fn restart_mid_send_replays_only_an_absent_unstarted_input_before_its_foll
     db.drop().await;
 }
 
-pub(in crate::services::chat) async fn steered_pair(
-    shared: &Arc<SharedData>,
-    root: &Path,
-    channel: u64,
-    target: Value,
-    answered: &str,
-) {
-    steered_group(
-        shared,
-        root,
-        channel,
-        target,
-        answered,
-        &["earlier", "later"],
-    )
-    .await;
-}
-
 pub(in crate::services::chat) async fn steered_group(
     shared: &Arc<SharedData>,
     root: &Path,
@@ -1688,7 +1670,12 @@ pub(in crate::services::chat) async fn steered_group(
     answered: &str,
     bodies: &[&str],
 ) {
-    let receive = prepare_steered_group(shared, root, channel, target, answered, bodies).await;
+    let inputs: Vec<_> = bodies
+        .iter()
+        .enumerate()
+        .map(|(i, body)| (channel + i as u64 + 2, *body))
+        .collect();
+    let receive = prepare_steered_group(shared, root, channel, target, answered, &inputs).await;
     receive.await;
 }
 
@@ -1698,7 +1685,7 @@ pub(in crate::services::chat) async fn prepare_steered_group(
     channel: u64,
     target: Value,
     answered: &str,
-    bodies: &[&str],
+    inputs: &[(u64, &str)],
 ) -> futures::future::BoxFuture<'static, ()> {
     let codex = shared.provider == ProviderKind::Codex;
     let path = root.join("runtime/steered.json");
@@ -1725,9 +1712,8 @@ pub(in crate::services::chat) async fn prepare_steered_group(
         binding_watermark: None,
     };
     let mut joins = vec![];
-    for (offset, &body) in bodies.iter().enumerate() {
-        let n = offset as u64 + 2;
-        let (id, key) = reserve_receipt(shared, channel, channel + n, &source, body, false).await;
+    for &(message, body) in inputs {
+        let (id, key) = reserve_receipt(shared, channel, message, &source, body, false).await;
         r3_keyed(shared, channel, &id, &key).await;
         busy_rows(&mut file, codex, if body == answered { 2 } else { 3 }, body);
         joins.push(id);

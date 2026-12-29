@@ -14,6 +14,7 @@ use tokio::sync::Notify;
 
 #[derive(Default)]
 struct Mock {
+    attachment_pool: Option<PgPool>,
     sent: Vec<Value>,
     sent_paths: Vec<String>,
     multipart: Vec<u8>,
@@ -155,7 +156,15 @@ async fn mock_http() -> (Http, u16, tokio::task::JoinHandle<()>, Arc<Mutex<Mock>
                     events.lock().unwrap().multipart = bytes.to_vec();
                     return (Code::OK, Json(message()));
                 }
-                let body: Value = serde_json::from_slice(&bytes).unwrap();
+                let mut body: Value = serde_json::from_slice(&bytes).unwrap();
+                if let Some(resend) = body.get_mut("resend") {
+                    let files: ResendAttachments = serde_json::from_value(resend.take()).unwrap();
+                    let pool = events.lock().unwrap().attachment_pool.clone().unwrap();
+                    let Some(prompt) = files.prepare(&pool, ChannelId::new(42)).await else {
+                        return (Code::UNPROCESSABLE_ENTITY, Json(json!({"error":"attachment_unavailable"})));
+                    };
+                    body["text"] = json!(prompt);
+                }
                 let hold = events
                     .lock()
                     .unwrap()
@@ -189,7 +198,7 @@ async fn mock_http() -> (Http, u16, tokio::task::JoinHandle<()>, Arc<Mutex<Mock>
                         m.sent.push(body);
                         m.sent_paths.push(path.to_owned());
                     }
-                    (Method::PATCH, "/api/v10/channels/42/messages/8" | "/api/v10/channels/42/messages/9") => {
+                    (Method::PATCH, "/api/v10/channels/42/messages/8" | "/api/v10/channels/42/messages/9" | "/api/v10/channels/42/messages/10") => {
                         m.edits.push(body);
                         status = m.patch.unwrap_or(Code::OK);
                     }
@@ -553,9 +562,8 @@ async fn claude_continue_button_delivers_once_across_restart_pg() {
 async fn only_one_allowed_writer_can_resend_the_original_in_its_thread_after_restart_pg() {
     use crate::services::chat::{make_shared_data_for_tests_with_storage, outbound::test_rest};
     use poise::serenity_prelude::Permissions;
-    let _guard = crate::config_live_reload::test_live_guard(
-        crate::config::test_env_lock::acquire_shared_test_env_lock(),
-    );
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
+    let _guard = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
     let mut config = crate::config::Config::default();
     config.agents = serde_yaml::from_str(
         "[{id: relay, name: Relay, provider: claude, channels: {claude: '41'}}]",
@@ -567,10 +575,15 @@ async fn only_one_allowed_writer_can_resend_the_original_in_its_thread_after_res
     let shared = make_shared_data_for_tests_with_storage(Some(f.pool.clone()));
     let message = 940_000_000_037_583_u64;
     let channel = ChannelId::new(42);
-    let original = |text: &str, id: u64| {
+    let directory = crate::services::chat::settings::channel_upload_dir(channel).unwrap();
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("sample.txt");
+    std::fs::write(&path, "hello").unwrap();
+    let file = format!("[File uploaded] sample.txt → {} (5 bytes)", path.display());
+    let original = |text: &str, id: u64| -> crate::services::turn_orchestrator::PendingQueueItem {
         serde_json::from_value(json!({
             "channel_id":42,"message_id":id,"author_id":7,"text":text,
-            "pending_uploads":["[Attachments] sample.txt"],"reply_context":"reply to 456"
+            "pending_uploads":[file],"reply_context":"reply to 456"
         }))
         .unwrap()
     };
@@ -589,9 +602,28 @@ async fn only_one_allowed_writer_can_resend_the_original_in_its_thread_after_res
         .unanswered_input_notice(channel, message + 2, None)
         .await
         .unwrap();
+    let ids = [message + 3, message + 4];
+    let mut group = original("first question\nsecond question", ids[0]);
+    group.source_message_ids = ids.to_vec();
+    for id in ids {
+        shared
+            .unanswered_input_notice(channel, id, Some(group.clone()))
+            .await
+            .unwrap();
+    }
     let posts = f.mock.lock().unwrap().sent.clone();
-    assert_eq!(posts.len(), 4);
+    assert_eq!(posts.len(), 6);
+    for (index, own, other) in [
+        (4, "first question", "second question"),
+        (5, "second question", "first question"),
+    ] {
+        let notice = posts[index].to_string();
+        assert!(
+            notice.contains(own) && !notice.contains(other) && buttons(&posts[index]).is_empty()
+        );
+    }
     let shown = posts[1].to_string();
+    assert!(shown.contains("24시간"));
     assert!(shown.contains("첫 줄") && shown.contains("<https://example.org>"));
     assert_eq!(posts[1]["allowed_mentions"]["replied_user"], false);
     assert!(shown.contains("두 번") && shown.contains("자동으로 다시 보내지 않아요"));
@@ -611,6 +643,7 @@ async fn only_one_allowed_writer_can_resend_the_original_in_its_thread_after_res
     drop(shared);
     f.pool.close().await;
     f.pool = f.db.connect_and_migrate().await;
+    f.mock.lock().unwrap().attachment_pool = Some(f.pool.clone());
     let shared = make_shared_data_for_tests_with_storage(Some(f.pool.clone()));
     shared.settings.write().await.owner_user_id = Some(9);
     shared.settings.write().await.allowed_user_ids = vec![10];
@@ -649,12 +682,19 @@ async fn only_one_allowed_writer_can_resend_the_original_in_its_thread_after_res
     let sent = f.mock.lock().unwrap().inputs.clone();
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0]["channel_id"], "42");
-    assert_eq!(
-        sent[0]["text"],
-        format!("[Attachments] sample.txt\n\nreply to 456\n\n{text}")
-    );
+    assert_eq!(sent[0]["text"], format!("{file}\n\nreply to 456\n\n{text}"));
     let done = f.mock.lock().unwrap().edits.last().unwrap().clone();
     assert!(done.to_string().contains("다시 보냈어요") && buttons(&done).is_empty());
+    crate::services::chat::settings::cleanup_channel_uploads(channel);
+    click.message.id = 10.into();
+    click.data.custom_id = buttons(&posts[2])[0].1.clone();
+    let missing = select(&f.http, &click, &data);
+    let scoped =
+        super::super::local_api::with_scoped_for_tests(f.port, Some(f.pool.clone()), missing);
+    assert!(!await_within(scoped, WAIT_CAP).await.unwrap());
+    let refused = f.mock.lock().unwrap().edits.last().unwrap().to_string();
+    assert!(refused.contains("원래 글에서 다시 보내") && !refused.contains("다시 보냈어요"));
+    assert_eq!(f.mock.lock().unwrap().inputs.len(), 1);
     drop(data);
     f.finish().await;
 }

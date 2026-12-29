@@ -40,20 +40,15 @@ type Lookup<'a> = Option<(&'a SharedData, Instant)>;
 
 #[cfg(unix)]
 pub(crate) fn original(
-    items: &[PendingQueueItem],
+    mut item: PendingQueueItem,
     channel: ChannelId,
     message: u64,
-) -> Option<PendingQueueItem> {
-    let item = items
-        .iter()
-        .find(|item| item.message_id == message || item.source_message_ids.contains(&message))?;
-    if item.author_is_bot
-        || item.channel_id.is_some_and(|c| c != channel.get())
-        || !is_real_discord_message_id_value(message)
-    {
-        return None;
+) -> (String, Option<PendingQueueItem>) {
+    use crate::services::cluster::attachment_transfer::uploads::Upload;
+    if item.author_is_bot || item.channel_id.is_some_and(|c| c != channel.get()) {
+        return (String::new(), None);
     }
-    let mut single = item.clone();
+    let mut complete = true;
     if item.source_message_ids.len() > 1 {
         let merged = pending_queue_item_to_intervention(
             item.clone(),
@@ -61,21 +56,33 @@ pub(crate) fn original(
             std::time::Instant::now(),
         );
         let parts = merged.source_text_segments();
-        if !item.pending_uploads.is_empty() || parts.iter().any(|part| part.text.is_empty()) {
-            return None;
+        if item.source_text_segments.is_empty() && item.text.split('\n').count() != parts.len() {
+            return (String::new(), None);
         }
-        single.text = parts
+        item.text = parts
             .into_iter()
-            .find(|part| part.message_id.get() == message)?
-            .text;
-        single.message_id = message;
-        single.source_message_ids = vec![message];
-        single.source_text_segments.clear();
+            .find(|p| p.message_id.get() == message)
+            .map(|p| p.text)
+            .unwrap_or_default();
+        item.pending_uploads.retain(|upload| {
+            let owner = match upload {
+                Upload::Local(_) => None,
+                Upload::Bundle(b) => b.identity.user_msg_id.parse().ok(),
+                Upload::Staged(b) => b.staged_attachment.user_msg_id.parse().ok(),
+            };
+            complete &= owner.is_some_and(|id| item.source_message_ids.contains(&id));
+            owner == Some(message)
+        });
     }
-    (!single.text.trim().is_empty() || !single.pending_uploads.is_empty()).then_some(single)
+    let mut text = excerpt(&item.text);
+    if text.is_empty() && (!item.pending_uploads.is_empty() || !complete) {
+        text = "첨부 파일".into();
+    }
+    let available = complete && (!item.text.trim().is_empty() || !item.pending_uploads.is_empty());
+    (text, available.then_some(item))
 }
 
-pub(crate) fn excerpt(content: &str) -> String {
+fn excerpt(content: &str) -> String {
     use crate::services::chat::{session_notice::preview, tui_task_card::truncate_chars_ascii};
     let raw = crate::utils::redact::redact_known_secrets(content);
     let visible = raw.split("||").next().unwrap_or_default();

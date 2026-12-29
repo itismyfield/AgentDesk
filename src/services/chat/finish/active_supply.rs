@@ -341,10 +341,10 @@ pub async fn settle_restart<R: Future<Output = Result<(), String>>>(
                 let mut store = owner.lock().await;
                 if store.restart_group(&id, nonce).is_some() {
                     for message in originals {
-                        let original = crate::services::chat::queue::retained_notice::original(
-                            &items, channel, message,
-                        );
-                        reply(message, original).await?;
+                        let original = items.iter().find(|item| {
+                            item.message_id == message || item.source_message_ids.contains(&message)
+                        });
+                        reply(message, original.cloned()).await?;
                     }
                     super::native_control::cancel_attempt(&mut store, &id).await?;
                 }
