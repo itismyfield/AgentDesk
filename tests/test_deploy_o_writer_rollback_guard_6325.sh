@@ -159,12 +159,12 @@ expect() {
     elif [ "$(marker "$REL_BINARY")" = "# new" ] && [ "$(marker "$REL_BINARY_BACKUP")" = "# old" ] \
         && [ ! -s "$TMP_ROOT/calls" ] \
         && [ "$before" = "$(snapshot_release)" ] \
-        && printf '%s' "$out" | grep -q "ROLLBACK REFUSED"; then
+        && grep -q "ROLLBACK REFUSED" <<<"$out"; then
         actual=refused
     else
         actual=other
     fi
-    if [ -n "$reason" ] && ! printf '%s' "$out" | grep -Fq "$reason"; then
+    if [ -n "$reason" ] && ! grep -Fq "$reason" <<<"$out"; then
         actual=wrong_guard
     fi
     if [ "$actual" = "$expected" ]; then pass "$label → $expected"; else fail "$label → expected $expected, got $actual: $out"; fi

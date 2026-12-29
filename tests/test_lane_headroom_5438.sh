@@ -41,12 +41,12 @@ assert_eq() {
 
 assert_contains() {
   local label="$1" needle="$2" haystack="$3"
-  if printf '%s' "$haystack" | grep -qF -- "$needle"; then pass "$label"; else fail "$label (missing '$needle' in: $haystack)"; fi
+  if grep -qF -- "$needle" <<<"$haystack"; then pass "$label"; else fail "$label (missing '$needle' in: $haystack)"; fi
 }
 
 assert_not_contains() {
   local label="$1" needle="$2" haystack="$3"
-  if printf '%s' "$haystack" | grep -qF -- "$needle"; then fail "$label (unexpected '$needle' in: $haystack)"; else pass "$label"; fi
+  if grep -qF -- "$needle" <<<"$haystack"; then fail "$label (unexpected '$needle' in: $haystack)"; else pass "$label"; fi
 }
 
 [ -f "$LANE_HEADROOM" ] || { echo "FATAL: $LANE_HEADROOM missing"; exit 2; }

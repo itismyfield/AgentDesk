@@ -356,7 +356,7 @@ if _release_runtime_is_serving ""; then
 else
     fail "an unresolved port was read as absence — the durability gate would be skipped blind"
 fi
-if extract_function _release_runtime_is_serving | grep -v "^[[:space:]]*#" | grep -q "kill -0"; then
+if extract_function _release_runtime_is_serving | grep -v "^[[:space:]]*#" | grep "kill -0" >/dev/null; then
     fail "liveness uses kill -0, which a launchd-respawned crash loop always satisfies"
 else
     pass "liveness does not rely on pid existence"
@@ -364,12 +364,12 @@ fi
 
 echo "§12 the floor detector answers a fact, not a rollback policy"
 
-if extract_function _migration_floor_may_advance | grep -q "AGENTDESK_DEPLOY_FORCE_ROLLBACK"; then
+if extract_function _migration_floor_may_advance | grep "AGENTDESK_DEPLOY_FORCE_ROLLBACK" >/dev/null; then
     fail "a rollback policy override can disarm floor detection"
 else
     pass "no rollback override reaches the floor detector"
 fi
-if extract_function _rollback_would_brick_on_migration | grep -q "_migration_floor_may_advance"; then
+if extract_function _rollback_would_brick_on_migration | grep "_migration_floor_may_advance" >/dev/null; then
     pass "the rollback guard reuses the one detector instead of duplicating the comparison"
 else
     fail "the migration comparison is duplicated between the guard and the detector"
@@ -383,7 +383,7 @@ if grep -q "MIGRATION_FLOOR_ARMED=1" <<<"$before_call"; then
 else
     fail "arming happens only after a successful rc — a partial apply would brick the node"
 fi
-if tail -20 <<<"$before_call" | grep -q "_migration_floor_may_advance"; then
+if tail -20 <<<"$before_call" | grep "_migration_floor_may_advance" >/dev/null; then
     pass "arming is gated on the factual detector"
 else
     fail "arming is not gated on the migration-floor detector"
