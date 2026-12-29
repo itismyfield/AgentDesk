@@ -472,10 +472,10 @@ fn cancel_queued_t10_invalid_explicit_id_never_clears() {
         let data = authorized().await;
         let (handle, path) = seeded(&data).await;
         let before = std::fs::read(&path).unwrap();
-        for id in ["", "  ", "abc", "0"] {
+        for id in ["", "  ", "abc", "0", "https://discord.com/channels/a/b/123"] {
             let rig = Rig::new().await;
             let reply = content(&rig.invoke_cancel(&data, Some(id)).await);
-            assert!(reply.contains("유효한 큐 메시지 ID"), "{id:?}: {reply}");
+            assert!(reply.contains("원문 링크"), "{id:?}: {reply}");
             assert_eq!(before, std::fs::read(&path).unwrap());
         }
         assert_eq!(ids(&snapshot(&handle).await), [A, B, C, S]);
