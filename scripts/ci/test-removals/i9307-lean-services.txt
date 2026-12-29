@@ -1,1 +1,0 @@
-adk-runtime services::observability::metrics::tests::identity_conflict_snapshot_preserves_closed_categories | removed | Refs #9307. 6범주 밖. 운영 조회가 없는 세션 계수기의 내부 분류만 확인하던 시험이다. 세션 신원 충돌의 HTTP 409 응답 시험은 유지한다.

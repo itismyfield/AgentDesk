@@ -129,18 +129,15 @@ async fn accept(state: &AppState, cfg: &Value, event: &Value) -> Option<()> {
         return (row.admission_result?["fingerprint"] == fingerprint).then_some(());
     }
     let context = state.into();
-    let owner = sqlx::query_scalar(
-        "SELECT owner_instance_id FROM intake_session_owners
-        WHERE provider=$1 AND raw_channel_id=$2 AND status='active'",
+    let owner = card::handoff_owner(
+        &context,
+        pool,
+        agent,
+        target["provider"].as_str()?,
+        target["channel_id"].as_str()?,
     )
-    .bind(target["provider"].as_str()?)
-    .bind(target["channel_id"].as_str()?)
-    .fetch_optional(pool)
     .await
     .ok()?;
-    let owner = card::session_owner(&context, pool, agent, target, owner, true)
-        .await
-        .ok()?;
     let owner = owner.as_deref().or(state.cluster_instance_id.as_deref())?;
     request["owner"] = owner.into();
     request["fingerprint"] = fingerprint.into();

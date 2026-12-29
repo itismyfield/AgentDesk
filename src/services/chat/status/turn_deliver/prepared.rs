@@ -11,7 +11,10 @@ impl HealthRegistry {
     pub(in crate::services::chat::status) fn live_delivery_runtime(
         shared: &super::SharedData,
     ) -> Result<(super::TurnIo, String), &'static str> {
-        let ctx = shared.gateway_io().ok_or("provider runtime is not ready")?;
+        if !shared.restart.delivery_ready() {
+            return Err("provider runtime is not ready");
+        }
+        let ctx = shared.turn_io().ok_or("provider runtime is not ready")?;
         let token = shared
             .http
             .cached_bot_token
@@ -164,11 +167,8 @@ impl HealthRegistry {
         let prepared_hosted = if verified_recorded
             || super::agy_turn_recorded(&request.provider, channel)
         {
-            use std::sync::atomic::Ordering;
             let unavailable = |reason: &str| HumanInputError::RuntimeUnavailable(reason.to_owned());
-            if !shared.restart.reconcile_done.load(Ordering::Acquire)
-                || super::super::agy_gateway_restarting(&shared)
-            {
+            if !shared.restart.delivery_ready() {
                 return Err(unavailable("agy gateway not ready"));
             }
             if let Some(thread) = thread {
@@ -235,14 +235,11 @@ impl HealthRegistry {
         use crate::services::agy_acp::recorded_steering::{SteeringOffer, active};
         use crate::services::chat::input::{input_payload::steering_frame, offer_seat};
         use crate::services::chat::queue::input_owner::origin::InputOrigin;
-        use std::sync::atomic::Ordering;
 
         if request.provider != super::ProviderKind::Antigravity
             || request.text.trim().is_empty()
             || crate::services::chat::actions::is_text_command(&request.text)
-            || !shared.restart.reconcile_done.load(Ordering::Acquire)
-            || shared.restart.restart_pending.load(Ordering::Acquire)
-            || shared.restart.shutting_down.load(Ordering::Acquire)
+            || !shared.restart.delivery_ready()
         {
             return None;
         }

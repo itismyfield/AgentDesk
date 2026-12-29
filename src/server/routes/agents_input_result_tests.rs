@@ -553,6 +553,260 @@ async fn commit_receipt(
         .unwrap();
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn worker_without_gateway_receives_one_delegation_result_after_transfer_pg() {
+    use crate::db::agents::insert_agent_channels_for_tests as bind;
+    use crate::domain::ids::ChannelId;
+    use crate::services::agents::delegation::{
+        DelegationTerms, handoff_origin, record_target, wake_overdue_delegations as publish,
+    };
+    use crate::services::chat::{
+        host_defer_gate::tests::map_channel,
+        make_shared_data_for_tests_with_storage,
+        shared_state::test_rest,
+        status::{HealthRegistry, HostedReadyChannel, claim_kinded, queue_texts},
+    };
+    use crate::services::cluster::{intake_router_hook::owner_record::*, node_registry};
+    use crate::services::turn_orchestrator::ActiveTurnKind;
+
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
+    let channel = 7_340_821;
+    let _ready = HostedReadyChannel::claude(channel);
+    let _rest = test_rest::recording_mock(900, channel).await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let peer = db.connect_and_migrate().await;
+    bind(&pool, "ask", Some("7340821"), None).await;
+    bind(&pool, "work", None, Some("7340822")).await;
+    let worker = Arc::new(HealthRegistry::new());
+    let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    shared
+        .http
+        .cached_bot_token
+        .set("test-token".into())
+        .unwrap();
+    shared.settings.write().await.allowed_channel_ids = vec![channel];
+    worker
+        .register_worker("claude".into(), shared.clone())
+        .await;
+    map_channel(&shared, ChannelId::new(channel), "ask-cc").await;
+    let _busy = claim_kinded(&shared, channel, ActiveTurnKind::UserOrAgent).await;
+    let identity = OwnerIdentity::new("claude", "7340821");
+    let mut tx = pool.begin().await.unwrap();
+    let acquired = acquire_owner_in_tx(&mut tx, &identity, "other")
+        .await
+        .unwrap();
+    assert!(matches!(acquired, AcquireOutcome::AcquiredLocal { .. }));
+    tx.commit().await.unwrap();
+    let h = handoff_origin(&pool, "ask", "work", true, None, None, None)
+        .await
+        .unwrap();
+    let terms = DelegationTerms {
+        requester_agent: Some("ask".into()),
+        requester_provider: "claude".into(),
+        requester_channel: channel,
+        ..Default::default()
+    };
+    record_target(&pool, h.metadata.as_ref(), 7_340_822, &terms, None)
+        .await
+        .unwrap();
+    let turn = "discord:7340822:88";
+    let events = json!([
+        {"kind":"assistant","content":"checking"}, {"kind":"assistant","content":"checked"},
+        {"kind":"assistant","content":"report\nfirst result\nsecond result"},
+        {"kind":"result","status":"success","content":"checking\n\nchecked\n\nreport\nfirst result\nsecond result"}
+    ]);
+    sqlx::query("INSERT INTO session_transcripts (turn_id,channel_id,provider,events_json) VALUES ($1,'7340822','codex',$2)")
+        .bind(turn).bind(events).execute(&pool).await.unwrap();
+    commit_receipt(
+        &pool,
+        turn,
+        "7340822",
+        "codex",
+        &h.delegation.unwrap().origin.id(),
+        crate::db::turns::TerminalOutcome::Completed,
+        Some("work"),
+    )
+    .await;
+    publish(&pool, Some(worker.as_ref())).await.unwrap();
+    assert!(queue_texts(&shared, channel).await.is_empty());
+    let mut tx = peer.begin().await.unwrap();
+    let local = node_registry::resolve_self_instance_id_without_config();
+    let moved = transfer_owner_in_tx(&mut tx, &identity, "other", 0, &local)
+        .await
+        .unwrap();
+    assert!(matches!(moved, TransferOutcome::Transferred { .. }));
+    tx.commit().await.unwrap();
+    let offline = HealthRegistry::new();
+    publish(&peer, Some(&offline)).await.unwrap();
+    publish(&pool, Some(&offline)).await.unwrap();
+    assert!(queue_texts(&shared, channel).await.is_empty());
+    tokio::try_join!(
+        publish(&peer, Some(worker.as_ref())),
+        publish(&pool, Some(worker.as_ref()))
+    )
+    .unwrap();
+    publish(&pool, Some(worker.as_ref())).await.unwrap();
+    let queued = queue_texts(&shared, channel).await;
+    assert_eq!(queued.len(), 1, "{queued:?}");
+    assert!(
+        queued[0].contains("(success)") && queued[0].contains("first result\nsecond result"),
+        "{queued:?}"
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let _peer =
+        crate::services::session_forwarding::loopback_seam::allow_loopback_for_test(address);
+    let url = format!("http://{address}");
+    let mut config = crate::config::Config::default();
+    config.cluster.nodes.insert(
+        local.clone(),
+        crate::config::ClusterNodeConfig {
+            trusted_forward_origin: Some(url.clone()),
+            allow_private_forwarding: true,
+            allow_insecure_http_forwarding: true,
+            ..Default::default()
+        },
+    );
+    sqlx::query("INSERT INTO worker_nodes(instance_id,status,capabilities,last_heartbeat_at) VALUES($1,'online',$2,NOW())")
+        .bind(&local)
+        .bind(json!({"session_forwarding":true,"agentdesk_api":{"base_url":url,"session_forwarding":true}}))
+        .execute(&pool).await.unwrap();
+    let broadcast_tx = crate::eventbus::new_broadcast();
+    let receiver = AppState {
+        config: Arc::new(config),
+        pg_pool: Some(peer.clone()),
+        batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
+        broadcast_tx,
+        health_registry: Some(worker),
+        cluster_instance_id: Some(local),
+    };
+    use crate::services::chat::status::register_inject_runtime_for_provider;
+    use crate::services::chat::terminal::relay_e2e::discord_mock;
+    let requester = Arc::new(HealthRegistry::new());
+    let codex = register_inject_runtime_for_provider(
+        &requester,
+        &[7_340_822],
+        Some(pool.clone()),
+        crate::domain::provider::ProviderKind::Codex,
+    )
+    .await;
+    codex
+        .http
+        .cached_bot_token
+        .set("test-token".into())
+        .unwrap();
+    let discord = discord_mock::DiscordMockState::new();
+    discord.allow_guild_channel(channel, "ask-cc");
+    discord.allow_guild_channel(7_340_822, "work-cdx");
+    discord.add_thread(7_340_829, 7_340_822);
+    let (proxy, _, mock) = discord_mock::start(discord.clone()).await;
+    let _http = test_rest::install(Arc::new(
+        poise::serenity_prelude::HttpBuilder::new("test-token")
+            .proxy(proxy)
+            .ratelimiter_disabled(true)
+            .build(),
+    ));
+    let gateway = AppState {
+        pg_pool: Some(pool.clone()),
+        cluster_instance_id: Some("other".into()),
+        health_registry: Some(requester),
+        ..receiver.clone()
+    };
+    let app = Router::new()
+        .route(
+            "/api/agents/{id}/handoff",
+            axum::routing::post(
+                |axum::extract::State(state): axum::extract::State<AppState>,
+                 axum::extract::Path(agent): axum::extract::Path<String>,
+                 headers: axum::http::HeaderMap,
+                 axum::Json(work): axum::Json<Value>| async move {
+                    let submit = async |payload: Value| {
+                        Box::pin(super::super::agents::agent_handoff(
+                            axum::extract::State(state.clone()),
+                            axum::extract::Path(agent.clone()),
+                            headers.clone(),
+                            axum::Json(serde_json::from_value(payload).unwrap()),
+                        ))
+                        .await
+                    };
+                    let mut changed = work.clone();
+                    changed["body"]["prompt"] = json!("changed in transit");
+                    let (status, axum::Json(error)) = submit(changed).await;
+                    assert_eq!(status, StatusCode::FORBIDDEN);
+                    assert_eq!(error["error"], "invalid_handoff_approval");
+                    let accepted = submit(work.clone()).await;
+                    let (status, axum::Json(error)) = submit(work).await;
+                    assert_eq!(status, StatusCode::FORBIDDEN);
+                    assert_eq!(error["error"], "invalid_handoff_approval");
+                    accepted
+                },
+            ),
+        )
+        .with_state(receiver);
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let delegate = async |from: &str, origin: Option<&str>, prompt: &str| {
+        let body = serde_json::from_value(json!({
+            "from_agent_id":"work", "requester_channel_id":from, "delegation":true,
+            "parent_turn_id":format!("discord:{from}:123"), "prompt":prompt, "origin_id":origin
+        }))
+        .unwrap();
+        let (status, axum::Json(response)) = Box::pin(super::super::agents::agent_handoff(
+            axum::extract::State(gateway.clone()),
+            axum::extract::Path("ask".into()),
+            Default::default(),
+            axum::Json(body),
+        ))
+        .await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+        assert!(
+            response["accept_card"]["message_id"].is_string(),
+            "{response}"
+        );
+        response
+    };
+    let response = delegate("7340829", Some("reverse-7340821"), "reverse request").await;
+    assert_eq!(response["origin_id"], "reverse-7340821");
+    let direct = delegate("7340822", None, "another request").await;
+    assert!(
+        direct["origin_id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("dlg:7340822:"))
+    );
+    server.abort();
+    mock.abort();
+    let card = &response["accept_card"]["message_id"];
+    assert_eq!(
+        discord
+            .channel_posts
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(ch, text)| *ch == 7_340_829 && text.contains("**접수**"))
+            .count(),
+        1
+    );
+    let detail: Value = sqlx::query_scalar("SELECT detail FROM audit_logs WHERE entity_type='delegation_target' AND detail->>'original'='reverse-7340821' ORDER BY id LIMIT 1")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(&detail["card"]["id"], card);
+    assert_eq!(detail["card"]["parent"], 7_340_822);
+    assert_eq!(detail["parent_turn_id"], "discord:7340829:123");
+    let queued = queue_texts(&shared, channel).await;
+    assert_eq!(
+        queued
+            .iter()
+            .filter(|line| line.contains("reverse request"))
+            .count(),
+        1,
+        "{queued:?}"
+    );
+    peer.close().await;
+    pool.close().await;
+    db.drop().await;
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
     use crate::db::turns::TerminalOutcome::{Cancelled, Completed, Empty, Failed};
@@ -608,6 +862,7 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
         ("claude-cut-before-reply", "claude", Completed, json!([said("progress"), tool]), None, "partial"),
         ("claude-without-result-no-reply", "claude", Completed, json!([said("NO_REPLY")]), None, "partial"),
         ("codex-boundary", "codex", Completed, json!([commentary, tool, assistant(&codex_final), result(&codex_done)]), codex, "success"),
+        ("codex-separated", "codex", Completed, json!([commentary, assistant("checking"), assistant(answer), result(&format!("intermediate text never returned\n\nchecking\n\n{answer}"))]), codex, "success"),
         ("agy-compatibility", "antigravity", Completed, json!([commentary, result(agy_answer)]), agy, "success"),
         ("archive-single", "antigravity", Completed, json!([commentary, result(agy_answer)]), agy, "success"),
         ("worker-declared-partial", "claude", Completed, json!([result(&declared)]), claude(&declared, 0), "partial"),
