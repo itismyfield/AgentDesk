@@ -121,10 +121,8 @@ pub(super) async fn deliver_with_bot(
     bot: &str,
     marked: Option<(crate::domain::provider::ProviderKind, &str)>,
 ) -> ManualDeliveryAttempt {
-    let mut options = match delivery_options(row) {
-        Ok(options) => options,
-        Err(error) => return Err(("400 Bad Request", error.to_string())),
-    };
+    let mut options =
+        delivery_options(row).map_err(|error| ("400 Bad Request", error.to_owned()))?;
     let (correlation_id, semantic_event_id) = row.delivery_ids();
     let title = super::routing_notice::notice_title(row);
 

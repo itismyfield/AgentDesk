@@ -87,7 +87,7 @@ if mode in {"e1_gap", "e1_other"}:
     status = "fail"
 row["assertions"] = []
 if args.filter in {"E-50", "E-51"} and status == "pass":
-    idle = {"channel_id": args.channel_id, "provider": args.cell.split("-")[0], "status": "idle", "queue_files_clear": True}
+    idle = {"channel_id": args.channel_id, "provider": args.cell.split("-")[0], "status": "idle"}
     row["post_scenario_idle"] = idle
     row["clear_provider_sessions"] = {
         label: {"provider": idle["provider"], "session_id": f"00000000-0000-4000-8000-{number:012d}"}

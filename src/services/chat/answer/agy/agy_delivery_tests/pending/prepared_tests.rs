@@ -32,6 +32,7 @@ use crate::services::session_host::surface_policy::{Relation, force_relation_for
 use crate::services::session_host::terminal_choice::{Mode, end_switch, note_live};
 use crate::services::session_host::thread_host::{DIRECT_FOR_TEST, begin_move};
 use crate::services::tui_o::store::agy_delivery::survey;
+use crate::services::tui_o::store::tool_card_switch::Level;
 use crate::services::tui_o::{channel_policy::BootChannels, cutover::test_override, ownership};
 use std::os::unix::fs::PermissionsExt;
 use tokio::task::AbortHandle;
@@ -63,7 +64,7 @@ IFS= read -r line
 say initial
 done_with 3
 case "$line" in
-  *asks-later*) printf '{"jsonrpc":"2.0","id":"late","method":"session/request_permission","params":{"sessionId":"%s","options":[{"kind":"allow_once","optionId":"once"}]}}\n' "$sid" ;;
+  *asks-later*) printf '{"jsonrpc":"2.0","id":"late","method":"session/request_permission","params":{"sessionId":"%s","toolCall":{"kind":"switch_mode","toolCallId":"exit"},"options":[{"kind":"allow_once","optionId":"implement_plan"}]}}\n' "$sid" ;;
   *talks-later*) say 'on its own' ;;
   *leaves-tool*) sleep 600 >/dev/null 2>&1 & echo $! > "${0%/*}/tool.pid" ;;
   *exits-first*)
@@ -1362,10 +1363,7 @@ fn official_cards_and_long_leading_space_piece_pg() {
         let posts = contents(&rig.wire);
         assert_eq!(posts.iter().filter(|post| **post == indented).count(), 1);
         let thoughts = posts.iter().filter(|post| post.contains("pondering"));
-        assert_eq!(
-            thoughts.count(),
-            usize::from(rig.dialect == Dialect::Claude)
-        );
+        assert_eq!(thoughts.collect::<Vec<_>>(), ["-# 💭 생각\npondering"]);
     });
 }
 
@@ -2615,6 +2613,7 @@ async fn stopping_background_commands_releases_the_next_screen_input_without_the
             let cards = p.output.render_with_speech(
                 false,
                 &Default::default(),
+                |_| (Level::Detail, false),
                 |_, _| true,
                 |_, _, _| vec![],
             );

@@ -562,7 +562,7 @@ impl TurnSummaryRun {
                 .and_then(|origin| codex_footer_root(key.channel_id, source, started, &origin))
                 .and_then(|root| (self.codex_profile_for_sessions)(&root))
                 .as_deref()
-                .and_then(quota::verified_codex_quota)
+                .and_then(|profile| quota::verified_codex_quota(profile, Utc::now()))
         } else {
             snapshot.as_ref().and_then(|snapshot| snapshot.quota)
         };
