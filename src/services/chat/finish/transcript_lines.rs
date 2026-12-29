@@ -22,6 +22,7 @@ pub struct WatcherToolState {
     codex_rollout: crate::services::codex_tui::rollout_tail::RolloutRecordDecoder,
     pub(super) open_commands: std::collections::BTreeSet<String>,
     native_codex_enabled: bool,
+    codex_user_seen: bool,
     native_run: Option<NativeRun>,
 }
 
@@ -82,6 +83,9 @@ pub fn process_watcher_lines(
 
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
             let event_type = val.get("type").and_then(|t| t.as_str()).unwrap_or("");
+            if tool_state.native_codex_enabled {
+                tool_state.observe_codex_user(&val);
+            }
             if tool_state.native_codex_enabled
                 && let Some(messages) = tool_state.codex_rollout.decode(&val)
             {
