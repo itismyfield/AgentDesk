@@ -459,10 +459,8 @@ async fn idle_agy_selector(
 }
 
 pub fn agy_delivery_idle(shared: &SharedData, channel: ChannelId, moving: bool) -> bool {
-    use crate::services::{
-        discord::agy_delivery::{Plan, custody_open},
-        tui_o::store::agy_delivery::survey,
-    };
+    use super::agy_delivery::{Plan, custody_open};
+    use crate::services::tui_o::store::agy_delivery::survey;
     let id = channel.get();
     if crate::services::agy_acp::recorded_steering::active(id).is_some()
         || shared.delivery_lease(channel).is_held()

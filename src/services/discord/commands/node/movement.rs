@@ -20,16 +20,16 @@ pub fn message(reason: &str) -> &'static str {
         "external" => "외부 세션이 연결되어 있어요. 연결을 푼 뒤에 다시 골라 주세요.",
         "transition" | "native clear transition busy" | "retiring" => SWITCHING,
         "host busy" | "busy" => "이전 컴퓨터에서 작업이 끝났는지 확인한 뒤 다시 골라 주세요.",
-        "custody" => "답변 전달을 확인할 수 없어요. 이전 컴퓨터에서 /status를 확인해 주세요.",
+        "custody" | "delivery" => "답변이 도착했는지 /status로 확인해 주세요.",
         "offline" | "relay_unavailable" => "이전 컴퓨터의 연결을 확인한 뒤 다시 골라 주세요.",
         "absent_selector" | "selector_capture" | "selector" => {
-            "이전 대화가 바뀌었어요. /status로 확인해 주세요."
+            "대화가 바뀌었어요. /status로 확인해 주세요."
         }
         "clear_failed" | "retire_changed" | "blocked_writer" | "memory" => {
-            "종료가 불확실해요. /status를 확인해 주세요."
+            "종료 여부를 /status로 확인해 주세요."
         }
         "unproven" => "대기 글을 이미 보냈는지 알 수 없어요. 이전 컴퓨터에서 글을 확인해 주세요.",
-        "clear in progress" | "clear_driver" | "delivery" => SWITCHING,
+        "clear in progress" | "clear_driver" => SWITCHING,
         "unresolved" => UNRESOLVED,
         "agy_registration" => "agy 채널의 ACP 등록을 확인해 주세요.",
         "home" => "이 채널의 실행 엔진과 기본 컴퓨터를 확인해 주세요.",

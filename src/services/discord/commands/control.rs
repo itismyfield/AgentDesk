@@ -270,11 +270,10 @@ async fn finish_idle(
 ) -> Result<(), IdleFailure> {
     let report = report.map_err(|_| refused(id, "clear_failed", true))?;
     audit.finish(&report).await;
-    if report.confirmed() && report.conversation_reset {
-        return Ok(());
-    }
     let why = report.failed.first().copied().unwrap_or("clear_failed");
-    Err(refused(id, why, true))
+    (report.confirmed() && report.conversation_reset)
+        .then_some(())
+        .ok_or_else(|| refused(id, why, true))
 }
 
 #[cfg(unix)]
@@ -334,8 +333,8 @@ async fn clear_idle(shared: &Arc<SharedData>, channels: &[u64], actor: &str) -> 
             .map_err(|error| refused(id, error.0, partial))?;
         let mut report = ClearReport::from_native(&progress);
         report.channel_id = id;
-        let finished = clear_teardown::finish(shared, &shared.provider, channel, report).await;
-        finish_idle(id, audit, finished).await?;
+        let done = clear_teardown::finish(shared, &shared.provider, channel, report);
+        finish_idle(id, audit, done.await).await?;
         if crate::services::session_host::terminal_choice::switch_mode(id).is_some() {
             let settle_move = crate::services::discord::runtime_store::channel_prefs::settle_move;
             let arrived = switching_to(id, Mode::Stream).map(|host| host.as_str());
@@ -501,8 +500,8 @@ pub async fn clear_idle_direct(
             discarded: Some(Default::default()),
             ..Default::default()
         };
-        let finished = clear_teardown::finish(shared, &shared.provider, channel, report).await;
-        finish_idle(id, audit, finished).await?;
+        let done = clear_teardown::finish(shared, &shared.provider, channel, report);
+        finish_idle(id, audit, done.await).await?;
         results.push(proof);
     }
     Ok(results)
