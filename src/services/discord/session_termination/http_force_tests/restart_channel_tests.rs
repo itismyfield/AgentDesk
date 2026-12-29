@@ -354,13 +354,15 @@ async fn clear_drops_the_moved_conversation(node: &Node) {
 
 type Handed = Arc<Mutex<Vec<(String, Option<HostKind>)>>>;
 
-fn hand_waiting_inputs(node: &Node) -> (Handed, Option<WakeHook>) {
+fn hand_waiting_inputs(node: &Node, engine_move: bool) -> (Handed, Option<WakeHook>) {
     let handed = Handed::default();
     let seen = handed.clone();
     let handoff: Handoff = Arc::new(move |front| {
         let at = (front.1.text.clone(), switching(CHANNEL));
         seen.lock().unwrap().push(at);
-        end_switch(CHANNEL, false);
+        if engine_move {
+            end_switch(CHANNEL, false);
+        }
         Box::pin(async { Err("this fixture starts no session".into()) })
     });
     let drive = Arc::new(Drive {
@@ -373,7 +375,9 @@ fn hand_waiting_inputs(node: &Node) -> (Handed, Option<WakeHook>) {
     });
     let token = node.shared.token_hash.clone();
     let wake = move || {
-        if switching(CHANNEL).is_some() && !restart_gate::inflight("claude", &token, CHANNEL) {
+        if (!engine_move || switching(CHANNEL).is_some())
+            && !restart_gate::inflight("claude", &token, CHANNEL)
+        {
             drive::wake(drive.clone());
         }
     };
@@ -414,7 +418,7 @@ fn clear_while_terminal_ends_the_old_session_is_done_before_a_waiting_input_is_h
     runtime.block_on(async {
         let (node, _hosts) = terminal_node(&rig, &cores, None).await;
         waiting(&node).await;
-        let (handed, previous) = hand_waiting_inputs(&node);
+        let (handed, previous) = hand_waiting_inputs(&node, true);
         let shared = node.shared.clone();
         let (asked, clearing) = tokio::sync::oneshot::channel();
         probe_restart_seed_admitted_for_tests(Box::new(move || {
@@ -524,7 +528,7 @@ fn terminal_ends_the_old_session_and_hands_a_waiting_input_on_without_a_greeting
         assert!(rex.world().sessions.is_empty());
 
         end_switch(CHANNEL, false);
-        let (handed, previous) = hand_waiting_inputs(&node);
+        let (handed, previous) = hand_waiting_inputs(&node, true);
         waiting(&node).await;
         let told = tokio::time::timeout(WAIT, ask("rex", "900812814"))
             .await
@@ -557,6 +561,23 @@ async fn waiting_ids(node: &Node) -> Vec<u64> {
         .collect()
 }
 
+fn failed_open(node: &Node) -> crate::services::session_host::terminal_switch::Opener {
+    let source = node.shared.clone();
+    Box::new(move || {
+        Box::pin(async move {
+            use crate::services::discord::session_termination::restart_recovery::select;
+            let selected = select(&source, &source.provider, channel()).await;
+            crate::services::discord::official_range::abandon(
+                source.pg_pool.as_ref().unwrap(),
+                selected,
+                CHANNEL,
+            )
+            .await;
+            Err("this fixture opens no session".into())
+        })
+    })
+}
+
 #[test]
 fn switch_interrupts_answer_and_keeps_two_waiting_inputs() {
     use crate::services::session_host::terminal_choice::{Mode, switch_mode};
@@ -573,13 +594,14 @@ fn switch_interrupts_answer_and_keeps_two_waiting_inputs() {
             waiting_id(&node, id).await;
         }
         assert_eq!(waiting_ids(&node).await, inputs);
-        let (handed, previous) = hand_waiting_inputs(&node);
+        let (handed, previous) = hand_waiting_inputs(&node, false);
         let (opening, opened) = tokio::sync::oneshot::channel();
         let early = handed.clone();
+        let fail = failed_open(&node);
         let open = Box::new(move || {
             let handed = early.lock().unwrap().len();
             let _ = opening.send((switch_mode(CHANNEL), handed));
-            Box::pin(async { Err("this fixture opens no session".into()) }) as _
+            fail()
         });
         let shared = node.shared.clone();
         let (asked, clearing) = tokio::sync::oneshot::channel();
@@ -610,6 +632,12 @@ fn switch_interrupts_answer_and_keeps_two_waiting_inputs() {
             told[0],
             "진행 중인 답변은 여기서 멈춰요. 이미 나온 글은 남아요."
         );
+        assert!(
+            told.iter().any(|line| line.contains("열지 못했어요")),
+            "{told:?}"
+        );
+        assert_eq!(switch_mode(CHANNEL), None);
+        assert!(terminal_moves(&node.pool).await.unwrap().is_empty());
         let opened = opened.await.unwrap();
         assert_eq!(opened, (Some(Mode::Stream), 0), "{told:?}");
         assert!(!cores[0].world().sessions[0].live);
@@ -623,12 +651,20 @@ fn switch_interrupts_answer_and_keeps_two_waiting_inputs() {
             !handed.lock().unwrap().is_empty()
         })
         .await;
-        let first = (WAITING.to_owned(), Some(HostKind::HerdrCore));
+        let first = (WAITING.to_owned(), None);
         assert_eq!(*handed.lock().unwrap(), [first]);
         assert_eq!(waiting_ids(&node).await, inputs);
         assert!(rig.writes().is_empty(), "{:?}", rig.writes());
         wake_probe::set_owner_wake_for_tests(channel(), previous);
-        end_switch(CHANNEL, false);
+        let at = (Some(&node.pool), &data.provider, CHANNEL);
+        crate::services::session_host::terminal_switch::Switch::admit_mode(
+            at,
+            (Mode::Stream, false),
+            None,
+            Box::new(|| Box::pin(async { Ok(false) })),
+        )
+        .await
+        .unwrap();
         node.finish().await;
     });
 }
@@ -718,6 +754,18 @@ fn the_interrupted_screen_leaves_both_followups_to_the_official_session() {
             inputs.map(|id| (id, Mode::Stream))
         );
         assert!(waiting_ids(&node).await.is_empty());
+        use crate::services::session_host::terminal_switch::Switch;
+        let at = (Some(&node.pool), &data.provider, CHANNEL);
+        for _ in 0..2 {
+            let change = Switch::admit_mode(at, (Mode::Tui, false), None, failed_open(&node))
+                .await
+                .unwrap();
+            let outcome = change.outcome.clone();
+            change.begin(None).await.unwrap().settle(true).await;
+            assert!(outcome.response().await.unwrap().contains("열지 못했어요"));
+            assert_eq!(selected(), Mode::Stream);
+            assert!(terminal_moves(&node.pool).await.unwrap().is_empty());
+        }
         node.finish().await;
     });
 }
