@@ -342,6 +342,11 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
     bots = {}
     for provider, channel in zip(PROVIDERS, channels):
         agent = features.get("claude_agent", {}) if provider == "claude" else {}
+        models = {provider: dict(CHANNEL_MODELS[provider])}
+        if "model" in agent:
+            models[provider]["model"] = agent["model"]
+        if features.get("project_goals") and provider == "claude":
+            models["codex"] = dict(CHANNEL_MODELS["codex"])
         agents.append({
             "id": provider,
             "name": f"Test {provider.title()}",
@@ -355,10 +360,7 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
                 "runtime": "tui",
                 "peer_agents": peers,
                 "workspace": str(root / "home/workspaces" / provider),
-                "providers": {provider: {
-                    **CHANNEL_MODELS[provider],
-                    **({"model": agent["model"]} if "model" in agent else {}),
-                }},
+                "providers": models,
                 "prompt_file": str(root / "config" / "agents" / f"{provider}.md"),
             },
         })
@@ -378,6 +380,24 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
                 "allow_all_users": False,
             },
         }
+    workspaces = {
+        "lab": {
+            "name": "Test projects",
+            "decision_agent": "claude",
+            "ops_alerts": True,
+            "tools_dir": project_dir,
+        },
+    }
+    if features.get("project_goals"):
+        workspaces["goalcheck"] = {
+            "name": "Goal review",
+            "decision_agent": "claude",
+            "tools_dir": str(root / "goal-tools"),
+            "tools": {
+                "draft": {"argv": ["pages", "draft"]},
+                "count": {"argv": ["pages", "count"], "measures": ["pages"]},
+            },
+        }
     return {
         "server": {
             "host": "127.0.0.1", "port": api_port,
@@ -389,14 +409,7 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
             **({"owner_id": int(profile["human_user"])} if "human_user" in profile else {}),
         },
         "agents": agents,
-        "workspaces": {
-            "lab": {
-                "name": "Test projects",
-                "decision_agent": "claude",
-                "ops_alerts": True,
-                "tools_dir": project_dir,
-            },
-        },
+        "workspaces": workspaces,
         "providers": {
             provider: {"runtime": "tui", "transcript_homes": []}
             for provider in PROVIDERS

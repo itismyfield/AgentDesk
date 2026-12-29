@@ -197,6 +197,7 @@ async fn a_global_stop_plans_no_run_and_calls_no_tool_until_resume_pg() {
     let engine = Engine {
         agent_ports: crate::server::worker_registry::project_agent_ports(),
         close_decision: crate::services::chat::decisions::project::conclude,
+        post_goal: crate::services::chat::decisions::project::POST_GOAL,
         pool: pool.clone(),
         node: world.node.to_owned(),
         bots: Some(world.bots()),

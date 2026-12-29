@@ -312,6 +312,7 @@ async fn a_paused_tool_frees_the_project_seat_in_the_same_tick_pg() {
     let engine = Engine {
         agent_ports: crate::server::worker_registry::project_agent_ports(),
         close_decision: crate::services::chat::decisions::project::conclude,
+        post_goal: crate::services::chat::decisions::project::POST_GOAL,
         pool: pool.clone(),
         node: world.node.to_owned(),
         bots: None,
@@ -469,6 +470,7 @@ fn tick_engine(
     crate::services::project_engine::Engine {
         agent_ports: crate::server::worker_registry::project_agent_ports(),
         close_decision: crate::services::chat::decisions::project::conclude,
+        post_goal: crate::services::chat::decisions::project::POST_GOAL,
         pool: world.site.pool.clone(),
         node: world.node.to_owned(),
         bots,

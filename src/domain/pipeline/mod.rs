@@ -21,7 +21,7 @@ pub use run::{
     Artifact, Ask, Draft, Executor, Failure, Input, ItemStatus, Kind, Outcome, Ref, Run, Spec,
     State, TOOL_INTENT, Verdict,
 };
-pub use verdict::Refusal;
+pub use verdict::{Refusal, goal_met};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -71,6 +71,7 @@ pub struct ProjectInput {
     pub description: String,
     pub private: bool,
     pub owner_user_id: String,
+    pub goals: Vec<Value>,
 }
 
 impl Default for ProjectInput {
@@ -87,6 +88,7 @@ impl Default for ProjectInput {
             description: String::new(),
             private: false,
             owner_user_id: "u_owner".to_owned(),
+            goals: Vec::new(),
         }
     }
 }

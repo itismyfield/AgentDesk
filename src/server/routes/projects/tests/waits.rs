@@ -863,6 +863,16 @@ async fn an_expired_bound_decision_stops_its_run_once_even_after_restart_pg() {
             .unwrap();
         assert_eq!(deliveries, 0);
     }
+    for id in ["chosen", "expired", "closed"] {
+        let path = format!("/projects/code/items/{id}");
+        let item = world.site.get(&path).await["item"].take();
+        if id == "chosen" {
+            assert!(item["waiting"].is_null());
+            assert_eq!(item["phases"][0]["kind"], "user_stopped");
+        } else {
+            assert_eq!(item["waiting"]["reason"], "failed");
+        }
+    }
     assert!(world.quiet());
     world.site.close().await;
 }

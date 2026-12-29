@@ -9,6 +9,7 @@ import subprocess
 import threading
 import time
 import unittest
+import uuid
 
 from tests import test_dev_instance as declaration_fixture
 from tests.test_dev_instance_credential import require_lane_binary
@@ -125,6 +126,15 @@ class InstanceEnvironmentCliTests(unittest.TestCase):
             [str(self.binary), *arguments],
             env=self.environment if environment is None else environment,
             text=True, capture_output=True, check=False, timeout=15)
+
+    def test_goal_review_starts_with_both_isolated_provider_profiles(self):
+        self.fixture.install_page_counter()
+        self.fixture.instance_id = str(uuid.uuid4())
+        selected = declaration_fixture.profile()
+        selected["features"]["project_goals"] = True
+        prepared = self.fixture.prepare(selected)
+        result = self.run_cli("--version", environment=child_environment(prepared, {}))
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_startup_rejects_home_api_label_session_and_memento_drift(self):
         positive = self.run_cli("--version")

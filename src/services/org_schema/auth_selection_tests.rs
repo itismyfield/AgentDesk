@@ -201,3 +201,29 @@ fn normalized_selection_inputs_preserve_launch_and_fallback_results() {
     drop(home_guard);
     drop(runtime);
 }
+
+#[test]
+fn inherited_review_thread_launches_with_the_parent_providers_account() {
+    use adk_runtime::services::channel_roles::config_projection::remember_thread_parent;
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path().canonicalize().unwrap();
+    let _env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &home);
+    let mut org = serde_json::json!({
+        "version":1,
+        "agents":{"owner":{"display_name":"Owner","provider":"claude","auth_profile":"first"}},
+        "channels":{"by_id":{"820301":{"agent":"owner","provider":"codex","auth_profile":"second"}}}
+    });
+    for (provider, profile) in [("claude", "first"), ("codex", "second")] {
+        let path = home.join(".adk/profiles").join(provider).join(profile);
+        std::fs::create_dir_all(&path).unwrap();
+        org["provider_auth_profiles"][profile] =
+            serde_json::json!({"provider":provider,"home":path});
+    }
+    let path = crate::services::chat::runtime_store::org_schema_path().unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, serde_yaml::to_string(&org).unwrap()).unwrap();
+    remember_thread_parent(820302.into(), 820301.into());
+    let preview = preview_resume_launch_overlay(&ProviderKind::Codex, 820302, Some("owner"), None);
+    assert_eq!(preview.unwrap().profile_id, "second");
+}
