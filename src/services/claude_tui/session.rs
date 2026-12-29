@@ -236,8 +236,6 @@ fn persist_claude_continuation_session_files(
 
 use crate::services::agent_protocol::choice::CLAUDE_RM_WAIT as RM_WAIT;
 
-const THINKING_DISPLAY: (&str, &str) = ("CLAUDE_CODE_THINKING_DISPLAY", "summarized");
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ClaudeTuiLaunchSettings<'a> {
     pub(crate) channel: bool,
@@ -419,8 +417,6 @@ fn write_launch_script(
     } else {
         format!("unset {RM_WAIT}\n")
     };
-    let (key, value) = THINKING_DISPLAY;
-    env_exports.push_str(&format!("export {key}={}\n", shell_escape(value)));
     if launch.code_mode.is_some() {
         env_exports.push_str("unset CLAUDE_CODE_EXPERIMENTAL_CODE_MODE\n");
     }
@@ -460,7 +456,7 @@ pub fn official_env() -> impl Iterator<Item = (String, String)> {
         (RM_WAIT, "1"),
         ("CLAUDE_CODE_RESUME_PROMPT", "_"),
         ("CLAUDE_CODE_RESUME_INTERRUPTED_TURN", "0"),
-        THINKING_DISPLAY,
+        ("CLAUDE_CODE_THINKING_DISPLAY", "summarized"),
     ]
     .into_iter()
     .map(|(key, value)| (key.to_owned(), value.to_owned()))

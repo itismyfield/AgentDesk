@@ -16,6 +16,7 @@ pub fn write_claude_launch_settings(
     }
     let mut settings = render_claude_hook_settings(config);
     if channel {
+        settings["showThinkingSummaries"] = Value::Bool(true);
         settings["hooks"]["PermissionRequest"][0]["hooks"][0]["timeout"] = Value::from(86400);
     }
     settings["fastMode"] = Value::Bool(fast_mode.unwrap_or(false));
