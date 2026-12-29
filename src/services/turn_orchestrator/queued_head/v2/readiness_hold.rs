@@ -303,6 +303,35 @@ impl Owner {
         }
     }
 
+    pub fn settle_choice_wait(&mut self, now: u64, abandoned: bool) -> Result<bool, String> {
+        let Some(item) = self.snapshot.items.first() else {
+            return Ok(false);
+        };
+        let Some(hold) = self.snapshot.readiness_hold(item).cloned() else {
+            return Ok(false);
+        };
+        if !uncapped(item)
+            || !self.person_at(0)
+            || hold.cold_pane.is_some()
+            || hold.started_at_ms > now
+            || abandoned && self.snapshot.head_injection.is_some()
+        {
+            return Ok(false);
+        }
+        if abandoned {
+            self.retain_capped_front(&hold, now)?;
+        } else {
+            let mut next = self.snapshot.clone();
+            next.items[0].entry.readiness = Some(Box::new(ReadinessHold {
+                started_at_ms: now,
+                due_at_ms: now.saturating_add(HOLD_DEADLINE_MS),
+                ..hold
+            }));
+            self.commit(next)?;
+        }
+        Ok(true)
+    }
+
     pub(super) fn settle_expired_front(&mut self, now: u64) -> Result<(), String> {
         use crate::services::claude_tui::input::PreparationHold;
         let Some(expected) = self.front_hold().cloned() else {
@@ -353,7 +382,7 @@ impl Owner {
         Ok(())
     }
 
-    pub(super) fn front_due(&self) -> Option<u64> {
+    pub fn front_due(&self) -> Option<u64> {
         let hold = self.front_hold()?;
         if self.snapshot.items.first().is_some_and(uncapped) {
             return Some(self.cap_due(hold));

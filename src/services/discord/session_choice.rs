@@ -284,6 +284,21 @@ impl SharedData {
 }
 
 impl Card {
+    fn belongs(&self, bot: &str, provider: &ProviderKind) -> bool {
+        self.bot == bot && self.provider == provider.as_str() && self.node == local_node()
+    }
+
+    fn blocks_input(&self) -> bool {
+        self.message != 0
+            && self.guild.is_some()
+            && !self.prompt.choices.is_empty()
+            && !CHOICE_WINDOWS
+                .borrow()
+                .get(&self.channel)
+                .and_then(Option::as_ref)
+                .is_some_and(|w| w.nonce == self.nonce && w.answers_by_text())
+    }
+
     async fn authorized(&self, access: &Access, channel: ChannelId, user: u64) -> bool {
         self.channel == channel.get()
             && self.bot == access.shared.token_hash
@@ -834,7 +849,7 @@ impl Worker {
             let same = now
                 .as_ref()
                 .filter(|(w, p)| row.card.shows(self.boot, w, p));
-            let wait = self.advance(&mut row, same).await?;
+            let wait = self.advance(&mut row, same, now.is_none()).await?;
             let uncertain = row.card.result.as_deref() == Some(DELIVERY_UNKNOWN);
             let retain = same.is_some_and(|(window, _)| window.answers_by_text() || uncertain)
                 || (uncertain && seen.is_none());
@@ -876,6 +891,26 @@ impl Worker {
             return Ok(Some(Duration::ZERO));
         }
         Ok(Some(pg_wakeup::FALLBACK))
+    }
+
+    async fn release_queue(&self, abandoned: bool) -> Result<(), Error> {
+        if !crate::services::claude_tui::owner_input::pre_key_hold_enabled(self.channel) {
+            return Ok(());
+        }
+        let channel = self.channel.into();
+        let queue = self.shared.queue_persistence_context(&self.provider);
+        let mailbox = self.shared.mailbox(channel);
+        let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        if mailbox
+            .v2_check_kept_file(&queue, channel, move |owner| {
+                owner.settle_choice_wait(now, abandoned)
+            })
+            .await?
+            && abandoned
+        {
+            self.shared.owner_wake(channel);
+        }
+        Ok(())
     }
 
     async fn prompt(
@@ -1021,6 +1056,7 @@ impl Worker {
         &mut self,
         row: &mut Row,
         same: Option<&(ChoiceWindow, Prompt)>,
+        ended: bool,
     ) -> Result<Duration, Error> {
         let idle = if same.is_some_and(|(w, _)| {
             w.record
@@ -1050,7 +1086,10 @@ impl Worker {
                     }
                     _ => "카드를 누르기 전에 창이 닫혔어요. 터미널이나 일반 글로 답했을 수 있어요.",
                 };
-                self.finish(row, why.to_owned(), seen).await?;
+                let abandoned = ended
+                    && row.card.picked.is_none()
+                    && (row.card.hook().is_some() || recorded || !seen);
+                self.finish(row, why.to_owned(), seen, abandoned).await?;
             }
             return Ok(RETRY);
         };
@@ -1069,14 +1108,27 @@ impl Worker {
             }
             State::Clicked => self.answer(row, window).await,
             State::Sending => {
-                self.finish(row, DELIVERY_UNKNOWN.into(), true).await?;
+                self.finish(row, DELIVERY_UNKNOWN.into(), true, false)
+                    .await?;
                 Ok(RETRY)
             }
             State::Open | State::Closed => Ok(idle),
         }
     }
 
-    async fn finish(&mut self, row: &mut Row, result: String, over: bool) -> Result<(), Error> {
+    async fn finish(
+        &mut self,
+        row: &mut Row,
+        result: String,
+        over: bool,
+        abandoned: bool,
+    ) -> Result<(), Error> {
+        let blocking = row.card.channel == self.channel
+            && row.card.belongs(&self.shared.token_hash, &self.provider)
+            && row.card.blocks_input();
+        if blocking && !abandoned {
+            self.release_queue(false).await?;
+        }
         let closed = row
             .change(&self.pool, |card| {
                 card.state = State::Closed;
@@ -1084,6 +1136,9 @@ impl Worker {
                 card.result = Some(result);
             })
             .await?;
+        if closed && blocking && abandoned && waiting(&self.shared, self.channel).await?.is_none() {
+            self.release_queue(true).await?;
+        }
         if closed && row.card.boot == self.boot {
             let request = row.card.prompt.request.as_ref();
             self.done = Some((row.card.opened, request.cloned()));
@@ -1171,7 +1226,7 @@ impl Worker {
         } else {
             result
         };
-        self.finish(row, result, true).await?;
+        self.finish(row, result, true, false).await?;
         Ok(RETRY)
     }
 
@@ -1201,23 +1256,41 @@ impl Worker {
     }
 }
 
-async fn stored_channels(
-    shared: &SharedData,
+async fn stored_cards(
+    pool: &PgPool,
+    bot: &str,
     provider: &ProviderKind,
-) -> Result<HashMap<u64, Option<String>>, Error> {
-    let pool = shared.pg_pool.as_ref().ok_or("postgres unavailable")?;
+) -> Result<Vec<Card>, Error> {
     let rows = shared_config::choices(pool).await?;
-    let ours = |card: &Card| {
-        card.bot == shared.token_hash
-            && card.provider == provider.as_str()
-            && card.node == local_node()
-    };
     Ok(rows
         .iter()
         .filter_map(|raw| serde_json::from_str::<Card>(raw).ok())
-        .filter(ours)
-        .map(|card| (card.channel, Some(card.nonce)))
+        .filter(|card| card.belongs(bot, provider))
         .collect())
+}
+
+pub(super) async fn waiting(shared: &SharedData, channel: u64) -> Result<Option<String>, String> {
+    let Some(pool) = &shared.pg_pool else {
+        return Ok(None);
+    };
+    let cards = stored_cards(pool, &shared.token_hash, &shared.provider)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(cards.into_iter().find_map(|card| {
+        if card.channel != channel || card.state == State::Closed || !card.blocks_input() {
+            return None;
+        }
+        let question = match card.prompt.choices.first()? {
+            Answer::Trust => "폴더 신뢰 요청",
+            Answer::Option(..) => "질문",
+            _ => "권한 요청",
+        };
+        let link = format!("https://discord.com/channels/{}/{channel}/{}", card.guild?, card.message);
+        if card.state != State::Open {
+            return Some(format!("[위 {question}]({link})에 보낸 답을 확인하고 있어요."));
+        }
+        Some(format!("답을 기다리고 있어요. [위 {question}]({link})에 먼저 답해 주세요. 답하면 글을 자동으로 전달해요."))
+    }))
 }
 
 pub(super) async fn follow(shared: Weak<SharedData>, provider: ProviderKind) {
@@ -1226,10 +1299,16 @@ pub(super) async fn follow(shared: Weak<SharedData>, provider: ProviderKind) {
     let mut serving: HashMap<tokio::task::Id, u64> = HashMap::new();
     let mut workers = JoinSet::new();
     let boot = Uuid::new_v4();
-    let mut pending = loop {
+    let mut pending: HashMap<_, _> = loop {
         let Some(data) = shared.upgrade() else { return };
-        match stored_channels(&data, &provider).await {
-            Ok(channels) => break channels,
+        let Some(pool) = &data.pg_pool else { return };
+        match stored_cards(pool, &data.token_hash, &provider).await {
+            Ok(cards) => {
+                break cards
+                    .into_iter()
+                    .map(|card| (card.channel, Some(card.nonce)))
+                    .collect();
+            }
             Err(error) => tracing::warn!(%error, "session choice recovery deferred"),
         }
         drop(data);
