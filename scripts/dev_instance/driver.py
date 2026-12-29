@@ -116,9 +116,10 @@ def observe_messages(client, manifest, provider, target, message):
     posted = {row.get('id') for row in rows if row.get('channel_id') == target
               and isinstance(row.get('author'), dict) and row['author'].get('bot') is True
               and row['author'].get('id') == manifest['profile']['bots'][provider] and row.get('id')}
-    if not posted:
+    try:
+        facts = intake_evidence(manifest, {(target, message)}) if posted else ()
+    except FileNotFoundError:
         return rows, None
-    facts = intake_evidence(manifest, {(target, message)})
     for row in facts:
         if (row.get('provider') == provider and row.get('notice_id') in posted
                 and row.get('reason_class') == 'permanent' and row.get('notice_kind') == 'blocked'):
