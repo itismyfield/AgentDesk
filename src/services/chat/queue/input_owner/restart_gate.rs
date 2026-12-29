@@ -105,21 +105,21 @@ impl Gate {
         shared.acquire_restart_gate(channel, mode, None, None)
     }
 
+    fn owns(&self, held: &Held) -> bool {
+        Arc::ptr_eq(&self.since, &held.since)
+    }
+}
+
+impl SharedData {
     #[cfg(unix)]
-    pub fn mode(
-        shared: &Arc<SharedData>,
+    pub(in crate::services::chat) fn begin_mode_switch(
+        self: &Arc<Self>,
         channel: ChannelId,
         id: &str,
-    ) -> impl Future<Output = Result<(Self, Operation), String>> + use<> {
+    ) -> impl Future<Output = Result<(Gate, Operation), String>> + use<> {
         use crate::services::session_host::terminal_choice::SwitchInProgress;
-        let operation = Operation::new(
-            shared.provider.as_str(),
-            &shared.token_hash,
-            channel.get(),
-            id,
-        );
-        let gate =
-            shared.acquire_restart_gate(channel, true, None, operation.as_ref().ok().cloned());
+        let operation = Operation::new(self.provider.as_str(), &self.token_hash, channel.get(), id);
+        let gate = self.acquire_restart_gate(channel, true, None, operation.as_ref().ok().cloned());
         let idle = SwitchInProgress::check(channel.get());
         async move {
             let operation = operation.map_err(|_| "전환 요청을 확인하지 못했어요.")?;
@@ -136,12 +136,6 @@ impl Gate {
         }
     }
 
-    fn owns(&self, held: &Held) -> bool {
-        Arc::ptr_eq(&self.since, &held.since)
-    }
-}
-
-impl SharedData {
     fn restart_key(&self, channel: ChannelId) -> Key {
         (
             format!("{}/{}", self.provider.as_str(), self.token_hash),

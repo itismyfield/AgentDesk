@@ -5,10 +5,7 @@ use crate::domain::provider::ProviderKind;
 use crate::services::chat::formatting::text_reply;
 use crate::services::chat::ids;
 #[cfg(unix)]
-use crate::services::chat::queue::input_owner::{
-    ingress,
-    restart_gate::{self, Gate},
-};
+use crate::services::chat::queue::input_owner::{ingress, restart_gate};
 #[cfg(unix)]
 use crate::services::chat::{outbound::bot_http::provider_http, status::e2e_cells::E2eCells};
 use poise::serenity_prelude as serenity;
@@ -60,7 +57,7 @@ pub(super) async fn answer<F: Future<Output = Result<(), Error>>>(
     say: impl Fn(String) -> F,
 ) -> Result<(), Error> {
     #[cfg(unix)]
-    let gate = mode.map(|_| Gate::mode(&data.shared, at.1, &id.to_string()));
+    let gate = mode.map(|_| data.shared.begin_mode_switch(at.1, &id.to_string()));
     defer.await?;
     #[cfg(unix)]
     {
