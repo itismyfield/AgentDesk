@@ -59,6 +59,7 @@ test('voice_model_config_contract', async t => {
     ['gemini-3.5-flash-lite', 'low', undefined], ['gemini-3.8-flash-tts', undefined, 'Puck'],
   ])
   assert.ok(requests.every(x => !x.store))
+  assert.match(JSON.stringify(requests[1].input), /speech_metadata/)
   assert.equal(w.budget.usage().find(r => r.model === settings.tts)?.audio_ms, 100)
   assert.equal(audio({ ...requests[1], response_format: { type: 'audio', mime_type: 'audio/l16', sample_rate: 16000 as never } }).status, 400)
 })
@@ -205,7 +206,7 @@ test('voice limit on second synthesis preserves the written answer without addin
   const result = await answer(w.scope, owner, modelConfig(), voiceTransport(async (_path, body) => {
     const request = body as InteractionRequest
     if (request.response_format.type === 'text') return sse(start(1, 'model_output'), delta(1, { type: 'text', text: spoken }), success(usage))
-    return request.input === '안녕하세요. ' ? audio(request) : new Response(null, { status: 429 })
+    return JSON.stringify(request.input).includes('안녕하세요. ') ? audio(request) : new Response(null, { status: 429 })
   }), clip => { if (clip.stream !== 'chunk') clips.push(clip.text) })
   assert.equal(result.text, spoken)
   assert.equal(result.completed, true)
@@ -346,4 +347,27 @@ test('voice_late_classification_becomes_conversation', async t => {
     new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))))
   t.mock.timers.tick(3000)
   assert.deepEqual(await pending, { intent: 'chat', route: 'conversation', uncertain: 'unknown' })
+})
+
+test('voice_daily_trial_budget_survives_restart_and_spares_human_calls', async t => {
+  const w = world(t)
+  let clock = now, count = 0
+  const ask = (trial: boolean) => {
+    const options = { trial, callMs: 60000 }
+    const budget = new VoiceBudget(w.ledger, options, () => clock)
+    const scope = new VoiceScope({ ownerId: 'owner', generation: 1, ownerVerified: true, externalConsent: true }, budget)
+    return answer(scope, owner, modelConfig(), voiceTransport(async (_, body) => {
+      const request = body as InteractionRequest
+      if (request.response_format.type === 'text') return sse(start(0, 'model_output'), delta(0, { type: 'text', text: spoken }), success(usage))
+      count++
+      return audio(request)
+    }), () => {}, false)
+  }
+  for (let i = 0; i < 7; i++) await ask(true)
+  assert.equal(count, 6)
+  await ask(false)
+  assert.equal(count, 7)
+  clock += 86400000
+  await ask(true)
+  assert.equal(count, 8)
 })

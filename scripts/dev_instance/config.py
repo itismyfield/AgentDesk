@@ -393,6 +393,7 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
             "lab": {
                 "name": "Test projects",
                 "decision_agent": "claude",
+                "ops_alerts": True,
                 "tools_dir": project_dir,
             },
         },
