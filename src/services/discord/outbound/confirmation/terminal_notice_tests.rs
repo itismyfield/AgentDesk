@@ -1,6 +1,5 @@
 mod handle_send_contract_tests {
 
-    use crate::services::chat::status::HealthRegistry;
     use crate::services::message_outbox::source_registry::SendCallerClass;
 
     use crate::services::chat::outbound::send_api::handle_send_with_caller;
@@ -12,7 +11,7 @@ mod handle_send_contract_tests {
         expected_error: &str,
     ) {
         let _runtime_root = crate::config::TestRuntimeRootGuard::new();
-        let registry = HealthRegistry::new();
+        let registry = crate::services::chat::outbound::registry::new_registry();
         let body = serde_json::json!({
             "target": "channel:999999999999999999",
             "content": "hi",
@@ -87,11 +86,10 @@ mod handle_send_contract_tests {
 
 mod manual_delivery_api_contract_tests {
     use crate::services::chat::outbound::send_api::handle_send;
-    use crate::services::chat::status::HealthRegistry;
 
     #[tokio::test]
     async fn api_send_rejects_user_supplied_message_outbox_delivery_id_namespace() {
-        let registry = HealthRegistry::new();
+        let registry = crate::services::chat::outbound::registry::new_registry();
 
         let body = serde_json::json!({
             "target": "channel:9000",
@@ -120,9 +118,9 @@ mod send_gate_host_tests {
     use crate::services::chat::outbound::send_gate;
     #[tokio::test]
     async fn provider_notice_uses_channel_owner_tool_card_credentials() {
-        use crate::services::chat::{make_shared_data_for_tests, status::HealthRegistry};
+        use crate::services::chat::make_shared_data_for_tests;
         use std::sync::Arc;
-        let registry = HealthRegistry::new();
+        let registry = crate::services::chat::outbound::registry::new_registry();
         let first = make_shared_data_for_tests();
         let owner = make_shared_data_for_tests();
         first.settings.write().await.allowed_channel_ids = vec![41];
@@ -165,7 +163,7 @@ mod send_gate_host_tests {
         );
         assert!(
             send_gate::resolve_manual_bot_http(
-                &HealthRegistry::new(),
+                &crate::services::chat::outbound::registry::new_registry(),
                 "claude",
                 ChannelId::new(42),
                 &options

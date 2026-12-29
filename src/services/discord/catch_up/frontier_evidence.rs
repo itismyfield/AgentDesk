@@ -1,7 +1,7 @@
-use super::super::recovery_known_ids::RecoveryKnownIdArm;
 use super::classification::CatchUpClassification;
 use super::phase2::Phase2EnqueueCommit;
 use super::settled_frontier::SettledFrontier;
+use adk_engine::services::recovery_known_ids::RecoveryKnownIdArm;
 
 impl SettledFrontier {
     pub(super) fn record_skipped(

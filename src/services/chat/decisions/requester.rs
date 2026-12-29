@@ -23,7 +23,23 @@ pub fn hash(presented: &str) -> Option<String> {
 pub struct Route {
     pub parent: ChannelId,
     pub provider: ProviderKind,
-    pub(super) channel: Option<ChannelId>,
+    channel: Option<ChannelId>,
+}
+
+impl Route {
+    pub async fn live_session(
+        &self,
+        pool: &PgPool,
+        id: uuid::Uuid,
+        bot: &str,
+    ) -> Result<Option<(u64, i64)>, sqlx::Error> {
+        let Some(channel) = self.channel.map(|c| c.get()) else {
+            return Ok(None);
+        };
+        let session =
+            discussion::live_session(pool, id, channel, self.provider.as_str(), bot).await?;
+        Ok(session.map(|session| (channel, session)))
+    }
 }
 
 pub async fn route(pool: &PgPool, request: &RequestRow) -> Result<Route, Error> {

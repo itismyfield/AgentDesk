@@ -910,7 +910,7 @@ mod tests {
             .await
             .unwrap();
         let origin = delegation.unwrap().origin.id();
-        let registry = HealthRegistry::new();
+        let registry = crate::services::chat::outbound::registry::new_registry();
         let cdx = AgentHandoffChannelKind::Cdx;
         let terms = DelegationTerms::default().with_parent(Some("discord:7100001:31"));
         let start = start_agent_handoff_turn(
