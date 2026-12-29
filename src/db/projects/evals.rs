@@ -10,7 +10,7 @@ use super::error::{ProjectError, Result};
 use super::events::{self, record};
 use super::items::{self, Item};
 use super::runs::{self, Open};
-use super::{Project, Workspaces, conflict, invalid, lock, pipelines};
+use super::{Project, Workspaces, invalid, lock, pipelines};
 use crate::domain::pipeline::{Candidate, Executor, ItemStatus, Kind, Outcome, Run, Stage};
 
 use crate::domain::pipeline::{ItemInput, WaitReason};

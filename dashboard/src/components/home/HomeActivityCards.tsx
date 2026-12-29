@@ -233,7 +233,7 @@ export function HomeUsageCard({
                 layout="limits"
                 title={meter.title}
                 locale={isKo ? "ko-KR" : "en-US"}
-                limits={meter.rows.map((row) => ({ group: row.group ?? undefined, label: row.label, used: row.pct, total: 100, unit: "%", pace: row.expectedPct, detail: usageDetail(row, meter.rule, tr) }))}
+                limits={meter.rows.map((row) => ({ group: row.group ?? undefined, label: row.label, used: row.pct, total: 100, unit: "%", pace: row.expectedPct, detail: usageDetail(row, meter.rule, tr, now) }))}
                 {...meter.scale}
                 labels={usageLabels(tr, meter.rule)}
               />

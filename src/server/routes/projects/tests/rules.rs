@@ -1051,3 +1051,44 @@ async fn goal_review_repair_unstarted_completion_pg() {
     assert_ne!(world.turn().await.provider, owner.provider);
     world.site.close().await;
 }
+
+#[tokio::test]
+async fn continuing_a_goal_clears_the_previous_cancellation_pg() {
+    let mut world = goal_world(&["quality"]).await;
+    let more = json!({"goal_review":"code","goals":[{"id":"quality","choice":"more","reason":"새 시안을 확인해요."}]});
+    tick(&world).await;
+    tick(&world).await;
+    let first = world.turn().await;
+    world.add("code", "a", "앞 시안").await;
+    world.report(&first, more.clone()).await;
+    world
+        .site
+        .done(
+            "POST",
+            "/projects/code/items/a/actions",
+            json!({"action":"cancel","reason":"시안 변경"}),
+        )
+        .await;
+    tick(&world).await;
+    tick(&world).await;
+    let path = "/projects/code";
+    let before = world.site.get(path).await;
+    assert!(
+        before["project"]["goals"][0]["status"]
+            .as_str()
+            .unwrap()
+            .contains("취소")
+    );
+    let request = question(&world.site.pool).await;
+    select_as_owner(&world.site.pool, request, 2).await;
+    tick(&world).await;
+    tick(&world).await;
+    let next = world.turn().await;
+    world.add("code", "b", "다음 시안").await;
+    world.report(&next, more).await;
+    assert_eq!(
+        world.site.get(path).await["project"]["goals"][0]["status"],
+        "일감 완료 기다림"
+    );
+    world.site.close().await;
+}

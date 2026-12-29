@@ -215,7 +215,6 @@ impl Engine {
         admit: impl FnOnce(&str) -> bool,
     ) -> Result<()> {
         use crate::db::decisions::discussion::{Ending, end_if_decided};
-        use crate::services::chat::decisions::project::{answer_goals, post_goal};
         use crate::services::routines::provider_choice::AgentProviderChannels;
         let mut tx = self.pool.begin().await?;
         let posts = events::goal_posts(&mut tx, &project.id).await?;
@@ -242,6 +241,8 @@ impl Engine {
                     "목표나 단계 정의가 이미 바뀌어 적용하지 않았어요."
                 } else if key.as_deref() == Some("keep") {
                     post["phase"] = json!("add");
+                    post["cancelled"] = Value::Null;
+                    post["note"] = Value::Null;
                     "목표를 유지하고 담당자에게 새 일감을 요청합니다."
                 } else {
                     let answer = if post["again"].is_object() {
@@ -361,7 +362,7 @@ impl Engine {
                 continue;
             }
             match row["phase"].as_str() {
-                Some("ask") => return Ok(post_goal(&self.pool, config, tx, &p, row).await?),
+                Some("ask") => return Ok((self.post_goal)(&self.pool, config, tx, &p, row).await?),
                 Some("review" | "user") => continue,
                 _ => waiting.push(row),
             }
@@ -520,4 +521,118 @@ impl Engine {
         .await?;
         Ok(tx.commit().await?)
     }
+}
+
+pub async fn answer_goals(
+    tx: &mut sqlx::PgConnection,
+    p: &projects::Project,
+    review: &Value,
+    states: &[Value],
+    report: Option<&Value>,
+) -> Result<bool, ProjectError> {
+    let bad = || {
+        invalid(
+            "goal_answer_invalid",
+            "목표마다 판단 하나와 근거를 적고, 새 목표 숫자는 숫자로 쓰세요.",
+        )
+    };
+    let actor = review["recipient"][0].as_str().ok_or_else(bad)?.to_owned();
+    let rows = review["goals"].as_array().ok_or_else(bad)?;
+    let given = report
+        .map(|v| {
+            v["goals"]
+                .as_array()
+                .filter(|a| {
+                    a.len() <= rows.len()
+                        && a.iter().enumerate().all(|(i, answer)| {
+                            rows.iter().any(|r| r["id"] == answer["id"])
+                                && !a[..i].iter().any(|r| r["id"] == answer["id"])
+                        })
+                })
+                .ok_or_else(bad)
+        })
+        .transpose()?;
+    let mut answers = Vec::new();
+    for mut row in rows.iter().filter(|row| states.contains(row)).cloned() {
+        let mut next = "ask";
+        if let Some(given) = given {
+            let entry = given
+                .iter()
+                .find(|a| a["id"] == row["id"])
+                .ok_or_else(bad)?;
+            let choice = entry["choice"].as_str().ok_or_else(bad)?;
+            let reason = entry["reason"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(bad)?;
+            if entry.get("value").is_some_and(|v| !v.is_number()) {
+                return Err(bad());
+            }
+            let step = row["step"].as_str().ok_or_else(bad)?;
+            let opinion = json!({"choice":choice,"reason":reason,"value":entry["value"]});
+            match (step, choice) {
+                ("second", "agree" | "disagree") => {
+                    if choice == "disagree" {
+                        next = "again";
+                    }
+                    row["other"] = opinion;
+                }
+                ("owner" | "again", "ok") if row["done"] == 0 => next = "ok",
+                ("owner" | "again" | "add", "more") => {
+                    if step != "add" && row["more"].as_u64().unwrap_or(0) >= 2 {
+                        return Err(invalid(
+                            "goal_more_limit",
+                            "두 번 더 해도 나아지지 않았어요. 다른 판단과 근거를 적으세요.",
+                        ));
+                    }
+                    let added: bool = sqlx::query_scalar(
+                        "SELECT EXISTS (SELECT 1 FROM project_events e JOIN project_items i ON i.uid=e.item_uid
+                         WHERE e.project_id=$1 AND i.project_id=$1 AND i.eval IS NULL AND i.status<>'cancelled'
+                         AND e.kind='item_created' AND e.seq>(SELECT seq FROM project_events
+                            WHERE project_id=$1 AND kind='goal_review' AND payload->>'review'=$2))")
+                        .bind(&p.id).bind(review["review"].as_str()).fetch_one(&mut *tx).await?;
+                    if !added {
+                        return Err(invalid(
+                            "goal_item_required",
+                            "점검을 시작한 뒤 새 일감을 먼저 넣어 주세요.",
+                        ));
+                    }
+                    if step != "add" {
+                        row["more"] = json!(row["more"].as_u64().unwrap_or(0) + 1);
+                    }
+                    row["cancelled"] = Value::Null;
+                    row["note"] = Value::Null;
+                    row["first"] = json!({"choice":choice,"reason":reason});
+                    row["other"] = Value::Null;
+                    row["again"] = Value::Null;
+                    next = "more";
+                }
+                ("owner" | "again", "unrealistic" | "conflict" | "impossible") => {
+                    if step == "owner" {
+                        next = "second";
+                        row["first"] = opinion;
+                    } else {
+                        row["again"] = opinion;
+                    }
+                }
+                _ => return Err(bad()),
+            }
+        } else {
+            row["note"] = json!("점검이 답 없이 끝나 판단을 받지 못했어요.");
+            if row["step"] == "add" {
+                next = "closed";
+            }
+        }
+        if next == "ask" {
+            row["reference"] = json!(Uuid::new_v4());
+        }
+        row["phase"] = json!(next);
+        answers.push(row);
+    }
+    if answers.is_empty() {
+        return Ok(false);
+    }
+    let answer = json!({"review":review["review"],"goals":answers});
+    events::record(tx, p.at(), "goal_answer", &actor, answer).await?;
+    Ok(true)
 }
