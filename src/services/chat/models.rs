@@ -9,7 +9,7 @@ use serde::Deserialize;
 use crate::domain::provider::ProviderKind;
 use crate::services::agy_acp::relay::launch::last_model_options;
 
-mod bounded_cache_file;
+pub(super) mod bounded_cache_file;
 mod claude;
 pub mod effort;
 pub mod effort_capability;
