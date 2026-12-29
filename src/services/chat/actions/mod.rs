@@ -40,6 +40,7 @@ pub(in crate::services::chat) mod autocomplete;
 pub(super) mod cancel_backstop_tests;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use cancel_backstop_tests::{slash_skill_for_test, while_switching};
+pub mod channel_control;
 #[path = "../../discord/commands/command_policy.rs"]
 mod command_policy;
 #[path = "../../discord/commands/config.rs"]
