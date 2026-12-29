@@ -1,0 +1,125 @@
+use super::{ChannelClearBody, Reply};
+use crate::domain::ids::ChannelId;
+use crate::services::chat::{
+    actions::{control::IdleClear, node::movement::verify_family},
+    status::{ChannelClearError, HealthRegistry},
+};
+use crate::services::turn_orchestrator::native_settlement::{IdleBlock, IdleFailure};
+use serde_json::json;
+use uuid::Uuid;
+
+pub async fn receive(
+    registry: &HealthRegistry,
+    channel: ChannelId,
+    body: &ChannelClearBody,
+    actor: &str,
+    operation: Option<Uuid>,
+    local: Option<&str>,
+    bot: Option<&str>,
+) -> Reply {
+    let provider = body.provider.as_deref();
+    if let Some(ids) = &body.idle_family {
+        let invalid = || Reply::error(409, "unverified idle clear");
+        if ids.first() != Some(&channel.get()) || body.discord_actor.is_some() {
+            return invalid();
+        }
+        let (Ok((io, shared)), Some(local)) =
+            (registry.channel_runtime(channel, provider).await, local)
+        else {
+            return Reply::error(503, "health registry unavailable in this runtime");
+        };
+        if bot.is_some_and(|token| token != shared.token_hash) {
+            return Reply::error(409, "owner");
+        }
+        let runtime = IdleClear(&io, &shared);
+        let targets = match verify_family(runtime, ids, local).await {
+            Ok(targets) => targets,
+            Err(error) => {
+                return error
+                    .downcast::<IdleBlock>()
+                    .map_or_else(|_| invalid(), |at| Reply(409, json!(at), None));
+            }
+        };
+        let deliveries = targets.delivery_header();
+        let result = targets
+            .forwarded(runtime, actor, operation)
+            .await
+            .map_err(|e| IdleFailure::Blocked(e.at(channel.get())));
+        return Reply(200, json!(result), result.is_ok().then_some(deliveries));
+    }
+    let reason = body.reason.trim().to_owned();
+    let (actor, forwarded) = match (body.discord_actor, reason.as_str()) {
+        (Some(user), "!clear") => (user.to_string(), Some("!clear")),
+        (Some(user), "/clear") => (user.to_string(), Some("/clear")),
+        (Some(_), _) => return Reply::error(400, "invalid clear command"),
+        (None, _) => (actor.to_owned(), None),
+    };
+    let outcome = match registry
+        .clear_channel(channel, provider, &actor, reason, forwarded, bot)
+        .await
+    {
+        Ok(outcome) => outcome,
+        Err(ChannelClearError::ProviderUnknown) => {
+            return Reply::error(
+                400,
+                "channel has no provider binding; name one with provider",
+            );
+        }
+        Err(ChannelClearError::Runtime(error)) => return Reply::error(503, &error),
+    };
+    let status = match (outcome.refused, outcome.cleared) {
+        (true, _) => 409,
+        (false, false) => 500,
+        (false, true) => 200,
+    };
+    let mut body = json!(outcome);
+    body["channel_id"] = json!(channel.to_string());
+    Reply(status, body, None)
+}
+
+#[cfg(any(windows, test, feature = "test-support"))]
+pub async fn consume(
+    pool: &sqlx::PgPool,
+    registry: &HealthRegistry,
+    local: &str,
+    bot: &str,
+    provider: &str,
+) -> anyhow::Result<()> {
+    use super::{CHANNEL_CONTROL, Phase, Row, Setting, shared_config};
+    for (key, raw) in shared_config::pending_controls(pool, local, bot, provider).await? {
+        let mut row: Row = serde_json::from_str(&raw)?;
+        let setting = Setting(CHANNEL_CONTROL, &key);
+        row.phase = Phase::Claimed(Uuid::new_v4());
+        let claim = row.encode();
+        let acquired = match setting.exchange(pool, &raw, &claim).await {
+            Ok(changed) => changed,
+            Err(_) => setting.read(pool).await?.as_deref() == Some(claim.as_str()),
+        };
+        if !acquired {
+            continue;
+        }
+        let req = &row.request;
+        let actor = format!("api:{}", req.source);
+        let bot = Some(req.bot.as_str());
+        let reply = match req.check(pool, &key, provider).await {
+            Err(reason) => Reply::error(409, reason),
+            Ok(()) => {
+                receive(
+                    registry,
+                    req.channel,
+                    &req.body,
+                    &actor,
+                    req.operation,
+                    Some(local),
+                    bot,
+                )
+                .await
+            }
+        };
+        let Reply(status, body, _) = &reply;
+        tracing::info!(%key,channel=%req.channel,status,reason=?body.get("error"),"channel control completed");
+        row.phase = Phase::Finished(reply);
+        setting.exchange(pool, &claim, &row.encode()).await?;
+    }
+    Ok(())
+}

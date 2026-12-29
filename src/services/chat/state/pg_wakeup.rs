@@ -47,6 +47,7 @@ pub enum Topic {
     ProjectEngine,
     GlobalStop,
     SessionChoice,
+    ChannelControl,
 }
 
 const TOPICS: &[(Topic, &str)] = &[
@@ -59,6 +60,7 @@ const TOPICS: &[(Topic, &str)] = &[
     (Topic::ProjectEngine, "adk_project_engine"),
     (Topic::GlobalStop, "adk_global_stop"),
     (Topic::SessionChoice, "adk_session_choice"),
+    (Topic::ChannelControl, "adk_channel_control"),
 ];
 
 #[derive(Clone)]

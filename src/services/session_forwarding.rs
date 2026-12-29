@@ -198,7 +198,7 @@ fn trimmed_instance_id(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|id| !id.is_empty())
 }
 
-async fn resolve_forward_target_from_nodes(
+pub async fn resolve_forward_target_from_nodes(
     state: &ForwardCallerContext,
     owner_instance_id: Option<&str>,
     local_instance_id: Option<&str>,

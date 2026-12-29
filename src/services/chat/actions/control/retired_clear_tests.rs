@@ -423,7 +423,7 @@ mod retired_selector {
                 provider: ProviderKind::Claude,
             };
             let http = Arc::new(poise::serenity_prelude::Http::new(""));
-            let command = super::super::super::clear_audit::ClearCommand::Text;
+            let command = super::super::super::clear_audit::ClearCommand::Text(1);
             let reply = command
                 .run(
                     &crate::services::chat::outbound::channel::turn_io(&http),

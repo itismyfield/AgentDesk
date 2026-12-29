@@ -191,10 +191,28 @@ async fn a_text_clear_of_an_unsettled_hosted_channel_runs_and_warns_pg() {
     let _writer = crate::services::hosted_launch::force_writer_accepts(Some(true));
     let _unsettled = crate::services::tui_o::writer::host::force_unsettled_for_test(Some(59));
 
-    let cleared = rig.text_clear(&channel).await;
-
-    let unconfirmed = "이전 세션 프로세스의 종료를 확인하지 못했어요.";
-    assert_cleared(&rig, &channel, cleared, Some(unconfirmed)).await;
+    let (handled, replies) = rig.text_clear(&channel).await;
+    assert!(
+        handled.expect("the clear was refused"),
+        "the command is consumed"
+    );
+    assert_eq!(
+        replies,
+        [(id + 2, "세션을 초기화하지 않았어요. 노드 `test-node` · 이전 컴퓨터가 꺼져 있거나 연결되지 않았어요. 다시 연결한 뒤에 시도해 주세요.".to_string())],
+        "one refusal notice"
+    );
+    let core = rig.shared.core.lock().await;
+    let session = &core.sessions[&channel.id];
+    assert_eq!(
+        (session.session_id.as_deref(), session.cleared),
+        (Some("sid"), false)
+    );
+    drop(core);
+    let mailbox = rig.shared.mailbox(channel.id);
+    assert_eq!(mailbox.snapshot().await.queue_depth(), 1);
+    use crate::services::turn_orchestrator::queued_head::v2_types::InputLocation;
+    assert!(mailbox.v2_input_location(id + 1).await.unwrap() == InputLocation::Queued);
+    assert_eq!(rig.clear_fence(channel.id).await, channel.fence);
     assert!(
         channel.core.untouched(),
         "an execution of another node is left alone"
