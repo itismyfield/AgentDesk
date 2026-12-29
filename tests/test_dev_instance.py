@@ -249,6 +249,18 @@ allowed_bot_ids: [900003]
         with self.assertRaisesRegex(InstanceError, "explicit config differs"):
             validate(self.base, self.instance_id, {})
 
+    def test_project_workspace_is_local_and_cannot_be_redirected(self):
+        self.prepare()
+        root = self.base / self.instance_id
+        path = root / "config/agentdesk.yaml"
+        config = read_json(path)
+        workspace = config["workspaces"]["lab"]
+        self.assertEqual(Path(workspace["tools_dir"]), root / "home/workspaces/claude")
+        workspace["tools_dir"] = str(self.home)
+        path.write_text(json.dumps(config))
+        with self.assertRaisesRegex(InstanceError, "explicit config differs"):
+            validate(self.base, self.instance_id, {})
+
     def test_live_channels_pin_cheap_models_and_older_roots_still_tear_down(self):
         manifest = self.prepare()
         root = self.base / self.instance_id

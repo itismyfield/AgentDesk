@@ -388,6 +388,13 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
             **({"owner_id": int(profile["human_user"])} if "human_user" in profile else {}),
         },
         "agents": agents,
+        "workspaces": {
+            "lab": {
+                "name": "Test projects",
+                "decision_agent": "claude",
+                "tools_dir": str(root / "home/workspaces/claude"),
+            },
+        },
         "providers": {
             provider: {"runtime": "tui", "transcript_homes": []}
             for provider in PROVIDERS
