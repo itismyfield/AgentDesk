@@ -1797,7 +1797,7 @@ fn typed_screen(case: TypedCase) {
         if external {
             if matches!(case, TypedCase::Remote) {
                 use crate::services::chat::{
-                    shared_state::test_rest,
+                    outbound::test_rest,
                     test_fixtures::{
                         discord_http::{MockDiscord, message_json},
                         discord_user_json,

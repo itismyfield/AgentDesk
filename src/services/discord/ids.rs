@@ -49,6 +49,13 @@ pub(crate) fn message_from_raw(raw: &str) -> Result<MessageId, IdError> {
         .map_err(|error| IdError::InvalidMessage(format!("{raw}: {error}")))
 }
 
+pub(crate) fn is_actual_thread_kind(kind: ChannelType) -> bool {
+    matches!(
+        kind,
+        ChannelType::PublicThread | ChannelType::PrivateThread | ChannelType::NewsThread
+    )
+}
+
 pub fn channel_info(channel: &GuildChannel) -> ChannelInfo {
     ChannelInfo {
         id: channel_id(channel.id),
@@ -56,9 +63,7 @@ pub fn channel_info(channel: &GuildChannel) -> ChannelInfo {
         name: channel.name.clone(),
         parent_id: channel.parent_id.map(channel_id),
         kind: match channel.kind {
-            ChannelType::PublicThread | ChannelType::PrivateThread | ChannelType::NewsThread => {
-                ChannelKind::Thread
-            }
+            kind if is_actual_thread_kind(kind) => ChannelKind::Thread,
             ChannelType::Unknown(_) => ChannelKind::Unknown,
             _ => ChannelKind::Other,
         },

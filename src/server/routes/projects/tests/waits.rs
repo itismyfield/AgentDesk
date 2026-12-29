@@ -1387,7 +1387,6 @@ async fn an_overdue_project_rechecks_once_when_the_thread_is_idle_pg() {
 
 #[tokio::test]
 async fn an_overdue_project_checks_its_worker_before_recalling_pg() {
-    use crate::services::chat::status::HealthRegistry;
     use crate::services::cluster::node_registry::register_boot_for_tests;
     use crate::services::session_forwarding::loopback_seam::allow_loopback_for_test;
     use axum::response::{IntoResponse, Response};
@@ -1437,7 +1436,9 @@ async fn an_overdue_project_checks_its_worker_before_recalling_pg() {
         .unwrap();
     install(config.clone());
     let mut state = world.site.state.clone();
-    state.health_registry = Some(Arc::new(HealthRegistry::new()));
+    state.health_registry = Some(Arc::new(
+        crate::services::chat::outbound::registry::new_registry(),
+    ));
     let api = domains::runtime::project_runs(state.clone()).with_state(state);
     let queued = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let waiting = queued.clone();
@@ -2285,7 +2286,7 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
     use crate::server::maintenance::check_ops_alerts;
     use crate::services::channel_roles::config_projection::remember_channel_name;
     use crate::services::chat::queue::retained_notice;
-    use crate::services::chat::status::{HealthRegistry, register_inject_runtime};
+    use crate::services::chat::status::register_inject_runtime;
     use crate::services::cluster::node_registry::ClusterRuntime;
     use crate::services::turn_orchestrator::{
         queued_head::root_test_support::human, test_support::admit_v2_fixture,
@@ -2328,7 +2329,7 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
     );
     install(config);
     let start = Utc::now();
-    let registry = HealthRegistry::new();
+    let registry = crate::services::chat::outbound::registry::new_registry();
     let channel = ChannelId::new(7_438_000_000_002_100);
     adk_chat::services::chat::session_runtime::remember_thread_parent_for_tests(
         channel,
@@ -2617,7 +2618,6 @@ async fn ops_world(provider: &str) -> World {
 async fn held_alert_prompt(world: &mut World) -> String {
     use crate::server::maintenance::check_ops_alerts;
     use crate::services::chat::queue::retained_notice::provider_exit;
-    use crate::services::chat::status::HealthRegistry;
     use crate::services::cluster::node_registry::ClusterRuntime;
 
     let pool = &world.site.pool;
@@ -2625,7 +2625,7 @@ async fn held_alert_prompt(world: &mut World) -> String {
         .await
         .unwrap();
     let bots = world.bots();
-    let registry = HealthRegistry::new();
+    let registry = crate::services::chat::outbound::registry::new_registry();
     let gateway = ClusterRuntime::test_node("gateway", true);
     check_ops_alerts(pool, Some((&registry, bots.as_ref())), &gateway, Utc::now)
         .await
@@ -2807,7 +2807,6 @@ async fn workspace_ops_alerts_report_each_held_input_once_pg() {
 async fn workspace_ops_alerts_follow_the_parent_without_a_receipt_pg() {
     use crate::server::maintenance::check_ops_alerts;
     use crate::services::chat::queue::retained_notice::provider_exit;
-    use crate::services::chat::status::HealthRegistry;
     use crate::services::cluster::intake_router_hook::owner_record;
     use crate::services::cluster::node_registry::ClusterRuntime;
 
@@ -2818,7 +2817,7 @@ async fn workspace_ops_alerts_follow_the_parent_without_a_receipt_pg() {
         assert!(log.is_absolute());
         let pool = &world.site.pool.clone();
         let bots = world.bots();
-        let registry = HealthRegistry::new();
+        let registry = crate::services::chat::outbound::registry::new_registry();
         let tick = async |name: &str, ready: bool| {
             let node = ClusterRuntime::test_node(name, ready);
             let target = ready.then_some((&registry, bots.as_ref()));
@@ -2888,7 +2887,7 @@ async fn workspace_ops_alerts_wait_for_the_parent_and_survive_restart_pg() {
         let mut world = ops_world(provider).await;
         let bots = world.bots();
         let pool = &world.site.pool.clone();
-        let registry = HealthRegistry::new();
+        let registry = crate::services::chat::outbound::registry::new_registry();
         let runtime = register_inject_runtime_for_provider(
             &registry,
             &[4242],
@@ -2994,7 +2993,7 @@ async fn workspace_ops_alerts_wait_for_the_parent_and_survive_restart_pg() {
         assert!(tick(&registry).await.is_err());
         assert!(world.quiet());
         let reboot = async || {
-            let restarted = HealthRegistry::new();
+            let restarted = crate::services::chat::outbound::registry::new_registry();
             register_inject_runtime_for_provider(
                 &restarted,
                 &[4242],
@@ -3025,7 +3024,6 @@ async fn workspace_ops_alerts_retry_rejections_without_repeating_notices_pg() {
     use crate::server::maintenance::check_ops_alerts;
     use crate::services::channel_roles::config_projection::remember_channel_name;
     use crate::services::chat::queue::{input_owner, retained_notice};
-    use crate::services::chat::status::HealthRegistry;
     use crate::services::cluster::node_registry::ClusterRuntime;
     use crate::services::turn_orchestrator::{
         ChannelMailboxRegistry, QueuePersistenceContext, queued_head::v2_types::StartFailureKind,
@@ -3038,7 +3036,7 @@ async fn workspace_ops_alerts_retry_rejections_without_repeating_notices_pg() {
     .await;
     let bots = world.bots();
     let pool = &world.site.pool.clone();
-    let registry = HealthRegistry::new();
+    let registry = crate::services::chat::outbound::registry::new_registry();
     let tick = async |at: DateTime<Utc>| {
         check_ops_alerts(
             pool,

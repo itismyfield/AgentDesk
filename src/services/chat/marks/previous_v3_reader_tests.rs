@@ -55,8 +55,8 @@ async fn persisted_queue_versions_distinguish_live_mailbox_from_legacy_mailbox()
 async fn reaction_identity_uses_persisted_then_current_clients() {
     let shared = crate::services::chat::make_shared_data_for_tests();
     let target = target_with(100_000_000_091_060, 100_000_000_091_061);
-    let current = test_outbound(&Arc::new(serenity::Http::new("test-current")));
-    let saved = test_outbound(&Arc::new(serenity::Http::new("test-saved")));
+    let current = test_outbound(Arc::new(serenity::Http::new("test-current")));
+    let saved = test_outbound(Arc::new(serenity::Http::new("test-saved")));
     for (identity, available, expected, reads) in [
         (TurnViewIdentity::IntakeShared, false, None, 1),
         (

@@ -1,3 +1,4 @@
+use crate::services::chat::outbound::channel::turn_io;
 use adk_runtime::services::discord_http::admitted;
 use std::sync::Arc;
 
@@ -213,7 +214,7 @@ impl CatchUpDiscordApi for SerenityCatchUpDiscordApi<'_> {
         channel_id: ChannelId,
     ) -> BoxFuture<'a, RuntimeChannelBindingStatus> {
         Box::pin(async move {
-            resolve_runtime_channel_binding_status(&self.http.into(), provider, channel_id).await
+            resolve_runtime_channel_binding_status(&turn_io(self.http), provider, channel_id).await
         })
     }
 

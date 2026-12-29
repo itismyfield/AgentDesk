@@ -564,8 +564,8 @@ async fn worker_without_gateway_receives_one_delegation_result_after_transfer_pg
     use crate::services::chat::{
         host_defer_gate::tests::map_channel,
         make_shared_data_for_tests_with_storage,
-        shared_state::test_rest,
-        status::{HealthRegistry, HostedReadyChannel, claim_kinded, queue_texts},
+        outbound::{registry::new_registry, test_rest},
+        status::{HostedReadyChannel, claim_kinded, queue_texts},
     };
     use crate::services::cluster::{intake_router_hook::owner_record::*, node_registry};
     use crate::services::turn_orchestrator::ActiveTurnKind;
@@ -579,7 +579,7 @@ async fn worker_without_gateway_receives_one_delegation_result_after_transfer_pg
     let peer = db.connect_and_migrate().await;
     bind(&pool, "ask", Some("7340821"), None).await;
     bind(&pool, "work", None, Some("7340822")).await;
-    let worker = Arc::new(HealthRegistry::new());
+    let worker = Arc::new(new_registry());
     let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
     shared
         .http
@@ -638,7 +638,7 @@ async fn worker_without_gateway_receives_one_delegation_result_after_transfer_pg
         .unwrap();
     assert!(matches!(moved, TransferOutcome::Transferred { .. }));
     tx.commit().await.unwrap();
-    let offline = HealthRegistry::new();
+    let offline = new_registry();
     publish(&peer, Some(&offline)).await.unwrap();
     publish(&pool, Some(&offline)).await.unwrap();
     assert!(queue_texts(&shared, channel).await.is_empty());
@@ -685,7 +685,7 @@ async fn worker_without_gateway_receives_one_delegation_result_after_transfer_pg
     };
     use crate::services::chat::status::register_inject_runtime_for_provider;
     use crate::services::chat::terminal::relay_e2e::discord_mock;
-    let requester = Arc::new(HealthRegistry::new());
+    let requester = Arc::new(new_registry());
     let codex = register_inject_runtime_for_provider(
         &requester,
         &[7_340_822],
@@ -1144,7 +1144,7 @@ async fn completed_transcript_token_usage_matches_agent_and_card_routes_pg() {
     let delegation = handoff_origin(&pool, "usage-agent", "worker", true, None, None, None)
         .await
         .unwrap();
-    let registry = crate::services::chat::status::HealthRegistry::new();
+    let registry = crate::services::chat::outbound::registry::new_registry();
     let parent = async |requested| {
         super::super::agents_turn_target::handoff_parent_turn_id(
             &pool,

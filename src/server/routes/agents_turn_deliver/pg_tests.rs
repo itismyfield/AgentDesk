@@ -8,7 +8,7 @@ use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::provider::ProviderKind;
 #[cfg(unix)]
 use crate::services::chat::queue::input_owner::restart_gate::Gate;
-use crate::services::chat::status::{HealthRegistry, register_bot_auth_for_tests};
+use crate::services::chat::status::register_bot_auth_for_tests;
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -613,7 +613,7 @@ async fn owner_channel_deliver_is_admitted_pg() {
         None,
     )
     .await;
-    let registry = Arc::new(HealthRegistry::new());
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     let shared = register_inject_runtime(&registry, &[channel], Some(pool.clone())).await;
     let _gateway = test_support::gateway_ready_for_tests(&shared, &[channel]).await;
     let generation = crate::services::chat::runtime_store::generation_path().unwrap();
@@ -723,7 +723,7 @@ async fn assert_origin_retry_audits_once(staging_failed: bool) {
         None,
     )
     .await;
-    let registry = Arc::new(HealthRegistry::new());
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     let shared = register_inject_runtime(&registry, &[channel], Some(pool.clone())).await;
     let _busy = hold_busy_channel(&shared, channel).await;
     let app = router(Some(pool.clone()), Some(registry));
@@ -803,7 +803,7 @@ async fn different_origin_ids_accept_equal_text_inside_the_dedup_window_pg() {
         None,
     )
     .await;
-    let registry = Arc::new(HealthRegistry::new());
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     let shared = register_inject_runtime(&registry, &[channel], Some(pool.clone())).await;
     let _busy = hold_busy_channel(&shared, channel).await;
     let app = router(Some(pool.clone()), Some(registry));
@@ -853,7 +853,7 @@ async fn a_reply_queued_behind_a_busy_turn_is_a_claimable_singleton_pg() {
     let cc = 6_813_001_u64;
     let seed = crate::db::agents::insert_agent_channels_for_tests;
     seed(&pool, "head-agent", Some(&cc.to_string()), None).await;
-    let registry = Arc::new(HealthRegistry::new());
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     use crate::services::chat::status::{end_turn, hold_busy_channel, register_inject_runtime};
     let shared = register_inject_runtime(&registry, &[cc], Some(pool.clone())).await;
     let _busy = hold_busy_channel(&shared, cc).await;
@@ -901,7 +901,7 @@ async fn an_http_input_waits_behind_the_queued_agy_input_pg() {
     .execute(&pool)
     .await
     .unwrap();
-    let registry = Arc::new(HealthRegistry::new());
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     let shared = register_inject_runtime_for_provider(
         &registry,
         &[channel],
@@ -955,7 +955,7 @@ async fn turn_start_rejects_dm_user_id_without_starting_in_the_channel_pg() {
         None,
     )
     .await;
-    let registry = Arc::new(HealthRegistry::new());
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     let shared = register_inject_runtime(&registry, &[channel], Some(pool.clone())).await;
     let app = router(Some(pool.clone()), Some(registry));
     let start = json!({"prompt": "status?", "dm_user_id": "100000000000000001"}).to_string();
@@ -978,7 +978,7 @@ async fn target_and_author_gates_run_at_the_route_boundary_pg() {
     let seed = crate::db::agents::insert_agent_channels_for_tests;
     seed(&pool, "deliver-agent", Some(&cc_id), Some(&cdx_id)).await;
     seed(&pool, "unbound-agent", None, None).await;
-    let registry = Arc::new(HealthRegistry::new());
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     register_bot_auth_for_tests(&registry, "claude", cc, Some(100), vec![200], false).await;
     register_bot_auth_for_tests(&registry, "codex", cdx, None, vec![200], true).await;
     let app = router(Some(pool.clone()), Some(registry));
@@ -1043,7 +1043,7 @@ mod s1a {
     use crate::domain::provider::ProviderKind;
     use crate::services::chat::SharedData;
     use crate::services::chat::status::{
-        BusyChannel, HealthRegistry, hold_busy_channel, queue_texts, register_inject_runtime,
+        BusyChannel, hold_busy_channel, queue_texts, register_inject_runtime,
         set_human_input_auth_for_tests,
     };
 
@@ -1080,7 +1080,7 @@ mod s1a {
                 None,
             )
             .await;
-            let registry = Arc::new(HealthRegistry::new());
+            let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
             let shared =
                 register_inject_runtime(&registry, &[channel, channel + 100], Some(pool.clone()))
                     .await;

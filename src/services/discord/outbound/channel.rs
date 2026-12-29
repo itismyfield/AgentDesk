@@ -1,10 +1,9 @@
 use crate::domain::ids::ChannelId;
 use crate::logging::intake_stage::Span;
 use crate::services::channel_roles::config_projection::remember_channel_identity;
-use crate::services::chat::ids::{self, channel_info};
+use crate::services::chat::ids::{self, channel_info, is_actual_thread_kind};
 use crate::services::chat::outbound::rest::channel as fetch_channel;
 use crate::services::chat::session_runtime::known_thread_parent;
-use crate::services::chat::shared_state::ChannelCache;
 use crate::services::chat::shared_state::channel::{ChannelRead, GuildKind, ReadFailure};
 use poise::serenity_prelude as serenity;
 use std::sync::Arc;
@@ -87,14 +86,6 @@ pub async fn timed_channel_read(
     response
 }
 
-pub fn is_actual_thread_kind(kind: poise::serenity_prelude::ChannelType) -> bool {
-    use poise::serenity_prelude::ChannelType;
-    matches!(
-        kind,
-        ChannelType::PublicThread | ChannelType::PrivateThread | ChannelType::NewsThread
-    )
-}
-
 pub fn interaction_binding(
     channel_id: crate::domain::ids::ChannelId,
     payload: Option<&serenity::PartialChannel>,
@@ -120,189 +111,133 @@ mod tests {
     }
 }
 
-impl From<&serenity::Error> for ReadFailure {
-    fn from(error: &serenity::Error) -> Self {
-        Self {
-            status: match error {
-                serenity::Error::Http(http) => http.status_code().map(|s| s.as_u16()),
-                _ => None,
-            },
-            missing: matches!(error, serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response))
+fn read_failure(error: &serenity::Error) -> ReadFailure {
+    ReadFailure {
+        status: match error {
+            serenity::Error::Http(http) => http.status_code().map(|s| s.as_u16()),
+            _ => None,
+        },
+        missing: matches!(error, serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response))
                 if response.status_code.as_u16() == 404 && response.error.code == 10003),
-            detail: error.to_string(),
-        }
+        detail: error.to_string(),
     }
 }
 
-impl From<&serenity::Channel> for ChannelRead {
-    fn from(value: &serenity::Channel) -> Self {
-        use serenity::ChannelType;
-        match value {
-            serenity::Channel::Guild(gc) => {
-                let kind = match gc.kind {
-                    ChannelType::Text => GuildKind::Text,
-                    ChannelType::PublicThread | ChannelType::PrivateThread => {
-                        if gc
-                            .thread_metadata
-                            .as_ref()
-                            .is_some_and(|m| !m.archived && !m.locked)
-                        {
-                            GuildKind::OpenThread
-                        } else {
-                            GuildKind::ClosedThread
-                        }
+pub fn channel_read(value: &serenity::Channel) -> ChannelRead {
+    use serenity::ChannelType;
+    match value {
+        serenity::Channel::Guild(gc) => {
+            let kind = match gc.kind {
+                ChannelType::Text => GuildKind::Text,
+                ChannelType::PublicThread | ChannelType::PrivateThread => {
+                    if gc
+                        .thread_metadata
+                        .as_ref()
+                        .is_some_and(|m| !m.archived && !m.locked)
+                    {
+                        GuildKind::OpenThread
+                    } else {
+                        GuildKind::ClosedThread
                     }
-                    _ => GuildKind::Other,
+                }
+                _ => GuildKind::Other,
+            };
+            ChannelRead::Guild(channel_info(gc), kind)
+        }
+        serenity::Channel::Private(dm) => ChannelRead::Private(ids::channel_id(dm.id)),
+        other => ChannelRead::Other(ids::channel_id(other.id())),
+    }
+}
+
+use crate::services::chat::agy_delivery::recovery_ports::RecordedPort;
+use crate::services::chat::outbound::answer_port::GatewayPort;
+use crate::services::chat::outbound::bot_http::{channel_cache, provider_http};
+use crate::services::chat::shared_state::{TurnIo, channel::ReadMode};
+use adk_runtime::services::discord_http::admitted;
+
+pub fn turn_io(http: &Arc<serenity::Http>) -> TurnIo {
+    let read = http.clone();
+    let recorded = http.clone();
+    let archive = http.clone();
+    let notify = http.clone();
+    let recap = http.clone();
+    let upload = http.clone();
+    TurnIo {
+        read: Arc::new(move |channel, mode| {
+            let http = read.clone();
+            Box::pin(async move {
+                let result = match mode {
+                    ReadMode::Direct => admitted(ids::sdk_channel(channel).to_channel(&http)).await,
+                    ReadMode::Timed(stage) => timed_channel_read(&http, channel, stage).await,
+                    ReadMode::Fresh(stage) => fresh_channel_read(&http, channel, stage).await,
+                    ReadMode::Thread => fetch_channel(&http, channel, "thread").await,
                 };
-                Self::Guild(channel_info(gc), kind)
-            }
-            serenity::Channel::Private(dm) => Self::Private(ids::channel_id(dm.id)),
-            other => Self::Other(ids::channel_id(other.id())),
-        }
+                result.as_ref().map(channel_read).map_err(read_failure)
+            })
+        }),
+        replay: GatewayPort::replay_io(http),
+        recorded: Arc::new(move |scope, verified_alarm_input| {
+            let http = recorded.clone();
+            Box::pin(async move {
+                let port = GatewayPort::for_recorded_turn(&http, scope).await?;
+                Ok(RecordedPort::bind(
+                    port.with_verified_alarm_input(verified_alarm_input),
+                ))
+            })
+        }),
+        archive: Arc::new(move |shared, provider, channel, previous| {
+            crate::services::chat::thread_api::archive_replaced_session(
+                &shared.http,
+                provider,
+                channel,
+                (previous, None),
+                Some(&archive),
+            )
+        }),
+        notify: Arc::new(move |channel, notice| {
+            let http = notify.clone();
+            Box::pin(async move {
+                crate::services::chat::http::send_channel_message(&http, channel, &notice)
+                    .await
+                    .map(drop)
+                    .map_err(|e| e.to_string())
+            })
+        }),
+        upload_status: Arc::new(move |shared, channel, text| {
+            let http = upload.clone();
+            Box::pin(async move {
+                crate::services::chat::discord_io::rate_limit_wait(&shared.api_timestamps, channel)
+                    .await;
+                let _ = crate::services::chat::http::dispatch_channel_message(
+                    &http,
+                    channel,
+                    serenity::CreateMessage::new().content(text),
+                )
+                .await;
+            })
+        }),
+        delete_recap: Arc::new(move |channel, message| {
+            let http = recap.clone();
+            Box::pin(async move {
+                crate::services::chat::http::delete_captured_idle_recap_card(
+                    &http, channel, message,
+                )
+                .await;
+            })
+        }),
     }
 }
 
-impl From<&Arc<serenity::Cache>> for ChannelCache {
-    fn from(cache: &Arc<serenity::Cache>) -> Self {
-        let (category, cache) = (cache.clone(), cache.clone());
-        Self {
-            category: Arc::new(move |guild, parent| {
-                let guild = category.guild(serenity::GuildId::new(guild))?;
-                guild
-                    .channels
-                    .get(&ids::sdk_channel(parent))
-                    .map(|c| c.name.clone())
-            }),
-            info: Arc::new(move |id| {
-                let id = ids::sdk_channel(id);
-                cache.guilds().into_iter().find_map(|guild| {
-                    let guild = cache.guild(guild)?;
-                    let thread = || guild.threads.iter().find(|t| t.id == id);
-                    guild.channels.get(&id).or_else(thread).map(channel_info)
-                })
-            }),
-        }
-    }
-}
+use crate::services::chat::{Data, queue::transport::QueueTransport};
 
-mod turn {
-    use super::{
-        ChannelRead, ReadFailure, fetch_channel, fresh_channel_read, ids, serenity,
-        timed_channel_read,
-    };
-    use crate::services::chat::agy_delivery::recovery_ports::RecordedPort;
-    use crate::services::chat::outbound::answer_port::GatewayPort;
-    use crate::services::chat::outbound::bot_http::provider_http;
-    use crate::services::chat::shared_state::{TurnIo, channel::ReadMode};
-    use adk_runtime::services::discord_http::admitted;
-    use std::sync::Arc;
-
-    impl From<&Arc<serenity::Http>> for TurnIo {
-        fn from(http: &Arc<serenity::Http>) -> Self {
-            let read = http.clone();
-            let recorded = http.clone();
-            let archive = http.clone();
-            let notify = http.clone();
-            let recap = http.clone();
-            let upload = http.clone();
-            Self {
-                read: Arc::new(move |channel, mode| {
-                    let http = read.clone();
-                    Box::pin(async move {
-                        let result = match mode {
-                            ReadMode::Direct => {
-                                admitted(ids::sdk_channel(channel).to_channel(&http)).await
-                            }
-                            ReadMode::Timed(stage) => {
-                                timed_channel_read(&http, channel, stage).await
-                            }
-                            ReadMode::Fresh(stage) => {
-                                fresh_channel_read(&http, channel, stage).await
-                            }
-                            ReadMode::Thread => fetch_channel(&http, channel, "thread").await,
-                        };
-                        result
-                            .as_ref()
-                            .map(ChannelRead::from)
-                            .map_err(ReadFailure::from)
-                    })
-                }),
-                replay: GatewayPort::replay_io(http),
-                recorded: Arc::new(move |scope, verified_alarm_input| {
-                    let http = recorded.clone();
-                    Box::pin(async move {
-                        let port = GatewayPort::for_recorded_turn(&http, scope).await?;
-                        Ok(RecordedPort::bind(
-                            port.with_verified_alarm_input(verified_alarm_input),
-                        ))
-                    })
-                }),
-                archive: Arc::new(move |shared, provider, channel, previous| {
-                    crate::services::chat::thread_api::archive_replaced_session(
-                        &shared.http,
-                        provider,
-                        channel,
-                        (previous, None),
-                        Some(&archive),
-                    )
-                }),
-                notify: Arc::new(move |channel, notice| {
-                    let http = notify.clone();
-                    Box::pin(async move {
-                        crate::services::chat::http::send_channel_message(&http, channel, &notice)
-                            .await
-                            .map(drop)
-                            .map_err(|e| e.to_string())
-                    })
-                }),
-                upload_status: Arc::new(move |shared, channel, text| {
-                    let http = upload.clone();
-                    Box::pin(async move {
-                        crate::services::chat::discord_io::rate_limit_wait(
-                            &shared.api_timestamps,
-                            channel,
-                        )
-                        .await;
-                        let _ = crate::services::chat::http::dispatch_channel_message(
-                            &http,
-                            channel,
-                            serenity::CreateMessage::new().content(text),
-                        )
-                        .await;
-                    })
-                }),
-                delete_recap: Arc::new(move |channel, message| {
-                    let http = recap.clone();
-                    Box::pin(async move {
-                        crate::services::chat::http::delete_captured_idle_recap_card(
-                            &http, channel, message,
-                        )
-                        .await;
-                    })
-                }),
-            }
-        }
-    }
-
-    impl From<&serenity::Context> for TurnIo {
-        fn from(ctx: &serenity::Context) -> Self {
-            (&ctx.http).into()
-        }
-    }
-
-    use crate::services::chat::{Data, queue::transport::QueueTransport};
-
-    impl<'a> QueueTransport<'a> {
-        pub fn for_command(data: &'a Data, ctx: &'a serenity::Context) -> Self {
-            let http = provider_http(&data.shared.http, ctx);
-            let ctx = crate::services::chat::outbound::bot_http::context(&data.shared.http)
-                .or_else(|| Arc::ptr_eq(&http, &ctx.http).then_some(ctx));
-            Self {
-                io: (&http).into(),
-                cache: ctx.map(|c| (&c.cache).into()),
-                gateway: ctx.map(Into::into),
-                token: &data.token,
-            }
-        }
+pub fn command_transport<'a>(data: &'a Data, ctx: &'a serenity::Context) -> QueueTransport<'a> {
+    let http = provider_http(&data.shared.http, ctx);
+    let ctx = crate::services::chat::outbound::bot_http::context(&data.shared.http)
+        .or_else(|| Arc::ptr_eq(&http, &ctx.http).then_some(ctx));
+    QueueTransport {
+        io: turn_io(&http),
+        cache: ctx.map(|c| channel_cache(&c.cache)),
+        gateway: ctx.map(|c| turn_io(&c.http)),
+        token: &data.token,
     }
 }

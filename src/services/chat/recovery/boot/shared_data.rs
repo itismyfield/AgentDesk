@@ -166,10 +166,9 @@ pub(super) mod tests {
 
     impl Drop for RestoreRegistry {
         fn drop(&mut self) {
-            let restored = self
-                .0
-                .take()
-                .unwrap_or_else(|| Arc::new(status::HealthRegistry::new()));
+            let restored = self.0.take().unwrap_or_else(|| {
+                Arc::new(crate::services::chat::outbound::registry::new_registry())
+            });
             crate::services::chat::status::runtime_registry::publish_runtime_registry(&restored);
             runtime_store::set_process_generation_for_tests(None);
         }
@@ -189,7 +188,7 @@ pub(super) mod tests {
         let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let _hosts = crate::config::session_hosts::force_for_test(None, &[]);
         let discord = Recorder::start().await;
-        let _rest = shared_state::test_rest::install(discord.http.clone());
+        let _rest = crate::services::chat::outbound::test_rest::install(discord.http.clone());
         let [parent, inherited, own] = [930701, 930702, 930703].map(ChannelId::new);
         let token = "test-token";
         let codex = format!("CoDeX:{parent}");
@@ -211,7 +210,7 @@ pub(super) mod tests {
         .unwrap();
         let (db, pool) = postgres().await;
         let _restore = RestoreRegistry(status::runtime_registry::runtime_registry());
-        let registry = Arc::new(status::HealthRegistry::new());
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         let shared = shared_data_without_policy_for_tests(
             &registry,
             Some(pool.clone()),
@@ -225,7 +224,7 @@ pub(super) mod tests {
             let parent = (channel != parent).then_some(parent);
             let store = shared.feature_settings_channel_id(channel, parent).await;
             reset(
-                (&discord.http).into(),
+                crate::services::chat::outbound::channel::turn_io(&discord.http),
                 &shared,
                 provider,
                 channel,

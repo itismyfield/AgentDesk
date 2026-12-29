@@ -1,4 +1,5 @@
 use crate::domain::ids::ChannelId;
+use crate::services::chat::outbound::channel::turn_io;
 
 use super::{ProviderKind, outbound::send_gate, status::HealthRegistry};
 
@@ -23,8 +24,13 @@ pub async fn channel_provider(
                 else {
                     continue;
                 };
-                if !super::provider_handles_channel(&ctx.into(), &provider, &settings, channel)
-                    .await
+                if !super::provider_handles_channel(
+                    &turn_io(&ctx.http),
+                    &provider,
+                    &settings,
+                    channel,
+                )
+                .await
                 {
                     continue;
                 }
@@ -52,9 +58,9 @@ pub async fn register_test_provider(
     channel: u64,
     http: std::sync::Arc<poise::serenity_prelude::Http>,
     pg: sqlx::PgPool,
-) -> super::shared_state::test_rest::Guard {
+) -> super::outbound::test_rest::Guard {
     let shared = super::make_shared_data_for_tests_with_storage(Some(pg));
     shared.settings.write().await.allowed_channel_ids = vec![channel];
     registry.register(provider.to_string(), shared).await;
-    super::shared_state::test_rest::install(http)
+    super::outbound::test_rest::install(http)
 }

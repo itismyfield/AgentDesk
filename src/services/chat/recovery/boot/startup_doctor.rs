@@ -27,6 +27,26 @@ pub(super) fn startup_doctor_barrier_arrive(
 }
 
 impl ReconcileBarrier {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn inactive(registry: Arc<status::HealthRegistry>) -> Arc<Self> {
+        struct UnexpectedDoctor;
+
+        #[async_trait::async_trait]
+        impl StartupDoctorEffects for UnexpectedDoctor {
+            async fn record_skip(&self) {
+                unreachable!()
+            }
+            async fn run_now(&self) {
+                unreachable!()
+            }
+            async fn upgrade_skip(&self) {
+                unreachable!()
+            }
+        }
+
+        Self::new(0, registry, 0, Arc::new(UnexpectedDoctor))
+    }
+
     pub fn new(
         count: usize,
         health_registry: Arc<status::HealthRegistry>,
@@ -140,30 +160,8 @@ fn spawn_startup_doctor_rearm(
 #[cfg(test)]
 #[path = "startup_doctor/startup_doctor_rearm_tests"]
 mod startup_doctor_rearm_tests {
-    use super::status;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
-
-    struct UnexpectedDoctor;
-
-    impl super::ReconcileBarrier {
-        pub(crate) fn inactive(registry: Arc<status::HealthRegistry>) -> Arc<Self> {
-            Self::new(0, registry, 0, Arc::new(UnexpectedDoctor))
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl super::StartupDoctorEffects for UnexpectedDoctor {
-        async fn record_skip(&self) {
-            unreachable!()
-        }
-        async fn run_now(&self) {
-            unreachable!()
-        }
-        async fn upgrade_skip(&self) {
-            unreachable!()
-        }
-    }
 
     struct PausedSkipEffects {
         entered_skip: Arc<tokio::sync::Notify>,
@@ -190,7 +188,7 @@ mod startup_doctor_rearm_tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_registration_during_the_skip_write_still_rearms_the_doctor() {
-        let registry = Arc::new(status::HealthRegistry::new());
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         let entered_skip = Arc::new(tokio::sync::Notify::new());
         let release_skip = Arc::new(tokio::sync::Notify::new());
         let ran_now = Arc::new(AtomicUsize::new(0));

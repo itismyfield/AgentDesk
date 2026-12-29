@@ -79,6 +79,12 @@ type DeleteMessagePort = for<'a> fn(
     ChannelId,
     MessageId,
 ) -> PortFuture<'a, Result<(), String>>;
+type EditDelegationPort = for<'a> fn(
+    &'a HealthRegistry,
+    &'a crate::services::agents::delegation::DelegationOrigin,
+    u64,
+    &'a serde_json::Value,
+) -> PortFuture<'a, Result<(), String>>;
 type HandoffPort = for<'a> fn(
     &'a HealthRegistry,
     &'a sqlx::PgPool,
@@ -89,18 +95,16 @@ type HandoffPort = for<'a> fn(
 ) -> PortFuture<'a, ManualSend>;
 
 pub struct RegistryPorts {
-    pub(in crate::services::chat) clients: Box<dyn std::any::Any + Send + Sync>,
-    pub(in crate::services::chat) runtime: RuntimePorts,
-    pub(in crate::services::chat) init: fn(&HealthRegistry),
-    pub(in crate::services::chat) reply: fn(&HealthRegistry, &crate::config::Config),
-    pub(in crate::services::chat) identity:
-        fn(&HealthRegistry, UtilityBotRole) -> PortFuture<'_, UtilityBotUserIdResolution>,
-    pub(in crate::services::chat) routine:
-        for<'a> fn(&'a HealthRegistry, &'a str) -> PortFuture<'a, RoutineBotHttpResult>,
-    pub(in crate::services::chat) channel:
-        for<'a> fn(&'a HealthRegistry, &'a str) -> PortFuture<'a, Result<TurnIo, String>>,
-    pub(in crate::services::chat) delete: DeleteMessagePort,
-    pub(in crate::services::chat) handoff: HandoffPort,
+    pub clients: Box<dyn std::any::Any + Send + Sync>,
+    pub runtime: RuntimePorts,
+    pub init: fn(&HealthRegistry),
+    pub reply: fn(&HealthRegistry, &crate::config::Config),
+    pub identity: fn(&HealthRegistry, UtilityBotRole) -> PortFuture<'_, UtilityBotUserIdResolution>,
+    pub routine: for<'a> fn(&'a HealthRegistry, &'a str) -> PortFuture<'a, RoutineBotHttpResult>,
+    pub channel: for<'a> fn(&'a HealthRegistry, &'a str) -> PortFuture<'a, Result<TurnIo, String>>,
+    pub delete: DeleteMessagePort,
+    pub edit_delegation: EditDelegationPort,
+    pub handoff: HandoffPort,
 }
 pub struct RoutineOwner {
     pub io: crate::services::chat::shared_state::TurnIo,
@@ -129,6 +133,8 @@ pub struct RuntimeHttpCache {
     pub cached_bot_token: tokio::sync::OnceCell<String>,
 }
 pub struct Connection {
+    #[cfg(any(test, feature = "test-support"))]
+    pub reactions: Arc<dyn OutboundDelivery>,
     pub channels: ChannelCache,
     pub client: Box<dyn std::any::Any + Send + Sync>,
 }
@@ -211,16 +217,6 @@ pub struct RuntimePorts {
         String,
     ) -> PortFuture<'a, Result<ChannelId, String>>,
     pub close_thread: BotPort<ChannelId, Result<(), String>>,
-}
-
-#[cfg(any(test, feature = "test-support"))]
-#[path = "parts_rest_hook_test_support.rs"]
-mod shared_state_rest_hook_tests;
-#[cfg(any(test, feature = "test-support"))]
-#[path = "parts/test_rest"]
-pub mod test_rest {
-    pub(in crate::services::chat) use super::shared_state_rest_hook_tests::current;
-    pub use super::shared_state_rest_hook_tests::{Guard, install, recording_mock};
 }
 
 pub struct SessionOverrideState {

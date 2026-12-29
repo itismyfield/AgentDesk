@@ -58,7 +58,7 @@ impl Drop for WakeHook {
 }
 
 async fn standby(pool: &sqlx::PgPool, channel: u64) -> (String, Arc<SharedData>, impl Sized) {
-    use crate::services::chat::{make_shared_data_for_tests_with_storage, shared_state::test_rest};
+    use crate::services::chat::{make_shared_data_for_tests_with_storage, outbound::test_rest};
     use crate::services::tui_o::{
         channel_policy::BootChannels, cutover::test_override::force_boot,
     };
@@ -128,7 +128,7 @@ fn standby_boot_restores_local_fifo_without_replaying_foreign_completed_sources_
             let path = queue_path(&shared, ChannelId::new(id), "json");
             (path.clone(), std::fs::read(path).unwrap())
         }).collect();
-        let registry = Arc::new(crate::services::chat::status::HealthRegistry::new());
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         super::super::super::register_standby_and_settle_reconcile(
             &registry, &ProviderKind::Claude, &shared,
             || assert!(!shared.restart.reconcile_done.load(std::sync::atomic::Ordering::Acquire)),
@@ -211,7 +211,7 @@ fn standby_clear_receipts_do_not_hold_the_next_input_pg() {
             .v2_request(|slot| Ok(slot.as_ref().ok_or("no owner")?.owed_drops().len()))
             .await;
         assert_eq!(owed, Ok(2), "the clear must stop before its receipts settle");
-        let registry = Arc::new(crate::services::chat::status::HealthRegistry::new());
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         super::super::super::register_standby_and_settle_reconcile(
             &registry,
             &ProviderKind::Claude,

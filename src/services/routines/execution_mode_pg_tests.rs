@@ -735,11 +735,7 @@ impl RoutineBotHttpPort for InputBotHttp {
 
     fn resolve<'a>(&'a self, _: &'a str) -> BoxFuture<'a, RoutineBotHttpResult> {
         Box::pin(async {
-            Ok(
-                crate::services::chat::status::routine_delivery::routine_http_target(
-                    self.http.clone(),
-                ),
-            )
+            Ok(crate::services::chat::routine_delivery::routine_http_target(self.http.clone()))
         })
     }
 
@@ -760,11 +756,7 @@ impl RoutineBotHttpPort for InputBotHttp {
                 assert_eq!(action, None, "preflight precedes input claim");
                 anyhow::bail!("test preflight refused");
             }
-            Ok(
-                crate::services::chat::status::routine_delivery::routine_http_target(
-                    self.http.clone(),
-                ),
-            )
+            Ok(crate::services::chat::routine_delivery::routine_http_target(self.http.clone()))
         })
     }
 
@@ -785,7 +777,7 @@ impl RoutineBotHttpPort for InputBotHttp {
                     "parent must be available for the first notice before the turn starts",
                 );
             }
-            let result = crate::services::chat::status::HealthRegistry::new()
+            let result = crate::services::chat::outbound::registry::new_registry()
                 .post_notice(target, channel, content)
                 .await;
             self.completed_posts.fetch_add(1, Ordering::SeqCst);

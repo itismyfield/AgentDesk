@@ -1,5 +1,6 @@
 use crate::services::chat::formatting::text_reply;
 use crate::services::chat::ids;
+use crate::services::chat::outbound::channel::turn_io;
 
 use poise::serenity_prelude as serenity;
 use serde_json::Value;
@@ -200,7 +201,7 @@ pub(super) async fn component(
         let bot_owner = data.shared.settings.read().await.owner_user_id;
         let config = crate::config::snapshot();
         let parent =
-            super::session_runtime::checked_thread_parent(&(&ctx.http).into(), channel).await;
+            super::session_runtime::checked_thread_parent(&turn_io(&ctx.http), channel).await;
         let resolved = match parent {
             Ok(parent) => {
                 (origin.resolve(data.shared.pg_pool.as_ref()).await).map(|origin| (origin, parent))

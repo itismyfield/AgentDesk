@@ -139,7 +139,7 @@ impl Fixture {
             None,
         )
         .await;
-        let registry = Arc::new(HealthRegistry::new());
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         let shared = register_inject_runtime(&registry, &[channel], Some(pool.clone())).await;
         let discord_posts = Arc::new(AtomicUsize::new(0));
         let dm_creations = Arc::new(AtomicUsize::new(0));
@@ -195,7 +195,7 @@ impl Fixture {
         );
         let server =
             tokio::spawn(async move { axum::serve(listener, api).await.unwrap() }).abort_handle();
-        registry
+        crate::services::chat::outbound::bot_http::clients(&registry)
             .set_utility_bot_http_for_tests(
                 crate::domain::bot_role::UtilityBotRole::Command,
                 http.clone(),

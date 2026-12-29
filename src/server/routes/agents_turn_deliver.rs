@@ -618,7 +618,7 @@ mod tests {
             let seed = crate::db::agents::insert_agent_channels_for_tests;
             seed(&pool, agent, Some(&channel.to_string()), None).await;
         }
-        let registry = Arc::new(HealthRegistry::new());
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         let mut runtimes = Vec::new();
         for (_, channel) in agents {
             runtimes.push(register_inject_runtime(&registry, &[channel], Some(pool.clone())).await);

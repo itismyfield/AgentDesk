@@ -251,9 +251,9 @@ async fn retained_host_refusal_clears_only_its_queued_generation() {
                 .ratelimiter_disabled(true)
                 .build(),
         );
-        shared
-            .turn_view_reconciler
-            .record_test_reactions(http.clone());
+        shared.turn_view_reconciler.record_test_reactions(
+            crate::services::chat::outbound::bot_http::test_outbound(http.clone()),
+        );
         let mailbox = shared.mailbox(channel);
         let path = crate::services::chat::runtime_store::discord_pending_queue_root()
             .unwrap()
