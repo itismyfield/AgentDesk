@@ -6,6 +6,8 @@ use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::human_input::ExternalHold;
 #[cfg(unix)]
 use crate::domain::ids::ChannelId;
+#[cfg(unix)]
+use crate::services::session_host::registry::session_core_rig_tests::FakeCore;
 use futures::future::BoxFuture;
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -254,7 +256,7 @@ fn decision_reaches_a_live_thread_after_the_server_restarted_pg() {
     use crate::services::discord;
     use crate::services::discord::health::test_support::admit_child_thread;
     use crate::services::session_host::HostKind;
-    use crate::services::session_host::registry::session_core_rig_tests::{FakeCore, boot_config};
+    use crate::services::session_host::registry::session_core_rig_tests::boot_config;
 
     let root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
@@ -292,7 +294,8 @@ fn decision_reaches_a_live_thread_after_the_server_restarted_pg() {
         test_support::seed_session_row_hashed(&pg.pool, &key, child.get(), hash, None).await;
         drop(core.take_over_stored(&pg.pool, &mut execution, &[]).await);
         drop(previous);
-        thread_starts_once(pg, parent, child).await;
+        let _boot = discord::runtime_store::allocate_and_publish_process_generation_for_tests(true);
+        thread_starts_once(pg, parent, child, Some((&core, root.path()))).await;
     });
 }
 
@@ -350,11 +353,16 @@ async fn cold_thread_starts_once(child: u64, retired: bool) {
         true,
         Some(root.join("hosted/admission-off")),
     ));
-    thread_starts_once(pg, parent, child).await;
+    thread_starts_once(pg, parent, child, None).await;
 }
 
 #[cfg(unix)]
-async fn thread_starts_once(pg: Pg, parent: ChannelId, child: ChannelId) {
+async fn thread_starts_once(
+    pg: Pg,
+    parent: ChannelId,
+    child: ChannelId,
+    live: Option<(&FakeCore, &std::path::Path)>,
+) {
     use super::super::inject::test_hook;
     use crate::services::discord::{
         self, health::ThreadTurnRuntime, tui_prompt_relay::relay_e2e::discord_mock,
@@ -391,6 +399,13 @@ async fn thread_starts_once(pg: Pg, parent: ChannelId, child: ChannelId) {
     let _start = test_hook::start_without_gateway(child.get());
     let _parent_start = test_hook::start_without_gateway(parent.get());
     let attempt = || deliver_once(&registry, &pg.pool, (event, text), &provider, Some(&thread));
+    if let Some((core, workspace)) = live {
+        assert_eq!(
+            attempt().await.unwrap(),
+            FirstAttempt::Unready("thread_boot_unverified".into())
+        );
+        core.world().sessions[0].cwd = serde_json::json!(workspace);
+    }
     let outcome = attempt().await.unwrap();
     let FirstAttempt::Started { turn_id } = outcome else {
         panic!("thread {child} start: {outcome:?}");
@@ -406,6 +421,25 @@ async fn thread_starts_once(pg: Pg, parent: ChannelId, child: ChannelId) {
         (state.as_str(), normalized, turn),
         ("may_have_sent", false, Some(turn_id))
     );
+    if live.is_some() {
+        use discord::health::queue_texts;
+        let next = crate::db::decisions::test_support::insert_event(
+            &pg.pool,
+            (EventKind::Selection, child.get(), 200),
+            TEXT,
+            "not_started",
+        )
+        .await;
+        let send = || deliver_once(&registry, &pg.pool, (next, TEXT), &provider, Some(&thread));
+        let queued = send().await.unwrap();
+        assert!(
+            matches!(queued, FirstAttempt::NormalWait { .. }),
+            "{queued:?}"
+        );
+        assert_eq!(send().await.unwrap(), FirstAttempt::AlreadyReserved);
+        assert_eq!(queue_texts(&thread.shared, child.get()).await, [TEXT]);
+        assert!(queue_texts(&thread.shared, parent.get()).await.is_empty());
+    }
     server.abort();
     pg.close().await;
 }
