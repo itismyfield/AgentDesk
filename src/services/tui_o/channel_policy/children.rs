@@ -279,10 +279,11 @@ impl ChildEntries {
 }
 
 pub(super) fn seeded_from_store(
-    boot: BootChannels,
+    mut boot: BootChannels,
     config: &crate::config::Config,
     root: Option<&Path>,
 ) -> anyhow::Result<BootChannels> {
+    boot.store_root = root.map(Path::to_path_buf);
     let mut foreign = Vec::new();
     let states = |channels: &std::collections::BTreeSet<u64>, committed: bool| {
         if !committed {
@@ -313,7 +314,6 @@ pub(super) fn seeded_from_store(
         Ok(states)
     };
     let mut seeded = boot.clone().seeded(config, states)?;
-    seeded.store_root = root.map(Path::to_path_buf);
     seeded.foreign_stores.extend(foreign);
     if let Some(root) = root {
         seeded.report_agy_conflicts(root);
@@ -322,7 +322,7 @@ pub(super) fn seeded_from_store(
 }
 
 impl BootChannels {
-    pub(super) fn foreign_output_settled(&self, channel: u64) -> Option<bool> {
+    pub(super) fn stored_output_settled(&self, channel: u64) -> Option<bool> {
         let provider = self.kind(channel).and_then(|kind| match kind {
             RuntimeHandoffKind::ClaudeTui => Some(ShadowProvider::Claude),
             RuntimeHandoffKind::CodexTui => Some(ShadowProvider::Codex),
