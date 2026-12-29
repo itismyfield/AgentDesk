@@ -17,8 +17,7 @@ use crate::utils::format::expand_tilde_string as expand_tilde;
 use crate::services::org_catalog::configured_auth_profile;
 use crate::services::org_catalog::{AuthCatalogSnapshot, OrgSchema, fallback_candidates};
 
-pub use crate::services::cswap::ProjectWait;
-use crate::services::cswap::{ClaudeAccountsResponse, CswapService, ListRead};
+use crate::services::cswap::{ClaudeAccountsResponse, CswapService};
 pub use crate::services::org_catalog::parse_org_schema;
 
 pub(crate) fn load_org_schema() -> Option<OrgSchema> {
@@ -208,38 +207,37 @@ pub fn project_accounts_enabled() -> bool {
 }
 
 pub fn legacy_claude_profile(previous: Option<String>) -> Option<String> {
-    let schema = load_org_schema_for_auth().ok().flatten();
-    previous
-        .filter(|id| {
-            id == "default"
-                || schema
-                    .as_ref()
-                    .and_then(|s| s.profiles.get(id))
-                    .is_some_and(|p| p.cswap_account.is_none())
-        })
-        .or_else(|| {
-            schema
-                .as_ref()
-                .and_then(project_ids)
-                .map(|_| "default".to_owned())
-        })
+    let id = previous?;
+    if id == "default" {
+        return Some(id);
+    }
+    let schema = load_org_schema_for_auth().ok()??;
+    let profile = schema.profiles.get(&id)?;
+    profile.cswap_account.is_none().then_some(id)
 }
 
 pub async fn refresh_project_accounts() -> Option<ClaudeAccountsResponse> {
     if !project_accounts_enabled() {
         return None;
     }
-    listed_accounts(ListRead::Cached).await.ok()
+    with_accounts(false, Some).await
 }
 
-async fn listed_accounts(read: ListRead) -> Result<ClaudeAccountsResponse, ProjectWait> {
+async fn with_accounts<T>(
+    held: bool,
+    select: impl Fn(ClaudeAccountsResponse) -> Option<T>,
+) -> Option<T> {
     if !cfg!(unix) || !crate::config::allows_host_defaults() {
-        return Err(ProjectWait::Unavailable);
+        return None;
     }
-    CswapService::global()
-        .load_accounts(crate::services::platform::hostname_short(), None, read)
-        .await
-        .map_err(|_| ProjectWait::Unavailable)
+    let service = CswapService::global();
+    let list = || service.list_accounts(crate::services::platform::hostname_short(), None);
+    let first = list().await.ok().and_then(&select);
+    if held && first.is_none() {
+        service.invalidate_list_cache().await;
+        return list().await.ok().and_then(select);
+    }
+    first
 }
 
 pub async fn project_account(
@@ -247,88 +245,61 @@ pub async fn project_account(
     held: Option<&str>,
     makes: bool,
     danger: Option<u64>,
-) -> Result<Option<String>, ProjectWait> {
+) -> Result<Option<String>, i64> {
     if provider != "claude" {
         return Ok(None);
     }
-    select_account(held, makes, danger, ListRead::Cached).await
-}
-
-pub async fn recheck_project_account(
-    held: Option<&str>,
-    makes: bool,
-    danger: Option<u64>,
-) -> Result<Option<String>, ProjectWait> {
-    select_account(held, makes, danger, ListRead::Recheck).await
-}
-
-async fn select_account(
-    held: Option<&str>,
-    makes: bool,
-    danger: Option<u64>,
-    read: ListRead,
-) -> Result<Option<String>, ProjectWait> {
-    let schema = load_org_schema_for_auth().map_err(|_| ProjectWait::Unavailable)?;
-    match project_choice(schema.as_ref(), held, Some((makes, danger)), read) {
-        Some(choice) => choice.await.map(|o| Some(o.profile_id)),
-        None if held.is_some() => Err(ProjectWait::Unavailable),
-        None => Ok(None),
-    }
-}
-
-fn project_choice<'a>(
-    schema: Option<&'a AuthCatalogSnapshot>,
-    held: Option<&'a str>,
-    stage: Option<(bool, Option<u64>)>,
-    read: ListRead,
-) -> Option<impl Future<Output = Result<ProviderAuthOverlay, ProjectWait>> + 'a> {
-    let schema = schema?;
-    let ids = project_ids(schema)?;
-    let candidates = ids.iter().filter_map(move |id| {
-        let alias = schema.profiles.get(id)?.cswap_account.as_deref()?;
-        held.is_none_or(|h| h == id).then_some((id.as_str(), alias))
-    });
-    Some(async move {
-        let select = |accounts| {
-            crate::services::provider_usage::auth_profiles::project_choice(
-                &accounts,
-                candidates.clone(),
-                stage,
-            )
-        };
-        let choice = listed_accounts(read).await.and_then(select);
-        if read == ListRead::Cached
-            && held.is_some()
-            && matches!(choice, Err(ProjectWait::Unavailable))
-        {
-            return listed_accounts(ListRead::Retry).await.and_then(select);
-        }
-        choice
+    let retry = || chrono::Utc::now().timestamp() + 600;
+    let schema = load_org_schema_for_auth().map_err(|_| retry())?;
+    let Some((schema, ids)) = schema.as_ref().and_then(|s| Some((s, project_ids(s)?))) else {
+        return held.map_or(Ok(None), |_| Err(retry()));
+    };
+    let danger = danger.ok_or_else(retry)?;
+    with_accounts(held.is_some(), |accounts| {
+        let candidates = ids.iter().filter_map(|id| {
+            let alias = schema.profiles.get(id)?.cswap_account.as_deref()?;
+            held.is_none_or(|h| h == id).then_some((id.as_str(), alias))
+        });
+        crate::services::provider_usage::auth_profiles::project_choice(
+            &accounts, candidates, makes, danger,
+        )
     })
+    .await
+    .ok_or_else(retry)?
+    .map(Some)
 }
 
 fn project_launch(
     schema: Option<&AuthCatalogSnapshot>,
     held: Option<&str>,
 ) -> Option<Result<ProviderAuthOverlay, String>> {
+    use crate::services::provider_auth_profile::{overlay_for_home, validate_instance_overlay};
     use tokio::runtime::{Builder, Handle};
-    let saved = held.and_then(|id| schema?.profiles.get(id));
-    if held == Some("default") || saved.is_some_and(|p| p.cswap_account.is_none()) {
+    let id = held?;
+    let saved = schema.and_then(|s| s.profiles.get(id));
+    if id == "default" || saved.is_some_and(|p| p.cswap_account.is_none()) {
         return None;
     }
-    if held.is_some() && schema.and_then(project_ids).is_none() {
-        return Some(Err(ProjectWait::Unavailable.to_string()));
-    }
-    let choice = project_choice(schema, held, None, ListRead::Cached)?;
+    let find = async {
+        let alias = saved?.cswap_account.as_deref()?;
+        if !project_ids(schema?)?.iter().any(|p| p == id) {
+            return None;
+        }
+        let home = with_accounts(true, |a| Some(a.project_session(alias)?.0)).await?;
+        let mut overlay = overlay_for_home(ProviderKind::Claude, id, &home);
+        overlay.cswap_account = Some(alias.to_owned());
+        validate_instance_overlay(&overlay).ok()?;
+        Some(overlay)
+    };
     let selected = match Handle::try_current() {
-        Ok(runtime) => runtime.block_on(choice),
+        Ok(runtime) => runtime.block_on(find),
         Err(_) => Builder::new_current_thread()
             .enable_all()
             .build()
-            .map_err(|_| ProjectWait::Unavailable)
-            .and_then(|runtime| runtime.block_on(choice)),
+            .ok()
+            .and_then(|runtime| runtime.block_on(find)),
     };
-    Some(selected.map_err(|wait| wait.to_string()))
+    Some(selected.ok_or_else(|| "프로젝트 계정 한도를 기다립니다.".to_owned()))
 }
 
 enum AccountLookup {
@@ -797,11 +768,9 @@ printf '%s\n' "$SELECTED" "$@""#,
             let rt = tokio::runtime::Runtime::new().unwrap();
             fs::write(&org, schema.to_string()).unwrap();
             assert!(rt.block_on(refresh_project_accounts()).is_none());
-            assert!(
-                rt.block_on(project_account("claude", None, true, Some(100)))
-                    .unwrap()
-                    .is_none()
-            );
+            let choose =
+                |held: Option<&str>| rt.block_on(project_account("claude", held, true, Some(100)));
+            assert!(choose(None).unwrap().is_none());
             schema["provider_auth_fallbacks"]["claude"]["project_profiles"] = json!(ids);
             fs::write(&org, schema.to_string()).unwrap();
             let base = uuid::Uuid::new_v4().as_fields().0 as u64;
@@ -821,9 +790,7 @@ printf '%s\n' "$SELECTED" "$@""#,
             let preview = |held| {
                 preview_resume_launch_overlay(&ProviderKind::Claude, 42, None, Some((41, held)))
             };
-            let chosen = rt
-                .block_on(project_account("claude", None, true, Some(100)))
-                .unwrap();
+            let chosen = choose(None).unwrap();
             assert_eq!(chosen.as_ref(), Some(&ids[3]));
             assert!(
                 spawn_auth_overlay(ProviderKind::Claude, Some(42))
@@ -917,39 +884,30 @@ printf '%s\n' "$SELECTED" "$@""#,
             fs::write(fake.with_extension("once"), r#"{"accounts":[]}"#).unwrap();
             assert_eq!(preview(chosen.clone()).unwrap().profile_id, ids[3]);
             assert!(preview(Some("default".into())).unwrap().is_default());
+            let check_retry = |id: &str| {
+                let earliest = chrono::Utc::now().timestamp() + 600;
+                let until = choose(Some(id)).unwrap_err();
+                assert!((earliest..=chrono::Utc::now().timestamp() + 600).contains(&until));
+            };
             sample(70, 5, 3);
-            assert!(preview(chosen.clone()).unwrap_err().contains("기본 로그인"));
-            assert_eq!(preview(None).unwrap().profile_id, ids[2]);
+            check_retry(&ids[3]);
+            assert!(preview(chosen.clone()).unwrap_err().contains("한도"));
+            assert_eq!(choose(None).unwrap().as_ref(), Some(&ids[2]));
+            assert!(preview(None).unwrap().is_default());
             sample(10, 100, 0);
-            assert!(
-                preview(Some(ids[1].clone()))
-                    .unwrap_err()
-                    .contains("사용량")
-            );
-            assert!(
-                rt.block_on(project_account(
-                    "claude",
-                    chosen.as_deref(),
-                    true,
-                    Some(100)
-                ))
-                .is_err()
-            );
-            assert!(preview(chosen).unwrap_err().contains("한도"));
-            assert_eq!(preview(None).unwrap().profile_id, ids[2]);
+            check_retry(&ids[1]);
+            assert!(choose(chosen.as_deref()).is_err());
+            assert_eq!(preview(chosen).unwrap().profile_id, ids[3]);
+            assert_eq!(choose(None).unwrap().as_ref(), Some(&ids[2]));
             sample(100, 100, 0);
             assert!(
                 rt.block_on(project_account("claude", None, false, Some(100)))
                     .is_err()
             );
-            assert!(preview(None).is_err());
+            assert!(choose(None).is_err());
             schema["provider_auth_fallbacks"]["claude"]["project_profiles"] = json!([]);
             fs::write(&org, schema.to_string()).unwrap();
-            assert!(
-                preview(Some(ids[3].clone()))
-                    .unwrap_err()
-                    .contains("사용량")
-            );
+            assert!(preview(Some(ids[3].clone())).unwrap_err().contains("한도"));
             assert!(preview(None).unwrap().is_default());
             assert!(
                 preview(legacy_claude_profile(Some("removed".into())))
@@ -957,11 +915,7 @@ printf '%s\n' "$SELECTED" "$@""#,
                     .is_default()
             );
             fs::rename(&org, org.with_extension("saved")).unwrap();
-            assert!(
-                preview(Some(ids[3].clone()))
-                    .unwrap_err()
-                    .contains("사용량")
-            );
+            assert!(preview(Some(ids[3].clone())).unwrap_err().contains("한도"));
             assert!(preview(Some("default".into())).unwrap().is_default());
         });
     }

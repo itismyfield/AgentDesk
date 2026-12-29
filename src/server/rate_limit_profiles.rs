@@ -40,9 +40,7 @@ pub(super) async fn sync_named_profile_rate_limits(pg_pool: &PgPool) {
     let accounts = crate::services::chat::org_schema::refresh_project_accounts().await;
     for (profile_id, def) in &catalog {
         if let Some(alias) = &def.cswap_account {
-            if let Some((_, at, buckets)) =
-                accounts.as_ref().and_then(|a| a.project_usage(alias).ok())
-            {
+            if let Some((at, buckets)) = accounts.as_ref().and_then(|a| a.project_usage(alias)) {
                 cache_named_profile_result(pg_pool, "claude", profile_id, Ok(buckets), at).await;
             }
             continue;

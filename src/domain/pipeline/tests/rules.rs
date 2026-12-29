@@ -468,11 +468,8 @@ fn implementer(flow: &Flow) -> &str {
 
 fn withdraw(flow: &mut Flow, stage: &str) {
     let run = flow.run(flow.only(stage)).clone();
-    flow.case.withdraw(
-        &run,
-        flow.case.now + Duration::minutes(10),
-        WaitReason::ProviderLimited,
-    );
+    flow.case
+        .withdraw(&run, flow.case.now + Duration::minutes(10));
 }
 
 fn implementing(level: Option<&str>, load: Load) -> Flow {

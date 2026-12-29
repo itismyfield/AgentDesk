@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Duration, Utc};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -43,8 +43,6 @@ waits! {
     Seat, "seat", Event, "시작할 자리가 나기를 기다려요";
     AgentRunsFull, "agent_runs_full", Event, "시작할 자리가 나기를 기다려요";
     ProviderLimited, "provider_limited", Clock, "AI 사용 한도가 풀리기를 기다려요";
-    ProjectLogin, "project_login", Clock, "프로젝트 계정이 기본 로그인입니다. 다른 계정을 기본 로그인으로 선택하세요";
-    ProjectUsage, "project_usage", Clock, "프로젝트 계정의 별칭과 사용량을 확인해 주세요";
     ProviderPaused, "provider_paused", Action, "AI 서비스가 멈춰 있어요. 서비스의 일시 정지 설정을 확인해 주세요";
     JudgeNotEvaluated, "judge_not_evaluated", Action, "판정자의 평가 기록이 부족해요. 현재 모델의 평가 표본을 확인하고 부족한 표본을 등록해 주세요";
     OnlyMakersLeft, "only_makers_left", Action, "작업자와 다른 판정자를 추가해 주세요";
@@ -65,24 +63,6 @@ waits! {
     Unposted, "unposted", Action, "결정 요청이 세 번 이상 실패했어요. 담당자와 채널 연결을 확인하고 결정을 제출해 주세요";
 }
 use WaitReason as W;
-
-impl Run {
-    pub fn account_wait(&self) -> Option<WaitReason> {
-        self.check_after?;
-        if !self.ended(Outcome::NotStarted) || !self.limited() {
-            return None;
-        }
-        let reason = &self.verdict.as_ref()?.report["wait_reason"];
-        W::deserialize(reason)
-            .ok()
-            .filter(|w| matches!(w, W::ProjectLogin | W::ProjectUsage))
-    }
-
-    fn delayed(&self, case: &Case) -> bool {
-        self.check_after > Some(case.now)
-            || self.control_epoch == case.control_epoch && self.account_wait().is_some()
-    }
-}
 
 impl WaitReason {
     fn prefer(self, other: Self) -> Self {
@@ -340,17 +320,9 @@ impl Case {
                     }
                     Err(W::ProviderLimited) => {
                         let held = |r: &&Run| r.at(place.0, place.1) && r.limited();
-                        let next = self
-                            .runs
-                            .iter()
-                            .filter(held)
-                            .filter(|r| r.delayed(self))
-                            .min_by_key(|r| r.check_after);
-                        let reason = next
-                            .and_then(Run::account_wait)
-                            .unwrap_or(W::ProviderLimited);
-                        let until = next.and_then(|r| r.check_after).filter(|at| *at > self.now);
-                        plan.wait(place, reason, until);
+                        let times = self.runs.iter().filter(held).filter_map(|r| r.check_after);
+                        let until = times.filter(|at| *at > self.now).min();
+                        plan.wait(place, W::ProviderLimited, until);
                     }
                     Err(reason) => plan.wait(place, reason, None),
                 }
@@ -661,7 +633,8 @@ impl Case {
         let mut ranked = Vec::new();
         for by in self.definition.pool(role, self.level.as_deref()) {
             let mine = || past().filter(|run| run.agent() == Some(by));
-            let full = |run: &&Run| run.ended(Outcome::NotStarted) && run.delayed(self);
+            let full =
+                |run: &&Run| run.ended(Outcome::NotStarted) && run.check_after > Some(self.now);
             let full = mine().find(full);
             let own = makers.iter().any(|(made, maker)| {
                 maker.subject() == by.subject()

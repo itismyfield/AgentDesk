@@ -1392,49 +1392,6 @@ esac
 }
 
 #[tokio::test]
-async fn an_unavailable_project_account_rechecks_without_new_attempts_pg() {
-    use crate::services::cswap::CswapService;
-    let mut world = World::open().await;
-    let (fake, exe, ids) = fake_project_accounts(&world);
-    let list = format!("{exe}.list");
-    std::fs::write(&list, r#"{"accounts":[]}"#).unwrap();
-    let cswap = CswapService::global();
-    cswap.switch_account("fixture").await.unwrap();
-    world.project("code", thread()).await;
-    world.add("code", "wait", "초안").await;
-    let engine = tick_engine(&world, Some(world.bots()));
-    let tick = || engine.tick(&world.site.config);
-    tick().await.unwrap();
-    tick().await.unwrap();
-    let item = world.waits("code", "wait", "project_usage").await;
-    let first = &world.runs(&item).await[0];
-    assert_eq!(first["outcome"], "not_started");
-    world
-        .sql(
-            "UPDATE stage_runs SET check_after = NOW() - INTERVAL '1 second' WHERE id = $1",
-            first,
-        )
-        .await;
-    tick().await.unwrap();
-    tick().await.unwrap();
-    assert_eq!(world.runs(&item).await.len(), 1);
-    let data = json!({"activeAccountNumber":2,"accounts":[{"number":1,"email":ids[0],
-        "alias":ids[0],"usageStatus":"ok","usageAgeSeconds":0,"usage":{"fiveHour":{"pct":10}}}]});
-    std::fs::write(list, data.to_string()).unwrap();
-    cswap.switch_account("fixture").await.unwrap();
-    tick().await.unwrap();
-    tick().await.unwrap();
-    let turn = world.turn().await;
-    assert_eq!(
-        turn.session.unwrap().project_profile.as_ref(),
-        Some(&ids[0])
-    );
-    cswap.switch_account("fixture").await.unwrap();
-    drop(fake);
-    world.site.close().await;
-}
-
-#[tokio::test]
 async fn a_blocked_project_account_hands_the_repair_to_another_model_pg() {
     use crate::db::turns::TerminalOutcome;
     use crate::services::cswap::CswapService;
