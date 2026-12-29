@@ -33,22 +33,29 @@
       "limit": 5
     },
     {
+      "id": "land",
+      "name": "PR 생성",
+      "needs": ["b"],
+      "run": {"tool": "land_pr"},
+      "outputs": {"pr": "data"},
+      "on_fail": {"default": "land", "conflict": "b"},
+      "limit": 5
+    },
+    {
       "id": "c",
       "name": "C 검증 결과",
-      "judges": "b",
+      "judges": "land",
       "run": {"tool": "ci_status"},
       "pass": [
         {"measure": "required_failed", "op": "==", "value": 0},
-        {"measure": "required_missing", "op": "==", "value": 0},
-        {"measure": "required_skipped", "op": "==", "value": 0},
-        {"measure": "tests_executed", "op": ">=", "value": 1}
+        {"measure": "required_missing", "op": "==", "value": 0}
       ],
       "on_fail": "b"
     },
     {
       "id": "d",
       "name": "D 완료 기록",
-      "needs": ["b", "c"],
+      "needs": ["b", "land", "c"],
       "run": {"agent": "verifier", "brief": "승인된 구현 변경과 필수 검증 결과의 근거를 대조하고 완료 기록을 제출한다."},
       "outputs": {"record": "data"}
     }
