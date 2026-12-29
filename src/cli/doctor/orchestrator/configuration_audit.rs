@@ -97,7 +97,7 @@ fn prompt_result(code: Option<i32>, output: String) -> Check {
 }
 
 fn doctor_manifest_report(cfg: &crate::config::Config) -> skills::ManifestAuditReport {
-    let Ok(runtime) = super::runtime_checks::build_check_runtime() else {
+    let Ok(runtime) = super::build_check_runtime() else {
         return skills::audit_skill_manifest_agents(skills::unavailable_manifest_audit_request(
             cfg,
         ));

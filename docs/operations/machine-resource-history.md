@@ -3,8 +3,8 @@
 Each node records one resource sample per distinct successful heartbeat in
 PostgreSQL `machine_resource_samples`. Each row is keyed by the stable
 `instance_id` and the machine's `observed_at_ms`. The `resources` JSONB value
-contains CPU, memory, disk, and GPU readings together with hardware
-labels and the sample expiry time. The heartbeat and execution admission paths
+contains CPU, memory and disk readings, hardware labels and the sample
+expiry time. The heartbeat and execution admission paths
 do not wait for this optional history write: a storage failure leaves node
 liveness intact and is logged for diagnosis.
 
@@ -16,18 +16,10 @@ Results are oldest first. Missing readings remain `null`; they must not be
 interpreted as zero utilization. Consumers can compare `observed_at_ms` with
 `expires_at_ms` to distinguish current telemetry from historical evidence.
 
-Agents with authorized database access can query longer periods by machine and
-time, for example:
-
-```sql
-SELECT observed_at_ms, resources
-FROM machine_resource_samples
-WHERE instance_id = $1 AND observed_at_ms BETWEEN $2 AND $3
-ORDER BY observed_at_ms;
-```
-
-GPU utilization and memory use are nullable when the platform cannot measure
-them. Values are observations, not capacity or scheduling guarantees.
+On macOS, each request to view a node's resources enables GPU sampling
+for the next 20 seconds. Earlier samples stay unchanged. The GPU list is
+empty outside that window and on other platforms. If a reading fails, a
+previously detected GPU can have `null` utilization and memory use.
 
 The Hub keeps samples for 7 days by default. Set
 `ADK_MACHINE_RESOURCE_RETENTION_DAYS` to an integer from 1 through 3650 to

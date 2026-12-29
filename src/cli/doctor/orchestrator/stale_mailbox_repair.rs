@@ -48,10 +48,10 @@ pub(super) fn apply_stale_mailbox_fixes_with_post(
             let request = json!(request);
             Some(match post("/api/doctor/stale-mailbox/repair", request) {
                 Ok(response) => repair_response::classify(&finding, channel_id, response),
-                Err(error) => FixAction::fail(
+                Err(error) => FixAction::from_result(
                     finding.id,
                     "Stale Mailbox Repair",
-                    format!("protected stale mailbox repair failed: {error}"),
+                    Err(format!("protected stale mailbox repair failed: {error}")),
                 )
                 .with_safety_gate("protected_repair_failed")
                 .with_evidence(finding.evidence),

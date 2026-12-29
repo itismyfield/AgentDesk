@@ -14,8 +14,10 @@ use super::super::super::{
     mailbox_probe::{observed_channel_turn, settled_turn_channels},
 };
 use crate::db::dispatched_sessions::load_session_event_payload_pg;
+use crate::db::session_status::{AWAITING_BG, DISCONNECTED, is_active_status};
 use crate::domain::provider::ProviderKind;
 use crate::domain::session_identity::tmux_name_from_session_key;
+use crate::services::cluster::node_registry::resolve_self_instance_id_without_config;
 use crate::services::turn_orchestrator::{
     pending_queue_item_to_intervention, read_catalog, read_channel_queue,
 };
@@ -35,20 +37,13 @@ async fn fetch_raw_provider_session_id(
         })
 }
 
-fn channel_state(recovering: bool, active: Option<bool>) -> &'static str {
-    match (recovering, active) {
-        (true, _) => "recovering",
-        (false, Some(true)) => "working",
-        (false, Some(false)) => "idle",
-        (false, None) => "unknown",
-    }
-}
-
+#[derive(Default)]
 pub(in crate::services::chat::actions) struct Diagnostics {
-    name: Option<String>,
     key: Option<String>,
     cwd: Option<String>,
     model: Option<String>,
+    remote: bool,
+    stored_active: Option<bool>,
     pub node: String,
 }
 
@@ -60,60 +55,45 @@ pub(in crate::services::chat::actions) async fn diagnostic_keys(
     channel_id: ChannelId,
     cached_name: Option<String>,
 ) -> Diagnostics {
-    let mut model = None;
-    let mut key = cached_name.map(|name| {
-        let name = provider.build_tmux_session_name(&name);
-        build_namespaced_session_key(token_hash, provider, &name)
-    });
-    let mut cwd = None;
-    let mut node = "확인 불가".to_owned();
-    if let Some(pool) = pool
-        && let Ok(stored) = current_row(pool, token_hash, provider, channel_id.get())
-            .await
-            .inspect_err(|error| tracing::warn!(%channel_id, %error, "stored session unreadable"))
-    {
-        let payload = match stored {
-            Some((_, stored)) => {
-                let result = load_session_event_payload_pg(pool, &stored).await;
-                key = Some(stored);
-                result
-            }
-            None => Ok(None),
-        };
-        if let Ok(row) = payload {
-            node = "실행 중인 세션 없음".to_owned();
-            if let Some(row) = row {
-                cwd = row["cwd"].as_str().map(str::to_owned);
-                if row["status"] != crate::db::session_status::DISCONNECTED {
-                    model = row["model"].as_str().map(str::to_owned);
-                    node = row["instance_id"]
-                        .as_str()
-                        .unwrap_or("확인 불가")
-                        .to_owned();
-                }
-            }
+    let mut result = Diagnostics {
+        node: "확인 불가".into(),
+        key: cached_name.map(|name| {
+            let name = provider.build_tmux_session_name(&name);
+            build_namespaced_session_key(token_hash, provider, &name)
+        }),
+        ..Diagnostics::default()
+    };
+    let Some(pool) = pool else { return result };
+    let stored = current_row(pool, token_hash, provider, channel_id.get())
+        .await
+        .inspect_err(|error| tracing::warn!(%channel_id, %error, "stored session unreadable"));
+    let payload = match stored {
+        Ok(Some((_, key))) => {
+            let payload = load_session_event_payload_pg(pool, &key).await;
+            result.key = Some(key);
+            payload
         }
+        Ok(None) => Ok(None),
+        Err(_) => return result,
+    };
+    let Ok(row) = payload else { return result };
+    result.cwd = row
+        .as_ref()
+        .and_then(|r| r["cwd"].as_str())
+        .map(str::to_owned);
+    if let Some(row) = row.filter(|r| r["status"] != DISCONNECTED) {
+        result.model = row["model"].as_str().map(str::to_owned);
+        result.stored_active = row["status"]
+            .as_str()
+            .map(|s| is_active_status(s) || s == AWAITING_BG);
+        if let Some(id) = row["instance_id"].as_str() {
+            result.remote = id != resolve_self_instance_id_without_config();
+            result.node = id.to_owned();
+        }
+    } else if active != Some(true) {
+        result.node = "실행 중인 세션 없음".into();
     }
-    if node == "실행 중인 세션 없음" && active == Some(true) {
-        node = "확인 불가".to_owned();
-    }
-    let terminal = key.as_deref().filter(|_| provider.supports_tui_hosting());
-    let name = terminal.and_then(tmux_name_from_session_key);
-    Diagnostics {
-        name,
-        key,
-        cwd,
-        model,
-        node,
-    }
-}
-
-fn pane_line(provider: &ProviderKind, pane: &str) -> String {
-    if provider.supports_tui_hosting() {
-        format!("\n- pane: `{pane}`")
-    } else {
-        String::new()
-    }
+    result
 }
 
 pub async fn build_health_report(shared: &Arc<SharedData>, provider: &ProviderKind) -> String {
@@ -170,11 +150,12 @@ pub async fn build_status_report(
     };
     let active_request = observed_channel_turn(shared, channel_id).await;
     let Diagnostics {
-        name: tmux_session_name,
         key: session_key,
         cwd: stored_cwd,
         node,
         model,
+        remote,
+        stored_active,
     } = diagnostic_keys(
         shared.pg_pool.as_ref(),
         &shared.token_hash,
@@ -184,40 +165,67 @@ pub async fn build_status_report(
         session_channel_name,
     )
     .await;
-    let active_owner = channel_snapshot.active_request_owner;
-    let queued_count = channel_snapshot.queue_depth();
-
-    let queue_namespace = format!("{}/{}", provider.as_str(), shared.token_hash);
-    let tmux_name = tmux_session_name.as_deref();
-    let session_key_text = session_key.as_deref().unwrap_or("없음");
-    let raw_provider_session_id =
-        fetch_raw_provider_session_id(session_key.as_deref(), provider).await;
-    let raw_provider_session_id_text = raw_provider_session_id.as_deref().unwrap_or("없음");
-    let (tmux_alive, live_cwd) =
-        diagnostic_pane(shared, provider, channel_id, tmux_name, true).await;
-    let tmux_alive = match tmux_alive {
-        "unsupported-host" | "probe-failed" => "확인 불가",
-        other => other,
+    let nodes = registry_nodes(shared.pg_pool.as_ref()).await.ok();
+    let computer = computer_name(&node, nodes.as_deref());
+    let local = !remote;
+    let missing = if local { "없음" } else { "확인 불가" };
+    let peer = nodes.iter().flatten().find(|n| n["instance_id"] == node);
+    let (active_request, started) = match peer {
+        _ if local => (active_request, channel_snapshot.turn_started_at),
+        None => (stored_active, None),
+        Some(n) if n["status"] != "online" => (None, None),
+        Some(n) => {
+            let signal = &n["capabilities"]["channel_presence"][channel_id.to_string()];
+            let at = signal[1]
+                .as_i64()
+                .and_then(|t| chrono::DateTime::from_timestamp(t, 0));
+            match signal[0].as_str() {
+                Some("working") => (Some(true), at),
+                Some("idle" | "done") => (Some(false), None),
+                _ => (stored_active, None),
+            }
+        }
     };
-    let channel_recovering = channel_snapshot.recovery_started_at.is_some();
-    let channel_state = channel_state(channel_recovering, active_request);
-    let owner_text = active_owner
-        .map(|id| format!("<@{}>", id.get()))
-        .unwrap_or_else(|| "없음".to_string());
-    let cwd = live_cwd.or(session_path).or(stored_cwd);
+    let queued_count = channel_snapshot.queue_depth();
+    let terminal = provider.supports_tui_hosting();
+    let tmux = session_key
+        .as_deref()
+        .filter(|_| local && terminal)
+        .and_then(tmux_name_from_session_key);
+    let tmux_name = tmux.as_deref();
+    let session_key_text = session_key.as_deref().unwrap_or(missing);
+    let raw = fetch_raw_provider_session_id(session_key.as_deref(), provider).await;
+    let raw_id = raw.as_deref().unwrap_or(missing);
+    let (pane, live_cwd) = diagnostic_pane(shared, provider, channel_id, tmux_name, true).await;
+    let pane = match pane {
+        "unsupported-host" | "probe-failed" => "확인 불가",
+        _ if remote => missing,
+        _ => pane,
+    };
+    let recovery = channel_snapshot.recovery_started_at.filter(|_| local);
+    let (channel_state, state) = match (recovery, active_request) {
+        (Some(_), _) => ("recovering", "복구 중"),
+        (_, Some(true)) => ("working", "작업 중"),
+        (_, Some(false)) => ("idle", "쉬는 중"),
+        _ => ("unknown", "상태 확인 불가"),
+    };
+    let cwd = live_cwd.or(session_path.filter(|_| local)).or(stored_cwd);
     let folder = cwd
         .as_deref()
         .and_then(|s| s.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next())
         .filter(|s| !s.is_empty())
-        .unwrap_or("없음");
-    let nodes = registry_nodes(shared.pg_pool.as_ref()).await;
-    let computer = computer_name(&node, nodes.as_deref().ok());
-    let (configured, effort) =
+        .unwrap_or(missing);
+    let (configured, effort) = if local {
         crate::services::chat::models::launch::channel_launch_settings(shared, channel_id)
             .await
             .model_and_effort(provider)
-            .await;
-    let model = model.or(configured).unwrap_or_else(|| "기본 모델".into());
+            .await
+    } else {
+        (None, None)
+    };
+    let model = model
+        .or(configured)
+        .unwrap_or_else(|| if local { "기본 모델" } else { missing }.into());
     let label = crate::services::chat::models::known_models(provider)
         .into_iter()
         .find(|m| m.value.as_ref() == model.as_str())
@@ -228,17 +236,9 @@ pub async fn build_status_report(
         .and_then(|s| s.strip_prefix(' '))
         .unwrap_or(display);
     let effort = effort.map_or_else(String::new, |v| format!(" · {v}"));
-    let state = match channel_state {
-        "working" => "작업 중",
-        "recovering" => "복구 중",
-        "idle" => "쉬는 중",
-        _ => "상태 확인 불가",
-    };
-    let elapsed = match (channel_snapshot.recovery_started_at, active_request) {
+    let elapsed = match (recovery, active_request) {
         (Some(start), _) => Some(start.elapsed().as_secs()),
-        (_, Some(true)) => channel_snapshot
-            .turn_started_at
-            .map(|t| (chrono::Utc::now() - t).num_seconds().max(0) as u64),
+        (_, Some(true)) => started.map(|t| (chrono::Utc::now() - t).num_seconds().max(0) as u64),
         _ => None,
     };
     let duration = match elapsed {
@@ -247,14 +247,13 @@ pub async fn build_status_report(
         None if active_request == Some(true) => " · 시간 확인 불가".into(),
         None => String::new(),
     };
-    let waiting = if queued_count == 0 {
-        "없음".into()
-    } else {
+    let waiting = if local && queued_count > 0 {
         format!("{queued_count}개")
+    } else {
+        missing.into()
     };
     let environment = format!(
-        "실행 컴퓨터 {}\nAI {} {}\n작업 폴더 {}",
-        truncate_chars(&computer, 36),
+        "AI {} {}\n작업 폴더 {}",
         provider.display_name(),
         truncate_chars(&format!("{display}{effort}"), 50),
         truncate_chars(folder, 36)
@@ -262,39 +261,52 @@ pub async fn build_status_report(
     let details = super::session_details::build_session_details(
         tmux_name,
         cwd.as_deref(),
-        session_id.as_deref(),
-        raw_provider_session_id.as_deref(),
+        session_id.as_deref().filter(|_| local),
+        raw.as_deref(),
+        missing,
     )
     .await;
-
+    let owner = channel_snapshot
+        .active_request_owner
+        .filter(|_| local)
+        .map_or_else(|| missing.to_owned(), |id| format!("<@{}>", id.get()));
+    let count = |n: usize| match local {
+        true => n.to_string(),
+        false => missing.to_owned(),
+    };
+    let cleared = match (local, cleared) {
+        (false, _) => missing,
+        (_, true) => "yes",
+        _ => "no",
+    };
+    let provider_id = provider.as_str();
+    let pane = if terminal {
+        format!("\n- pane: `{pane}`")
+    } else {
+        String::new()
+    };
     let full = format!(
-        "\
-**채널 상태 상세**\n- AI: {model}{effort}\n- 실행 컴퓨터: {computer}{duration}
-- provider: `{}`
+        "**채널 상태 상세**\n- AI: {model}{effort}\n- 실행 컴퓨터: {computer}{duration}
+- provider: `{provider_id}`
 - 실행 노드: `{node}`
-- namespace: `{}`
-- state: `{}`
-{}
-- raw_provider_session_id: `{}`
-- session_key: `{}`{}
-- owner: {}
+- namespace: `{provider_id}/{}`
+- state: `{channel_state}`
+{details}
+- raw_provider_session_id: `{raw_id}`
+- session_key: `{session_key_text}`{pane}
+- owner: {owner}
 - queue: interventions `{}`, uploads `{}`
-- history: items `{}`, cleared `{}`
+- history: items `{}`, cleared `{cleared}`
 ",
-        provider.as_str(),
-        queue_namespace,
-        channel_state,
-        details,
-        raw_provider_session_id_text,
-        session_key_text,
-        pane_line(provider, tmux_alive),
-        owner_text,
-        queued_count,
-        pending_uploads,
-        history_len,
-        if cleared { "yes" } else { "no" }
+        shared.token_hash,
+        count(queued_count),
+        count(pending_uploads),
+        count(history_len)
     );
-    let state = format!("## 채널 상태\n**{state}{duration}**\n대기 중인 글 {waiting}");
+    let state = format!(
+        "## 채널 상태\n**{state}{duration}**\n실행 컴퓨터 {}\n대기 중인 글 {waiting}",
+        truncate_chars(&computer, 36)
+    );
     (StatusSummary { state, environment }, full)
 }
 
