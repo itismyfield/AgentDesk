@@ -607,6 +607,77 @@ mod worktree_reuse_channel_isolation_tests {
     use crate::domain::provider::ProviderKind;
     use crate::services::discord::adk_session::build_namespaced_session_key;
 
+    #[test]
+    fn new_worktrees_and_issue_scans_follow_the_project_remote() {
+        use crate::services::git::{GitCommand, git_mainline_issue_numbers};
+
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let repo = repo.to_str().unwrap();
+        let git = |path: &str, command: &str| {
+            GitCommand::new()
+                .repo(path)
+                .args(command.split_whitespace())
+                .run_text()
+                .unwrap()
+        };
+        for command in [
+            "init -b main",
+            "config user.name Test",
+            "config user.email test@example.invalid",
+            "config branch.autoSetupMerge false",
+            "remote add origin .",
+            "remote add team .",
+            "commit --allow-empty -m #1",
+            "fetch origin",
+            "commit --allow-empty -m #2",
+            "branch topic",
+            "commit --allow-empty -m #3",
+            "switch -c trunk",
+            "commit --allow-empty -m #4",
+            "fetch team",
+            "remote set-head team trunk",
+            "switch -c feature",
+            "commit --allow-empty -m #5",
+            "branch --set-upstream-to=team/topic",
+        ] {
+            git(repo, command);
+        }
+        let check = |name: &str, expected: i64| {
+            let (path, _) = super::create_git_worktree(repo, name, "codex").unwrap();
+            assert_eq!(
+                git(&path, "log -1 --format=%s").trim(),
+                format!("#{expected}"),
+                "{name}"
+            );
+            let issues = (1..=expected).collect::<Vec<_>>();
+            for dir in [repo, path.as_str()] {
+                assert_eq!(
+                    git_mainline_issue_numbers(dir).unwrap(),
+                    issues,
+                    "{name} {dir}"
+                );
+            }
+        };
+        check("team-head", 4);
+        git(repo, "remote set-head team -d");
+        check("team-main", 3);
+        git(repo, "branch -rd team/main");
+        check("team-topic", 2);
+        git(repo, "branch --set-upstream-to=topic");
+        check("local-upstream", 1);
+        git(repo, "branch --set-upstream-to=origin/main");
+        check("origin-feature", 1);
+        git(repo, "switch main");
+        git(repo, "branch --set-upstream-to=origin/main");
+        check("origin-main", 1);
+        git(repo, "fetch origin trunk");
+        git(repo, "remote set-head origin trunk");
+        git(repo, "switch --detach");
+        check("detached", 4);
+    }
+
     async fn seed_session(
         pool: &sqlx::PgPool,
         session_key: &str,

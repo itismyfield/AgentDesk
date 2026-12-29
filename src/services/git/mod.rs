@@ -51,81 +51,98 @@ pub async fn project_repo(config: &Config, id: String) -> Result<ProjectRepo, St
 }
 
 fn git_ref_exists(repo_dir: &str, git_ref: &str) -> bool {
-    git_stdout_trimmed(repo_dir, &["rev-parse", "--verify", git_ref]).is_some()
+    git_stdout_trimmed(repo_dir, &["show-ref", "--verify", "--quiet", git_ref]).is_some()
 }
 
-pub fn origin_default_branch(repo_dir: &str) -> Option<String> {
-    let target = GitCommand::new()
-        .repo(repo_dir)
-        .args([
-            "symbolic-ref",
-            "--quiet",
-            "--short",
-            "refs/remotes/origin/HEAD",
-        ])
-        .run_text()
-        .ok()?;
-    let branch = target.trim().strip_prefix("origin/")?;
-    (!branch.is_empty() && git_ref_exists(repo_dir, &format!("refs/remotes/origin/{branch}")))
-        .then(|| branch.to_string())
+pub enum BaseRefUse {
+    NewSession,
+    Project,
+    IssueScan,
 }
 
-fn upstream_base_ref(repo_dir: &str) -> String {
-    if let Some(branch) = origin_default_branch(repo_dir) {
-        return format!("origin/{branch}");
+pub fn upstream_base_ref(repo_dir: &str, usage: BaseRefUse) -> Result<String, String> {
+    let query = |args: &[&str]| match GitCommand::new().repo(repo_dir).args(args).run_text() {
+        Ok(value) => Ok(value.trim().to_owned()),
+        Err(error) if error.status_code() == Some(1) => Ok(String::new()),
+        Err(error) => Err(error.to_string()),
+    };
+    let tracking = |head: &str| -> Result<_, String> {
+        let target = query(&["symbolic-ref", "--quiet", head])?;
+        let Some(branch) = target.strip_prefix("refs/heads/") else {
+            return Ok((String::new(), String::new()));
+        };
+        let remote = query(&["config", "--get", &format!("branch.{branch}.remote")])?;
+        Ok((branch.to_owned(), remote))
+    };
+    let (mut branch, mut remote) = tracking("HEAD")?;
+    if branch.starts_with("wt/") && remote.is_empty() {
+        (branch, remote) = tracking("main-worktree/HEAD")?;
     }
-    if git_ref_exists(repo_dir, "origin/main") {
-        "origin/main".to_string()
-    } else {
-        "main".to_string()
+    let remote = match remote.as_str() {
+        "" | "." => "origin",
+        name => name,
+    };
+    let prefix = format!("refs/remotes/{remote}/");
+    let head = query(&["symbolic-ref", "--quiet", &format!("{prefix}HEAD")])?;
+    if head.starts_with(&prefix) && git_ref_exists(repo_dir, &head) {
+        return Ok(head);
     }
+    let main = format!("{prefix}main");
+    if git_ref_exists(repo_dir, &main) {
+        return Ok(main);
+    }
+    if remote != "origin" {
+        let upstream = format!("{branch}@{{upstream}}");
+        return git_stdout_trimmed(
+            repo_dir,
+            &[
+                "rev-parse",
+                "--verify",
+                "--symbolic-full-name",
+                "--end-of-options",
+                &upstream,
+            ],
+        )
+        .filter(|target| target.starts_with(&prefix))
+        .ok_or_else(|| format!("No mainline for branch {branch} in {repo_dir}"));
+    }
+    if matches!(usage, BaseRefUse::NewSession) {
+        if GitCommand::new()
+            .repo(repo_dir)
+            .args(["fetch", "origin", "main", "--depth=1"])
+            .run_output()
+            .is_ok()
+            && git_ref_exists(repo_dir, &main)
+        {
+            return Ok(main);
+        }
+        tracing::warn!("origin/main unavailable after fetch in {repo_dir}, using local main");
+    }
+    if matches!(usage, BaseRefUse::IssueScan) && !git_ref_exists(repo_dir, "refs/heads/main") {
+        return Ok("refs/heads/master".to_owned());
+    }
+    Ok("refs/heads/main".to_owned())
 }
 
 pub fn git_mainline_issue_numbers(repo_dir: &str) -> Result<Vec<i64>, String> {
     static ISSUE_RE: OnceLock<Regex> = OnceLock::new();
     let regex = ISSUE_RE.get_or_init(|| Regex::new(r"#(\d+)").expect("valid issue regex"));
-
-    let mut branches = match origin_default_branch(repo_dir) {
-        Some(branch) => vec![branch.clone(), format!("origin/{branch}")],
-        None => Vec::new(),
-    };
-    for fallback in ["main", "master"] {
-        if !branches.iter().any(|branch| branch == fallback) {
-            branches.push(fallback.to_string());
-        }
+    let branch = upstream_base_ref(repo_dir, BaseRefUse::IssueScan)?;
+    let output = git_command()
+        .args(["log", "--format=%s", "--first-parent", &branch, "--"])
+        .current_dir(repo_dir)
+        .output()
+        .map_err(|error| format!("git log {branch}: {error}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("git log {branch} failed: {}", stderr.trim()));
     }
-
-    let mut last_error: Option<String> = None;
-    for branch in branches {
-        let output = git_command()
-            .args(["log", "--format=%s", "--first-parent", &branch])
-            .current_dir(repo_dir)
-            .output()
-            .map_err(|error| format!("git log {branch}: {error}"))?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            last_error = Some(if stderr.is_empty() {
-                format!("git log {branch} failed")
-            } else {
-                format!("git log {branch} failed: {stderr}")
-            });
-            continue;
-        }
-
-        let subjects = String::from_utf8_lossy(&output.stdout);
-        let mut issues = BTreeSet::new();
-        for capture in regex.captures_iter(&subjects) {
-            if let Some(issue) = capture
-                .get(1)
-                .and_then(|matched| matched.as_str().parse::<i64>().ok())
-            {
-                issues.insert(issue);
-            }
-        }
-        return Ok(issues.into_iter().collect());
-    }
-
-    Err(last_error.unwrap_or_else(|| "git log main failed".to_string()))
+    let subjects = String::from_utf8_lossy(&output.stdout);
+    let issues: BTreeSet<i64> = regex
+        .captures_iter(&subjects)
+        .filter_map(|capture| capture[1].parse().ok())
+        .collect();
+    Ok(issues.into_iter().collect())
 }
 
 pub fn parse_github_repo_from_remote(remote: &str) -> Option<String> {
