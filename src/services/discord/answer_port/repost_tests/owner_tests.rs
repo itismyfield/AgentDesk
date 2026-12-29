@@ -189,20 +189,20 @@ async fn agy_post_checks_current_db_owner_pg() {
         "revoked agy owner reached Discord"
     );
     assert!(
-        matches!(denied, Post::NotSent(reason) if reason.contains("owner or original source revoked"))
+        matches!(denied, Post::Withheld(reason) if reason.contains("owner or original source revoked"))
     );
 
     assert!(matches!(
         unscoped.post(CHANNEL, &piece).await,
-        Post::NotSent(_)
+        Post::Withheld(_)
     ));
     piece.output_origin = None;
     assert!(
-        matches!(port.post(CHANNEL, &piece).await, Post::NotSent(reason) if reason.contains("managed output has no origin stamp"))
+        matches!(port.post(CHANNEL, &piece).await, Post::Withheld(reason) if reason.contains("managed output has no origin stamp"))
     );
     piece.output_origin = Some(origin.seal("other payload"));
     assert!(
-        matches!(port.post(CHANNEL, &piece).await, Post::NotSent(reason) if reason.contains("scope or payload changed"))
+        matches!(port.post(CHANNEL, &piece).await, Post::Withheld(reason) if reason.contains("scope or payload changed"))
     );
     assert_eq!(mock.requests().len(), 1);
     piece.output_origin = None;

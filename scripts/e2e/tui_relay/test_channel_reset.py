@@ -68,15 +68,12 @@ class ResetServer:
 
 class ChannelResetTests(unittest.TestCase):
     def seed(self, root, channel, provider="claude"):
-        paths = [root / kind / provider / "test-token" / f"{channel}.json"
-                 for kind in ("discord_pending_queue", "discord_queued_placeholders")]
-        payloads = [b'{"version":2,"items":[],"admission_receipts":["settled-ticket"],'
-                    b'"terminal_identities":[{"identity":{"primary":91},"settled_at_ms":42}]}\n',
-                    b'[{"user_message_id":91,"placeholder_message_id":92}]\n']
-        for path, payload in zip(paths, payloads):
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(payload)
-        return dict(zip(paths, payloads))
+        path = root / "discord_pending_queue" / provider / "test-token" / f"{channel}.json"
+        payload = (b'{"version":2,"items":[],"admission_receipts":["settled-ticket"],'
+                   b'"terminal_identities":[{"identity":{"primary":91},"settled_at_ms":42}]}\n')
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(payload)
+        return {path: payload}
 
     def test_reset_preserves_server_owned_metadata_bytes(self):
         for hc in (False, True):

@@ -4,7 +4,7 @@ use chrono::{DateTime, Utc};
 
 use super::input_notices::NoticeOrigin;
 use super::{LocalRetryMark, PieceOutcome};
-use crate::services::tui_o::shadow::{THINKING_LABEL, UnitKey};
+use crate::services::tui_o::shadow::{THINKING_LABEL, UnitKey, UnitKind};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PieceRecord {
@@ -81,7 +81,7 @@ impl PieceRecord {
 
     pub(crate) fn needs_origin(&self) -> bool {
         use crate::domain::intake_identity::MISSING_STAMP;
-        self.unit_key.kind == crate::services::tui_o::shadow::UnitKind::Body
+        self.unit_key.kind == UnitKind::Body
             && matches!(&self.outcome, Some(PieceOutcome::Unresolved(reason)) if reason.as_str() == MISSING_STAMP)
     }
 
@@ -112,6 +112,14 @@ impl PieceRecord {
 }
 
 impl super::LedgerState {
+    pub(in crate::services::tui_o) fn is_display(&self, key: &UnitKey) -> bool {
+        (key.kind == UnitKind::Tool && !key.is_turn_summary())
+            || (key.kind == UnitKind::Body
+                && self
+                    .latest_piece(key, 0)
+                    .is_some_and(|(_, r)| r.has_thinking_label()))
+    }
+
     pub(super) fn resolve(&mut self, serial: u64, outcome: PieceOutcome, at: DateTime<Utc>) {
         let Some(piece) = self.pieces.get_mut(&serial) else {
             return self.violate(format!("result for unprepared serial {serial}"));

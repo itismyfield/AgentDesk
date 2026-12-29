@@ -330,6 +330,7 @@ impl Owner {
         refuse_dispatch_marker(&actor::v2_queue(persistence, channel)?.0)?;
         Ok((
             NativeQueueClear {
+                preserve: false,
                 originals: self
                     .snapshot
                     .items
@@ -356,6 +357,9 @@ impl Owner {
     ) -> Result<(), String> {
         self.recover()?;
         refuse_dispatch_marker(&actor::v2_queue(persistence, channel)?.0)?;
+        if expected.preserve {
+            return Ok(());
+        }
         if expected.marker.is_some() {
             return Err("native clear queue proof unsupported".into());
         }

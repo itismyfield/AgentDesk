@@ -47,6 +47,7 @@ async function fixture(t, { work = false, version = '2025-11-25', verificationMs
     mode = 204
   const firstCommit = Promise.withResolvers()
   const delivered = []
+  const probe = { state: 'waiting' }
   const replies = await listen(async (req, res) => {
     const chunks = []
     for await (const c of req) chunks.push(c)
@@ -56,8 +57,9 @@ async function fixture(t, { work = false, version = '2025-11-25', verificationMs
       const { principal, action } = JSON.parse(Buffer.concat(chunks))
       assert.match(principal, /^[a-f0-9]{64}$/)
       if (!inbound.has(principal)) return res.writeHead(404).end()
-      if (action.tool !== 'probe') wire.push(action)
-      if (action.tool !== 'probe' && mode >= 400) return res.writeHead(mode).end('private')
+      if (action.tool === 'probe') return res.writeHead(200).end(JSON.stringify(probe))
+      wire.push(action)
+      if (mode >= 400) return res.writeHead(mode).end('private')
       const result = action.tool === 'work_result' ? { state: 'final', answer: 'done' } : { state: 'waiting' }
       return res.writeHead(200).end(JSON.stringify({ ...result, debug: 'private' }))
     }
@@ -181,6 +183,7 @@ async function fixture(t, { work = false, version = '2025-11-25', verificationMs
     post(cfg.register.host, '/requests', { request_id: id, service, text })
   return {
     hooks,
+    probe,
     inbound,
     cfg,
     env,
@@ -1315,6 +1318,23 @@ test('unauthenticated errors cannot exhaust the Dot or Gemini grant', async (t) 
   assert.equal((await f.rpc('tools/list')).status, 200)
 })
 
+test('Gemini sees the available agent IDs and names, with free text only on older servers', async (t) => {
+  const f = await fixture(t, { work: true })
+  Object.assign(f.claims, { sub: 'connector', client_id: 'web', scope: 'work:submit work:read' })
+  const list = async () => (await (await f.rpc('tools/list')).json()).result.tools
+  const agent = async () => (await list()).find(x => x.name === 'submit_work').inputSchema.properties.agent
+  assert.deepEqual(await agent(), { type: 'string' })
+  f.probe.agents = [{ id: 'asker', name: '시험 에이전트', debug: 'private' }, { id: 'helper' }]
+  const choice = await agent()
+  assert.deepEqual(choice.enum, ['asker', 'helper'])
+  assert.match(choice.description, /asker.*시험 에이전트/)
+  assert.doesNotMatch(JSON.stringify(choice), /private/)
+  for (const agents of [[], [{ id: 'asker' }, { id: 1 }]]) {
+    f.probe.agents = agents
+    assert.deepEqual(await list(), [])
+  }
+})
+
 test('work refusals distinguish invalid text, conflicts and limits while hiding private errors', async (t) => {
   const f = await fixture(t, { work: true })
   Object.assign(f.claims, { sub: 'connector', client_id: 'web' })
@@ -1322,7 +1342,8 @@ test('work refusals distinguish invalid text, conflicts and limits while hiding 
   const readLimit = 'Too many checks. Your work is unaffected. Check again in 1 minute.'
   for (const [code, expected, tool = 'submit_work'] of [
     [400, 'Revise the invalid work input.'],
-    [409, 'Request ID conflict. Retry the original request or use a new ID.'],
+    [409, 'Request ID conflict. Check work_status with the original ID. If waiting or running, keep that ID. ' +
+      'If the previous task has ended, submit new work with a fresh random UUID.'],
     [429, 'This submission was not accepted. If you have an earlier request, it is unaffected. ' +
       'Do not resubmit with a new ID. Use work_status with the original request_id. Otherwise, try again later.'],
     [429, readLimit, 'work_status'],

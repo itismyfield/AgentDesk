@@ -50,6 +50,10 @@ done_with() {
 IFS= read -r line
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}}'
 IFS= read -r line
+if test -f "${0%/*}/needs-login"; then
+  printf '%s\n' '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}'
+  exit 0
+fi
 if test -f "${0%/*}/resume-id"; then
   sid=$(cat "${0%/*}/resume-id")
   exec 3<"${0%/*}/.gemini/antigravity-cli/brain/$sid"
@@ -625,13 +629,25 @@ fn settled_on(
             assert!(!placement.reattach && !placement.resumes());
             let log = rig.serve(&placement);
             let running = log.2.clone();
-            rig.deliver(&request, placement, channel + 10).await;
-            let answer = if dialect.streams() {
-                "answer to one"
+            if first == "after-clear" {
+                let key = turn_lease(channel, channel + 9).key;
+                let previous = Uuid::new_v4();
+                rig.reserve(key, previous);
+                close_for_clear(&root, &rig.gate, rig.epoch, channel, previous)
+                    .await
+                    .unwrap();
+            }
+            if first == "needs-login" {
+                rig.reject_login(&request, placement).await;
             } else {
-                "initial"
-            };
-            assert_eq!(rig.texts(), [answer]);
+                rig.deliver(&request, placement, channel + 10).await;
+                let answer = if dialect.streams() {
+                    "answer to one"
+                } else {
+                    "initial"
+                };
+                assert_eq!(rig.texts(), [answer]);
+            }
             record_custody_scan(&root, [channel]);
             Box::pin(check(&mut rig, log)).await;
             running.abort();
@@ -641,6 +657,138 @@ fn settled_on(
     if direct {
         DIRECT_FOR_TEST.lock().unwrap().remove(&channel);
     }
+}
+
+impl Rig {
+    async fn reject_login(&self, request: &ProviderTurnRequest, placement: Placement) {
+        use crate::services::chat::queue::input_owner::drive::grant_stalled_for_tests as wake;
+        use crate::services::turn_orchestrator::test_support::queue_item;
+        let first = "needs-login";
+        let marker = self.root.join(first);
+        std::fs::write(&marker, "").unwrap();
+        let channel = self.channel;
+        let message = channel + 10;
+        let shared = self.shared();
+        let mailbox = shared.mailbox(channel.into());
+        let context = shared.queue_persistence_context(&shared.provider);
+        mailbox
+            .v2_ensure_channel(&context, channel.into())
+            .await
+            .unwrap();
+        mailbox
+            .v2_admit_ticket(queue_item(channel, message, 7, 1, first), "first".into())
+            .await
+            .unwrap();
+        let plan = self
+            .produce_with(request, placement, message, &AgyProjection(shared))
+            .await
+            .unwrap();
+        assert!(self.finish(&plan).await);
+        assert!(wake(mailbox, channel).await.is_none());
+        assert_eq!(contents(&self.wire).len(), 1);
+        std::fs::remove_file(marker).unwrap();
+        let restarted = self.shared();
+        let mailbox = restarted.mailbox(channel.into());
+        mailbox
+            .v2_ensure_channel(&context, channel.into())
+            .await
+            .unwrap();
+        assert!(wake(mailbox.clone(), channel).await.is_none());
+        mailbox
+            .v2_admit_ticket(
+                queue_item(channel, message + 1, 7, 2, "next"),
+                "next".into(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(wake(mailbox, channel).await.unwrap().1.message_id, message);
+    }
+
+    fn shared(&self) -> Arc<crate::services::chat::SharedData> {
+        let mut shared = make_shared_data_for_tests_with_storage(Some(self.pool.clone()));
+        let data = Arc::get_mut(&mut shared).unwrap();
+        data.provider = self.dialect.provider();
+        data.set_token_hash_for_test(&self.owner.discord_token_hash);
+        shared
+    }
+}
+
+#[test]
+fn login_refusal_waits_for_a_new_message_without_reposting_pg() {
+    settled_on(
+        Dialect::Agy,
+        true,
+        None,
+        None,
+        "needs-login",
+        async |rig: &mut Rig, log: Log| {
+            use crate::services::chat::actions::control::clear_idle_direct;
+            assert_eq!(log.sent().1, 0);
+            clear_idle_direct(&rig.shared(), &[rig.channel], "owner")
+                .await
+                .unwrap();
+            let (new, answer) = rig.send("needs-login", rig.channel + 10).await;
+            answer.unwrap();
+            assert_eq!(new.unwrap().sent().1, 1);
+            assert_eq!(posts_of(rig, "initial"), 1);
+            kill_direct(&stored(&rig.pool, &rig.owner).await).await;
+        },
+    );
+}
+
+#[test]
+fn handback_after_a_completed_reply_and_closed_writer_pg() {
+    use crate::services::chat::actions::control::clear_idle_direct;
+    settled_on(
+        Dialect::Agy,
+        true,
+        None,
+        None,
+        "after-clear",
+        async |rig: &mut Rig, log: Log| {
+            let record = stored(&rig.pool, &rig.owner).await;
+            assert!(agy_acp::leave_quiet(&record).await.unwrap());
+            registry::wait_ended(&record).await;
+            let key = lookup(&rig.owner, SessionIdentityKind::DiscordChannel);
+            let HostedLookup::Found(row) = load_hosted_execution_pg(&rig.pool, key).await else {
+                panic!("missing completed channel")
+            };
+            registry::retire(&rig.pool, &row, retire::Scope::Ended)
+                .await
+                .unwrap();
+            rig.gate.close();
+            let shared = rig.shared();
+            clear_idle_direct(&shared, &[rig.channel + 1], "owner")
+                .await
+                .expect("absent selector");
+            let result = clear_idle_direct(&shared, &[rig.channel], "owner").await;
+            assert!(
+                result.is_ok(),
+                "completed reply blocked the move: {result:?}"
+            );
+            assert_eq!(rig.selector().await, None);
+            assert_eq!(log.sent().1, 1);
+            assert_eq!(rig.texts(), ["initial"]);
+        },
+    );
+}
+
+#[test]
+fn handback_refuses_a_live_answer_then_accepts_an_ended_execution_pg() {
+    use crate::services::chat::actions::control::clear_idle_direct;
+    direct_turns(async |rig: &mut Rig, log: Log| {
+        let shared = rig.shared();
+        let ids = [rig.channel];
+        let handback = || clear_idle_direct(&shared, &ids, "owner");
+        let hold = interrupted(rig, &log).await;
+        let blocked = handback().await.unwrap_err().at(rig.channel);
+        assert_eq!(blocked.reason, "delivery");
+        std::fs::remove_file(hold).unwrap();
+        restarted(rig).await;
+        assert_eq!(posts_of(rig, "after the pause"), 1);
+        kill_direct(&stored(&rig.pool, &rig.owner).await).await;
+        handback().await.unwrap();
+    });
 }
 
 async fn interrupted(rig: &Rig, log: &Log) -> PathBuf {
@@ -1435,6 +1583,11 @@ fn unbinding_an_official_agy_relay_frees_the_conversation_for_another_thread_pg(
 }
 
 #[test]
+fn typed_screen_reply_survives_the_first_history_failure_pg() {
+    typed_screen(TypedCase::History);
+}
+
+#[test]
 fn agy_typed_screen_resumes_an_input_with_a_split_reply_once_pg() {
     typed_screen(TypedCase::Restart);
 }
@@ -1590,6 +1743,7 @@ async fn agy_typed_screen_settles_with_or_without_a_task_result() {
 }
 
 enum TypedCase {
+    History,
     BeforeFile(bool),
     Legacy(bool),
     Deleted,
@@ -1794,6 +1948,31 @@ fn typed_screen(case: TypedCase) {
             switch_window(&rig.pool, channel, true).await.unwrap();
         }
         writeln!(file, "{input}").unwrap();
+        if matches!(case, TypedCase::History) {
+            expect("from terminal").await;
+            rig.wire.fail_next_history.store(true, Ordering::SeqCst);
+            let tool = serde_json::json!({"type":"PLANNER_RESPONSE","step_index":3,"status":"DONE","tool_calls":[{"name":"read_file","args":{"Path":"example.txt"}}]});
+            writeln!(file, "{tool}").unwrap();
+            poll_within(
+                async || {
+                    (!rig.wire.fail_next_history.load(Ordering::SeqCst))
+                        .then_some(())
+                        .ok_or_else(|| "no tool lookup".to_owned())
+                },
+                WAIT_CAP,
+                "tool history",
+            )
+            .await
+            .unwrap();
+            let result =
+                serde_json::json!({"type":"GENERIC","step_index":4,"status":"DONE","exit_code":0});
+            let reply = serde_json::json!({"type":"PLANNER_RESPONSE","step_index":5,"status":"DONE","content":"terminal answer"});
+            writeln!(file, "{result}\n{reply}").unwrap();
+            expect("terminal answer").await;
+            assert_eq!(posts_of(rig, "terminal answer"), 1);
+            gate.lost();
+            return;
+        }
         if external {
             if matches!(case, TypedCase::Remote) {
                 use crate::services::chat::{

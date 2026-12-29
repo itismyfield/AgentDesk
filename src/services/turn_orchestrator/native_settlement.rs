@@ -48,18 +48,36 @@ pub enum IdleFailure {
 }
 
 #[derive(Debug, Serialize, Deserialize, thiserror::Error)]
-#[error("node move blocked (channel {channel})")]
+#[error("node move blocked (channel {channel}, {reason}, partial={partial})")]
 pub struct IdleBlock {
     pub channel: u64,
     #[serde(default)]
+    pub partial: bool,
+    #[serde(default)]
     pub reason: String,
+}
+
+impl IdleFailure {
+    pub fn at(self, channel: u64) -> IdleBlock {
+        match self {
+            Self::Blocked(at) => at,
+            Self::Partial(partial) => IdleBlock {
+                partial,
+                ..IdleBlock::new(channel, "clear_failed")
+            },
+        }
+    }
 }
 
 impl IdleBlock {
     pub fn new(channel: u64, reason: &'static str) -> Self {
         tracing::warn!(channel_id = channel, reason, "node move blocked");
         let reason = reason.to_owned();
-        Self { channel, reason }
+        Self {
+            channel,
+            reason,
+            partial: false,
+        }
     }
 }
 

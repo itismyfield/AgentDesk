@@ -125,6 +125,48 @@ class ReleasePackagingTests(unittest.TestCase):
                     archive, manifest["repo_head"], "1.2.3", allow_dirty=True), target)
         self.assertEqual(len((self.output / "checksums.txt").read_text().splitlines()), 3)
 
+    def test_publish_requires_every_candidate_stage_for_the_same_build(self):
+        self.ignore_private_files()
+        head = packaging.git(self.root, "rev-parse", "HEAD").strip()
+        command = [sys.executable, str(ROOT / "scripts/verify_release_artifacts.py"), str(self.output),
+                   "--commit", head, "--version", "1.2.3", "--profile", "release-fast"]
+        env = dict(os.environ, GITHUB_RUN_ID="712", PREVIOUS_SHA256="b" * 64,
+                   ROLLBACK_COMMIT=verification.PREVIOUS_COMMIT)
+        for target, system in [("aarch64-apple-darwin", "darwin"), ("x86_64-pc-windows-msvc", "windows"),
+                               ("x86_64-unknown-linux-gnu", "linux")]:
+            archive = packaging.package(self.root, self.binary(system), target, self.output, profile="release-fast")
+            command += ["--target", target]
+            stages = [[name, "pass"] for name in ("install", "start", "version")]
+            stages += [[name, "pass" if system == "linux" else "not_run"]
+                       for name in ("comparison", "environment", "clean_restore", "upgrade_once",
+                                    "rollback_guard", "restore_backup")]
+            previous = dict(kind="source", commit=verification.PREVIOUS_COMMIT,
+                            version=verification.PREVIOUS_VERSION, sha256="b" * 64) if system == "linux" else None
+            report = dict(commit=head, version="1.2.3", target=target, sha256=packaging.sha256(archive),
+                          run="712", previous=previous, stages=stages,
+                          rollback_commit=verification.PREVIOUS_COMMIT if previous else None)
+            path = self.output / f"candidate-{target}.json"
+            path.write_text(json.dumps(report))
+        for change in (None, {"stages": stages[:-1]}, {"stages": stages + stages[-1:]},
+                       {"stages": stages[:-1] + [["restore_backup", "cancelled"]]},
+                       {"stages": stages[:-1] + [["restore_backup", "failed"]]},
+                       {"commit": "0" * 40}, {"target": "aarch64-apple-darwin"}, {"version": "1.2.2"},
+                       {"sha256": "a" * 64}, {"run": "711"}, {"previous": None},
+                       {"previous": previous | {"sha256": "c" * 64}}, {"rollback_commit": head},
+                       {"rollback_commit": None}, {"stages": stages[:3] + stages[4:]}, {}):
+            with self.subTest(change=change):
+                if change is None:
+                    path.unlink()
+                else:
+                    path.write_text(json.dumps(report | change))
+                result = subprocess.run(command, env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, int(change != {}), result.stderr)
+                if change != {}:
+                    self.assertIn("1.2.3", result.stderr)
+        path.write_text(json.dumps(report | {"rollback_commit": head}))
+        result = subprocess.run(command, env=env | {"ROLLBACK_COMMIT": head}, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_packaged_source_provenance_requires_matching_ci_and_binary(self):
         self.ignore_private_files()
         head = packaging.git(self.root, "rev-parse", "HEAD").strip()

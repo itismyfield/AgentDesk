@@ -66,8 +66,9 @@ The single-cell driver can select [E-35](../../tests/e2e/tui_relay/scenarios/E-3
 on either hc cell. [Automatic deployment smoke](../../scripts/e2e/post_deploy_smoke.sh)
 marks this check inapplicable on hc. A successful E-1 round trip does not
 establish durable delivery. For a manual E-35 run, the [delivery probe](../../scripts/e2e/tui_relay/durable_delivery.py)
-checks the posted message in the O ledger when O owns the channel. Otherwise
-it checks the legacy receipt and covering frontier.
+requires exactly one `posted` entry for the response message ID in
+`o_store/<channel>/ledger.jsonl`. Its serial must match a preceding `prepared`
+body for that channel and provider. A missing receipt fails the scenario.
 
 ## Driver
 
@@ -138,11 +139,12 @@ unchanged value fails the step as `restart not observed`, and a missing value is
 unevaluable before any kickstart.
 
 After every executed scenario, the driver also asserts the tested cell's
-mailbox is idle via `/api/health/detail`: `agent_turn_status=idle`,
-`queue_depth=0`, no cancel token, no inflight state, no active user message, no
-pending Discord callback, and no stale/relay-stall proof. It also checks the
-tested provider/channel's on-disk pending queue and queued placeholder files
-under the runtime root are empty.
+mailbox is idle via `/api/health/detail`. It checks for `agent_turn_status=idle`,
+`queue_depth=0`, `queue_holds_input=false`, no cancel token, no inflight state,
+no active user message, no pending Discord callback, and no stale or stalled
+relay. If the mailbox is absent, deployment preflight checks `persisted_queues`
+for the same provider and channel. The post-scenario check still requires
+an observed mailbox.
 
 `assert_turn_active` is the opposite probe: the target mailbox in
 `/api/health/detail` must still be busy with `active_user_message_id` equal to
