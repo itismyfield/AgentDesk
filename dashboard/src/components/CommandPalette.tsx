@@ -11,6 +11,7 @@ import { plainLine } from "../lib/plainLine";
 import { CommandMenu, type CommandMenuCommand, type CommandMenuGroup, type CommandMenuLabels } from "../kit/pro/command-menu";
 import AgentPersona from "./AgentPersona";
 import { filterCommandGroups } from "./commandPaletteSearch";
+import { startActions } from "./startActions";
 import { unlinkedSessionTitle } from "./home/homeModel";
 import type { Notification } from "./NotificationCenter";
 import { boardOptions, useProjects } from "./projects/projectQueries";
@@ -224,6 +225,12 @@ export default function CommandPalette({
     const limitIdle = <T,>(items: T[]) => (hasQuery ? items : items.slice(0, IDLE_PREVIEW_LIMIT));
 
     return [
+      {
+        id: "start-actions",
+        label: tr("이런 일을 시작해요", "Get started"),
+        recommended: false,
+        commands: startActions(isKo).map(({ path, ...action }) => ({ ...action, onSelect: pick(() => onNavigate(path)) })),
+      },
       {
         id: "navigate",
         label: tr("이동", "Navigate"),
