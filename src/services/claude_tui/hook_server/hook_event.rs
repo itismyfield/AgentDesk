@@ -10,9 +10,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::HookEventKind;
+use super::{HookEventKind, relay_receipts as receipt};
 use crate::services::tui_prompt_dedupe::binding_context::{
-    BINDING_HEADER, BindingContext, CapturedContext, decode_binding_header,
+    BINDING_HEADER, BindingContext, CapturedContext, context_path, decode_binding_header,
 };
 
 #[derive(Clone, Debug, Serialize)]
@@ -110,7 +110,7 @@ fn keep<T>(items: &mut Vec<T>, item: T) -> Option<T> {
     lost
 }
 
-pub fn note_choice_hook(nonce: &str, kind: &HookEventKind, payload: &Value) {
+pub fn note_choice_hook(nonce: &str, kind: &HookEventKind, payload: &Value, at: DateTime<Utc>) {
     use std::hash::BuildHasher;
     static INPUTS: LazyLock<std::hash::RandomState> = LazyLock::new(std::hash::RandomState::new);
     let agent = payload["agent_id"].as_str();
@@ -121,9 +121,14 @@ pub fn note_choice_hook(nonce: &str, kind: &HookEventKind, payload: &Value) {
     let mut executions = executions();
     if (*kind == HookEventKind::Stop && root) || (*kind == HookEventKind::SubagentStop && !root) {
         CHOICE_REQUESTS.send_modify(|requests| {
+            let before = Utc::now() - chrono::Duration::days(1);
+            requests.stopped.retain(|_, end| *end > before);
+            let who = (nonce.to_owned(), agent.map(str::to_owned));
+            let end = requests.stopped.entry(who).or_insert(at);
+            *end = (*end).max(at);
             requests
                 .live
-                .retain(|_, p| p.nonce != nonce || p.agent.as_str() != agent)
+                .retain(|_, p| p.nonce != nonce || p.agent.as_str() != agent || p.started > at);
         });
         if executions.get_mut(nonce).is_some_and(|e| e.retire(agent)) {
             executions.remove(nonce);
@@ -288,16 +293,24 @@ pub fn permission_channels() -> Vec<u64> {
         .collect()
 }
 
-pub fn permission(channel: u64) -> Option<(u64, String, ChoiceRequest)> {
+pub fn permission(
+    channel: u64,
+    preferred: Option<&str>,
+) -> Option<(String, (u64, String, ChoiceRequest))> {
     let requests = CHOICE_REQUESTS.borrow();
-    let (&seq, p) = requests.live.iter().find(|(_, p)| p.channel == channel)?;
-    Some((seq, p.nonce.clone(), p.question.clone()))
+    let (&seq, p) = requests
+        .live
+        .iter()
+        .filter(|(_, p)| p.channel == channel)
+        .min_by_key(|(_, p)| Some(p.id.as_str()) != preferred)?;
+    Some((p.nonce.clone(), (seq, p.id.clone(), p.question.clone())))
 }
 
-pub fn decide(nonce: &str, seq: u64, allow: bool) -> bool {
+pub fn decide(nonce: &str, seq: u64, id: &str, allow: bool) -> bool {
     let mut pending = None;
     CHOICE_REQUESTS.send_if_modified(|requests| {
-        if requests.live.get(&seq).is_some_and(|p| p.nonce == nonce) {
+        let same = |p: &Pending| p.nonce == nonce && p.id == id;
+        if requests.live.get(&seq).is_some_and(same) {
             pending = requests.live.remove(&seq);
         }
         pending.is_some()
@@ -305,14 +318,81 @@ pub fn decide(nonce: &str, seq: u64, allow: bool) -> bool {
     pending.is_some_and(|p| p.sender.send(allow).is_ok())
 }
 
-pub(super) async fn ask(nonce: &str, channel: u64, p: Value, current: impl Fn() -> bool) -> Value {
+pub(super) struct Permission {
+    id: String,
+    started: DateTime<Utc>,
+    proof: Option<([u8; 32], String)>,
+}
+
+impl Permission {
+    pub(super) fn receive(
+        headers: &axum::http::HeaderMap,
+        published: DateTime<Utc>,
+        ctx: &BindingContext,
+        session: &str,
+        payload: &Value,
+    ) -> Option<Self> {
+        use crate::services::platform::private_file::open_private;
+        use std::io::Read;
+        let get = |name: &str| headers.get(name)?.to_str().ok();
+        let attempt = get(receipt::RELAY_REQUEST_ID_HEADER)?.to_owned();
+        let Some(header) = headers.get(receipt::QUESTION) else {
+            return Some(Self {
+                started: published,
+                id: uuid::Uuid::new_v4().to_string(),
+                proof: None,
+            });
+        };
+        let wire = header.to_str().ok()?;
+        let (uuid, at) = wire.split_once('/')?;
+        let uuid = uuid::Uuid::parse_str(uuid).ok()?;
+        let started = at.parse::<DateTime<Utc>>().ok()?;
+        if started < ctx.created_at
+            || started > published
+            || Utc::now() - started > chrono::Duration::seconds(receipt::LIFETIME as i64)
+        {
+            return None;
+        }
+        let path = context_path("claude", &ctx.execution_nonce)
+            .ok()?
+            .with_extension(format!("{uuid}.key"));
+        let mut key = [0; 32];
+        open_private(&path).ok()?.read_exact(&mut key).ok()?;
+        Some(Self {
+            started,
+            id: receipt::identity(wire, session, get(BINDING_HEADER)?, payload),
+            proof: Some((key, attempt)),
+        })
+    }
+
+    fn reply(&self, allow: bool) -> Value {
+        match &self.proof {
+            None => receipt::decision(allow),
+            Some((key, attempt)) => {
+                Value::String(receipt::proof(key, &self.id, attempt, allow).to_string())
+            }
+        }
+    }
+}
+
+pub(super) async fn ask(
+    nonce: &str,
+    channel: u64,
+    p: Value,
+    live: Permission,
+    current: impl Fn() -> bool,
+) -> Option<Value> {
     use serde_json::json;
     let Some(name) = p["tool_name"].as_str().filter(|n| !n.is_empty()) else {
-        return json!({});
+        return Some(json!({}));
     };
     let input = &p["tool_input"];
-    if !current() || !input.is_object() {
-        return json!({});
+    let agent = p["agent_id"].as_str();
+    if !current()
+        || !input.is_object()
+        || (!p["agent_id"].is_null() && agent.is_none_or(str::is_empty))
+    {
+        return Some(json!({}));
     }
     let question = ChoiceRequest::approval(
         name,
@@ -323,29 +403,41 @@ pub(super) async fn ask(nonce: &str, channel: u64, p: Value, current: impl Fn() 
     );
     let (sender, mut rx) = tokio::sync::oneshot::channel();
     let open = Open(SEQ.fetch_add(1, Ordering::Relaxed));
-    CHOICE_REQUESTS.send_modify(|requests| {
+    let mut stopped = false;
+    if !CHOICE_REQUESTS.send_if_modified(|requests| {
+        stopped = requests
+            .stopped
+            .get(&(nonce.to_owned(), agent.map(str::to_owned)))
+            .is_some_and(|at| *at >= live.started);
+        if stopped || requests.live.values().any(|p| p.id == live.id) {
+            return false;
+        }
         requests.live.insert(
             open.0,
             Pending {
                 channel,
+                id: live.id.clone(),
+                started: live.started,
                 nonce: nonce.to_owned(),
                 agent: p["agent_id"].clone(),
                 question,
                 sender,
             },
         );
-    });
+        true
+    }) {
+        return stopped.then(|| json!({}));
+    }
     loop {
         tokio::select! {
             answer = &mut rx => {
                 if let Ok(allow) = answer && current() {
-                    let behavior = if allow { "allow" } else { "deny" };
-                    return json!({"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":behavior}}});
+                    return Some(live.reply(allow));
                 }
                 break;
             }
             _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => if !current() { break; }
         }
     }
-    json!({})
+    Some(json!({}))
 }

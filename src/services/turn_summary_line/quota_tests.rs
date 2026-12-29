@@ -814,7 +814,8 @@ fn antigravity_footer_requires_both_account_witnesses_and_the_used_model_group()
     assert!(Sample::observed(None, Some(&buckets), observed).is_none());
     assert!(Sample::observed(Some(account), None, observed).is_none());
     for outcome in [Outcome::Cancelled, Outcome::Failed] {
-        assert!(!footer(outcome, "gemini-3.8-pro", observed).contains('\n'));
+        let text = footer(outcome, "gemini-3.8-pro", observed);
+        assert!(!text.contains("5h") && !text.contains("7d"), "{text}");
     }
 
     let other_group_only = Sample::observed(Some(account), Some(&buckets[2..]), observed).unwrap();

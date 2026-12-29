@@ -5,7 +5,7 @@ const RUN_ATTENTION_REASON: &str = "routine_run_attention";
 
 pub(super) fn attention_message(routine: &RoutineRecord, summary: &str) -> String {
     format!(
-        "루틴 {} · {summary}\n{ROUTINE_HISTORY_GUIDANCE}",
+        "‘{}’ {summary}\n{ROUTINE_HISTORY_GUIDANCE}",
         compact(&routine.name, 80)
     )
 }
@@ -65,9 +65,9 @@ impl RoutineDiscordLogger {
             && (thread || routine.pause_reason.as_deref() == Some(PAUSE_REASON_FAILURE));
         let summary = match status.as_str() {
             "failed" if retry == Some(true) => return Ok(false),
-            "failed" if failure_paused => "실행 실패 · 일시정지됨",
-            "failed" if thread => "실행 실패 · 점검이 필요합니다",
-            "paused" => "일시정지됨 · 실행 이력을 확인해 주세요",
+            "failed" if failure_paused => "실행에 실패해 멈췄어요. 확인 후 다시 시작해 주세요.",
+            "failed" if thread => "실행에 실패했어요.",
+            "paused" => "예약 작업이 멈췄어요.",
             _ => return Ok(false),
         };
         self.log_to_routine_target(

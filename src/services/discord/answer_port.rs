@@ -9,6 +9,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use crate::domain::ids::{ChannelId, MessageId};
+use crate::services::chat::http::{link_preview_flags, outbound_text};
 use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude as serenity;
 use serenity::GetMessages;
@@ -34,6 +35,7 @@ pub struct GatewayPort {
     owner: Option<output::Scope>,
     verified_alarm_input: Option<(u64, u64)>,
     agy_correlation: Option<agy::Correlation>,
+    title: Option<&'static str>,
     preview_source: Option<ChannelId>,
     reply_to: Option<u64>,
     nonce: Option<String>,
@@ -52,6 +54,7 @@ impl GatewayPort {
             owner: None,
             verified_alarm_input: None,
             agy_correlation: None,
+            title: None,
             preview_source: None,
             reply_to: None,
             nonce: None,
@@ -267,40 +270,25 @@ impl DiscordPort for GatewayPort {
         let nonce = self.nonce.clone();
         let (bot_id, reply_to) = (self.bot_id, self.reply_to);
         let source = self.preview_source;
-        use crate::services::turn_summary_line::{CLAUDE_MODEL_NOTICE, FAILED_MARK};
-        let resume = source.is_none()
-            && content.starts_with(FAILED_MARK)
-            && content.lines().nth(1) == Some(CLAUDE_MODEL_NOTICE)
+        let title = self.title;
+        let resume = title == Some("모델 확인")
             && self.owner.as_ref().is_none_or(|s| s.provider == "claude");
         let (client, base) = (self.wire_client(), self.wire_base());
         let deadline = agy.is_none().then(|| Instant::now() + UNSENT_LIMIT);
         async move {
-            let message = crate::services::chat::http::text_message(source)
-                .content(content)
-                .allowed_mentions(crate::services::chat::http::relay_allowed_mentions());
+            let message = outbound_text(
+                &content,
+                link_preview_flags(source),
+                reply_to.map(|id| (ChannelId::new(channel), MessageId::new(id))),
+                false,
+                agy.as_ref().map(|c| c.nonce.as_str()).or(nonce.as_deref()),
+            );
             let message = if resume {
                 message.button(serenity::CreateButton::new("a2c:continue").label("이어서 하기"))
             } else {
                 message
             };
-            let message = match reply_to {
-                Some(id) => message.reference_message(
-                    serenity::MessageReference::from((
-                        serenity::ChannelId::new(channel),
-                        serenity::MessageId::new(id),
-                    ))
-                    .fail_if_not_exists(false),
-                ),
-                None => message,
-            };
-            let message = match (&agy, nonce) {
-                (Some(correlation), _) => correlation.attach(message),
-                (_, Some(nonce)) => message
-                    .nonce(serenity::Nonce::String(nonce))
-                    .enforce_nonce(true),
-                _ => message,
-            };
-            let body = match serde_json::to_vec(&message) {
+            let body = match crate::services::chat::http::notice_bytes(message, title) {
                 Ok(body) => body,
                 Err(error) => return PostOutcome::Uncertain(error.to_string()),
             };
@@ -366,11 +354,12 @@ impl DiscordPort for GatewayPort {
         origin: Option<output::Artifact>,
         reply_to: Option<u64>,
         nonce: Option<String>,
-        body: bool,
+        (body, title): (bool, Option<&'static str>),
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
         let port = Self {
             reply_to,
             nonce,
+            title,
             preview_source: body.then(|| ChannelId::new(channel)),
             ..self.clone()
         };
@@ -468,7 +457,7 @@ mod tests {
         crate::config_live_reload::install(config);
 
         let mock = Mock::start(
-            (0..5)
+            (0..6)
                 .map(|_| {
                     reply(
                         "400 Bad Request",
@@ -484,10 +473,9 @@ mod tests {
             .ratelimiter_disabled(true)
             .build();
         let port = GatewayPort::new(Arc::new(http), 42);
-
-        for body in [true, false] {
+        for (body, title) in [(true, None), (false, None), (false, Some("모델 확인"))] {
             let outcome = await_within(
-                port.post_origin_reply(channel, content.into(), None, None, None, body),
+                port.post_origin_reply(channel, content.into(), None, None, None, (body, title)),
                 WAIT_CAP,
             )
             .await;
@@ -495,6 +483,7 @@ mod tests {
         }
 
         let piece = |source, reply_to| Piece {
+            title: None,
             source,
             payload: content.into(),
             payload_hash: hash(content),
@@ -523,8 +512,16 @@ mod tests {
                 (payload["flags"].as_u64().unwrap(), reply.map(str::to_owned))
             })
             .unzip();
-        assert_eq!(flags, [0, 4, 0, 4, 4]);
-        assert_eq!(replies, [None, None, Some("4242".into()), None, None]);
+        assert_eq!(flags, [0, 4, 0, 0, 4, 4]);
+        assert_eq!(replies, [None, None, None, Some("4242".into()), None, None]);
+        for (i, (_, bytes)) in mock.requests().iter().enumerate() {
+            let post: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+            assert_eq!(post["content"], content);
+            assert_eq!(
+                post["embeds"][0]["title"].as_str(),
+                (i == 2).then_some("모델 확인")
+            );
+        }
         drop(live);
     }
 

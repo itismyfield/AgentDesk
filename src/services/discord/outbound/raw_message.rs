@@ -1,6 +1,6 @@
 use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePostErrorKind};
 
-use crate::services::chat::http::relay_message_payload;
+use crate::services::chat::http::{relay_message_payload, with_embed};
 use adk_runtime::services::discord_http::{discord_api_url, rest_admission::admitted};
 use poise::serenity_prelude::MessageFlags;
 
@@ -71,10 +71,10 @@ pub async fn post_raw_message_once(
     base_url: &str,
     channel_id: &str,
     message: &str,
-    flags: MessageFlags,
+    (flags, embed): (MessageFlags, Option<&serde_json::Value>),
 ) -> Result<String, DispatchMessagePostError> {
     let message_url = discord_api_url(base_url, &format!("/channels/{channel_id}/messages"));
-    let payload = relay_message_payload(message, flags);
+    let payload = with_embed(relay_message_payload(message, flags), embed);
     let response = send_with_rate_limit_retry(|| {
         client
             .post(&message_url)
@@ -105,17 +105,21 @@ pub async fn edit_raw_message_once(
     channel_id: &str,
     message_id: &str,
     content: &str,
-    flags: MessageFlags,
+    (flags, embed): (MessageFlags, Option<&serde_json::Value>),
 ) -> Result<String, DispatchMessagePostError> {
     let url = discord_api_url(
         base_url,
         &format!("/channels/{channel_id}/messages/{message_id}"),
     );
+    let payload = with_embed(
+        serde_json::json!({"content":content,"flags":flags.bits()}),
+        embed,
+    );
     let response = send_with_rate_limit_retry(|| {
         client
             .patch(&url)
             .header("Authorization", format!("Bot {}", token))
-            .json(&serde_json::json!({ "content": content, "flags": flags.bits() }))
+            .json(&payload)
     })
     .await
     .map_err(|error| {
