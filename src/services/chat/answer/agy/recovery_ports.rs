@@ -1,3 +1,4 @@
+use super::boot_recovery::RecoveryTurn;
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
@@ -270,13 +271,6 @@ impl SharedData {
         .map(Some)
         .map_err(|error| error.to_string())
     }
-}
-
-pub struct RecoveryTurn {
-    pub lease: super::TurnLease,
-    pub execution: uuid::Uuid,
-    pub cancel: Option<Arc<crate::services::provider::CancelToken>>,
-    pub restarted: bool,
 }
 
 impl RecoveryTurn {

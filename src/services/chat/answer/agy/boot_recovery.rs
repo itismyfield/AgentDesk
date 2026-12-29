@@ -2,7 +2,6 @@ use super::autonomous::{Relay, owns, watched};
 use super::producer::BootHost;
 pub use super::recovery::RecoveryScope;
 use super::recovery::{Recovery, ScreenRecovery, recover, screen_record, screen_turn};
-pub use super::recovery_ports::RecoveryTurn;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedRecord, HostedState, SourceRef,
 };
@@ -157,6 +156,13 @@ pub(super) fn fence(
     let gate = relay_gate(snapshot, provider.as_str(), channel)?;
     let epoch = gate.current().epoch()?;
     Some((gate, epoch))
+}
+
+pub struct RecoveryTurn {
+    pub lease: super::TurnLease,
+    pub execution: uuid::Uuid,
+    pub cancel: Option<Arc<crate::services::provider::CancelToken>>,
+    pub restarted: bool,
 }
 
 pub(super) async fn selected_destination(snapshot: &BootChannels, channel: u64) -> bool {
