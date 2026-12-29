@@ -1,7 +1,8 @@
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
-import { Fragment, useId, useState } from "react";
+import { Fragment, useEffect, useId, useRef, useState } from "react";
 import { type ClusterJoinInstructions, clusterJoinId, clusterJoinOrigin, getClusterJoinInstructions } from "../../api/clusterNodes";
+import { startAccessDenied } from "../startActions";
 import type { SettingsTr } from "./SettingsPanelTypes";
 import { SettingsAction, SettingsNotice, SettingsTextField } from "./SettingsPrimitives";
 
@@ -14,9 +15,17 @@ function unavailableReason(status: ClusterJoinInstructions["status"] | undefined
   return tr("지금 켜져 있는 허브를 확인하지 못했어요.", "No single online hub is confirmed.");
 }
 
-export function MachineJoinGuide({ tr }: { tr: SettingsTr }) {
+export function MachineJoinGuide({ tr, autoOpen = false, onAutoOpenConsumed }: { tr: SettingsTr; autoOpen?: boolean; onAutoOpenConsumed?: () => void }) {
   const id = useId();
   const [open, setOpen] = useState(false);
+  const consumed = useRef(false);
+  useEffect(() => {
+    if (!autoOpen) { consumed.current = false; return; }
+    if (consumed.current) return;
+    consumed.current = true;
+    setOpen(true);
+    onAutoOpenConsumed?.();
+  }, [autoOpen, onAutoOpenConsumed]);
   const [runnerId, setRunnerId] = useState("");
   const [runnerOrigin, setRunnerOrigin] = useState("");
   const guide: UseQueryResult<ClusterJoinInstructions> = useQuery({
@@ -57,6 +66,7 @@ export function MachineJoinGuide({ tr }: { tr: SettingsTr }) {
       {open ? (
         <section id={id} aria-label={tr("컴퓨터 추가 안내", "Device join instructions")} className="flex min-w-0 flex-col gap-4 pt-3 text-[13px] leading-5 break-keep">
           {guide.isFetching ? <SettingsNotice role="status">{tr("허브를 확인하는 중…", "Checking the hub…")}</SettingsNotice>
+            : startAccessDenied(guide.error) ? <SettingsNotice role="alert" tone="err">{tr("연결 안내를 볼 권한이 없어요. 허브 운영자에게 권한을 확인해 주세요.", "You cannot access the join guide. Check permission with the hub operator.")}</SettingsNotice>
             : guide.isError ? <SettingsNotice role="alert" tone="err">{tr("안내를 불러오지 못했어요. 허브가 켜져 있는지, 운영자 권한이 있는지 확인해 주세요.", "Could not load the join instructions. Check the hub or your operator access.")}</SettingsNotice>
             : !ready ? <SettingsNotice role="status">{unavailableReason(guide.data?.status, tr)}</SettingsNotice>
             : (
