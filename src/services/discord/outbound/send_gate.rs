@@ -523,6 +523,32 @@ mod send_source_tests {
     };
     use crate::services::message_outbox::source_registry::SendCallerClass;
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn expired_mailbox_retry_recovers_the_posted_notice_card() {
+        use crate::services::chat::terminal::relay_e2e::discord_mock as discord;
+        let mock = discord::DiscordMockState::new();
+        let text = crate::domain::outbound::alert_origin::mailbox_content("접수 확인", "n1");
+        let mut message = discord::history_message_json(42, "", true);
+        message["embeds"] = serde_json::json!([{
+            "type":"rich", "title":"접수 확인", "color":0x3498DB, "description":text
+        }]);
+        mock.seed_history_message(message);
+        let (proxy, gateway, server) = discord::start(mock).await;
+        let ctx = discord::serenity_context(proxy, gateway).await;
+        let result = super::mailbox_receipt(
+            ctx.http,
+            (discord::CHANNEL_ID, discord::BOT_ID),
+            &text,
+            "n1",
+            Some(chrono::DateTime::UNIX_EPOCH),
+            Some("접수 확인"),
+        )
+        .await;
+        server.abort();
+        assert_eq!(result, Ok("42".to_owned()));
+    }
+
     #[test]
     fn reserved_gate_requires_explicit_outbox_authority_and_preserves_other_delivery() {
         let other = super::ManualOutboundDeliveryId {

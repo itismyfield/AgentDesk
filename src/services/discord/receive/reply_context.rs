@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::chat::http::message_text;
 use crate::services::chat::outbound::bot_http;
 use crate::services::chat::outbound::bot_http::RuntimeHttpCache;
 use crate::services::chat::shared_state::PortFuture;
@@ -25,7 +26,7 @@ pub(in crate::services::chat) async fn build_reply_context(
     let preceding = preceding.unwrap_or_default();
     let preceding = preceding
         .iter()
-        .map(|m| (m.author.name.as_str(), m.content.as_str()))
+        .map(|m| (m.author.name.as_str(), message_text(m)))
         .collect::<Vec<_>>();
     message_context(ref_msg, &preceding)
 }
@@ -95,7 +96,7 @@ fn message_context(
     format_reply_context(
         &message.author.name,
         message.id.get(),
-        &message.content,
+        message_text(message),
         &attachments,
         preceding_newest_first,
     )
@@ -318,6 +319,15 @@ mod tests {
         created["type"] = 18.into();
         mock.seed_history_message(created);
         assert_eq!(context(titled).await, None);
+        let notice = ChannelId::new(parent.get() + 1_002);
+        let mut card = discord_mock::history_message_json(notice.get(), "", true);
+        let text = "하루가 지나 글 1건을 처리하지 못했어요. 필요하면 다시 보내 주세요.";
+        card["embeds"] = serde_json::json!([{
+            "type":"rich", "title":"입력 만료", "color":0x3498DB, "description":text
+        }]);
+        mock.seed_history_message(card);
+        let quote = context(notice).await.unwrap();
+        assert!(quote.contains(text), "{quote}");
         mock.seed_history_message(discord_mock::history_message_json(
             thread.get(),
             "the login page is broken",
