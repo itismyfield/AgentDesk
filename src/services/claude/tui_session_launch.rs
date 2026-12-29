@@ -128,6 +128,7 @@ pub(crate) fn prepare_claude_hosted_launch(
         return Err("Claude Code Mode transcript names another session".into());
     }
     let launch = ClaudeTuiLaunchSettings {
+        channel: context.channel_id.is_some_and(|id| id != 0),
         code_mode: launch_code_mode(
             context.channel_id,
             resume,
@@ -244,6 +245,7 @@ mod hosted_env_tests {
         use std::os::unix::fs::PermissionsExt;
         use std::path::Path;
         const CODE_MODE: &str = "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE";
+        const WAIT: &str = "CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIMEOUT";
         const MODEL: &str = "test-claude";
         const PROMPT: &str = "same agent's context";
         const EFFORT: &str = "low";
@@ -326,6 +328,11 @@ fi
                 .args(["-c", command])
                 .current_dir(root.path())
                 .env("CHILD_TAG", tag);
+            if tag == "herdr_core" {
+                child.env(WAIT, "1");
+            } else {
+                child.env_remove(WAIT);
+            }
             if inherited_mode {
                 child.env(CODE_MODE, "1");
             } else {
@@ -355,6 +362,7 @@ fi
         assert_eq!(hosted.cwd, root.path());
         let (status, (env, args)) = run("herdr_core", &hosted.command, false);
         assert!(status.success(), "{status}");
+        assert!(!env.contains_key(WAIT));
         assert!(!env.contains_key(CODE_MODE));
         let binding = prepared.path.display().to_string();
         assert_eq!(env.get("AGENTDESK_BINDING_CONTEXT"), Some(&binding));
@@ -623,6 +631,7 @@ invalid
                 .unwrap();
                 let tag = format!("hosted-{case}");
                 let (status, (env, args)) = run(&tag, &hosted.command, inherited);
+                assert_eq!(env.get(WAIT).map(String::as_str), Some("1"), "{tag}");
                 let denied_resume = case == "resume-user-off";
                 assert_eq!(status.code(), Some(i32::from(denied_resume)), "{tag}");
                 assert_eq!(
