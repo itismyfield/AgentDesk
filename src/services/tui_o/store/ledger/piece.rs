@@ -14,14 +14,14 @@ pub struct PieceRecord {
     pub posted_payload_thinking: bool,
     pub anchor_id: u64,
     pub epoch: u64,
-    pub prepared_at: DateTime<Utc>,
     pub outcome: Option<PieceOutcome>,
-    pub outcome_at: Option<DateTime<Utc>>,
     pub(in crate::services::tui_o) details: Arc<PieceDetails>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PieceDetails {
+    pub prepared_at: DateTime<Utc>,
+    pub outcome_at: Option<DateTime<Utc>>,
     pub tool_card_members: Vec<String>,
     pub payload: String,
     pub nonce: Option<String>,
@@ -62,6 +62,8 @@ impl PieceRecord {
             (Some(LocalRetryMark::Budget), None, None) => self.details = Arc::clone(&BUDGET),
             _ => {
                 let details = Arc::make_mut(&mut self.details);
+                details.prepared_at = DateTime::default();
+                details.outcome_at = None;
                 details.payload = String::new();
                 details.tool_card_members = Vec::new();
                 details.nonce = None;
@@ -80,7 +82,7 @@ impl PieceRecord {
     pub(crate) fn needs_origin(&self) -> bool {
         use crate::domain::intake_identity::MISSING_STAMP;
         self.unit_key.kind == crate::services::tui_o::shadow::UnitKind::Body
-            && matches!(&self.outcome, Some(PieceOutcome::Unresolved(reason)) if reason == MISSING_STAMP)
+            && matches!(&self.outcome, Some(PieceOutcome::Unresolved(reason)) if reason.as_str() == MISSING_STAMP)
     }
 
     pub(in crate::services::tui_o) fn next_send(&self, serial: u64) -> Option<LocalRetryMark> {
@@ -110,6 +112,27 @@ impl PieceRecord {
 }
 
 impl super::LedgerState {
+    pub(super) fn resolve(&mut self, serial: u64, outcome: PieceOutcome, at: DateTime<Utc>) {
+        let Some(piece) = self.pieces.get_mut(&serial) else {
+            return self.violate(format!("result for unprepared serial {serial}"));
+        };
+        if matches!(piece.outcome, Some(PieceOutcome::Posted(_))) {
+            return self.violate(format!("serial {serial} has a result after Posted"));
+        }
+        if let PieceOutcome::Posted(_) = outcome {
+            piece.posted_payload_nonblank = piece.has_nonblank_payload();
+            piece.posted_payload_thinking = piece.has_thinking_label();
+            piece.release_posted();
+        } else {
+            piece.outcome_at = Some(at);
+        }
+        piece.outcome = Some(outcome);
+        self.index_resolved(serial);
+        if self.open_serial == Some(serial) {
+            self.open_serial = None;
+        }
+    }
+
     pub(crate) fn awaiting_origin(&self) -> bool {
         self.budget_roots(0)
             .any(|serial| self.piece(serial).is_some_and(PieceRecord::needs_origin))

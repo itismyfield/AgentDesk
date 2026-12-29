@@ -156,7 +156,7 @@ async fn i9743_history_cannot_assign_echo_shared_with_an_earlier_piece() {
     writer.settle_open().await.unwrap();
     assert_eq!(
         outcome(&mut writer, "c1"),
-        Some(PieceOutcome::Ambiguous(vec![1000]))
+        Some(PieceOutcome::Ambiguous(vec![1000].into()))
     );
 }
 
@@ -216,7 +216,7 @@ async fn restart_misses_a_prepared_tool_line_without_reading_history_or_delaying
         assert_eq!(writer.deliver(&piece("reply", "answer")).await, Step::Done);
         let ledger = writer.store().ledger();
         assert!(
-            matches!(&ledger.piece(1).unwrap().outcome, Some(PieceOutcome::Unresolved(reason)) if reason == "tool line missed at restart without message ID")
+            matches!(&ledger.piece(1).unwrap().outcome, Some(PieceOutcome::Unresolved(reason)) if reason.as_str() == "tool line missed at restart without message ID")
         );
         assert!(ledger.unresolved().is_none() && !ledger.awaits_send(1));
     }
@@ -240,7 +240,7 @@ async fn restart_still_waits_and_alarms_for_an_unconfirmed_reply_body() {
     let reason = "same-author non-exact message observed";
     assert_eq!(
         outcome(&mut writer, "c1"),
-        Some(PieceOutcome::Unresolved(reason.into()))
+        Some(PieceOutcome::Unresolved(Box::new(reason.into())))
     );
     assert!(matches!(
         harness.alarms.taken().as_slice(),
@@ -279,7 +279,7 @@ async fn a_live_tool_post_keeps_its_strict_confirmation_without_an_answer_alarm(
     writer.settle_open().await.unwrap();
     assert!(matches!(
         &writer.store().ledger().piece(0).unwrap().outcome,
-        Some(PieceOutcome::Unresolved(reason)) if reason == "same-author non-exact message observed"
+        Some(PieceOutcome::Unresolved(reason)) if reason.as_str() == "same-author non-exact message observed"
     ));
     assert_eq!(start.elapsed(), confirm::LAST_LOOK);
     assert_eq!(harness.port.history_reads.load(Ordering::SeqCst), 2);
