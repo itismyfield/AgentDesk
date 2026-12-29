@@ -80,7 +80,7 @@ fn post_result(outcome: PostOutcome, action: &str) -> Post {
         PostOutcome::Refused(status) => {
             Post::NotSent(format!("agy Discord {action} refused ({status})"))
         }
-        PostOutcome::Withheld(reason) | PostOutcome::NotSent(reason, _) => Post::NotSent(reason),
+        PostOutcome::Withheld(reason) | PostOutcome::NotSent(reason, _) => Post::Withheld(reason),
         PostOutcome::Uncertain(reason) => Post::Unknown(reason),
     }
 }
@@ -108,7 +108,7 @@ impl Transport for GatewayPort {
 
     async fn post(&self, channel: u64, piece: &Piece) -> Post {
         if piece.payload_hash != hash(&piece.payload) {
-            return Post::NotSent("agy output payload hash changed".into());
+            return Post::Withheld("agy output payload hash changed".into());
         }
         let origin = self.recorded_origin(channel, piece);
         if let Some((filename, bytes)) = &piece.attachment {
@@ -217,7 +217,7 @@ impl crate::services::chat::agy_delivery::LiveTransport for GatewayPort {
     ) -> Post {
         use super::{http_status, owner_guarded, refusal, seen};
         if next.nonce != previous.nonce || hash(&next.payload) != next.payload_hash {
-            return Post::NotSent("agy activity payload or nonce changed".into());
+            return Post::Withheld("agy activity payload or nonce changed".into());
         }
         let echo_hash = hash_echo(&next.payload);
         let http = self.http.clone();

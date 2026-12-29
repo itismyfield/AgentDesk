@@ -284,12 +284,12 @@ impl BootBacklog {
 
     pub(super) fn finish(self, store: &ChannelStore, suspension: Suspension) -> StaleProgress {
         let mut result = StaleProgress {
+            answers: HashSet::new(),
             suspension,
             closed_through: HashMap::new(),
             progress: Default::default(),
             excluded: 0,
         };
-        let mut answers = HashSet::new();
         for (source, mut scan) in self.scan {
             let Some(cursor) = store.cursor(&source) else {
                 continue;
@@ -324,7 +324,7 @@ impl BootBacklog {
                     scan.closed.truncate(before);
                 }
             }
-            answers.extend(scan.answers);
+            result.answers.extend(scan.answers);
             scan.closed
                 .sort_unstable_by_key(|span| (span.end, span.start));
             for (kind, key, range) in scan.progress {
@@ -343,9 +343,9 @@ impl BootBacklog {
                 result.closed_through.insert(source, span.end);
             }
         }
-        for key in answers {
-            result.progress[ProgressKind::Thinking as usize].remove(&key);
-            result.progress[ProgressKind::LegacyThinking as usize].remove(&key);
+        for key in &result.answers {
+            result.progress[ProgressKind::Thinking as usize].remove(key);
+            result.progress[ProgressKind::LegacyThinking as usize].remove(key);
         }
         result
     }
@@ -376,18 +376,26 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         judged.map_err(|alarm| self.stop(alarm)).ok()
     }
 
-    pub(super) fn exclude_ended_thought(&mut self, unit: &UnitKey) -> bool {
+    pub(super) fn withhold_thought(&mut self, unit: &UnitKey, index: u32) -> bool {
         if unit.kind != UnitKind::Body {
             return false;
         }
-        let ended = self
-            .released_backlog(unit.provider, &|_| true)
-            .is_some_and(|stale| stale.thought(&unit.native_key).is_some());
-        if ended {
-            self.stale_backlog.get_or_insert_default();
-            let _ = self.record_stale(unit, None);
+        let stale = self.released_backlog(unit.provider, &|_| true);
+        if let Some(stale) = stale {
+            if stale.answers.contains(&unit.native_key) {
+                return false;
+            }
+            if stale.thought(&unit.native_key).is_some() {
+                self.stale_backlog.get_or_insert_default();
+                let _ = self.record_stale(unit, None);
+                return true;
+            }
         }
-        ended
+        let ledger = self.store().ledger();
+        ledger.is_display(unit)
+            && ledger
+                .latest_piece(unit, index)
+                .is_some_and(|(_, piece)| !piece.needs_origin())
     }
 }
 

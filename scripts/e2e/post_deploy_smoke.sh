@@ -545,7 +545,7 @@ _post_deploy_smoke_check_durable_record() {
         return 0
     fi
     if [ "$POST_DEPLOY_SMOKE_RELAY_PATH" = hc ]; then
-        POST_DEPLOY_SMOKE_DURABLE_COVERAGE="not applicable: $POST_DEPLOY_SMOKE_RELAY_CELL uses hc session evidence, E-35 has no hc scenario"
+        POST_DEPLOY_SMOKE_DURABLE_COVERAGE="not applicable: $POST_DEPLOY_SMOKE_RELAY_CELL uses hc session evidence, E-35 runs manually"
         _post_deploy_smoke_note "durable_record_probe=${POST_DEPLOY_SMOKE_DURABLE_COVERAGE}" || return 1
         return 0
     fi
@@ -577,7 +577,7 @@ PY
     )
     POST_DEPLOY_SMOKE_DURABLE_COVERAGE="$status"
     if [ "$rc" -eq 0 ] && [ "$status" = "evaluated" ]; then
-        _post_deploy_smoke_note "durable_record_probe=evaluated: exact durable receipt and covering frontier observed" || return 1
+        _post_deploy_smoke_note "durable_record_probe=evaluated: O ledger posted record observed" || return 1
         return 0
     fi
     _post_deploy_smoke_fail "durable_record_probe=${status}: E-35 rc=${rc}; no cleanup attempted; dirty/active residue may remain (evidence: ${output})" || true

@@ -133,6 +133,16 @@ def relay_is_listening(path):
     return True
 
 
+def card_settled(card, version):
+    pending = card["pending"]
+    if card.get("piece", 0) >= 1 << 31:
+        return pending is None and card.get("receipt") is not None
+    return pending is None or (
+        version == 12 and card.get("receipt") is None and card.get("image") is None
+        and isinstance(pending, dict) and pending.get("payload")
+        and isinstance(pending.get("attempt"), dict) and pending["attempt"].keys() == {"Omitted"})
+
+
 def journal_versions(root, live):
     versions = set()
     for channel in children(root / "o_store"):
@@ -163,7 +173,7 @@ def journal_versions(root, live):
             elif stage not in (None, "Footer", "Inflight", "Release", "Queue", "Cleared"):
                 raise ValueError("recorded ACP O journal stage is unknown")
             if stage in ("Complete", "Cleared") and (
-                    custody is None or all(card["pending"] is None for card in custody["cards"])):
+                    custody is None or all(card_settled(c, version) for c in custody["cards"])):
                 continue
             if execution is not None:
                 live.add(execution)

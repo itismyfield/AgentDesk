@@ -1942,7 +1942,7 @@ async fn check_owner_returns(f: &mut Fixture, parent: u64) {
                 pool,
                 &input,
                 None,
-                Some(json!(["queue", round, 1])),
+                Some((json!(["queue", round, 1]), false)),
                 cutover::intake_route::input_writer,
             )
         };

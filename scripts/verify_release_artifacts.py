@@ -5,11 +5,66 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path, PurePosixPath
+import re
 import tarfile
 import zipfile
 
 from package_release import TARGETS, sha256
+
+LINUX = "x86_64-unknown-linux-gnu"
+PUBLISH_TARGETS = {LINUX, "aarch64-apple-darwin", "x86_64-pc-windows-msvc"}
+PREVIOUS_COMMIT = "78773b7d7e835a097f0e19543a5877c6d2f85720"
+PREVIOUS_VERSION = "0.1.3"
+NATIVE = ("install", "start", "version")
+PREPARATION = ("comparison", "environment")
+SCENARIOS = ("clean_restore", "upgrade_once", "rollback_guard", "restore_backup")
+
+
+def previous_source(digest: str) -> dict:
+    if not re.fullmatch("[a-f0-9]{64}", digest):
+        raise ValueError("missing previous build digest")
+    return dict(kind="source", commit=PREVIOUS_COMMIT, version=PREVIOUS_VERSION, sha256=digest)
+
+
+def unique_fields(pairs):
+    if len(dict(pairs)) != len(pairs):
+        raise ValueError("duplicate field in candidate result")
+    return dict(pairs)
+
+
+def verify_results(directory, verified, commit, version):
+    paths = {target: directory / f"candidate-{target}.json" for target, _ in verified}
+    if len(paths) != len(verified) or set(paths.values()) != set(directory.glob("candidate-*.json")):
+        raise ValueError("missing, duplicate or unexpected candidate report")
+    run = os.environ.get("GITHUB_RUN_ID")
+    if not run:
+        raise ValueError("missing candidate run identity")
+    for target, digest in verified:
+        data = json.loads(paths[target].read_bytes(), object_pairs_hook=unique_fields)
+        if not isinstance(data, dict) or not isinstance(data.get("stages"), list):
+            raise ValueError(f"{target} invalid stage report")
+        stages = data.pop("stages")
+        previous = None
+        rollback = None
+        if target == LINUX:
+            previous = previous_source(os.environ.get("PREVIOUS_SHA256", ""))
+            if previous["commit"] == commit or previous["sha256"] == digest:
+                raise ValueError("candidate cannot be its own comparison build")
+            rollback = os.environ.get("ROLLBACK_COMMIT")
+            if rollback not in (commit, PREVIOUS_COMMIT):
+                raise ValueError("missing or unrelated rollback target")
+        if data != dict(target=target, commit=commit, version=version, sha256=digest, run=run,
+                        previous=previous, rollback_commit=rollback):
+            raise ValueError(f"{target} candidate build identity mismatch")
+        required = NATIVE + PREPARATION + SCENARIOS
+        for name in required:
+            expected = "pass" if name in NATIVE or target == LINUX else "not_run"
+            if stages.count([name, expected]) != 1:
+                raise ValueError(f"{target} {name} missing, repeated or incorrect result")
+        if len(stages) != len(required):
+            raise ValueError(f"{target} unexpected or duplicate stage")
 
 
 def verify_archive(archive: Path, commit: str, version: str, *, allow_dirty: bool = False, profile: str | None = None) -> str:
@@ -96,6 +151,7 @@ def main() -> None:
     parser.add_argument("--version", required=True)
     parser.add_argument("--target", action="append", required=True, choices=TARGETS)
     parser.add_argument("--profile", choices=["release", "release-fast"])
+    parser.add_argument("--require-results", action="store_true")
     args = parser.parse_args()
     archives = sorted([*args.directory.glob("agentdesk-*.tar.gz"), *args.directory.glob("agentdesk-*.zip")])
     try:
@@ -106,12 +162,14 @@ def main() -> None:
         targets = [target for target, _ in verified]
         if sorted(targets) != sorted(args.target):
             raise ValueError(f"release matrix incomplete or duplicated: expected {args.target}, got {targets}")
+        if args.require_results or PUBLISH_TARGETS.issubset(targets):
+            verify_results(args.directory, verified, args.commit, args.version)
         checksums = "".join(
             f"{digest}  {archive.name}\n" for archive, (_, digest) in zip(archives, verified)
         )
         (args.directory / "checksums.txt").write_text(checksums, encoding="utf-8", newline="\n")
     except (OSError, ValueError, KeyError, tarfile.TarError, zipfile.BadZipFile) as error:
-        parser.exit(1, f"Release verification failed: {error}\n")
+        parser.exit(1, f"Release verification failed for {args.version}: {error}\n")
     print(f"Verified {len(archives)} release artifacts for {args.commit}")
 
 

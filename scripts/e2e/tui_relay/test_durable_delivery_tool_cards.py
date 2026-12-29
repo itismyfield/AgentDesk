@@ -18,7 +18,6 @@ class ToolCardDurableTests(unittest.TestCase):
         self.root = Path(self.tmp.name) / "runtime"
         self.channel = Path(self.tmp.name) / "o_store" / "99"
         self.channel.mkdir(parents=True)
-        (self.channel / "init").write_text("{}", encoding="utf-8")
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -60,20 +59,6 @@ class ToolCardDurableTests(unittest.TestCase):
         for kind in ("", "Tool", "unknown", None, True, []):
             with self.subTest(kind=kind):
                 self.assertEqual(self.scan(expected_kind=kind)["status"], "failed")
-
-    def test_legacy_receipts_cannot_claim_to_prove_a_tool_piece(self):
-        (self.channel / "init").unlink()
-        records = self.root / "discord_delivery_records" / "claude"
-        records.mkdir(parents=True)
-        source = {"provider": "claude", "tmux_session_name": "fixture", "turn_nonce": "turn",
-                  "range": [10, 20], "generation_mtime_ns": 77,
-                  "offset_authority_channel_id": 42, "delivery_channel_id": 99}
-        receipt = {"source": source, "delivery_channel_id": 99, "message_id": 222}
-        frontier = {"range": [10, 20], "generation_mtime_ns": 77, "panel_channel_id": 99}
-        (records / "42.json").write_text(json.dumps(
-            {"confirmed_deliveries": [receipt], "delivered_frontier": frontier}), encoding="utf-8")
-        self.assertEqual(self.scan()["status"], "evaluated")
-        self.assertEqual(self.scan(expected_kind="tool")["status"], "failed")
 
 
 if __name__ == "__main__":
