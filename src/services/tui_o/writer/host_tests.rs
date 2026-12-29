@@ -169,11 +169,18 @@ mod readers_host;
 
 #[tokio::test(start_paused = true)]
 async fn an_unregistered_member_starts_no_writer_and_rebinding_resumes_its_store() {
-    let (harness, _, source) = switched_over(&row("m0", "before the switch"));
+    let (harness, path, source) = switched_over(&row("m0", "before the switch"));
     p5_log(harness._runtime.path(), CHANNEL, &startup(source));
     harness.gate.acquired();
     let saved = std::fs::read(init_path(&harness, CHANNEL)).unwrap();
-    for registered in [false, true] {
+    let missing = format!("tui_o:binding_missing:{CHANNEL}");
+    for (registered, pending) in [(true, false), (false, false), (false, true), (true, true)] {
+        if registered && !pending {
+            append(&path, &row("sent", "delivered"));
+        }
+        if pending && !registered {
+            append(&path, &row("m1", "undelivered"));
+        }
         let agents = if registered {
             serde_json::json!([{"id": "fixture", "name": "Fixture", "channels": {
                 "claude": {"id": CHANNEL.to_string(), "runtime": "tui"}
@@ -197,18 +204,27 @@ async fn an_unregistered_member_starts_no_writer_and_rebinding_resumes_its_store
             }));
         value["tui_o"]["writer"]["channels"] = serde_json::json!([OTHER]);
         let config = serde_json::from_value::<crate::config::Config>(value).unwrap();
-        let boot = BootChannels::validate(&config)
-            .unwrap()
-            .seeded_for_test(&config, |channels, _| {
-                Ok(crate::services::tui_o::channel_policy::stored(
-                    Some(harness._runtime.path()),
-                    &channels
-                        .union(&std::collections::BTreeSet::from([CHANNEL]))
-                        .copied()
-                        .collect(),
-                ))
-            })
-            .unwrap();
+        let reboot =
+            || BootChannels::reboot_from_store_for_test(&config, harness._runtime.path()).unwrap();
+        if !registered {
+            let alarms = crate::logging::tests::capture_logs_with_default_filter(|| {
+                reboot();
+                reboot();
+            });
+            assert_eq!(
+                alarms
+                    .lines()
+                    .filter(|line| line.contains("WARN") && line.contains("binding_missing"))
+                    .count(),
+                usize::from(pending),
+                "{alarms}"
+            );
+            assert_eq!(
+                crate::services::tui_o::alarm::health_reasons().contains(&missing),
+                pending
+            );
+        }
+        let boot = reboot();
         assert!(boot.channels().contains(&CHANNEL));
         let _boot = test_override::force_boot(boot);
         if !registered {
@@ -232,6 +248,18 @@ async fn an_unregistered_member_starts_no_writer_and_rebinding_resumes_its_store
         assert_eq!(ready.is_ready(CHANNEL), registered);
         if !registered {
             assert!(io.calls().is_empty());
+        }
+        if registered && pending {
+            assert_eq!(harness.port.posts(), ["delivered", "undelivered"]);
+        } else {
+            assert_eq!(harness.port.posts(), ["delivered"]);
+        }
+        if registered && !pending {
+            append(
+                &path,
+                b"{\"type\":\"file-history-snapshot\",\"messageId\":\"sent\",\"snapshot\":{}}\n",
+            );
+            polls(3).await;
         }
         assert_eq!(std::fs::read(init_path(&harness, CHANNEL)).unwrap(), saved);
         abort(tasks);
