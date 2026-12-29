@@ -322,6 +322,7 @@ async fn delegation_parent_uses_verified_requester_thread_pg() {
         let handoff = Box::pin(agent_handoff(
             State(state),
             Path(AGENT.to_owned()),
+            Default::default(),
             Json(serde_json::from_value(body).unwrap()),
         ));
         let (status, Json(response)) = handoff.await;
