@@ -381,7 +381,12 @@ pub struct RecoveryScope<'a> {
 }
 
 impl RecoveryScope<'_> {
-    pub(super) fn owns(&self, record: &HostedExecution, channel: u64, node: Option<&str>) -> bool {
+    pub(in crate::services::chat) fn owns(
+        &self,
+        record: &HostedExecution,
+        channel: u64,
+        node: Option<&str>,
+    ) -> bool {
         let owner = &record.owner;
         owner.provider == self.provider.as_str()
             && owner.channel_id == channel.to_string()
