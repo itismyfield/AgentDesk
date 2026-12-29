@@ -1,9 +1,22 @@
 use anyhow::Result;
 use sqlx::PgPool;
 
-use super::model::{PromptManifest, PromptManifestLayer, required};
+use super::model::{PromptManifest, required};
 use super::retention::current_retention_caps;
 use crate::db::normalized_opt;
+
+macro_rules! manifest_columns {
+    () => {
+        "turn_id, channel_id, profile, total_input_bytes, total_input_tokens_est, layer_count"
+    };
+}
+
+macro_rules! layer_columns {
+    () => {
+        "manifest_id, layer_name, enabled, source, reason, chars, tokens_est, content_sha256,
+         content_visibility, full_content, redacted_preview, is_truncated, original_bytes"
+    };
+}
 
 pub async fn save_prompt_manifest(
     pg_pool: Option<&PgPool>,
@@ -18,15 +31,10 @@ pub async fn save_prompt_manifest(
     let mut tx = pool.begin().await?;
     let (_, total_input_tokens_est, layer_count) = manifest.enabled_totals();
 
-    let manifest_id: i64 = sqlx::query_scalar(
-        "INSERT INTO prompt_manifests (
-            turn_id,
-            channel_id,
-            profile,
-            total_input_bytes,
-            total_input_tokens_est,
-            layer_count
-         ) VALUES ($1, $2, $3, $4, $5, $6)
+    let manifest_id: i64 = sqlx::query_scalar(concat!(
+        "INSERT INTO prompt_manifests (",
+        manifest_columns!(),
+        ") VALUES ($1, $2, $3, $4, $5, $6)
          ON CONFLICT (turn_id) DO UPDATE SET
             created_at = NOW(),
             channel_id = EXCLUDED.channel_id,
@@ -34,8 +42,8 @@ pub async fn save_prompt_manifest(
             total_input_bytes = EXCLUDED.total_input_bytes,
             total_input_tokens_est = EXCLUDED.total_input_tokens_est,
             layer_count = EXCLUDED.layer_count
-         RETURNING id",
-    )
+         RETURNING id"
+    ))
     .bind(turn_id)
     .bind(channel_id)
     .bind(normalized_opt(manifest.profile.as_deref()))
@@ -64,23 +72,11 @@ pub async fn save_prompt_manifest(
                 .content_visibility
                 .apply_retention(cap, &mut full_content, &mut redacted_preview);
 
-        sqlx::query(
-            "INSERT INTO prompt_manifest_layers (
-                manifest_id,
-                layer_name,
-                enabled,
-                source,
-                reason,
-                chars,
-                tokens_est,
-                content_sha256,
-                content_visibility,
-                full_content,
-                redacted_preview,
-                is_truncated,
-                original_bytes
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
-        )
+        sqlx::query(concat!(
+            "INSERT INTO prompt_manifest_layers (",
+            layer_columns!(),
+            ") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)"
+        ))
         .bind(manifest_id)
         .bind(layer_name)
         .bind(layer.enabled)
@@ -125,21 +121,11 @@ pub async fn fetch_prompt_manifest(
         return Ok(None);
     }
 
-    let manifest = sqlx::query_as::<_, PromptManifest>(
-        "SELECT
-            id,
-            created_at,
-            turn_id,
-            channel_id,
-            profile,
-            total_input_bytes,
-            total_input_tokens_est,
-            layer_count
-         FROM prompt_manifests
-         WHERE turn_id = $1
-         ORDER BY created_at DESC, id DESC
-         LIMIT 1",
-    )
+    let manifest = sqlx::query_as::<_, PromptManifest>(concat!(
+        "SELECT id, created_at, ",
+        manifest_columns!(),
+        " FROM prompt_manifests WHERE turn_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1"
+    ))
     .bind(turn_id)
     .fetch_optional(pool)
     .await?;
@@ -148,36 +134,14 @@ pub async fn fetch_prompt_manifest(
         return Ok(None);
     };
     if let Some(manifest_id) = manifest.id {
-        manifest.layers = fetch_prompt_manifest_layers_pg(pool, manifest_id).await?;
+        manifest.layers = sqlx::query_as(concat!(
+            "SELECT id, ",
+            layer_columns!(),
+            " FROM prompt_manifest_layers WHERE manifest_id = $1 ORDER BY id ASC"
+        ))
+        .bind(manifest_id)
+        .fetch_all(pool)
+        .await?;
     }
     Ok(Some(manifest))
-}
-
-async fn fetch_prompt_manifest_layers_pg(
-    pool: &PgPool,
-    manifest_id: i64,
-) -> Result<Vec<PromptManifestLayer>> {
-    Ok(sqlx::query_as(
-        "SELECT
-            id,
-            manifest_id,
-            layer_name,
-            enabled,
-            source,
-            reason,
-            chars,
-            tokens_est,
-            content_sha256,
-            content_visibility,
-            full_content,
-            redacted_preview,
-            is_truncated,
-            original_bytes
-         FROM prompt_manifest_layers
-         WHERE manifest_id = $1
-         ORDER BY id ASC",
-    )
-    .bind(manifest_id)
-    .fetch_all(pool)
-    .await?)
 }

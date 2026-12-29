@@ -9,6 +9,8 @@ use sqlx::{Postgres, Transaction};
 pub struct Context {
     pub policy_channel: String,
     pub(crate) fixed: bool,
+    pub(crate) default_fallback: Option<String>,
+    pub(crate) site_home: Option<String>,
     pub pair: [String; 2],
     pub gateway: Option<String>,
     pub auth_profile: Option<String>,
@@ -35,7 +37,7 @@ impl Shared {
         if self.context.gateway.is_none() {
             return Target::Held(Held::NoGateway);
         }
-        if self.context.fixed {
+        if self.context.fixed && (self.context.default_fallback.is_none() || !self.conflict) {
             return Target::Selected(&self.context.pair[0]);
         }
         fallback::choose_target(
@@ -47,24 +49,34 @@ impl Shared {
     }
 }
 
-fn override_home(value: &Value) -> Option<String> {
-    (value["mode"] == "override")
-        .then(|| value["home_instance_id"].as_str().map(str::to_owned))
+pub(crate) fn home_choices(proof: &Value) -> (Option<&str>, Option<&str>, bool) {
+    let selected = [&proof["raw"], &proof["parent"]]
+        .into_iter()
+        .find(|row| row["mode"] == "override")
+        .and_then(|row| row["home_instance_id"].as_str());
+    let mut defaults = proof["agents"]
+        .as_array()
+        .into_iter()
         .flatten()
+        .map(|a| a["home"].as_str());
+    let first = defaults.next().flatten();
+    let conflict = selected.is_none() && defaults.any(|node| node != first);
+    (selected, first.filter(|_| !conflict), conflict)
 }
 
-pub(super) async fn home_rows(
+pub(crate) async fn home_rows(
     tx: &mut Transaction<'_, Postgres>,
     id: &OwnerIdentity,
     policy_channel: &str,
 ) -> Result<Value, sqlx::Error> {
-    sqlx::query_scalar(
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT jsonb_build_object(
-         'raw',(SELECT to_jsonb(h)-'updated_at' FROM channel_home_preferences h WHERE provider=$1 AND raw_channel_id=$2),
-         'parent',(SELECT to_jsonb(h)-'updated_at' FROM channel_home_preferences h WHERE provider=$1 AND raw_channel_id=$3 AND $2<>$3),
-         'agents',(SELECT COALESCE(jsonb_agg(jsonb_build_object('id',id,'home',default_execution_node_id,'requirements',execution_requirements) ORDER BY id),'[]'::jsonb) FROM agents WHERE discord_channel_id=$3))",
-    )
-    .bind(id.provider()).bind(id.raw_channel_id()).bind(policy_channel)
+         'raw',(SELECT to_jsonb(h)-'updated_at' FROM channel_home_preferences h WHERE provider=$3 AND raw_channel_id=$2),
+         'parent',(SELECT to_jsonb(h)-'updated_at' FROM channel_home_preferences h WHERE provider=$3 AND raw_channel_id=$1 AND $2<>$1),
+         'agents',(SELECT COALESCE(jsonb_agg(jsonb_build_object('id',id,'home',default_execution_node_id,'requirements',execution_requirements) ORDER BY id),'[]'::jsonb) FROM {}))",
+        crate::db::agents::CHANNEL_AGENTS_SQL
+    )))
+    .bind(policy_channel).bind(id.raw_channel_id()).bind(id.provider())
     .fetch_one(&mut **tx).await
 }
 
@@ -82,34 +94,52 @@ pub(crate) async fn read_on_tx(
     context: &Context,
 ) -> Result<Shared, sqlx::Error> {
     channel_custody_lock::lock(tx, id).await?;
-    read_without_custody(tx, id, context).await
+    let proof = home_rows(tx, id, &context.policy_channel).await?;
+    let owner = super::read_latest_owner_in_tx(tx, id).await?;
+    read_observed(tx, id, context, proof, owner).await
 }
 
-pub(crate) async fn read_without_custody(
+pub(crate) async fn read_observed(
     tx: &mut Transaction<'_, Postgres>,
     id: &OwnerIdentity,
     context: &Context,
+    mut proof: Value,
+    owner: Option<OwnerRecordSnapshot>,
 ) -> Result<Shared, sqlx::Error> {
-    let mut proof = home_rows(tx, id, &context.policy_channel).await?;
+    let mut context = context.clone();
+    let agents = proof["agents"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let (selected, default, conflict) = home_choices(&proof);
+    let home = selected.or(default).map(str::to_owned);
+    let requirements: Result<Vec<_>, _> = agents
+        .iter()
+        .map(|agent| ExecutionRequirements::parse(agent["requirements"].clone()))
+        .collect();
+    if context.fixed
+        && owner.as_ref().is_none_or(|o| o.status != "active")
+        && let Some(target) = selected.or_else(|| {
+            context
+                .default_fallback
+                .as_deref()
+                .map(|base| default.unwrap_or(base))
+        })
+    {
+        context.pair[0] = target.into();
+    }
+    if let Some(site) = &context.site_home {
+        proof["site_home"] = site.clone().into();
+    }
+    if let Some(fallback) = &context.default_fallback {
+        proof["default_fallback"] = fallback.clone().into();
+    }
     let (now, nodes): (i64, Value) = sqlx::query_as(
         "SELECT (EXTRACT(EPOCH FROM NOW())*1000)::BIGINT,
          (SELECT COALESCE(jsonb_agg(jsonb_build_object('instance_id',instance_id,'status',CASE WHEN last_heartbeat_at IS NULL THEN NULL WHEN last_heartbeat_at<NOW()-make_interval(secs=>$1::DOUBLE PRECISION) THEN 'offline' ELSE status END,'capabilities',capabilities)),'[]'::jsonb) FROM worker_nodes WHERE instance_id=ANY($2))",
     )
     .bind(context.lease_seconds.max(1) as f64).bind(context.pair.to_vec())
     .fetch_one(&mut **tx).await?;
-    let agents = proof["agents"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    let mut defaults = agents.iter().map(|agent| agent["home"].as_str());
-    let default = defaults.next().flatten();
-    let explicit = override_home(&proof["raw"]).or_else(|| override_home(&proof["parent"]));
-    let conflict = explicit.is_none() && defaults.any(|node| node != default);
-    let home = explicit.or_else(|| default.filter(|_| !conflict).map(str::to_owned));
-    let requirements: Result<Vec<_>, _> = agents
-        .iter()
-        .map(|agent| ExecutionRequirements::parse(agent["requirements"].clone()))
-        .collect();
     let mut availability = [Availability::Unknown; 2];
     for (index, instance) in context.pair.iter().enumerate() {
         let node = nodes
@@ -163,12 +193,12 @@ pub(crate) async fn read_without_custody(
     };
     Ok(Shared {
         raw_revision: proof["raw"]["revision"].as_i64().unwrap_or(0),
-        context: context.clone(),
+        context,
         home,
         conflict,
         proof,
         availability,
-        owner: super::read_latest_owner_in_tx(tx, id).await?,
+        owner,
     })
 }
 

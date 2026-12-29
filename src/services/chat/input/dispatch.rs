@@ -4,7 +4,7 @@ use crate::services::chat::queue::transport::IntakeDeps;
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 use crate::services::cluster::intake_router_hook::{
     IntakeBlockedReason, IntakeRouterContext, IntakeRouterDecision, ResolvedSessionOwner,
-    TransientIntake, try_route_intake,
+    TransientIntake,
 };
 use crate::services::cluster::intake_routing_config::OwnerAuthorityChannelOptIn;
 use crate::services::tui_o::cutover::intake_route::{self, IntakeRoute};
@@ -76,6 +76,7 @@ mod submission {
             IntakeBlockedReason::NonPortableAttachmentForeignOwner { .. }
                 | IntakeBlockedReason::NonPortableAttachmentRoutedTarget { .. }
                 | IntakeBlockedReason::AttachmentUnavailable { .. }
+                | IntakeBlockedReason::StreamRequired
                 | IntakeBlockedReason::ExternalSessionUnbound
                 | IntakeBlockedReason::WriterStartupFailed
         )

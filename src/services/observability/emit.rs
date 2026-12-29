@@ -18,7 +18,7 @@ pub fn emit_turn_finished(
     duration_ms: Option<i64>,
     tmux_handoff: bool,
 ) {
-    if let Some(draft) = turn_finished(
+    turn_finished(
         provider,
         channel_id,
         session_key,
@@ -26,9 +26,8 @@ pub fn emit_turn_finished(
         outcome,
         duration_ms,
         tmux_handoff,
-    ) {
-        draft.emit();
-    }
+    )
+    .emit();
 }
 
 fn turn_finished(
@@ -39,7 +38,7 @@ fn turn_finished(
     outcome: &str,
     duration_ms: Option<i64>,
     tmux_handoff: bool,
-) -> Option<EventDraft> {
+) -> EventDraft {
     let is_success = matches!(outcome.trim(), "completed" | "tmux_handoff");
     draft_event(
         "turn_finished",
@@ -48,24 +47,22 @@ fn turn_finished(
         session_key,
         turn_id,
         Some(outcome),
-        (
-            Some(if is_success {
-                CounterDelta::TurnSuccess
-            } else {
-                CounterDelta::TurnFailure
-            }),
-            json!({
-                "duration_ms": duration_ms.map(|ms| ms.max(0)),
-                "tmux_handoff": tmux_handoff,
-                "dispatch_kind": null,
-            }),
-        ),
+        Some(if is_success {
+            CounterDelta::TurnSuccess
+        } else {
+            CounterDelta::TurnFailure
+        }),
+        json!({
+            "duration_ms": duration_ms.map(|ms| ms.max(0)),
+            "tmux_handoff": tmux_handoff,
+            "dispatch_kind": null,
+        }),
     )
 }
 
 pub struct RecordedTurnCompletion {
     quality: AgentQualityEvent,
-    finished: Option<EventDraft>,
+    finished: EventDraft,
 }
 
 impl RecordedTurnCompletion {
@@ -73,9 +70,7 @@ impl RecordedTurnCompletion {
         if let Some(queued) = queued_quality_event(&self.quality) {
             show_quality_event(&queued, self.quality.payload);
         }
-        if let Some(finished) = self.finished {
-            finished.show();
-        }
+        self.finished.show();
     }
 }
 
@@ -97,7 +92,7 @@ pub async fn record_turn_completion(
     store_turn_completion(
         conn,
         queued_quality_event(&quality).as_ref(),
-        finished.as_ref().map(|draft| &draft.queued),
+        &finished.queued,
     )
     .await?;
     Ok(RecordedTurnCompletion { quality, finished })
@@ -113,7 +108,29 @@ pub fn record_cluster_event(
         fields.insert("component".into(), json!(component));
         fields.insert("reason".into(), json!(reason));
     }
-    emit_event(event_type, None, None, None, None, reason, None, payload);
+    emit_signal(event_type, None, reason, payload);
+}
+
+pub(super) fn emit_signal(
+    event_type: &str,
+    session_key: Option<&str>,
+    status: Option<&str>,
+    payload: Value,
+) {
+    let event_type = event_type.trim();
+    if !event_type.is_empty() {
+        draft_event(
+            event_type,
+            None,
+            None,
+            session_key,
+            None,
+            status,
+            None,
+            payload,
+        )
+        .emit();
+    }
 }
 
 pub fn emit_turn_cancelled(
@@ -128,7 +145,7 @@ pub fn emit_turn_cancelled(
         fields.insert("session_key".to_string(), json!(session_key));
         fields.insert("turn_id".to_string(), json!(turn_id));
     }
-    emit_event(
+    draft_event(
         "turn_cancelled",
         provider,
         channel_id,
@@ -137,7 +154,8 @@ pub fn emit_turn_cancelled(
         Some("cancelled"),
         None,
         payload,
-    );
+    )
+    .emit();
 }
 
 pub fn record_invariant_check(condition: bool, violation: InvariantViolation<'_>) -> bool {
@@ -273,7 +291,7 @@ pub fn record_invariant_check_with_severity(
         ),
     }
 
-    emit_event(
+    draft_event(
         "invariant_violation",
         violation.provider,
         violation.channel_id,
@@ -288,7 +306,8 @@ pub fn record_invariant_check_with_severity(
             "severity": severity.as_str(),
             "details": violation.details,
         }),
-    );
+    )
+    .emit();
     false
 }
 
@@ -299,7 +318,7 @@ pub fn emit_intake_latency_spans(
     prep_to_input_ms: Option<u64>,
     accept_to_input_ms: Option<u64>,
 ) {
-    emit_event(
+    draft_event(
         "intake_latency_spans",
         Some(provider),
         Some(channel_id),
@@ -312,7 +331,8 @@ pub fn emit_intake_latency_spans(
             "prep_to_input_ms": prep_to_input_ms,
             "accept_to_input_ms": accept_to_input_ms,
         }),
-    );
+    )
+    .emit();
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -327,7 +347,7 @@ pub fn emit_relay_delete(
     outcome: &str,
     detail: Option<&str>,
 ) {
-    emit_event(
+    draft_event(
         "relay_delete",
         Some(provider),
         Some(channel_id),
@@ -342,7 +362,8 @@ pub fn emit_relay_delete(
             "outcome": normalize_string(outcome),
             "detail": detail.and_then(normalize_string),
         }),
-    );
+    )
+    .emit();
 }
 
 pub fn emit_relay_delete_result<E: std::fmt::Display>(
@@ -408,6 +429,7 @@ fn show_quality_event(queued: &QueuedQualityEvent, payload: Value) {
     );
 }
 
+#[must_use]
 struct EventDraft {
     queued: QueuedEvent,
     channel_id: Option<u64>,
@@ -454,7 +476,7 @@ impl EventDraft {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn emit_event(
+fn draft_event(
     event_type: &str,
     provider: Option<&str>,
     channel_id: Option<u64>,
@@ -463,31 +485,9 @@ pub(super) fn emit_event(
     status: Option<&str>,
     counter_delta: Option<CounterDelta>,
     payload: Value,
-) {
-    if let Some(draft) = draft_event(
-        event_type,
-        provider,
-        channel_id,
-        session_key,
-        turn_id,
-        status,
-        (counter_delta, payload),
-    ) {
-        draft.emit();
-    }
-}
-
-fn draft_event(
-    event_type: &str,
-    provider: Option<&str>,
-    channel_id: Option<u64>,
-    session_key: Option<&str>,
-    turn_id: Option<&str>,
-    status: Option<&str>,
-    (counter_delta, payload): (Option<CounterDelta>, Value),
-) -> Option<EventDraft> {
+) -> EventDraft {
     let queued = QueuedEvent {
-        event_type: normalize_string(event_type)?,
+        event_type: event_type.to_owned(),
         provider: provider.and_then(normalize_string),
         channel_id: channel_id.map(|value| value.to_string()),
         session_key: session_key.and_then(normalize_string),
@@ -495,12 +495,12 @@ fn draft_event(
         status: status.and_then(normalize_string),
         payload_json: serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string()),
     };
-    Some(EventDraft {
+    EventDraft {
         queued,
         channel_id,
         counter_delta,
         payload,
-    })
+    }
 }
 
 fn enrich_payload_with_correlation(

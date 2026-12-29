@@ -27,9 +27,10 @@ pub async fn set(
 }
 
 pub async fn for_channel(pool: &PgPool, channel: &str) -> Result<Option<String>, sqlx::Error> {
-    let value: Option<Option<String>> = sqlx::query_scalar(
-        "SELECT default_execution_node_id FROM agents WHERE discord_channel_id=$1 LIMIT 1",
-    )
+    let value: Option<Option<String>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT default_execution_node_id FROM {} LIMIT 1",
+        crate::db::agents::CHANNEL_AGENTS_SQL
+    )))
     .bind(channel)
     .fetch_optional(pool)
     .await?;
@@ -37,10 +38,13 @@ pub async fn for_channel(pool: &PgPool, channel: &str) -> Result<Option<String>,
 }
 
 pub async fn channel_is_bound(pool: &PgPool, channel: &str) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM agents WHERE discord_channel_id=$1)")
-        .bind(channel)
-        .fetch_one(pool)
-        .await
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT EXISTS (SELECT 1 FROM {})",
+        crate::db::agents::CHANNEL_AGENTS_SQL
+    )))
+    .bind(channel)
+    .fetch_one(pool)
+    .await
 }
 
 pub async fn has_channel_policy(pool: &PgPool) -> Result<bool, sqlx::Error> {

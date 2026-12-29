@@ -132,6 +132,7 @@ pub(crate) async fn run(
         drop(crate::services::chat::connect::start_command_bot(
             registry,
             &cluster_runtime,
+            pg_pool.clone(),
             &config,
         ));
     }

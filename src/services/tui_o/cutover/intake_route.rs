@@ -10,7 +10,9 @@ pub use input::{
     check_hold, classify_input_placement, for_claimed_input, for_input_placement,
     held_input_channels, observe_input_placement, transient_placement,
 };
-pub(crate) use input::{classify_text_input_placement, selected_codex_input};
+pub(crate) use input::{
+    classify_text_input_placement, resolve_input_channel, selected_codex_input,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IntakeRoute {
@@ -40,11 +42,44 @@ pub fn remote_writer(provider: &str, channel: u64) -> Option<RemoteWriter> {
     super::with_boot_channels(|snapshot| remote_in(snapshot?, provider, channel))
 }
 
+pub(super) fn relay_executor(channel: u64, provider: Option<&str>) -> Option<String> {
+    let permit = super::with_boot_channels(|boot| {
+        let boot = boot?;
+        match provider {
+            Some(p) => boot.execution_for(channel, p),
+            None => boot.execution(channel),
+        }?
+        .permit
+        .ok()
+    })?;
+    permit.gate().current().epoch()?;
+    let relay = match provider {
+        Some(p) => crate::services::session_host::surface_policy::uses_relay(
+            &crate::domain::provider::ProviderKind::from_str(p)?,
+            channel,
+        ),
+        None => super::relayed(channel),
+    };
+    relay.then(|| permit.executor.clone())
+}
+
 pub fn configured_home(provider: &str, channel: u64) -> Option<(u64, String, bool)> {
+    read_home(provider, channel, false)
+}
+
+pub(crate) fn site_home(provider: &str, channel: u64) -> Option<(u64, String, bool)> {
+    read_home(provider, channel, true)
+}
+
+fn read_home(provider: &str, channel: u64, site_only: bool) -> Option<(u64, String, bool)> {
     super::with_boot_channels(|snapshot| {
         let boot = snapshot?;
-        boot.pane(channel, provider)?;
-        boot.relay_target(channel)?;
+        if !matches_target(boot, provider, channel) {
+            return None;
+        }
+        if site_only {
+            return boot.site_home(channel);
+        }
         let (policy, home, routed) = boot.home_for(channel, provider)?;
         Some(
             match crate::services::session_host::thread_host::selected_home(policy) {
@@ -66,7 +101,7 @@ pub(crate) fn dormant_routed_child(provider: &str, channel: u64, target: &str) -
         && super::with_boot_channels(|boot| boot.is_some_and(|boot| boot.child_dormant(channel)))
 }
 
-pub(crate) async fn routed_home_ready(
+pub async fn routed_home_ready(
     provider: &str,
     channel: u64,
     raw: &str,
@@ -81,9 +116,11 @@ pub(crate) async fn routed_home_ready(
     {
         return false;
     }
-    if !configured_home(provider, channel)
-        .is_some_and(|(policy, home, _)| parent == policy && home == target)
-    {
+    if !configured_home(provider, channel).is_some_and(|(policy, home, _)| {
+        parent == policy
+            && (home == target
+                || relay_executor(channel, Some(provider)).as_deref() == Some(target))
+    }) {
         return false;
     }
     if super::child_dormant(channel) && super::claimed_child_input(channel).is_err() {
@@ -180,11 +217,8 @@ pub(crate) fn agy_home_instance(provider: &str, channel: &str, leader: &str) -> 
 
 pub fn agy_parent(channel: u64) -> Option<u64> {
     super::with_boot_channels(|boot| {
-        Some(
-            boot.filter(|b| b.agy_acp_enabled())?
-                .agy_target(channel)?
-                .logical_channel(),
-        )
+        let boot = boot.filter(|b| b.agy_acp_enabled())?;
+        Some(boot.agy_target(channel)?.logical_channel())
     })
 }
 
@@ -192,17 +226,38 @@ pub fn unread_writer(provider: &str, channel: u64) -> Option<RemoteWriter> {
     remote_writer(provider, channel).filter(|_| routed_home(provider, channel).is_none())
 }
 
+fn matches_provider(boot: &super::BootChannels, provider: &str, channel: u64) -> bool {
+    if provider == "antigravity" && boot.kind(channel).is_none() {
+        return boot.agy_acp_enabled();
+    }
+    boot.pane(channel, provider).is_some()
+}
+
+pub(super) fn matches_target(boot: &super::BootChannels, provider: &str, channel: u64) -> bool {
+    matches_provider(boot, provider, channel) && boot.relay_target(channel).is_some()
+}
+
 pub(super) fn remote_in(
     snapshot: &super::BootChannels,
     provider: &str,
     channel: u64,
 ) -> Option<RemoteWriter> {
-    snapshot.pane(channel, provider)?;
+    if !matches_provider(snapshot, provider, channel) {
+        return None;
+    }
     if let Some(view) = snapshot.execution_for(channel, provider) {
         return Some(RemoteWriter {
             owner: view.remote_owner?.0,
             detail: view.permit.err()?,
         });
+    }
+    if snapshot.kind(channel).is_none()
+        && provider != "antigravity"
+        && !snapshot
+            .site_home(channel)
+            .is_some_and(|(_, _, routed)| routed)
+    {
+        return None;
     }
     let super::Site::Foreign { home } = snapshot.site(channel) else {
         return None;
@@ -472,8 +527,7 @@ impl Observed {
                 return Claim::NoSnapshot;
             };
             let home = matches!(snapshot.site(channel), super::Site::Home);
-            let kind = snapshot.kind(channel);
-            if kind.is_none() || kind != provider_kind(provider) {
+            if !matches_target(snapshot, provider, channel) {
                 return Claim::OtherKind;
             }
             if prelaunch_in(snapshot, channel) {

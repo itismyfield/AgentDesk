@@ -329,11 +329,7 @@ impl BootChannels {
             .unwrap_or(&self.fallback_site)
     }
 
-    pub fn configured_home(&self, channel: u64) -> Option<(u64, String, bool)> {
-        self.home_for(channel, self.pane_provider(channel))
-    }
-
-    pub fn home_for(&self, channel: u64, provider: &str) -> Option<(u64, String, bool)> {
+    pub(crate) fn site_home(&self, channel: u64) -> Option<(u64, String, bool)> {
         let policy = self.writer_policy_channel(channel);
         let site = self.sites.get(&policy)?;
         let home = match site {
@@ -341,11 +337,20 @@ impl BootChannels {
             Site::Foreign { home } => home,
             Site::Unassigned => return None,
         };
-        let routed = site != &self.fallback_site
+        Some((policy, home.to_owned(), site != &self.fallback_site))
+    }
+
+    pub fn configured_home(&self, channel: u64) -> Option<(u64, String, bool)> {
+        self.home_for(channel, self.pane_provider(channel))
+    }
+
+    pub fn home_for(&self, channel: u64, provider: &str) -> Option<(u64, String, bool)> {
+        let (policy, home, routed) = self.site_home(channel)?;
+        let routed = routed
             || self
                 .execution_for(channel, provider)
                 .is_some_and(|v| matches!(v.remote_owner, Some((_, true))));
-        Some((policy, home.to_owned(), routed))
+        Some((policy, home, routed))
     }
 
     pub(super) fn requires_fresh_session(

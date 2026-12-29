@@ -102,10 +102,5 @@ pub(super) fn check_service_manager() -> Check {
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 pub(super) fn check_service_manager() -> Check {
-    Check::ok(
-        "service_manager",
-        CheckGroup::Core,
-        "Service Manager",
-        "N/A",
-    )
+    CheckTemplate::new("service_manager", CheckGroup::Core, "Service Manager").ok("N/A")
 }

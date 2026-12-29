@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use super::live::{LiveReplay, LiveTransport};
 use super::plan::Plan;
-use super::replay::{Entry, Error, Progress, Projection, guarded};
+use super::replay::{Entry, EntryPlace, Error, Progress, Projection, guarded};
 use super::translate::Translations;
 #[cfg(unix)]
 use crate::config::session_hosts::ChannelEndpoint;
@@ -1288,6 +1288,7 @@ async fn launch_and_prompt(
         .resuming(turn.placement.selector.as_deref())
         .await?;
     let mut observer = Writer {
+        typing_bot: turn.transcript.typing_bot.as_deref(),
         inputs: turn.inputs,
         translations: Translations::default(),
         heartbeat_interval: turn.heartbeat_interval,
@@ -1333,9 +1334,13 @@ struct Selected<'a, J> {
 }
 
 impl<J: Projection + Sync> Selected<'_, J> {
-    async fn enter(&self, conversation: &str, entry: Entry) -> Result<(), String> {
+    fn place(&self) -> EntryPlace<'_> {
         let home = self.request.auth_overlay.home.as_deref();
-        let place = (self.request.working_directory.as_path(), home);
+        (self.request.working_directory.as_path(), home)
+    }
+
+    async fn enter(&self, conversation: &str, entry: Entry) -> Result<(), String> {
+        let place = self.place();
         let enter = self
             .projection
             .enter_conversation(&self.record, conversation, place, entry);
@@ -1351,6 +1356,13 @@ impl<J: Projection + Sync> Selected<'_, J> {
 }
 
 impl<J: Projection + Sync> RecordedObserver for Selected<'_, J> {
+    async fn holds(&mut self, selector: &str) -> Result<bool, String> {
+        let place = self.place();
+        self.projection
+            .holds_conversation(&self.record, selector, place)
+            .await
+    }
+
     async fn discard(&mut self, selector: &str) -> Result<(), String> {
         let owner = &self.record.owner;
         if owner.provider == "antigravity" && sqlx::query_scalar::<_, bool>(
@@ -1375,7 +1387,7 @@ impl<J: Projection + Sync> RecordedObserver for Selected<'_, J> {
             return Err("agy recorded selector no longer belongs to the launch".into());
         }
         let entry = match raw == Some(session) {
-            true => Entry::Resumed,
+            true => Entry::Resuming,
             false => Entry::Fresh,
         };
         self.enter(session, entry).await?;
@@ -1393,6 +1405,7 @@ impl<J: Projection + Sync> RecordedObserver for Selected<'_, J> {
 }
 
 struct Writer<'a, 'b, P, L, J> {
+    typing_bot: Option<&'a str>,
     inputs: &'a [String],
     translations: Translations,
     heartbeat_interval: std::time::Duration,
@@ -1456,6 +1469,10 @@ impl<P: LiveTransport, L: DeliveryLease, J: Projection + Sync> RecordedObserver
         self.cancel.clone()
     }
 
+    async fn holds(&mut self, selector: &str) -> Result<bool, String> {
+        self.selected.holds(selector).await
+    }
+
     async fn discard(&mut self, selector: &str) -> Result<(), String> {
         self.selected.discard(selector).await
     }
@@ -1510,6 +1527,10 @@ impl<P: LiveTransport, L: DeliveryLease, J: Projection + Sync> RecordedObserver
             }
         }
         Ok(())
+    }
+
+    fn typing_bot(&self) -> Option<&str> {
+        self.typing_bot
     }
 
     fn waits_for_commands(&self) -> bool {

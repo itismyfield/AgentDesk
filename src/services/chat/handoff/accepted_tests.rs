@@ -106,7 +106,12 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
             "next_check_at":check.map(|_| due.to_rfc3339())
         }))
         .unwrap();
-        let handoff = Box::pin(agent_handoff(State(state), Path(to.into()), Json(body)));
+        let handoff = Box::pin(agent_handoff(
+            State(state),
+            Path(to.into()),
+            Default::default(),
+            Json(body),
+        ));
         let (status, Json(value)) = handoff.await;
         (status.as_u16(), value)
     };

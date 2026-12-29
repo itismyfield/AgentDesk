@@ -208,7 +208,7 @@ impl Effects for Fake {
         (self.token.load(Ordering::SeqCst), *lock(&self.head), false)
     }
 
-    async fn typing(&self, channel: u64) -> Result<(), String> {
+    async fn typing(&self, channel: u64, _: (uuid::Uuid, u64)) -> Result<(), String> {
         lock(&self.typed).push((channel, self.since()));
         let delay = lock(&self.typing_delay).get(&channel).copied();
         if let Some(delay) = delay {
@@ -375,6 +375,15 @@ impl NoticeProbe {
             .unwrap();
         owner.settled_for_tests().await;
     }
+    pub async fn broadcasts(&self, reading: Reading) -> bool {
+        let before = self.fake.typed_secs(self.channel).len();
+        let now = Instant::now() + Duration::from_secs(10 * (before as u64 + 1));
+        self.tick(reading, now).await;
+        self.inner.send_due(now);
+        tokio::task::yield_now().await;
+        self.fake.typed_secs(self.channel).len() > before
+    }
+
     pub fn notice_count(&self) -> usize {
         self.fake.notices().len()
     }

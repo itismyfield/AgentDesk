@@ -59,35 +59,39 @@ impl StartupDoctorEffects for crate::cli::dcserver::ProcessStartupDoctorEffects 
     }
 
     async fn run_now(&self) {
-        wait_for_local_http_bind(self.api_port).await;
-
-        let startup_doctor = tokio::task::spawn_blocking(run_startup_diagnostic_once).await;
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        report_diagnostic(
-            startup_doctor,
-            &ts,
-            "✓ startup_doctor wrote",
-            "✓ startup_doctor already recorded for this boot",
-            "startup_doctor_failed",
-            "startup_doctor_failed",
-        );
+        run_diagnostic(self.api_port, false).await;
     }
 
     async fn upgrade_skip(&self) {
-        wait_for_local_http_bind(self.api_port).await;
+        run_diagnostic(self.api_port, true).await;
+    }
+}
 
-        let startup_doctor =
-            tokio::task::spawn_blocking(rerun_startup_diagnostic_after_late_registration).await;
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        report_diagnostic(
-            startup_doctor,
-            &ts,
+async fn run_diagnostic(api_port: u16, replace_skip: bool) {
+    wait_for_local_http_bind(api_port).await;
+    let result =
+        tokio::task::spawn_blocking(move || write_startup_doctor_artifact(None, replace_skip))
+            .await;
+    let (wrote, unchanged) = if replace_skip {
+        (
             "✓ startup_doctor replaced the no-provider skip with",
             "✓ startup_doctor left this boot's artifact alone — it is no longer the no-provider skip",
-            "startup_doctor_failed",
-            "startup_doctor_failed",
-        );
-    }
+        )
+    } else {
+        (
+            "✓ startup_doctor wrote",
+            "✓ startup_doctor already recorded for this boot",
+        )
+    };
+    let ts = chrono::Local::now().format("%H:%M:%S");
+    report_diagnostic(
+        result,
+        &ts,
+        wrote,
+        unchanged,
+        "startup_doctor_failed",
+        "startup_doctor_failed",
+    );
 }
 
 fn report_diagnostic<E: std::fmt::Display>(
@@ -108,29 +112,15 @@ fn report_diagnostic<E: std::fmt::Display>(
 
 const NO_PROVIDER_RUNTIMES_SKIP_REASON: &str = "no_provider_runtimes_registered";
 
-fn run_startup_diagnostic_once() -> Result<Option<PathBuf>, String> {
-    write_startup_doctor_artifact(None, false)
-}
-
 fn record_startup_diagnostic_skipped(reason: &str) -> Result<Option<PathBuf>, String> {
     write_startup_doctor_artifact(Some(reason), false)
-}
-
-fn rerun_startup_diagnostic_after_late_registration() -> Result<Option<PathBuf>, String> {
-    write_startup_doctor_artifact(None, true)
 }
 
 fn artifact_is_no_provider_skip(path: &std::path::Path) -> bool {
     fs::read_to_string(path)
         .ok()
         .and_then(|content| serde_json::from_str::<Value>(&content).ok())
-        .and_then(|value| {
-            value
-                .get("skipped_reason")
-                .and_then(Value::as_str)
-                .map(|reason| reason == NO_PROVIDER_RUNTIMES_SKIP_REASON)
-        })
-        .unwrap_or(false)
+        .is_some_and(|value| value["skipped_reason"] == NO_PROVIDER_RUNTIMES_SKIP_REASON)
 }
 
 fn write_startup_doctor_artifact(
@@ -179,47 +169,8 @@ fn write_startup_doctor_artifact(
 
     let started_at = chrono::Local::now().to_rfc3339();
     let _ = writeln!(lock, "started_at={started_at}");
-    let payload = if let Some(reason) = skipped_reason {
-        let completed_at = chrono::Local::now().to_rfc3339();
-        json!({
-            "schema_version": 1,
-            "version": "doctor/v1",
-            "ok": true,
-            "boot_id": boot_id,
-            "started_at": started_at,
-            "completed_at": completed_at,
-            "run_context": "startup_once",
-            "artifact_path": artifact_path.display().to_string(),
-            "profile": Value::Null,
-            "fix_requested": false,
-            "fix_applied": false,
-            "auto_fixes": [],
-            "fixes": [],
-            "summary": {"passed": 1, "warned": 0, "failed": 0, "total": 1},
-            "checks": [{
-                "id": "startup_doctor_skipped",
-                "group": "server",
-                "name": "Startup doctor skipped",
-                "status": "pass",
-                "severity": "info",
-                "subsystem": "startup",
-                "ok": true,
-                "detail": format!("startup doctor skipped: {reason}"),
-                "guidance": Value::Null,
-                "path": Value::Null,
-                "expected": Value::Null,
-                "actual": Value::Null,
-                "next_steps": [],
-                "evidence": {"reason": reason},
-                "fix_safety": "read_only",
-                "security_exposure": "none"
-            }],
-            "skipped": true,
-            "skipped_reason": reason,
-            "non_fatal": true
-        })
-    } else {
-        let options = super::DoctorOptions {
+    let report = skipped_reason.is_none().then(|| {
+        super::run_doctor_report(super::DoctorOptions {
             fix: true,
             json: true,
             allow_restart: false,
@@ -227,42 +178,59 @@ fn write_startup_doctor_artifact(
             profile: None,
             run_context: RunContext::StartupOnce,
             artifact_path: Some(artifact_path.clone()),
-        };
-
-        let result = super::run_doctor_report(options);
-        let completed_at = chrono::Local::now().to_rfc3339();
-        match result {
-            Ok(report) => serde_json::to_value(report)
-                .map(|mut value| {
-                    value["schema_version"] = json!(1);
-                    value["boot_id"] = json!(boot_id);
-                    value["started_at"] = json!(started_at);
-                    value["completed_at"] = json!(completed_at);
-                    value["non_fatal"] = json!(true);
-                    value
-                })
-                .map_err(|error| format!("serialize startup doctor report: {error}"))?,
-            Err(error) => json!({
-                "schema_version": 1,
-                "boot_id": boot_id,
-                "started_at": started_at,
-                "completed_at": completed_at,
-                "run_context": "startup_once",
+        })
+    });
+    let completed_at = chrono::Local::now().to_rfc3339();
+    let mut payload = match report {
+        Some(Ok(report)) => serde_json::to_value(report)
+            .map_err(|error| format!("serialize startup doctor report: {error}"))?,
+        other => {
+            let skipped = skipped_reason.is_some();
+            let mut value = json!({
                 "version": "doctor/v1",
-                "ok": false,
+                "ok": skipped,
+                "run_context": "startup_once",
                 "artifact_path": artifact_path.display().to_string(),
                 "profile": Value::Null,
-                "fix_requested": true,
+                "fix_requested": !skipped,
                 "fix_applied": false,
                 "auto_fixes": [],
                 "fixes": [],
-                "summary": {"passed": 0, "warned": 0, "failed": 1, "total": 1},
-                "checks": [],
-                "error": error,
-                "non_fatal": true
-            }),
+                "summary": {"passed": u8::from(skipped), "warned": 0, "failed": u8::from(!skipped), "total": 1},
+                "checks": []
+            });
+            if let Some(reason) = skipped_reason {
+                value["skipped"] = json!(true);
+                value["skipped_reason"] = json!(reason);
+                value["checks"] = json!([{
+                    "id": "startup_doctor_skipped",
+                    "group": "server",
+                    "name": "Startup doctor skipped",
+                    "status": "pass",
+                    "severity": "info",
+                    "subsystem": "startup",
+                    "ok": true,
+                    "detail": format!("startup doctor skipped: {reason}"),
+                    "guidance": Value::Null,
+                    "path": Value::Null,
+                    "expected": Value::Null,
+                    "actual": Value::Null,
+                    "next_steps": [],
+                    "evidence": {"reason": reason},
+                    "fix_safety": "read_only",
+                    "security_exposure": "none"
+                }]);
+            } else if let Some(Err(error)) = other {
+                value["error"] = json!(error);
+            }
+            value
         }
     };
+    payload["schema_version"] = json!(1);
+    payload["boot_id"] = json!(boot_id);
+    payload["started_at"] = json!(started_at);
+    payload["completed_at"] = json!(completed_at);
+    payload["non_fatal"] = json!(true);
 
     let tmp_path = artifact_root.join(format!(
         ".{boot_id}.{}.tmp",
@@ -353,9 +321,7 @@ mod tests {
         .unwrap();
         assert!(!artifact_is_no_provider_skip(&artifact_path));
         assert!(
-            rerun_startup_diagnostic_after_late_registration()
-                .unwrap()
-                .is_none(),
+            write_startup_doctor_artifact(None, true).unwrap().is_none(),
             "a completed report must not be replaced by the late-registration rerun"
         );
         let preserved: Value =

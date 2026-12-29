@@ -15,6 +15,7 @@ use crate::services::chat::grant_fence::GrantFence;
 use crate::services::turn_orchestrator::queued_head::v2_types::{DriveBlock, FrontState};
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 use adk_failure_policy::{Alarm, Disposition, Failure, RetryBudget, resolve};
+use adk_runtime::services::observability::ops_alerts;
 
 pub type Front = (Option<String>, PendingQueueItem);
 pub struct FrontClaim(Front, Vec<PendingQueueItem>, u64);
@@ -228,7 +229,7 @@ async fn run(lane: Arc<Lane>) {
 }
 
 type Source = (u64, u64);
-type Held = (Source, hold_once::Reason);
+type Held = (Source, Refusal);
 type RunningPass = Pin<Box<dyn Future<Output = Option<Held>> + Send>>;
 
 const RECHECK_SECONDS: [u64; 4] = [1, 2, 5, 10];
@@ -259,14 +260,16 @@ impl Recheck {
         reason: &dyn std::fmt::Debug,
     ) -> Option<Instant> {
         let started = *self.held_since.get_or_insert_with(Instant::now);
-        if !self.warned && started.elapsed() >= WARN_AFTER {
+        let elapsed = started.elapsed();
+        if !self.warned && elapsed >= WARN_AFTER {
             self.warned = true;
+            ops_alerts::held_input(channel, source.0, elapsed.as_secs(), reason);
             tracing::warn!(
                 channel_id = channel,
                 message_id = source.0,
                 queued_generation = source.1,
                 ?reason,
-                held_ms = started.elapsed().as_millis() as u64,
+                held_ms = elapsed.as_millis() as u64,
                 "owner front held for 120 seconds"
             );
         }
@@ -407,7 +410,7 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
             .as_ref()
             .filter(|(front, _)| Some(*front) == source)
             .map(|(_, reason)| reason);
-        let custody_retry = refused.is_some_and(hold_once::Reason::waits_for_custody_retry);
+        let custody_retry = refused == Some(&Refusal::BeforeKey(Cause::CustodyRetry));
         next_pass = [next_pass, requested]
             .into_iter()
             .flatten()
@@ -437,19 +440,24 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
             if Some(source) != recheck.source {
                 return None;
             }
-            let reason: &dyn std::fmt::Debug = match (state.blocked, &held) {
+            let reason: &dyn std::fmt::Debug = match (&state.blocked, refused) {
                 (Some(DriveBlock::HeadInjection), _) => {
                     if pass.is_none() {
                         log_block(drive.channel, source, DriveBlock::HeadInjection);
                     }
                     return None;
                 }
-                (Some(DriveBlock::OutstandingClaim), _) if pass.is_some() => return None,
-                (_, Some((front, reason))) if *front == source => reason,
-                (Some(ref blocked), _) => {
-                    return recheck.warn_at(drive.channel, source, blocked);
+                (Some(DriveBlock::OutstandingClaim), _) | (None, None) if pass.is_some() => {
+                    return None;
                 }
-                _ => return None,
+                (Some(DriveBlock::TurnRunning), _)
+                | (_, Some(Refusal::BeforeKey(Cause::TurnRunning)))
+                | (None, None) => {
+                    recheck.held_since = None;
+                    return None;
+                }
+                (_, Some(reason)) => reason,
+                (Some(blocked), None) => blocked,
             };
             recheck.warn_at(drive.channel, source, reason)
         });
@@ -636,10 +644,7 @@ async fn run_pass(drive: Arc<Drive>, pass: Pass) -> Option<Held> {
         );
         let episode = match &result {
             Err(error) if is_held => {
-                held_front = Some((
-                    (message, judged.1.queued_generation),
-                    hold_once::Reason::of(error),
-                ));
+                held_front = Some(((message, judged.1.queued_generation), error.proof()));
                 Some(effects_episode.unwrap_or_else(|| {
                     hold_once::Episode::of(&drive.mailbox, drive.channel, &judged, error)
                 }))

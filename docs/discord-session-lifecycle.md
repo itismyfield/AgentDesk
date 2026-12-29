@@ -13,6 +13,44 @@ Current contract:
 - Idle cleanup closes a session after `session_idle.close_minutes` (90 by default) without checking the terminal composer, so text typed there but not sent can be lost. The conversation is kept.
 - Repeated lifecycle alerts are deduped in `message_outbox` by `(target, reason_code, session_key)` within a short TTL.
 
+## Starting a conversation
+
+Claude, Codex and agy use [the agent’s default computer](operations/agent-execution-node.md)
+for new official-mode conversations unless a channel choice or output home takes precedence.
+A thread can inherit its parent's mode and placement
+policy. The server checks ownership and tracks delivery separately for each thread.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Received
+    Received --> Continuing: Existing execution owner
+    Received --> NeedsOfficialMode: Screen mode with a Windows default
+    Received --> Assigned: New official conversation with a /node choice or agent default
+    Assigned --> Waiting: Target unavailable or incompatible
+    Waiting --> Assigned: Recheck placement and availability before the first start
+    Assigned --> Running: Worker verifies ownership and generation
+```
+
+Changing the agent default leaves running conversations on their current computer.
+A waiting first message follows the updated default. Clearing the default returns it
+to the original execution site without requiring a new message.
+After a screen-mode refusal, select official mode in `/tuimode` and resend the message.
+
+## Discord typing (Refs #10926)
+
+For each execution and source, `tui_o/turn_mode.rs` tracks the latest instruction position plus one (M) and the last one closed (K). Both start at zero. Discord typing is active while M > K. Input admission and queue ownership still use their own turn evidence.
+
+| Signal | Effect | Entry point under `src/services` |
+|---|---|---|
+| Claude parent prompt, task notification or manual compaction, Codex turn start or continuation | Advance M. Local settings, Poll results and child queue entries leave it unchanged. | `tui_o/writer/input_facts.rs` · `fold` |
+| End record, matching final Stop or root entering rest | Set K to M. Ignore repeated rest and reports older than the instruction. | `chat/watch/activity.rs` · `HostReading::observe` |
+| Restart or partial read | Preserve the last display for the same source during a reload. Apply current rest once after catching up. | `chat/watch/activity.rs` · `judge_with_policy` |
+| No bound source yet | Advance M only on a directly observed rest to working transition. | `chat/watch/activity.rs` · `HostReading::observe` |
+| Confirmed ACP write or matching agy screen input | Advance M. Close on terminal result, completed screen reply or controller loss. | `agy_acp/relay/recorded_turn.rs` · `TurnDisplay`, `TypingOwner` |
+| Relay recovery | Only the owning bot can refresh an open public turn. Missing bot information and silent turns stay off. | `chat/watch/supervisor.rs` · `LiveEffects::relay_typing` |
+
+`chat/watch/supervisor.rs` cancels pending sends and retries on close or replacement. The six-second refresh interval never decides when a turn ends.
+
 ## Turn state signals (Refs #8081, #8603)
 
 AgentDesk publishes `working`, `done`, `idle` or `blocked` in `channel_presence` on

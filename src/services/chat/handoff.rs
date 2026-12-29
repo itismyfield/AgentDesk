@@ -278,6 +278,25 @@ pub struct AgentHandoffTurnTarget {
     pub content: String,
 }
 
+pub fn handoff_channel(
+    bindings: &AgentChannelBindings,
+    to_agent_id: &str,
+) -> Result<(String, ProviderKind, u64), AgentHandoffError> {
+    let channel_id = bindings
+        .primary_channel()
+        .ok_or_else(|| AgentHandoffError::channel_unset(to_agent_id))?;
+    let provider = bindings
+        .resolved_primary_provider_kind()
+        .ok_or_else(|| AgentHandoffError::channel_unset(to_agent_id))?;
+    let Some(channel_id_num) = crate::config::channel_snowflake(&channel_id) else {
+        return Err(AgentHandoffError::internal(format!(
+            "agent {to_agent_id} channel is invalid: {channel_id}"
+        )));
+    };
+
+    Ok((channel_id, provider, channel_id_num))
+}
+
 fn resolve_agent_handoff_turn_target(
     bindings: &AgentChannelBindings,
     from_agent_id: &str,
@@ -299,18 +318,7 @@ fn resolve_agent_handoff_turn_target(
         return Err(AgentHandoffError::bad_request("prompt is required"));
     }
 
-    let channel_id = bindings
-        .primary_channel()
-        .ok_or_else(|| AgentHandoffError::channel_unset(to_agent_id))?;
-    let provider = bindings
-        .resolved_primary_provider_kind()
-        .ok_or_else(|| AgentHandoffError::channel_unset(to_agent_id))?;
-    let Some(channel_id_num) = crate::config::channel_snowflake(&channel_id) else {
-        return Err(AgentHandoffError::internal(format!(
-            "agent {to_agent_id} channel is invalid: {channel_id}"
-        )));
-    };
-
+    let (channel_id, provider, channel_id_num) = handoff_channel(bindings, to_agent_id)?;
     let content = build_agent_handoff_content(
         from_agent_id,
         to_agent_id,
@@ -388,6 +396,7 @@ pub async fn start_agent_handoff_turn(
     from_channel_id: Option<u64>,
     from_agent_id: &str,
     to_agent_id: &str,
+    bindings: Option<AgentChannelBindings>,
     prompt: &str,
     header: Option<HandoffMessageKind>,
     expect_reply: Option<bool>,
@@ -401,10 +410,13 @@ pub async fn start_agent_handoff_turn(
         expect_reply,
     } = HandoffInput::admit(source.as_deref(), metadata, expect_reply, terms)?;
     let to_agent_id_trimmed = to_agent_id.trim();
-    let bindings = crate::db::agents::load_agent_channel_bindings_pg(pg_pool, to_agent_id_trimmed)
-        .await
-        .map_err(|error| AgentHandoffError::internal(format!("query agent channels: {error}")))?
-        .ok_or_else(|| AgentHandoffError::agent_not_found(to_agent_id_trimmed))?;
+    let bindings = match bindings {
+        Some(bindings) => bindings,
+        None => crate::db::agents::load_agent_channel_bindings_pg(pg_pool, to_agent_id_trimmed)
+            .await
+            .map_err(|error| AgentHandoffError::internal(format!("query agent channels: {error}")))?
+            .ok_or_else(|| AgentHandoffError::agent_not_found(to_agent_id_trimmed))?,
+    };
 
     let reply_route = if expect_reply == Some(true) {
         let origin = origin_channel(registry, from_channel_id).await;
@@ -792,6 +804,7 @@ mod tests {
             None,
             "sec",
             "worker",
+            None,
             "prompt",
             Some(HandoffMessageKind::Request),
             None,

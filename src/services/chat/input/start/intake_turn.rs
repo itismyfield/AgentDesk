@@ -1103,11 +1103,6 @@ impl TurnStart<'_> {
             session.session_id.is_some(),
             session.prep_started.elapsed().as_millis()
         );
-        crate::services::observability::metrics::record_session_entry(
-            channel.get(),
-            provider.as_str(),
-            session.session_id.is_some(),
-        );
         let launch = models::launch::turn_launch_settings(shared, channel, role).await;
         let defaults = launch.model_and_effort(provider).await;
         let (model, effort) = match &session.project {
@@ -1294,7 +1289,6 @@ impl TurnStart<'_> {
             let nonce = turn.turn_nonce.as_deref();
             adk_session::record_turn_start_origin(shared, key, provider, channel, nonce).await;
             crate::logging::intake_stage::mark(turn.user_msg_id, "turn_start", None);
-            (shared.runtime_ports.turn_typing)(shared, provider, &turn, &host);
         }
         if let Some(handoff) = recorded {
             if self.opening {

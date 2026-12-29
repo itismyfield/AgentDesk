@@ -435,7 +435,8 @@ fn agy_aliases_stay_out_of_pane_kinds_when_seeded() {
 
 #[test]
 fn agy_acp_standby_leaves_channel_and_thread_unread() {
-    use crate::services::tui_o::cutover::{intake_route, test_override};
+    use crate::domain::channel::ChannelInfo;
+    use crate::services::tui_o::cutover::{intake_route, record_thread_child, test_override};
     let name = concat!(
         module_path!(),
         "::agy_acp_standby_leaves_channel_and_thread_unread"
@@ -464,6 +465,17 @@ fn agy_acp_standby_leaves_channel_and_thread_unread() {
             for provider in ["claude", "codex"] {
                 assert!(intake_route::unread_writer(provider, channel).is_none());
             }
+        }
+        if let Some(home) = expected {
+            assert!(intake_route::is_unselected_for_placement(
+                "antigravity",
+                "51"
+            ));
+            record_thread_child(&ChannelInfo::thread_for_test(51, 50));
+            assert_eq!(
+                intake_route::configured_home("antigravity", 51),
+                Some((50, home.to_owned(), false))
+            );
         }
     }
 }

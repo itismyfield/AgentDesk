@@ -71,10 +71,18 @@ pub fn check_hold(provider: &str, channel: u64, detail: &str) -> Result<(), &'st
     kept.then_some(()).ok_or("execution_missing")
 }
 
+pub(crate) async fn resolve_input_channel(
+    provider: &str,
+    channel: Option<u64>,
+) -> Result<(), String> {
+    if let Some(channel) = channel {
+        super::super::resolve_reserved_child(provider, channel).await?;
+    }
+    Ok(())
+}
+
 async fn placement(provider: &str, channel: Option<u64>) -> Result<IntakeRoute, RemoteWriter> {
-    if let Some(channel) = channel
-        && let Err(detail) = super::super::resolve_reserved_child(provider, channel).await
-    {
+    if let Err(detail) = resolve_input_channel(provider, channel).await {
         return Ok(IntakeRoute::Hold(detail));
     }
     if !channel.is_some_and(|channel| selected_codex_input(provider, channel)) {

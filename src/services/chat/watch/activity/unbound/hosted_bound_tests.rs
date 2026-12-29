@@ -1066,7 +1066,7 @@ fn background_shell(id: u64, core: FakeCore) {
             Reading,
             tests::{compact_fixture, end, prompt, write},
         },
-        supervisor::{Action, Presence, apply, typed},
+        supervisor::{Action, Presence, apply},
     };
     use serde_json::json;
     use tokio::time::{Duration, Instant};
@@ -1076,7 +1076,8 @@ fn background_shell(id: u64, core: FakeCore) {
         let (path, _held) = open_osc_thread(&rig, &core, id + 1).await;
         let mut presence = Presence::default();
         let start = Instant::now();
-        let mut tick = async |ms, expected, head| {
+        let probe = NoticeProbe::new(id);
+        let mut tick = async |ms, expected, head, typing| {
             let at = start + Duration::from_millis(ms);
             let read = Reading::supervised_for_tests(&rig.shared, rig.channel).await;
             assert_eq!(
@@ -1090,37 +1091,29 @@ fn background_shell(id: u64, core: FakeCore) {
                 })
                 .await
                 .unwrap();
-            for action in &actions {
-                if let Action::Typing(generation) = action {
-                    typed(&mut presence, id, *generation, at, Ok(()));
-                }
-            }
-            assert_eq!(
-                presence.next_typing_at.is_some(),
-                expected == Activity::Busy
-            );
+            assert_eq!(probe.broadcasts(read).await, typing, "{:?} {ms}ms", core.kind());
             actions
         };
         let report = |state| core.world().sessions[1].report(state);
         report("working");
-        tick(0, Activity::Busy, None).await;
+        tick(0, Activity::Busy, None, true).await;
         report("done");
-        tick(1_300, Activity::Idle, None).await;
+        tick(1_300, Activity::Idle, None, false).await;
         assert_eq!(core.world().sessions[1].turn, 1);
 
         report("working");
-        tick(2_000, Activity::Busy, None).await;
+        tick(2_000, Activity::Busy, None, false).await;
         write(&path, &[end()]);
-        tick(2_100, Activity::Busy, None).await;
+        tick(2_100, Activity::Busy, None, false).await;
         let shell = json!({"type":"user","uuid":"b","message":{"content":"sleep 45"}});
         write(&path, &[shell, end()]);
         report("working");
         assert_eq!(core.world().sessions[1].turn, 1);
         assert_eq!(
-            tick(5_000, Activity::Idle, Some(7)).await,
+            tick(5_000, Activity::Idle, Some(7), false).await,
             [Action::WakeOwner]
         );
-        tick(44_000, Activity::Idle, None).await;
+        tick(44_000, Activity::Idle, None, false).await;
         let note = "<task-notification>done</task-notification>";
         let notice = |id: &str| json!({
             "type":"user", "uuid":id, "turnOrigin":"task_notification",
@@ -1129,7 +1122,7 @@ fn background_shell(id: u64, core: FakeCore) {
         });
         write(&path, &[notice("c")]);
         assert!(matches!(
-            tick(47_000, Activity::Busy, None).await.as_slice(),
+            tick(47_000, Activity::Busy, None, true).await.as_slice(),
             [Action::Typing(_)]
         ));
         let stop = |context: &[&str]| {
@@ -1137,19 +1130,19 @@ fn background_shell(id: u64, core: FakeCore) {
                 "preventedContinuation":false,"hookErrors":[],"hookAdditionalContext":context})
         };
         write(&path, &[stop(&["continue"])]);
-        tick(47_100, Activity::Busy, None).await;
+        tick(47_100, Activity::Busy, None, true).await;
         write(&path, &[stop(&[])]);
-        tick(47_200, Activity::Idle, None).await;
+        tick(47_200, Activity::Idle, None, false).await;
         write(&path, &[end()]);
         report("done");
-        tick(48_000, Activity::Idle, None).await;
+        tick(48_000, Activity::Idle, None, false).await;
         assert_eq!(core.world().sessions[1].turn, 2);
 
         let enqueue = |body: &str| json!({"type":"queue-operation","operation":"enqueue","content":body});
         let dequeue = json!({"type":"queue-operation","operation":"dequeue"});
         write(&path, &[enqueue(note), dequeue.clone(), notice("d")]);
         report("working");
-        tick(49_000, Activity::Busy, None).await;
+        tick(49_000, Activity::Busy, None, true).await;
         let event = r#"<event nonce="n" kind="repl-eval" eval="7" status="settled"><result>ok</result></event>"#;
         let poll = |body: &str| json!({"type":"attachment","attachment":{"type":"poll_events","envelopes":[body]}});
         write(&path, &[
@@ -1171,53 +1164,110 @@ fn background_shell(id: u64, core: FakeCore) {
             poll_wakes(0),
             json!({"type":"user","parentUuid":"p2","message":{"content":[{"type":"tool_result","tool_use_id":"poll2","content":"done"}]}}),
         ]);
-        tick(119_000, Activity::Busy, None).await;
+        tick(119_000, Activity::Busy, None, true).await;
         write(&path, &[
             json!({"type":"assistant","uuid":"r","apiBlockIndex":0,"message":{"id":"r","stop_reason":"end_turn",
                 "content":[{"type":"text","text":"done"}]}}),
             stop(&[]), end(),
         ]);
-        tick(129_000, Activity::Idle, None).await;
+        tick(129_000, Activity::Idle, None, false).await;
         let human = prompt("f");
         let more = enqueue(human["message"]["content"].as_str().unwrap());
         let next = event.replace("eval=\"7\"", "eval=\"8\"");
         write(&path, &[notice("e"), more.clone(), enqueue(&next), dequeue.clone(), poll(&next)]);
-        tick(129_100, Activity::Busy, None).await;
+        tick(129_100, Activity::Busy, None, true).await;
         write(&path, &[human]);
-        tick(135_100, Activity::Busy, None).await;
+        tick(135_100, Activity::Busy, None, true).await;
         write(&path, &[end()]);
-        tick(135_200, Activity::Idle, None).await;
+        tick(135_200, Activity::Idle, None, false).await;
         write(&path, &[notice("g"), more, dequeue.clone(), poll(event), poll_wakes(0), end()]);
-        tick(138_200, Activity::Busy, None).await;
+        tick(138_200, Activity::Busy, None, false).await;
         write(&path, &[prompt("h"), end()]);
-        tick(141_200, Activity::Idle, None).await;
+        tick(141_200, Activity::Idle, None, false).await;
         let another = wake.replace("eval=\"9\"", "eval=\"10\"");
         write(&path, &[prompt("k"), enqueue(wake), enqueue(&another), dequeue.clone(),
             dequeue.clone(), enqueue(note), poll_wakes(0)]);
-        tick(141_300, Activity::Busy, None).await;
+        tick(141_300, Activity::Busy, None, true).await;
         write(&path, &[json!({"type":"queue-operation","operation":"remove",
             "reason":"absorbed_mid_turn","content":note}),
             json!({"type":"attachment","attachment":{"type":"queued_command",
                 "commandMode":"task-notification","prompt":note}}), end()]);
-        tick(141_400, Activity::Idle, None).await;
+        tick(141_400, Activity::Idle, None, false).await;
+        write(&path, &[enqueue(wake), dequeue.clone()]);
+        let showing = async || probe.broadcasts(Reading::supervised_for_tests(&rig.shared, rig.channel).await).await;
+        assert!(!showing().await);
+        write(&path, &[notice("o"), enqueue(&another), dequeue.clone(), end()]);
+        assert!(!showing().await);
+        let absorbed = json!({"type":"queue-operation","operation":"remove",
+            "reason":"absorbed_mid_turn","content":wake});
+        write(&path, &[enqueue(wake), absorbed]);
+        tick(141_430, Activity::Busy, None, false).await;
+        write(&path, &[notice("q"), end()]);
+        tick(141_440, Activity::Idle, None, false).await;
         write(&path, &[enqueue(note), dequeue.clone(), notice("l"), enqueue(wake), dequeue.clone(),
             poll_wakes(1), end()]);
-        tick(141_500, Activity::Busy, None).await;
+        tick(141_500, Activity::Busy, None, false).await;
         write(&path, &[notice("m"), enqueue(note), poll_wakes(0), end()]);
-        tick(141_600, Activity::Busy, None).await;
+        tick(141_600, Activity::Busy, None, false).await;
         write(&path, &[dequeue, notice("n"), end()]);
-        tick(141_700, Activity::Idle, None).await;
+        tick(141_700, Activity::Idle, None, false).await;
         write(&path, &compact_fixture()[3..]);
         write(&path, &[notice("i")]);
-        tick(144_200, Activity::Busy, None).await;
+        tick(144_200, Activity::Busy, None, true).await;
         write(&path, &[json!({"type":"user","message":{"content":"[Request interrupted by user]"}})]);
-        tick(147_200, Activity::Idle, None).await;
+        tick(147_200, Activity::Idle, None, false).await;
         write(&path, &[notice("j")]);
-        tick(150_200, Activity::Busy, None).await;
+        tick(150_200, Activity::Busy, None, true).await;
         write(&path, &[json!({"type":"assistant","isApiErrorMessage":true,"error":"rate_limit",
             "uuid":"error","message":{"id":"error","content":[{"type":"text","text":"API Error"}]}})]);
         report("error");
-        tick(153_200, Activity::Idle, None).await;
+        tick(153_200, Activity::Idle, None, false).await;
+        use crate::services::chat::watch::activity::{WATCHES, lock};
+        report("working");
+        write(&path, &[prompt("early"), end()]);
+        assert!(!showing().await);
+        report("done");
+        let _ = crate::services::chat::watch::activity::external_turn_hold(
+            &rig.shared, &ProviderKind::Claude, rig.channel,
+        ).await;
+        let mut next = prompt("immediate");
+        next["timestamp"] = json!(chrono::DateTime::from_timestamp_millis(core.world().sessions[1].status_ms + 1));
+        write(&path, &[next]);
+        assert!(showing().await);
+        assert!(showing().await);
+        report("working");
+        assert!(showing().await);
+        report("done");
+        assert!(!showing().await);
+        lock(&WATCHES).remove(&id);
+        assert!(!showing().await);
+        settled_reason(&rig.shared, &ProviderKind::Claude, id).await;
+        assert!(!showing().await);
+        report("working");
+        assert!(!showing().await);
+        let fixture = |name: &str| {
+            std::fs::read_to_string(std::path::Path::new(crate::runtime_layout::REPO_ROOT)
+                .join("tests/fixtures/claude_compact").join(name)).unwrap()
+                .lines().map(|row| serde_json::from_str::<serde_json::Value>(row).unwrap()).collect::<Vec<_>>()
+        };
+        let compact = fixture("local-command-2.1.322.jsonl");
+        write(&path, &compact[2..3]);
+        assert!(!showing().await);
+        for command in ["/cost", "/context"] {
+            let mut local = prompt(command);
+            local["message"]["content"] = json!(format!("<command-name>{command}</command-name>"));
+            write(&path, &[local]);
+            assert!(!showing().await);
+        }
+        write(&path, &compact[3..4]);
+        assert!(showing().await);
+        write(&path, &compact[4..5]);
+        assert!(!showing().await);
+        let rejected = fixture("rejected-2.1.358.jsonl");
+        write(&path, &rejected[..2]);
+        assert!(showing().await);
+        write(&path, &rejected[2..]);
+        assert!(!showing().await);
         rig.close().await;
     });
 }
@@ -1280,6 +1330,7 @@ fn osc7501_finished_background_turn_stays_idle_after_a_restart_pg() {
         write(&path, &[end()]);
         assert_eq!(read().await.observed.activity, Activity::Idle);
         lock(&WATCHES).remove(&id);
+        let probe = NoticeProbe::new(id);
         let mut restarted = read().await.observed;
         for _ in 0..100 {
             assert_ne!(restarted.activity, Activity::Busy, "{restarted:?}");
@@ -1290,6 +1341,15 @@ fn osc7501_finished_background_turn_stays_idle_after_a_restart_pg() {
             restarted = read().await.observed;
         }
         assert_eq!(restarted.activity, Activity::Idle, "{restarted:?}");
+        assert!(!probe.broadcasts(read().await).await);
+        let wake = r#"<event kind="repl-eval" eval="9" status="settled"></event>"#;
+        write(&path, &[
+            serde_json::json!({"type":"queue-operation","operation":"enqueue","content":wake}),
+            serde_json::json!({"type":"queue-operation","operation":"dequeue"}),
+        ]);
+        lock(&WATCHES).remove(&id);
+        settled_reason(&rig.shared, &ProviderKind::Claude, id).await;
+        assert!(!probe.broadcasts(read().await).await);
         let next = serde_json::json!({"type":"user", "uuid":"b", "message":{"content":"next"}});
         write(&path, &[next]);
         assert_eq!(read().await.observed.activity, Activity::Busy);
@@ -1298,8 +1358,10 @@ fn osc7501_finished_background_turn_stays_idle_after_a_restart_pg() {
         write(&path, &[end(), notice]);
         lock(&WATCHES).remove(&id);
         assert_eq!(settled_reason(&rig.shared, &ProviderKind::Claude, id).await, "open");
+        assert!(probe.broadcasts(read().await).await);
         write(&path, &[end()]);
         assert_eq!(read().await.observed.activity, Activity::Idle);
+        assert!(!probe.broadcasts(read().await).await);
         rig.close().await;
     });
 }

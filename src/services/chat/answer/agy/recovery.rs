@@ -215,6 +215,10 @@ pub(super) async fn recover(
             if follow.is_some() || screen.is_some() {
                 let (steps, observed) = tokio::sync::mpsc::unbounded_channel();
                 let mut resumed = ResumedTurn {
+                    typing_bot: live
+                        .transcript
+                        .as_ref()
+                        .and_then(|s| s.typing_bot.as_deref()),
                     follow: matches!(source, Recovery::Relay(.., true)),
                     inputs: &live.inputs,
                     screen: screen.map(|screen| (screen, live.cards.as_slice())),
@@ -237,16 +241,6 @@ pub(super) async fn recover(
                         recover_prompt(relay, open, cancel, authority, &mut resumed).await
                     } else {
                         Ok(None)
-                    }
-                };
-                let typing = follow.is_some()
-                    && crate::services::tui_input::input_key::is_discord_key(key.id.get());
-                let read = async move {
-                    tokio::pin!(read);
-                    tokio::select! {
-                        biased;
-                        result = &mut read => result,
-                        () = port.typing(channel), if typing => read.await,
                     }
                 };
                 let (recovered, delivered) = tokio::join!(
@@ -505,6 +499,7 @@ enum ResumedStep {
 }
 
 struct ResumedTurn<'a> {
+    typing_bot: Option<&'a str>,
     follow: bool,
     inputs: &'a [String],
     screen: Option<(ScreenRecovery<'a>, &'a [Card])>,
@@ -566,6 +561,10 @@ impl RecordedObserver for ResumedTurn<'_> {
             self.hand_over(ResumedStep::Translated(thought))?;
         }
         Ok(())
+    }
+
+    fn typing_bot(&self) -> Option<&str> {
+        self.typing_bot
     }
 
     fn waits_for_commands(&self) -> bool {
@@ -933,7 +932,6 @@ async fn finish_replay(
     projection: &impl Projection,
 ) -> Result<bool, StoreError> {
     let plan = replay.plan;
-    projection.recorded_prompt_ended(replay.lease);
     let (progress, mut replay) = LiveReplay::drain_sealed(replay, port, delivery)
         .await
         .map_err(failed("activity drain held"))?;
