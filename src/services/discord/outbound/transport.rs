@@ -131,8 +131,15 @@ impl SerenityOutboundClient {
         slots: Arc<ApiSlots>,
     ) -> Self {
         Self {
-            http,
             slots: Some(slots),
+            ..Self::unpaced(http)
+        }
+    }
+
+    pub(super) fn unpaced(http: Arc<serenity::Http>) -> Self {
+        Self {
+            http,
+            slots: None,
             reply_required: false,
             task_status: None,
         }
@@ -144,9 +151,13 @@ impl SerenityOutboundClient {
         }
     }
 
+    pub(super) async fn remove(&self, channel: ChannelId, id: MessageId) -> serenity::Result<()> {
+        self.pace(channel).await;
+        delete_channel_message(&self.http, channel, id).await
+    }
+
     async fn delete(&self, message: &DiscordOutboundMessage, id: MessageId) -> DeliveryResult {
-        self.pace(message.target).await;
-        let Err(error) = delete_channel_message(&self.http, message.target, id).await else {
+        let Err(error) = self.remove(message.target, id).await else {
             return sent(message, Vec::new());
         };
         let reason = error.to_string();

@@ -179,7 +179,7 @@ impl HealthRegistry {
         let runtimes = self.provider_runtimes().await;
         for channel in channels {
             for shared in &runtimes {
-                if shared.http.cached_serenity_ctx.get().is_some()
+                if shared.http.gateway.get().is_some()
                     && let Ok(Some(info)) = shared.channel(channel).await
                     && info.id == channel
                 {

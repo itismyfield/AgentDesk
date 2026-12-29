@@ -1,7 +1,7 @@
 mod card_post;
 mod card_render;
 mod footer_only_marker;
-mod gateway;
+pub(super) mod gateway;
 mod inline_delivery;
 mod store;
 mod terminal_identity;
@@ -226,7 +226,7 @@ mod tests;
 
 use sqlx::PgPool;
 
-use crate::services::discord::outbound::{
+use crate::domain::outbound::key::{
     outbound_fingerprint as fingerprint, outbound_full_fingerprint as full_fingerprint,
 };
 
@@ -236,21 +236,11 @@ use self::inline_delivery::deliver_claim;
 #[cfg(unix)]
 pub const CARD_RETENTION_DAYS: i64 = store::RETENTION_DAYS;
 pub(in crate::services::discord) use self::terminal_identity::footer_background_marker_session_key;
-pub use gateway::DiscordTaskCardTransport;
 pub use transport::{
     CardBot, CardDeliveryClients, CardPostReconcile, TaskCardTransport, TaskCardTransportError,
 };
 
 use self::store::{CardClaim, ClaimedCard};
-
-#[derive(Clone, Debug)]
-pub(super) struct TaskCardScope {
-    channel_id: u64,
-    provider: String,
-    session_key: String,
-    event_key: String,
-    terminal_delivery_fingerprint: Option<String>,
-}
 
 impl CardDeliveryClients {
     fn for_event(&self, event: &TaskCardEvent) -> Option<&CardBot> {
@@ -266,21 +256,48 @@ pub fn provider_bot_key(provider: &str) -> String {
     format!("provider:{}", provider.trim().to_ascii_lowercase())
 }
 
-#[derive(Clone, Debug)]
-#[allow(clippy::large_enum_variant)]
-enum TaskCardPayload {
-    Task(super::tui_task_card::TaskNotification),
-    Subagent(String),
-}
+use event::TaskCardPayload;
+pub(super) use event::TaskCardScope;
+pub use event::{CardEnsureError, TaskCardEvent};
+mod event {
+    #[derive(Clone, Debug)]
+    pub(in crate::services::discord) struct TaskCardScope {
+        pub(super) channel_id: u64,
+        pub(super) provider: String,
+        pub(super) session_key: String,
+        pub(super) event_key: String,
+        pub(super) terminal_delivery_fingerprint: Option<String>,
+    }
 
-#[derive(Clone, Debug)]
-pub struct TaskCardEvent {
-    scope: TaskCardScope,
-    task_id: Option<String>,
-    tool_use_id: Option<String>,
-    payload: TaskCardPayload,
-}
+    #[derive(Clone, Debug)]
+    #[allow(clippy::large_enum_variant)]
+    pub(super) enum TaskCardPayload {
+        Task(super::super::tui_task_card::TaskNotification),
+        Subagent(String),
+    }
 
+    #[derive(Clone, Debug)]
+    pub struct TaskCardEvent {
+        pub(super) scope: TaskCardScope,
+        pub(super) task_id: Option<String>,
+        pub(super) tool_use_id: Option<String>,
+        pub(super) payload: TaskCardPayload,
+    }
+
+    #[derive(Debug, thiserror::Error)]
+    pub enum CardEnsureError {
+        #[error("task card delivery is busy: {0}")]
+        Busy(String),
+        #[error("task card delivery is transient: {0}")]
+        Transient(String),
+        #[error("task card delivery failed permanently: {0}")]
+        Permanent(String),
+        #[error("task card delivery is ambiguous and fail-closed: {0}")]
+        Ambiguous(String),
+        #[error("task card state error: {0}")]
+        Store(String),
+    }
+}
 impl TaskCardEvent {
     pub fn supports_footer_deferral(&self) -> bool {
         self.task_id.is_some() || self.tool_use_id.is_some()
@@ -304,20 +321,6 @@ pub struct CardEnsureOutcome {
     pub message_id: u64,
     pub bot_key: String,
     pub disposition: CardDisposition,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum CardEnsureError {
-    #[error("task card delivery is busy: {0}")]
-    Busy(String),
-    #[error("task card delivery is transient: {0}")]
-    Transient(String),
-    #[error("task card delivery failed permanently: {0}")]
-    Permanent(String),
-    #[error("task card delivery is ambiguous and fail-closed: {0}")]
-    Ambiguous(String),
-    #[error("task card state error: {0}")]
-    Store(String),
 }
 
 pub async fn record_footer_only(
@@ -431,8 +434,6 @@ pub(super) fn stable_nonce(scope: &TaskCardScope, revision: i32) -> String {
     ]);
     format!("adktn{}", &digest[..20])
 }
-
-pub(crate) use gateway::reconcile_post;
 
 pub(crate) fn content_hash(content: &str) -> String {
     full_fingerprint(&[content])

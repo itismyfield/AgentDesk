@@ -1,4 +1,4 @@
-use crate::services::discord::text_reply;
+use crate::services::discord::formatting::text_reply;
 
 use poise::serenity_prelude as serenity;
 

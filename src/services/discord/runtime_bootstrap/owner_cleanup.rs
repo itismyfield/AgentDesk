@@ -1,4 +1,6 @@
+use super::super::*;
 use super::owner_execution::Settled;
+#[cfg(any(test, feature = "test-support"))]
 use super::*;
 use crate::logging::pg_census;
 use crate::services::claude_tui::hook_relay::failure_sweep;
@@ -67,8 +69,7 @@ fn spawn_with_tick(shared: &Arc<SharedData>, provider: &ProviderKind, tick: Dura
                     continue;
                 };
                 let Ok(local) =
-                    super::o_writer_host::local_id(configured.as_deref(), Duration::from_secs(10))
-                        .await
+                    super::instance::local_id(configured.as_deref(), Duration::from_secs(10)).await
                 else {
                     continue;
                 };
@@ -217,15 +218,12 @@ pub async fn refresh_writers(
         })
         .instrument(pg_census::path("owner_cleanup.execution_refresh"))
         .await;
-    super::o_writer_host::resume_gateway(shared, provider, config).await;
-    if config.is_some() {
-        super::o_writer_host::spawn_execution(shared, provider, config);
-    }
+    (shared.runtime_ports.refresh_writers)(shared, provider, config).await;
     settled
 }
 
 pub(super) async fn publish_routing_owner(shared: &SharedData, provider: &ProviderKind) {
-    let rest = super::o_writer_host::prepare_owner_rest(shared).await;
+    let rest = (shared.runtime_ports.prepare_owner)(shared).await;
     crate::services::cluster::intake_worker_capabilities::publish_routing_owner(
         provider.as_str(),
         rest,

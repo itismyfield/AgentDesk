@@ -496,7 +496,7 @@ impl SerenityManualOutboundClient {
         ]);
         let visible = &handoff.summary;
         let units = visible.encode_utf16().count();
-        let preview = crate::services::discord::formatting::truncate_chars(visible, 200);
+        let preview: String = visible.chars().take(200).collect();
         let mut files = Vec::new();
         let body = if units > 2000 {
             files.push(serenity::CreateAttachment::bytes(
@@ -507,14 +507,15 @@ impl SerenityManualOutboundClient {
         } else {
             json!({"type":10,"content":visible})
         };
-        let mut card = json!(DiscordMessage::container(vec![body], json!({"parse":[]})));
-        let mut panel = card["components"][0].take();
-        card["components"] = if units > 400 {
-            panel["spoiler"] = true.into();
-            json!([{"type":10,"content":format!("{preview}\n-# 아래를 눌러 전문 보기")},panel,row])
+        let parts = if units > 400 {
+            let front = json!({"type":10,"content":preview});
+            let item = json!({"label":"전문 보기","expanded":false,"components":[body]});
+            vec![front, json!({"type":24,"items":[item]})]
         } else {
-            json!([panel, row])
+            vec![body]
         };
+        let mut card = json!(DiscordMessage::container(parts, json!({"parse":[]})));
+        card["components"] = json!([card["components"][0].take(), row]);
         card["nonce"] = json!(nonce);
         card["enforce_nonce"] = true.into();
         card["attachments"] = json!(files);

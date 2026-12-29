@@ -3,6 +3,7 @@ pub use super::catch_up::{catch_up_missed_messages, classification_order_tests};
 use super::{Arc, ChannelId, SharedData};
 #[cfg(unix)]
 use super::{ProviderKind, queue_dispatch, serenity, shared_state};
+use crate::services::discord::outbound::bot_http;
 
 #[cfg(unix)]
 pub fn input_mailbox_for_test(
@@ -132,7 +133,12 @@ pub async fn gateway_context_for_test(
 
 #[cfg(unix)]
 pub fn ready_gateway_for_test(shared: &SharedData, context: serenity::Context) {
-    shared.http.cached_serenity_ctx.set(context).unwrap();
+    shared
+        .http
+        .gateway
+        .set(bot_http::connection(context))
+        .ok()
+        .unwrap();
     shared
         .http
         .cached_bot_token

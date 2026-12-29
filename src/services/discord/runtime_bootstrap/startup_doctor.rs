@@ -1,5 +1,12 @@
+use super::super::startup_doctor::StartupDoctorEffects;
 use super::super::*;
-use super::{ReconcileBarrier, StartupDoctorEffects};
+pub struct ReconcileBarrier {
+    remaining: std::sync::atomic::AtomicUsize,
+    started: std::sync::atomic::AtomicBool,
+    pub(super) health_registry: Arc<health::HealthRegistry>,
+    api_port: u16,
+    effects: Arc<dyn StartupDoctorEffects>,
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum StartupDoctorBarrier {
@@ -33,6 +40,10 @@ impl ReconcileBarrier {
             api_port,
             effects,
         })
+    }
+
+    pub(super) fn api_port(&self) -> u16 {
+        self.api_port
     }
 
     pub(super) async fn arrive(&self, provider: Option<&ProviderKind>) {

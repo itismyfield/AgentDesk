@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use sqlx::{PgPool, PgTransaction};
 use uuid::Uuid;
 
-use super::{Ask, AskError, followup, images, recommendation, requester, runtime, store_on};
+use super::{Ask, AskError, images, recommendation, requester, runtime, store_on};
 use crate::config::Config;
 use crate::db::projects::runs::{self, Open};
 use crate::db::projects::{self, ProjectError, conflict, events, invalid};
@@ -379,7 +379,7 @@ pub fn conclude(
                 if discussion::end_if_decided(&mut tx, id).await?.is_some() {
                     return Ok(());
                 }
-                followup::close_locked(tx, id, why, true).await
+                settlement::close_locked(tx, id, why, true).await
             }
             DecisionConclusion::Result(body) => {
                 let published = sqlx::query(
@@ -393,9 +393,160 @@ pub fn conclude(
                 if published.is_none() || !discussion::result_ready(&mut tx, id).await? {
                     return Ok(tx.commit().await?);
                 }
-                followup::result_locked(tx, id, body).await
+                settlement::result_locked(tx, id, body).await
             }
         };
         closed.map(drop).map_err(|e| anyhow::anyhow!("{e:?}"))
     })
+}
+
+pub(super) mod settlement {
+    use super::{Uuid, runtime};
+    use crate::services::message_outbox::{
+        OutboxMessage,
+        enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx as enqueue_on_tx,
+        routine_incident::DECISION_FOLLOWUP,
+    };
+    use sha2::{Digest, Sha256};
+    use sqlx::{Postgres, Transaction};
+
+    #[derive(Debug)]
+    pub enum Refused {
+        NotOwner,
+        Conflict(&'static str),
+        Invalid(&'static str),
+        Storage(String),
+    }
+
+    impl<E: std::error::Error> From<E> for Refused {
+        fn from(error: E) -> Self {
+            Self::Storage(error.to_string())
+        }
+    }
+
+    pub(in crate::services::discord::decisions) fn digest(body: &str) -> String {
+        hex::encode(Sha256::digest(body.as_bytes()))
+    }
+
+    pub(in crate::services::discord::decisions) async fn queue(
+        tx: &mut Transaction<'_, Postgres>,
+        request: Uuid,
+        (kind, key): (&str, &str),
+        body: &str,
+        reference: Option<&str>,
+    ) -> Result<bool, Refused> {
+        let held: Option<String> = sqlx::query_scalar(
+            "SELECT body_sha256 FROM decision_followups
+         WHERE request_id = $1 AND kind = $2 AND idempotency_key = $3",
+        )
+        .bind(request)
+        .bind(kind)
+        .bind(key)
+        .fetch_optional(&mut **tx)
+        .await?;
+        if let Some(held) = held {
+            return match held == digest(body) {
+                true => Ok(false),
+                false => Err(Refused::Conflict("idempotency_conflict")),
+            };
+        }
+        let id = Uuid::new_v4();
+        let message = OutboxMessage {
+            target: &format!("decision:{request}"),
+            content: body,
+            bot: "provider",
+            source: DECISION_FOLLOWUP,
+            reason_code: Some(DECISION_FOLLOWUP),
+            session_key: Some(&id.to_string()),
+        };
+        let outbox_id = enqueue_on_tx(tx, message).await?;
+        sqlx::query(
+            "INSERT INTO decision_followups (followup_id, request_id, kind, idempotency_key,
+             body_sha256, reference_message_id, outbox_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(id)
+        .bind(request)
+        .bind(kind)
+        .bind(key)
+        .bind(digest(body))
+        .bind(reference)
+        .bind(outbox_id)
+        .execute(&mut **tx)
+        .await?;
+        Ok(true)
+    }
+
+    pub(in crate::services::discord::decisions) const RESULT: (&str, &str) =
+        ("conclusion", "result");
+    pub(in crate::services::discord::decisions) fn result_line(body: &str) -> String {
+        format!("이렇게 처리했어요: {body}")
+    }
+
+    pub async fn result_locked(
+        mut tx: Transaction<'_, Postgres>,
+        id: Uuid,
+        body: &str,
+    ) -> Result<bool, Refused> {
+        queue(&mut tx, id, RESULT, &result_line(body), None).await?;
+        mark_closed(&mut tx, id, body).await?;
+        finish(tx, id).await
+    }
+
+    pub async fn close_locked(
+        mut tx: Transaction<'_, Postgres>,
+        id: Uuid,
+        conclusion: &str,
+        posted: bool,
+    ) -> Result<bool, Refused> {
+        mark_closed(&mut tx, id, conclusion).await?;
+        sqlx::query(
+            "WITH ended AS (
+             UPDATE decision_delivery_attempts a
+             SET state = 'closing', detail = 'request_closed', updated_at = NOW()
+             FROM decision_input_events e
+             WHERE e.event_id = a.event_id AND e.request_id = $1
+               AND a.state IN ('not_started', 'resolving', 'normal_wait', 'normalizing')
+             RETURNING a.event_id
+         )
+         UPDATE decision_input_events e SET pending_text = NULL
+         FROM ended WHERE e.event_id = ended.event_id",
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+        if posted {
+            let body = format!("결론: {conclusion}");
+            queue(&mut tx, id, ("conclusion", "close"), &body, None).await?;
+        }
+        finish(tx, id).await
+    }
+
+    async fn mark_closed(
+        tx: &mut Transaction<'_, Postgres>,
+        id: Uuid,
+        conclusion: &str,
+    ) -> Result<(), Refused> {
+        sqlx::query(
+        "UPDATE decision_requests SET closed_at = NOW(), uploads = '{}', conclusion = $2 WHERE request_id = $1",
+    )
+    .bind(id)
+    .bind(conclusion)
+    .execute(&mut **tx)
+    .await?;
+        Ok(())
+    }
+
+    async fn finish(mut tx: Transaction<'_, Postgres>, id: Uuid) -> Result<bool, Refused> {
+        sqlx::query(
+            "UPDATE decision_publications SET moderated_at = NULL, moderation_tried_at = NULL
+         WHERE request_id = $1",
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        runtime::wake();
+        Ok(true)
+    }
 }

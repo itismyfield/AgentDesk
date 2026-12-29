@@ -14,12 +14,12 @@ use serde_json::{Value, json};
 use serenity::ChannelType;
 use tokio::sync::Mutex;
 
-use super::session_runtime::timed_channel_read;
 use super::status_panel_orphan_store::{self, SUBAGENT_WAITING, SubagentSource};
 use crate::services::agent_protocol::SubagentSummary;
 use crate::services::channel_roles::config_projection::remember_thread_parent;
 use crate::services::claude_tui::activity::{ChildCompletion, child_description};
 use crate::services::discord::a2ui::DiscordMessage;
+use crate::services::discord::outbound::channel::timed_channel_read;
 use crate::services::discord::subagent_events::{Batch, Event, read_events, terminal_status};
 
 pub(super) use super::thread_api::CONNECT;
@@ -302,7 +302,7 @@ fn observe_tail(
             let Some(owner) = route.await else {
                 return Ok(());
             };
-            let Some(http) = owner.http.bot() else {
+            let Some(http) = crate::services::discord::outbound::bot_http::bot(&owner.http) else {
                 return Ok(());
             };
             let changed = tail

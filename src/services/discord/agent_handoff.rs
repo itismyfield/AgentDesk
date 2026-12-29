@@ -5,6 +5,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 
 use super::health::{self, HealthRegistry};
 use super::router::{HeadlessTurnStartError, HeadlessTurnStartOutcome};
+pub use super::shared_state::{ManualDeliveryAttempt, ManualSend};
 use crate::db::agents::AgentChannelBindings;
 use crate::domain::agent_handoff::{AgentHandoffChannelKind, HandoffMessageKind, InterruptPolicy};
 use crate::domain::bot_role::UtilityBotRole;
@@ -13,10 +14,6 @@ use crate::domain::outbound::key::ManualOutboundDeliveryId;
 use crate::domain::provider::ProviderKind;
 use crate::services::agents::delegation::DelegationTerms;
 use crate::services::discord::command_audit::CommandActor;
-use crate::services::discord::outbound::send_gate::{
-    ManualOutboundOptions, ManualSend, send_manual_message,
-};
-use crate::services::message_outbox::source_registry::SendCallerClass;
 use crate::services::session_host::surface_policy::VerifiedSurface;
 
 mod thread_worker;
@@ -154,13 +151,18 @@ fn bound_route(bindings: &AgentChannelBindings, id: u64) -> Option<ReplyRoute> {
 }
 
 async fn origin_channel(registry: &HealthRegistry, from: Option<u64>) -> Option<ChannelInfo> {
-    use super::session_runtime::timed_channel_read;
-    let channel = super::id_bridge::channel_from_raw(from?).ok()?;
-    let role = UtilityBotRole::Command;
-    let http = registry.bots.resolve_utility_bot_http(role).ok()?;
-    let result = timed_channel_read(&http, channel, "handoff_origin").await;
-    let info = result.ok()?.guild()?;
-    (info.id.get() == channel.get()).then(|| super::id_bridge::channel_info(&info))
+    use super::shared_state::channel::{ChannelRead, ReadMode};
+    let channel = std::num::NonZeroU64::new(from?)?.into();
+    let io = (registry.bots.channel)(registry, UtilityBotRole::Command.alias())
+        .await
+        .ok()?;
+    match (io.read)(channel, ReadMode::Timed("handoff_origin"))
+        .await
+        .ok()?
+    {
+        ChannelRead::Guild(info, _) if info.id == channel => Some(info),
+        _ => None,
+    }
 }
 
 async fn resolve_reply_route(
@@ -572,19 +574,13 @@ pub async fn send_agent_handoff(
     let command = UtilityBotRole::Command.alias();
     let origin = origin.map(|info| format!("#{}", info.name));
     let visible = public_handoff(from_agent_id, to_agent_id, origin.as_deref(), message);
-    use super::outbound::manual_delivery::HandoffPost;
-    let post = HandoffPost::new(pg_pool, delivery_id, &content, visible);
-    let sent = send_manual_message(
+    let sent = (registry.bots.handoff)(
         registry,
-        Some(pg_pool),
+        pg_pool,
         (&target, &content, from_agent_id, command),
-        (None, delivery_id),
-        ManualOutboundOptions {
-            command_audit_actor: Some(audit_actor),
-            handoff: Some(post),
-            ..Default::default()
-        },
-        SendCallerClass::LoopbackInternal,
+        delivery_id,
+        audit_actor,
+        visible,
     )
     .await;
     let response_json = sent_response(sent)?;

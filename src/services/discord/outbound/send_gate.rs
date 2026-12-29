@@ -12,11 +12,10 @@ use super::send_target::{
     SendTargetResolutionError, resolve_send_target_channel_id_with_backends,
     routine_thread_parent_hint,
 };
+use super::{bot_http, channel::timed_channel_read, shared_outbound_deduper};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::health::HealthRegistry;
-use crate::services::discord::outbound::shared_outbound_deduper;
-use crate::services::discord::session_runtime::timed_channel_read;
 
 use crate::services::message_outbox::source_registry::{SendCallerClass, validate_send_source_for};
 
@@ -53,7 +52,7 @@ pub async fn resolve_manual_bot_http(
             .await
             .map_err(|error| ("503 Service Unavailable", error));
     }
-    registry.bots.resolve_bot_http(bot).await
+    bot_http::clients(registry).resolve_bot_http(bot).await
 }
 
 pub async fn post_routing_notice(
@@ -97,7 +96,7 @@ pub async fn mailbox_receipt(
     started: Option<chrono::DateTime<chrono::Utc>>,
 ) -> Result<String, (&'static str, String)> {
     use super::super::task_notification_delivery::{
-        CardPostReconcile, content_hash, nonce_retry_allowed, reconcile_post,
+        CardPostReconcile, content_hash, gateway::reconcile_post, nonce_retry_allowed,
     };
     let Some(start) = started.filter(|t| !nonce_retry_allowed(*t, chrono::Utc::now())) else {
         return post_stored_notice(http, channel, content, nonce, true).await;
@@ -148,10 +147,10 @@ pub async fn original_with_parent(
                 return Err(());
             }
             for (_, shared) in registry.unbound_runtime_snapshot().await.entries {
-                let Some(http) = shared.http.bot() else {
+                let Some(http) = bot_http::bot(&shared.http) else {
                     continue;
                 };
-                let cached = shared.http.cached_serenity_ctx.get();
+                let cached = bot_http::context(&shared.http);
                 let matches = if let Some(ctx) = cached {
                     ctx.cache.current_user().id.get() == bot
                 } else {
@@ -165,7 +164,12 @@ pub async fn original_with_parent(
             }
             Err(())
         };
-        let named = async { registry.bots.original_reply_http(bot).await.ok_or(()) };
+        let named = async {
+            bot_http::clients(registry)
+                .original_reply_http(bot)
+                .await
+                .ok_or(())
+        };
         let (http, _) = select_ok([named.boxed(), provider.boxed()])
             .await
             .map_err(|()| unavailable("original mailbox bot unavailable"))?;
@@ -210,35 +214,7 @@ pub async fn original_with_parent(
     .map_err(|_| unavailable("mailbox destination lookup timed out"))?
 }
 
-pub type ManualDeliveryAttempt = Result<(&'static str, String), (&'static str, String)>;
-
-pub enum ManualSend {
-    BeforePost(&'static str, String),
-    BotUnavailable(&'static str, String),
-    Answered(&'static str, String),
-    DiscordFailed(&'static str, String),
-}
-
-impl ManualSend {
-    pub fn attempt(self) -> ManualDeliveryAttempt {
-        match self {
-            Self::BeforePost(status, body) | Self::BotUnavailable(status, body) => {
-                Err((status, body))
-            }
-            Self::Answered(status, body) => Ok((status, body)),
-            Self::DiscordFailed(status, detail) => {
-                let error = format!("Discord send failed: {detail}");
-                let body = serde_json::json!({"ok": false, "error": error});
-                Ok((status, body.to_string()))
-            }
-        }
-    }
-
-    pub fn reply(self) -> (&'static str, String) {
-        self.attempt().unwrap_or_else(std::convert::identity)
-    }
-}
-
+pub use crate::services::discord::agent_handoff::{ManualDeliveryAttempt, ManualSend};
 pub async fn attempt_manual_delivery<'a>(
     registry: &HealthRegistry,
     pg_pool: Option<&PgPool>,
@@ -523,9 +499,7 @@ pub async fn provider_http(
                 provider.as_str()
             )
         })?;
-    shared
-        .http
-        .bot()
+    bot_http::bot(&shared.http)
         .ok_or_else(|| "channel provider credentials unavailable".to_string())
 }
 
