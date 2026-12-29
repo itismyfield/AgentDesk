@@ -1,5 +1,5 @@
 use super::worktree_cleanup::{Preservation, Removal, cleanup as remove_worktree, log_preserved};
-use super::{ProjectRepo, git_command, git_stdout_trimmed, upstream_base_ref};
+use super::{BaseRefUse, ProjectRepo, git_command, git_stdout_trimmed, upstream_base_ref};
 use std::path::{Path, PathBuf};
 
 #[derive(Default)]
@@ -55,7 +55,7 @@ fn is_managed_worktree_path(repo_dir: &str, worktree_path: &str) -> bool {
 fn worktree_head_is_merged_to_mainline(repo_dir: &str, worktree_path: &str) -> Option<bool> {
     let head = git_stdout_trimmed(worktree_path, &["rev-parse", "HEAD"])
         .filter(|head| !head.is_empty())?;
-    let base_ref = upstream_base_ref(repo_dir);
+    let base_ref = upstream_base_ref(repo_dir, BaseRefUse::Project).ok()?;
     let status = git_command()
         .args(["merge-base", "--is-ancestor", &head, &base_ref])
         .current_dir(repo_dir)
@@ -128,7 +128,10 @@ pub fn project_tree(
     let git = |dir: &str, args: &[&str]| {
         git_stdout_trimmed(dir, args).with_context(|| format!("git {} failed", args[0]))
     };
-    let base = base.map_or_else(|| upstream_base_ref(&repo), str::to_owned);
+    let base = match base {
+        Some(base) => base.to_owned(),
+        None => upstream_base_ref(&repo, BaseRefUse::Project).map_err(anyhow::Error::msg)?,
+    };
     let spec = format!("{base}^{{commit}}");
     let revision = git(&repo, &["rev-parse", "--verify", "--end-of-options", &spec])?;
     if !tree.exists() {
