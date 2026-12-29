@@ -1280,6 +1280,7 @@ async fn launch_and_prompt(
         .resuming(turn.placement.selector.as_deref())
         .await?;
     let mut observer = Writer {
+        inputs: turn.inputs,
         translations: Translations::default(),
         heartbeat_interval: turn.heartbeat_interval,
         root: turn.root,
@@ -1384,6 +1385,7 @@ impl<J: Projection + Sync> RecordedObserver for Selected<'_, J> {
 }
 
 struct Writer<'a, 'b, P, L, J> {
+    inputs: &'a [String],
     translations: Translations,
     heartbeat_interval: std::time::Duration,
     root: &'a Path,
@@ -1502,7 +1504,21 @@ impl<P: LiveTransport, L: DeliveryLease, J: Projection + Sync> RecordedObserver
         Ok(())
     }
 
+    fn waits_for_commands(&self) -> bool {
+        crate::services::agents::delegation::delegations_of(self.inputs)
+            .next()
+            .is_some()
+    }
     async fn observed(&mut self, prompt: &RecordedPrompt) -> Result<(), String> {
+        crate::services::agents::delegation::progress(
+            self.selected.pool,
+            self.inputs,
+            prompt.ownership().0.destination.get(),
+            &prompt.output.body,
+            !prompt.steered.is_empty(),
+            None,
+        )
+        .await;
         if self.plan.is_some() {
             return Ok(());
         }

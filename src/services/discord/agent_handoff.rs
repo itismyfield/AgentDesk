@@ -400,9 +400,11 @@ impl HandoffInput {
     ) -> Result<Self, AgentHandoffError> {
         super::queue_io::decision_drain::reject_handoff_source(source, metadata.as_ref())
             .map_err(AgentHandoffError::bad_request)?;
-        let expect_reply = terms
-            .expect_reply(expect_reply)
-            .map_err(AgentHandoffError::bad_request)?;
+        let expect_reply = if terms.requester_agent.is_some() {
+            Some(false)
+        } else {
+            expect_reply
+        };
         let metadata = InterruptPolicy::next_turn_unless_set(metadata)
             .map(Some)
             .map_err(AgentHandoffError::bad_request)?;
