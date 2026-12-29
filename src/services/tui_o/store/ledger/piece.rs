@@ -26,6 +26,7 @@ pub struct PieceDetails {
     pub payload: String,
     pub nonce: Option<String>,
     pub local_retry: Option<LocalRetryMark>,
+    pub summary: Option<crate::services::turn_summary_line::Outcome>,
     pub notice_origin: Option<Box<NoticeOrigin>>,
     pub retry_at: Option<DateTime<Utc>>,
 }
@@ -58,8 +59,10 @@ impl PieceRecord {
             })
         });
         match (&self.local_retry, &self.notice_origin, self.retry_at) {
-            (None, None, None) => self.details = Arc::clone(&EMPTY),
-            (Some(LocalRetryMark::Budget), None, None) => self.details = Arc::clone(&BUDGET),
+            (None, None, None) if self.summary.is_none() => self.details = Arc::clone(&EMPTY),
+            (Some(LocalRetryMark::Budget), None, None) if self.summary.is_none() => {
+                self.details = Arc::clone(&BUDGET)
+            }
             _ => {
                 let details = Arc::make_mut(&mut self.details);
                 details.prepared_at = DateTime::default();

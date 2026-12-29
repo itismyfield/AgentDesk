@@ -24,7 +24,7 @@ use crate::services::claude_tui::activity::{ChildCompletion, child_description};
 
 pub(super) use super::thread_api::CONNECT;
 use status_panel_orphan_store::{RecordedCard, render_subagent_usage};
-const LABEL: &str = "백그라운드 서브에이전트";
+const LABEL: &str = "하위 작업";
 
 type ThreadBinding = Arc<Mutex<Relay>>;
 type CardId = (ChannelId, MessageId);
@@ -360,7 +360,11 @@ struct View {
 impl View {
     fn message(&self) -> DiscordMessage {
         let (title, status, detail) = (&self.title, self.status, &self.detail);
-        let text = format!("### {title}\n-# {LABEL} · {status} · {detail}");
+        let help = match status {
+            "완료" | "진행 중" => "따로 하실 일은 없어요.",
+            _ => "작업 기록을 확인해 주세요.",
+        };
+        let text = format!("### {title}\n-# {LABEL} · {status} · {detail}\n{help}");
         let button = self
             .connected
             .map(|connected| connect_row(format!("{CONNECT}:{}", self.source), connected));
@@ -824,7 +828,7 @@ pub(super) async fn connect(
         || message.author.id != ctx.cache.current_user().id
         || !allowed
     {
-        return "스레드를 연결할 권한이 없습니다.".into();
+        return "글타래를 연결할 권한이 없어요. 관리자에게 알려 주세요.".into();
     }
     match connect_card(
         &ctx.http,
@@ -837,7 +841,7 @@ pub(super) async fn connect(
         Ok(thread) => format!("<#{thread}>"),
         Err(error) => {
             tracing::warn!(%channel, %error, "background subagent thread creation failed");
-            "스레드 연결에 실패했습니다.".into()
+            "글타래를 연결하지 못했어요. 다시 시도해 주세요.".into()
         }
     }
 }

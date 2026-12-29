@@ -222,17 +222,24 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         executed
     }
 
-    pub(super) fn piece_origins(&self, key: &PieceKey) -> (Option<Artifact>, Option<u64>) {
+    pub(super) fn piece_origins(
+        &self,
+        key: &PieceKey,
+    ) -> (
+        Option<Artifact>,
+        Option<u64>,
+        Option<crate::services::turn_summary_line::Outcome>,
+    ) {
         let ledger = self.store.ledger();
-        let Some((serial, _)) = ledger.latest_piece(key.unit(), key.piece_index()) else {
-            return (None, None);
+        let Some((serial, piece)) = ledger.latest_piece(key.unit(), key.piece_index()) else {
+            return (None, None, None);
         };
         (
             ledger.output_origin(serial).cloned(),
             ledger.reply_to(serial),
+            piece.summary,
         )
     }
-
     pub(super) async fn record_outcome(
         &mut self,
         serial: u64,

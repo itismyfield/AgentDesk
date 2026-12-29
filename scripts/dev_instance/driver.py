@@ -115,8 +115,7 @@ def observe_messages(client, manifest, provider, target, message):
     rows = client.messages(target, message)
     posted = {row.get('id') for row in rows if row.get('channel_id') == target
               and isinstance(row.get('author'), dict) and row['author'].get('bot') is True
-              and row['author'].get('id') == manifest['profile']['bots'][provider]
-              and isinstance(row.get('content'), str) and row['content'].startswith('⛔')}
+              and row['author'].get('id') == manifest['profile']['bots'][provider] and row.get('id')}
     if not posted:
         return rows, None
     facts = intake_evidence(manifest, {(target, message)})

@@ -123,6 +123,7 @@ async fn legacy_tool_result_retries_and_refusals_are_excluded_across_restart() {
             .append_ledger(LedgerEntry::Prepared {
                 tool_card_members: Vec::new(),
                 reply_to: None,
+                summary: None,
                 notice_origin: None,
                 serial: 0,
                 unit_key: key("legacy"),
@@ -164,6 +165,7 @@ async fn legacy_tool_result_retries_and_refusals_are_excluded_across_restart() {
             unit_key: key("legacy"),
             index: 0,
             payload: "legacy private traceback".into(),
+            summary: None,
             notice_origin: None,
             reply: None,
         });
@@ -743,6 +745,7 @@ fn tool_image_post_open_image_closes_at_boot_without_lookup() {
             reply_to: Some(None),
             nonce: None,
             local_retry: None,
+            summary: None,
             notice_origin: None,
         })
         .unwrap();
@@ -788,6 +791,7 @@ fn tool_image_post_open_image_does_not_defer_posted_body_replay() {
                 reply_to: Some(None),
                 nonce: None,
                 local_retry: None,
+                summary: None,
                 notice_origin: None,
                 anchor_id,
                 epoch: 1,

@@ -361,6 +361,7 @@ async fn a_card_edit_waits_for_an_unfinished_post_and_ends_when_it_cannot_apply(
             .record(LedgerEntry::Prepared {
                 tool_card_members: piece.tool_card_members.clone(),
                 reply_to: None,
+                summary: None,
                 notice_origin: None,
                 serial,
                 unit_key: piece.unit_key.clone(),

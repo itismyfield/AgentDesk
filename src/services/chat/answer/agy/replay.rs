@@ -834,6 +834,7 @@ impl<P: Transport + Sync> HistoryReader<'_, P> {
                 author_id: message.bot,
                 content: message.content,
                 rich_embeds: 0,
+                notice: None,
                 footers: Vec::new(),
                 nonce: None,
             })

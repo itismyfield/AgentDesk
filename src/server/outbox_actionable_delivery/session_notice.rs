@@ -2,9 +2,7 @@ use crate::domain::ids::ChannelId;
 use sqlx::PgPool;
 
 use super::super::PendingMessageOutboxRow;
-use crate::services::chat::outbound::send_gate::{
-    ManualDeliveryAttempt, ManualOutboundOptions, attempt_manual_delivery,
-};
+use crate::services::chat::outbound::send_gate::{ManualDeliveryAttempt, attempt_manual_delivery};
 use crate::services::chat::status::HealthRegistry;
 
 #[derive(serde::Deserialize)]
@@ -76,35 +74,87 @@ async fn deliver_marked(
         Ok(provider) => provider,
         Err(error) => return unavailable(error),
     };
-    let options = ManualOutboundOptions {
-        allow_unbound_internal_channel: true,
-        trusted_internal_outbox: true,
-        channel_owner_provider: Some(provider.clone()),
-        ..Default::default()
-    };
-    let content = if crate::services::message_outbox::is_non_turn_operational_alert(
-        &row.source,
-        row.reason_code.as_deref(),
-    ) {
-        crate::domain::outbound::alert_origin::prepend_inline_operational_alert_origin(
-            &notice.content,
-        )
+    let owner = Some((provider.clone(), notice.content.as_str()));
+    deliver_with_bot(registry, pg_pool, row, provider.as_str(), owner).await
+}
+
+pub(super) fn delivery_content(content: &str, source: &str, reason_code: Option<&str>) -> String {
+    if crate::services::message_outbox::is_non_turn_operational_alert(source, reason_code) {
+        crate::domain::outbound::alert_origin::prepend_operational_alert_origin(content)
     } else {
-        notice.content
-    };
+        content.to_string()
+    }
+}
+
+pub(super) fn delivery_options(
+    row: &PendingMessageOutboxRow,
+) -> Result<crate::services::chat::outbound::send_gate::ManualOutboundOptions, &'static str> {
+    Ok(
+        crate::services::chat::outbound::send_gate::ManualOutboundOptions {
+            allow_unbound_internal_channel: true,
+            trusted_internal_outbox: true,
+            channel_owner_provider: if row.source
+                == crate::services::message_outbox::LIFECYCLE_NOTIFIER_SOURCE
+                && row.reason_code.as_deref() == Some("lifecycle.background_task_complete")
+            {
+                Some(
+                    crate::domain::provider::ProviderKind::from_str(&row.bot)
+                        .ok_or("background completion requires its provider bot")?,
+                )
+            } else {
+                None
+            },
+            ..Default::default()
+        },
+    )
+}
+
+pub(super) async fn deliver_with_bot(
+    registry: &HealthRegistry,
+    pg_pool: &PgPool,
+    row: &PendingMessageOutboxRow,
+    bot: &str,
+    marked: Option<(crate::domain::provider::ProviderKind, &str)>,
+) -> ManualDeliveryAttempt {
+    let mut options =
+        delivery_options(row).map_err(|error| ("400 Bad Request", error.to_owned()))?;
     let (correlation_id, semantic_event_id) = row.delivery_ids();
-    attempt_manual_delivery(
+    let title = super::routing_notice::notice_title(row);
+
+    let session = marked.is_some();
+    let display = marked.and_then(|(owner, text)| {
+        options.channel_owner_provider = Some(owner);
+        title.is_none().then_some(text)
+    });
+    let reason = row.reason_code.as_deref();
+    let content = match display {
+        None => delivery_content(&row.content, &row.source, reason),
+        Some(text)
+            if crate::services::message_outbox::is_non_turn_operational_alert(
+                &row.source,
+                reason,
+            ) =>
+        {
+            crate::domain::outbound::alert_origin::prepend_inline_operational_alert_origin(text)
+        }
+        Some(text) => text.into(),
+    };
+    let delivery = attempt_manual_delivery(
         registry,
         Some(pg_pool),
-        (&row.target, &content, &row.source, provider.as_str()),
+        (&row.target, &content, &row.source, bot),
         (
-            None,
+            title.filter(|_| crate::domain::message_split::discord_message_units(&content) <= 2000),
             Some(crate::domain::outbound::key::ManualOutboundDeliveryId {
                 correlation_id: &correlation_id,
                 semantic_event_id: &semantic_event_id,
             }),
         ),
         options,
-    )
-    .await
+    );
+    if session {
+        delivery.await
+    } else {
+        adk_runtime::services::observability::ops_alerts::untracked(delivery).await
+    }
 }

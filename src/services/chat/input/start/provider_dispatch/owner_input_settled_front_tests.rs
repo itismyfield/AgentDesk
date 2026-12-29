@@ -93,7 +93,9 @@ fn queue_notices(posts: &Posts) -> usize {
     let posts = posts.lock().unwrap();
     posts
         .iter()
-        .filter(|body| body["content"] == "큐에 들어갔습니다")
+        .filter(|body| {
+            body["content"] == "글을 보관했어요. 준비되면 자동으로 전달해요. 따로 하실 일은 없어요."
+        })
         .count()
 }
 
@@ -648,13 +650,10 @@ fn setting_wait_keeps_input_through_transition_and_restart_pg() {
                     (MESSAGE, item.text)
                 );
                 assert!(items(&active).await.is_empty());
-                assert!(
-                    !posts
-                        .lock()
-                        .unwrap()
-                        .iter()
-                        .any(|post| post.to_string().contains("이 입력을 폐기했습니다"))
-                );
+                assert!(!posts.lock().unwrap().iter().any(|post| {
+                    post.to_string()
+                        .contains("이전 대화를 이어가지 못해 글을 처리하지 못했어요")
+                }));
             }
             pool.close().await;
             db.drop().await;

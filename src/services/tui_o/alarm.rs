@@ -230,25 +230,23 @@ fn alarm_kind(alarm: &WriterAlarm) -> Option<&'static str> {
     })
 }
 
-fn stalls_output(alarm: &WriterAlarm) -> bool {
+pub fn user_alarm(kind: &str) -> bool {
     matches!(
-        alarm,
-        WriterAlarm::Blocked { .. }
-            | WriterAlarm::PausedNoGateway
-            | WriterAlarm::SchemaBlocked { .. }
-            | WriterAlarm::LedgerViolation { .. }
-            | WriterAlarm::Halted { .. }
-            | WriterAlarm::Unresolved {
-                stalls_output: true,
-                ..
-            }
-            | WriterAlarm::SpoolFull
-            | WriterAlarm::BindingGap { .. }
-            | WriterAlarm::BindingLogUnavailable { .. }
-            | WriterAlarm::BindingPending { .. }
-            | WriterAlarm::BoundaryPending { .. }
-            | WriterAlarm::RotationStalled { .. }
-            | WriterAlarm::WaitingTooLong { .. }
+        kind,
+        "blocked"
+            | PAUSED_NO_GATEWAY
+            | "schema_blocked"
+            | "ledger_violation"
+            | "halted"
+            | "unresolved"
+            | "spool_full"
+            | "binding_gap"
+            | "binding_log_unavailable"
+            | "binding_pending"
+            | "boundary_pending"
+            | "rotation_stalled"
+            | WAITING_TOO_LONG
+            | "missed_output"
     )
 }
 
@@ -374,7 +372,19 @@ impl AlarmRouter {
                 return;
             }
             Some(target) => target,
-            None if channel != 0 && stalls_output(alarm) => channel,
+            None if channel != 0
+                && user_alarm(kind)
+                && !matches!(
+                    alarm,
+                    WriterAlarm::HaltedMissingSource { .. }
+                        | WriterAlarm::Unresolved {
+                            stalls_output: false,
+                            ..
+                        }
+                ) =>
+            {
+                channel
+            }
             None => return,
         };
         let incident = match alarm {
@@ -402,7 +412,7 @@ impl AlarmRouter {
         } else {
             let made = chrono::Utc::now().with_timezone(&chrono_tz::Asia::Seoul);
             format!(
-                "{}에 이 채널의 답이 올라가지 않기 시작했습니다. 아래에 답이 이어지면 풀린 것이니 다시 보내지 않으셔도 됩니다.",
+                "{}부터 이 채널에 답이 올라가지 않고 있어요. 계속 멈춰 있으면 관리자에게 알려 주세요.",
                 made.format("%H:%M")
             )
         };
