@@ -2,6 +2,42 @@ use super::{Check, CheckGroup, CheckTemplate};
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 use crate::cli::dcserver;
 
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+const READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+#[cfg(target_os = "macos")]
+pub(super) fn restart() -> Option<Result<String, String>> {
+    let label = dcserver::current_dcserver_launchd_label();
+    dcserver::is_launchd_job_loaded(&label).then(|| {
+        dcserver::restart_launchd_dcserver_and_verify(&label, READY_TIMEOUT)
+            .map(|()| format!("launchd kickstart succeeded for {label}"))
+            .map_err(|e| format!("launchd kickstart failed for {label}: {e}"))
+    })
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn restart() -> Option<Result<String, String>> {
+    (dcserver::is_systemd_service_enabled() || dcserver::is_systemd_service_active()).then(|| {
+        dcserver::restart_systemd_dcserver_and_verify(READY_TIMEOUT)
+            .map(|()| "systemd --user restart succeeded for agentdesk-dcserver".to_string())
+            .map_err(|e| format!("systemd --user restart failed: {e}"))
+    })
+}
+
+#[cfg(target_os = "windows")]
+pub(super) fn restart() -> Option<Result<String, String>> {
+    dcserver::is_windows_service_installed().then(|| {
+        dcserver::restart_windows_dcserver_and_verify(READY_TIMEOUT)
+            .map(|()| "Windows service restart succeeded for AgentDeskDcserver".to_string())
+            .map_err(|e| format!("Windows service restart failed: {e}"))
+    })
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+pub(super) fn restart() -> Option<Result<String, String>> {
+    None
+}
+
 #[cfg(target_os = "macos")]
 pub(super) fn check_service_manager() -> Check {
     let tmpl = CheckTemplate::new("service_manager", CheckGroup::Core, "Service Manager");
@@ -102,10 +138,5 @@ pub(super) fn check_service_manager() -> Check {
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 pub(super) fn check_service_manager() -> Check {
-    Check::ok(
-        "service_manager",
-        CheckGroup::Core,
-        "Service Manager",
-        "N/A",
-    )
+    CheckTemplate::new("service_manager", CheckGroup::Core, "Service Manager").ok("N/A")
 }

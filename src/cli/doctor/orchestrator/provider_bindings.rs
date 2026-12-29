@@ -10,17 +10,17 @@ use crate::services::onboarding::{
 };
 use crate::services::provider::registry::provider_registry;
 
-pub(super) fn check_provider_bindings(cfg: &config::Config, snapshot: &HealthSnapshot) -> Check {
-    let mut health_counts: BTreeMap<String, usize> = BTreeMap::new();
-    let mut disconnected = Vec::new();
-    if let Some(providers) = health_providers(snapshot) {
-        for entry in providers {
-            if let Some(name) = entry.get("name").and_then(Value::as_str) {
-                *health_counts.entry(name.to_string()).or_default() += 1;
-                if entry.get("connected").and_then(Value::as_bool) == Some(false) {
-                    disconnected.push(name.to_string());
-                }
-            }
+fn check_provider_bindings(cfg: &config::Config, providers: &[(&str, Option<bool>)]) -> Check {
+    fn binding_name(raw: Option<&str>) -> Option<&str> {
+        raw.map(str::trim).filter(|name| !name.is_empty())
+    }
+
+    let mut health_counts = BTreeMap::<_, usize>::new();
+    let mut disconnected = BTreeSet::new();
+    for &(name, connected) in providers {
+        *health_counts.entry(name).or_default() += 1;
+        if connected == Some(false) {
+            disconnected.insert(name);
         }
     }
 
@@ -30,31 +30,17 @@ pub(super) fn check_provider_bindings(cfg: &config::Config, snapshot: &HealthSna
         .map(|(name, count)| format!("{name}x{count}"))
         .collect();
 
-    let mut bot_bound_agents = BTreeSet::new();
-    let mut bot_bound_providers = BTreeSet::new();
+    let mut bot_bound_agents = BTreeSet::<&str>::new();
+    let mut bot_bound_providers = BTreeSet::<&str>::new();
     for bot in cfg.discord.bots.values() {
-        if let Some(agent) = bot
-            .agent
-            .as_deref()
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-        {
-            bot_bound_agents.insert(agent.to_string());
-        }
-        if let Some(provider) = bot
-            .provider
-            .as_deref()
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-        {
-            bot_bound_providers.insert(provider.to_string());
-        }
+        bot_bound_agents.extend(binding_name(bot.agent.as_deref()));
+        bot_bound_providers.extend(binding_name(bot.provider.as_deref()));
     }
 
     let mut bindings = Vec::new();
     let mut missing_channels = Vec::new();
-    let mut missing_runtime_providers = Vec::new();
-    let mut missing_auth_hints = Vec::new();
+    let mut missing_runtime_providers = BTreeSet::new();
+    let mut missing_auth_hints = BTreeSet::new();
     for agent in &cfg.agents {
         let mut agent_has_channel = false;
         for (slot_provider, channel) in agent.channels.iter() {
@@ -72,13 +58,13 @@ pub(super) fn check_provider_bindings(cfg: &config::Config, snapshot: &HealthSna
             } else {
                 "alias"
             };
-            if !health_counts.contains_key(&provider) {
-                missing_runtime_providers.push(format!("{}:{provider}", agent.id));
+            if !health_counts.contains_key(provider.as_str()) {
+                missing_runtime_providers.insert(format!("{}:{provider}", agent.id));
             }
-            let has_auth_hint =
-                bot_bound_agents.contains(&agent.id) || bot_bound_providers.contains(&provider);
+            let has_auth_hint = bot_bound_agents.contains(agent.id.as_str())
+                || bot_bound_providers.contains(provider.as_str());
             if !has_auth_hint {
-                missing_auth_hints.push(format!("{}:{provider}", agent.id));
+                missing_auth_hints.insert(format!("{}:{provider}", agent.id));
             }
             bindings.push(json!({
                 "agent_id": agent.id,
@@ -93,13 +79,6 @@ pub(super) fn check_provider_bindings(cfg: &config::Config, snapshot: &HealthSna
             missing_channels.push(format!("{}:{}", agent.id, agent.provider));
         }
     }
-
-    missing_runtime_providers.sort();
-    missing_runtime_providers.dedup();
-    missing_auth_hints.sort();
-    missing_auth_hints.dedup();
-    disconnected.sort();
-    disconnected.dedup();
 
     let has_binding_issues = !disconnected.is_empty()
         || !missing_channels.is_empty()
@@ -149,55 +128,37 @@ pub(super) fn check_provider_bindings(cfg: &config::Config, snapshot: &HealthSna
     }
 }
 
-fn health_providers(snapshot: &HealthSnapshot) -> Option<&Vec<Value>> {
-    snapshot.body.as_ref()?.get("providers")?.as_array()
-}
-
-fn provider_connected(snapshot: &HealthSnapshot, provider: &ProviderKind) -> Option<bool> {
-    let provider_name = provider.as_str();
-    health_providers(snapshot)?
-        .iter()
-        .find(|entry| entry.get("name").and_then(Value::as_str) == Some(provider_name))
-        .and_then(|entry| entry.get("connected").and_then(Value::as_bool))
-}
-
-fn configured_provider_names(cfg: &config::Config, snapshot: &HealthSnapshot) -> BTreeSet<String> {
-    let mut configured = BTreeSet::new();
-    for agent in &cfg.agents {
-        if let Some(provider) = ProviderKind::from_str(&agent.provider) {
-            configured.insert(provider.as_str().to_string());
-        }
-    }
-
-    if let Some(providers) = health_providers(snapshot) {
-        for entry in providers {
-            if let Some(name) = entry.get("name").and_then(Value::as_str) {
-                configured.insert(name.to_string());
-            }
-        }
-    }
-
-    configured
-}
-
 pub(super) fn build_provider_checks(cfg: &config::Config, snapshot: &HealthSnapshot) -> Vec<Check> {
-    let configured = configured_provider_names(cfg, snapshot);
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .ok();
+    let entries = snapshot
+        .body
+        .as_ref()
+        .and_then(|body| body.get("providers")?.as_array())
+        .map_or(&[][..], Vec::as_slice);
+    let providers: Vec<_> = health::named_providers(entries).collect();
+    let mut configured: BTreeSet<_> = cfg
+        .agents
+        .iter()
+        .filter_map(|agent| ProviderKind::from_str(&agent.provider))
+        .map(|provider| provider.as_str().to_owned())
+        .collect();
+    configured.extend(providers.iter().map(|(name, _)| name.to_string()));
+    let runtime = runtime_checks::build_check_runtime().ok();
     let mut checks = vec![runtime_checks::check_runtime_path()];
     checks.extend(provider_registry().iter().filter_map(|entry| {
-        let configured = configured.contains(entry.id);
+        let provider = entry.kind()?;
+        let connected = providers
+            .iter()
+            .find(|(name, _)| *name == provider.as_str())
+            .and_then(|(_, connected)| *connected);
         Some(check_provider_cli(
-            entry.kind()?,
-            configured,
-            snapshot,
+            provider,
+            configured.contains(entry.id),
+            connected,
             runtime.as_ref(),
         ))
     }));
     checks.extend([
-        provider_bindings::check_provider_bindings(cfg, snapshot),
+        check_provider_bindings(cfg, &providers),
         check_claude_cswap_global_conflict(),
         check_credential_permissions(cfg),
     ]);
@@ -255,12 +216,11 @@ fn provider_runtime_evidence(probe: &ProviderRuntimeProbe, login: ProgramState) 
 fn check_provider_cli(
     provider: ProviderKind,
     configured: bool,
-    snapshot: &HealthSnapshot,
+    connected: Option<bool>,
     runtime: Option<&tokio::runtime::Runtime>,
 ) -> Check {
     let id = provider.doctor_check_id();
     let name = provider_cli_check_name(&provider);
-    let connected = provider_connected(snapshot, &provider);
     let log_hint = dcserver_log_hint();
     let base = CheckTemplate::new(id, CheckGroup::ProviderRuntime, name);
     let Some(probe) = provider.probe_runtime() else {

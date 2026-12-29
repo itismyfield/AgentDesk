@@ -1,7 +1,6 @@
 use super::{Check, CheckGroup, CheckTemplate, dcserver_log_hint};
 use crate::cli::doctor::contract::SecurityExposure;
 use crate::config;
-use crate::domain::fix_safety::FixSafety;
 use crate::services::onboarding::dependencies::{install_hint, postgres_program};
 use serde_json::{Value, json};
 
@@ -10,6 +9,7 @@ pub(super) fn check_postgres_connection(cfg: &config::Config) -> Check {
     let summary = crate::services::settings::startup::database_summary(cfg);
     let required = postgres_program(false);
     let disabled = tmpl
+        .clone()
         .warn("disabled", required.manual)
         .with_expected_actual("postgres bootstrap configured", "disabled")
         .with_next_steps(vec![install_hint(required.install).into()]);
@@ -41,7 +41,6 @@ pub(super) fn check_postgres_connection(cfg: &config::Config) -> Check {
             let pg = tmpl.with_subsystem("postgres");
             let pg_fail = pg
                 .clone()
-                .with_fix_safety(FixSafety::NotFixable)
                 .with_security_exposure(SecurityExposure::OperationalMetadata);
             match (migration_status, checksum_mismatches) {
                 (Ok(status), Ok(checksum_mismatches)) => {

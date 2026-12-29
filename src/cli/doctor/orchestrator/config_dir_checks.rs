@@ -16,37 +16,29 @@ fn routine_script_registration_check(
         "registered": discovered_count.saturating_sub(unregistered.len()),
         "unregistered": unregistered,
     });
-    if unregistered.is_empty() {
-        return tmpl
-            .ok(format!(
-                "{dirs_display} — 스크립트 {discovered_count}개 모두 routines 테이블에 등록됨"
-            ))
-            .with_expected_actual(
-                "every *.js under routines.dir has a routines row",
-                format!("discovered={discovered_count} unregistered=0"),
-            )
-            .with_evidence(evidence);
-    }
-    tmpl.warn(
-        format!(
-            "폴더에 있으나 미등록 {}개: {}",
-            unregistered.len(),
-            unregistered.join(", ")
-        ),
-        "routines.dir 의 *.js 가 routines 테이블에 attach 되지 않았습니다. POST /api/routines 로 등록하거나 파일을 제거하세요.",
-    )
-    .with_expected_actual(
-        "every *.js under routines.dir has a routines row",
-        format!(
-            "discovered={discovered_count} unregistered={}",
-            unregistered.len()
-        ),
-    )
-    .with_evidence(evidence)
-    .with_next_steps(vec![
-        "curl -X POST http://127.0.0.1:<port>/api/routines -d '{\"script_ref\":\"<file.js>\", ...}'"
-            .to_string(),
-    ])
+    let check = if unregistered.is_empty() {
+        tmpl.ok(format!(
+            "{dirs_display} — 스크립트 {discovered_count}개 모두 routines 테이블에 등록됨"
+        ))
+    } else {
+        tmpl.warn(
+            format!("폴더에 있으나 미등록 {}개: {}", unregistered.len(), unregistered.join(", ")),
+            "routines.dir 의 *.js 가 routines 테이블에 attach 되지 않았습니다. POST /api/routines 로 등록하거나 파일을 제거하세요.",
+        )
+        .with_next_steps(vec![
+            "curl -X POST http://127.0.0.1:<port>/api/routines -d '{\"script_ref\":\"<file.js>\", ...}'"
+                .to_string(),
+        ])
+    };
+    check
+        .with_expected_actual(
+            "every *.js under routines.dir has a routines row",
+            format!(
+                "discovered={discovered_count} unregistered={}",
+                unregistered.len()
+            ),
+        )
+        .with_evidence(evidence)
 }
 
 pub(super) fn check_routine_script_registration(cfg: &config::Config) -> Check {

@@ -39,21 +39,6 @@ impl WaitTermination {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum QuickRestartRun {
-    Handled(WaitTermination),
-    NoRuntimeRoot,
-}
-
-impl QuickRestartRun {
-    fn outcome(self) -> QuickRestartOutcome {
-        match self {
-            Self::Handled(termination) => QuickRestartOutcome::Handled(termination),
-            Self::NoRuntimeRoot => QuickRestartOutcome::NoRuntimeRoot,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum QuickRestartOutcome {
     Handled(WaitTermination),
     NoRuntimeRoot,
@@ -151,17 +136,20 @@ fn wait_for_created_marker(
 
     let start = effects.monotonic();
     let mut reported_missing_marker = false;
+    let terminal = || match effects.terminal_proof(root, marker.nonce()) {
+        RestartTerminalProof::Persisted => {
+            effects.stdout("   ✓ dcserver acknowledged restart marker".to_string());
+            Some(WaitTermination::Persisted)
+        }
+        RestartTerminalProof::Cancelled => {
+            effects.stderr("   ⚠ dcserver cancelled this restart".to_string());
+            Some(WaitTermination::Cancelled)
+        }
+        RestartTerminalProof::Pending => None,
+    };
     loop {
-        match effects.terminal_proof(root, marker.nonce()) {
-            RestartTerminalProof::Persisted => {
-                effects.stdout("   ✓ dcserver acknowledged restart marker".to_string());
-                return WaitTermination::Persisted;
-            }
-            RestartTerminalProof::Cancelled => {
-                effects.stderr("   ⚠ dcserver cancelled this restart".to_string());
-                return WaitTermination::Cancelled;
-            }
-            RestartTerminalProof::Pending => {}
+        if let Some(outcome) = terminal() {
+            return outcome;
         }
 
         if !marker.path().exists() && !reported_missing_marker {
@@ -172,23 +160,13 @@ fn wait_for_created_marker(
         }
 
         if process_is_gone(root, effects) {
-            match effects.terminal_proof(root, marker.nonce()) {
-                RestartTerminalProof::Persisted => {
-                    effects.stdout("   ✓ dcserver acknowledged restart marker".to_string());
-                    return WaitTermination::Persisted;
-                }
-                RestartTerminalProof::Cancelled => {
-                    effects.stderr("   ⚠ dcserver cancelled this restart".to_string());
-                    return WaitTermination::Cancelled;
-                }
-                RestartTerminalProof::Pending => {
-                    effects.stderr(
-                        "   ⚠ dcserver process exited without terminal proof for this restart"
-                            .to_string(),
-                    );
-                    return WaitTermination::ProcessGoneWithoutProof;
-                }
-            }
+            return terminal().unwrap_or_else(|| {
+                effects.stderr(
+                    "   ⚠ dcserver process exited without terminal proof for this restart"
+                        .to_string(),
+                );
+                WaitTermination::ProcessGoneWithoutProof
+            });
         }
 
         if effects.monotonic().saturating_sub(start) >= DEFERRED_TIMEOUT {
@@ -209,9 +187,9 @@ fn run_quick_restart(
     report: Option<&RestartReportContext>,
     effects: &impl QuickRestartEffects,
     after_marker_acquired: impl FnOnce(&QuickRestartMarker),
-) -> QuickRestartRun {
+) -> QuickRestartOutcome {
     let Some(root) = root else {
-        return QuickRestartRun::NoRuntimeRoot;
+        return QuickRestartOutcome::NoRuntimeRoot;
     };
 
     let marker =
@@ -221,19 +199,19 @@ fn run_quick_restart(
                 effects.stderr(format!(
                     "   ⚠ restart already owned ({owner}); preserving the existing restart"
                 ));
-                return QuickRestartRun::Handled(WaitTermination::AlreadyOwned);
+                return QuickRestartOutcome::Handled(WaitTermination::AlreadyOwned);
             }
             Err(error) => {
                 effects.stderr(format!(
                     "   ⚠ Failed to write restart marker {}: {error}",
                     root.join("restart_pending").display()
                 ));
-                return QuickRestartRun::Handled(WaitTermination::CreateFailed);
+                return QuickRestartOutcome::Handled(WaitTermination::CreateFailed);
             }
         };
 
     after_marker_acquired(&marker);
-    QuickRestartRun::Handled(wait_for_created_marker(root, &marker, effects))
+    QuickRestartOutcome::Handled(wait_for_created_marker(root, &marker, effects))
 }
 
 pub(super) fn run_quick_restart_with_production_effects(
@@ -252,7 +230,6 @@ pub(super) fn run_quick_restart_with_production_effects(
         &effects,
         after_marker_acquired,
     )
-    .outcome()
 }
 
 #[cfg(test)]
@@ -353,7 +330,7 @@ mod tests {
         );
         assert_eq!(
             result,
-            QuickRestartRun::Handled(WaitTermination::AlreadyOwned)
+            QuickRestartOutcome::Handled(WaitTermination::AlreadyOwned)
         );
         assert!(!callback_called.get());
         assert_eq!(
@@ -383,7 +360,7 @@ mod tests {
         );
         assert_eq!(
             result,
-            QuickRestartRun::Handled(WaitTermination::CreateFailed)
+            QuickRestartOutcome::Handled(WaitTermination::CreateFailed)
         );
         assert!(!callback_called.get());
         assert!(recorder.stderr.borrow()[0].starts_with("   ⚠ Failed to write restart marker "));

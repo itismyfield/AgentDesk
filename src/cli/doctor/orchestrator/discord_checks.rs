@@ -12,11 +12,8 @@ pub(super) fn discord_bot_check_from_health(base: &str, body: &Value) -> Check {
         let total = providers.len();
         let mut connected = Vec::new();
         let mut disconnected = Vec::new();
-        for provider in providers {
-            let Some(name) = provider.get("name").and_then(Value::as_str) else {
-                continue;
-            };
-            if provider.get("connected").and_then(Value::as_bool) == Some(true) {
+        for (name, online) in health::named_providers(providers) {
+            if online == Some(true) {
                 connected.push(name);
             } else {
                 disconnected.push(name);
@@ -116,21 +113,19 @@ pub(super) fn discord_bot_check_from_health(base: &str, body: &Value) -> Check {
 pub(super) fn check_discord_bot(snapshot: &HealthSnapshot) -> Check {
     match snapshot.body.as_ref() {
         Some(body) => discord_bot_check_from_health(&snapshot.base, body),
-        None => Check::fail(
-            "discord_bot",
-            CheckGroup::Core,
-            "Discord Bot",
-            format!(
-                "unreachable ({})",
-                snapshot.error.as_deref().unwrap_or("unknown error")
-            ),
-            "Ensure dcserver is running and /api/health is reachable.",
-        )
-        .with_path(health_endpoint(&snapshot.base))
-        .with_expected_actual("reachable health endpoint", "health endpoint unreachable")
-        .with_next_steps(vec![
-            "agentdesk doctor --fix".to_string(),
-            format!("curl -s {}", health_endpoint(&snapshot.base)),
-        ]),
+        None => CheckTemplate::new("discord_bot", CheckGroup::Core, "Discord Bot")
+            .fail(
+                format!(
+                    "unreachable ({})",
+                    snapshot.error.as_deref().unwrap_or("unknown error")
+                ),
+                "Ensure dcserver is running and /api/health is reachable.",
+            )
+            .with_path(health_endpoint(&snapshot.base))
+            .with_expected_actual("reachable health endpoint", "health endpoint unreachable")
+            .with_next_steps(vec![
+                "agentdesk doctor --fix".to_string(),
+                format!("curl -s {}", health_endpoint(&snapshot.base)),
+            ]),
     }
 }

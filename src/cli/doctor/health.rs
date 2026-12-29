@@ -5,7 +5,7 @@ use super::contract::Severity;
 use crate::domain::fix_safety::FixSafety;
 use crate::services::chat::startup_doctor::LATEST_STARTUP_DOCTOR_ENDPOINT;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub(crate) struct ClassifiedReason {
     pub(crate) raw: String,
     pub(crate) subsystem: &'static str,
@@ -13,37 +13,6 @@ pub(crate) struct ClassifiedReason {
     pub(crate) fix_safety: FixSafety,
     pub(crate) summary: String,
     pub(crate) next_step: String,
-}
-
-impl ClassifiedReason {
-    fn new(
-        raw: &str,
-        subsystem: &'static str,
-        severity: Severity,
-        fix_safety: FixSafety,
-        summary: impl Into<String>,
-        next_step: impl Into<String>,
-    ) -> Self {
-        Self {
-            raw: raw.to_string(),
-            subsystem,
-            severity,
-            fix_safety,
-            summary: summary.into(),
-            next_step: next_step.into(),
-        }
-    }
-
-    fn evidence(&self) -> Value {
-        json!({
-            "raw": self.raw,
-            "subsystem": self.subsystem,
-            "severity": self.severity.as_str(),
-            "fix_safety": self.fix_safety.as_str(),
-            "summary": self.summary,
-            "next_step": self.next_step,
-        })
-    }
 }
 
 fn startup_doctor_report_next_step() -> String {
@@ -76,12 +45,13 @@ pub(crate) fn classify_degraded_reason(raw: &str) -> ClassifiedReason {
     use Severity::{Error, Warning};
     const PROVIDER: &str = "provider_runtime";
     const WORKER: &str = "worker_recovery";
-    let reason = |subsystem: &'static str,
-                  severity: Severity,
-                  fix_safety: FixSafety,
-                  summary: String,
-                  next_step: String| {
-        ClassifiedReason::new(raw, subsystem, severity, fix_safety, summary, next_step)
+    let reason = |subsystem, severity, fix_safety, summary, next_step| ClassifiedReason {
+        raw: raw.to_string(),
+        subsystem,
+        severity,
+        fix_safety,
+        summary,
+        next_step,
     };
     let parts: Vec<&str> = raw.split(':').collect();
     match parts.as_slice() {
@@ -223,12 +193,7 @@ pub(crate) fn classify_degraded_reason(raw: &str) -> ClassifiedReason {
 }
 
 pub(crate) fn reasons_evidence(reasons: &[ClassifiedReason]) -> Value {
-    json!({
-        "degraded_reasons": reasons
-            .iter()
-            .map(ClassifiedReason::evidence)
-            .collect::<Vec<_>>()
-    })
+    json!({"degraded_reasons": reasons})
 }
 
 pub(crate) fn is_loopback_base_url(base: &str) -> bool {
@@ -297,6 +262,15 @@ pub(crate) fn boolean(body: &Value, key: &str) -> Measurement<bool> {
 pub(crate) fn count(body: &Value, key: &str) -> Measurement<usize> {
     read(body, key, "nonnegative integer fitting usize", |value| {
         value.as_u64().and_then(|n| usize::try_from(n).ok())
+    })
+}
+
+pub(super) fn named_providers(providers: &[Value]) -> impl Iterator<Item = (&str, Option<bool>)> {
+    providers.iter().filter_map(|entry| {
+        Some((
+            entry.get("name")?.as_str()?,
+            entry.get("connected").and_then(Value::as_bool),
+        ))
     })
 }
 
