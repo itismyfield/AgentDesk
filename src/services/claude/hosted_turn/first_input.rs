@@ -182,7 +182,7 @@ pub(crate) fn ready_write<T>(
     logical: &str,
     attached: &Attached<T>,
     cancel: Option<&CancelToken>,
-    send: impl FnOnce() -> InputRun,
+    send: impl FnOnce(bool) -> InputRun,
 ) -> InputRun {
     let path = attached.transcript.as_path();
     let clear = attached
@@ -192,9 +192,9 @@ pub(crate) fn ready_write<T>(
     clear.map_or_else(std::convert::identity, |_| {
         let _ = composer::take_touched();
         if attached.bound && !attached.awaiting_clear {
-            composer::run_followup(logical, path, cancel, send)
+            composer::run_followup(logical, path, cancel, || send(true))
         } else {
-            composer::when_idle(logical, path, cancel, send)
+            composer::when_idle(logical, path, cancel, || send(false))
         }
     })
 }

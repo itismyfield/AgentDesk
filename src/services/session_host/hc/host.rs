@@ -10,8 +10,8 @@ use crate::services::session_host::call_failure::{CallFailure, found};
 use crate::services::session_host::event_stream::ReconnectingOscStream;
 use crate::services::session_host::model::{
     CreateError, CreateSpec, CreatedSession, HostCapabilities, HostError, HostKey, HostKind,
-    HostMutation, HostSessionRef, HostStatusObservation, InterruptOutcome, Osc7501Record,
-    Osc7501State, SubmitAck, TerminateOutcome,
+    HostMutation, HostSessionRef, HostStatusObservation, InterruptOutcome, Osc7501State, SubmitAck,
+    TerminateOutcome,
 };
 use crate::services::session_host::traits::{
     HostOscEventStream, InteractiveSessionHost, SessionProcesses,
@@ -209,14 +209,11 @@ impl InteractiveSessionHost for HcHost {
         let Some(record) = self.record(session)?.filter(|it| it["state"] == "live") else {
             return Ok(None);
         };
-        let mut status = if tick.is_some() {
-            Osc7501Record::root(&record["status"], record["turn"].as_u64())
+        let status = if tick.is_some() {
+            super::events::status(&record, record["turn"].as_u64())
         } else {
             None
         };
-        if let Some(seen) = &mut status {
-            seen.reported_at = record["status_ms"].as_i64();
-        }
         SessionProcesses::of(&record, &record["foreground"], status).map(Some)
     }
 }

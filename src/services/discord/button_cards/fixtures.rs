@@ -110,7 +110,6 @@ mod desk {
         pub rig: watch::activity::unbound::live::fixture_tests::Rig,
         pub core: &'a crate::services::session_host::registry::session_core_rig_tests::FakeCore,
         pub nonce: String,
-        http: Arc<Http>,
         pub(in crate::services::chat::button_cards) sent: Sent,
         pub discord: Arc<Mutex<Reply>>,
         pub keyed: Arc<Notify>,
@@ -171,6 +170,7 @@ mod desk {
                 .set_token_hash_for_test(&format!("desk-{id}"));
             Arc::get_mut(&mut rig.shared).unwrap().provider = provider.clone();
             rig.shared.settings.write().await.provider = provider.clone();
+            rig.shared.settings.write().await.owner_user_id = Some(77);
             let registry = Arc::new(HealthRegistry::new());
             if provider == ProviderKind::Codex {
                 Arc::get_mut(&mut rig.shared).unwrap().health_registry = Arc::downgrade(&registry);
@@ -235,7 +235,7 @@ mod desk {
                 pressed.notify_one();
             }));
             let discord = Arc::new(Mutex::new(Reply::default()));
-            let (sent, http, server) = desk_discord(id, discord.clone()).await;
+            let (sent, http, server) = desk_discord(id, parent, discord.clone()).await;
             let _rest = shared_state::test_rest::install(http.clone());
             let mut desk = Desk {
                 serving: tokio::spawn(session_choice::follow(
@@ -245,7 +245,6 @@ mod desk {
                 rig,
                 core: &core,
                 nonce,
-                http,
                 sent,
                 discord,
                 keyed,
@@ -261,6 +260,7 @@ mod desk {
 
     async fn desk_discord(
         channel: u64,
+        parent: Option<u64>,
         discord: Arc<Mutex<Reply>>,
     ) -> (Sent, Arc<Http>, tokio::task::JoinHandle<()>) {
         let sent = Sent::default();
@@ -270,6 +270,15 @@ mod desk {
                 let log = log.clone();
                 let discord = discord.clone();
                 async move {
+                    if method == Method::GET && uri.path() == format!("/api/v10/channels/{channel}")
+                    {
+                        return (
+                            Code::OK,
+                            Json(json!({"id":channel.to_string(),"guild_id":"12",
+                            "type":if parent.is_some() {11} else {0},"name":"desk",
+                            "parent_id":parent.map(|p| p.to_string())})),
+                        );
+                    }
                     if method == Method::PATCH
                         && let Some(code) = discord.lock().unwrap().patch.take()
                     {
@@ -332,6 +341,21 @@ mod desk {
 
     impl Desk<'_> {
         pub async fn hook(&self, kind: &str, tool: &str, id: Option<&str>, more: Value) {
+            self.request(kind, tool, id, more, false).await.unwrap();
+        }
+
+        pub fn permission(&self, tool: &str, more: Value) -> tokio::task::JoinHandle<Value> {
+            self.request("PermissionRequest", tool, None, more, true)
+        }
+
+        fn request(
+            &self,
+            kind: &str,
+            tool: &str,
+            id: Option<&str>,
+            more: Value,
+            live: bool,
+        ) -> tokio::task::JoinHandle<Value> {
             use crate::services::claude_tui::hook_server::{
                 HookServerState, hook_receiver_router_with_state, relay_receipts,
             };
@@ -363,9 +387,21 @@ mod desk {
                     )
                     .body(axum::body::Body::from(payload.to_string()))
                     .unwrap();
+            let mut request = request;
+            if live {
+                request
+                    .headers_mut()
+                    .insert("x-agentdesk-permission", "live".parse().unwrap());
+            }
             let router = hook_receiver_router_with_state(HookServerState::new());
-            let response = router.oneshot(request).await.unwrap();
-            assert_eq!(response.status(), Code::ACCEPTED);
+            tokio::spawn(async move {
+                let response = router.oneshot(request).await.unwrap();
+                assert_eq!(response.status(), Code::ACCEPTED);
+                let bytes = axum::body::to_bytes(response.into_body(), 65536)
+                    .await
+                    .unwrap();
+                serde_json::from_slice(&bytes).unwrap()
+            })
         }
 
         pub async fn bash(&self, id: &str, command: &str) {
@@ -447,17 +483,13 @@ mod desk {
             assert!(card.to_string().contains(result), "{card}");
         }
 
-        pub async fn used_bash(&self, id: &str, command: &str) {
-            await_within(self.keyed.notified(), WAIT_CAP).await;
-            let used = json!({"tool_input":{"command":command},"tool_response":{"stdout":"ok"}});
-            self.hook("PostToolUse", "Bash", Some(id), used).await;
-        }
-
         pub async fn press(&self, id: u64, card: &Value, index: usize) -> bool {
             assert!(!buttons(card)[index].2);
             let mut shown = message();
             shown["id"] = json!(id.to_string());
             let channel = self.rig.channel.to_string();
+            shown["channel_id"] = json!(channel);
+            shown["author"]["bot"] = json!(true);
             let click: ComponentInteraction = serde_json::from_value(json!({
                 "id":"9001","application_id":"99","type":3,"guild_id":"12",
                 "data":{"custom_id":buttons(card)[index].1,"component_type":2},
@@ -468,7 +500,7 @@ mod desk {
             .unwrap();
             session_choice::click(
                 self.rig.pool(),
-                &self.http,
+                self.rig.shared.choice_access(),
                 &click,
                 &self.rig.shared.provider,
             )

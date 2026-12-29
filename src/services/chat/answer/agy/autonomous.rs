@@ -257,8 +257,7 @@ impl<P: LatePort, D: DeliveryLease, J: Projection> Watcher<P, D, J> {
             if !segments.unanswered.is_empty()
                 && let Some(controller) = held.take()
             {
-                match Controller::answer(controller, (dir, header), &mut segments, authority).await
-                {
+                match Controller::answer(controller, (dir, header), &segments, authority).await {
                     Ok(controller) => held = Some(controller),
                     Err(error) => {
                         tracing::warn!(channel = self.seat.channel, %error, "autonomous turn reply held");

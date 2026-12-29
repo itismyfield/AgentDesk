@@ -681,8 +681,8 @@ for line in sys.stdin:
     elif method == "session/new":
         send(id=2, result=dict(sessionId=sid))
     elif method == "session/prompt":
-        send(id="p", method="session/request_permission", params=dict(sessionId=sid, options=[dict(kind="allow_once", optionId="once")]))
-    elif frame.get("id") == "p" and frame["result"]["outcome"]["optionId"] == "once":
+        send(id="p", method="session/request_permission", params=dict(sessionId=sid, toolCall=dict(kind="switch_mode",toolCallId="exit"), options=[dict(kind="allow_once", optionId="implement_plan")]))
+    elif frame.get("id") == "p" and frame["result"]["outcome"]["optionId"] == "implement_plan":
         send(method="session/update", params=dict(sessionId=sid, update=dict(sessionUpdate="agent_message_chunk", content=dict(type="text", text="running"))))
     elif method == "session/cancel":
         send(id=3, result=dict(stopReason=sys.argv[1]))

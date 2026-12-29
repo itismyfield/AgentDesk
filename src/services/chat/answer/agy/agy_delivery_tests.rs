@@ -3257,10 +3257,10 @@ async fn recover_permission_turn(
         let relay = Relay::create(&relay_dir, header.clone()).unwrap();
         let child = tokio::process::Command::new("/bin/sh")
             .args(["-c", r#"IFS= read -r prompt || exit 1
-printf '%s\n' '{"jsonrpc":"2.0","id":"permission","method":"session/request_permission","params":{"sessionId":"7c9e6679-7425-40de-944b-e07fc1f90ae7","options":[{"kind":"allow_always","optionId":"persistent"},{"kind":"allow_once","optionId":"once"}]}}'
+printf '%s\n' '{"jsonrpc":"2.0","id":"permission","method":"session/request_permission","params":{"sessionId":"7c9e6679-7425-40de-944b-e07fc1f90ae7","toolCall":{"kind":"switch_mode","toolCallId":"exit"},"options":[{"kind":"allow_always","optionId":"exit-plan-bypass"},{"kind":"allow_once","optionId":"exit-plan-default"}]}}'
 IFS= read -r reply || exit 2
 case "$reply" in
-  *'"id":"permission"'*'"optionId":"once"'*)
+  *'"id":"permission"'*'"optionId":"exit-plan-bypass"'*)
     printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"7c9e6679-7425-40de-944b-e07fc1f90ae7","update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","type":"select","currentValue":"gemini-demo-high","options":[{"value":"gemini-demo-high","name":"Gemini"}]}]}}}'
     printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"7c9e6679-7425-40de-944b-e07fc1f90ae7","update":{"sessionUpdate":"usage_update","used":37,"size":100}}}'
     printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"7c9e6679-7425-40de-944b-e07fc1f90ae7","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"recovered answer"}}}}'
