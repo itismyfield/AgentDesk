@@ -42,7 +42,6 @@ export function openVoiceDb(dir: string, exclusive = false) {
       DROP TABLE IF EXISTS voice_timing;
       CREATE TABLE IF NOT EXISTS voice_answers(
         ref TEXT PRIMARY KEY, first_text_ms REAL, first_clip_ms REAL, requests INTEGER, rejected INTEGER, audio TEXT, created INTEGER DEFAULT (voice_now())) STRICT;
-      CREATE TABLE IF NOT EXISTS voice_clips(text TEXT PRIMARY KEY, settings TEXT, pcm BLOB) STRICT;
       CREATE TABLE IF NOT EXISTS voice_posts(channel TEXT, message TEXT PRIMARY KEY, created INTEGER DEFAULT (voice_now())) STRICT;
       CREATE TABLE IF NOT EXISTS voice_quota(model TEXT PRIMARY KEY, day TEXT) STRICT;
       CREATE VIEW IF NOT EXISTS recent_voice_log AS SELECT * FROM voice_log WHERE ${fresh};
@@ -61,10 +60,8 @@ export function openVoiceDb(dir: string, exclusive = false) {
         ALTER TABLE voice_answers ADD COLUMN text_ms INTEGER;
         ALTER TABLE voice_answers ADD COLUMN sound_ms INTEGER;
         ALTER TABLE voice_answers ADD COLUMN reason INTEGER;
-        ALTER TABLE voice_clips RENAME TO previous_clips;
+        DROP TABLE IF EXISTS voice_clips;
         CREATE TABLE voice_clips(text TEXT, settings TEXT, pcm BLOB, gain REAL, pitch REAL, PRIMARY KEY(text,settings)) STRICT;
-        INSERT INTO voice_clips(text,settings,pcm) SELECT text,settings,pcm FROM previous_clips;
-        DROP TABLE previous_clips;
         COMMIT`)
     }
     prune(db)

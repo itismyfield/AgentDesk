@@ -20,6 +20,7 @@ export function lab(stateDir: string) {
   let stream: AudioReceiveStream, closed = false, disconnect: () => void
   const speaking = new SpeakingMap(), calls: string[] = [], notices: string[] = []
   const chat = new Map<string, string>(), subscriptions: string[] = []
+  let nextMessage = 10
   const gateway: Transport = {
     stateDir,
     open(callback, failed) {
@@ -45,7 +46,7 @@ export function lab(stateDir: string) {
     const path = new URL(url).pathname
     calls.push(path)
     if (path.startsWith('/api/v10/channels/' + room + '/messages')) {
-      const key = init.method === 'POST' ? id(10 + chat.size) : path.split('/').at(-1)!
+      const key = init.method === 'POST' ? id(nextMessage++) : path.split('/').at(-1)!
       if (init.method === 'DELETE') return new Response(null, { status: chat.delete(key) ? 204 : 404 })
       const body = JSON.parse(String(init.body))
       chat.set(key, body.content)

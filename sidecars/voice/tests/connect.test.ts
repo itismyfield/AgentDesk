@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { openVoiceDb, prune, VoiceBudget } from '../src/budget.ts'
 import { notice, written, unanswered, running } from '../src/fillers.ts'
+import { prepareModels } from '../src/listen.ts'
 import { connectVoice } from '../src/connect.ts'
 import phrases from '../config/phrases.ko.json' with { type: 'json' }
 import { startAssistant } from '../src/main.ts'
@@ -129,7 +130,7 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
         }
         yield { type: 'complete', usage: { total_input_tokens: 1, total_output_tokens: 1, total_tokens: 2 } }
       },
-      models: () => ({
+      prepared: prepareModels({
         async detect(pcm: Buffer): Promise<[number, Buffer][]> { return [[1, pcm]] },
         async end() { return state.ended },
         async transcribe() {
@@ -741,7 +742,7 @@ test('voice_state_written_by_the_previous_version_still_opens_a_call', async t =
   f.state.answer = 'chat'
   await f.say('안녕')
   assert.equal(f.db.prepare('SELECT requests FROM voice_answers').get()?.requests, 1)
-  assert.equal(f.db.prepare("SELECT hex(pcm) AS pcm FROM voice_clips WHERE settings='old'").get()?.pcm, '0102')
+  assert.equal(f.db.prepare("SELECT 1 FROM voice_clips WHERE settings='old'").get(), undefined)
 })
 
 test('voice_answer_is_read_in_one_piece_when_short_or_when_one_synthesis_is_left_this_minute', async t => {
@@ -1208,4 +1209,80 @@ test('voice_question_survives_progress_in_the_shared_record', async t => {
   assert.equal(f.state.asked.at(-1), '응')
   assert.ok(f.state.contexts.at(-1)?.conversation.some(x => x.text.includes('돌고 있어')))
   assert.ok(!f.state.scenes.at(-1)?.recent.some(x => x.text.includes('돌고 있어')))
+})
+
+test('voice_murmur_after_an_answered_question_keeps_the_next_reply', async t => {
+  const f = await room(t)
+  Object.assign(f.state, { answer: 'chat', reply: '어디부터 볼까?' })
+  await f.say('상태를 보자')
+  await f.drain()
+  f.state.reply = '빌드는 두 건 실패했고 지금은 원인을 보고 있어.'
+  await f.say('빌드부터.')
+  await f.progress(2)
+  Object.assign(f.state, { answer: 'backchannel', confidence: 0.8 })
+  await f.say('응', owner, true)
+  assert.deepEqual(f.state.asked, ['상태를 보자', '빌드부터.'])
+  assert.equal(f.played.at(-1), f.state.reply.slice(1))
+})
+
+test('voice_short_answer_over_the_end_of_a_question_is_heard', async t => {
+  const f = await room(t)
+  Object.assign(f.state, { answer: 'chat', reply: '같이 갈까?' })
+  await f.say('일정을 보자')
+  await f.progress(2)
+  await f.say('응', owner, true)
+  assert.equal(f.state.asked.at(-1), '응')
+})
+
+test('voice_short_answer_over_the_end_of_a_question_is_answered', async t => {
+  const f = await room(t)
+  Object.assign(f.state, { answer: 'chat', reply: '몇 시에 출발할까？' })
+  await f.say('출발 시간을 정하자.')
+  await f.progress(Buffer.byteLength(f.state.reply, 'utf16le') - 2)
+  Object.assign(f.state, { answer: 'backchannel', confidence: 0.8, reply: '아침에 출발하자.' })
+  await f.say('응.', owner, true)
+  assert.equal(f.state.asked.at(-1), '응.')
+  assert.equal(f.played.at(-1), f.state.reply)
+})
+
+test('voice_first_research_uses_the_text_room_context', async t => {
+  const f = await room(t)
+  await f.say('이거 조사해 줘', owner, true)
+  assert.deepEqual(f.commands().map(m => m.content.split('\n').at(-1)), ['이거 조사해 줘'])
+})
+
+test('voice_work_ack_closes_the_opening_before_the_result', async t => {
+  const f = await room(t, seedPhrases)
+  await f.say('자료 조사해 줘')
+  await f.drain()
+  Object.assign(f.state, { answer: 'not_for_me', confidence: 0.95 })
+  await f.say('아 참, 저기 있었구나.')
+  assert.deepEqual(f.state.asked, [])
+})
+
+test('voice_late_join_notice_survives_the_owner_speaking', async t => {
+  const f = await room(t)
+  await f.drain()
+  f.state.answer = 'chat'
+  await f.begin('언제 볼까?')
+  await f.arrival()
+  t.mock.timers.tick(1000)
+  await setImmediate()
+  await f.drain()
+  assert.equal(f.played.filter(text => text === notice).length, 2)
+  assert.ok(f.played.includes(f.state.reply))
+})
+
+test('voice_interrupted_result_is_marked_without_unheard_words', async t => {
+  const f = await room(t)
+  await f.say('자료 찾아 줘')
+  await f.drain()
+  f.result(message, '아직 다 못 읽은 결과야.')
+  await f.poll()
+  await f.progress(2)
+  f.state.answer = 'chat'
+  await f.say('다시 말해 줘', owner, true)
+  const history = f.state.contexts.at(-1)!.conversation.map(l => l.text)
+  assert.ok(history.includes('(말하다가 끊김)'))
+  assert.ok(!history.includes('아직 다 못 읽은 결과야.'))
 })

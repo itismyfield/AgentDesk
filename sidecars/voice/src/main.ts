@@ -2,15 +2,13 @@ import { hostname } from 'node:os'
 import { defaults, openVoiceDb, prune, VoiceBudget } from './budget.ts'
 import { roomChat } from './chat.ts'
 import { connectVoice } from './connect.ts'
-import { goodbye, preparePhrases } from './fillers.ts'
-import { localModels, localTranscribe, warm } from './listen.ts'
+import { goodbye, phraseClips, preparePhrases } from './fillers.ts'
+import { localModels, localTranscribe, prepareModels } from './listen.ts'
 import type { VoiceCall, VoiceEvent, VoiceFrame } from './events.ts'
 import { discord, startVoice } from './gateway.ts'
 import { modelConfig, price, ttsModels } from './model_config.ts'
 import { snowflake, type Api } from './results.ts'
 import { voiceTransport } from './transport.ts'
-
-type Models = Parameters<typeof connectVoice>[1]['models']
 
 function approved(env: NodeJS.ProcessEnv) {
   if (env.VOICE_ENABLED !== '1' || env.VOICE_EXTERNAL !== '1') return
@@ -54,7 +52,7 @@ export async function prepareVoicePhrases(env: NodeJS.ProcessEnv, stateDir = dis
   } finally { asr?.close() }
 }
 
-export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, http: Api = fetch, models?: Models) {
+export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, http: Api = fetch, models = localModels) {
   const settings = approved(env)
   if (!settings) return
   const { config } = settings
@@ -81,7 +79,7 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
   const db = openVoiceDb(gateway.stateDir, true)
   const room = env.VOICE_CHANNEL_ID
   const chat = roomChat(db, http, env.DISCORD_BOT_TOKEN, failed)
-  let record: ReturnType<typeof chat.open> | undefined, prepared: ReturnType<typeof localModels> | undefined
+  let record: ReturnType<typeof chat.open> | undefined, prepared: ReturnType<typeof prepareModels> | undefined
   let call: VoiceCall | undefined, session: ReturnType<typeof connectVoice> | undefined
   let timer: NodeJS.Timeout | undefined, hourly: NodeJS.Timeout | undefined, refresh: NodeJS.Timeout | undefined
   let stopped = false, limitReached = false, failures = 0, outage: number | undefined, closing = Promise.resolve()
@@ -125,7 +123,7 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
         .then(r => { if (!r.ok) failed() }, failed)
     }
     await closing
-    prepared?.close()
+    prepared?.local.close()
     await Promise.all([cleaning, record?.finish()]).catch(failed)
     done.resolve()
   }
@@ -175,10 +173,12 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
       return api(path, init)
     }
     const available = ttsModels.map(m => budget.available(m))
-    if (available.some(n => n < 2)) console.error('음성 합성 잔량이 부족해. 장부 기준 남은 횟수 ' + available.join('/'))
-    else console.error('합성 한도의 실제 잔량은 알 수 없어. 이 기기의 장부 기준 최대 ' + available.join('/') + '회 남았어.')
-    prepared = (models ?? localModels)()
-    await warm(prepared)
+    const tts = budget.ttsModel(config.tts) ?? config.tts
+    const missing = phraseClips(budget, { ...config, tts }).missing().length
+    const warning = available.some(n => n < 2) ? '음성 합성 잔량이 부족해.' : '합성 한도의 실제 잔량은 알 수 없어.'
+    console.error(warning + ' 장부 기준 최대 ' + available.join('/') + '회, ' + tts + ' 준비 안 된 문구 ' + missing + '개.')
+    prepared = prepareModels(models())
+    await prepared.ready
     await chat.prune()
     const { interaction } = gemini(http, key)
     const binding = { guildId, channelId, parentId, ownerId, agentId, ownerVerified: true, externalConsent: true, callId: budget.callId }
@@ -197,7 +197,7 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
       if (event.type === 'joined') {
         session = connectVoice({ ...binding, generation: event.generation }, {
           budget, call: call!, config, split: env.VOICE_SPLIT !== '0', lateMs, api: checked, interaction,
-          prepared, failed, authorized: () => !stopped, changed: record!.changed,
+          prepared: prepared!, failed, authorized: () => !stopped, changed: record!.changed,
         })
       }
       void session?.receive(event).catch(fatal)
@@ -218,7 +218,7 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
       } finally { db.close() }
     })
     return { stop: () => stop(), finished }
-  } catch (error) { prepared?.close(); db.close(); throw error }
+  } catch (error) { prepared?.local.close(); db.close(); throw error }
 }
 
 if (import.meta.main) {

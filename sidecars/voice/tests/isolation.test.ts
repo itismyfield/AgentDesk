@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { setImmediate } from 'node:timers/promises'
+import { roomChat } from '../src/chat.ts'
+import { recording } from '../src/record.ts'
 import { openVoiceDb } from '../src/budget.ts'
 import { goodbye, notice, phraseList, sample, secondSample } from '../src/fillers.ts'
 import { ttsModels, clipSettings, modelConfig, ttsFrameBytes } from '../src/model_config.ts'
@@ -211,6 +213,7 @@ test('voice_room_edits_one_post_through_bursts_and_reconnect', async t => {
     return f.http(url, init)
   }, () => ({ ...f.models(), async transcribe() { return { text, confidence: 1 } } }))
   assert.match(warning.mock.calls[0].arguments[0], /잔량.*알 수 없어/)
+  assert.match(warning.mock.calls[0].arguments[0], /문구.*39/)
   await f.join()
   await setImmediate()
   assert.equal(f.chat.size, 1)
@@ -297,4 +300,120 @@ test('voice_playback_exports_one_offline_listening_sample', () => {
     offset += 960 + 12000
   }
   assert.equal(wav.length, offset)
+})
+
+test('voice_normal_departure_is_clean_and_rejoin_checks_the_workers', async t => {
+  for (const retry of [false, true]) await t.test(retry ? 'unavailable on rejoin' : 'ordinary departure', async () => {
+    using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
+    {
+      using db = openVoiceDb(dir.path)
+      db.prepare('INSERT INTO voice_clips(text,settings,pcm) VALUES(?,?,?)')
+        .run(notice, clipSettings(modelConfig().tts, modelConfig().voice), Buffer.alloc(ttsFrameBytes, 7))
+    }
+    const f = lab(dir.path)
+    let unavailable = false
+    let rejectReset: ((error: Error) => void) | undefined
+    const voice = await startAssistant(settings, f.gateway, f.http, () => ({
+      ...f.models(),
+      async transcribe() {
+        if (unavailable) throw new Error('offline')
+        return { text: '', confidence: 1 }
+      },
+      async detect(pcm) {
+        if (!pcm.length && !unavailable) return new Promise<[number, Buffer][]>((_, reject) => { rejectReset = reject })
+        return []
+      },
+      close() { rejectReset?.(new Error('closed')) },
+    }))
+    await f.join()
+    await setImmediate()
+    if (retry) { unavailable = true; f.reconnect() }
+    else f.depart()
+    await setImmediate()
+    const closed = f.closed()
+    await voice!.stop()
+    const result = await voice!.finished
+    assert.equal(closed, true)
+    if (retry) assert.ok(result.failures > 0)
+    else assert.equal(result.failures, 0)
+  })
+})
+
+test('voice_chat_recovers_one_lost_creation_and_the_last_edit', async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
+  using db = openVoiceDb(dir.path)
+  const f = lab(dir.path)
+  const receipts = new Map<string, Response>()
+  let last = false
+  const chat = roomChat(db, async (url, init) => {
+    const body = JSON.parse(String(init.body))
+    if (init.method === 'POST') {
+      if (body.enforce_nonce && receipts.has(body.nonce)) return receipts.get(body.nonce)!.clone()
+      const response = await f.http(url, init)
+      if (body.nonce && body.nonce.length <= 25) receipts.set(body.nonce, response.clone())
+      throw new Error('receipt lost')
+    }
+    if (last) { last = false; return new Response(null, { status: 503 }) }
+    return f.http(url, init)
+  }, 'test', () => {})
+  const writer = chat.open('same-call', settings.VOICE_CHANNEL_ID, 'bot', assert.fail)
+  const log = recording(db, 'same-call', 1, writer.changed)
+  await writer.flush()
+  log.heard('가'.repeat(1900), 'reply')
+  await setImmediate()
+  log.heard('다음 문장', 'reply')
+  await setImmediate()
+  assert.equal(f.chat.size, 2)
+  assert.match([...f.chat.values()].at(-1)!, /다음 문장/)
+  last = true
+  log.heard('마지막 응답', 'result')
+  await writer.finish()
+  assert.match([...f.chat.values()].at(-1)!, /다음 문장.*마지막 응답/s)
+})
+
+test('voice_chat_retries_the_final_patch_at_shutdown', async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
+  using db = openVoiceDb(dir.path)
+  const f = lab(dir.path)
+  let failed = false
+  const chat = roomChat(db, async (url, init) => {
+    if (init.method === 'PATCH' && !f.chat.size) return new Response(null, { status: 404 })
+    if (!failed && init.method === 'PATCH') { failed = true; throw new Error('timeout') }
+    return f.http(url, init)
+  }, 'test', () => {})
+  const writer = chat.open('final', settings.VOICE_CHANNEL_ID, 'bot', assert.fail)
+  await writer.flush()
+  const log = recording(db, 'final', 1, writer.changed)
+  f.chat.clear()
+  log.heard('첫 응답', 'reply')
+  await setImmediate()
+  assert.equal(f.chat.size, 1)
+  log.heard('끝 인사', 'notice')
+  await writer.finish()
+  assert.match([...f.chat.values()][0], /첫 응답.*끝 인사/s)
+})
+
+test('voice_expired_post_delete_limit_does_not_delay_the_next_call', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.UTC(2026, 11, 10) })
+  using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
+  using db = openVoiceDb(dir.path)
+  const f = lab(dir.path)
+  const chat = roomChat(db, async (url, init) => {
+    const r = await f.http(url, init)
+    if (init.method === 'DELETE') {
+      r.headers.set('x-ratelimit-remaining', '0')
+      r.headers.set('x-ratelimit-reset-after', '30')
+    }
+    return r
+  }, 'test', () => {})
+  await chat.open('old', settings.VOICE_CHANNEL_ID, 'bot', assert.fail).flush()
+  t.mock.timers.tick(30 * 86_400_000)
+  await chat.prune()
+  assert.equal(f.chat.size, 0)
+  const starting = chat.open('new', settings.VOICE_CHANNEL_ID, 'bot', assert.fail).flush()
+  await setImmediate()
+  const beforeTimeout = f.chat.size
+  t.mock.timers.tick(30000)
+  await starting
+  assert.equal(beforeTimeout, 1)
 })

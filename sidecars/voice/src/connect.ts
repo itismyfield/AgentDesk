@@ -19,9 +19,8 @@ interface Ports {
   config?: ModelConfig; split?: boolean; lateMs?: number; budget: VoiceBudget; call: VoiceCall; api: Api; interaction: VoiceTransport['interaction']
   authorized(binding: Readonly<Binding>): boolean
   changed?(): void
-  prepared?: Parameters<typeof listen>[3]
+  prepared: Parameters<typeof listen>[2]
   failed(): void
-  models?: Parameters<typeof listen>[2]
 }
 type Play = ReturnType<ReturnType<typeof voicePlayer>['stream']>
 type Pending = { ref: string; name: string; content: string; id: string; announced: boolean; play?: Play }
@@ -115,7 +114,7 @@ export function connectVoice(input: Binding, ports: Ports) {
         const result = await synthesize(scope, speaker, config, text, io, { signal: play.signal, play(clip) { if (valid()) play(clip) } })
         if ('error' in result && valid() && !play.signal.aborted) {
           play.close()
-          await (kind === 'progress' || kind === 'intro' ? failed() : unheard(text, kind === 'result'))
+          await (kind === 'progress' || kind === 'intro' || kind === 'arrival' ? failed() : unheard(text, kind === 'result'))
         }
       } finally { if (valid()) play.close() }
     }).catch(failed)
@@ -235,7 +234,6 @@ export function connectVoice(input: Binding, ports: Ports) {
     const ref = reference(u)
     const direct = result.route === 'direct' && result.intent === 'research'
     const content = handoff(log.read().filter(l => l.ref !== ref), direct ? draft.note : '음성에서 온 요청, 잘못 들었을 수 있음.', draft.request)
-    if (!content) return say('무엇을 말하는지 글로 남겨 줘.')
     if (content.length > 1200) return say('요청이 너무 길어. 글로 남겨 줘.')
     const p: Pending = { ref, name: draft.request, content, id: '', announced: false }
     const insert = db.prepare("INSERT OR IGNORE INTO voice_requests(ref,owner,channel,agent,content,state) VALUES(?,?,?,?,?,'waiting')")
@@ -261,8 +259,9 @@ export function connectVoice(input: Binding, ports: Ports) {
   }
   function context() {
     const speaking = player.playing(), lines = log.read()
-    const last = lines.findLast(l => l.kind === 'reply' || l.kind === 'result')
-    const asked = /[?？]\s*$/.test(last?.text ?? '')
+    const last = lines.findLast(l => l.role === 'user' || l.kind === 'reply' || l.kind === 'result')
+    const question = /[?？]\s*$/
+    const asked = question.test(speaking) || (last?.role === 'assistant' && question.test(last.text))
     const scene = { recent: recent(lines).map(said), opening: log.opening(), speaking: !!speaking, assistant_asked: asked, waiting_decision: !!pending }
     return { scene, key: JSON.stringify([scene, speaking, pending?.ref]) }
   }
@@ -316,7 +315,7 @@ export function connectVoice(input: Binding, ports: Ports) {
       void accept(turn, result && result !== 'clarify'
         ? { ...result, foreground, unconfirmed: !wait && !read || undefined } : result, settle).catch(failed)
     },
-  }, ports.models, ports.prepared)
+  }, ports.prepared)
 
   async function poll() {
     if (polling || left || !joined) return
@@ -355,7 +354,7 @@ export function connectVoice(input: Binding, ports: Ports) {
     if (!valid()) return leave()
     if (event.type === 'participant') {
       if (!event.present && event.userId === ownerId) return leave()
-      if (event.present) say(notice, 'intro')
+      if (event.present) say(notice, 'arrival')
     }
     if (event.type !== 'speechStart') player.observe(event)
     await receiveAudio(event)

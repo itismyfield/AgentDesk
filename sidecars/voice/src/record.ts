@@ -12,7 +12,7 @@ export function history(db: DatabaseSync, call: string) {
 export const said = ({ role, text }: Said) => ({ role, text })
 
 export function recent(lines: Line[]) {
-  const context = lines.filter(l => l.kind !== 'filler' && l.kind !== 'progress')
+  const context = lines.filter(l => !['filler', 'work', 'progress'].includes(l.kind))
   const start = context.filter(l => l.role === 'user').at(-3)
   return start ? context.slice(context.indexOf(start)) : context
 }
@@ -24,7 +24,6 @@ export function handoff(lines: Line[], note: string, request: string) {
     if (content.length <= 1200) return content
     citation.shift()
   }
-  if (/^(?:그거|그걸|그것|그 둘|이거|이걸|이것|저거|저걸)(?:[을를도만]|\s|$)/.test(request.trim())) return
   return note + '\n' + request
 }
 
@@ -34,7 +33,8 @@ export function recording(db: DatabaseSync, call: string, generation: number, ch
   const reference = (u: Turn) => prefix + u.utterance
   const insert = db.prepare('INSERT INTO voice_log(ref,call,speaker,transcript,confidence,kind,shared) VALUES(?,?,?,?,?,?,?)')
   const sound = db.prepare('UPDATE voice_answers SET sound_ms=?-end_ms WHERE ref=? AND sound_ms IS NULL')
-  let answered = history(db, call).some(l => ['reply', 'result'].includes(l.kind))
+  const response = (kind: string) => kind === 'reply' || kind === 'result' || kind === 'work'
+  let answered = history(db, call).some(l => response(l.kind))
   return {
     reference,
     read: () => history(db, call),
@@ -49,7 +49,7 @@ export function recording(db: DatabaseSync, call: string, generation: number, ch
       if (shared && db.prepare('UPDATE voice_log SET shared=? WHERE ref=?').run(shared, ref).changes) changed?.()
     },
     first(kind: string, refs: string[]) {
-      if (kind === 'reply' || kind === 'result') answered = true
+      if (response(kind)) answered = true
       for (const ref of refs) sound.run(Date.now(), ref)
     },
     heard(text: string, kind: string, refs?: string[]) {

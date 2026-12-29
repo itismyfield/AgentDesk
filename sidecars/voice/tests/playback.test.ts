@@ -3,7 +3,6 @@ import { test, type TestContext } from 'node:test'
 import { VoiceScope } from '../src/classify.ts'
 import { synthesize } from '../src/tts.ts'
 import { voicePlayer } from '../src/player.ts'
-import phrases from '../config/phrases.ko.json' with { type: 'json' }
 import { preparePhrases, phraseClips, phraseList } from '../src/fillers.ts'
 import { openVoiceDb, VoiceBudget } from '../src/budget.ts'
 import { mkdtempDisposableSync } from 'node:fs'
@@ -47,8 +46,7 @@ test('first filler immediately, two bounded late fillers, no repeated group choi
   f.finish()
   t.mock.timers.tick(60000)
   assert.equal(f.played.length, 3)
-  for (const group of Object.keys(phrases) as (keyof typeof phrases)[]) {
-    const count = phrases[group].length
+  for (const [group, count] of [['check', 7], ['think', 7], ['work', 6], ['late', 10]] as const) {
     const play = () => {
       const reply = f.player.stream(1, 'one', undefined, group === 'late' ? 'think' : group)
       if (group === 'late') { f.finish(); t.mock.timers.tick(1500) }
@@ -80,13 +78,13 @@ test('a cancelled filler consumes no turn in the audible cycle', t => {
   next.close()
   f.finish()
   f.finish()
-  for (let i = 1; i < phrases.check.length; i++) {
+  for (let i = 1; i < 7; i++) {
     const reply = f.start()
     sent.push(f.player.playing())
     f.finish()
     reply.close()
   }
-  assert.equal(new Set(sent).size, phrases.check.length)
+  assert.equal(new Set(sent).size, 7)
 })
 
 test('a ready answer cuts its filler and skips fillers queued behind an unheard reply', t => {

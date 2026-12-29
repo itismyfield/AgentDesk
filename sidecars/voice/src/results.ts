@@ -2,7 +2,7 @@ import { absent, running } from './fillers.ts'
 import type { SpeechDecision } from './player.ts'
 
 export interface Target { agentId: string; channelId: string; parentId?: string }
-export type Speech = 'intro' | 'notice' | 'reply' | 'result' | 'progress'
+export type Speech = 'intro' | 'arrival' | 'notice' | 'reply' | 'result' | 'progress'
 export type Task = { name?: string; state: 'running' | 'sent' }
 export type Api = (path: string, init: RequestInit) => Promise<Response>
 type Read = <T>(path: string, body?: object) => Promise<T>

@@ -44,7 +44,7 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
     dropped?.abort()
     queue.splice(0, Infinity, ...queue.filter(clip => clip.reply !== reply))
     if (current()?.reply !== reply) return
-    if (audible === reply && !next?.done && !current()?.filler && current()?.kind === 'reply')
+    if (audible === reply && !next?.done && (current()?.kind === 'reply' || current()?.kind === 'result'))
       heard?.('(말하다가 끊김)', 'interrupted')
     silence()
   }
@@ -67,7 +67,8 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
 
   function finish(clip: Clip) {
     if (clip.stream === 'chunk' || clip.offset !== clip.pcm16.length) return
-    heard?.(clip.text, clip.filler ? 'filler' : clip.kind ?? 'reply', clip.refs)
+    const kind = clip.filler && clip.filler !== 'work' ? 'filler' : clip.filler ?? clip.kind ?? 'reply'
+    heard?.(clip.text, kind, clip.refs)
     if (clip.filler) schedule(clip.reply!)
   }
 
@@ -171,7 +172,7 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
         stopFiller()
         const intro = [current(), ...queue].find(c => c?.kind === 'intro')
         if (intro?.reply !== undefined) drop(intro.reply)
-        if (audible !== undefined) drop(audible)
+        if (audible !== undefined && current()?.kind !== 'arrival') drop(audible)
       }
       pump()
     },

@@ -61,7 +61,11 @@ export function localModels() {
   }
 }
 
-export async function warm(local: Models) {
+export function prepareModels(local: Models) {
+  return { local, ready: warm(local) }
+}
+
+async function warm(local: Models) {
   const silence = Buffer.alloc(32000)
   await Promise.all([local.end(silence), local.transcribe(silence), local.detect(silence.subarray(0, 1024), '')])
 }
@@ -96,7 +100,7 @@ export function listen<T>(owner: string, hooks: {
   classify(text: string, turn: Turn, signal: AbortSignal): Promise<T>
   accept(turn: Turn, intent: T, settle: Settle, signal: AbortSignal): void | Promise<void>
   failed(): void
-}, open: () => Models = localModels, prepared?: Models) {
+}, prepared: ReturnType<typeof prepareModels>) {
   const active = new Map<string, Speech>()
   const lastFrame = new Map<string, number>(), detecting = new Map<string, Promise<unknown>>()
   let generation = 0, serial = 0
@@ -109,8 +113,6 @@ export function listen<T>(owner: string, hooks: {
     active.clear()
     lastFrame.clear()
     detecting.clear()
-    if (models && prepared) void models.detect(Buffer.alloc(0), owner).catch(hooks.failed)
-    else models?.close()
     models = undefined
   }
 
@@ -178,10 +180,9 @@ export function listen<T>(owner: string, hooks: {
     if (event.type === 'joined' && event.generation > generation) {
       reset()
       generation = event.generation
-      let local: Models | undefined
+      const local = models = prepared.local
       try {
-        local = models = prepared ?? open()
-        ready = prepared ? Promise.resolve() : warm(local)
+        ready = generation === 1 ? prepared.ready : Promise.all([local.detect(Buffer.alloc(0), owner), warm(local)])
         await ready
       } catch {
         if (generation === event.generation && models === local) {

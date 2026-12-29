@@ -37,6 +37,11 @@ export function phraseClips(budget: VoiceBudget, config: ModelConfig) {
   const read = budget.db.prepare('SELECT pcm FROM voice_clips WHERE text=? AND settings=?')
   const save = budget.db.prepare('INSERT OR REPLACE INTO voice_clips(text,settings,pcm,gain,pitch) VALUES(?,?,?,?,?)')
   return {
+    missing() {
+      const rows = budget.db.prepare('SELECT text FROM voice_clips WHERE settings=? AND length(pcm)>0 AND length(pcm)%2=0')
+      const ready = new Set(rows.all(settings).map(row => row.text))
+      return phraseList.filter(text => !ready.has(text))
+    },
     read(text: string) {
       const pcm = read.get(text, settings)?.pcm
       if (pcm instanceof Uint8Array && pcm.length && pcm.length % 2 === 0) return Buffer.from(pcm)
@@ -89,15 +94,14 @@ export async function preparePhrases(budget: VoiceBudget, config: ModelConfig, i
   const normalize = (text: string) => text.normalize('NFC').replace(/[\p{White_Space}\p{P}]/gu, '')
   const settings = clipSettings(config.tts, config.voice)
   const db = budget.db
-  const missing = () => phraseList.filter(text => !clips.read(text))
-  const skipped = phraseList.length - missing().length
+  const skipped = phraseList.length - clips.missing().length
   let mismatched = 0
   try {
     if (skipped < phraseList.length) await ready?.()
     for (let attempt = 0; attempt < 2; attempt++) {
       let stopped = false
       const made = new Map<string, { pcm: Buffer; pitch: number; gain: number }>()
-      for (const text of missing()) {
+      for (const text of clips.missing()) {
         if (budget.spareSyntheses() <= 0 && budget.remaining() > 60_000) await wait(60_000)
         if (!budget.remaining() || budget.spareSyntheses() <= 0 || budget.available(config.tts) <= 0) break
         const result = await synthesize(scope, { userId: 'phrases', generation: 0, text, confidence: 1 }, config, text, io, { allowSwitch: false })
@@ -118,7 +122,7 @@ export async function preparePhrases(budget: VoiceBudget, config: ModelConfig, i
     }
   } catch {} finally { scope.leave() }
   function report() {
-    const remaining = missing().length
+    const remaining = clips.missing().length
     return { made: phraseList.length - skipped - remaining, skipped, mismatched, remaining }
   }
   return report()

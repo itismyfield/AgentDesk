@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import timers from 'node:timers/promises'
 import { history } from './record.ts'
@@ -24,23 +25,33 @@ function pages(db: DatabaseSync, call: string) {
 }
 
 export function roomChat(db: DatabaseSync, http: Api, token: string, failed: () => void) {
-  let next = 0
+  const next = { POST: 0, PATCH: 0, DELETE: 0 }
+  let globalReset = 0
   const controller = new AbortController()
-  async function send(channel: string, message = '', content?: string): Promise<Response> {
+  async function send(channel: string, message = '', content?: string, nonce?: string): Promise<Response> {
     const method = content === undefined ? 'DELETE' : message ? 'PATCH' : 'POST'
     const url = 'https://discord.com/api/v10/channels/' + channel + '/messages' + (message && '/' + message)
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(65_000)])
+    let retryCreate = !!nonce
     for (;;) {
-      if (next > Date.now()) await timers.setTimeout(next - Date.now(), undefined, { signal })
+      const delayMs = Math.max(globalReset, next[method]) - Date.now()
+      if (delayMs > 0) { await timers.setTimeout(delayMs, undefined, { signal }); continue }
       const r = await http(url, { method, redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
         headers: { authorization: 'Bot ' + token, 'content-type': 'application/json' },
-        body: content === undefined ? undefined : JSON.stringify({ content, flags: 4, allowed_mentions: { parse: [] } }) })
+        body: content === undefined ? undefined : JSON.stringify({ content, flags: 4, allowed_mentions: { parse: [] },
+          nonce, enforce_nonce: nonce ? true : undefined }) }).catch(error => {
+        if (!retryCreate || signal.aborted) throw error
+      })
+      if (!r) { retryCreate = false; continue }
       if (r.headers.get('x-ratelimit-remaining') === '0')
-        next = Date.now() + Math.ceil(Number(r.headers.get('x-ratelimit-reset-after')) * 1000)
+        next[method] = Date.now() + Math.ceil(Number(r.headers.get('x-ratelimit-reset-after')) * 1000)
+      if (retryCreate && r.status >= 500) { retryCreate = false; continue }
       if (r.status !== 429) return r
       const delay = Number(r.headers.get('retry-after') ?? (await r.json() as { retry_after: number }).retry_after)
       if (!(delay > 0 && delay <= 60)) throw new Error('voice room limited')
-      next = Math.max(next, Date.now() + Math.ceil(delay * 1000))
+      next[method] = Math.max(next[method], Date.now() + Math.ceil(delay * 1000))
+      if (r.headers.get('x-ratelimit-global') === 'true' || r.headers.get('x-ratelimit-scope') === 'global')
+        globalReset = next[method]
     }
   }
   async function prune() {
@@ -55,22 +66,33 @@ export function roomChat(db: DatabaseSync, http: Api, token: string, failed: () 
   }
   function open(call: string, room: string, bot: string, deny: () => void) {
     let page = 0, message = '', dirty = false, writing: Promise<void> | undefined
+    let nonce: string | undefined, retry = false
     async function flush() {
+      retry = false
       do {
         dirty = false
         const parts = pages(db, call)
         for (; page < parts.length; page++) {
-          const r = await send(room, message, parts[page])
+          const recovering = !!nonce
+          if (!message) nonce ??= randomBytes(16).toString('base64url')
+          const r = await send(room, message, parts[page], nonce)
+          if (message && r.status === 404) {
+            message = ''
+            dirty = true
+            break
+          }
           if (r.status === 401 || r.status === 403) {
             console.error('음성방의 봇 인증과 글 게시 권한(SEND_MESSAGES)을 확인해 주세요.')
             deny()
           }
           if (!r.ok) throw new Error('voice room unavailable')
-          const receipt = await r.json() as { id: string; channel_id: string; author: { id: string } }
+          const receipt = await r.json() as { id: string; channel_id: string; content: string; author: { id: string } }
           if (receipt.author?.id !== bot || receipt.channel_id !== room || !snowflake(receipt.id) || message && receipt.id !== message)
             throw new Error('invalid voice room receipt')
           if (!message) db.prepare('INSERT INTO voice_posts(channel,message) VALUES(?,?)').run(room, receipt.id)
           message = receipt.id
+          nonce = undefined
+          if (recovering && receipt.content !== parts[page]) { dirty = true; break }
           if (page === parts.length - 1) break
           message = ''
         }
@@ -78,7 +100,10 @@ export function roomChat(db: DatabaseSync, http: Api, token: string, failed: () 
     }
     function changed() {
       dirty = true
-      writing ??= flush().catch(failed).finally(() => {
+      writing ??= flush().catch(() => {
+        retry = !controller.signal.aborted
+        failed()
+      }).finally(() => {
         writing = undefined
         if (dirty) changed()
       })
@@ -86,7 +111,10 @@ export function roomChat(db: DatabaseSync, http: Api, token: string, failed: () 
     return {
       flush: () => writing = flush().finally(() => { writing = undefined }),
       changed,
-      async finish() { while (writing) await writing },
+      async finish() {
+        while (writing) await writing
+        if (retry && !controller.signal.aborted) await flush()
+      },
     }
   }
   return { open, prune, abort: () => controller.abort() }
