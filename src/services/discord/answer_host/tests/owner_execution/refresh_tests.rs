@@ -892,10 +892,10 @@ if test -d "$root/brain/{second}"; then exec 4<"$root/brain/{second}"; fi"#
         let mut config = super::thread_child_tests::config(parent);
         let mut agent = config.agents[0].clone();
         agent.id = "away-agent".into();
-        agent.channels = serde_json::from_value(
-            json!({"claude":{"id":away.to_string(),"name":"away","runtime":"tui"}}),
-        )
-        .unwrap();
+        agent.provider = provider.as_str().to_owned();
+        agent.channel =
+            serde_json::from_value(json!({"id":away.to_string(),"name":"away","runtime":"tui"}))
+                .unwrap();
         config.agents.push(agent);
         config.cluster.instance_id = Some("mac-b".into());
         node_registry::register_boot_for_tests(&pool, &config, config.cluster.role)

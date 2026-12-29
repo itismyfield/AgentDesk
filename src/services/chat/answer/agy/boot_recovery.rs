@@ -372,9 +372,14 @@ where
         if independent && only.is_some() {
             let deadline =
                 tokio::time::Instant::now() + crate::services::tui_o::writer::deliver::POST_TIMEOUT;
-            if super::recovery::wait_for_channel_writers(root.to_owned(), channel, deadline)
-                .await
-                .is_err()
+            if super::recovery::wait_for_channel_writers(
+                root.to_owned(),
+                provider.as_str(),
+                channel,
+                deadline,
+            )
+            .await
+            .is_err()
             {
                 continue;
             }
