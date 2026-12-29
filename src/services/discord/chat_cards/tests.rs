@@ -39,6 +39,88 @@ async fn fixture() -> Fixture {
     fixture_for(sample().snapshot()).await
 }
 
+#[test]
+fn card_fold_routes_only_authorized_current_menu_item_once_pg() {
+    crate::config::snapshot_reader_support::isolated(|| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(menu_roundtrip());
+    });
+}
+
+async fn menu_roundtrip() {
+    let mut config = crate::config::Config::default();
+    config.agents = serde_yaml::from_str(
+        "[{id: relay, name: Relay, provider: claude, channels: {claude: {id: '41'}}}]",
+    )
+    .unwrap();
+    crate::config_live_reload::install(config);
+    let mut card = sample().snapshot();
+    let nodes = &mut card["createSurface"]["components"];
+    nodes[0]["children"] = json!(["details", "row"]);
+    nodes.as_array_mut().unwrap().extend([
+        json!({"component":"Details","id":"details","summary":"정보","children":["h","ctx"]}),
+        json!({"component":"Row","id":"row","children":["item","menu"]}),
+        json!({"component":"Overflow","id":"menu","options":["a","b","docs"]}),
+        json!({"component":"LinkButton","id":"docs","label":"문서","url":"https://example.org"}),
+    ]);
+    let danger = nodes
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|n| n["id"] == "b")
+        .unwrap();
+    danger["variant"] = json!("danger");
+    let f = fixture_for(card).await;
+    let posted = f.mock.lock().unwrap().sent[0].clone();
+    let parts = &posted["components"][0]["components"];
+    assert_eq!(parts[0]["type"], 24);
+    assert_eq!(parts[0]["items"][0]["expanded"], false);
+    assert_eq!(
+        parts[0]["items"][0]["components"][2]["content"],
+        "-# details"
+    );
+    let menu = &parts[1]["components"][1];
+    assert_eq!(menu["type"], 25);
+    let options = &menu["groups"][0]["components"];
+    assert_eq!(options[1]["type"], 26);
+    assert_eq!(options[1]["style"], 2);
+    assert_eq!(options[2]["style"], 3);
+    assert!(options[2].get("custom_id").is_none());
+    let mut click = f.click(0, 0);
+    click.data =
+        serde_json::from_value(json!({"custom_id":options[1]["custom_id"],"component_type":26}))
+            .unwrap();
+    let shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(f.pool.clone()));
+    shared.settings.write().await.owner_user_id = Some(9);
+    let data = Data {
+        shared,
+        token: String::new(),
+        provider: ProviderKind::Claude,
+    };
+    super::super::internal_api::with_scoped_for_tests(f.port, Some(f.pool.clone()), async {
+        let mut other = click.clone();
+        other.user.id = 10.into();
+        assert!(!select(&f.http, &other, &data).await.unwrap());
+        let press = || select(&f.http, &click, &data);
+        let (a, b) = tokio::join!(press(), press());
+        assert_ne!(a.unwrap(), b.unwrap());
+        assert!(!press().await.unwrap());
+    })
+    .await;
+    drop(data);
+    assert_eq!(f.parts()[0], parts[0]);
+    let delivered = f.mock.lock().unwrap().inputs.clone();
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered[0]["channel_id"], "42");
+    let action: Value = serde_json::from_str(delivered[0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(action["action"]["name"], "b");
+    f.finish().await;
+}
+
 async fn fixture_for(card: Value) -> Fixture {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
