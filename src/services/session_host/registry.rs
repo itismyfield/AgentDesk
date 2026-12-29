@@ -15,7 +15,7 @@ use super::model::{
     HostSessionRef, HostStatusObservation, InterruptOutcome, SubmitAck, TerminateOutcome,
 };
 pub use super::traits::CoreEngineUsability;
-use super::traits::InteractiveSessionHost;
+use super::traits::{InteractiveSessionHost, SessionProcesses};
 #[cfg(unix)]
 use super::{
     HostedEndpointId, HostedExecutionReader, HostedPaneEvidence, HostedPaneReading, ServerWitness,
@@ -339,21 +339,29 @@ pub fn live_process(
     host: &dyn InteractiveSessionHost,
     session: HostSessionRef<'_>,
 ) -> Result<Option<ProcessStamp>, HostError> {
-    match host.liveness(session) {
-        HostLiveness::DeadOrAbsent => return Ok(None),
-        HostLiveness::ProbeError => return Err(HostError::Transport("no liveness answer".into())),
-        HostLiveness::Live => {}
+    Ok(stamped(host, session, None)?.map(|(stamp, _)| stamp))
+}
+
+fn stamped(
+    host: &dyn InteractiveSessionHost,
+    session: HostSessionRef<'_>,
+    tick: Option<Instant>,
+) -> Result<Option<(ProcessStamp, SessionProcesses)>, HostError> {
+    let Some(now) = host.snapshot(session, tick)? else {
+        return Ok(None);
+    };
+    match process_stamp(now.root) {
+        Ok(stamp) => Ok(Some((stamp, now))),
+        Err(_)
+            if HostOs.exists(now.root) == Ok(false)
+                || host.liveness(session) == HostLiveness::DeadOrAbsent =>
+        {
+            Ok(None)
+        }
+        Err(_) => Err(HostError::Protocol(
+            "the session's process is unreadable".into(),
+        )),
     }
-    let unread = || HostError::Protocol("the session's process is unreadable".into());
-    let root = host.execution_pid(session)?;
-    if let Some(pid) = root
-        && let Ok(process) = process_stamp(pid)
-    {
-        return Ok(Some(process));
-    }
-    let exited = root.is_some_and(|pid| HostOs.exists(pid) == Ok(false))
-        || host.liveness(session) == HostLiveness::DeadOrAbsent;
-    exited.then_some(None).ok_or_else(unread)
 }
 
 pub struct CoreExecution {
@@ -621,10 +629,25 @@ impl CoreExecution {
         )
     }
 
+    fn snapshot(&self, tick: Option<Instant>) -> Result<Option<SessionProcesses>, HostError> {
+        Ok(stamped(self.host(), self.session(), tick)?
+            .and_then(|(stamp, now)| (stamp == self.expected.root).then_some(now)))
+    }
+
+    pub fn observed_status(&self, tick: Instant) -> HostStatusObservation {
+        match self.snapshot(Some(tick)) {
+            Ok(Some(now)) => now.status.map_or(
+                HostStatusObservation::Silent,
+                HostStatusObservation::Reported,
+            ),
+            Ok(None) => HostStatusObservation::Exited,
+            Err(error) => HostStatusObservation::Unavailable(error),
+        }
+    }
+
     pub fn liveness(&self) -> HostLiveness {
-        match live_process(self.host(), self.session()) {
-            Ok(Some(process)) => (self.expected.root == process).into(),
-            Ok(None) => HostLiveness::DeadOrAbsent,
+        match self.snapshot(None) {
+            Ok(now) => now.is_some().into(),
             Err(_) => HostLiveness::ProbeError,
         }
     }
@@ -634,8 +657,7 @@ impl CoreExecution {
     }
 
     pub fn working_dir(&self) -> Option<PathBuf> {
-        let cwd = self.host().current_working_dir(self.session());
-        cwd.ok().flatten().filter(|_| !self.gone())
+        self.kept_dir().flatten()
     }
 
     pub fn presence(&self) -> Option<HostPresence> {
@@ -643,9 +665,9 @@ impl CoreExecution {
     }
 
     fn kept_dir(&self) -> Option<Option<PathBuf>> {
-        match self.gone() {
-            true => Some(None),
-            false => self.working_dir().map(Some),
+        match self.snapshot(None).ok()? {
+            Some(now) => now.cwd.map(Some),
+            None => Some(None),
         }
     }
 }
