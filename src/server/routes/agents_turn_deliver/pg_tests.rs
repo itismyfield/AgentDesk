@@ -6,6 +6,8 @@ use serde_json::{Value, json};
 use super::tests::{deliver, get, post, router};
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::provider::ProviderKind;
+#[cfg(unix)]
+use crate::services::chat::queue::input_owner::restart_gate::Gate;
 use crate::services::chat::status::{HealthRegistry, register_bot_auth_for_tests};
 
 #[cfg(unix)]
@@ -322,6 +324,7 @@ async fn delegation_parent_uses_verified_requester_thread_pg() {
         let handoff = Box::pin(agent_handoff(
             State(state),
             Path(AGENT.to_owned()),
+            Default::default(),
             Json(serde_json::from_value(body).unwrap()),
         ));
         let (status, Json(response)) = handoff.await;
@@ -553,7 +556,6 @@ async fn turn_start_refusals_and_new_session_contract_pg() {
     }
     assert!(clears().await.is_empty());
 
-    host.shared.restart.legacy_deferred_begin();
     let generation = crate::services::chat::runtime_store::generation_path().unwrap();
     std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
     std::fs::write(generation, "5").unwrap();
@@ -564,6 +566,15 @@ async fn turn_start_refusals_and_new_session_contract_pg() {
     })
     .to_string();
     let start = || post(&app, &uri, &fresh);
+    host.shared.restart.legacy_deferred_begin();
+    let (status, body) = start().await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(clears().await.is_empty());
+    assert!(queue_texts(&host.shared, parent.get()).await.is_empty());
+    host.shared.restart.legacy_deferred_rollback();
+
+    host.hold_owner_wakes();
+    let writer_hold = Gate::begin(&host.shared, parent, false).unwrap();
     let (first, second) = tokio::join!(start(), start());
     let replay = start().await;
     for answer in [&first, &second, &replay] {
@@ -578,20 +589,11 @@ async fn turn_start_refusals_and_new_session_contract_pg() {
     );
     assert_ne!(replay.1["session_cleared"], true);
     assert_eq!(clears().await, [parent.to_string()]);
-    let state = mailbox
-        .v2_request(|owner| owner.as_ref().unwrap().json())
-        .await
-        .unwrap();
-    let admitted = state["admission_binds"].as_array().unwrap();
-    assert_eq!(admitted.len(), 1, "{state}");
-    assert!(
-        admitted[0]["context"]["original"]["text"]
-            .as_str()
-            .unwrap()
-            .contains("fresh-context-9747"),
-        "{state}"
+    assert_eq!(
+        queue_texts(&host.shared, parent.get()).await,
+        ["fresh-context-9747"]
     );
-    drop(app);
+    drop((writer_hold, app));
     host.close().await;
 }
 
@@ -1610,7 +1612,7 @@ mod rotation {
     use serde_json::{Value, json};
     use tokio::time::Instant;
 
-    use super::{post, router};
+    use super::{Gate, post, router};
     use crate::domain::provider::ProviderKind;
     use crate::server::routes::agents_turn_target::rotation::advance::advance_all;
     use crate::services::chat::admin_host_guard::tests::api_child;
@@ -1725,6 +1727,7 @@ mod rotation {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn new_session_never_discards_input_that_already_waits_pg() {
+        use crate::services::chat::status::queue_texts;
         use crate::services::turn_orchestrator::queued_head::v2_types::{
             AttemptIdentity, AttemptSource, PreparedPayload, TargetIdentity,
         };
@@ -1753,13 +1756,23 @@ mod rotation {
         f.host.shared.restart.legacy_deferred_begin();
         end_turn(&f.host.shared, f.channel).await;
         assert!(f.advance().await);
-        assert_eq!((f.clears().await, f.kept().await), (1, 1));
-        assert!(f.owner_input().await.contains("handoff rotate-1"));
+        assert_eq!((f.clears().await, f.kept().await), (0, 2));
+        f.host.shared.restart.legacy_deferred_rollback();
+
+        let writer_hold = Gate::begin(&f.host.shared, ChannelId::new(f.channel), false).unwrap();
+        let check_waiting = async |f: &mut Rotating, kept: i64| {
+            assert!(f.advance().await);
+            assert_eq!((f.clears().await, f.kept().await), (1, kept));
+            assert_eq!(
+                queue_texts(&f.host.shared, f.channel).await,
+                ["handoff rotate-1"]
+            );
+        };
+        check_waiting(&mut f, 1).await;
 
         let direct = f.ask("rotate-3").await;
         assert_eq!(direct["status"], "queued", "{direct}");
-        assert!(f.advance().await);
-        assert_eq!((f.clears().await, f.kept().await), (1, 2));
+        check_waiting(&mut f, 2).await;
 
         let attempt = AttemptIdentity {
             nonce: "sent-rotation".into(),
@@ -1791,9 +1804,8 @@ mod rotation {
             })
             .await
             .unwrap();
-        assert!(f.advance().await);
-        assert_eq!((f.clears().await, f.kept().await), (1, 2));
-        assert!(f.owner_input().await.contains("handoff rotate-1"));
+        check_waiting(&mut f, 2).await;
+        drop(writer_hold);
         f.close().await;
     }
 
