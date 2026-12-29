@@ -198,7 +198,12 @@ fn bot_boot_settings() -> crate::config::Config {
 }
 
 #[cfg(unix)]
-pub(super) fn agy_imessage_writer(
+pub fn install_agy_imessage_writer() {
+    crate::services::imsg_reply::agy_input::install_writer_lookup(agy_imessage_writer);
+}
+
+#[cfg(unix)]
+fn agy_imessage_writer(
     provider: &ProviderKind,
     destination: u64,
 ) -> Option<crate::services::imsg_reply::agy_input::WriterGate> {
@@ -232,7 +237,7 @@ pub(super) fn agy_imessage_writer(
 pub async fn run_bot(token: &str, provider: ProviderKind, context: RunBotContext) {
     #[cfg(unix)]
     if provider == ProviderKind::Antigravity {
-        crate::services::imsg_reply::agy_input::install_writer_lookup(agy_imessage_writer);
+        install_agy_imessage_writer();
     }
     let RunBotContext {
         replay_restart,
