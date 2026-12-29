@@ -465,9 +465,17 @@ impl Engine {
             "more, unrealistic, conflict, impossible"
         };
         let project_id = &p.id;
+        let add = if step == "second" {
+            String::new()
+        } else {
+            format!(
+                r#"
+more를 고르려면 이번 점검을 시작한 뒤 agentdesk api --agent {who} POST /api/projects/{project_id}/items 로 새 일감을 먼저 넣으세요. id와 title 외에 우선순위(priority)와 완료 기준(acceptance)이 모두 필요합니다. 예를 들어 {{"id":"next","title":"다음 작업","priority":"1","acceptance":[{{"id":"done","text":"결과를 확인한다"}}]}}에서 일감에 맞게 값을 바꾸세요. 응답의 일감이 draft이면 빠진 값을 보완하세요. more가 2이면 다시 고를 수 없습니다."#
+            )
+        };
         let task = format!(
             r#"{instruction} {choices}
-아래 점검 대상마다 한 번씩, 한 파일에 모두 제출하세요. reason에 근거를 쓰고 바꿀 숫자가 있을 때만 value에 쓰세요. more는 이 점검 시작 후 agentdesk api --agent {who} POST /api/projects/{project_id}/items 로 실제 새 일감을 먼저 넣은 경우에만 됩니다. more가 2이면 다시 고를 수 없습니다.
+아래 점검 대상마다 한 번씩, 한 파일에 모두 제출하세요. reason에 근거를 쓰고 바꿀 숫자가 있을 때만 value에 쓰세요.{add}
 {{"goal_review":"{project_id}","goals":[{{"id":"목표 이름","choice":"판단","reason":"근거","value":10}}]}}
 프로젝트의 전체 목표 {}
 점검 대상 {}"#,
@@ -560,14 +568,15 @@ pub async fn answer_goals(
                     }
                     let added: bool = sqlx::query_scalar(
                         "SELECT EXISTS (SELECT 1 FROM project_events e JOIN project_items i ON i.uid=e.item_uid
-                         WHERE e.project_id=$1 AND i.project_id=$1 AND i.eval IS NULL AND i.status<>'cancelled'
+                         WHERE e.project_id=$1 AND i.project_id=$1 AND i.eval IS NULL
+                         AND i.status NOT IN ('draft','cancelled')
                          AND e.kind='item_created' AND e.seq>(SELECT seq FROM project_events
                             WHERE project_id=$1 AND kind='goal_review' AND payload->>'review'=$2))")
                         .bind(&p.id).bind(review["review"].as_str()).fetch_one(&mut *tx).await?;
                     if !added {
                         return Err(invalid(
                             "goal_item_required",
-                            "점검을 시작한 뒤 새 일감을 먼저 넣어 주세요.",
+                            "점검을 시작한 뒤 새 일감을 넣고 우선순위와 완료 기준을 모두 적어 주세요. 초안이나 취소된 일감은 제외합니다.",
                         ));
                     }
                     if step != "add" {

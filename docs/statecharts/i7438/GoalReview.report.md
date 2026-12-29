@@ -4,15 +4,17 @@
 
 시작은 완료 번호 0이다. 모델의 측정 입력 0은 측정 실패를 나타내며 이때 앞서 잰 값이 있어도 완료로 넘어가지 않는다. 답을 기다리는 동안 새 일감이 끝나면 새 완료가 남아 있다가 글이 닫힌 후 다시 측정된다. 멈춘 동안 이미 시작한 턴의 답은 받을 수 있다. 다음 측정과 글 게시에는 재개가 필요하다.
 
+더 할 일이 있다는 판단은 이번 점검을 시작한 뒤 같은 프로젝트에 추가한 일감으로 확인한다. 우선순위나 완료 기준이 빠진 초안과 취소한 일감은 제외한다. 초안을 보완하면 같은 점검에서 그 일감을 인정한다. 판단을 내기 전에 이미 끝난 새 일감도 인정한다.
+
 | 전이 | 구현 |
 |---|---|
 | Init, Recheck | src/db/projects/events.rs:125, src/services/project_engine/rules.rs:335 |
 | Measure | src/db/projects/evals.rs:569, src/db/projects/evals.rs:472 |
-| Review | src/services/project_engine/rules.rs:421, src/services/project_engine/rules.rs:298, src/services/project_engine/rules.rs:479 |
-| Accept, More | src/services/project_engine/rules.rs:553, src/db/projects/evals.rs:475 |
+| Review | src/services/project_engine/rules.rs:421, src/services/project_engine/rules.rs:298, src/services/project_engine/rules.rs:487 |
+| Accept, More | src/services/project_engine/rules.rs:561, src/db/projects/evals.rs:475 |
 | Cancel | src/services/project_engine/rules.rs:343 |
-| Other | src/services/project_engine/rules.rs:585, src/services/project_engine/rules.rs:376 |
-| Disagree, Propose | src/services/project_engine/rules.rs:548, src/services/project_engine/rules.rs:500 |
+| Other | src/services/project_engine/rules.rs:594, src/services/project_engine/rules.rs:376 |
+| Disagree, Propose | src/services/project_engine/rules.rs:556, src/services/project_engine/rules.rs:508 |
 | Reject, Ask | src/services/chat/decisions/project.rs:688, src/services/chat/decisions/project.rs:704 |
 | Close, Keep | src/services/project_engine/rules.rs:262, src/services/project_engine/rules.rs:239 |
 | SiblingChoice | src/db/projects/mod.rs:205, src/services/project_engine/rules.rs:230 |

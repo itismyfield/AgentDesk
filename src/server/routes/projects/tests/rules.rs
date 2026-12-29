@@ -890,8 +890,20 @@ async fn goal_shortfall_is_measured_reviewed_and_asked_once_across_restart_pg() 
                 world.submit(&turn, &more).await.1["context"]["reason"],
                 "goal_item_required"
             );
+            let input =
+                json!({"id":item,"title":"다음 시안","acceptance":[{"id":"done","text":"된다"}]});
+            let draft = world.site.done("POST", "/projects/code/items", input).await;
+            let (status, reply) = world.submit(&turn, &more).await;
+            assert_eq!(status, 422, "{reply}");
+            assert_eq!(reply["context"]["reason"], "goal_item_required");
+            let patch = json!({"expected_revision":draft["item"]["revision"],"priority":"1"});
+            world
+                .site
+                .done("PATCH", &format!("{path}/items/{item}"), patch)
+                .await;
+        } else {
+            world.add("code", item, "다음 시안").await;
         }
-        world.add("code", item, "다음 시안").await;
         if n < 2 {
             world.report(&turn, more).await;
             continue;
