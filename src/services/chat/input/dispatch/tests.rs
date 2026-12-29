@@ -317,7 +317,7 @@ async fn agy_home_removal_admits_the_return_before_local_execution_pg() {
         .unwrap()
         .install_execution_observation(channel.get(), observed);
     let mut shared =
-        crate::services::discord::make_shared_data_for_tests_with_storage(Some(f.pool.clone()));
+        crate::services::chat::make_shared_data_for_tests_with_storage(Some(f.pool.clone()));
     Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Antigravity;
     let http = Arc::new(serenity::Http::new("test"));
     let mut submission = submission_for_admission(channel, 10009);
