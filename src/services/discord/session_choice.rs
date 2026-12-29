@@ -63,7 +63,6 @@ enum Answer {
     AllowOnce,
     Deny,
     Option(usize, String),
-    Screen(usize, String),
 }
 
 impl Answer {
@@ -71,7 +70,7 @@ impl Answer {
         match self {
             Self::Trust | Self::AllowOnce => Some(HostKey::Enter),
             Self::Deny => Some(HostKey::Escape),
-            Self::Option(number, _) | Self::Screen(number, _) => HostKey::digit(*number),
+            Self::Option(number, _) => HostKey::digit(*number),
         }
     }
 }
@@ -171,51 +170,6 @@ fn permission_prompt(window: &ChoiceWindow, core: &CoreExecution, project: bool)
     Some(prompt)
 }
 
-fn numbered_screen(window: &ChoiceWindow, provider: &str) -> Option<Prompt> {
-    let record = window.record.as_ref()?;
-    if window.first_screen
-        || window.question.is_some()
-        || !matches!(record.kind, None | Some(BlockedKind::Question))
-        || record.status_id.is_some()
-    {
-        return None;
-    }
-    let stamp = record.window_stamp()?;
-    let mut lines = record.message().lines();
-    let title = lines.next()?;
-    if !matches!(title, "Safeguards" | "Select model" | "Usage limit") {
-        return None;
-    }
-    let (text, complete) = choice_text(record.message());
-    if !complete || text.contains(['@', '\t']) || text.contains("://") {
-        return None;
-    }
-    let mut choices = Vec::new();
-    for (index, line) in lines.enumerate() {
-        let number = index + 1;
-        HostKey::digit(number)?;
-        let label = line.strip_prefix(&format!("{number}. "))?;
-        if label.is_empty()
-            || label.trim() != label
-            || crate::domain::message_split::discord_message_units(line) > 80
-        {
-            return None;
-        }
-        choices.push(Answer::Screen(number, line.to_owned()));
-    }
-    if choices.len() < 2 {
-        return None;
-    }
-    Some(Prompt {
-        title: format!("{provider} 선택"),
-        text,
-        reported_at: Some(stamp),
-        request: Some((stamp as u64, title.to_owned())),
-        choices,
-        ..Default::default()
-    })
-}
-
 fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
     use BlockedKind::*;
     let record = window.record.as_ref();
@@ -227,14 +181,6 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
         None => record.and_then(|r| r.kind),
     };
     let claude = window.owner.provider == "claude";
-    let provider = match window.owner.provider.as_str() {
-        "claude" => "Claude",
-        "codex" => "Codex",
-        _ => "agy",
-    };
-    if let Some(screen) = numbered_screen(window, provider) {
-        return Some(screen);
-    }
     let (kind_name, action) = match kind {
         _ if !claude && !project && choice.is_none() && kind != Some(Permission) => return None,
         Some(Question) => ("질문", "질문에 답해 주세요."),
@@ -243,6 +189,11 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
         _ if !project && !window.first_screen => return None,
         Some(Auth) => ("로그인 요청", "로그인해 주세요."),
         None => ("확인 요청", "초기 설정을 확인해 주세요."),
+    };
+    let provider = match window.owner.provider.as_str() {
+        "claude" => "Claude",
+        "codex" => "Codex",
+        _ => "agy",
     };
     let mut prompt = Prompt {
         first_screen: window.first_screen,
@@ -253,7 +204,9 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
         ..Default::default()
     };
     if window.first_screen || (kind == Some(Permission) && choice.is_none()) {
-        prompt.text = format!("터미널 목록에서 이 대화의 {provider} 창을 열고 {action}");
+        prompt.text = format!(
+            "{kind_name} 단계에서 멈췄어요. 터미널 목록에서 이 대화의 {provider} 창을 열고 {action}"
+        );
         prompt.waiting = project.then(|| prompt.text.clone());
         return Some(prompt);
     }
@@ -373,7 +326,6 @@ impl Card {
                     Answer::Trust => ("신뢰".to_owned(), "success"),
                     Answer::AllowOnce => ("이번 한 번 허용".to_owned(), "success"),
                     Answer::Deny => ("거절".to_owned(), "danger"),
-                    Answer::Screen(_, line) => (line.clone(), "primary"),
                     Answer::Option(number, label) => {
                         let label = format!("{number}. {label}");
                         (label.chars().take(40).collect(), "primary")
@@ -629,7 +581,7 @@ fn send<W: FnOnce()>(
             Answer::Option(_, label) => (label.as_str(), accepted(label)),
             Answer::AllowOnce => ("allow", accepted("이번 한 번 허용")),
             Answer::Deny => ("deny", accepted("거절")),
-            Answer::Trust | Answer::Screen(..) => return Sent::Changed,
+            Answer::Trust => return Sent::Changed,
         };
         if window.location.is_some() {
             let Some(execution) = owner() else {
@@ -687,11 +639,6 @@ fn send<W: FnOnce()>(
             let windows = CHOICE_WINDOWS.borrow();
             let same = windows.get(&card.channel).and_then(Option::as_ref) == Some(window);
             drop(windows);
-            if matches!(choice, Answer::Screen(..)) {
-                return same
-                    && !hook_server::permission_open(&window.nonce)
-                    && describe(window, false).as_ref() == Some(&card.prompt);
-            }
             if !matches!(choice, Answer::Option(..)) {
                 return same
                     && !hook_server::permission_open(&window.nonce)
@@ -740,11 +687,7 @@ fn send<W: FnOnce()>(
             use HostStatusObservation::{Exited, Reported};
             released = seen != waiting && matches!(seen, Reported(_) | Exited);
         }
-        let screen = matches!(choice, Answer::Screen(..));
-        if released
-            && !screen
-            && let Some(answer) = choice_answer(&window.nonce, *seq, id)
-        {
+        if released && let Some(answer) = choice_answer(&window.nonce, *seq, id) {
             match choice {
                 Answer::Trust | Answer::AllowOnce => return Sent::DeliveryUnknown,
                 Answer::Deny => return Sent::Elsewhere,
@@ -755,8 +698,7 @@ fn send<W: FnOnce()>(
                 _ => {}
             }
         }
-        if screen
-            || window.question.is_some()
+        if window.question.is_some()
             || released && !matches!(choice, Answer::Option(..))
             || std::time::Instant::now() >= deadline
         {
@@ -1164,7 +1106,7 @@ impl Worker {
                     Answer::Trust => "신뢰",
                     Answer::Deny => "거절",
                     Answer::AllowOnce => "이번 한 번 허용",
-                    Answer::Option(..) | Answer::Screen(..) => "선택",
+                    Answer::Option(..) => "선택",
                 };
                 format!("{who}의 ‘{choice}’ 답을 보냈고 창이 닫혔어요. 결과를 확인하지 못했어요.")
             }
