@@ -610,7 +610,7 @@ fn terminal_waits_for_first_input_and_keeps_both_waiting_messages_pg() {
         let shared = &node.shared;
         shared
             .turn_view_reconciler
-            .record_test_reactions(Arc::new(serenity::Http::new("")));
+            .record_test_reactions(test_outbound(Arc::new(serenity::Http::new(""))));
         let (id, key) =
             native::reserve_receipt(shared, CHANNEL, CHANNEL + 1, &source, "first", true).await;
         node.start(CHANNEL + 1, &format!("episode-{CHANNEL}")).await;
