@@ -2406,7 +2406,11 @@ async fn clear_does_not_discard_on_durable_owner_query_failure_pg() {
     rig.finish().await;
 }
 
-async fn fresh_thread(parent: u64, provider: ProviderKind) -> (Rig, ChannelId, impl Sized) {
+async fn fresh_thread(
+    parent: u64,
+    provider: ProviderKind,
+    moved: bool,
+) -> (Rig, ChannelId, impl Sized) {
     use crate::services::{agent_protocol::RuntimeHandoffKind, tui_o::cutover::test_override};
     let thread = parent + 1;
     let api = Recorder::start_with(Arc::new(move |_, path| {
@@ -2428,11 +2432,16 @@ async fn fresh_thread(parent: u64, provider: ProviderKind) -> (Rig, ChannelId, i
     Arc::get_mut(&mut rig.data.shared).unwrap().provider = provider.clone();
     rig.shared().settings.write().await.allowed_channel_ids = vec![parent];
     let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
-    let (kind, home) = if provider == ProviderKind::Claude {
-        session_host::thread_host::observe_home(parent, 1, Some(local.clone()));
-        (RuntimeHandoffKind::ClaudeTui, "former")
+    let kind = if provider == ProviderKind::Claude {
+        RuntimeHandoffKind::ClaudeTui
     } else {
-        (RuntimeHandoffKind::CodexTui, local.as_str())
+        RuntimeHandoffKind::CodexTui
+    };
+    let home = if moved {
+        session_host::thread_host::observe_home(parent, 1, Some(local.clone()));
+        "former"
+    } else {
+        local.as_str()
     };
     let hosts = crate::config::session_hosts::force_for_test(
         Some(&local),
@@ -2445,7 +2454,7 @@ async fn fresh_thread(parent: u64, provider: ProviderKind) -> (Rig, ChannelId, i
 
 #[tokio::test]
 async fn first_thread_command_clears_on_the_moved_parent_worker_pg() {
-    let (rig, thread, _guards) = fresh_thread(7_583_810, ProviderKind::Claude).await;
+    let (rig, thread, _guards) = fresh_thread(7_583_810, ProviderKind::Claude, true).await;
     let registry = crate::services::discord::health::HealthRegistry::new();
     registry
         .register_worker("claude".into(), rig.shared().clone())
@@ -2463,9 +2472,14 @@ async fn first_thread_command_clears_on_the_moved_parent_worker_pg() {
 
 #[tokio::test]
 async fn first_thread_command_sets_the_next_mode_without_a_window_pg() {
+    first_mode(7_583_820, false).await;
+    first_mode(7_583_900, true).await;
+}
+
+async fn first_mode(parent: u64, moved: bool) {
     use crate::services::discord::runtime_store::channel_prefs::surfaces;
     use session_host::terminal_choice::Mode;
-    let (rig, thread, _guards) = fresh_thread(7_583_820, ProviderKind::Codex).await;
+    let (rig, thread, _guards) = fresh_thread(parent, ProviderKind::Codex, moved).await;
     let invoke = super::super::cancel_backstop_tests::invoke_real_slash_action_with_options;
     let command = super::super::cmd_tuimode();
     let on = serde_json::json!([{"name":"mode", "type":4, "value":0}]);
@@ -2485,4 +2499,55 @@ async fn first_thread_command_sets_the_next_mode_without_a_window_pg() {
     let next = "다음 글부터 화면 모드로 답해요.";
     assert!(calls.iter().any(|call| call.contains(next)), "{calls:?}");
     assert_eq!(saved[&thread.get()].as_ref().unwrap().mode, Some(Mode::Tui));
+}
+
+#[tokio::test]
+async fn direct_home_receives_the_first_clear_without_a_thread_owner_pg() {
+    use crate::db::channel_home_preferences as homes;
+    use crate::services::cluster::intake_router_hook::owner_record::OwnerIdentity;
+    use crate::services::discord::runtime_store::channel_prefs::{
+        change_surface, restore_direct_choices,
+    };
+    let (parent, target) = (7_583_850, "direct-worker");
+    let (rig, child, _guards) = fresh_thread(parent, ProviderKind::Claude, false).await;
+    let (listener, _peer) = forwarding_peer(&rig, target).await;
+    let id = OwnerIdentity::new("claude", &parent.to_string());
+    let saved = homes::write(&rig.pool, &id, 0, uuid::Uuid::new_v4(), Some(target))
+        .await
+        .unwrap();
+    change_surface(&rig.pool, parent, |s| {
+        s.mode = Some(session_host::thread_host::Mode::Stream)
+    })
+    .await
+    .unwrap();
+    restore_direct_choices(&rig.pool).await.unwrap();
+    let homes::WriteOutcome::Applied(home) = saved else {
+        panic!("parent did not move")
+    };
+    session_host::thread_host::observe_home(parent, home.revision, home.home_instance_id);
+    let (sent, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let peer = axum::Router::new().route(
+        "/api/channels/{channel}/clear",
+        axum::routing::post(
+            move |axum::extract::Path(channel): axum::extract::Path<String>,
+                  headers: axum::http::HeaderMap,
+                  axum::Json(body): axum::Json<Value>| async move {
+                assert_eq!(headers["x-agentdesk-session-owner"], target);
+                sent.send((channel, body["reason"].clone())).unwrap();
+                let response = serde_json::json!({"cleared":true,"refused":false,"notice":SESSION_CLEARED_RESPONSE});
+                axum::Json(response)
+            },
+        ),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, peer).await.unwrap() });
+    let replies = rig.clear(Entry::Text, child).await;
+    server.abort();
+    assert_eq!(
+        seen.try_recv().ok(),
+        Some((child.to_string(), Value::from("!clear")))
+    );
+    assert!(seen.try_recv().is_err());
+    assert_eq!(replies, [SESSION_CLEARED_RESPONSE]);
+    drop(_peer);
+    rig.finish().await;
 }
