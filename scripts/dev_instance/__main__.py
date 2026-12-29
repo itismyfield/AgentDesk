@@ -10,6 +10,7 @@ from pathlib import Path
 from .config import BlockedClaudeLogin, BlockedCodexLogin, host_claude_login, host_codex_login
 from .down import remove
 from .files import BlockedBinary, InstanceError, instance_root, safe_absolute, write_credential
+from .keeper import restart
 from .manifest import child_environment, prepare, read_json, validate
 from .profile import Unevaluable, require_preconditions
 from .lease import LeaseBusy
@@ -47,6 +48,7 @@ def main(argv=None):
     credential.add_argument("--name", required=True)
     down = commands.add_parser("down", help="Stop and remove one isolated instance")
     down.add_argument("--instance", required=True)
+    commands.add_parser("restart", help="Restart only the verified Gateway").add_argument("--instance", required=True)
     up = commands.add_parser("up")
     measure = commands.add_parser("measure")
     for run in (up, measure):
@@ -76,6 +78,8 @@ def main(argv=None):
                              acp_agents=args.acp_agents)
         elif args.command == "down":
             result = remove(base, args.instance, os.environ)
+        elif args.command == "restart":
+            result = restart(instance_root(base, args.instance))
         elif args.command in ("up", "measure"):
             result = supervise(base, args.instance, os.environ, binary_sha256=args.binary_sha256,
                                head=args.head, wall_timeout=args.wall_timeout,
@@ -117,7 +121,7 @@ def main(argv=None):
     except Unevaluable:
         print(json.dumps({"status": "UNEVALUABLE(precondition)"}))
         return 3
-    except (InstanceError, OSError, ValueError, TypeError) as error:
+    except (InstanceError, EOFError, OSError, ValueError, TypeError) as error:
         if getattr(args, "command", None) == "measure":
             print(json.dumps({"status": "UNEVALUABLE", "live_ready": False}))
             return 3

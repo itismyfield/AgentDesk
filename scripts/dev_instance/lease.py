@@ -38,7 +38,14 @@ try:
 except BlockingIOError:
     os.write(1, b"BUSY\\n")
     sys.exit()
-os.write(1, b"HELD\\n")
+reply = b"HELD\\n"
+if sys.argv[4] == "long":
+    directory = os.open(pool, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        reply = b"SHORT\\n"
+os.write(1, reply)
 ready = lambda seconds: select.select([0], [], [], seconds)[0]
 while True:
     if not ready(15):
@@ -225,6 +232,7 @@ def lease_host(pool, ambient):
 class BotLease:
     def __init__(self, link, holder):
         self.link, self.holder, self.fd = link, holder, link.fileno()
+        self.shortened = False
 
     def alive(self):
         try:
@@ -268,9 +276,10 @@ class BotLease:
         self.close()
 
 
-def acquire_bots(pool, bots, channels, ambient):
+def acquire_bots(pool, bots, channels, ambient, *, long_run=False):
     names = (",".join(f".gateway.channel-{channel}.lease" for channel in sorted(channels)),
-             ",".join(f".gateway.bot-{bot}.start" for bot in sorted(id for role, id in bots.items() if role != "driver")))
+             ",".join(f".gateway.bot-{bot}.start" for bot in sorted(id for role, id in bots.items() if role != "driver")),
+             "long" if long_run else "short")
     host = lease_host(pool, ambient)
     if host is None:
         command = [sys.executable, "-I", "-c", HOLDER, str(pool), *names]
@@ -294,7 +303,9 @@ def acquire_bots(pool, bots, channels, ambient):
             answer += byte
         if answer == b"BUSY\n":
             raise LeaseBusy(errno.EWOULDBLOCK)
-        if answer != b"HELD\n":
+        if long_run and answer == b"SHORT\n":
+            lease.shortened = True
+        elif answer != b"HELD\n":
             raise InstanceError("test bot lease host is unavailable")
         link.setblocking(False)
         return lease
