@@ -1222,6 +1222,12 @@ mod tests {
             .unwrap();
         channel.append_ledger(exclude(last)).unwrap();
         assert_eq!(settled(), Some(true));
+        let unregistered = || OStore::foreign_output_settled(fixture.runtime.path(), 7, None);
+        assert_eq!(unregistered(), Some(true));
+        let moved = fixture.path.with_extension("moved");
+        std::fs::rename(&fixture.path, &moved).unwrap();
+        assert_ne!(unregistered(), Some(true));
+        std::fs::rename(moved, &fixture.path).unwrap();
         fixture.grow(b"uncaptured\n");
         assert_ne!(settled(), Some(true));
     }
@@ -1317,6 +1323,10 @@ mod tests {
             .append_ledger(excluded("m1:0#card", "tool_card_empty"))
             .unwrap();
         let closed_card = settled(&fixture);
+        assert_ne!(
+            OStore::foreign_output_settled(fixture.runtime.path(), 7, None),
+            Some(true)
+        );
 
         let (fixture, mut channel) = spooled(body, snapshot);
         let link = SourceLink {
