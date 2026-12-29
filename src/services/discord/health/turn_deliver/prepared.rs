@@ -114,14 +114,13 @@ impl HealthRegistry {
                         let claimed = thread.claim_input().await;
                         claimed.map_err(HumanInputError::RuntimeUnavailable)?;
                     }
-                    match thread.host().await.map_err(unavailable)? {
-                        ThreadHost::Live => true,
-                        ThreadHost::Cold { channel_name } if starts_cold => {
-                            request.channel_name_hint = Some(channel_name);
-                            false
-                        }
-                        ThreadHost::Cold { .. } => return Err(unavailable("thread_cold")),
-                    }
+                    let (live, name) = match thread.host().await.map_err(unavailable)? {
+                        ThreadHost::Live(name) => (true, name),
+                        ThreadHost::Cold(name) if starts_cold => (false, Some(name)),
+                        ThreadHost::Cold(_) => return Err(unavailable("thread_cold")),
+                    };
+                    request.channel_name_hint = name;
+                    live
                 }
                 None => {
                     super::preflight::host(&shared, &request.provider, request.channel_id).await?
