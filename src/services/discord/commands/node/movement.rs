@@ -119,12 +119,9 @@ pub struct IdleTargets {
 impl IdleTargets {
     pub async fn run(&self, runtime: IdleClear<'_>, actor: &str) -> IdleResult {
         use crate::services::session_host::terminal_choice::switch_mode;
-        let mut clear = self.clear.clone();
-        for &(id, ..) in &self.rows {
-            if switch_mode(id).is_some() && !clear.contains(&id) {
-                clear.push(id);
-            }
-        }
+        let ids = self.rows.iter().map(|row| row.0);
+        let needs_clear = |id: &u64| self.clear.contains(id) || switch_mode(*id).is_some();
+        let clear: Vec<_> = ids.filter(needs_clear).collect();
         let ended = runtime.run(&clear, actor).await?;
         if ended.len() != clear.len() {
             return Err(true.into());
@@ -310,17 +307,19 @@ pub async fn apply(
         );
         let saved = surfaces(pool).await.map_err(anyhow::Error::msg)?;
         let moves = terminal_moves(pool).await.map_err(anyhow::Error::msg)?;
-        for &channel in &targets.clear {
+        for &channel in &channels {
             let blocked = |why| IdleBlock::new(channel, why);
-            let blocked_move = moves
-                .iter()
-                .any(|(id, m)| *id == channel && !m.as_ref().is_ok_and(|m| m.mode.is_some()));
-            ensure!(!blocked_move, blocked("transition"));
+            let pending = match moves.iter().find(|(id, _)| *id == channel) {
+                Some((_, Err(_))) => return Err(blocked("unread").into()),
+                Some((_, Ok(m))) => Some(m.mode.ok_or_else(|| blocked("transition"))?),
+                None => None,
+            };
             let mode = saved
                 .get(&channel)
                 .map_or(Ok(None), |s| s.as_ref().map(|s| s.mode))
                 .map_err(|_| blocked("unread"))?;
-            if mode == Some(Mode::Stream) || channel != parent && mode.is_none() {
+            let empty = channel != parent && (mode.is_none() || !targets.clear.contains(&channel));
+            if empty || [mode, pending].contains(&Some(Mode::Stream)) {
                 continue;
             }
             ensure!(channel != parent, blocked("stream"));

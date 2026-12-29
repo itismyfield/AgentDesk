@@ -265,6 +265,7 @@ async fn clear_idle(shared: &Arc<SharedData>, channels: &[u64], actor: &str) -> 
     use crate::domain::ids::ChannelId;
     use crate::services::discord::outbound::ports::check_idle;
     use crate::services::hosted_launch::runtime_marker::{Release, release};
+    use crate::services::session_host::thread_host::{Mode, switching_to};
     use clear_audit::ClearAudit;
     use native::settlement::{prepare, settle};
     let pool = shared.pg_pool.as_ref().ok_or(false)?;
@@ -320,9 +321,10 @@ async fn clear_idle(shared: &Arc<SharedData>, channels: &[u64], actor: &str) -> 
             return Err(true.into());
         }
         if crate::services::session_host::terminal_choice::switch_mode(id).is_some() {
-            let rollback = crate::services::discord::runtime_store::channel_prefs::settle_move;
-            rollback(pool, id, None).await.map_err(|error| {
-                tracing::warn!(id, error, "idle mode rollback failed");
+            let settle_move = crate::services::discord::runtime_store::channel_prefs::settle_move;
+            let arrived = switching_to(id, Mode::Stream).map(|host| host.as_str());
+            settle_move(pool, id, arrived).await.map_err(|error| {
+                tracing::warn!(id, error, "idle mode settlement failed");
                 true
             })?;
         }
