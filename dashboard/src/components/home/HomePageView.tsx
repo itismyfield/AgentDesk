@@ -5,6 +5,7 @@ import { PageFrame } from "../../app/PageFrame";
 import { AlertDialog } from "../../kit/free/dialog-clean";
 import type { Notification } from "../NotificationCenter";
 import { useWorkspace } from "../../contexts/WorkspaceContext";
+import { useNow } from "../../lib/useNow";
 import type { Agent } from "../../types";
 import { isSameSessionRow } from "../session-panel/SessionPanelModel";
 import { HomeProjectsCard, HomeRoutinesCard, HomeUsageCard } from "./HomeActivityCards";
@@ -89,12 +90,14 @@ export default function HomePageView({
       }),
     [decisions.data, waiting.items, tr, isKo],
   );
-  const usageRows = useMemo(() => buildUsageRows(usage.data ?? [], isKo), [usage.data, isKo]);
+  const now = useNow(60_000);
+  const usageRows = useMemo(() => buildUsageRows(usage.data ?? [], isKo, now), [usage.data, isKo, now]);
   const rule = useMemo(() => autoPauseRule(runtime.data), [runtime.data]);
   const triageAlerts = useMemo(
     () =>
       buildTriageAlerts({
         usageRows,
+        now,
         rule,
         sessions,
         agentEntries: entries,
@@ -103,7 +106,7 @@ export default function HomePageView({
         tr,
         isKo,
       }),
-    [usageRows, rule, sessions, entries, liveTurns, health.failed, health.data, tr, isKo],
+    [usageRows, now, rule, sessions, entries, liveTurns, health.failed, health.data, tr, isKo],
   );
 
   const handleReconcileSession = useCallback(async (sessionKey: string) => {

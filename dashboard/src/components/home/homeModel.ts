@@ -565,7 +565,7 @@ export function buildTriageAlerts({
   const pauseThreshold = rule?.enabled && rule.pct !== null ? rule.pct : 99;
 
   for (const row of usageRows) {
-    if (row.displayOnly || row.pct === null || row.pct < 80) continue;
+    if (row.displayOnly || row.pct === null || row.pct < 80 || resetElapsed(row.resetAtMs, now)) continue;
     const paused = row.pct >= pauseThreshold || row.pct >= 99;
     const providerTitle = [row.group, row.label].filter(Boolean).join(" ");
     const resetText = formatKstReset(row.resetAtMs, tr) ?? tr("초기화 시각 미확인", "Reset time unavailable");
@@ -825,10 +825,14 @@ function accountName(provider: string, profile: string, isKo: boolean): string {
   return `${provider} ${profile === "default" ? "기본 계정" : profile.replace(/^acct(\d+)$/, "$1번")}`;
 }
 
+function resetElapsed(resetAtMs: number | null | undefined, now: number): boolean {
+  return resetAtMs != null && resetAtMs > 0 && resetAtMs <= now;
+}
+
 function weeklyReset(provider: RLProvider, now: number): number {
   if (provider.stale || provider.unsupported || !["Claude", "Codex"].includes(provider.provider)) return Infinity;
   const week = provider.buckets.find((bucket) => bucket.id === "7d");
-  if (!week?.resetAtMs || week.resetAtMs <= now || week.utilization === null || week.utilization >= 100) return Infinity;
+  if (!week?.resetAtMs || resetElapsed(week.resetAtMs, now) || week.utilization === null || week.utilization >= 100) return Infinity;
   if (week.utilization === 0 && week.expectedUtilization === null) return Infinity;
   return week.resetAtMs;
 }
@@ -848,7 +852,7 @@ export function buildUsageRows(raw: RawUsageProvider[], isKo: boolean, now = Dat
       return [{ group: null, label: name, pct: null, displayOnly, stale: provider.stale, measuredAt: null, note: provider.reason, resetAtMs: null }];
     }
     return provider.buckets.map((bucket) => {
-      const pct = bucket.utilization;
+      const pct = resetElapsed(bucket.resetAtMs, now) ? null : bucket.utilization;
       const label = formatRateLimitWindowLabel(bucket.label, isKo);
       return {
         group: name,
@@ -859,7 +863,7 @@ export function buildUsageRows(raw: RawUsageProvider[], isKo: boolean, now = Dat
         measuredAt: pct === null ? null : fetchedAt,
         note: null,
         resetAtMs: bucket.resetAtMs,
-        expectedPct: bucket.expectedUtilization,
+        expectedPct: pct === null ? null : bucket.expectedUtilization,
       };
     });
   });
@@ -878,7 +882,8 @@ export function pauseMeterScale(rule: ReturnType<typeof autoPauseRule>): { warnA
   return { warnAt: Math.min(0.8, dangerAt), dangerAt };
 }
 
-export function usageDetail(row: UsageRow, rule: ReturnType<typeof autoPauseRule>, tr: Tr): string | undefined {
+export function usageDetail(row: UsageRow, rule: ReturnType<typeof autoPauseRule>, tr: Tr, now = Date.now()): string | undefined {
+  if (resetElapsed(row.resetAtMs, now)) return tr("초기화 후 새 사용량 기다림", "Waiting for usage after reset");
   if (row.pct === null) return row.note ?? tr("확인 불가", "Unknown");
   const old = row.stale && row.measuredAt !== null ? tr(`${formatClock(row.measuredAt)} 값`, `as of ${formatClock(row.measuredAt)}`) : null;
   const shown = Boolean(rule?.enabled && rule.pct !== null && rule.pct < 100);

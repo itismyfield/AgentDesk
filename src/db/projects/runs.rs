@@ -942,7 +942,7 @@ pub async fn submit(
         }
     }
     let checked = ci_evidence(&mut tx, &open, run, report).await?;
-    let report = checked.as_ref().unwrap_or(report);
+    let report = open.item.goal_report(checked.as_ref().unwrap_or(report))?;
     let settle = |open: &mut Open| Ok(open.case.settle(id, report)?);
     let changed = change_open(&mut tx, &mut open, actor, settle).await?;
     tx.commit().await?;
@@ -1267,6 +1267,9 @@ pub struct ProjectTimelineItem {
     title: String,
     issue_number: Option<i64>,
     status: ItemStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    user_stopped: Option<bool>,
     first_at: Option<DateTime<Utc>>,
     last_at: Option<DateTime<Utc>>,
     runs: Vec<ProjectTimelineRun>,
@@ -1286,9 +1289,10 @@ pub async fn timeline(
         ));
     }
     let items = sqlx::query_scalar::<_, Json<ProjectTimelineItem>>(
-        "WITH items AS (
-            SELECT i.uid, i.project_id, i.id, i.title, i.issue_number, i.status
+        concat!("WITH items AS (
+            SELECT i.uid, i.project_id, i.id, i.title, i.issue_number, i.status, f.user_stopped
             FROM project_items i JOIN projects p ON p.id = i.project_id
+            ", super::phases::latest_stop!(), "
             WHERE i.eval IS NULL AND (p.id = $2 OR (p.workspace_id = $1 AND p.status <> 'archived'))
          ), history AS (
             SELECT r.item_uid, r.id, r.stage_id, r.pipeline_revision_id, r.reserved_at,
@@ -1324,7 +1328,7 @@ pub async fn timeline(
          SELECT to_jsonb(i) - 'uid' || jsonb_build_object(
              'first_at', s.first_at, 'last_at', s.last_at, 'runs', coalesce(v.runs, '[]'))
          FROM items i LEFT JOIN spans s ON i.uid = s.item_uid LEFT JOIN visible v ON i.uid = v.item_uid
-         ORDER BY i.project_id, i.id",
+         ORDER BY i.project_id, i.id"),
     )
     .bind(workspace)
     .bind(project)
