@@ -4,9 +4,7 @@ use serde_json::{Value, json};
 
 use super::tests::health_body;
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::chat::status::{
-    HealthRegistry, seed_long_unknown_for_tests, seed_presence_for_tests,
-};
+use crate::services::chat::status::{seed_long_unknown_for_tests, seed_presence_for_tests};
 use crate::services::tui_o::cutover::test_override;
 use crate::services::tui_o::turn_mode::TestConfirmation;
 
@@ -37,7 +35,7 @@ fn health_unknown_reasons_follow_publication_and_recovery() {
         .build()
         .unwrap();
     runtime.block_on(async {
-        let registry = Arc::new(HealthRegistry::new());
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         seed_long_unknown_for_tests(CHANNEL, "binding_unreadable", 59);
         let before = health_body("/health/detail", Some(registry.clone())).await;
         assert!(unknown_reasons(&before).is_empty());

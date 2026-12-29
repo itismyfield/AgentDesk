@@ -1,3 +1,4 @@
+use crate::services::chat::mailbox_probe::settled_turn_channels;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -608,7 +609,7 @@ fn retire_unowned_candidate(
     let channel_id = candidate.channel_id;
     shared.last_message_ids.remove(&channel_id);
     shared.catch_up_retry_pending.remove(&channel_id);
-    scan_progress::remove(provider, channel_id);
+    super::shared_state::catch_up_retry::scan::remove(provider, channel_id);
     let canonical_path = runtime_store::last_message_root().map(|root| {
         root.join(provider.as_str())
             .join(format!("{channel_id}.txt"))

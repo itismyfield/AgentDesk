@@ -195,7 +195,6 @@ fn dispatch_startup<I: Iterator<Item = String>>(
     .map_err(anyhow::Error::msg)?;
     services::process_boot::initialize();
     services::chat::outbound::install_engine_ports();
-    services::chat::outbound::registry::install();
     if let Some(worker_result) =
         services::claude_tui::hook_relay::run_failure_marker_worker_from_env()
     {

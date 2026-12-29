@@ -31,7 +31,7 @@ struct Fixture {
     input: MessageId,
     item: PendingQueueItem,
     journal: PathBuf,
-    _rest: crate::services::chat::shared_state::test_rest::Guard,
+    _rest: crate::services::chat::outbound::test_rest::Guard,
     state: discord_mock::DiscordMockState,
     _server: tokio::task::JoinHandle<()>,
     _runtime: TestRuntimeRootGuard,
@@ -91,7 +91,7 @@ impl Fixture {
             input,
             item,
             journal,
-            _rest: crate::services::chat::shared_state::test_rest::install(Arc::new(http)),
+            _rest: crate::services::chat::outbound::test_rest::install(Arc::new(http)),
             state,
             _server: server,
         }

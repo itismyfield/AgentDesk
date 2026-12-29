@@ -55,7 +55,7 @@ async fn hosts_health(config: &crate::config::Config, pool: &sqlx::PgPool) -> se
         batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
         broadcast_tx,
         health_registry: Some(std::sync::Arc::new(
-            crate::services::chat::status::HealthRegistry::new(),
+            crate::services::chat::outbound::registry::new_registry(),
         )),
         cluster_instance_id: None,
     };

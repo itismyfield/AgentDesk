@@ -8,7 +8,7 @@ use dashmap::DashMap;
 use poise::serenity_prelude as serenity;
 use serenity::MessageReferenceKind;
 
-use super::super::{MailboxEnqueueOutcome, runtime_store};
+use super::super::{queue_dispatch::MailboxEnqueueOutcome, runtime_store};
 use super::handled_command::TextCommandEvidence;
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::actions::is_text_command;

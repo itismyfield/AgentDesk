@@ -34,7 +34,7 @@ async fn remote_channel_settings_route_keeps_thread_and_owner_boundaries() {
     );
     let cli = stand_in(root.path(), &answer(true, true, true));
     let _bin = set("AGENTDESK_CLAUDE_PATH", &cli);
-    let registry = Arc::new(HealthRegistry::new());
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     let shared = crate::services::chat::make_shared_data_for_tests();
     let token = "settings-fixture";
     shared.http.cached_bot_token.set(token.into()).unwrap();

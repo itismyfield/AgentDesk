@@ -26,7 +26,6 @@ use crate::services::cluster::intake_turn::IntakeExecution;
 use crate::services::provider::CancelToken;
 use std::sync::Arc;
 use std::sync::mpsc;
-use url::Url;
 #[path = "../../discord/receive/attachments.rs"]
 pub mod attachments;
 #[cfg(any(test, feature = "test-support"))]
