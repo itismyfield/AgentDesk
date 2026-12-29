@@ -101,7 +101,16 @@ pub async fn create(
             return Err(invalid("sample_invalid", rule).with_context("sample", index));
         }
     }
-    let batch = enqueue(&mut tx, workspaces, &project, input, actor, &gate, None).await?;
+    let batch = enqueue(
+        &mut tx,
+        workspaces,
+        &project,
+        input.into(),
+        actor,
+        &gate,
+        None,
+    )
+    .await?;
     tx.commit().await?;
     Ok(batch)
 }
@@ -145,7 +154,16 @@ pub async fn replay(
     }
     let mut tx = db.begin().await?;
     let trial = Some((&edit["value"], digests.as_slice()));
-    let batch = enqueue(&mut tx, workspaces, project, input, "server", "", trial).await;
+    let batch = enqueue(
+        &mut tx,
+        workspaces,
+        project,
+        input.into(),
+        "server",
+        "",
+        trial,
+    )
+    .await;
     let Ok(batch) = batch else {
         tx.rollback().await?;
         return Ok(None);
@@ -154,11 +172,29 @@ pub async fn replay(
     Ok(Some(batch))
 }
 
+struct Batch {
+    stage: String,
+    candidate: Option<Candidate>,
+    samples: Vec<Sample>,
+    goal: Option<Value>,
+}
+
+impl From<EvalInput> for Batch {
+    fn from(input: EvalInput) -> Self {
+        Self {
+            stage: input.stage,
+            candidate: Some(input.candidate),
+            samples: input.samples,
+            goal: None,
+        }
+    }
+}
+
 async fn enqueue(
     tx: &mut PgConnection,
     workspaces: &Workspaces,
     project: &Project,
-    input: EvalInput,
+    input: Batch,
     actor: &str,
     gate: &str,
     trial: Option<(&Value, &[String])>,
@@ -169,7 +205,10 @@ async fn enqueue(
         let item = ItemInput {
             id: format!("eval-{}-{index}", &batch.simple().to_string()[..8]),
             closes_issue: false,
-            level: input.candidate.level.clone(),
+            level: input
+                .candidate
+                .as_ref()
+                .map_or(sample.item.level.clone(), |by| by.level.clone()),
             ..sample.item
         };
         let item = items::add(tx, project, item, actor, false)
@@ -191,11 +230,15 @@ async fn enqueue(
             pinned_spec: Some(item.spec),
             eval: Some(json!({
                 "batch": batch, "of": of, "stage": input.stage, "key": key,
-                "candidate": input.candidate, "judge": gate, "brief": trial.map(|(text, _)| text), "expected": sample.expected,
+                "candidate": input.candidate, "goal":input.goal, "judge": gate, "brief": trial.map(|(text, _)| text), "expected": sample.expected,
             })),
             ..open.item
         };
         open.save(tx, actor).await?;
+    }
+    if let Some(goal) = input.goal {
+        record(tx, project.at(), "goal_measuring", actor, goal).await?;
+        return Ok(batch);
     }
     let asked = json!({"batch": batch, "stage": input.stage, "samples": of});
     record(tx, project.at(), "eval_asked", actor, asked).await?;
@@ -203,6 +246,9 @@ async fn enqueue(
 }
 
 fn answer<'a>(open: &'a Open, eval: &Value) -> Option<Option<&'a str>> {
+    if eval["goal"].is_object() {
+        return measurement(open, &eval["goal"]).map(|_| None);
+    }
     let trial = eval["brief"].is_string();
     let mut errors = 0;
     let asked = |run: &&Run| run.agent().is_some() || run.kind == Kind::Triage;
@@ -248,6 +294,26 @@ pub async fn conclude(pool: &PgPool, opened: &[Open]) -> Result<()> {
     }
     for samples in batches.into_values() {
         let (eval, first) = samples[0];
+        if eval["goal"].is_object() {
+            if let Some(result) = measurement(first, &eval["goal"]) {
+                let mut tx = pool.begin().await?;
+                let project = lock(&mut tx, &first.project.id).await?;
+                if !project.live() {
+                    continue;
+                }
+                let ended = sqlx::query(
+                    "UPDATE project_items SET status='done' WHERE uid=$1 AND status='running'",
+                )
+                .bind(first.item.uid)
+                .execute(&mut *tx)
+                .await?;
+                if ended.rows_affected() == 1 {
+                    record(&mut tx, project.at(), "goal_measured", "server", result).await?;
+                }
+                tx.commit().await?;
+            }
+            continue;
+        }
         let answers = samples
             .iter()
             .map(|(eval, open)| Some((eval["expected"].as_str()?, answer(open, eval)?)));
@@ -436,4 +502,140 @@ pub async fn review(db: &mut PgConnection, p: &super::Project) -> Result<Option<
         ) fresh WHERE groups IS NOT NULL");
     let query = sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).bind(&p.id);
     Ok(query.bind(p.pipeline_revision).fetch_optional(db).await?)
+}
+
+fn measured(mut row: Value, number: Value, error: Option<&str>) -> Value {
+    let goal = &row["goal"];
+    let met = crate::domain::pipeline::goal_met(goal, &number);
+    if let (Some(before), Some(now), Some(target)) = (
+        row["previous"].as_f64(),
+        number.as_f64(),
+        goal["value"].as_f64(),
+    ) && (now - target).abs() < (before - target).abs()
+    {
+        row["more"] = json!(0);
+    }
+    row["measured"] = number;
+    row["met"] = json!(met);
+    row["error"] = json!(error);
+    row["phase"] = json!(if met == Some(true) && row["done"] != 0 {
+        "met"
+    } else {
+        "owner"
+    });
+    row
+}
+
+fn measurement(open: &Open, state: &Value) -> Option<Value> {
+    let goal = &state["goal"];
+    let stage = goal["stage"]
+        .as_str()
+        .and_then(|id| open.case.definition.stage(id));
+    let tool = stage
+        .and_then(Stage::tool)
+        .and_then(|by| open.case.tools.get(&by.tool));
+    let available = tool.is_some_and(|by| {
+        by.paid.is_none() && by.measures.iter().any(|m| goal["measure"] == m.as_str())
+    });
+    if !available && !open.case.runs.iter().any(Run::open) {
+        return Some(measured(
+            state.clone(),
+            Value::Null,
+            Some("등록된 무료 측정 도구가 없어요."),
+        ));
+    }
+    let mut tools = open
+        .case
+        .runs
+        .iter()
+        .filter(|r| matches!(r.executor, Executor::Tool(_)) && r.kind == Kind::Work);
+    let errors = tools.clone().filter(|r| r.ended(Outcome::Errored)).count();
+    let last = tools.next_back()?;
+    if last.open() {
+        return None;
+    }
+    let mut row = state.clone();
+    row["run"] = json!(last.id);
+    if matches!(last.outcome, Some(Outcome::Passed | Outcome::Failed)) {
+        let name = row["goal"]["measure"].as_str()?;
+        let value = last.verdict.as_ref()?.report["measures"][name].clone();
+        return Some(measured(row, value, None));
+    }
+    let error = last.evidence["error"]
+        .as_str()
+        .unwrap_or("도구가 목표 숫자를 재지 못했어요.");
+    (errors >= TRIES).then(|| measured(row, Value::Null, Some(error)))
+}
+
+async fn goal_sample(db: &mut PgConnection, project: &Project, row: &Value) -> Result<Sample> {
+    let (item, reports) = if row["done"] == 0 {
+        (
+            ItemInput {
+                title: project.name.clone(),
+                ..Default::default()
+            },
+            row["goal"]["reports"].clone(),
+        )
+    } else {
+        let (spec,reports): (Value,Value) = sqlx::query_as(
+            "SELECT i.pinned_spec || jsonb_build_object('title',i.title,'repo',i.repo,'level',i.level),
+                COALESCE((SELECT jsonb_object_agg(r.stage_id, r.verdict->'report' ORDER BY r.settled_at,r.attempt)
+                    FROM stage_runs r WHERE r.item_uid=i.uid AND r.kind='work' AND r.revoked_at IS NULL
+                        AND r.outcome='passed' AND r.verdict->'report' IS NOT NULL),'{}'::jsonb)
+             FROM project_events e JOIN project_items i ON i.uid=e.item_uid
+             WHERE e.project_id=$1 AND e.seq=$2 AND i.eval IS NULL")
+            .bind(&project.id).bind(row["done"].as_i64()).fetch_one(db).await?;
+        let item = serde_json::from_value(spec)
+            .map_err(|_| invalid("sample_incomplete", "마지막 일감의 입력을 읽지 못했어요."))?;
+        (item, reports)
+    };
+    let reports = serde_json::from_value(reports)
+        .map_err(|_| invalid("sample_incomplete", "재는 데 필요한 산출물이 없어요."))?;
+    Ok(Sample {
+        item,
+        reports,
+        expected: String::new(),
+        stuck: None,
+        proof: Proof::default(),
+    })
+}
+
+pub async fn measure(
+    db: &mut PgConnection,
+    spaces: &Workspaces,
+    p: &Project,
+    mut row: Value,
+) -> Result<()> {
+    if row["done"] == 0 && row["goal"]["reports"].is_null() {
+        row["phase"] = json!("owner");
+        return record(db, p.at(), "goal_started", "server", row).await;
+    }
+    let mut tx = db.begin().await?;
+    let queued = async {
+        let definition = pipelines::current(&mut tx, p).await?;
+        p.check_goals(spaces, &definition)?;
+        let sample = goal_sample(&mut tx, p, &row).await?;
+        let stage = row["goal"]["stage"].as_str().unwrap_or_default().to_owned();
+        let batch = Batch {
+            stage,
+            candidate: None,
+            samples: vec![sample],
+            goal: Some(row.clone()),
+        };
+        enqueue(&mut tx, spaces, p, batch, "server", "", None).await
+    }
+    .await;
+    match queued {
+        Ok(_) => Ok(tx.commit().await?),
+        Err(error) if error.cause == super::Cause::Invalid => {
+            tx.rollback().await?;
+            let result = measured(
+                row,
+                Value::Null,
+                Some("재는 데 필요한 산출물이나 도구가 없어요."),
+            );
+            record(db, p.at(), "goal_measured", "server", result).await
+        }
+        Err(error) => Err(error),
+    }
 }

@@ -293,6 +293,7 @@ async fn self_rule_save_rejects_stale_revision_and_preserves_pins_pg() {
         &definition,
         "main",
         "수동",
+        &other.site.config.workspaces,
     )
     .await
     .unwrap();
@@ -824,5 +825,104 @@ async fn self_rule_startup_applies_and_closes_an_unanswered_brief_once_pg() {
             .unwrap();
     assert_eq!(messages.len(), 1);
     assert!(messages[0].contains(&why));
+    world.site.close().await;
+}
+
+#[tokio::test]
+async fn goal_shortfall_is_measured_reviewed_and_asked_once_across_restart_pg() {
+    async fn advance(world: &World) {
+        tick(world).await;
+        let (_, calls) = world.runner().round(&world.site.config).await.unwrap();
+        for call in calls {
+            call.await.unwrap();
+        }
+    }
+    let mut world = World::open().await;
+    world.channels(json!({"codex":"4343"})).await;
+    world
+        .shaped("code", world::headless(), |body| {
+            body["pipeline"]["stages"]
+                .as_array_mut()
+                .unwrap()
+                .truncate(2);
+        })
+        .await;
+    let goal = |value| json!({"id":"quality","text":"완성도","stage":"check","measure":"score","op":">=","value":value});
+    let change = |rev, n| json!({"expected_revision":rev,"goals":[goal(n)]});
+    let answer = |choice: &str| json!({"goal_review":"code","goals":[{"id":"quality","choice":choice,"reason":"시안에서 한 가지 기준만 확인했어요."}]});
+    let path = "/projects/code";
+    world.add("code", "a", "첫 시안").await;
+    let registered = world.site.send("PATCH", path, change(1, 2)).await;
+    for _ in 0..3 {
+        advance(&world).await;
+    }
+    let pool = world.site.pool.clone();
+    let completions = || events::list(&pool, "code", Some("project_done"), 0);
+    assert!(
+        completions().await.unwrap().is_empty(),
+        "project_done before the goal was met"
+    );
+    assert_eq!(registered.status, StatusCode::OK, "{}", registered.json());
+    let start = world.turn().await;
+    world.report(&start, answer("ok")).await;
+    let refused = world.site.send("PATCH", path, change(2, 1)).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT);
+    assert_eq!(refused.json()["context"]["reason"], "goal_owner_required");
+    for (n, item) in ["b", "c", "d"].into_iter().enumerate() {
+        for _ in 0..5 {
+            advance(&world).await;
+        }
+        let turn = world.turn().await;
+        let measures = events::list(&world.site.pool, "code", Some("goal_measured"), 0)
+            .await
+            .unwrap();
+        assert_eq!(measures.len(), n + 1);
+        assert_eq!(measures[n].payload["measured"], 1);
+        assert!(completions().await.unwrap().is_empty());
+        let more = answer("more");
+        if n == 0 {
+            assert_eq!(
+                world.submit(&turn, &more).await.1["context"]["reason"],
+                "goal_item_required"
+            );
+        }
+        world.add("code", item, "다음 시안").await;
+        if n < 2 {
+            world.report(&turn, more).await;
+            continue;
+        }
+        let (status, reply) = world.submit(&turn, &more).await;
+        assert_eq!(status, 422);
+        assert_eq!(reply["context"]["reason"], "goal_more_limit");
+        let mut last = answer("impossible");
+        last["goals"][0]["value"] = json!(1);
+        world.report(&turn, last).await;
+        tick(&world).await;
+        let other = world.turn().await;
+        assert_ne!(turn.provider, other.provider);
+        world.report(&other, answer("agree")).await;
+    }
+    tick(&world).await;
+    let request = question(&world.site.pool).await;
+    tick(&world).await;
+    assert_eq!(question(&world.site.pool).await, request);
+    assert_eq!(
+        world.site.get(path).await["project"]["goals"][0]["value"].as_f64(),
+        Some(2.0)
+    );
+    select_as_owner(&world.site.pool, request, 1).await;
+    tick(&world).await;
+    assert_eq!(
+        world.site.get(path).await["project"]["goals"][0]["value"].as_f64(),
+        Some(1.0)
+    );
+    assert!(
+        load(&world.site.pool, request)
+            .await
+            .unwrap()
+            .unwrap()
+            .closed_at
+            .is_some()
+    );
     world.site.close().await;
 }

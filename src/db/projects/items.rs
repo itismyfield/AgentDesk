@@ -54,6 +54,20 @@ pub struct Item {
 }
 
 impl Item {
+    pub(super) fn goal_report<'a>(&self, report: &'a Value) -> Result<&'a Value> {
+        if let Some(eval) = &self.eval
+            && let Some(name) = eval["goal"]["goal"]["measure"].as_str()
+            && report["status"] != "pending"
+            && (report["status"] != "ok" || !report["measures"][name].is_number())
+        {
+            return Err(invalid(
+                "goal_measure_missing",
+                "도구가 목표 숫자를 돌려주지 않았어요.",
+            ));
+        }
+        Ok(report)
+    }
+
     pub(super) fn issue_changed(&self) -> Result<bool> {
         let (Some(old), Some(_)) = (&self.pinned_spec, self.issue_number) else {
             return Ok(false);

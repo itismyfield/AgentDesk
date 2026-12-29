@@ -130,6 +130,9 @@ pub struct ProjectCard {
     description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    goals: Option<Vec<ProjectGoal>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
     board: Option<Vec<Column>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "dashboard-ts", ts(optional))]
@@ -366,6 +369,63 @@ pub async fn projects(
     Ok(cards.collect())
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+pub struct ProjectGoal {
+    id: String,
+    text: String,
+    op: String,
+    value: f64,
+    measured: Option<f64>,
+    status: String,
+    run: Option<Uuid>,
+}
+
+async fn goals(conn: &mut PgConnection, id: &str) -> ProjectResult<Option<Vec<ProjectGoal>>> {
+    let p = super::find(conn, id).await?;
+    if p.goals.is_empty() {
+        return Ok(None);
+    }
+    let rows = p.goal_states(conn).await?;
+    let mut goals = Vec::new();
+    for row in rows {
+        let goal = &row["goal"];
+        let phase = row["phase"].as_str().unwrap_or_default();
+        let label = match phase {
+            "new" if !p.live() => "시작 전",
+            "new" | "measuring" => "재는 중",
+            "user" => "사용자 답 기다림",
+            "met" => "맞음",
+            "more" | "ok" => "일감 완료 기다림",
+            "closed" => "목표에 못 미침",
+            "second" => "다른 회사의 확인 기다림",
+            _ => "판단 기다림",
+        };
+        let mut status = label.to_owned();
+        if let Some(reason) = row["error"].as_str() {
+            status = format!("재지 못함 · {reason} · {status}");
+        }
+        if let Some(reason) = row["waiting"].as_str() {
+            status.push_str(&format!(" · {reason}"));
+        }
+        let field = |key: &str| goal[key].as_str().unwrap_or_default().to_owned();
+        goals.push(ProjectGoal {
+            id: field("id"),
+            text: field("text"),
+            op: field("op"),
+            value: goal["value"]
+                .as_f64()
+                .ok_or_else(|| super::invalid("goal_invalid", "목표 숫자가 없어요."))?,
+            measured: row["measured"]
+                .as_f64()
+                .or_else(|| row["previous"].as_f64()),
+            status,
+            run: row["run"].as_str().and_then(|id| id.parse().ok()),
+        });
+    }
+    Ok(Some(goals))
+}
+
 pub async fn project(
     conn: &mut PgConnection,
     id: &str,
@@ -387,6 +447,7 @@ pub async fn project(
     .bind(id)
     .fetch_one(&mut *conn)
     .await?;
+    card.goals = goals(conn, id).await?;
     card.controls = Some(controls(conn, id).await?);
     let column = |id: &str, name: &str, kind: &str| Column {
         id: id.to_owned(),
@@ -420,6 +481,19 @@ pub async fn status(conn: &mut PgConnection, name: &str) -> ProjectResult<Value>
             "project_name_ambiguous",
             "프로젝트 ID로 다시 조회하세요.",
         ));
+    }
+    let mut project = json!({"id":id,"name":title});
+    if let Some(goals) = goals(conn, id).await? {
+        project["goals"] = json!(goals);
+        let activity:Vec<Value>=sqlx::query_scalar(
+            "SELECT jsonb_strip_nulls(jsonb_build_object('seq',e.seq,'kind',e.kind,'run',e.payload->'run',
+                'review',e.payload->'review','step',e.payload#>'{goals,0,step}',
+                'provider',e.payload#>'{recipient,1}','request',q.request_id,'post',d.forum_message_id))
+             FROM project_events e LEFT JOIN decision_requests q ON e.payload->>'request'=q.request_id::text
+             LEFT JOIN decision_publications d ON d.request_id=q.request_id AND d.state='disabled'
+             WHERE e.project_id=$1 AND e.kind IN ('goal_measured','goal_review','goal_answer','goal_asked','project_done')
+             ORDER BY e.seq DESC LIMIT 100").bind(id).fetch_all(&mut *conn).await?;
+        project["goal_activity"] = json!(activity);
     }
     let items: Vec<Value> = sqlx::query_scalar(listed!("$2",
         "SELECT jsonb_build_object(
@@ -467,7 +541,7 @@ pub async fn status(conn: &mut PgConnection, name: &str) -> ProjectResult<Value>
     .fetch_all(conn)
     .await
     .map_err(read_unavailable)?;
-    Ok(json!({"project": {"id": id, "name": title}, "items": items}))
+    Ok(json!({"project":project,"items":items}))
 }
 
 async fn controls(conn: &mut PgConnection, id: &str) -> super::error::Result<ProjectControls> {

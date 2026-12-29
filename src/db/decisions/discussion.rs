@@ -65,7 +65,7 @@ pub async fn requester(pool: &PgPool, id: Uuid) -> Result<Requester, sqlx::Error
          LEFT JOIN project_items i ON i.uid=r.item_uid
          LEFT JOIN LATERAL (
              SELECT e.project_id, e.payload FROM project_events e
-             WHERE d.record_only AND d.stage_run_id IS NULL AND e.kind='rule_answer'
+             WHERE d.record_only AND d.stage_run_id IS NULL AND e.kind IN ('rule_answer','goal_asked')
                AND e.actor=d.requester_agent_id AND e.payload->>'request'=d.request_id::text
              ORDER BY e.seq DESC LIMIT 1
          ) review ON true WHERE d.request_id=$1",

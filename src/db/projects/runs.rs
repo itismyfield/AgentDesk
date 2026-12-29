@@ -942,7 +942,7 @@ pub async fn submit(
         }
     }
     let checked = ci_evidence(&mut tx, &open, run, report).await?;
-    let report = checked.as_ref().unwrap_or(report);
+    let report = open.item.goal_report(checked.as_ref().unwrap_or(report))?;
     let settle = |open: &mut Open| Ok(open.case.settle(id, report)?);
     let changed = change_open(&mut tx, &mut open, actor, settle).await?;
     tx.commit().await?;

@@ -22,7 +22,7 @@ use sqlx::types::Json;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use crate::domain::pipeline::WorkspaceConfig;
+use crate::domain::pipeline::{Definition, Problem, WorkspaceConfig};
 use error::Result;
 pub use error::{Cause, ProjectError, conflict, invalid, missing};
 use events::{Place, record};
@@ -61,6 +61,7 @@ pub struct Project {
     pub description: String,
     pub private: bool,
     pub owner_user_id: String,
+    pub goals: Vec<Value>,
 }
 
 fn named(id: &str) -> Result<()> {
@@ -107,7 +108,132 @@ where
     Ok((input, parsed(row)?))
 }
 
+pub fn refused(problems: Vec<Problem>) -> ProjectError {
+    let refused = invalid("pipeline_invalid", "정의에 고칠 곳이 있습니다.");
+    refused.with_context("problems", problems)
+}
+
+pub fn parse_definition(source: &Value) -> Result<Definition> {
+    Definition::parse(source).map_err(refused)
+}
+
 impl Project {
+    async fn definition(&self, conn: &mut PgConnection) -> Result<Definition> {
+        let value: Value = sqlx::query_scalar(
+            "SELECT definition FROM project_pipeline_revisions WHERE project_id=$1 AND revision=$2",
+        )
+        .bind(&self.id)
+        .bind(self.pipeline_revision)
+        .fetch_one(conn)
+        .await?;
+        parse_definition(&value)
+    }
+
+    pub fn current_goal(&self, row: &Value) -> bool {
+        row["pipeline"] == self.pipeline_revision && row["version"] == self.revision
+    }
+
+    pub async fn goal_states(&self, db: &mut PgConnection) -> Result<Vec<Value>> {
+        events::goals(db, &self.id, &self.goals, self.pipeline_revision).await
+    }
+
+    pub fn check_goals(
+        &self,
+        workspaces: &Workspaces,
+        definition: &crate::domain::pipeline::Definition,
+    ) -> Result<()> {
+        if self.goals.len() > 10 {
+            return Err(
+                invalid("goals_limit", "목표는 10개까지 적으세요.").with_context("field", "goals")
+            );
+        }
+        let mut ids = std::collections::BTreeSet::new();
+        for (i, goal) in self.goals.iter().enumerate() {
+            let bad = |field: &str| {
+                let path = format!("goals[{i}].{field}");
+                invalid(
+                    "goal_invalid",
+                    format!("{path} 칸을 확인하세요. 무료 판정 도구에 등록된 숫자만 쓸 수 있어요."),
+                )
+                .with_context("field", path)
+            };
+            let text = |key: &str| {
+                goal[key]
+                    .as_str()
+                    .filter(|v| !v.trim().is_empty())
+                    .ok_or_else(|| bad(key))
+            };
+            if !ids.insert(text("id")?) {
+                return Err(bad("id"));
+            }
+            text("text")?;
+            let stage = definition
+                .stage(text("stage")?)
+                .filter(|s| s.judges().is_some());
+            let call = stage.and_then(|s| s.tool()).ok_or_else(|| bad("stage"))?;
+            let tool = workspaces
+                .get(&self.workspace_id)
+                .and_then(|ws| ws.tools.get(&call.tool))
+                .filter(|t| t.paid.is_none())
+                .ok_or_else(|| bad("stage"))?;
+            let measure = text("measure")?;
+            if !tool.measures.iter().any(|m| m == measure) {
+                return Err(bad("measure"));
+            }
+            if !goal["value"].is_number() {
+                return Err(bad("value"));
+            }
+            crate::domain::pipeline::goal_met(goal, &goal["value"]).ok_or_else(|| bad("op"))?;
+            if goal.get("reports").is_some_and(|v| !v.is_object()) {
+                return Err(bad("reports"));
+            }
+            for key in goal.as_object().into_iter().flat_map(|obj| obj.keys()) {
+                if !matches!(
+                    key.as_str(),
+                    "id" | "text" | "stage" | "measure" | "op" | "value" | "reports"
+                ) {
+                    return Err(bad(key));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn reset_goals(&self, tx: &mut PgConnection, old: &Project, actor: &str) -> Result<()> {
+        for goal in self.goals.iter().filter(|g| !old.goals.contains(g)) {
+            record(tx, self.at(), "goal_reset", actor, json!({"id":goal["id"]})).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn choose_goal(
+        &self,
+        tx: &mut PgConnection,
+        actor: &str,
+        id: &Value,
+        value: &Value,
+    ) -> Result<()> {
+        let mut next = self.clone();
+        next.goals.retain_mut(|g| {
+            if g["id"] != *id {
+                return true;
+            }
+            g["value"] = value.clone();
+            value.is_number()
+        });
+        next.revision += 1;
+        next.reset_goals(tx, self, actor).await?;
+        write(tx, &next).await?;
+        record(
+            tx,
+            self.at(),
+            "project_changed",
+            actor,
+            json!({"goals":next.goals}),
+        )
+        .await
+    }
+
     pub fn editable(&self) -> Result<()> {
         if self.control == Control::Stopping {
             return Err(conflict(
@@ -262,7 +388,7 @@ macro_rules! columns {
     () => {
         "id, workspace_id, name, repo, umbrella_issue, status, control, stop_mode, control_epoch,
          max_active_items, decision_agent, paid_cap_usd, pipeline_revision, revision,
-         description, private, owner_user_id"
+         description, private, owner_user_id, goals"
     };
 }
 
@@ -395,6 +521,7 @@ pub async fn create(
     input: &ProjectInput,
     definition: &Value,
     actor: &str,
+    workspaces: &Workspaces,
 ) -> Result<Project> {
     valid(input)?;
     let project = Project {
@@ -415,8 +542,12 @@ pub async fn create(
         description: input.description.clone(),
         private: input.private,
         owner_user_id: input.owner_user_id.clone(),
+        goals: input.goals.clone(),
     };
     let mut tx = pool.begin().await?;
+    if !project.goals.is_empty() {
+        project.check_goals(workspaces, &parse_definition(definition)?)?;
+    }
     admit(&mut tx, &project, None).await?;
     sqlx::query(concat!(
         "INSERT INTO projects (",
@@ -446,7 +577,8 @@ pub async fn patch(
     id: &str,
     expected: i64,
     mut patch: Map<String, Value>,
-    actor: &str,
+    (actor, agent): (&str, bool),
+    workspaces: &Workspaces,
 ) -> Result<Project> {
     let mut tx = pool.begin().await?;
     let project = lock(&mut tx, id).await?;
@@ -474,6 +606,17 @@ pub async fn patch(
     let changes = json!(patch);
     let (input, mut next): (ProjectInput, Project) = overlaid(&project, patch)?;
     valid(&input)?;
+    if next.goals != project.goals {
+        if agent && project.goals.iter().any(|g| !next.goals.contains(g)) {
+            return Err(conflict(
+                "goal_owner_required",
+                "기존 목표는 사용자만 바꾸거나 뺄 수 있어요.",
+            ));
+        }
+        let definition = project.definition(&mut tx).await?;
+        next.check_goals(workspaces, &definition)?;
+        next.reset_goals(&mut tx, &project, actor).await?;
+    }
     if (&next.id, &next.workspace_id) != (&project.id, &project.workspace_id) {
         let rule = "ID와 워크스페이스는 만든 뒤에 바꾸지 않습니다.";
         return Err(invalid("project_invalid", rule));
