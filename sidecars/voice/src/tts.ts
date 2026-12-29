@@ -1,26 +1,40 @@
-import { measuredUsage, modelConfig, ttsFrameBytes, ttsSampleRate, type InteractionRequest, type ModelConfig, type Usage, type VoiceTransport } from './model_config.ts'
+import { clipSettings, style, measuredUsage, modelConfig, ttsFrameBytes, ttsSampleRate, type InteractionRequest, type ModelConfig, type Usage, type VoiceTransport } from './model_config.ts'
 import type { Utterance, VoiceScope } from './classify.ts'
 
 export interface SpokenClip { text: string; pcm16: Buffer; usage?: Usage; model?: string; stream?: 'chunk' | 'end' }
 export type Synthesis = { clip: SpokenClip } | { error: 'rate-limit' | 'external' | 'cancelled' }
 type Output = { signal?: AbortSignal; play?: (clip: SpokenClip) => void; allowSwitch?: boolean }
 
+export function liveGain(budget: VoiceScope['budget'], model: string, voice: string) {
+  const gains = budget.db.prepare('SELECT gain FROM voice_clips WHERE settings=? AND gain>0 ORDER BY gain').all(clipSettings(model, voice))
+  return Number(gains[Math.floor(gains.length / 2)]?.gain ?? 1)
+}
+
+export function amplify(pcm: Buffer, gain: number) {
+  if (gain === 1) return pcm
+  const out = Buffer.alloc(pcm.length)
+  for (let i = 0; i < pcm.length; i += 2)
+    out.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(pcm.readInt16LE(i) * gain))), i)
+  return out
+}
+
 export async function synthesize(scope: VoiceScope, u: Utterance, settings: ModelConfig, text: string, io: VoiceTransport, output: Output): Promise<Synthesis> {
   const { signal: requestSignal, play } = output
   const { tts: preferred, voice } = modelConfig(settings)
   if (!text.trim() || Buffer.byteLength(text) > 8192 || !scope.accepts(u) || requestSignal?.aborted) return { error: 'cancelled' }
-  let bytes = 0
+  let bytes = 0, gain = 1
   const frames: Buffer[] = []
   let pending: Buffer = Buffer.alloc(0), playbackFailed = false
   function emit(pcm16: Buffer, stream: 'chunk' | 'end') {
     if (playbackFailed) return
-    try { play?.({ text, pcm16, stream }) } catch { playbackFailed = true }
+    try { play?.({ text, pcm16: amplify(pcm16, gain), stream }) } catch { playbackFailed = true }
   }
   try {
-    const model = scope.budget.ttsModel(preferred)
+    const model = !play && output.allowSwitch === false ? preferred : scope.budget.ttsModel(preferred)
     if (!model) return { error: 'rate-limit' }
+    if (play) gain = liveGain(scope.budget, model, voice)
     const request: InteractionRequest = {
-      model, input: text, store: false, stream: true,
+      model, style, input: text, store: false, stream: true,
       generation_config: { speech_config: [{ voice }] },
       response_format: { type: 'audio', mime_type: 'audio/l16', sample_rate: ttsSampleRate },
     }
@@ -51,7 +65,7 @@ export async function synthesize(scope: VoiceScope, u: Utterance, settings: Mode
         if (!bytes || bytes % 2 || !scope.accepts(u) || requestSignal?.aborted) return { error: 'external' }
         emit(pending, 'end')
         if (playbackFailed) return { error: 'external' }
-        return { clip: { text, pcm16: Buffer.concat(frames), usage, model } }
+        return { clip: { text, pcm16: amplify(Buffer.concat(frames), gain), usage, model } }
       }
     }
   } catch { return scope.accepts(u) && !requestSignal?.aborted ? { error: 'external' } : { error: 'cancelled' } }

@@ -1,7 +1,8 @@
+import { absent, running } from './fillers.ts'
 import type { SpeechDecision } from './player.ts'
 
 export interface Target { agentId: string; channelId: string; parentId?: string }
-export type Speech = 'notice' | 'reply' | 'result' | 'progress'
+export type Speech = 'intro' | 'arrival' | 'notice' | 'reply' | 'result' | 'progress'
 export type Task = { name?: string; state: 'running' | 'sent' }
 export type Api = (path: string, init: RequestInit) => Promise<Response>
 type Read = <T>(path: string, body?: object) => Promise<T>
@@ -12,8 +13,6 @@ type Result = {
   terminal?: { outcome: string; status: string; confirmed_at: string; answer_absence_reason?: string; final_answer_text: string; summary?: string; final_answer_boundary?: { turn_id: string } }
 }
 
-const running = '지금 작업이 돌고 있어.'
-const absent = '지금 확인된 작업은 없어.'
 export function statusText(tasks: Task[]) {
   if (!tasks.length) return absent
   return tasks.some(task => task.state === 'running') ? running : '요청을 넘겼어. 진행 여부는 아직 몰라.'
@@ -40,7 +39,9 @@ export function results({ agentId, channelId, parentId }: Target, read: Read, sa
   }
 
   function track(id: string, name?: string) {
-    if (!ignored.has(id) && (name || !waiting.has(id))) waiting.set(id, name)
+    if (ignored.has(id)) return
+    if (!waiting.has(id)) nextStatus = Date.now() + 30_000
+    if (name || !waiting.has(id)) waiting.set(id, name)
   }
 
   function tasks(active?: string) {
@@ -104,10 +105,10 @@ export function results({ agentId, channelId, parentId }: Target, read: Read, sa
     const id = await watcher().catch(failed)
     if (id) {
       track(id)
-      announceProgress()
     }
     await discover().catch(failed)
     for (const pending of waiting.keys()) await check(pending).catch(failed)
+    if (id && waiting.has(id)) announceProgress()
   }
   return { snapshot, cancel, poll, track, tasks, speechDecision }
 }

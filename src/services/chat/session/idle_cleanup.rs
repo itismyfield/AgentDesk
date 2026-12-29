@@ -338,6 +338,26 @@ pub async fn release_for_move(record: &HostedExecution, setup: bool) -> Result<(
     }
 }
 
+async fn relay_ended_for_move(record: &HostedExecution) -> bool {
+    use crate::services::agy_acp::relay::launch::retention_status;
+    if registry::agy_process_ended(record) {
+        return true;
+    }
+    if !record.direct {
+        return false;
+    }
+    let record = record.clone();
+    let released = move || {
+        crate::services::hosted_launch::relay_spec(&record)?;
+        let source = record.source_ref.initial_source.as_deref()?;
+        let (_, dir) = source.split_once(':')?;
+        let base = std::path::Path::new(dir).parent()?;
+        let (channel, released) = retention_status(base, &Default::default()).ok()?;
+        Some(released && channel.to_string() == record.owner.channel_id)
+    };
+    matches!(tokio::task::spawn_blocking(released).await, Ok(Some(true)))
+}
+
 pub async fn end_agy_relay(
     record: &HostedExecution,
     setup: bool,
@@ -351,12 +371,12 @@ pub async fn end_agy_relay(
         if moving {
             use crate::services::hosted_launch::relay_inactive;
             let inactive = || !record.direct && matches!(relay_inactive(record), Ok(true));
-            if registry::agy_process_ended(record) || inactive() {
+            if relay_ended_for_move(record).await || inactive() {
                 return Ok(Sealed);
             }
             match agy_acp::leave_quiet(record).await {
-                Ok(true) => (),
-                _ if registry::agy_process_ended(record) => (),
+                Ok(true) => registry::wait_ended(record).await,
+                _ if relay_ended_for_move(record).await => (),
                 Ok(false) => return Err("host busy".into()),
                 Err(e) => return Err(e.to_string()),
             }
@@ -367,8 +387,8 @@ pub async fn end_agy_relay(
             if idle != Sealed {
                 return Ok(idle);
             }
+            registry::wait_ended(record).await;
         }
-        registry::wait_ended(record).await;
         Ok(if !moving || agy_custody_settled(record, setup).await {
             Sealed
         } else {
