@@ -1,8 +1,8 @@
 use super::{Context, Error};
 use crate::db::session_status::{AWAITING_BG, AWAITING_USER, is_active_status};
+use crate::services::chat::shared_state::health_ports::UnboundRuntimeSnapshot;
+use crate::services::chat::{decision_forums, watch::supervisor};
 use crate::services::cluster::node_registry::list_worker_nodes;
-use crate::services::discord::shared_state::health_ports::UnboundRuntimeSnapshot;
-use crate::services::discord::{decision_forums, turn_presence::supervisor};
 use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude::{ChannelType, GuildId, Http, Permissions, UserId};
 use serde_json::Value;
@@ -29,7 +29,7 @@ async fn for_member(
     let bots = all
         .entries
         .into_iter()
-        .filter_map(|(_, bot)| crate::services::discord::outbound::bot_http::bot(&bot.http));
+        .filter_map(|(_, bot)| crate::services::chat::outbound::bot_http::bot(&bot.http));
     let visible = visible_channels(bots, gid, user).await?;
     let nodes = list_worker_nodes(pool, cluster.lease_ttl_secs).await?;
     let rows = crate::db::agent_read::list_open_session_rows(pool).await?;

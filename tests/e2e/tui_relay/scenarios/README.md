@@ -25,11 +25,11 @@ as `--required-agent-mode real_live` and `--required-coverage-class live` checks
 the selected run's evidence; it does not arrange a run.
 
 The `rust_tests` workers run
-`services::discord::tui_prompt_relay::tests::scenario_census_e2e` in the single nextest run, and
+`services::chat::terminal::tests::scenario_census_e2e` in the single nextest run, and
 `rust_build` requires it on that run's list
 ([`.github/workflows/ci-pr.yml:898`](../../../../.github/workflows/ci-pr.yml#L898)).
 It replays the retired `E-25` fixture and checks that the body is relayed exactly once
-([`scenario_census_e2e.rs`](../../../../src/services/discord/tui_prompt_relay/tests/scenario_census_e2e.rs)).
+([`scenario_census_e2e.rs`](../../../../src/services/chat/terminal/tests/scenario_census_e2e.rs)).
 Python harness unit tests are wired under the
 `TUI relay e2e harness unit tests (#5065/#5997)` guard in
 [`scripts/ci/checks.d/0510-tui-relay-e2e-harness-unit-tests-5065-5997.sh`](../../../../scripts/ci/checks.d/0510-tui-relay-e2e-harness-unit-tests-5065-5997.sh);

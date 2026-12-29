@@ -5,9 +5,9 @@ use poise::serenity_prelude::Message;
 
 use crate::db::turns;
 use crate::domain::provider::ProviderKind;
-use crate::services::discord::ChannelMailboxSnapshot;
-use crate::services::discord::outbound::completed_turn_ledger::{self, CompletedTurnLedger};
-use crate::services::discord::recovery_known_ids::RecoveryKnownIdArm;
+use crate::services::chat::ChannelMailboxSnapshot;
+use crate::services::chat::outbound::completed_turn_ledger::{self, CompletedTurnLedger};
+use crate::services::chat::recovery_known_ids::RecoveryKnownIdArm;
 use crate::services::tui_input::input_key::is_discord_key;
 
 pub(super) async fn shared_delivered_ids(
@@ -43,17 +43,14 @@ pub(super) async fn shared_delivered_ids(
     }
 }
 
-pub(in crate::services::discord) struct ScanLedger(Option<CompletedTurnLedger>);
+pub(in crate::services::chat) struct ScanLedger(Option<CompletedTurnLedger>);
 
-pub(in crate::services::discord) fn read(
-    provider: &ProviderKind,
-    channel: ChannelId,
-) -> ScanLedger {
+pub(in crate::services::chat) fn read(provider: &ProviderKind, channel: ChannelId) -> ScanLedger {
     ScanLedger(completed_turn_ledger::read_ledger(provider, channel.get()))
 }
 
 impl ScanLedger {
-    pub(in crate::services::discord) fn settle(
+    pub(in crate::services::chat) fn settle(
         &self,
         snapshot: &ChannelMailboxSnapshot,
         arms: &mut HashMap<u64, RecoveryKnownIdArm>,

@@ -1,0 +1,1 @@
+adk-discord src/services/tui_o/writer/actor/notice_owner_tests.rs services::discord::krx_tui_o_test_host::notice_work::owner::direct_twin_of_registered_frame_posts_once adk-chat src/services/tui_o/writer/actor/notice_owner_tests.rs services::chat::krx_tui_o_test_host::notice_work::owner::direct_twin_of_registered_frame_posts_once

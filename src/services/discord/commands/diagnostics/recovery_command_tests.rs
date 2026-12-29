@@ -1,11 +1,11 @@
 use super::*;
 use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
-use crate::services::discord::DiscordSession;
+use crate::services::chat::DiscordSession;
 
 #[tokio::test]
 async fn status_shows_complete_session_cwd_and_missing_transcript() {
-    let shared = crate::services::discord::make_shared_data_for_tests();
+    let shared = crate::services::chat::make_shared_data_for_tests();
     let channel = ChannelId::new(648_501);
     let sid = "session-with-more-than-twenty-four-characters";
     let cwd = dirs::home_dir()
@@ -47,10 +47,10 @@ async fn status_uses_the_bound_runtime_session_and_transcript() {
     use crate::services::tui_prompt_dedupe::{
         TuiRuntimeBinding, register_launched_tmux_runtime_binding,
     };
-    let shared = crate::services::discord::make_shared_data_for_tests();
+    let shared = crate::services::chat::make_shared_data_for_tests();
     let channel = ChannelId::new(648_504);
     let name = "status-runtime-binding";
-    crate::services::discord::host_defer_gate::tests::map_channel(&shared, channel, name).await;
+    crate::services::chat::host_defer_gate::tests::map_channel(&shared, channel, name).await;
     shared
         .core
         .lock()
@@ -87,10 +87,10 @@ async fn status_uses_the_bound_runtime_session_and_transcript() {
 #[cfg(unix)]
 #[tokio::test]
 async fn status_never_probes_tmux_by_name_without_a_stored_execution_pg() {
-    use crate::services::discord::Data;
-    use crate::services::discord::admin_host_guard::tests::Recorder;
-    use crate::services::discord::host_defer_gate::tests::{map_channel, postgres};
-    use crate::services::discord::host_teardown_fixture_test_host::shared_on;
+    use crate::services::chat::Data;
+    use crate::services::chat::admin_host_guard::tests::Recorder;
+    use crate::services::chat::host_defer_gate::tests::{map_channel, postgres};
+    use crate::services::chat::host_teardown_fixture_test_host::shared_on;
 
     let (db, pool) = postgres().await;
     let shared = shared_on(&pool).await;
@@ -132,14 +132,14 @@ async fn status_never_probes_tmux_by_name_without_a_stored_execution_pg() {
 
 #[cfg(unix)]
 async fn deferred_report(
-    api: &crate::services::discord::admin_host_guard::tests::Recorder,
-    data: &crate::services::discord::Data,
+    api: &crate::services::chat::admin_host_guard::tests::Recorder,
+    data: &crate::services::chat::Data,
     channel: ChannelId,
     name: &str,
 ) -> String {
     use crate::domain::ids::UserId;
-    use crate::services::discord::commands::cancel_backstop_tests::invoke_real_slash_action_with_options;
-    use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+    use crate::services::chat::actions::cancel_backstop_tests::invoke_real_slash_action_with_options;
+    use crate::services::chat::terminal::relay_e2e::discord_mock;
     use serde_json::{Value, json};
 
     let (_, gateway_url, gateway) =
@@ -197,7 +197,7 @@ async fn deferred_report(
         let button = &parts.iter().find(|part| part["type"] == 1).unwrap()["components"][0];
         for (user, id) in [(2, 900001), (1, 900002), (1, 900001)] {
             let mut message = discord_mock::user_message(id, "");
-            message.channel_id = id_bridge::sdk_channel(channel);
+            message.channel_id = ids::sdk_channel(channel);
             let mut actor = message.author.clone();
             actor.id = poise::serenity_prelude::UserId::new(user);
             let click = serde_json::from_value(json!({
@@ -208,7 +208,7 @@ async fn deferred_report(
                 "entitlements":[],"attachment_size_limit":10485760,"user":actor
             }))
             .unwrap();
-            crate::services::discord::router::handle_command_panel(&ctx, &click, data, "status")
+            crate::services::chat::input::handle_command_panel(&ctx, &click, data, "status")
                 .await
                 .unwrap();
             let calls = api.take();
@@ -253,7 +253,7 @@ async fn deferred_report(
 #[cfg(unix)]
 #[tokio::test]
 async fn thread_node_reports_execution_and_keeps_the_same_text_when_cards_fail() {
-    use crate::services::discord::{
+    use crate::services::chat::{
         Data, admin_host_guard::tests::Recorder, make_shared_data_for_tests,
     };
     let data = Data {
@@ -305,9 +305,9 @@ async fn reports_after_a_restart_show_the_stored_session_of_the_thread_pg() {
     use crate::db::dispatched_session_canonical_identity::{
         CanonicalSessionIdentity, SessionIdentityKind, upsert_hook_session_with_identity_pg,
     };
-    use crate::services::discord::adk_session::build_namespaced_session_key;
-    use crate::services::discord::host_defer_gate::tests::postgres;
-    use crate::services::discord::host_teardown_fixture_test_host::shared_on;
+    use crate::services::chat::adk_session::build_namespaced_session_key;
+    use crate::services::chat::host_defer_gate::tests::postgres;
+    use crate::services::chat::host_teardown_fixture_test_host::shared_on;
     let (db, pool) = postgres().await;
     let shared = shared_on(&pool).await;
     let mut cfg = crate::config::Config::default();

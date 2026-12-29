@@ -40,18 +40,16 @@ mod tests {
             include_str!("routes/memory_api.rs"),
         ),
         (
-            "services::discord::mod_tests::idle_cleanup_selector_tests",
-            include_str!("../services/discord/mod_tests/idle_cleanup_selector_tests.rs"),
+            "services::chat::tests::idle_cleanup_selector_tests",
+            include_str!("../services/chat/tests/idle_cleanup_selector_tests.rs"),
         ),
         (
-            "services::discord::runtime_bootstrap::gateway_handback_integration_tests",
-            include_str!(
-                "../services/discord/runtime_bootstrap/gateway_handback_integration_tests.rs"
-            ),
+            "services::discord::connect::gateway_handback_integration_tests",
+            include_str!("../services/discord/connect/gateway_handback_integration_tests.rs"),
         ),
         (
-            "services::discord::runtime_bootstrap::gateway_lease_recovery_tests",
-            include_str!("../services/discord/runtime_bootstrap/gateway_lease_recovery_tests.rs"),
+            "services::discord::connect::gateway_lease_recovery_tests",
+            include_str!("../services/discord/connect/gateway_lease_recovery_tests.rs"),
         ),
         (
             "services::observability::turn_lifecycle",

@@ -1,5 +1,5 @@
 <!-- doc-path-refs: removed src/db/dispatches/outbox/claim.rs src/services/dispatches/outbox_claiming.rs src/services/dispatches/outbox_queue.rs -->
-<!-- doc-path-refs: removed src/services/discord/turn_bridge/mod.rs -->
+<!-- doc-path-refs: removed src/services/chat/turn_bridge/mod.rs -->
 # Intake-Message Routing to Worker Nodes — Design
 
 > Status: **Draft v5** — codex-reviewed (rounds 1 + 2 + 3 + 4),
@@ -100,11 +100,11 @@ Draft v2 incorporates codex round-1 review findings (Appendix A).
 
 ### Intake call chain
 - `serenity::FullEvent` → `intake_gate::handle_event()`
-  (`src/services/discord/router/intake_gate.rs:781`)
+  (`src/services/discord/receive.rs:781`)
 - → `handle_text_message()`
-  (`src/services/discord/router/message_handler/intake_turn.rs`)
+  (`src/services/chat/input/start/intake_turn.rs`)
 - → `start_reserved_headless_turn_with_owner()`
-  (`src/services/discord/router/message_handler/headless_turn/entrypoints.rs`)
+  (`src/services/chat/input/start/headless_turn/entrypoints.rs`)
 - → `spawn_turn_bridge()` (`turn_bridge/mod.rs`, now `spawn_turn_bridge_with_pin`)
 - → provider tmux create — `platform::tmux::create_session()`
   (`platform/tmux.rs:67`)
@@ -116,7 +116,7 @@ affinity inside `discord/router/`.
 ### Worker-side gateway state (codex blocker 1)
 
 When another node holds the gateway lease, a worker skips gateway startup.
-[Gateway setup](../../src/services/discord/runtime_bootstrap.rs) populates
+[Gateway setup](../../src/services/discord/connect.rs) populates
 `cached_serenity_ctx` after connection. The original `handle_text_message`
 expects a live `serenity::Context` and later constructs a
 `DiscordGateway` around it (`router/message_handler/intake_turn.rs`,

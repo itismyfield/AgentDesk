@@ -7,8 +7,8 @@ use sqlx::PgPool;
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::provider::ProviderKind;
 #[cfg(unix)]
-use crate::services::discord::health::hold_busy_channel;
-use crate::services::discord::health::{
+use crate::services::chat::status::hold_busy_channel;
+use crate::services::chat::status::{
     HealthRegistry, queue_texts, register_inject_runtime_for_provider,
 };
 use crate::services::imsg_reply::agy_input::{self, SELECTED_WRITER, WriterGate, WriterSelection};
@@ -26,7 +26,7 @@ struct Fixture {
     pool: PgPool,
     app: Router,
     state: super::AppState,
-    shared: Arc<crate::services::discord::SharedData>,
+    shared: Arc<crate::services::chat::SharedData>,
     destination: u64,
 }
 
@@ -125,9 +125,9 @@ impl Fixture {
 
     #[cfg(unix)]
     async fn replay(&self, message: u64, expected: &str, retry_writer: bool) {
-        use crate::services::discord::health::test_support::gateway_ready_for_tests;
-        use crate::services::discord::queue_io::input_owner::drive::grant_stalled_for_tests;
-        use adk_discord::services::discord::router::message_handler::{
+        use crate::services::chat::queue::input_owner::drive::grant_stalled_for_tests;
+        use crate::services::chat::status::test_support::gateway_ready_for_tests;
+        use adk_chat::services::chat::input::start::{
             install_root_recovery_launch, start_idle_for_test, test_support::replay_start::OwnedEnd,
         };
         let channel = crate::domain::ids::ChannelId::new(self.destination);
@@ -347,7 +347,7 @@ async fn agy_card_origin_delivers_once_pg() {
         let fixture = Fixture::new(channel).await;
         let _busy = hold_busy_channel(&fixture.shared, fixture.destination).await;
         let mut body = if prefix == "a2ui" {
-            crate::services::discord::chat_cards::fixtures::pressed(
+            crate::services::chat::button_cards::fixtures::pressed(
                 &fixture.pool,
                 "antigravity",
                 channel,
@@ -424,14 +424,14 @@ async fn agy_card_origin_delivers_once_pg() {
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn agy_old_card_releases_next_input_and_reopens_only_that_press_pg() {
-    use crate::services::discord::chat_cards::{fixtures::pressed, settle};
-    use crate::services::discord::queue_io::input_owner::{
+    use crate::services::chat::button_cards::{fixtures::pressed, settle};
+    use crate::services::chat::queue::input_owner::{
         admission::{Admission, admit},
         drive::grant_stalled_for_tests,
         routine::synthetic_original,
     };
     use crate::services::turn_orchestrator::{QueuePersistenceContext, v2_queue};
-    use adk_discord::services::discord::router::message_handler::start_idle_for_test;
+    use adk_chat::services::chat::input::start::start_idle_for_test;
     for (id, source, notice) in [
         (7_896_461, "a2ui_card", "단추를 다시 눌러 주세요."),
         (
@@ -471,7 +471,7 @@ async fn agy_old_card_releases_next_input_and_reopens_only_that_press_pg() {
         )
         .await;
         let _gateway =
-            crate::services::discord::health::test_support::gateway_ready_for_tests(&node, &[id])
+            crate::services::chat::status::test_support::gateway_ready_for_tests(&node, &[id])
                 .await;
         let mailbox = node.mailbox(channel);
         let previous = QueuePersistenceContext::new(&ProviderKind::Antigravity, "previous", None);
@@ -522,7 +522,7 @@ async fn agy_old_card_releases_next_input_and_reopens_only_that_press_pg() {
         let origin = card["origin_id"].as_str().unwrap();
         if source == "a2ui_card" {
             let token = origin.split(':').nth(1).unwrap();
-            crate::services::discord::chat_cards::fixtures::press_again(
+            crate::services::chat::button_cards::fixtures::press_again(
                 pool,
                 "antigravity",
                 id,
@@ -556,8 +556,8 @@ async fn agy_old_card_releases_next_input_and_reopens_only_that_press_pg() {
 #[cfg(unix)]
 #[test]
 fn agy_human_input_after_turn_and_queued_handoff_pg() {
-    use crate::services::discord::{chat_cards::fixtures::pressed, mailbox_finish_turn};
-    use adk_discord::services::discord::router::message_handler::{
+    use crate::services::chat::{button_cards::fixtures::pressed, mailbox_finish_turn};
+    use adk_chat::services::chat::input::start::{
         install_root_recovery_launch, test_support::replay_start::OwnedEnd,
     };
     let runtime = tokio::runtime::Builder::new_current_thread()

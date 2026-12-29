@@ -121,7 +121,7 @@ fn b2a_native_bound_health_child() {
     crate::config::validate_config(&config).expect("isolated runner config");
     crate::config_live_reload::install(config.clone());
     let registry = std::env::var_os("I3A_B2A_NATIVE_REGISTRY")
-        .map(|_| Arc::new(crate::services::discord::health::HealthRegistry::new()));
+        .map(|_| Arc::new(crate::services::chat::status::HealthRegistry::new()));
     capture["registry"] = json!(registry.is_some());
 
     tokio::runtime::Builder::new_multi_thread()
@@ -134,7 +134,7 @@ fn b2a_native_bound_health_child() {
                 registry
                     .register_worker(
                         "claude".into(),
-                        crate::services::discord::make_shared_data_for_tests(),
+                        crate::services::chat::make_shared_data_for_tests(),
                     )
                     .await;
             }

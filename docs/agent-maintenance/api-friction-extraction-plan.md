@@ -36,7 +36,7 @@ the file and entry symbol each proposed module became.
 
 | Consumer | API surface |
 | --- | --- |
-| `src/services/discord/turn_finalizer/native_completion.rs` (`extract_api_friction_reports`), `src/services/discord/turn_finalizer/writer_completion.rs` (`capture_api_friction_reports`) | Extracts markers from provider responses and records captured reports with dispatch/session context. |
+| `src/services/chat/finish/native_completion.rs` (`extract_api_friction_reports`), `src/services/chat/finish/writer_completion.rs` (`capture_api_friction_reports`) | Extracts markers from provider responses and records captured reports with dispatch/session context. |
 | `src/server/mod.rs` (`process_api_friction_patterns`) | Runs repeated-pattern processing from the background scheduler. |
 | Inline tests in `src/services/api_friction/issues.rs` | Cover issue body rendering. The planned per-owner test modules were not recreated. |
 

@@ -1,12 +1,15 @@
 use crate::domain::provider::ProviderKind;
-use crate::services::discord::formatting::text_reply;
-use crate::services::discord::{SharedData, id_bridge};
+use crate::services::chat::formatting::text_reply;
+use crate::services::chat::{SharedData, ids};
 #[cfg(unix)]
 use crate::services::session_host::surface_policy::uses_relay;
 
 #[cfg(unix)]
+#[path = "../../chat/actions/tui_passthrough/compact.rs"]
 pub mod compact;
+#[path = "../../chat/actions/tui_passthrough/effort.rs"]
 mod effort;
+#[path = "../../chat/actions/tui_passthrough/hosted_settings.rs"]
 pub mod hosted_settings;
 pub use super::channel_settings::notices::{
     COMPACT, live_session_required_notice, prompt_ready_timeout_notice,
@@ -26,7 +29,7 @@ fn provider_preflight_notice(provider: &ProviderKind) -> Option<String> {
 
 #[doc = "지금까지의 대화를 요약합니다"]
 #[poise::command(slash_command, rename = "compact")]
-pub(in crate::services::discord) async fn cmd_compact(ctx: Context<'_>) -> Result<(), Error> {
+pub(in crate::services::chat) async fn cmd_compact(ctx: Context<'_>) -> Result<(), Error> {
     authorize_command!(ctx, COMPACT);
 
     let (effective_provider, channel_name) = feature_target(ctx).await;
@@ -39,11 +42,11 @@ pub(in crate::services::discord) async fn cmd_compact(ctx: Context<'_>) -> Resul
     if uses_relay(&effective_provider, ctx.channel_id().get()) {
         ctx.defer_ephemeral().await?;
         let data = ctx.data();
-        use crate::services::discord::router::{
-            HeadlessTurnReservation, message_handler::start_reserved_headless_turn_with_owner,
+        use crate::services::chat::input::{
+            HeadlessTurnReservation, start::start_reserved_headless_turn_with_owner,
         };
         let io = ctx.serenity_context().into();
-        let channel = id_bridge::channel_id(ctx.channel_id());
+        let channel = ids::channel_id(ctx.channel_id());
         let result = async {
             let reservation = HeadlessTurnReservation::agy_compact(&data.shared, channel).await?;
             start_reserved_headless_turn_with_owner(
@@ -51,7 +54,7 @@ pub(in crate::services::discord) async fn cmd_compact(ctx: Context<'_>) -> Resul
                 channel,
                 "/compact",
                 &ctx.author().name,
-                id_bridge::user_id(ctx.author().id),
+                ids::user_id(ctx.author().id),
                 &data.shared,
                 &data.token,
                 None,
@@ -76,7 +79,7 @@ pub(in crate::services::discord) async fn cmd_compact(ctx: Context<'_>) -> Resul
     let notice = compact::notice(
         &ctx.data().shared,
         &effective_provider,
-        id_bridge::channel_id(ctx.channel_id()),
+        ids::channel_id(ctx.channel_id()),
         &logical_name,
     )
     .await;
@@ -99,7 +102,7 @@ async fn autocomplete_effort(
     }
     super::autocomplete::complete(ctx, partial, async {
         let (provider, _) = feature_target(ctx).await;
-        let (shared, channel) = (&ctx.data().shared, id_bridge::channel_id(ctx.channel_id()));
+        let (shared, channel) = (&ctx.data().shared, ids::channel_id(ctx.channel_id()));
         let levels = super::config::effort_entry_choices(shared, &provider, channel, partial);
         let levels = levels.await.into_iter();
         levels.map(|level| (level.clone(), level)).collect()
@@ -110,7 +113,7 @@ async fn autocomplete_effort(
 
 #[doc = "이 채널의 추론 강도(effort)를 저장하거나 기본값으로 되돌립니다"]
 #[poise::command(slash_command, rename = "effort")]
-pub(in crate::services::discord) async fn cmd_effort(
+pub(in crate::services::chat) async fn cmd_effort(
     ctx: Context<'_>,
     #[description = "채널의 effort 단계 또는 기본값(채널 설정 해제)"]
     #[autocomplete = "autocomplete_effort"]
@@ -123,7 +126,7 @@ pub(in crate::services::discord) async fn cmd_effort(
     let notice = effort_save_notice(
         shared,
         token,
-        id_bridge::channel_id(ctx.channel_id()),
+        ids::channel_id(ctx.channel_id()),
         &provider,
         &level,
     )
@@ -133,6 +136,7 @@ pub(in crate::services::discord) async fn cmd_effort(
 }
 
 #[cfg(test)]
+#[path = "../../chat/actions/tui_passthrough/tests"]
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
@@ -147,9 +151,9 @@ mod tests {
     #[tokio::test]
     async fn agy_compact_reaches_recorded_turn_admission() {
         use crate::domain::ids::{ChannelId, UserId};
-        use crate::services::discord::{
+        use crate::services::chat::{
+            input::{self, HeadlessTurnReservation},
             make_shared_data_for_tests,
-            router::{self, HeadlessTurnReservation},
         };
         assert_eq!(provider_preflight_notice(&ProviderKind::Antigravity), None);
         let shared = make_shared_data_for_tests();
@@ -158,9 +162,9 @@ mod tests {
         let compact = HeadlessTurnReservation::agy_compact(&shared, channel)
             .await
             .unwrap();
-        let ordinary = router::reserve_headless_turn();
+        let ordinary = input::reserve_headless_turn();
         let (guard, _token) =
-            router::claim_reserved_headless_turn(&shared, channel, owner, &ordinary, None)
+            input::claim_reserved_headless_turn(&shared, channel, owner, &ordinary, None)
                 .await
                 .unwrap();
         drop(guard);
@@ -170,7 +174,7 @@ mod tests {
                 .is_err()
         );
         assert!(
-            router::claim_reserved_headless_turn(&shared, channel, owner, &compact, None)
+            input::claim_reserved_headless_turn(&shared, channel, owner, &compact, None)
                 .await
                 .is_err()
         );
@@ -217,11 +221,12 @@ mod tests {
 
 #[cfg(test)]
 #[cfg(unix)]
+#[path = "../../chat/actions/tui_passthrough/host_guard_tests"]
 mod host_guard_tests {
     use super::*;
-    use crate::services::discord::host_defer_gate::tests::{Case, postgres};
-    use crate::services::discord::host_teardown_fixture_test_host::shared_on;
-    use crate::services::discord::host_teardown_gate::test_support::channel_key;
+    use crate::services::chat::host_defer_gate::tests::{Case, postgres};
+    use crate::services::chat::host_teardown_fixture_test_host::shared_on;
+    use crate::services::chat::host_teardown_gate::test_support::channel_key;
 
     #[tokio::test]
     async fn passthrough_is_refused_before_probing_a_kept_session_pg() {
@@ -277,5 +282,5 @@ mod host_guard_tests {
 }
 
 #[cfg(test)]
-#[path = "tui_passthrough/hosted_settings_tests.rs"]
+#[path = "../../chat/actions/tui_passthrough/hosted_settings_tests.rs"]
 mod hosted_settings_tests;

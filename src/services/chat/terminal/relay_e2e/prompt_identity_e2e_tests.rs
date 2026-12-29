@@ -1,0 +1,306 @@
+use super::super::hook_observer::HookObserverProbe;
+use crate::domain::ids::ChannelId;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::{Method, Request};
+use tokio::sync::broadcast;
+use tower::ServiceExt;
+
+use super::{PROVIDER_KEY, RelayE2eHarness, wait_until};
+use crate::services::claude_tui::hook_server::{
+    HookEvent, HookEventKind, HookServerState, hook_receiver_router_with_state,
+};
+use crate::services::tui_prompt_dedupe as dedupe;
+
+impl super::discord_mock::DiscordMockState {
+    pub(in crate::services::chat) fn message_snapshot(&self) -> Vec<(u64, String)> {
+        self.messages
+            .lock()
+            .expect("messages")
+            .iter()
+            .map(|(id, message)| (*id, message.content.clone()))
+            .collect()
+    }
+
+    pub(in crate::services::chat) fn post_snapshot(&self) -> Vec<(u64, String)> {
+        self.channel_posts.lock().expect("channel posts").clone()
+    }
+}
+
+const PROMPT: &str = "턴 도중에 입력한 질문";
+const PROMPT_ID: &str = "7d4a7a0e-d052-488b-9a89-d0f3aac426bb";
+const QUIET: Duration = Duration::from_millis(1500);
+const WAIT: Duration = Duration::from_secs(10);
+
+struct Setup {
+    provider_timeout: Option<Duration>,
+    owner: bool,
+}
+
+const READY: Setup = Setup {
+    provider_timeout: Some(WAIT),
+    owner: true,
+};
+
+async fn start(
+    tmux: &str,
+    sessions: &[&str],
+    hooks: broadcast::Receiver<HookEvent>,
+    setup: Setup,
+) -> (RelayE2eHarness, Arc<AtomicUsize>) {
+    start_with_probe(tmux, sessions, hooks, setup, None).await
+}
+
+async fn start_with_probe(
+    tmux: &str,
+    sessions: &[&str],
+    hooks: broadcast::Receiver<HookEvent>,
+    setup: Setup,
+    probe: Option<Arc<HookObserverProbe>>,
+) -> (RelayE2eHarness, Arc<AtomicUsize>) {
+    let harness = RelayE2eHarness::start_with_health_registry().await;
+    harness.cache_relay_transport();
+    if let Some(timeout) = setup.provider_timeout {
+        harness.use_mock_provider_bot(timeout).await;
+    }
+    if setup.owner {
+        dedupe::register_tmux_channel(tmux, super::CHANNEL_ID);
+    }
+    for session in sessions {
+        dedupe::register_provider_session(PROVIDER_KEY, session, tmux);
+    }
+    let relayed = observe_hooks(&harness, hooks, probe);
+    (harness, relayed)
+}
+
+fn observe_hooks(
+    harness: &RelayE2eHarness,
+    hooks: broadcast::Receiver<HookEvent>,
+    probe: Option<Arc<HookObserverProbe>>,
+) -> Arc<AtomicUsize> {
+    let shared = harness.shared.clone();
+    let relayed = Arc::new(AtomicUsize::new(0));
+    let counter = relayed.clone();
+    super::super::spawn_tui_prompt_relay_observer(
+        PROVIDER_KEY.to_string(),
+        hooks,
+        move |prompt| {
+            let shared = shared.clone();
+            let counter = counter.clone();
+            Box::pin(async move {
+                use super::super::{
+                    relay_observed_prompt_injected_prompt_decision, synthetic_start_wiring,
+                    task_notification_prompt,
+                };
+                let _unowned = synthetic_start_wiring::UnownedNativeTurnGuard(&prompt);
+                if let Some(owner) =
+                    dedupe::owner_channel_for_tmux_session(&prompt.tmux_session_name)
+                {
+                    let channel = ChannelId::new(owner);
+                    let decision = relay_observed_prompt_injected_prompt_decision(&prompt.prompt);
+                    let observation = task_notification_prompt::observe(
+                        &prompt,
+                        channel,
+                        decision.injected_class,
+                    );
+                    synthetic_start_wiring::post_passive_prompt_notice(
+                        &shared,
+                        &prompt,
+                        channel,
+                        &decision,
+                        observation.as_ref(),
+                    )
+                    .await;
+                }
+                counter.fetch_add(1, Ordering::SeqCst);
+            })
+        },
+        probe,
+    );
+    relayed
+}
+
+async fn wait_for_relays(relayed: &Arc<AtomicUsize>, count: usize) {
+    let relayed = relayed.clone();
+    let done = wait_until(WAIT, move || {
+        let done = relayed.load(Ordering::SeqCst) >= count;
+        Box::pin(async move { done })
+    })
+    .await;
+    assert!(done, "the relay never returned");
+}
+
+fn user_prompt_submit_payload(session: &str) -> serde_json::Value {
+    prompt_submit_payload(session, PROMPT)
+}
+
+fn prompt_submit_payload(session: &str, prompt: &str) -> serde_json::Value {
+    serde_json::json!({
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": session,
+        "prompt": prompt,
+        "prompt_id": PROMPT_ID,
+    })
+}
+
+async fn post_aliased_hook(hooks: &HookServerState, command: &str, session: &str, prompt: &str) {
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(format!(
+            "/hooks/claude/UserPromptSubmit?session_id={command}"
+        ))
+        .header("content-type", "application/json")
+        .body(Body::from(
+            prompt_submit_payload(session, prompt).to_string(),
+        ))
+        .expect("hook request");
+    let response = hook_receiver_router_with_state(hooks.clone())
+        .oneshot(request)
+        .await
+        .expect("hook response");
+    assert!(response.status().is_success(), "{}", response.status());
+}
+
+fn hook_event(session: &str) -> HookEvent {
+    HookEvent {
+        original_context: None,
+        provider: PROVIDER_KEY.to_string(),
+        session_id: session.to_string(),
+        kind: HookEventKind::UserPromptSubmit,
+        received_at: chrono::Utc::now(),
+        payload: user_prompt_submit_payload(session),
+        fanout: None,
+    }
+}
+
+fn announcements(harness: &RelayE2eHarness) -> usize {
+    announcements_of(harness, PROMPT)
+}
+
+fn announcements_of(harness: &RelayE2eHarness, prompt: &str) -> usize {
+    harness
+        .messages()
+        .iter()
+        .filter(|(_, content)| {
+            !matches!(content.as_str(), "..." | "⠋ 계속 처리 중") && content.contains(prompt)
+        })
+        .count()
+}
+
+async fn wait_for_announcement(harness: &RelayE2eHarness) {
+    wait_for_announcement_of(harness, PROMPT).await;
+}
+
+async fn wait_for_announcement_of(harness: &RelayE2eHarness, prompt: &str) {
+    let messages = harness.mock.messages.clone();
+    let wanted = prompt.to_string();
+    let announced = wait_until(WAIT, move || {
+        let (messages, wanted) = (messages.clone(), wanted.clone());
+        Box::pin(async move {
+            messages
+                .lock()
+                .expect("mock messages")
+                .values()
+                .any(|message| {
+                    !matches!(message.content.as_str(), "..." | "⠋ 계속 처리 중")
+                        && message.content.contains(&wanted)
+                })
+        })
+    })
+    .await;
+    assert!(
+        announced,
+        "the prompt was never announced; messages={:?} unhandled={:?}",
+        harness.messages(),
+        harness.unhandled_requests()
+    );
+}
+
+async fn settled_counts(harness: &RelayE2eHarness) -> (usize, usize, usize) {
+    tokio::time::sleep(QUIET).await;
+    let unhandled = harness.unhandled_requests();
+    assert!(
+        unhandled.is_empty(),
+        "mock Discord swallowed calls: {unhandled:?}"
+    );
+    (
+        harness.local_note_posts(),
+        announcements(harness),
+        harness.placeholder_posts(),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_aliased_hook_broadcast_twice_is_announced_once() {
+    let tmux = "AgentDesk-claude-5845-aliased-hook";
+    let command = "5845e2e0-0000-0000-0000-0000000000c2";
+    let payload = "5845e2e0-0000-0000-0000-0000000000c3";
+    let hooks = HookServerState::new();
+    let probe = Arc::new(HookObserverProbe::default());
+    probe.pause_after_first.store(true, Ordering::SeqCst);
+    let (harness, relayed) = start_with_probe(
+        tmux,
+        &[command, payload],
+        hooks.subscribe(),
+        READY,
+        Some(probe.clone()),
+    )
+    .await;
+    post_aliased_hook(&hooks, command, payload, PROMPT).await;
+    wait_for_relays(&relayed, 1).await;
+    wait_for_announcement(&harness).await;
+    let barrier = probe.clone();
+    assert!(
+        wait_until(WAIT, move || {
+            let paused = barrier.paused.load(Ordering::SeqCst);
+            Box::pin(async move { paused })
+        })
+        .await,
+        "hook recv branch never paused"
+    );
+    assert_eq!(probe.alias_dequeued.load(Ordering::SeqCst), 0);
+    assert_eq!(probe.dequeued.load(Ordering::SeqCst), 1);
+    probe.pause_after_first.store(false, Ordering::SeqCst);
+    probe.release.notify_one();
+    let witness = probe.clone();
+    assert!(
+        wait_until(WAIT, move || {
+            let done = witness.processed.load(Ordering::SeqCst) >= 2;
+            Box::pin(async move { done })
+        })
+        .await,
+        "alias never processed"
+    );
+    assert_eq!(probe.alias_dequeued.load(Ordering::SeqCst), 1);
+    assert_eq!(probe.observation_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(settled_counts(&harness).await, (1, 1, 0));
+    drop(hooks);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_resent_after_a_relay_without_a_post_is_announced_once() {
+    let tmux = "AgentDesk-claude-5845-resent-hook";
+    let session = "5845e2e0-0000-0000-0000-0000000000c9";
+    let (hook_tx, hook_rx) = broadcast::channel(8);
+    let setup = Setup {
+        owner: false,
+        ..READY
+    };
+    let (harness, relayed) = start(tmux, &[session], hook_rx, setup).await;
+    hook_tx
+        .send(hook_event(session))
+        .expect("observer subscribed");
+    wait_for_relays(&relayed, 1).await;
+
+    dedupe::register_tmux_channel(tmux, super::CHANNEL_ID);
+    dedupe::age_observed_prompt_records_for_tests(PROVIDER_KEY, tmux, Duration::from_secs(31));
+    hook_tx
+        .send(hook_event(session))
+        .expect("observer subscribed");
+    wait_for_announcement(&harness).await;
+    assert_eq!(settled_counts(&harness).await, (1, 1, 0));
+    drop(hook_tx);
+}

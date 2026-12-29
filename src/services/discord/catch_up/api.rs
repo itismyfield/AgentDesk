@@ -2,7 +2,7 @@ use adk_runtime::services::discord_http::admitted;
 use std::sync::Arc;
 
 use crate::domain::ids::ChannelId;
-use crate::services::discord::id_bridge;
+use crate::services::chat::ids;
 use futures::future::BoxFuture;
 use poise::serenity_prelude as serenity;
 
@@ -10,8 +10,8 @@ use crate::domain::provider::ProviderKind;
 use crate::services::turn_orchestrator::{ClaimObservation, Intervention};
 
 use super::super::{
-    MailboxEnqueueOutcome, RuntimeChannelBindingStatus, SharedData, health, queue_io,
-    reaction_cleanup, resolve_runtime_channel_binding_status,
+    MailboxEnqueueOutcome, RuntimeChannelBindingStatus, SharedData, queue, reaction_cleanup,
+    resolve_runtime_channel_binding_status, status,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,7 +125,7 @@ pub(super) trait CatchUpDiscordApi: Sync {
         intervention: Intervention,
         observed: ClaimObservation,
     ) -> BoxFuture<'a, MailboxEnqueueOutcome> {
-        Box::pin(queue_io::mailbox_enqueue_observed_intervention(
+        Box::pin(queue::mailbox_enqueue_observed_intervention(
             shared,
             provider,
             channel_id,
@@ -164,24 +164,24 @@ pub(super) trait CatchUpDiscordApi: Sync {
     ) -> BoxFuture<
         'a,
         (
-            health::UtilityBotUserIdResolution,
-            health::UtilityBotUserIdResolution,
+            status::UtilityBotUserIdResolution,
+            status::UtilityBotUserIdResolution,
         ),
     > {
         Box::pin(async move {
             let Some(registry) = shared.health_registry() else {
                 return (
-                    health::UtilityBotUserIdResolution::Unconfigured,
-                    health::UtilityBotUserIdResolution::Unconfigured,
+                    status::UtilityBotUserIdResolution::Unconfigured,
+                    status::UtilityBotUserIdResolution::Unconfigured,
                 );
             };
             (
-                crate::services::discord::outbound::bot_http::clients(&registry)
+                crate::services::chat::outbound::bot_http::clients(&registry)
                     .utility_bot_user_id_resolution(
                         crate::domain::bot_role::UtilityBotRole::Command,
                     )
                     .await,
-                crate::services::discord::outbound::bot_http::clients(&registry)
+                crate::services::chat::outbound::bot_http::clients(&registry)
                     .utility_bot_user_id_resolution(crate::domain::bot_role::UtilityBotRole::Notify)
                     .await,
             )
@@ -223,11 +223,9 @@ impl CatchUpDiscordApi for SerenityCatchUpDiscordApi<'_> {
         request: CatchUpFetchRequest,
     ) -> BoxFuture<'_, Result<Vec<serenity::Message>, FetchError>> {
         Box::pin(async move {
-            admitted(
-                id_bridge::sdk_channel(channel_id).messages(self.http, request.into_get_messages()),
-            )
-            .await
-            .map_err(FetchError::from)
+            admitted(ids::sdk_channel(channel_id).messages(self.http, request.into_get_messages()))
+                .await
+                .map_err(FetchError::from)
         })
     }
 }

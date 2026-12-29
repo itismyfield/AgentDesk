@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crate::domain::ids::{ChannelId, MessageId};
 
-use crate::services::discord::SharedData;
+use crate::services::chat::SharedData;
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
@@ -104,7 +104,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn queue_reaction_delivery_uses_fallback_only_on_failure() {
         assert!(take_test_reply_deliveries().is_empty());
-        let shared = crate::services::discord::make_shared_data_for_tests();
+        let shared = crate::services::chat::make_shared_data_for_tests();
         let channel_id = ChannelId::new(455_400_000_000_301);
         let message_id = MessageId::new(455_400_000_000_302);
 

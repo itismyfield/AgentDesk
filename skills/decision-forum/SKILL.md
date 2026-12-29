@@ -99,4 +99,4 @@ agentdesk decision close <ref|id> "결론"
 - 요청한 호스트의 같은 런타임에서만 `get`·`reply`·`close`를 쓸 수 있다. 같은 `ref`가 여러 요청을 가리키면 id로 부른다.
 - 이미 채팅에서 결정이 나왔다면 새 글을 올리지 않는다. 선택, 이유, 후속 조치는 프로젝트 결정 기록에 남긴다. 공개 문서에는 개인 식별자·비밀값을 기록하지 않는다.
 
-저장소 대조: `skills/decision-forum/scripts/decision_ask.py`, `src/cli/decision.rs`, `src/server/routes/domains/runtime.rs`, `src/server/routes/decisions.rs`, `src/services/discord/decisions/mod.rs`.
+저장소 대조: `skills/decision-forum/scripts/decision_ask.py`, `src/cli/decision.rs`, `src/server/routes/domains/runtime.rs`, `src/server/routes/decisions.rs`, `src/services/chat/decisions/mod.rs`.

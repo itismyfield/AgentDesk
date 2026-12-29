@@ -1,6 +1,6 @@
 pub(crate) use adk_engine::services::agent_channels;
 pub(crate) mod agent_prompt;
-pub(crate) use adk_discord::services::automation;
+pub(crate) use adk_chat::services::automation;
 pub use adk_engine::services::agents;
 pub use adk_engine::services::api_friction;
 pub use adk_engine::services::decision_gate;
@@ -19,7 +19,7 @@ pub use adk_runtime::services::codex;
 pub use adk_runtime::services::codex_tui;
 pub use adk_runtime::services::cswap;
 pub(crate) use adk_runtime::services::dcserver_singleton;
-pub mod discord;
+pub mod chat;
 pub(crate) mod google_calendar;
 pub(crate) mod reminders;
 pub use adk_engine::services::discord_config_audit;
@@ -116,7 +116,7 @@ pub(crate) use adk_runtime::services::session_identity_metadata;
 
 #[cfg(test)]
 mod onboarding_tests {
-    use super::discord::agentdesk_config::{
+    use super::chat::agentdesk_config::{
         AgentSetupConfigInput, AgentSetupConfigMutation, ensure_agent_setup_config,
     };
     use super::onboarding::{plan_completion, save_existing_for_test};

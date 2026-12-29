@@ -1,0 +1,1 @@
+adk-discord src/services/discord/catch_up.rs services::discord::catch_up::catch_up_recovery_tests::stale_checkpoint_prune_preserves_last_message_lock_sidecars adk-chat src/services/discord/catch_up.rs services::chat::catch_up::catch_up_recovery_tests::stale_checkpoint_prune_preserves_last_message_lock_sidecars

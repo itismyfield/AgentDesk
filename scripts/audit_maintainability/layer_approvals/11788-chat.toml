@@ -1,0 +1,7 @@
+schema_version = 1
+issue = 11788
+summary = "채팅 모듈과 엔진 파일의 위치만 바뀌며 참조 수는 그대로다."
+move = [
+  { section = "reverse_dependencies", old_id = "25d1050c52ea114256acd660735c84827c3e7bfd632485e2b84050d55d74d127", new_id = "8bedcb483355b109b816d7f785775e9e8164bc82f581d24fdb8cb4bb11a2ec8a", reason = "session_status_hook에서 dispatched_sessions를 부르는 기존 경로를 src/adk_chat_lib.rs::crate::services::chat::session_status_hook로 이동한다." },
+  { section = "reverse_dependencies", old_id = "b34d2a83b2bf4d64d81c4fd39c341adcf1a15498e1f2ec8ce69bd20cf728f572", new_id = "777d0a6dce9c97ef540f5992a8f7ed0c43cf05967f4c94de2ea0faf243e48e03", reason = "internal_api에서 dispatched_sessions를 부르는 기존 경로를 src/adk_engine_lib.rs::crate::services::local_api로 이동한다." },
+]

@@ -10,7 +10,7 @@ use super::clock::{CatchUpClock, SYSTEM_CLOCK};
 use super::{CatchUpRetryState, SharedData};
 use crate::domain::provider::ProviderKind;
 
-pub(in crate::services::discord) type RegisterCandidates =
+pub(in crate::services::chat) type RegisterCandidates =
     fn(&SharedData, &ProviderKind, HashMap<ChannelId, bool>);
 
 pub(super) struct CatchUpDeps<'a, A: CatchUpDiscordApi + ?Sized> {

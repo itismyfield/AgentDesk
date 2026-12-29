@@ -1,8 +1,8 @@
-use crate::services::discord::formatting::text_reply;
+use crate::services::chat::formatting::text_reply;
 
 use poise::serenity_prelude as serenity;
 
-use super::{Data, Error, check_owner, id_bridge, safety_refusal_card};
+use super::{Data, Error, check_owner, ids, safety_refusal_card};
 
 pub(super) async fn component(
     ctx: &serenity::Context,
@@ -17,9 +17,9 @@ pub(super) async fn component(
     component
         .create_response(ctx, serenity::CreateInteractionResponse::Defer(defer))
         .await?;
-    let reply = if check_owner(id_bridge::user_id(component.user.id), &data.shared).await {
+    let reply = if check_owner(ids::user_id(component.user.id), &data.shared).await {
         apply(
-            id_bridge::channel_id(component.channel_id),
+            ids::channel_id(component.channel_id),
             data,
             choice,
             clear,

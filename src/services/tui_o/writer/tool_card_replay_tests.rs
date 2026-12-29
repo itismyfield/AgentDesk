@@ -119,6 +119,42 @@ async fn recorded_card_survives_off_restart() {
         2,
         "second restart must not duplicate the card"
     );
+
+    let pending = tool("pending", "Read");
+    let mut active = repl_stream(&mut writer, Level::Detail);
+    deliver_all(&mut writer, &active.derive(&pending)).await;
+    let expected = card(&active.derive(&body("after-pending")));
+    for entry in std::mem::take(&mut active.cards.as_mut().unwrap().entries) {
+        writer.record(entry.into()).unwrap();
+    }
+    drop((active, writer));
+
+    let mut writer = harness.writer();
+    let mut restored = repl_stream(&mut writer, Level::Off);
+    assert!(restored.derive(&tool("m1", "Bash")).is_empty());
+    let resumed = restored.derive(&pending);
+    assert_eq!(card(&resumed), expected);
+    deliver_all(&mut writer, &resumed).await;
+    assert!(restored.derive(&pending).is_empty());
+    assert_eq!(harness.port.posts().len(), 3);
+
+    let later = tool("later", "Bash");
+    let mut active = repl_stream(&mut writer, Level::Detail);
+    deliver_all(&mut writer, &active.derive(&later)).await;
+    let mut refreshed = repl_stream(&mut writer, Level::Off);
+    assert!(refreshed.derive(&pending).is_empty());
+    for (stream, reason) in [
+        (&mut restored, pieces::TOOL_CALL_PANEL),
+        (&mut refreshed, pieces::TOOL_CALL_CARD),
+    ] {
+        assert_eq!(
+            stream.derive(&later),
+            [Derived::Excluded {
+                unit_key: tool_key("later"),
+                reason: reason.into()
+            }]
+        );
+    }
 }
 
 fn card_plan(writer: &mut Writer, records: &[CapturedRecord], enabled: bool) -> Vec<Derived> {

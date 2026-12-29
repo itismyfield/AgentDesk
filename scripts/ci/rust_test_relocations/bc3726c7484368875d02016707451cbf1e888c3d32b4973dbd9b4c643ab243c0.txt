@@ -1,0 +1,1 @@
+adk-discord src/services/discord/turn_presence/activity/unbound/unit_tests.rs services::discord::turn_presence::activity::unbound::tests::u_host_scope_hosted_legacy_disconnected_quiet_row_is_absent_pg adk-chat src/services/chat/watch/activity/unbound/unit_tests.rs services::chat::watch::activity::unbound::tests::u_host_scope_hosted_legacy_disconnected_quiet_row_is_absent_pg
