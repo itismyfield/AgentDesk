@@ -5,7 +5,7 @@ use std::sync::Arc;
 use super::exclusion_reason::{
     ExclusionReason, IMAGE_ATTEMPTED, SHARED_REASONS, TOOL_CALL_CARD, TURN_SUMMARY_REPLACED,
 };
-use super::{LedgerState, PieceOutcome, TextExclusions};
+use super::{LedgerState, NativeExclusions, PieceOutcome, TextExclusions};
 use crate::services::tui_o::shadow::{
     ShadowProvider, TURN_SUMMARY_SUFFIX, UnitKey, UnitKeyRef, UnitKind,
 };
@@ -14,7 +14,7 @@ use crate::services::tui_o::size_estimate::map_bytes;
 type Prefix = (u64, ShadowProvider, UnitKind);
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-enum CompactKey {
+pub(super) enum CompactKey {
     Tool([u8; 24]),
     Uuid(uuid::Uuid, bool),
 }
@@ -48,13 +48,13 @@ impl CompactKey {
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-enum ResultKey<S> {
+pub(super) enum ResultKey<S> {
     Compact(CompactKey),
     Text(S),
 }
 
 #[derive(Clone, Debug)]
-enum ResultEntry {
+pub(super) enum ResultEntry {
     Compact(CompactKey, u8),
     Text(Box<str>, u8),
     Custom(Box<(ResultKey<Box<str>>, ExclusionReason)>),
@@ -104,13 +104,6 @@ impl ResultEntry {
             _ => 0,
         }
     }
-}
-
-#[derive(Clone, Debug, Default)]
-pub(in crate::services::tui_o) struct NativeExclusions {
-    initial: Arc<hashbrown::HashTable<ResultEntry>>,
-    updates: hashbrown::HashTable<ResultEntry>,
-    hasher: RandomState,
 }
 
 impl Eq for NativeExclusions {}

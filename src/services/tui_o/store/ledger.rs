@@ -21,7 +21,6 @@ mod byte_estimates;
 pub(in crate::services::tui_o) use byte_estimates::LedgerBytes;
 pub(in crate::services::tui_o) mod exclusion_reason;
 mod exclusions;
-pub(in crate::services::tui_o) use exclusions::NativeExclusions;
 pub mod input_notices;
 mod piece;
 pub(in crate::services::tui_o) use piece::PieceDetails;
@@ -229,6 +228,13 @@ type ExclusionReasons = HashMap<Box<str>, exclusion_reason::ExclusionReason>;
 struct TextExclusions {
     initial: Arc<ExclusionReasons>,
     updates: ExclusionReasons,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(in crate::services::tui_o) struct NativeExclusions {
+    initial: Arc<hashbrown::HashTable<exclusions::ResultEntry>>,
+    updates: hashbrown::HashTable<exclusions::ResultEntry>,
+    hasher: RandomState,
 }
 
 #[derive(Clone, Debug, Default)]
