@@ -74,14 +74,10 @@ fn report_threshold_crossing(count: i64, threshold: u32) -> u64 {
         threshold,
         "[relay-signal] relay-loss signal crossed threshold: {summary}"
     );
-    super::emit::emit_event(
+    super::emit::emit_signal(
         RELAY_SIGNAL_THRESHOLD_EVENT_TYPE,
         None,
-        None,
-        None,
-        None,
         Some(SIGNAL_KEY),
-        None,
         json!({
             "signal": SIGNAL_KEY,
             "label": SIGNAL_LABEL,
@@ -154,14 +150,10 @@ fn record_idle_cleanup_preserved_with(
             "[relay-signal] {summary}"
         );
     }
-    super::emit::emit_event(
+    super::emit::emit_signal(
         IDLE_CLEANUP_PRESERVED_EVENT_TYPE,
-        None,
-        None,
         Some(session_key),
-        None,
         Some(preserved_reason),
-        None,
         json!({
             "channel": channel,
             "preserved_reason": preserved_reason,
