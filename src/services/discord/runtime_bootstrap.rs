@@ -241,7 +241,7 @@ pub async fn run_bot(token: &str, provider: ProviderKind, context: RunBotContext
     } = context;
 
     let health_registry = &reconcile.health_registry;
-    let api_port = reconcile.api_port;
+    let api_port = reconcile.api_port();
 
     if let Some(bot_name) = should_skip_agent_runtime_launch(token) {
         reconcile.arrive(None).await;

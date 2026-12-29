@@ -129,6 +129,11 @@ pub struct Connection {
     pub channels: ChannelCache,
     pub client: Box<dyn std::any::Any + Send + Sync>,
 }
+impl std::fmt::Debug for Connection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Connection").finish_non_exhaustive()
+    }
+}
 impl RuntimeHttpCache {
     pub fn channel_cache(&self) -> Option<ChannelCache> {
         self.gateway.get().map(|ctx| ctx.channels.clone())

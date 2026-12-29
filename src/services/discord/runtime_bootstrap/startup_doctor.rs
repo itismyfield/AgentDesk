@@ -42,6 +42,10 @@ impl ReconcileBarrier {
         })
     }
 
+    pub(super) fn api_port(&self) -> u16 {
+        self.api_port
+    }
+
     pub(super) async fn arrive(&self, provider: Option<&ProviderKind>) {
         let _rearm = arrive_with(self, provider).await;
     }
