@@ -33,7 +33,7 @@ class CellHelpers(unittest.TestCase):
         parent, other = "13000", "13001"
         notify, provider, command = "15001", "15002", "15003"
         instance = "58bc3957-0103-4be4-ac69-1602377bcf6e"
-        for fault in ("", "wrong-bot", "missing-post", "reordered-long", "ended-under-another-session"):
+        for fault in ("", "wrong-bot", "missing-post", "leak", "duplicate", "reordered-long", "ended-under-another-session"):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp).resolve()
                 (root / "runtime/sessions").mkdir(parents=True)
@@ -112,18 +112,18 @@ class CellHelpers(unittest.TestCase):
                                          turn_id=f"discord:{parent}:13002", status="started")
                         else:
                             mid = str(16000 + len(public))
-                            contract = (
-                                "📨 **회신 필수 계약**: 이 핸드오프는 회신을 요구합니다. 작업/검토를 마치면 결과·결론을 요청자 `codex`에게 반드시 회신하세요. "
-                                '회신은 `agentdesk send-to-agent --from <self> --to codex --message "..." --expect-reply false` '
-                                "로 보냅니다(현재 요청의 callback 정보·채널 규칙 우선)."
-                                if want == "true" else
-                                "📭 **회신 불필요 계약**: 이 핸드오프는 회신을 요구하지 않습니다. "
-                                "별도 보고 없이 처리하세요(중대한 이슈를 발견한 경우에만 자율적으로 회신)."
-                            )
-                            quoted = "\n".join("> " + line for line in val("--message").split("\n"))
-                            text = f"↪ codex → claude · 요청\n\n{quoted}\n\n──────────\n{contract}"
+                            text = f"**codex → claude** · 보낸 채널 미상\n{val('--message')}"
+                            row = post(mid, parent, notify if fault == "wrong-bot" else command, text)
+                            if want == "true":
+                                row["content"] = ""
+                                panel = [dict(type=10, content=text)]
+                                if fault == "leak":
+                                    panel.append(dict(type=10, content="agentdesk send-to-agent --expect-reply false"))
+                                row["components"] = [dict(type=17, components=panel)]
                             if fault != "missing-post" or want != "true":
-                                public.append(post(mid, parent, notify if fault == "wrong-bot" else command, text))
+                                public.append(row)
+                            if fault == "duplicate" and want == "true":
+                                public.append(dict(row, id=str(int(mid) + 1)))
                             reply = dict(to_agent_id="claude", channel_id=parent, channel_kind="cc", bot="command",
                                          prefixed=True, message_id=mid)
                     elif name == "send":
@@ -154,7 +154,7 @@ class CellHelpers(unittest.TestCase):
                 self.assertEqual(set(steps), {"start-turn", "expect-true", "expect-false", "long-send"})
                 self.assertEqual(steps["start-turn"]["status"], "fail" if fault == "ended-under-another-session" else "pass", steps)
                 self.assertEqual(steps["long-send"]["status"], "fail" if fault == "reordered-long" else "pass", steps)
-                self.assertEqual(steps["expect-true"]["status"], "fail" if fault in {"wrong-bot","missing-post"} else "pass", steps)
+                self.assertEqual(steps["expect-true"]["status"], "fail" if fault in {"wrong-bot", "missing-post", "leak", "duplicate"} else "pass", steps)
                 self.assertEqual(steps["expect-false"]["status"], "fail" if fault == "wrong-bot" else "pass", steps)
                 if not fault:
                     self.assertGreater(len(steps["long-send"]["observed"]["message_ids"]), 1)

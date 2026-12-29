@@ -57,6 +57,7 @@ pub struct StartAgentTurnBody {
 
 #[derive(Debug, Deserialize)]
 pub struct AgentHandoffBody {
+    pub from_channel_id: Option<u64>,
     pub from_agent_id: String,
     pub prompt: String,
     #[serde(default)]
@@ -499,6 +500,7 @@ pub use transcripts::{
 
 #[derive(Debug, Deserialize)]
 pub struct AgentMessageBody {
+    pub from_channel_id: Option<u64>,
     pub from_agent_id: String,
     pub message: String,
     #[serde(default)]
@@ -549,6 +551,7 @@ pub async fn agent_message(
         registry,
         pool,
         AgentCommandRequest {
+            from_channel_id: body.from_channel_id,
             from_agent_id: &body.from_agent_id,
             to_agent_id: &to_agent_id,
             message: &body.message,
@@ -737,6 +740,7 @@ pub async fn agent_handoff(
             start_agent_handoff_turn(
                 registry,
                 pool,
+                body.from_channel_id,
                 &body.from_agent_id,
                 &to_agent_id,
                 &body.prompt,

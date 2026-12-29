@@ -1,5 +1,5 @@
 use axum::Json;
-use axum::extract::{Path, Query};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
@@ -53,6 +53,23 @@ pub async fn list(
 ) -> AppResult<Json<ProjectRunsResponse>> {
     let listed = runs::since(&scope.pool, query.stage.as_deref(), query.since).await;
     json_result(listed.map(|runs| ProjectRunsResponse { runs }))
+}
+
+pub async fn receipt(
+    State(site): State<super::Site>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<bool>, StatusCode> {
+    let unavailable = StatusCode::SERVICE_UNAVAILABLE;
+    let pool = site.pool.as_ref().ok_or(unavailable)?;
+    let run = runs::get(pool, id).await.map_err(|_| unavailable)?;
+    if run.node_id.as_ref() != Some(&site.node) {
+        return Err(StatusCode::CONFLICT);
+    }
+    let bot = site.bots.as_deref().ok_or(unavailable)?;
+    crate::services::project_engine::agent::local_receipt(pool, &run, bot)
+        .await
+        .map(Json)
+        .map_err(|_| unavailable)
 }
 
 pub async fn get(scope: Scope, Path(id): Path<Uuid>) -> AppResult<Json<ProjectRunDetailResponse>> {

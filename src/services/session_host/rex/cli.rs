@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::services::process::output_within;
 use crate::services::session_host::call_failure::CallFailure;
@@ -111,24 +111,5 @@ impl RexCli {
         }
         serde_json::from_slice(&reply)
             .map_err(|error| CallFailure::Unknown(format!("rex {method}: {error}")))
-    }
-
-    pub(super) fn terminal(
-        &self,
-        target: Terminal<'_>,
-        method: &str,
-    ) -> Result<Value, CallFailure> {
-        let input = json!({"session_id": target.session, "block_id": target.block, "args": {}});
-        let method = format!("com.superlogical.terminal.{method}");
-        self.api(&method, &input, READ_WAIT)
-    }
-
-    pub(super) fn status(
-        &self,
-        target: Terminal<'_>,
-    ) -> Result<Option<Osc7501Record>, CallFailure> {
-        let reply = self.terminal(target, "program_status")?;
-        let records = reply["records"].as_array();
-        Ok(records.into_iter().flatten().find_map(root_status))
     }
 }

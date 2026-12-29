@@ -5,6 +5,7 @@ use sqlx::PgPool;
 
 use super::{ChannelProfiles, Engine, end, mark, work};
 use crate::config::Config;
+use crate::db::dispatched_sessions::hosted_execution::thread_unoccupied;
 use crate::db::projects::Control;
 use crate::db::projects::runs::{self, Open};
 use crate::db::turns;
@@ -12,7 +13,8 @@ use crate::domain::pipeline::{Candidate, Executor, Kind, Outcome, Run, Stage, St
 use crate::services::git::{ProjectRepo, project_repo};
 use crate::services::provider_usage::{policy, snapshots};
 use crate::services::routines::discord_port::{
-    RoutineInputClaim, RoutineInputTarget, RoutineTurnStartRequest,
+    RoutineBotHttpPort, RoutineInputClaim, RoutineInputTarget, RoutineTurnStartRequest,
+    forward_receipt,
 };
 use crate::services::routines::provider_choice::{
     AgentProviderChannels, ProviderChoice, channel_snowflake,
@@ -30,6 +32,29 @@ fn origin(run: &Run) -> String {
 
 fn thread_of(run: &Run) -> Option<u64> {
     run.evidence["thread_id"].as_str()?.parse().ok()
+}
+
+pub async fn local_receipt(pool: &PgPool, run: &Run, bot: &dyn RoutineBotHttpPort) -> Result<bool> {
+    let provider = &run.agent().context("project agent")?.provider;
+    let thread = thread_of(run).context("project thread")?;
+    bot.previous_input(pool, provider, thread, &origin(run))
+        .await
+}
+
+pub(super) fn postponed(run: &Run) -> bool {
+    run.check_after.is_some()
+        && run.evidence["turn_id"].is_null()
+        && run.evidence["recheck_at"].is_string()
+}
+
+pub(super) fn overdue(open: &Open, run: &Run) -> bool {
+    open.admits(run)
+        && run.state == State::Started
+        && run.evidence["cancel"] != true
+        && (!run.evidence["turn_id"].is_null() || postponed(run))
+        && run
+            .check_after
+            .is_some_and(|at| open.case.now >= at + Duration::minutes(5))
 }
 
 pub async fn parent_of<'e>(
@@ -130,6 +155,7 @@ fn allowed(
              JOIN projects p ON p.id = i.project_id
              WHERE r.id = $1 AND r.state <> 'settled' AND p.control = 'running'
                AND r.control_epoch = $2 AND p.control_epoch = $2
+               AND (r.evidence->>'recheck_at' IS NULL OR r.check_after IS NULL)
                AND (r.started_at IS NOT NULL OR r.evidence->'released' IS DISTINCT FROM 'true'))",
         );
         let (pool, provider) = (pool.clone(), provider.clone());
@@ -175,6 +201,38 @@ fn allowed(
 }
 
 impl Engine {
+    pub(super) async fn stalled(&self, config: &Config, run: &Run, why: &str) -> Result<()> {
+        if run.evidence["recheck_block"] != why {
+            mark(&self.pool, config, run, |current, _| {
+                if current == run {
+                    current.evidence["recheck_block"] = json!(why);
+                }
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
+    async fn recheck_block(&self, run: &Run, by: &Candidate) -> Result<Option<&'static str>> {
+        let Some(thread) = thread_of(run) else {
+            return Ok(Some("스레드를 찾을 수 없어요"));
+        };
+        let node = run.node_id.as_deref().unwrap_or(THREADS);
+        let held = if node != THREADS && node != self.node {
+            let path = format!("/api/project-runs/{}/receipt", run.id);
+            forward_receipt(&self.pool, node, &path).await?
+        } else if let Some(bot) = self.bots.as_deref() {
+            local_receipt(&self.pool, run, bot).await?
+        } else {
+            return Ok(Some("실행 봇이 준비되지 않았어요"));
+        };
+        if held {
+            return Ok(Some("이전 입력이 아직 처리 중이에요"));
+        }
+        let idle = thread_unoccupied(&self.pool, thread, &by.provider, by.agent.as_deref()).await?;
+        Ok((!idle).then_some("세션이 아직 작업 중이에요"))
+    }
+
     pub(super) async fn tend_thread(
         &self,
         config: &Config,
@@ -193,7 +251,20 @@ impl Engine {
         let running = open.project.control == Control::Running;
         let pending = evidence["turn_id"].is_null();
         let due = run.check_after.is_none_or(|at| at <= open.case.now);
-        let ended = !pending && due && self.over(run, by).await?;
+        let retry = postponed(run);
+        if retry && (!due || !open.admits(run)) {
+            return Ok(());
+        }
+        let mut ended = retry || !pending && due && self.over(run, by).await?;
+        if overdue(open, run) {
+            if *slots == 0 {
+                return self.stalled(config, run, "실행할 자리가 없어요").await;
+            }
+            if !ended && let Some(why) = self.recheck_block(run, by).await? {
+                return self.stalled(config, run, why).await;
+            }
+            ended = true;
+        }
         let def = &open.case.definition;
         let code = def.stage(&run.stage_id).is_some_and(|s| def.code_stage(s));
         if running && code && run.kind == Kind::Work && (ended || run.state == State::Reserved) {
@@ -218,7 +289,7 @@ impl Engine {
                 return Ok(());
             }
         }
-        if pending {
+        if pending && !retry {
             let dropped = !running || evidence["released"] == true && run.started_at.is_none();
             if dropped && !evidence["error"].is_null() {
                 let why = "턴을 시작하기 전에 조건이 바뀌었습니다.";
@@ -251,12 +322,23 @@ impl Engine {
             return Ok(());
         }
         *slots -= usize::from(fresh);
-        mark(&self.pool, config, run, |run, _| {
-            run.evidence["turn"] = json!(run.evidence["turn"].as_u64().unwrap_or_default() + 1);
-            run.evidence["turn_id"] = Value::Null;
-            run.evidence["say"] = json!(say);
-            run.evidence["asked"] = json!(asked);
-            run.check_after = None;
+        mark(&self.pool, config, run, |next, _| {
+            if next != run {
+                return;
+            }
+            if let Some(at) = run.check_after.filter(|_| retry || !late) {
+                next.evidence["recheck_at"] = json!(at);
+            }
+            if let Some(fields) = next.evidence.as_object_mut() {
+                fields.remove("recheck_block");
+            }
+            if !retry {
+                next.evidence["turn"] = json!(evidence["turn"].as_u64().unwrap_or_default() + 1);
+            }
+            next.evidence["turn_id"] = Value::Null;
+            next.evidence["say"] = json!(say);
+            next.evidence["asked"] = json!(asked);
+            next.check_after = None;
         })
         .await
     }
@@ -383,7 +465,9 @@ impl Engine {
             .await?;
         }
         let request = RoutineTurnStartRequest {
-            interrupt_policy: None,
+            interrupt_policy: run.evidence["recheck_at"]
+                .as_str()
+                .map(|_| crate::domain::agent_handoff::InterruptPolicy::NextTurn),
             admission: allowed(
                 &self.pool,
                 open,
@@ -404,6 +488,9 @@ impl Engine {
             run.evidence["told"] = json!(told);
             run.evidence["error"] = Value::Null;
             run.evidence["error_at"] = Value::Null;
+            if let Some(fields) = run.evidence.as_object_mut() {
+                fields.remove("recheck_at");
+            }
             run.state = State::Started;
             if run.started_at.is_none() && run.node_id.as_deref() != Some(THREADS) {
                 let minutes = def.stage(&run.stage_id).and_then(|stage| stage.timeout_min);
@@ -422,6 +509,9 @@ impl Engine {
             return end(&self.pool, config, run, Outcome::Errored, &why).await;
         }
         mark(&self.pool, config, run, |run, now| {
+            if postponed(run) {
+                return;
+            }
             if run.state != State::Reserved
                 || run.node_id.is_some()
                 || run.executor == Executor::Decision
