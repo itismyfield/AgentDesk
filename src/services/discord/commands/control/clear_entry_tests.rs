@@ -2510,7 +2510,6 @@ async fn direct_home_receives_the_first_clear_without_a_thread_owner_pg() {
     };
     let (parent, target) = (7_583_850, "direct-worker");
     let (rig, child, _guards) = fresh_thread(parent, ProviderKind::Claude, false).await;
-    let (listener, _peer) = forwarding_peer(&rig, target).await;
     let id = OwnerIdentity::new("claude", &parent.to_string());
     let saved = homes::write(&rig.pool, &id, 0, uuid::Uuid::new_v4(), Some(target))
         .await
@@ -2525,6 +2524,63 @@ async fn direct_home_receives_the_first_clear_without_a_thread_owner_pg() {
         panic!("parent did not move")
     };
     session_host::thread_host::observe_home(parent, home.revision, home.home_instance_id);
+    assert_forwarded_clear(&rig, &[child], target).await;
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn direct_first_commands_without_saved_parent_mode_pg() {
+    use crate::services::discord::host_defer_gate::host_decision_of;
+    use crate::services::tui_o::{channel_policy::BootChannels, cutover::test_override};
+    use ProviderKind::{Antigravity, Claude, Codex};
+    use serde_json::json;
+    use session_host::{host_decision::HostDecision, surface_policy, thread_host};
+    let target = "direct-worker";
+    for (parent, provider, moved) in [
+        (7_583_940, Claude, false),
+        (7_583_950, Codex, false),
+        (7_583_960, Antigravity, false),
+        (7_583_970, Antigravity, true),
+    ] {
+        let (rig, child, _guards) = fresh_thread(parent, provider.clone(), false).await;
+        let channel = if provider == Antigravity {
+            json!(parent.to_string())
+        } else {
+            json!({"id":parent.to_string(),"runtime":"tui"})
+        };
+        let home = if moved { "gateway" } else { target };
+        let config = serde_json::from_value(json!({
+            "server": {},
+            "cluster":{"enabled":true,"instance_id":"gateway","gateway_preferred_instance_id":"gateway"},
+            "agents":[{"id":"one","name":"One","o_home":home,"channels":{(provider.as_str()):channel}}],
+            "agy_acp":{"enabled":true}, "tui_o":{"writer":{"channels":[parent]}}
+        })).unwrap();
+        let _boot = test_override::force_boot(BootChannels::validate(&config).unwrap());
+        if moved {
+            thread_host::observe_home(parent, 1, Some(target.into()));
+        }
+        assert_forwarded_clear(&rig, &[child, parent.into()], target).await;
+        if provider != Antigravity {
+            use crate::domain::host_observation::HostKind::HerdrCore;
+            thread_host::begin_move(child.get(), HerdrCore, None, Some(thread_host::Mode::Tui));
+            thread_host::end_switch(child.get(), true);
+        }
+        for id in [parent, child.get()] {
+            assert_eq!(
+                host_decision_of(rig.shared(), &provider, id).await,
+                HostDecision::Unconfigured
+            );
+            assert_eq!(
+                surface_policy::mode(&provider, id),
+                Ok(thread_host::Mode::Stream)
+            );
+        }
+        rig.finish().await;
+    }
+}
+
+async fn assert_forwarded_clear(rig: &Rig, channels: &[ChannelId], target: &'static str) {
+    let (listener, _peer) = forwarding_peer(rig, target).await;
     let (sent, mut seen) = tokio::sync::mpsc::unbounded_channel();
     let peer = axum::Router::new().route(
         "/api/channels/{channel}/clear",
@@ -2540,14 +2596,14 @@ async fn direct_home_receives_the_first_clear_without_a_thread_owner_pg() {
         ),
     );
     let server = tokio::spawn(async move { axum::serve(listener, peer).await.unwrap() });
-    let replies = rig.clear(Entry::Text, child).await;
+    for &child in channels {
+        let replies = rig.clear(Entry::Text, child).await;
+        assert_eq!(
+            seen.try_recv().ok(),
+            Some((child.to_string(), Value::from("!clear")))
+        );
+        assert!(seen.try_recv().is_err());
+        assert_eq!(replies, [SESSION_CLEARED_RESPONSE]);
+    }
     server.abort();
-    assert_eq!(
-        seen.try_recv().ok(),
-        Some((child.to_string(), Value::from("!clear")))
-    );
-    assert!(seen.try_recv().is_err());
-    assert_eq!(replies, [SESSION_CLEARED_RESPONSE]);
-    drop(_peer);
-    rig.finish().await;
 }
