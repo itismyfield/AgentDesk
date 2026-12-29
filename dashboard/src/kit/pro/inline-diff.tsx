@@ -311,7 +311,7 @@ export const InlineDiff = forwardRef<InlineDiffHandle, InlineDiffProps>(function
   const [view, setView] = useState(defaultView), [mobile, setMobile] = useState(false), [sheetOpen, setSheetOpen] = useState(false);
   const [lastActive, setLastActive] = useState<number | null>(null), [position, setPosition] = useState({ left: 8, top: 0 }), [placement, setPlacement] = useState<'top' | 'bottom'>('top');
   const root = useRef<HTMLElement>(null), card = useRef<HTMLDivElement>(null), popover = useRef<HTMLDivElement>(null), sheet = useRef<HTMLDivElement>(null), undoButton = useRef<HTMLButtonElement>(null), closeButton = useRef<HTMLButtonElement>(null);
-  const decisions = useRef<Review>({}), history = useRef<{ previous: Review; indices: number[] }[]>([]), last = useRef<number | null>(null), leaveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined), restoreFocus = useRef(false), wasOpen = useRef(false), touchPress = useRef(false), focusSheet = useRef(false);
+  const decisions = useRef<Review>({}), history = useRef<{ previous: Review; indices: number[] }[]>([]), last = useRef<number | null>(null), leaveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined), wasOpen = useRef(false), focusSheet = useRef(false);
   const pending = changeSegments.map((_, index) => index).filter((index) => !review[index]);
   const valid = (index: number | null): index is number => index !== null && Number.isInteger(index) && index >= 0 && index < changeSegments.length && !decisions.current[index];
   const active = [hover, keyboard, external].find(valid) ?? null;
@@ -346,9 +346,8 @@ export const InlineDiff = forwardRef<InlineDiffHandle, InlineDiffProps>(function
   }, []);
   useEffect(() => {
     const outside = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node) && !sheet.current?.contains(event.target as Node)) { if (mobile && sheetOpen) closeSheet(); else { setExternal(null); setHover(null); } } };
-    const keyboardInput = () => { touchPress.current = false; };
-    document.addEventListener('pointerdown', outside); document.addEventListener('keydown', keyboardInput, true);
-    return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', keyboardInput, true); };
+    document.addEventListener('pointerdown', outside);
+    return () => { document.removeEventListener('pointerdown', outside); };
   }, [mobile, sheetOpen, active]);
   useLayoutEffect(() => {
     if (active === null) { wasOpen.current = false; return; }
@@ -400,12 +399,18 @@ export const InlineDiff = forwardRef<InlineDiffHandle, InlineDiffProps>(function
     scrollToChange(target);
   }
   function closeSheet() {
-    const target = active; restoreFocus.current = true; setSheetOpen(false); setExternal(null); setHover(null); setKeyboard(null);
-    requestAnimationFrame(() => { if (target !== null) visibleProposal(target)?.focus({ preventScroll: true }); restoreFocus.current = false; });
+    const target = active; setSheetOpen(false); setExternal(null); setHover(null); setKeyboard(null);
+    requestAnimationFrame(() => { if (target !== null) visibleProposal(target)?.focus({ preventScroll: true }); });
+  }
+  function toggleMobileSheet(index: number) {
+    if (!valid(index)) return;
+    const close = sheetOpen && active === index;
+    setHover(null); setKeyboard(null); setExternal(close ? null : index); focusSheet.current = !close; setSheetOpen(!close);
   }
   function proposalKey(event: KeyboardEvent<HTMLElement>, index: number) {
     if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return;
-    if (event.key.toLowerCase() === 'y' || event.key === 'Enter') { event.preventDefault(); decide([index], 'accepted', true); }
+    if (mobile && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); toggleMobileSheet(index); }
+    else if (event.key.toLowerCase() === 'y' || event.key === 'Enter') { event.preventDefault(); decide([index], 'accepted', true); }
     else if (event.key.toLowerCase() === 'n' || event.key === 'Backspace' || event.key === 'Delete') { event.preventDefault(); decide([index], 'rejected', true); }
     else if (event.key === 'Escape') { event.preventDefault(); event.currentTarget.blur(); setKeyboard(null); }
   }
@@ -417,9 +422,8 @@ export const InlineDiff = forwardRef<InlineDiffHandle, InlineDiffProps>(function
       const before = side !== 'suggested' ? item.remove : '', after = side !== 'original' ? item.insert : '';
       return <span key={segmentIndex} className="aui-inline-diff-proposal" data-change-index={index} data-decision={decision} data-active={active === index} role={accessible ? 'button' : undefined} tabIndex={accessible ? 0 : undefined} aria-label={accessible ? words.proposalAria(count(index + 1), count(changeSegments.length), description(item, words)) : undefined} aria-pressed={accessible ? active === index : undefined}
         onPointerEnter={(event) => { if (!decision && event.pointerType === 'mouse') { cancelLeave(); setHover(index); } }} onPointerLeave={(event) => { if (event.pointerType === 'mouse') leave(); }}
-        onPointerDown={() => { touchPress.current = true; }} onPointerCancel={() => { touchPress.current = false; }}
-        onClick={(event) => { if (decision) return; if (mobile || event.detail === 0 && window.matchMedia('(pointer:coarse),(max-width:899px)').matches) { const close = sheetOpen && active === index; setHover(null); setKeyboard(null); setExternal(close ? null : index); focusSheet.current = !close; setSheetOpen(!close); } else setExternal(index); touchPress.current = false; }}
-        onFocus={() => { if (!decision) { setKeyboard(index); if (mobile && !restoreFocus.current && !touchPress.current) setSheetOpen(true); } }} onBlur={() => setKeyboard((current) => current === index ? null : current)} onKeyDown={(event) => proposalKey(event, index)}>
+        onClick={(event) => { if (decision) return; if (mobile || event.detail === 0 && window.matchMedia('(pointer:coarse),(max-width:899px)').matches) toggleMobileSheet(index); else setExternal(index); }}
+        onFocus={() => { if (!decision) setKeyboard(index); }} onBlur={() => { if (!(mobile && sheetOpen)) setKeyboard((current) => current === index ? null : current); }} onKeyDown={(event) => proposalKey(event, index)}>
         {before && <del aria-hidden={decision === 'accepted' || undefined}>{before}</del>}{after && <ins aria-hidden={decision === 'rejected' || undefined}>{after}</ins>}
         {decision && side === 'suggested' && decision === 'rejected' ? <span>{item.remove}</span> : null}{decision && side === 'original' && decision === 'accepted' ? <span>{item.insert}</span> : null}
       </span>;
