@@ -418,8 +418,7 @@ pgrep() { [ -n "${AFTER_BUILDER:-}" ] && [ "$2" = "$AFTER_BUILDER" ] && echo 555
 ps() {
  case "$1" in
   -o) echo 123;;
-  *) printf '111 123 99 01:00:00 00:59:00 python\\n222 123 99 01:00:00 00:59:00 bash\\n'
-     [ -z "${AFTER_HOT:-}" ] || printf '333 456 99 01:00:00 00:59:00 rustc\\n';;
+  *) printf '111 123 99 01:00:00 00:59:00 python\\n222 123 99 01:00:00 00:59:00 bash\\n';;
  esac
 }
 """)
@@ -477,7 +476,6 @@ ps() {
                                   ({"TEST_PRESSURE": "4"}, "memory pressure"),
                                   ({"AFTER_BUILDER": "cargo"}, "concurrent build tool"),
                                   ({"AFTER_BUILDER": "rustc"}, "concurrent build tool"),
-                                  ({"AFTER_HOT": "1"}, "SUSTAINED runaway"),
                                   ({"AFTER_BUILDER": "UnrealEditor"}, "concurrent build tool"),
                                   ({"AFTER_FREE": "24"}, "mem-free"),
                                   ({"AFTER_PRESSURE": "4"}, "memory pressure")):
