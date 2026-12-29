@@ -7,6 +7,7 @@ mod agents_input_result;
 mod agents_remote_requests;
 mod agents_setup;
 mod agents_turn_deliver;
+pub(super) use agents_turn_deliver::channel::start as start_imessage;
 pub(in crate::server) mod agents_turn_target {
     pub(super) use adk_chat::agents_turn_target::*;
     pub(in crate::server) mod rotation;
