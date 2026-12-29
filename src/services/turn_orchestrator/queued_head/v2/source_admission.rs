@@ -975,7 +975,10 @@ impl Owner {
         let receipt = ticket.receipt_for(&whole);
         let mut execution = execution;
         if execution["metadata"]["imessage_channel"].is_object() {
-            let busy=self.snapshots().find_map(|snap| Self::context_in(snap,&receipt)?.execution.as_ref()?["metadata"]["imessage_channel"]["busy"].as_bool());
+            let busy = self.snapshots().find_map(|snap| {
+                let saved = Self::context_in(snap, &receipt)?.execution.as_ref()?;
+                saved.pointer("/metadata/imessage_channel/busy")?.as_bool()
+            });
             if let Some(busy) = busy {
                 execution["metadata"]["imessage_channel"]["busy"] = busy.into();
             }

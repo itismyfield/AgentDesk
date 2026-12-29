@@ -97,6 +97,27 @@ class ChannelTests(unittest.TestCase):
         self.assertTrue(self.open().send(job))
         self.assertEqual(self.open().read()["target"], job["target"])
 
+    def test_confirming_quote_expires_without_blocking_next_person(self):
+        from unittest.mock import patch
+        job = dict(person=7, id="00000000-0000-4000-8000-000000000010", target=None, body="reply")
+        with patch("imessage_channel.time.time", return_value=10):
+            self.open().send(job)
+        self.put("reply", is_from_me=1)
+        self.put("ask", thread_originator_guid="reply")
+        self.put("peer", 5, 3)
+        with patch("imessage_channel.time.time", return_value=13):
+            self.assertIsNone(self.open().read()["target"])
+        self.open().ack("ask")
+        self.assertEqual(self.open().read()["guid"], "peer")
+
+    def test_failed_sender_does_not_claim_a_matching_external_reply(self):
+        job = dict(person=7, id="00000000-0000-4000-8000-000000000011", target=None, body="ok")
+        self.open().send(job)
+        (self.root / "done" / (job["id"]+".result")).write_text("failed")
+        self.put("ok", is_from_me=1)
+        self.assertFalse(self.open().send(job))
+        self.assertFalse((self.root / "threads.jsonl").exists())
+
     def test_busy_confirmation_after_disconnect_is_idempotent(self):
         from unittest.mock import patch
         job = dict(person=7, id="00000000-0000-4000-8000-000000000009", target=None, body="busy")

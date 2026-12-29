@@ -124,8 +124,8 @@ async fn accept(state: &AppState, cfg: &Value, event: &Value) -> Option<()> {
     let agent = target["agent"].as_str()?;
     let mut request = json!({"kind":"imessage_channel","person":person,"origin":id,"target":target,"text":event["text"]});
     let fingerprint = digest(&request);
-    let confirmed = || async { read_obligation(pool, id).await.ok().flatten() };
-    if let Some(row) = confirmed().await {
+    let confirmed = || read_obligation(pool, id);
+    if let Some(row) = confirmed().await.ok()? {
         return (row.admission_result?["fingerprint"] == fingerprint).then_some(());
     }
     let context = state.into();
@@ -147,7 +147,11 @@ async fn accept(state: &AppState, cfg: &Value, event: &Value) -> Option<()> {
     let scope = format!("imsg:{id}");
     let setting = Setting("approved", &scope);
     let proof = digest(&request);
-    setting.insert_if_absent(pool, &proof).await.ok()?;
+    if !setting.insert_if_absent(pool, &proof).await.ok()?
+        && setting.read(pool).await.ok()?? != proof
+    {
+        return None;
+    }
     match forwarding::resolve_forward_target(&context, Some(owner), pool).await {
         ForwardResolution::Local => receive(state, &request).await?,
         ForwardResolution::Forward(node) => {
@@ -167,7 +171,7 @@ async fn accept(state: &AppState, cfg: &Value, event: &Value) -> Option<()> {
         }
         ForwardResolution::Unavailable { .. } => return None,
     }
-    if confirmed().await?.admission_result?["fingerprint"] != request["fingerprint"] {
+    if confirmed().await.ok()??.admission_result?["fingerprint"] != request["fingerprint"] {
         return None;
     }
     setting.delete_value(pool, &proof).await.ok()?;

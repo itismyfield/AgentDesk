@@ -15,12 +15,15 @@ pub(super) async fn recheck_join(
     claim: &FrontClaim,
 ) -> Attempt {
     let front = claim.front();
-    let active = mailbox
-        .try_snapshot()
-        .await
-        .ok()
-        .and_then(|s| s.active_user_message_id)
-        .map(|id| id.get());
+    let active = if crate::services::imsg_reply::channel_role().is_some() {
+        mailbox
+            .snapshot()
+            .await
+            .active_user_message_id
+            .map(|id| id.get())
+    } else {
+        None
+    };
     if let Ok(context) = front_context(mailbox, front).await
         && !target::exclusive(pool, channel, active, context.as_ref()).await
     {

@@ -153,9 +153,11 @@ class Channel:
             return True
         ready = entry / "ready"
         if ready.exists():
+            if path.exists() or (self.root / "sending" / path.name).exists() or done.exists():
+                return False
             marker.write_text(key)
             ready.rename(path)
-        if not done.exists():
+        if not done.exists() or done.read_text().strip().lower() not in ('ok', 'sent'):
             return False
         hits = self.db.execute("SELECT m.guid,m.ROWID" + SCOPE +
             "AND m.is_from_me=1 AND m.is_sent=1 AND m.ROWID>:before AND m.text=:body LIMIT 2",
@@ -202,7 +204,7 @@ def run():
         if command.get("ack"):
             channel.ack(command["ack"])
         job = command.get("send")
-        sent = bool(job and channel.send(job))
+        sent = bool(job and job['person'] in channel.people and channel.send(job))
         print(json.dumps(dict(sent=sent, event=channel.read())), flush=True)
 
 
