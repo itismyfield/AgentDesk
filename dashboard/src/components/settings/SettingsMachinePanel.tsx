@@ -1,7 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle, RefreshCw } from "lucide-react";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { getNodeSessions } from "../../api/clusterNodes";
+import { startAccessDenied } from "../startActions";
 import { useNow } from "../../lib/useNow";
 import { CardSkeleton } from "../common/KitPrimitives";
 import { MachineJoinGuide } from "./MachineJoinGuide";
@@ -14,9 +15,12 @@ import {
 import { SettingsAction, SettingsNotice, SettingsSectionHead } from "./SettingsPrimitives";
 import { useMachineNodes } from "./useMachineNodes";
 
-export function SettingsMachinePanel({ isKo }: { isKo: boolean }) {
+export function SettingsMachinePanel({ isKo, autoOpenGuide = false, onAutoOpenConsumed }: { isKo: boolean; autoOpenGuide?: boolean; onAutoOpenConsumed?: () => void }) {
   const tr = useCallback((ko: string, en: string) => (isKo ? ko : en), [isKo]);
   const nodes = useMachineNodes();
+  useEffect(() => {
+    if (autoOpenGuide && nodes.isError) onAutoOpenConsumed?.();
+  }, [autoOpenGuide, nodes.isError, onAutoOpenConsumed]);
   const now = useNow(MACHINE_CLOCK_INTERVAL_MS);
   const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
   const stale = nodes.isError || !nodes.dataUpdatedAt || now - nodes.dataUpdatedAt >= MACHINE_SNAPSHOT_MAX_AGE_MS;
@@ -62,7 +66,9 @@ export function SettingsMachinePanel({ isKo }: { isKo: boolean }) {
       {nodes.isPending ? <CardSkeleton label={tr("컴퓨터 정보를 불러오는 중…", "Loading machine details…")} rows={2} /> : null}
       {nodes.isError ? (
         <SettingsNotice role="alert" tone="err" icon={<AlertTriangle size={15} />} className="mt-3">
-          {nodes.data
+          {startAccessDenied(nodes.error)
+            ? tr("컴퓨터 정보를 볼 권한이 없어요. 운영자에게 연결 권한을 확인해 주세요.", "You cannot access machines. Check connection permission with the operator.")
+            : nodes.data
             ? tr("컴퓨터 상태를 새로 받지 못해 마지막 정보를 보여 줘요. 지금은 조작할 수 없어요.", "Machine refresh failed. Showing the last snapshot; controls are disabled.")
             : tr("컴퓨터 정보를 불러오지 못했어요. 서버 연결을 확인한 뒤 다시 시도해 주세요.", "Unable to load machines. Check the server connection and retry.")}
         </SettingsNotice>
@@ -102,7 +108,7 @@ export function SettingsMachinePanel({ isKo }: { isKo: boolean }) {
           />
         </SettingsMachineCard>
       ))}
-      {nodes.data ? <MachineJoinGuide tr={tr} /> : null}
+      {nodes.data && !startAccessDenied(nodes.error) ? <MachineJoinGuide tr={tr} autoOpen={autoOpenGuide && !nodes.isError} onAutoOpenConsumed={onAutoOpenConsumed} /> : null}
     </section>
   );
 }
