@@ -94,20 +94,30 @@ pub struct Gate {
 
 impl Gate {
     pub fn begin(shared: &Arc<SharedData>, channel: ChannelId, mode: bool) -> Result<Self, String> {
-        Self::acquire(shared, channel, mode, None)
+        shared.acquire_restart_gate(channel, mode, None)
     }
 
-    fn acquire(
-        shared: &Arc<SharedData>,
+    fn owns(&self, held: &Held) -> bool {
+        Arc::ptr_eq(&self.since, &held.since)
+    }
+}
+
+impl SharedData {
+    fn restart_key(&self, channel: ChannelId) -> Key {
+        (
+            format!("{}/{}", self.provider.as_str(), self.token_hash),
+            channel.get(),
+        )
+    }
+
+    fn acquire_restart_gate(
+        self: &Arc<Self>,
         channel: ChannelId,
         mode: bool,
         choice: Option<u64>,
-    ) -> Result<Self, String> {
-        let _grant = mode.then(|| shared.restart.input_grants.lock_grants());
-        let key = (
-            format!("{}/{}", shared.provider.as_str(), shared.token_hash),
-            channel.get(),
-        );
+    ) -> Result<Gate, String> {
+        let _grant = mode.then(|| self.restart.input_grants.lock_grants());
+        let key = self.restart_key(channel);
         let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(current) = active.get(&key)
             && !matches!((current.choice, choice), (Some(old), Some(new)) if new > old)
@@ -123,32 +133,29 @@ impl Gate {
                 choice,
             },
         );
-        Ok(Self {
+        Ok(Gate {
             key,
             since,
-            shared: shared.clone(),
+            shared: self.clone(),
             channel,
         })
     }
 
-    fn owns(&self, held: &Held) -> bool {
-        Arc::ptr_eq(&self.since, &held.since)
-    }
-
     #[cfg(unix)]
-    pub async fn during_start(
-        shared: &Arc<SharedData>,
+    pub(in crate::services::chat) async fn hold_opening_switch(
+        self: &Arc<Self>,
         channel: ChannelId,
         id: &str,
         epoch: &crate::services::hosted_launch::clear_epoch::Epoch,
-    ) -> Result<Option<Self>, String> {
+    ) -> Result<Option<Gate>, String> {
         if !epoch.starting() {
             return Ok(None);
         }
         let id = id.parse().map_err(|_| "전환 요청을 확인하지 못했어요.")?;
-        let gate = Self::acquire(shared, channel, false, Some(id))
+        let gate = self
+            .acquire_restart_gate(channel, false, Some(id))
             .map_err(|_| "다른 요청을 처리하고 있어요.")?;
-        let turn = shared
+        let turn = self
             .mailbox(channel)
             .cancel_token()
             .await
@@ -169,10 +176,7 @@ impl Gate {
 }
 
 pub fn held(shared: &SharedData, channel: ChannelId) -> Option<(std::time::Duration, bool)> {
-    let key = (
-        format!("{}/{}", shared.provider.as_str(), shared.token_hash),
-        channel.get(),
-    );
+    let key = shared.restart_key(channel);
     let active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
     let Held { since, mode, .. } = active.get(&key)?;
     let held = since.elapsed();

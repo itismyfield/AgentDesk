@@ -297,12 +297,9 @@ where
     SayFut: std::future::Future<Output = Result<(), Error>>,
 {
     let shared = &data.shared;
-    let epoch = crate::services::hosted_launch::clear_epoch::snapshot(
-        data.provider.as_str(),
-        &shared.token_hash,
-        channel_id.get(),
-    );
-    let waiting = match Gate::during_start(shared, channel_id, id, &epoch).await {
+    use crate::services::hosted_launch::clear_epoch::snapshot;
+    let epoch = snapshot(data.provider.as_str(), &shared.token_hash, channel_id.get());
+    let waiting = match shared.hold_opening_switch(channel_id, id, &epoch).await {
         Ok(waiting) => waiting,
         Err(why) => return say(format!("{TERMINAL_SWITCH_REFUSED} {why}")).await,
     };
