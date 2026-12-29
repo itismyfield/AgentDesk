@@ -1,9 +1,22 @@
-use sqlx::postgres::{PgArguments, PgQueryResult, PgRow};
-use sqlx::query::QueryScalar;
-use sqlx::{AssertSqlSafe, PgConnection, PgPool, Postgres};
+use sqlx::postgres::{PgQueryResult, PgRow};
+use sqlx::{AssertSqlSafe, PgConnection, PgPool};
 
 use crate::domain::outbound::outbox::OutboxMessage;
 use routine_incident::Lease;
+
+macro_rules! leased_update {
+    ($lease:ident, $set:literal $(, $condition:literal)? $(,)?) => {
+        sqlx::query(concat!(
+            "UPDATE message_outbox SET ",
+            $set,
+            " WHERE id = $1 AND claim_owner = $2 AND claimed_at = $3",
+            $($condition)?
+        ))
+        .bind($lease.id)
+        .bind($lease.claim_owner)
+        .bind($lease.claimed_at)
+    };
+}
 
 pub(crate) mod notice;
 pub mod routine_incident;
@@ -17,44 +30,43 @@ pub(crate) struct NewRow<'a> {
     pub producer_turn_nonce: Option<&'a str>,
 }
 
-impl<'a> NewRow<'a> {
-    fn bind(
-        self,
-        query: QueryScalar<'a, Postgres, i64, PgArguments>,
-    ) -> QueryScalar<'a, Postgres, i64, PgArguments> {
-        query
-            .bind(self.message.target)
-            .bind(self.message.content)
-            .bind(self.message.bot)
-            .bind(self.message.source)
-            .bind(self.message.reason_code)
-            .bind(self.message.session_key)
-            .bind(self.dedupe_key)
-            .bind(self.dedupe_ttl_secs)
-            .bind(self.session_notice)
-            .bind(self.output_origin)
-            .bind(self.producer_turn_nonce)
-    }
+macro_rules! insert_message {
+    ($row:ident, $conflict:literal) => {
+        sqlx::query_scalar(concat!(
+            "INSERT INTO message_outbox
+             (target, content, bot, source, reason_code, session_key, dedupe_key, dedupe_expires_at,
+              session_notice, output_origin, producer_turn_nonce)
+             VALUES ($1, $2, $3, $4, $5, $6, $7,
+                     CASE WHEN $8::BIGINT > 0 THEN NOW() + ($8::BIGINT * INTERVAL '1 second') END,
+                     $9, $10, $11)
+             ON CONFLICT (dedupe_key)
+                 WHERE dedupe_key IS NOT NULL AND status NOT IN ('failed', 'cancelled') ",
+            $conflict, " RETURNING id"
+        ))
+        .bind($row.message.target)
+        .bind($row.message.content)
+        .bind($row.message.bot)
+        .bind($row.message.source)
+        .bind($row.message.reason_code)
+        .bind($row.message.session_key)
+        .bind($row.dedupe_key)
+        .bind($row.dedupe_ttl_secs)
+        .bind($row.session_notice)
+        .bind($row.output_origin)
+        .bind($row.producer_turn_nonce)
+    };
 }
 
 pub(crate) async fn insert_or_reuse(
     connection: &mut PgConnection,
     row: NewRow<'_>,
 ) -> Result<i64, sqlx::Error> {
-    row.bind(sqlx::query_scalar(
-        "INSERT INTO message_outbox
-         (target, content, bot, source, reason_code, session_key, dedupe_key, dedupe_expires_at,
-          session_notice, output_origin, producer_turn_nonce)
-         VALUES ($1, $2, $3, $4, $5, $6, $7,
-                 CASE WHEN $8::BIGINT > 0 THEN NOW() + ($8::BIGINT * INTERVAL '1 second') END,
-                 $9, $10, $11)
-         ON CONFLICT (dedupe_key)
-             WHERE dedupe_key IS NOT NULL AND status NOT IN ('failed', 'cancelled')
-         DO UPDATE SET dedupe_expires_at = CASE WHEN EXCLUDED.dedupe_expires_at IS NOT NULL
+    insert_message!(
+        row,
+        "DO UPDATE SET dedupe_expires_at = CASE WHEN EXCLUDED.dedupe_expires_at IS NOT NULL
                                                 THEN message_outbox.dedupe_expires_at END
-          WHERE (message_outbox.output_origin->'origin') IS NOT DISTINCT FROM (excluded.output_origin->'origin')
-          RETURNING id",
-    ))
+          WHERE (message_outbox.output_origin->'origin') IS NOT DISTINCT FROM (excluded.output_origin->'origin')"
+    )
     .fetch_one(connection)
     .await
 }
@@ -74,20 +86,9 @@ pub(crate) async fn insert_unless_duplicate(
     .bind(row.dedupe_key)
     .execute(&mut *connection)
     .await?;
-    row.bind(sqlx::query_scalar(
-        "INSERT INTO message_outbox
-         (target, content, bot, source, reason_code, session_key, dedupe_key, dedupe_expires_at,
-          session_notice, output_origin, producer_turn_nonce)
-         VALUES ($1, $2, $3, $4, $5, $6, $7,
-                 CASE WHEN $8::BIGINT > 0 THEN NOW() + ($8::BIGINT * INTERVAL '1 second') END,
-                 $9, $10, $11)
-         ON CONFLICT (dedupe_key)
-             WHERE dedupe_key IS NOT NULL AND status NOT IN ('failed', 'cancelled')
-         DO NOTHING
-         RETURNING id",
-    ))
-    .fetch_optional(connection)
-    .await
+    insert_message!(row, "DO NOTHING")
+        .fetch_optional(connection)
+        .await
 }
 
 pub async fn replace_pending_body(
@@ -159,13 +160,11 @@ pub async fn claim_pending(
 }
 
 pub async fn holds_lease(pool: &PgPool, lease: Lease<'_>) -> Result<bool, sqlx::Error> {
-    let held = sqlx::query(
-        "UPDATE message_outbox SET delivery_fence_checked_at = NOW()
-          WHERE id = $1 AND claim_owner = $2 AND claimed_at = $3 AND status = 'processing'",
+    let held = leased_update!(
+        lease,
+        "delivery_fence_checked_at = NOW()",
+        " AND status = 'processing'"
     )
-    .bind(lease.id)
-    .bind(lease.claim_owner)
-    .bind(lease.claimed_at)
     .execute(pool)
     .await?;
     Ok(held.rows_affected() == 1)
@@ -179,23 +178,17 @@ pub async fn settle(
     retry_count: i64,
     backoff_secs: Option<i64>,
 ) -> Result<bool, sqlx::Error> {
-    let settled = sqlx::query(
-        "UPDATE message_outbox
-            SET status = CASE WHEN $4='failed' AND starts_with(reason_code,'remote_agent.') THEN 'held' ELSE $4 END,
+    let settled = leased_update!(
+        lease,
+        "status = CASE WHEN $4='failed' AND starts_with(reason_code,'remote_agent.') THEN 'held' ELSE $4 END,
                 dedupe_expires_at = CASE WHEN $4='failed' AND starts_with(reason_code,'remote_agent.') THEN NULL ELSE dedupe_expires_at END,
                 sent_at = CASE WHEN $4 = 'sent' THEN NOW() ELSE sent_at END,
                 error = $5,
                 retry_count = $6,
                 next_attempt_at = NOW() + ($7::bigint * INTERVAL '1 second'),
                 claimed_at = NULL,
-                claim_owner = NULL
-          WHERE id = $1
-            AND claim_owner = $2
-            AND claimed_at = $3",
+                claim_owner = NULL"
     )
-    .bind(lease.id)
-    .bind(lease.claim_owner)
-    .bind(lease.claimed_at)
     .bind(status)
     .bind(error)
     .bind(retry_count)

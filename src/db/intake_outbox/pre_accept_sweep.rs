@@ -315,58 +315,23 @@ impl<'a> PreparedSweep<'a> {
         };
 
         let next_attempt = family_max + 1;
-        let new_id: i64 = sqlx::query_scalar(
-            r#"INSERT INTO intake_outbox (
-                target_instance_id, forwarded_by_instance_id, required_labels,
-                channel_id, user_msg_id, request_owner_id, request_owner_name,
-                user_text, reply_context, has_reply_boundary, dm_hint, turn_kind,
-                merge_consecutive, reply_to_user_message, defer_watcher_resume,
-                wait_for_completion, preserve_on_cancel, agent_id, provider,
-                owner_instance_id, owner_generation, admission_kind,
-                status, attempt_no, parent_outbox_id, execution_requirements, attachment_refs,
-                replay_source_message_ids, routing_plan, verified_human
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
-                      $13, $14, $15, $16, $17, $18, $19, $20, $21, $22,
-                      $23, $24, $25, $26, $27, $28, $29, $30)
-            RETURNING id"#,
-        )
-        .bind(&target)
-        .bind(&source.forwarded_by_instance_id)
-        .bind(&source.required_labels)
-        .bind(&source.channel_id)
-        .bind(&source.user_msg_id)
-        .bind(&source.request_owner_id)
-        .bind(source.request_owner_name.as_deref())
-        .bind(&source.user_text)
-        .bind(source.reply_context.as_deref())
-        .bind(source.has_reply_boundary)
-        .bind(source.dm_hint)
-        .bind(&source.turn_kind)
-        .bind(source.merge_consecutive)
-        .bind(source.reply_to_user_message)
-        .bind(source.defer_watcher_resume)
-        .bind(source.wait_for_completion)
-        .bind(source.preserve_on_cancel)
-        .bind(&source.agent_id)
-        .bind(&source.provider)
-        .bind(source.owner_instance_id.as_deref())
-        .bind(source.owner_generation)
-        .bind(&source.admission_kind)
-        .bind(IntakeOutboxStatus::Pending)
-        .bind(next_attempt)
-        .bind(source.id)
-        .bind(&source.execution_requirements)
-        .bind(&source.attachment_refs)
-        .bind(source.replay_source_message_ids.as_deref())
-        .bind(
-            source
-                .routing_plan
-                .as_ref()
-                .filter(|plan| plan["home_proof"]["o_home"] == target),
-        )
-        .bind(source.verified_human)
-        .fetch_one(&mut *tx)
-        .await?;
+        let sql = pending_attempt!(
+            sql,
+            ", owner_instance_id, owner_generation, admission_kind, routing_plan",
+            ", $27, $28, $29, $30"
+        );
+        let new_id = pending_attempt!(bind, sql, source, target, next_attempt, source.id)
+            .bind(source.owner_instance_id.as_deref())
+            .bind(source.owner_generation)
+            .bind(&source.admission_kind)
+            .bind(
+                source
+                    .routing_plan
+                    .as_ref()
+                    .filter(|plan| plan["home_proof"]["o_home"] == target),
+            )
+            .fetch_one(&mut *tx)
+            .await?;
         Ok((
             tx,
             FailedPreAcceptSweepOutcome::Retried {
