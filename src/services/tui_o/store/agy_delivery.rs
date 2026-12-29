@@ -150,6 +150,8 @@ pub struct Receipt {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TranscriptSource {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typing_bot: Option<String>,
     pub session_key: String,
     pub logical_channel: u64,
     pub channel_name: Option<String>,

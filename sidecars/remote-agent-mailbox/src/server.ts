@@ -88,7 +88,13 @@ async function work(cfg: Config, principal: string, tool: string, params: unknow
     const reply = await replyPost(cfg, JSON.stringify({ principal, action }), 4000, '/work')
     if (reply.status === 400) return answer('Revise the invalid work input.', true)
     if (reply.status === 409) return answer('Request ID conflict. Retry the original request or use a new ID.', true)
-    if (reply.status === 429) return answer('Work limit reached. Try again later.', true)
+    if (reply.status === 429) return answer(
+      tool === 'submit_work'
+        ? 'This submission was not accepted. If you have an earlier request, it is unaffected. ' +
+          'Do not resubmit with a new ID. Use work_status with the original request_id. Otherwise, try again later.'
+        : 'Too many checks. Your work is unaffected. Check again in 1 minute.',
+      true,
+    )
     if (reply.status === 200) {
       const body = JSON.parse(reply.body)
       const result = status.parse(body)
@@ -108,7 +114,11 @@ async function toolsFor(mail: Mailbox, grant: Set<string>, principal?: string) {
   if (!(await work(mail.s.cfg, principal, 'probe', {})).isError) {
     if (grant.has(workScopes[0])) tools.push({
       name: 'submit_work', annotations: { readOnlyHint: false },
-      description: 'Only on explicit request, ask the owner to start this external text. Reuse the UUID on retries.',
+      description: [
+        'Only on explicit request, ask the owner to start this external text.',
+        'Generate a new random UUID for request_id once per task and reuse it on retries.',
+        'The waiting state is normal until the owner presses Start.',
+      ].join(' '),
       inputSchema: objectSchema({ ...requestKey, agent: { type: 'string' }, text: { type: 'string', maxLength: 1400 } }),
     })
     if (grant.has(workScopes[1])) for (const name of ['work_status', 'work_result']) tools.push({

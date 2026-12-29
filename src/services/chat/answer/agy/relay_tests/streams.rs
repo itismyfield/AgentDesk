@@ -1083,6 +1083,7 @@ fn concurrent_tool_turns(adopt: bool) {
         .await
         .unwrap();
         let source = TranscriptSource {
+            typing_bot: Some("fixture".into()),
             session_key,
             logical_channel: channel,
             channel_name: None,

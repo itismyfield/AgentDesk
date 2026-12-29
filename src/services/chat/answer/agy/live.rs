@@ -165,10 +165,6 @@ fn discord_body(body: &str) -> String {
 }
 
 pub trait LiveTransport: Transport + Sync {
-    fn typing(&self, _: u64) -> impl Future<Output = ()> + Send {
-        std::future::ready(())
-    }
-
     fn activity(
         &self,
         channel: u64,
@@ -864,9 +860,8 @@ impl<'a> LiveReplay<'a> {
         })
     }
 
-    pub(super) fn sealed_lease(&self, plan: &Plan) -> Result<TurnLease, StoreError> {
-        self.journal.state().validate_plan(plan.stamp())?;
-        Ok(self.lease)
+    pub(super) fn validate_plan(&self, plan: &Plan) -> Result<(), StoreError> {
+        self.journal.state().validate_plan(plan.stamp())
     }
 
     pub(super) fn into_replay<'b>(self, plan: &'b Plan) -> Replay<'b>

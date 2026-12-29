@@ -229,8 +229,12 @@ async fn same_source_open_without_closer_progresses_after_exact_end() {
         let watch = fixture.boot();
         let (answer, stamp) = fixture.ask(&watch);
         assert_eq!(answer, observed(Activity::Idle, "closed"));
-        let closed = stamp.unwrap().closed.unwrap();
-        assert_eq!(closed.source, fixture.binding.source.path);
+        let stamp = stamp.unwrap();
+        assert_eq!(
+            stamp.source.as_deref(),
+            fixture.binding.source.path.to_str()
+        );
+        let closed = stamp.closed.unwrap();
         assert!(!closed.aborted);
     }
     let _runtime = crate::config::TestRuntimeRootGuard::new();

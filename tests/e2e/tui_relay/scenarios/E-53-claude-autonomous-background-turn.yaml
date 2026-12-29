@@ -29,6 +29,12 @@ notes: |
   Include multiple settled evaluations, a completion during the turn and one
   after it. Verify a Poll with empty envelopes and zero remaining wakes.
   Report this case as untested if the trace contains no such Poll.
+  After the answer ends, enqueue and dequeue a child evaluation, then
+  restart with the old Done still present. Expect no typing until a new
+  parent instruction arrives. Check a quick follow-up before Working
+  changes, and confirm that the older Done cannot cancel the new reply.
+  Check /cost and /context while idle. Only manual /compact starts typing
+  among these commands. Verify completion, cancellation and rejection.
 report_marker_counts:
   - "[E2E:S4:{run_id}:ARMED]"
   - "[E2E:S4:{run_id}:AUTO]"

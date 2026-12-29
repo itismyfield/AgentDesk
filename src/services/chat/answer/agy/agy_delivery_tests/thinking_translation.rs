@@ -26,7 +26,6 @@ impl super::super::live::LatePort for Wire {
         Wire {
             messages: self.messages.clone(),
             fail_next_history: self.fail_next_history.clone(),
-            typing: self.typing.clone(),
             ..Wire::default()
         }
     }
