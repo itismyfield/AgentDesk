@@ -3,23 +3,17 @@ use super::pressure::account_key;
 use super::snapshots::with_pressure;
 use crate::domain::provider::ProviderKind;
 use crate::services::org_catalog::AuthCatalogSnapshot;
-use crate::services::provider_auth_profile::fallback::configured;
 use crate::services::provider_auth_profile::{
     ProviderAuthOverlay, overlay_for_home, validate_instance_overlay,
 };
 use crate::services::settings;
 
-pub(crate) fn project_choice(
+pub(crate) fn project_choice<'a>(
     schema: &AuthCatalogSnapshot,
-    held: Option<&str>,
-    makes: bool,
-    danger: impl FnOnce() -> Option<u64>,
-) -> Option<Result<ProviderAuthOverlay, String>> {
-    let ids = &schema.fallback_policies.get("claude")?.project_profiles;
-    if ids.is_empty() {
-        return None;
-    }
-    let danger = danger();
+    candidates: impl Iterator<Item = &'a String>,
+    stage: Option<(bool, Option<u64>)>,
+) -> Result<ProviderAuthOverlay, String> {
+    let (makes, danger) = stage.unwrap_or_else(|| (false, Some(launch_danger())));
     let accounts = crate::services::cswap::CswapService::global().cached_accounts_for_summary();
     let now = chrono::Utc::now().timestamp();
     let stale = stale_sec();
@@ -45,16 +39,11 @@ pub(crate) fn project_choice(
         validate_instance_overlay(&overlay).ok()?;
         Some((used, overlay))
     };
-    let choice = ids
-        .iter()
-        .filter(|id| held.is_none_or(|h| h == id.as_str()))
+    candidates
         .filter_map(eligible)
-        .min_by_key(|(used, _)| *used);
-    Some(
-        choice
-            .map(|(_, overlay)| overlay)
-            .ok_or_else(|| "프로젝트 계정 한도를 기다립니다.".into()),
-    )
+        .min_by_key(|(used, _)| *used)
+        .map(|(_, overlay)| overlay)
+        .ok_or_else(|| "프로젝트 계정 한도를 기다립니다.".into())
 }
 
 pub(crate) fn profile_deferred(provider: &ProviderKind, profile: &str) -> bool {
@@ -63,7 +52,7 @@ pub(crate) fn profile_deferred(provider: &ProviderKind, profile: &str) -> bool {
     profile_reset(provider.as_str(), profile, danger, now).is_some()
 }
 
-pub(crate) fn launch_danger() -> u64 {
+fn launch_danger() -> u64 {
     if live_setting(&settings::DISPATCH_GATE_ENABLED, None).value {
         live_setting(&settings::DISPATCH_GATE_DANGER_PCT, None).value
     } else {
@@ -74,6 +63,17 @@ pub(crate) fn launch_danger() -> u64 {
 pub fn profile_reset(provider: &str, profile: &str, danger: u64, now: i64) -> Option<i64> {
     let key = account_key(provider, profile);
     with_pressure(|map| map.get(&key)?.reset(danger, stale_sec(), now))
+}
+
+pub(crate) fn configured(
+    candidates: &[String],
+    prior: Option<&str>,
+    available: impl Fn(&str) -> bool,
+) -> Option<String> {
+    prior
+        .filter(|id| candidates.iter().any(|c| c == id) && available(id))
+        .map(str::to_owned)
+        .or_else(|| candidates.iter().find(|id| available(id)).cloned())
 }
 
 pub(crate) fn launch_choice<'a>(

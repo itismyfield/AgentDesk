@@ -156,9 +156,13 @@ pub(crate) fn launch_account(
     provider: &ProviderKind,
     channel: u64,
     candidates: &[String],
-    choose: impl FnOnce(Option<&str>) -> Option<String>,
+    project: Option<&(u64, Option<String>)>,
+    valid: impl Fn(&str) -> bool,
     preview: bool,
 ) -> Option<String> {
+    let choose = crate::services::provider_usage::auth_profiles::launch_choice(
+        provider, candidates, project, valid,
+    );
     let now = chrono::Utc::now().timestamp();
     let router = ROUTER.get_or_init(|| Mutex::new(Router::default()));
     let mut router = router.lock().unwrap_or_else(|p| p.into_inner());
@@ -171,20 +175,11 @@ pub fn select_for_launch(
     candidates: &[String],
     available: impl Fn(&str) -> bool,
 ) -> Option<String> {
-    let choose = |prior: Option<&str>| configured(candidates, prior, available);
-    launch_account(provider, channel, candidates, choose, false)
+    launch_account(provider, channel, candidates, None, available, false)
 }
 
-pub(crate) fn configured(
-    candidates: &[String],
-    prior: Option<&str>,
-    available: impl Fn(&str) -> bool,
-) -> Option<String> {
-    prior
-        .filter(|id| candidates.iter().any(|c| c == id) && available(id))
-        .map(str::to_owned)
-        .or_else(|| candidates.iter().find(|id| available(id)).cloned())
-}
+#[cfg(test)]
+use crate::services::provider_usage::auth_profiles::configured;
 
 #[cfg(test)]
 mod tests;

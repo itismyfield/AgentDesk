@@ -16,7 +16,6 @@ use crate::utils::format::expand_tilde_string as expand_tilde;
 
 use crate::services::org_catalog::configured_auth_profile;
 use crate::services::org_catalog::{AuthCatalogSnapshot, OrgSchema, fallback_candidates};
-use crate::services::provider_usage::auth_profiles::{launch_danger, project_choice};
 
 pub use crate::services::org_catalog::parse_org_schema;
 
@@ -218,11 +217,24 @@ pub fn project_account(
         return Ok(None);
     }
     let schema = load_org_schema_for_auth()?;
-    schema
-        .as_ref()
-        .and_then(|schema| project_choice(schema, held, makes, || danger))
+    project_choice(schema.as_ref(), held, Some((makes, danger)))
         .transpose()
         .map(|overlay| overlay.map(|o| o.profile_id))
+}
+
+fn project_choice(
+    schema: Option<&AuthCatalogSnapshot>,
+    held: Option<&str>,
+    stage: Option<(bool, Option<u64>)>,
+) -> Option<Result<ProviderAuthOverlay, String>> {
+    let schema = schema?;
+    let ids = &schema.fallback_policies.get("claude")?.project_profiles;
+    let candidates = ids
+        .iter()
+        .filter(|id| held.is_none_or(|h| h == id.as_str()));
+    (!ids.is_empty()).then(|| {
+        crate::services::provider_usage::auth_profiles::project_choice(schema, candidates, stage)
+    })
 }
 
 enum AccountLookup {
@@ -252,9 +264,7 @@ fn routed_launch_overlay(
     };
     if provider == &ProviderKind::Claude
         && let Some((_, held)) = &project
-        && let Some(schema) = &schema
-        && let Some(choice) =
-            project_choice(schema, held.as_deref(), false, || Some(launch_danger()))
+        && let Some(choice) = project_choice(schema.as_ref(), held.as_deref(), None)
     {
         return choice;
     }
@@ -292,17 +302,12 @@ fn routed_launch_overlay(
             detect_provider_credentials_with_overlay(provider.as_str(), &spec, Some(&overlay))
                 .credential_present
         };
-        let choose = crate::services::provider_usage::auth_profiles::launch_choice(
-            provider,
-            &candidates,
-            project.as_ref(),
-            valid,
-        );
         crate::services::provider_auth_profile::fallback::launch_account(
             provider,
             channel_id.unwrap_or(channel),
             &candidates,
-            choose,
+            project.as_ref(),
+            valid,
             preview,
         )
         .ok_or_else(|| format!("no configured {} auth profile", provider.as_str()))?
@@ -371,9 +376,8 @@ pub fn overlay_from_tmux_session(
     if let Some(at) = channel_id.and_then(registration).and_then(|m| m.original) {
         if provider == ProviderKind::Claude
             && let Some((_, held)) = context.as_ref().and_then(|c| c.project_account.as_ref())
-            && let Some(schema) = load_org_schema_for_auth()?
             && let Some(choice) =
-                project_choice(&schema, held.as_deref(), false, || Some(launch_danger()))
+                project_choice(load_org_schema_for_auth()?.as_ref(), held.as_deref(), None)
         {
             return choice;
         }
