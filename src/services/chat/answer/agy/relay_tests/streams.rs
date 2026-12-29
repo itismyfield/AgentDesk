@@ -113,6 +113,19 @@ impl Agent {
         serde_json::from_str(&line).unwrap()
     }
 
+    async fn followup(&mut self) -> u64 {
+        let mut frame = self.frame().await;
+        if frame["method"] == "session/set_config_option" {
+            let id = frame["id"].as_u64().unwrap();
+            self.refuse(id, json!({"code": -32602, "message": "invalid option"}))
+                .await;
+            frame = self.frame().await;
+        }
+        assert_eq!(frame["method"], "session/prompt");
+        assert_eq!(frame["params"]["sessionId"], self.session());
+        frame["id"].as_u64().unwrap()
+    }
+
     async fn allowed(&mut self, id: &str) {
         let frame = self.frame().await;
         assert_eq!(frame["id"], id, "{frame}");
@@ -409,6 +422,103 @@ async fn stop_reaches_a_recovered_prompt_while_its_driver_holds_the_seat() {
 }
 
 #[tokio::test]
+async fn followup_reaches_the_same_conversation_once_after_cli_exit() {
+    for (dialect, interrupted, mut state, model) in [
+        (Dialect::Claude, true, -32002, None),
+        (Dialect::Claude, false, -32002, Some("opus")),
+        (Dialect::Claude, false, -32603, None),
+        (Dialect::Claude, false, -32602, None),
+        (Dialect::Codex, true, -32602, None),
+        (Dialect::Codex, false, -32002, None),
+    ] {
+        within(async {
+            let mut stream = Stream::start(dialect).await;
+            let (done, _) = stream
+                .turn(stream.relay.request(None), async |agent: &mut Agent| {
+                    let id = agent.open().await;
+                    agent.say("first").await;
+                    if model.is_some() {
+                        agent
+                            .update(json!({"sessionUpdate":"tool_call","toolCallId":"t",
+                        "status":"completed","_meta":{"claudeCode":{"toolName":"CronCreate"}},
+                        "rawInput":{"cron":"0 9 * * *","recurring":true}}))
+                            .await;
+                    }
+                    if interrupted {
+                        let code = if dialect == Dialect::Codex {
+                            1001
+                        } else {
+                            -32603
+                        };
+                        agent
+                            .refuse(
+                                id,
+                                json!({"code":code,"message":"exit","data":{"restartable":true}}),
+                            )
+                            .await;
+                    } else {
+                        agent.end(id).await;
+                    }
+                })
+                .await;
+            done.unwrap();
+            stream.relay.reattach();
+            let mut selected = None;
+            let request = RecordedRequest {
+                model,
+                ..stream.next()
+            };
+            let (done, seen) = stream
+                .turn(request, async |agent: &mut Agent| {
+                    loop {
+                        let frame = agent.frame().await;
+                        let params = &frame["params"];
+                        assert_eq!(params["sessionId"], agent.session());
+                        let id = frame["id"].as_u64().unwrap();
+                        match frame["method"].as_str().unwrap() {
+                            "session/set_config_option" if params["configId"] == "model" => {
+                                assert_eq!(state, -32602, "model sent to dead session");
+                                selected = params["value"].as_str().map(str::to_owned);
+                                agent.reply(id, agent.opened()).await;
+                            }
+                            "session/set_config_option" => {
+                                let mut error = json!({"code":state,"message":"fixture"});
+                                if state == -32002 {
+                                    error["data"] = json!({"sessionId":agent.session()});
+                                }
+                                agent.refuse(id, error).await;
+                            }
+                            "session/status" => agent.reply(id, json!({"status":"open"})).await,
+                            "session/close" => {
+                                assert_eq!(state, -32603, "closed a live session");
+                                state = -32002;
+                                agent.reply(id, json!({})).await;
+                            }
+                            "session/resume" => {
+                                assert_eq!(state, -32002, "reopened a resident session");
+                                state = -32602;
+                                agent.reply(id, agent.opened()).await;
+                            }
+                            "session/prompt" => {
+                                assert_eq!(state, -32602, "followup lost to a dead session");
+                                assert_eq!(selected.as_deref(), model);
+                                agent.say("continued").await;
+                                break agent.end(id).await;
+                            }
+                            _ => panic!("unexpected request {frame}"),
+                        }
+                    }
+                })
+                .await;
+            done.unwrap();
+            assert_eq!(seen.terminal.as_deref(), Some("continued"));
+            assert_eq!(stream.relay.accepted("session/prompt"), 2);
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
 async fn a_request_left_by_the_previous_turn_is_answered_once_before_the_next_prompt() {
     for dialect in Dialect::ALL {
         within(async {
@@ -436,7 +546,7 @@ async fn a_request_left_by_the_previous_turn_is_answered_once_before_the_next_pr
                     let reply = agent.frame().await;
                     assert_eq!(reply["id"], "late");
                     assert_eq!(reply["result"]["outcome"]["outcome"], "cancelled");
-                    let id = agent.peer.request("session/prompt").await;
+                    let id = agent.followup().await;
                     agent.say("delivered").await;
                     agent.end(id).await;
                 })
@@ -491,7 +601,7 @@ async fn settle_cancels_once_when_the_answer_does_not_clear_the_request() {
                     let refused = agent.frame().await;
                     assert_eq!(refused["id"], "during");
                     assert_eq!(refused["result"]["outcome"]["outcome"], "cancelled");
-                    let id = agent.peer.request("session/prompt").await;
+                    let id = agent.followup().await;
                     agent.ask("inside").await;
                     agent.allowed("inside").await;
                     agent.end(id).await;
@@ -864,7 +974,7 @@ async fn autonomous_segment_ends_at_the_next_prompt_position() {
                 while left > 0 {
                     tokio::select! {
                         biased;
-                        id = agent.peer.request("session/prompt"), if prompt.is_none() => {
+                        id = agent.followup(), if prompt.is_none() => {
                             prompt = Some(id);
                         }
                         () = tokio::time::sleep(Duration::from_millis(1)) => {}
@@ -1328,11 +1438,9 @@ fn concurrent_tool_turns(adopt: bool) {
         assert!(unfinished(root, channel).unwrap().is_empty(), "{dialect:?}");
         let (done, seen) = stream
             .turn(stream.next(), async |agent: &mut Agent| {
-                let frame = agent.frame().await;
-                assert_eq!(frame["method"], "session/prompt");
-                assert_eq!(frame["params"]["sessionId"], agent.session());
+                let id = agent.followup().await;
                 agent.say("continued").await;
-                agent.end(frame["id"].as_u64().unwrap()).await;
+                agent.end(id).await;
             })
             .await;
         done.unwrap();

@@ -332,7 +332,8 @@ pub(in crate::services::chat) fn forwarded_message(
     input.content.push_str("[전달한 글]");
     let mut readable = false;
     for snapshot in &mut input.message_snapshots {
-        let text = snapshot.content.trim();
+        let text =
+            crate::services::chat::http::visible_text(&snapshot.content, &snapshot.embeds).trim();
         readable |= !text.is_empty() || !snapshot.attachments.is_empty();
         for line in text.lines() {
             input.content.push_str("\n> ");
