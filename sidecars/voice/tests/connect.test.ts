@@ -683,6 +683,28 @@ test('voice_rejected_result_that_is_already_in_the_room_is_not_posted_again', as
   assert.equal(f.posts.length, before)
 })
 
+test('voice_stop_speaking_pauses_progress_until_the_next_owner_request', async t => {
+  const f = await room(t), before = f.played.length
+  const afterInterval = async () => { t.mock.timers.tick(30_000); await f.poll() }
+  Object.assign(f.state, { active: message, answer: 'stop_speaking' })
+  await f.say('그만 읽어. 일은 건드리지 마.')
+  await afterInterval()
+  assert.deepEqual(f.played.slice(before), [])
+  f.state.answer = 'side_talk'
+  await f.say('민수야, 어디 가?')
+  await f.say('응.')
+  f.state.answer = 'chat'
+  await f.say('내 말 들려?', snow(8))
+  f.result(message, '조회 완료.')
+  f.state.active = snow(9)
+  await afterInterval()
+  assert.deepEqual(f.played.slice(before), ['조회 완료.'])
+  await f.say('오늘 뭐 먹을까?')
+  await f.drain()
+  await afterInterval()
+  assert.deepEqual(f.played.slice(before), ['조회 완료.', f.state.reply, '지금 작업이 돌고 있어.'])
+})
+
 test('voice_rejected_progress_notice_is_not_posted', async t => {
   const f = await room(t)
   Object.assign(f.state, { active: message, rejectTtsFor: '지금 작업이 돌고 있어.' })
