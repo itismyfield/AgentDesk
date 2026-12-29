@@ -127,6 +127,7 @@ pub fn mark_reconcile_complete(shared: &SharedData) {
     let restart = &shared.restart;
     restart.reconcile_done.store(true, Ordering::Release);
     restart.intake_worker_lifecycle.reconciled.notify_waiters();
+    super::pg_wakeup::wake_local(super::pg_wakeup::Topic::DelegationResult);
 }
 
 #[cfg(all(target_os = "linux", any(test, feature = "test-support")))]
