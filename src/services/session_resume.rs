@@ -189,6 +189,19 @@ pub async fn dispatch_resume_previous<R: ResumeRuntimePort + TurnStopPort>(
     {
         return response;
     }
+    let provider = crate::services::provider::session_source::session_provider(
+        session_provider.as_deref(),
+        Some(session_key),
+        &tmux_name,
+    );
+    if let Some(provider) = &provider
+        && let Err(reason) = provider.require(crate::domain::provider::ProviderInput::Resume)
+    {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({"error": reason, "command_error": reason})),
+        );
+    }
     if !is_forwarded {
         match crate::services::session_forwarding::resolve_forward_target(
             forward_context,
@@ -217,11 +230,6 @@ pub async fn dispatch_resume_previous<R: ResumeRuntimePort + TurnStopPort>(
         }
     }
 
-    let provider = crate::services::provider::session_source::session_provider(
-        session_provider.as_deref(),
-        Some(session_key),
-        &tmux_name,
-    );
     let channel_id = runtime_channel_id
         .as_deref()
         .and_then(|id| id.parse::<u64>().ok())
