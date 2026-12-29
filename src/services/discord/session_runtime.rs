@@ -95,7 +95,7 @@ pub async fn resume_launch_state_for_tests(
 }
 
 pub fn missing_workspace_notice(workspace: Option<&str>) -> String {
-    let Some(path) = workspace else {
+    let Some(path) = workspace.filter(|p| !p.is_empty()) else {
         return "이 채널에 작업 폴더가 설정되지 않아 시작하지 못했어요. 작업 폴더를 설정한 뒤 요청을 다시 보내 주세요.".into();
     };
     let folder = std::path::Path::new(path)

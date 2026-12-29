@@ -508,7 +508,18 @@ fn send<W: FnOnce()>(
         };
         let keys = [key, HostKey::Enter];
         let keys = &keys[..1 + usize::from(window.question.is_some())];
-        match core.press_in(record.clone(), keys, text, current) {
+        use crate::services::tui_prompt_dedupe as inputs;
+        let session = (card.provider.as_str(), window.owner.logical_key.as_str());
+        let nonce = card.opened.to_string();
+        let at = (card.channel, window.nonce.as_str());
+        if text.is_some_and(|label| !inputs::register_discord_frame(session, at, &nonce, label)) {
+            return Err(Sent::Refused);
+        }
+        let sent = core.press_in(record.clone(), keys, text, current);
+        if text.is_some() && !matches!(sent, Some(Ok(HostMutation::Confirmed))) {
+            inputs::withdraw_injected_steer(session.0, session.1, &nonce);
+        }
+        match sent {
             None => Err(Sent::Changed),
             Some(Ok(HostMutation::Refused(_))) => Err(Sent::Refused),
             Some(sent) => Ok((core, sent == Ok(HostMutation::Confirmed))),
