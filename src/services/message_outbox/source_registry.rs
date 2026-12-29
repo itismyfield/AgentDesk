@@ -94,7 +94,6 @@ mod tests {
         "timeouts",
         "lifecycle_notifier",
         "routine-runtime",
-        "headless_turn",
         "slo_alerter",
         "auto-queue-monitor",
         "inventory",

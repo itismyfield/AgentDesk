@@ -84,7 +84,7 @@ pub(super) async fn open(
 }
 
 pub(super) async fn facts(permit: &OwnerPermit) -> Result<FencedFacts, String> {
-    let (hold, rows, queued_bodies) = crate::db::o_channel_activation::owner::facts(
+    let (hold, rows) = crate::db::o_channel_activation::owner::facts(
         &permit.pool,
         permit.identity.provider(),
         permit.identity.raw_channel_id(),
@@ -100,6 +100,5 @@ pub(super) async fn facts(permit: &OwnerPermit) -> Result<FencedFacts, String> {
             runner_sessions: rows.foreign_sessions,
             node_override: None,
         },
-        queued_bodies,
     })
 }

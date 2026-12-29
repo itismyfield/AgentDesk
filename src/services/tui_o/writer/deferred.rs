@@ -105,11 +105,7 @@ pub(super) async fn attempt<I: HostIo>(
     #[cfg(any(test, feature = "test-support"))]
     activation::test_hook::run(channel, activation::test_hook::Step::BeforeFence)
         .map_err(Refused::retry)?;
-    let FencedFacts {
-        hold,
-        facts,
-        queued_bodies,
-    } = io
+    let FencedFacts { hold, facts } = io
         .intake_fence(channel, provider)
         .await
         .map_err(Refused::retry)?;
@@ -119,9 +115,6 @@ pub(super) async fn attempt<I: HostIo>(
             .map_err(Refused::retry)?;
         if let Some(detail) = facts.final_blocker(waiting.candidate) {
             return Err(Refused::new(Hold::Final, detail));
-        }
-        if queued_bodies != 0 {
-            return Err(Refused::retry(format!("{queued_bodies} queued bodies")));
         }
         let mut rechecked = None;
         let sources = || {
