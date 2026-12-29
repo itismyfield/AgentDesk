@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 
 _windows_ssh() {
+    local script
+    script="$(base64 <"$SCRIPT_DIR/update-windows-runtime.ps1")" || return 1
     ssh -o BatchMode=yes -o ConnectTimeout="$DEPLOY_SSH_CONNECT_TIMEOUT" \
         -o ServerAliveInterval=15 -o ServerAliveCountMax=4 "$node" \
-        "powershell.exe -NoProfile -NonInteractive -Command \"& ([scriptblock]::Create([Console]::In.ReadToEnd())) -Commit '$DEPLOY_BUILT_SOURCE_SHA' -Generation $generation $1\"" \
-        <"$SCRIPT_DIR/update-windows-runtime.ps1"
+        "powershell.exe -NoProfile -NonInteractive -Command \"\$s = [Console]::In.ReadLine(); if (!\$s.EndsWith('.')) { throw 'Incomplete update' }; & ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(\$s.TrimEnd('.'))))) -Commit '$DEPLOY_BUILT_SOURCE_SHA' -Generation $generation $1\"" \
+        <<<"${script//$'\n'/}."
 }
 
 _windows_worker() {

@@ -2631,10 +2631,9 @@ pub(super) async fn ops_world(provider: &str) -> World {
 
 pub(super) async fn check_waits(world: &World, now: DateTime<Utc>) {
     use crate::server::maintenance::check_ops_alerts;
-    use crate::services::chat::status::HealthRegistry;
     use crate::services::cluster::node_registry::ClusterRuntime;
     let bots = world.bots();
-    let registry = HealthRegistry::new();
+    let registry = crate::services::chat::outbound::registry::new_registry();
     let node = ClusterRuntime::test_node("local", true);
     check_ops_alerts(
         &world.site.pool,
