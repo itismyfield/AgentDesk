@@ -45,7 +45,7 @@ async fn local_retry_real_deliver_consumes_once_and_children_never_receive_a_bud
         let expected = match child {
             Reply::Created => PieceOutcome::Posted(1001),
             Reply::Unsent => PieceOutcome::NotFound,
-            _ => PieceOutcome::Ambiguous(vec![1001]),
+            _ => PieceOutcome::Ambiguous(vec![1001].into()),
         };
         assert_eq!(
             writer.store().ledger().piece(1).unwrap().outcome,
