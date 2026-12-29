@@ -6,7 +6,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { CallToolRequestSchema, ListToolsRequestSchema, McpError } from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod'
 import { type Config, demand, scopes, workScopes } from './config.js'
-import { bytes, contract, type Hooks, liveHooks, replyPost } from './transport.js'
+import { bytes, clientHint, contract, type Hooks, liveHooks, replyPost } from './transport.js'
 import { delist, enlist, definition, objectSchema, requestKey } from './events.js'
 import { Store, unknown } from './store.js'
 import { Mailbox } from './mailbox.js'
@@ -208,20 +208,42 @@ function introspectedIssuer(token: string, iss: unknown) {
   const [head, body] = token.split('.')
   return jwtFields(head)?.typ === 'at+jwt' ? jwtFields(body)?.iss : undefined
 }
-async function authorize(req: IncomingMessage, cfg: Config, hooks: Hooks): Promise<Grant | number> {
-  const match = /^Bearer ([^\s,]{1,8192})$/i.exec(req.headers.authorization ?? '')
-  if (!match) return 401
-  let t: Record<string, unknown>
-  try {
-    t = await hooks.introspect(match[1])
-  } catch {
-    return 503
+function authorizer(cfg: Config, hooks: Hooks) {
+  const rejected = new Map<string, { until: number; status: number }>()
+  const general = { free: 8 }, dot = { free: 2 }, work = { free: 2 }
+  let verifiedDot: { key: string; until: number } | undefined
+  return async (req: IncomingMessage): Promise<Grant | number> => {
+    const token = /^Bearer ([^\s,]{1,8192})$/i.exec(req.headers.authorization ?? '')?.[1]
+    if (!token) return 401
+    const key = createHash('sha256').update(token).digest('hex')
+    const cached = rejected.get(key)
+    if (cached && cached.until > hooks.now()) return cached.status
+    const reserved = verifiedDot?.key === key && hooks.now() < verifiedDot.until
+    const slot = reserved && dot.free ? dot : cfg.work && clientHint(token) === cfg.work.client ? work : general
+    if (!slot.free) return 503
+    slot.free--
+    try {
+      const result = authorize(token, await hooks.introspect(token), cfg, hooks.now() / 1000)
+      if (typeof result !== 'number' && !result.principal) verifiedDot = { key, until: result.until }
+      else if (verifiedDot?.key === key) verifiedDot = undefined
+      if (typeof result === 'number' && rejected.size < 256) {
+        const entry = { status: result, until: hooks.now() + 5000 }
+        rejected.set(key, entry)
+        setTimeout(() => { if (rejected.get(key) === entry) rejected.delete(key) }, 5000).unref()
+      }
+      return result
+    } catch {
+      return 503
+    } finally {
+      slot.free++
+    }
   }
-  const now = hooks.now() / 1000
+}
+function authorize(token: string, t: Record<string, unknown>, cfg: Config, now: number): Grant | number {
   if (
     !t ||
     t.active !== true ||
-    introspectedIssuer(match[1], t.iss) !== cfg.issuer ||
+    introspectedIssuer(token, t.iss) !== cfg.issuer ||
     !(Array.isArray(t.aud) ? t.aud : [t.aud]).includes(cfg.resource) ||
     typeof t.exp !== 'number' ||
     !Number.isFinite(t.exp) ||
@@ -239,7 +261,7 @@ async function authorize(req: IncomingMessage, cfg: Config, hooks: Hooks): Promi
     const principal = createHash('sha256').update(identity).digest('hex')
     return { grant: new Set(workScopes.filter(x => grant.has(x))), principal, until: t.exp * 1000 }
   }
-  if (t.sub !== cfg.owner) return 403
+  if (t.sub !== cfg.owner || (cfg.dotClient && t.client_id !== cfg.dotClient)) return 403
   return scopes.some((x) => grant.has(x)) ? { grant, until: t.exp * 1000 } : 403
 }
 
@@ -253,6 +275,8 @@ async function json(req: IncomingMessage) {
 }
 
 export async function launch(cfg: Config, hooks: Hooks = liveHooks(cfg)) {
+  if (!cfg.dotClient) console.warn('ADK_MAILBOX_DOT_CLIENT unset. Dot access is restricted by subject only.')
+  const verify = authorizer(cfg, hooks)
   const mail = new Mailbox(new Store(cfg), hooks),
     u = new URL(cfg.resource)
   const metadata = '/.well-known/oauth-protected-resource/mcp'
@@ -302,7 +326,7 @@ export async function launch(cfg: Config, hooks: Hooks = liveHooks(cfg)) {
         if (status === 202) mail.kick()
         return
       }
-      const grant = await authorize(req, cfg, hooks)
+      const grant = await verify(req)
       if (typeof grant === 'number') {
         if (grant === 401)
           res.setHeader('www-authenticate', 'Bearer resource_metadata="' + u.origin + metadata + '"')
