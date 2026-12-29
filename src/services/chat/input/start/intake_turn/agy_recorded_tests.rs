@@ -365,15 +365,27 @@ async fn recover_live(
 
 #[tokio::test]
 async fn agy_unlaunched_boot_runs_front_and_next_once_pg() {
-    Box::pin(unlaunched_front(false)).await;
+    Box::pin(unlaunched_front(Front::Waiting)).await;
+}
+
+#[tokio::test]
+async fn agy_unlaunched_boot_reports_a_lost_front_once_pg() {
+    Box::pin(unlaunched_front(Front::Lost)).await;
 }
 
 #[tokio::test]
 async fn agy_unlaunched_cancel_skips_front_and_releases_home_pg() {
-    Box::pin(unlaunched_front(true)).await;
+    Box::pin(unlaunched_front(Front::Cancelled)).await;
 }
 
-async fn unlaunched_front(cancel_first: bool) {
+#[derive(Clone, Copy, PartialEq)]
+enum Front {
+    Waiting,
+    Cancelled,
+    Lost,
+}
+
+async fn unlaunched_front(state: Front) {
     use super::super::super::receive::busy_inject::payload_tests::AcpSink;
     use crate::db::dispatched_session_canonical_identity::{
         CanonicalSessionIdentity, SessionIdentityKind, upsert_hook_session_with_identity_pg,
@@ -475,7 +487,9 @@ async fn unlaunched_front(cancel_first: bool) {
     );
     assert!(outbox::mark_spawned(&pool, row.id, "worker").await.unwrap());
     let _writer = ready_delivery_writer(&pool, &row).await;
-    admit_fixture(&shared, channel, front, &payload.user_text).await;
+    if state != Front::Lost {
+        admit_fixture(&shared, channel, front, &payload.user_text).await;
+    }
     let input = discord_input(&row.provider, home_id, front.get(), [], &row.user_text);
     let start = || {
         admit_source(
@@ -554,7 +568,7 @@ async fn unlaunched_front(cancel_first: bool) {
     assert!(clear_idle_direct(&shared, &home, "owner").await.is_err());
     let sink = AcpSink::default();
     let recover = || recover_channels(&shared, None, std::future::ready(Some(sink.clone())));
-    if cancel_first {
+    if state == Front::Cancelled {
         let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         registry
             .register(owner.provider.clone(), shared.clone())
@@ -591,7 +605,15 @@ async fn unlaunched_front(cancel_first: bool) {
         !custody_open(home_id),
         "boot left the unlaunched input waiting"
     );
-    if !cancel_first {
+    let failures = || {
+        let posts = sink.0.lock().unwrap();
+        posts
+            .iter()
+            .filter(|post| post.contains("답변 실행 실패"))
+            .count()
+    };
+    assert_eq!(failures(), usize::from(state == Front::Lost));
+    if state == Front::Waiting {
         assert!(start().await.unwrap().unwrap().local);
         assert_eq!(settled_input(root.path(), home_id, key.id).unwrap(), None);
     }
@@ -617,7 +639,8 @@ async fn unlaunched_front(cancel_first: bool) {
         .map(|frame| frame["params"]["prompt"][0]["text"].clone())
         .collect();
     let expected = [json!(payload.user_text), json!("following-input")];
-    assert_eq!(prompts, &expected[usize::from(cancel_first)..]);
+    assert_eq!(prompts, &expected[usize::from(state != Front::Waiting)..]);
+    assert_eq!(failures(), usize::from(state == Front::Lost));
     clear_idle_direct(&shared, &home, "owner").await.unwrap();
     pool.close().await;
     db.drop().await;

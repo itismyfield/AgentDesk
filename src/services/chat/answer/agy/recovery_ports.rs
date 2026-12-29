@@ -424,6 +424,7 @@ pub async fn observe_turn(
             execution: turn.execution,
             cancel: Some(token),
             restarted: false,
+            waiting: false,
         }));
     }
     let mut unsealed = open
@@ -440,7 +441,29 @@ pub async fn observe_turn(
         execution: turn.execution,
         cancel: None,
         restarted: true,
+        waiting: input_waits(shared, channel.into(), turn.lease.key.id.get()).await,
     }))
+}
+
+async fn input_waits(shared: &SharedData, channel: ChannelId, input: u64) -> bool {
+    use crate::services::turn_orchestrator::{
+        queued_head::v2_types::InputLocation, read_channel_queue,
+    };
+    if let Some(mailbox) = shared.mailbox_peek(channel) {
+        match mailbox.v2_input_location(input).await {
+            Ok(InputLocation::Queued) => return true,
+            Ok(InputLocation::Unobserved) => {}
+            Ok(InputLocation::Held | InputLocation::Left) | Err(_) => return false,
+        }
+    }
+    read_channel_queue(&shared.provider, &shared.token_hash, channel).is_ok_and(|queue| {
+        queue.is_some_and(|queue| {
+            queue
+                .items
+                .iter()
+                .any(|item| item.message_id == input || item.source_message_ids.contains(&input))
+        })
+    })
 }
 
 pub const O_LEASE_TTL: Duration = Duration::from_secs(180);

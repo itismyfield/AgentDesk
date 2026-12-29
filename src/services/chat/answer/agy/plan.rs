@@ -170,7 +170,9 @@ impl Plan {
     ) -> Result<Self, &'static str> {
         let unsent = seal.last_seq == 0
             && matches!(&seal.terminal, Terminal::Failed)
-            && recorded_footer.as_deref().is_some_and(shows_failure);
+            && recorded_footer
+                .as_deref()
+                .is_some_and(|footer| footer.is_empty() || shows_failure(footer));
         if seal.key.nonce.is_nil() || (seal.last_seq == 0 && !unsent) {
             return Err("invalid agy seal identity");
         }
@@ -188,8 +190,9 @@ impl Plan {
         }
         fingerprint.update(seal.last_seq.to_be_bytes());
         let silent = recorded_footer.as_deref() == Some("")
-            && !crate::services::tui_input::input_key::is_discord_key(seal.key.id.get())
-            && matches!(&seal.terminal, Terminal::Done { body, split_version: DONE_SPLIT_VERSION, .. } if body.is_empty());
+            && (unsent
+                || !crate::services::tui_input::input_key::is_discord_key(seal.key.id.get())
+                    && matches!(&seal.terminal, Terminal::Done { body, split_version: DONE_SPLIT_VERSION, .. } if body.is_empty()));
         let (body, posted, footer) = match &seal.terminal {
             Terminal::Done {
                 conversation,
@@ -219,7 +222,9 @@ impl Plan {
         };
         let footer_text = match recorded_footer.as_deref() {
             Some(text)
-                if (matches!(&seal.terminal, Terminal::Done { .. }) || shows_failure(text))
+                if (unsent
+                    || matches!(&seal.terminal, Terminal::Done { .. })
+                    || shows_failure(text))
                     && (silent || !text.trim().is_empty())
                     && text.encode_utf16().count() <= 2000 =>
             {

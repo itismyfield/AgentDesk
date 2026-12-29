@@ -163,6 +163,7 @@ pub struct RecoveryTurn {
     pub execution: uuid::Uuid,
     pub cancel: Option<Arc<crate::services::provider::CancelToken>>,
     pub restarted: bool,
+    pub waiting: bool,
 }
 
 pub(super) async fn selected_destination(snapshot: &BootChannels, channel: u64) -> bool {
@@ -314,7 +315,7 @@ where
                 (root, channel),
                 Recovery::Screen(screen),
                 (&gate, epoch),
-                current.cancel.as_ref(),
+                (current.cancel.as_ref(), false),
                 port,
                 lease,
                 projection,
@@ -401,10 +402,14 @@ where
             Some(turn) if turn.cancel.is_some() => continue,
             _ => None,
         };
+        let waiting = turn
+            .as_ref()
+            .is_some_and(|turn| turn.execution == nonce && turn.waiting);
         let follow = streams && only.is_some() && cancel.is_some();
         let relay = Recovery::Relay(&dir, &header, host, follow);
         let at = (root, channel);
-        match recover(at, relay, (&gate, epoch), cancel, port, lease, projection).await {
+        let turn = (cancel, waiting);
+        match recover(at, relay, (&gate, epoch), turn, port, lease, projection).await {
             Ok(true) if streams => settled.push((dir, header)),
             Ok(_) => {}
             Err(error) => {
@@ -978,7 +983,7 @@ where
         }
         HostedRecord::Known(_) | HostedRecord::Unknown(_) => false,
     };
-    if unbound && observe(channel).await?.is_some_and(|now| turn.same(&now)) {
+    if unbound && let Some(now) = observe(channel).await?.filter(|now| turn.same(now)) {
         if cancel {
             let turns = super::unfinished(scope.root, channel).map_err(|e| format!("{e:?}"))?;
             if let [open] = turns.as_slice()
@@ -992,7 +997,8 @@ where
             }
             return Ok(Unbound::Done);
         }
-        super::recovery::seal_unbound(scope.root, gate, epoch, turn.lease, turn.execution)
+        let source = (now.lease, now.execution);
+        super::recovery::seal_unbound(scope.root, gate, epoch, source, now.waiting)
             .map_err(|error| format!("{error:?}"))?;
     }
     Ok(Unbound::Done)
