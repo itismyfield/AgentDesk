@@ -742,6 +742,7 @@ fn downgrade_spool_to_v8(harness: &Harness) {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Thought {
+    Open,
     Ended,
     UnlabelledV8,
     EndedInUncapturedTail,
@@ -833,7 +834,10 @@ async fn unconfirmed_thought_case(case: Thought) {
         rows.push(row("thought", "-# 💭 생각\n생각"));
     }
     rows.extend([thinking, row("answer", "one answer")]);
-    if !matches!(case, Thought::EndedInUncapturedTail | Thought::ProcessDied) {
+    if !matches!(
+        case,
+        Thought::Open | Thought::EndedInUncapturedTail | Thought::ProcessDied
+    ) {
         rows.push(TURN_END.to_vec());
     }
     let (mut writer, mut sources, mut deriver, mut owed) = resumed();
@@ -886,7 +890,7 @@ async fn unconfirmed_thought_case(case: Thought) {
         tokio::time::advance(SECOND_PASS_AFTER).await;
         writer.repost_turn_for_test().await;
     }
-    assert!(load(&pool, &key("thought:0")).await.unwrap().is_some());
+    let delivery = load(&pool, &key("thought:0")).await.unwrap().unwrap();
     assert!(io.reads.load(Ordering::SeqCst) > 0);
     let excluded = writer
         .store()
@@ -896,6 +900,10 @@ async fn unconfirmed_thought_case(case: Thought) {
     if case == Thought::SharesAnAnswersKey {
         assert_eq!(excluded, None);
         assert_eq!(io.wire(), 1, "an answer is posted again");
+    } else if case == Thought::Open {
+        assert_eq!(io.wire(), 0);
+        assert_eq!(delivery.failure, Some(Failure::Excluded));
+        assert_eq!(excluded, None);
     } else {
         assert_eq!(io.wire(), 0, "an ended turn's thought is not posted again");
         assert_eq!(excluded.as_deref(), Some("stale_backlog"));
@@ -920,6 +928,11 @@ async fn unconfirmed_thought_case(case: Thought) {
     tokio::time::resume();
     pool.close().await;
     db.drop().await;
+}
+
+#[tokio::test]
+async fn restart_does_not_repost_unconfirmed_thought_in_an_open_turn_pg() {
+    unconfirmed_thought_case(Thought::Open).await;
 }
 
 #[tokio::test]
