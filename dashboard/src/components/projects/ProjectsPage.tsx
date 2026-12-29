@@ -21,7 +21,7 @@ import { ProjectItemPanel } from "./ProjectItemPanel";
 import ProjectList from "./ProjectList";
 import { ProjectTimeline, TimelinePath } from "./ProjectTimeline";
 import ProjectTaskList from "./ProjectTaskList";
-import { boardOptions, readMoreFinished, useProject, useProjects, type Board } from "./projectQueries";
+import { boardOptions, readMoreFinished, useProject, useProjects, useWorkspaces, type Board } from "./projectQueries";
 import { PROJECTS_PATH, countsLine, progressOf, projectState, timelineSearch, type ProjectView, type Tr } from "./projectView";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 import { useProjectScope } from "./workspaces";
@@ -33,6 +33,7 @@ function ProjectIndex({ isKo, tr }: { isKo: boolean; tr: Tr }) {
   const phone = useIsMobile();
   const scope = useProjectScope();
   const query = useProjects();
+  const workspaces = useWorkspaces();
   const [params, setParams] = useSearchParams();
   const timeline = params.get("view") === "timeline";
   const ws = params.get("ws") || scope?.workspace.id || "agentdesk";
@@ -52,6 +53,8 @@ function ProjectIndex({ isKo, tr }: { isKo: boolean; tr: Tr }) {
               options={[{ value: "list", label: tr("목록", "List") }, { value: "timeline", label: tr("타임라인", "Timeline") }]} />
           </div>
         </div>
+        {workspaces.isError ? <p role="alert">{tr("등록된 작업공간을 확인할 수 없어요. 연결 또는 권한을 확인해 주세요.", "Could not check registered workspaces. Check connectivity or access.")}</p>
+          : workspaces.data && !workspaces.data.some((space) => space.decision_agent) ? <p role="status">{tr("프로젝트를 만들려면 결정 에이전트가 있는 작업공간을 먼저 등록해 주세요.", "Register a workspace with a decision agent before creating a project.")}</p> : null}
         {query.isError ? (
           <SectionErrorRetry
             message={query.data ? tr("최신 상태를 읽지 못했어요. 마지막으로 읽은 내용을 보여 드려요.", "Could not refresh. Showing what was last read.") : tr("프로젝트를 불러오지 못했어요.", "Could not load projects.")}

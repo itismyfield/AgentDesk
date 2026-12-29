@@ -1,4 +1,6 @@
 import { useCallback, useMemo, useRef, useState } from "react";
+import { Link } from "react-router";
+import { startActions } from "../startActions";
 import { PageFrame } from "../../app/PageFrame";
 import { AlertDialog } from "../../kit/free/dialog-clean";
 import type { Notification } from "../NotificationCenter";
@@ -171,6 +173,17 @@ export default function HomePageView({
       title={tr("홈", "Home")}
     >
       <div className="flex min-w-0 flex-col gap-3 sm:gap-4">
+        <section data-testid="home-start-actions" className="grid min-w-0 gap-2">
+          <h2 className="m-0 text-sm font-semibold">{tr("이런 일을 시작해요", "Get started")}</h2>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">
+            {startActions(isKo).map(({ id, label, hint, path }) => (
+              <Link key={id} to={path} className="grid min-w-0 gap-1 rounded-[var(--r-md)] border border-[var(--line-soft)] p-3 text-[var(--fg)] hover:bg-[var(--bg-2)]">
+                <strong className="text-sm font-semibold">{label}</strong>
+                <span className="text-xs text-[var(--fg-muted)] break-keep">{hint}</span>
+              </Link>
+            ))}
+          </div>
+        </section>
         <div className="flex min-w-0 flex-wrap items-start gap-3 sm:gap-4">
           <CardBoundary name={tr("할 일", "to-dos")} isKo={isKo}>
           <HomeTodoCard
