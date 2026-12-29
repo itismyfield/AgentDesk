@@ -202,6 +202,12 @@ async fn probe_target(
         "/api/internal/node-probe",
     )
     .map_err(|_| "forwarding_probe_headers_invalid")?;
+    use crate::services::cluster::machine_resources;
+    let request = if machine_resources::viewing(target.owner_instance_id()) {
+        request.header(machine_resources::GPU_VIEW_HEADER, "1")
+    } else {
+        request
+    };
     let response = request
         .timeout(HTTP_DEADLINE)
         .send()
