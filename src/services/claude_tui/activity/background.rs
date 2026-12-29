@@ -31,10 +31,52 @@ impl Slot {
         self.child.finished.is_none() && self.child.at >= source.launched
     }
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Stop {
+    Agent(String, DateTime<Utc>),
+    Task {
+        tool: String,
+        id: String,
+        success: bool,
+    },
+}
+impl Stop {
+    fn apply(&self, slots: &mut BTreeMap<(Turn, String), Slot>) -> bool {
+        let mut known_agent = false;
+        let mut matches = slots.iter_mut().filter(|((_, tool), slot)| {
+            let child = &slot.child;
+            match self {
+                Self::Agent(id, at) => {
+                    let same = child.agent_id.as_ref() == Some(id);
+                    known_agent |= same;
+                    same && child.finished.is_none() && *at >= child.at
+                }
+                Self::Task {
+                    tool: expected, id, ..
+                } => {
+                    let task = if child.subagent {
+                        &child.agent_id
+                    } else {
+                        &child.task_id
+                    };
+                    tool == expected && task.as_ref() == Some(id)
+                }
+            }
+        });
+        let (Some((_, slot)), None) = (matches.next(), matches.next()) else {
+            return known_agent;
+        };
+        slot.child.finished = Some(match self {
+            Self::Agent(..) => true,
+            Self::Task { success, .. } => *success,
+        });
+        true
+    }
+}
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Children {
     slots: BTreeMap<(Turn, String), Slot>,
-    stops: Vec<(String, DateTime<Utc>)>,
+    stops: Vec<Stop>,
     overflow: bool,
     unread: bool,
 }
@@ -59,8 +101,8 @@ impl Children {
                 slot.cursor = Some(cursor.clone());
             }
         }
-        for (id, at) in &previous.stops {
-            self.remember_stop(id, *at);
+        for stop in &previous.stops {
+            self.remember_stop(stop.clone());
         }
         self.reconcile_stops();
     }
@@ -130,9 +172,10 @@ impl Children {
             } else {
                 block
             };
+            let agent = events::agent_id_from_tool_use_result(aggregate);
             let Some(slot) = self.unique_tool(id) else {
                 if events::tool_use_result_is_async_launch(aggregate)
-                    || events::agent_id_from_tool_use_result(aggregate).is_some()
+                    || agent.is_some()
                     || events::summary_from_tool_use_result(aggregate).is_some()
                 {
                     self.overflow = true;
@@ -150,11 +193,14 @@ impl Children {
                 .map(str::to_owned);
             if events::tool_use_result_is_async_launch(aggregate) || task.is_some() {
                 slot.child.asynchronous = true;
-                slot.child.agent_id = events::agent_id_from_tool_use_result(aggregate);
+                slot.child.agent_id = agent;
                 slot.child.task_id = task;
             } else if !slot.child.asynchronous
                 || events::summary_from_tool_use_result(aggregate).is_some()
             {
+                if slot.child.subagent && slot.child.agent_id.is_none() {
+                    slot.child.agent_id = agent;
+                }
                 slot.child.finished = Some(true);
             }
         }
@@ -172,6 +218,7 @@ impl Children {
         self.overflow |= self
             .slots
             .values()
+            .filter(|slot| slot.child.asynchronous)
             .filter_map(|slot| slot.child.agent_id.as_ref())
             .any(|id| !agents.insert(id));
         if let Some(text) = native_notice(row) {
@@ -203,7 +250,7 @@ impl Children {
             && !nonce.contains('"')
             && let Some((content, tail)) = body
                 .split_once(&format!("</event nonce=\"{nonce}\">"))
-                .or_else(|| body.strip_suffix("</event>").map(|content| (content, "")))
+                .or_else(|| body.split_once("</event>"))
         {
             if kind.starts_with("task-notification\"") {
                 self.complete(content);
@@ -212,15 +259,8 @@ impl Children {
         }
     }
     fn complete(&mut self, text: &str) {
-        if let Some((id, agent, success)) = notice(text)
-            && let Some(slot) = self.unique_tool(id)
-            && if slot.child.subagent {
-                agent.is_none_or(|agent| slot.child.agent_id.as_deref() == Some(agent))
-            } else {
-                agent.is_some_and(|task| slot.child.task_id.as_deref() == Some(task))
-            }
-        {
-            slot.child.finished = Some(success);
+        if let Some(stop) = notice(text) {
+            self.remember_stop(stop);
         }
     }
     fn unique_tool(&mut self, id: &str) -> Option<&mut Slot> {
@@ -232,16 +272,25 @@ impl Children {
         }
         Some(slot)
     }
-    fn remember_stop(&mut self, id: &str, at: DateTime<Utc>) -> bool {
-        if let Some((_, old)) = self.stops.iter_mut().find(|(old, _)| old == id) {
-            *old = (*old).max(at);
-        } else if self.stops.len() < 4096 {
-            self.stops.push((id.into(), at));
+    fn remember_stop(&mut self, stop: Stop) {
+        if stop.apply(&mut self.slots) {
+            return;
+        }
+        for old in &mut self.stops {
+            match (old, &stop) {
+                (Stop::Agent(a, seen), Stop::Agent(b, at)) if a == b => {
+                    *seen = (*seen).max(*at);
+                    return;
+                }
+                (a, b) if a == b => return,
+                _ => {}
+            }
+        }
+        if self.stops.len() < 4096 {
+            self.stops.push(stop);
         } else {
             self.overflow = true;
-            return false;
         }
-        true
     }
     pub(super) fn stop(&mut self, source: &Source, payload: &Value, at: DateTime<Utc>) {
         let Some(id) = payload["agent_id"].as_str() else {
@@ -254,24 +303,12 @@ impl Children {
             .as_str()
             .map(std::path::Path::new)
             == Some(expected.as_path())
-            && self.remember_stop(id, at)
         {
-            self.reconcile_stops();
+            self.remember_stop(Stop::Agent(id.into(), at));
         }
     }
     fn reconcile_stops(&mut self) {
-        for (id, at) in &self.stops {
-            let mut matches = self.slots.values_mut().filter(|s| {
-                s.child.agent_id.as_deref() == Some(id)
-                    && s.child.finished.is_none()
-                    && *at >= s.child.at
-            });
-            if let Some(slot) = matches.next()
-                && matches.next().is_none()
-            {
-                slot.child.finished = Some(true);
-            }
-        }
+        self.stops.retain(|stop| !stop.apply(&mut self.slots));
     }
     pub(super) fn refresh(&mut self, source: &Source) {
         self.reconcile_stops();
@@ -291,18 +328,16 @@ impl Children {
         }
     }
     pub(super) fn state(&self, source: &Source) -> Background {
-        let unmatched = |(id, _): &(String, DateTime<Utc>)| {
-            !self
-                .slots
-                .values()
-                .any(|s| s.child.agent_id.as_ref() == Some(id))
-        };
         let open = self.slots.values().filter(|s| s.open(source));
         if self.overflow {
             Background::Unknown("overflow")
         } else if self.unread {
             Background::Unknown("unread")
-        } else if self.stops.iter().any(unmatched) {
+        } else if self
+            .stops
+            .iter()
+            .any(|stop| matches!(stop, Stop::Agent(..)))
+        {
             Background::Unknown("unmatched_stop")
         } else {
             match open.map(|s| s.child.at).min() {
@@ -350,7 +385,7 @@ fn native_notice(row: &Value) -> Option<&str> {
             _ => None,
         })
 }
-fn notice(text: &str) -> Option<(&str, Option<&str>, bool)> {
+fn notice(text: &str) -> Option<Stop> {
     let text = text
         .trim()
         .strip_prefix("<task-notification>")?
@@ -361,7 +396,11 @@ fn notice(text: &str) -> Option<(&str, Option<&str>, bool)> {
         "failed" | "error" | "aborted" | "killed" | "stopped" | "cancelled" => false,
         _ => return None,
     };
-    Some((tag(text, "tool-use-id")?, tag(text, "task-id"), success))
+    Some(Stop::Task {
+        tool: tag(text, "tool-use-id")?.into(),
+        id: tag(text, "task-id")?.into(),
+        success,
+    })
 }
 
 #[cfg(test)]
