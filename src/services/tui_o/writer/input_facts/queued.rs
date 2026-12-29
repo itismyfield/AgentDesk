@@ -27,6 +27,11 @@ impl Input {
         }
     }
 
+    fn owed(&self, wakes_left: bool) -> bool {
+        self.stage != Stage::Running
+            && (wakes_left || !self.pending_event().is_some_and(settled_wake))
+    }
+
     fn holds(&self, body: &str) -> bool {
         self.body.as_deref().map(str::trim) == Some(body)
     }
@@ -47,13 +52,14 @@ pub(super) struct QueuedInputs {
     dequeue: Option<(u64, usize)>,
     inputs: Vec<Input>,
     removed: usize,
+    wakes_left: bool,
 }
 
 impl QueuedInputs {
     pub(super) fn owed(&self) -> usize {
         self.inputs
             .iter()
-            .filter(|input| input.stage != Stage::Running)
+            .filter(|input| input.owed(self.wakes_left))
             .count()
     }
 
@@ -127,6 +133,7 @@ impl QueuedInputs {
             Some(Record::Command(_) | Record::Prompt(_)) | None => {}
         }
         if opened {
+            self.wakes_left = false;
             for input in &mut self.inputs {
                 if matches!(input.stage, Stage::Dequeued | Stage::Attached) {
                     input.stage = Stage::Running;
@@ -137,7 +144,7 @@ impl QueuedInputs {
 
     pub(super) fn closed(&mut self) {
         self.dequeue = None;
-        self.inputs.retain(|input| input.stage != Stage::Running);
+        self.inputs.retain(|input| input.owed(self.wakes_left));
     }
 
     fn poll(&mut self, value: &Value) {
@@ -149,13 +156,8 @@ impl QueuedInputs {
                 self.inputs[at].stage = Stage::Running;
             }
         }
-        let poll = &value["attachment"];
-        if poll["envelopes"].is_array() && poll["remainingWakeCount"].as_u64() == Some(0) {
-            for input in &mut self.inputs {
-                if input.pending_event().is_some_and(settled_wake) {
-                    input.stage = Stage::Running;
-                }
-            }
+        if let Some(left) = value["attachment"]["remainingWakeCount"].as_u64() {
+            self.wakes_left = left > 0;
         }
     }
 
