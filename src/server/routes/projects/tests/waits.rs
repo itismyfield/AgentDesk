@@ -374,13 +374,24 @@ async fn an_owner_turn_that_ended_without_a_choice_is_asked_again_pg() {
             .await;
     }
     let retry = world.turn().await;
-    check_waits(&world, Utc::now() + TimeDelta::minutes(6)).await;
-    let alert = world.turn().await;
+    let now = Utc::now() + TimeDelta::minutes(6);
+    let alert = poll_within(
+        async || {
+            check_waits(&world, now).await;
+            world.try_turn()
+        },
+        WAIT_CAP,
+        "an owner wait alert",
+    )
+    .await
+    .unwrap();
     assert!(
         alert.prompt.contains("제출하지 않고 끝났습니다"),
         "{}",
         alert.prompt
     );
+    check_waits(&world, now).await;
+    assert!(world.quiet(), "the same wait is notified once");
     world.leave(&alert).await;
     world.answer_limit(&retry, "retry").await;
     world.status("code", "fix", "done").await;

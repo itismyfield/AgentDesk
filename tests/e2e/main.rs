@@ -1587,7 +1587,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 async || {
                     t.assert_handled();
                     sqlx::query_as::<_, (String, String)>(
-                        "SELECT user_message, assistant_message FROM session_transcripts
+                        "SELECT user_message, assistant_message FROM transcript_records
                          WHERE turn_id = $1 AND channel_id = $2 AND provider = 'claude'
                            AND assistant_message <> ''",
                     )

@@ -45,7 +45,7 @@ SQL = """
 BEGIN READ ONLY;
 WITH selected AS (
     SELECT s.*
-      FROM session_transcripts s
+      FROM transcript_records s
      WHERE s.session_key = :'session'
      ORDER BY s.created_at DESC NULLS LAST, s.id DESC
      LIMIT 200

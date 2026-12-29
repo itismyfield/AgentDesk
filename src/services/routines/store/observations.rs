@@ -262,7 +262,7 @@ impl RoutineStore {
                        ]))::BIGINT AS occurrences,
                        COUNT(*)::BIGINT AS total_turns,
                        MAX(created_at) AS last_seen_at
-                FROM session_transcripts
+                FROM transcript_records
                 WHERE created_at > NOW() - INTERVAL '24 hours'
                 GROUP BY agent_id
             ) sessions

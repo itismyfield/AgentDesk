@@ -272,7 +272,7 @@ async fn recorded_parent(
         "WITH evidence AS (
             SELECT agent_id, COALESCE(thread_id, channel_id) AS channel_id
               FROM turns WHERE turn_id = $1
-            UNION ALL SELECT agent_id, channel_id FROM session_transcripts WHERE turn_id = $1
+            UNION ALL SELECT agent_id, channel_id FROM transcript_records WHERE turn_id = $1
          )
          SELECT ($4 OR EXISTS (SELECT FROM evidence WHERE agent_id = $2
                                AND ($3::text IS NULL OR channel_id = $3)))

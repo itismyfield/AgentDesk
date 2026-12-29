@@ -1163,8 +1163,8 @@ impl Work {
         let (key, cleared): (Option<String>, bool) = sqlx::query_as(
             "SELECT t.session_key, EXISTS(SELECT FROM channel_session_clear_boundaries c
               WHERE c.channel_id=t.channel_id AND t.id<=c.cleared_through_id AND t.created_at<=c.cleared_at)
-             FROM (SELECT session_key,id,channel_id,created_at FROM session_transcripts WHERE turn_id=$1
-              UNION ALL SELECT session_key,id,channel_id,created_at FROM session_transcripts_archive WHERE turn_id=$1) t LIMIT 1")
+             FROM (SELECT session_key,id,channel_id,created_at FROM transcript_records WHERE turn_id=$1
+              UNION ALL SELECT session_key,id,channel_id,created_at FROM archived_transcript_records WHERE turn_id=$1) t LIMIT 1")
             .bind(&turn.turn_id).fetch_one(pool).await?;
         let mut linked = Vec::new();
         if turn.provider.as_deref() == Some("codex") {
@@ -1197,9 +1197,9 @@ impl Work {
                 .collect();
             let rows: Vec<Followup> = sqlx::query_as(
                 "WITH records AS (
-                 SELECT turn_id,events_json,user_message,created_at,id,agent_id FROM session_transcripts
+                 SELECT turn_id,events_json,user_message,created_at,id,agent_id FROM transcript_records
                   WHERE session_key=$1 AND channel_id=$2 AND provider='claude'
-                 UNION ALL SELECT turn_id,events_json,user_message,created_at,id,agent_id FROM session_transcripts_archive
+                 UNION ALL SELECT turn_id,events_json,user_message,created_at,id,agent_id FROM archived_transcript_records
                   WHERE session_key=$1 AND channel_id=$2 AND provider='claude')
                  SELECT t.turn_id,t.events_json,t.user_message<>'',COALESCE(u.finished_at,t.created_at)
                  FROM records t LEFT JOIN turns u USING(turn_id)

@@ -1,0 +1,8 @@
+[
+  "!table:session_locator_namespace",
+  "!function:agentdesk_release_session_locator_namespace",
+  "!trigger:sessions:trg_sessions_locator_namespace_release",
+  "!trigger:session_key_aliases:trg_session_key_aliases_locator_namespace_release",
+  "trigger:sessions:trg_sessions_locator_namespace",
+  "trigger:session_key_aliases:trg_session_key_aliases_locator_namespace"
+]

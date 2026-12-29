@@ -129,14 +129,15 @@ async fn upsert_hook_session_pg(
     let owner = identity.filter(|_| expected_terminal_nonce.is_none());
     let (target, is_alias) =
         lock_target(&mut tx, params.session_key, params.provider, owner).await?;
-    let (id, session_key, inserted) = match target {
+    let (session_key, inserted) = match target {
         Some(mut target) => {
             validate_target_identity(&target, params.provider, params.channel_id, identity)?;
             if expected_terminal_nonce.is_none()
                 && !is_alias
                 && matches!(params.status, "turn_active" | "idle")
             {
-                key_promotion::move_disconnected(&mut tx, &mut target, params.session_key).await?;
+                key_promotion::move_disconnected(&mut tx, &mut target, params.session_key, false)
+                    .await?;
             }
             let alias_nonce = key_promotion::alias_nonce_fence(
                 &mut tx,
@@ -147,7 +148,10 @@ async fn upsert_hook_session_pg(
             )
             .await?;
             hook_update::update_target(&mut tx, target.id, &params, alias_nonce).await?;
-            (target.id, target.session_key, false)
+            if !is_alias && params.session_key != target.session_key {
+                insert_alias(&mut tx, params.session_key, target.id).await?;
+            }
+            (target.session_key, false)
         }
         None if expected_terminal_nonce.is_some() => {
             return Err(conflict(
@@ -162,11 +166,10 @@ async fn upsert_hook_session_pg(
                     "a new session requires a canonical identity",
                 )
             })?;
-            let id = insert_target(&mut tx, &params, identity).await?;
-            (id, params.session_key.to_owned(), true)
+            insert_target(&mut tx, &params, identity).await?;
+            (params.session_key.to_owned(), true)
         }
     };
-    preserve_alias(&mut tx, params.session_key, id).await?;
     tx.commit().await.map_err(database_error)?;
     Ok(HookSessionUpsertOutcome {
         inserted,
@@ -458,44 +461,17 @@ fn validate_target_identity(
     ))
 }
 
-async fn preserve_alias(
+async fn insert_alias(
     tx: &mut Transaction<'_, Postgres>,
     session_key: &str,
     session_id: i64,
 ) -> Result<(), HookSessionUpsertError> {
-    let primary_id = sqlx::query_scalar::<_, i64>("SELECT id FROM sessions WHERE session_key = $1")
+    sqlx::query("INSERT INTO session_key_aliases (session_key, session_id) VALUES ($1, $2)")
         .bind(session_key)
-        .fetch_optional(&mut **tx)
+        .bind(session_id)
+        .execute(&mut **tx)
         .await
-        .map_err(database_error)?;
-    if let Some(primary_id) = primary_id {
-        if primary_id != session_id {
-            return Err(conflict(
-                SessionIdentityConflictKind::OwnershipMismatch,
-                "session locator is owned by another row",
-            ));
-        }
-        return Ok(());
-    }
-
-    let alias_id = sqlx::query_scalar::<_, i64>(
-        "INSERT INTO session_key_aliases (session_key, session_id)
-         VALUES ($1, $2)
-         ON CONFLICT (session_key) DO UPDATE
-         SET session_id = session_key_aliases.session_id
-         RETURNING session_id",
-    )
-    .bind(session_key)
-    .bind(session_id)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(classify_write_error)?;
-    if alias_id != session_id {
-        return Err(conflict(
-            SessionIdentityConflictKind::OwnershipMismatch,
-            "session alias is owned by another row",
-        ));
-    }
+        .map_err(classify_write_error)?;
     Ok(())
 }
 
@@ -503,8 +479,8 @@ async fn insert_target(
     tx: &mut Transaction<'_, Postgres>,
     params: &HookSessionUpsert<'_>,
     identity: CanonicalSessionIdentity<'_>,
-) -> Result<i64, HookSessionUpsertError> {
-    sqlx::query_scalar(
+) -> Result<(), HookSessionUpsertError> {
+    sqlx::query(
         "INSERT INTO sessions (
             session_key, instance_id, agent_id, provider, status, session_info,
             model, tokens, tokens_updated_at, cwd,
@@ -518,8 +494,7 @@ async fn insert_target(
             CASE WHEN $17 THEN $16 ELSE NULL END,
             CASE WHEN NULLIF(BTRIM($14), '') IS NOT NULL THEN NOW() ELSE NULL END,
             NOW()
-         )
-         RETURNING id",
+         )",
     )
     .bind(params.session_key)
     .bind(params.instance_id)
@@ -538,9 +513,10 @@ async fn insert_target(
     .bind(params.raw_provider_session_id)
     .bind(params.turn_start_nonce)
     .bind(params.dispatched_origin)
-    .fetch_one(&mut **tx)
+    .execute(&mut **tx)
     .await
-    .map_err(classify_write_error)
+    .map_err(classify_write_error)?;
+    Ok(())
 }
 
 fn conflict(
@@ -571,4 +547,40 @@ fn database_error(error: impl std::fmt::Display) -> HookSessionUpsertError {
     HookSessionUpsertError::Database(crate::utils::redact::redact_known_secrets(
         &error.to_string(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_skipped_registration_leaves_the_key_free_for_resume_pg() {
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        sqlx::raw_sql(
+            "INSERT INTO sessions (session_key, provider, status) VALUES ('current', 'codex', 'idle');
+             INSERT INTO sessions (id, session_key, provider, status)
+                 SELECT id, 'previous', provider, status FROM sessions WHERE session_key = 'current'
+                 ON CONFLICT (id) DO NOTHING",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let resumed = sqlx::query(
+            "INSERT INTO session_key_aliases (session_key, session_id)
+             SELECT 'previous', id FROM sessions WHERE session_key = 'current'",
+        )
+        .execute(&pool)
+        .await;
+        assert!(resumed.is_ok(), "{resumed:?}");
+        assert_eq!(
+            resolve_session_key_pg(&pool, "previous")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("current")
+        );
+        pool.close().await;
+        db.drop().await;
+    }
 }

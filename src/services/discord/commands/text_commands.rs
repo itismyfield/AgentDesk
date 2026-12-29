@@ -90,7 +90,7 @@ pub(in crate::services::chat) async fn cmd_clear(ctx: Context<'_>) -> Result<(),
 
     log_command_received!(channel.get(), user_name, "/clear");
     let http = provider_http(&data.shared.http, ctx.serenity_context());
-    let report = match ClearCommand::Slash
+    let report = match ClearCommand::Slash(ctx.id())
         .run(
             &turn_io(&http),
             &data.shared,
@@ -123,7 +123,7 @@ pub(in crate::services::chat) async fn clear_from_component(
     component: &serenity::ComponentInteraction,
     data: &Data,
 ) -> String {
-    match ClearCommand::Slash
+    match ClearCommand::Slash(component.id.get())
         .run(
             &turn_io(&ctx.http),
             &data.shared,
@@ -197,7 +197,7 @@ pub async fn handle_text_command(
             Ok(true)
         }
         TextCommand::Clear => {
-            let reply = match ClearCommand::Text
+            let reply = match ClearCommand::Text(msg.id.get())
                 .run(
                     &turn_io(&ctx.http),
                     &data.shared,

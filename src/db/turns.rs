@@ -1,6 +1,6 @@
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
+use sqlx::{PgPool, postgres::PgQueryResult};
 
 use crate::db::normalized_opt;
 use crate::db::timestamps::parse_timestamp;
@@ -157,6 +157,10 @@ pub(crate) async fn record_turn_receipt_checked(
                    COALESCE($11::bigint, 0), COALESCE($12::bigint, 0), COALESCE($13::bigint, 0), COALESCE($14::bigint, 0), $15)
          ON CONFLICT(turn_id) DO UPDATE SET
             thread_id = COALESCE(turns.thread_id, EXCLUDED.thread_id),
+            channel_id = CASE WHEN turns.started_at IS NULL THEN EXCLUDED.channel_id ELSE turns.channel_id END,
+            session_key = CASE WHEN turns.started_at IS NULL THEN COALESCE(EXCLUDED.session_key, turns.session_key) ELSE turns.session_key END,
+            agent_id = CASE WHEN turns.started_at IS NULL THEN COALESCE(EXCLUDED.agent_id, turns.agent_id) ELSE turns.agent_id END,
+            provider = CASE WHEN turns.started_at IS NULL THEN EXCLUDED.provider ELSE turns.provider END,
             consumed_origin_ids = CASE WHEN $10
                 AND turns.terminal_outcome <> EXCLUDED.terminal_outcome
                 AND EXCLUDED.terminal_outcome <> 'completed'
@@ -165,10 +169,10 @@ pub(crate) async fn record_turn_receipt_checked(
                 FROM unnest(turns.consumed_origin_ids || EXCLUDED.consumed_origin_ids) AS origin
                 ORDER BY origin
             ) END,
-            started_at = CASE WHEN $10 AND turns.terminal_outcome IS NULL
+            started_at = CASE WHEN turns.started_at IS NULL OR $10 AND turns.terminal_outcome IS NULL
                 AND turns.session_key IS NOT DISTINCT FROM EXCLUDED.session_key
                 THEN EXCLUDED.started_at ELSE turns.started_at END,
-            finished_at = CASE WHEN $10 AND turns.terminal_outcome IS NULL
+            finished_at = CASE WHEN turns.started_at IS NULL OR $10 AND turns.terminal_outcome IS NULL
                 THEN EXCLUDED.finished_at ELSE turns.finished_at END,
             input_tokens = CASE WHEN turns.terminal_outcome IS NULL THEN COALESCE($11, turns.input_tokens) ELSE turns.input_tokens END,
             cache_create_tokens = CASE WHEN turns.terminal_outcome IS NULL THEN COALESCE($12, turns.cache_create_tokens) ELSE turns.cache_create_tokens END,
@@ -177,7 +181,10 @@ pub(crate) async fn record_turn_receipt_checked(
             terminal_outcome = COALESCE(turns.terminal_outcome, EXCLUDED.terminal_outcome),
             terminal_confirmed_at =
                 COALESCE(turns.terminal_confirmed_at, EXCLUDED.terminal_confirmed_at)
-         WHERE NOT $10::boolean OR (
+         WHERE NOT $10::boolean OR (turns.started_at IS NULL AND
+            (turns.provider IS NULL OR turns.provider = EXCLUDED.provider) AND
+            (turns.channel_id IS NULL OR turns.channel_id = COALESCE(EXCLUDED.thread_id, EXCLUDED.channel_id))
+         ) OR (
             turns.provider = EXCLUDED.provider AND turns.channel_id = EXCLUDED.channel_id
          )",
     )
@@ -223,7 +230,8 @@ pub async fn measure_turn_receipt(
             SELECT finished_at, duration_ms FROM turns_archive WHERE turn_id = $1
          )
          UPDATE turns SET duration_ms = COALESCE(
-                (SELECT duration_ms FROM archived), duration_ms,
+                (SELECT duration_ms FROM archived),
+                CASE WHEN terminal_confirmed_at IS DISTINCT FROM $3 THEN duration_ms END,
                 FLOOR(GREATEST(0, EXTRACT(EPOCH FROM finished_at - started_at) * 1000))::BIGINT)
           WHERE turn_id = $1 AND terminal_outcome = $2
          RETURNING COALESCE((SELECT finished_at FROM archived), finished_at) AS finished_at,
@@ -324,6 +332,53 @@ async fn origin_receipt<'e>(
     .bind(require_matching_scope)
     .fetch_optional(pool)
     .await
+}
+
+pub async fn archive_turns(pool: &PgPool, days: i32) -> Result<(PgQueryResult, PgQueryResult)> {
+    let mut tx = pool.begin().await?;
+
+    let archived = sqlx::query(
+        "INSERT INTO turns_archive \
+             (turn_id, session_key, thread_id, thread_title, channel_id, agent_id, \
+              provider, session_id, dispatch_id, started_at, finished_at, duration_ms, \
+              input_tokens, cache_create_tokens, cache_read_tokens, output_tokens, created_at, \
+              consumed_origin_ids, terminal_outcome, terminal_confirmed_at, retained_reason) \
+         SELECT t.turn_id, t.session_key, t.thread_id, t.thread_title, t.channel_id, \
+                t.agent_id, t.provider, t.session_id, t.dispatch_id, t.started_at, \
+                t.finished_at, t.duration_ms, t.input_tokens, t.cache_create_tokens, \
+                t.cache_read_tokens, t.output_tokens, t.created_at, \
+                t.consumed_origin_ids, t.terminal_outcome, t.terminal_confirmed_at, t.retained_reason \
+         FROM turns t \
+         WHERE t.finished_at < NOW() - ($1::INT || ' days')::INTERVAL \
+           AND NOT EXISTS ( \
+               SELECT 1 FROM turns_archive a WHERE a.turn_id = t.turn_id \
+           ) FOR UPDATE",
+    )
+    .bind(days)
+    .execute(&mut *tx)
+    .await?;
+
+    let deleted = sqlx::query(
+        "DELETE FROM turns t \
+         WHERE t.finished_at < NOW() - ($1::INT || ' days')::INTERVAL \
+           AND EXISTS ( \
+               SELECT 1 FROM turns_archive a WHERE a.turn_id = t.turn_id \
+           )",
+    )
+    .bind(days)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok((archived, deleted))
+}
+
+pub async fn expire_archive(pool: &PgPool) -> Result<PgQueryResult, sqlx::Error> {
+    const DAYS: i32 = 365;
+    sqlx::query("DELETE FROM turns_archive WHERE finished_at < NOW() - make_interval(days => $1)")
+        .bind(DAYS)
+        .execute(pool)
+        .await
 }
 
 pub async fn turn_completed(pool: &PgPool, turn_id: &str) -> Result<bool> {

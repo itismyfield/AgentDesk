@@ -118,7 +118,7 @@ macro_rules! daily_matrix_sql {
 
 const TOOL_ACTIVITY_SQL: &str = daily_matrix_sql!(
     "SELECT BTRIM(event->>'tool_name') AS name, st.created_at AS at
-     FROM session_transcripts st
+     FROM transcript_records st
      CROSS JOIN LATERAL
          jsonb_path_query(st.events_json, '$[*] ? (@.kind == \"tool_use\")') AS event
      WHERE (st.agent_id = $1 OR (st.agent_id IS NULL AND st.channel_id = ANY($5)))
