@@ -461,7 +461,7 @@ async fn another_user_cannot_pause_or_detach_a_reminder_in_the_same_thread_pg() 
         );
     };
     start(8484191, 101).await;
-    let body = json!({"agent_id":"prompt-agent","provider":route.0,"requester_channel_id":thread.to_string(),
+    let body = json!({"agent_id":"prompt-agent","requester_channel_id":thread.to_string(),
         "prompt":"private","next_due_at":chrono::Utc::now()+chrono::Duration::hours(1)});
     let (status, created) = prompt_request(&app, &body).await;
     assert_eq!(status, StatusCode::CREATED, "{created}");

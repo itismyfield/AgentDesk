@@ -205,7 +205,6 @@ mod forum {
     use crate::db::decisions::{self, AttemptState, discussion as store};
     use crate::db::test_postgres_db::TestPostgresDb;
     use crate::domain::bot_role::UtilityBotRole;
-    use crate::domain::provider::ProviderKind;
     use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
     use crate::services::discord::{self, SharedData, health::HealthRegistry};
 
