@@ -158,6 +158,7 @@ describe("HomePageView stale session cleanup", () => {
       } else {
         await act(async () => action!.click());
       }
+      await act(vi.dynamicImportSettled);
       if (kind === "routine") {
         if (denied) {
           await until(() => container.textContent?.includes("루틴을 읽을 권한이 없어요."));
