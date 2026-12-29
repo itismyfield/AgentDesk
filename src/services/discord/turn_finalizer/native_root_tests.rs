@@ -2393,12 +2393,25 @@ pub(in crate::services::discord) mod restarted_stop_tests {
     }
 
     fn check_stops(first: u64, cases: &[(HostKind, ProviderKind, Reply)]) {
+        use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
+        use crate::services::tui_o::cutover::test_override::force_channels;
+        let _host = HostFixture::new();
+        let cases = (first..).zip(cases);
+        let writers: Vec<_> = cases
+            .clone()
+            .filter(|(_, (_, _, reply))| matches!(reply, Reply::NotBusy))
+            .map(|(n, _)| (Case::channel(n).get(), CodexTui))
+            .collect();
+        let install = move || (!writers.is_empty()).then(|| force_channels(&writers));
+        let _site = install();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
-            .on_thread_start(|| HOSTED_CANCEL_OVERRIDE.set(Some(true)))
+            .on_thread_start(move || {
+                HOSTED_CANCEL_OVERRIDE.set(Some(true));
+                std::mem::forget(install());
+            })
             .build()
             .unwrap();
-        let _host = HostFixture::new();
         let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _switch = Switch::on();
         let db = runtime.block_on(TestPostgresDb::create());
@@ -2406,10 +2419,9 @@ pub(in crate::services::discord) mod restarted_stop_tests {
         let session_root = crate::config::runtime_root().unwrap();
         let _log = TestBindingRoot::enter(Some(&session_root));
         let mut failures = Vec::new();
-        for (index, &(kind, ref provider, reply)) in cases.iter().enumerate() {
+        for (n, &(kind, ref provider, reply)) in cases {
             let root = tempfile::tempdir().unwrap();
             let dir = root.path();
-            let n = first + index as u64;
             let case = runtime.block_on(Case::new(make, &pool, &session_root, provider.clone(), n));
             let channel = case.channel.get();
             let _turns = TestConfirmation::new(channel);
@@ -2516,7 +2528,6 @@ pub(in crate::services::discord) mod restarted_stop_tests {
                 core.world().sessions[0].report("idle");
                 match reply {
                     Reply::NotBusy => {
-                        use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
                         use crate::services::discord::queue_io::input_owner::{
                             origin::InputOrigin,
                             refusal::{Cause, Refusal},
@@ -2527,9 +2538,6 @@ pub(in crate::services::discord) mod restarted_stop_tests {
                         use crate::services::hosted_launch::{
                             force_writer_accepts, o_store_for_test,
                         };
-                        let _site = crate::services::tui_o::cutover::test_override::force_channels(
-                            &[(channel, CodexTui)],
-                        );
                         let _ready = force_writer_accepts(Some(true));
                         let (store, era) = o_store_for_test(&session_root, &[channel]);
                         store
