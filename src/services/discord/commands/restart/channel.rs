@@ -297,6 +297,15 @@ where
     SayFut: std::future::Future<Output = Result<(), Error>>,
 {
     let shared = &data.shared;
+    let epoch = crate::services::hosted_launch::clear_epoch::snapshot(
+        data.provider.as_str(),
+        &shared.token_hash,
+        channel_id.get(),
+    );
+    let waiting = match Gate::during_start(shared, channel_id, id, &epoch).await {
+        Ok(waiting) => waiting,
+        Err(why) => return say(format!("{TERMINAL_SWITCH_REFUSED} {why}")).await,
+    };
     let conversation = known_conversation(data, channel_id).await;
     let of = (shared.pg_pool.as_ref(), &data.provider, channel_id.get());
     use crate::services::session_host::{surface_policy::current_mode, terminal_choice::Mode};
@@ -310,12 +319,18 @@ where
     let switch = match Switch::admit(of, engine, conversation, agy_screen).await {
         Ok(switch) => switch,
         Err(why) => {
+            drop(waiting);
             let why = crate::services::chat::formatting::tool_markdown::command_reason(why);
             return say(format!("{TERMINAL_SWITCH_REFUSED} {why}")).await;
         }
     };
+    if waiting.is_some() && !epoch.unchanged() {
+        drop(switch);
+        drop(waiting);
+        return say("세션을 지워서 전환 요청을 취소했어요.".into()).await;
+    }
     let by = (id, "/terminal", requester);
-    let gate = Gate::begin(&data.shared, channel_id, false);
+    let gate = waiting.map_or_else(|| Gate::begin(shared, channel_id, false), Ok);
     run_switch(data, channel_id, (switch, gate), by, LOSES_TURN, say).await
 }
 

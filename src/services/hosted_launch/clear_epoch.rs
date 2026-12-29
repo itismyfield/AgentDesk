@@ -52,6 +52,15 @@ pub fn snapshot(provider: &str, token_hash: &str, channel: u64) -> Epoch {
 
 #[cfg(unix)]
 impl Epoch {
+    pub fn starting(&self) -> bool {
+        let state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.startups != 0
+    }
+
+    pub async fn wait_idle(&self) {
+        self.0.wait_idle().await;
+    }
+
     pub fn unchanged(&self) -> bool {
         let state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
         state.clearing == 0 && self.1 == Some(state.epoch)
@@ -97,12 +106,18 @@ impl ClearGuard {
     }
 
     pub async fn wait_idle(&self) {
+        self.0.wait_idle().await;
+    }
+}
+
+impl Cell {
+    async fn wait_idle(&self) {
         loop {
-            let notified = self.0.changed.notified();
+            let notified = self.changed.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
             {
-                let state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+                let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 if state.startups == 0 && state.effects == 0 {
                     return;
                 }
