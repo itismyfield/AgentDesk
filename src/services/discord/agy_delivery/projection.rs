@@ -293,6 +293,15 @@ impl Projection for AgyProjection {
                 .map(|instant| instant.to_rfc3339());
             (session_key, logical, started)
         };
+        crate::services::agents::delegation::progress(
+            pool,
+            inputs,
+            channel,
+            "",
+            !steered.is_empty(),
+            metadata.answer,
+        )
+        .await;
         let confirmed_at = chrono::Utc::now();
         let started = started.unwrap_or_else(|| confirmed_at.to_rfc3339());
         let logical = logical.to_string();

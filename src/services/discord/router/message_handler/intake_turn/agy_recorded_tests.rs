@@ -1058,7 +1058,7 @@ async fn recorded_sealed_exit(
         .await;
         if let Some(source) = &source {
             let receipt: crate::db::turns::OriginReceipt = sqlx::query_as(
-                    "SELECT turn_id, channel_id, provider, terminal_outcome, terminal_confirmed_at, retained_reason FROM turns WHERE turn_id=$1",
+                    "SELECT consumed_origin_ids, turn_id, channel_id, provider, terminal_outcome, terminal_confirmed_at, retained_reason FROM turns WHERE turn_id=$1",
                 )
                 .bind(&turn_id)
                 .fetch_one(&pool)
@@ -1106,9 +1106,10 @@ async fn recorded_sealed_exit(
     if completion_key.is_some() || !answered {
         verify().await;
     }
+    let parent = source.as_ref().map_or(logical, |s| s.logical_channel);
     let usage: (i64, i64, i64, i64) = sqlx::query_as(
-            "SELECT input_tokens, cache_create_tokens, cache_read_tokens, output_tokens FROM turns WHERE turn_id=$1"
-        ).bind(&turn_id).fetch_one(&pool).await.unwrap();
+            "SELECT input_tokens, cache_create_tokens, cache_read_tokens, output_tokens FROM turns WHERE turn_id=$1 AND channel_id=$2"
+        ).bind(&turn_id).bind(parent.to_string()).fetch_one(&pool).await.unwrap();
     assert_eq!(usage, answered.then_some((15, 2, 3, 7)).unwrap_or_default());
     assert_idle().await;
     if source.is_some() {
@@ -1135,11 +1136,12 @@ async fn recorded_sealed_exit(
     for id in bot.into_iter().flat_map(|id| [id, person_message]) {
         use crate::db::turns::{discord_turn_id, find_origin_receipt};
         let origin = discord_turn_id(channel.get(), id);
-        let receipt = find_origin_receipt(&pool, &origin, "", &[logical.to_string()])
+        let receipt = find_origin_receipt(&pool, &origin, "", std::slice::from_ref(&channel_name))
             .await
             .unwrap()
             .unwrap();
         assert_eq!(receipt.turn_id, turn_id);
+        assert_eq!(receipt.channel_id, channel_name);
     }
     let delivered = sink.0.lock().unwrap().clone();
     if answered {

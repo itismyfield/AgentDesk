@@ -259,9 +259,10 @@ pub(crate) const WORKER_SPECS: [WorkerSpec; 16] = [
     ),
     worker_spec!(
         DelegationResultCards => "delegation_result_card_loop", "services::agents::delegation::result_card_loop_with_wakeup", 42;
-        "Stage one message_outbox result card in the requesting channel for each ended delegation";
-        "message_outbox rows keyed delegation-result:<origin> and tracing logs";
+        "Update the requesting channel card and deliver completed delegation results";
+        "Delegation progress and confirmed requester turns";
         "Reads committed receipts on startup, PostgreSQL notification and reconnect, with a 60-second fallback";
+        execution_scope: WorkerExecutionScope::WorkerLocal,
     ),
     worker_spec!(
         SessionRotation => "session_rotation_loop", "routes::agents_turn_target::rotation::advance::run", 43;
@@ -373,108 +374,105 @@ mod leader_takeover_tests {
     use std::time::Duration;
 
     #[tokio::test]
-    async fn committed_delegation_wakes_idle_publisher_and_stages_one_card_pg() {
+    async fn remote_delegation_edits_one_card_and_flushes_the_last_state_pg() {
         use crate::db::agents::insert_agent_channels_for_tests as seed_agent;
         use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
         use crate::services::agents::delegation::{
-            DelegationTerms, handoff_origin, publish_result_cards, record_target,
-            result_card_loop_with_wakeup,
+            DelegationOrigin, DelegationTerms, RequesterWake, RequesterWaker, handoff_origin,
+            keep_accept_card, progress, record_target, result_card_loop_with_wakeup,
         };
-        use crate::services::agents::input_result::metadata_receipt_origins;
         use crate::services::discord::pg_wakeup::{FALLBACK, Topic, subscribe};
-        use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
-        use futures::FutureExt;
-
+        use crate::test_support::wait::{WAIT_CAP, await_within};
+        use serde_json::{Value, json};
+        struct Transport(tokio::sync::mpsc::UnboundedSender<(u64, u64, Value)>);
+        #[async_trait::async_trait]
+        impl RequesterWaker for Transport {
+            async fn edit(
+                &self,
+                o: &DelegationOrigin,
+                worker: u64,
+                data: &Value,
+            ) -> Result<(), String> {
+                self.0
+                    .send((o.requester_channel, worker, data.clone()))
+                    .unwrap();
+                Ok(())
+            }
+            async fn wake(&self, _: &sqlx::PgPool, _: RequesterWake) -> Result<(), String> {
+                panic!("silent delegation")
+            }
+        }
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
-        let origin = "dlg:7000001:0123456789abcdef:worker-a";
-        let caller = "late-caller";
+        let other = db.connect_and_migrate().await;
         seed_agent(&pool, "requester", Some("7000002"), "claude").await;
-        let mut pending = handoff_origin(
+        let mut request = handoff_origin(
             &pool,
             "requester",
             "worker-a",
             true,
-            Some(caller),
+            Some("remote"),
             None,
             None,
         )
         .await
         .unwrap();
-        let metadata = pending.metadata.as_ref();
-        let terms = DelegationTerms::default();
-        record_target(&pool, metadata, 7_340_901, &terms, pending.route.as_mut())
-            .await
-            .unwrap();
-        let mut origins = metadata_receipt_origins(metadata).collect::<Vec<_>>();
-        origins.push(origin.to_owned());
-        let receipt = TurnReceipt {
-            turn_id: "discord:7340901:1",
-            channel_id: "7340901",
-            agent_id: Some("worker-a"),
-            provider: "antigravity",
-            session_key: None,
-            started_at: None,
-            consumed_origin_ids: &origins,
-            outcome: TerminalOutcome::Cancelled,
-            confirmed_at: chrono::Utc::now(),
-        };
+        let terms =
+            DelegationTerms::from_request(true, "requester", Some(false), None, None).unwrap();
+        record_target(
+            &pool,
+            request.metadata.as_ref(),
+            7340901,
+            &terms,
+            request.route.as_mut(),
+        )
+        .await
+        .unwrap();
+        request.route.unwrap().commit().await.unwrap();
+        let origin = request.delegation.unwrap().origin;
+        let inputs = crate::services::agents::input_result::metadata_receipt_origins(
+            request.metadata.as_ref(),
+        )
+        .collect::<Vec<_>>();
         let mut wakeup = subscribe(&pool, Topic::DelegationResult);
         await_within(wakeup.changed(), WAIT_CAP).await;
-        let (ready, idle) = tokio::sync::oneshot::channel();
-        let wakeups = async move {
-            ready.send(()).unwrap();
-            wakeup.into_stream()
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(u64, u64, Value)>();
+        let cards = async {
+            progress(&other, &inputs, 7340901, "ignored\none\ntwo", false, None).await;
+            progress(&other, &inputs, 7340902, "unrelated", false, None).await;
+            keep_accept_card(&pool, &origin, json!({"id":"127"}))
+                .await
+                .unwrap();
+            let (channel, worker, first) = await_within(rx.recv(), WAIT_CAP).await.unwrap();
+            assert_eq!((channel, worker), (7000002, 7340901));
+            assert_eq!(first["preview"], "one\ntwo");
+            let before = tokio::time::Instant::now();
+            progress(&other, &inputs, 7340901, "next", false, None).await;
+            let receipt = TurnReceipt {
+                turn_id: "discord:7340901:1",
+                channel_id: "7340901",
+                agent_id: Some("worker-a"),
+                provider: "antigravity",
+                session_key: None,
+                started_at: None,
+                consumed_origin_ids: &inputs,
+                outcome: TerminalOutcome::Cancelled,
+                confirmed_at: chrono::Utc::now(),
+            };
+            record_turn_receipt(&other, &receipt).await.unwrap();
+            let (_, _, last) = tokio::time::timeout(Duration::from_secs(15), rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(before.elapsed() >= Duration::from_secs(10));
+            assert_eq!(last["phase"], "cancelled");
+            assert_eq!(last["card"]["id"], first["card"]["id"]);
+        };
+        tokio::select! {
+            () = result_card_loop_with_wakeup(pool.clone(),Some(Arc::new(Transport(tx))),wakeup.into_stream(),FALLBACK) => panic!("publisher exited"),
+            () = cards => {}
         }
-        .flatten_stream();
-        let cards = || async {
-            sqlx::query_as::<_, (i64, String, String)>(
-                "SELECT id, target, dedupe_key FROM message_outbox
-                 WHERE reason_code = 'delegation.result' ORDER BY id",
-            )
-            .fetch_all(&pool)
-            .await
-            .unwrap()
-        };
-        let wait_for_cards = async |expected: usize| {
-            poll_within(
-                async || {
-                    let rows = cards().await;
-                    if rows.len() < expected {
-                        Err(format!("expected {expected} result cards, got {rows:?}"))
-                    } else {
-                        Ok(rows)
-                    }
-                },
-                Duration::from_secs(1),
-                "confirmed delegation must wake the idle worker before fallback",
-            )
-            .await
-            .unwrap()
-        };
-        let confirm = async {
-            await_within(idle, WAIT_CAP).await.unwrap();
-            assert!(cards().await.is_empty());
-            record_turn_receipt(&pool, &receipt).await.unwrap();
-            let minted = wait_for_cards(1).await;
-            assert_eq!(minted.len(), 1);
-            assert_eq!(minted[0].1, "channel:7000001");
-            assert_eq!(minted[0].2, format!("delegation-result:{origin}"));
-            pending.route.unwrap().commit().await.unwrap();
-            let both = wait_for_cards(2).await;
-            assert_eq!(both[0], minted[0]);
-            both
-        };
-        let staged = tokio::select! {
-            () = result_card_loop_with_wakeup(pool.clone(), None, wakeups, FALLBACK) => panic!("publisher exited"),
-            rows = confirm => rows,
-        };
-        assert_eq!(staged.len(), 2);
-        assert_eq!(staged[1].1, "channel:7000002");
-        assert_eq!(staged[1].2, format!("delegation-result:{caller}"));
-        record_turn_receipt(&pool, &receipt).await.unwrap();
-        publish_result_cards(&pool, None).await.unwrap();
-        assert_eq!(cards().await, staged);
+        other.close().await;
         pool.close().await;
         db.drop().await;
     }

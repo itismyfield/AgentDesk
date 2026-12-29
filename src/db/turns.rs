@@ -239,6 +239,7 @@ pub async fn measure_turn_receipt(
 
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct OriginReceipt {
+    pub consumed_origin_ids: Vec<String>,
     pub provider: Option<String>,
     pub turn_id: String,
     pub channel_id: String,
@@ -304,11 +305,11 @@ async fn origin_receipt<'e>(
     require_matching_scope: bool,
 ) -> sqlx::Result<Option<OriginReceipt>> {
     sqlx::query_as(
-        "SELECT turn_id, COALESCE(thread_id, channel_id) AS channel_id, provider, terminal_outcome, terminal_confirmed_at, retained_reason FROM (
-            SELECT turn_id, channel_id, thread_id, agent_id, provider, terminal_outcome, terminal_confirmed_at, retained_reason, 0 AS tier
+        "SELECT consumed_origin_ids, turn_id, COALESCE(thread_id, channel_id) AS channel_id, provider, terminal_outcome, terminal_confirmed_at, retained_reason FROM (
+            SELECT consumed_origin_ids, turn_id, channel_id, thread_id, agent_id, provider, terminal_outcome, terminal_confirmed_at, retained_reason, 0 AS tier
             FROM turns WHERE consumed_origin_ids @> ARRAY[$1]::TEXT[]
             UNION ALL
-            SELECT turn_id, channel_id, thread_id, agent_id, provider, terminal_outcome, terminal_confirmed_at, retained_reason, 1 AS tier
+            SELECT consumed_origin_ids, turn_id, channel_id, thread_id, agent_id, provider, terminal_outcome, terminal_confirmed_at, retained_reason, 1 AS tier
             FROM turns_archive WHERE consumed_origin_ids @> ARRAY[$1]::TEXT[]
          ) found
          WHERE terminal_outcome IS NOT NULL AND (agent_id = NULLIF($2, '') OR ARRAY[COALESCE(thread_id, channel_id), CASE WHEN $2 <> '' THEN channel_id END] && $3::text[])

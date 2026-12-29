@@ -152,6 +152,11 @@ try {
             Check git @('checkout','--quiet','--detach',$Commit)
         }
         if ((git rev-parse HEAD) -ne $Commit -or (git status --porcelain) -or $LASTEXITCODE) { throw 'dirty or wrong checkout' }
+        $encoding = [Console]::OutputEncoding
+        [Console]::OutputEncoding = [Text.Encoding]::UTF8
+        try { $python = uv python find 3.12 --system --no-python-downloads 2>$null } catch { $python = $null }
+        finally { [Console]::OutputEncoding = $encoding }
+        if ($python -and !$LASTEXITCODE) { $env:PATH = "$(Split-Path -LiteralPath $python);$env:PATH" }
         if ($Activate) { Install } else { Build }
     } finally { $lock.ReleaseMutex() }
 } catch { Write-Output $_.Exception.Message; exit 1 }

@@ -2745,6 +2745,8 @@ async fn recover_stopping_screen(kind: HostKind, state: &'static str, command: b
             write(serde_json::json!({"step_index":63,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE",
                 "content":"<SYSTEM_MESSAGE>\n[Message] timestamp=1 sender=job/10 priority=high content=Task id \"00000000-0000-0000-0000-000000000001/task-58\" has completed:\nCommand exited with code 0.\n</SYSTEM_MESSAGE>"}));
             write(serde_json::json!({"step_index":64,"type":"GENERIC","status":"DONE","exit_code":0}));
+            write(serde_json::json!({"step_index":65,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE",
+                "content":"<SYSTEM_MESSAGE>\n[Message] timestamp=1 sender=job/10 priority=high content=Task id \"job/10\" has completed:\nCommand exited with code 0.\n</SYSTEM_MESSAGE>"}));
         }
         if command {
             tokio::select! {

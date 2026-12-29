@@ -361,7 +361,7 @@ struct View {
 impl View {
     fn message(&self) -> DiscordMessage {
         let (title, status, detail) = (&self.title, self.status, &self.detail);
-        let text = format!("**{title}**\n-# {LABEL} · {status} · {detail}");
+        let text = format!("### {title}\n-# {LABEL} · {status} · {detail}");
         let button = self
             .connected
             .map(|connected| connect_row(format!("{CONNECT}:{}", self.source), connected));
@@ -1244,8 +1244,8 @@ mod tests {
                     let body: Value =
                         serde_json::from_str(&call[call.find('{').unwrap()..]).unwrap();
                     let text = body["components"][0]["components"][0]["content"].as_str()?;
-                    let (title, _) = text.split_once(&format!("**\n-# {LABEL} · {status} · "))?;
-                    title.strip_prefix("**").map(str::to_owned)
+                    let (title, _) = text.split_once(&format!("\n-# {LABEL} · {status} · "))?;
+                    title.strip_prefix("### ").map(str::to_owned)
                 })
                 .collect();
             assert_eq!(shown, ["Skill audit", LABEL, LABEL, LABEL], "{status}");

@@ -338,9 +338,17 @@ pub async fn prepare_start(
 
 #[async_trait::async_trait]
 impl RequesterWaker for HealthRegistry {
+    async fn edit(
+        &self,
+        origin: &crate::services::agents::delegation::DelegationOrigin,
+        worker: u64,
+        details: &serde_json::Value,
+    ) -> Result<(), String> {
+        crate::services::discord::delegation_card::edit(self, origin, worker, details).await
+    }
     async fn wake(&self, pool: &sqlx::PgPool, wake: RequesterWake) -> Result<(), String> {
         let refused = |(status, error): (StatusCode, String)| format!("{status}: {error}");
-        let metadata = start_metadata(None, Some(wake.origin_id), None)
+        let metadata = start_metadata(None, Some(wake.origin_id.clone()), None)
             .map_err(|(status, body)| refused((status, body.0.to_string())))?;
         let metadata = Some(InterruptPolicy::NextTurn.place(metadata)?);
         let channel = wake.channel.to_string();
@@ -349,6 +357,9 @@ impl RequesterWaker for HealthRegistry {
         let start = prepare_start(pool, self, target, input)
             .await
             .map_err(refused)?;
+        if start.previous(pool, &wake.origin_id).await?.is_some() {
+            return Ok(());
+        }
         let started = start.start(wake.prompt).await;
         started.map(|_| ()).map_err(|error| error.to_string())
     }

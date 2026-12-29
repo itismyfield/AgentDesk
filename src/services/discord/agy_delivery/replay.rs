@@ -136,6 +136,7 @@ pub(super) fn transcript_start(source: &TranscriptSource) -> Option<chrono::Date
 #[derive(Default)]
 pub struct TranscriptMetadata<'a> {
     model: Option<&'a str>,
+    pub(super) answer: Option<u64>,
     pub(super) events: Vec<SessionTranscriptEvent>,
 }
 
@@ -187,6 +188,7 @@ impl<'a> TranscriptMetadata<'a> {
         events.sort_by_key(|(position, _)| *position);
         Self {
             model: recorded.model.as_deref(),
+            answer: None,
             events: events.into_iter().map(|(_, event)| event).collect(),
         }
     }
@@ -403,7 +405,10 @@ impl<'a> Replay<'a> {
                     .as_ref()
                     .map(|live| (live.execution_nonce, live.inputs.clone()));
                 let execution = live.as_ref().map(|(execution, _)| *execution);
-                let metadata = TranscriptMetadata::recorded(plan.stamp().recorded);
+                let mut metadata = TranscriptMetadata::recorded(plan.stamp().recorded);
+                if !plan.body.is_empty() {
+                    metadata.answer = state.receipts.first().map(|r| r.message.get());
+                }
                 self.project(
                     async {
                         if plan.last_seq > 0

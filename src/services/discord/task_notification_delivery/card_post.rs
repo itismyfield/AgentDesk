@@ -23,6 +23,7 @@ pub(super) async fn deliver_card_post_claim<T: TaskCardTransport>(
     claimed: &ClaimedCard,
     content: &str,
     hash: &str,
+    status: Option<&'static str>,
 ) -> Result<u64, CardEnsureError> {
     let attempt = store::begin_card_post(pool, claimed)
         .await
@@ -84,6 +85,7 @@ pub(super) async fn deliver_card_post_claim<T: TaskCardTransport>(
                 claimed.scope.channel_id,
                 content,
                 &claimed.discord_nonce,
+                status,
             )
             .await
         {
