@@ -6,6 +6,7 @@ import { price, ttsModels, ttsPerMinute, type MeteredModel, type Usage } from '.
 
 export const defaults = { callMs: 60 * 60_000, monthlyMicros: 20_000_000, experimentMicros: 10_000_000 }
 const validMicros = (n: number) => Number.isSafeInteger(n) && n >= 0
+const pacific = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles' })
 const fresh = 'created > voice_now() - 2592000'
 
 export function prune(db: DatabaseSync) {
@@ -42,15 +43,37 @@ export function openVoiceDb(dir: string, exclusive = false) {
       CREATE TABLE IF NOT EXISTS voice_answers(
         ref TEXT PRIMARY KEY, first_text_ms REAL, first_clip_ms REAL, requests INTEGER, rejected INTEGER, audio TEXT, created INTEGER DEFAULT (voice_now())) STRICT;
       CREATE TABLE IF NOT EXISTS voice_clips(text TEXT PRIMARY KEY, settings TEXT, pcm BLOB) STRICT;
+      CREATE TABLE IF NOT EXISTS voice_posts(channel TEXT, message TEXT PRIMARY KEY, created INTEGER DEFAULT (voice_now())) STRICT;
       CREATE TABLE IF NOT EXISTS voice_quota(model TEXT PRIMARY KEY, day TEXT) STRICT;
       CREATE VIEW IF NOT EXISTS recent_voice_log AS SELECT * FROM voice_log WHERE ${fresh};
       CREATE VIEW IF NOT EXISTS recent_voice_requests AS SELECT * FROM voice_requests WHERE ${fresh}`)
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('voice_usage') WHERE name='at'").get()) {
+      db.exec(`BEGIN IMMEDIATE;
+        ALTER TABLE voice_usage ADD COLUMN at INTEGER;
+        ALTER TABLE voice_usage ADD COLUMN trial INTEGER;
+        ALTER TABLE voice_log ADD COLUMN call TEXT;
+        ALTER TABLE voice_log ADD COLUMN kind TEXT;
+        ALTER TABLE voice_log ADD COLUMN shared INTEGER DEFAULT 0;
+        CREATE INDEX voice_call ON voice_log(call);
+        ALTER TABLE voice_answers ADD COLUMN end_ms INTEGER;
+        ALTER TABLE voice_answers ADD COLUMN asr_ms INTEGER;
+        ALTER TABLE voice_answers ADD COLUMN classified_ms INTEGER;
+        ALTER TABLE voice_answers ADD COLUMN text_ms INTEGER;
+        ALTER TABLE voice_answers ADD COLUMN sound_ms INTEGER;
+        ALTER TABLE voice_answers ADD COLUMN reason INTEGER;
+        ALTER TABLE voice_clips RENAME TO previous_clips;
+        CREATE TABLE voice_clips(text TEXT, settings TEXT, pcm BLOB, gain REAL, pitch REAL, PRIMARY KEY(text,settings)) STRICT;
+        INSERT INTO voice_clips(text,settings,pcm) SELECT text,settings,pcm FROM previous_clips;
+        DROP TABLE previous_clips;
+        COMMIT`)
+    }
     prune(db)
     return db
   } catch (error) { db.close(); throw error }
 }
 
 export interface VoiceBudgetOptions {
+  trial?: boolean
   callMs?: number
   monthlyMicros?: number
   experiment?: { approved: true; previousMicros: number }
@@ -65,12 +88,15 @@ export class VoiceBudget {
   private experiment?: { approved: true; previousMicros: number }
   private blocked = false
   private onLimit?: () => void
+  private trial: boolean
+  private selected?: typeof ttsModels[number]
   private synthesized: number[] = []
   private now: () => number
   private monotonic: () => number
   private monotonicEnd: number
   constructor(db: DatabaseSync, options: VoiceBudgetOptions = {}, now = Date.now, monotonic = () => performance.now()) {
     this.db = db
+    this.trial = !!options.trial
     this.now = now
     this.onLimit = options.onLimit
     const duration = options.callMs ?? defaults.callMs
@@ -91,12 +117,28 @@ export class VoiceBudget {
   }
   remaining() { return this.blocked ? 0 : Math.max(0, Math.floor(Math.min(this.deadline - this.now(), this.monotonicEnd - this.monotonic()))) }
   spareSyntheses() { return ttsPerMinute - this.synthesized.filter(at => at > this.now() - 60_000).length }
-  private quotaDay() { return new Date(this.now()).toLocaleDateString('en-US', { timeZone: 'America/Los_Angeles' }) }
-  exhaust(model: MeteredModel) { this.db.prepare('INSERT OR REPLACE INTO voice_quota(model,day) VALUES(?,?)').run(model, this.quotaDay()) }
-  ttsModel(preferred: typeof ttsModels[number]) {
-    const spent = this.db.prepare('SELECT model FROM voice_quota WHERE day=?').all(this.quotaDay()).map(row => row.model)
-    return [preferred, ...ttsModels].find(model => !spent.includes(model))
+  private quotaDay() { return pacific.format(this.now()) }
+  exhaust(model: MeteredModel) {
+    this.db.prepare('INSERT OR REPLACE INTO voice_quota(model,day) VALUES(?,?)').run(model, this.quotaDay())
+    if (this.selected === model) this.ttsModel(this.selected)
   }
+  private used(model?: string) {
+    const day = this.quotaDay()
+    if (model && this.db.prepare('SELECT 1 FROM voice_quota WHERE model=? AND day=?').get(model, day)) return 100
+    const rows = this.db.prepare('SELECT at FROM voice_usage WHERE at>? AND (model=? OR (? IS NULL AND trial=1))')
+      .all(this.now() - 25 * 3600_000, model ?? null, model ?? null)
+    return rows.filter(r => pacific.format(Number(r.at)) === day).length
+  }
+  available(model: typeof ttsModels[number]) {
+    return Math.max(0, Math.min(100 - this.used(model), this.trial ? 6 - this.used() : Infinity))
+  }
+  ttsModel(preferred: typeof ttsModels[number]) {
+    const current = this.selected ?? preferred
+    const next = [current, ...ttsModels].find(m => this.available(m) > 0)
+    this.selected = next ?? current
+    return next
+  }
+  get voiceModel() { return this.selected }
   totals() {
     const row = this.db.prepare(`SELECT coalesce(sum(micros) FILTER (WHERE month=?),0) AS monthly,
       coalesce(sum(micros) FILTER (WHERE experiment=1),0) AS experiments FROM voice_usage`).get(this.month)!
@@ -115,20 +157,25 @@ export class VoiceBudget {
       this.block()
       throw new Error('voice budget month changed')
     }
+    const tts = ttsModels.find(m => m === model)
+    if (tts && this.available(tts) <= 0) throw new Error('voice synthesis quota exhausted')
     const rate = price(model, now)
     const maximum = Math.ceil(maxInput * rate.input + rate.maxOutput * rate.output)
     const experiment = this.experiment
     let id: number | bigint
     try {
-      const row = this.db.prepare(`INSERT INTO voice_usage(month,call,model,experiment,micros)
-        SELECT ?,?,?,?,? WHERE (SELECT coalesce(sum(micros),0) FROM voice_usage WHERE month=?)<=?
+      const row = this.db.prepare(`INSERT INTO voice_usage(month,call,model,experiment,micros,at,trial)
+        SELECT ?,?,?,?,?,?,? WHERE (SELECT coalesce(sum(micros),0) FROM voice_usage WHERE month=?)<=?
         AND (?=0 OR (SELECT coalesce(sum(micros),0) FROM voice_usage WHERE experiment=1)<=?)`)
-        .run(this.month, this.callId, model, Number(!!experiment), maximum, this.month, this.monthly - maximum,
+        .run(this.month, this.callId, model, Number(!!experiment), maximum, now, Number(!!tts && this.trial), this.month, this.monthly - maximum,
           Number(!!experiment), defaults.experimentMicros - (experiment?.previousMicros ?? 0) - maximum)
       if (!row.changes || !validMicros(maximum)) throw new Error()
       id = row.lastInsertRowid
     } catch { this.block(); throw new Error('voice budget unavailable or exhausted') }
-    if (ttsModels.some(tts => tts === model)) this.synthesized = [...this.synthesized.slice(1 - ttsPerMinute), now]
+    if (tts) {
+      this.synthesized = [...this.synthesized.slice(1 - ttsPerMinute), now]
+      if (this.selected === tts && !this.available(tts)) this.ttsModel(tts)
+    }
     return (usage?: Usage, status?: number, rejected = false) => {
       try {
         if (status === 429) this.db.prepare('UPDATE voice_usage SET limited=1,micros=CASE WHEN ? THEN 0 ELSE micros END WHERE rowid=? AND input IS NULL AND limited=0').run(Number(rejected && !usage), id)

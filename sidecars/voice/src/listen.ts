@@ -4,7 +4,7 @@ import type { VoiceEvent } from './events.ts'
 import type { SpeechDecision } from './player.ts'
 
 export type Transcript = { text: string; confidence: number | null }
-export type Turn = Transcript & { userId: string; generation: number; utterance: number }
+export type Turn = Transcript & { userId: string; generation: number; utterance: number; endMs: number; asrMs: number }
 export type Settle = (decision?: SpeechDecision) => void
 type Models = ReturnType<typeof localModels>
 
@@ -47,7 +47,7 @@ function worker<T>(name: string, limit = 12) {
 
 export const localTranscribe = () => worker<Transcript>('transcribe')
 
-function localModels() {
+export function localModels() {
   const turn = worker<boolean>('end')
   const asr = localTranscribe()
   const vad = worker<[number, string][]>('vad', 256)
@@ -59,6 +59,11 @@ function localModels() {
     },
     close() { turn.close(); asr.close(); vad.close() },
   }
+}
+
+export async function warm(local: Models) {
+  const silence = Buffer.alloc(32000)
+  await Promise.all([local.end(silence), local.transcribe(silence), local.detect(silence.subarray(0, 1024), '')])
 }
 
 function echo(text: string, history: string[], playing: string) {
@@ -91,7 +96,7 @@ export function listen<T>(owner: string, hooks: {
   classify(text: string, turn: Turn, signal: AbortSignal): Promise<T>
   accept(turn: Turn, intent: T, settle: Settle, signal: AbortSignal): void | Promise<void>
   failed(): void
-}, open: () => Models = localModels) {
+}, open: () => Models = localModels, prepared?: Models) {
   const active = new Map<string, Speech>()
   const lastFrame = new Map<string, number>(), detecting = new Map<string, Promise<unknown>>()
   let generation = 0, serial = 0
@@ -104,7 +109,8 @@ export function listen<T>(owner: string, hooks: {
     active.clear()
     lastFrame.clear()
     detecting.clear()
-    models?.close()
+    if (models && prepared) void models.detect(Buffer.alloc(0), owner).catch(hooks.failed)
+    else models?.close()
     models = undefined
   }
 
@@ -128,7 +134,7 @@ export function listen<T>(owner: string, hooks: {
       const ending = s.bytes <= maxSpeechBytes ? local.end(pcm).catch(() => null) : Promise.resolve(null)
       const transcription = s.bytes <= maxSpeechBytes ? local.transcribe(pcm).then(transcript => {
         if (!current() || !transcript.text.trim()) return
-        const turn = { ...transcript, userId, generation: source, utterance }
+        const turn = { ...transcript, userId, generation: source, utterance, endMs: at, asrMs: Date.now() - at }
         const playing = hooks.playing()
         const intent = isOwner && !echo(turn.text, s.playing, playing)
           ? Promise.resolve().then(() => current() ? hooks.classify(turn.text, turn, controller.signal) : null).catch(() => null) : undefined
@@ -174,9 +180,8 @@ export function listen<T>(owner: string, hooks: {
       generation = event.generation
       let local: Models | undefined
       try {
-        local = models = open()
-        const silence = Buffer.alloc(32000)
-        ready = Promise.all([local.end(silence), local.transcribe(silence), local.detect(silence.subarray(0, 1024), '')])
+        local = models = prepared ?? open()
+        ready = prepared ? Promise.resolve() : warm(local)
         await ready
       } catch {
         if (generation === event.generation && models === local) {

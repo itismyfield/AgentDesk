@@ -8,9 +8,10 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { openVoiceDb } from '../src/budget.ts'
-import { goodbye, phraseList } from '../src/fillers.ts'
-import { modelConfig, ttsFrameBytes } from '../src/model_config.ts'
+import { goodbye, notice, phraseList, sample, secondSample } from '../src/fillers.ts'
+import { ttsModels, clipSettings, modelConfig, ttsFrameBytes } from '../src/model_config.ts'
 import { prepareVoicePhrases, startAssistant } from '../src/main.ts'
+import phrases from '../config/phrases.ko.json' with { type: 'json' }
 import { lab, settings } from './assistant.ts'
 
 test('voice_startup_isolated and voice_external_opt_out', async () => {
@@ -31,12 +32,12 @@ test('voice_startup_isolated and voice_external_opt_out', async () => {
   {
     using db = openVoiceDb(dir.path)
     const clips = db.prepare('INSERT INTO voice_clips(text,settings,pcm) VALUES(?,?,?)')
-    const { tts, voice } = modelConfig()
-    for (const text of phraseList) clips.run(text, JSON.stringify([tts, voice]), Buffer.alloc(ttsFrameBytes))
+    const { voice } = modelConfig()
+    for (const tts of ttsModels) for (const text of phraseList) clips.run(text, clipSettings(tts, voice), Buffer.alloc(ttsFrameBytes))
   }
   const phrases = await prepareVoicePhrases({ ...settings, DISCORD_BOT_TOKEN: '', VOICE_API_TOKEN: '' }, dir.path, f.http,
     () => ({ async run() { return { text: '', confidence: null } }, close() {} }))
-  assert.deepEqual(phrases, { made: 0, skipped: 31, mismatched: 0, remaining: 0 })
+  assert.deepEqual(phrases, { made: 0, skipped: phraseList.length * 2, mismatched: 0, remaining: 0 })
   assert.deepEqual(f.calls, [])
 })
 
@@ -49,7 +50,7 @@ test('voice_limits_end_the_call', async t => {
     if (frames) {
       using db = openVoiceDb(dir.path)
       const { tts, voice } = modelConfig()
-      db.prepare('INSERT INTO voice_clips(text,settings,pcm) VALUES(?,?,?)').run(goodbye, JSON.stringify([tts, voice]), Buffer.alloc(frames * ttsFrameBytes, 7))
+      db.prepare('INSERT INTO voice_clips(text,settings,pcm) VALUES(?,?,?)').run(goodbye, clipSettings(tts, voice), Buffer.alloc(frames * ttsFrameBytes, 7))
     }
     const f = lab(dir.path)
     const countRequests = () => f.calls.filter(c => c === '/v1beta/interactions').length
@@ -66,7 +67,7 @@ test('voice_limits_end_the_call', async t => {
       } }
     }
     const voice = await startAssistant({ ...settings, ...options }, f.gateway, f.http, f.models)
-    f.join()
+    await f.join()
     await setImmediate()
     for (let elapsed = 0; !f.closed() && elapsed < 5640; elapsed += 20) {
       t.mock.timers.tick(20)
@@ -80,6 +81,7 @@ test('voice_limits_end_the_call', async t => {
     if (frames) assert.equal(countRequests(), requestsAtPlayback)
     assert.equal(f.notices.filter(text => /한도/.test(text)).length, 1)
     assert.equal(f.notices.at(-1), goodbye)
+    assert.equal([...f.chat.values()].some(s => s.includes(goodbye)), frames === 1)
     assert.equal(f.calls.at(-1), '/api/discord/send')
     const requests = countRequests()
     assert.equal(requests > 0, !options.VOICE_MONTHLY_MICROS)
@@ -93,7 +95,7 @@ test('voice_limits_end_the_call', async t => {
       (url, init) => interrupted && url.endsWith('/api/users')
         ? status === undefined ? new Promise<Response>(() => {}) : Promise.resolve(new Response(null, { status }))
         : f.http(url, init), f.models)
-    f.join()
+    await f.join()
     await setImmediate()
     interrupted = true
     t.mock.timers.tick(10_000)
@@ -117,7 +119,7 @@ test('voice_owner_departure and voice_audio_never_persisted', async () => {
   assert.deepEqual(readdirSync(dir.path), [])
   const f = lab(dir.path)
   const voice = await startAssistant(settings, f.gateway, f.http, f.models)
-  f.join()
+  await f.join()
   await assert.rejects(startAssistant(settings, f.gateway, f.http, f.models))
   f.speak()
   await setImmediate()
@@ -151,7 +153,7 @@ test('voice_kill_keeps_text and voice_gateway_failure_isolated', { timeout: 1000
   const origin = 'http://127.0.0.1:' + (text.address() as { port: number }).port
   const f = lab(dir.path)
   const broken = await startAssistant(settings, f.gateway, f.http, f.models)
-  f.join()
+  await f.join()
   f.disconnect()
   assert.ok((await broken!.finished).failures > 0)
   assert.deepEqual(await (await fetch(origin)).json(), [])
@@ -176,4 +178,123 @@ test('voice_kill_keeps_text and voice_gateway_failure_isolated', { timeout: 1000
   using db = openVoiceDb(dir.path, true)
   assert.equal(db.prepare('SELECT transcript FROM recent_voice_log').get()?.transcript, '보고서 찾아줘')
   assert.ok(Number(db.prepare("SELECT sum(micros) AS cost FROM voice_usage WHERE model='gemini-decision-2'").get()?.cost) > 0)
+})
+
+test('voice_room_edits_one_post_through_bursts_and_reconnect', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.UTC(2026, 11, 10) })
+  using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
+  const f = lab(dir.path)
+  const warning = t.mock.method(console, 'error', () => {})
+  let text = '', limited = true, outage = false
+  const answered: string[] = [], contexts: string[] = []
+  {
+    using db = openVoiceDb(dir.path)
+    db.prepare('INSERT INTO voice_clips(text,settings,pcm) VALUES(?,?,?)')
+      .run(notice, clipSettings(modelConfig().tts, modelConfig().voice), Buffer.alloc(ttsFrameBytes, 7))
+  }
+  const voice = await startAssistant(settings, f.gateway, async (url, init) => {
+    if (url.includes('/v1beta/interactions') && JSON.parse(String(init.body)).response_format.type === 'text') {
+      const { request, conversation } = JSON.parse(JSON.parse(String(init.body)).input)
+      answered.push(request)
+      contexts.push(JSON.stringify(conversation))
+      const frame = (data: unknown) => 'data: ' + JSON.stringify(data) + '\n\n'
+      return new Response(frame({ event_type: 'step.start', index: 0, step: { type: 'model_output' } })
+        + frame({ event_type: 'step.delta', index: 0, delta: { type: 'text', text: '응답' } })
+        + frame({ event_type: 'interaction.completed', interaction: { status: 'completed' } }), { headers: { 'content-type': 'text/event-stream' } })
+    }
+    if (outage && url.endsWith('/api/users')) return new Response(null, { status: 503 })
+    if (url.endsWith('/api/decision')) return Response.json({ answer: 'chat', confidence: 1 })
+    if (init.method === 'PATCH' && limited) {
+      limited = false
+      return Response.json({ retry_after: 0.2 }, { status: 429 })
+    }
+    return f.http(url, init)
+  }, () => ({ ...f.models(), async transcribe() { return { text, confidence: 1 } } }))
+  assert.match(warning.mock.calls[0].arguments[0], /잔량.*알 수 없어/)
+  await f.join()
+  await setImmediate()
+  assert.equal(f.chat.size, 1)
+  assert.equal(f.guest(), false)
+  t.mock.timers.tick(160)
+  await setImmediate()
+  t.mock.timers.tick(200)
+  await setImmediate()
+  assert.ok([...f.chat.values()][0].includes(notice))
+  outage = true
+  t.mock.timers.tick(10000)
+  await setImmediate()
+  for (const line of ['하늘색', '첫 대화', '나'.repeat(1994) + '😀' + '나'.repeat(210), '마지막 대화']) {
+    if (line === '첫 대화') f.reconnect()
+    text = line
+    f.speak()
+    await setImmediate()
+    t.mock.timers.tick(1000)
+    await setImmediate()
+    t.mock.timers.tick(400)
+    await setImmediate()
+  }
+  f.depart()
+  await voice!.finished
+  assert.ok(f.chat.size > 1)
+  assert.ok([...f.chat.values()].every(s => s.length <= 2000 && !s.includes('[origin=')))
+  assert.match([...f.chat.values()].join(''), /하늘색.*첫 대화.*나{1900}.*마지막 대화/s)
+  assert.deepEqual(answered.slice(0, 2), ['하늘색', '첫 대화'])
+  assert.ok(contexts[1].includes(notice) && contexts[1].includes('하늘색'))
+  assert.ok([...f.chat.values()].join('').includes('나'.repeat(1994) + '😀' + '나'.repeat(210)))
+  const expires = Date.now() + 30 * 86_400_000
+  const clean = async (ms: number, reject = false) => {
+    t.mock.timers.setTime(ms)
+    const next = lab(dir.path)
+    const session = await startAssistant(settings, next.gateway, async (url, init) =>
+      reject && init.method === 'DELETE' ? new Response(null, { status: 503 }) : f.http(url, init), next.models)
+    await session!.stop()
+  }
+  const count = f.chat.size
+  await clean(expires - 60000)
+  assert.equal(f.chat.size, count)
+  await clean(expires, true)
+  assert.equal(f.chat.size, count)
+  f.chat.delete(f.chat.keys().next().value!)
+  await clean(expires + 1000)
+  assert.equal(f.chat.size, 0)
+  using db = openVoiceDb(dir.path)
+  assert.equal(db.prepare('SELECT count(*) AS pending FROM voice_posts').get()!.pending, 0)
+})
+
+test('voice_room_requires_consent_and_publish_authority_before_listening', async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
+  const f = lab(dir.path)
+  await assert.rejects(startAssistant(settings, f.gateway, async (url, init) =>
+    url.endsWith('/bindings') ? Response.json({ bindings: [{ channelId: settings.VOICE_TEXT_CHANNEL_ID,
+      agentId: settings.VOICE_AGENT_ID, discord_channel_alt: settings.VOICE_CHANNEL_ID }] }) : f.http(url, init), f.models))
+  assert.ok(!f.calls.includes('gateway'))
+  const voice = await startAssistant(settings, f.gateway, async (url, init) =>
+    url.includes('/api/v10/') ? new Response(null, { status: 403 }) : f.http(url, init), f.models)
+  await f.join()
+  await setImmediate()
+  const closed = f.closed()
+  await voice!.stop()
+  assert.equal(closed, true)
+})
+
+test('voice_playback_exports_one_offline_listening_sample', () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
+  const output = join(dir.path, 'listen.wav')
+  {
+    using db = openVoiceDb(join(dir.path, '.local/state/agentdesk-voice'))
+    for (const [i, tts] of ttsModels.entries()) for (const [j, text] of phraseList.entries())
+      db.prepare('INSERT INTO voice_clips(text,settings,pcm) VALUES(?,?,?)').run(text, clipSettings(tts, 'Kore'), Buffer.alloc(960, 1 + i * 40 + j))
+  }
+  const r = spawnSync(process.execPath, ['bench/playback.ts', '--mix', output], { env: { HOME: dir.path } })
+  assert.equal(r.status, 0)
+  assert.ok(readdirSync(dir.path).includes('listen.wav'))
+  const wav = readFileSync(output)
+  assert.equal(wav.readUInt32LE(40), wav.length - 44)
+  assert.equal(wav.readUInt32LE(24), 24000)
+  let offset = 44
+  for (const i of [0, 40]) for (const text of [notice, phrases.think[0], sample, phrases.work[0], secondSample, goodbye]) {
+    assert.deepEqual(wav.subarray(offset, offset + 960), Buffer.alloc(960, i + 1 + phraseList.indexOf(text)))
+    offset += 960 + 12000
+  }
+  assert.equal(wav.length, offset)
 })

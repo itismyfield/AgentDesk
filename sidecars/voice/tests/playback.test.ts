@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
+import { VoiceScope } from '../src/classify.ts'
+import { synthesize } from '../src/tts.ts'
 import { voicePlayer } from '../src/player.ts'
+import phrases from '../config/phrases.ko.json' with { type: 'json' }
 import { preparePhrases, phraseClips, phraseList } from '../src/fillers.ts'
 import { openVoiceDb, VoiceBudget } from '../src/budget.ts'
 import { mkdtempDisposableSync } from 'node:fs'
@@ -44,7 +47,8 @@ test('first filler immediately, two bounded late fillers, no repeated group choi
   f.finish()
   t.mock.timers.tick(60000)
   assert.equal(f.played.length, 3)
-  for (const [group, count] of [['check', 7], ['think', 7], ['work', 6], ['late', 10]] as const) {
+  for (const group of Object.keys(phrases) as (keyof typeof phrases)[]) {
+    const count = phrases[group].length
     const play = () => {
       const reply = f.player.stream(1, 'one', undefined, group === 'late' ? 'think' : group)
       if (group === 'late') { f.finish(); t.mock.timers.tick(1500) }
@@ -76,13 +80,13 @@ test('a cancelled filler consumes no turn in the audible cycle', t => {
   next.close()
   f.finish()
   f.finish()
-  for (let i = 1; i < 7; i++) {
+  for (let i = 1; i < phrases.check.length; i++) {
     const reply = f.start()
     sent.push(f.player.playing())
     f.finish()
     reply.close()
   }
-  assert.equal(new Set(sent).size, 7)
+  assert.equal(new Set(sent).size, phrases.check.length)
 })
 
 test('a ready answer cuts its filler and skips fillers queued behind an unheard reply', t => {
@@ -151,33 +155,34 @@ test('filler cache refreshes on model or voice change and refuses unverified cli
   const io: VoiceTransport = {
     async decision() { throw new Error('unexpected decision') },
     async *interaction(_, request) {
-      text = request.input; now += 61_000
-      yield { type: 'audio', pcm16: Buffer.alloc(4800, 1) }
+      text = request.input
+      now += 61_000
+      yield { type: 'audio', pcm16: Buffer.from(Int16Array.from({ length: 72000 }, (_, i) => 5000 * Math.sin(i / 20)).buffer) }
       yield { type: 'complete', usage: { total_input_tokens: 1, total_output_tokens: 1, total_tokens: 2 } }
     },
   }
   const transcribe = async (pcm: Buffer) => {
-    assert.equal(pcm.length, 3200)
+    assert.equal(pcm.length, 96000)
     return { text: mismatch && text === phraseList[0] ? '다른 문장' : text.replace(/[,. ]/g, ''), confidence: null }
   }
   const original = modelConfig(), changed = modelConfig({ voice: 'Puck' })
-  assert.deepEqual(await preparePhrases(budget(), original, io, transcribe), { made: 31, skipped: 0, mismatched: 0, remaining: 0 })
-  assert.deepEqual(await preparePhrases(budget(), original, io, transcribe), { made: 0, skipped: 31, mismatched: 0, remaining: 0 })
+  assert.deepEqual(await preparePhrases(budget(), original, io, transcribe), { made: phraseList.length, skipped: 0, mismatched: 0, remaining: 0 })
+  assert.deepEqual(await preparePhrases(budget(), original, io, transcribe), { made: 0, skipped: phraseList.length, mismatched: 0, remaining: 0 })
   assert.ok(phraseClips(budget(), original).read(phraseList[0]))
   assert.equal(phraseClips(budget(), changed).read(phraseList[0]), undefined)
   assert.equal(phraseClips(budget(), modelConfig({ tts: ttsModels[1] })).read(phraseList[0]), undefined)
   mismatch = true
-  assert.deepEqual(await preparePhrases(budget(), changed, io, transcribe), { made: 30, skipped: 0, mismatched: 2, remaining: 1 })
+  assert.deepEqual(await preparePhrases(budget(), changed, io, transcribe), { made: phraseList.length - 1, skipped: 0, mismatched: 2, remaining: 1 })
   assert.equal(phraseClips(budget(), changed).read(phraseList[0]), undefined)
   mismatch = false
-  assert.deepEqual(await preparePhrases(budget(), changed, io, transcribe), { made: 1, skipped: 30, mismatched: 0, remaining: 0 })
+  assert.deepEqual(await preparePhrases(budget(), changed, io, transcribe), { made: 1, skipped: phraseList.length - 1, mismatched: 0, remaining: 0 })
   assert.ok(phraseClips(budget(), changed).read(phraseList[0]))
   const alternate = modelConfig({ tts: ttsModels[1] }), limited = budget()
   const refused: VoiceTransport = { ...io, async *interaction() { yield { type: 'error', status: 429, rejected: true, daily: true } } }
-  assert.deepEqual(await preparePhrases(limited, alternate, refused, transcribe), { made: 0, skipped: 0, mismatched: 0, remaining: 31 })
+  assert.deepEqual(await preparePhrases(limited, alternate, refused, transcribe), { made: 0, skipped: 0, mismatched: 0, remaining: phraseList.length })
   assert.equal(limited.usage()[0]?.limited, 1)
   assert.equal(limited.usage().length, 1)
-  assert.deepEqual(await preparePhrases(budget(), alternate, io, transcribe), { made: 0, skipped: 0, mismatched: 0, remaining: 31 })
+  assert.deepEqual(await preparePhrases(budget(), alternate, io, transcribe), { made: 0, skipped: 0, mismatched: 0, remaining: phraseList.length })
 })
 
 test('possible playback echo is only marked while a matching clip is active or paused', t => {
@@ -263,4 +268,35 @@ test('a sentence waiting for its next chunk stays current and releases the call 
     f.player.speechDecision(1, id, decision)
     assert.equal(f.player.playing(), '')
   }
+})
+
+test('voice_prepared_and_live_audio_share_style_and_level', async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-audio-'))
+  using db = openVoiceDb(dir.path)
+  let now = Date.UTC(2026, 11, 10), text = '', bad = true
+  const budget = new VoiceBudget(db, { callMs: 4 * 3600000 }, () => now)
+  const config = modelConfig()
+  const io: VoiceTransport = {
+    async decision() { throw new Error() },
+    async *interaction(_, request) {
+      text = request.input
+      now += 61000
+      const freq = bad && text === phraseList[1] ? 320 : 200
+      if (freq === 320) bad = false
+      const pcm = Int16Array.from({ length: 72000 }, (_, i) => (i < 36000 ? 4000 : 8000) * Math.sin(2 * Math.PI * freq * i / 24000))
+      yield { type: 'audio', pcm16: Buffer.from(pcm.buffer) }
+      yield { type: 'complete', usage: { total_input_tokens: 1, total_output_tokens: 75, total_tokens: 76 } }
+    },
+  }
+  const report = await preparePhrases(budget, config, io, async () => ({ text, confidence: 1 }))
+  assert.ok(report.mismatched > 0)
+  const samples = phraseClips(budget, config).read(phraseList[1])!
+  const scope = new VoiceScope({ ownerId: 'owner', generation: 1, ownerVerified: true, externalConsent: true }, budget)
+  const played: Buffer[] = []
+  await synthesize(scope, { userId: 'owner', generation: 1, text: '질문', confidence: 1 }, config, '새 답변', io,
+    { play: clip => played.push(clip.pcm16) })
+  const live = Buffer.concat(played)
+  assert.ok(samples.readInt16LE(60) > 4000)
+  for (const pos of [60, 72060]) assert.equal(live.readInt16LE(pos), samples.readInt16LE(pos))
+  assert.ok(Math.abs(samples.readInt16LE(72060) - 2 * samples.readInt16LE(60)) <= 1)
 })
