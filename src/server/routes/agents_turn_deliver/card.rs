@@ -14,6 +14,40 @@ use sqlx::PgPool;
 #[cfg(test)]
 mod tests;
 
+pub(super) async fn session_owner(
+    context: &ForwardCallerContext,
+    pool: &PgPool,
+    agent: &str,
+    body: &Value,
+    mut owner: Option<String>,
+    fallback: bool,
+) -> Result<Option<String>, RouteResponse> {
+    let local = context.cluster_instance_id.as_deref();
+    let unavailable = || failure(StatusCode::SERVICE_UNAVAILABLE, "card_owner_unavailable");
+    if fallback && owner.is_none() {
+        let candidates = sqlx::query_scalar(
+            "SELECT DISTINCT BTRIM(instance_id) FROM sessions
+             WHERE COALESCE(NULLIF(thread_channel_id,''),channel_id)=$1::jsonb->>'channel_id'
+               AND LOWER(BTRIM(provider))=LOWER(BTRIM($1->>'provider'))
+               AND (agent_id=$2 OR agent_id IS NULL) AND BTRIM(instance_id)<>''
+               AND COALESCE(LOWER(BTRIM(status)), '') NOT IN ('disconnected','aborted')",
+        )
+        .bind(body)
+        .bind(agent)
+        .fetch_all(pool)
+        .await
+        .map_err(|_| unavailable())?;
+        let nodes = list_worker_nodes(pool, context.config.cluster.lease_ttl_secs);
+        owner = SessionOwnerResolution::for_handoff(candidates, local.unwrap_or_default(), nodes)
+            .await
+            .map_err(|_| unavailable())?;
+    }
+    if owner.is_some() && local.is_none_or(|id| id.trim().is_empty()) {
+        return Err(failure(StatusCode::CONFLICT, "card_owner_unknown"));
+    }
+    Ok(owner)
+}
+
 pub(super) async fn route(
     context: &ForwardCallerContext,
     pool: &PgPool,
@@ -36,30 +70,10 @@ pub(super) async fn route(
         .fetch_optional(pool)
         .await
         .map_err(|_| unavailable())?;
-    let (logical, mut owner) =
+    let (logical, owner) =
         row.ok_or_else(|| failure(StatusCode::FORBIDDEN, "invalid_card_input"))?;
     let local = context.cluster_instance_id.as_deref();
-    if handoff && owner.is_none() {
-        let candidates = sqlx::query_scalar(
-            "SELECT DISTINCT BTRIM(instance_id) FROM sessions
-             WHERE COALESCE(NULLIF(thread_channel_id,''),channel_id)=$1::jsonb->>'channel_id'
-               AND LOWER(BTRIM(provider))=LOWER(BTRIM($1->>'provider'))
-               AND (agent_id=$2 OR agent_id IS NULL) AND BTRIM(instance_id)<>''
-               AND COALESCE(LOWER(BTRIM(status)), '') NOT IN ('disconnected','aborted')",
-        )
-        .bind(body)
-        .bind(agent)
-        .fetch_all(pool)
-        .await
-        .map_err(|_| unavailable())?;
-        let nodes = list_worker_nodes(pool, context.config.cluster.lease_ttl_secs);
-        owner = SessionOwnerResolution::for_handoff(candidates, local.unwrap_or_default(), nodes)
-            .await
-            .map_err(|_| unavailable())?;
-    }
-    if owner.is_some() && local.is_none_or(|id| id.trim().is_empty()) {
-        return Err(failure(StatusCode::CONFLICT, "card_owner_unknown"));
-    }
+    let owner = session_owner(context, pool, agent, body, owner, handoff).await?;
     let logical = logical as u64;
     let Some(headers) = headers else {
         return (owner.is_some() && owner.as_deref() == local)

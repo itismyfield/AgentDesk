@@ -328,6 +328,13 @@ pub async fn terminal_details(
     agent_id: &str,
 ) -> Result<TerminalDetails, String> {
     let events = transcript_events(pool, receipt, agent_id).await?;
+    details_from_events(receipt, events)
+}
+
+fn details_from_events(
+    receipt: &OriginReceipt,
+    events: Result<Value, AnswerAbsenceReason>,
+) -> Result<TerminalDetails, String> {
     let completed = receipt.terminal_outcome == TerminalOutcome::Completed.as_str();
     let answer = match &events {
         _ if !completed => Err(AnswerAbsenceReason::NotCompleted),
