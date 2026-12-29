@@ -130,6 +130,33 @@ pub async fn routine_attempt_owns_turn_pg(
         .is_ok_and(|rows| rows.len() == 1)
 }
 
+pub async fn archive_session_transcripts(
+    pool: &PgPool,
+) -> Result<(sqlx::postgres::PgQueryResult, sqlx::postgres::PgQueryResult)> {
+    let mut tx = pool.begin().await?;
+    let archived = sqlx::query(
+        "INSERT INTO archived_transcript_bodies
+             (id, turn_id, session_key, channel_id, agent_id, provider, dispatch_id,
+              user_message, assistant_message, events_json, duration_ms, created_at)
+         SELECT id, turn_id, session_key, channel_id, agent_id, provider, dispatch_id,
+                user_message, assistant_message, events_json, duration_ms, created_at
+         FROM transcript_bodies WHERE created_at < NOW() - make_interval(days => $1)
+         FOR UPDATE ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(TRANSCRIPT_RETENTION_DAYS)
+    .execute(&mut *tx)
+    .await?;
+    let deleted = sqlx::query(
+        "DELETE FROM transcript_bodies b USING archived_transcript_bodies a
+         WHERE a.id = b.id AND b.created_at < NOW() - make_interval(days => $1)",
+    )
+    .bind(TRANSCRIPT_RETENTION_DAYS)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok((archived, deleted))
+}
+
 pub async fn persist_turn_db(
     pg_pool: Option<&PgPool>,
     entry: PersistSessionTranscript<'_>,

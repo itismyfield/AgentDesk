@@ -83,7 +83,10 @@ async fn db_retention_pass(
     let mut report = RetentionReport::default();
 
     yield_to_foreground(&should_yield).await;
-    retain_session_transcripts(pool, &mut report).await?;
+    let (archived, deleted) =
+        crate::db::session_transcripts::archive_session_transcripts(pool).await?;
+    report.record("session_transcripts_archive", "insert", archived);
+    report.record("session_transcripts", "delete", deleted);
     yield_to_foreground(&should_yield).await;
     let sent = crate::db::message_outbox::delete_sent(pool).await?;
     report.record("message_outbox", "delete", sent);
@@ -92,7 +95,9 @@ async fn db_retention_pass(
         retain_table_by_where(pool, &mut report, table, aged, days).await?;
     }
     yield_to_foreground(&should_yield).await;
-    retain_turns(pool, &mut report).await?;
+    let (archived, deleted) = crate::db::turns::archive_turns(pool, TURNS_RETENTION_DAYS).await?;
+    report.record("turns_archive", "insert", archived);
+    report.record("turns", "delete", deleted);
     yield_to_foreground(&should_yield).await;
     record_caps::retain(pool, &mut report).await?;
     yield_to_foreground(&should_yield).await;
@@ -114,33 +119,6 @@ async fn yield_to_foreground(should_yield: &impl Fn() -> bool) {
     }
 }
 
-async fn retain_session_transcripts(pool: &PgPool, report: &mut RetentionReport) -> Result<()> {
-    let mut tx = pool.begin().await?;
-    let archived = sqlx::query(
-        "INSERT INTO archived_transcript_bodies
-             (id, turn_id, session_key, channel_id, agent_id, provider, dispatch_id,
-              user_message, assistant_message, events_json, duration_ms, created_at)
-         SELECT id, turn_id, session_key, channel_id, agent_id, provider, dispatch_id,
-                user_message, assistant_message, events_json, duration_ms, created_at
-         FROM transcript_bodies WHERE created_at < NOW() - make_interval(days => $1)
-         FOR UPDATE ON CONFLICT (id) DO NOTHING",
-    )
-    .bind(TRANSCRIPT_RETENTION_DAYS)
-    .execute(&mut *tx)
-    .await?;
-    report.record("session_transcripts_archive", "insert", archived);
-    let deleted = sqlx::query(
-        "DELETE FROM transcript_bodies b USING archived_transcript_bodies a
-         WHERE a.id = b.id AND b.created_at < NOW() - make_interval(days => $1)",
-    )
-    .bind(TRANSCRIPT_RETENTION_DAYS)
-    .execute(&mut *tx)
-    .await?;
-    report.record("session_transcripts", "delete", deleted);
-    tx.commit().await?;
-    Ok(())
-}
-
 async fn retain_table_by_where(
     pool: &PgPool,
     report: &mut RetentionReport,
@@ -155,47 +133,6 @@ async fn retain_table_by_where(
     .execute(pool)
     .await?;
     report.record(table_name, "delete", deleted);
-    Ok(())
-}
-
-async fn retain_turns(pool: &PgPool, report: &mut RetentionReport) -> Result<()> {
-    let mut tx = pool.begin().await?;
-
-    let archived = sqlx::query(
-        "INSERT INTO turns_archive \
-             (turn_id, session_key, thread_id, thread_title, channel_id, agent_id, \
-              provider, session_id, dispatch_id, started_at, finished_at, duration_ms, \
-              input_tokens, cache_create_tokens, cache_read_tokens, output_tokens, created_at, \
-              consumed_origin_ids, terminal_outcome, terminal_confirmed_at, retained_reason) \
-         SELECT t.turn_id, t.session_key, t.thread_id, t.thread_title, t.channel_id, \
-                t.agent_id, t.provider, t.session_id, t.dispatch_id, t.started_at, \
-                t.finished_at, t.duration_ms, t.input_tokens, t.cache_create_tokens, \
-                t.cache_read_tokens, t.output_tokens, t.created_at, \
-                t.consumed_origin_ids, t.terminal_outcome, t.terminal_confirmed_at, t.retained_reason \
-         FROM turns t \
-         WHERE t.finished_at < NOW() - ($1::INT || ' days')::INTERVAL \
-           AND NOT EXISTS ( \
-               SELECT 1 FROM turns_archive a WHERE a.turn_id = t.turn_id \
-           ) FOR UPDATE",
-    )
-    .bind(TURNS_RETENTION_DAYS)
-    .execute(&mut *tx)
-    .await?;
-    report.record("turns_archive", "insert", archived);
-
-    let deleted = sqlx::query(
-        "DELETE FROM turns t \
-         WHERE t.finished_at < NOW() - ($1::INT || ' days')::INTERVAL \
-           AND EXISTS ( \
-               SELECT 1 FROM turns_archive a WHERE a.turn_id = t.turn_id \
-           )",
-    )
-    .bind(TURNS_RETENTION_DAYS)
-    .execute(&mut *tx)
-    .await?;
-    report.record("turns", "delete", deleted);
-
-    tx.commit().await?;
     Ok(())
 }
 

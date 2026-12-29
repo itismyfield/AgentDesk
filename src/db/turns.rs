@@ -334,6 +334,48 @@ async fn origin_receipt<'e>(
     .await
 }
 
+pub async fn archive_turns(
+    pool: &PgPool,
+    days: i32,
+) -> Result<(sqlx::postgres::PgQueryResult, sqlx::postgres::PgQueryResult)> {
+    let mut tx = pool.begin().await?;
+
+    let archived = sqlx::query(
+        "INSERT INTO turns_archive \
+             (turn_id, session_key, thread_id, thread_title, channel_id, agent_id, \
+              provider, session_id, dispatch_id, started_at, finished_at, duration_ms, \
+              input_tokens, cache_create_tokens, cache_read_tokens, output_tokens, created_at, \
+              consumed_origin_ids, terminal_outcome, terminal_confirmed_at, retained_reason) \
+         SELECT t.turn_id, t.session_key, t.thread_id, t.thread_title, t.channel_id, \
+                t.agent_id, t.provider, t.session_id, t.dispatch_id, t.started_at, \
+                t.finished_at, t.duration_ms, t.input_tokens, t.cache_create_tokens, \
+                t.cache_read_tokens, t.output_tokens, t.created_at, \
+                t.consumed_origin_ids, t.terminal_outcome, t.terminal_confirmed_at, t.retained_reason \
+         FROM turns t \
+         WHERE t.finished_at < NOW() - ($1::INT || ' days')::INTERVAL \
+           AND NOT EXISTS ( \
+               SELECT 1 FROM turns_archive a WHERE a.turn_id = t.turn_id \
+           ) FOR UPDATE",
+    )
+    .bind(days)
+    .execute(&mut *tx)
+    .await?;
+
+    let deleted = sqlx::query(
+        "DELETE FROM turns t \
+         WHERE t.finished_at < NOW() - ($1::INT || ' days')::INTERVAL \
+           AND EXISTS ( \
+               SELECT 1 FROM turns_archive a WHERE a.turn_id = t.turn_id \
+           )",
+    )
+    .bind(days)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok((archived, deleted))
+}
+
 pub async fn turn_completed(pool: &PgPool, turn_id: &str) -> Result<bool> {
     Ok(!find_completed_turn_ids(pool, &[turn_id], true)
         .await?

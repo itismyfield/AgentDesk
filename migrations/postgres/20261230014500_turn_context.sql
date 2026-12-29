@@ -69,10 +69,14 @@ BEGIN
                 NEW.dispatch_id, COALESCE(NEW.user_message,''), COALESCE(NEW.assistant_message,''),
                 COALESCE(NEW.events_json,'[]'), NEW.duration_ms, NEW.created_at, NEW.channel_context, NEW.record_ids);
     ELSE
-        UPDATE transcript_bodies SET session_key = NEW.session_key, channel_id = NEW.channel_id,
-            agent_id = NEW.agent_id, provider = NEW.provider, dispatch_id = NEW.dispatch_id,
-            user_message = NEW.user_message, assistant_message = NEW.assistant_message,
-            events_json = NEW.events_json, duration_ms = NEW.duration_ms, created_at = NEW.created_at,
+        UPDATE transcript_bodies SET
+            session_key = CASE WHEN OLD.session_key IS DISTINCT FROM NEW.session_key THEN NEW.session_key ELSE session_key END,
+            channel_id = CASE WHEN OLD.channel_id IS DISTINCT FROM NEW.channel_id THEN NEW.channel_id ELSE channel_id END,
+            agent_id = CASE WHEN OLD.agent_id IS DISTINCT FROM NEW.agent_id THEN NEW.agent_id ELSE agent_id END,
+            provider = CASE WHEN OLD.provider IS DISTINCT FROM NEW.provider THEN NEW.provider ELSE provider END,
+            duration_ms = CASE WHEN OLD.duration_ms IS DISTINCT FROM NEW.duration_ms THEN NEW.duration_ms ELSE duration_ms END,
+            dispatch_id = NEW.dispatch_id, user_message = NEW.user_message, assistant_message = NEW.assistant_message,
+            events_json = NEW.events_json, created_at = NEW.created_at,
             channel_context = NEW.channel_context, record_ids = NEW.record_ids
         WHERE id = OLD.id;
     END IF;
