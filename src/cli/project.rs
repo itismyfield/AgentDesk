@@ -154,6 +154,18 @@ pub(crate) fn format_status(reply: &Value) -> Result<String, String> {
         clean(&reply["project"]["name"]),
         clean(&reply["project"]["id"])
     )];
+    for goal in reply["project"]["goals"].as_array().into_iter().flatten() {
+        let measured = goal["measured"]
+            .as_f64()
+            .map_or_else(|| "아직 잰 값 없음".into(), |v| format!("잰 값 {v}"));
+        lines.push(format!(
+            "{} {} {} | {measured} | {}",
+            clean(&goal["text"]),
+            clean(&goal["op"]),
+            goal["value"],
+            clean(&goal["status"])
+        ));
+    }
     for item in items {
         let seconds = item["elapsed_seconds"]
             .as_u64()
