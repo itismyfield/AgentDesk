@@ -87,12 +87,6 @@ fi
 #   AGENTDESK_DEPLOY_FAST=1            opt into the release-fast Cargo profile
 #                                      for lower-latency dev-loop deploys.
 # Resource-contention pre-flight (#4255 — runs on every node before the build):
-#   AGENTDESK_DEPLOY_MAX_LOADAVG           1-min load-average ceiling; over it the
-#                                          deploy refuses. Default: 1.5 × logical
-#                                          CPU count (e.g. 21.0 on a 14-core box).
-#                                          The load probe is SKIPPED (fail-open) if
-#                                          the CPU count is unreadable and no
-#                                          explicit ceiling is set.
 #   AGENTDESK_DEPLOY_MAX_MEM_PRESSURE_LEVEL macOS memory-pressure ceiling
 #                                          (kern.memorystatus_vm_pressure_level:
 #                                          1=normal 2=warn 4=critical). Refuse when
@@ -103,12 +97,6 @@ fi
 #   AGENTDESK_DEPLOY_RUNAWAY_CPU_RATIO      a flagged process refuses ON ITS OWN
 #                                          (no corroboration) when it is a SUSTAINED
 #                                          runaway: cumulative-CPU / elapsed >= this
-#                                          ratio (the 07-07 zombie-ugrep shape, a
-#                                          single core never moves loadavg on a
-#                                          many-core box). Default: 0.8. Otherwise a
-#                                          lone hot process is advisory unless
-#                                          corroborated by load-over-ceiling or
-#                                          memory pressure at/above the block level.
 #   AGENTDESK_DEPLOY_RUNAWAY_MIN_ELAPSED    seconds a process must have lived before
 #                                          the runaway rule applies — spares a fresh
 #                                          legitimate burst (a rust-analyzer reindex
