@@ -89,6 +89,8 @@ pub(super) const CUT: &str = "답이 끝나기 전에 터미널에서 다른 글
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub(super) struct Step {
+    #[serde(skip)]
+    pub(super) end: u64,
     pub(super) step_index: u64,
     #[serde(rename = "type")]
     pub(super) kind: String,
@@ -103,6 +105,13 @@ pub(super) struct Step {
 }
 
 impl Step {
+    pub(super) fn cancelled(&self) -> bool {
+        matches!(
+            self.status.as_str(),
+            "CANCELED" | "CANCELLED" | "ABORTED" | "INTERRUPTED"
+        )
+    }
+
     pub(super) fn running_task_id(&self) -> Option<&str> {
         let timed = self.content.strip_prefix("Created At: ")?;
         let (_, body) = timed.split_once('\n')?;
@@ -176,12 +185,16 @@ impl Log {
         let whole = text.iter().rposition(|byte| *byte == b'\n');
         let whole = whole.map_or(0, |at| at + 1);
         self.partial = whole < text.len();
-        self.read += whole as u64;
-        let lines = text[..whole].split(|byte| *byte == b'\n');
-        let steps = lines.filter(|line| !line.is_empty());
-        Ok(steps
-            .map(serde_json::from_slice)
-            .collect::<Result<_, _>>()?)
+        let mut steps = Vec::new();
+        for line in text[..whole].split_inclusive(|byte| *byte == b'\n') {
+            self.read += line.len() as u64;
+            if line.len() > 1 {
+                let mut step: Step = serde_json::from_slice(line)?;
+                step.end = self.read;
+                steps.push(step);
+            }
+        }
+        Ok(steps)
     }
 }
 

@@ -1277,6 +1277,9 @@ async fn register_agy(rig: &mut Rig, conversation: &str, live: bool) -> PathBuf 
     rig.channel += 25;
     rig.owner.channel_id = rig.channel.to_string();
     rig.owner.logical_key.push_str("-thread");
+    let window = crate::services::discord::external_adopt::binding::Window::initial(&path)
+        .await
+        .unwrap();
     let mut tx = rig.pool.begin().await.unwrap();
     external::register(
         &mut tx,
@@ -1289,13 +1292,7 @@ async fn register_agy(rig: &mut Rig, conversation: &str, live: bool) -> PathBuf 
     .await
     .unwrap()
     .unwrap();
-    crate::services::discord::external_adopt::binding::remember_window(
-        &mut *tx,
-        rig.channel,
-        &path,
-    )
-    .await
-    .unwrap();
+    window.store(&mut *tx, rig.channel).await.unwrap();
     tx.commit().await.unwrap();
     let pid = std::process::id();
     let start = if live {
@@ -1360,7 +1357,7 @@ fn unbinding_an_official_agy_relay_frees_the_conversation_for_another_thread_pg(
             .await
             .unwrap()
             .unwrap();
-        binding::settle_ended(&shared, &rig.pool, &shared.provider).await;
+        binding::settle_ended(&shared, &rig.pool, &shared.provider, None).await;
         use crate::services::discord::turn_finalizer::test_support::native_turn::exit_notices;
         let notices = exit_notices(&rig.pool, rig.channel).await;
         assert!(
@@ -1390,6 +1387,16 @@ fn agy_typed_screen_excludes_the_discord_exchange_pg() {
 #[test]
 fn agy_typed_screen_allows_the_next_prompt_after_exit_pg() {
     typed_screen(TypedCase::Exit);
+}
+
+#[test]
+fn agy_typed_screen_stops_keep_partial_text_and_distinguish_failure_pg() {
+    typed_screen(TypedCase::Stop);
+}
+
+#[test]
+fn agy_typed_screen_recovers_a_remote_unbind_after_watch_failure_pg() {
+    typed_screen(TypedCase::Remote);
 }
 
 #[test]
@@ -1448,10 +1455,16 @@ async fn agy_typed_screen_settles_with_or_without_a_task_result() {
         let log = [prefix.concat(), notice.into(), output.into()].concat();
         std::fs::write(&path, &log).unwrap();
         let read = async |signals| {
-            Screen::typed((path.clone(), 0), source, &Default::default(), signals)
-                .await
-                .unwrap()
-                .2
+            Screen::typed(
+                (path.clone(), 0),
+                source,
+                &Default::default(),
+                signals,
+                async { Ok(u64::MAX) },
+            )
+            .await
+            .unwrap()
+            .1
         };
         let busy = read((false, false, false)).await;
         assert!(busy[0].terminal.is_none(), "{name}");
@@ -1475,6 +1488,8 @@ enum TypedCase {
     Followup,
     Offline,
     Canceled,
+    Stop,
+    Remote,
     Unbind,
     Restart,
     Discord,
@@ -1493,7 +1508,10 @@ fn typed_screen(case: TypedCase) {
     settled_turn(Dialect::Agy, "one", async |rig: &mut Rig, log: Log| {
         let _home =
             crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &rig.root);
-        let path = if matches!(case, TypedCase::Unbind) {
+        let path = if matches!(
+            case,
+            TypedCase::Unbind | TypedCase::Stop | TypedCase::Remote
+        ) {
             rig.end(&log).await;
             let logs = register_agy(rig, &Uuid::new_v4().to_string(), true).await;
             let path = logs.join("transcript_full.jsonl");
@@ -1546,33 +1564,168 @@ fn typed_screen(case: TypedCase) {
             let connect = std::future::ready(Some(recovery_tests::share(&rig.wire)));
             recovery_ports::recover_channels(&shared, None, connect).await;
         };
-        if !matches!(case, TypedCase::Offline) {
+        if !matches!(case, TypedCase::Offline | TypedCase::Remote) {
             resume().await;
         }
-        let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
         let input = serde_json::json!({"type":"USER_INPUT","step_index":2,"status":"DONE","content":"<USER_REQUEST>\nfrom terminal\n</USER_REQUEST>"});
         let answer = serde_json::json!({"type":"PLANNER_RESPONSE","step_index":3,"status":"DONE","content":"terminal answer"}).to_string();
+        if matches!(case, TypedCase::Remote) {
+            writeln!(file, "{{}}").unwrap();
+            use crate::services::discord::external_adopt::binding::switch_window;
+            switch_window(&rig.pool, channel, false).await.unwrap();
+            switch_window(&rig.pool, channel, true).await.unwrap();
+        }
         writeln!(file, "{input}").unwrap();
         let expect = async |text: &str| {
             tokio::time::timeout(Duration::from_secs(5), rig.posted(text))
                 .await
                 .unwrap_or_else(|_| panic!("missing {text}: {:?}", contents(&rig.wire)));
         };
-        if matches!(case, TypedCase::Unbind) {
+        if matches!(
+            case,
+            TypedCase::Unbind | TypedCase::Stop | TypedCase::Remote
+        ) {
             use crate::services::discord::external_adopt::binding;
-            expect("from terminal").await;
-            binding::request(&rig.pool, &rig.owner.channel_id)
+            use crate::test_support::wait::poll_within;
+            let released = async || {
+                let state = binding::state(&rig.pool, channel).await.unwrap();
+                (state.as_deref() == Some("released"))
+                    .then_some(())
+                    .ok_or_else(|| format!("still {state:?}"))
+            };
+            let unbind = async || {
+                binding::request(&rig.pool, &rig.owner.channel_id)
+                    .await
+                    .unwrap()
+                    .unwrap();
+            };
+            let typed = |i, word| serde_json::json!({"type":"USER_INPUT","step_index":i,"status":"DONE","content":format!("<USER_REQUEST>\n{word}\n</USER_REQUEST>")});
+            if matches!(case, TypedCase::Remote) {
+                use crate::services::discord::{
+                    shared_state::test_rest,
+                    test_fixtures::{
+                        discord_http::{MockDiscord, message_json},
+                        discord_user_json,
+                    },
+                };
+                let logs = path.parent().unwrap();
+                let hidden = logs.with_extension("offline");
+                std::fs::rename(logs, &hidden).unwrap();
+                resume().await;
+                {
+                    let _remote = crate::config::session_hosts::force_for_test(Some("node-b"), &[]);
+                    unbind().await;
+                }
+                std::fs::rename(&hidden, logs).unwrap();
+                writeln!(file, "{answer}").unwrap();
+                let next = Arc::new(std::sync::atomic::AtomicU64::new(900_001));
+                let mock = MockDiscord::start_with_request(move |_, uri, body| {
+                    let value = if uri.path().ends_with("/users/@me") {
+                        discord_user_json(9, "fixture", true)
+                    } else {
+                        let value: serde_json::Value =
+                            serde_json::from_slice(body).unwrap_or_default();
+                        let id = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        message_json(
+                            id,
+                            channel,
+                            9,
+                            value["content"].as_str().unwrap_or_default(),
+                            "2026-10-02T00:00:00+00:00",
+                        )
+                    };
+                    std::future::ready(Some((200, value)))
+                })
+                .await;
+                let _rest = test_rest::install(mock.http.clone());
+                binding::settle_ended(&shared, &rig.pool, &shared.provider, None).await;
+                poll_within(released, Duration::from_secs(5), "recover remote unbind")
+                    .await
+                    .unwrap();
+                let posted = mock.successful_requests_for(channel).join("\n");
+                for text in ["from terminal", "terminal answer"] {
+                    assert_eq!(posted.matches(text).count(), 1, "{posted}");
+                }
+                gate.lost();
+                end_switch(channel, false);
+                return;
+            }
+            if matches!(case, TypedCase::Stop) {
+                let part = serde_json::json!({"type":"PLANNER_RESPONSE","step_index":3,"status":"INTERRUPTED","content":"partial paragraph"});
+                let failure =
+                    serde_json::json!({"type":"ERROR_MESSAGE","step_index":5,"status":"ERROR"});
+                writeln!(file, "{part}\n{}\n{failure}", typed(4, "next request")).unwrap();
+                expect("provider가 응답을 완료하지 못했어요.").await;
+                let rows = screen_rows("QZHA");
+                writeln!(file, "{}", typed(60, "tool request")).unwrap();
+                file.write_all(rows[5..].concat().as_bytes()).unwrap();
+                poll_within(
+                    async || {
+                        (posts_of(rig, "⏹ 중단") == 2)
+                            .then_some(())
+                            .ok_or("missing stop".into())
+                    },
+                    Duration::from_secs(5),
+                    "stop without next input",
+                )
                 .await
-                .unwrap()
                 .unwrap();
+                gate.lost();
+                resume().await;
+                unbind().await;
+                poll_within(released, Duration::from_secs(5), "release after restart")
+                    .await
+                    .unwrap();
+                for word in [
+                    "from terminal",
+                    "partial paragraph",
+                    "next request",
+                    "tool request",
+                    "⚠️ 오류",
+                ] {
+                    assert_eq!(posts_of(rig, word), 1, "{word}");
+                }
+                assert_eq!(posts_of(rig, "⏹ 중단"), 2);
+                gate.lost();
+                end_switch(channel, false);
+                return;
+            }
+            expect("from terminal").await;
+            unbind().await;
             let step = serde_json::json!({"type":"PLANNER_RESPONSE","step_index":3,"status":"DONE","content":"unbinding now","tool_calls":[{"name":"run_command","args":{}}]});
             writeln!(file, "{step}").unwrap();
             expect("unbinding now").await;
             let result =
                 serde_json::json!({"type":"GENERIC","step_index":4,"status":"DONE","exit_code":0});
             let reply = serde_json::json!({"type":"PLANNER_RESPONSE","step_index":5,"status":"DONE","content":"unbind reserved"});
-            writeln!(file, "{result}\n{reply}").unwrap();
+            gate.lost();
+            let private = serde_json::json!({"type":"PLANNER_RESPONSE","step_index":7,"status":"DONE","content":"private answer"});
+            writeln!(
+                file,
+                "{result}\n{reply}\n{}\n{private}",
+                typed(6, "private request")
+            )
+            .unwrap();
+            unbind().await;
+            binding::switch_window(&rig.pool, channel, true)
+                .await
+                .unwrap();
+            resume().await;
             expect("unbind reserved").await;
+            let done = poll_within(
+                released,
+                Duration::from_secs(5),
+                "release after last answer",
+            )
+            .await;
+            assert_eq!(posts_of(rig, "private"), 0);
+            done.unwrap();
+            assert_eq!(posts_of(rig, "from terminal"), 1);
+            assert_eq!(posts_of(rig, "unbinding now"), 1);
             assert_eq!(posts_of(rig, "unbind reserved"), 1);
             gate.lost();
             end_switch(channel, false);
@@ -1721,7 +1874,10 @@ fn a_restarted_screen_keeps_published_cards_and_finishes_once_pg() {
         )
         .unwrap();
         use crate::services::discord::external_adopt::binding;
-        binding::remember_window(&rig.pool, CHANNEL, &path)
+        binding::Window::initial(&path)
+            .await
+            .unwrap()
+            .store(&rig.pool, CHANNEL)
             .await
             .unwrap();
         let log = path.clone();

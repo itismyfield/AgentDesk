@@ -854,7 +854,7 @@ if test -d "$root/brain/{second}"; then exec 4<"$root/brain/{second}"; fi"#
         binding::request(&pool, &id).await.unwrap().unwrap();
         assert_eq!(bind(window.tool).await, "agentdesk_session");
         assert_eq!(bind(original.tool).await, "session_already_bound");
-        external_adopt::settle_ended(&shared, &pool, &provider).await;
+        external_adopt::settle_ended(&shared, &pool, &provider, None).await;
         assert_eq!(bind(window.tool).await, "parent_not_unique");
         assert_eq!(bind(original.tool).await, "parent_not_unique");
         register(thread + 1).await.unwrap();

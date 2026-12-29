@@ -842,7 +842,7 @@ async fn bound_child(
 
 async fn settled_bind_state(pool: &sqlx::PgPool, shared: &Arc<SharedData>) -> Value {
     use crate::services::discord::external_adopt;
-    external_adopt::settle_ended(shared, pool, &shared.provider).await;
+    external_adopt::settle_ended(shared, pool, &shared.provider, None).await;
     external_adopt::list(pool).await.unwrap()["bindings"][0]["bind_state"].clone()
 }
 
