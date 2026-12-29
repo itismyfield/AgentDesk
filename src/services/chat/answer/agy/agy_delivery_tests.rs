@@ -171,6 +171,7 @@ pub(crate) struct Wire {
     edits: AtomicUsize,
     history_access_denied: AtomicBool,
     history_failed: AtomicBool,
+    pub(crate) fail_next_history: Arc<AtomicBool>,
     history_requests: Mutex<Vec<(u64, Option<NonZeroU64>)>>,
     unavailable: Mutex<Option<(NonZeroU64, bool)>>,
     next: Mutex<Option<Post>>,
@@ -289,7 +290,9 @@ impl Transport for Wire {
             .lock()
             .unwrap()
             .push((channel, before));
-        if self.history_failed.load(Ordering::Relaxed) {
+        if self.fail_next_history.swap(false, Ordering::SeqCst)
+            || self.history_failed.load(Ordering::Relaxed)
+        {
             return Err("history read failed".into());
         }
         let messages = self.messages.lock().unwrap();
@@ -867,7 +870,7 @@ async fn agy_unconfirmed_image_does_not_hold_the_rest_of_the_turn() {
     crate::config_live_reload::install(crate::config::Config::default());
     let output = repeated_image_reads(b"\x89PNG\r\n\x1a\nunconfirmed");
     let mut ends = Vec::new();
-    for case in ["refused", "lost", "interrupted"] {
+    for case in ["refused", "lost", "interrupted", "history"] {
         let fixture = Fixture::new();
         let (root, gate, lease) = (fixture.root.path(), &fixture.gate, fixture.lease);
         let epoch = fixture.epoch();
@@ -891,7 +894,9 @@ async fn agy_unconfirmed_image_does_not_hold_the_rest_of_the_turn() {
             let cut = tokio::time::timeout(std::time::Duration::from_millis(1), post).await;
             assert!(cut.is_err());
         }
-        if case != "refused" {
+        if case == "history" {
+            wire.fail_next_history.store(true, Ordering::SeqCst);
+        } else if case != "refused" {
             wire.drop_last();
         }
         drop(live);
@@ -933,6 +938,7 @@ async fn agy_unconfirmed_image_does_not_hold_the_rest_of_the_turn() {
             ("refused", true, 1, 1, 1, 1),
             ("lost", true, 0, 1, 1, 1),
             ("interrupted", true, 1, 1, 1, 1),
+            ("history", true, 1, 1, 0, 1),
         ]
     );
 }
@@ -1093,6 +1099,160 @@ async fn acp_display_switches_survive_replay_and_post_only_finished_thoughts() {
     assert_eq!(published[1].1, "-# 💭 생각\ndisplay summary");
     assert_eq!(wire.edits.load(Ordering::Relaxed), 2);
     drop(config);
+}
+
+#[tokio::test]
+async fn unconfirmed_activity_does_not_block_the_reply_or_reopen_after_restart() {
+    use crate::services::agy_acp::relay::{Header, output};
+    use serde_json::json;
+
+    let _config = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    crate::config_live_reload::install(crate::config::Config::default());
+    for case in [
+        "restart",
+        "speech",
+        "refusal",
+        "outage",
+        "lost speech",
+        "identical",
+    ] {
+        let f = Fixture::new();
+        let root = f.root.path();
+        let header = Header::new(7, Uuid::new_v4(), "fixture".into());
+        let source = (header.execution_nonce, &[][..], None);
+        let wire = Wire::default();
+        let effects = Effects::default();
+        effects.session.set(Some(f.lease));
+        effects.active.set(Some(f.lease));
+        effects.queued.set(true);
+        let mut live =
+            LiveReplay::reserve_recorded(root, &f.gate, f.epoch(), f.lease, source, None).unwrap();
+        let tool = |id, cmd| {
+            json!({"sessionUpdate":"tool_call","toolCallId":id,"kind":"execute",
+            "status":"completed","rawInput":{"CommandLine":cmd}})
+        };
+        let speech = json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"before"}});
+        let updates = [tool("a", "git status"), speech, tool("b", "pwd")].map(|u| (u, None));
+        recorded_fixture_log(
+            root,
+            &header,
+            f.key,
+            None,
+            &updates,
+            (None, json!({"stopReason":"end_turn"})),
+        );
+        let prompt = output::recorded_prompt(&root.join("relay"), &header, f.key)
+            .unwrap()
+            .unwrap();
+        if matches!(case, "identical" | "restart") {
+            let text = if case == "identical" {
+                "answer"
+            } else {
+                "-# ▸ Bash  git status  ?"
+            };
+            live.queue(
+                output::RenderedActivity {
+                    ordinal: 0,
+                    piece: 0,
+                    body_offset: 0,
+                    tool_end: None,
+                    payload: text.into(),
+                },
+                true,
+                None,
+            )
+            .unwrap();
+        }
+        if case == "restart" {
+            let (_send, block) = tokio::sync::oneshot::channel();
+            *wire.blocked.lock().unwrap() = Some(block);
+            assert!(futures::poll!(Box::pin(live.advance(0, &wire, &Delivery))).is_pending());
+            wire.drop_last();
+            drop(live);
+            live = LiveReplay::open_recorded(
+                root,
+                &f.gate,
+                f.epoch(),
+                f.lease,
+                header.execution_nonce,
+                None,
+            )
+            .unwrap();
+        }
+        live.capture(root, &prompt.output, None).unwrap();
+        let mut late = None;
+        match case {
+            "refusal" => *wire.next.lock().unwrap() = Some(Post::NotSent("403".into())),
+            "outage" => wire.history_failed.store(true, Ordering::Relaxed),
+            "restart" => {}
+            _ => {
+                wire.lose_next();
+                live.advance(0, &wire, &Delivery).await.unwrap();
+                late = wire.messages.lock().unwrap().pop();
+            }
+        }
+        if case == "speech" {
+            live.drain_all(&wire, &Delivery).await.unwrap();
+            assert_eq!(contents(&wire)[0], "before");
+            live.capture(root, &prompt.output, prompt.terminal.as_ref())
+                .unwrap();
+        }
+        let plan = live.seal(&prompt, None, Default::default(), None).unwrap();
+        drop(live);
+        let gate = OwnershipGate::default();
+        let epoch = gate.acquired();
+        let finish = || finish_recorded(root, &gate, epoch, &plan, &wire, &Delivery, &effects);
+        if case == "outage" {
+            assert!(!finish().await.unwrap());
+            assert_eq!(wire.posts(), 0);
+            wire.history_failed.store(false, Ordering::Relaxed);
+        }
+        if matches!(case, "lost speech" | "identical") {
+            let lost = if case == "identical" {
+                "answer"
+            } else {
+                "before"
+            };
+            *wire.lose_ack_for.lock().unwrap() = Some(lost.into());
+            assert!(!finish().await.unwrap());
+            let original = wire.messages.lock().unwrap().pop().unwrap();
+            if case == "identical" {
+                wire.messages.lock().unwrap().push(late.take().unwrap());
+            }
+            assert!(!finish().await.unwrap());
+            assert_eq!(effects.releases.get(), 0);
+            assert_eq!(effects.claims.get(), 0);
+            if case == "identical" {
+                assert_eq!(wire.posts(), 4);
+                continue;
+            }
+            assert!(contents(&wire).is_empty());
+            wire.messages.lock().unwrap().push(original);
+        }
+        if case == "speech" {
+            wire.messages.lock().unwrap().push(late.take().unwrap());
+        }
+        for _ in 0..2 {
+            assert!(finish().await.unwrap(), "{case}");
+        }
+        let mut posted = contents(&wire);
+        let cards = posted.iter().filter(|p| p.contains("git status")).count();
+        assert_eq!(
+            cards,
+            usize::from(matches!(case, "outage" | "speech")),
+            "{case}"
+        );
+        posted.retain(|p| !p.contains("git status"));
+        assert_eq!(posted.len(), 4, "{case} {posted:?}");
+        assert_eq!(posted[0], "before");
+        assert!(posted[1].contains("pwd"));
+        assert_eq!(posted[2], "answer");
+        assert_eq!(wire.posts(), 5);
+        assert_eq!(effects.releases.get(), 1);
+        assert_eq!(effects.claims.get(), 1);
+    }
 }
 
 #[tokio::test]

@@ -471,12 +471,22 @@ impl LedgerState {
         self.approvals.get(&rejected_serial)
     }
 
+    pub fn is_display(&self, key: &UnitKey) -> bool {
+        (key.kind == UnitKind::Tool && !key.is_turn_summary())
+            || (key.kind == UnitKind::Body
+                && self
+                    .latest_piece(key, 0)
+                    .is_some_and(|(_, r)| r.has_thinking_label()))
+    }
+
     pub fn disposition(&self, key: &UnitKey, index: u32) -> PieceDisposition {
         let Some((serial, piece)) = self.latest_piece(key, index) else {
             return PieceDisposition::Fresh;
         };
         match piece.outcome {
-            Some(PieceOutcome::Rejected(_)) if self.excluded(key) == Some(CLEAR_REJECTED) => {
+            Some(PieceOutcome::Rejected(_))
+                if self.is_display(key) || self.excluded(key) == Some(CLEAR_REJECTED) =>
+            {
                 PieceDisposition::Settled
             }
             Some(PieceOutcome::Rejected(status)) => {

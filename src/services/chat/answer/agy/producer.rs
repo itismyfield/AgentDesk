@@ -1523,12 +1523,11 @@ impl<P: LiveTransport, L: DeliveryLease, J: Projection + Sync> RecordedObserver
             self.live
                 .apply_translations(&mut self.translations)
                 .map_err(problem)?;
-        }
-        let drained = self.live.drain_all(self.port, self.delivery).await;
-        if let Err(error) = &drained {
-            tracing::warn!(?error, "agy activity remains in custody");
-        }
-        if prompt.terminal.is_some() {
+            self.live
+                .drain_all(self.port, self.delivery)
+                .await
+                .map_err(problem)?;
+        } else {
             let steering = self.selected.projection.steering(prompt).await?;
             let ended = prompt.terminal_at.unwrap_or_else(Utc::now);
             let quota = footer_quota(
@@ -1545,9 +1544,6 @@ impl<P: LiveTransport, L: DeliveryLease, J: Projection + Sync> RecordedObserver
                 .map_err(problem)?;
             std::mem::take(&mut self.translations)
                 .park(prompt.ownership(), plan.done_body().is_some());
-            if !matches!(drained, Ok(Progress::Complete)) {
-                return Err(problem(drained));
-            }
             self.plan = Some(plan);
         }
         Ok(())

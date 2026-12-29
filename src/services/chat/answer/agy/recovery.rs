@@ -317,15 +317,14 @@ pub(super) async fn recover(
                 drop(Translations::take((key, execution)));
             }
         }
-        let done = match (activity.drain_all(port, delivery).await, plan) {
-            (Ok(Progress::Complete), Some(plan)) => {
-                finish_live_recorded(activity, &plan, port, delivery, projection).await?
-            }
-            (Ok(Progress::Complete), None) => false,
-            (progress, _) => {
-                tracing::warn!(channel, ?progress, "agy activity remains in custody");
-                false
-            }
+        let done = if let Some(plan) = plan {
+            finish_live_recorded(activity, &plan, port, delivery, projection).await?
+        } else {
+            activity
+                .drain_all(port, delivery)
+                .await
+                .map_err(failed("activity drain held"))?;
+            false
         };
         if matches!(source, Recovery::Screen(_)) {
             return Ok(done);
@@ -628,11 +627,7 @@ async fn deliver_resumed(
             }
             next = steps.try_recv().ok();
         }
-        match live.drain_all(port, delivery).await {
-            Err(Error::Authority) => return Err(Error::Authority),
-            Ok(Progress::Complete) => {}
-            result => tracing::warn!(?result, "agy resumed activity remains in custody"),
-        }
+        live.drain_all(port, delivery).await?;
     }
     Ok(())
 }
@@ -880,33 +875,32 @@ pub async fn finish_recorded(
     let Some(replay) = try_custody(open, "replay custody held")? else {
         return Ok(false);
     };
-    finish_replay(replay, port, delivery, projection).await
+    finish_live_recorded(
+        LiveReplay::from_replay(replay)?,
+        plan,
+        port,
+        delivery,
+        projection,
+    )
+    .await
 }
 
 pub async fn finish_live_recorded(
-    live: LiveReplay<'_>,
+    mut live: LiveReplay<'_>,
     plan: &Plan,
     port: &impl LatePort,
     delivery: &impl DeliveryLease,
     projection: &impl Projection,
 ) -> Result<bool, StoreError> {
-    finish_replay(live.into_replay(plan)?, port, delivery, projection).await
-}
-
-async fn finish_replay(
-    replay: Replay<'_>,
-    port: &impl LatePort,
-    delivery: &impl DeliveryLease,
-    projection: &impl Projection,
-) -> Result<bool, StoreError> {
-    let plan = replay.plan;
-    projection.recorded_prompt_ended(replay.lease);
-    let (progress, mut replay) = LiveReplay::drain_sealed(replay, port, delivery)
+    projection.recorded_prompt_ended(live.sealed_lease(plan)?);
+    let progress = live
+        .drain_all(port, delivery)
         .await
         .map_err(failed("activity drain held"))?;
     if progress != Progress::Complete {
         return Ok(false);
     }
+    let mut replay = live.into_replay(plan);
     let channel = plan.key.destination.get();
     for _ in 0..plan.body.len().saturating_mul(2).saturating_add(8) {
         match replay.advance(port, delivery, projection).await {
