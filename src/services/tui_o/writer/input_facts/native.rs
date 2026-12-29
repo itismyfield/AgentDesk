@@ -13,6 +13,8 @@ use serde_json::Value;
 #[cfg(unix)]
 mod codex;
 #[cfg(unix)]
+pub use codex::Idle;
+#[cfg(unix)]
 mod enqueued;
 #[cfg(unix)]
 mod receipt;
@@ -631,6 +633,10 @@ mod projection {
                 }
             }
             receipts
+        }
+        pub fn idle_proof(&self) -> Option<Idle> {
+            self.idle()
+                .then(|| self.rollout.closed_turn().unwrap_or(Idle::Source))
         }
         pub fn idle(&self) -> bool {
             self.state == super::super::TurnState::Idle || self.rollout.idle_at(self.through)

@@ -2257,6 +2257,13 @@ pub(in crate::services::discord) mod restarted_stop_tests {
         Thread,
         Direct,
         Ended,
+        FinishedLive,
+        Unmatched,
+        NotBusy,
+        Aborted,
+        Late,
+        Retry,
+        Writer,
         Blocked,
         Retired,
         Submitted,
@@ -2269,6 +2276,33 @@ pub(in crate::services::discord) mod restarted_stop_tests {
         OtherQuestion,
         AfterCompact,
         AfterCompactThread,
+    }
+
+    #[test]
+    fn slash_stop_after_the_answer_releases_the_waiting_queue_once_pg() {
+        check_stops(
+            125520,
+            &[
+                (Rex, Claude, Reply::FinishedLive),
+                (HerdrCore, Codex, Reply::FinishedLive),
+            ],
+        );
+    }
+
+    #[test]
+    fn codex_releases_an_unmatched_handoff_only_after_its_own_end_pg() {
+        use Reply::*;
+        check_stops(
+            125530,
+            &[
+                (HerdrCore, Codex, Unmatched),
+                (HerdrCore, Codex, NotBusy),
+                (Rex, Codex, Writer),
+                (Rex, Codex, Aborted),
+                (HerdrCore, Codex, Retry),
+                (HerdrCore, Codex, Late),
+            ],
+        );
     }
 
     #[test]
@@ -2359,12 +2393,25 @@ pub(in crate::services::discord) mod restarted_stop_tests {
     }
 
     fn check_stops(first: u64, cases: &[(HostKind, ProviderKind, Reply)]) {
+        use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
+        use crate::services::tui_o::cutover::test_override::force_channels;
+        let _host = HostFixture::new();
+        let cases = (first..).zip(cases);
+        let writers: Vec<_> = cases
+            .clone()
+            .filter(|(_, (_, _, reply))| matches!(reply, Reply::NotBusy))
+            .map(|(n, _)| (Case::channel(n).get(), CodexTui))
+            .collect();
+        let install = move || (!writers.is_empty()).then(|| force_channels(&writers));
+        let _site = install();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
-            .on_thread_start(|| HOSTED_CANCEL_OVERRIDE.set(Some(true)))
+            .on_thread_start(move || {
+                HOSTED_CANCEL_OVERRIDE.set(Some(true));
+                std::mem::forget(install());
+            })
             .build()
             .unwrap();
-        let _host = HostFixture::new();
         let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _switch = Switch::on();
         let db = runtime.block_on(TestPostgresDb::create());
@@ -2372,10 +2419,9 @@ pub(in crate::services::discord) mod restarted_stop_tests {
         let session_root = crate::config::runtime_root().unwrap();
         let _log = TestBindingRoot::enter(Some(&session_root));
         let mut failures = Vec::new();
-        for (index, &(kind, ref provider, reply)) in cases.iter().enumerate() {
+        for (n, &(kind, ref provider, reply)) in cases {
             let root = tempfile::tempdir().unwrap();
             let dir = root.path();
-            let n = first + index as u64;
             let case = runtime.block_on(Case::new(make, &pool, &session_root, provider.clone(), n));
             let channel = case.channel.get();
             let _turns = TestConfirmation::new(channel);
@@ -2421,7 +2467,168 @@ pub(in crate::services::discord) mod restarted_stop_tests {
                 Reply::First => 1,
                 _ => 4,
             };
-            runtime.block_on(record_reply(&before, &case, dir, &record, count));
+            let unmatched = matches!(reply, Reply::Unmatched | Reply::NotBusy | Reply::Writer);
+            let f = runtime.block_on(record_input(&before, &case, dir, &record, count, unmatched));
+            if unmatched
+                || matches!(
+                    reply,
+                    Reply::FinishedLive | Reply::Aborted | Reply::Retry | Reply::Late
+                )
+            {
+                use crate::services::discord::queue_io::input_owner::drive::grant_stalled_for_tests;
+                use crate::services::provider::cancel_token_claude_interrupt::HostedSubmission;
+                use crate::services::turn_orchestrator::test_support::queue_item;
+                let (turn, token) = runtime.block_on(b2b_active(&f, &before));
+                let state = token.prepare_hosted_interrupt(provider.clone(), &record.owner);
+                state.submission.lock().unwrap().submission = HostedSubmission::Submitted;
+                let mailbox = before.mailbox(case.channel);
+                let next = queue_item(channel, 1_430_000_000_000_000_000 + n, 7, 1, ORIGINAL);
+                let ticket = admission::AdmissionTicket::new();
+                let admitted = admission::admit(&mailbox, &next, ticket.clone());
+                assert_eq!(
+                    runtime.block_on(admitted),
+                    admission::Admission::Accepted(ticket)
+                );
+                let mut events = subscribe_turn_completion_events(&before);
+                let mut wakes = || {
+                    std::iter::from_fn(|| events.try_recv().ok())
+                        .filter(|e| e.queue_is_eligible())
+                        .map(|e| (e.channel_id, e.turn_id))
+                        .collect::<Vec<_>>()
+                };
+                let stop = || {
+                    runtime
+                        .block_on(begin_slash_stop(&before, provider, case.channel))
+                        .0
+                };
+                if matches!(reply, Reply::Retry | Reply::Late) {
+                    assert!(matches!(
+                        stop(),
+                        CommandStop::Hosted(HostedStop::Requested(HostedDelivery::NotSent(_)))
+                    ));
+                }
+                if *provider == Codex {
+                    let actual = case.token.hosted_interrupt_state().unwrap();
+                    assert!(state.record_turn_start(actual.turn_start.get().unwrap().clone()));
+                    case.append_claude_row(codex_event("task_complete", "another"));
+                }
+                runtime.block_on(before.native_effects().settle_idle(case.channel, &token));
+                assert!(runtime.block_on(mailbox.has_active_turn()).unwrap());
+                assert!(wakes().is_empty(), "{reply:?} woke before its own end");
+                if *provider == Codex {
+                    let end = if matches!(reply, Reply::Aborted) {
+                        "turn_aborted"
+                    } else {
+                        "task_complete"
+                    };
+                    case.append_claude_row(codex_event(end, "turn-a"));
+                } else {
+                    case.append_claude_row(json!({"type":"system","subtype":"turn_duration"}));
+                }
+                core.world().sessions[0].report("idle");
+                match reply {
+                    Reply::NotBusy => {
+                        use crate::services::discord::queue_io::input_owner::{
+                            origin::InputOrigin,
+                            refusal::{Cause, Refusal},
+                        };
+                        use crate::services::discord::router::message_handler::test_support::{
+                            handoff_for_test, owner_input::busy_source::RunningTarget,
+                        };
+                        use crate::services::hosted_launch::{
+                            force_writer_accepts, o_store_for_test,
+                        };
+                        let _ready = force_writer_accepts(Some(true));
+                        let (store, era) = o_store_for_test(&session_root, &[channel]);
+                        store
+                            .open_channel(&era, channel)
+                            .unwrap()
+                            .unwrap()
+                            .set_binding_checkpoint(1)
+                            .unwrap();
+                        let front = runtime
+                            .block_on(grant_stalled_for_tests(mailbox.clone(), channel))
+                            .unwrap();
+                        let session = record.owner.logical_key.clone();
+                        let key = Some(format!("codex/{}/{NODE}:{session}", before.token_hash));
+                        let row = RunningTarget {
+                            channel,
+                            session,
+                            key,
+                            token: Some(token.clone()),
+                        };
+                        let run = handoff_for_test(
+                            (&mailbox, Some(pool.clone())),
+                            provider,
+                            (channel, front),
+                            Some(&before),
+                            (row, InputOrigin::Discord),
+                        );
+                        let error = runtime.block_on(run).0.unwrap_err();
+                        assert_eq!(
+                            error.proof(),
+                            Refusal::BeforeKey(Cause::NotBusy),
+                            "{error:?}"
+                        );
+                    }
+                    Reply::Writer => {
+                        let mut capture = SupplyCapture::new(&f, &dir.join("finished"), true);
+                        for _ in 0..2 {
+                            runtime.block_on(native_poll(&mut capture, &before));
+                        }
+                    }
+                    Reply::Late => {
+                        let root = session_root.clone();
+                        let actor = token.clone();
+                        let progress = case.path.metadata().unwrap().len();
+                        let config = boot_config(
+                            (&record.owner.owner_node, &channel.to_string(), provider),
+                            kind,
+                            &[&core],
+                        );
+                        let reader = runtime.spawn_blocking(move || {
+                            let _root = TestBindingRoot::enter(Some(&root));
+                            let _hosts =
+                                crate::config::session_hosts::force_config_for_test(&config);
+                            actor
+                                .hosted_interrupt_state()
+                                .unwrap()
+                                .own_start_observed_for_test(progress, "turn-a");
+                        });
+                        runtime.block_on(reader).unwrap();
+                    }
+                    _ => {
+                        let CommandStop::Hosted(result) = stop() else {
+                            panic!("{reply:?}")
+                        };
+                        assert!(
+                            !runtime.block_on(mailbox.has_active_turn()).unwrap(),
+                            "{reply:?} held after {result:?}"
+                        );
+                        assert_eq!(
+                            result.observation().settlement,
+                            Some("settled"),
+                            "{result:?}"
+                        );
+                    }
+                }
+                assert!(
+                    !runtime.block_on(mailbox.has_active_turn()).unwrap(),
+                    "{provider:?}"
+                );
+                assert_eq!(
+                    wakes(),
+                    [(case.channel, Some(turn.user_msg_id))],
+                    "{reply:?}"
+                );
+                let grant = || grant_stalled_for_tests(mailbox.clone(), channel);
+                let (_, granted) = runtime.block_on(grant()).unwrap();
+                assert_eq!(granted.message_id, next.message_id);
+                assert_eq!(granted.text, ORIGINAL);
+                assert!(runtime.block_on(grant()).is_none());
+                assert!(core.world().sessions[0].keys.is_empty());
+                continue;
+            }
             let compact = matches!(reply, Reply::AfterCompact | Reply::AfterCompactThread);
             if compact {
                 runtime.block_on(input_during_compact(&before, &case, dir, &record));
@@ -2610,14 +2817,41 @@ pub(in crate::services::discord) mod restarted_stop_tests {
         dir: &Path,
         record: &HostedExecution,
         count: usize,
-    ) {
+    ) -> Fixture {
+        record_input(shared, case, dir, record, count, false).await
+    }
+
+    async fn record_input(
+        shared: &Arc<SharedData>,
+        case: &Case,
+        dir: &Path,
+        record: &HostedExecution,
+        count: usize,
+        unmatched: bool,
+    ) -> Fixture {
+        use crate::services::discord::agent_handoff::{ReplyRoute, build_agent_handoff_content};
         let channel = case.channel.get();
         let source = reply_source(case, record);
-        let (id, key) = reserve_receipt(shared, channel, channel + 1, &source, "go", true).await;
+        let (message, frame) = if unmatched {
+            (
+                10_948_959_568_381_921_679,
+                build_agent_handoff_content(
+                    "sender",
+                    "receiver",
+                    "보고 요청",
+                    None,
+                    Some(false),
+                    ReplyRoute::Mailbox,
+                ),
+            )
+        } else {
+            (channel + 1, "go".to_string())
+        };
+        let (id, key) = reserve_receipt(shared, channel, message, &source, &frame, true).await;
         r3_keyed(shared, channel, &id, &key).await;
         let owner = active_owner(shared, channel).await;
         let f = receipt_fixture(&owner, &id, &dir.join("frames.json")).await;
-        let mut run = b2b_context(channel, channel + 1);
+        let mut run = b2b_context(channel, message);
         run.turn_nonce = Some(f.ticket.owning_episode.as_ref().unwrap().turn_nonce.clone());
         run.session_key =
             sqlx::query_scalar("SELECT session_key FROM sessions WHERE channel_id=$1")
@@ -2627,7 +2861,7 @@ pub(in crate::services::discord) mod restarted_stop_tests {
                 .unwrap();
         start_writer_session(shared, &run).await;
         if case.provider == Codex {
-            for row in codex_input("turn-a", "go") {
+            for row in codex_input("turn-a", if unmatched { "보고 요청" } else { "go" }) {
                 case.append_claude_row(row);
             }
         }
@@ -2642,10 +2876,12 @@ pub(in crate::services::discord) mod restarted_stop_tests {
         }
         let mut capture = SupplyCapture::new(&f, &dir.join("writer"), true);
         native_poll(&mut capture, shared).await;
-        assert!(
-            !owned_receipts(&owner, &id).await.is_empty(),
+        assert_eq!(
+            owned_receipts(&owner, &id).await.is_empty(),
+            unmatched,
             "{:?} user receipt",
             case.provider
         );
+        f
     }
 }
