@@ -223,7 +223,7 @@ async fn owner_http_symmetric_real_rest_uses_execution_scope_without_gateway_con
                 let snapshot = cutover::boot_snapshot().unwrap();
                 snapshot.install_execution(channel, Some(Ok(permit)));
                 let (_registry, shared) = runtime(&pool, provider.clone(), channel, role).await;
-                assert!(shared.http.cached_serenity_ctx.get().is_none());
+                assert!(shared.http.gateway.get().is_none());
                 let parts = parts_with_rest(&shared, &provider, None, Some(discord.http.clone()));
                 let port = tokio::time::timeout(Duration::from_secs(3), parts.io.port_for(channel))
                     .await

@@ -1,5 +1,5 @@
+use crate::services::discord::formatting::text_reply;
 use crate::services::discord::id_bridge;
-use crate::services::discord::text_reply;
 mod autocomplete;
 pub mod resume_key;
 #[cfg(all(any(test, feature = "test-support"), unix))]
@@ -10,7 +10,7 @@ use resume_key::resume_key;
 mod resume_key_tests;
 
 use super::super::formatting::send_long_message_ctx;
-use super::super::{Context, Error, check_auth};
+use super::super::{Error, check_auth, formatting::Context};
 
 const RESUME_SESSION_KEY_UNRESOLVED: &str = "이 채널의 session_key를 만들 수 없어요. agentdesk.yaml 채널 바인딩에 이 채널의 이름이나 별칭이 있는지 확인하거나, 일반 메시지를 한 번 보내 세션을 연 뒤 다시 시도해 주세요.";
 

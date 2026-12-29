@@ -37,10 +37,51 @@ pub use self::worktree::{
     WorktreeInfo, create_git_worktree, detect_worktree_conflict,
     reconstruct_managed_worktree_metadata, resolve_reusable_worktree,
 };
-pub use super::outbound::channel::{
-    interaction_binding, is_actual_thread_kind, read_deadline, restart_intake_reads,
-    scope_intake_reads, scope_read_deadline, timed_channel_read,
+pub(super) use intake_reads::INTAKE_READS;
+pub use intake_reads::{
+    read_deadline, restart_intake_reads, scope_intake_reads, scope_read_deadline,
 };
+mod intake_reads {
+    use adk_runtime::services::discord_http::REQUEST_LIMIT;
+    use tokio::time::Instant;
+    tokio::task_local! {
+        pub(in crate::services::discord) static INTAKE_READS: Option<std::cell::RefCell<Option<Box<dyn std::any::Any + Send>>>>;
+        static INTAKE_DEADLINE: std::cell::Cell<Option<Instant>>;
+    }
+
+    pub fn scope_intake_reads<F: Future>(
+        enabled: bool,
+        handler: F,
+    ) -> impl Future<Output = F::Output> {
+        scope_read_deadline(enabled.then(|| Instant::now() + REQUEST_LIMIT), handler)
+    }
+
+    pub fn scope_read_deadline<F: Future>(
+        deadline: Option<Instant>,
+        handler: F,
+    ) -> impl Future<Output = F::Output> {
+        INTAKE_DEADLINE.scope(
+            deadline.into(),
+            INTAKE_READS.scope(deadline.map(|_| Default::default()), handler),
+        )
+    }
+
+    pub fn read_deadline() -> Option<Instant> {
+        INTAKE_DEADLINE
+            .try_with(std::cell::Cell::get)
+            .ok()
+            .flatten()
+    }
+
+    pub fn restart_intake_reads() {
+        let _ =
+            INTAKE_READS.try_with(|reads| reads.as_ref().map(|cache| cache.borrow_mut().take()));
+        if read_deadline().is_some_and(|deadline| deadline <= Instant::now()) {
+            let _ = INTAKE_DEADLINE
+                .try_with(|deadline| deadline.set(Some(Instant::now() + REQUEST_LIMIT)));
+        }
+    }
+}
 use super::shared_state::{ChannelCache, TurnIo};
 
 use crate::logging::intake_stage::{self, Span};

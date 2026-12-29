@@ -1,8 +1,44 @@
-use super::*;
+use super::super::*;
+use super::commit_latch::{committed_nonce, latch_commit};
 
-use super::gateway_lease_recovery::{publish_restart_terminal, restart_file_nonce};
+pub(super) fn restart_file_nonce(root: &std::path::Path, name: &str) -> Option<String> {
+    file_nonce(&root.join(name))
+}
+
+pub(super) fn publish_restart_terminal(
+    root: &std::path::Path,
+    nonce: &str,
+    body: &str,
+    parent_dir_flushes: bool,
+) -> std::io::Result<()> {
+    let Some(identity) = request_artifact_path(root, "restart_persisted", nonce) else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "restart-nonce-unsafe: refusing to publish a terminal artifact",
+        ));
+    };
+    runtime_store::atomic_write(&identity, body).map_err(std::io::Error::other)?;
+    latch_commit(nonce);
+    match runtime_store::fsync_parent_dir(&identity) {
+        Err(error) => {
+            tracing::warn!(%error, "restart persisted parent dir fsync failed; commit proceeds");
+            return Ok(());
+        }
+        Ok(()) if !parent_dir_flushes => return Ok(()),
+        Ok(()) => {}
+    }
+    let staged = root.join(format!(".restart_persisted.idx.{}", uuid::Uuid::new_v4()));
+    if let Err(error) = std::fs::hard_link(&identity, &staged)
+        .and_then(|()| std::fs::rename(&staged, root.join("restart_persisted")))
+    {
+        discard_restart_artifact(&staged);
+        tracing::warn!(%error, "restart persisted index refresh failed; commit proceeds");
+    }
+    Ok(())
+}
+
 use crate::services::discord::restart_terminal_proof::{
-    TerminalProof, persisted_proof, request_artifact_path,
+    TerminalProof, file_nonce, persisted_proof, request_artifact_path,
 };
 
 pub struct DeferredRestartPermit;
@@ -124,13 +160,17 @@ pub fn commit_deferred_restart_sentinel(
     Ok(true)
 }
 
+fn discard_restart_artifact(path: &std::path::Path) {
+    let _ = std::fs::remove_file(path);
+}
+
 pub fn identity_safe_dispose_restart_marker(root: &std::path::Path, nonce: &str) {
     let disposed = format!(".restart_pending.dispose.{}", uuid::Uuid::new_v4());
     if std::fs::rename(root.join("restart_pending"), root.join(&disposed)).is_ok() {
         restore_foreign_disposed_marker(root, &disposed, nonce);
     }
     if let Some(identity) = request_artifact_path(root, "restart_pending", nonce) {
-        let _ = std::fs::remove_file(identity);
+        discard_restart_artifact(&identity);
     }
 }
 
@@ -139,7 +179,7 @@ pub fn restore_foreign_disposed_marker(root: &std::path::Path, disposed: &str, n
     if restart_request_matches(root, disposed, nonce)
         || std::fs::hard_link(&path, root.join("restart_pending")).is_ok()
     {
-        let _ = std::fs::remove_file(&path);
+        discard_restart_artifact(&path);
         return;
     }
     tracing::warn!(

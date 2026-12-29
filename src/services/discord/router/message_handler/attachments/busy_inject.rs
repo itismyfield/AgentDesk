@@ -1,5 +1,6 @@
-use super::*;
 use crate::services::cluster::attachment_transfer::materialize;
+use crate::services::cluster::attachment_transfer::uploads::Upload;
+use crate::services::discord::settings::channel_upload_dir;
 
 pub async fn prepare_busy_uploads(
     channel_id: crate::domain::ids::ChannelId,

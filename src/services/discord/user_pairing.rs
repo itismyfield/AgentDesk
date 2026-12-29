@@ -1,4 +1,4 @@
-use crate::services::discord::text_reply;
+use crate::services::discord::formatting::text_reply;
 
 use std::sync::{Arc, atomic::Ordering};
 use std::time::Duration;
@@ -45,7 +45,7 @@ async fn owner(shared: &SharedData) -> Option<discord::UserId> {
 pub async fn send_waiting(pool: &PgPool, shared: &SharedData) -> Result<(), Error> {
     let ready = shared.bot_connected.load(Ordering::Acquire)
         && !shared.restart.restart_pending.load(Ordering::Acquire);
-    let ctx = shared.http.cached_serenity_ctx.get().filter(|_| ready);
+    let ctx = crate::services::discord::outbound::bot_http::context(&shared.http).filter(|_| ready);
     let (Some(ctx), Some(owner)) = (ctx, owner(shared).await) else {
         return Ok(());
     };

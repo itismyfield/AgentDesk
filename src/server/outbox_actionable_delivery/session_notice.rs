@@ -2,9 +2,9 @@ use crate::domain::ids::ChannelId;
 use sqlx::PgPool;
 
 use super::super::PendingMessageOutboxRow;
-use crate::services::discord::health::{HealthRegistry, ManualOutboundOptions};
+use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::outbound::send_gate::{
-    ManualDeliveryAttempt, attempt_manual_delivery,
+    ManualDeliveryAttempt, ManualOutboundOptions, attempt_manual_delivery,
 };
 
 #[derive(serde::Deserialize)]

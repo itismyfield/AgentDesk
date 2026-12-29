@@ -2,6 +2,7 @@ use super::id_bridge;
 use crate::db::chat_cards as cards;
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::services::discord::a2ui::{Control, Phase, RenderedSurface, Surface, SurfaceError};
+use crate::services::discord::outbound::bot_http;
 use axum::http::StatusCode as Code;
 use poise::serenity_prelude::{
     ActionRowComponent, ComponentInteraction, ComponentInteractionDataKind as Kind, Context, Http,
@@ -13,9 +14,10 @@ use std::sync::{Arc, atomic::Ordering};
 
 use super::{
     Data, Error, SharedData,
+    formatting::text_reply,
     health::HealthRegistry,
     http::{dispatch_channel_card, dispatch_channel_edit},
-    session_runtime, text_reply,
+    session_runtime,
 };
 use crate::domain::provider::ProviderKind;
 use crate::services::{
@@ -44,7 +46,7 @@ async fn logical(registry: &HealthRegistry, id: ChannelId) -> Option<ChannelId> 
         return Some(id);
     }
     for (_, shared) in registry.unbound_runtime_snapshot().await.entries {
-        if let Some(http) = shared.http.bot()
+        if let Some(http) = bot_http::bot(&shared.http)
             && let Ok(Some(parent)) =
                 session_runtime::checked_thread_parent(&(&http).into(), id).await
         {
@@ -124,7 +126,7 @@ pub async fn post(
     let http = registry
         .shared_for_provider_on_channel(&provider, parent)
         .await
-        .and_then(|s| s.http.bot())
+        .and_then(|s| bot_http::bot(&s.http))
         .ok_or(Code::SERVICE_UNAVAILABLE)?;
     let target = (agent.as_str(), provider.as_str());
     let result = publish(pool, &http, (id, parent), target, card).await;
@@ -298,8 +300,11 @@ async fn accept(
     let custom;
     let mut t = Trigger::from(i);
     if t.id == "a2c:continue" && provider == "claude" && matches!(i.data.kind, Kind::Button) {
-        let parent = session_runtime::interaction_binding(t.channel, i.channel.as_ref())
-            .filter(|id| *id != t.channel);
+        let parent = crate::services::discord::outbound::channel::interaction_binding(
+            t.channel,
+            i.channel.as_ref(),
+        )
+        .filter(|id| *id != t.channel);
         let Some((agent, ProviderKind::Claude)) = binding(parent.unwrap_or(t.channel)) else {
             return Ok(None);
         };
@@ -473,7 +478,7 @@ pub(super) fn recover(shared: &Arc<SharedData>, registry: &Arc<HealthRegistry>) 
             let (Some(s), Some(r)) = (shared.upgrade(), registry.upgrade()) else {
                 break;
             };
-            let (Some(pool), Some(ctx)) = (&s.pg_pool, s.http.cached_serenity_ctx.get()) else {
+            let (Some(pool), Some(ctx)) = (&s.pg_pool, bot_http::context(&s.http)) else {
                 break;
             };
             if !s.restart.reconcile_done.load(Ordering::Acquire) {

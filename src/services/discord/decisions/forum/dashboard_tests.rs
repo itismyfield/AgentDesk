@@ -1,3 +1,4 @@
+use crate::services::discord::outbound::bot_http;
 use std::time::Duration;
 
 use axum::body::{Body, to_bytes};
@@ -100,8 +101,8 @@ impl Rig {
     async fn second_bot(&self) -> Arc<SharedData> {
         let shared = discord::make_shared_data_for_tests_with_storage(Some(self.pool.clone()));
         shared.settings.write().await.owner_user_id = Some(OWNER);
-        let ctx = self.shared.http.cached_serenity_ctx.get().unwrap().clone();
-        assert!(shared.http.cached_serenity_ctx.set(ctx).is_ok());
+        let ctx = bot_http::context(&self.shared.http).unwrap().clone();
+        assert!(shared.http.gateway.set(bot_http::connection(ctx)).is_ok());
         let ordering = std::sync::atomic::Ordering::SeqCst;
         shared.bot_connected.store(true, ordering);
         user_pairing::spawn(&shared);
@@ -164,7 +165,7 @@ impl Rig {
             token: "test-token".into(),
             provider: ProviderKind::Claude,
         };
-        let ctx = self.shared.http.cached_serenity_ctx.get().unwrap();
+        let ctx = bot_http::context(&self.shared.http).unwrap();
         router::handle_event(ctx, &event, &data).await.unwrap();
     }
 
@@ -748,7 +749,11 @@ async fn dashboard_opinion_is_noticed_once_and_a_choice_closes_the_post_pg() {
     let settled = "SELECT COUNT(*) FROM decision_followups WHERE kind = 'notice'";
     assert_eq!(rig.count(settled).await, 1);
 
-    worker::spawn(&rig.shared, rig.registry.clone(), rig.registry.bots.clone());
+    worker::spawn(
+        &rig.shared,
+        rig.registry.clone(),
+        bot_http::clients(&rig.registry).clone(),
+    );
     let chosen = http(&app, ("POST", &select), &token, pick).await;
     assert_eq!(chosen.status, 201, "{}", chosen.body);
     poll_within(

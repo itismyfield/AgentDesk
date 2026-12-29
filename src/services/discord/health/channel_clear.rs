@@ -5,7 +5,7 @@ use crate::services::discord::commands::{
     ClearCommand,
     channel_settings::{ChannelSetting, SettingResult, Target},
 };
-use crate::services::discord::model_picker_interaction::set_model;
+use crate::services::discord::model_catalog::settings::set_model;
 use crate::services::discord::queue_io::input_owner::ingress;
 use crate::services::discord::settings::{SettingsChannel, resolve_role_binding};
 use crate::services::discord::shared_state::TurnIo;
