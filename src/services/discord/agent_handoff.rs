@@ -155,10 +155,9 @@ fn bound_route(bindings: &AgentChannelBindings, id: u64) -> Option<ReplyRoute> {
 
 async fn origin_channel(registry: &HealthRegistry, from: Option<u64>) -> Option<ChannelInfo> {
     use super::session_runtime::timed_channel_read;
-    use super::shared_state::health_ports::RuntimeHealth;
     let channel = super::id_bridge::channel_from_raw(from?).ok()?;
-    let bot = UtilityBotRole::Command.alias();
-    let http = registry.bots().resolve_bot_http(bot).await.ok()?;
+    let role = UtilityBotRole::Command;
+    let http = registry.bots.resolve_utility_bot_http(role).ok()?;
     let result = timed_channel_read(&http, channel, "handoff_origin").await;
     let info = result.ok()?.guild()?;
     (info.id.get() == channel.get()).then(|| super::id_bridge::channel_info(&info))
