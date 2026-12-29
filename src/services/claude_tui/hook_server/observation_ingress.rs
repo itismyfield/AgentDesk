@@ -1,4 +1,4 @@
-use crate::services::session_host::current_tmux_owner_marker;
+use crate::services::session_host::{current_tmux_owner_marker, read_host_kind_marker};
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -168,18 +168,27 @@ pub fn observe_binding_hook(
     {
         let prompt = kind == HookEventKind::UserPromptSubmit;
         if provider == "claude" {
-            match adoption_retry::observe_launch_hook(command, &hook, envelope.as_ref(), prompt) {
-                Ok(Some(skip)) if managed_here(envelope.as_ref()) => {
-                    return classify_skip(skip, command, envelope.as_ref(), true);
+            let envelope = envelope.as_ref();
+            let discovering = !discovery_clock().0;
+            let start = match adoption_retry::observe_launch_hook(command, &hook, envelope, prompt)
+            {
+                Ok(Some(skip)) if managed_here(envelope) => {
+                    return classify_skip(skip, command, envelope, true);
                 }
-                Ok(_) => {
-                    if let Err(reason) =
-                        resume_start::record(payload_session, &hook, envelope.as_ref())
-                    {
-                        return IngressOutcome::NotDurable(reason);
-                    }
+                Ok(_) => resume_start::record_or_unlisted(payload_session, &hook, envelope),
+                Err(reason) => Err(reason),
+            };
+            match start {
+                Ok(Some(context))
+                    if current_context("claude", context)
+                        && (discovering
+                            || read_host_kind_marker(&context.tmux_session)
+                                .names_a_session_host()) =>
+                {
+                    return IngressOutcome::Unavailable(UnavailableReason::RestoreNotReady);
                 }
                 Err(reason) => return IngressOutcome::NotDurable(reason),
+                Ok(_) => {}
             }
         }
         return IngressOutcome::Proceed(ProceedReason::NoSessionSwitch);

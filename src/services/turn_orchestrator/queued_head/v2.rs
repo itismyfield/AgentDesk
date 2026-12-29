@@ -565,7 +565,7 @@ impl Owner {
     }
 
     pub fn drive_state(&self, notices: bool) -> Option<DriveState> {
-        let front = self.front_state();
+        let front = self.front_state().filter(|_| self.first_screen().is_none());
         if front.is_none() && (!notices || self.snapshot.hold_notices.is_empty()) {
             return None;
         }
