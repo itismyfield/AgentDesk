@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
 import { openVoiceDb, VoiceBudget } from '../src/budget.ts'
+import { prepareModels } from '../src/listen.ts'
 import { connectVoice } from '../src/connect.ts'
 import type { VoiceFrame } from '../src/events.ts'
 
@@ -65,7 +66,7 @@ export async function talk(lines: Line[], seconds: number, slow = {}) {
       }
       if (!signal.aborted) yield { type: 'complete', usage }
     },
-    models: () => ({
+    prepared: prepareModels({
       async detect(pcm: Buffer): Promise<[number, Buffer][]> { return pcm.length ? [[Number(pcm.some(Boolean)), pcm]] : [] },
       async end(pcm: Buffer) { return !lines[pcm.at(-1)! - 1]?.unfinished },
       async transcribe(pcm: Buffer) {
