@@ -132,11 +132,11 @@ pub(super) async fn handle_text_message(
         ) {
             return Err("input owner unavailable".into());
         }
-        let context = (shared.pg_pool.as_ref(), &settings_provider);
-        let project = Selection::project(context, channel_id, early_thread_parent.as_ref()).await?;
+        let context = (shared.as_ref(), &settings_provider);
+        let thread = Selection::thread(context, channel_id, early_thread_parent.as_ref()).await?;
         let session_info = {
             let mut data = shared.core.lock().await;
-            load_session_runtime_state(&mut data.sessions, channel_id)
+            load_session_runtime_state(&mut data.sessions, channel_id).filter(|s| thread.accepts(&s.2))
         };
         let mut pending_uploads = preloaded_uploads;
         let taken = if !pre_admission_control::may_complete_locally(user_text) {
@@ -161,30 +161,15 @@ pub(super) async fn handle_text_message(
                             .get(&channel_id)
                             .and_then(|s| s.channel_name.clone())
                     };
-                    let mut workspace = project.as_ref().and_then(|p| p.cwd.clone())
-                        .or_else(|| settings::resolve_workspace(channel_id, ch_name.as_deref()));
-                    if workspace.is_none()
-                        && let Some((parent_id, parent_name)) = early_thread_parent.as_ref()
-                    {
-                        let parent_ch_name = parent_name.clone().or_else(|| {
-                            let data = shared.core.try_lock().ok()?;
-                            data.sessions
-                                .get(parent_id)
-                                .and_then(|session| session.channel_name.clone())
+                    let workspace = thread.cwd.clone().or_else(|| {
+                        let parent = early_thread_parent.as_ref().map(|(id, name)| {
+                            let name = name.clone().or_else(|| {
+                                shared.core.try_lock().ok()?.sessions.get(id)?.channel_name.clone()
+                            });
+                            (*id, name)
                         });
-                        workspace = resolve_thread_workspace(
-                            channel_id,
-                            ch_name.as_deref(),
-                            Some(&(*parent_id, parent_ch_name)),
-                        );
-                        if workspace.is_some() {
-                            let ts = chrono::Local::now().format("%H:%M:%S");
-                            tracing::info!(
-                                "  [{ts}] 🧵 Thread auto-start: inherited workspace from parent channel {}",
-                                parent_id
-                            );
-                        }
-                    }
+                        resolve_thread_workspace(channel_id, ch_name.as_deref(), parent.as_ref())
+                    });
                     if let Some(ws_path) = workspace.as_ref().filter(|path| std::path::Path::new(path).is_dir()) {
                         let ws = std::path::Path::new(ws_path);
                         {
@@ -233,7 +218,7 @@ pub(super) async fn handle_text_message(
                                 let needs_worktree =
                                     is_thread || conflict.is_some() || provider_isolation_required;
                                 let mut fresh_worktree = false;
-                                let wt_info = if needs_worktree && project.as_ref().is_none_or(|p| p.cwd.is_none()) {
+                                let wt_info = if needs_worktree && thread.cwd.is_none() {
                                     let reason = if is_thread {
                                         "thread session"
                                     } else if provider_isolation_required {
@@ -294,7 +279,7 @@ pub(super) async fn handle_text_message(
                                 .unwrap_or_else(|| canonical.clone());
                             {
                                 let mut data = shared.core.lock().await;
-                                if let Some(info) = load_session_runtime_state(&mut data.sessions, channel_id) {
+                                if let Some(info) = load_session_runtime_state(&mut data.sessions, channel_id).filter(|s| thread.accepts(&s.2)) {
                                     break 'auto_start (info.0, info.1, info.2, false);
                                 }
                                 let session = data.session_entry(channel_id);
@@ -411,7 +396,7 @@ pub(super) async fn handle_text_message(
         let mut session = Selection::settle(
             (io, shared, &provider),
             (channel_id, final_thread_parent.as_ref()),
-            project,
+            thread,
             intake_runtime_transition.state.clone(),
             reason,
             Some((intake_runtime_transition.guard(), None)),
@@ -632,6 +617,18 @@ pub(super) async fn handle_text_message(
     .await
 }
 
+#[derive(Default)]
+pub struct ThreadStart {
+    pub(super) cwd: Option<String>,
+    project: Option<ThreadSession>,
+}
+
+impl ThreadStart {
+    pub(super) fn accepts(&self, path: &str) -> bool {
+        self.cwd.as_deref().is_none_or(|cwd| cwd == path)
+    }
+}
+
 pub struct Selection {
     project: Option<ThreadSession>,
     pub path: String,
@@ -650,42 +647,52 @@ pub struct Selection {
 }
 
 impl Selection {
-    pub(super) async fn project(
-        (pool, provider): (Option<&sqlx::PgPool>, &ProviderKind),
+    pub(super) async fn thread(
+        (shared, provider): (&SharedData, &ProviderKind),
         channel: ChannelId,
         parent: Option<&(ChannelId, Option<String>)>,
-    ) -> anyhow::Result<Option<ThreadSession>> {
-        let (Some(pool), Some((id, _))) = (pool, parent) else {
-            return Ok(None);
+    ) -> anyhow::Result<ThreadStart> {
+        use crate::db::dispatched_sessions::hosted_execution::external::bound_cwd;
+        use crate::services::session_host::thread_host::hosted_parent;
+        let Some(pool) = shared.pg_pool.as_ref() else {
+            return Ok(ThreadStart::default());
         };
-        let binding = resolve_thread_role_binding(channel, None, parent).role_binding;
-        let agent = binding.as_ref().map_or("", |b| b.role_id.as_str());
-        let who = (agent, provider.as_str());
-        let project = thread_session(pool, (channel.get(), id.get()), who).await?;
-        if let Some(stage) = &project {
+        let project = if let Some((id, _)) = parent {
+            let binding = resolve_thread_role_binding(channel, None, parent).role_binding;
+            let agent = binding.as_ref().map_or("", |b| b.role_id.as_str());
+            thread_session(pool, (channel.get(), id.get()), (agent, provider.as_str())).await?
+        } else {
+            None
+        };
+        let cwd = if let Some(stage) = &project {
             let local = crate::services::platform::SELF_INSTANCE_ID.get();
             anyhow::ensure!(
                 stage.node_id == crate::services::project_engine::agent::THREADS
                     || local == Some(&stage.node_id),
                 "project thread belongs to another node"
             );
-        }
-        Ok(project)
+            stage.cwd.clone()
+        } else if parent.is_some() || matches!(hosted_parent(channel.get()), Ok(Some(_))) {
+            bound_cwd(pool, channel.get(), provider.as_str(), &shared.token_hash).await?
+        } else {
+            None
+        };
+        Ok(ThreadStart { cwd, project })
     }
 
     pub async fn settle(
         (io, shared, provider): (&TurnIo, &Arc<SharedData>, &ProviderKind),
         (channel, parent): (ChannelId, Option<&(ChannelId, Option<String>)>),
-        project: Option<ThreadSession>,
+        thread: ThreadStart,
         (mut session_id, mut memento_context_loaded, mut path): (Option<String>, bool, String),
         mut reason: &'static str,
         pending_reset: Option<ResetStart<'_>>,
     ) -> Self {
         let channel_name = session_channel_name(shared, channel).await;
-        let isolation = if let Some(cwd) = project.as_ref().and_then(|p| p.cwd.as_ref()) {
+        let isolation = if let Some(cwd) = thread.cwd {
             let mut core = shared.core.lock().await;
             let session = core.session_entry(channel);
-            path.clone_from(cwd);
+            path = cwd;
             session.current_path = Some(path.clone());
             session.worktree = None;
             Default::default()
@@ -724,7 +731,7 @@ impl Selection {
             .await;
         }
         let mut selection = Self {
-            project,
+            project: thread.project,
             path,
             session_id,
             memento_context_loaded,

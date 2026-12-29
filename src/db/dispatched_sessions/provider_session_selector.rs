@@ -133,7 +133,9 @@ impl ProviderSessionIds {
                AND provider = $5 AND discord_token_hash = $6
                AND hosted_execution = $7 AND cwd IS NOT DISTINCT FROM $8
                AND claude_session_id IS NOT DISTINCT FROM $9
-               AND raw_provider_session_id IS NOT DISTINCT FROM $10",
+               AND raw_provider_session_id IS NOT DISTINCT FROM $10
+               AND NOT EXISTS (SELECT 1 FROM external_threads
+                               WHERE thread_id = $4 AND bind_state IN ('registered', 'managed'))",
         )
         .bind(cwd)
         .bind(session_id)

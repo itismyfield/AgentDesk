@@ -179,8 +179,8 @@ pub async fn start_reserved_headless_turn_admitted(
             remote.owner
         )));
     }
-    let context = (shared.pg_pool.as_ref(), &provider);
-    let project = Selection::project(context, channel_id, early_thread_parent.as_ref())
+    let context = (shared.as_ref(), &provider);
+    let thread = Selection::thread(context, channel_id, early_thread_parent.as_ref())
         .await
         .map_err(|e| HeadlessTurnStartError::Internal(e.to_string()))?;
     let replay_request = replay_start::Request {
@@ -337,7 +337,9 @@ pub async fn start_reserved_headless_turn_admitted(
     }
     let state = {
         let mut data = shared.core.lock().await;
-        if let Some(info) = load_session_runtime_state(&mut data.sessions, channel_id) {
+        if let Some(info) = load_session_runtime_state(&mut data.sessions, channel_id)
+            .filter(|s| thread.accepts(&s.2))
+        {
             if let Some(channel_name) = resolved_channel_name_for_session.as_ref()
                 && let Some(session) = data.sessions.get_mut(&channel_id)
                 && session.channel_name.is_none()
@@ -346,31 +348,24 @@ pub async fn start_reserved_headless_turn_admitted(
             }
             info
         } else {
-            let workspace = resolve_headless_workspace(
-                channel_id,
-                resolved_channel_name_for_session.as_deref(),
-                early_thread_parent.as_ref(),
-                metadata.as_ref(),
-            )
-            .ok_or_else(|| {
-                HeadlessTurnStartError::Internal(format!(
+            let Some(workspace) = thread.cwd.clone().or_else(|| {
+                resolve_headless_workspace(
+                    channel_id,
+                    resolved_channel_name_for_session.as_deref(),
+                    early_thread_parent.as_ref(),
+                    metadata.as_ref(),
+                )
+            }) else {
+                drop(data);
+                unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
+                return Err(HeadlessTurnStartError::Internal(format!(
                     "no workspace resolved for headless turn channel {}",
                     channel_id.get()
-                ))
-            });
-            let workspace = project
-                .as_ref()
-                .and_then(|p| p.cwd.clone())
-                .map_or(workspace, Ok);
-            let workspace = match workspace {
-                Ok(workspace) => workspace,
-                Err(error) => {
-                    unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
-                    return Err(error);
-                }
+                )));
             };
             let workspace_path = std::path::Path::new(&workspace);
             if !workspace_path.is_dir() {
+                drop(data);
                 unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
                 return Err(HeadlessTurnStartError::Internal(format!(
                     "resolved workspace does not exist for headless turn: {workspace}"
@@ -420,7 +415,7 @@ pub async fn start_reserved_headless_turn_admitted(
     let mut session = Selection::settle(
         (io, shared, &provider),
         (channel_id, early_thread_parent.as_ref()),
-        project,
+        thread,
         state,
         reason,
         (!continues).then_some((&session_transition_guard, Some(&cancel_token))),
