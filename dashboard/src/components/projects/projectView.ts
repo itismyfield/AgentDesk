@@ -106,6 +106,7 @@ const PHASE_LABELS: Record<string, [DotTone, string, string]> = {
   draft: ["neutral", "준비 안 됨", "Not ready"],
   done: ["ok", "끝남", "Done"],
   cancelled: ["neutral", "취소됨", "Cancelled"],
+  user_stopped: ["neutral", "사용자가 멈춤", "Stopped by user"],
   failed: ["err", "실패", "Failed"],
 };
 
@@ -127,7 +128,7 @@ export function nextStep({ project, item, detail, unread, isKo, tr }: {
 }): string {
   const { status, pending } = item;
   const waiting = personWait(item);
-  if (status === "done" || status === "cancelled") return tr("더 할 일이 없어요", "Nothing left to do");
+  if (status === "done" || status === "cancelled" || item.phases.some((phase) => phase.kind === "user_stopped")) return tr("더 할 일이 없어요", "Nothing left to do");
   if (pending?.reason === "unknown" || item.phases.some(phase => phase.kind === "unknown")) return tr("실행 상태를 확인해야 해요", "Check the run status");
   if (status === "failed") return tr("다시 할지 취소할지 에이전트에게 알려 주세요", "Tell an agent whether to retry or cancel");
   if (waiting?.decision_request_id) return tr("답을 고르면 이어서 해요", "Continues once you answer");

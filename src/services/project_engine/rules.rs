@@ -65,7 +65,16 @@ impl Engine {
                 anyhow::ensure!(left.is_empty(), "unapproved changes");
                 for (_, def, why) in ready {
                     let at = (p.pipeline_revision, false);
-                    save_locked(&mut tx, p, at, &def, &actor, &why, true).await?;
+                    save_locked(
+                        &mut tx,
+                        p,
+                        at,
+                        &def,
+                        &actor,
+                        &why,
+                        (true, &config.workspaces),
+                    )
+                    .await?;
                 }
                 answer["revision"] = json!(p.pipeline_revision);
             }
@@ -113,7 +122,14 @@ rule_approval_required가 오면 context.proposals의 각 key와 유지용 conte
         review["token"] = json!(digest(&token));
         let origin = format!("project-rule:{id}");
         let turn = (id, who, token);
-        let start = self.review(&route, turn, origin, &title, (task, true), (&project, None));
+        let start = self.review(
+            &route,
+            turn,
+            origin,
+            (&title, None),
+            (task, true),
+            (&project, None),
+        );
         review["thread"] = json!(start.await?.to_string());
         events::record(&mut tx, project.at(), "rule_review", who, review).await?;
         tx.commit().await?;
@@ -154,6 +170,7 @@ pub async fn prepare(
             continue;
         }
         check(pool, ws, &def).await?;
+        p.check_goals(&config.workspaces, &pipelines::parse(&def)?)?;
         let brief = edit["brief"] == true;
         if brief && selected.is_none() {
             let batch = evals::replay(tx, &config.workspaces, p, &base, &edit).await?;
@@ -188,4 +205,416 @@ pub async fn prepare(
         ready.push((edit, def, why));
     }
     Ok((ready, left))
+}
+
+impl Engine {
+    pub(super) async fn goals(
+        &self,
+        config: &Config,
+        project: &Project,
+        admit: impl FnOnce(&str) -> bool,
+    ) -> Result<()> {
+        use crate::db::decisions::discussion::{Ending, end_if_decided};
+        use crate::services::routines::provider_choice::AgentProviderChannels;
+        let mut tx = self.pool.begin().await?;
+        let p = projects::lock(&mut tx, &project.id).await?;
+        if !p.live() {
+            return Ok(());
+        }
+        let states = p.goal_states(&mut tx).await?;
+        for mut post in events::goal_posts(&mut tx, &p.id).await? {
+            let request = post["request"].as_str().context("request")?.parse()?;
+            let Some(ending) = end_if_decided(&mut tx, request).await? else {
+                continue;
+            };
+            let current = states.contains(&post);
+            let mut actor = String::from("server");
+            let mut result = None;
+            if let Ending::Chosen { key, .. } = ending {
+                actor=sqlx::query_scalar("SELECT actor_user_id FROM decision_input_events WHERE request_id=$1 AND kind='selection'")
+                    .bind(request).fetch_one(&mut *tx).await?;
+                result = Some(if !current {
+                    "목표나 단계 정의가 이미 바뀌어 적용하지 않았어요."
+                } else if key.as_deref() == Some("keep") {
+                    post["phase"] = json!("add");
+                    post["cancelled"] = Value::Null;
+                    post["note"] = Value::Null;
+                    "목표를 유지하고 담당자에게 새 일감을 요청합니다."
+                } else {
+                    let answer = if post["again"].is_object() {
+                        &post["again"]
+                    } else {
+                        &post["first"]
+                    };
+                    let value = match key.as_deref() {
+                        Some("change") if answer["value"].is_number() => &answer["value"],
+                        Some("remove") => &Value::Null,
+                        _ => anyhow::bail!("unknown goal option"),
+                    };
+                    p.choose_goal(&mut tx, &actor, &post["id"], value).await?;
+                    if value.is_null() {
+                        "선택한 목표를 뺐어요."
+                    } else {
+                        "선택한 숫자로 목표를 바꿨어요."
+                    }
+                });
+            } else {
+                post["phase"] = json!("closed");
+            }
+            if !current {
+                post = json!({"request":request});
+            }
+            events::record(&mut tx, p.at(), "goal_selected", &actor, post).await?;
+            if let Some(body) = result {
+                return (self.close_decision)(tx, request, DecisionConclusion::Result(body)).await;
+            }
+            return Ok(tx.commit().await?);
+        }
+        if states.is_empty() {
+            return Ok(());
+        }
+        for review in events::pending_reviews(&mut tx, &p.id, false, true).await? {
+            if answer_goals(&mut tx, &p, &review, &states, None).await? {
+                return Ok(tx.commit().await?);
+            }
+        }
+        if self.bots.is_some() && states.iter().any(|r| r["phase"] == "review") {
+            let unsent:Vec<Value>=sqlx::query_scalar(
+                "SELECT e.payload FROM project_events e WHERE e.project_id=$1 AND e.kind='goal_review'
+                 AND e.payload->'pipeline'=to_jsonb($2::bigint)
+                 AND NOT EXISTS (SELECT 1 FROM project_events s WHERE s.project_id=$1
+                   AND s.kind IN ('goal_sent','goal_answer') AND s.payload->'review'=e.payload->'review')
+                 ORDER BY e.seq")
+                .bind(&p.id).bind(p.pipeline_revision).fetch_all(&mut *tx).await?;
+            for mut review in unsent {
+                let goals = review["goals"].as_array_mut().context("goals")?;
+                goals.retain(|row| states.contains(row));
+                if goals.is_empty() {
+                    continue;
+                }
+                if !admit(review["recipient"][1].as_str().context("provider")?) {
+                    return Ok(());
+                }
+                return self.send_goals(config, tx, &p, review).await;
+            }
+        }
+        let done: Option<(i64, String)> = sqlx::query_as(super::planner::FINISHED)
+            .bind(&p.id)
+            .fetch_optional(&mut *tx)
+            .await?;
+        let exhausted = done.is_some()
+            || states.iter().any(|row| row["phase"] == "more")
+                && sqlx::query_scalar::<_, bool>(
+                    "SELECT NOT EXISTS (SELECT 1 FROM project_items WHERE project_id=$1
+                 AND eval IS NULL AND status NOT IN ('done','cancelled'))",
+                )
+                .bind(&p.id)
+                .fetch_one(&mut *tx)
+                .await?;
+        let mut waiting = Vec::new();
+        let mut measuring = false;
+        for mut row in states {
+            let phase = row["phase"].as_str().context("goal phase")?;
+            let next = done.as_ref().filter(|(seq, _)| row["done"] != *seq);
+            let unreviewed = phase == "owner" && row["done"] != 0;
+            if unreviewed && done.is_none() {
+                continue;
+            }
+            if phase == "new"
+                || next.is_some()
+                    && (unreviewed || matches!(phase, "ok" | "more" | "closed" | "met"))
+            {
+                let (seq, title) = if phase == "new" {
+                    (0, "")
+                } else {
+                    let (seq, title) = next.context("completion")?;
+                    (*seq, title.as_str())
+                };
+                let sample = json!({"id":row["id"],"goal":row["goal"],"epoch":row["epoch"],"pipeline":p.pipeline_revision,
+                    "done":seq,"title":title,"previous":row["measured"].as_f64().or_else(||row["previous"].as_f64()),"more":row["more"],"phase":"measuring"});
+                evals::measure(&mut tx, &config.workspaces, &p, sample).await?;
+                measuring = true;
+                continue;
+            }
+            if phase == "measuring" {
+                measuring = true;
+                continue;
+            }
+            if phase == "more" && exhausted {
+                row["cancelled"] = json!("추가한 일감이 끝나지 않고 취소되거나 옮겨졌어요.");
+                if row["request"].is_string() {
+                    row["phase"] = json!("closed");
+                } else {
+                    row["phase"] = json!("ask");
+                    row["note"] = row["cancelled"].clone();
+                    row["reference"] = json!(Uuid::new_v4());
+                }
+                events::record(&mut tx, p.at(), "goal_wait", "server", row).await?;
+                return Ok(tx.commit().await?);
+            }
+            match phase {
+                "ask" => return Ok((self.post_goal)(&self.pool, config, tx, &p, row).await?),
+                "review" | "user" | "ok" | "more" | "closed" | "met" => continue,
+                _ => waiting.push(row),
+            }
+        }
+        if measuring || waiting.is_empty() || self.bots.is_none() {
+            return Ok(tx.commit().await?);
+        }
+        let step = waiting[0]["phase"]
+            .as_str()
+            .context("goal step")?
+            .to_owned();
+        let start = waiting[0]["done"] == 0;
+        let provider = waiting[0]["provider"].clone();
+        waiting.retain(|r| {
+            r["phase"] == step
+                && (r["done"] == 0) == start
+                && (step != "second" || r["provider"] == provider)
+        });
+        let who = asker(config, &p);
+        let route = if step == "second" {
+            let channels = AgentProviderChannels::load(&mut *tx, who).await?;
+            let other = channels
+                .owner_providers()
+                .into_iter()
+                .find(|by| provider != by.as_str());
+            let Some(other) = other else {
+                for row in &mut waiting {
+                    row["phase"] = json!("ask");
+                    row["reference"] = json!(Uuid::new_v4());
+                    row["note"] = json!("다른 회사의 채널이 없어 추가 확인을 받지 못했어요.");
+                }
+                events::record(&mut tx, p.at(), "goal_wait", who, json!({"goals":waiting})).await?;
+                return Ok(tx.commit().await?);
+            };
+            agent::parent_of(&mut *tx, who, Some(other.as_str())).await?
+        } else {
+            agent::parent_of(&mut *tx, who, None).await?
+        };
+        if !admit(&route.0) {
+            if waiting.iter().any(|r| r["waiting"].is_null()) {
+                for row in &mut waiting {
+                    row["waiting"] = json!("제공자 한도가 풀리거나 실행 자리가 나기를 기다려요.");
+                }
+                events::record(&mut tx, p.at(), "goal_wait", who, json!({"goals":waiting})).await?;
+            }
+            return Ok(tx.commit().await?);
+        }
+        let id = Uuid::new_v4();
+        let title = format!("{} 목표 점검", p.name);
+        let bots = self.bots.as_ref().context("담당 봇 연결 실패")?;
+        let target = bots.input_target(&route.0, route.1, true).await?;
+        let thread = target.open_thread(route.1, &title).await?;
+        for row in &mut waiting {
+            row["waiting"] = Value::Null;
+            row["step"] = json!(step);
+            row["phase"] = json!("review");
+            if step == "owner" {
+                row["thread"] = json!(thread.to_string());
+                row["channel"] = json!(route.1);
+                row["provider"] = json!(route.0);
+            }
+        }
+        let review = json!({"pipeline":p.pipeline_revision,"review":id,"goals":waiting,
+            "recipient":[who,route.0,route.1],"thread":thread.to_string()});
+        events::record(&mut tx, p.at(), "goal_review", who, review).await?;
+        Ok(tx.commit().await?)
+    }
+
+    async fn send_goals(
+        &self,
+        config: &Config,
+        mut tx: sqlx::PgTransaction<'static>,
+        p: &Project,
+        review: Value,
+    ) -> Result<()> {
+        let who = asker(config, p);
+        let route = agent::parent_of(&mut *tx, who, review["recipient"][1].as_str()).await?;
+        anyhow::ensure!(
+            review["recipient"] == json!([who, route.0, route.1]),
+            "goal route changed"
+        );
+        let id: Uuid = review["review"].as_str().context("review")?.parse()?;
+        let thread = review["thread"].as_str().context("thread")?.parse()?;
+        let step = review["goals"][0]["step"]
+            .as_str()
+            .context("goal step")?
+            .to_owned();
+        let start = review["goals"][0]["done"] == 0;
+        let instruction = match step.as_str() {
+            "second" => {
+                "다른 회사의 모델로서 첫 판단을 독립적으로 확인하세요. agree 또는 disagree와 근거를 내세요."
+            }
+            "add" => {
+                "사용자가 목표를 그대로 두고 더 하기로 했어요. 새 일감을 넣고 more와 근거를 내세요."
+            }
+            "again" => {
+                "앞선 의견과 거절 이유가 있으면 읽고, 근거와 제안을 명확하게 다시 적어 마지막으로 판단하세요."
+            }
+            _ if start => "시작 점검입니다. 아직 잰 값이 없으면 현실성과 목표 사이 모순만 보세요.",
+            _ => {
+                "마지막 일감이 끝나도 목표를 충족하지 못했어요. 측정과 이전 결과를 비교해 다음 행동을 정하세요."
+            }
+        };
+        let choices = if step == "second" || step == "add" {
+            ""
+        } else if start {
+            "ok, more, unrealistic, conflict, impossible"
+        } else {
+            "more, unrealistic, conflict, impossible"
+        };
+        let project_id = &p.id;
+        let add = if step == "second" {
+            String::new()
+        } else {
+            format!(
+                r#"
+more를 고르려면 이번 점검을 시작한 뒤 agentdesk api --agent {who} POST /api/projects/{project_id}/items 로 새 일감을 먼저 넣으세요. id와 title 외에 우선순위(priority)와 완료 기준(acceptance)이 모두 필요합니다. 예를 들어 {{"id":"next","title":"다음 작업","priority":"1","acceptance":[{{"id":"done","text":"결과를 확인한다"}}]}}에서 일감에 맞게 값을 바꾸세요. 응답의 일감이 draft이면 빠진 값을 보완하세요. more가 2이면 다시 고를 수 없습니다."#
+            )
+        };
+        let task = format!(
+            r#"{instruction} {choices}
+아래 점검 대상마다 한 번씩, 한 파일에 모두 제출하세요. reason에 근거를 쓰고 바꿀 숫자가 있을 때만 value에 쓰세요.{add}
+{{"goal_review":"{project_id}","goals":[{{"id":"목표 이름","choice":"판단","reason":"근거","value":10}}]}}
+프로젝트의 전체 목표 {}
+점검 대상 {}"#,
+            json!(p.goals),
+            json!(review["goals"])
+        );
+        let token = Uuid::new_v4();
+        let origin = format!("project-goal:{id}");
+        self.review(
+            &route,
+            (id, who, token),
+            origin,
+            ("", Some(thread)),
+            (task, false),
+            (p, None),
+        )
+        .await?;
+        events::record(
+            &mut tx,
+            p.at(),
+            "goal_sent",
+            who,
+            json!({"review":id,"token":digest(&token)}),
+        )
+        .await?;
+        Ok(tx.commit().await?)
+    }
+}
+
+pub async fn answer_goals(
+    tx: &mut sqlx::PgConnection,
+    p: &projects::Project,
+    review: &Value,
+    states: &[Value],
+    report: Option<&Value>,
+) -> Result<bool, ProjectError> {
+    let bad = || {
+        invalid(
+            "goal_answer_invalid",
+            "목표마다 판단 하나와 근거를 적고, 새 목표 숫자는 숫자로 쓰세요.",
+        )
+    };
+    let actor = review["recipient"][0].as_str().ok_or_else(bad)?.to_owned();
+    let rows = review["goals"].as_array().ok_or_else(bad)?;
+    let given = report
+        .map(|v| {
+            v["goals"]
+                .as_array()
+                .filter(|a| {
+                    a.iter().enumerate().all(|(i, answer)| {
+                        rows.iter().any(|r| r["id"] == answer["id"])
+                            && !a[..i].iter().any(|r| r["id"] == answer["id"])
+                    })
+                })
+                .ok_or_else(bad)
+        })
+        .transpose()?;
+    let mut answers = Vec::new();
+    for mut row in rows.iter().filter(|row| states.contains(row)).cloned() {
+        let mut next = "ask";
+        if let Some(given) = given {
+            let entry = given
+                .iter()
+                .find(|a| a["id"] == row["id"])
+                .ok_or_else(bad)?;
+            let choice = entry["choice"].as_str().ok_or_else(bad)?;
+            let reason = entry["reason"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(bad)?;
+            if entry.get("value").is_some_and(|v| !v.is_number()) {
+                return Err(bad());
+            }
+            let step = row["step"].as_str().ok_or_else(bad)?;
+            let opinion = json!({"choice":choice,"reason":reason,"value":entry["value"]});
+            match (step, choice) {
+                ("second", "agree" | "disagree") => {
+                    if choice == "disagree" {
+                        next = "again";
+                    }
+                    row["other"] = opinion;
+                }
+                ("owner" | "again", "ok") if row["done"] == 0 => next = "ok",
+                ("owner" | "again" | "add", "more") => {
+                    if step != "add" && row["more"].as_u64().unwrap_or(0) >= 2 {
+                        return Err(invalid(
+                            "goal_more_limit",
+                            "두 번 더 해도 나아지지 않았어요. 다른 판단과 근거를 적으세요.",
+                        ));
+                    }
+                    let added: bool = sqlx::query_scalar(
+                        "SELECT EXISTS (SELECT 1 FROM project_events e JOIN project_items i ON i.uid=e.item_uid
+                         WHERE e.project_id=$1 AND i.project_id=$1 AND i.eval IS NULL
+                         AND i.status NOT IN ('draft','cancelled')
+                         AND e.kind='item_created' AND e.seq>(SELECT seq FROM project_events
+                            WHERE project_id=$1 AND kind='goal_review' AND payload->>'review'=$2))")
+                        .bind(&p.id).bind(review["review"].as_str()).fetch_one(&mut *tx).await?;
+                    if !added {
+                        return Err(invalid(
+                            "goal_item_required",
+                            "점검을 시작한 뒤 새 일감을 넣고 우선순위와 완료 기준을 모두 적어 주세요. 초안이나 취소된 일감은 제외합니다.",
+                        ));
+                    }
+                    if step != "add" {
+                        row["more"] = json!(row["more"].as_u64().unwrap_or(0) + 1);
+                    }
+                    row["cancelled"] = Value::Null;
+                    row["note"] = Value::Null;
+                    row["first"] = json!({"choice":choice,"reason":reason});
+                    row["other"] = Value::Null;
+                    row["again"] = Value::Null;
+                    next = "more";
+                }
+                ("owner" | "again", "unrealistic" | "conflict" | "impossible") => {
+                    if step == "owner" {
+                        next = "second";
+                        row["first"] = opinion;
+                    } else {
+                        row["again"] = opinion;
+                    }
+                }
+                _ => return Err(bad()),
+            }
+        } else {
+            row["note"] = json!("점검이 답 없이 끝나 판단을 받지 못했어요.");
+            if row["step"] == "add" {
+                next = "closed";
+            }
+        }
+        if next == "ask" {
+            row["reference"] = json!(Uuid::new_v4());
+        }
+        row["phase"] = json!(next);
+        answers.push(row);
+    }
+    if answers.is_empty() {
+        return Ok(false);
+    }
+    let answer = json!({"review":review["review"],"goals":answers});
+    events::record(tx, p.at(), "goal_answer", &actor, answer).await?;
+    Ok(true)
 }

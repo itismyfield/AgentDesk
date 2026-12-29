@@ -27,13 +27,12 @@ STDERR_LIMIT = 256 * 1024
 
 
 @contextmanager
-def _gateway_stderr(root, nonce):
+def _gateway_stderr(root, nonce, tail):
     with open_attempt_text(root, f"logs/gateway-{nonce}.stderr.log") as log:
         os.fchmod(log.fileno(), 0o600)
         reader, writer = socket.socketpair()
         with reader, writer:
             def capture():
-                tail = bytearray()
                 while chunk := reader.recv(65536):
                     tail.extend(chunk)
                     if len(tail) >= 2 * STDERR_LIMIT:
@@ -354,13 +353,15 @@ def supervise(base, instance_id, ambient, *, binary_sha256, head, wall_timeout,
                 environment[identity.RUN_ENV] = json.dumps(run, separators=(",", ":"))
                 verification = (source.fileno(), binary_sha256, observed)
             stderr = None
+            tail = bytearray()
             if measurement is None:
+                logs = held.enter_context(ExitStack())
                 start = spawn
 
                 def spawn(*args, **kwargs):
                     nonlocal stderr
                     if stderr is None:
-                        stderr = held.enter_context(_gateway_stderr(root, owner.nonce))
+                        stderr = logs.enter_context(_gateway_stderr(root, owner.nonce, tail))
                     return start(*args, stderr=stderr, **kwargs)
             if resources is not None:
                 result = {}
@@ -373,8 +374,11 @@ def supervise(base, instance_id, ambient, *, binary_sha256, head, wall_timeout,
                         result["gateway_stderr"] = True
                     return result
                 except _VerificationRefused as error:
-                    raise InstanceError(f"runtime witness verification refused: {error}" if str(error)
-                                        else "runtime witness verification refused") from None
+                    logs.close()
+                    refused = InstanceError(f"runtime witness verification refused: {error}" if str(error)
+                                            else "runtime witness verification refused")
+                    refused.gateway_log_tail = identity.gateway_log_tail(root, observed, tail)
+                    raise refused from None
                 finally:
                     if observed is not None and result.get("status") != "STOPPED":
                         discord_rest.archive_created_threads(manifest, observed)
