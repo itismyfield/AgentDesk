@@ -4,6 +4,8 @@ use serde_json::json;
 use super::ResumeRebindError;
 
 impl ResumeRebindError {
+    pub const HOST_UNSUPPORTED_NOTICE: &'static str = "현재 실행 환경에서 이 세션을 이어받을 수 없어요. 원래 대화한 채널과 실행 컴퓨터를 확인해 주세요.";
+
     pub fn into_response(self) -> (StatusCode, Json<serde_json::Value>) {
         let reply = |status, error: String, command: &str| {
             let body = json!({"error": error, "command_error": command});
@@ -35,7 +37,7 @@ impl ResumeRebindError {
             }
             Self::HostUnsupported(reason) => reply(StatusCode::CONFLICT,
                 format!("/resume is not supported for this session host: {reason}"),
-                "현재 실행 환경에서 이 세션을 이어받을 수 없어요. 원래 대화한 채널과 실행 컴퓨터를 확인해 주세요."),
+                Self::HOST_UNSUPPORTED_NOTICE),
             Self::Database(error) => reply(StatusCode::INTERNAL_SERVER_ERROR, error,
                 "세션 정보를 읽거나 저장하지 못했어요. 잠시 뒤 다시 시도해 주세요."),
             Self::Filesystem(error) => reply(StatusCode::INTERNAL_SERVER_ERROR, error,

@@ -221,6 +221,8 @@ mod seed_tests;
 mod host_hold_tests;
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
+pub use channel::{GREETING_STARTED, TERMINAL_SWITCH_REFUSED};
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub use hosted::{probe_restart_seed_admitted_for_tests, probe_restart_seed_for_tests};
 
 #[cfg(all(any(test, feature = "test-support"), unix))]

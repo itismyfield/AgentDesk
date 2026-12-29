@@ -15,6 +15,9 @@ use crate::services::session_host::host_decision::{HostDecision, host_decision};
 use crate::services::session_host::terminal_switch::Switch;
 
 pub(super) const LOSES_TURN: &str = "⚠ 진행 중 턴 1회 손실 가능 — 안전하게 중단합니다.";
+pub const GREETING_STARTED: &str = "인사말 전송이 시작됐습니다.";
+#[cfg(unix)]
+pub const TERMINAL_SWITCH_REFUSED: &str = "터미널 엔진을 바꾸지 않았어요.";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum RestartAction {
@@ -69,7 +72,7 @@ pub(super) fn restart_resume_note(provider: &ProviderKind, action: &RestartActio
 
 pub(super) fn restart_seed_note(status: &RestartSeedStatus) -> String {
     match status {
-        RestartSeedStatus::Started => "인사말 전송이 시작됐습니다.".to_string(),
+        RestartSeedStatus::Started => GREETING_STARTED.to_string(),
         RestartSeedStatus::Busy => {
             "1회 재시도 후에도 처리 중이라 인사말 전송을 시작하지 못했습니다.".to_string()
         }
@@ -311,7 +314,7 @@ where
         Ok(switch) => switch,
         Err(why) => {
             let why = crate::services::discord::text_reply::command_reason(why);
-            return say(format!("터미널 엔진을 바꾸지 않았어요. {why}")).await;
+            return say(format!("{TERMINAL_SWITCH_REFUSED} {why}")).await;
         }
     };
     let by = (id, "/terminal", requester);

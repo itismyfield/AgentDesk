@@ -1,6 +1,7 @@
 use super::*;
 use crate::domain::host_observation::EffortResume;
 use crate::domain::ids::MessageId;
+use crate::services::discord::commands::restart::{self, TERMINAL_SWITCH_REFUSED};
 use crate::services::discord::commands::{SayProbe, restart_channel_probed_for_tests};
 use crate::services::discord::commands::{
     clear_channel_session_state, probe_restart_seed_admitted_for_tests,
@@ -23,6 +24,7 @@ use crate::services::discord::runtime_store::channel_prefs::{
     TerminalMove, begin_terminal_move, terminal_moves,
 };
 use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+use crate::services::session_host::terminal_switch::Switch;
 use crate::services::session_host::thread_host::{
     begin_switch, end_switch, switch_resume, switching,
 };
@@ -471,7 +473,10 @@ fn terminal_ends_the_old_session_and_hands_a_waiting_input_on_without_a_greeting
         let told = ask("hc", "900812811").await.unwrap();
         assert_eq!(
             told,
-            ["터미널 엔진을 바꾸지 않았어요: 이미 hc에서 실행해요."]
+            [format!(
+                "{TERMINAL_SWITCH_REFUSED} {}",
+                Switch::already_running("hc")
+            )]
         );
         assert!(live() && test_turn::active(&node.shared, channel()).await.is_some());
 
@@ -1430,7 +1435,8 @@ async fn clear_before_seed(
             .iter()
             .all(|text| !text.contains("새 세션으로 시작합니다")
                 && !text.contains("인사말을 대기열에 등록")
-                && !text.contains("인사말 turn이 시작")),
+                && !text.contains(restart::GREETING_STARTED)
+                && !text.contains(restart::hosted::GREETING_STARTED)),
         "no successful restart is reported: {response:?}"
     );
     wakes.after_reopen().await;
