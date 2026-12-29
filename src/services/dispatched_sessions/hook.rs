@@ -164,9 +164,6 @@ pub async fn hook_session_with_query<R>(
                     .as_deref()
                     .and_then(|value| value.parse::<u64>().ok())
                     .unwrap_or(0);
-                crate::services::observability::metrics::record_session_identity_conflict(
-                    channel_id, provider, kind,
-                );
                 tracing::warn!(
                     conflict_kind = kind.as_str(),
                     provider,
