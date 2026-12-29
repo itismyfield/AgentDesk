@@ -488,6 +488,7 @@ async fn hosted_live_turn_stop<R: QueueCancelPort>(
     let (registry, provider) = (health_registry?, target.provider.as_ref()?);
     let channel = target.channel_id?.get();
     let mut answer = registry.run_hosted_cancel(provider, channel).await?;
+    let settled = answer["settlement"] == "settled";
     let stopping = matches!(
         answer["intent"].as_str(),
         Some("recorded" | "already_recorded")
@@ -502,10 +503,10 @@ async fn hosted_live_turn_stop<R: QueueCancelPort>(
         "ok": stopping,
         "channel_id": channel.to_string(),
         "session_key": session_key,
-        "turn_status": if stopping { "stopping" } else { "refused" },
+        "turn_status": if settled { "settled" } else if stopping { "stopping" } else { "refused" },
         "turn_completed_at": null,
-        "inflight_cleared": false,
-        "mailbox_foreground_free": stopping.then_some(false),
+        "inflight_cleared": settled,
+        "mailbox_foreground_free": stopping.then_some(settled),
         "queued_remaining": null,
     });
     if let (Some(answer), Value::Object(fields)) = (answer.as_object_mut(), fields) {

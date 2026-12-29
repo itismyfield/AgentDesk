@@ -37,16 +37,17 @@ pub fn scan_journal_custody(provider: &ProviderKind) -> Result<(), String> {
 
 pub async fn bound_executions(
     scope: &RecoveryScope<'_>,
-) -> Result<Vec<(u64, uuid::Uuid, HostedExecution)>, sqlx::Error> {
+) -> Result<Vec<(u64, uuid::Uuid, HostedExecution, Value)>, sqlx::Error> {
     let node = crate::config::session_hosts::local_node();
     let records = local_records(scope, HostedState::Bound, node.as_deref(), None).await?;
     Ok(records
         .into_iter()
-        .filter_map(|(record, ..)| {
+        .filter_map(|(record, raw, _)| {
             Some((
                 record.owner.channel_id.parse().ok()?,
                 uuid::Uuid::parse_str(&record.execution_nonce).ok()?,
                 record,
+                raw,
             ))
         })
         .collect())
@@ -121,7 +122,7 @@ pub(super) fn verified_relay(record: &HostedExecution, nonce: uuid::Uuid) -> Opt
 
 type HostRead = Box<dyn FnOnce(&HostedExecution) -> Option<HostRecovery> + Send>;
 
-fn host_read(record: &HostedExecution) -> HostRead {
+pub(super) fn host_read(record: &HostedExecution) -> HostRead {
     if record.direct {
         return Box::new(|record| match registry::recorded_liveness(record) {
             HostLiveness::Live => Some(HostRecovery::SameExecution),
