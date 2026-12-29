@@ -69,7 +69,8 @@ fn executable(path: &Path) -> Option<Executable> {
     })
 }
 
-type VersionSlot = Arc<parking_lot::Mutex<Option<(Executable, String)>>>;
+type VersionResult = (Option<String>, Option<String>);
+type VersionSlot = Arc<parking_lot::Mutex<Option<(Executable, VersionResult)>>>;
 static VERSIONS: LazyLock<dashmap::DashMap<(String, PathBuf), VersionSlot>> =
     LazyLock::new(Default::default);
 
@@ -575,7 +576,7 @@ pub fn probe_resolved_binary_version(
         .as_ref()
         .filter(|(old, _)| Some(old) == current.as_ref())
     {
-        return (Some(version.clone()), None);
+        return version.clone();
     }
     *cached = None;
     command.arg("--version");
@@ -588,24 +589,28 @@ pub fn probe_resolved_binary_version(
         }
         Err(_) => return (None, Some("version_probe_spawn_failed".to_string())),
     };
-    let failure = match output_within(child, VERSION_PROBE_TIMEOUT, "version probe", kill_child) {
+    let failure = |reason: &str| (None, Some(reason.to_owned()));
+    let result = match output_within(child, VERSION_PROBE_TIMEOUT, "version probe", kill_child) {
         Ok(output) if output.status.success() => {
             let stdout = &output.stdout[..output.stdout.len().min(VERSION_PROBE_MAX_OUTPUT_BYTES)];
             let stdout = String::from_utf8_lossy(stdout).trim().to_string();
-            if !stdout.is_empty() {
-                if let Some(stamp) = current
-                    && executable(&path).as_ref() == Some(&stamp)
-                {
-                    *cached = Some((stamp, stdout.clone()));
-                }
-                return (Some(stdout), None);
+            if stdout.is_empty() {
+                failure("version_probe_empty")
+            } else {
+                (Some(stdout), None)
             }
-            "version_probe_empty"
         }
-        Err(error) if error.kind() == std::io::ErrorKind::TimedOut => "version_probe_timeout",
-        Ok(_) | Err(_) => "version_probe_failed",
+        Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+            failure("version_probe_timeout")
+        }
+        Ok(_) | Err(_) => failure("version_probe_failed"),
     };
-    (None, Some(failure.to_string()))
+    if let Some(stamp) = current
+        && executable(&path).as_ref() == Some(&stamp)
+    {
+        *cached = Some((stamp, result.clone()));
+    }
+    result
 }
 
 pub async fn async_resolve_binary_with_login_shell(name: &str) -> Option<String> {
