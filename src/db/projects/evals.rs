@@ -415,13 +415,8 @@ pub async fn report(pool: &PgPool, project: &str) -> Result<ProjectEvalReportRes
     Ok(ProjectEvalReportResponse { evals, overruled })
 }
 
-pub async fn review(db: &mut PgConnection, p: &super::Project) -> Result<Option<Value>> {
-    let sql = format!("{JUDGED},
-        history AS (SELECT * FROM project_events WHERE project_id=$1 AND kind='rule_review'),
-        finished AS (SELECT max(seq) AS done FROM project_events WHERE project_id=$1 AND kind='project_done'
-            AND seq > coalesce((SELECT max(seq) FROM history),0)),
-        attempts AS (
-            SELECT r.id, r.stage_id AS stage, i.id AS item, r.verdict->'report' AS report, s, signal.kind,
+const FINDINGS: &str = "attempts AS (
+            SELECT r.id, r.item_uid, r.stage_id AS stage, i.id AS item, r.verdict->'report' AS report, s, signal.kind,
                    r.input->'ask'->'question' AS question, r.verdict->'choice' AS choice,
                    (SELECT string_agg(why,' · ') FROM jsonb_array_elements_text(jsonb_path_query_array(r.failures,'$[*].reasons[*]')) why) AS reasons,
                    CASE WHEN s->>'criteria'='acceptance' THEN i.pinned_spec->'acceptance' END AS pinned
@@ -451,7 +446,56 @@ pub async fn review(db: &mut PgConnection, p: &super::Project) -> Result<Option<
                     WHERE kind='failed' AND val IS NOT NULL AND CASE g->>'op'
                         WHEN '>=' THEN val < g->'value' WHEN '<=' THEN val > g->'value' ELSE val <> g->'value' END
             ) c ON true LEFT JOIN jsonb_array_elements(pinned) pin ON pin->>'id'=c.criterion
-        ), grouped AS (
+        )";
+
+pub const TRIAL_ITEMS: i64 = 3;
+
+pub async fn trial(
+    db: &mut PgConnection,
+    project: &str,
+    revision: i64,
+) -> Result<Option<(Value, i64, bool)>> {
+    let active = sqlx::query_scalar::<_, Value>(
+        "SELECT payload FROM project_events e WHERE project_id=$1 AND kind='rule_trial'
+         AND payload->'revision'=to_jsonb($2::bigint) AND NOT EXISTS (
+             SELECT 1 FROM project_events d WHERE d.project_id=$1 AND d.kind='rule_declined'
+             AND d.payload->'trial'=e.payload->'trial') ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(project)
+    .bind(revision)
+    .fetch_optional(&mut *db)
+    .await?;
+    let Some(trial) = active else { return Ok(None) };
+    let sql = format!("{JUDGED}, {FINDINGS}, tested AS (
+        SELECT m.item_uid, m.pipeline_revision_id, m.outcome, m.revoked_at, i.status, i.pinned_spec
+        FROM stage_runs m JOIN project_items i ON i.uid=m.item_uid
+        WHERE i.project_id=$1 AND i.eval IS NULL AND m.kind='work' AND m.stage_id=$3::jsonb->>'stage'
+          AND m.evidence->'brief_trial'->'trial'=$3->'trial' AND i.pipeline_revision_id=m.pipeline_revision_id)
+        SELECT count(DISTINCT t.item_uid), EXISTS (
+            SELECT 1 FROM findings f JOIN tested m USING(item_uid)
+            WHERE f.kind='failed' AND f.stage=$3->'target'->>'stage'
+              AND f.criterion IS NOT DISTINCT FROM $3->'target'->>'criterion'
+              AND f.sentence IS NOT DISTINCT FROM $3->'target'->>'sentence')
+        FROM tested t JOIN stage_runs r USING(item_uid,pipeline_revision_id)
+        WHERE t.status IN ('running','done') AND t.outcome='passed' AND t.revoked_at IS NULL
+          AND r.kind='work' AND r.stage_id=$3->'target'->>'stage' AND r.outcome='passed' AND r.revoked_at IS NULL
+          AND ($3->'target'->>'sentence' IS NULL OR t.pinned_spec->'acceptance' @> jsonb_build_array(
+              jsonb_build_object('id',$3->'target'->'criterion','text',$3->'target'->'sentence')))");
+    let (count, failed) = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(project)
+        .bind(revision)
+        .bind(&trial)
+        .fetch_one(db)
+        .await?;
+    Ok(Some((trial, count, failed)))
+}
+
+pub async fn review(db: &mut PgConnection, p: &super::Project) -> Result<Option<Value>> {
+    let sql = format!("{JUDGED}, {FINDINGS},
+        history AS (SELECT * FROM project_events WHERE project_id=$1 AND kind='rule_review'),
+        finished AS (SELECT max(seq) AS done FROM project_events WHERE project_id=$1 AND kind='project_done'
+            AND seq > coalesce((SELECT max(seq) FROM history),0)),
+        grouped AS (
             SELECT stage,kind,criterion,sentence,jsonb_agg(DISTINCT jsonb_strip_nulls(jsonb_build_object(
                 'item',item,'id',id,'criteria',report->'criteria','measures',report->'measures',
                 'question',question,'choice',choice,'candidates',report->'candidates',
@@ -463,7 +507,8 @@ pub async fn review(db: &mut PgConnection, p: &super::Project) -> Result<Option<
         FROM finished CROSS JOIN LATERAL (
             SELECT jsonb_agg(g) AS groups FROM grouped g WHERE NOT EXISTS (
                 SELECT 1 FROM history h, jsonb_array_elements(h.payload->'groups') past
-                WHERE h.payload->'revision'=to_jsonb($2::bigint) AND past-'runs'=to_jsonb(g)-'runs')
+                WHERE h.payload->'revision'=to_jsonb($2::bigint) AND past-'runs'=to_jsonb(g)-'runs'
+                  AND (g.kind<>'failed' OR g.runs->1 IS NULL OR past->'runs'->1 IS NOT NULL))
         ) fresh WHERE groups IS NOT NULL");
     let query = sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).bind(&p.id);
     Ok(query.bind(p.pipeline_revision).fetch_optional(db).await?)

@@ -40,7 +40,7 @@ pub async fn get(conn: &mut PgConnection, project: &str, revision: i64) -> Resul
 }
 
 pub async fn history(pool: &PgPool, project: &str) -> Result<Vec<Revision>> {
-    let rows: Vec<Json<Revision>> = sqlx::query_scalar(
+    let mut rows: Vec<Json<Revision>> = sqlx::query_scalar(
         "SELECT (to_jsonb(r) - 'definition') || jsonb_build_object('reason',
              concat_ws(E'\n', r.reason, (SELECT string_agg(payload->>'reason', E'\n' ORDER BY seq)
                  FROM project_events WHERE project_id=$1 AND kind='rule_declined'
@@ -50,6 +50,17 @@ pub async fn history(pool: &PgPool, project: &str) -> Result<Vec<Revision>> {
     .bind(project)
     .fetch_all(pool)
     .await?;
+    if let Some(Json(latest)) = rows.first_mut()
+        && let Some((_, count, false)) =
+            super::evals::trial(&mut *pool.acquire().await?, project, latest.revision).await?
+    {
+        let total = super::evals::TRIAL_ITEMS;
+        latest.reason = format!(
+            "구현 설명 시험 중 {}/{total} · {}",
+            count.min(total),
+            latest.reason
+        );
+    }
     Ok(rows.into_iter().map(|row| row.0).collect())
 }
 
@@ -172,7 +183,7 @@ pub async fn proposals(db: &mut PgConnection, base: &Revision, edits: &Value) ->
               AND ($1 #> path IS NOT NULL OR jsonb_typeof($1 #> path[1:cardinality(path)-1])='object')
         )
         SELECT jsonb_build_object('path',edit->'path','reason',edit->'reason','value',val,'before',before,
-                    'brief',brief,'stage',stage->'id'),
+                    'brief',brief,'stage',stage->'id','group',edit->'group'),
                CASE WHEN val='null' THEN $1 #- path ELSE jsonb_set($1,path,val) END,
                CASE WHEN brief THEN (
                   SELECT ARRAY[(payload->>'bad')::bigint-(payload->>'false_pass')::bigint,

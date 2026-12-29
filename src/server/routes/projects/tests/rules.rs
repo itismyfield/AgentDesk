@@ -762,6 +762,105 @@ async fn self_rule_brief_submitted_while_work_runs_is_saved_after_it_ends_pg() {
     world.site.close().await;
 }
 
+async fn submit_commit(world: &World, item: &str) -> (String, Value) {
+    let path = format!("/projects/code/items/{item}");
+    let run = world.site.start(&path, "make").await.unwrap();
+    let trace = format!("/project-runs/{}", run["id"].as_str().unwrap());
+    let mut result = world::built();
+    result["outputs"]["commit"] = json!(format!("{:040x}", run["attempt"].as_u64().unwrap()));
+    world.site.settle(&run["id"], result).await;
+    let check = world.site.start(&path, "check").await.unwrap();
+    (trace, check["id"].clone())
+}
+
+async fn implementation(world: &World, item: &str, score: i32, lint: i32) -> String {
+    let (trace, check) = submit_commit(world, item).await;
+    let report = json!({"status":"ok","measures":{"score":score,"lint":lint}});
+    world.site.settle(&check, report).await;
+    trace
+}
+
+#[tokio::test]
+async fn self_rule_trials_promote_clean_implementations_and_drop_a_recurrence_pg() {
+    let mut world = World::with(|s| {
+        s["workspaces"]["lab"]["tools"]["check"]["measures"] = json!(["score", "lint"]);
+    })
+    .await;
+    world
+        .shaped("code", thread(), |body| {
+            world::commits(body);
+            let stages = body["pipeline"]["stages"].as_array_mut().unwrap();
+            stages.truncate(2);
+            stages[0]["limit"] = json!(8);
+            let lint = json!({"measure":"lint","op":">=","value":1});
+            stages[1]["pass"].as_array_mut().unwrap().push(lint);
+        })
+        .await;
+    let history = format!("{PIPE}/revisions");
+    for (seed, candidate) in [
+        ("before", "점수를 먼저 확인한다"),
+        ("again", "검사 결과도 적는다"),
+    ] {
+        world.add("code", seed, seed).await;
+        implementation(&world, seed, 0, 1).await;
+        implementation(&world, seed, 0, 1).await;
+        let (old, check) = submit_commit(&world, seed).await;
+        tick(&world).await;
+        let review = world.rules.try_recv().unwrap();
+        let before = world.site.get(PIPE).await["pipeline"].take();
+        reply(
+            &world,
+            &review,
+            json!([
+                {"path":BRIEF,"value":candidate,"reason":"점수 미달","group":0},
+                {"path":BRIEF,"value":"두 번째 설명","reason":"중복"}
+            ]),
+        )
+        .await;
+        let brief = async |path: &str| world.site.get(path).await["work"]["stage"]["brief"].take();
+        assert_eq!(brief(&old).await, before.pointer(BRIEF).unwrap().clone());
+        let late = json!({"status":"ok","measures":{"score":0,"lint":1}});
+        world.site.settle(&check, late).await;
+        let retry = implementation(&world, seed, 1, 1).await;
+        assert_eq!(brief(&retry).await, brief(&old).await);
+        if seed == "before" {
+            world.add("code", "other", "다른 기준").await;
+            let trace = implementation(&world, "other", 1, 0).await;
+            assert_eq!(brief(&trace).await, candidate);
+            let cancel = json!({"action":"cancel","reason":"범위 변경"});
+            world
+                .site
+                .done("POST", "/projects/code/items/other/actions", cancel)
+                .await;
+            for (n, id) in ["one", "two", "three"].into_iter().enumerate() {
+                tick(&world).await;
+                assert_eq!(world.site.get(PIPE).await["pipeline"], before);
+                let why = world.site.get(&history).await["revisions"][0]["reason"].take();
+                assert!(why.as_str().unwrap().contains(&format!("{n}/3")), "{why}");
+                world.add("code", id, id).await;
+                let trace = implementation(&world, id, 1, 1).await;
+                assert_eq!(brief(&trace).await, candidate);
+            }
+            tick(&world).await;
+            let saved = world.site.get(PIPE).await["pipeline"].take();
+            assert_eq!(saved["revision"], 2);
+            assert_eq!(saved["definition"].pointer(BRIEF), Some(&json!(candidate)));
+        } else {
+            world.add("code", "repeat", "같은 기준").await;
+            let trace = implementation(&world, "repeat", 0, 1).await;
+            tick(&world).await;
+            assert_eq!(world.site.get(PIPE).await["pipeline"], before);
+            let why = world.site.get(&history).await["revisions"][0]["reason"].take();
+            assert!(why.as_str().unwrap().contains("재발로 폐기"), "{why}");
+            assert_eq!(brief(&trace).await, candidate);
+            world.add("code", "after", "다음 일감").await;
+            let next = implementation(&world, "after", 1, 1).await;
+            assert_eq!(brief(&next).await, before.pointer(BRIEF).unwrap().clone());
+        }
+    }
+    world.site.close().await;
+}
+
 async fn pending_question(world: &World, path: &str, value: Value) -> Uuid {
     use crate::services::chat::decisions;
     let pool = &world.site.pool;
