@@ -272,7 +272,19 @@ async fn a_restarted_codex_channel_announces_typed_input_but_not_its_recorded_di
     shared.settings.write().await.allowed_channel_ids = vec![channel.get()];
     registry.register("codex".into(), shared.clone()).await;
     let mut observed = dedupe::subscribe_observed_prompts();
-    for (turn, text, notices) in [("t1", sent.as_str(), 0), ("t2", "typed by a person", 1)] {
+    let at = (channel.get(), "current");
+    assert!(dedupe::register_discord_frame(
+        ("codex", pane),
+        at,
+        "choice",
+        "Blue"
+    ));
+    for (turn, text, notices) in [
+        ("t1", sent.as_str(), 0),
+        ("t2", "typed by a person", 1),
+        ("t3", "Blue", 0),
+        ("t4", "Blue", 1),
+    ] {
         dedupe::observe_codex_prompt_in_turn_at(pane, text, None, Some(turn), chrono::Utc::now());
         while let Ok(prompt) = observed.try_recv() {
             if prompt.tmux_session_name != pane {

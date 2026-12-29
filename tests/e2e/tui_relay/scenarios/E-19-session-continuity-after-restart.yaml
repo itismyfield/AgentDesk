@@ -19,6 +19,15 @@ notes: |
   pre-restart conversation context.
   The socket stays fixed in this scenario. The E-8 notes cover a changed
   socket while a session is running.
+  For the attached thread variant (#11414), start the provider outside the
+  parent workspace. Give the random word only to that window, bind it and
+  close it. Send a first Discord prompt without the word. Check that no reply
+  reveals it. Start a restart and wait for the old server process to exit.
+  While the server is down, ask for the word without including it. Check
+  that the API port refuses connections before and after sending. Wait for
+  the new server to recover the message without sending another prompt.
+  Require the original provider session ID and the exact word. Repeat with
+  the managed process running and after it has exited.
 steps:
   - send_prompt: |
       E-19 restart continuity setup.

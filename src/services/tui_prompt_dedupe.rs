@@ -204,7 +204,9 @@ pub(in crate::services) use extract::{
 };
 pub use injected_steer::retain_injected_steer;
 use injected_steer::{Claim, InjectedSteer, claim_injected_steer};
-pub use injected_steer::{register_injected_steer, withdraw_injected_steer};
+pub use injected_steer::{
+    register_discord_frame, register_injected_steer, take_discord_frame, withdraw_injected_steer,
+};
 #[cfg(any(test, feature = "test-support"))]
 pub use observation::*;
 #[cfg(any(test, feature = "test-support"))]
