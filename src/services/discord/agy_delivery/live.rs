@@ -703,6 +703,8 @@ impl<'a> LiveReplay<'a> {
             times.map(|(_, ended)| ended),
             quota,
         );
+        let background =
+            self.lease.key.is_autonomous(self.execution) && prompt.output.screen_inputs.is_empty();
         if prompt.claude_model_missing() {
             footer.push('\n');
             footer.push_str(crate::services::turn_summary_line::CLAUDE_MODEL_NOTICE);
@@ -715,7 +717,7 @@ impl<'a> LiveReplay<'a> {
                 failure.map_or(FailureCause::Other, |failure| failure.cause()),
                 failure.and_then(|failure| failure.resets()),
             ));
-        } else if cancelled && self.lease.key.is_autonomous(self.execution) {
+        } else if cancelled && background {
             footer.push_str("\n-# 실행 중이던 백그라운드 작업도 함께 끝났습니다.");
         }
         let terminal = if silent || answered {
