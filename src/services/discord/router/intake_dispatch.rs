@@ -14,7 +14,7 @@ use crate::services::cluster::intake_router_hook::owner_record::input_start as r
 
 mod admission;
 pub use writer_hold::admit_text_intake;
-mod attachment;
+pub mod attachment;
 pub mod boot_custody;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod boot_probe;
@@ -40,9 +40,6 @@ fn mark_forwarded_recv(admission: &IntakeAdmission, submission: &IntakeSubmissio
 #[cfg(any(test, feature = "test-support"))]
 pub mod upload_take;
 
-pub use attachment::prepare_catch_up_uploads;
-pub use attachment::resolve_attachment_admission;
-pub use attachment::{prepare_admitted_live_attachments, restore_thread_session};
 pub(in crate::services::discord) use boot_custody::{watch_notice_sources, writer_boot_held};
 use notice::{BlockedNotice, notify_blocked_intake};
 #[cfg(unix)]
@@ -55,10 +52,8 @@ pub use submission::{
     IntakeAdmission, IntakeOrigin, IntakeSubmission, LocalAdmissionPermit, SourceDisposition,
 };
 mod submission {
-    use super::super::message_handler::{
-        IntakeRequest, attachments::AttachmentDescriptor, provider_dispatch::OwnerTurn,
-    };
-    use super::{IntakeBlockedReason, TransientIntake, replay_admission};
+    use super::super::message_handler::{IntakeRequest, provider_dispatch::OwnerTurn};
+    use super::{AttachmentDescriptor, IntakeBlockedReason, TransientIntake, replay_admission};
     use crate::domain::provider::ProviderKind;
     use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -385,3 +380,5 @@ mod enqueue {
 
 #[cfg(test)]
 mod tests;
+
+pub use crate::services::discord::shared_state::AttachmentDescriptor;

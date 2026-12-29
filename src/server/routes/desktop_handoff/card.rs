@@ -29,8 +29,7 @@ pub(super) struct Card {
 }
 
 fn bot(registry: Option<&HealthRegistry>) -> Option<Arc<Http>> {
-    registry?
-        .bots
+    crate::services::discord::outbound::bot_http::clients(registry?)
         .resolve_utility_bot_http(UtilityBotRole::Notify)
         .ok()
 }

@@ -1,6 +1,7 @@
-use super::super::super::{Context, Error, check_auth};
+use super::super::super::{Error, check_auth, formatting::Context};
 use super::super::autocomplete;
 use crate::domain::ids::MessageId;
+use crate::services::discord::formatting::text_reply;
 use crate::services::discord::id_bridge;
 use crate::services::discord::queue_io::waiting_inputs::list_waiting_inputs;
 use crate::services::discord::queue_io::{
@@ -8,7 +9,6 @@ use crate::services::discord::queue_io::{
     mailbox_cancel_queued_primary_message,
 };
 use crate::services::discord::session_notice::public_input;
-use crate::services::discord::text_reply;
 use poise::serenity_prelude::{CreateAutocompleteResponse, UserId};
 
 pub(in crate::services::discord::commands) fn parse_queued_message_id(

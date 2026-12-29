@@ -1,5 +1,5 @@
 use super::super::a2ui::command::reply;
-use super::super::{Context, Error};
+use super::super::{Error, formatting::Context};
 use crate::services::discord::id_bridge;
 
 pub mod reports;
@@ -218,7 +218,12 @@ pub(in crate::services::discord) async fn cmd_queue(
                 .await
                 .map(drop);
         };
-        Some(channels)
+        Some(
+            channels
+                .into_iter()
+                .filter_map(|(id, p)| p.read_message_history().then_some(id))
+                .collect(),
+        )
     } else {
         ctx.defer().await?;
         None

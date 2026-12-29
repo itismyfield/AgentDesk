@@ -1,3 +1,4 @@
+use crate::services::discord::outbound::bot_http;
 #[cfg(unix)]
 #[cfg(test)]
 #[path = "agent_text_command_e2e_tests.rs"]
@@ -21,6 +22,7 @@ pub mod mock_support {
         CHANNEL_ID, DiscordMockState, GUILD_ID, USER_ID, thread_channel_json,
     };
     use super::{Data, SharedData, boxed_intake};
+    use crate::services::discord::outbound::bot_http;
     use poise::serenity_prelude as serenity;
     use std::collections::HashMap;
     use std::sync::atomic::Ordering;
@@ -116,7 +118,7 @@ pub mod mock_support {
                     .unwrap(),
                 full_thread_data: None,
             };
-            let ctx = shared.http.cached_serenity_ctx.get().unwrap();
+            let ctx = bot_http::context(&shared.http).unwrap();
             let data = Data {
                 shared: shared.clone(),
                 token: "test-token".into(),
@@ -697,8 +699,8 @@ impl RelayE2eHarness {
     pub fn cache_relay_transport(&self) {
         self.shared
             .http
-            .cached_serenity_ctx
-            .set(self.ctx.clone())
+            .gateway
+            .set(bot_http::connection(self.ctx.clone()))
             .expect("cache test Serenity context");
         self.shared
             .http
@@ -734,7 +736,12 @@ impl RelayE2eHarness {
         let owner = crate::services::discord::make_shared_data_for_tests();
         let mut ctx = self.ctx.clone();
         ctx.http = Arc::new(http);
-        owner.http.cached_serenity_ctx.set(ctx).ok().unwrap();
+        owner
+            .http
+            .gateway
+            .set(bot_http::connection(ctx))
+            .ok()
+            .unwrap();
         self.health_registry
             .as_ref()
             .expect("started with a health registry")
@@ -776,8 +783,8 @@ mod headless_turn_provider_tests {
         other.settings.write().await.provider = ProviderKind::Codex;
         shared
             .http
-            .cached_serenity_ctx
-            .set(harness.ctx.clone())
+            .gateway
+            .set(bot_http::connection(harness.ctx.clone()))
             .ok()
             .unwrap();
         shared

@@ -13,7 +13,7 @@ use poise::serenity_prelude as serenity;
 use super::SharedData;
 #[cfg(any(test, feature = "test-support"))]
 use super::outbound::bot_http::UtilityBotClient;
-pub use super::outbound::bot_http::UtilityBotUserIdResolution;
+pub use super::shared_state::UtilityBotUserIdResolution;
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::provider::ProviderKind;
 
@@ -32,7 +32,7 @@ pub mod provider_reasons;
 pub use provider_reasons::{PROVIDER_BARE_REASONS, PROVIDER_COUNTED_REASONS};
 pub mod recovery;
 pub mod redaction;
-mod reply_bots;
+pub(super) mod reply_bots;
 pub mod role_expected;
 pub mod runtime_registry;
 pub use channel_clear::ChannelClearError;
@@ -60,10 +60,6 @@ pub use super::turn_presence::supervisor::tests::seed_presence_for_tests;
 pub use super::turn_presence::supervisor::{status as turn_presence_status, turn_busy};
 #[cfg(any(test, feature = "test-support"))]
 pub use crate::domain::human_input::{HumanInputDelivery, HumanInputError};
-pub use crate::services::discord::outbound::send_api::handle_send;
-pub use crate::services::discord::outbound::send_gate::ManualOutboundOptions;
-#[allow(unused_imports)]
-pub use crate::services::discord::outbound::send_gate::is_allowed_send_source_for;
 pub use headless_turn::HttpStart;
 pub use headless_turn::start_headless_agent_turn;
 pub use mailbox::purge_idle_channel_mailbox_registry_entry;
@@ -106,7 +102,6 @@ pub use snapshot::{
 
 pub(super) mod registry {
     use super::Instant;
-    use crate::services::discord::outbound::bot_http::BotHandles;
     use serde::Serialize;
     use std::sync::{Arc, atomic::AtomicU64};
     #[derive(Clone)]
@@ -130,11 +125,11 @@ pub(super) mod registry {
         }
     }
 
-    pub struct HealthRegistry<T> {
+    pub struct HealthRegistry<T, B> {
         pub(super) providers: Arc<tokio::sync::Mutex<Vec<ProviderEntry<T>>>>,
         pub(super) registrations: AtomicU64,
         pub(super) started_at: Instant,
-        pub bots: Arc<BotHandles>,
+        pub(in crate::services::discord) bots: B,
         #[cfg(any(test, feature = "test-support"))]
         pub decision_deliveries: std::sync::OnceLock<std::sync::Mutex<Vec<String>>>,
     }
@@ -169,14 +164,25 @@ fn agy_gateway_restarting(shared: &SharedData) -> bool {
         || shared.restart.restart_pending.load(Ordering::Acquire)
 }
 
+pub(super) static REGISTRY_FACTORY: std::sync::OnceLock<fn() -> HealthRegistry> =
+    std::sync::OnceLock::new();
+
 impl HealthRegistry {
     pub fn new() -> Self {
+        #[cfg(any(test, feature = "test-support"))]
+        super::outbound::registry::install();
+        REGISTRY_FACTORY
+            .get()
+            .expect("registry ports not installed")() // agentdesk-audit: allow-unwrap — dispatch_startup installs the factory before CLI dispatch and test builds install it above
+    }
+
+    pub(super) fn with_ports(bots: super::shared_state::RegistryPorts) -> Self {
         super::tui_prompt_relay::install_observer_publication();
         Self {
             providers: Arc::default(),
             registrations: AtomicU64::new(0),
             started_at: Instant::now(),
-            bots: Arc::default(),
+            bots,
             #[cfg(any(test, feature = "test-support"))]
             decision_deliveries: Default::default(),
         }
@@ -196,12 +202,17 @@ impl HealthRegistry {
         role: UtilityBotRole,
         http: Arc<serenity::Http>,
     ) {
-        *self.bots.utility_bot(role).client() = UtilityBotClient::with_http(http);
+        *super::outbound::bot_http::clients(self)
+            .utility_bot(role)
+            .client() = UtilityBotClient::with_http(http);
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub async fn set_utility_bot_user_id_for_tests(&self, role: UtilityBotRole, id: u64) {
-        let client = self.bots.utility_bot(role).client().clone();
+        let client = super::outbound::bot_http::clients(self)
+            .utility_bot(role)
+            .client()
+            .clone();
         client.user_id.set(id).unwrap();
     }
 
@@ -381,14 +392,11 @@ impl HealthRegistry {
     }
 
     pub async fn init_bot_tokens(&self) {
-        reply_bots::init_utility_bots(&self.bots);
+        (self.bots.init)(self);
     }
 
     pub async fn utility_bot_user_id(&self, role: UtilityBotRole) -> Option<u64> {
-        self.bots
-            .utility_bot_user_id_resolution(role)
-            .await
-            .user_id()
+        (self.bots.identity)(self, role).await.user_id()
     }
 }
 

@@ -190,14 +190,7 @@ pub async fn delete_message(
     if !channel_is_allowed(channel_id.get()) {
         return Err("channel is not in AGENTDESK_E2E_CHANNEL_IDS".to_string());
     }
-    let http = registry
-        .bots
-        .resolve_bot_http(provider.as_str())
-        .await
-        .map_err(|(_, body)| body)?;
-    super::http::delete_channel_message(&http, channel_id, message_id)
-        .await
-        .map_err(|error| error.to_string())
+    (registry.bots.delete)(registry, provider.as_str(), channel_id, message_id).await
 }
 
 #[cfg(test)]

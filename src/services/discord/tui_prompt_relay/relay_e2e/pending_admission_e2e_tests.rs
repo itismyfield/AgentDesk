@@ -60,8 +60,10 @@ impl EffectProbe {
 fn observe(h: &RelayE2eHarness, hold_channel: bool) -> Arc<EffectProbe> {
     h.shared
         .http
-        .cached_serenity_ctx
-        .set(h.ctx.clone())
+        .gateway
+        .set(crate::services::discord::outbound::bot_http::connection(
+            h.ctx.clone(),
+        ))
         .expect("install mock HTTP");
     h.shared.turn_view_reconciler.enable_test_http_reactions();
     let probe = Arc::new(EffectProbe {

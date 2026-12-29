@@ -290,7 +290,7 @@ impl TurnViewReconciler {
         let outbound = match self.test_reaction_route.get() {
             Some(reaction_hook_test_support::Route::Http(client)) => &test_outbound(client),
             None if self.test_http_reactions.load(Ordering::Relaxed) => {
-                match shared.http.cached_serenity_ctx.get() {
+                match crate::services::discord::outbound::bot_http::context(&shared.http) {
                     Some(ctx) => &test_outbound(&ctx.http),
                     None => outbound,
                 }

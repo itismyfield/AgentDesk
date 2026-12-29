@@ -1,12 +1,12 @@
-use super::session_runtime::is_actual_thread_kind as is_thread;
 use super::*;
 use crate::services::channel_roles::config_projection::{
     channel_name, remember_channel_name, remember_thread_parent,
 };
 use crate::services::discord::commands::autocomplete::{mark_routed, query_deadline, routed_name};
+use crate::services::discord::formatting::{Context, text_reply};
 use crate::services::discord::id_bridge;
+use crate::services::discord::outbound::channel::is_actual_thread_kind as is_thread;
 use crate::services::discord::outbound::rest::channel as fetch_channel;
-use crate::services::discord::text_reply;
 
 struct ChannelPolicy {
     binding: ChannelId,
@@ -55,7 +55,7 @@ pub(super) async fn check(ctx: Context<'_>) -> Result<bool, Error> {
     tracing::info!(channel_id = %ctx.channel_id(), provider = ctx.data().provider.as_str(), command = %ctx.command().name, "CMD-GUARD: rejecting slash command");
     let binding = match &route {
         Route::Rejected(channel) => channel.binding,
-        _ => session_runtime::interaction_binding(
+        _ => crate::services::discord::outbound::channel::interaction_binding(
             id_bridge::channel_id(ctx.channel_id()),
             app.interaction.channel.as_ref(),
         )
@@ -168,7 +168,11 @@ async fn channel_info(
             kind: channel.kind,
             parent: channel.parent_id.map(id_bridge::channel_id).or_else(|| {
                 (providers.is_some() && is_thread(channel.kind))
-                    .then(|| session_runtime::interaction_binding(id, payload))
+                    .then(|| {
+                        crate::services::discord::outbound::channel::interaction_binding(
+                            id, payload,
+                        )
+                    })
                     .flatten()
             }),
         };
@@ -282,7 +286,7 @@ pub(super) async fn provider_data(
     }
     let providers = runtimes
         .iter()
-        .filter_map(|r| r.http.cached_serenity_ctx.get())
+        .filter_map(|r| crate::services::discord::outbound::bot_http::context(&r.http))
         .collect::<Vec<_>>();
     let policy = channel_policy(ctx, Some(guild), id, payload, command, Some(&providers)).await?;
     if direct_role_binding(policy.binding, policy.provider_name.as_deref()).is_none()

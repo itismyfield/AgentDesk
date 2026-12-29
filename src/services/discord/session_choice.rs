@@ -17,7 +17,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::http::{dispatch_channel_card, dispatch_channel_edit};
-use super::{Data, Error, SharedData, pg_wakeup, session_runtime, text_reply};
+use super::{Data, Error, SharedData, formatting::text_reply, pg_wakeup, session_runtime};
 use crate::config::session_hosts::local_node;
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 use crate::db::postgres::shared_config;
@@ -627,7 +627,7 @@ impl Worker {
         }
         let prompt = window.as_ref().and_then(|w| describe(w, project));
         let now = window.zip(prompt);
-        let http = self.shared.http.bot();
+        let http = crate::services::discord::outbound::bot_http::bot(&self.shared.http);
         let http = http.ok_or("discord client unavailable")?;
         if let Some(mut row) = row {
             self.nonce = Some(row.card.nonce.clone());
