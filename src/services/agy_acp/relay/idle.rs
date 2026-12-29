@@ -32,7 +32,14 @@ fn recorded_setup(action: &Action, frame: &Value) -> bool {
         && frame.get("error").is_none()
         && matches!(
             frame["method"].as_str(),
-            Some("initialize" | "session/new" | "session/resume" | "session/set_config_option")
+            Some(
+                "initialize"
+                    | "session/new"
+                    | "session/resume"
+                    | "session/set_config_option"
+                    | "session/status"
+                    | "session/close"
+            )
         )
 }
 
