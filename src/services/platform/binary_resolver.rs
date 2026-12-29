@@ -110,9 +110,7 @@ pub fn git_binary() -> &'static OsString {
             .into()
         }
         #[cfg(not(windows))]
-        {
-            "git".into()
-        }
+        runtime_path::default_git_binary()
     })
 }
 
