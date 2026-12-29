@@ -585,7 +585,7 @@ fn recorded_with(
         answer(n)
     });
     let source = pool.map(|pool| (pool, crate::domain::provider::ProviderKind::Claude));
-    (DelayNotice::new(send, source), calls)
+    (DelayNotice::Recorded(send, source), calls)
 }
 
 fn answered(answer: Result<Option<u64>, String>) -> Answer {

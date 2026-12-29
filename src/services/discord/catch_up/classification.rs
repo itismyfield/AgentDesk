@@ -1,6 +1,6 @@
 use super::health::UtilityBotUserIdResolution;
 use super::restart_notice::is_restart_gap_notice;
-use super::router::{TurnBotIds, TurnMessageRejection, turn_message_rejection};
+use super::router::intake_gate::{TurnBotIds, TurnMessageRejection, turn_message_rejection};
 
 pub(super) fn catch_up_turn_rejection(
     message: &poise::serenity_prelude::Message,

@@ -263,7 +263,7 @@ impl OwnerTurn {
         let registered = match prepare(
             (&owner.mailbox, provider, owner.origin),
             &host,
-            owner.front(),
+            owner.claim.front(),
             &observation,
         ) {
             Ok(registered) => registered,
@@ -283,13 +283,13 @@ impl OwnerTurn {
                 decided(channel, "hold", error.as_str(), &observation);
                 hold(
                     (shared, provider, &error),
-                    (&owner.mailbox, channel, owner.front()),
+                    (&owner.mailbox, channel, owner.claim.front()),
                     observed_hold(
                         &host,
                         &observation,
                         shared.pg_pool.as_ref(),
                         &owner.mailbox,
-                        owner.front(),
+                        owner.claim.front(),
                     ),
                     true,
                 )
@@ -354,7 +354,7 @@ impl OwnerTurn {
                     observation,
                     shared.pg_pool.as_ref(),
                     &self.mailbox,
-                    self.front(),
+                    self.claim.front(),
                 ),
             ),
             Err(Retry(reason)) => (
@@ -367,7 +367,7 @@ impl OwnerTurn {
         let probe = probe.unwrap_or_else(|| Box::new(|| Screen::Ready));
         hold(
             (shared, provider, &refusal),
-            (&self.mailbox, channel, self.front()),
+            (&self.mailbox, channel, self.claim.front()),
             (HoldKind::Identity, Some(probe)),
             true,
         )
@@ -377,7 +377,7 @@ impl OwnerTurn {
     }
 
     async fn finish_reobservation(self) -> Result<Self, ()> {
-        if let Err(error) = finish_identity_hold(&self.mailbox, self.front()).await {
+        if let Err(error) = finish_identity_hold(&self.mailbox, self.claim.front()).await {
             self.defer_before_submit(&error);
             return Err(());
         }

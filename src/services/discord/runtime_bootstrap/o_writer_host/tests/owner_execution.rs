@@ -110,7 +110,7 @@ async fn runtime(
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let data = Arc::get_mut(&mut shared).unwrap();
     data.provider = provider.clone();
-    data.health_registry = (&registry).into();
+    data.health_registry = std::sync::Arc::downgrade(&registry);
     shared.settings.write().await.allowed_channel_ids = vec![channel];
     shared
         .http

@@ -8,6 +8,7 @@ use crate::services::discord::host_defer_gate::tests::{Nameless, map_channel, po
 use crate::services::discord::host_key_derivation::test_support::seed_row;
 use crate::services::discord::host_teardown_fixture_test_host::{shared_on, with_second_bot};
 use crate::services::discord::host_teardown_gate::test_support::channel_key;
+use crate::services::discord::router::message_handler::tui_followup::hosted_tui_promote_readiness_blocked as held;
 
 #[tokio::test]
 async fn the_promote_gate_reads_the_channel_row_under_another_name_pg() {
@@ -15,7 +16,6 @@ async fn the_promote_gate_reads_the_channel_row_under_another_name_pg() {
     let (db, pool) = postgres().await;
     let shared = shared_on(&pool).await;
     let provider = ProviderKind::Claude;
-    let held = crate::services::discord::router::hosted_tui_promote_readiness_blocked;
     for (offset, state) in [HostedState::Pending, HostedState::Bound]
         .into_iter()
         .enumerate()
@@ -50,7 +50,6 @@ async fn the_promote_gate_leaves_a_hosted_channel_to_its_turn_host_pg() {
     let (db, pool) = postgres().await;
     let shared = shared_on(&pool).await;
     let provider = ProviderKind::Claude;
-    let held = crate::services::discord::router::hosted_tui_promote_readiness_blocked;
     assert!(!held(&shared, &provider, configured).await);
     let mut identity = owner(&unmapped.get().to_string());
     identity.discord_token_hash = shared.token_hash.clone();
@@ -108,7 +107,6 @@ async fn unconfigured_promotion_never_returns_a_bound_local_execution_to_a_proce
     let (db, pool) = postgres().await;
     let shared = shared_on(&pool).await;
     let provider = ProviderKind::Claude;
-    let held = crate::services::discord::router::hosted_tui_promote_readiness_blocked;
     let channel = ChannelId::new(1_479_671_300_419_000_000);
     let mut identity = owner(&channel.get().to_string());
     identity.discord_token_hash = shared.token_hash.clone();

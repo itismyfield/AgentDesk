@@ -19,6 +19,7 @@ LOCK_NAME = ".resources.lease"
 MARKER_NAME = ".resources.owner"
 OWNER_FILE = "runtime/resources-owner.json"
 SOCKET_FILE = "runtime/keeper.sock"
+MAX_WALL_SECONDS = {"gateway": 5400, "measure": 600}
 
 
 def _identity(metadata):
@@ -124,7 +125,7 @@ def receive(channel):
 def valid_request(value, root, nonce):
     return (isinstance(value, dict) and set(value) == {"root", "nonce", "action"}
             and value["root"] == str(root) and value["nonce"] == nonce
-            and isinstance(value["action"], str) and value["action"] in {"down", "reap", "witness"})
+            and isinstance(value["action"], str) and value["action"] in {"down", "reap", "witness", "restart"})
 
 
 def launch(manifest, spec, nonce, purpose="gateway"):
@@ -165,6 +166,39 @@ def request(root, nonce, action="down", timeout=30):
         return receive(channel)
 
 
+def _gateway_run(root):
+    run = json.loads(read_regular_text(root / "runtime/instance-run.json", private=True))
+    if (type(run) is not dict or run.get("instance_id") != root.name or run.get("verified") is not True
+            or not isinstance(run.get("nonce"), str) or not run["nonce"]
+            or any(type(run.get(key)) is not int or run[key] <= 1 for key in ("pid", "supervisor_pid"))):
+        raise InstanceError("invalid Gateway runtime identity")
+    return run
+
+
+def restart(root):
+    previous = _gateway_run(root)
+    if previous.get("live_ready") is not True:
+        raise InstanceError("Gateway is not ready for restart")
+    deadline = time.monotonic() + 180
+    reply = request(root, previous["nonce"], "restart")
+    if reply.get("state") != "ACCEPTED" or reply.get("old_pid") != previous["pid"]:
+        raise InstanceError("Gateway restart was refused")
+    while time.monotonic() < deadline:
+        try:
+            current = _gateway_run(root)
+        except json.JSONDecodeError:
+            pass
+        else:
+            if any(current[key] != previous[key] for key in ("nonce", "supervisor_pid")):
+                raise InstanceError("Gateway supervisor changed during restart")
+            if current.get("live_ready") is True and current["pid"] != previous["pid"]:
+                return {"status": "RESTARTED", "old_pid": previous["pid"], "new_pid": current["pid"]}
+            if current.get("live_ready") is False and not (root / SOCKET_FILE).exists():
+                raise InstanceError("Gateway stopped during restart")
+        time.sleep(min(.1, max(0, deadline-time.monotonic())))
+    raise InstanceError("Gateway restart timed out")
+
+
 def serve(lifeline, manifest, spec, nonce, purpose="gateway"):
     from .files import _open_parent, publish_runtime
     from .manifest import child_environment, resource_spec, validate
@@ -173,14 +207,14 @@ def serve(lifeline, manifest, spec, nonce, purpose="gateway"):
     spec, _ = resource_spec(spec, child_environment(manifest, {}))
     if validate(root.parent, root.name, {}, check_ports=True) != manifest or existing_resources(manifest):
         raise InstanceError("existing resources or changed declaration cannot be adopted")
-    if purpose not in ("gateway", "measure"):
+    if purpose not in MAX_WALL_SECONDS:
         raise InstanceError("invalid keeper purpose")
     probe = None
     lock = ResourceLock(root, nonce, manifest["profile"]["channels"])
     listener, owner, endpoint_parent = socket.socket(socket.AF_UNIX), None, None
     endpoint_identity, publication = None, None
     state, gateway_done, waiter = "STARTING", False, None
-    stop_end = None
+    stop_end = restart_pid = None
 
     def publish():
         nonlocal publication
@@ -237,7 +271,7 @@ def serve(lifeline, manifest, spec, nonce, purpose="gateway"):
                 return
         send(lifeline, publish())
         lifeline.settimeout(spec["stop_grace"])
-        end = time.monotonic() + 600  # The parent enforces the narrower wall bound.
+        end = time.monotonic() + MAX_WALL_SECONDS[purpose]
         while True:
             ready, _, _ = select.select([listener, *([lifeline] if lifeline else [])], [], [], max(0, end-time.monotonic()))
             if not ready:
@@ -291,6 +325,18 @@ def serve(lifeline, manifest, spec, nonce, purpose="gateway"):
                         if purpose == "measure":
                             lock.verify_marker()
                         send(channel, publish())
+                        channel.close()
+                        continue
+                    if frame["action"] == "restart":
+                        if purpose != "gateway" or not lifeline or state != "RUNNING" or stop_end is not None:
+                            raise InstanceError("Gateway restart unavailable")
+                        run = _gateway_run(root)
+                        if run["nonce"] != nonce or run.get("live_ready") is not True or run["pid"] == restart_pid:
+                            raise InstanceError("Gateway restart unavailable")
+                        send(lifeline, {"action": "restart", "nonce": nonce,
+                                        "deadline": time.monotonic()+spec["stop_grace"]})
+                        restart_pid = run["pid"]
+                        send(channel, {"state": "ACCEPTED", "old_pid": restart_pid})
                         channel.close()
                         continue
                     if purpose == "measure" and lifeline:

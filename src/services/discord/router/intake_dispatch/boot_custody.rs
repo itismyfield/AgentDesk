@@ -765,7 +765,7 @@ pub(super) async fn retain_transient(
             channel_id: request.channel_id.to_string(),
             user_msg_id: request.user_msg_id.to_string(),
         };
-        super::super::message_handler::prepare_portable_attachments(
+        super::super::message_handler::attachments::prepare_portable_attachments(
             None,
             identity,
             &submission.attachments,

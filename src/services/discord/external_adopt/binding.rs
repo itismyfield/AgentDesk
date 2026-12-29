@@ -144,7 +144,7 @@ pub(crate) async fn agy_notice(pool: &PgPool, id: u64) -> Result<bool, String> {
 }
 
 pub(super) async fn bind(
-    health: &dyn RuntimeHealth,
+    health: &HealthRegistry,
     pool: &PgPool,
     request: AdoptRequest,
 ) -> Result<Value, Refusal> {

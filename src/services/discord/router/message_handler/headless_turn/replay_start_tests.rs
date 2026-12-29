@@ -126,7 +126,7 @@ impl Host {
             inner.provider = provider.clone();
             inner.settings.get_mut().provider = provider.clone();
             inner.api_port = port;
-            inner.health_registry = (&registry).into();
+            inner.health_registry = std::sync::Arc::downgrade(&registry);
         }
         shared
             .http

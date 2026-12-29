@@ -486,7 +486,7 @@ pub(super) async fn handle_text_message(
                 request_owner,
                 user_msg_id,
                 &mut session,
-                owner.as_ref().map(|owner| owner.front().clone()),
+                owner.as_ref().map(|owner| owner.claim().front().clone()),
             ))
             .await;
         claim_stage.finish(if started { "claimed" } else { "not_claimed" });
@@ -712,8 +712,16 @@ impl Selection {
         .unwrap_or(DispatchProfile::Full);
         let fast_mode_channel = feature_key(shared, channel, parent).await;
         if let Some(start) = pending_reset {
-            let reset = shared.router_ports.reset_pending;
-            reset(io, shared, provider, channel, fast_mode_channel, start).await;
+            use crate::services::discord::commands::control::reset_provider_session_if_pending;
+            let _ = reset_provider_session_if_pending(
+                io.clone(),
+                shared,
+                provider,
+                channel,
+                fast_mode_channel,
+                Some(start),
+            )
+            .await;
         }
         let mut selection = Self {
             project,
@@ -1028,7 +1036,7 @@ impl TurnStart<'_> {
             let discord_context = {
                 let data = shared.core.lock().await;
                 let live = data.sessions.get(&channel);
-                build_system_discord_context(
+                crate::services::discord::prompt_builder::ChannelContext::new(
                     live.and_then(|s| s.channel_name.as_deref()),
                     live.and_then(|s| s.category_name.as_deref()),
                     provider,

@@ -66,7 +66,7 @@ pub(in crate::services::discord) async fn wake_owner(
             .mailbox_peek(channel)
             .is_some_and(|current| current.same_actor(&mailbox))
         {
-            (shared.router_ports.owner_wake)(shared, channel);
+            shared.owner_wake(channel);
         }
     }
     #[cfg(not(unix))]

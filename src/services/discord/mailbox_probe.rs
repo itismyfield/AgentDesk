@@ -33,7 +33,7 @@ impl RunningTurns {
     }
 
     #[cfg(unix)]
-    fn stored(owners: &super::native_owners::ChannelOwners<SharedData>) -> Self {
+    fn stored(owners: &super::native_owners::ChannelOwners) -> Self {
         let mut turns = Self::read(true);
         let channels = owners.delivery_channels().into_iter();
         for channel in channels.filter_map(std::num::NonZeroU64::new) {
@@ -74,7 +74,7 @@ async fn read_settlement<T: Send + 'static>(
     shared: &Arc<SharedData>,
     unowned: T,
     unread: T,
-    read: impl FnOnce(&super::native_owners::ChannelOwners<SharedData>) -> T + Send + 'static,
+    read: impl FnOnce(&super::native_owners::ChannelOwners) -> T + Send + 'static,
 ) -> T {
     let shared = Arc::clone(shared);
     tokio::task::spawn_blocking(move || {

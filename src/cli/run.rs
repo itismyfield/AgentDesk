@@ -146,12 +146,7 @@ fn command_supports_json(command: &Commands) -> bool {
 use super::client::cmd_api;
 const ADOPT_ROUTE: &str = "/api/sessions/adopt-external";
 
-pub(crate) fn execute(
-    command: Commands,
-    json: bool,
-    #[cfg(unix)]
-    native_clear_ports: fn() -> adk_discord::services::discord::shared_state::NativeClearPorts,
-) -> Result<()> {
+pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
     if json && !command_supports_json(&command) {
         return exit_for_json_cli(Err(
             "--json is not supported by this command: it has no JSON output path. \
@@ -182,13 +177,7 @@ pub(crate) fn execute(
                 }
                 _ => unreachable!(),
             };
-            let start = || {
-                super::handle_dcserver(
-                    token,
-                    #[cfg(unix)]
-                    native_clear_ports,
-                )
-            };
+            let start = || super::handle_dcserver(token);
             if fresh {
                 super::dcserver::with_fresh_runner_start(start);
             } else {

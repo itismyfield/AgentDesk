@@ -1,9 +1,8 @@
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::domain::outbound::{DeliveryResult, OutboundOperationKey};
+#[cfg(any(test, feature = "test-support"))]
 use crate::domain::provider::ProviderKind;
 
 use super::drive::{Drive, arm_deadline};
@@ -15,7 +14,7 @@ use crate::services::turn_orchestrator::queued_head::v2::hold_notice::{
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Request {
+pub enum Request {
     Post {
         channel: u64,
         reply_to: Option<u64>,
@@ -31,43 +30,26 @@ pub(crate) enum Request {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum SendFailure {
+pub enum SendFailure {
     ConfirmedMissing,
     Other,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) type Sender = Arc<
-    dyn Fn(Request) -> Pin<Box<dyn Future<Output = Result<Option<MessageId>, SendFailure>> + Send>>
+    dyn Fn(Request) -> futures::future::BoxFuture<'static, Result<Option<MessageId>, SendFailure>>
         + Send
         + Sync,
 >;
 
 #[derive(Clone)]
-pub struct DelayNotice {
-    send: Sender,
-    source: Option<(sqlx::PgPool, ProviderKind)>,
+pub enum DelayNotice {
+    Discord(Arc<SharedData>),
+    #[cfg(any(test, feature = "test-support"))]
+    Recorded(Sender, Option<(sqlx::PgPool, ProviderKind)>),
 }
 
-impl DelayNotice {
-    pub(crate) fn new(send: Sender, source: Option<(sqlx::PgPool, ProviderKind)>) -> Self {
-        Self { send, source }
-    }
-
-    pub fn discord(shared: Arc<SharedData>) -> Self {
-        let pool = shared.pg_pool.clone();
-        let source = pool.map(|pool| (pool, shared.provider.clone()));
-        let send: Sender = Arc::new(move |request| {
-            let shared = shared.clone();
-            Box::pin(async move { discord(shared, request).await })
-        });
-        Self::new(send, source)
-    }
-}
-
-async fn discord(
-    shared: Arc<SharedData>,
-    request: Request,
-) -> Result<Option<MessageId>, SendFailure> {
+async fn discord(shared: &SharedData, request: Request) -> Result<Option<MessageId>, SendFailure> {
     match request {
         Request::Post {
             channel,
@@ -118,17 +100,26 @@ async fn send_notice(
     channel: u64,
     claimed: &HoldNoticeRequest,
 ) -> Option<HoldNoticeAnswer> {
+    let source = match notice {
+        DelayNotice::Discord(shared) => {
+            shared.pg_pool.as_ref().map(|pool| (pool, &shared.provider))
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        DelayNotice::Recorded(_, source) => {
+            source.as_ref().map(|(pool, provider)| (pool, provider))
+        }
+    };
     use crate::domain::outbound::alert_origin::prepend_operational_alert_origin as alert;
     if !claimed.delivered
         && let Some(input) = claimed.reply_to.filter(|id| *id != 0)
-        && let Some((pool, _)) = &notice.source
+        && let Some((pool, _)) = source
     {
         let turn = crate::db::turns::discord_turn_id(channel, input);
         if crate::db::turns::turn_completed(pool, &turn).await.ok()? {
             return Some(HoldNoticeAnswer::Completed);
         }
     }
-    let content = match &notice.source {
+    let content = match source {
         _ if claimed.delivered => alert("✅ 대기 중이던 입력을 세션에 전달했습니다."),
         #[cfg(unix)]
         Some((pool, provider)) if window_wait(pool, channel, provider).await => {
@@ -150,7 +141,12 @@ async fn send_notice(
             semantic_id: claimed.semantic_id(),
         },
     };
-    let posted = match (notice.send)(request).await {
+    let result = match notice {
+        DelayNotice::Discord(shared) => discord(shared, request).await,
+        #[cfg(any(test, feature = "test-support"))]
+        DelayNotice::Recorded(send, _) => send(request).await,
+    };
+    let posted = match result {
         Ok(posted) => posted.map(MessageId::get),
         Err(SendFailure::ConfirmedMissing) if claimed.edit.is_some() => {
             return Some(HoldNoticeAnswer::ConfirmedMissing);

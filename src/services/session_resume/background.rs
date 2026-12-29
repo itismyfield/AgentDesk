@@ -91,10 +91,10 @@ mod login_tests {
                 .unwrap()
                 .unwrap()
                 .root;
-            assert!(super::agents_command(None, "fixture", None).is_err());
+            assert!(super::agents_command(None, "fixture", Some(None)).is_err());
             let runtime = tokio::runtime::Runtime::new().unwrap();
             assert_eq!(
-                runtime.block_on(super::listed("fixture", None, "fixture", None)),
+                runtime.block_on(super::listed("fixture", None, "fixture", Some(None))),
                 None
             );
             assert!(!root.join("runtime/provider-started").exists());
