@@ -7,6 +7,7 @@ import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Project, ProjectItem } from "../../api/projects";
 import { useOfflineRecheck } from "../../lib/liveChanges";
+import { ItemProgress } from "./ProjectBoard";
 import ProjectsPage from "./ProjectsPage";
 import { projectFixture, projectItemFixture } from "./projectFixtures";
 import { useProjectLive } from "./projectLive";
@@ -637,4 +638,30 @@ it("shows work at the window end across all levels without counting later time",
   await click(button("일감 열기"));
   expect.soft(button("구현 1번째").textContent).toMatch(/30분.*진행 중/);
   expect.soft(container.querySelector("dl")?.textContent).toContain("대기0분");
+});
+
+it("skips clock subscriptions for finished items and updates active elapsed minutes every 60s", async () => {
+  const tr = (ko: string) => ko;
+  await act(async () => root.render(null));
+  const intervalSpy = vi.spyOn(window, "setInterval");
+
+  for (const status of ["done", "cancelled", "failed"] as const) {
+    await act(async () => root.render(<ItemProgress item={projectItemFixture({ id: status, status, stage_entered_at: "2026-12-20T03:00:00Z" })} tr={tr} isKo />));
+    await settle(60_000);
+  }
+  expect(intervalSpy).not.toHaveBeenCalled();
+
+  const startedAt = new Date(Date.now()).toISOString();
+  await act(async () => root.render(<ItemProgress item={projectItemFixture({ id: "active", status: "running", stage_entered_at: startedAt })} tr={tr} isKo />));
+  expect(intervalSpy).toHaveBeenCalledTimes(1);
+  expect(intervalSpy).toHaveBeenLastCalledWith(expect.any(Function), 60_000);
+  expect(container.querySelector("time")?.textContent).toContain("1분 미만");
+
+  await settle(59_000);
+  expect(container.querySelector("time")?.textContent).toContain("1분 미만");
+
+  await settle(1_000);
+  expect(container.querySelector("time")?.textContent).toContain("1분");
+  expect(container.querySelector("time")?.textContent).not.toContain("1분 미만");
+  vi.restoreAllMocks();
 });
