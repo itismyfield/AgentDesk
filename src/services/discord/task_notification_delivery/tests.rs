@@ -1072,7 +1072,7 @@ async fn task_inline_and_completion_payloads_reach_discord_in_their_own_format()
     };
     let mock = MockDiscord::start().await;
     let bot = CardBot::new("notify");
-    let (_, transport) = DiscordTaskCardTransport::new(
+    let (_, transport) = super::gateway::DiscordTaskCardTransport::new(
         make_shared_data_for_tests(),
         [(bot.clone(), mock.http.clone())],
     );
