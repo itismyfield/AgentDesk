@@ -4,6 +4,8 @@ use child_permit::{Ready, WriterPolicy, writer_kind};
 pub mod clear_epoch;
 #[cfg(unix)]
 mod codex_resume;
+mod command;
+pub use command::HostedLaunchCommand;
 pub mod direct;
 #[cfg(unix)]
 pub use codex_resume::operator_codex_start;
@@ -126,26 +128,12 @@ impl HostedLaunchRequest {
     }
 }
 
-pub struct HostedLaunchCommand {
-    pub cwd: PathBuf,
-    pub command: String,
-}
-
 impl HostedLaunchCommand {
     pub fn relay(relay: &RelayLaunch) -> Self {
         Self {
             cwd: relay.cwd().to_owned(),
             command: relay.command().to_owned(),
         }
-    }
-}
-
-impl HostedLaunchCommand {
-    pub fn with_exit_status(mut self, context: &Path) -> Self {
-        self.command.push_str(
-            &crate::services::tui_prompt_dedupe::binding_context::exit_status_suffix(context),
-        );
-        self
     }
 }
 
