@@ -968,6 +968,15 @@ async fn output_after_the_terminal_is_published_once_across_restart() {
 
 #[test]
 fn concurrent_tool_turns_finish_once_and_continue_across_restart_pg() {
+    concurrent_tool_turns(false);
+}
+
+#[test]
+fn adopted_tool_turns_publish_without_a_periodic_sweep_pg() {
+    concurrent_tool_turns(true);
+}
+
+fn concurrent_tool_turns(adopt: bool) {
     use crate::db::dispatched_sessions::hosted_execution::{
         ExpectedExecution, HostedState, ProcessStamp, test_support,
     };
@@ -975,7 +984,7 @@ fn concurrent_tool_turns_finish_once_and_continue_across_restart_pg() {
     use crate::services::discord::{
         agy_delivery::{LiveReplay, TranscriptSource, record_custody_scan, unfinished},
         make_shared_data_for_tests_with_storage,
-        outbound::o_writer_io::agy::recovery::recover_pending,
+        outbound::o_writer_io::agy::recovery::{adopt_restarted_turns, recover_pending},
         runtime_bootstrap::spawns::periodic_recovery_pass,
         shared_state::ChannelOwners,
         task_supervisor::spawn_observed,
@@ -996,6 +1005,7 @@ fn concurrent_tool_turns_finish_once_and_continue_across_restart_pg() {
         root: &Path,
         pool: &sqlx::PgPool,
         owners: ChannelOwners,
+        adopt: bool,
     ) {
         let mut stream = Stream::start_on(dialect, channel, root).await;
         let (dir, header) = stream.source();
@@ -1115,6 +1125,10 @@ fn concurrent_tool_turns_finish_once_and_continue_across_restart_pg() {
         .await;
         let http = mock.http.clone();
         let recovery = spawn_observed("periodic_catch_up", async move {
+            if adopt {
+                adopt_restarted_turns(&shared, Some(&http)).await;
+                return;
+            }
             for _ in 0..2 {
                 periodic_recovery_pass(
                     false,
@@ -1132,6 +1146,9 @@ fn concurrent_tool_turns_finish_once_and_continue_across_restart_pg() {
                 .is_some()
         })
         .await;
+        if adopt && both.wait().await.is_leader() {
+            skip(Duration::from_secs(11)).await;
+        }
         both.wait().await;
         stream
             .agent
@@ -1142,6 +1159,10 @@ fn concurrent_tool_turns_finish_once_and_continue_across_restart_pg() {
         stream.agent.say("tool answer").await;
         stream.agent.end(id).await;
         recovery.await.unwrap();
+        if adopt {
+            let published = until(|| unfinished(root, channel).unwrap().is_empty());
+            await_within(published, Duration::from_secs(10)).await;
+        }
         let posted = mock.successful_requests_for(channel);
         assert_eq!(
             posted
@@ -1176,18 +1197,23 @@ fn concurrent_tool_turns_finish_once_and_continue_across_restart_pg() {
         let ns = format!("{}/{}", d.id(), test_support::TOKEN);
         ChannelOwners::new(ActivationRoot::activate(&authority, &base, &ns).unwrap()).unwrap()
     };
-    tokio::runtime::Builder::new_multi_thread()
+    let channels = [(88341, ClaudeTui), (88342, CodexTui)];
+    let _hosts = crate::config::session_hosts::force_for_test(Some("test-node"), &[]);
+    let _boot = test_override::force_channels(&channels);
+    let mut builder = if adopt {
+        tokio::runtime::Builder::new_current_thread()
+    } else {
+        tokio::runtime::Builder::new_multi_thread()
+    };
+    builder
         .worker_threads(2)
         .thread_stack_size(2 * 1024 * 1024)
-        .on_thread_start(|| {
+        .on_thread_start(move || {
             std::mem::forget(crate::config::session_hosts::force_for_test(
                 Some("test-node"),
                 &[],
             ));
-            std::mem::forget(test_override::force_channels(&[
-                (88341, ClaudeTui),
-                (88342, CodexTui),
-            ]));
+            std::mem::forget(test_override::force_channels(&channels));
         })
         .enable_all()
         .build()
@@ -1196,7 +1222,7 @@ fn concurrent_tool_turns_finish_once_and_continue_across_restart_pg() {
             let db = TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
             let both = Barrier::new(2);
-            let turn = |d, c| Box::pin(run(d, c, &both, &base, &pool, owners(d)));
+            let turn = |d, c| Box::pin(run(d, c, &both, &base, &pool, owners(d), adopt));
             within(async {
                 tokio::join!(turn(Dialect::Claude, 88341), turn(Dialect::Codex, 88342));
             })
