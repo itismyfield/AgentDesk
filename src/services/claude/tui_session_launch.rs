@@ -384,6 +384,7 @@ fi
             serde_json::from_slice(&std::fs::read(settings).unwrap()).unwrap();
         assert_eq!(launch_settings["ultracode"], true);
         assert_eq!(launch_settings["fastMode"], true);
+        assert!(launch_settings.get("showThinkingSummaries").is_none());
         assert!(launch_settings["env"].get(CODE_MODE).is_none());
         assert!(
             args.windows(2).any(|pair| pair == ["--session-id", id]),
@@ -653,6 +654,7 @@ invalid
                 let settings = argv.get(4).copied().expect("hook settings argument");
                 let launch_settings: serde_json::Value =
                     serde_json::from_slice(&std::fs::read(settings).unwrap()).unwrap();
+                assert_eq!(launch_settings["showThinkingSummaries"], true, "{tag}");
                 assert_eq!(
                     launch_settings["env"]
                         .get(CODE_MODE)

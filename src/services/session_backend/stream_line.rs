@@ -124,17 +124,15 @@ pub fn process_claude_transcript_line(
 
     if row.kind == Kind::Assistant {
         for block in row.blocks() {
-            let message =
-                crate::services::claude_tui::transcript_tail::visible_assistant_block_text(block)
+            let message = match json_str(block, "type") {
+                Some("text") => json_str(block, "text")
                     .filter(|text| !text.is_empty())
-                    .map(|text| StreamMessage::Text {
-                        content: text.to_owned(),
-                    })
-                    .or_else(|| match block.get("type").and_then(Value::as_str) {
-                        Some("tool_use") => parse_claude_tool_use(block),
-                        Some("thinking") => Some(StreamMessage::redacted_thinking()),
-                        _ => None,
-                    });
+                    .map(str::to_owned)
+                    .map(|content| StreamMessage::Text { content }),
+                Some("tool_use") => parse_claude_tool_use(block),
+                Some("thinking") => Some(StreamMessage::redacted_thinking()),
+                _ => None,
+            };
             let Some(message) = message else { continue };
             if sender.send(message).is_err() {
                 return false;
