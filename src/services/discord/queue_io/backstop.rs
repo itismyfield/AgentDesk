@@ -225,31 +225,6 @@ pub(in crate::services::discord) async fn reconcile_all_ready_idle_queues(
     queue_dispatch::kickoff::kickoff_idle_queues(shared, provider).await;
 }
 
-pub(in crate::services::discord) async fn resume_switches(
-    shared: &Arc<SharedData>,
-    notified: Option<u64>,
-) {
-    let Some(pool) = &shared.pg_pool else { return };
-    let channels = match notified {
-        Some(id) => vec![ChannelId::new(id)],
-        None => match crate::db::agents::switching_channels(pool).await {
-            Ok(ids) => ids
-                .iter()
-                .filter_map(|id| id.parse::<ChannelId>().ok())
-                .collect(),
-            Err(error) => {
-                tracing::warn!(%error, "channel selection unavailable");
-                return;
-            }
-        },
-    };
-    for channel in channels {
-        if let Err(error) = shared.transfer_channel(channel, true).await {
-            tracing::warn!(%error, %channel, "queued channel transfer deferred");
-        }
-    }
-}
-
 pub fn spawn_turn_completion_idle_queue_listener(shared: Arc<SharedData>, provider: ProviderKind) {
     let mut rx = super::turn_completion_events::subscribe_turn_completion_events(shared.as_ref());
     let mut switches = shared
@@ -266,7 +241,7 @@ pub fn spawn_turn_completion_idle_queue_listener(shared: Arc<SharedData>, provid
             let event = tokio::select! {
                 event = rx.recv() => event,
                 id = async { switches.as_mut().unwrap().changed().await }, if switches.is_some() => {
-                    resume_switches(&shared, id).await;
+                    shared.resume_switches(id).await;
                     if id.is_none() {
                         reconcile_all_ready_idle_queues(&shared, &provider, "channel_switch_reconnect").await;
                     }
@@ -302,7 +277,7 @@ pub fn spawn_turn_completion_idle_queue_listener(shared: Arc<SharedData>, provid
                         skipped,
                         "Queue completion listener missed events; reconciling queued channels"
                     );
-                    resume_switches(&shared, None).await;
+                    shared.resume_switches(None).await;
                     reconcile_all_ready_idle_queues(
                         &shared,
                         &provider,

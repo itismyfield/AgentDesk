@@ -185,7 +185,7 @@ pub async fn restore_queued_work(shared: &Arc<SharedData>, provider: &ProviderKi
 
 pub(in crate::services::discord) async fn complete_active_reconcile(shared: &Arc<SharedData>) {
     mark_reconcile_complete(shared);
-    queue_io::backstop::resume_switches(shared, None).await;
+    shared.resume_switches(None).await;
     for channel in
         crate::services::turn_orchestrator::v2_channels(&shared.provider, &shared.token_hash)
     {

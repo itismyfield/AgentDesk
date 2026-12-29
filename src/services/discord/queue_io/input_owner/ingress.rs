@@ -797,20 +797,34 @@ impl SharedData {
         &self,
         channel: ChannelId,
     ) -> Result<(), Error> {
-        self.transfer_channel(channel, false).await
-    }
-
-    pub(in crate::services::discord) async fn transfer_channel(
-        &self,
-        channel: ChannelId,
-        notice: bool,
-    ) -> Result<(), Error> {
-        if self.advance_switch(channel, notice).await?
+        if self.advance_switch(channel, false).await?
             && let Some(pool) = &self.pg_pool
         {
             crate::db::agents::wake_switch_receiver(pool, channel.get()).await?;
         }
         Ok(())
+    }
+
+    pub(in crate::services::discord) async fn resume_switches(&self, notified: Option<u64>) {
+        let Some(pool) = &self.pg_pool else { return };
+        let channels = match notified {
+            Some(id) => vec![ChannelId::new(id)],
+            None => match crate::db::agents::switching_channels(pool).await {
+                Ok(ids) => ids
+                    .iter()
+                    .filter_map(|id| id.parse::<ChannelId>().ok())
+                    .collect(),
+                Err(error) => {
+                    tracing::warn!(%error, "channel selection unavailable");
+                    return;
+                }
+            },
+        };
+        for channel in channels {
+            if let Err(error) = self.advance_switch(channel, true).await {
+                tracing::warn!(%error, %channel, "queued channel transfer deferred");
+            }
+        }
     }
 
     async fn advance_switch(&self, channel: ChannelId, notice: bool) -> Result<bool, Error> {
