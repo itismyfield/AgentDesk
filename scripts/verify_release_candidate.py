@@ -283,7 +283,14 @@ class Receiver:
             return web.Response(status=204)
         messages = f"channels/{CHANNEL}/messages"
         if path == messages and request.method == "GET":
-            return web.json_response(list(reversed(self.messages.values())))
+            limit = int(request.query.get("limit", 50))
+            if "after" in request.query:
+                after = int(request.query["after"])
+                page = [row for mid, row in self.messages.items() if int(mid) > after][:limit]
+                return web.json_response(page[::-1])
+            before = int(request.query.get("before", self.next_id))
+            page = [row for mid, row in reversed(self.messages.items()) if int(mid) < before]
+            return web.json_response(page[:limit])
         mid = path.removeprefix(messages + "/")
         if path == messages and request.method == "POST":
             mid = str(self.next_id)
@@ -574,6 +581,14 @@ class Trial:
                 require(followup["session_key"] == before["turn"]["session_key"]
                         and followup["turn_id"] != before["turn"]["turn_id"], "lost conversation")
             require(self.receiver.count(self.answer) == self.receiver.count(self.delivered) == 1, "reply count")
+            first, = (mid for mid, row in self.receiver.messages.items() if self.answer in row["content"])
+            base = self.env["AGENTDESK_DISCORD_API_BASE_URL"]
+            async with self.client.get(f"{base}/api/v10/channels/{CHANNEL}/messages", params={"after": first},
+                                       headers={"Authorization": "Bot provider"}) as response:
+                response.raise_for_status()
+                newer = await response.json()
+                require(all(int(row["id"]) > int(first) for row in newer)
+                        and any(self.delivered in row["content"] for row in newer), "invalid reply history")
         elif self.stage == "upgrade_once":
             await self.upgrade(before)
         else:
