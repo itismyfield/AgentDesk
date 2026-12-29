@@ -140,14 +140,14 @@ async fn insert_owner_row(
     generation: i64,
     successor: bool,
 ) -> Result<u64, sqlx::Error> {
-    let mut sql = String::from(
-        "INSERT INTO intake_session_owners
+    let insert = "INSERT INTO intake_session_owners
              (provider, raw_channel_id, owner_instance_id, generation, status)
-         VALUES ($1, $2, $3, $4, 'active')",
-    );
-    if successor {
-        sql.push_str(" ON CONFLICT (provider, raw_channel_id, generation) DO NOTHING");
-    }
+         VALUES ($1, $2, $3, $4, 'active')";
+    let sql = if successor {
+        format!("{insert} ON CONFLICT (provider, raw_channel_id, generation) DO NOTHING")
+    } else {
+        insert.to_owned()
+    };
     let inserted = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(id.provider())
         .bind(id.raw_channel_id())
