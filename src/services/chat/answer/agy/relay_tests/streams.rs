@@ -268,8 +268,12 @@ impl Stream {
     }
 
     async fn logged(&self, needle: &str) {
+        Self::wait_for_record(&self.relay, needle).await;
+    }
+
+    async fn wait_for_record(relay: &TestRelay, needle: &str) {
         until(|| {
-            records(&self.relay).iter().any(|entry| {
+            records(relay).iter().any(|entry| {
                 matches!(&entry.record, Record::Inbound { raw, .. }
                     if String::from_utf8_lossy(raw).contains(needle))
             })
@@ -561,6 +565,71 @@ async fn missing_session_opens_a_new_conversation_and_active_writer_holds_the_fr
             .await;
         }
     }
+}
+
+#[tokio::test]
+async fn codex_posts_thoughts_before_the_answer_and_keeps_recovery_on_the_first_footer() {
+    use crate::services::{
+        chat::agy_delivery::LiveReplay, provider::session_prompt, turn_summary_line::recovery,
+    };
+    within(async {
+        let channel = 8_834_612;
+        let mut stream = Stream::start_on(Dialect::Codex, channel, Path::new("/tmp")).await;
+        let token = CancelToken::new();
+        let provider = Dialect::Codex.provider();
+        session_prompt::arm(&token, None, &provider, channel, "fresh", vec![]);
+        token.plan_recent_pairs(3);
+        recovery::publish("codex", channel, 3);
+        let (relay, root) = (&stream.relay, stream.root.path());
+        let key = relay.key;
+        let lease = TurnLease {
+            key,
+            revision: NonZeroU64::MIN,
+        };
+        let source = (stream.execution(), &[][..], None);
+        let gate = &*stream.gate;
+        let mut live =
+            LiveReplay::reserve_recorded(root, gate, stream.epoch, lease, source, None).unwrap();
+        let port = Wire::default();
+        let mut posts = Vec::new();
+        let request = relay.request(Some(&token));
+        let mut seen = Observation::default();
+        let drive = prompt_recorded(&relay.launch, request, (gate, stream.epoch), &mut seen);
+        let agent = &mut stream.agent;
+        let (done, ()) = tokio::join!(drive, async {
+            let id = agent.open().await;
+            for (item, text) in [("a", "첫"), ("a", " 생각"), ("b", "다음 생각")] {
+                let thought = json!({"sessionUpdate":"agent_thought_chunk","messageId":item,
+                    "content":{"type":"text","text":text}});
+                agent.update(thought).await;
+                Stream::wait_for_record(relay, text).await;
+                live.capture(root, &snapshot(relay, key).output, None)
+                    .unwrap();
+                live.drain_all(&port, &Delivery).await.unwrap();
+                posts.push(contents(&port));
+            }
+            agent.say("answer").await;
+            agent.end(id).await;
+        });
+        done.unwrap();
+        let prompt = snapshot(relay, key);
+        let plan = live.seal(&prompt, None, Default::default(), None).unwrap();
+        let next = recovery::for_turn("codex", channel, chrono::Utc::now(), "screen");
+        let first = "-# 💭 생각\n첫 생각";
+        assert_eq!(
+            (posts, plan.footer.payload.contains("최근 대화 3개"), next),
+            (
+                vec![
+                    vec!["-# 💭 생각\n첫".to_owned()],
+                    vec![first.to_owned()],
+                    vec![first.to_owned(), "-# 💭 생각\n다음 생각".to_owned()]
+                ],
+                true,
+                None
+            )
+        );
+    })
+    .await;
 }
 
 #[tokio::test]
