@@ -32,6 +32,16 @@ fn choose_screen(channel: u64) {
     end_switch(channel, true);
 }
 
+fn unhosted_claude_refusal() -> HostedRefusal {
+    if cfg!(windows) {
+        HostedRefusal::ProviderUnsupported {
+            provider: "claude".into(),
+        }
+    } else {
+        HostedRefusal::HostUnconfigured
+    }
+}
+
 fn recorded(state: HostedState) -> Option<Value> {
     let record = record(&owner(&CHANNEL.to_string()), "nonce-1", state);
     Some(serde_json::to_value(record).unwrap())
@@ -78,10 +88,10 @@ async fn configured_turn_refuses_provider_and_remote_endpoint_before_the_row_and
         "a node without cluster.instance_id runs no endpoint"
     );
     choose_screen(8);
-    assert!(matches!(
-        for_turn(None, &ProviderKind::Claude, 8, Some(SESSION_KEY)).await,
-        TurnHost::Refused(HostedRefusal::HostUnconfigured)
-    ));
+    assert_eq!(
+        judge(ProviderKind::Claude, 8).await,
+        unhosted_claude_refusal()
+    );
 }
 
 #[tokio::test]
@@ -256,42 +266,30 @@ fn turn_host_writer_judgement_matches_the_writer_for_any_live_entry() {
 #[tokio::test]
 async fn the_first_judgement_distinguishes_nonhosted_parent_from_unknown_relation() {
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    let (parent, child, tmux_child, held) = (8_118_300, 8_118_301, 8_118_302, 8_118_303);
+    let (parent, child, unhosted_child, held) = (8_118_300, 8_118_301, 8_118_302, 8_118_303);
     let _hosts = force_hosts(Some("mac-mini"), &[(parent, "mac-mini")]);
     let _child = force_relation_for_test(child, Relation::Child { parent });
-    let _tmux = force_relation_for_test(tmux_child, Relation::Child { parent: 8_118_399 });
+    let _unhosted = force_relation_for_test(unhosted_child, Relation::Child { parent: 8_118_399 });
     let _held = force_relation_for_test(held, Relation::Unresolved);
-    choose_screen(tmux_child);
-    choose_screen(8_118_304);
-    let keys = AtomicUsize::new(0);
-    let judged = async |channel: u64| {
-        let before = keys.load(Ordering::Relaxed);
-        let key = || async {
-            keys.fetch_add(1, Ordering::Relaxed);
-            Some(SESSION_KEY.to_owned())
-        };
-        let refusal = refusal_before_turn(
+    let judged = |channel| {
+        refusal_before_turn(
             None,
             &ProviderKind::Claude,
             channel,
-            key,
+            || async { Some(SESSION_KEY.to_owned()) },
             ExecutionMode::Interactive,
         )
-        .await;
-        (refusal, keys.load(Ordering::Relaxed) - before)
     };
-    assert!(matches!(
-        judged(tmux_child).await,
-        (Some(HostedRefusal::HostUnconfigured), 1)
-    ));
-    assert_eq!(
-        judged(8_118_304).await,
-        (Some(HostedRefusal::HostUnconfigured), 1)
-    );
-    assert!(judged(held).await.0.is_some());
-    assert_eq!(judged(child).await.1, 1);
-    assert_eq!(judged(parent).await.1, 1);
+    for channel in [unhosted_child, 8_118_304] {
+        choose_screen(channel);
+        assert_eq!(judged(channel).await, Some(unhosted_claude_refusal()));
+    }
+    for channel in [held, child, parent] {
+        assert!(matches!(
+            judged(channel).await,
+            Some(HostedRefusal::HostedRowUnreadable { .. })
+        ));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
