@@ -1,7 +1,7 @@
 use super::autonomous::{Relay, owns, watched};
 use super::producer::BootHost;
 pub use super::recovery::RecoveryScope;
-use super::recovery::{Recovery, ScreenRecovery, screen_record, screen_turn};
+use super::recovery::{Recovery, ScreenRecovery, recover, screen_record, screen_turn};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedRecord, HostedState, SourceRef,
 };
@@ -227,7 +227,7 @@ where
     O: Future<Output = Result<Option<RecoveryTurn>, String>> + Send,
     M: Future<Output = Result<bool, String>> + Send,
 {
-    use super::{finish_recorded, recover_custody, recovery::sealed_plans};
+    use super::{finish_recorded, recovery::sealed_plans};
     use crate::services::agy_acp::relay::output::pending_timer;
     use crate::services::tui_o::store::agy_delivery::journal_channels;
 
@@ -319,7 +319,7 @@ where
                 selector: selector.as_deref(),
                 host: &host,
             };
-            let resume = super::recovery::recover(
+            let resume = recover(
                 (root, channel),
                 Recovery::Screen(screen),
                 (&gate, epoch),
@@ -411,8 +411,10 @@ where
             Some(turn) if turn.cancel.is_some() => continue,
             _ => None,
         };
-        let relay = (dir.as_path(), &header, host, cancel);
-        match recover_custody(root, channel, relay, &gate, port, lease, projection).await {
+        let follow = streams && only.is_some() && cancel.is_some();
+        let relay = Recovery::Relay(&dir, &header, host, follow);
+        let at = (root, channel);
+        match recover(at, relay, (&gate, epoch), cancel, port, lease, projection).await {
             Ok(true) if streams => settled.push((dir, header)),
             Ok(_) => {}
             Err(error) => {

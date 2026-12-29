@@ -1,7 +1,7 @@
 """Supervise bounded test instances and reclaim their recorded, scoped orphan."""
 
 import hashlib
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 import json
 import math
 import threading
@@ -11,17 +11,58 @@ import re
 import select
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
 
-from .files import InstanceError, _open_parent, safe_absolute, publish_runtime, instance_root, read_regular_text
+from .files import InstanceError, _open_parent, open_attempt_text, safe_absolute, publish_runtime, instance_root, read_regular_text
 from . import discord_rest, identity, keeper
 from .lease import LEASE_ENV, LeaseBusy, acquire, acquire_bots, admit_memory, open_candidate
 from .manifest import API_PORTS, PG_PORTS, check_port, child_environment, read_json, resource_spec, validate, worktree_identity
 from .profile import same_json
 
 MAX_STOP_GRACE_SECONDS = 30
+STDERR_LIMIT = 256 * 1024
+
+
+@contextmanager
+def _gateway_stderr(root, nonce):
+    with open_attempt_text(root, f"logs/gateway-{nonce}.stderr.log") as log:
+        os.fchmod(log.fileno(), 0o600)
+        reader, writer = socket.socketpair()
+        with reader, writer:
+            def capture():
+                tail = bytearray()
+                while chunk := reader.recv(65536):
+                    tail.extend(chunk)
+                    if len(tail) >= 2 * STDERR_LIMIT:
+                        del tail[:-STDERR_LIMIT]
+                    with suppress(OSError):
+                        if log.buffer.tell() + len(chunk) > STDERR_LIMIT:
+                            log.buffer.seek(0)
+                            log.buffer.truncate()
+                        log.buffer.write(chunk)
+                        log.buffer.flush()
+                if len(tail) >= STDERR_LIMIT:
+                    with suppress(OSError):
+                        log.buffer.seek(0)
+                        log.buffer.write(tail[-STDERR_LIMIT:])
+                        log.buffer.flush()
+
+            worker = threading.Thread(target=capture)
+            worker.start()
+            try:
+                yield writer
+            finally:
+                try:
+                    writer.shutdown(socket.SHUT_WR)
+                except OSError:
+                    writer.close()
+                    with suppress(OSError):
+                        reader.shutdown(socket.SHUT_RD)
+                finally:
+                    worker.join()
 
 
 class CleanupPending(InstanceError):
@@ -312,6 +353,15 @@ def supervise(base, instance_id, ambient, *, binary_sha256, head, wall_timeout,
                 run = identity.run_payload(manifest, source, binary_sha256, observed)
                 environment[identity.RUN_ENV] = json.dumps(run, separators=(",", ":"))
                 verification = (source.fileno(), binary_sha256, observed)
+            stderr = None
+            if measurement is None:
+                start = spawn
+
+                def spawn(*args, **kwargs):
+                    nonlocal stderr
+                    if stderr is None:
+                        stderr = held.enter_context(_gateway_stderr(root, owner.nonce))
+                    return start(*args, stderr=stderr, **kwargs)
             if resources is not None:
                 result = {}
                 try:
@@ -319,6 +369,8 @@ def supervise(base, instance_id, ambient, *, binary_sha256, head, wall_timeout,
                                                   started + wall_timeout, stop_grace, spawn, control_stream,
                                                   verification, (measurement, source) if measurement is not None else None,
                                                   bots=bots)
+                    if stderr is not None:
+                        result["gateway_stderr"] = True
                     return result
                 except _VerificationRefused as error:
                     raise InstanceError(f"runtime witness verification refused: {error}" if str(error)
@@ -328,7 +380,7 @@ def supervise(base, instance_id, ambient, *, binary_sha256, head, wall_timeout,
                         discord_rest.archive_created_threads(manifest, observed)
             child = spawn([str(binary), "dcserver"], cwd=str(root), env=environment,
                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                          stderr=subprocess.DEVNULL, close_fds=True, pass_fds=(owner.fd, bots.fd))
+                          close_fds=True, pass_fds=(owner.fd, bots.fd))
             status = "STOPPED"
             try:
                 owner.verify()
@@ -345,7 +397,7 @@ def supervise(base, instance_id, ambient, *, binary_sha256, head, wall_timeout,
             return {"status": status, "live_ready": False, "instance_id": instance_id,
                     "head": head, "binary_sha256": binary_sha256, "child_pid": child.pid,
                     "child_exit": child.returncode, "nonce": owner.nonce,
-                    "max_gateway": 1, "restarts": 0}
+                    "max_gateway": 1, "restarts": 0, "gateway_stderr": True}
 
 
 def _retire_ack(root, verified):
@@ -430,7 +482,7 @@ def _supervise_resources(manifest, specification, binary, environment, lease, de
         if verification is not None and sys.platform.startswith("linux"):
             options["executable"] = f"/proc/self/fd/{verification[0]}"
         return spawn([str(binary), "dcserver"], cwd=manifest["root"], env=environment,
-                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      close_fds=True, pass_fds=(lease.fd,) + ((bots.fd,) if bots else ()) + ((verification[0],) if verification else ()),
                      **options)
 

@@ -190,6 +190,10 @@ pub async fn handle_text_command(
             .await?;
             return Ok(true);
         }
+        Some(Kept(TextCommand::Terminal(engine))) => {
+            super::restart::run_text_terminal(ctx, msg, data, channel_id, engine).await?;
+            return Ok(true);
+        }
         Some(Kept(TextCommand::Clear)) => {
             match ClearCommand::Text
                 .clear_all(&(&ctx.http).into(), data, channel_id, &msg.author)

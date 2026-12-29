@@ -197,7 +197,7 @@ async fn waiting_alarm_from_a_held_body_clears_when_the_stalled_body_posts() {
 async fn closed_non_posted_notice_outcome_clears_boot_debt_while_body_keeps_debt() {
     use crate::services::tui_o::alarm::{AlarmHealth, AlarmRouter};
     use crate::services::tui_o::store::ledger::{
-        LocalRetryMark, PieceOutcome, input_notices::RetainedNoticeEvidence,
+        LocalRetryMark, PieceOutcome, input_notices::NoticeEvidence,
     };
     use crate::services::tui_o::writer::local_retry;
     use std::sync::atomic::Ordering;
@@ -205,7 +205,7 @@ async fn closed_non_posted_notice_outcome_clears_boot_debt_while_body_keeps_debt
     fn prep(
         serial: u64,
         anchor_id: u64,
-        ev: &RetainedNoticeEvidence,
+        ev: &NoticeEvidence,
         local_retry: Option<LocalRetryMark>,
     ) -> LedgerEntry {
         LedgerEntry::Prepared {
@@ -224,20 +224,15 @@ async fn closed_non_posted_notice_outcome_clears_boot_debt_while_body_keeps_debt
     }
     fn seed_notice(
         label: &str,
-        build: impl FnOnce(u64, &RetainedNoticeEvidence) -> Vec<LedgerEntry>,
+        build: impl FnOnce(u64, &NoticeEvidence) -> Vec<LedgerEntry>,
     ) -> Case {
         let c = Case::new(label);
         let mut actor = c.open();
         append(&c.path, &row(label, "closed notice input"));
         actor.read_sources_for_test();
         let ledger = actor.writer_mut_for_test().store().ledger();
-        let ev = ledger
-            .input_notices()
-            .evidence
-            .values()
-            .next()
-            .unwrap()
-            .clone();
+        let (id, kept) = ledger.input_notices().evidence.iter().next().unwrap();
+        let ev = kept.materialized_for_test(id);
         let anchor = ledger.anchor();
         for entry in build(anchor, &ev) {
             actor.writer_mut_for_test().record_for_test(entry).unwrap();

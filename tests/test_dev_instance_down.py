@@ -628,8 +628,41 @@ with socket.socket(fileno=int(sys.argv[1])) as lifeline:
         self.assertTrue((self.root/'receipt.json').exists())
         self.assertIsNone(child.poll())
 
-    def test_live_keeper_and_child_exit_before_removal(self):
-        self._live_keeper_and_child_exit_before_removal()
+    def test_down_stops_postgres_despite_tmux_timeout(self):
+        with self._supervised_resources(tmux_timeout=True) as supervisor:
+            self.assertEqual(self.down()[0], 6)
+            held = json.loads((self.root / keeper.OWNER_FILE).read_text())
+            self.assertFalse(held['known_resources_closed'])
+            pg = next(child for child in held['resources'] if child['kind'] == 'postgres')
+            self.assertEqual(pg['exitcode'], 0)
+            self.assertEqual(held['cleanup_pending'], ['tmux'])
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pg['pid'], 0)
+            with self.assertRaises(lifecycle.CleanupPending):
+                supervisor.result(timeout=10)
+            self.assertTrue(json.loads((self.root / keeper.OWNER_FILE).read_text())['gateway_exit_confirmed'])
+            self.assertEqual(self.down()[0], 0)
+
+    def test_second_down_finishes_pending_postgres_and_releases_seat(self):
+        marker = self.root.parent / lease.seat_file(keeper.MARKER_NAME, self.manifest['profile']['channels'])
+        with self._supervised_resources(slow_pg=True) as supervisor:
+            self.assertEqual(self.down()[0], 6)
+            held = json.loads((self.root / keeper.OWNER_FILE).read_text())
+            self.assertTrue(held['gateway_exit_confirmed'])
+            self.assertTrue(marker.exists())
+            self.assertTrue(any(child['kind'] == 'postgres' and child['state'] == 'LIVE' for child in held['resources']))
+            code, result = self.down()
+            self.assertEqual((code, result['status']), (0, 'REMOVED'))
+            self.assertEqual(supervisor.result(timeout=10)['status'], 'STOPPED')
+        self.assertFalse(marker.exists())
+
+    def test_down_reaps_term_resistant_tmux_without_retry(self):
+        with self._supervised_resources() as supervisor:
+            code, result = self.down()
+            self.assertEqual((code, result['status']), (0, 'REMOVED'))
+            tmux = next(child for child in result['resources'] if child['kind'] == 'tmux')
+            self.assertEqual(tmux['exitcode'], -9)
+            self.assertEqual(supervisor.result(timeout=10)['status'], 'STOPPED')
 
     @unittest.skipUnless(shutil.which('tmux', path='/usr/bin:/bin'), 'instance tmux server requires tmux')
     def test_down_removes_instance_with_live_claude_socket_under_the_keeper_tmux_server(self):
@@ -803,36 +836,59 @@ with socket.socket(fileno=int(sys.argv[1])) as lifeline:
         self.assertFalse(self.root.exists())
         self.assertNotEqual(process.poll(), None)
 
-    def _live_keeper_and_child_exit_before_removal(self):
-        # A real keeper uses the production request/cleanup path with an owned fixture child.
-        program = r'''
-import os, socket, subprocess, sys, time
+    @contextlib.contextmanager
+    def _supervised_resources(self, *, slow_pg=False, tmux_timeout=False):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        from scripts.dev_instance.manifest import child_environment
+        owner = lease.acquire(self.root, self.root.name, self.manifest['profile']['channels'])
+        self.addCleanup(owner.close)
+        spec, started = self._fixture_spec(), Event()
+        program = rf'''
+import select, socket, subprocess, sys
 from pathlib import Path
-from scripts.dev_instance import keeper
+from unittest.mock import Mock
+from scripts.dev_instance import keeper, resources
 from scripts.dev_instance.manifest import read_json
-class Owner:
-    def __init__(self, manifest, spec, *args, **kwargs):
-        self.root=Path(manifest['root']); self.sockets=kwargs['live_sockets']; self.closed=False
-        self.child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)'],cwd=self.root,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-    def start(self): return self
-    def close(self, deadline):
-        self.child.terminate(); self.child.wait(timeout=max(.1,deadline-time.monotonic())); self.closed=True
-    def witness(self):
-        return dict(sockets={} if self.closed else self.sockets,
-            resources=[dict(kind='fixture',pid=self.child.pid,exitcode=self.child.poll())],known_resources_closed=self.closed)
-import scripts.dev_instance.resources
-scripts.dev_instance.resources.ResourceOwner=Owner
+class Owner(resources.ResourceOwner):
+    def start(self):
+        self._startup = self.deadline
+        server = """
+import signal
+signals = {{signal.SIGINT}}
+signal.pthread_sigmask(signal.SIG_BLOCK, signals)
+print('ready', flush=True)
+for _ in range({2 if slow_pg else 1}):
+    signal.sigwait(signals)
+"""
+        terminal = "import signal; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('ready', flush=True); signal.pause()"
+        for kind, code in [('postgres', server), ('tmux', terminal)]:
+            child = self._spawn(kind, [sys.executable, '-c', code], stdout=subprocess.PIPE)
+            with child.stdout:
+                if not select.select([child.stdout], [], [], self._remaining())[0] or not child.stdout.readline():
+                    raise RuntimeError(kind + ' fixture did not start')
+            if kind == 'tmux' and {tmux_timeout}:
+                child.wait = Mock(side_effect=subprocess.TimeoutExpired('tmux', 0))
+        if self.spec["max_aux"] == 3:
+            self._spawn('hc', [sys.executable, '-c', 'import signal; signal.pause()'])
+resources.ResourceOwner = Owner
 with socket.socket(fileno=int(sys.argv[1])) as lifeline:
-    root=Path(sys.argv[2]); keeper.serve(lifeline,read_json(root/'manifest.json'),read_json(Path(sys.argv[3])),'fixture')
+    root = Path(sys.argv[2])
+    keeper.serve(lifeline, read_json(root/'manifest.json'), read_json(Path(sys.argv[3])), {owner.nonce!r})
 '''
-        process, parent = self._fixture_keeper(program)
-        try: ready = keeper.receive(parent)
-        except EOFError:
-            process.wait(timeout=5)
-            self.fail(process.stderr.read().decode())
-        child_pid = ready['resources'][0]['pid']
-        self._acknowledge_and_down(process, parent)
-        with self.assertRaises(ProcessLookupError): os.kill(child_pid,0)
+        def spawn(argv, **kwargs):
+            child = subprocess.Popen([sys.executable, '-c', 'import signal; signal.pause()'], **kwargs)
+            started.set()
+            return child
+        def supervise():
+            with owner:
+                return lifecycle._supervise_resources(self.manifest, spec, sys.executable,
+                    child_environment(self.manifest, {}), owner, time.monotonic()+15, spec['stop_grace'], spawn, None)
+        with patch.object(keeper, 'launch', return_value=self._fixture_keeper(program)), ThreadPoolExecutor(1) as pool:
+            supervisor = pool.submit(supervise)
+            self.assertTrue(started.wait(10))
+            yield supervisor
+            self.assertFalse(self.root.exists())
 
 
 class FakeDiscord:

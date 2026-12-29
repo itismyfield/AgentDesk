@@ -17,7 +17,7 @@ use crate::services::discord::agy_delivery::Entry;
 use crate::services::discord::agy_delivery::replace_quiet;
 use crate::services::session_host::terminal_choice::{Mode, Range, open_ranges};
 #[cfg(unix)]
-use crate::services::session_host::terminal_choice::{switch_mode, switch_resume};
+use crate::services::session_host::terminal_choice::{registration, switch_mode, switch_resume};
 use crate::services::tui_prompt_dedupe::binding_context::execution_context;
 
 type Extent = Option<(PathBuf, u64)>;
@@ -201,13 +201,16 @@ pub async fn bound_conversation(target: &Target, channel: u64) -> Option<String>
 
 #[cfg(unix)]
 pub async fn abandon(pool: &PgPool, selected: Selected, channel: u64) {
-    if switch_mode(channel) != Some(Mode::Stream) {
+    let Some(mode) = switch_mode(channel) else {
+        return;
+    };
+    if mode == Mode::Tui && registration(channel).is_some() {
         return;
     }
     let ended = match selected {
         Selected::Vacant => true,
         Selected::Target(target) if !target.live() => true,
-        Selected::Target(target) if target.record.is_recorded() => {
+        Selected::Target(target) if mode == Mode::Stream && target.record.is_recorded() => {
             replace_quiet(pool, &target.row).await.is_ok()
         }
         _ => false,

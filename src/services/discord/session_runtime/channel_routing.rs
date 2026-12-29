@@ -391,12 +391,15 @@ pub async fn resolve_channel_name(
 pub async fn fallback_channel_name(
     io: &TurnIo,
     channel_id: crate::domain::ids::ChannelId,
-) -> Option<String> {
+) -> Result<Option<String>, ReadFailure> {
     if let Some((parent_id, parent_name)) = resolve_thread_parent(io, channel_id).await {
         let parent_name = parent_name.unwrap_or_else(|| parent_id.get().to_string());
-        return Some(synthetic_thread_channel_name(&parent_name, channel_id));
+        return Ok(Some(synthetic_thread_channel_name(
+            &parent_name,
+            channel_id,
+        )));
     }
-    resolve_channel_name(io, channel_id).await.ok().flatten()
+    resolve_channel_name(io, channel_id).await
 }
 
 #[cfg(any(test, feature = "test-support"))]

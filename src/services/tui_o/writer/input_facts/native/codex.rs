@@ -21,8 +21,9 @@ struct Frame {
 
 struct RunRecords {
     start: u64,
-    mirrors: Vec<String>,
+    mirrors: Vec<[u8; 32]>,
     end: Option<(Range, Disposition)>,
+    answer: Option<Range>,
     failed: bool,
 }
 
@@ -35,8 +36,8 @@ pub(super) fn message_text(parts: &Value) -> Option<String> {
     (!texts.is_empty()).then(|| texts.join("\n"))
 }
 
-fn digest(parts: &Value) -> Option<String> {
-    message_text(parts).map(|text| format!("{:x}", Sha256::digest(text)))
+fn digest(parts: &Value) -> Option<[u8; 32]> {
+    message_text(parts).map(|text| Sha256::digest(text).into())
 }
 
 pub enum Idle {
@@ -119,6 +120,7 @@ impl Rollout {
                     start: range.0,
                     mirrors: Vec::new(),
                     end: None,
+                    answer: None,
                     failed: false,
                 },
             );
@@ -136,6 +138,13 @@ impl Rollout {
                 if let Some(hash) = digest(&p["item"]["content"]) {
                     run.mirrors.push(hash);
                 }
+            }
+            "item_completed"
+                if p["item"]["type"] == "AgentMessage"
+                    && p["item"]["phase"] == "final_answer"
+                    && p["item"]["delivery"] != "async" =>
+            {
+                run.answer = Some(range);
             }
             "error" | "turn_aborted" | "task_complete" => {
                 let success = kind == "task_complete"
@@ -180,7 +189,7 @@ impl Rollout {
                 && (run
                     .mirrors
                     .iter()
-                    .filter(|hash| fact.hashes.contains(hash))
+                    .filter(|hash| fact.hashes.0.contains(&FrameHash::Digest(**hash)))
                     .count()
                     != 1
                     || self
@@ -234,9 +243,12 @@ impl Rollout {
         binding: &SourceBinding,
         registrations: &[Registration],
         through: u64,
+        ended: bool,
     ) -> Analysis {
         let mut analysis = Analysis::default();
+        let mut opened = std::collections::HashSet::new();
         for (fact, id, run) in self.bound() {
+            let joined = !opened.insert(id);
             let mut matches = registrations.iter().filter(|r| {
                 r.matches(binding)
                     && !r.not_sent
@@ -254,7 +266,15 @@ impl Rollout {
             if matches.next().is_some() {
                 continue;
             }
-            let Some((end, disposition)) = &run.end else {
+            let answered = run
+                .answer
+                .filter(|answer| ended && joined && answer.0 >= fact.range.1)
+                .map(|answer| (answer, Disposition::Executed));
+            let closed = match &run.end {
+                Some((_, Disposition::Executed)) => run.end.clone(),
+                _ => answered.or(run.end.clone()),
+            };
+            let Some((end, disposition)) = closed else {
                 if self.open.as_deref() == Some(id) {
                     analysis.running.push(Running {
                         namespace: r.namespace.clone(),
@@ -276,8 +296,8 @@ impl Rollout {
                 absorbed_range: None,
                 membership_range: Some(fact.range),
                 membership_row: Some(fact.row.clone()),
-                closer_range: Some(*end),
-                disposition: disposition.clone(),
+                closer_range: Some(end),
+                disposition,
                 supersedes: None,
                 raw: None,
             });

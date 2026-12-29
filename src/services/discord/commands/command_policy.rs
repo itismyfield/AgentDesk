@@ -103,6 +103,11 @@ mod command_policy_tests {
             ("!tuimode 왜 안 돼?", None),
             ("!tuimode off\n이어서", None),
             ("!tuimode on now", None),
+            ("!terminal hc", Some(Kept(TextCommand::Terminal("hc")))),
+            ("!terminal rex", Some(Kept(TextCommand::Terminal("rex")))),
+            ("!terminal", None),
+            ("!terminal tmux", None),
+            ("!terminal rex 왜 안 돼?", None),
         ] {
             assert_eq!(match_text_command_for(text, false), None, "{text:?}");
             assert_eq!(match_text_command_for(text, true), expected, "{text:?}");

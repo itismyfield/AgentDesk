@@ -1,11 +1,12 @@
 """Bind an instance Driver to declared authors before importing relay assertions."""
 from dataclasses import dataclass
+import os
 import time
 import uuid
 
 from . import identity, keeper
 from .files import InstanceError, instance_root
-from .manifest import read_json, validate
+from .manifest import ACP_AGENT_BIN, ACP_AGENT_NAMES, read_json, validate
 from .profile import PROVIDERS, snowflake
 
 # Existing relay author defaults are release identities, never instance fallbacks.
@@ -17,6 +18,10 @@ class IdentityRefused(InstanceError):
     pass
 
 
+class MissingAdapter(InstanceError):
+    pass
+
+
 @dataclass(frozen=True)
 class Admission:
     manifest: dict
@@ -24,7 +29,7 @@ class Admission:
     observed: list
 
 
-def admit(base, instance_id, deadline, request=None):
+def admit(base, instance_id, deadline, request=None, *, acp_agents=False):
     request = request or identity.request_json
     stage = "runtime receipt"
     try:
@@ -59,6 +64,11 @@ def admit(base, instance_id, deadline, request=None):
         if (OPERATING_BOT_IDS.intersection(expected.values())
                 or expected['notify_bot_token'] != bots['driver']):
             raise IdentityRefused('instance Driver role mismatch')
+        if acp_agents:
+            for name in ACP_AGENT_NAMES:
+                entry = root / ACP_AGENT_BIN / name
+                if not entry.is_file() or not os.access(entry, os.X_OK):
+                    raise MissingAdapter(name)
         stage = "identity probe"
         observed = identity.probe(root, frame, deadline,
             request=lambda token,end: request('https://discord.com/api/v10/users/@me',end,token).get('id'),
@@ -72,7 +82,7 @@ def admit(base, instance_id, deadline, request=None):
                 or time.monotonic() >= deadline):
             raise IdentityRefused('current instance health mismatch')
         return Admission(manifest, run, observed)
-    except IdentityRefused:
+    except (IdentityRefused, MissingAdapter):
         raise
     except (EOFError, OSError, ValueError, TypeError, KeyError, AttributeError, StopIteration) as error:
         raise IdentityRefused(f'{stage}: {type(error).__name__}') from None
