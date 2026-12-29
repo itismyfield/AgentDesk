@@ -2557,6 +2557,114 @@ async fn ops_world(provider: &str) -> World {
 }
 
 #[tokio::test]
+async fn workspace_ops_alerts_report_each_held_input_once_pg() {
+    use crate::domain::ids::{ChannelId, MessageId};
+    use crate::server::maintenance::check_ops_alerts;
+    use crate::services::cluster::node_registry::ClusterRuntime;
+    use crate::services::discord::health::HealthRegistry;
+    use crate::services::discord::queue_io::input_owner::{
+        drive::{Drive, wake},
+        refusal::{Cause, Failure, NoKey},
+    };
+    use crate::services::discord::queue_io::retained_notice::provider_exit;
+    use crate::services::turn_orchestrator::{
+        ChannelMailboxRegistry,
+        queued_head::root_test_support::{ctx, human},
+        test_support::admit_v2_fixture,
+    };
+    use crate::test_support::wait::await_within;
+    use adk_runtime::services::{observability::ops_alerts, session_notice::public_input};
+    use tokio::time;
+    use tracing_subscriber::{Layer, filter::LevelFilter, layer::SubscriberExt};
+
+    let mut world = ops_world("claude").await;
+    let pool = &world.site.pool.clone();
+    let channel = ChannelId::new(4343);
+    for (id, cause, node, reopen, release) in [
+        (810000000001, Cause::TurnRunning, "worker", false, true),
+        (810000000002, Cause::Modal, "worker", false, false),
+        (810000000002, Cause::Modal, "gateway", true, true),
+        (810000000003, Cause::Modal, "gateway", false, true),
+    ] {
+        let _scope = tracing::subscriber::set_default(
+            tracing_subscriber::registry()
+                .with(ops_alerts::error_layer().with_filter(LevelFilter::ERROR)),
+        );
+        let mailbox = ChannelMailboxRegistry::default().handle(channel);
+        if reopen {
+            mailbox.v2_ensure_channel(&ctx(), channel).await.unwrap();
+        } else {
+            admit_v2_fixture(
+                &mailbox,
+                channel,
+                human(id, 7, "private-queue-content"),
+                &ctx(),
+            )
+            .await
+            .unwrap();
+        }
+        let (attempt, mut attempts) = tokio::sync::mpsc::unbounded_channel();
+        let actor = mailbox.clone();
+        time::pause();
+        wake(Arc::new(Drive {
+            shutdown: None,
+            notice: None,
+            settled: None,
+            mailbox: mailbox.clone(),
+            channel: channel.get(),
+            handoff: Arc::new(move |front| {
+                let (actor, attempt) = (actor.clone(), attempt.clone());
+                Box::pin(async move {
+                    actor
+                        .v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front))
+                        .await?;
+                    let _ = attempt.send(());
+                    Err(Failure::veto(NoKey::new(cause, "private-queue-content")))
+                })
+            }),
+        }));
+        await_within(attempts.recv(), WAIT_CAP).await.unwrap();
+        await_within(attempts.recv(), WAIT_CAP).await.unwrap();
+        time::advance(Duration::from_secs(121)).await;
+        await_within(attempts.recv(), WAIT_CAP).await.unwrap();
+        time::resume();
+        if release {
+            mailbox
+                .cancel_queued_primary_message(MessageId::new(id), ctx())
+                .await;
+        }
+        let worker = ClusterRuntime::test_node(node, false);
+        check_ops_alerts(pool, None, &worker, Utc::now)
+            .await
+            .unwrap();
+        assert!(world.quiet());
+    }
+    provider_exit(pool, "claude", 4344, "control")
+        .await
+        .unwrap();
+    let bots = world.bots();
+    let registry = HealthRegistry::new();
+    let gateway = ClusterRuntime::test_node("gateway", true);
+    check_ops_alerts(pool, Some((&registry, bots.as_ref())), &gateway, Utc::now)
+        .await
+        .unwrap();
+    let prompt = world.turn().await.prompt;
+    for (id, node) in [("810000000002", "worker"), ("810000000003", "gateway")] {
+        assert_eq!(prompt.matches(id).count(), 1, "{prompt}");
+        let line = prompt.lines().find(|line| line.contains(id)).unwrap();
+        assert!(
+            [node, "4343", "초", "Modal"]
+                .iter()
+                .all(|s| line.contains(*s)),
+            "{line}"
+        );
+    }
+    assert!(!prompt.contains("810000000001") && !prompt.contains("private-queue-content"));
+    assert_eq!(public_input(&prompt), "운영 알림");
+    world.site.close().await;
+}
+
+#[tokio::test]
 async fn workspace_ops_alerts_follow_the_parent_without_a_receipt_pg() {
     use crate::server::maintenance::check_ops_alerts;
     use crate::services::cluster::intake_router_hook::owner_record;
