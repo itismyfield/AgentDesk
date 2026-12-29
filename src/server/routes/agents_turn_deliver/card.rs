@@ -125,6 +125,12 @@ pub(in crate::server::routes) async fn receive(
     State(state): State<AppState>,
     Json(reference): Json<Value>,
 ) -> StatusCode {
+    if reference["kind"] == "imessage_channel" {
+        return match super::channel::receive(&state, &reference).await {
+            Some(()) => StatusCode::NO_CONTENT,
+            None => StatusCode::SERVICE_UNAVAILABLE,
+        };
+    }
     let _ = consume(&state, &reference).await;
     StatusCode::NO_CONTENT
 }

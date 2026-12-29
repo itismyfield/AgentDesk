@@ -1704,3 +1704,69 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+#[tokio::test]
+async fn imessage_single_turn_answer_and_tool_completion_pg() {
+    use crate::db::imsg_reply::{channel, read_obligation};
+    use crate::services::agents::input_result::imessage_answer;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    for (i, (provider, span, allowed)) in [
+        ("claude", Some("self"), true),
+        ("codex", Some("self"), true),
+        ("antigravity", Some("self"), true),
+        ("claude", None, false),
+        ("claude", Some("foreign"), false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("fixture-{i}");
+        let turn = format!("discord:27:{}", i + 1);
+        channel::confirm(
+            &pool,
+            &json!({"channel":true,"person":7,"origin":id,"agent":"fixture",
+            "channel_id":"27","hash":"test","turn":turn,"target":{"provider":provider}}),
+        )
+        .await
+        .unwrap();
+        commit_receipt(
+            &pool,
+            &turn,
+            "27",
+            provider,
+            &id,
+            crate::db::turns::TerminalOutcome::Completed,
+            None,
+        )
+        .await;
+        let row = read_obligation(&pool, &id).await.unwrap().unwrap();
+        assert_eq!(imessage_answer(&pool, &row).await, None);
+        let events = json!([{"kind":"tool_use","span_id":"self"},
+            {"kind":"task","span_id":span,"status":"completed"},
+            {"kind":"assistant","content":"answer <@123>"},
+            {"kind":"result","status":"success","content":"answer <@123>"}]);
+        sqlx::query(
+            "INSERT INTO session_transcripts(turn_id,channel_id,provider,events_json)
+            VALUES ($1,'27',$2,$3)",
+        )
+        .bind(&turn)
+        .bind(provider)
+        .bind(events)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let expected = if allowed {
+            "answer"
+        } else {
+            "디스코드에서 확인해 주세요."
+        };
+        assert_eq!(
+            imessage_answer(&pool, &row).await.as_deref(),
+            Some(expected),
+            "{provider}"
+        );
+    }
+    pool.close().await;
+    db.drop().await;
+}

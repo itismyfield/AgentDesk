@@ -10,6 +10,12 @@
 <!-- doc-path-refs: removed src/services/chat/turn_bridge/terminal_outcome_delivery/foreign_terminal_handoff.rs -->
 # 외부 입력의 스레드 직접 전달 설계 — #8125
 
+## #12528 아이메시지 접수
+
+새 경로는 기본으로 꺼져 있다. 서버가 등록자와 수신 글을 확인하고 원래 스레드의 소유자에게 전달한다. 같은 서버에서는 직접 호출한다. 다른 서버에는 인증된 내부 요청으로 원문과 승인 정보를 넘긴다. 수신 서버가 승인한 요청의 지문과 자기 식별자를 대조하고 기존 권한과 부모 채널을 확인한다. 공개 요청이 설정한 `imessage_channel`은 거절한다.
+
+[접수와 발송 상태](statecharts/i12528/Imessage.chart.mmd)에서 접수 완료는 소유자 큐 저장과 접수 기록이 모두 끝난 시점이다. 기존 실행 중에는 자기 차례를 기다린다. [전환과 수신 범위](design/i12528-imessage-channel.design.md)에 따라 켜기 전에는 아래 기존 경로를 유지한다.
+
 <!-- doc-path-refs: removed src/services/cluster/execution_capacity.rs -->
 <!-- doc-path-refs: removed src/services/chat/recovery/herdr_admitted_restart.rs src/services/chat/recovery/herdr_row_end.rs -->
 <!-- doc-path-refs: removed src/services/chat/recovery/herdr_row_end/owner.rs src/services/chat/recovery/herdr_row_end_live.rs -->

@@ -986,6 +986,13 @@ impl Owner {
         let canonical = canonical(original);
         let whole = digest(&canonical);
         let receipt = ticket.receipt_for(&whole);
+        let mut execution = execution;
+        if execution["metadata"]["imessage_channel"].is_object() {
+            let busy=self.snapshots().find_map(|snap| Self::context_in(snap,&receipt)?.execution.as_ref()?["metadata"]["imessage_channel"]["busy"].as_bool());
+            if let Some(busy) = busy {
+                execution["metadata"]["imessage_channel"]["busy"] = busy.into();
+            }
+        }
         let expected = super::super::v2_types::AdmissionContext {
             original: Some(canonical),
             execution: Some(execution),
@@ -1050,8 +1057,14 @@ impl super::super::super::ChannelMailboxHandle {
                 "the original's queued generation is unsettled".into(),
             ));
         }
-        self.v2_request(move |slot| {
-            Ok(match slot.as_mut() {
+        self.own_turn(move |state| {
+            let mut context = context;
+            if context["metadata"]["imessage_channel"].is_object() {
+                context["metadata"]["imessage_channel"]["busy"] = (state.cancel_token.is_some()
+                    || context["metadata"]["imessage_channel"]["busy"] == true)
+                    .into();
+            }
+            Ok(match state.queued_head.v2.as_mut() {
                 Some(owner) => owner.admit_with_context(&original, ticket, context),
                 None => Err(AdmitError::NotCommitted("V2 not adopted".into())),
             })

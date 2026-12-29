@@ -62,6 +62,14 @@ pub async fn exclusive(
     let Some(pool) = pool else {
         return crate::config::snapshot().is_some_and(|cfg| !cfg.remote_agents.inbound.is_empty());
     };
+    if let Some(message) = active
+        && crate::services::imsg_reply::channel_role().is_some()
+        && crate::db::imsg_reply::channel::active(pool, channel, message)
+            .await
+            .unwrap_or(true)
+    {
+        return true;
+    }
     match work::pending(pool).await {
         Ok(Some((_, _, target, _, Some(origin), state))) if target == channel.to_string() => active
             .map_or_else(

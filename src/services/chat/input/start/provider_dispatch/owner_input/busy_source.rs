@@ -37,6 +37,7 @@ pub async fn survived_restart(
     shared: Option<&Arc<crate::services::chat::SharedData>>,
     provider: &ProviderKind,
     channel: u64,
+    active: &mut Option<u64>,
 ) -> Option<RunningTarget> {
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedLookup, HostedRecord, HostedState,
@@ -51,13 +52,12 @@ pub async fn survived_restart(
     let id = ChannelId::new(channel);
     let owners = shared.restart.native_channel_owners.get()?;
     let owner = owners.existing(channel).await.ok()??;
-    let open_turns: Vec<String> = {
+    let open_turns: Vec<_> = {
         let state = owner.lock().await;
         let settlement = state.settlement();
         settlement
             .attempts()
             .filter_map(|(attempt, _)| settlement.control_fence(attempt))
-            .map(|fence| fence.execution_nonce().to_owned())
             .collect()
     };
     if open_turns.is_empty()
@@ -75,9 +75,10 @@ pub async fn survived_restart(
     let HostedRecord::Known(record) = &row.record else {
         return None;
     };
-    if record.state != HostedState::Bound || !open_turns.contains(&record.execution_nonce) {
-        return None;
-    }
+    let running = open_turns.iter().find(|f| {
+        record.state == HostedState::Bound && f.execution_nonce() == record.execution_nonce
+    })?;
+    *active = running.episode().map(|e| e.user_message_id).or(*active);
     let session = record.owner.logical_key.clone();
     let key = row.session_key().map(str::to_owned);
     let host =

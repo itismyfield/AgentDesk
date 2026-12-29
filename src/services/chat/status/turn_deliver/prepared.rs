@@ -22,6 +22,82 @@ impl HealthRegistry {
         Ok((ctx, token))
     }
 
+    pub async fn admit_imessage(
+        &self,
+        request: HumanInputRequest,
+        thread: Option<&ThreadTurnRuntime>,
+        writer: Option<&agy_input::WriterSelection>,
+    ) -> Result<(), String> {
+        use crate::services::chat::input::start::provider_dispatch::owner_input;
+        use crate::services::chat::queue::input_owner::{ingress, origin::InputOrigin, start};
+        let ports = self
+            .live_ports(request, None, thread, writer)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        let req = ports.request;
+        let shared = ports.shared;
+        let channel = req.channel_id;
+        let mailbox = shared.mailbox(channel);
+        let pool = shared.pg_pool.as_ref().ok_or("storage unavailable")?;
+        if !ingress::adopt(&shared, &req.provider, channel).await? {
+            return Err("owner unavailable".into());
+        }
+        let mut context = start::HeadlessProvenance {
+            owner: (req.author_id, &format!("imessage:{}", req.author_id)),
+            source: Some("imessage"),
+            metadata: req.metadata,
+            channel_hint: req.channel_name_hint.as_deref(),
+            dm: None,
+        }
+        .json("");
+        let (original, ticket) =
+            start::original(&mailbox, ("", channel.get(), &req.text), &mut context).await?;
+        let turn = context["turn_id"].clone();
+        let data = &mut context["metadata"]["imessage_channel"];
+        #[cfg(unix)]
+        if !mailbox.has_active_turn().await.unwrap_or(true) {
+            let mut active = None;
+            data["busy"] = owner_input::busy_source::survived_restart(
+                Some(&shared),
+                &req.provider,
+                channel.get(),
+                &mut active,
+            )
+            .await
+            .is_some()
+            .into();
+        }
+        data["turn"] = turn;
+        data["message"] = original.message_id.to_string().into();
+        let drive = owner_input::drive(&shared, channel);
+        let origin = (
+            ingress::execution(&req.provider, channel.get()),
+            InputOrigin::Imessage,
+        );
+        if !matches!(
+            start::admit_synthetic(
+                drive.clone(),
+                origin,
+                (&original, ticket.clone()),
+                context,
+                std::future::ready(Ok(()))
+            )
+            .await,
+            Some(ingress::Intake::Accepted)
+        ) {
+            return Err("ticket pending".into());
+        }
+        let stored = mailbox
+            .v2_admission_context(original, ticket.as_str().to_owned())
+            .await?
+            .ok_or("unconfirmed ticket")?;
+        crate::db::imsg_reply::channel::confirm(pool, &stored["metadata"]["imessage_channel"])
+            .await
+            .map_err(|e| e.to_string())?;
+        crate::services::chat::queue::input_owner::drive::wake(drive);
+        Ok(())
+    }
+
     pub async fn prepare_external_human_input_on(
         &self,
         request: HumanInputRequest,
@@ -109,7 +185,11 @@ impl HealthRegistry {
                     let unavailable =
                         |detail: &str| HumanInputError::RuntimeUnavailable(detail.to_owned());
                     let starts_cold = request.source == crate::db::decisions::SOURCE
-                        || request.source == "a2ui_card";
+                        || request.source == "a2ui_card"
+                        || request
+                            .metadata
+                            .as_ref()
+                            .is_some_and(|m| m["imessage_channel"].is_object());
                     if starts_cold {
                         let claimed = thread.claim_input().await;
                         claimed.map_err(HumanInputError::RuntimeUnavailable)?;

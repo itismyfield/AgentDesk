@@ -40,6 +40,34 @@ fn waits_as_verified_human(item: &PendingQueueItem) -> bool {
 }
 
 impl Owner {
+    pub fn prefer_imessage(&mut self) -> Result<(), String> {
+        if self.front_outstanding()
+            || self.protected_unit() != 0
+            || self.seed_front()
+            || self.effort_blocks(None)
+        {
+            return Ok(());
+        }
+        let Some(index) = (0..self.snapshot.items.len()).find(|i| {
+            self.waits_for_turn(*i)
+                && self.snapshot.queued_binds(*i).any(|b| {
+                    b.execution().is_some_and(|v| {
+                        v["source"] == "imessage" && v["metadata"]["imessage_channel"].is_object()
+                    })
+                })
+        }) else {
+            return Ok(());
+        };
+        if index > 0 {
+            let mut next = self.snapshot.clone();
+            next.items[..=index].rotate_right(1);
+            self.commit(next)?;
+            self.revoke_front();
+            self.held = None;
+        }
+        Ok(())
+    }
+
     pub fn restarting(&self, nonce: &str) -> bool {
         self.snapshot
             .queued_seed()

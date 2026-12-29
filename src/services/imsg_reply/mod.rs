@@ -122,6 +122,12 @@ pub fn with_started_contract(
     ))
 }
 
+pub fn channel_role() -> Option<std::ffi::OsString> {
+    std::env::var_os("ADK_IMESSAGE_CHANNEL").filter(|path| {
+        !path.is_empty() && !crate::config::test_instance::requested() && !is_enabled()
+    })
+}
+
 fn enabled_from_env() -> bool {
     crate::utils::env_flag("ADK_IMSG_OBLIGATIONS", false)
 }
