@@ -95,7 +95,7 @@ def _namespaces(ts, matched):
 
 def scopes(ts, matched):
     """Assign lexical scopes and restore the outer function after nested items."""
-    declarations, names, openings = set(), {}, {}
+    declarations, openings = set(), {}
     for i, token in enumerate(ts[:-1]):
         if token.kind == "code" and token.value == "fn":
             declarations.add(i + 1)
@@ -105,17 +105,23 @@ def scopes(ts, matched):
             if j < len(ts) and ts[j].value == "{":
                 openings[j] = ts[i + 1].value
     _, namespaces = _namespaces(ts, matched)
-    metadata, stack = [], []
+    metadata, contexts = [], []
+    context = ((), "<module>")
     for i, token in enumerate(ts):
-        function = "::".join(names[x] for x in stack if x in names) or "<module>"
-        namespace = [namespaces[x] for x in stack if x in namespaces]
-        metadata.append((tuple(stack), "::".join([*namespace, function])))
-        if token.kind == "code" and token.value == "{":
-            stack.append(i)
-            if i in openings:
-                names[i] = openings[i]
-        elif token.kind == "code" and token.value == "}":
-            stack.pop()
+        metadata.append(context)
+        if token.kind != "code":
+            continue
+        if token.value == "{":
+            contexts.append(context)
+            scope, name = context
+            scope += (i,)
+            if i in openings or i in namespaces:
+                function = "::".join(openings[x] for x in scope if x in openings) or "<module>"
+                namespace = [namespaces[x] for x in scope if x in namespaces]
+                name = "::".join([*namespace, function])
+            context = scope, name
+        elif token.value == "}":
+            context = contexts.pop()
     return metadata, declarations
 
 

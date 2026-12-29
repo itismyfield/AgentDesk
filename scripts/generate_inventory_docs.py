@@ -1199,7 +1199,8 @@ def build_giant_registrations(
     return registrations
 
 
-def giant_file_snapshot(root: Path, *, evaluation_date: date | None = None) -> dict[str, object]:
+def giant_file_snapshot(root: Path, *, evaluation_date: date | None = None,
+                        module_loader: Callable[[], list[ModuleEntry]] | None = None) -> dict[str, object]:
     """Evaluate structured giant truth; only proven-retirement debt is collected."""
     root = root.resolve()
     rooted_paths = {
@@ -1212,7 +1213,7 @@ def giant_file_snapshot(root: Path, *, evaluation_date: date | None = None) -> d
     previous = {name: globals()[name] for name in rooted_paths}
     try:
         globals().update(rooted_paths)
-        modules = collect_modules()
+        modules = collect_modules() if module_loader is None else module_loader()
         registrations = build_giant_registrations(modules, allow_overdue=True,
                                                    evaluation_date=evaluation_date)
     finally:
