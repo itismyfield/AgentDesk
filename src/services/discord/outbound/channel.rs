@@ -223,7 +223,6 @@ pub fn command_transport<'a>(data: &'a Data, ctx: &'a serenity::Context) -> Queu
     QueueTransport {
         io: turn_io(&http),
         cache: ctx.map(|c| channel_cache(&c.cache)),
-        gateway: ctx.map(|c| turn_io(&c.http)),
         token: &data.token,
     }
 }

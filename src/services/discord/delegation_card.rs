@@ -35,6 +35,9 @@ fn card(origin: &DelegationOrigin, worker: u64, state: &Value) -> Value {
         Some("success") => ("끝남", "완료", ""),
         Some("cancelled") => ("중단", "멈춤", ""),
         Some("retained") => ("보관", "멈춤", "실행하지 않고 보관했어요."),
+        Some("waiting") if state["overdue"] == true => {
+            ("기다리는 중 · 기한 경과", "대기", "남은 작업을 기다려요.")
+        }
         Some("waiting") => ("기다리는 중", "대기", "남은 작업을 기다려요."),
         Some(_) => ("실패", "실패", "작업 내용을 확인해 주세요."),
         None if state["overdue"] == true => (
@@ -219,7 +222,7 @@ pub(super) async fn component(
                 );
                 click_reply(&Loopback, click, &origin, &actor).await
             }
-            Err(error) => ["위임 카드를 읽지 못했습니다: ", &error].concat(),
+            Err(_) => "위임 대상을 확인하지 못했습니다. 잠시 뒤 다시 눌러 주세요.".into(),
         }
     } else {
         #[cfg(not(unix))]
@@ -233,21 +236,31 @@ pub(super) async fn component(
     Ok(true)
 }
 
-struct Loopback;
+pub struct Loopback;
 
 #[async_trait::async_trait]
 impl DelegationControl for Loopback {
-    async fn input_result(&self, agent_id: &str, origin_id: &str) -> Result<Value, String> {
-        super::local_api::get_input_result(agent_id, origin_id).await
-    }
-
     async fn stop(&self, origin_id: &str) -> Result<Value, String> {
         let id = format!("delegation:{origin_id}");
-        let mut answer = super::local_api::stop_automation(&id).await?;
-        let results = answer["results"].as_array_mut().into_iter().flatten();
-        let own = results
-            .into_iter()
-            .find(|result| result["id"] == id.as_str());
-        Ok(own.map(Value::take).unwrap_or_default())
+        let answer = super::local_api::stop_automation(&id).await?;
+        let results = answer["results"].as_array().ok_or("missing results")?;
+        let mut own = results.iter().filter(|row| row["id"] == id.as_str());
+        let Some(result) = own.next() else {
+            return Ok(Value::Null);
+        };
+        let uncertain = results.iter().any(|row| {
+            !row["id"]
+                .as_str()
+                .is_some_and(|key| key.starts_with("node:"))
+                && matches!(row["result"].as_str(), Some("failed" | "unconfirmed"))
+        });
+        let confirmed = matches!(
+            result["result"].as_str(),
+            Some("stopped" | "cancelled_before_start")
+        );
+        if own.next().is_some() || uncertain || (!confirmed && answer["ok"] != true) {
+            return Ok(Value::Null);
+        }
+        Ok(result.clone())
     }
 }

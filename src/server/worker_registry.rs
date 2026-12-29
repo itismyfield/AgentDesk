@@ -378,8 +378,9 @@ mod leader_takeover_tests {
         use crate::db::agents::insert_agent_channels_for_tests as seed_agent;
         use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
         use crate::services::agents::delegation::{
-            DelegationOrigin, DelegationTerms, RequesterWake, RequesterWaker, handoff_origin,
-            keep_accept_card, progress, record_target, result_card_loop_with_wakeup,
+            DelegationOrigin, DelegationTerms, RequesterWake, RequesterWaker, WakeOutcome,
+            handoff_origin, keep_accept_card, progress, record_target,
+            result_card_loop_with_wakeup,
         };
         use crate::services::chat::pg_wakeup::{FALLBACK, Topic, subscribe};
         use crate::test_support::wait::{WAIT_CAP, await_within};
@@ -398,7 +399,11 @@ mod leader_takeover_tests {
                     .unwrap();
                 Ok(())
             }
-            async fn wake(&self, _: &sqlx::PgPool, _: RequesterWake) -> Result<(), String> {
+            async fn wake(
+                &self,
+                _: &sqlx::PgPool,
+                _: RequesterWake,
+            ) -> Result<WakeOutcome, String> {
                 panic!("silent delegation")
             }
         }
