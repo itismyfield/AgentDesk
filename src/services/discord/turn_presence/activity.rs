@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use crate::db::dispatched_sessions::hosted_execution::HostedState;
 use crate::services::session_host::with_tmux_source_authority;
 #[cfg(unix)]
 use crate::services::session_host::{
@@ -536,29 +538,29 @@ async fn read_now(
     #[cfg(unix)]
     let (bound, admitted) = match _quiet {
         Some((quiet, now)) => {
-            use crate::db::dispatched_sessions::hosted_execution::HostedState;
             let mut run = quiet.hosted_view(shared, provider, channel, now).await;
             if let Some(pending) = run.take_if(|run| run.record.state == HostedState::Pending) {
                 if let Ok(read) =
                     tokio::task::spawn_blocking(move || HostReading::read(pending, tick)).await
                     && reattach_route(channel.get()).as_ref() == Some(&read.route)
                 {
-                    if *provider == ProviderKind::Claude {
-                        let status = read.status.as_ref().map(|s| s.state);
-                        let signal = match (read.liveness, status) {
-                            (SessionLiveness::Missing, _) => Some(Screen::Gone),
-                            (_, Some(Osc7501State::Blocked)) => Some(Screen::Blocked),
-                            _ => None,
-                        };
-                        if let Some(signal) = signal {
-                            observe(&read.nonce, signal).await;
-                        } else if read.liveness != SessionLiveness::ProbeFailed {
-                            awaiting_start = Some(read.nonce.clone());
+                    choice_window::note(channel.get(), &read, None);
+                    if read.first_screen {
+                        use Osc7501State::Blocked;
+                        let nonce = read.nonce;
+                        match (read.liveness, read.status.map(|s| s.state)) {
+                            (SessionLiveness::Missing, _) => observe(&nonce, Screen::Gone).await,
+                            (_, Some(Blocked)) => observe(&nonce, Screen::Blocked).await,
+                            (SessionLiveness::ProbeFailed, _) => {}
+                            _ => awaiting_start = Some(nonce),
                         }
                     }
-                    choice_window::note(channel.get(), &read, None);
                 }
-            } else if run.is_none() {
+            } else if let Some(bound) = &run {
+                if *provider == ProviderKind::Claude {
+                    observe(&bound.record.execution_nonce, Screen::Ready).await;
+                }
+            } else {
                 choice_window::forget(channel.get(), &shared.token_hash, provider.as_str());
             }
             (
@@ -585,10 +587,8 @@ async fn read_now(
                 if _quiet.is_some()
                     && *provider == ProviderKind::Claude
                     && observed.reason != "superseded"
-                    && let Some((nonce, signal)) = stamp
-                        .snapshot
-                        .as_ref()
-                        .and_then(|s| s.first_screen_signal())
+                    && let Some(snapshot) = &stamp.snapshot
+                    && let Some((nonce, signal)) = snapshot.first_screen_signal()
                     && (awaiting_start.as_deref() == Some(nonce) || signal == Screen::Gone)
                 {
                     observe(nonce, signal).await;
@@ -647,6 +647,7 @@ async fn read_now(
 #[cfg(unix)]
 #[derive(Debug, PartialEq, Eq)]
 struct HostReading {
+    first_screen: bool,
     route: ReattachRoute,
     nonce: String,
     turn: Option<u64>,
@@ -681,6 +682,7 @@ impl HostReading {
         };
         let (status, liveness) = CoreExecution::of(&record).map_or((None, Unknown), read);
         Self {
+            first_screen: record.state == HostedState::Pending && record.owner.provider == "claude",
             nonce: record.execution_nonce,
             route,
             turn: status.as_ref().and_then(|r| r.turn),

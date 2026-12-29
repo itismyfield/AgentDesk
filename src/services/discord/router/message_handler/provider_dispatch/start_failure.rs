@@ -432,6 +432,9 @@ impl Failure {
         });
         let blocked = read() == Screen::Blocked;
         let claude = *provider == ProviderKind::Claude;
+        let supervised = claude
+            && blocked
+            && crate::services::discord::turn_presence::supervisor::observes(provider, channel);
         let mailbox = self.mailbox.clone();
         let entered = self.mailbox.v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("V2 not adopted")?;
@@ -440,7 +443,7 @@ impl Failure {
             }
             if claude
                 && let Some(nonce) = cause.nonce()
-                && (blocked || owner.first_screen() == Some(nonce))
+                && (supervised || owner.first_screen() == Some(nonce))
             {
                 owner.observe_first_screen(nonce, Screen::Blocked)?;
                 owner.hold_front(&front)?;

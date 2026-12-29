@@ -53,27 +53,27 @@ impl Owner {
     }
 
     pub fn observe_first_screen(&mut self, nonce: &str, screen: Screen) -> Result<bool, String> {
+        let waiting = self.first_screen();
+        if screen != Screen::Blocked && waiting != Some(nonce) {
+            return Ok(false);
+        }
         let Some(front) = self.front() else {
             return Ok(false);
         };
         let now = origin::now_ms();
-        match (self.first_screen(), screen) {
-            (None, Screen::Blocked) => {
-                let cause = RetryCause::FirstScreen {
-                    nonce: nonce.into(),
-                };
-                self.enter_retry_wait(&front, cause, now)?;
-            }
-            (Some(n), Screen::Ready) if n == nonce && !self.front_outstanding() => {
-                return self.disarm(|wait| holds(wait, &front));
-            }
-            (Some(n), Screen::Gone) if n == nonce => {
+        match screen {
+            Screen::Ready if !self.front_outstanding() => self.disarm(|wait| holds(wait, &front)),
+            Screen::Gone => {
                 self.retain_host_front(&front, now, "first_screen_closed")?;
-                return Ok(true);
+                Ok(true)
             }
-            _ => {}
+            Screen::Blocked if waiting.is_none() => {
+                let nonce = nonce.to_owned();
+                self.enter_retry_wait(&front, RetryCause::FirstScreen { nonce }, now)?;
+                Ok(false)
+            }
+            _ => Ok(false),
         }
-        Ok(false)
     }
 
     pub fn retry_idle_observer(

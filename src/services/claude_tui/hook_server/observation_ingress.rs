@@ -173,10 +173,10 @@ pub fn observe_binding_hook(
                     return classify_skip(skip, command, envelope.as_ref(), true);
                 }
                 Ok(_) => {
-                    if let Err(reason) =
+                    if let Err(outcome) =
                         resume_start::record(payload_session, &hook, envelope.as_ref())
                     {
-                        return IngressOutcome::NotDurable(reason);
+                        return outcome;
                     }
                 }
                 Err(reason) => return IngressOutcome::NotDurable(reason),

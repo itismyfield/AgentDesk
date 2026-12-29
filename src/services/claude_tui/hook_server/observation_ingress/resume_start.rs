@@ -1,15 +1,19 @@
-use super::NotDurableReason;
+use super::{
+    IngressOutcome::{self, NotDurable, Unavailable},
+    NotDurableReason, UnavailableReason, current_context, discovery_done,
+};
 use crate::services::session_host::{self, with_tmux_source_authority};
 use crate::services::tui_prompt_dedupe::binding_context::{CapturedContext, HookBindingEnvelope};
 use crate::services::tui_prompt_dedupe::binding_events::{
     CauseSource, Committed, HookSignal, Proposal, hosted_launch, record_source, start_log_read,
 };
+use crate::services::tui_prompt_dedupe::hosted_execution_listed;
 
 pub(super) fn record(
     payload_session: &str,
     hook: &HookSignal,
     envelope: Option<&HookBindingEnvelope>,
-) -> Result<(), NotDurableReason> {
+) -> Result<(), IngressOutcome> {
     let mode = match (hook.event.as_str(), hook.source.as_deref()) {
         ("session_start", Some("resume")) => "resume",
         ("session_start", Some("startup")) => "fresh",
@@ -23,15 +27,20 @@ pub(super) fn record(
     else {
         return Ok(());
     };
-    let own = context.provider == "claude"
-        && context.launch_mode == mode
-        && context.expected_native_session_id.as_deref() == Some(payload_session)
-        && hosted_launch(&context.tmux_session, mode).as_deref()
-            == Some(context.execution_nonce.as_str());
-    if !own {
+    let tmux = context.tmux_session.as_str();
+    let nonce = context.execution_nonce.as_str();
+    if context.provider != "claude"
+        || context.launch_mode != mode
+        || context.expected_native_session_id.as_deref() != Some(payload_session)
+    {
         return Ok(());
     }
-    let tmux = context.tmux_session.as_str();
+    if !discovery_done() && !hosted_execution_listed(tmux) && current_context("claude", context) {
+        return Err(Unavailable(UnavailableReason::RestoreNotReady));
+    }
+    if hosted_launch(tmux, mode).as_deref() != Some(nonce) {
+        return Ok(());
+    }
     let proposal = Proposal {
         channel_id,
         provider: "claude",
@@ -42,12 +51,11 @@ pub(super) fn record(
         cause: CauseSource::Launch,
         hook: Some(hook),
     };
-    let nonce = context.execution_nonce.as_str();
     let committed = with_tmux_source_authority(tmux, |_| {
         (!session_host::execution_closing(nonce)).then(|| record_source(&proposal))
     });
     let Some(committed) = committed else {
-        return Err(NotDurableReason::ExecutionChanged);
+        return Err(NotDurable(NotDurableReason::ExecutionChanged));
     };
     let logged = match committed {
         Ok(Committed::Appended) => Ok(()),
@@ -61,6 +69,6 @@ pub(super) fn record(
     };
     logged.map_err(|error| {
         tracing::warn!(tmux, %error, "resumed start not logged; the hook retries");
-        NotDurableReason::Append
+        NotDurable(NotDurableReason::Append)
     })
 }

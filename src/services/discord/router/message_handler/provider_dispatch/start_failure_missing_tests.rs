@@ -648,6 +648,8 @@ fn claude_first_screen_waits_for_start_once_after_restart_pg() {
 fn claude_first_screen_refusal_and_close_release_the_input_pg() {
     first_screen(86_126_072, false, Answer::Decline);
     first_screen(86_126_073, false, Answer::Close);
+    first_screen(86_126_074, false, Answer::CloseSetup);
+    first_screen(86_126_075, false, Answer::CloseLogin);
 }
 
 #[derive(Clone, Copy)]
@@ -655,12 +657,16 @@ enum Answer {
     Accept,
     Decline,
     Close,
+    CloseSetup,
+    CloseLogin,
 }
 
 fn first_screen(id: u64, project: bool, answer: Answer) {
     use crate::services::claude::hosted_turn::retry_probe;
     use crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
+    use crate::services::discord::recovery_engine::session_reader::reconnect_restarted_sessions_with_shared;
     use crate::services::discord::router::intake_dispatch::boot_custody::test_support::clear_notice;
+    use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
     use crate::services::discord::{
         chat_cards::fixtures::with_desk,
         queue_io::input_owner::{
@@ -672,7 +678,6 @@ fn first_screen(id: u64, project: bool, answer: Answer) {
         turn_presence::activity::choice_window::CHOICE_WINDOWS,
     };
     use crate::services::session_host::HostKind;
-    use crate::services::tui_prompt_dedupe as bindings;
     use crate::services::turn_orchestrator::ChannelMailboxRegistry;
     use crate::test_support::wait::{WAIT_CAP, await_within};
     use axum::http::Method;
@@ -689,6 +694,8 @@ fn first_screen(id: u64, project: bool, answer: Answer) {
         async |desk| {
             let pool = desk.rig.pool().clone();
             let shared = desk.rig.shared.clone();
+            let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
+            let supervisor = LiveSupervisor::new(shared.clone(), shared.provider.clone(), id);
             let stage = if project {
                 Some(project_stage(&pool, id).await)
             } else {
@@ -724,8 +731,18 @@ fn first_screen(id: u64, project: bool, answer: Answer) {
                 .await
                 .unwrap()
                 .unwrap();
-            desk.ask("permission", "trust this folder").await;
-            desk.card(Method::POST, 1, "이 폴더를 신뢰").await;
+            let (kind, text, hint) = match answer {
+                Answer::CloseSetup => ("other", "Continue?", "초기 설정"),
+                Answer::CloseLogin => ("auth", "sign in", "로그인"),
+                _ => ("permission", "trust this folder", "이 폴더를 신뢰"),
+            };
+            desk.core.world().sessions[0].ask(kind, text);
+            supervisor.tick().await;
+            let card = desk.card(Method::POST, 1, hint).await.to_string();
+            assert!(
+                card.contains("터미널 목록") && !card.contains("버튼이 생겨요"),
+                "{card}"
+            );
             desk.answerable(1).await;
             let owner = CHOICE_WINDOWS.borrow()[&id].as_ref().unwrap().owner.clone();
             let nonce = desk.nonce.clone();
@@ -763,8 +780,14 @@ fn first_screen(id: u64, project: bool, answer: Answer) {
                 .await
                 .unwrap();
                 assert!(grant_stalled_for_tests(mailbox.clone(), id).await.is_none());
+                let runtime = shared.clone();
+                tokio::task::spawn_blocking(move || {
+                    reconnect_restarted_sessions_with_shared(&runtime, &ProviderKind::Claude)
+                })
+                .await
+                .unwrap();
                 desk.restart(|_| {}).await;
-                desk.card(Method::PATCH, 1, "이 폴더를 신뢰").await;
+                desk.card(Method::PATCH, 1, hint).await;
                 mailbox
             } else {
                 mailbox
@@ -859,8 +882,6 @@ fn first_screen(id: u64, project: bool, answer: Answer) {
                 desk.core.world().sessions[0].report("idle");
                 desk.tick().await;
                 assert!(grant_stalled_for_tests(mailbox.clone(), id).await.is_none());
-                let name = desk.rig.name();
-                bindings::install_hosted_execution(&name, &desk.nonce);
                 let path = desk.rig.root.path().join("parent.jsonl");
                 desk.hook(
                     "SessionStart",
@@ -870,7 +891,6 @@ fn first_screen(id: u64, project: bool, answer: Answer) {
                 )
                 .await;
                 desk.tick().await;
-                bindings::release_hosted_execution(&name, &desk.nonce);
                 await_within(settled.recv(), WAIT_CAP).await.unwrap();
                 assert_eq!(rx.try_recv().unwrap(), "original");
                 desk.card(Method::PATCH, 1, "창이 닫혔어요").await;
