@@ -2011,6 +2011,11 @@ mod movement_tests {
         begin_move(parent, HerdrCore, None, Some(Mode::Stream));
         end_switch(parent, true);
         chat::agy_delivery::record_custody_scan(&crate::config::runtime_root().unwrap(), [parent]);
+        worker
+            .mailbox(channel)
+            .v2_ensure_channel(&worker.queue_persistence_context(&Claude), channel)
+            .await
+            .unwrap();
         assert!(
             chat::mailbox_try_start_turn(
                 &worker,
