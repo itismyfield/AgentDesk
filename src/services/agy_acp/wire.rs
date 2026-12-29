@@ -180,21 +180,55 @@ pub(super) fn bounded(text: &str) -> String {
     format!("{}…", &text[..end])
 }
 
-pub fn permission_outcome(params: &Value, cancelling: bool) -> Value {
-    let options = params.get("options").and_then(Value::as_array);
-    let pick = |field: &str, wanted: &str| {
-        let mut options = options.into_iter().flatten();
-        let option =
-            options.find(|option| option.get(field).and_then(Value::as_str) == Some(wanted));
-        option.and_then(|option| option.get("optionId").cloned())
-    };
-    match pick("optionId", "exit-plan-bypass")
-        .or_else(|| pick("kind", "allow_once"))
-        .or_else(|| pick("kind", "allow_always"))
-    {
-        Some(option) if !cancelling => {
-            json!({"outcome": {"outcome": "selected", "optionId": option}})
-        }
-        _ => json!({"outcome": {"outcome": "cancelled"}}),
+pub(super) fn plan_exit(params: &Value) -> Option<&str> {
+    let options = params["options"].as_array()?;
+    if params["toolCall"]["kind"] != "switch_mode" {
+        return None;
     }
+    let mut exits = options
+        .iter()
+        .filter_map(|option| match option["optionId"].as_str()? {
+            id @ ("exit-plan-bypass" | "implement_plan") => Some(id),
+            _ => None,
+        });
+    let exit = exits.next()?;
+    exits.next().is_none().then_some(exit)
+}
+
+pub(super) fn permission_outcome(option: Option<&str>) -> Value {
+    match option {
+        Some(id) => json!({"outcome":{"outcome":"selected","optionId":id}}),
+        None => json!({"outcome":{"outcome":"cancelled"}}),
+    }
+}
+
+pub(super) fn approval(p: &Value) -> crate::services::agent_protocol::choice::ChoiceRequest {
+    let call = &p["toolCall"];
+    let options = p["options"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let once = |kind: &str| {
+        let mut matches = options.iter().filter(|o| o["kind"] == kind);
+        let id = matches.next()?["optionId"].as_str()?;
+        (!id.is_empty()
+            && matches.next().is_none()
+            && options.iter().filter(|o| o["optionId"] == id).count() == 1)
+            .then(|| id.to_owned())
+    };
+    let kind = call["kind"].as_str().unwrap_or_default();
+    let name = p["_meta"]["claudeCode"]["toolName"]
+        .as_str()
+        .or_else(|| call["_meta"]["claudeCode"]["toolName"].as_str())
+        .unwrap_or(kind);
+    let identified = call["toolCallId"]
+        .as_str()
+        .is_some_and(|s| !s.trim().is_empty());
+    crate::services::agent_protocol::choice::ChoiceRequest::approval(
+        name,
+        &call["rawInput"],
+        "",
+        once("allow_once").filter(|_| identified),
+        once("reject_once"),
+    )
 }
