@@ -11,7 +11,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 
 use super::super::{
@@ -24,7 +24,7 @@ use crate::services::agy_acp::{
     dialect::Dialect,
     model::ModelOptions,
     protocol,
-    recorded_steering::SteeringSeat,
+    recorded_steering::{SteeringSeat, active},
     relay::{
         idle::{self, Activity, OPENED},
         journal::{LOG, exited},
@@ -161,7 +161,7 @@ pub async fn prompt_on(
     }
     let mut handed_off = false;
     let result = {
-        let (setup_done, mut setup) = tokio::sync::oneshot::channel();
+        let (setup_done, setup) = oneshot::channel();
         let handed_off = &mut handed_off;
         let forward = async {
             if !request.prompt.is_empty() {
@@ -183,19 +183,12 @@ pub async fn prompt_on(
                 }
             }
         };
-        tokio::pin!(forward);
-        let bounded_setup = async {
-            tokio::select! {
-                biased;
-                result = forward.as_mut() => result,
-                Ok(()) = &mut setup => forward.as_mut().await,
-                _ = tokio::time::sleep_until(deadline) => Err("agy recorded turn awaits custody recovery".into()),
-            }
-        };
         tokio::select! {
             biased;
             _ = update.changed() => Err("agy recorded turn authority changed".into()),
-            result = bounded_setup => result,
+            result = bounded_setup(deadline, setup, forward) => {
+                result.unwrap_or_else(|| Err("agy recorded turn awaits custody recovery".into()))
+            }
         }
     };
     match result {
@@ -714,7 +707,7 @@ async fn drive_screen(
     authority: Authority<'_>,
     observer: &mut impl RecordedObserver,
     handed_off: &mut bool,
-    setup_done: tokio::sync::oneshot::Sender<()>,
+    setup_done: oneshot::Sender<()>,
 ) -> Result<(), PromptFailure> {
     let opening = request.prompt.is_empty();
     let id = request.resume.ok_or("agy screen has no conversation")?;
@@ -1229,7 +1222,7 @@ async fn drive(
     authority: (&OwnershipGate, u64),
     observer: &mut impl RecordedObserver,
     handed_off: &mut bool,
-    setup_done: tokio::sync::oneshot::Sender<()>,
+    setup_done: oneshot::Sender<()>,
 ) -> Result<(), PromptFailure> {
     let steering = observer.steering_enabled() && request.prompt != "/compact";
     let relay = (launch.dir(), launch.header(), request.key);
@@ -1596,38 +1589,131 @@ async fn drive_with_cancel<T>(
     result
 }
 
-const RECOVERY_LOST: &str = "agy recovery controller authority changed";
-
-fn recovery_watch(
-    (gate, epoch): Authority<'_>,
-) -> Result<watch::Receiver<GatewayObservation>, String> {
-    let updates = gate.subscribe();
-    if updates.borrow().epoch() != Some(epoch) {
-        return Err(RECOVERY_LOST.into());
+pub async fn recover_prompt(
+    relay: Source<'_>,
+    prompt: &output::RecordedPrompt,
+    cancel: Option<&Arc<CancelToken>>,
+    authority: Authority<'_>,
+    observer: &mut impl RecordedObserver,
+) -> Result<Option<output::RecordedPrompt>, String> {
+    let Ok(updates) = recovery_watch(authority) else {
+        return Ok(None);
+    };
+    if prompt.terminal.is_some() {
+        return Ok(None);
     }
-    Ok(updates)
+    let (ready, setup) = oneshot::channel();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let run = reattach_prompt(relay, prompt, cancel, authority, observer, ready);
+    while_owned(updates, async {
+        bounded_setup(deadline, setup, Box::pin(run))
+            .await
+            .unwrap_or(Ok(None))
+    })
+    .await
 }
 
-fn recovery_cancel(cancel: Option<&Arc<CancelToken>>) -> Arc<CancelToken> {
-    cancel
-        .cloned()
-        .unwrap_or_else(|| Arc::new(CancelToken::new()))
+async fn reattach_prompt(
+    relay: Source<'_>,
+    prompt: &output::RecordedPrompt,
+    cancel: Option<&Arc<CancelToken>>,
+    authority: Authority<'_>,
+    observer: &mut impl RecordedObserver,
+    ready: oneshot::Sender<()>,
+) -> Result<Option<output::RecordedPrompt>, String> {
+    let (dir, header, key) = relay;
+    if prompt.ownership() != (key, header.execution_nonce)
+        || header.destination != key.destination.get()
+    {
+        return Err("agy recovery prompt differs from the relay".into());
+    }
+    let Some(controller) = Controller::attach_for_recovery(dir, header)
+        .await
+        .map_err(error)?
+    else {
+        return match active(key.destination.get()).and_then(|seat| seat.recovered(header, key)) {
+            Some(progress) => {
+                observe_recovered(relay, progress, authority.1, observer, ready).await
+            }
+            None => Ok(None),
+        };
+    };
+    let reader = read_prompt(None, relay).await?;
+    let Some(current) = reader.prompt() else {
+        return Ok(None);
+    };
+    current.recover_display(dir, header, authority);
+    if current.terminal.is_some() {
+        return Ok(reader.into_result().0);
+    }
+    let (mut pending, cancelling, _) = reader.commands();
+    let control = controller.prompt_control(relay.1, prompt.rpc_id, output::prompt_action(key));
+    let mut driver = Driver {
+        controller,
+        prompt_reader: Some(reader),
+        prefix: Prefix::open(dir, header).map_err(error)?,
+        next_id: prompt.rpc_id,
+        session: Some(prompt.session.clone()),
+        dialect: prompt.output.dialect,
+        cancelling,
+        cancel: cancel.map(Arc::as_ref),
+        authority,
+    };
+    let stop = recovery_cancel(cancel);
+    if let Some(gate) = authority.0.handle()
+        && let Some(seat) = driver.seat(relay, Some(stop.clone()))
+    {
+        driver.reply_pending(None, &mut pending).await?;
+        let gateway = authority.1;
+        let updates = recovery_watch((&gate, gateway))?;
+        let (advanced, progress) = watch::channel(());
+        seat.publish(progress.clone());
+        let (dir, header) = (dir.to_owned(), header.clone());
+        tokio::spawn(async move {
+            let authority = (gate.as_ref(), gateway);
+            let mut driver = Driver {
+                cancel: Some(&stop),
+                authority,
+                ..driver
+            };
+            let mut advanced = Advanced(advanced);
+            let relay = (dir.as_path(), &header, key);
+            let follow = driver.follow_recovered(relay, Some(&seat), &mut advanced);
+            let run = drive_with_cancel(relay, &control, Some(&stop), authority, follow);
+            if let Err(error) = while_owned(updates, run).await {
+                tracing::warn!(channel = key.destination.get(), %error, "agy recovered prompt lost its controller");
+            }
+            drop(seat);
+            drop(advanced);
+        });
+        return observe_recovered(relay, progress, authority.1, observer, ready).await;
+    }
+    let forward = async {
+        driver.reply_pending(None, &mut pending).await?;
+        let seat = driver.seat(relay, cancel.cloned());
+        driver
+            .follow_recovered(relay, seat.as_ref(), observer)
+            .await
+    };
+    drive_with_cancel(relay, &control, cancel.map(Arc::as_ref), authority, forward).await
 }
 
-async fn while_owned<T>(
-    mut updates: watch::Receiver<GatewayObservation>,
-    run: impl Future<Output = Result<T, String>>,
-) -> Result<T, String> {
-    tokio::select! {
-        biased;
-        _ = updates.changed() => Err(RECOVERY_LOST.into()),
-        result = run => result,
+struct Advanced(watch::Sender<()>);
+
+impl RecordedObserver for Advanced {
+    async fn discard(&mut self, _: &str) -> Result<(), String> {
+        Err("agy recovered prompt keeps its recorded selector".into())
+    }
+
+    async fn bind(&mut self, _: &str) -> Result<(), String> {
+        Err("agy recovered prompt keeps its recorded selector".into())
+    }
+
+    async fn observed(&mut self, _: &output::RecordedPrompt) -> Result<(), String> {
+        self.0.send_replace(());
+        Ok(())
     }
 }
-
-#[path = "recorded_recovery.rs"]
-mod recorded_recovery;
-pub use recorded_recovery::recover_prompt;
 
 async fn while_observing<T>(
     observer: &mut impl RecordedObserver,
@@ -1643,9 +1729,38 @@ async fn while_observing<T>(
     }
 }
 
+async fn observe_recovered(
+    relay: Source<'_>,
+    mut progress: watch::Receiver<()>,
+    epoch: u64,
+    observer: &mut impl RecordedObserver,
+    ready: oneshot::Sender<()>,
+) -> Result<Option<output::RecordedPrompt>, String> {
+    if observer.follow_until_terminal() {
+        let _ = ready.send(());
+    }
+    let mut previous = None;
+    let mut driven = true;
+    loop {
+        let reader = read_prompt(previous.take(), relay).await?;
+        if !driven {
+            let done = reader.into_result().0.filter(|p| p.terminal.is_some());
+            if let Some(prompt) = &done {
+                prompt.display(epoch);
+            }
+            return Ok(done);
+        }
+        if let Some(open) = reader.prompt().filter(|prompt| prompt.terminal.is_none()) {
+            observer.observed(open).await?;
+        }
+        previous = Some(reader);
+        driven = while_observing(observer, progress.changed()).await?.is_ok();
+    }
+}
+
 #[path = "recorded_setup.rs"]
 mod recorded_setup;
-use recorded_setup::ResidentSetup;
+use recorded_setup::{ResidentSetup, bounded_setup, recovery_cancel, recovery_watch, while_owned};
 
 struct Scan {
     parked: Option<(TurnKey, bool)>,
