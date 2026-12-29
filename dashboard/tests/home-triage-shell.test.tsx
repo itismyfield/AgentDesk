@@ -186,7 +186,7 @@ describe("Slice 1 — Home 3-second triage, unlinked sessions, activity sort, an
         stale: false,
         fetched_at: Math.floor(now / 1000),
       },
-    ], true);
+    ], true, now);
     expect(formatKstReset(resetEpochSec * 1000, tr)).toBe("11/25 09:00 초기화");
 
     const staleSession = makeSession("camping-ag", {

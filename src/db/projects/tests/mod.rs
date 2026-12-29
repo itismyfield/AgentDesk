@@ -65,9 +65,15 @@ impl Lab {
             status: ProjectStatus::Active,
             ..ProjectInput::default()
         };
-        create(&self.pool, &input, &self.pipelines[pipeline], ME)
-            .await
-            .unwrap()
+        create(
+            &self.pool,
+            &input,
+            &self.pipelines[pipeline],
+            ME,
+            &self.workspaces,
+        )
+        .await
+        .unwrap()
     }
 
     async fn add(&self, project: &str, id: &str, needs: &[&str]) -> Result<Item> {
