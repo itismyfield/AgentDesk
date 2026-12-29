@@ -11,6 +11,49 @@ use adk_runtime::services::org_catalog::AuthCatalogSnapshot;
 use std::collections::HashMap;
 
 #[test]
+fn switching_provider_uses_the_turn_account_and_preserves_the_original_binding() {
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().canonicalize().unwrap();
+    let _home = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &path);
+    let writer = path.join(".adk/profiles/claude/writer");
+    let work = path.join(".adk/profiles/codex/work");
+    std::fs::create_dir_all(&writer).unwrap();
+    std::fs::create_dir_all(&work).unwrap();
+    let schema = serde_json::json!({
+        "version": 1,
+        "provider_auth_profiles": {
+            "writer": {"provider": "claude", "home": writer},
+            "work": {"provider": "codex", "home": work}
+        },
+        "provider_auth_primary_profiles": {"codex": "work"},
+        "agents": {"author": {"display_name": "Author", "provider": "claude", "auth_profile": "writer"}},
+        "channels": {"by_id": {
+            "42": {"agent": "author", "auth_profile": "writer"},
+            "43": {"agent": "author", "provider": "codex", "auth_profile": "writer"}
+        }}
+    });
+    let snapshot = AuthCatalogSnapshot::from(parse_org_schema(&schema.to_string()).unwrap());
+    let launch = |provider, channel| {
+        launch_overlay_parts(
+            Some(&snapshot),
+            &provider,
+            Some(channel),
+            Some("author"),
+            &snapshot.profiles,
+        )
+        .map(|(overlay, _)| overlay.home)
+    };
+    assert_eq!(launch(ProviderKind::Codex, 42).unwrap(), Some(work));
+    assert_eq!(launch(ProviderKind::Claude, 42).unwrap(), Some(writer));
+    assert!(
+        launch(ProviderKind::Codex, 43)
+            .unwrap_err()
+            .contains("does not match turn provider")
+    );
+}
+
+#[test]
 fn normalized_selection_inputs_preserve_launch_and_fallback_results() {
     let runtime = crate::config::TestRuntimeRootGuard::with_env_lock();
     let home = tempfile::tempdir().unwrap();

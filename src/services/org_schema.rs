@@ -75,6 +75,10 @@ fn configured_launch_profile(
     channel_id: Option<u64>,
     agent_id: Option<&str>,
 ) -> Option<String> {
+    let applies_to_turn = |raw: Option<&str>| {
+        raw.and_then(ProviderKind::from_str)
+            .is_none_or(|bound| &bound == provider)
+    };
     let channel_profile = channel_id.and_then(|id| {
         let snapshot = schema?;
         let channel = id.to_string();
@@ -89,6 +93,7 @@ fn configured_launch_profile(
                         .iter()
                         .any(|agent| agent.channel_id.is_none() && agent.agent_id == input.agent_id)
             })
+            .filter(|input| applies_to_turn(input.provider.as_deref()))
             .and_then(|input| input.channel_profile.clone())
     });
     let agent_profile = agent_id.and_then(|id| {
@@ -96,6 +101,7 @@ fn configured_launch_profile(
             .bindings
             .iter()
             .find(|input| input.channel_id.is_none() && input.agent_id == id)
+            .filter(|input| applies_to_turn(input.provider.as_deref()))
             .and_then(|input| input.agent_profile.clone())
     });
     configured_auth_profile(channel_profile.as_deref(), agent_profile.as_deref())
@@ -307,13 +313,14 @@ fn spawn_auth_overlay_for_context(
 ) -> Result<crate::services::provider_auth_profile::ProviderAuthOverlay, String> {
     let overlay = routed_launch_overlay(&provider, channel_id, agent_id, AccountLookup::Launch)?;
     if let Some(binding) = channel_id.and_then(|id| org_role_binding(ChannelId::new(id), None)) {
-        if let Some(bound_provider) = binding.provider.clone() {
+        if let Some(bound_provider) = binding.provider {
+            let model = binding.model.filter(|_| bound_provider == provider);
             let identity = identity_from_parts(
                 &binding.role_id,
                 &binding.role_id,
-                bound_provider,
-                binding.model.clone(),
-                Some(binding.auth_profile.as_str()),
+                provider,
+                model,
+                Some(&overlay.profile_id),
             );
             tracing::info!(
                 identity = %identity_label(&identity),
