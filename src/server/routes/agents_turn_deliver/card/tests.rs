@@ -439,8 +439,13 @@ fn turn_requests_cannot_answer_a_permission_card_pg() {
         let shared = &desk.rig.shared;
         let channel = id.to_string();
         let pool = desk.rig.pool();
-        crate::db::agents::insert_agent_channels_for_tests(pool, "fixture", Some(&channel), None)
-            .await;
+        crate::db::agents::insert_agent_channels_for_tests(
+            pool,
+            "fixture",
+            Some(&channel),
+            "claude",
+        )
+        .await;
         let registry = shared.health_registry().unwrap();
         let mut config = desk.rig.config.clone();
         config.session_hosts = session_hosts::with_boot(|boot| boot.unwrap().config().clone());

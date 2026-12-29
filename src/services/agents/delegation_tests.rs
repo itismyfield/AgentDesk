@@ -1004,8 +1004,13 @@ async fn claude_background_followup_closed_before_parent_persist_completes_deleg
 async fn a_deleted_requester_does_not_receive_an_old_reply_after_reconnect_pg() {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    crate::db::agents::insert_agent_channels_for_tests(&pool, "requester", Some("7000001"), None)
-        .await;
+    crate::db::agents::insert_agent_channels_for_tests(
+        &pool,
+        "requester",
+        Some("7000001"),
+        "claude",
+    )
+    .await;
     let origin = delegated(&pool, &DelegationTerms::default()).await;
     end_turn(
         &pool,
