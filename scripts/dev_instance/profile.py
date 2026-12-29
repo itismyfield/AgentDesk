@@ -76,7 +76,8 @@ def validate_profile(profile):
     if FEATURE_KEYS - set(features):
         raise Unevaluable("missing feature declarations")
     agent = features.get("claude_agent", {})
-    if (not isinstance(agent, dict) or agent.keys() - {"kind", "model", "role_file"}
+    if (not isinstance(agent, dict) or agent.keys() - {"kind", "model", "role_file", "ask_permission"}
+            or type(agent.get("ask_permission", False)) is not bool
             or agent.get("kind", "general") not in ("general", "secretary")
             or agent.get("model", "haiku") not in ("haiku", "sonnet")):
         raise InstanceError("invalid Claude test agent declaration")
