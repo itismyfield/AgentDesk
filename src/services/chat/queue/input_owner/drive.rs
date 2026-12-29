@@ -12,6 +12,7 @@ use super::refusal::{Attempt, Cause, Refusal};
 use crate::domain::provider::ProviderKind;
 use crate::logging::observation::{Change, Observations};
 use crate::services::chat::grant_fence::GrantFence;
+use crate::services::turn_orchestrator::queued_head::v2::DriveState;
 use crate::services::turn_orchestrator::queued_head::v2_types::{DriveBlock, FrontState};
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 use adk_failure_policy::{Alarm, Disposition, Failure, RetryBudget, resolve};
@@ -73,10 +74,17 @@ pub struct Drive {
 }
 
 impl Drive {
-    pub(super) async fn state(
-        &self,
-        notices: bool,
-    ) -> Option<crate::services::turn_orchestrator::queued_head::v2::DriveState> {
+    async fn waiting_choice(&self) -> Result<Option<String>, String> {
+        match &self.notice {
+            #[cfg(unix)]
+            Some(super::delay_notice::DelayNotice::Discord(shared)) => {
+                crate::services::chat::session_choice::waiting(shared, self.channel).await
+            }
+            _ => Ok(None),
+        }
+    }
+
+    pub(super) async fn state(&self, notices: bool) -> Option<DriveState> {
         self.mailbox
             .v2_request(move |slot| Ok(slot.as_ref().and_then(|owner| owner.drive_state(notices))))
             .await
@@ -154,6 +162,11 @@ pub fn wake(drive: Arc<Drive>) {
 
 pub(crate) fn arm_deadline(drive: Arc<Drive>) {
     request(drive, false);
+}
+
+#[cfg(unix)]
+pub(crate) fn choice_changed(channel: u64) {
+    lane(channel).changed.notify_one();
 }
 
 pub(super) fn notify_follower(channel: u64, mailbox: &ChannelMailboxHandle) -> bool {
@@ -255,15 +268,46 @@ struct Recheck {
 }
 
 impl Recheck {
-    fn warn_at(
+    async fn warn_at(
         &mut self,
-        channel: u64,
-        source: Source,
-        reason: &dyn std::fmt::Debug,
+        drive: &Drive,
+        state: Option<&DriveState>,
+        refused: Option<&Refusal>,
+        passing: bool,
     ) -> Option<Instant> {
+        let state = state.filter(|state| state.source == self.source)?;
+        let source = state.source?;
+        let channel = drive.channel;
+        let reason: &(dyn std::fmt::Debug + Sync) = match (&state.blocked, refused) {
+            (Some(DriveBlock::HeadInjection), _) => {
+                if !passing {
+                    log_block(channel, source, DriveBlock::HeadInjection);
+                }
+                return None;
+            }
+            _ if self.warned => return None,
+            (Some(DriveBlock::OutstandingClaim), _) | (None, None) if passing => return None,
+            (Some(DriveBlock::TurnRunning), _)
+            | (_, Some(Refusal::BeforeKey(Cause::TurnRunning)))
+            | (None, None) => {
+                self.held_since = None;
+                return None;
+            }
+            (_, Some(reason)) => reason,
+            (Some(blocked), None) => blocked,
+        };
+        match drive.waiting_choice().await {
+            Ok(Some(_)) => {
+                self.held_since = None;
+                return None;
+            }
+            Err(_) => return Some(Instant::now() + Duration::from_millis(TICK_RETRY_MS)),
+            Ok(None) if state.changes.has_changed().unwrap_or(true) => return None,
+            Ok(None) => {}
+        }
         let started = *self.held_since.get_or_insert_with(Instant::now);
         let elapsed = started.elapsed();
-        if !self.warned && elapsed >= WARN_AFTER {
+        if elapsed >= WARN_AFTER {
             self.warned = true;
             ops_alerts::held_input(channel, source.0, elapsed.as_secs(), reason);
             tracing::warn!(
@@ -438,31 +482,9 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
             }
         }
 
-        let warn = state.as_ref().zip(source).and_then(|(state, source)| {
-            if Some(source) != recheck.source {
-                return None;
-            }
-            let reason: &dyn std::fmt::Debug = match (&state.blocked, refused) {
-                (Some(DriveBlock::HeadInjection), _) => {
-                    if pass.is_none() {
-                        log_block(drive.channel, source, DriveBlock::HeadInjection);
-                    }
-                    return None;
-                }
-                (Some(DriveBlock::OutstandingClaim), _) | (None, None) if pass.is_some() => {
-                    return None;
-                }
-                (Some(DriveBlock::TurnRunning), _)
-                | (_, Some(Refusal::BeforeKey(Cause::TurnRunning)))
-                | (None, None) => {
-                    recheck.held_since = None;
-                    return None;
-                }
-                (_, Some(reason)) => reason,
-                (Some(blocked), None) => blocked,
-            };
-            recheck.warn_at(drive.channel, source, reason)
-        });
+        let warn = recheck
+            .warn_at(&drive, state.as_ref(), refused, pass.is_some())
+            .await;
         let due_ms = state
             .as_ref()
             .filter(|_| pass.is_none() || armed_during_pass)
@@ -710,12 +732,10 @@ async fn rest_front_hold(drive: &Drive) {
 async fn settle_due(drive: &Arc<Drive>, notices: bool) -> Result<bool, String> {
     let now = wall_ms(drive.channel);
     let shutdown = drive.shutdown.clone();
-    let choice = match &drive.notice {
-        #[cfg(unix)]
-        Some(super::delay_notice::DelayNotice::Discord(shared)) if staged(drive) => {
-            crate::services::chat::session_choice::waiting(shared, drive.channel).await
-        }
-        _ => Ok::<_, String>(None::<String>),
+    let choice = if staged(drive) {
+        drive.waiting_choice().await
+    } else {
+        Ok(None)
     };
     let waiting = choice.as_ref().map(Option::is_some).map_err(Clone::clone);
     let (claimed, regrant) = drive
