@@ -1139,9 +1139,12 @@ fn a_permission_window_is_one_card_that_allows_once_or_refuses_pg() {
 #[cfg(unix)]
 #[test]
 fn codex_thread_question_after_done_accepts_one_click_and_retires_on_text_pg() {
+    use super::super::adk_session::build_namespaced_session_key;
+    use super::super::tui_prompt_relay::relay_observed_prompt;
     use super::super::turn_presence::activity::tests::settled_reason;
     use super::super::turn_presence::supervisor::tests::LiveSupervisor;
-    use crate::services::session_host::HostKind;
+    use crate::services::session_host::{HostKind, thread_host};
+    use crate::services::{tui_prompt_dedupe as dedupe, turn_host};
     use std::io::Write;
     for (id, kind) in [
         (86_031_414, HostKind::HerdrCore),
@@ -1155,6 +1158,24 @@ fn codex_thread_question_after_done_accepts_one_click_and_retires_on_text_pg() {
             async |desk| {
                 let core = desk.core;
                 let shared = desk.rig.shared.clone();
+                let provider = &shared.provider;
+                let name = provider.build_tmux_session_name(&format!("s1e-{id}"));
+                let key = build_namespaced_session_key(&shared.token_hash, provider, &name);
+                turn_host::for_turn(Some(desk.rig.pool()), provider, id, Some(&key)).await;
+                dedupe::register_tmux_channel(&name, id);
+                let observed = |event: &str, steer_echo| dedupe::ObservedTuiPrompt {
+                    provider: "codex".into(),
+                    tmux_session_name: name.clone(),
+                    prompt: core.world().sessions[0].typed.last().unwrap().clone(),
+                    source_event_id: Some(event.into()),
+                    observed_at: chrono::Utc::now(),
+                    ssh_direct_observation_generation:
+                        dedupe::SSH_DIRECT_OBSERVATION_GENERATION_UNRECORDED,
+                    hook_prompt_id: None,
+                    native_turn_id: Some(event.into()),
+                    steer_echo,
+                    hosted_source: None,
+                };
                 let path = desk.rig.root.path().join("parent.jsonl");
                 let append = |record: Value| {
                     writeln!(
@@ -1239,6 +1260,9 @@ fn codex_thread_question_after_done_accepts_one_click_and_retires_on_text_pg() {
                         let (a, b) = tokio::join!(desk.press(n, &card, 1), desk.press(n, &card, 1));
                         assert_ne!(a, b);
                         desk.closed_with(n, "<@77>: ‘Blue’ 답을 접수했어요.").await;
+                        let before = desk.posts();
+                        relay_observed_prompt(&shared, observed(turn, working)).await;
+                        assert_eq!(desk.posts(), before, "Discord answer echoed for {kind:?}");
                         sent.push("Blue");
                         text();
                     }
@@ -1269,6 +1293,21 @@ fn codex_thread_question_after_done_accepts_one_click_and_retires_on_text_pg() {
                 assert!(desk.press(7, &sync, 5).await);
                 desk.disabled(7).await;
                 assert!(desk.keys().ends_with(&["6".into(), "enter".into()]));
+                let before = desk.posts();
+                relay_observed_prompt(&shared, observed("typed", false)).await;
+                thread_host::record_judged(id, provider, None);
+                assert_eq!(desk.posts(), before + 1);
+                let calls = desk.sent.borrow();
+                let post = calls
+                    .iter()
+                    .rev()
+                    .find(|(how, ..)| *how == Method::POST)
+                    .unwrap();
+                let body = post.2["content"].as_str().unwrap();
+                assert!(
+                    body.contains("tui direct input") && body.contains("Blue"),
+                    "{body}"
+                );
             },
         );
     }

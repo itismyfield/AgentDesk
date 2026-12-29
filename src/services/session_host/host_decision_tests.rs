@@ -187,6 +187,34 @@ async fn thread_launch_decision_table_pg() {
             want == ChildFresh,
             "{entry}"
         );
+        if entry == "NewThread" {
+            use crate::db::dispatched_sessions::hosted_execution::{external, test_support};
+            let mut owner = test_support::owner(&channel.to_string());
+            owner.logical_key = name;
+            let mut tx = pool.begin().await.unwrap();
+            external::register(
+                &mut tx,
+                &owner,
+                &key,
+                "/outside",
+                "outside-session",
+                async { Ok(()) },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            tx.commit().await.unwrap();
+            assert!(!admits_thread_bootstrap(Some(&pool), TOKEN, &provider, channel).await);
+            external::request_release(&pool, &owner.channel_id)
+                .await
+                .unwrap()
+                .unwrap();
+            let saved = external::bound_cwd(&pool, channel, "claude", TOKEN)
+                .await
+                .unwrap();
+            assert_eq!(saved.as_deref(), Some("/outside"));
+            assert!(!admits_thread_bootstrap(Some(&pool), TOKEN, &provider, channel).await);
+        }
         if entry == "Unread" {
             let facts = ThreadLaunchFacts::new(hosted_parent).with_observation(Some(&key), &row);
             assert_eq!(
