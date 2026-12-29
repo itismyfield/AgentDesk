@@ -49,11 +49,9 @@ pub async fn prepare_input(
     mode: IntakeRoutingMode,
 ) -> Result<Option<Box<Prepared>>, IntakeBlockedReason> {
     check_attached(pool, id.raw_channel_id()).await?;
-    if let Ok(channel) = id.raw_channel_id().parse() {
-        crate::services::tui_o::cutover::resolve_reserved_child(id.provider(), channel)
-            .await
-            .map_err(|detail| IntakeBlockedReason::RoutingDependencyFailed { detail })?;
-    }
+    intake_route::resolve_input_channel(id.provider(), id.raw_channel_id().parse().ok())
+        .await
+        .map_err(|detail| IntakeBlockedReason::RoutingDependencyFailed { detail })?;
     match prepare(pool, id, policy, gateway, mode, None)
         .await
         .map_err(|e| IntakeBlockedReason::postgres("input fallback", e))?

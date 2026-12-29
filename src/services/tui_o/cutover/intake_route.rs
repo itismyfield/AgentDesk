@@ -10,7 +10,9 @@ pub use input::{
     check_hold, classify_input_placement, for_claimed_input, for_input_placement,
     held_input_channels, observe_input_placement, transient_placement,
 };
-pub(crate) use input::{classify_text_input_placement, selected_codex_input};
+pub(crate) use input::{
+    classify_text_input_placement, resolve_input_channel, selected_codex_input,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IntakeRoute {
