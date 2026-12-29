@@ -108,29 +108,6 @@ fn question(facts: &InputFacts, status: &Osc7501Record) -> Option<WindowQuestion
     }
 }
 
-pub(super) async fn observe(
-    shared: &Arc<SharedData>,
-    channel: ChannelId,
-    nonce: &str,
-    screen: crate::services::claude_tui::busy_inject::Screen,
-) {
-    let Some(mailbox) = shared.mailbox_peek(channel) else {
-        return;
-    };
-    let nonce = nonce.to_owned();
-    let observed = mailbox
-        .v2_request(move |slot| match slot {
-            Some(owner) => owner.observe_first_screen(&nonce, screen),
-            None => Ok(false),
-        })
-        .await;
-    match observed {
-        Ok(true) => shared.owner_wake(channel),
-        Err(error) => tracing::warn!(%channel, %error, "first screen observation not recorded"),
-        _ => {}
-    }
-}
-
 pub(super) fn note(channel: u64, run: &HostReading, facts: Option<&InputFacts>) {
     if run.liveness == SessionLiveness::ProbeFailed {
         return;

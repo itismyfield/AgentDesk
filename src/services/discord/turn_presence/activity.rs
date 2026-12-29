@@ -512,6 +512,26 @@ async fn read_now(
     #[cfg(unix)]
     let tick = _quiet.map_or_else(Instant::now, |(_, now)| now.into_std());
     #[cfg(unix)]
+    use crate::services::claude_tui::busy_inject::Screen;
+    #[cfg(unix)]
+    let observe = async |nonce: &str, screen: Screen| {
+        let Some(mailbox) = shared.mailbox_peek(channel) else {
+            return;
+        };
+        let nonce = nonce.to_owned();
+        let observed = mailbox
+            .v2_request(move |slot| match slot {
+                Some(owner) => owner.observe_first_screen(&nonce, screen),
+                None => Ok(false),
+            })
+            .await;
+        match observed {
+            Ok(true) => shared.owner_wake(channel),
+            Err(error) => tracing::warn!(%channel, %error, "first screen observation not recorded"),
+            _ => {}
+        }
+    };
+    #[cfg(unix)]
     let mut awaiting_start = None;
     #[cfg(unix)]
     let (bound, admitted) = match _quiet {
@@ -523,7 +543,6 @@ async fn read_now(
                     tokio::task::spawn_blocking(move || HostReading::read(pending, tick)).await
                     && reattach_route(channel.get()).as_ref() == Some(&read.route)
                 {
-                    use crate::services::claude_tui::busy_inject::Screen;
                     if *provider == ProviderKind::Claude {
                         let status = read.status.as_ref().map(|s| s.state);
                         let signal = match (read.liveness, status) {
@@ -532,7 +551,7 @@ async fn read_now(
                             _ => None,
                         };
                         if let Some(signal) = signal {
-                            choice_window::observe(shared, channel, &read.nonce, signal).await;
+                            observe(&read.nonce, signal).await;
                         } else if read.liveness != SessionLiveness::ProbeFailed {
                             awaiting_start = Some(read.nonce.clone());
                         }
@@ -570,10 +589,9 @@ async fn read_now(
                         .snapshot
                         .as_ref()
                         .and_then(|s| s.first_screen_signal())
-                    && (awaiting_start.as_deref() == Some(nonce)
-                        || signal == crate::services::claude_tui::busy_inject::Screen::Gone)
+                    && (awaiting_start.as_deref() == Some(nonce) || signal == Screen::Gone)
                 {
-                    choice_window::observe(shared, channel, nonce, signal).await;
+                    observe(nonce, signal).await;
                 }
                 return Reading {
                     observed,
