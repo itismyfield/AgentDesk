@@ -61,12 +61,14 @@ pub enum BaseRefUse {
 }
 
 pub fn upstream_base_ref(repo_dir: &str, usage: BaseRefUse) -> Result<String, String> {
+    let workspace = worktree_resolver::workspace_for_worktree(repo_dir)?;
+    let repo_dir = workspace.as_deref().unwrap_or(repo_dir);
     let query = |args: &[&str]| match GitCommand::new().repo(repo_dir).args(args).run_text() {
         Ok(value) => Ok(value.trim().to_owned()),
         Err(error) if error.status_code() == Some(1) => Ok(String::new()),
         Err(error) => Err(error.to_string()),
     };
-    let head = query(&["symbolic-ref", "--quiet", "main-worktree/HEAD"])?;
+    let head = query(&["symbolic-ref", "--quiet", "HEAD"])?;
     let (branch, remote) = match head.strip_prefix("refs/heads/") {
         Some(branch) => (
             branch,

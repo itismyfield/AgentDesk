@@ -1,5 +1,9 @@
 use super::worktree_cleanup::{Preservation, Removal, cleanup as remove_worktree, log_preserved};
-use super::{BaseRefUse, ProjectRepo, git_command, git_stdout_trimmed, upstream_base_ref};
+use super::{
+    BaseRefUse, GitCommand, ProjectRepo, git_command, git_stdout_trimmed, repo_resolver,
+    upstream_base_ref,
+};
+use crate::services::runtime_store::worktrees_root;
 use std::path::{Path, PathBuf};
 
 #[derive(Default)]
@@ -37,19 +41,81 @@ fn managed_worktrees_root(repo_dir: &str) -> Option<PathBuf> {
         .and_then(|name| name.to_str())
         .map(sanitize_path_segment)
         .unwrap_or_else(|| "repo".to_string());
-    crate::config::runtime_root().map(|root| root.join("worktrees").join(repo_name))
+    worktrees_root().map(|root| root.join(repo_name))
 }
 
-fn is_managed_worktree_path(repo_dir: &str, worktree_path: &str) -> bool {
-    let Some(root) = managed_worktrees_root(repo_dir) else {
+fn git_dir(path: &str, kind: &str) -> Option<PathBuf> {
+    let dir = GitCommand::new()
+        .repo(path)
+        .args(["rev-parse", "--path-format=absolute", kind])
+        .run_text()
+        .ok()?;
+    Path::new(dir.trim()).canonicalize().ok()
+}
+
+fn linked_repository(path: &str) -> Option<PathBuf> {
+    let common = git_dir(path, "--git-common-dir")?;
+    (git_dir(path, "--git-dir")? != common).then_some(common)
+}
+
+pub fn restored_worktree_belongs_to_parent(parent: &str, path: &str) -> bool {
+    linked_repository(path).is_some_and(|dir| git_dir(parent, "--git-common-dir") == Some(dir))
+}
+
+pub fn is_managed_worktree_path(path: &str) -> bool {
+    let Some(root) = worktrees_root() else {
         return false;
     };
-    let canonical_root = std::fs::canonicalize(root).ok();
-    let canonical_path = std::fs::canonicalize(worktree_path).ok();
-    match (canonical_root, canonical_path) {
-        (Some(root), Some(path)) => path.starts_with(root),
-        _ => false,
+    let candidate = PathBuf::from(path);
+    candidate
+        .canonicalize()
+        .unwrap_or(candidate)
+        .starts_with(root.canonicalize().unwrap_or(root))
+}
+
+pub fn workspace_for_worktree(path: &str) -> Result<Option<String>, String> {
+    if !is_managed_worktree_path(path) {
+        return Ok(None);
     }
+    let Some(common) = linked_repository(path) else {
+        return Ok(None);
+    };
+    let listed = GitCommand::new()
+        .repo(path)
+        .args(["worktree", "list", "--porcelain", "-z"])
+        .run_text()
+        .map_err(|e| e.to_string())?;
+    let trees = listed
+        .split('\0')
+        .filter_map(|line| line.strip_prefix("worktree "));
+    let main = trees.clone().next().ok_or("missing main worktree")?;
+    let roots: std::collections::HashSet<_> = crate::config::configured_workspaces()
+        .into_iter()
+        .filter_map(|root| Path::new(&root).canonicalize().ok())
+        .collect();
+    let mut registered = trees.filter(|tree| {
+        Path::new(tree)
+            .canonicalize()
+            .is_ok_and(|p| roots.contains(&p))
+    });
+    let workspace = registered
+        .next()
+        .map(str::to_owned)
+        .or_else(|| repo_resolver::project_workspace(path))
+        .unwrap_or_else(|| main.to_owned());
+    if registered.next().is_some() || git_dir(&workspace, "--git-common-dir") != Some(common) {
+        return Err("cannot identify a unique worktree workspace".into());
+    }
+    Ok(Some(workspace))
+}
+
+fn is_managed_project_tree(repo: &str, path: &str) -> bool {
+    let root = managed_worktrees_root(repo).and_then(|p| p.canonicalize().ok());
+    root.is_some_and(|root| {
+        Path::new(path)
+            .canonicalize()
+            .is_ok_and(|p| p.starts_with(root))
+    }) && restored_worktree_belongs_to_parent(repo, path)
 }
 
 fn worktree_head_is_merged_to_mainline(repo_dir: &str, worktree_path: &str) -> Option<bool> {
@@ -67,7 +133,9 @@ fn worktree_head_is_merged_to_mainline(repo_dir: &str, worktree_path: &str) -> O
 pub fn cleanup_managed_worktree(repo_dir: &str, worktree_path: &str) -> ManagedWorktreeCleanup {
     let mut cleanup = ManagedWorktreeCleanup::default();
     let path = Path::new(worktree_path);
-    if !is_managed_worktree_path(repo_dir, worktree_path) || !path.exists() {
+    let project = repo_resolver::project_workspace(repo_dir);
+    let repo_dir = project.as_deref().unwrap_or(repo_dir);
+    if !is_managed_project_tree(repo_dir, worktree_path) {
         cleanup.skipped_unmanaged += 1;
         cleanup.preserved = Some("unmanaged_or_missing");
     } else if git_stdout_trimmed(worktree_path, &["status", "--porcelain"])

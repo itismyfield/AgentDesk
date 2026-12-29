@@ -82,6 +82,10 @@ fn configured_repo_dir(repo_id: &str) -> Option<String> {
     mapped_path(&crate::config::runtime_config_optional()?, repo_id).map(canonical_dir)
 }
 
+pub(super) fn project_workspace(path: &str) -> Option<String> {
+    configured_repo_dir(&repo_id_for_dir(path)?)
+}
+
 pub(super) fn mapped_path(config: &crate::config::Config, repo_id: &str) -> Option<PathBuf> {
     let base_dir = config.runtime_source.as_ref()?.path.parent()?;
     let raw = config.github.repo_dirs.get(repo_id)?.trim();
