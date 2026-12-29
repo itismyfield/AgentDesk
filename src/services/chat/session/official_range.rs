@@ -22,9 +22,6 @@ use crate::services::tui_prompt_dedupe::binding_context::execution_context;
 
 type Extent = Option<(PathBuf, u64)>;
 
-const MISSING: &str =
-    "이어 갈 대화 파일이 없어요. /clear로 새로 시작하거나 /tuimode on으로 돌아가 주세요.";
-
 fn candidate(
     provider: &ProviderKind,
     id: &str,
@@ -83,6 +80,22 @@ fn close(ranges: &mut Vec<Range>, ended: &[(String, Extent)]) {
     });
 }
 
+pub async fn holds(
+    (provider, channel): (&ProviderKind, u64),
+    conversation: &str,
+    (cwd, home): (&Path, Option<&Path>),
+) -> Result<bool, String> {
+    let open = open_ranges(channel);
+    if open.iter().any(|range| range.conversation == conversation) {
+        return Ok(true);
+    }
+    let (provider, id, cwd) = (provider.clone(), conversation.to_owned(), cwd.to_owned());
+    let homes = [home.map(Path::to_owned)];
+    let found =
+        tokio::task::spawn_blocking(move || measure(&provider, (&id, None), (&cwd, &homes)));
+    Ok(found.await.map_err(|error| error.to_string())??.is_some())
+}
+
 pub async fn enter(
     pool: &PgPool,
     (provider, channel): (&ProviderKind, u64),
@@ -102,7 +115,7 @@ pub async fn enter(
         let place = (cwd.as_path(), homes.as_slice());
         let start = match entry {
             Entry::Fresh => Some((None, 0)),
-            Entry::Resuming | Entry::Resumed => {
+            Entry::Resuming => {
                 measure(&provider, (&id, None), place)?.map(|(file, length)| (Some(file), length))
             }
         };
@@ -115,10 +128,7 @@ pub async fn enter(
     });
     let (start, ended) = measured.await.map_err(|error| error.to_string())??;
     let Some((file, from)) = start else {
-        return match entry {
-            Entry::Resumed => Err(MISSING.into()),
-            Entry::Resuming | Entry::Fresh => Ok(()),
-        };
+        return Ok(());
     };
     change_surface(pool, channel, |surface| {
         close(&mut surface.ranges, &ended);
