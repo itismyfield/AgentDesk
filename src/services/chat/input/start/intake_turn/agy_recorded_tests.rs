@@ -1008,6 +1008,7 @@ async fn recorded_sealed_exit(
         user_text: "original".into(),
         started_at: chrono::Utc::now().to_rfc3339(),
         default_usage_profile: false,
+        usage_profile_id: None,
         channel_context: true,
         prompt_context: None,
     });
@@ -4136,6 +4137,7 @@ async fn failed_start(
             user_text: state.user_text.clone(),
             started_at: state.started_at.clone(),
             default_usage_profile: request.auth_overlay.is_default(),
+            usage_profile_id: None,
             channel_context: true,
             prompt_context: None,
         },

@@ -334,6 +334,7 @@ impl Rig {
             dispatch_id: None,
             user_text: request.prompt.clone(),
             default_usage_profile: true,
+            usage_profile_id: None,
             started_at: chrono::Utc::now().to_rfc3339(),
             channel_context: true,
             prompt_context: None,

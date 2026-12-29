@@ -353,20 +353,34 @@ async fn seal_resumed(
         .filter(|(started, ended)| started <= ended);
     let dialect = prompt.output.dialect;
     let default_profile = source.is_some_and(|source| source.default_usage_profile);
+    let profile = source.and_then(|source| {
+        use adk_runtime::services::provider_auth_profile::DEFAULT_PROFILE_ID;
+        source
+            .usage_profile_id
+            .as_deref()
+            .or_else(|| default_profile.then_some(DEFAULT_PROFILE_ID))
+    });
     let quota = if times.is_some()
         && let Some(pool) = projection.usage_pool()
-        && (default_profile || dialect == Dialect::Claude)
+        && match dialect {
+            Dialect::Agy => default_profile,
+            Dialect::Claude => true,
+            Dialect::Codex => profile.is_some(),
+        }
         && crate::services::chat::runtime_store::usage_footer::enabled(Some(pool), channel).await
     {
         use crate::services::turn_summary_line::quota;
-        use adk_runtime::services::provider_auth_profile::DEFAULT_PROFILE_ID;
-        let model = prompt.output.model.as_ref().map(|model| model.id.as_str());
-        let profile = (dialect.id(), default_profile.then_some(DEFAULT_PROFILE_ID));
+
         match dialect.streams() {
-            true => prompt
-                .output
-                .stream_quota(profile, channel, chrono::Utc::now()),
-            false => quota::antigravity::for_recorded_prompt(pool, model).await,
+            true => {
+                prompt
+                    .output
+                    .stream_quota((dialect.id(), profile), channel, chrono::Utc::now())
+            }
+            false => {
+                let model = prompt.output.model.as_ref().map(|model| model.id.as_str());
+                quota::antigravity::for_recorded_prompt(pool, model).await
+            }
         }
     } else {
         None

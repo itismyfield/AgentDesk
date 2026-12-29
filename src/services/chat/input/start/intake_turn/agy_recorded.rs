@@ -390,6 +390,8 @@ impl Candidate {
             return Err("agy recorded resume state changed during prompt preparation".into());
         }
         let default_usage_profile = request.auth_overlay.is_default();
+        let usage_profile_id = (request.provider != ProviderKind::Antigravity)
+            .then(|| request.auth_overlay.profile_id.clone());
         Ok((
             Handoff {
                 candidate: self.clone(),
@@ -414,6 +416,7 @@ impl Candidate {
                     user_text: state.user_text.clone(),
                     started_at: state.started_at.clone(),
                     default_usage_profile,
+                    usage_profile_id,
                     channel_context: true,
                     prompt_context: state.followup_reply_context.clone(),
                 },
