@@ -612,7 +612,6 @@ fn stop_restarted_turns(surfaces: &[&str]) {
     use crate::server::routes::{cancel_route_test_app, cancel_route_test_post};
     use crate::services::chat::input::test_fixture::StoredRuntime;
     use crate::services::chat::run_hosted_agent_stop;
-    use crate::services::chat::status::HealthRegistry;
     use crate::services::session_host::session_fixture_tests::NODE;
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
     use crate::services::tui_o::turn_mode::TestConfirmation;
@@ -690,7 +689,7 @@ fn stop_restarted_turns(surfaces: &[&str]) {
                     record_running_turn(case, &before, recorded).await;
                 }
                 let shared = stored.restart(before).await;
-                let registry = Arc::new(HealthRegistry::new());
+                let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
                 if surface != "unserved" {
                     registry
                         .register(case.provider.as_str().into(), shared)

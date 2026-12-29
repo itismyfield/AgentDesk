@@ -37,7 +37,7 @@ async fn worker_reconciled(restart: &RestartLifecycle) -> bool {
     false
 }
 
-pub(super) fn run_bot_maybe_spawn_intake_worker(shared: &Arc<SharedData>, provider: &ProviderKind) {
+pub fn run_bot_maybe_spawn_intake_worker(shared: &Arc<SharedData>, provider: &ProviderKind) {
     super::owner_cleanup::spawn(shared, provider);
     let intake_routing =
         crate::services::cluster::intake_router_hook::effective_intake_routing_config();
@@ -141,7 +141,7 @@ mod tests {
         use crate::services::turn_orchestrator::read_channel_queue;
         let _root = crate::config::TestRuntimeRootGuard::new();
         let registry = status::runtime_registry::runtime_registry()
-            .unwrap_or_else(|| Arc::new(status::HealthRegistry::new()));
+            .unwrap_or_else(|| Arc::new(crate::services::chat::outbound::registry::new_registry()));
         let mut shared = shared_data_without_policy_for_tests(
             &registry,
             None,

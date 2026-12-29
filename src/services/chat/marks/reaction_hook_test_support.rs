@@ -2,22 +2,16 @@ use std::sync::Arc;
 
 use super::{ResolvedIdentity, TurnViewReconciler, TurnViewTarget};
 use crate::domain::outbound::OutboundDelivery;
-use crate::services::chat::outbound::SerenityOutboundClient;
-use poise::serenity_prelude as serenity;
 
 pub(super) enum Route {
-    Record(Arc<serenity::Http>),
-    Http(Arc<serenity::Http>),
-}
-
-pub(super) fn test_outbound(http: &Arc<serenity::Http>) -> Arc<dyn OutboundDelivery> {
-    Arc::new(SerenityOutboundClient::new(http.clone(), Arc::default()))
+    Record(Arc<dyn OutboundDelivery>),
+    Http(Arc<dyn OutboundDelivery>),
 }
 
 impl Route {
-    pub(super) fn http(&self) -> &Arc<serenity::Http> {
+    pub(super) fn outbound(&self) -> Arc<dyn OutboundDelivery> {
         match self {
-            Self::Record(http) | Self::Http(http) => http,
+            Self::Record(client) | Self::Http(client) => client.clone(),
         }
     }
 }
@@ -31,12 +25,12 @@ pub struct TestReactionOp {
 }
 
 impl TurnViewReconciler {
-    pub fn record_test_reactions(&self, http: Arc<serenity::Http>) {
-        assert!(self.test_reaction_route.set(Route::Record(http)).is_ok());
+    pub fn record_test_reactions(&self, client: Arc<dyn OutboundDelivery>) {
+        assert!(self.test_reaction_route.set(Route::Record(client)).is_ok());
     }
 
-    pub fn use_test_reaction_http(&self, http: Arc<serenity::Http>) {
-        assert!(self.test_reaction_route.set(Route::Http(http)).is_ok());
+    pub fn use_test_reaction_http(&self, client: Arc<dyn OutboundDelivery>) {
+        assert!(self.test_reaction_route.set(Route::Http(client)).is_ok());
     }
 
     #[cfg(unix)]

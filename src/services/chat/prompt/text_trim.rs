@@ -491,7 +491,7 @@ mod assignment_redaction_tests {
     }
 }
 
-pub(in crate::services::chat) fn command_reason(error: impl std::fmt::Display) -> String {
+pub fn command_reason(error: impl std::fmt::Display) -> String {
     let detail = error.to_string();
     if detail.chars().any(|ch| ('가'..='힣').contains(&ch)) {
         return detail;

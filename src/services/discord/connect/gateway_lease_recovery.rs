@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::chat::mailbox_ops::mailbox_restart_drain_all;
 use crate::services::chat::restart_terminal_proof::{
     TerminalProof, artifact_proof, persisted_proof, request_artifact_path,
 };

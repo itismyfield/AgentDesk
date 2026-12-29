@@ -204,7 +204,7 @@ impl Rig {
 
     async fn command_bot(&self, data: &Data) -> CommandBot {
         let node = self.node.unwrap();
-        let registry = Arc::new(status::HealthRegistry::new());
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         let _ = data.shared.http.cached_bot_token.set(data.token.clone());
         registry
             .register_standby("claude".into(), data.shared.clone())

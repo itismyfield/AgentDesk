@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timedelta, timezone
 import errno
 from http.client import HTTPConnection
@@ -47,14 +47,19 @@ def require(ok, reason):
         raise VerificationError(reason)
 
 
-def failure(error):
+def failure(error, phase="cleanup"):
+    detail = type(error).__name__
     if isinstance(error, VerificationError):
-        return str(error)
-    if isinstance(error, OSError) and error.errno is not None:
-        return f"{type(error).__name__} errno={error.errno} {errno.errorcode.get(error.errno, '')}"
-    where = [f"{frame.f_code.co_name}:{line}" for frame, line in traceback.walk_tb(error.__traceback__)
-             if frame.f_code.co_filename == __file__]
-    return " ".join([type(error).__name__, *where[-2:]])
+        detail = str(error)
+    elif isinstance(error, OSError) and error.errno is not None:
+        detail += f" errno={error.errno} {errno.errorcode.get(error.errno, '')}"
+    else:
+        if type(getattr(error, "status", None)) is int:
+            detail += f" HTTP {error.status}"
+        where = [f"{frame.f_code.co_name}:{line}" for frame, line in traceback.walk_tb(error.__traceback__)
+                 if frame.f_code.co_filename == __file__]
+        detail = " ".join([detail, *where[-2:]])
+    return f"{failure(error.__context__)} -> {phase} {detail}" if error.__context__ else detail
 
 
 def write(path, value):
@@ -75,20 +80,21 @@ def run(*args, env, cwd, timeout=30):
     except subprocess.CalledProcessError as error:
         reason = f"{command} exit={error.returncode}"
         if command.startswith("dev-instance.sh "):
-            try:
-                result = json.loads(error.stdout)
-            except (ValueError, TypeError):
-                result = None
-            if isinstance(result, dict):
-                if result.get("status") in ("REJECTED", "HOLD", "DEFERRED_BUSY", "TIMEOUT", "FAILED", "BLOCKED_BINARY"):
-                    reason += f" {result['status']}"
-                if type(result.get("child_exit")) is int:
-                    reason += f" child_exit={result['child_exit']}"
-        raise VerificationError(reason) from None
+            with suppress(ValueError, TypeError):
+                match json.loads(error.stdout):
+                    case {"status": "REJECTED", "diagnostic": str(why)}:
+                        reason += f" REJECTED {why}"
+                    case {"status": status} as result if status in ("REJECTED", "HOLD", "DEFERRED_BUSY", "TIMEOUT", "FAILED", "BLOCKED_BINARY"):
+                        reason += f" {status}"
+                        if type(result.get("child_exit")) is int:
+                            reason += f" child_exit={result['child_exit']}"
     except subprocess.TimeoutExpired:
-        raise VerificationError(f"{command} timeout={timeout}s") from None
+        reason = f"{command} timeout={timeout}s"
     except OSError as error:
-        raise VerificationError(f"{command} {failure(error)}") from None
+        reason = f"{command} {failure(error)}"
+    if command == "dev-instance.sh up" and (diagnostic := cwd / "job.failure").is_file():
+        reason += f" ({diagnostic.read_text()})"
+    raise VerificationError(reason)
 
 
 def isolated(home):
@@ -182,9 +188,8 @@ def rollback_commit(commit):
 def instance(tmp, tree, stage, candidate, previous, hc, python=sys.executable):
     case = tmp / str(SCENARIOS.index(stage))
     env = isolated(case)
-    instance_id = str(uuid.uuid4())
     dev = ["bash", ROOT / "scripts/dev-instance.sh"]
-    who = ["--instance", instance_id]
+    who = ["--instance", str(uuid.uuid4())]
     pg = Path(run("pg_config", "--bindir", env=env, cwd=case))
     profile = case / "profile.json"
     write(profile, dict(name="tui-live", schema_version=1, category_id=CATEGORY,
@@ -211,11 +216,6 @@ def instance(tmp, tree, stage, candidate, previous, hc, python=sys.executable):
                      env=env, cwd=case, timeout=150)
         require(json.loads(result)["child_exit"] == 0, "isolated gateway failed")
         return rollback
-    except VerificationError as error:
-        diagnostic = job.with_suffix(".failure")
-        if diagnostic.is_file():
-            raise VerificationError(f"{error} ({diagnostic.read_text()})") from None
-        raise
     finally:
         run(*dev, "down", *who, env=env, cwd=case, timeout=45)
 
@@ -679,35 +679,32 @@ def main():
                   run=os.environ["GITHUB_RUN_ID"], previous=None, rollback_commit=None, stages=results)
     output = args.directory / f"candidate-{args.target}.json"
 
-    stage = "workspace"
-
-    def mark(label=None, status="failed"):
-        nonlocal stage
+    def mark(label, status="failed"):
         if results and results[-1][1] == "failed":
             results[-1][1] = "pass"
-        if label:
-            results.append([label, status])
-            print(f"{args.target} {args.version} {label} {status if status == 'not_run' else 'running'}", flush=True)
-            stage = "report"
+        results.append([label, status])
+        print(f"{args.target} {args.version} {label} {status if status == 'not_run' else 'running'}", flush=True)
+        save()
+
+    def save():
+        try:
             write(output, report)
-            stage = label
+        except OSError as error:
+            parser.exit(1, f"{args.target} {args.version} report failed ({failure(error, 'report')})\n")
 
     try:
         with tempfile.TemporaryDirectory(prefix="rc-") as directory:
             verify(args, Path(directory).resolve(), report, mark)
-            mark()
-            stage = "cleanup"
-        stage = "report"
-        write(output, report)
+            mark("cleanup")
+        results.pop()
     except Exception as error:
-        if stage in ("workspace", "cleanup"):
-            results.append([stage, "failed"])
-            try:
-                write(output, report)
-            except OSError as write_error:
-                print(f"report failed ({failure(write_error)})", file=sys.stderr)
+        if not results:
+            results.append(["workspace", "failed"])
+        stage = results[-1][0]
         comparison = f" previous={PREVIOUS_VERSION}" if stage == "comparison" else ""
+        save()
         parser.exit(1, f"{args.target} {args.version} {stage} failed{comparison} ({failure(error)})\n")
+    save()
 
 
 if __name__ == "__main__":
@@ -715,7 +712,7 @@ if __name__ == "__main__":
         job = Path(sys.argv[2])
         try:
             asyncio.run(instance_job(job))
-        except Exception as error:
+        except (Exception, asyncio.CancelledError) as error:
             job.with_suffix(".failure").write_text(failure(error))
             sys.exit(1)
     else:

@@ -10,16 +10,12 @@ use std::{
 };
 
 use dashmap::DashMap;
-#[cfg(any(test, feature = "test-support"))]
-use poise::serenity_prelude as serenity;
 use serde::{Deserialize, Serialize};
 
 use super::{SharedData, queue_reactions, runtime_store};
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::domain::outbound::OutboundDelivery;
 use crate::domain::outbound::result::DeliveryResult;
-#[cfg(any(test, feature = "test-support"))]
-use reaction_hook_test_support::test_outbound;
 
 #[cfg(unix)]
 mod accept_pending;
@@ -349,7 +345,7 @@ pub struct TurnViewReconciler {
     #[cfg(any(test, feature = "test-support"))]
     test_http_reactions: std::sync::atomic::AtomicBool,
     #[cfg(any(test, feature = "test-support"))]
-    test_recording_http: std::sync::OnceLock<Arc<serenity::Http>>,
+    test_recording: std::sync::OnceLock<Arc<dyn OutboundDelivery>>,
     #[cfg(any(test, feature = "test-support"))]
     test_reaction_route: std::sync::OnceLock<reaction_hook_test_support::Route>,
     #[cfg(any(test, feature = "test-support"))]

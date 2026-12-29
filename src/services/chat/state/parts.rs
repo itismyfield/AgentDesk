@@ -79,6 +79,12 @@ type DeleteMessagePort = for<'a> fn(
     ChannelId,
     MessageId,
 ) -> PortFuture<'a, Result<(), String>>;
+type EditDelegationPort = for<'a> fn(
+    &'a HealthRegistry,
+    &'a crate::services::agents::delegation::DelegationOrigin,
+    u64,
+    &'a serde_json::Value,
+) -> PortFuture<'a, Result<(), String>>;
 type HandoffPort = for<'a> fn(
     &'a HealthRegistry,
     &'a sqlx::PgPool,
@@ -89,18 +95,16 @@ type HandoffPort = for<'a> fn(
 ) -> PortFuture<'a, ManualSend>;
 
 pub struct RegistryPorts {
-    pub(in crate::services::chat) clients: Box<dyn std::any::Any + Send + Sync>,
-    pub(in crate::services::chat) runtime: RuntimePorts,
-    pub(in crate::services::chat) init: fn(&HealthRegistry),
-    pub(in crate::services::chat) reply: fn(&HealthRegistry, &crate::config::Config),
-    pub(in crate::services::chat) identity:
-        fn(&HealthRegistry, UtilityBotRole) -> PortFuture<'_, UtilityBotUserIdResolution>,
-    pub(in crate::services::chat) routine:
-        for<'a> fn(&'a HealthRegistry, &'a str) -> PortFuture<'a, RoutineBotHttpResult>,
-    pub(in crate::services::chat) channel:
-        for<'a> fn(&'a HealthRegistry, &'a str) -> PortFuture<'a, Result<TurnIo, String>>,
-    pub(in crate::services::chat) delete: DeleteMessagePort,
-    pub(in crate::services::chat) handoff: HandoffPort,
+    pub clients: Box<dyn std::any::Any + Send + Sync>,
+    pub runtime: RuntimePorts,
+    pub init: fn(&HealthRegistry),
+    pub reply: fn(&HealthRegistry, &crate::config::Config),
+    pub identity: fn(&HealthRegistry, UtilityBotRole) -> PortFuture<'_, UtilityBotUserIdResolution>,
+    pub routine: for<'a> fn(&'a HealthRegistry, &'a str) -> PortFuture<'a, RoutineBotHttpResult>,
+    pub channel: for<'a> fn(&'a HealthRegistry, &'a str) -> PortFuture<'a, Result<TurnIo, String>>,
+    pub delete: DeleteMessagePort,
+    pub edit_delegation: EditDelegationPort,
+    pub handoff: HandoffPort,
 }
 pub struct RoutineOwner {
     pub io: crate::services::chat::shared_state::TurnIo,
@@ -130,6 +134,8 @@ pub struct RuntimeHttpCache {
     pub cached_bot_token: tokio::sync::OnceCell<String>,
 }
 pub struct Connection {
+    #[cfg(any(test, feature = "test-support"))]
+    pub reactions: Arc<dyn OutboundDelivery>,
     pub channels: ChannelCache,
     pub client: Box<dyn std::any::Any + Send + Sync>,
 }
@@ -214,16 +220,6 @@ pub struct RuntimePorts {
     pub close_thread: BotPort<ChannelId, Result<(), String>>,
 }
 
-#[cfg(any(test, feature = "test-support"))]
-#[path = "parts_rest_hook_test_support.rs"]
-mod shared_state_rest_hook_tests;
-#[cfg(any(test, feature = "test-support"))]
-#[path = "parts/test_rest"]
-pub mod test_rest {
-    pub(in crate::services::chat) use super::shared_state_rest_hook_tests::current;
-    pub use super::shared_state_rest_hook_tests::{Guard, install, recording_mock};
-}
-
 pub struct SessionOverrideState {
     pub model_overrides: dashmap::DashMap<ChannelId, String>,
     pub model_session_reset_pending: dashmap::DashSet<ChannelId>,
@@ -234,21 +230,43 @@ pub type IntakeStamp = (std::time::Instant, bool, Option<tokio::time::Instant>);
 type LiveIntakes =
     dashmap::DashMap<(UserId, ChannelId), Vec<(MessageId, tokio::sync::watch::Sender<()>)>>;
 
-pub(super) struct CommandReport {
-    pub owner: UserId,
-    pub created: std::time::Instant,
-    pub body: String,
+const COMMAND_REPORT_TTL: std::time::Duration = std::time::Duration::from_secs(1800);
+
+struct CommandReport {
+    owner: UserId,
+    created: std::time::Instant,
+    body: String,
 }
 
 #[derive(Default)]
 pub struct DispatchRoutingState {
-    pub(super) command_reports: dashmap::DashMap<(ChannelId, MessageId), CommandReport>,
+    command_reports: dashmap::DashMap<(ChannelId, MessageId), CommandReport>,
     admissions: dashmap::DashMap<u64, Arc<tokio::sync::RwLock<()>>>,
     pub intake_dedup: dashmap::DashMap<String, IntakeStamp>,
     pub live_intakes: LiveIntakes,
 }
 
 impl DispatchRoutingState {
+    pub fn store_command_report(&self, key: (ChannelId, MessageId), owner: UserId, body: String) {
+        self.command_reports
+            .retain(|_, report| report.created.elapsed() < COMMAND_REPORT_TTL);
+        self.command_reports.insert(
+            key,
+            CommandReport {
+                owner,
+                created: std::time::Instant::now(),
+                body,
+            },
+        );
+    }
+
+    pub fn command_report(&self, key: (ChannelId, MessageId)) -> Option<(UserId, String)> {
+        self.command_reports
+            .get(&key)
+            .filter(|report| report.created.elapsed() < COMMAND_REPORT_TTL)
+            .map(|report| (report.owner, report.body.clone()))
+    }
+
     pub fn admission_gate(&self, channel: u64) -> Arc<tokio::sync::RwLock<()>> {
         let parent = crate::services::tui_o::cutover::writer_policy_channel(channel);
         self.admissions.entry(parent).or_default().clone()
@@ -571,11 +589,7 @@ pub(in crate::services::chat) mod restart_lifecycle_tests {
     }
 }
 
-pub(super) fn should_archive(
-    provider: &ProviderKind,
-    previous: Option<&str>,
-    next: Option<&str>,
-) -> bool {
+pub fn should_archive(provider: &ProviderKind, previous: Option<&str>, next: Option<&str>) -> bool {
     let uuid = |id: &str| uuid::Uuid::parse_str(id.trim()).ok();
     let Some(old) = previous.map(str::trim).filter(|id| !id.is_empty()) else {
         return false;

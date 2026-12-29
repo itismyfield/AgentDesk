@@ -22,7 +22,7 @@ pub(crate) struct Host {
     calls: std::path::PathBuf,
     channels: Vec<ChannelId>,
     _workspace: tempfile::TempDir,
-    _rest: Option<crate::services::chat::shared_state::test_rest::Guard>,
+    _rest: Option<crate::services::chat::outbound::test_rest::Guard>,
     vars: Vec<crate::config::TestEnvVarGuard>,
     db: TestPostgresDb,
     _legacy: crate::services::tui_o::cutover::test_override::ChannelsGuard,
@@ -117,11 +117,11 @@ impl Host {
         }
         let (proxy, mock_gateway, discord) = discord_mock::start(mock.clone()).await;
         let ctx = discord_mock::serenity_context(proxy, mock_gateway).await;
-        let registry = Arc::new(status::HealthRegistry::new());
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         crate::services::chat::outbound::bot_http::clients(&registry)
             .register_http(provider.as_str().into(), ctx.http.clone())
             .await;
-        registry
+        crate::services::chat::outbound::bot_http::clients(&registry)
             .set_utility_bot_http_for_tests(
                 crate::domain::bot_role::UtilityBotRole::Notify,
                 ctx.http.clone(),
@@ -144,7 +144,7 @@ impl Host {
                 .unwrap();
             None
         } else {
-            Some(crate::services::chat::shared_state::test_rest::install(
+            Some(crate::services::chat::outbound::test_rest::install(
                 ctx.http.clone(),
             ))
         };
@@ -637,7 +637,11 @@ fn moved_terminal_resumes_one_session_and_fences_the_previous_turn_pg() {
             .http
             .clone();
         let mut session = Selection::settle(
-            (&(&http).into(), shared, &provider),
+            (
+                &crate::services::chat::outbound::channel::turn_io(&http),
+                shared,
+                &provider,
+            ),
             (channel, None),
             Default::default(),
             (None, false, host._workspace.path().display().to_string()),

@@ -54,7 +54,7 @@ fn provider_entry<'a>(json: &'a Value, name: &str) -> &'a Value {
 #[test]
 fn health_mailbox_omits_retired_stall_shadow_verdict() {
     main_runtime().block_on(async {
-        let registry = HealthRegistry::new();
+        let registry = crate::services::chat::outbound::registry::new_registry();
         let shared = provider(&registry, "claude").await;
         let channel = channel(6_871_350_000, 1);
         nameless_turn(&shared, channel).await;
@@ -72,7 +72,7 @@ fn health_detail_names_the_reserved_front_and_not_the_input_before_it() {
     use crate::domain::ids::MessageId;
     use serde_json::json;
 
-    let registry = HealthRegistry::new();
+    let registry = crate::services::chat::outbound::registry::new_registry();
     main_runtime().block_on(async {
         let shared = provider(&registry, "claude").await;
         let (channel, stalled) = (channel(6_871_360_000, 1), channel(6_871_360_000, 2));
@@ -162,7 +162,7 @@ fn health_detail_reports_persisted_queue_holds_input() {
         (false, Some("{".to_string()), Value::Null),
     ];
 
-    let registry = HealthRegistry::new();
+    let registry = crate::services::chat::outbound::registry::new_registry();
     main_runtime().block_on(async {
         let shared = provider(&registry, "claude").await;
         for (index, (with_mailbox, content, _)) in cases.iter().enumerate() {
@@ -207,7 +207,7 @@ fn health_snapshot_parallel_actors_keep_other_channels() {
     let root = crate::config::runtime_root().unwrap();
     let main = main_runtime();
     let parked = parked_runtime();
-    let registry = HealthRegistry::new();
+    let registry = crate::services::chat::outbound::registry::new_registry();
     let mut codex = chat::make_shared_data_for_tests();
     Arc::get_mut(&mut codex).unwrap().provider = ProviderKind::Codex;
     let stored = chat::input::test_fixture::StoredRuntime::at(&root);
@@ -280,7 +280,7 @@ async fn assert_answers_after_release(
     shared: &Arc<SharedData>,
     expected: &[(ChannelId, bool)],
 ) {
-    let fresh = HealthRegistry::new();
+    let fresh = crate::services::chat::outbound::registry::new_registry();
     fresh.register("claude".to_string(), shared.clone()).await;
     for (which, registry) in [("the same registry", registry), ("a new registry", &fresh)] {
         let (json, _) = detail(registry).await;
@@ -296,7 +296,7 @@ async fn assert_answers_after_release(
 #[test]
 fn health_snapshot_by_late_start_keeps_the_request_deadline() {
     let main = main_runtime();
-    let registry = HealthRegistry::new();
+    let registry = crate::services::chat::outbound::registry::new_registry();
     let claude = main.block_on(provider(&registry, "claude"));
     let mut answering = Vec::new();
     for (n, late) in [(1, 800), (3, 1_150)] {
@@ -336,7 +336,7 @@ fn health_snapshot_by_late_start_keeps_the_request_deadline() {
 fn health_snapshot_timeout_preserves_park_and_episode() {
     let root = crate::config::runtime_root().unwrap();
     let main = main_runtime();
-    let registry = HealthRegistry::new();
+    let registry = crate::services::chat::outbound::registry::new_registry();
     let claude = main.block_on(provider(&registry, "claude"));
     let base = 6_871_340_000;
     let (parked_channel, idle_channel) = (channel(base, 1), channel(base, 5));
@@ -401,7 +401,7 @@ fn health_snapshot_timeout_preserves_park_and_episode() {
 fn health_snapshot_recorded_acp_turn_is_not_an_orphan_token() {
     let root = crate::config::runtime_root().unwrap();
     let main = main_runtime();
-    let registry = HealthRegistry::new();
+    let registry = crate::services::chat::outbound::registry::new_registry();
     let agy = main.block_on(provider(&registry, "antigravity"));
     let (recorded, control) = (channel(8_339_000_000, 3), channel(8_339_000_000, 4));
     let dir = root
@@ -485,7 +485,7 @@ async fn a_restarted_runtime_counts_its_stored_turn_until_it_settles() {
         for (event, turns) in [(plan, 1), (settle, 0)] {
             store_event(&shared, running, event).await;
             shared = stored.restart(shared).await;
-            let registry = HealthRegistry::new();
+            let registry = crate::services::chat::outbound::registry::new_registry();
             registry
                 .register(provider.as_str().to_string(), shared.clone())
                 .await;

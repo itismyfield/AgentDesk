@@ -230,7 +230,7 @@ def validate_tree(root: str | Path, live_sockets=None) -> None:
     try:
         if stat.S_IMODE(os.fstat(descriptor).st_mode) != 0o700:
             raise InstanceError("instance root permissions must be 0700")
-        _validate_directory(descriptor, (), sockets, root)
+        _validate_directory(descriptor, (), sockets, root, live_sockets is not None)
     finally:
         os.close(descriptor)
 
@@ -255,10 +255,18 @@ def require_profile_credentials(root: str | Path) -> None:
         os.close(credentials)
 
 
-def _validate_directory(descriptor: int, relative: tuple[str, ...], sockets, root) -> None:
+def _validate_directory(descriptor: int, relative: tuple[str, ...], sockets, root, live) -> None:
     for name in os.listdir(descriptor):
         child = relative + (name,)
-        metadata = os.stat(name, dir_fd=descriptor, follow_symlinks=False)
+        try:
+            metadata = os.stat(name, dir_fd=descriptor, follow_symlinks=False)
+        except FileNotFoundError:
+            if (not live or child[0] in {"credential", "config"}
+                    or any(path[:len(child)] == child for path in sockets)):
+                raise
+            continue
+        if metadata.st_uid != os.geteuid():
+            raise InstanceError("instance entry has a foreign owner")
         if (credential_alias(root, child, descriptor, metadata)
                 or codex_arg0_link(root, child, descriptor, metadata)):
             continue
@@ -267,8 +275,7 @@ def _validate_directory(descriptor: int, relative: tuple[str, ...], sockets, roo
         if name.casefold() in {"credential", "credentials"} and child != ("credential",):
             raise InstanceError("legacy credential subtree is not allowed")
         if child in sockets:
-            if (not stat.S_ISSOCK(metadata.st_mode) or metadata.st_uid != os.geteuid()
-                    or (metadata.st_dev, metadata.st_ino) != sockets[child]):
+            if not stat.S_ISSOCK(metadata.st_mode) or (metadata.st_dev, metadata.st_ino) != sockets[child]:
                 raise InstanceError("live socket was replaced")
         elif relative == ("credential",):
             if name not in LIVE_CREDENTIAL_NAMES or not stat.S_ISREG(metadata.st_mode):
@@ -280,7 +287,7 @@ def _validate_directory(descriptor: int, relative: tuple[str, ...], sockets, roo
                 raise InstanceError("credential directory permissions must be 0700")
             nested = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=descriptor)
             try:
-                _validate_directory(nested, child, sockets, root)
+                _validate_directory(nested, child, sockets, root, live)
             finally:
                 os.close(nested)
         elif not stat.S_ISREG(metadata.st_mode):
@@ -383,7 +390,7 @@ def publish_runtime(root, relative, data, expected_identity=None, live_sockets=N
              or any(type(item) is not int or item < 0 for item in expected_identity))):
         raise InstanceError("invalid bounded runtime publication")
     root = safe_absolute(root)
-    validate_tree(root, live_sockets=live_sockets)
+    validate_tree(root, live_sockets={} if live_sockets is None else live_sockets)
     parent, name = _open_parent(root, relative, private=True)
     descriptor = None
     try:

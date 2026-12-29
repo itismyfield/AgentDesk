@@ -93,7 +93,7 @@ pub fn read_events(
     })
 }
 
-pub(super) fn recorded_launch(
+pub fn recorded_launch(
     path: &Path,
     offset: u64,
     launched: DateTime<Utc>,
