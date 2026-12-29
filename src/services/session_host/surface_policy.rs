@@ -33,7 +33,7 @@ fn resolve_mode(channel: u64, agy: bool) -> Result<Mode, String> {
     let default = Mode::running(agy || automatic);
     match (moving(channel).or(live).or(own), relation) {
         (Some(mode), _) => Ok(mode),
-        (_, Relation::Unresolved) => Err("thread parent unresolved".into()),
+        (_, Relation::Unresolved) => Err("스레드의 부모 채널을 확인하지 못했어요.".into()),
         (_, Relation::Child { parent }) => {
             let inherited = saved(parent)?.filter(|_| !automatic);
             Ok(moving(parent).or(inherited).unwrap_or(default))

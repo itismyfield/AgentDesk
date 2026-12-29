@@ -2543,7 +2543,6 @@ async fn direct_first_commands_without_saved_parent_mode_pg() {
         hostname: None,
         status: "online".into(),
         session_api_routable: true,
-        labels: Vec::new(),
         direct: true,
     };
     for (parent, provider, moved) in [

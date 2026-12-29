@@ -251,6 +251,10 @@ impl Switch {
         Ok(true)
     }
 
+    pub fn already_running(engine: &str) -> String {
+        format!("이미 {engine}에서 실행해요")
+    }
+
     pub async fn admit(
         at: At<'_>,
         engine: &str,
@@ -305,7 +309,7 @@ impl Switch {
         }
         match (wanted, &chosen) {
             (_, Some(core)) if now.host == core.host => {
-                return Err(format!("이미 {engine}에서 실행해요"));
+                return Err(Self::already_running(engine));
             }
             _ if switch_mode(channel).is_some() => {
                 return Err("모드 전환이 아직 끝나지 않았어요".into());

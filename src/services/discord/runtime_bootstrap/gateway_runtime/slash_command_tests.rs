@@ -493,9 +493,14 @@ fn provider_command_errors_show_their_cause_and_guidance() {
                 parsing_command,
                 "fixture-argument",
                 Some(("emoji", "셋")),
-                "Cannot parse `셋` as argument",
+                "입력값 `셋`을 읽지 못했어요. `/help`",
             ),
-            (panicking_command, "fixture-panic", None, "Internal error"),
+            (
+                panicking_command,
+                "fixture-panic",
+                None,
+                "내부 오류로 명령이 중단됐어요. 잠시 뒤 다시 실행",
+            ),
         ];
         let mut missing = Vec::new();
         for (command, name, argument, expected) in commands {
@@ -1857,7 +1862,7 @@ fn command_bot_allowall_runs_on_the_node_that_takes_the_text_pg() {
                 let rig = command_rig(node, false).await;
                 let response = rig.invoke_inner(&data, "allowall", status, false).await;
                 assert_eq!(response["replies"][0]["type"], expected, "{owner:?} {node}");
-                let shown = response["messages"].to_string().contains("Public access");
+                let shown = response["messages"].to_string().contains("공개 접근이");
                 assert_eq!(shown, expected == 5, "{owner:?} {node}");
             }
         }

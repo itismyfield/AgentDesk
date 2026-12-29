@@ -7,10 +7,7 @@ use super::super::*;
 use super::control::clear_audit::{ClearCommand, failure_reply};
 use super::text_command_match::{TextCommand, TextCommandMatch, match_text_command};
 
-#[doc = " /stop — Cancel in-progress AI request"]
-#[doc = ""]
-#[doc = " Interrupts the current turn while preserving its session. Native TUI turns"]
-#[doc = " remain observed until termination before mailbox cancellation is published."]
+#[doc = "현재 작업을 중지하고 대화 세션은 유지합니다"]
 #[poise::command(slash_command, rename = "stop")]
 pub(in crate::services::discord) async fn cmd_stop(ctx: Context<'_>) -> Result<(), Error> {
     let user_id = id_bridge::user_id(ctx.author().id);
@@ -74,7 +71,7 @@ pub(super) async fn run_authorized_stop(ctx: Context<'_>) -> Result<(), Error> {
     notice.map_err(Into::into)
 }
 
-/// /clear — Clear AI conversation history
+#[doc = "현재 대화 기록을 비웁니다"]
 #[poise::command(slash_command, rename = "clear")]
 pub(in crate::services::discord) async fn cmd_clear(ctx: Context<'_>) -> Result<(), Error> {
     ctx.defer().await?;
