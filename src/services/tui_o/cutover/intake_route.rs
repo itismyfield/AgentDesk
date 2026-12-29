@@ -59,10 +59,7 @@ pub(crate) fn site_home(provider: &str, channel: u64) -> Option<(u64, String, bo
 fn read_home(provider: &str, channel: u64, site_only: bool) -> Option<(u64, String, bool)> {
     super::with_boot_channels(|snapshot| {
         let boot = snapshot?;
-        if provider == "antigravity" {
-            boot.agy_acp_enabled().then_some(())?;
-            boot.agy_target(channel)?;
-        } else if boot.kind(channel)? != provider_kind(provider)? {
+        if !matches_provider(boot, provider, channel) {
             return None;
         }
         if site_only {
@@ -208,15 +205,21 @@ pub fn unread_writer(provider: &str, channel: u64) -> Option<RemoteWriter> {
     remote_writer(provider, channel).filter(|_| routed_home(provider, channel).is_none())
 }
 
+pub(super) fn matches_provider(boot: &super::BootChannels, provider: &str, channel: u64) -> bool {
+    if provider == "antigravity" {
+        boot.agy_acp_enabled() && boot.agy_target(channel).is_some()
+    } else {
+        boot.kind(channel)
+            .is_some_and(|kind| Some(kind) == provider_kind(provider))
+    }
+}
+
 pub(super) fn remote_in(
     snapshot: &super::BootChannels,
     provider: &str,
     channel: u64,
 ) -> Option<RemoteWriter> {
-    let agy = provider == crate::domain::provider::ProviderKind::Antigravity.as_str()
-        && snapshot.agy_acp_enabled()
-        && snapshot.kind(channel).is_none();
-    if !agy && snapshot.kind(channel)? != provider_kind(provider)? {
+    if !matches_provider(snapshot, provider, channel) {
         return None;
     }
     if let Some(view) = snapshot.execution(channel) {
@@ -497,8 +500,7 @@ impl Observed {
                 return Claim::NoSnapshot;
             };
             let home = matches!(snapshot.site(channel), super::Site::Home);
-            let kind = snapshot.kind(channel);
-            if kind.is_none() || kind != provider_kind(provider) {
+            if !matches_provider(snapshot, provider, channel) {
                 return Claim::OtherKind;
             }
             if prelaunch_in(snapshot, channel) {

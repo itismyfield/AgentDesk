@@ -223,6 +223,10 @@ pub(super) async fn admit_after_remote_check(
         };
     };
 
+    use crate::services::cluster::intake_router_hook::{o_input, owner_record::OwnerIdentity};
+    if let Err(reason) = o_input::fallback_route::check_attached(pool, &channel_id).await {
+        return dependency_refusal(reason);
+    }
     let policy_channel_id = match policy_channel::resolve(
         deps,
         pool,
@@ -234,7 +238,6 @@ pub(super) async fn admit_after_remote_check(
         Ok(channel) => channel,
         Err(reason) => return dependency_refusal(reason),
     };
-    use crate::services::cluster::intake_router_hook::{o_input, owner_record::OwnerIdentity};
     let identity = OwnerIdentity::new(submission.provider.as_str(), &channel_id);
     let prepared = match o_input::fallback_route::prepare_input(
         pool,

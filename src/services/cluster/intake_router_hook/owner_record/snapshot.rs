@@ -10,6 +10,7 @@ pub struct Context {
     pub policy_channel: String,
     pub(crate) fixed: bool,
     pub(crate) default_fallback: Option<String>,
+    pub(crate) site_home: Option<String>,
     pub pair: [String; 2],
     pub gateway: Option<String>,
     pub auth_profile: Option<String>,
@@ -36,6 +37,9 @@ impl Shared {
         if self.context.gateway.is_none() {
             return Target::Held(Held::NoGateway);
         }
+        if self.conflict && self.context.default_fallback.is_some() {
+            return Target::Held(Held::HomeConflict);
+        }
         if self.context.fixed {
             return Target::Selected(&self.context.pair[0]);
         }
@@ -48,10 +52,19 @@ impl Shared {
     }
 }
 
-pub(crate) fn override_home(value: &Value) -> Option<String> {
-    (value["mode"] == "override")
-        .then(|| value["home_instance_id"].as_str().map(str::to_owned))
+pub(crate) fn home_choices(proof: &Value) -> (Option<&str>, Option<&str>, bool) {
+    let selected = [&proof["raw"], &proof["parent"]]
+        .into_iter()
+        .find(|row| row["mode"] == "override")
+        .and_then(|row| row["home_instance_id"].as_str());
+    let mut defaults = proof["agents"]
+        .as_array()
+        .into_iter()
         .flatten()
+        .map(|a| a["home"].as_str());
+    let first = defaults.next().flatten();
+    let conflict = selected.is_none() && defaults.any(|node| node != first);
+    (selected, first.filter(|_| !conflict), conflict)
 }
 
 pub(crate) async fn home_rows(
@@ -101,19 +114,27 @@ pub(crate) async fn read_observed(
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default();
-    let mut defaults = agents.iter().map(|agent| agent["home"].as_str());
-    let default = defaults.next().flatten();
-    let explicit = override_home(&proof["raw"]).or_else(|| override_home(&proof["parent"]));
-    let conflict = explicit.is_none() && defaults.any(|node| node != default);
-    let home = explicit.or_else(|| default.filter(|_| !conflict).map(str::to_owned));
+    let (selected, default, conflict) = home_choices(&proof);
+    let home = selected.or(default).map(str::to_owned);
     let requirements: Result<Vec<_>, _> = agents
         .iter()
         .map(|agent| ExecutionRequirements::parse(agent["requirements"].clone()))
         .collect();
+    if context.fixed
+        && owner.as_ref().is_none_or(|o| o.status != "active")
+        && let Some(target) = selected.or_else(|| {
+            context
+                .default_fallback
+                .as_deref()
+                .map(|base| default.unwrap_or(base))
+        })
+    {
+        context.pair[0] = target.into();
+    }
+    if let Some(site) = &context.site_home {
+        proof["site_home"] = site.clone().into();
+    }
     if let Some(fallback) = &context.default_fallback {
-        if !owner.as_ref().is_some_and(|o| o.status == "active") {
-            context.pair[0] = home.clone().unwrap_or_else(|| fallback.clone());
-        }
         proof["default_fallback"] = fallback.clone().into();
     }
     let (now, nodes): (i64, Value) = sqlx::query_as(

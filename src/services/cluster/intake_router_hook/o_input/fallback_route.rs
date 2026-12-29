@@ -24,10 +24,7 @@ enum Placement {
     Planned(Box<Prepared>),
 }
 
-pub(super) async fn check_attached(
-    pool: &PgPool,
-    channel: &str,
-) -> Result<(), IntakeBlockedReason> {
+pub async fn check_attached(pool: &PgPool, channel: &str) -> Result<(), IntakeBlockedReason> {
     if external::detached(pool, channel).await.map_err(
         |error| match IntakeBlockedReason::postgres("external adoption", error) {
             IntakeBlockedReason::RoutingDependencyFailed { detail } => {
@@ -48,7 +45,6 @@ pub async fn prepare_input(
     gateway: &str,
     mode: IntakeRoutingMode,
 ) -> Result<Option<Box<Prepared>>, IntakeBlockedReason> {
-    check_attached(pool, id.raw_channel_id()).await?;
     intake_route::resolve_input_channel(id.provider(), id.raw_channel_id().parse().ok())
         .await
         .map_err(|detail| IntakeBlockedReason::RoutingDependencyFailed { detail })?;
@@ -114,42 +110,52 @@ async fn prepare(
             .bind(provider).bind(channel).fetch_optional(&mut *tx).await?;
         let previous = previous.unwrap_or_default();
         let managed = !new_thread && previous["o_home"].is_string();
-        let selected = snapshot::override_home(&proof["raw"])
-            .or_else(|| snapshot::override_home(&proof["parent"]));
+        let (selected, default, conflict) = snapshot::home_choices(&proof);
         let active = owner
             .as_ref()
             .filter(|o| !new_thread && o.status == "active");
         let kind = crate::domain::provider::ProviderKind::from_str_or_unsupported(provider);
-        let surface = session_host::surface_policy::routing_mode(&kind, *raw);
-        let previous_site = previous["default_fallback"]
+        let surface = session_host::surface_policy::mode(&kind, *raw);
+        let previous_site = previous["site_home"]
             .as_str()
-            .or_else(|| previous["o_home"].as_str());
-        let site_change = managed && selected.is_none() && previous_site != Some(home.as_str());
+            .or_else(|| previous["default_fallback"].as_str());
+        let site_change =
+            managed && selected.is_none() && previous_site.is_some_and(|previous| previous != home);
         if let Some(owner) = active.filter(|_| {
             !site_change
                 && (managed || *routed || selected.is_some())
                 && surface == Ok(Mode::Stream)
         }) {
             fixed = Some(owner.owner_instance_id.clone());
-            if previous["default_fallback"].is_string() || owner.owner_instance_id != *home {
+        } else if let Some(node) = selected {
+            fixed = Some(node.to_owned());
+            if !routed
+                && inherits
+                && mode == IntakeRoutingMode::Enforce
+                && surface == Ok(Mode::Stream)
+            {
                 default_fallback = Some(home.clone());
             }
-        } else if let Some(node) = selected {
-            fixed = Some(node);
         } else if *routed || site_change {
             fixed = Some(home.clone());
         } else if mode == IntakeRoutingMode::Enforce
             && active.is_none()
             && live.is_empty()
             && inherits
-            && let Some(node) = proof["agents"][0]["home"].as_str()
         {
-            match surface {
-                Ok(Mode::Stream) => {
+            if conflict {
+                return Ok(Placement::Blocked(
+                    IntakeBlockedReason::RoutingDependencyFailed {
+                        detail: "input fallback held: HomeConflict".into(),
+                    },
+                ));
+            }
+            match (surface, default) {
+                (Ok(Mode::Stream), Some(node)) => {
                     fixed = Some(node.to_owned());
                     default_fallback = Some(home.clone());
                 }
-                Ok(Mode::Tui) => {
+                (Ok(Mode::Tui), Some(node)) => {
                     let worker: Option<serde_json::Value> = sqlx::query_scalar(
                         "SELECT jsonb_build_object('capabilities',capabilities) FROM worker_nodes WHERE instance_id=$1")
                         .bind(node).fetch_optional(&mut *tx).await?;
@@ -160,7 +166,7 @@ async fn prepare(
                         return Ok(Placement::Blocked(IntakeBlockedReason::StreamRequired));
                     }
                 }
-                Err(_) => {}
+                _ => {}
             }
         }
         if managed && fixed.is_none() {
@@ -190,6 +196,10 @@ async fn prepare(
         policy_channel: policy.into(),
         pair,
         fixed: fixed.is_some(),
+        site_home: site
+            .as_ref()
+            .filter(|_| fixed.is_some())
+            .map(|s| s.2.clone()),
         default_fallback,
         gateway: Some(gateway.into()),
         auth_profile: Some(crate::services::cluster::readiness::expected_auth_profile(
@@ -301,13 +311,7 @@ pub(super) async fn switch(
             },
         });
     }
-    let mut payload = build_payload_for_insert(ctx, &target, &labels, &agent);
-    if let Some(agent) = shared.proof["agents"]
-        .as_array()
-        .and_then(|agents| agents.iter().find(|a| a["id"] == payload.agent_id))
-    {
-        payload.execution_requirements = agent["requirements"].clone();
-    }
+    let payload = build_payload_for_insert(ctx, &target, &labels, &agent);
     let (pending, first_plan) = custody::stage_with_plan(pool, &payload, &shared).await?;
     let (head, planned) = match first_plan {
         Some(plan) => (pending, plan),

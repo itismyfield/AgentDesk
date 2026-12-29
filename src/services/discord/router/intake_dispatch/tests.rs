@@ -244,6 +244,100 @@ fn submission_for_admission(channel_id: ChannelId, message_id: u64) -> IntakeSub
 }
 
 #[tokio::test]
+async fn agy_home_removal_admits_the_return_before_local_execution_pg() {
+    use crate::services::cluster::intake_router_hook::{
+        IntakeRouterDecision, IntakeRoutingMode, owner_record::snapshot::tests::Fixture,
+        pg_tests::ctx_for_channel, try_route_intake,
+    };
+    use crate::services::tui_o::{channel_policy::BootChannels, cutover, ownership::execution};
+    if !cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::agy_home_removal_admits_the_return_before_local_execution_pg"
+    )) {
+        return;
+    }
+    let _env = ScopedIntakeTestEnv::enforce();
+    let _instance = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+        "AGENTDESK_INSTANCE_ID",
+        "mac-a".as_ref(),
+    );
+    let channel = ChannelId::new(8486019);
+    let f = Fixture::new(&channel.to_string()).await;
+    sqlx::query("UPDATE worker_nodes SET capabilities=replace(capabilities::text,'claude','antigravity')::jsonb")
+        .execute(&f.pool).await.unwrap();
+    sqlx::query("UPDATE agents SET provider='antigravity', default_execution_node_id=NULL WHERE id='custody-agent'")
+        .execute(&f.pool).await.unwrap();
+    let boot = |home: Option<&str>| {
+        let config = serde_json::from_value(serde_json::json!({
+            "server": {}, "agy_acp":{"enabled":true},
+            "cluster":{"enabled":true,"instance_id":"mac-a","gateway_preferred_instance_id":"mac-a"},
+            "agents":[{"id":"custody-agent","name":"fixture","o_home":home,
+                "channels":{"antigravity":{"id":f.channel,"runtime":"tui"}}}],
+            "tui_o":{"writer":{"channels":[8486019],"all_tui":false}}
+        })).unwrap();
+        crate::services::agy_acp::install(&config);
+        cutover::test_override::force_boot(BootChannels::validate(&config).unwrap())
+    };
+    let first = boot(Some("mac-b"));
+    let mut ctx = ctx_for_channel(IntakeRoutingMode::Enforce, &f.channel);
+    ctx.leader_instance_id = "mac-a";
+    ctx.provider = "antigravity";
+    let IntakeRouterDecision::Forwarded { outbox_id, .. } = try_route_intake(&f.pool, &ctx).await
+    else {
+        panic!("first input was not routed")
+    };
+    let row = crate::db::intake_outbox::claim_pending_for_target(
+        &f.pool,
+        "mac-b",
+        ctx.provider,
+        "worker",
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(row.id, outbox_id);
+    assert!(
+        crate::db::intake_outbox::mark_accepted(&f.pool, row.id, "worker")
+            .await
+            .unwrap()
+    );
+    assert!(
+        crate::db::intake_outbox::mark_spawned(&f.pool, row.id, "worker")
+            .await
+            .unwrap()
+    );
+    assert!(
+        crate::db::intake_outbox::mark_done(&f.pool, row.id, "worker")
+            .await
+            .unwrap()
+    );
+    drop(first);
+    let _home = boot(None);
+    let observed = execution::read_observation(&f.pool, ctx.provider, channel.get(), "mac-a").await;
+    assert!(observed.is_err());
+    cutover::boot_snapshot()
+        .unwrap()
+        .install_execution_observation(channel.get(), observed);
+    let mut shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(f.pool.clone()));
+    Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Antigravity;
+    let http = Arc::new(serenity::Http::new("test"));
+    let mut submission = submission_for_admission(channel, 10009);
+    submission.provider = ProviderKind::Antigravity;
+    match super::admit_text_intake(&deps(&http, &shared), &submission).await {
+        IntakeAdmission::Forwarded {
+            target_instance_id, ..
+        } => assert_eq!(target_instance_id, "mac-a"),
+        IntakeAdmission::WriterBlocked { cause, .. } => {
+            panic!("writer refused the return: {cause}")
+        }
+        _ => panic!("return was not routed"),
+    }
+    drop(shared);
+    f.finish().await;
+}
+
+#[tokio::test]
 async fn mailbox_history_storage_failure_defers_instead_of_rejecting_local_input() {
     let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy_with(Default::default());
     pool.close().await;

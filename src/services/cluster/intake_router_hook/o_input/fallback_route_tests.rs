@@ -339,6 +339,8 @@ async fn official_thread_starts_on_agent_default_and_keeps_its_owner_pg() {
     };
     default("mac-b").await;
     {
+        let _core =
+            crate::config::session_hosts::force_for_test(Some("mac-a"), &[(8486016, "mac-a")]);
         let _mode = ParentMode::set(8486016, Mode::Tui);
         assert!(
             routine_execution_target(&f.pool, "claude", &f.channel, "mac-a", true)
@@ -353,7 +355,7 @@ async fn official_thread_starts_on_agent_default_and_keeps_its_owner_pg() {
             }
         ));
     }
-    let _mode = ParentMode::set(8486016, Mode::Stream);
+    let _mode = (!cfg!(windows)).then(|| ParentMode::set(8486016, Mode::Stream));
     assert_eq!(
         routine_execution_target(&f.pool, "claude", &f.channel, "mac-a", true)
             .await
@@ -361,14 +363,17 @@ async fn official_thread_starts_on_agent_default_and_keeps_its_owner_pg() {
             .as_deref(),
         Some("mac-b")
     );
-    for message in ["10004", "10005", "10006"] {
+    for message in ["10004", "10005", "10006", "10007"] {
         ctx.user_msg_id = message;
         if message == "10005" {
             default("mac-a").await;
         }
-        if message == "10006" {
-            f.home(&OwnerIdentity::new("claude", &f.channel), Some("mac-a"))
-                .await;
+        if matches!(message, "10006" | "10007") {
+            f.home(
+                &OwnerIdentity::new("claude", &f.channel),
+                (message == "10006").then_some("mac-a"),
+            )
+            .await;
         }
         let pending = forwarded(&f, &ctx).await;
         assert_eq!(
@@ -433,17 +438,20 @@ async fn held_first_input_follows_a_cleared_offline_default_pg() {
     let mut ctx = home_input(&f.channel);
     ctx.mode = IntakeRoutingMode::Enforce;
     offline(&f, "mac-b").await;
-    let change = async |node: Option<&str>| {
-        sqlx::query("UPDATE agents SET default_execution_node_id=$1 WHERE id='custody-agent'")
-            .bind(node)
-            .execute(&f.pool)
-            .await
-            .unwrap();
-    };
-    change(Some("mac-b")).await;
+    sqlx::query(r#"UPDATE agents SET default_execution_node_id='mac-b', execution_requirements='{"os":"windows"}' WHERE id='custody-agent'"#)
+        .execute(&f.pool).await.unwrap();
     let pending = forwarded(&f, &ctx).await;
     assert_eq!(row(&f, pending).await.0, "held");
-    change(None).await;
+    assert!(
+        crate::services::tui_o::ownership::execution::read_observation(
+            &f.pool, "claude", 8486018, "mac-a"
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
+    sqlx::query("UPDATE agents SET default_execution_node_id=NULL, execution_requirements='{}' WHERE id='custody-agent'")
+        .execute(&f.pool).await.unwrap();
     cleanup::advance_pending(&f.pool, "claude").await.unwrap();
     assert_eq!(
         row(&f, pending).await,
@@ -456,6 +464,8 @@ async fn held_first_input_follows_a_cleared_offline_default_pg() {
             .unwrap();
     assert_eq!(claimed.id, pending);
     assert_eq!(claimed.user_text, ctx.user_text);
+    assert_eq!(claimed.execution_requirements, serde_json::json!({}));
+    crate::services::cluster::execution_requirements::validate_worker(&claimed).unwrap();
     accept_input(&f, pending).await;
     cleanup::advance_pending(&f.pool, "claude").await.unwrap();
     assert!(

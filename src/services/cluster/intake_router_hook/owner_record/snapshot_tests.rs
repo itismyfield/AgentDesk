@@ -35,6 +35,7 @@ impl Fixture {
         Context {
             fixed: false,
             default_fallback: None,
+            site_home: None,
             policy_channel: self.channel.clone(),
             pair: ["mac-a".into(), "mac-b".into()],
             gateway: Some("mac-a".into()),

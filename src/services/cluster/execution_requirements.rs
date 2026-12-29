@@ -81,9 +81,7 @@ pub(crate) async fn for_channel(
     ExecutionRequirements::parse(value.unwrap_or_else(|| serde_json::json!({})))
 }
 
-pub(crate) fn validate_worker(
-    row: &crate::db::intake_outbox::IntakeOutboxRow,
-) -> Result<(), String> {
+pub fn validate_worker(row: &crate::db::intake_outbox::IntakeOutboxRow) -> Result<(), String> {
     let requirements = ExecutionRequirements::parse(row.execution_requirements.clone())?;
     if requirements.is_empty() {
         return Ok(());
