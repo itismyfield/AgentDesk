@@ -1,6 +1,6 @@
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
+use sqlx::{PgPool, postgres::PgQueryResult};
 
 use crate::db::normalized_opt;
 use crate::db::timestamps::parse_timestamp;
@@ -334,10 +334,7 @@ async fn origin_receipt<'e>(
     .await
 }
 
-pub async fn archive_turns(
-    pool: &PgPool,
-    days: i32,
-) -> Result<(sqlx::postgres::PgQueryResult, sqlx::postgres::PgQueryResult)> {
+pub async fn archive_turns(pool: &PgPool, days: i32) -> Result<(PgQueryResult, PgQueryResult)> {
     let mut tx = pool.begin().await?;
 
     let archived = sqlx::query(
@@ -374,6 +371,14 @@ pub async fn archive_turns(
 
     tx.commit().await?;
     Ok((archived, deleted))
+}
+
+pub async fn expire_archive(pool: &PgPool) -> Result<PgQueryResult, sqlx::Error> {
+    const DAYS: i32 = 365;
+    sqlx::query("DELETE FROM turns_archive WHERE finished_at < NOW() - make_interval(days => $1)")
+        .bind(DAYS)
+        .execute(pool)
+        .await
 }
 
 pub async fn turn_completed(pool: &PgPool, turn_id: &str) -> Result<bool> {

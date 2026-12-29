@@ -1,12 +1,12 @@
 use crate::domain::ids::MessageId;
 use anyhow::{Result, anyhow};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{PgPool, Postgres, Transaction, postgres::PgQueryResult};
 
 use crate::db::normalized_opt;
 use crate::db::session_agent_resolution::{SessionAgentEvidence, resolve_session_agent_pg};
 use crate::domain::token_usage::TurnTokenUsage;
 
-pub const TRANSCRIPT_RETENTION_DAYS: i32 = 90;
+const TRANSCRIPT_RETENTION_DAYS: i32 = 90;
 
 #[path = "session_transcripts/event.rs"]
 mod event;
@@ -130,9 +130,7 @@ pub async fn routine_attempt_owns_turn_pg(
         .is_ok_and(|rows| rows.len() == 1)
 }
 
-pub async fn archive_session_transcripts(
-    pool: &PgPool,
-) -> Result<(sqlx::postgres::PgQueryResult, sqlx::postgres::PgQueryResult)> {
+pub async fn archive_session_transcripts(pool: &PgPool) -> Result<(PgQueryResult, PgQueryResult)> {
     let mut tx = pool.begin().await?;
     let archived = sqlx::query(
         "INSERT INTO session_transcripts_archive
@@ -155,6 +153,14 @@ pub async fn archive_session_transcripts(
     .await?;
     tx.commit().await?;
     Ok((archived, deleted))
+}
+
+pub async fn expire_archive(pool: &PgPool) -> Result<PgQueryResult, sqlx::Error> {
+    const DAYS: i32 = TRANSCRIPT_RETENTION_DAYS + 90;
+    sqlx::query("DELETE FROM session_transcripts_archive WHERE created_at < NOW() - make_interval(days => $1)")
+        .bind(DAYS)
+        .execute(pool)
+        .await
 }
 
 pub async fn persist_turn_db(

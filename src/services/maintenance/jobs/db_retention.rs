@@ -1,5 +1,4 @@
 mod record_caps;
-use crate::db::session_transcripts::TRANSCRIPT_RETENTION_DAYS;
 use anyhow::Result;
 use sqlx::{PgPool, postgres::PgQueryResult};
 
@@ -50,14 +49,12 @@ impl RetentionReport {
 const TURN_LIFECYCLE_RETENTION_DAYS: i32 = 30;
 const SKILL_USAGE_RETENTION_DAYS: i32 = 90;
 const TURNS_RETENTION_DAYS: i32 = 90;
-const TRANSCRIPT_ARCHIVE_RETENTION_DAYS: i32 = TRANSCRIPT_RETENTION_DAYS + 90;
 const SLO_AGGREGATES_RETENTION_DAYS: i32 = 90;
 const AUDIT_RECORD_RETENTION_DAYS: i32 = 180;
 const API_FRICTION_EVENT_RETENTION_DAYS: i32 = 90;
 const MEMENTO_FEEDBACK_STATS_RETENTION_DAYS: i32 = 90;
 const CHECKPOINT_EVENT_RETENTION_DAYS: i32 = 90;
 const API_FRICTION_ISSUE_RETENTION_DAYS: i32 = 365;
-const TURNS_ARCHIVE_RETENTION_DAYS: i32 = 365;
 const CREATED_AT: &str = "created_at < NOW() - ($1::INT || ' days')::INTERVAL";
 const WINDOWS: [(&str, &str, i32); 2] = [
     (
