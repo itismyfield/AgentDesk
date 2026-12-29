@@ -172,8 +172,8 @@ mod desk {
             rig.shared.settings.write().await.provider = provider.clone();
             rig.shared.settings.write().await.owner_user_id = Some(77);
             let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
+            Arc::get_mut(&mut rig.shared).unwrap().health_registry = Arc::downgrade(&registry);
             if provider == ProviderKind::Codex {
-                Arc::get_mut(&mut rig.shared).unwrap().health_registry = Arc::downgrade(&registry);
                 rig.shared.settings.write().await.allowed_channel_ids = vec![id];
                 registry.register("codex".into(), rig.shared.clone()).await;
             }
@@ -325,9 +325,7 @@ mod desk {
         (sent, Arc::new(http), server)
     }
 
-    pub(in crate::services::chat::button_cards) fn buttons(
-        card: &Value,
-    ) -> Vec<(String, String, bool)> {
+    pub fn buttons(card: &Value) -> Vec<(String, String, bool)> {
         match card {
             Value::Array(items) => items.iter().flat_map(buttons).collect(),
             Value::Object(fields) if fields.get("type") == Some(&json!(2)) => {
