@@ -1,0 +1,1 @@
+agentdesk src/services/discord/health/registry/route.rs services::discord::health::route::remote_channel_settings_route_keeps_thread_and_owner_boundaries agentdesk src/services/chat/status/registry/route.rs services::chat::status::route::remote_channel_settings_route_keeps_thread_and_owner_boundaries

@@ -1,0 +1,1 @@
+adk-discord src/services/tui_o/writer/host_tests.rs services::discord::krx_tui_o_test_host::host_start::a_gate_lost_while_activation_facts_are_read_creates_nothing_until_owned_again adk-chat src/services/tui_o/writer/host_tests.rs services::chat::krx_tui_o_test_host::host_start::a_gate_lost_while_activation_facts_are_read_creates_nothing_until_owned_again

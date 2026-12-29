@@ -1,4 +1,4 @@
-use crate::services::discord::runtime_bootstrap::{ReconcileBarrier, RunBotContext, run_bot};
+use crate::services::chat::connect::{ReconcileBarrier, RunBotContext, run_bot};
 use crate::services::session_host::ensure_sessions_dir_on_startup;
 use std::env;
 use std::fs;
@@ -400,10 +400,10 @@ pub(crate) fn run_quick_restart_with_production_effects_for_test(root: &Path, ve
     super::dcserver_restart_wait::run_quick_restart_with_production_effects(Some(root), version, attempt, None, |marker| after_marker_acquired(marker.nonce()))
 }
 pub fn handle_restart_dcserver(
-    report_context_override: Option<services::discord::restart_report::RestartReportContext>,
+    report_context_override: Option<services::chat::restart_report::RestartReportContext>,
 ) -> Result<(), String> {
-    use services::discord::load_discord_bot_launch_configs;
-    use services::discord::restart_report::{RestartAttempt, restart_report_context_from_env};
+    use services::chat::load_discord_bot_launch_configs;
+    use services::chat::restart_report::{RestartAttempt, restart_report_context_from_env};
     const READY_TIMEOUT: Duration = Duration::from_secs(30);
 
     config::test_instance::environment::refuse_service_management()?;
@@ -427,7 +427,7 @@ pub fn handle_restart_dcserver(
         );
     }
 
-    let new_generation = services::discord::runtime_store::next_process_generation();
+    let new_generation = services::chat::runtime_store::next_process_generation();
 
     if let Some(root) = crate::config::runtime_root() {
         let version_file = root.join("runtime").join("dcserver.version");
@@ -636,7 +636,7 @@ pub fn handle_dcserver(token: Option<String>) {
         let global_active = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let global_finalizing = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
-        let health_registry = std::sync::Arc::new(services::discord::health::HealthRegistry::new());
+        let health_registry = std::sync::Arc::new(services::chat::status::HealthRegistry::new());
         health_registry.init_bot_tokens().await;
 
         let discord_pg_pool = {
@@ -697,7 +697,7 @@ pub fn handle_dcserver(token: Option<String>) {
                 }
             }
         };
-        let launch_configs = services::discord::load_discord_bot_launch_configs(&ad_config);
+        let launch_configs = services::chat::load_discord_bot_launch_configs(&ad_config);
         let onboarding_mode =
             should_run_http_only_onboarding(token.as_deref(), launch_configs.len());
         let startup_provider_count = if token.is_some() {
@@ -713,7 +713,7 @@ pub fn handle_dcserver(token: Option<String>) {
             crate::bootstrap::prepare_dcserver_boot(&ad_config, &discord_pg_pool).await;
 
         let api_port = ad_config.server.port;
-        services::discord::health::runtime_registry::publish_runtime_registry(&health_registry);
+        services::chat::status::runtime_registry::publish_runtime_registry(&health_registry);
         let auth_token = ad_config.server.auth_token.clone();
         let http = server::run(
             ad_config.clone(),
@@ -740,7 +740,7 @@ pub fn handle_dcserver(token: Option<String>) {
             std::sync::Arc::new(ProcessStartupDoctorEffects { api_port }),
         );
 
-        services::discord::health::spawn_watchdog(api_port);
+        services::chat::status::spawn_watchdog(api_port);
 
         let disk_probe_path =
             crate::config::runtime_root().unwrap_or_else(|| std::path::PathBuf::from("/"));
@@ -748,7 +748,7 @@ pub fn handle_dcserver(token: Option<String>) {
 
         match token {
             Some(token) => {
-                let provider = services::discord::resolve_discord_bot_provider(&token);
+                let provider = services::chat::resolve_discord_bot_provider(&token);
                 let shutdown_remaining =
                     std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(1));
                 run_bot(

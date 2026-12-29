@@ -1,0 +1,1 @@
+adk-engine src/services/discord/tmux_error_detect.rs services::discord::tmux_error_detect::pure_tests::classifies_auth_and_overload_prose_without_retaining_source_text adk-engine src/services/provider_error_text.rs services::provider_error_text::pure_tests::classifies_auth_and_overload_prose_without_retaining_source_text

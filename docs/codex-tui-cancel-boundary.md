@@ -17,7 +17,7 @@ Direct TUI path specifically, where cancel terminates.
 > that this record names were removed. The rule that still holds is the producer-side
 > cut: `RelaySuppressionSender` in `src/services/codex_tui/rollout_tail.rs` drops every
 > frame once the cancel flag is set. A stop now starts in
-> `src/services/discord/turn_stop/judged_stop.rs`, and the settlement of the input ends
+> `src/services/chat/stop/judged_stop.rs`, and the settlement of the input ends
 > the turn once.
 
 ---

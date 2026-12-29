@@ -1,0 +1,1 @@
+adk-discord src/services/discord/runtime_bootstrap.rs services::discord::runtime_bootstrap::bootstrap_tests::standby_registration_settles_the_reconcile_obligation adk-chat src/services/discord/connect.rs services::chat::connect::bootstrap_tests::standby_registration_settles_the_reconcile_obligation

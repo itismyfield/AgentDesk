@@ -74,6 +74,14 @@ def admission_problems(root, base_ref, baseline, inner_baseline):
     total_path, inner_path = BASELINE.relative_to(ROOT).as_posix(), INNER_BASELINE.relative_to(ROOT).as_posix()
     admitted = json.loads(git(root, "show", f"{base}:{total_path}"))
     admitted_inner = json.loads(git(root, "show", f"{base}:{inner_path}"))
+    validate_baseline(inner_baseline)
+    validate_baseline(admitted_inner)
+    if inner_baseline.keys() - admitted_inner.keys():
+        fields = git(root, "diff", "--find-renames", "--diff-filter=R", "--name-status", "-z",
+                     base, "HEAD", "--", "src").split("\0")[:-1]
+        for old, new in zip(fields[1::3], fields[2::3], strict=True):
+            if old in admitted_inner and old not in inner_baseline and new not in admitted_inner:
+                admitted_inner[new] = admitted_inner.pop(old)
     failures = []
     for label, current, previous in (("total", baseline, admitted), ("inner", inner_baseline, admitted_inner)):
         validate_baseline(current)

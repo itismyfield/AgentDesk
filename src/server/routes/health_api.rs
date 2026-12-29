@@ -12,7 +12,7 @@ use std::net::SocketAddr;
 use crate::db::session_status::is_active_status;
 use crate::domain::provider::ProviderKind;
 use crate::error::{AppError, ErrorCode};
-use crate::services::discord::{health, outbound, startup_doctor};
+use crate::services::chat::{outbound, startup_doctor, status};
 use crate::services::message_outbox::source_registry::SendCallerClass;
 use crate::services::{disk_monitor, health_diagnostics};
 
@@ -218,7 +218,7 @@ fn discord_control_registry<'a>(
     state: &'a AppState,
     peer_addr: SocketAddr,
     headers: &HeaderMap,
-) -> Result<&'a health::HealthRegistry, Box<Response>> {
+) -> Result<&'a status::HealthRegistry, Box<Response>> {
     if !discord_control_endpoints_allowed(&state.config, Some(peer_addr), headers) {
         return Err(Box::new(non_loopback_rejection()));
     }
@@ -258,11 +258,11 @@ fn registry_purge_decision(purge_requested: bool, repair_status: &str) -> Regist
 }
 
 fn apply_worker_recovery_reasons(
-    status: &mut health::HealthStatus,
+    status: &mut status::HealthStatus,
     degraded_reasons: &mut Vec<serde_json::Value>,
 ) {
     for reason in crate::server::worker_recovery::recovery_health_reasons() {
-        *status = status.worsen(health::HealthStatus::Degraded);
+        *status = status.worsen(status::HealthStatus::Degraded);
         degraded_reasons.push(serde_json::json!(reason));
     }
 }
@@ -333,7 +333,7 @@ pub async fn stale_mailbox_repair_handler(
             return missing_mailbox("provider-scoped mailbox registry unavailable", None);
         };
         let Some(state) =
-            health::provider_channel_mailbox_state(registry, provider.as_str(), request.channel_id)
+            status::provider_channel_mailbox_state(registry, provider.as_str(), request.channel_id)
                 .await
         else {
             return missing_mailbox(
@@ -346,7 +346,7 @@ pub async fn stale_mailbox_repair_handler(
         let Some(handle) = global_handle.as_ref() else {
             return missing_mailbox("no mailbox handle exists for channel", None);
         };
-        health::ProviderMailboxState::from_snapshot(request.channel_id, &handle.snapshot().await)
+        status::ProviderMailboxState::from_snapshot(request.channel_id, &handle.snapshot().await)
     };
     let conflict = if request
         .expected_has_cancel_token
@@ -402,7 +402,7 @@ pub async fn stale_mailbox_repair_handler(
             async move {
                 let before_session_state = session;
                 let repair_had_active_turn = if let Some(provider) = provider_filter.as_ref() {
-                    health::stop_runtime_turn_preserving_watcher(
+                    status::stop_runtime_turn_preserving_watcher(
                         state.health_registry.as_deref(),
                         Some(provider.as_str()),
                         Some(request.channel_id),
@@ -412,7 +412,7 @@ pub async fn stale_mailbox_repair_handler(
                     .await
                     .had_active_turn
                 } else if global_handle.is_some() {
-                    health::stop_providerless_runtime_turn_preserving_watcher_strict_ownership(
+                    status::stop_providerless_runtime_turn_preserving_watcher_strict_ownership(
                         state.health_registry.as_deref(),
                         request.channel_id,
                         "stale_mailbox_repair",
@@ -441,22 +441,22 @@ pub async fn stale_mailbox_repair_handler(
                 .await;
                 let after = if let Some(provider) = provider_filter.as_ref() {
                     match state.health_registry.as_ref() {
-                        Some(registry) => health::provider_channel_mailbox_state(
+                        Some(registry) => status::provider_channel_mailbox_state(
                             registry,
                             provider.as_str(),
                             request.channel_id,
                         )
                         .await
-                        .unwrap_or(health::ProviderMailboxState::empty(request.channel_id)),
-                        None => health::ProviderMailboxState::empty(request.channel_id),
+                        .unwrap_or(status::ProviderMailboxState::empty(request.channel_id)),
+                        None => status::ProviderMailboxState::empty(request.channel_id),
                     }
                 } else if let Some(handle) = global_handle.as_ref() {
-                    health::ProviderMailboxState::from_snapshot(
+                    status::ProviderMailboxState::from_snapshot(
                         request.channel_id,
                         &handle.snapshot().await,
                     )
                 } else {
-                    health::ProviderMailboxState::empty(request.channel_id)
+                    status::ProviderMailboxState::empty(request.channel_id)
                 };
                 let (after_session_state, session_lookup_error) = session_repair::post_session(
                     health_diagnostics::load_channel_session_state(
@@ -484,7 +484,7 @@ pub async fn stale_mailbox_repair_handler(
                         RegistryPurgeDecision::Skip(reason) => (false, Some(reason)),
                         RegistryPurgeDecision::Run => match state.health_registry.as_deref() {
                             Some(registry) => {
-                                let purge = health::purge_idle_channel_mailbox_registry_entry(
+                                let purge = status::purge_idle_channel_mailbox_registry_entry(
                                     registry,
                                     provider_filter.as_ref().map(ProviderKind::as_str),
                                     request.channel_id,
@@ -539,7 +539,7 @@ pub async fn send_handler(
 
     let body_str = String::from_utf8_lossy(&body);
     let caller_class = discord_send_caller_class(peer_addr, &headers);
-    use crate::services::discord::outbound::send_api;
+    use crate::services::chat::outbound::send_api;
     let (status_str, response_body) = if caller_class == SendCallerClass::LoopbackInternal {
         send_api::handle_send(registry, state.pg_pool_ref(), &body_str).await
     } else {
@@ -583,14 +583,14 @@ pub async fn card_handler(
         return (StatusCode::BAD_REQUEST, Json(error)).into_response();
     };
     card_response(
-        crate::services::discord::chat_cards::post(registry, pool, id, &body["card"]).await,
+        crate::services::chat::button_cards::post(registry, pool, id, &body["card"]).await,
     )
 }
 
 fn card_response(
-    result: Result<serde_json::Value, crate::services::discord::chat_cards::PostError>,
+    result: Result<serde_json::Value, crate::services::chat::button_cards::PostError>,
 ) -> Response {
-    use crate::services::discord::chat_cards::PostError;
+    use crate::services::chat::button_cards::PostError;
     match result {
         Ok(receipt) => Json(receipt).into_response(),
         Err(PostError::Invalid(reason)) => {

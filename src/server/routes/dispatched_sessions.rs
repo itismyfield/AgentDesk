@@ -21,7 +21,7 @@ pub async fn list_dispatched_sessions(
     crate::services::dispatched_sessions::list_dispatched_sessions(
         State(state),
         Query(params),
-        crate::services::discord::health::turn_busy,
+        crate::services::chat::status::turn_busy,
     )
     .await
 }
@@ -183,7 +183,7 @@ pub async fn resume_previous_session(
         return error(StatusCode::INTERNAL_SERVER_ERROR, POOL_UNAVAILABLE);
     };
     let forward_context = crate::services::session_forwarding::ForwardCallerContext::from(&state);
-    let ports = crate::services::discord::health::resume_ports(state.health_registry.as_deref());
+    let ports = crate::services::chat::status::resume_ports(state.health_registry.as_deref());
     crate::services::session_resume::dispatch_resume_previous(
         pool,
         ports,

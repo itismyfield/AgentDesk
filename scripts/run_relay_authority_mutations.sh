@@ -62,9 +62,9 @@ PY
 fi
 readonly CRATE_NAME
 
-readonly DELIVERY_LEASE="src/services/discord/health/relay_state/lease.rs"
+readonly DELIVERY_LEASE="src/services/turn_ports/relay_state/lease.rs"
 readonly POST_OUTCOME="src/services/tui_o/writer/deliver/prepared.rs"
-readonly TURN_CLAIM="src/services/discord/turn_finalizer/episode.rs"
+readonly TURN_CLAIM="src/services/chat/finish/episode.rs"
 readonly -a MUTATION_FILES=(
   "$DELIVERY_LEASE"
   "$POST_OUTCOME"
@@ -402,14 +402,14 @@ register_mutation \
   lease-held "$DELIVERY_LEASE" \
   'if lease.is_some_and(|(_, deadline)| now < deadline) {' \
   'if lease.is_some_and(|(_, deadline)| now >= deadline) {' \
-  'services::discord::health::relay_state::lease::tests::a_held_lease_admits_no_one_until_its_holder_releases_it' \
+  'services::turn_ports::relay_state::lease::tests::a_held_lease_admits_no_one_until_its_holder_releases_it' \
   adk-engine
 
 register_mutation \
   late-release "$DELIVERY_LEASE" \
   'if lease.is_some_and(|(held, _)| held == token) {' \
   'if lease.is_some_and(|(held, _)| held != token) {' \
-  'services::discord::health::relay_state::lease::tests::an_expired_lease_is_free_and_its_late_release_keeps_the_successor' \
+  'services::turn_ports::relay_state::lease::tests::an_expired_lease_is_free_and_its_late_release_keeps_the_successor' \
   adk-engine
 
 register_mutation \
@@ -423,8 +423,8 @@ register_mutation \
   foreign-claim "$TURN_CLAIM" \
   'Some(token),' \
   'None,' \
-  'services::discord::session_termination::tests::idle_cleanup_requires_the_same_expired_rowless_turn' \
-  adk-discord
+  'services::chat::session_termination::tests::idle_cleanup_requires_the_same_expired_rowless_turn' \
+  adk-chat
 
 validate_shards
 printf 'MUTATION_SHARD index=%d total=%d count=%d ids=%s\n' \

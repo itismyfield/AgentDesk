@@ -1,5 +1,5 @@
 use crate::domain::ids::ChannelId;
-use adk_discord::services::discord::session_runtime::known_thread_parent;
+use adk_chat::services::chat::session_runtime::known_thread_parent;
 use adk_runtime::services::transcript_view::{
     LiveTranscriptView, TranscriptChannelSummary, TranscriptCursor, TranscriptEventsMode,
     TranscriptListOptions, get_transcript_pg, list_transcript_channels_pg,

@@ -1,0 +1,1 @@
+adk-discord src/services/tui_o/writer/late_adopt_host_tests.rs services::discord::krx_tui_o_test_host::host_start::late_host::late_adopt_under_a_busy_legacy_takes_eof_after_the_stall adk-chat src/services/tui_o/writer/late_adopt_host_tests.rs services::chat::krx_tui_o_test_host::host_start::late_host::late_adopt_under_a_busy_legacy_takes_eof_after_the_stall

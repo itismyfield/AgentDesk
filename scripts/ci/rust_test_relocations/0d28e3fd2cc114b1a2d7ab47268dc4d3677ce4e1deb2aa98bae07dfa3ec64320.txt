@@ -1,0 +1,1 @@
+agentdesk src/services/discord/runtime_bootstrap/spawns_tests.rs services::discord::runtime_bootstrap::spawns::tests::an_absent_latch_defers_to_the_identity_artifact_before_rolling_back agentdesk src/services/discord/connect/spawns_tests.rs services::chat::connect::spawns::tests::an_absent_latch_defers_to_the_identity_artifact_before_rolling_back

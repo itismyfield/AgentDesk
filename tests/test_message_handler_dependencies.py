@@ -7,17 +7,17 @@ from scripts.rust_production import production_lines
 
 class MessageHandlerDependencies(unittest.TestCase):
     def test_no_root_feature_dependencies(self):
-        discord = Path("src/services/discord")
+        discord = Path("src/services/chat")
         features = {
-            "commands", "admin_host_guard", "tui_prompt_relay",
-            "health", "e2e_control", "model_catalog",
+            "actions", "admin_host_guard", "terminal",
+            "status", "e2e_control", "models",
         }
         root = {
             name
             for _, line, prod in production_lines(discord / "mod.rs") if prod
             for name in re.findall(r"\bmod\s+(\w+)", line)
         }
-        handler = discord / "router/message_handler"
+        handler = discord / "input/start"
         dependency = re.compile(r"(?<=::)\w+|\b\w+(?=\s*::)|(?<=[{,])\s*\w+")
         violations = []
         for path in [handler.with_suffix(".rs"), *sorted(handler.rglob("*.rs"))]:

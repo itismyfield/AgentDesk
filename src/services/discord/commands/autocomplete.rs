@@ -1,5 +1,5 @@
 use super::super::{check_auth, formatting::Context};
-use crate::services::discord::id_bridge;
+use crate::services::chat::ids;
 use poise::serenity_prelude::{AutocompleteChoice, CreateAutocompleteResponse};
 use std::{
     collections::HashSet,
@@ -12,7 +12,7 @@ struct InvocationBudget {
     routed: Option<String>,
 }
 
-pub(in crate::services::discord) async fn query_deadline(ctx: Context<'_>) -> Instant {
+pub(in crate::services::chat) async fn query_deadline(ctx: Context<'_>) -> Instant {
     if let Some(budget) = ctx.invocation_data::<InvocationBudget>().await {
         return budget.deadline;
     }
@@ -28,7 +28,7 @@ pub(in crate::services::discord) async fn query_deadline(ctx: Context<'_>) -> In
     deadline
 }
 
-pub(in crate::services::discord) fn interaction_deadline(
+pub(in crate::services::chat) fn interaction_deadline(
     id: Option<poise::serenity_prelude::InteractionId>,
 ) -> Instant {
     let age = id.map_or(Duration::ZERO, |id| {
@@ -42,13 +42,13 @@ pub(in crate::services::discord) fn interaction_deadline(
     Instant::now() + Duration::from_millis(2300).saturating_sub(age)
 }
 
-pub(in crate::services::discord) async fn routed_name(ctx: Context<'_>) -> Option<String> {
+pub(in crate::services::chat) async fn routed_name(ctx: Context<'_>) -> Option<String> {
     ctx.invocation_data::<InvocationBudget>()
         .await
         .and_then(|budget| budget.routed.clone())
 }
 
-pub(in crate::services::discord) async fn mark_routed(ctx: Context<'_>, name: Option<String>) {
+pub(in crate::services::chat) async fn mark_routed(ctx: Context<'_>, name: Option<String>) {
     if let Some(mut budget) = ctx.invocation_data::<InvocationBudget>().await {
         budget.routed = name;
     }
@@ -57,7 +57,7 @@ pub(in crate::services::discord) async fn mark_routed(ctx: Context<'_>, name: Op
 pub(super) async fn authorized(ctx: Context<'_>) -> bool {
     let deadline = query_deadline(ctx).await;
     let check = check_auth(
-        id_bridge::user_id(ctx.author().id),
+        ids::user_id(ctx.author().id),
         &ctx.author().name,
         &ctx.data().shared,
         &ctx.data().token,

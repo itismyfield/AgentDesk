@@ -1,6 +1,6 @@
 # Discord 슬래시 명령 입력 전수표
 
-Discord의 등록 목록은 [`commands::registration::slash_commands`](../src/services/discord/commands/registration.rs)에서 만든다. 아래 경로는 `src/services/discord/` 기준이다.
+Discord의 등록 목록은 [`commands::registration::slash_commands`](../src/services/discord/commands/registration.rs)에서 만든다. 아래 경로는 `src/services/chat/` 기준이다.
 
 | 명령 | 인자 | 처리 | 코드 좌표 | 소유 레인 |
 |---|---|---|---|---|
@@ -31,7 +31,7 @@ Discord의 등록 목록은 [`commands::registration::slash_commands`](../src/se
 | `/terminal` | `engine` | 필수 choices: hc / rex. 세션을 끝내고 다음 입력부터 고른 엔진에서 같은 대화를 이어 간다 | `commands/restart.rs` (`cmd_terminal`) | #7583 |
 | `/tuimode` | `mode` | 선택 choices: on(화면) / off(공식 통신 방식) / on-new(agy에서 새 대화로 화면), 생략하면 지금 모드 표시. 바꾸면 세션을 끝내고 고른 모드에서 같은 대화를 이어 간다 | `commands/tuimode.rs` (`cmd_tuimode`) | #8834 |
 
-[디스패처 시험](../src/services/discord/runtime_bootstrap/gateway_runtime/slash_command_tests.rs)도 같은 목록에서 명령과 인자를 찾는다.
+[디스패처 시험](../src/services/discord/connect/gateway_runtime/slash_command_tests.rs)도 같은 목록에서 명령과 인자를 찾는다.
 문자열 인자는 autocomplete나 choices가 필요하며, 명시적 예외는 임의 프롬프트인 `skill.args`다.
 
 권한 검사와 후보 조회는 interaction 생성 시각을 기준으로 같은 기한을 쓴다. 응답 시간과 후보 수, 문자열 길이, 정렬 기준은 [공통 자동완성 처리](../src/services/discord/commands/autocomplete.rs)를 참조한다.

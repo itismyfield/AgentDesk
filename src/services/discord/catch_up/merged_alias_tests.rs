@@ -15,5 +15,5 @@ async fn alias_is_durable_before_the_claim_returns() {
             .is_empty()
     );
     assert!(ledger.settled_ids().is_empty());
-    discord::mailbox_finish_turn(&fx.shared, &fx.provider, channel_id).await;
+    chat::mailbox_finish_turn(&fx.shared, &fx.provider, channel_id).await;
 }

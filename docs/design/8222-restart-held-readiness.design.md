@@ -19,7 +19,7 @@
 | body 없는 최종 거절, 실패 영수증, 안내 의도 1개 | `src/services/turn_orchestrator/queued_head/v2/refused.rs:12`–`:63` | 같은 처분을 attempt 이전 front에도 제공한다 |
 | 복원된 Idle로 Busy writer가 직접 전송하지 않음 | `src/services/claude_tui/host_input/busy.rs:245`; `src/services/claude_tui/host_input/busy/idle_compaction_tests.rs` (removed) | main 검사를 보존하고 회귀 시험에 포함 |
 
-기존 #8214 PG 시험 `src/services/discord/router/message_handler/provider_dispatch_idle_compaction_tests.rs`은 실제 front의 wake/delivery를 확인한다. 단, 현재 실행의 SessionStart 증거가 있는 경우이므로 #8222의 proof 없는 재시작 재현을 대신하지 않는다. 이 레그에서 제품 PG 시험을 실행하거나 통과했다고 주장하지 않는다.
+기존 #8214 PG 시험 `src/services/chat/input/start/provider_dispatch_idle_compaction_tests.rs`은 실제 front의 wake/delivery를 확인한다. 단, 현재 실행의 SessionStart 증거가 있는 경우이므로 #8222의 proof 없는 재시작 재현을 대신하지 않는다. 이 레그에서 제품 PG 시험을 실행하거나 통과했다고 주장하지 않는다.
 
 ## 2. 진입점 전수표와 모델 값의 출처
 
@@ -31,30 +31,30 @@
 | E02 SessionStart와 resume 기록 유실 | `readiness/mod.rs:158`–`:175`, `:550`–`:563`; `readiness/resume_record.rs:9`, `:57` | 기존 resume 기록부터 사용. 없으면 새 reply 복원 검사 또는 최종 미전송. `complete/pinned/afterLaunch` boolean |
 | E03 pane 재사용·native/source 재바인딩 | `readiness/source.rs:21`–`:76`; `host_input/busy/herdr.rs:305`–`:354` | nonce/native/dev+ino가 하나라도 바뀌면 이전 증거 사용 금지. `nonce/native/inode=1..2`, `pinned` boolean |
 | E04 Busy 초기 관측 | `host_input/busy/herdr.rs:233`–`:272`, `:276`–`:312` | 일반 proof 다음에 current-reply 전용 복원 API 시도. 기존 hard-terminal 복원은 새 Busy 진입에 노출하지 않음. 키 없이 Idle 위임. 없으면 Held. `phase=queued,held`, `turn=reply,unknown` |
-| E05 early 사람 입력 | `src/services/discord/router/message_handler/intake_turn/owned_busy.rs:53`–`:100` | 정확한 front에 typed readiness hold/deadline을 owner가 기록. fresh/legacy 분기 유지 |
+| E05 early 사람 입력 | `src/services/chat/input/start/intake_turn/owned_busy.rs:53`–`:100` | 정확한 front에 typed readiness hold/deadline을 owner가 기록. fresh/legacy 분기 유지 |
 | E06 late 사람 입력 | 같은 파일 `:194`–`:264` | 같은 hold helper 사용. `unwound` 검사 뒤 기존 active row가 풀린 front만 owner가 판정 |
 | E07 managed running 재진입 | 같은 파일 `:9`–`:49`, `:304`–`:323` | Busy는 종전 경로. Held는 같은 typed 정책. 다른 row/attempt를 정산할 권한 없음 |
-| E08 probe와 watcher | `host_input/busy.rs:192`–`:199`; `src/services/discord/queue_io/input_owner/held_watch.rs:15`, `:62`–`:66`, `:95`–`:147` | Unknown/Blocked는 read-only Keep; 정확한 front의 deadline에는 owner 정산 요청. `age=0..5`, `phase=waking`; generic arm은 유지 |
+| E08 probe와 watcher | `host_input/busy.rs:192`–`:199`; `src/services/chat/queue/input_owner/held_watch.rs:15`, `:62`–`:66`, `:95`–`:147` | Unknown/Blocked는 read-only Keep; 정확한 front의 deadline에는 owner 정산 요청. `age=0..5`, `phase=waking`; generic arm은 유지 |
 | E09 front·watch 세대와 소유권 | `owned_busy.rs:350`–`:380`; `held_watch.rs:124`–`:140`; `src/services/turn_orchestrator/queued_head/v2.rs:445`, `:510` | probe 전후 및 actor commit에서 QueueIdentity/세대 일치. `front/generation=1..2`, `owned/gate` boolean |
 | E10 Idle drive와 composer | `input_owner/drive.rs:97`–`:115`, `:174`; [당시 composer L137–L205](https://github.com/itismyfield/AgentDesk/blob/8e80f9b06ad039a8817641773c5fa1ce2e2d4119/src/services/claude/herdr_turn/composer.rs#L137-L205) | wake는 전송권 아님. driver가 재관측·예약·current·first-key gate. `phase=reserved,sent,done`; `keys=0..1` |
 | E11 prepare 안의 대기와 거절 | `readiness/watched.rs:54`–`:127`; `input_owner/effect.rs:109`–`:135` | #8217 재평가를 보존. typed 원본 deadline이 있으면 재대기로 연장하지 않음. `refusals=0..1`, `reason`은 아래 거절 사유 |
 | E12 Cancel·clear·큐 삭제 | `v2/clear.rs:230`–`:234`; `owned_busy.rs:350`; [당시 composer L204](https://github.com/itismyfield/AgentDesk/blob/8e80f9b06ad039a8817641773c5fa1ce2e2d4119/src/services/claude/herdr_turn/composer.rs#L204) | 같은 actor gate에서 취소/기존 정산이 이기면 늦은 probe/deadline은 no-op. `gate=false`, `owned=false` |
-| E13 Terminate·pane 소멸 | `src/services/discord/herdr_terminate.rs:534`, `:603`, `:664`; `busy/herdr.rs:234` | 기존 termination fence와 종료 권한만 사용. 새 close/kill 없음. 미시작 front가 남으면 사유 정산; 이전 실행 증거로 새 pane 전달 금지 |
+| E13 Terminate·pane 소멸 | `src/services/chat/herdr_terminate.rs:534`, `:603`, `:664`; `busy/herdr.rs:234` | 기존 termination fence와 종료 권한만 사용. 새 close/kill 없음. 미시작 front가 남으면 사유 정산; 이전 실행 증거로 새 pane 전달 금지 |
 | E14 `/stop`·first-key 경쟁 | `src/services/turn_orchestrator/herdr_user_stop.rs:55`; `src/services/provider/herdr_before_start.rs:115`; `src/services/claude_tui/owner_input.rs:114`, `:121` | stop 의도와 cancel은 다름. 기존 gate 소유자가 정산. keyed/possibly-sent이면 새 최종 미전송 대상 제외 |
 | E15 prompt·tool·Stop continuation | `src/services/tui_turn_state/claude_meta.rs:50`, `:76`; `readiness/evidence.rs:136`, `:184`; `readiness/mod.rs:185`, `:611`–`:636` | 복원 불가. `turn=prompt,tool,stop-context`, `fence=true` |
 | E16 pending·compact·clear 제어 | `readiness/mod.rs:57`, `:215`–`:223`, `:265`; `host_input/busy/herdr.rs:315` | 기존 control은 복원으로 해제하지 않음. `fence` boolean; clear는 자신의 인증 경로만 사용 |
 | E17 사람 draft·화면 불독해 | `composer.rs:104`–`:116`, `:156`–`:171` | 복원/전달 금지. 미전송 정산은 draft를 건드리지 않음. `screen=false` |
-| E18 복구 대기열 재생 | `src/services/discord/runtime_bootstrap/queued_recovery.rs:48`–`:52`; `input_owner/recovery.rs:15`–`:38` | 원본 deadline·refusal 복원 후 drive. body 재큐 0. `replayed` boolean |
-| E19 안내·영수증·중복 억제 | `v2/refused.rs:21`, `:44`; `input_owner/notice.rs:35`–`:99`; `src/services/discord/queue_io/retained_notice.rs:18`–`:57` | 사유·fingerprint·안내만 남기고 origin 실패 정산. `phase=refused,explained`, `notices/requeues/busyKeys=0..1` |
+| E18 복구 대기열 재생 | `src/services/chat/recovery/boot/queued.rs:48`–`:52`; `input_owner/recovery.rs:15`–`:38` | 원본 deadline·refusal 복원 후 drive. body 재큐 0. `replayed` boolean |
+| E19 안내·영수증·중복 억제 | `v2/refused.rs:21`, `:44`; `input_owner/notice.rs:35`–`:99`; `src/services/chat/queue/retained_notice.rs:18`–`:57` | 사유·fingerprint·안내만 남기고 origin 실패 정산. `phase=refused,explained`, `notices/requeues/busyKeys=0..1` |
 | E20 probe의 읽기 가용성·교체 관측 | E02/E03/E08의 `busy/herdr.rs:233`, `:324`; `held_watch.rs:118`–`:127` | `visible/changed` boolean은 첫 Unknown 뒤 증거 가용/한 번 source 교체의 모델 projection. 새로운 운영 플래그 아님 |
 | E21 driver의 증명 소비 시점 | E10의 `readiness/mod.rs:355`, `:412`; [당시 composer L173–L193](https://github.com/itismyfield/AgentDesk/blob/8e80f9b06ad039a8817641773c5fa1ce2e2d4119/src/services/claude/herdr_turn/composer.rs#L173-L193); 1116h `claude_meta.rs:110` | `reserved/keyValid/fallbackIdle` boolean은 예약 여부/키 시점 유효성/running fallback의 Idle 생성 여부. `proof`도 boolean(E01) |
 | E22 거절 사유의 모델 범위 | E03/E12–E19의 실패 분류와 `v2/refused.rs:17`, `:47` | `reason`은 `none` 또는 fixture 조건명: `reply,lost-start,nonce,native,inode,prompt,tool,stop-context,pending,compact,continuation,missing,legacy,new-incarnation,old-reply,draft,pane-unreadable,race,replay,cancel,clear,terminate,stop`. 실제 제품 문자열은 §5.3으로 매핑하며 모델은 비어 있지 않은 사유와 안내 1개를 검사 |
 
-`readiness/…` 단축 경로는 `src/services/claude_tui/readiness/…`, `host_input/…`는 `src/services/claude_tui/host_input/…`, `input_owner/…`는 `src/services/discord/queue_io/input_owner/…`, `v2/…`는 `src/services/turn_orchestrator/queued_head/v2/…`, `owned_busy.rs`는 E05의 경로다. 모델에서 `done`은 전달 1회, `explained`는 미전송 정산+사유 안내 1회다. 중간 `sent`/실제 provider receipt 지연은 기존 모델이 맡고 새 refinement는 전달 완료를 `done` 한 단계로 접는다.
+`readiness/…` 단축 경로는 `src/services/claude_tui/readiness/…`, `host_input/…`는 `src/services/claude_tui/host_input/…`, `input_owner/…`는 `src/services/chat/queue/input_owner/…`, `v2/…`는 `src/services/turn_orchestrator/queued_head/v2/…`, `owned_busy.rs`는 E05의 경로다. 모델에서 `done`은 전달 1회, `explained`는 미전송 정산+사유 안내 1회다. 중간 `sent`/실제 provider receipt 지연은 기존 모델이 맡고 새 refinement는 전달 완료를 `done` 한 단계로 접는다.
 
 ### 입력 출처 분류
 
-정본 분류는 `src/services/discord/queue_io/input_owner/origin.rs:5`–`:14`, `:27`–`:50`, `:101`–`:105`다. `is_person`은 Discord/Imessage만 참이다. 이 범위를 넓혀 routine/API를 Busy injection에 넣지 않는다.
+정본 분류는 `src/services/chat/queue/input_owner/origin.rs:5`–`:14`, `:27`–`:50`, `:101`–`:105`다. `is_person`은 Discord/Imessage만 참이다. 이 범위를 넓혀 routine/API를 Busy injection에 넣지 않는다.
 
 | 출처 | 실제 경로 / owner | 복원·정산 범위 |
 |---|---|---|

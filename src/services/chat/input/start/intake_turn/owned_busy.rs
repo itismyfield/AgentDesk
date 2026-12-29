@@ -1,0 +1,699 @@
+use super::*;
+use crate::services::chat::grant_fence::GrantFence;
+use crate::services::chat::queue::input_owner::{claude_handoff, held_watch, restart_gate};
+use crate::services::claude_tui::host_input::busy::{BusyObservation, BusyProbe, BusyState};
+
+#[path = "owned_busy/missing_watch.rs"]
+mod missing_watch;
+pub(super) use missing_watch::guard as watch_guard;
+use missing_watch::same_front;
+#[path = "owned_busy/dead_bound.rs"]
+pub(in crate::services::chat) mod dead_bound;
+
+const SOURCE_HELD: &str = "busy_target_identity_unavailable";
+
+enum HoldKind {
+    Observe,
+    Readiness,
+    Identity,
+}
+
+fn held_source(observation: &BusyObservation) -> Failure {
+    if observation.output_not_ready() {
+        return Failure::output_not_ready();
+    }
+    let detail = observation.held_reason().map_or_else(
+        || SOURCE_HELD.to_owned(),
+        |reason| format!("{SOURCE_HELD}: {reason}"),
+    );
+    let cause = if observation.source_authority_busy() {
+        Cause::SourceAuthorityBusy
+    } else {
+        Cause::PaneUnavailable
+    };
+    Failure::veto(NoKey::new(cause, detail))
+}
+
+pub async fn handoff(
+    (mailbox, pool): (&ChannelMailboxHandle, Option<sqlx::PgPool>),
+    provider: &ProviderKind,
+    (channel, front): (u64, Front),
+    runtime: Option<&Shared>,
+    (row, origin): (RunningTarget, InputOrigin),
+) -> (Attempt, Option<u64>) {
+    let id = ChannelId::new(channel);
+    let shutdown = runtime.map(|shared| shared.restart.grant_fence());
+    let result = retry_front(mailbox, front, shutdown, |front| {
+        let (pool, row) = (pool.clone(), row.clone());
+        async move {
+            let transition =
+                runtime.map(|shared| shared.session_transition_locks.lock(id).try_lock_owned());
+            let veto = |cause, reason| Failure::veto(NoKey::new(cause, reason));
+            if let Some(shared) = runtime {
+                if restart_gate::inflight(provider.as_str(), &shared.token_hash, channel) {
+                    hold_start(mailbox, id, &front).await;
+                    return Err(veto(Cause::WriterBoot, "writer_boot_held"));
+                }
+                if ingress::restart_held(shared, id) {
+                    return Err(veto(Cause::RestartRecovery, "restart_recovery"));
+                }
+            }
+            let _transition = transition
+                .transpose()
+                .map_err(|_| veto(Cause::SessionSwitch, "session_transition_busy"))?;
+            let at = (mailbox.clone(), pool, provider.clone(), runtime.cloned());
+            hand_running(at, row, (front, origin)).await
+        }
+    })
+    .await;
+    if let (Err(error), Some(shared), Some(token)) = (&result.0, runtime, &row.token)
+        && error.proof() == Refusal::BeforeKey(Cause::NotBusy)
+    {
+        shared.native_effects().settle_idle(id, token).await;
+    }
+    result
+}
+
+pub(super) fn transient_refusal(error: &Failure) -> bool {
+    matches!(
+        error.proof(),
+        Refusal::BeforeKey(Cause::TurnChanged | Cause::WriterBusy | Cause::SourceAuthorityBusy)
+    )
+}
+
+pub(super) async fn retry_front<F: std::future::Future<Output = Attempt>>(
+    mailbox: &ChannelMailboxHandle,
+    front: Front,
+    shutdown: Option<GrantFence>,
+    mut attempt: impl FnMut(Front) -> F,
+) -> (Attempt, Option<u64>) {
+    use crate::services::chat::queue::input_owner::drive::{
+        during_grant, shutting_down, withdraw_on_shutdown,
+    };
+    use tokio::time::{Duration, Instant};
+    let mut result = Box::pin(attempt(front.clone())).await;
+    let limit = Instant::now() + Duration::from_millis(300);
+    let mut latest_grant = None;
+    for pause in [30, 60, 120] {
+        if shutting_down(shutdown.as_ref()) || !result.as_ref().is_err_and(transient_refusal) {
+            break;
+        }
+        let due = Instant::now() + Duration::from_millis(pause);
+        if due >= limit {
+            break;
+        }
+        tokio::time::sleep_until(due).await;
+        if Instant::now() >= limit {
+            break;
+        }
+        if !mailbox.cancel_token().await.is_ok_and(|token| {
+            token.is_none_or(|token| !token.cancelled.load(std::sync::atomic::Ordering::Acquire))
+        }) {
+            break;
+        }
+        let expected = front.clone();
+        let reader = shutdown.clone();
+        let granted = mailbox
+            .v2_request(move |slot| {
+                if Instant::now() >= limit {
+                    return Ok(None);
+                }
+                let owner = slot.as_mut().ok_or("V2 not adopted")?;
+                let Some(next) = owner
+                    .front()
+                    .filter(|next| same_front(&expected, Some(next)))
+                else {
+                    return Ok(None);
+                };
+                during_grant(reader.as_ref(), || {
+                    if owner.front_outstanding()
+                        || owner.retry_waiting_for_recheck(&next)
+                        || !owner.take_held(next.1.message_id)
+                        || !owner.grant_front(&next)?
+                    {
+                        return Ok(None);
+                    }
+                    Ok(owner.grant_number_of(&next).map(|number| (next, number)))
+                })
+                .unwrap_or(Ok(None))
+            })
+            .await;
+        let Ok(Some((next, number))) = granted else {
+            break;
+        };
+        if withdraw_on_shutdown(mailbox, shutdown.as_ref(), &next, Some(number)).await {
+            break;
+        }
+        latest_grant = Some(number);
+        if Instant::now() >= limit {
+            break;
+        }
+        result = Box::pin(attempt(next)).await;
+    }
+    (result, latest_grant)
+}
+
+pub(in crate::services::chat::input::start::provider_dispatch) async fn running(
+    shared: Option<&Shared>,
+    mailbox: &ChannelMailboxHandle,
+    (provider, origin): (&ProviderKind, InputOrigin),
+    (channel, session, host): (u64, &str, &TurnHost),
+    front: &Front,
+) -> Result<Option<Registration>, Failure> {
+    if *provider != ProviderKind::Claude || !matches!(host, TurnHost::Hosted(_)) {
+        return Ok(None);
+    }
+    let observation = claude_handoff::observe_busy(
+        channel,
+        session,
+        host,
+        shared.map_or("", |shared| shared.token_hash.as_str()),
+    );
+    let error = match prepare((mailbox, provider, origin), host, front, &observation) {
+        Ok(registered) => {
+            finish_identity_hold(mailbox, front)
+                .await
+                .map_err(Failure::before_key)?;
+            return Ok(Some(registered));
+        }
+        Err(error) => error,
+    };
+    let channel = ChannelId::new(channel);
+    decided(channel, "hold", error.as_str(), &observation);
+    if let Some(shared) = shared {
+        hold(
+            (shared, provider, &error),
+            (mailbox, channel, front),
+            observed_hold(host, &observation, shared.pg_pool.as_ref(), mailbox, front),
+            !transient_refusal(&error),
+        )
+        .await;
+    } else {
+        hold_start(mailbox, channel, front).await;
+        if let Some(probe) = recoverable_probe(host, &observation, None, mailbox, front) {
+            held_watch::arm(
+                channel.get(),
+                held_front(probe, mailbox.clone(), front.clone()),
+            );
+        }
+    }
+    Err(error)
+}
+
+async fn recheck_join(
+    pool: Option<&sqlx::PgPool>,
+    channel: u64,
+    mailbox: &ChannelMailboxHandle,
+    claim: &FrontClaim,
+) -> Attempt {
+    let front = claim.front();
+    if let Ok(context) = front_context(mailbox, front).await
+        && !target::exclusive(pool, channel, None, context.as_ref()).await
+    {
+        return Ok(());
+    }
+    acp_input::hold(mailbox, front.clone(), Some(claim.number()), true).await
+}
+
+impl OwnerTurn {
+    pub(in crate::services::chat) async fn early(
+        shared: &Shared,
+        provider: &ProviderKind,
+        channel: ChannelId,
+        session: Option<&str>,
+        key: Option<&str>,
+        owner: Option<Self>,
+        (fresh, transition): (bool, &tokio::sync::OwnedMutexGuard<()>),
+    ) -> Result<Option<Self>, ()> {
+        let Some(owner) = owner else {
+            return Ok(None);
+        };
+        if owner.late.own_turn || !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
+            return Ok(Some(owner));
+        }
+        let Some(session) = session.filter(|session| !session.is_empty()) else {
+            return Ok(Some(owner));
+        };
+        let host = crate::services::turn_host::for_turn(
+            shared.pg_pool.as_ref(),
+            provider,
+            channel.get(),
+            key,
+        )
+        .await;
+        if dead_bound::record(&host)
+            .is_some_and(crate::services::hosted_launch::retire::recovered_missing)
+        {
+            owner.recovery.mark();
+        }
+        let observation = if fresh || *provider == ProviderKind::Codex {
+            if !matches!(host, TurnHost::Hosted(_)) {
+                return Ok(Some(owner));
+            }
+            if let Some(read) = dead_bound::execution_alive(&host)
+                && !tokio::task::spawn_blocking(read).await.unwrap_or(false)
+            {
+                BusyObservation::only(BusyState::Held)
+            } else {
+                return owner.finish_reobservation().await.map(Some);
+            }
+        } else {
+            claude_handoff::observe_busy(channel.get(), session, &host, &shared.token_hash)
+        };
+        if observation.state() == BusyState::Idle {
+            if matches!(&host, TurnHost::Hosted(_)) {
+                return owner.finish_reobservation().await.map(Some);
+            }
+            return Ok(Some(owner));
+        }
+        if observation.state() == BusyState::Busy {
+            let pool = shared.pg_pool.as_ref();
+            let check = recheck_join(pool, channel.get(), &owner.mailbox, &owner.claim);
+            if let Err(error) = check.await {
+                owner.defer(error);
+                return Err(());
+            }
+        }
+        let registered = match prepare(
+            (&owner.mailbox, provider, owner.origin),
+            &host,
+            owner.claim.front(),
+            &observation,
+        ) {
+            Ok(registered) => registered,
+            Err(error) => {
+                if !observation.output_not_ready()
+                    && owner.mailbox.has_active_turn().await == Ok(false)
+                {
+                    return owner
+                        .recover_or_discard(
+                            shared,
+                            (provider, channel, key, session),
+                            (&host, transition),
+                            &observation,
+                        )
+                        .await;
+                }
+                decided(channel, "hold", error.as_str(), &observation);
+                hold(
+                    (shared, provider, &error),
+                    (&owner.mailbox, channel, owner.claim.front()),
+                    observed_hold(
+                        &host,
+                        &observation,
+                        shared.pg_pool.as_ref(),
+                        &owner.mailbox,
+                        owner.claim.front(),
+                    ),
+                    true,
+                )
+                .await;
+                owner.defer(error);
+                return Err(());
+            }
+        };
+        let OwnerTurn {
+            claim,
+            settled,
+            runtime,
+            ..
+        } = owner.finish_reobservation().await?;
+        let runtime = runtime.or_else(|| Some(shared.clone()));
+        let _ = paste_busy(
+            (shared.pg_pool.clone(), provider.clone(), runtime),
+            (channel.get(), session.to_string(), host),
+            claim,
+            registered,
+            (settled, None),
+        )
+        .await;
+        Err(())
+    }
+
+    async fn recover_or_discard(
+        self,
+        shared: &Shared,
+        (provider, channel, key, session): (&ProviderKind, ChannelId, Option<&str>, &str),
+        (host, transition): (&TurnHost, &tokio::sync::OwnedMutexGuard<()>),
+        observation: &BusyObservation,
+    ) -> Result<Option<Self>, ()> {
+        use dead_bound::DeadBound::{Refused, Reobserve, Retry};
+        let marked = self.recovery.clone();
+        let recovery = dead_bound::recover(
+            shared,
+            (provider, channel, key, session),
+            host,
+            &self.mailbox,
+            dead_bound::LeaseRef::Borrow(transition),
+            move || marked.mark(),
+        )
+        .await;
+        let (refusal, reason, probe) = match recovery {
+            Ok(()) => return self.finish_reobservation().await.map(Some),
+            Err(Refused(reason)) => {
+                decided(channel, "discard", &reason, observation);
+                let failure = super::super::start_failure::Failure::owner(&self);
+                let refused = match failure.fail(Some(shared.clone()), channel, reason).await {
+                    Ok(_) => Failure::before_key(super::super::start_failure::RECOVERY_REFUSED),
+                    Err(error) => Failure::before_key(error),
+                };
+                self.defer(refused);
+                return Err(());
+            }
+            Err(Reobserve(reason)) => (
+                Failure::dead_bound_recovery(&reason),
+                reason,
+                recovery_probe(
+                    host,
+                    observation,
+                    shared.pg_pool.as_ref(),
+                    &self.mailbox,
+                    self.claim.front(),
+                ),
+            ),
+            Err(Retry(reason)) => (
+                Failure::veto(NoKey::new(Cause::DeadBoundRetry, &reason)),
+                reason,
+                None,
+            ),
+        };
+        decided(channel, "hold", &reason, observation);
+        let probe = probe.unwrap_or_else(|| Box::new(|| Screen::Ready));
+        hold(
+            (shared, provider, &refusal),
+            (&self.mailbox, channel, self.claim.front()),
+            (HoldKind::Identity, Some(probe)),
+            true,
+        )
+        .await;
+        self.defer(refusal);
+        Err(())
+    }
+
+    async fn finish_reobservation(self) -> Result<Self, ()> {
+        if let Err(error) = finish_identity_hold(&self.mailbox, self.claim.front()).await {
+            self.defer_before_submit(&error);
+            return Err(());
+        }
+        Ok(self)
+    }
+}
+
+pub(super) fn late(
+    turn: &StreamingTurn<'_>,
+    (origin, own_turn): (InputOrigin, bool),
+    mailbox: &ChannelMailboxHandle,
+    claim: &FrontClaim,
+    legacy: impl FnOnce() -> Result<Registration, Failure>,
+) -> Result<Registration, Failure> {
+    if turn.force_fresh || own_turn {
+        return legacy();
+    }
+    let Some(session) = turn.tmux_session_name.filter(|session| !session.is_empty()) else {
+        return legacy();
+    };
+    let (provider, channel, host) = (turn.provider, turn.channel_id, turn.host);
+    let token = turn.shared.map_or("", |shared| shared.token_hash.as_str());
+    let check = || {
+        let join = recheck_join(turn.pool, channel, mailbox, claim);
+        tokio::runtime::Handle::current().block_on(join)
+    };
+    if *provider != ProviderKind::Claude {
+        if busy_source::provider_turn_open(token, provider, channel, host, session) {
+            check()?;
+        }
+        return legacy();
+    }
+    let observation = claude_handoff::observe_busy(channel, session, host, token);
+    if observation.state() == BusyState::Idle {
+        return legacy();
+    }
+    if observation.state() == BusyState::Busy {
+        check()?;
+    }
+    let front = claim.front();
+    let registered = prepare((mailbox, provider, origin), host, front, &observation);
+    if let Err(reason) = &registered {
+        hold_late(turn, mailbox, front, &observation, reason);
+    }
+    registered
+}
+
+fn hold_late(
+    turn: &StreamingTurn<'_>,
+    mailbox: &ChannelMailboxHandle,
+    front: &Front,
+    observation: &BusyObservation,
+    reason: &Failure,
+) {
+    let channel = ChannelId::new(turn.channel_id);
+    let held = observed_hold(turn.host, observation, turn.pool, mailbox, front);
+    let handle = tokio::runtime::Handle::current();
+    decided(channel, "hold", reason.as_str(), observation);
+    if let Some(shared) = turn.shared {
+        handle.block_on(hold(
+            (shared, turn.provider, reason),
+            (mailbox, channel, front),
+            held,
+            true,
+        ));
+    } else {
+        handle.block_on(hold_start(mailbox, channel, front));
+        if let Some(probe) = held.1 {
+            held_watch::arm(turn.channel_id, probe);
+        }
+    }
+}
+
+fn prepare(
+    (mailbox, provider, origin): (&ChannelMailboxHandle, &ProviderKind, InputOrigin),
+    host: &TurnHost,
+    front: &Front,
+    observation: &BusyObservation,
+) -> Result<Registration, Failure> {
+    let unavailable = || Failure::veto(NoKey::new(Cause::PaneUnavailable, SOURCE_HELD));
+    if observation.state() == BusyState::Held || observation.output_not_ready() {
+        return Err(held_source(observation));
+    }
+    let observation = observation.clone().with_bound_source();
+    let transcript = observation
+        .transcript()
+        .and_then(|path| path.to_str())
+        .ok_or_else(unavailable)?;
+    let native = observation.session_id().ok_or_else(unavailable)?;
+    let target = observation.target().ok_or_else(unavailable)?;
+    let source = observation.source().ok_or_else(unavailable)?;
+    observation.pane().ok_or_else(unavailable)?;
+    let mut registered = Registration::observed(
+        mailbox.clone(),
+        (provider.as_str(), origin, true),
+        (host, Some((transcript, native))),
+        &front.1,
+    )
+    .map_err(|failure| {
+        if failure.proof().surely_unsent() {
+            failure
+        } else {
+            Failure::before_key(String::from(failure))
+        }
+    })?;
+    if registered.phase != target::Phase::Busy || registered.attempt["target"] != target {
+        return Err(unavailable());
+    }
+    registered.attempt["source"] = source;
+    registered.transcript = transcript.into();
+    registered.observation = Some(observation);
+    Ok(registered)
+}
+
+async fn finish_identity_hold(mailbox: &ChannelMailboxHandle, front: &Front) -> Result<(), String> {
+    let front = front.clone();
+    mailbox
+        .v2_request(move |slot| {
+            slot.as_mut()
+                .ok_or("V2 not adopted")?
+                .finish_identity_hold(&front)
+        })
+        .await
+}
+
+fn observed_hold(
+    host: &TurnHost,
+    observation: &BusyObservation,
+    pool: Option<&sqlx::PgPool>,
+    mailbox: &ChannelMailboxHandle,
+    front: &Front,
+) -> (HoldKind, Option<BusyProbe>) {
+    let kind = if observation.state() == BusyState::Held {
+        HoldKind::Readiness
+    } else {
+        HoldKind::Observe
+    };
+    (
+        kind,
+        recoverable_probe(host, observation, pool, mailbox, front),
+    )
+}
+
+async fn hold(
+    (shared, provider, refusal): (&Shared, &ProviderKind, &Failure),
+    (mailbox, channel, front): (&ChannelMailboxHandle, ChannelId, &Front),
+    (kind, probe): (HoldKind, Option<BusyProbe>),
+    mark: bool,
+) {
+    let pre_key_hold =
+        crate::services::claude_tui::owner_input::pre_key_hold_enabled(channel.get());
+    let drive = drive(shared, channel);
+    if matches!(kind, HoldKind::Identity) {
+        held_watch::readiness::hold_identity(drive.clone(), front).await;
+    } else {
+        if pre_key_hold && matches!(kind, HoldKind::Readiness) {
+            held_watch::readiness::hold(drive.clone(), front).await;
+        }
+        hold_start(mailbox, channel, front).await;
+    }
+    if mark {
+        super::super::super::busy_retry::note_busy_result(
+            shared,
+            provider,
+            channel,
+            std::slice::from_ref(&front.1),
+            &[],
+            &Err(refusal.clone()),
+        )
+        .await;
+    }
+    let Some(probe) = probe else {
+        return;
+    };
+    held_watch::arm(
+        channel.get(),
+        held_front(probe, mailbox.clone(), front.clone()),
+    );
+    if !pre_key_hold && matches!(kind, HoldKind::Readiness) {
+        held_watch::readiness::hold(drive, front).await;
+    }
+}
+
+fn decided(channel: ChannelId, decision: &str, reason: &str, observation: &BusyObservation) {
+    tracing::info!(
+        channel_id = channel.get(),
+        decision,
+        reason,
+        screen = ?observation.state(),
+        held_reason = observation.held_reason(),
+        "busy entry decision"
+    );
+}
+
+fn recoverable_probe(
+    host: &TurnHost,
+    observation: &BusyObservation,
+    pool: Option<&sqlx::PgPool>,
+    mailbox: &ChannelMailboxHandle,
+    front: &Front,
+) -> Option<BusyProbe> {
+    let guard = watch_guard(pool, host, mailbox.clone(), front)?;
+    Some(guard(if observation.pane().is_some() {
+        observation.probe()
+    } else {
+        let alive = dead_bound::execution_alive(host)?;
+        Box::new(move || {
+            if alive() {
+                Screen::Ready
+            } else {
+                Screen::Unknown
+            }
+        })
+    }))
+}
+
+fn recovery_probe(
+    host: &TurnHost,
+    observation: &BusyObservation,
+    pool: Option<&sqlx::PgPool>,
+    mailbox: &ChannelMailboxHandle,
+    front: &Front,
+) -> Option<BusyProbe> {
+    use crate::services::chat::session_termination::retired_recovery::current;
+    let TurnHost::Hosted(plan) = host else {
+        return None;
+    };
+    let row = plan.row.as_ref()?.clone();
+    let pool = pool?.clone();
+    let mut read = recoverable_probe(host, observation, Some(&pool), mailbox, front)?;
+    Some(Box::new(move || {
+        let screen = read();
+        if screen != Screen::Ready && futures::executor::block_on(current(&pool, &row)).is_err() {
+            return Screen::Ready;
+        }
+        screen
+    }))
+}
+
+fn held_front(mut read: BusyProbe, mailbox: ChannelMailboxHandle, expected: Front) -> BusyProbe {
+    Box::new(move || {
+        let owns = || {
+            futures::executor::block_on(
+                mailbox.v2_request(|slot| Ok(slot.as_ref().and_then(|owner| owner.front()))),
+            )
+            .map(|front| same_front(&expected, front.as_ref()))
+        };
+        match owns() {
+            Ok(false) => return Screen::Gone,
+            Err(_) => return Screen::Unknown,
+            _ => {}
+        }
+        let screen = read();
+        match owns() {
+            Ok(true) => screen,
+            Ok(false) => Screen::Gone,
+            Err(_) => Screen::Unknown,
+        }
+    })
+}
+
+#[cfg(any(test, feature = "test-support"))]
+static DRIVE_RESULTS: std::sync::LazyLock<Mutex<std::collections::HashMap<u64, Vec<String>>>> =
+    std::sync::LazyLock::new(Default::default);
+
+#[cfg(any(test, feature = "test-support"))]
+pub(super) fn note_drive_result(channel: u64, result: &Result<(), String>) {
+    DRIVE_RESULTS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .entry(channel)
+        .or_default()
+        .push(format!("{result:?}"));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(super) fn observe_settlement(channel: u64, previous: Option<Owed>) -> Option<Owed> {
+    previous.map(|previous| {
+        let observed: Owed = std::sync::Arc::new(move || {
+            let previous = previous.clone();
+            Box::pin(async move {
+                previous().await;
+                DRIVE_RESULTS
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .entry(channel)
+                    .or_default()
+                    .push("loop-settled".into());
+            })
+        });
+        observed
+    })
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl OwnerTurn {
+    pub fn drive_results(channel: u64) -> Vec<String> {
+        DRIVE_RESULTS
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&channel)
+            .cloned()
+            .unwrap_or_default()
+    }
+}

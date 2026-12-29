@@ -1,6 +1,6 @@
 use super::super::stop::{self, TEXT_STOP};
 use super::*;
-use crate::services::discord::turn_stop::{CommandStop, begin_user_stop};
+use crate::services::chat::stop::{CommandStop, begin_user_stop};
 use crate::services::session_forwarding::ForwardCallerContext;
 
 pub(super) async fn handle(
@@ -30,6 +30,6 @@ pub(super) async fn handle(
         None
     };
     let reply = remote.unwrap_or_else(|| stop::command_text(&local).into());
-    let _ = crate::services::discord::http::send_channel_message_reply(&ctx.http, msg, reply).await;
+    let _ = crate::services::chat::http::send_channel_message_reply(&ctx.http, msg, reply).await;
     Ok(true)
 }

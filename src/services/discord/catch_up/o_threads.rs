@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use crate::services::discord::id_bridge::{channel_info, prompt_origin};
+use crate::services::chat::ids::{channel_info, prompt_origin};
 use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude::{GuildId, GuildPagination, Message};
 
@@ -75,7 +75,7 @@ pub(super) async fn collect<A: CatchUpDiscordApi + ?Sized>(
     if parents.is_empty() {
         return;
     }
-    let cached_guilds = crate::services::discord::outbound::bot_http::context(&shared.http)
+    let cached_guilds = crate::services::chat::outbound::bot_http::context(&shared.http)
         .map(|ctx| ctx.cache.guilds())
         .unwrap_or_default();
     for guild in discovery_guilds(http, cached_guilds).await {
@@ -83,7 +83,7 @@ pub(super) async fn collect<A: CatchUpDiscordApi + ?Sized>(
             let info = channel_info(&thread);
             if thread.guild_id == guild
                 && VerifiedSurface::checked_parent(&info).is_some_and(|id| parents.contains(&id))
-                && !has_foreign_owner(foreign_channels, id_bridge::channel_id(thread.id))
+                && !has_foreign_owner(foreign_channels, ids::channel_id(thread.id))
                 && match kind {
                     Some(_) => cutover::record_thread_child(&info),
                     None => boot.record_agy_thread(&info),
@@ -167,7 +167,7 @@ pub(super) fn policy_channel(provider: &ProviderKind, channel: u64) -> u64 {
 
 pub(super) fn has_attachments(message: &Message) -> bool {
     !message.attachments.is_empty()
-        && (router::intake_gate::is_forwarded(message)
+        && (input::receive::is_forwarded(message)
             || agy_parent(message.channel_id.get()).is_some()
             || cutover::with_boot_channels(|boot| {
                 boot.is_some_and(|b| b.kind(message.channel_id.get()).is_some())
@@ -195,15 +195,15 @@ pub(super) async fn enqueue_recovered_message<A: CatchUpDiscordApi + ?Sized>(
         provider,
         ..
     } = context.deps;
-    let queued_generation = crate::services::discord::runtime_store::process_generation();
-    let message_id = id_bridge::message_id(msg.id);
+    let queued_generation = crate::services::chat::runtime_store::process_generation();
+    let message_id = ids::message_id(msg.id);
     let source_generation = SourceMessageQueuedGeneration::new(message_id, queued_generation);
     let reply_context = match api.discord_http() {
-        Some(http) => router::intake_gate::build_reply_context(http, channel_id, msg).await,
+        Some(http) => input::receive::build_reply_context(http, channel_id, msg).await,
         None => None,
     };
     let mut intervention = Intervention {
-        author_id: id_bridge::user_id(msg.author.id),
+        author_id: ids::user_id(msg.author.id),
         author_is_bot: msg.author.bot,
         message_id,
         queued_generation,
@@ -223,14 +223,11 @@ pub(super) async fn enqueue_recovered_message<A: CatchUpDiscordApi + ?Sized>(
         pending_uploads: Vec::new(),
     }
     .with_verified_human_origin(
-        id_bridge::channel_id(msg.channel_id) == channel_id && prompt_origin(msg).verified_human(),
+        ids::channel_id(msg.channel_id) == channel_id && prompt_origin(msg).verified_human(),
     );
     let enqueue = async move {
         if has_attachments(msg) {
-            match router::intake_dispatch::attachment::prepare_catch_up_uploads(
-                shared, provider, msg,
-            )
-            .await
+            match input::dispatch::attachment::prepare_catch_up_uploads(shared, provider, msg).await
             {
                 Ok(uploads) => intervention.pending_uploads = uploads,
                 Err(error) => {
@@ -250,6 +247,6 @@ pub(super) async fn enqueue_recovered_message<A: CatchUpDiscordApi + ?Sized>(
         api.enqueue_intervention(shared, provider, channel_id, intervention, observed)
             .await
     };
-    let enqueue = queue_io::input_owner::ingress::notice_claimed(already_noticed, enqueue);
+    let enqueue = queue::input_owner::ingress::notice_claimed(already_noticed, enqueue);
     consumed.guard(enqueue, message_id, intervention_text).await
 }

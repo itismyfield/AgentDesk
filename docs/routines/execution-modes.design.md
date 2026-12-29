@@ -1,8 +1,8 @@
-<!-- doc-path-refs: removed src/services/discord/dispatch_policy.rs -->
-<!-- doc-path-refs: removed src/services/claude/stream_result.rs src/services/discord/channel_effects.rs src/services/discord/routine_presentation.rs -->
-<!-- doc-path-refs: removed src/services/discord/session_banner.rs src/services/discord/turn_bridge/completion_postlude/channel_writeback.rs -->
-<!-- doc-path-refs: removed src/services/discord/turn_bridge/headless_delivery.rs src/services/discord/turn_bridge/stream_loop/content_arms.rs -->
-<!-- doc-path-refs: removed src/services/discord/turn_bridge/stream_tick/output.rs src/services/discord/turn_bridge/terminal_outcome_delivery.rs -->
+<!-- doc-path-refs: removed src/services/chat/dispatch_policy.rs -->
+<!-- doc-path-refs: removed src/services/claude/stream_result.rs src/services/chat/channel_effects.rs src/services/chat/routine_presentation.rs -->
+<!-- doc-path-refs: removed src/services/chat/session_banner.rs src/services/chat/turn_bridge/completion_postlude/channel_writeback.rs -->
+<!-- doc-path-refs: removed src/services/chat/turn_bridge/headless_delivery.rs src/services/chat/turn_bridge/stream_loop/content_arms.rs -->
+<!-- doc-path-refs: removed src/services/chat/turn_bridge/stream_tick/output.rs src/services/chat/turn_bridge/terminal_outcome_delivery.rs -->
 # 루틴 실행 방식 네 가지 설계 r2c 최종 (#8117)
 
 > **퇴역 안내 (#8595, #8738, #8372)** 이 문서는 2026-11-12 설계 스냅숏이다. `139358f258`에서 루틴 에이전트 실행기와 `routines` 설정 키 `max_agent_polls_per_tick`, `agent_timeout_secs`, `headless_fresh_agents`를 삭제했다. 아래에서 인용한 실행기의 `execution.rs`, `launch.rs`, `start_deferral.rs`, `owner_input.rs`는 더 이상 없으며, 백엔드 선택과 설정 적용 시점 설명은 당시 설계에만 해당한다.
@@ -70,7 +70,7 @@ main은 Started 후 timeout/provider 오류에도 같은 run에서 새 턴을 �
 
 ## 현재 동작 진입점 전수표
 
-표에서 `routines/`는 `src/services/routines/`, `discord/`는 `src/services/discord/`다. 아래 모든 게시 경로를 새 mode의 presentation 정책이 덮어야 한다.
+표에서 `routines/`는 `src/services/routines/`, `discord/`는 `src/services/chat/`다. 아래 모든 게시 경로를 새 mode의 presentation 정책이 덮어야 한다.
 
 | 진입점·좌표 | 현재 실행/상태/소유 처리 | 현재 Discord 게시물 | 설정 영향  | 모델 action / 범위 밖 사유 |
 |---|---|---|--- | --- |
@@ -212,7 +212,7 @@ QuickJS agent action → 기존 provider 준비 확인 → thread/DM resolver를
 
 작은 `headless_turn/isolated_context.rs`가 기존 scheduled snapshot의 turn-local cold-start 의미(`intake_turn.rs`의 `Selection`)를 재사용하는 `IsolatedRoutineProcess` 문맥을 만든다. 실제 agent binding에서 workspace/role만 해석하고 session_id=None·uploads/history/retry-context 없음·memento_context_loaded=false로 시작한다. 이 branch는 primary `core.sessions` 생성/수정·uploads 소비·cleared reset·routine identity channel boundary·provider shared clear·live restore를 모두 건너뛴다. 새 per-run session key만 status/session writeback 대상으로 삼고 channel recent-context 주입도 억제한다(`TurnStart::prepare`). 일반 thread fresh의 기존 channel 경계는 유지한다.
 
-완료 writeback도 격리한다. `src/services/discord/channel_effects.rs`의 `for_rows`는 inflight에 저장된 `routine_presentation.isolated_run()`을 확인한다. 격리된 실행이면 `ChannelEffects::Suppressed`를 반환하고 `turn_bridge/completion_postlude/channel_writeback.rs`에서 공유 채널 쓰기를 건너뛴다. 복구·provider 재시도·memory/feedback postlude도 이 관측으로 같은 결정을 내린다. process cancel은 기존 exact episode/token을 쓴다. actor retirement는 아래 소유 surface 가드를 추가한다. D0의 RED는 primary session id/history/uploads/clear boundary/runtime binding이 시작·완료·재시작 뒤 보존되고 별도 per-run key에만 새 provider 세션이 기록되는 것이다.
+완료 writeback도 격리한다. `src/services/chat/channel_effects.rs`의 `for_rows`는 inflight에 저장된 `routine_presentation.isolated_run()`을 확인한다. 격리된 실행이면 `ChannelEffects::Suppressed`를 반환하고 `turn_bridge/completion_postlude/channel_writeback.rs`에서 공유 채널 쓰기를 건너뛴다. 복구·provider 재시도·memory/feedback postlude도 이 관측으로 같은 결정을 내린다. process cancel은 기존 exact episode/token을 쓴다. actor retirement는 아래 소유 surface 가드를 추가한다. D0의 RED는 primary session id/history/uploads/clear boundary/runtime binding이 시작·완료·재시작 뒤 보존되고 별도 per-run key에만 새 provider 세션이 기록되는 것이다.
 
 D0 구현 계약(PR3a): launcher는 turn metadata에 `routine_run_mode=headless`를 넣고, 기존 `execution_mode=process`·fresh·agent_id·per-run synthetic label을 함께 준다. 표식이 있는데 process/fresh가 아니거나 label·workspace가 없거나 per-run key가 채널 key와 같으면 claim 전에 거절하며 shared 경로로 내려가지 않는다. 격리 여부는 시작 때 inflight `routine_presentation`에 pin하고 완료·provider 재시도·복구가 그 pin만 읽는다. per-run key의 세션 상태 기록은 채널 소유가 아닌 기존 격리 identity(`scheduled_snapshot` 종류)로 보내 primary의 canonical 세션 행으로 해석되지 않게 한다. 전용 identity 종류를 따로 둘지는 PR3b 전 결정 항목이다. 격리 run은 worktree 분리·pending reset·retry context를 쓰지 않는다. 채널의 provider selector를 바꾸던 AgentDesk `/goal` 명령은 #8705에서 은퇴했다.
 
@@ -542,7 +542,7 @@ PR1은 P2-C/H의 새 mode/incident 기능을 선행 구현하지 않는다. 현�
 
 <!-- doc-path-refs: proposed src/services/routines/prejudge.rs -->
 
-<!-- doc-path-refs: proposed src/services/discord/router/message_handler/provider_dispatch/owner_input/busy_target.rs -->
+<!-- doc-path-refs: proposed src/services/chat/input/start/provider_dispatch/owner_input/busy_target.rs -->
 
 <!-- doc-path-refs: proposed src/services/routines/discord_log/failure_escalation.rs -->
 

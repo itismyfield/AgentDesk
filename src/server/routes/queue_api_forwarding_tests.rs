@@ -13,7 +13,7 @@ const TOKEN: &str = "home-stop-route-token";
 pub(crate) fn app_with(
     config: crate::config::Config,
     pool: Option<sqlx::PgPool>,
-    registry: Option<Arc<crate::services::discord::health::HealthRegistry>>,
+    registry: Option<Arc<crate::services::chat::status::HealthRegistry>>,
     holder: &str,
 ) -> Router {
     let broadcast_tx = crate::eventbus::new_broadcast();
@@ -96,7 +96,7 @@ async fn call_queued_inputs(
 #[tokio::test]
 async fn waiting_input_cancel_refuses_the_non_owner_node_pg() {
     use crate::domain::ids::{ChannelId, MessageId};
-    use crate::services::discord::health::{HealthRegistry, register_inject_runtime};
+    use crate::services::chat::status::{HealthRegistry, register_inject_runtime};
     use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
 
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
@@ -124,7 +124,7 @@ async fn waiting_input_cancel_refuses_the_non_owner_node_pg() {
         std::time::Instant::now(),
     );
     let mailbox = shared.mailbox(channel);
-    let persistence = adk_discord::services::discord::queue_dispatch::persistence_context(
+    let persistence = adk_chat::services::chat::queue_dispatch::persistence_context(
         &shared,
         &crate::domain::provider::ProviderKind::Claude,
         channel,
@@ -184,9 +184,9 @@ async fn recorded_cancel_case(provider: crate::domain::provider::ProviderKind) {
     use crate::services::tui_o::store::agy_delivery::TurnKey;
     use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
     use crate::test_support::wait::{WAIT_CAP, await_within};
-    use adk_discord::services::discord::{
+    use adk_chat::services::chat::{
         make_shared_data_for_tests_with_storage,
-        turn_stop::{CommandStop, begin_user_stop, judged_stop::begin_slash_stop},
+        stop::{CommandStop, begin_user_stop, judged_stop::begin_slash_stop},
     };
     use serde_json::json;
     use std::{num::NonZeroU64, path::Path, process::Stdio};
@@ -378,8 +378,8 @@ async fn recorded_cancel_case(provider: crate::domain::provider::ProviderKind) {
     .await
     .unwrap();
 
-    let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
-    let shared = crate::services::discord::health::register_inject_runtime_for_provider(
+    let registry = Arc::new(crate::services::chat::status::HealthRegistry::new());
+    let shared = crate::services::chat::status::register_inject_runtime_for_provider(
         &registry,
         &[channel.get()],
         Some(pool.clone()),
@@ -395,9 +395,8 @@ async fn recorded_cancel_case(provider: crate::domain::provider::ProviderKind) {
         std::time::SystemTime::now(),
         std::time::Instant::now(),
     );
-    let persistence = adk_discord::services::discord::queue_dispatch::persistence_context(
-        &shared, &provider, channel,
-    );
+    let persistence =
+        adk_chat::services::chat::queue_dispatch::persistence_context(&shared, &provider, channel);
     crate::services::turn_orchestrator::test_support::admit_v2_fixture(
         &mailbox,
         channel,
@@ -644,14 +643,12 @@ async fn recorded_cancel_case(provider: crate::domain::provider::ProviderKind) {
             .restart
             .reconcile_done
             .store(true, std::sync::atomic::Ordering::Release);
-        let follow = adk_discord::services::discord::global_stop::follow(&restarted);
-        let follower = tokio::spawn(
-            crate::services::discord::internal_api::with_scoped_for_tests(
-                address.port(),
-                None,
-                follow,
-            ),
-        );
+        let follow = adk_chat::services::chat::global_stop::follow(&restarted);
+        let follower = tokio::spawn(crate::services::chat::local_api::with_scoped_for_tests(
+            address.port(),
+            None,
+            follow,
+        ));
         wait_for_cancelled(&dir, &id, fourth).await;
         follower.abort();
     }

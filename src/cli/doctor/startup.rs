@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use crate::services::discord::startup_doctor::{
+use crate::services::chat::startup_doctor::{
     RunContext, StartupDoctorEffects, current_boot_id, startup_artifact_root,
 };
 
@@ -291,7 +291,7 @@ fn write_startup_doctor_artifact(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::discord::startup_doctor::{
+    use crate::services::chat::startup_doctor::{
         latest_startup_artifact_path, latest_startup_doctor_health_json,
     };
 

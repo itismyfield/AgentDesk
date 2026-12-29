@@ -219,7 +219,7 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
                 "prefix": !args.no_prefix,
                 "expect_reply": args.expect_reply,
             });
-            use crate::services::discord::restart_report::restart_report_context_from_env;
+            use crate::services::chat::restart_report::restart_report_context_from_env;
             use adk_runtime::services::tui_prompt_dedupe::binding_context::{
                 CapturedContext, HookBindingEnvelope,
             };
@@ -385,7 +385,7 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
                 allow_restart,
                 allow_remote,
                 profile,
-                run_context: crate::services::discord::startup_doctor::RunContext::ManualCli,
+                run_context: crate::services::chat::startup_doctor::RunContext::ManualCli,
                 artifact_path: None,
             };
             if json {
@@ -443,12 +443,10 @@ fn build_restart_report_context(
     report_channel_id: Option<u64>,
     report_provider: Option<ReportProvider>,
     report_message_id: Option<u64>,
-) -> std::result::Result<
-    Option<crate::services::discord::restart_report::RestartReportContext>,
-    String,
-> {
+) -> std::result::Result<Option<crate::services::chat::restart_report::RestartReportContext>, String>
+{
     use crate::domain::provider::ProviderKind;
-    use crate::services::discord::restart_report::{
+    use crate::services::chat::restart_report::{
         RestartReportContext, restart_report_context_from_env,
     };
 

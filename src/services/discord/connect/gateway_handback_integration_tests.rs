@@ -1,0 +1,985 @@
+use super::gateway_handback_breaker::GatewayHandbackBreaker;
+use super::gateway_lease::{
+    GatewayLeaseAcquisition, try_acquire_discord_gateway_lease, try_acquire_observing_handback,
+};
+use super::*;
+use crate::db::postgres;
+use crate::services::cluster::readiness::ScopedExecutionProbe;
+use crate::test_support::wait::{WAIT_CAP, await_within, join_within};
+use serde_json::json;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Instant;
+
+#[path = "gateway_handback_mock.rs"]
+mod mock;
+
+const TOKEN: &str = "discord_7465737467617465";
+const LABEL: &str = "gateway handback integration";
+
+struct Fixture {
+    _root: tempfile::TempDir,
+    config: crate::config::Config,
+    pool: sqlx::PgPool,
+    admin: String,
+    database: String,
+    _paths: [crate::config::TestEnvVarGuard; 2],
+    _lifecycle: postgres::PostgresTestLifecycleGuard,
+    _readiness: ScopedExecutionProbe,
+    _environment: crate::config_live_reload::TestLiveGuard,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        Self::build(tempfile::tempdir().unwrap(), None).await
+    }
+
+    async fn attach(parent: &std::path::Path, database: String) -> Self {
+        Self::build(tempfile::tempdir_in(parent).unwrap(), Some(database)).await
+    }
+
+    async fn build(root: tempfile::TempDir, existing: Option<String>) -> Self {
+        let environment = crate::config_live_reload::test_live_guard(
+            crate::config::test_env_lock::acquire_shared_test_env_lock(),
+        );
+        let owns_database = existing.is_none();
+        let config_path = root.path().join("agentdesk.yaml");
+        let paths = [
+            crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                "AGENTDESK_ROOT_DIR",
+                root.path(),
+            ),
+            crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                "AGENTDESK_CONFIG",
+                &config_path,
+            ),
+        ];
+        let lifecycle = postgres::lock_test_lifecycle();
+        let base = postgres::postgres_test_database_url_base()
+            .expect("POSTGRES_TEST_DATABASE_URL_BASE required for gateway handback PG tests"); // agentdesk-audit: allow-unwrap — test-only fixture: a missing or unreachable PostgreSQL fails the test instead of passing silently
+        let admin = format!(
+            "{base}/{}",
+            std::env::var("POSTGRES_TEST_ADMIN_DB").unwrap_or_else(|_| "postgres".into())
+        );
+        let database = match existing {
+            Some(database) => database,
+            None => {
+                let database = format!("agentdesk_handback_{}", uuid::Uuid::new_v4().simple());
+                postgres::create_test_database(&admin, &database, LABEL)
+                    .await
+                    .unwrap();
+                database
+            }
+        };
+        let pool = postgres::connect_test_pool_and_migrate(&format!("{base}/{database}"), LABEL)
+            .await
+            .unwrap();
+        let mut config = crate::config::Config::default();
+        config.data.dir = root.path().join("data");
+        config.cluster.enabled = true;
+        config.cluster.instance_id = Some("backup".into());
+        config.cluster.gateway_preferred_instance_id = Some("home".into());
+        config.cluster.lease_ttl_secs = 600;
+        config.cluster.gateway_yield_grace_secs = 5;
+        crate::config::save_to_path(&config_path, &config).unwrap();
+        crate::config_live_reload::install(config.clone());
+        if owns_database {
+            sqlx::query("INSERT INTO worker_nodes(instance_id,status,last_heartbeat_at) VALUES ('home','online',NOW())")
+                .execute(&pool).await.unwrap();
+        }
+        Self {
+            _root: root,
+            config,
+            pool,
+            admin,
+            database,
+            _paths: paths,
+            _lifecycle: lifecycle,
+            _readiness: ScopedExecutionProbe::install(&[("claude", true), ("codex", true)]),
+            _environment: environment,
+        }
+    }
+
+    fn breaker(&self) -> GatewayHandbackBreaker {
+        GatewayHandbackBreaker::for_owner("claude", TOKEN)
+    }
+
+    async fn advertise(&self, waiting: bool) {
+        let providers: Vec<&str> = if waiting { vec!["claude"] } else { vec![] };
+        sqlx::query("UPDATE worker_nodes SET capabilities=$1,last_heartbeat_at=NOW() WHERE instance_id='home'")
+            .bind(json!({"discord_gateway":{"waiting_providers":providers}})).execute(&self.pool).await.unwrap();
+    }
+
+    async fn publish_waiter(&self) -> bool {
+        self.publish_waiter_for("claude").await
+    }
+
+    async fn publish_waiter_for(&self, provider: &str) -> bool {
+        crate::services::cluster::node_registry::refresh_worker_node_runtime_capabilities(
+            &self.pool, "home",
+        )
+        .await
+        .unwrap();
+        let capabilities: serde_json::Value =
+            sqlx::query_scalar("SELECT capabilities FROM worker_nodes WHERE instance_id='home'")
+                .fetch_one(&self.pool)
+                .await
+                .unwrap();
+        crate::services::cluster::node_registry::node_awaits_gateway(
+            &json!({"capabilities": capabilities}),
+            provider,
+        )
+    }
+
+    async fn acquire(
+        &self,
+        shared: &Arc<SharedData>,
+        breaker: &mut GatewayHandbackBreaker,
+    ) -> GatewayLeaseOutcome {
+        run_bot_acquire_gateway_lease(
+            shared,
+            TOKEN,
+            &ProviderKind::Claude,
+            &ReconcileBarrier::inactive(Arc::new(status::HealthRegistry::new())),
+            breaker,
+        )
+        .await
+    }
+
+    async fn backup(&self) -> Running {
+        self.backup_with_breaker(self.breaker()).await
+    }
+
+    async fn holder(&self) -> Option<i32> {
+        sqlx::query_scalar("SELECT pid FROM pg_locks WHERE locktype='advisory' AND granted AND database=(SELECT oid FROM pg_database WHERE datname=current_database())")
+            .fetch_optional(&self.pool).await.unwrap()
+    }
+
+    async fn unlock_observation(&self) -> (Instant, Instant) {
+        tokio::time::timeout(Duration::from_secs(25), async {
+            let mut last = Instant::now();
+            loop {
+                let start = Instant::now();
+                if self.holder().await.is_none() {
+                    return (last, Instant::now());
+                }
+                last = start;
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("production keepalive releases the lease")
+    }
+
+    async fn close(self) {
+        postgres::close_test_pool(self.pool, LABEL).await.unwrap();
+        postgres::drop_test_database(&self.admin, &self.database, LABEL)
+            .await
+            .unwrap();
+    }
+}
+
+struct Running {
+    shared: Arc<SharedData>,
+    manager: Arc<serenity::gateway::ShardManager>,
+    backend: tokio::task::JoinHandle<()>,
+    server: tokio::task::JoinHandle<()>,
+    events: mock::Events,
+    _held: Option<postgres::AdvisoryLockLease>,
+}
+
+impl Running {
+    async fn start(
+        shared: Arc<SharedData>,
+        acquired: GatewayLeaseAcquisition,
+        breaker: Option<GatewayHandbackBreaker>,
+    ) -> Self {
+        let (client, events, server) = mock::client().await;
+        let manager = client.shard_manager.clone();
+        let (lease_task, held) = match breaker {
+            Some(breaker) => (
+                Some(
+                    run_bot_spawn_gateway_lease_keepalive(
+                        acquired.lease,
+                        &shared,
+                        &ProviderKind::Claude,
+                        TOKEN.into(),
+                        manager.clone(),
+                        breaker,
+                    )
+                    .expect("live gateway"),
+                ),
+                None,
+            ),
+            None => (None, Some(acquired.lease)),
+        };
+        let backend = tokio::spawn(async move {
+            run_bot_run_gateway_backend(
+                client,
+                &ProviderKind::Claude,
+                acquired.waiter,
+                lease_task,
+                ReconcileBarrier::inactive(Arc::new(status::HealthRegistry::new())),
+            )
+            .await;
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while events.ready.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("real client.start dispatches mock READY");
+        shared.bot_connected.store(true, Ordering::SeqCst);
+        Self {
+            shared,
+            manager,
+            backend,
+            server,
+            events,
+            _held: held,
+        }
+    }
+
+    async fn ended(&mut self) {
+        tokio::time::timeout(Duration::from_secs(10), &mut self.backend)
+            .await
+            .expect("backend exits after shard shutdown")
+            .unwrap();
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.backend.abort();
+        self.server.abort();
+    }
+}
+
+#[tokio::test]
+async fn empty_handbacks_survive_restart_then_suppression_keeps_serving_and_self_fences_pg() {
+    let fixture = Fixture::new().await;
+    let grace_secs = fixture.config.cluster.gateway_yield_grace_secs;
+    let mut running = fixture.backup().await;
+    fixture.advertise(true).await;
+    for repetition in 1..=2 {
+        mock::advance_lease_keepalive().await;
+        let (before_unlock, after_unlock) = fixture.unlock_observation().await;
+        running.ended().await;
+        drop(running);
+        let root = crate::config::runtime_root().expect("fixture runtime root");
+        let nonce = super::gateway_lease_recovery::restart_file_nonce(&root, "restart_pending")
+            .expect("self-fence publishes a restart request");
+        super::deferred_restart::identity_safe_dispose_restart_marker(&root, &nonce);
+        running = mock::backup_after_handback_grace(&fixture).await;
+        let ready_at = running.events.ready_at.lock().unwrap().unwrap();
+        println!(
+            "handback={repetition} observed_unlock_to_mock_READY_ms={}..{} restart=fresh_SharedData grace_config_secs={grace_secs}",
+            ready_at.duration_since(after_unlock).as_millis(),
+            ready_at.duration_since(before_unlock).as_millis()
+        );
+    }
+    assert!(fixture.breaker().suppressed());
+    let standby = await_within(
+        fixture.acquire(&running.shared, &mut fixture.breaker()),
+        WAIT_CAP,
+    )
+    .await;
+    assert!(matches!(standby, GatewayLeaseOutcome::Standby));
+    mock::advance_lease_ticks(&fixture, &running, 2).await;
+    assert!(!running.backend.is_finished());
+    let pid = fixture.holder().await.unwrap();
+    sqlx::query("SELECT pg_terminate_backend($1)")
+        .bind(pid)
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
+    let foreign = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(lease) =
+                try_acquire_discord_gateway_lease(&fixture.pool, TOKEN, &ProviderKind::Claude)
+                    .await
+                    .unwrap()
+            {
+                break lease;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("terminated isolated lease becomes available");
+    mock::advance_lease_keepalive().await;
+    tokio::time::timeout(Duration::from_secs(25), async {
+        while !running.backend.is_finished() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("suppression must not bypass split-brain self-fence");
+    running.ended().await;
+    assert!(!running.shared.bot_connected.load(Ordering::SeqCst));
+    foreign.unlock().await.unwrap();
+    drop(running);
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn backend_exit_removes_home_waiter_until_live_home_takes_handback_pg() {
+    let fixture = Fixture::new().await;
+    let home = try_acquire_discord_gateway_lease(&fixture.pool, TOKEN, &ProviderKind::Claude)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut preferred = fixture.config.clone();
+    preferred.cluster.instance_id = Some("home".into());
+    let config_path = fixture._root.path().join("agentdesk.yaml");
+    crate::config::save_to_path(&config_path, &preferred).unwrap();
+    crate::config_live_reload::install(preferred);
+    let waiting_shared =
+        super::super::make_shared_data_for_tests_with_storage(Some(fixture.pool.clone()));
+    let mut breaker = fixture.breaker();
+    let waiting = tokio::spawn(async move {
+        run_bot_acquire_gateway_lease(
+            &waiting_shared,
+            TOKEN,
+            &ProviderKind::Claude,
+            &ReconcileBarrier::inactive(Arc::new(status::HealthRegistry::new())),
+            &mut breaker,
+        )
+        .await
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !fixture.publish_waiter().await {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("preferred acquisition publishes a live waiter");
+    waiting.abort();
+    assert!(matches!(waiting.await, Err(error) if error.is_cancelled()));
+    assert!(
+        !fixture.publish_waiter().await,
+        "cancelled acquisition clears the heartbeat waiter"
+    );
+    home.unlock().await.unwrap();
+    let home_shared =
+        super::super::make_shared_data_for_tests_with_storage(Some(fixture.pool.clone()));
+    let GatewayLeaseOutcome::Proceed(Some(acquired)) =
+        fixture.acquire(&home_shared, &mut fixture.breaker()).await
+    else {
+        panic!("preferred home acquires the released lease")
+    };
+    crate::config::save_to_path(&config_path, &fixture.config).unwrap();
+    crate::config_live_reload::install(fixture.config.clone());
+    let mut running = Running::start(home_shared, acquired, None).await;
+    assert!(fixture.publish_waiter().await);
+    running.manager.shutdown_all().await;
+    running.ended().await;
+    running._held.take().unwrap().unlock().await.unwrap();
+    drop(running);
+    assert!(
+        !fixture.publish_waiter().await,
+        "backend exit clears the heartbeat waiter"
+    );
+    let mut backup = fixture.backup().await;
+    let observation = mock::observe_keepalives(&fixture, 2).await;
+    assert!(!backup.backend.is_finished());
+    let waiter = GatewayWaiterGuard::new("claude");
+    assert!(fixture.publish_waiter().await);
+    mock::advance_to_handback(&fixture, observation).await;
+    let home = try_acquire_discord_gateway_lease(&fixture.pool, TOKEN, &ProviderKind::Claude)
+        .await
+        .unwrap()
+        .unwrap();
+    backup.ended().await;
+    let holder = backup.shared.restart.gateway_lease_diagnostics.projection();
+    assert_eq!(holder.holder, None, "a yielded lease is not shown as held");
+    let outcome = try_acquire_observing_handback(
+        &fixture.pool,
+        TOKEN,
+        &ProviderKind::Claude,
+        &mut fixture.breaker(),
+        &Default::default(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        outcome.is_none(),
+        "backup is standby after the live home acquires"
+    );
+    assert!(
+        !fixture.breaker().suppressed(),
+        "consumed handback must not trip breaker"
+    );
+    home.unlock().await.unwrap();
+    drop(waiter);
+    drop(backup);
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn cancelled_deferred_restart_keeps_the_serving_holders_lease_pg() {
+    let fixture = Fixture::new().await;
+    fixture.advertise(false).await;
+    let backup = fixture.backup().await;
+    mock::observe_keepalives(&fixture, 1).await;
+    let pid = mock::observe_deferred_restart(&fixture, &backup).await;
+    backup.shared.restart.legacy_deferred_rollback();
+    assert!(
+        !backup.backend.is_finished(),
+        "backend keeps serving across a cancelled restart"
+    );
+    assert_eq!(
+        fixture.holder().await,
+        Some(pid),
+        "a cancelled deferred restart must leave the serving gateway holding its lease"
+    );
+    mock::observe_keepalives(&fixture, 1).await;
+    assert!(
+        try_acquire_discord_gateway_lease(&fixture.pool, TOKEN, &ProviderKind::Claude)
+            .await
+            .unwrap()
+            .is_none(),
+        "a peer must not take the lease from a gateway that is still serving"
+    );
+    drop(backup);
+    fixture.close().await;
+}
+
+impl Fixture {
+    async fn preferred(&self) -> (Arc<SharedData>, GatewayLeaseAcquisition) {
+        self.save_config(|config| config.cluster.instance_id = Some("home".into()));
+        let shared = super::super::make_shared_data_for_tests_with_storage(Some(self.pool.clone()));
+        let GatewayLeaseOutcome::Proceed(Some(acquired)) =
+            self.acquire(&shared, &mut self.breaker()).await
+        else {
+            panic!("preferred home acquires the released lease")
+        };
+        (shared, acquired)
+    }
+
+    fn empty_handbacks(&self) -> usize {
+        let path = self
+            ._root
+            .path()
+            .join("gateway_handback_breaker/claude-7465737467617465.json");
+        match std::fs::read(path) {
+            Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["empty"]
+                .as_array()
+                .unwrap()
+                .len(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(error) => panic!("read test breaker state: {error}"),
+        }
+    }
+
+    fn save_config(&self, edit: impl FnOnce(&mut crate::config::Config)) {
+        let mut config = self.config.clone();
+        edit(&mut config);
+        crate::config::save_to_path(&self._root.path().join("agentdesk.yaml"), &config).unwrap();
+        crate::config_live_reload::install(config);
+    }
+
+    async fn peer_takes_lease_within(&self, within: Duration) -> postgres::AdvisoryLockLease {
+        tokio::time::timeout(within, async {
+            loop {
+                if let Some(lease) =
+                    try_acquire_discord_gateway_lease(&self.pool, TOKEN, &ProviderKind::Claude)
+                        .await
+                        .unwrap()
+                {
+                    break lease;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("the idle holder session expires and frees the lease")
+    }
+}
+
+#[tokio::test]
+async fn cancelled_deferred_restart_produces_zero_empty_handbacks_pg() {
+    let fixture = Fixture::new().await;
+    let (shared, acquired) = fixture.preferred().await;
+    assert!(fixture.publish_waiter().await);
+    assert!(super::deferred_restart::begin_deferred_restart(&shared).is_some());
+    super::deferred_restart::rollback_deferred_restart(&shared);
+    acquired.lease.unlock().await.unwrap();
+    fixture.publish_waiter().await;
+    fixture.save_config(|_| {});
+    let mut backup = fixture.backup().await;
+    tokio::select! {
+        _ = mock::observe_keepalives(&fixture, 2) => {},
+        result = &mut backup.backend => { result.unwrap(); },
+    }
+    if backup.backend.is_finished() {
+        let lease = try_acquire_observing_handback(
+            &fixture.pool,
+            TOKEN,
+            &ProviderKind::Claude,
+            &mut fixture.breaker(),
+            &Default::default(),
+        )
+        .await
+        .unwrap()
+        .expect("an unconsumed handback is empty");
+        lease.unlock().await.unwrap();
+    }
+    assert_eq!(
+        fixture.empty_handbacks(),
+        0,
+        "cancelled intent must not cause an empty handback"
+    );
+    assert!(!backup.backend.is_finished(), "backup continues serving");
+    backup.manager.shutdown_all().await;
+    backup.ended().await;
+    drop(acquired.waiter);
+    drop(backup);
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn concurrent_deferred_rollbacks_preserve_another_live_waiter_pg() {
+    let fixture = Fixture::new().await;
+    let (shared, acquired) = fixture.preferred().await;
+    let survivor = GatewayWaiterGuard::new("claude");
+    assert!(super::deferred_restart::begin_deferred_restart(&shared).is_some());
+    let barrier = std::sync::Barrier::new(3);
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                barrier.wait();
+                super::deferred_restart::rollback_deferred_restart(&shared);
+            });
+        }
+        barrier.wait();
+    });
+    drop(acquired.waiter);
+    assert!(
+        fixture.publish_waiter().await,
+        "another guard stays advertised"
+    );
+    drop(survivor);
+    assert!(
+        !fixture.publish_waiter().await,
+        "no references leak after two rollbacks"
+    );
+    acquired.lease.unlock().await.unwrap();
+    drop(shared);
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn deferred_rollback_racing_backend_exit_preserves_another_waiter_pg() {
+    let fixture = Fixture::new().await;
+    let (shared, acquired) = fixture.preferred().await;
+    let mut running = Running::start(shared.clone(), acquired, Some(fixture.breaker())).await;
+    let survivor = GatewayWaiterGuard::new("claude");
+    assert!(super::deferred_restart::begin_deferred_restart(&shared).is_some());
+    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+    let handle = tokio::runtime::Handle::current();
+    let rollback = std::thread::spawn({
+        let barrier = barrier.clone();
+        move || {
+            handle.block_on(barrier.wait());
+            super::deferred_restart::rollback_deferred_restart(&shared);
+        }
+    });
+    barrier.wait().await;
+    running.manager.shutdown_all().await;
+    running.ended().await;
+    join_within(rollback, WAIT_CAP);
+    assert!(
+        fixture.publish_waiter().await,
+        "backend exit and rollback release only their own reference"
+    );
+    drop(survivor);
+    assert!(
+        !fixture.publish_waiter().await,
+        "backend exit and rollback leave no waiter"
+    );
+    drop(running);
+    fixture.close().await;
+}
+
+async fn handback_health(registry: &status::HealthRegistry) -> Vec<String> {
+    let snapshot = serde_json::to_value(status::build_health_snapshot(registry).await).unwrap();
+    if snapshot["degraded_reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|value| value.as_str().unwrap().contains("gateway_handback_breaker"))
+    {
+        assert_eq!(snapshot["status"], "degraded");
+    }
+    snapshot["degraded_reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|value| value.as_str())
+        .filter(|reason| reason.contains("gateway_handback_breaker"))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[tokio::test]
+async fn handback_health_restores_legacy_manual_state_and_clears_after_observed_deletion_pg() {
+    if std::env::var_os("AGENTDESK_HANDBACK_HEALTH_CHILD").is_none() {
+        let name = concat!(
+            "services::chat::connect::gateway_handback_integration_tests::",
+            "handback_health_restores_legacy_manual_state_and_clears_after_observed_deletion_pg"
+        );
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env("AGENTDESK_HANDBACK_HEALTH_CHILD", "1")
+            .output()
+            .expect("spawn isolated health snapshot test");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            stdout.contains("test result: ok. 1 passed; 0 failed; 0 ignored;"),
+            "{stdout}"
+        );
+        print!("{stdout}");
+        return;
+    }
+    let fixture = Fixture::new().await;
+    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+    let mut running = fixture.backup().await;
+    let shared = &running.shared;
+    shared.restart.reconcile_done.store(true, Ordering::SeqCst);
+    let registry = status::HealthRegistry::new();
+    registry.register("claude".into(), shared.clone()).await;
+    let baseline = serde_json::to_value(status::build_health_snapshot(&registry).await).unwrap();
+    assert_eq!(baseline["status"], "healthy", "{baseline}");
+    assert_eq!(baseline["degraded_reasons"], json!([]));
+    let path = fixture
+        ._root
+        .path()
+        .join("gateway_handback_breaker/claude-7465737467617465.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let legacy =
+        r#"{"pending":null,"empty":[1,2,3,4],"activations":[4],"suppress_until":0,"manual":true}"#;
+    std::fs::write(&path, legacy).unwrap();
+    let expected =
+        vec!["provider:claude:gateway_handback_breaker:manual:empty=4:activations=1".to_owned()];
+    mock::observe_keepalives(&fixture, 1).await;
+    mock::wait_for_handback_health(&registry, &expected).await;
+    assert_eq!(handback_health(&registry).await, expected);
+    let manual = serde_json::to_value(status::build_health_snapshot(&registry).await).unwrap();
+    assert_eq!(manual["status"], "degraded");
+    assert_eq!(manual["degraded_reasons"], json!(expected));
+    println!(
+        "health_manual={}",
+        serde_json::json!({"degraded_reasons": expected})
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        legacy,
+        "observing legacy state does not migrate it"
+    );
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(
+        handback_health(&registry).await,
+        expected,
+        "health reads the cached observation without disk I/O"
+    );
+    mock::observe_keepalives(&fixture, 1).await;
+    mock::wait_for_handback_health(&registry, &[]).await;
+    assert!(handback_health(&registry).await.is_empty());
+    let cleared = serde_json::to_value(status::build_health_snapshot(&registry).await).unwrap();
+    assert_eq!(cleared["status"], "healthy", "{cleared}");
+    assert_eq!(cleared["degraded_reasons"], json!([]));
+    running.manager.shutdown_all().await;
+    running.ended().await;
+    drop(running);
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn idle_expired_holder_loses_the_lease_to_a_peer_and_self_fences_pg() {
+    let fixture = Fixture::new().await;
+    let _events = crate::services::observability::async_test_runtime_lock();
+    let fences = || {
+        crate::services::observability::events::recent(usize::MAX)
+            .into_iter()
+            .filter(|e| e.event_type == "self_fence" && e.payload["component"] == "gateway_lease")
+            .map(|e| e.payload)
+            .collect::<Vec<_>>()
+    };
+    let before = fences().len();
+    fixture.save_config(|config| config.cluster.gateway_lease_idle_expiry_secs = 2);
+    let mut running = fixture.backup().await;
+    let mut peer = fixture
+        .peer_takes_lease_within(Duration::from_secs(10))
+        .await;
+    mock::advance_lease_keepalive().await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !running.backend.is_finished() {
+            peer.ping().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the holder self-fences on its next keepalive tick");
+    running.ended().await;
+    assert!(!running.shared.bot_connected.load(Ordering::SeqCst));
+    let fences = fences();
+    assert_eq!(fences.len() - before, 1, "{fences:?}");
+    assert_eq!(fences[before]["reason"], "lease_held_by_peer");
+    peer.unlock().await.unwrap();
+    drop(running);
+    fixture.close().await;
+}
+
+const RESTART_PROOF_DATABASE_ENV: &str = "AGENTDESK_RESTART_PROOF_CHILD_DATABASE";
+const RESTART_PROOF_ROOT_ENV: &str = "AGENTDESK_RESTART_PROOF_CHILD_ROOT";
+const RESTART_PROOF_YIELD_ENV: &str = "AGENTDESK_RESTART_PROOF_CHILD_YIELD";
+const RESTART_PROOF_NONCE: &str = "20261107T022859-restart-proof-request";
+
+async fn restart_proof_from_child(yielding: bool) -> String {
+    let fixture = Fixture::new().await;
+    let holder = try_acquire_discord_gateway_lease(&fixture.pool, TOKEN, &ProviderKind::Codex)
+        .await
+        .unwrap()
+        .unwrap();
+    let proof_root = tempfile::tempdir().unwrap();
+    let test_name = concat!(
+        "services::chat::connect::gateway_handback_integration_tests::",
+        "restart_proof_child"
+    );
+    let mut child = std::process::Command::new(std::env::current_exe().expect("test binary"));
+    child
+        .args(["--exact", test_name, "--nocapture"])
+        .env(RESTART_PROOF_DATABASE_ENV, &fixture.database)
+        .env(RESTART_PROOF_ROOT_ENV, proof_root.path());
+    if yielding {
+        child.env(RESTART_PROOF_YIELD_ENV, "1");
+    }
+    let started = Instant::now();
+    let output = child.output().expect("spawn restart proof child");
+    let elapsed = started.elapsed();
+    let proof_name = format!("restart_persisted.{RESTART_PROOF_NONCE}");
+    let proof = std::fs::read_dir(proof_root.path())
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path().join(&proof_name))
+        .find(|path| path.is_file());
+    holder.unlock().await.unwrap();
+    fixture.close().await;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    println!(
+        "restart proof child: yielding={yielding} status={:?} elapsed_ms={}",
+        output.status,
+        elapsed.as_millis()
+    );
+    assert!(
+        output.status.success(),
+        "the child must end through the final provider's exit(0)\n{stdout}\n{stderr}"
+    );
+    let proof = proof.unwrap_or_else(|| panic!("{proof_name} must exist under the child's root"));
+    let body = std::fs::read_to_string(&proof).unwrap();
+    assert!(
+        body.lines()
+            .any(|line| line == format!("nonce={RESTART_PROOF_NONCE}")),
+        "the identity artifact must carry the request nonce: {body}"
+    );
+    body
+}
+
+#[tokio::test]
+async fn a_restart_requested_during_the_preferred_wait_is_persisted_within_30s_pg() {
+    let body = restart_proof_from_child(false).await;
+    assert!(
+        body.lines().any(|line| line == "provider=codex"),
+        "the provider that left the preferred wait must be the final one: {body}"
+    );
+}
+
+#[tokio::test]
+async fn a_restart_requested_during_the_non_preferred_yield_wait_is_persisted_within_20s_pg() {
+    let body = restart_proof_from_child(true).await;
+    assert!(
+        body.lines().any(|line| line == "provider=codex"),
+        "the provider that left the yield wait must be the final one: {body}"
+    );
+}
+
+#[tokio::test]
+async fn restart_proof_child() {
+    let Ok(database) = std::env::var(RESTART_PROOF_DATABASE_ENV) else {
+        return;
+    };
+    let yielding = std::env::var_os(RESTART_PROOF_YIELD_ENV).is_some();
+    let proof_root = std::path::PathBuf::from(std::env::var(RESTART_PROOF_ROOT_ENV).unwrap());
+    let fixture = Fixture::attach(&proof_root, database).await;
+    if yielding {
+        fixture.save_config(|config| config.cluster.gateway_yield_grace_secs = 90);
+        sqlx::query("UPDATE worker_nodes SET status='online',capabilities=$1,last_heartbeat_at=NOW() WHERE instance_id='home'")
+            .bind(json!({"discord_gateway":{"waiting_providers":["codex"]}}))
+            .execute(&fixture.pool)
+            .await
+            .unwrap();
+    } else {
+        fixture.save_config(|config| config.cluster.instance_id = Some("home".into()));
+    }
+    let shutdown_remaining = Arc::new(AtomicUsize::new(2));
+    let claude = super::super::make_shared_data_for_tests_with_barrier(
+        Some(fixture.pool.clone()),
+        shutdown_remaining.clone(),
+    );
+    let codex = super::super::make_shared_data_for_tests_with_barrier(
+        Some(fixture.pool.clone()),
+        shutdown_remaining.clone(),
+    );
+    let registry = Arc::new(status::HealthRegistry::new());
+    registry
+        .register("claude".to_string(), claude.clone())
+        .await;
+    spawns::run_bot_spawn_execution_runtime_tasks(&claude, &ProviderKind::Claude);
+    let (codex_for_wait, registry_for_wait) = (codex.clone(), registry.clone());
+    let _waiting = tokio::spawn(async move {
+        let mut breaker = GatewayHandbackBreaker::for_owner("codex", TOKEN);
+        let outcome = run_bot_acquire_gateway_lease(
+            &codex_for_wait,
+            TOKEN,
+            &ProviderKind::Codex,
+            &ReconcileBarrier::inactive(registry_for_wait.clone()),
+            &mut breaker,
+        )
+        .await;
+        assert!(
+            matches!(outcome, GatewayLeaseOutcome::Standby),
+            "a held lease plus a restart request must end as standby"
+        );
+        start_standby_runtime(
+            &registry_for_wait,
+            &ProviderKind::Codex,
+            &codex_for_wait,
+            crate::services::tui_o::shadow::tap::TuiOConfig::or_default(None),
+            TOKEN,
+            breaker,
+        )
+        .await;
+    });
+    use crate::services::chat::shared_state::gateway_lease_diagnostics::LeaseResult;
+    crate::test_support::wait::poll_within(
+        async || {
+            let view = codex.restart.gateway_lease_diagnostics.projection();
+            let waiting = if yielding {
+                view.loop_state == "yield-wait" && view.last_result == Some(LeaseResult::Waiting)
+            } else {
+                view.last_result == Some(LeaseResult::Held)
+                    && fixture.publish_waiter_for("codex").await
+            };
+            (waiting && view.snapshot_at.is_some())
+                .then_some(())
+                .ok_or_else(|| "first lease check pending".into())
+        },
+        Duration::from_secs(5),
+        "codex must be waiting for the gateway before restart",
+    )
+    .await
+    .unwrap();
+    let root = crate::config::runtime_root().expect("fixture runtime root");
+    std::fs::write(
+        root.join("restart_pending"),
+        format!("nonce={RESTART_PROOF_NONCE}\nsource=test\n"),
+    )
+    .unwrap();
+    let deadline = Duration::from_secs(if yielding { 20 } else { 30 });
+    tokio::time::sleep(deadline).await;
+    panic!(
+        "no final provider published restart_persisted.{RESTART_PROOF_NONCE} within {}s",
+        deadline.as_secs()
+    );
+}
+
+#[tokio::test]
+async fn held_gateway_yields_on_the_first_keepalive_after_the_timed_hold_ends_pg() {
+    let fixture = Fixture::new().await;
+    let opened_at = 100;
+    let config = &fixture.config.cluster.gateway_handback_breaker;
+    let expires = opened_at + config.suppress_secs;
+    let (mut breaker, clock) = fixture.breaker_with_clock(opened_at);
+    let cap = Duration::from_secs(10);
+    let shared = super::super::make_shared_data_for_tests_with_storage(Some(fixture.pool.clone()));
+    let GatewayLeaseOutcome::Proceed(Some(acquired)) = fixture.acquire(&shared, &mut breaker).await
+    else {
+        panic!("backup acquires the lease before the timed hold");
+    };
+    assert!(
+        !fixture.handback_breaker_path().try_exists().unwrap(),
+        "the backup must acquire the lease before the hold is written"
+    );
+    for _ in 0..config.max_empty {
+        assert!(breaker.record_yield());
+        breaker.observe(Ok(true));
+    }
+    assert!(breaker.suppressed());
+    clock.store(expires - 1, Ordering::SeqCst);
+    let mut running = Running::start(shared, acquired, Some(breaker)).await;
+    await_within(fixture.advertise(true), cap).await;
+    let (pid, _) = mock::observe_keepalives(&fixture, 1).await;
+    assert_eq!(await_within(fixture.holder(), cap).await, Some(pid));
+    assert!(!running.backend.is_finished());
+    clock.store(expires, Ordering::SeqCst);
+    mock::advance_lease_keepalive().await;
+    await_within(fixture.unlock_observation(), cap).await;
+    let home = await_within(
+        try_acquire_discord_gateway_lease(&fixture.pool, TOKEN, &ProviderKind::Claude),
+        cap,
+    )
+    .await
+    .unwrap()
+    .expect("the waiting preferred node takes the handed-back lease");
+    assert_ne!(home.session().pid, pid);
+    running.ended().await;
+    home.unlock().await.unwrap();
+    drop(running);
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn restarted_standby_gives_a_waiting_preferred_node_the_grace_during_a_hold_pg() {
+    let fixture = Fixture::new().await;
+    fixture.advertise(true).await;
+    fixture.hold_handbacks_for(600);
+    let shared = super::super::make_shared_data_for_tests_with_storage(Some(fixture.pool.clone()));
+    let mut breaker = fixture.breaker();
+    let started = Instant::now();
+    let mut standby = Box::pin(fixture.acquire(&shared, &mut breaker));
+    let diagnostics = &shared.restart.gateway_lease_diagnostics;
+    await_within(
+        async {
+            tokio::select! {
+                _ = &mut standby => panic!("standby settled before giving the preferred node its grace"),
+                () = async {
+                    while diagnostics.projection().loop_state != "yield-wait" {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                } => {}
+            }
+        },
+        WAIT_CAP,
+    )
+    .await;
+    let home = try_acquire_discord_gateway_lease(&fixture.pool, TOKEN, &ProviderKind::Claude)
+        .await
+        .unwrap()
+        .expect("the restart left the lease free for the preferred node");
+    assert!(matches!(
+        await_within(standby, WAIT_CAP).await,
+        GatewayLeaseOutcome::Standby
+    ));
+    assert!(
+        started.elapsed() >= Duration::from_secs(fixture.config.cluster.gateway_yield_grace_secs)
+    );
+    home.unlock().await.unwrap();
+    fixture.close().await;
+}

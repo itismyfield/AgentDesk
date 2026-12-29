@@ -26,7 +26,7 @@ pub(crate) async fn create_forum(
     let pool =
         (state.pg_pool.as_ref()).ok_or("--kind forum needs PostgreSQL for its create journal")?;
     let config = &state.config.discord.decisions;
-    let forum = crate::services::discord::decision_forums::resolve_or_create(
+    let forum = crate::services::chat::decision_forums::resolve_or_create(
         pool, http, config, guild, category, name, topic,
     )
     .await

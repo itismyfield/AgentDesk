@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 
 use super::contract::Severity;
 use crate::domain::fix_safety::FixSafety;
-use crate::services::discord::startup_doctor::LATEST_STARTUP_DOCTOR_ENDPOINT;
+use crate::services::chat::startup_doctor::LATEST_STARTUP_DOCTOR_ENDPOINT;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ClassifiedReason {

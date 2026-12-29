@@ -1,0 +1,1 @@
+adk-discord src/services/discord/turn_presence/activity/unbound/unit_tests.rs services::discord::turn_presence::activity::unbound::tests::u_thread_scope_ends_at_the_binding_gate adk-chat src/services/chat/watch/activity/unbound/unit_tests.rs services::chat::watch::activity::unbound::tests::u_thread_scope_ends_at_the_binding_gate
