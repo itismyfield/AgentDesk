@@ -23,18 +23,15 @@ pub(crate) enum WaitTermination {
 
 impl WaitTermination {
     pub(super) fn into_result(self) -> Result<(), String> {
-        match self {
-            Self::Persisted => Ok(()),
-            Self::AlreadyOwned => Err("restart is already owned by another request".to_string()),
-            Self::CreateFailed => Err("failed to create restart marker".to_string()),
-            Self::Cancelled => Err("dcserver cancelled this restart".to_string()),
-            Self::ProcessGoneWithoutProof => {
-                Err("dcserver exited without proof for this restart".to_string())
-            }
-            Self::TimeoutWithoutProof => {
-                Err("restart timed out without terminal proof".to_string())
-            }
-        }
+        let error = match self {
+            Self::Persisted => return Ok(()),
+            Self::AlreadyOwned => "restart is already owned by another request",
+            Self::CreateFailed => "failed to create restart marker",
+            Self::Cancelled => "dcserver cancelled this restart",
+            Self::ProcessGoneWithoutProof => "dcserver exited without proof for this restart",
+            Self::TimeoutWithoutProof => "restart timed out without terminal proof",
+        };
+        Err(error.to_owned())
     }
 }
 
@@ -60,21 +57,11 @@ trait QuickRestartEffects {
     fn terminal_proof(&self, root: &Path, nonce: &str) -> RestartTerminalProof;
 }
 
-struct ProductionEffects {
-    origin: Instant,
-}
-
-impl ProductionEffects {
-    fn new() -> Self {
-        Self {
-            origin: Instant::now(),
-        }
-    }
-}
+struct ProductionEffects(Instant);
 
 impl QuickRestartEffects for ProductionEffects {
     fn monotonic(&self) -> Duration {
-        self.origin.elapsed()
+        self.0.elapsed()
     }
 
     fn sleep(&self, duration: Duration) {
@@ -221,7 +208,7 @@ pub(super) fn run_quick_restart_with_production_effects(
     report: Option<&RestartReportContext>,
     after_marker_acquired: impl FnOnce(&QuickRestartMarker),
 ) -> QuickRestartOutcome {
-    let effects = ProductionEffects::new();
+    let effects = ProductionEffects(Instant::now());
     run_quick_restart(
         root,
         version,

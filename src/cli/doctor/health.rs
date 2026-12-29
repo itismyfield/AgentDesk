@@ -20,24 +20,15 @@ fn startup_doctor_report_next_step() -> String {
 }
 
 fn format_bytes(bytes_str: &str) -> String {
-    bytes_str
-        .parse::<u64>()
-        .ok()
-        .map(|b| {
-            const KB: u64 = 1024;
-            const MB: u64 = KB * 1024;
-            const GB: u64 = MB * 1024;
-            if b >= GB {
-                format!("{:.1} GB", b as f64 / GB as f64)
-            } else if b >= MB {
-                format!("{:.1} MB", b as f64 / MB as f64)
-            } else if b >= KB {
-                format!("{:.1} KB", b as f64 / KB as f64)
-            } else {
-                format!("{b} B")
-            }
-        })
-        .unwrap_or_else(|| bytes_str.to_string())
+    let Ok(bytes) = bytes_str.parse::<u64>() else {
+        return bytes_str.to_string();
+    };
+    for (size, unit) in [(1 << 30, "GB"), (1 << 20, "MB"), (1 << 10, "KB")] {
+        if bytes >= size {
+            return format!("{:.1} {unit}", bytes as f64 / size as f64);
+        }
+    }
+    format!("{bytes} B")
 }
 
 pub(crate) fn classify_degraded_reason(raw: &str) -> ClassifiedReason {
@@ -53,6 +44,9 @@ pub(crate) fn classify_degraded_reason(raw: &str) -> ClassifiedReason {
         summary,
         next_step,
     };
+    let warning =
+        |subsystem, summary, next_step| reason(subsystem, Warning, ReadOnly, summary, next_step);
+    let provider_warning = |summary, next_step| warning(PROVIDER, summary, next_step);
     let parts: Vec<&str> = raw.split(':').collect();
     match parts.as_slice() {
         ["provider", provider, "disconnected"] => reason(
@@ -69,10 +63,7 @@ pub(crate) fn classify_degraded_reason(raw: &str) -> ClassifiedReason {
             format!("provider {provider} restart is pending"),
             "wait for restart completion or run explicit operator restart".to_string(),
         ),
-        ["provider", provider, "reconcile_in_progress"] => reason(
-            PROVIDER,
-            Warning,
-            ReadOnly,
+        ["provider", provider, "reconcile_in_progress"] => provider_warning(
             format!("provider {provider} reconcile is still in progress"),
             "wait for reconcile completion before dispatching new work".to_string(),
         ),
@@ -85,31 +76,19 @@ pub(crate) fn classify_degraded_reason(raw: &str) -> ClassifiedReason {
                 "inspect {provider} recovery/reconcile progress in dcserver logs; deploys stay blocked until it completes"
             ),
         ),
-        ["provider", provider, "gateway_standby"] => reason(
-            PROVIDER,
-            Warning,
-            ReadOnly,
+        ["provider", provider, "gateway_standby"] => provider_warning(
             format!("provider {provider} runs as standby without a gateway session"),
             format!("confirm which node holds the {provider} gateway singleton lease"),
         ),
-        ["provider", provider, "tui_output_requires_gateway"] => reason(
-            PROVIDER,
-            Warning,
-            ReadOnly,
+        ["provider", provider, "tui_output_requires_gateway"] => provider_warning(
             format!("provider {provider} leaves its TUI writer channels to the gateway"),
             format!("confirm the {provider} gateway node is up to serve those channels"),
         ),
-        ["provider", provider, "deferred_hooks_backlog", count] => reason(
-            PROVIDER,
-            Warning,
-            ReadOnly,
+        ["provider", provider, "deferred_hooks_backlog", count] => provider_warning(
             format!("provider {provider} has deferred hook backlog {count}"),
             format!("inspect deferred hook backlog for provider {provider}"),
         ),
-        ["provider", provider, "recovering_channels", count] => reason(
-            PROVIDER,
-            Warning,
-            ReadOnly,
+        ["provider", provider, "recovering_channels", count] => provider_warning(
             format!("provider {provider} is recovering {count} channel(s)"),
             "wait for recovery or inspect stale recovery markers".to_string(),
         ),
@@ -136,10 +115,8 @@ pub(crate) fn classify_degraded_reason(raw: &str) -> ClassifiedReason {
                 "inspect global active counter tracking in dcserver logs".to_string(),
             )
         }
-        ["no_providers_registered"] => reason(
+        ["no_providers_registered"] => warning(
             "provider_registry",
-            Warning,
-            ReadOnly,
             "no providers are currently registered".to_string(),
             "register a provider via the dashboard or check agentdesk.yaml".to_string(),
         ),
@@ -157,10 +134,8 @@ pub(crate) fn classify_degraded_reason(raw: &str) -> ClassifiedReason {
             format!("startup doctor reported {count} warning(s)"),
             startup_doctor_report_next_step(),
         ),
-        ["disk_low_free_bytes", bytes] => reason(
+        ["disk_low_free_bytes", bytes] => warning(
             "disk",
-            Warning,
-            ReadOnly,
             format!("disk has low free bytes: {}", format_bytes(bytes)),
             "free up disk space or increase disk capacity".to_string(),
         ),
@@ -182,10 +157,8 @@ pub(crate) fn classify_degraded_reason(raw: &str) -> ClassifiedReason {
                 "inspect dcserver logs for {worker}; a dcserver restart is required to recover it"
             ),
         ),
-        _ => reason(
+        _ => warning(
             "health",
-            Warning,
-            ReadOnly,
             raw.to_string(),
             "inspect detailed health payload".to_string(),
         ),
@@ -262,15 +235,6 @@ pub(crate) fn boolean(body: &Value, key: &str) -> Measurement<bool> {
 pub(crate) fn count(body: &Value, key: &str) -> Measurement<usize> {
     read(body, key, "nonnegative integer fitting usize", |value| {
         value.as_u64().and_then(|n| usize::try_from(n).ok())
-    })
-}
-
-pub(super) fn named_providers(providers: &[Value]) -> impl Iterator<Item = (&str, Option<bool>)> {
-    providers.iter().filter_map(|entry| {
-        Some((
-            entry.get("name")?.as_str()?,
-            entry.get("connected").and_then(Value::as_bool),
-        ))
     })
 }
 

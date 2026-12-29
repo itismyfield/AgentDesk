@@ -12,8 +12,11 @@ pub(super) fn discord_bot_check_from_health(base: &str, body: &Value) -> Check {
         let total = providers.len();
         let mut connected = Vec::new();
         let mut disconnected = Vec::new();
-        for (name, online) in health::named_providers(providers) {
-            if online == Some(true) {
+        for provider in providers {
+            let Some(name) = provider.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            if provider.get("connected").and_then(Value::as_bool) == Some(true) {
                 connected.push(name);
             } else {
                 disconnected.push(name);

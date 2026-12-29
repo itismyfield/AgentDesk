@@ -84,16 +84,24 @@ fn send(args: SendArgs) -> Result<(), String> {
     super::client::post_full("/api/discord/send", body, "send")
 }
 
-fn finish_cli(result: Result<(), String>, json: bool) -> Result<()> {
-    if let Err(error) = result {
-        if json {
-            eprintln!("{}", json_cli_error_line(&error));
-        } else {
+fn exit_for_cli(result: std::result::Result<(), String>) -> Result<()> {
+    match result {
+        Ok(()) => Ok(()),
+        Err(error) => {
             eprintln!("Error: {error}");
+            std::process::exit(1);
         }
-        std::process::exit(1);
     }
-    Ok(())
+}
+
+fn exit_for_json_cli(result: std::result::Result<(), String>) -> Result<()> {
+    match result {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            eprintln!("{}", json_cli_error_line(&error));
+            std::process::exit(1);
+        }
+    }
 }
 
 fn json_cli_error_line(message: &str) -> String {
@@ -139,10 +147,8 @@ use super::client::cmd_api;
 const ADOPT_ROUTE: &str = "/api/sessions/adopt-external";
 
 pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
-    let exit_for_cli = |result| finish_cli(result, false);
-    let exit_with_format = |result| finish_cli(result, json);
     if json && !command_supports_json(&command) {
-        return exit_with_format(Err(
+        return exit_for_json_cli(Err(
             "--json is not supported by this command: it has no JSON output path. \
              Re-run without --json."
                 .to_string(),
@@ -253,7 +259,14 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
         }
         Commands::ScreenHandoff(args) => exit_for_cli(super::screen_handoff::run(args)),
         Commands::AskExternal(args) => exit_for_cli(super::ask_external::run(args)),
-        Commands::Guide(args) => exit_with_format(super::guide::run(args.topic.as_deref(), json)),
+        Commands::Guide(args) => {
+            let result = super::guide::run(args.topic.as_deref(), json);
+            if json {
+                exit_for_json_cli(result)
+            } else {
+                exit_for_cli(result)
+            }
+        }
         Commands::Discord { action } => exit_for_cli(match action {
             super::args::DiscordAction::Read {
                 channel_id,
@@ -263,8 +276,8 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             } => super::direct::run_async(super::direct::cmd_discord_read(
                 &channel_id,
                 limit,
-                before,
-                after,
+                before.as_deref(),
+                after.as_deref(),
             )),
             super::args::DiscordAction::CategoryCreate { name, guild_id } => {
                 super::direct::run_async(super::direct::cmd_discord_category_create(
@@ -313,8 +326,13 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             provider,
             event,
             session_id,
-        })
-        | Commands::CodexHookRelay(CodexHookRelayArgs {
+        }) => exit_for_cli(crate::services::claude_tui::hook_relay::run_cli(
+            &endpoint,
+            &provider,
+            &event,
+            &session_id,
+        )),
+        Commands::CodexHookRelay(CodexHookRelayArgs {
             endpoint,
             provider,
             event,
@@ -334,22 +352,47 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             ConfigAction::SyncMcp => super::client::cmd_config_sync_mcp(),
         }),
         Commands::Routine { action } => exit_for_cli(add_routine(action)),
-        Commands::Api(args) => exit_for_cli(cmd_api(
-            &args.method,
-            &args.path,
-            args.body.as_deref(),
-            args.agent.as_deref(),
+        Commands::Api(ApiArgs {
+            method,
+            path,
+            body,
+            agent,
+        }) => exit_for_cli(super::client::cmd_api(
+            &method,
+            &path,
+            body.as_deref(),
+            agent.as_deref(),
         )),
-        Commands::Doctor(args) => {
-            exit_with_format(super::doctor::cmd_doctor(super::doctor::DoctorOptions {
-                fix: args.fix,
+        Commands::Doctor(DoctorArgs {
+            fix,
+            allow_restart,
+            allow_remote,
+            profile,
+        }) => {
+            let profile = match profile {
+                Some(DoctorProfileArg::Quick) => {
+                    Some(super::doctor::contract::DoctorProfile::Quick)
+                }
+                Some(DoctorProfileArg::Deep) => Some(super::doctor::contract::DoctorProfile::Deep),
+                Some(DoctorProfileArg::Security) => {
+                    Some(super::doctor::contract::DoctorProfile::Security)
+                }
+                None => None,
+            };
+            let options = super::doctor::DoctorOptions {
+                fix,
                 json,
-                allow_restart: args.allow_restart,
-                allow_remote: args.allow_remote,
-                profile: args.profile,
+                allow_restart,
+                allow_remote,
+                profile,
                 run_context: crate::services::chat::startup_doctor::RunContext::ManualCli,
                 artifact_path: None,
-            }))
+            };
+            if json {
+                exit_for_json_cli(super::doctor::cmd_doctor(options))
+            } else {
+                exit_for_cli(super::doctor::cmd_doctor(options))
+            }
         }
         Commands::ReleaseMigratePostgres => exit_for_cli(super::direct::run_async(
             super::direct::cmd_release_migrate_postgres(),

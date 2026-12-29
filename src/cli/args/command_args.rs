@@ -1,7 +1,6 @@
 use clap::{Args, Subcommand};
 
-use super::{AgentHandoffChannelKindArg, ReportProvider};
-use crate::cli::doctor::contract::DoctorProfile;
+use super::{AgentHandoffChannelKindArg, DoctorProfileArg, ReportProvider};
 
 #[derive(Args)]
 pub(crate) struct DcserverArgs {
@@ -164,7 +163,7 @@ pub(crate) struct DoctorArgs {
     pub(crate) allow_remote: bool,
     /// Restrict checks to a profile
     #[arg(long, value_enum)]
-    pub(crate) profile: Option<DoctorProfile>,
+    pub(crate) profile: Option<DoctorProfileArg>,
 }
 
 #[derive(Args)]

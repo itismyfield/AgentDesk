@@ -1,4 +1,4 @@
-use axum::Json;
+use axum::{Json, http::StatusCode};
 use serde_json::{Value, json};
 use std::future::Future;
 use std::sync::Arc;
@@ -251,6 +251,18 @@ pub(crate) async fn cmd_release_migrate_postgres() -> Result<(), String> {
     pool.close().await;
     println!("PostgreSQL release migrations applied");
     Ok(())
+}
+
+fn route_json(status: StatusCode, Json(value): Json<Value>) -> Result<Value, String> {
+    if status.is_success() {
+        Ok(value)
+    } else {
+        Err(super::utils::reply_error(
+            &value,
+            "request",
+            status.as_u16(),
+        ))
+    }
 }
 
 async fn build_app_state(with_health_registry: bool) -> Result<AppState, String> {
@@ -657,25 +669,19 @@ pub(crate) async fn cmd_discord_thread_archive(
 pub(crate) async fn cmd_discord_read(
     channel_id: &str,
     limit: Option<u32>,
-    before: Option<String>,
-    after: Option<String>,
+    before: Option<&str>,
+    after: Option<&str>,
 ) -> Result<(), String> {
     let query = crate::server::routes::discord::MessagesQuery {
         limit,
-        before,
-        after,
+        before: before.map(str::to_string),
+        after: after.map(str::to_string),
     };
-    let (status, Json(value)) =
+    let (status, body) =
         crate::server::routes::discord::read_channel_messages_direct(channel_id, &query)
             .await
             .map_err(|error| error.message().to_string())?;
-    if !status.is_success() {
-        return Err(super::utils::reply_error(
-            &value,
-            "request",
-            status.as_u16(),
-        ));
-    }
+    let value = route_json(status, body)?;
     print_json(&value);
     Ok(())
 }

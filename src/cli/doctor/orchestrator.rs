@@ -47,37 +47,33 @@ pub(crate) struct DoctorOptions {
     pub(crate) artifact_path: Option<PathBuf>,
 }
 
-enum_labels!(
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    enum CheckGroup {
-        Core => "core",
-        ProviderRuntime => "provider_runtime",
-        OptionalConnectors => "optional_connectors",
-    }
-    fn as_str(self) -> &'static str
-);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum CheckGroup {
+    Core,
+    ProviderRuntime,
+    OptionalConnectors,
+}
 
 impl CheckGroup {
     fn default_subsystem(self) -> &'static str {
         match self {
-            CheckGroup::Core => "server",
-            CheckGroup::ProviderRuntime => "provider_runtime",
-            CheckGroup::OptionalConnectors => "optional_connectors",
+            Self::Core => "server",
+            Self::ProviderRuntime => "provider_runtime",
+            Self::OptionalConnectors => "optional_connectors",
         }
     }
 }
 
-enum_labels!(
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    enum CheckStatus {
-        Pass => "pass",
-        Warn => "warn",
-        Fail => "fail",
-    }
-    fn as_str(self) -> &'static str
-);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum CheckStatus {
+    Pass,
+    Warn,
+    Fail,
+}
 
-#[derive(Clone)]
+#[derive(Clone, Serialize)]
 struct Check {
     id: &'static str,
     group: CheckGroup,
@@ -85,6 +81,7 @@ struct Check {
     status: CheckStatus,
     severity: Severity,
     subsystem: &'static str,
+    ok: bool,
     detail: String,
     guidance: Option<String>,
     path: Option<String>,
@@ -96,31 +93,17 @@ struct Check {
     security_exposure: SecurityExposure,
 }
 
-impl Serialize for Check {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeStruct;
-        let mut out = serializer.serialize_struct("Check", 16)?;
-        out.serialize_field("id", self.id)?;
-        out.serialize_field("group", self.group.as_str())?;
-        out.serialize_field("name", self.name)?;
-        out.serialize_field("status", self.status.as_str())?;
-        out.serialize_field("severity", &self.severity)?;
-        out.serialize_field("subsystem", self.subsystem)?;
-        out.serialize_field("ok", &matches!(self.status, CheckStatus::Pass))?;
-        out.serialize_field("detail", &self.detail)?;
-        out.serialize_field("guidance", &self.guidance)?;
-        out.serialize_field("path", &self.path)?;
-        out.serialize_field("expected", &self.expected)?;
-        out.serialize_field("actual", &self.actual)?;
-        out.serialize_field("next_steps", &self.next_steps)?;
-        out.serialize_field("evidence", &self.evidence)?;
-        out.serialize_field("fix_safety", &self.fix_safety)?;
-        out.serialize_field("security_exposure", &self.security_exposure)?;
-        out.end()
-    }
-}
-
 impl Check {
+    #[cfg(test)]
+    fn ok(
+        id: &'static str,
+        group: CheckGroup,
+        name: &'static str,
+        detail: impl Into<String>,
+    ) -> Self {
+        CheckTemplate::new(id, group, name).ok(detail)
+    }
+
     fn with_path(mut self, path: impl Into<String>) -> Self {
         self.path = Some(path.into());
         self
@@ -224,6 +207,7 @@ impl CheckTemplate {
             status,
             severity,
             subsystem: self.subsystem,
+            ok: status == CheckStatus::Pass,
             detail,
             guidance,
             path: self.path,
@@ -324,7 +308,7 @@ impl FixAction {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 pub(crate) struct DoctorSummary {
     passed: usize,
     warned: usize,
@@ -705,7 +689,7 @@ mod profile_filter_tests {
     use super::db_checks::{checksum_mismatch_evidence, format_checksum_mismatches};
     use super::report_assembly::build_report;
     use super::{
-        CheckGroup, CheckTemplate, DoctorOptions, DoctorProfile, HealthSnapshot, RunContext,
+        Check, CheckGroup, DoctorOptions, DoctorProfile, HealthSnapshot, RunContext,
         check_mailbox_consistency, doctor_profile_includes_check,
     };
     use serde_json::json;
@@ -903,13 +887,15 @@ mod profile_filter_tests {
                 },
                 [
                     ("slow", |log: &&std::sync::Mutex<String>| {
-                        vec![
-                            CheckTemplate::new("slow", CheckGroup::Core, "slow")
-                                .ok(log.lock().unwrap().clone()),
-                        ]
+                        vec![Check::ok(
+                            "slow",
+                            CheckGroup::Core,
+                            "slow",
+                            log.lock().unwrap().clone(),
+                        )]
                     }),
                     ("next", |_| {
-                        vec![CheckTemplate::new("next", CheckGroup::Core, "next").ok("")]
+                        vec![Check::ok("next", CheckGroup::Core, "next", "")]
                     }),
                 ],
             );
@@ -958,15 +944,14 @@ mod profile_filter_tests {
 
     #[test]
     fn quick_profile_keeps_portable_optional_state_checks() {
-        let audit = CheckTemplate::new("config_paths", CheckGroup::Core, "Config Paths")
-            .ok("ok")
+        let audit = Check::ok("config_paths", CheckGroup::Core, "Config Paths", "ok")
             .with_subsystem("config_audit");
-        let optional = CheckTemplate::new(
+        let optional = Check::ok(
             "optional_obsidian_agents",
             CheckGroup::OptionalConnectors,
             "Obsidian agent prompts",
-        )
-        .ok("state=missing_config reason=missing_config");
+            "state=missing_config reason=missing_config",
+        );
         for (check, included) in [(audit, false), (optional, true)] {
             assert_eq!(
                 doctor_profile_includes_check(DoctorProfile::Quick, &check),
@@ -980,18 +965,21 @@ mod profile_filter_tests {
     #[test]
     fn json_report_exposes_portable_readiness_sections() {
         let checks = vec![
-            CheckTemplate::new("runtime_root", CheckGroup::Core, "Runtime root")
-                .ok("ok")
+            Check::ok("runtime_root", CheckGroup::Core, "Runtime root", "ok")
                 .with_subsystem("config"),
-            CheckTemplate::new("launchd_service", CheckGroup::Core, "Launchd service")
-                .ok("launchd not loaded in manual mode")
-                .with_subsystem("launchd"),
-            CheckTemplate::new(
+            Check::ok(
+                "launchd_service",
+                CheckGroup::Core,
+                "Launchd service",
+                "launchd not loaded in manual mode",
+            )
+            .with_subsystem("launchd"),
+            Check::ok(
                 "optional_obsidian_agents",
                 CheckGroup::OptionalConnectors,
                 "Obsidian agent prompts",
-            )
-            .ok("state=missing_config reason=missing_config"),
+                "state=missing_config reason=missing_config",
+            ),
         ];
         let options = DoctorOptions {
             fix: false,

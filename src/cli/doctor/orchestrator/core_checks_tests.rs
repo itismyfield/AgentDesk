@@ -45,8 +45,12 @@ fn doctor_config_file_reports_malformed_and_valid_candidates_without_server() {
                 run_context: RunContext::ManualCli,
                 artifact_path: None,
             };
-            let other = CheckTemplate::new("server", CheckGroup::Core, "Server")
-                .ok("independent diagnostic");
+            let other = Check::ok(
+                "server",
+                CheckGroup::Core,
+                "Server",
+                "independent diagnostic",
+            );
             let report = report_assembly::build_report(&options, &[check, other], &[]);
             assert!(!report.ok);
             assert_eq!(report.summary.failed, 1);

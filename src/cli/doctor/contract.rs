@@ -20,7 +20,7 @@ pub(crate) enum SecurityExposure {
 }
 
 enum_labels!(
-    #[derive(Clone, Copy, Debug, Eq, PartialEq, clap::ValueEnum)]
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     pub(crate) enum DoctorProfile {
         Quick => "quick",
         Deep => "deep",

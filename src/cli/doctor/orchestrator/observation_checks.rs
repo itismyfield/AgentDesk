@@ -4,11 +4,14 @@ use super::*;
 pub(super) fn unmeasured_check(id: &'static str, issue: &FieldIssue) -> Check {
     let template =
         CheckTemplate::new(id, CheckGroup::Core, "Health Observation").with_subsystem("health");
-    template
-        .fail(
-            issue.describe(),
-            "Measurement unavailable; check doctor/dcserver versions and health detail, then diagnose again.",
-        )
+    let guidance = "Measurement unavailable; check doctor/dcserver versions and health detail, then diagnose again.";
+    let check = match id {
+        "mailbox_observation_unavailable" | "mailbox_session_lookup_not_started" => template
+            .warn(issue.describe(), guidance)
+            .with_fix_safety(FixSafety::NotFixable),
+        _ => template.fail(issue.describe(), guidance),
+    };
+    check
         .with_security_exposure(SecurityExposure::OperationalMetadata)
         .with_expected_actual("measured health fields", issue.describe())
         .with_evidence(json!({"measurement_issue": issue}))
@@ -25,13 +28,6 @@ pub(super) fn check_mailbox_consistency(snapshot: &HealthSnapshot) -> Vec<Check>
                 let mut check = unmeasured_check(finding.id, issue).with_evidence(finding.evidence);
                 check.group = CheckGroup::ProviderRuntime;
                 check.subsystem = "provider_runtime";
-                if matches!(
-                    finding.id,
-                    "mailbox_observation_unavailable" | "mailbox_session_lookup_not_started"
-                ) {
-                    check.status = CheckStatus::Warn;
-                    check.severity = Severity::Warning;
-                }
                 return check;
             }
             let (fix_safety, guidance) = if finding.live_work_present == Ok(true) {

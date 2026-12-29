@@ -130,6 +130,13 @@ pub(crate) enum LaunchdPlistFlavorArg {
     Release,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+pub(crate) enum DoctorProfileArg {
+    Quick,
+    Deep,
+    Security,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum AgentHandoffChannelKindArg {
