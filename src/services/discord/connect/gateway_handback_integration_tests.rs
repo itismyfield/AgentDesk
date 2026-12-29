@@ -139,7 +139,9 @@ impl Fixture {
             shared,
             TOKEN,
             &ProviderKind::Claude,
-            &ReconcileBarrier::inactive(Arc::new(status::HealthRegistry::new())),
+            &ReconcileBarrier::inactive(Arc::new(
+                crate::services::chat::outbound::registry::new_registry(),
+            )),
             breaker,
         )
         .await
@@ -218,7 +220,9 @@ impl Running {
                 &ProviderKind::Claude,
                 acquired.waiter,
                 lease_task,
-                ReconcileBarrier::inactive(Arc::new(status::HealthRegistry::new())),
+                ReconcileBarrier::inactive(Arc::new(
+                    crate::services::chat::outbound::registry::new_registry(),
+                )),
             )
             .await;
         });
@@ -342,7 +346,9 @@ async fn backend_exit_removes_home_waiter_until_live_home_takes_handback_pg() {
             &waiting_shared,
             TOKEN,
             &ProviderKind::Claude,
-            &ReconcileBarrier::inactive(Arc::new(status::HealthRegistry::new())),
+            &ReconcileBarrier::inactive(Arc::new(
+                crate::services::chat::outbound::registry::new_registry(),
+            )),
             &mut breaker,
         )
         .await
@@ -652,7 +658,7 @@ async fn handback_health_restores_legacy_manual_state_and_clears_after_observed_
     let mut running = fixture.backup().await;
     let shared = &running.shared;
     shared.restart.reconcile_done.store(true, Ordering::SeqCst);
-    let registry = status::HealthRegistry::new();
+    let registry = crate::services::chat::outbound::registry::new_registry();
     registry.register("claude".into(), shared.clone()).await;
     let baseline = serde_json::to_value(status::build_health_snapshot(&registry).await).unwrap();
     assert_eq!(baseline["status"], "healthy", "{baseline}");
@@ -837,7 +843,7 @@ async fn restart_proof_child() {
         Some(fixture.pool.clone()),
         shutdown_remaining.clone(),
     );
-    let registry = Arc::new(status::HealthRegistry::new());
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     registry
         .register("claude".to_string(), claude.clone())
         .await;

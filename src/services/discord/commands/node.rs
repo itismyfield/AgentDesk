@@ -1,6 +1,7 @@
 use crate::services::chat::formatting::text_reply;
 use crate::services::chat::ids;
 use crate::services::chat::outbound::bot_http::provider_http;
+use crate::services::chat::outbound::channel::turn_io;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
@@ -91,7 +92,7 @@ pub(in crate::services::chat) async fn cmd_node(ctx: Context<'_>) -> Result<(), 
         Some(pool) => homes::read(pool, &identity).await.ok(),
         None => None,
     };
-    let running = super::diagnostics::reports::diagnostic_keys(
+    let running = crate::services::chat::actions::diagnostics::reports::diagnostic_keys(
         shared.pg_pool.as_ref(),
         &shared.token_hash,
         super::super::mailbox_probe::observed_channel_turn(shared, channel_id).await,
@@ -209,7 +210,7 @@ pub(in crate::services::chat) async fn handle_node_picker_interaction(
         return warn(reason).await;
     }
     let mut cleared = false;
-    let io = (&provider_http(&data.shared.http, ctx)).into();
+    let io = turn_io(&provider_http(&data.shared.http, ctx));
     let runtime = IdleClear(&io, &data.shared);
     let home = selected.as_deref();
     let result = movement::apply(runtime, &pending, home, node.direct, &mut cleared).await;

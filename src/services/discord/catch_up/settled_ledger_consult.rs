@@ -7,8 +7,8 @@ use crate::db::turns;
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::ChannelMailboxSnapshot;
 use crate::services::chat::outbound::completed_turn_ledger::{self, CompletedTurnLedger};
-use crate::services::chat::recovery_known_ids::RecoveryKnownIdArm;
 use crate::services::tui_input::input_key::is_discord_key;
+use adk_engine::services::recovery_known_ids::RecoveryKnownIdArm;
 
 pub(super) async fn shared_delivered_ids(
     pool: Option<&sqlx::PgPool>,

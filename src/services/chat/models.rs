@@ -276,7 +276,7 @@ mod tests {
     }
 }
 
-pub(in crate::services::chat) mod settings {
+pub mod settings {
     use crate::domain::{ids::ChannelId, provider::ProviderKind};
     use crate::services::chat::actions::channel_settings::{
         SettingOutcome, SettingOutcome::*, SettingResult, Target,
@@ -312,7 +312,7 @@ pub(in crate::services::chat) mod settings {
             .unwrap_or_else(|(outcome, error)| (outcome, error.to_string()))
     }
 
-    pub(in crate::services::chat) fn validated_model(
+    pub fn validated_model(
         provider: ProviderKind,
         value: String,
     ) -> tokio::task::JoinHandle<Result<String, String>> {
@@ -321,7 +321,7 @@ pub(in crate::services::chat) mod settings {
         })
     }
 
-    pub(in crate::services::chat) async fn save_model(
+    pub async fn save_model(
         shared: &std::sync::Arc<crate::services::chat::SharedData>,
         token: &str,
         channel: ChannelId,

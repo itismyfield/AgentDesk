@@ -1,6 +1,5 @@
 use super::DiscordMessage;
 use crate::domain::message_split::byte_index_at_discord_message_units;
-use crate::services::chat::shared_state::CommandReport;
 use crate::services::chat::{
     Data, Error, check_auth,
     formatting::{Context, text_reply},
@@ -9,7 +8,6 @@ use crate::services::chat::{
 };
 use poise::serenity_prelude as discord;
 use serde_json::json;
-use std::time::{Duration, Instant};
 
 pub(crate) fn route(id: &str) -> Option<&str> {
     let name = id.strip_prefix("agentdesk:")?.strip_suffix("-details")?;
@@ -19,7 +17,6 @@ pub(crate) fn route(id: &str) -> Option<&str> {
         _ => None,
     }
 }
-const TTL: Duration = Duration::from_secs(1800);
 
 pub(crate) async fn reply(
     ctx: Context<'_>,
@@ -79,15 +76,10 @@ pub(crate) async fn report(
         text_reply::send(ctx, plain).await?.id().await?
     };
     if let Some(body) = details {
-        let reports = &ctx.data().shared.dispatch.command_reports;
-        reports.retain(|_, d| d.created.elapsed() < TTL);
-        reports.insert(
+        ctx.data().shared.dispatch.store_command_report(
             (ids::channel_id(ctx.channel_id()), ids::message_id(id)),
-            CommandReport {
-                owner: ids::user_id(ctx.author().id),
-                created: Instant::now(),
-                body,
-            },
+            ids::user_id(ctx.author().id),
+            body,
         );
     }
     Ok(id)
@@ -106,13 +98,7 @@ pub(crate) async fn open(
         ids::channel_id(event.channel_id),
         ids::message_id(event.message.id),
     );
-    let report = data
-        .shared
-        .dispatch
-        .command_reports
-        .get(&key)
-        .filter(|d| d.created.elapsed() < TTL)
-        .map(|d| (d.owner, d.body.clone()));
+    let report = data.shared.dispatch.command_report(key);
     let Some((owner, body)) = report else {
         return ephemeral_reply(ctx, event, "기한이 지났어요. 명령을 다시 실행해 주세요.").await;
     };

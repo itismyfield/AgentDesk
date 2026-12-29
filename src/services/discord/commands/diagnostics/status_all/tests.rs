@@ -31,7 +31,7 @@ fn status_all_keeps_waiting_first_in_one_discord_message() {
 use crate::services::{
     chat::{
         admin_host_guard::tests::Recorder, host_defer_gate::tests::postgres,
-        make_shared_data_for_tests, shared_state::test_rest, status::HealthRegistry,
+        make_shared_data_for_tests, outbound::test_rest,
     },
     cluster::node_registry::register_boot_for_tests,
 };
@@ -165,7 +165,7 @@ async fn report_from(
     )
     .await;
     let _rest = test_rest::install(api.http.clone());
-    let registry = HealthRegistry::new();
+    let registry = crate::services::chat::outbound::registry::new_registry();
     registry
         .register_standby("codex".into(), make_shared_data_for_tests())
         .await;

@@ -3,7 +3,7 @@ use crate::services::chat::make_shared_data_for_tests;
 
 #[tokio::test]
 async fn membership_change_rejects_old_callback_and_current_callback_holds_lock() {
-    let registry = HealthRegistry::new();
+    let registry = crate::services::chat::outbound::registry::new_registry();
     registry
         .register("codex".into(), make_shared_data_for_tests())
         .await;

@@ -338,11 +338,11 @@ fn truthful_failed_fast_save_never_publishes_or_resets_live_pg() {
         assert!(!saved.channel_fast_modes[&channel.to_string()]);
         assert!(saved.channel_fast_mode_reset_pending.is_empty());
         let discord = crate::services::chat::admin_host_guard::tests::Recorder::start().await;
-        let _rest = crate::services::chat::shared_state::test_rest::install(discord.http.clone());
+        let _rest = crate::services::chat::outbound::test_rest::install(discord.http.clone());
         for target in [&provider, &codex] {
             let reset = super::super::control::reset_provider_session_if_pending;
             let pending = reset(
-                (&discord.http).into(),
+                crate::services::chat::outbound::channel::turn_io(&discord.http),
                 shared,
                 target,
                 channel,

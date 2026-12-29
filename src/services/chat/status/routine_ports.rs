@@ -402,7 +402,7 @@ mod tests {
         let send = || dispatch_untrusted_channel_text(&mock.http, thread, text.to_owned());
         send().await.unwrap();
         let result = attempt_manual_delivery(
-            &HealthRegistry::new(),
+            &crate::services::chat::outbound::registry::new_registry(),
             Some(&pool),
             ("channel:6551009", text, "routine-runtime", "command"),
             (None, None),
