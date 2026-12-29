@@ -1202,7 +1202,7 @@ impl Screen {
                     (_, true) => ENDED,
                     _ => STALLED,
                 };
-                say(&mut prompt.output, why, false);
+                prompt.output.screen_error = Some(why);
                 Some(RecordedTerminal::Refused)
             } else {
                 None

@@ -1,7 +1,6 @@
 use chrono::{DateTime, Utc};
 use chrono_tz::Asia::Seoul;
 
-use crate::domain::provider::ProviderKind;
 use crate::domain::provider_error::FailureCause;
 
 mod quota_reset;
@@ -38,26 +37,15 @@ pub(super) fn cause_and_action(cause: FailureCause) -> Option<(&'static str, &'s
     }
 }
 
-pub fn failure_notice(
-    provider: &ProviderKind,
-    cause: FailureCause,
-    reset: Option<DateTime<Utc>>,
-) -> String {
+pub fn failure_notice(cause: FailureCause, reset: Option<DateTime<Utc>>) -> String {
     match cause_and_action(cause) {
-        Some((_, action)) if cause == FailureCause::Limit => {
-            format!("{}\n{action}", quota_summary(provider, reset))
+        Some((summary, action)) if cause == FailureCause::Limit => {
+            let time = reset.map(reset_notice).unwrap_or_default();
+            format!("{summary}{time}\n{action}")
         }
         Some((cause, action)) => format!("{cause} {action}"),
         None => PROVIDER_FAILURE_SUMMARY.to_owned(),
     }
-}
-
-fn quota_summary(_provider: &ProviderKind, reset: Option<DateTime<Utc>>) -> String {
-    let mut summary = String::from("계정 사용량 한도에 도달했어요.");
-    if let Some(reset) = reset {
-        summary.push_str(&reset_notice(reset));
-    }
-    summary
 }
 
 pub(crate) fn reset_notice(reset: DateTime<Utc>) -> String {
@@ -77,8 +65,8 @@ pub(crate) fn codex_terminal_notice(
                 .into_iter()
                 .find_map(|err| quota_reset::from_error(err, observed))
                 .or_else(fallback);
-            failure_notice(&ProviderKind::Codex, cause, reset)
+            failure_notice(cause, reset)
         }
-        cause => failure_notice(&ProviderKind::Codex, cause, None),
+        cause => failure_notice(cause, None),
     }
 }

@@ -11,22 +11,15 @@ use crate::services::chat::watch::activity::notice_identity::{
     ExecutionIdentity, NoticeObservation,
 };
 
-fn clock() -> String {
-    chrono::Local::now().format("%H:%M").to_string()
-}
-
-pub(super) fn unknown_notice(_reason: &str) -> String {
-    format!(
-        "{} 답변이 끝났는지 확인하지 못했어요. 작업 창을 확인한 뒤 멈췄다면 다시 보내 주세요.",
-        clock()
-    )
-}
-
-pub(super) fn held_notice(_reason: &str) -> String {
-    format!(
-        "{} 대기 중인 글을 전달하지 못하고 있어요. 작업 창을 확인해 주세요.",
-        clock()
-    )
+pub(super) fn progress(held: Option<&str>) -> String {
+    let why = match held {
+        Some("legacy_tui_gate") => {
+            "이전 작업이 끝났는지 몰라 글을 전달하지 못했어요. 작업 창을 확인해 주세요."
+        }
+        Some(_) => "대기 중인 글을 전달하지 못하고 있어요. 작업 창을 확인해 주세요.",
+        None => "답변이 끝났는지 확인하지 못했어요. 작업 창에서 멈춘 게 확인되면 다시 보내 주세요.",
+    };
+    format!("{} {why}", chrono::Local::now().format("%H:%M"))
 }
 
 static OWNERS: LazyLock<Mutex<HashMap<Scope, Weak<Owner>>>> = LazyLock::new(Default::default);

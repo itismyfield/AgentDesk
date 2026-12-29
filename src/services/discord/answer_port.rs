@@ -476,7 +476,6 @@ mod tests {
         for (body, title) in [(true, None), (false, None), (false, Some("모델 확인"))] {
             let outcome = await_within(
                 port.post_origin_reply(channel, content.into(), None, None, None, (body, title)),
-                port.post_origin_reply(channel, content.into(), None, None, None, (body, None)),
                 WAIT_CAP,
             )
             .await;

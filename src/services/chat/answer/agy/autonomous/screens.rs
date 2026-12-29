@@ -109,15 +109,20 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
                         Ok(Exited) => (true, true),
                         Ok(Reported(status)) => {
                             let blocked = status.state == Osc7501State::Blocked;
-                            let notify = pending && blocked && !warned;
-                            if notify {
-                                let why = "작업 창에서 권한을 확인하거나 질문에 답해 주세요.";
-                                warned = shared
-                                    .say_notice(dest.into(), why, true, "응답 대기")
-                                    .await
-                                    .is_ok();
-                            }
                             warned &= blocked;
+                            if pending && blocked && !warned {
+                                let why = "작업 창에서 권한을 확인하거나 질문에 답해 주세요.";
+                                let event = format!("{execution}-{start}");
+                                let notice = shared.lifecycle_notice(
+                                    dest.into(),
+                                    None,
+                                    why,
+                                    "screen-question".into(),
+                                    event,
+                                    Some("응답 대기"),
+                                );
+                                warned = notice.await.is_ok();
+                            }
                             (status.rests(), false)
                         }
                         _ => (false, false),

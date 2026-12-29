@@ -136,6 +136,7 @@ pub enum Hold {
 
 pub const TRANSIENT_HELD: &str = "NotSent(\"intake_transient_held\")";
 
+const MODAL_NOTICE: &str = "글을 보관했어요. 작업 창에서 질문에 답하면 자동으로 전달해요.";
 const QUEUE_NOTICE: &str = "글을 보관했어요. 준비되면 자동으로 전달해요. 따로 하실 일은 없어요.";
 
 impl Hold {
@@ -151,7 +152,12 @@ impl Hold {
     ];
 
     pub fn notice(self) -> String {
-        QUEUE_NOTICE.into()
+        if self.waits_for_person() {
+            MODAL_NOTICE
+        } else {
+            QUEUE_NOTICE
+        }
+        .into()
     }
 
     pub fn waits_for_person(self) -> bool {
@@ -159,7 +165,10 @@ impl Hold {
     }
 
     pub fn is_notice(text: &str) -> bool {
-        matches!(text.trim(), QUEUE_NOTICE | "큐에 들어갔습니다")
+        matches!(
+            text.trim(),
+            QUEUE_NOTICE | MODAL_NOTICE | "큐에 들어갔습니다"
+        )
     }
 
     #[cfg(unix)]

@@ -125,7 +125,7 @@ async fn send_notice(
         }
     }
     let content = match source {
-        _ if claimed.delivered => alert("기다리던 글을 전달했어요. 따로 하실 일은 없어요."),
+        _ if claimed.delivered => alert("보관한 글을 전달했어요. 따로 하실 일은 없어요."),
         #[cfg(unix)]
         Some((pool, provider)) if window_wait(pool, channel, provider).await => {
             alert("원래 창을 닫아 주세요. 닫으면 자동으로 전달해요.")

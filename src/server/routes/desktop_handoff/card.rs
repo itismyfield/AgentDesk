@@ -1,4 +1,3 @@
-use poise::serenity_prelude::{CreateEmbed, CreateMessage};
 fn screen_embed(title: &str) -> CreateEmbed {
     CreateEmbed::new().title(title).colour(0x3498DB)
 }
@@ -11,7 +10,7 @@ use crate::services::chat::{http, outbound::ports::discard_post};
 use adk_runtime::services::discord_http::rest_admission::admitted;
 use chrono::{DateTime, Utc};
 use poise::serenity_prelude::{
-    Builder, CreateAllowedMentions, CreateAttachment, EditMessage, Http,
+    Builder, CreateAllowedMentions, CreateAttachment, CreateEmbed, EditMessage, Http,
 };
 use serde_json::json;
 use std::fs::{self, File};
@@ -55,17 +54,10 @@ impl Request {
         fs::create_dir_all(&dir).map_err(|_| unavailable)?;
         let marker = tempfile::NamedTempFile::new_in(&dir).map_err(|_| unavailable)?;
         marker.as_file().try_lock().map_err(|_| unavailable)?;
-        let posted = http::dispatch_channel_message_with_policy(
-            &http,
-            channel,
-            CreateMessage::new()
-                .content("화면을 준비하고 있어요. 따로 하실 일은 없어요.")
-                .embed(screen_embed("화면 준비")),
-            true,
-            None,
-        )
-        .await
-        .map_err(|_| unavailable)?;
+        let text = "화면을 준비하고 있어요. 따로 하실 일은 없어요.";
+        let posted = http::send_notice(&http, channel, text, "화면 준비", None)
+            .await
+            .map_err(|_| unavailable)?;
         let message = message_id(posted.id);
         let path = dir.join(format!("{channel}-{message}"));
         let Ok(lock) = marker.persist_noclobber(&path) else {

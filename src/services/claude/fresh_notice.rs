@@ -97,12 +97,11 @@ pub async fn announce_unverified(pool: Option<&sqlx::PgPool>, channel: u64, requ
 fn claim(channel: u64, requested: &str) -> bool {
     let claimed = (ANNOUNCED.lock().unwrap_or_else(PoisonError::into_inner))
         .insert((channel, requested.to_string()));
-    if !claimed {
-        return false;
-    }
     #[cfg(any(test, feature = "test-support"))]
-    (POSTED.lock().unwrap_or_else(PoisonError::into_inner)).push(requested.to_string());
-    true
+    if claimed {
+        (POSTED.lock().unwrap_or_else(PoisonError::into_inner)).push(requested.to_string());
+    }
+    claimed
 }
 
 #[cfg(any(test, feature = "test-support"))]

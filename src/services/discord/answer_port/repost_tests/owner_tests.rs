@@ -291,8 +291,10 @@ async fn owner_repost_real_http_revocation_preserves_unresolved_and_stops_pg() {
     let key = PieceKey::new(ledger.piece(0).unwrap().unit_key.clone(), 0).unwrap();
     let stored = ledger.output_origin(0).cloned();
     assert!(stored.is_some());
-    assert_eq!(RepostWriter::output_origin(&writer, &key), stored);
-    assert_eq!(RepostWriter::reply_to(&writer, &key), Some(4242));
+    envelope.output_origin = None;
+    RepostWriter::restore_metadata(&writer, &key, &mut envelope);
+    assert_eq!(envelope.output_origin, stored);
+    assert_eq!(envelope.reply_to, Some(4242));
     RepostWriter::record(&mut writer, &denied).await;
     assert!(
         matches!(denied.outcome_for_test(), WireOutcome::Withheld(_)),

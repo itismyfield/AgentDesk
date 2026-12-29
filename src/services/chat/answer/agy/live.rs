@@ -680,7 +680,10 @@ impl<'a> LiveReplay<'a> {
             posted = 0;
             body = "NO_REPLY".into();
         }
-        let silent = prompt.followup && failure.is_none() && body.trim().is_empty();
+        let silent = prompt.followup
+            && failure.is_none()
+            && prompt.output.screen_error.is_none()
+            && body.trim().is_empty();
         if silent {
             posted = 0;
             body.clear();
@@ -704,15 +707,17 @@ impl<'a> LiveReplay<'a> {
         );
         let background =
             self.lease.key.is_autonomous(self.execution) && prompt.output.screen_inputs.is_empty();
-        if prompt.claude_model_missing() {
+        let model = prompt
+            .claude_model_missing()
+            .then_some(crate::services::turn_summary_line::CLAUDE_MODEL_NOTICE);
+        if let Some(message) = model.or(prompt.output.screen_error) {
             footer.push('\n');
-            footer.push_str(crate::services::turn_summary_line::CLAUDE_MODEL_NOTICE);
+            footer.push_str(message);
         } else if outcome == Outcome::Failed
             && !(prompt.screen_pending.is_some() && matches!(terminal, RecordedTerminal::Refused))
         {
             footer.push('\n');
             footer.push_str(&failure_notice(
-                &dialect.provider(),
                 failure.map_or(FailureCause::Other, |failure| failure.cause()),
                 failure.and_then(|failure| failure.resets()),
             ));
@@ -746,19 +751,15 @@ impl<'a> LiveReplay<'a> {
             members.into_iter().collect(),
             Some(&prompt.output),
         )?;
-        plan.footer.title = match outcome {
-            _ if prompt.claude_model_missing() => Some("모델 확인"),
-            Outcome::Completed if prompt.context_lost || prompt.recovery_pairs > 0 => {
-                Some("새 대화")
+        if prompt.output.screen_error.is_some() {
+            plan.footer.title = Some("답변 중단");
+        } else if outcome == Outcome::Completed && !silent {
+            if unconfirmed || steering.refused || steering.unread {
+                plan.footer.title = Some("전달 확인");
+            } else if prompt.context_lost || prompt.recovery_pairs > 0 {
+                plan.footer.title = Some("새 대화");
             }
-            Outcome::Completed if unconfirmed || steering.refused || steering.unread => {
-                Some("전달 확인")
-            }
-            Outcome::Completed => None,
-            Outcome::Cancelled => Some("답변 중단"),
-            _ if prompt.screen_pending.is_some() => Some("답변 중단"),
-            _ => Some("답변 확인"),
-        };
+        }
         Ok(plan)
     }
 
@@ -771,8 +772,7 @@ impl<'a> LiveReplay<'a> {
     }
 
     pub(super) fn seal_unsent(&mut self, cause: FailureCause) -> Result<Plan, Error> {
-        let provider = crate::domain::provider::ProviderKind::Antigravity;
-        self.seal_refused(&failure_notice(&provider, cause, None))
+        self.seal_refused(&failure_notice(cause, None))
     }
 
     pub(super) fn seal_refused(&mut self, notice: &str) -> Result<Plan, Error> {
