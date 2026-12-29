@@ -190,6 +190,29 @@ async fn bash_task_id_completion_clears_the_collector_without_reopening() {
     );
 }
 #[tokio::test]
+async fn web_fetch_completed_allows_idle_cleanup_after_subagent_stop() {
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let r = named();
+    r.append(json!({"type":"assistant","message":{"content":[
+        {"type":"tool_use","id":"web1","name":"Agent","input":{"subagent_type":"web-fetch",
+            "description":"Fetch page title","prompt":"Read https://example.com and return its title."}}
+    ]}}));
+    stop(&r, "webagent").await;
+    assert_eq!(
+        collector::observe(&r.session).background,
+        collector::Background::Unknown("unmatched_stop")
+    );
+    r.append(json!({"type":"user","message":{"content":[
+        {"type":"tool_result","tool_use_id":"web1","is_error":false,"content":"Example Domain"}
+    ]},"toolUseResult":{"status":"completed","agentId":"webagent","totalDurationMs":2400,
+        "totalTokens":1100,"totalToolUseCount":1}}));
+    complete_parent(&r);
+    assert_eq!(
+        collector::observe(&r.session).background,
+        collector::Background::Clear
+    );
+}
+#[tokio::test]
 async fn batched_sync_results_remain_terminal_across_collector_reads() {
     let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let r = named();
