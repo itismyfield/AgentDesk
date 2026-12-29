@@ -378,6 +378,37 @@ async fn eligible_lifecycle_notice_pins_provider_display_and_deduplicates_after_
             .as_str()
             .unwrap(),
     );
+    #[cfg(unix)]
+    {
+        crate::services::chat::outbound::bot_http::clients(&registry)
+            .register_http("claude".into(), discord.provider.clone())
+            .await;
+        for _ in 0..2 {
+            crate::services::chat::queue::retained_notice::provider_exit(
+                &pool,
+                "claude",
+                CHANNEL,
+                "interrupted",
+            )
+            .await
+            .unwrap();
+        }
+        assert_eq!(
+            drain_message_outbox_once(&pool, &registry, "exit-worker").await,
+            1
+        );
+        let posts = discord.posts();
+        assert_eq!(posts.len(), 3);
+        assert_eq!(posts[2].0, format!("Bot {PROVIDER}"));
+        let notice = &posts[2].1["embeds"][0];
+        assert_eq!(notice["title"], "답변 중단");
+        assert!(
+            notice["description"]
+                .as_str()
+                .unwrap()
+                .contains("작업이 끝나 답변이 멈췄어요.")
+        );
+    }
     reopened.close().await;
     pool.close().await;
     db.drop().await;

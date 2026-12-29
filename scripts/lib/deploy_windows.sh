@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 
 _windows_ssh() {
-    local script command encoded
-    script="$(base64 <"$SCRIPT_DIR/update-windows-runtime.ps1")" || return 1
+    local command encoded
     command="[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
     command+="\$s = [Console]::In.ReadLine(); if (!\$s.EndsWith('.')) { throw 'Incomplete update' }; "
     command+="& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(\$s.TrimEnd('.'))))) "
@@ -15,10 +14,13 @@ _windows_ssh() {
 }
 
 _windows_worker() {
+    local parent="$1" latest="$2" generation="$3" node="$4" script
+    local DEPLOY_BUILT_SOURCE_SHA="$5" DEPLOY_SSH_CONNECT_TIMEOUT="$6"
+    script="$(base64)" || return 1
     _windows_ssh "" || return 1
     [ "$(cat "$latest")" = "$generation" ] || { echo superseded; return 1; }
     while [ "$(cat "$latest.activate" 2>/dev/null || :)" != "$generation" ]; do
-        kill -0 "$$" && [ "$(cat "$latest")" = "$generation" ] || return 1
+        kill -0 "$parent" && [ "$(cat "$latest")" = "$generation" ] || return 1
         sleep 1
     done
     [ "$(cat "$latest")" = "$generation" ] || { echo superseded; return 1; }
@@ -58,7 +60,9 @@ _start_windows_leg() {
         echo "⚠ [windows] cannot record build request"
         return 0
     fi
-    _windows_worker >"$WINDOWS_LOG" 2>&1 &
+    bash -euo pipefail "${BASH_SOURCE[0]}" "$$" "$latest" "$generation" "$node" \
+        "$DEPLOY_BUILT_SOURCE_SHA" "$DEPLOY_SSH_CONNECT_TIMEOUT" \
+        >"$WINDOWS_LOG" 2>&1 <"$SCRIPT_DIR/update-windows-runtime.ps1" &
     WINDOWS_LEG_PID=$!
 }
 
@@ -83,3 +87,7 @@ _finish_windows_leg() {
         echo "⚠ [windows] update failed: $(LC_ALL=C sed 's/[[:space:]]*$//; /^$/d' "$WINDOWS_LOG" | tail -1)"
     fi
 }
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    _windows_worker "$@"
+fi

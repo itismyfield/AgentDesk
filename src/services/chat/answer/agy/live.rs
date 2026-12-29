@@ -686,13 +686,18 @@ impl<'a> LiveReplay<'a> {
             body.clear();
         }
         let answered = !body.trim().is_empty();
-        let outcome = match stop {
-            _ if silent => Outcome::Completed,
-            _ if completed && answered => Outcome::Completed,
-            StopReason::Other(_) => {
+        let background =
+            self.lease.key.is_autonomous(self.execution) && prompt.output.screen_inputs.is_empty();
+        let interruption = prompt
+            .interruption()
+            .filter(|_| dialect.streams() && !background && !unconfirmed);
+        let outcome = match (interruption, stop) {
+            (Some(outcome), _) => outcome,
+            _ if silent || completed && answered => Outcome::Completed,
+            (_, StopReason::Other(_)) => {
                 return Err(Error::Unconfirmed("agy stop reason not recognized".into()));
             }
-            StopReason::Cancelled => Outcome::Cancelled,
+            (_, StopReason::Cancelled) => Outcome::Cancelled,
             _ => Outcome::Failed,
         };
         let mut footer = prompt.output.summary_footer(
@@ -702,12 +707,12 @@ impl<'a> LiveReplay<'a> {
             times.map(|(_, ended)| ended),
             quota,
         );
-        let background =
-            self.lease.key.is_autonomous(self.execution) && prompt.output.screen_inputs.is_empty();
         let model = prompt
             .claude_model_missing()
             .then_some(crate::services::turn_summary_line::CLAUDE_MODEL_NOTICE);
-        if let Some(message) = model.or(prompt.output.screen_error) {
+        if interruption.is_none()
+            && let Some(message) = model.or(prompt.output.screen_error)
+        {
             footer.push('\n');
             footer.push_str(message);
         } else if outcome == Outcome::Failed
