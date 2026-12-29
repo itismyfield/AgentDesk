@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -21,6 +22,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import package_release as packaging
 import release_source
 import verify_release_artifacts as verification
+import verify_release_candidate as candidate
 import install_runtime_assets as runtime_assets
 
 
@@ -124,6 +126,28 @@ class ReleasePackagingTests(unittest.TestCase):
                 self.assertEqual(verification.verify_archive(
                     archive, manifest["repo_head"], "1.2.3", allow_dirty=True), target)
         self.assertEqual(len((self.output / "checksums.txt").read_text().splitlines()), 3)
+
+    def test_candidate_failure_reports_command_and_exit_without_child_output(self):
+        self.ignore_private_files()
+        head = packaging.git(self.root, "rev-parse", "HEAD").strip()
+        packaging.package(self.root, self.binary("linux"), verification.LINUX, self.output, profile="release-fast")
+        argv = ["verify_release_candidate.py", str(self.output), "--commit", head,
+                "--version", "1.2.3", "--target", verification.LINUX]
+        error = subprocess.CalledProcessError(23, ["agentdesk", "build-info"], stderr="private-output")
+        with (
+            mock.patch.object(sys, "argv", argv),
+            mock.patch.dict(os.environ, GITHUB_RUN_ID="712"),
+            mock.patch.object(subprocess, "run", side_effect=error),
+            mock.patch("sys.stderr", new_callable=io.StringIO) as log,
+            mock.patch("sys.stdout", log),
+            self.assertRaises(SystemExit) as stopped,
+        ):
+            candidate.main()
+        self.assertEqual(stopped.exception.code, 1)
+        self.assertIn("1.2.3 start failed", log.getvalue())
+        self.assertIn("agentdesk build-info", log.getvalue())
+        self.assertIn("exit=23", log.getvalue())
+        self.assertNotIn("private-output", log.getvalue())
 
     def test_publish_requires_every_candidate_stage_for_the_same_build(self):
         self.ignore_private_files()

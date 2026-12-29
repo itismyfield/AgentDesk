@@ -255,6 +255,7 @@ allowed_bot_ids: [900003]
         path = root / "config/agentdesk.yaml"
         config = read_json(path)
         workspace = config["workspaces"]["lab"]
+        self.assertTrue(workspace.get("ops_alerts"))
         repo, = config["github"]["repos"]
         self.assertEqual(config["github"]["repo_dirs"][repo], workspace["tools_dir"])
         self.assertEqual(Path(workspace["tools_dir"]), root / "home/workspaces/claude")
@@ -822,6 +823,7 @@ for name in ('claude-agent-acp', 'codex-acp'):
             ("manifest.json", lambda d: d["hosts"]["tmux"].update(socket=str(self.home / "foreign.sock"))),
             ("manifest.json", lambda d: d["hosts"]["hc"].update(home=str(self.home / "foreign-hc"))),
             ("config/agentdesk.yaml", lambda d: d["database"].update(port=5432)),
+            ("config/agentdesk.yaml", lambda d: d["agents"][0]["channels"]["claude"].update(id="999999999999999999")),
             ("config/agentdesk.yaml", lambda d: d["server"].update(allow_insecure_nonloopback_bind=0)),
             ("config/agentdesk.yaml", lambda d: d["data"].update(dir=str(self.home / "outside"))),
             ("config/agentdesk.yaml", lambda d: d["discord"]["bots"]["claude"].update(token=SENTINEL)),
