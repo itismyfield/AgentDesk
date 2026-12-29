@@ -37,15 +37,16 @@ pub fn scan_journal_custody(provider: &ProviderKind) -> Result<(), String> {
 
 pub async fn bound_executions(
     scope: &RecoveryScope<'_>,
-) -> Result<Vec<(u64, uuid::Uuid)>, sqlx::Error> {
+) -> Result<Vec<(u64, uuid::Uuid, HostedExecution)>, sqlx::Error> {
     let node = crate::config::session_hosts::local_node();
     let records = local_records(scope, HostedState::Bound, node.as_deref(), None).await?;
     Ok(records
-        .iter()
+        .into_iter()
         .filter_map(|(record, ..)| {
             Some((
                 record.owner.channel_id.parse().ok()?,
                 uuid::Uuid::parse_str(&record.execution_nonce).ok()?,
+                record,
             ))
         })
         .collect())
@@ -105,6 +106,19 @@ fn relay_source(record: &HostedExecution) -> Option<(u64, uuid::Uuid, PathBuf)> 
     ))
 }
 
+fn verified_relay(record: &HostedExecution, nonce: uuid::Uuid) -> Option<Relay> {
+    let (channel, log, dir) = relay_source(record)?;
+    let root = Path::new(&record.owner.runtime_root).canonicalize().ok()?;
+    if !dir.canonicalize().ok()?.starts_with(root) {
+        return None;
+    }
+    let header = crate::services::agy_acp::relay::Prefix::header(&dir, log).ok()?;
+    (header.destination == channel
+        && header.execution_nonce == nonce
+        && header.owner_node.as_deref() == Some(record.owner.owner_node.as_str()))
+    .then_some((dir, header))
+}
+
 type HostRead = Box<dyn FnOnce(&HostedExecution) -> Option<HostRecovery> + Send>;
 
 fn host_read(record: &HostedExecution) -> HostRead {
@@ -151,6 +165,18 @@ pub struct RecoveryTurn {
 }
 
 impl RecoveryTurn {
+    pub async fn recorded_end(&self, record: HostedExecution) -> bool {
+        use crate::services::agy_acp::relay::output::recorded_prompt;
+        let (key, execution) = (self.lease.key, self.execution);
+        tokio::task::spawn_blocking(move || {
+            let (dir, header) = verified_relay(&record, execution)?;
+            let prompt = recorded_prompt(&dir, &header, key).ok()??;
+            (prompt.ownership() == (key, execution) && prompt.terminal.is_some()).then_some(())
+        })
+        .await
+        .is_ok_and(|ended| ended.is_some())
+    }
+
     fn same(&self, current: &Self) -> bool {
         current.restarted && current.lease == self.lease && current.execution == self.execution
     }
@@ -313,25 +339,11 @@ where
             checked(resume.await, Some(channel), "agy screen recovery held");
             continue;
         }
-        let Some((_, log_id, dir)) = relay_source(&record) else {
-            continue;
-        };
         let moved = moved(&snapshot, channel, &record);
         let read_host = host_read(&record);
         let scope_root = root.to_owned();
         let candidate = tokio::task::spawn_blocking(move || {
-            let within = dir
-                .canonicalize()
-                .ok()?
-                .starts_with(scope_root.canonicalize().ok()?);
-            let header = crate::services::agy_acp::relay::Prefix::header(&dir, log_id).ok()?;
-            if !within
-                || header.destination != channel
-                || header.execution_nonce != nonce
-                || header.owner_node.as_deref() != Some(record.owner.owner_node.as_str())
-            {
-                return None;
-            }
+            let (dir, header) = verified_relay(&record, nonce)?;
             let timer = if !streams && super::idle_clear(&scope_root, channel, nonce) {
                 let timer = pending_timer(&scope_root, &dir, &header).ok()?;
                 if timer.is_none() && !moved {

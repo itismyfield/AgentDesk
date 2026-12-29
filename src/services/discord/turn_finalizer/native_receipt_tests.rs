@@ -1416,6 +1416,146 @@ async fn accepted_stop_needs_idle_and_a_late_receipt_still_wins_once_pg() {
 }
 
 #[tokio::test]
+async fn codex_releases_a_scheduled_turn_after_the_submitted_prompt_is_trimmed_pg() {
+    use crate::domain::human_input::native_source::Source;
+    use crate::services::discord::router::{
+        input_payload::TurnContext, response_format::build_headless_trigger_context,
+    };
+    use sha2::{Digest, Sha256};
+    let root = process_root();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let channel = 940_000_000_012_552;
+    let shared = codex_shared(&pool, &root, channel).await;
+    let path = root.join("runtime/reused.jsonl");
+    let mut log = File::create(&path).unwrap();
+    start_codex_turn(&mut log, "native", "prior");
+    for row in codex_input("prior", "previous")
+        .into_iter()
+        .chain(codex_reply("prior", "previous answer", "final_answer"))
+        .chain([codex_event("task_complete", "prior")])
+    {
+        writeln!(log, "{row}").unwrap();
+    }
+    let source = Source {
+        origin: Source::origin(
+            receipt_target(&shared, &root, channel).await,
+            "codex".into(),
+            "native".into(),
+            path.clone(),
+        ),
+        file: file_id(&path),
+        offset: log.metadata().unwrap().len(),
+        binding_watermark: None,
+    };
+    let source_name = crate::domain::agent_handoff::ROUTINE_SOURCE;
+    let content = "  leading space\n\n  원문  \n".to_string();
+    let origin = "routine:123:run:456";
+    let metadata = json!({"human_input":{"origin_id":origin}});
+    let prompt = TurnContext {
+        uploads: &[],
+        trigger: build_headless_trigger_context(Some(source_name), Some(&metadata)),
+        reply: None,
+        recent: None,
+        knowledge: None,
+        author_name: source_name,
+        author_id: 1.into(),
+        user_input: crate::services::discord::decision_drain::turn_input(&content),
+    }
+    .build();
+    let frame = crate::services::codex_tui::input::submission::owned_prompt_frame(&prompt).unwrap();
+    let message = 10_948_959_568_381_921_679;
+    let mut run = b2b_context(channel, message);
+    run.provider = ProviderKind::Codex;
+    run.user_text = content;
+    run.input_origin_ids.push(origin.into());
+    run.session_id = Some("native".into());
+    let input = (message, frame.as_str(), Some(run.stored()));
+    let (id, key) = r3_reserve_at(&shared, channel, input, "scheduled", &source, true, true).await;
+    r3_owners(&shared)
+        .bind_source(channel, &id, source.clone(), 1)
+        .await
+        .unwrap();
+    let owner = active_owner(&shared, channel).await;
+    let f = receipt_fixture(&owner, &id, &path.with_extension("json")).await;
+    let (turn, _) = b2b_active(&f, &shared).await;
+    let capture = SupplyCapture::resume_at(
+        &f,
+        &root.join("writer"),
+        true,
+        source.offset,
+        hex::encode(Sha256::digest(std::fs::read(&path).unwrap())),
+    );
+    let posts = capture.posts.clone();
+    let finish = serve_writer(
+        channel,
+        &shared,
+        ShadowProvider::Codex,
+        capture.writer,
+        capture.bindings,
+    );
+    let posted = async |text: &str| {
+        poll_within(
+            async || {
+                let sent = posts.replies(channel);
+                sent.iter()
+                    .any(|(body, _)| body.contains(text))
+                    .then_some(())
+                    .ok_or_else(|| format!("{text}: {sent:?}"))
+            },
+            WAIT_CAP,
+            "the answer is posted",
+        )
+        .await
+        .unwrap()
+    };
+    r3_authorized(&shared, channel, &id, &key).await;
+    start_codex_turn(&mut log, "native", "one");
+    let mailbox = shared.mailbox(turn.channel_id);
+    owner
+        .lock()
+        .await
+        .retain_native_custody(&mailbox, &id)
+        .await
+        .unwrap();
+    for row in codex_input("one", frame.trim())
+        .into_iter()
+        .chain(codex_reply("one", "working", "commentary"))
+    {
+        writeln!(log, "{row}").unwrap();
+    }
+    posted("working").await;
+    writeln!(log, "{}", codex_event("task_complete", "other")).unwrap();
+    for row in codex_reply("one", "done", "final_answer") {
+        writeln!(log, "{row}").unwrap();
+    }
+    posted("done").await;
+    assert!(mailbox.has_active_turn().await.unwrap());
+    writeln!(log, "{}", codex_event("task_complete", "one")).unwrap();
+    let released = poll_within(
+        async || {
+            let current = mailbox.try_snapshot().await.unwrap();
+            (!current.holds_input() && current.cancel_token.is_none())
+                .then_some(())
+                .ok_or_else(|| "input still held".to_owned())
+        },
+        WAIT_CAP,
+        "the completed answer releases the mailbox",
+    )
+    .await;
+    finish().await;
+    let saved = receipts(&pool, turn).await;
+    pool.close().await;
+    db.drop().await;
+    assert!(
+        released.is_ok(),
+        "finished Codex turn still holds input: {saved:?}"
+    );
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].1.as_deref(), Some("completed"));
+}
+
+#[tokio::test]
 async fn codex_answers_reply_to_their_inputs_through_the_running_writer_pg() {
     fn append(path: &Path, rows: impl IntoIterator<Item = Value>) {
         let mut file = File::options().append(true).open(path).unwrap();

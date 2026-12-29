@@ -1777,7 +1777,7 @@ impl ChannelStore {
         if let Some((_, refusal)) = state.committed.replays(key, &reservation.followers).next() {
             return Err(StoreError::Refused(refusal));
         }
-        let frame = history::transcript_frame(&key.attempt.provider, &reservation.frame);
+        let frame = history::submitted_frame(&key.attempt.provider, &reservation.frame);
         let (digest, frame_class_hash) = history::frame_digests(&frame);
         let attribution = Attribution {
             key: key.clone(),

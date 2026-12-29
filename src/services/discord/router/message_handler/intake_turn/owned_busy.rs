@@ -43,7 +43,7 @@ pub(super) async fn handoff(
 ) -> (Attempt, Option<u64>) {
     let id = ChannelId::new(channel);
     let shutdown = runtime.map(|shared| shared.restart.grant_fence());
-    retry_front(mailbox, front, shutdown, |front| {
+    let result = retry_front(mailbox, front, shutdown, |front| {
         let (pool, row) = (pool.clone(), row.clone());
         async move {
             let transition =
@@ -80,7 +80,13 @@ pub(super) async fn handoff(
             .await
         }
     })
-    .await
+    .await;
+    if let (Err(error), Some(shared), Some(token)) = (&result.0, runtime, &row.token)
+        && error.proof() == Refusal::BeforeKey(Cause::NotBusy)
+    {
+        shared.native_effects().settle_idle(id, token).await;
+    }
+    result
 }
 
 pub(super) fn transient_refusal(error: &Failure) -> bool {

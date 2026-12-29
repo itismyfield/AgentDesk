@@ -498,6 +498,12 @@ pub(super) async fn hosted_command_stop_on_row(
             tracing::debug!(channel_id = channel.get(), %detail, "native stop confirmation held");
         }
     }
+    if matches!(
+        stop,
+        HostedStop::Requested(HostedDelivery::NotSent(HostedNotSent::Idle))
+    ) {
+        shared.native_effects().settle_idle(channel, token).await;
+    }
     let observed = stop.observation();
     let owner = token.hosted_interrupt_state();
     tracing::info!(
