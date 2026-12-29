@@ -179,6 +179,25 @@ pub async fn register(
     Ok(Ok(()))
 }
 
+pub async fn bound_cwd(
+    pool: &PgPool,
+    thread: u64,
+    provider: &str,
+    token_hash: &str,
+) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar(
+        "SELECT COALESCE(s.cwd, '') FROM external_threads e
+         LEFT JOIN sessions s ON s.channel_id=e.thread_id AND s.identity_kind='discord_channel'
+            AND s.provider=$2 AND s.discord_token_hash=$3
+         WHERE e.thread_id=$1 AND e.bind_state IN ('registered','managed') AND NOT e.release_requested",
+    )
+    .bind(thread.to_string())
+    .bind(provider)
+    .bind(token_hash)
+    .fetch_optional(pool)
+    .await
+}
+
 pub async fn request_release(
     db: impl sqlx::PgExecutor<'_>,
     thread: &str,
