@@ -143,7 +143,8 @@ impl Case {
             format!(
                 "{}\n{}\n",
                 json!({"type":"session_meta","payload":{"id":"parent","source":"cli"}}),
-                json!({"timestamp":chrono::Utc::now(),"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-a"}})
+                json!({"timestamp":chrono::Utc::now(),"type":"event_msg","payload":{
+                    "type":"task_started","turn_id":"turn-a","root_turn_id":"turn-a"}})
             )
         };
         let (dev, ino) = {
