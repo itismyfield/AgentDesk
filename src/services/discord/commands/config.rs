@@ -36,7 +36,10 @@ pub(super) async fn feature_target(ctx: Context<'_>) -> (ProviderKind, Option<St
     let (data, channel) = (ctx.data(), id_bridge::channel_id(ctx.channel_id()));
     if name.is_none() {
         let http = provider_http(&data.shared.http, ctx.serenity_context());
-        name = super::super::session_runtime::fallback_channel_name(&(&http).into(), channel).await;
+        name = super::super::session_runtime::fallback_channel_name(&(&http).into(), channel)
+            .await
+            .ok()
+            .flatten();
     }
     channel_target(&data.shared, channel, &data.provider, name).await
 }

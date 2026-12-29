@@ -120,8 +120,17 @@ pub async fn start_reserved_headless_turn_admitted(
     }
     let early_resolved_channel_name = if early_channel_name.is_none() && channel_name_hint.is_none()
     {
-        let (channel_name, _) = resolve_channel_category(io, None, channel_id).await;
-        channel_name
+        match &early_thread_parent {
+            Some((id, parent))
+                if matches!(shared.provider, ProviderKind::Claude | ProviderKind::Codex) =>
+            {
+                let name = parent.clone().unwrap_or_else(|| id.to_string());
+                Some(session_runtime::synthetic_thread_channel_name(
+                    &name, channel_id,
+                ))
+            }
+            _ => resolve_channel_category(io, None, channel_id).await.0,
+        }
     } else {
         None
     };
