@@ -3,11 +3,20 @@ pub(in crate::services::chat) const ALREADY_STOPPING_RESPONSE: &str = "이미 �
 pub(in crate::services::chat) const HOST_REFUSED_STOP_RESPONSE: &str =
     "지금 멈출 턴을 찾지 못했어요. 방금 끝났거나 곧 시작할 수 있으니, 계속 돌면 다시 눌러 주세요.";
 
-use super::super::{SharedData, stop};
-use crate::domain::ids::ChannelId;
+use super::super::{
+    Data, SharedData, mailbox_probe::mailbox_has_blocking_active_turn_or_unreachable,
+    queue::input_owner::ingress, stop,
+};
+use super::{
+    channel_control::{self, ChannelClearBody, Reply},
+    session_owner::remote_clear_owner,
+};
+use crate::domain::ids::{ChannelId, UserId};
 use crate::domain::provider::ProviderKind;
 use crate::services::provider::CancelToken;
-use crate::services::session_forwarding::{ForwardCallerContext, forward_remote_cancel_if_needed};
+use crate::services::session_forwarding::{
+    ForwardCallerContext, forward_remote_cancel_if_needed, revalidate_local_cancel_owner,
+};
 use std::sync::Arc;
 use stop::{ChannelStop, CommandStop};
 
@@ -16,19 +25,128 @@ pub const FORWARD_FAILED: &str =
 pub const NO_ACTIVE_TURN_RESPONSE: &str = "중지할 활성 턴이 없어요.";
 pub const TEXT_STOP: &str = "!stop";
 
-pub async fn forward_cancel(
-    forward: &ForwardCallerContext,
+const OFFLINE: &str =
+    "중지 요청을 owner에 전달하지 못했어요. 담당 컴퓨터가 꺼져 있거나 연결되지 않았어요.";
+const UPGRADE: &str = "담당 컴퓨터에서 AgentDesk를 업데이트한 뒤 다시 시도해 주세요.";
+
+pub(super) async fn discord_stop(
+    data: &Data,
     channel: ChannelId,
-) -> Result<Option<String>, (axum::http::StatusCode, String)> {
+    actor: UserId,
+    event: u64,
+    text_stop: Option<CommandStop>,
+) -> (String, Option<StopReply>) {
+    let (shared, provider) = (&data.shared, &data.provider);
+    let forward = ForwardCallerContext::from_live_globals(shared.pg_pool.clone());
+    let id = channel.to_string();
+    let notice = |message: &str| (message.to_owned(), None);
     let answer = forward_remote_cancel_if_needed(
-        forward,
+        &forward,
         &axum::http::HeaderMap::new(),
-        &channel.to_string(),
+        &id,
         &serde_json::json!({"force": false}),
     )
-    .await
-    .map_err(|error| (error.status(), error.to_string()))?;
-    Ok(answer.as_ref().map(remote_cancel_reply))
+    .await;
+    match answer {
+        Ok(Some(answer)) => {
+            log_info_event!(
+                "discord_cancel_acknowledged",
+                channel_id = channel.get(),
+                provider = provider.as_str(),
+                status = "acknowledged",
+            );
+            return (remote_cancel_reply(&answer), None);
+        }
+        Ok(None) => {}
+        Err(error) => {
+            tracing::warn!(%channel, %error, "remote cancel unavailable");
+            let Some(peer) = error.context().get("remote_response") else {
+                return notice(FORWARD_FAILED);
+            };
+            let code = peer["code"].as_str();
+            if matches!(code, Some("worker_node_stale" | "worker_node_missing")) {
+                return notice(OFFLINE);
+            }
+            if error.status() == axum::http::StatusCode::SERVICE_UNAVAILABLE
+                && let Some(
+                    "worker_api_base_url_missing"
+                    | "trusted_forward_origin_missing"
+                    | "session_forwarding_capability_missing",
+                ) = code
+                && let Some(target) = peer["owner_instance_id"].as_str()
+            {
+                let reply = forward_stop(data, channel, actor, event, Some(target)).await;
+                return notice(reply.as_deref().unwrap_or(FORWARD_FAILED));
+            }
+            return notice(FORWARD_FAILED);
+        }
+    }
+    let local = if let Some(stop) = text_stop {
+        StopReply {
+            stop,
+            cancelled_hosted: None,
+        }
+    } else {
+        if let Err(error) = revalidate_local_cancel_owner(&forward, &id, None).await {
+            tracing::error!(%channel, %error, "stop owner moved before local mutation");
+            return notice("중지 요청 중 owner가 변경됐어요. 잠시 후 다시 시도해 주세요.");
+        }
+        run_slash_stop(shared, provider, channel).await
+    };
+    if matches!(
+        local.stop,
+        CommandStop::NoActiveTurn | CommandStop::HostRefused
+    ) && let Some(answer) = forward_stop(data, channel, actor, event, None).await
+    {
+        return (answer, None);
+    }
+    (local.text().into(), Some(local))
+}
+
+async fn forward_stop(
+    data: &Data,
+    channel: ChannelId,
+    actor: UserId,
+    event: u64,
+    expected: Option<&str>,
+) -> Option<String> {
+    let (shared, provider) = (&data.shared, &data.provider);
+    let pool = shared.pg_pool.as_ref()?;
+    if mailbox_has_blocking_active_turn_or_unreachable(shared, channel).await {
+        return Some(FORWARD_FAILED.into());
+    }
+    if let Some(io) = shared.turn_io()
+        && ingress::command_thread(&io, channel).await.is_err()
+    {
+        return Some(FORWARD_FAILED.into());
+    }
+    let owner = match remote_clear_owner(shared, pool, provider, channel).await {
+        Ok(Some(owner)) if expected.is_none_or(|id| id == owner) => owner,
+        Ok(None) => return None,
+        _ => return Some(FORWARD_FAILED.into()),
+    };
+    let body = ChannelClearBody {
+        reason: "/stop".into(),
+        provider: Some(provider.as_str().into()),
+        discord_actor: Some(actor),
+        idle_family: None,
+    };
+    let reply = channel_control::send(
+        pool,
+        &shared.token_hash,
+        &owner,
+        channel,
+        body,
+        None,
+        &event.to_string(),
+    )
+    .await;
+    Some(match reply {
+        Ok(Reply(200, body, _)) if body["outcome"].is_string() => remote_cancel_reply(&body),
+        Ok(Reply(400, _, _)) | Err("upgrade") => UPGRADE.into(),
+        Err("offline") => OFFLINE.into(),
+        _ => FORWARD_FAILED.into(),
+    })
 }
 
 pub struct StopReply {
@@ -56,7 +174,7 @@ impl StopReply {
         command_text(&self.stop)
     }
 
-    fn wire(&self) -> serde_json::Value {
+    pub(super) fn wire(&self) -> serde_json::Value {
         let outcome =
             |outcome: &str| serde_json::json!({"outcome": outcome, "effect_started": false});
         match &self.stop {
@@ -159,6 +277,7 @@ pub async fn run_hosted_agent_stop(
 pub(in crate::services::chat) fn remote_cancel_reply(answer: &serde_json::Value) -> String {
     match answer.get("outcome") {
         Some(_) => holder_reply(answer),
+        None if answer["already_absent"] == true => NO_ACTIVE_TURN_RESPONSE.to_owned(),
         None => STOPPING_RESPONSE.to_owned(),
     }
 }
@@ -248,8 +367,213 @@ mod tests {
     use super::*;
     use crate::domain::ids::{MessageId, UserId};
     use crate::services::chat::finish::test_support::register_running_process;
+    use crate::services::chat::{
+        self,
+        actions::cancel_backstop_tests::{ActionTransport, invoke_real_stop_action},
+        terminal::relay_e2e::discord_mock::DiscordMockState,
+    };
+    use crate::services::cluster::intake_router_hook::owner_record;
     use crate::services::turn_orchestrator::test_support::admit_v2_fixture;
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn slash_stop_distinguishes_offline_old_and_idle_owners_pg() {
+        use crate::services::session_forwarding::loopback_seam::allow_loopback_for_test;
+        use axum::{Json, http::StatusCode, routing::post};
+        use serde_json::json;
+
+        let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
+        let (db, pool) = chat::host_defer_gate::tests::postgres().await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let _trusted = allow_loopback_for_test(address);
+        let origin = format!("http://{address}");
+        let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+        let mut config = crate::config::Config::default();
+        config.cluster.nodes.insert(
+            "other".into(),
+            crate::config::ClusterNodeConfig {
+                trusted_forward_origin: Some(origin.clone()),
+                allow_private_forwarding: true,
+                allow_insecure_http_forwarding: true,
+            },
+        );
+        crate::config_live_reload::install(config);
+        let old = post(|| async {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"invalid clear command"})),
+            )
+        });
+        let idle =
+            post(|| async { Json(json!({"outcome":"no_active_turn","effect_started":false})) });
+        let app = axum::Router::new()
+            .route("/api/channels/7912412/clear", old)
+            .route("/api/channels/7912413/clear", idle);
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        sqlx::query("INSERT INTO worker_nodes(instance_id,status,capabilities,last_heartbeat_at) VALUES ('other','online',$1,now())")
+            .bind(json!({"agentdesk_api":{"base_url":origin,"session_forwarding":true}})).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO sessions(session_key,provider,status,channel_id,instance_id,last_heartbeat) VALUES ('old-worker-stop','claude','turn_active','7912412','other',now())")
+            .execute(&pool).await.unwrap();
+        let shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        shared.settings.write().await.owner_user_id = Some(100);
+        let data = Data {
+            shared,
+            token: "test-token".into(),
+            provider: ProviderKind::Claude,
+        };
+        let api = ActionTransport::new(DiscordMockState::new()).await;
+        for (channel, owner) in [
+            (7_912_411_u64, "offline"),
+            (7_912_412, "other"),
+            (7_912_413, "other"),
+        ] {
+            let id = owner_record::OwnerIdentity::new("claude", &channel.to_string());
+            let mut tx = pool.begin().await.unwrap();
+            owner_record::acquire_owner_in_tx(&mut tx, &id, owner)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            assert!(
+                invoke_real_stop_action(
+                    &api.ctx,
+                    &data,
+                    ChannelId::new(channel),
+                    100.into(),
+                    false
+                )
+                .await
+                .unwrap()
+            );
+        }
+        let answers = api.followup_contents();
+        assert_eq!(answers.len(), 3);
+        assert!(answers[0].contains("꺼져"), "{answers:?}");
+        assert!(answers[1].contains("업데이트"), "{answers:?}");
+        assert_eq!(answers[2], "중지할 활성 턴이 없어요.");
+        server.abort();
+        pool.close().await;
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn slash_stop_reaches_windows_owner_once_without_a_live_session_pg() {
+        use crate::services::chat::{
+            actions::channel_control::receiver::{consume, receive},
+            pg_wakeup::{self, Topic},
+            queue::cancel_backstop_test_support as wake,
+        };
+        use crate::services::cluster::readiness::boot_id;
+        use crate::test_support::wait::{WAIT_CAP, await_within};
+        use std::sync::atomic::Ordering;
+
+        let root = crate::config::TestRuntimeRootGuard::with_env_lock();
+        let _mac = root.set_value("AGENTDESK_INSTANCE_ID", "mac");
+        let (db, pool) = chat::host_defer_gate::tests::postgres().await;
+        let channel = ChannelId::new(7_912_401);
+        let parent = ChannelId::new(7_912_400);
+        chat::session_runtime::remember_thread_parent_for_tests(channel, parent);
+        let user = UserId::new(100);
+        let shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        shared.settings.write().await.owner_user_id = Some(user.get());
+        let data = chat::Data {
+            shared,
+            provider: ProviderKind::Claude,
+            token: "test-token".into(),
+        };
+        let api = ActionTransport::new(DiscordMockState::new()).await;
+        let _rest = chat::rest_for_test(api.ctx.http.clone());
+        let registry = chat::outbound::registry::new_registry();
+        let worker =
+            chat::status::register_inject_runtime(&registry, &[channel.get()], Some(pool.clone()))
+                .await;
+        let id = owner_record::OwnerIdentity::new("claude", &channel.to_string());
+        let mut tx = pool.begin().await.unwrap();
+        owner_record::acquire_owner_in_tx(&mut tx, &id, "win")
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let caps = serde_json::json!({"running_build":{"boot_id":boot_id()},"routing_owner":{"rest":["claude"]},
+            "execution_readiness":{"os":"windows"},"intake_worker":{"features":["direct_relay_v1","channel_control_v1"]}});
+        sqlx::query("INSERT INTO worker_nodes(instance_id,status,last_heartbeat_at,capabilities) VALUES ('mac','online',now(),$1),('win','online',now(),$1)")
+            .bind(caps).execute(&pool).await.unwrap();
+        let token = Arc::new(CancelToken::new());
+        chat::finish::test_support::register_ended_process(&token);
+        let other = Arc::new(CancelToken::new());
+        assert!(
+            worker
+                .mailbox(parent)
+                .try_start_turn(other.clone(), user, 70.into())
+                .await
+        );
+        let mailbox = worker.mailbox(channel);
+        assert!(mailbox.try_start_turn(token.clone(), user, 71.into()).await);
+        let unauthorized = ChannelClearBody {
+            reason: "/stop".into(),
+            provider: Some("claude".into()),
+            discord_actor: Some(101.into()),
+            idle_family: None,
+        };
+        let denied = receive(
+            &registry,
+            channel,
+            &unauthorized,
+            "api:mac",
+            None,
+            Some("win"),
+            Some(&worker.token_hash),
+        )
+        .await;
+        assert_eq!(denied.0, 403);
+        assert!(!token.cancelled.load(Ordering::Acquire));
+        let waiting = crate::services::turn_orchestrator::test_support::queue_input(
+            72,
+            user.get(),
+            1,
+            "next",
+            std::time::Instant::now,
+        );
+        admit_v2_fixture(
+            &mailbox,
+            channel,
+            waiting,
+            &chat::queue_persistence_context(&worker, &data.provider, channel),
+        )
+        .await
+        .unwrap();
+        let kickoff = wake::KickoffCompletion::install(channel);
+        let previous = wake::set_owner_wake_for_tests(channel, Some(Arc::new(|| {})));
+        let _listener = await_within(pg_wakeup::listening_for_tests(&pool), WAIT_CAP).await;
+        let mut posted = pg_wakeup::subscribe(&pool, Topic::ChannelControl);
+        let slash = || invoke_real_stop_action(&api.ctx, &data, channel, user, false);
+        let mut action = std::pin::pin!(slash());
+        let result = tokio::select! {
+            result = &mut action => result,
+            () = await_within(posted.changed(), WAIT_CAP) => {
+                let _win = root.set_value("AGENTDESK_INSTANCE_ID", "win");
+                consume(&pool, &registry, "win", &worker.token_hash, "claude").await.unwrap();
+                action.await
+            }
+        };
+        assert!(result.unwrap());
+        assert_eq!(api.followup_contents(), [STOPPING_RESPONSE]);
+        assert!(token.cancelled.load(Ordering::Acquire));
+        kickoff.requests_processed(1, Duration::from_secs(5)).await;
+        let next = Arc::new(CancelToken::new());
+        assert!(mailbox.try_start_turn(next.clone(), user, 73.into()).await);
+        assert!(slash().await.unwrap());
+        wake::set_owner_wake_for_tests(channel, previous);
+        assert_eq!(api.followup_contents(), [STOPPING_RESPONSE; 2]);
+        assert!(!next.cancelled.load(Ordering::Acquire));
+        assert!(!other.cancelled.load(Ordering::Acquire));
+        assert_eq!(
+            chat::status::queue_texts(&worker, channel.get()).await,
+            ["next"]
+        );
+        assert_eq!(wake::owner_wakes(channel), 1);
+        pool.close().await;
+        db.drop().await;
+    }
 
     #[tokio::test]
     async fn text_stop_releases_its_turn_when_the_cancelled_child_exits() {

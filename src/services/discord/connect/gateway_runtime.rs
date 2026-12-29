@@ -293,21 +293,22 @@ impl CommandBot {
         channel: ChannelId,
         name: &str,
         event: &Interaction,
-    ) -> Result<CommandRoute, ()> {
+    ) -> Result<CommandRoute, &'static str> {
         use CommandRoute::*;
         let here = self.cluster.instance_id();
-        let gateway = self.gateway(data).await?;
+        let gateway = self.gateway(data).await.map_err(|_| "gateway_lookup")?;
         if !self.cluster.is_clustered() {
-            return Ok(match self.execution_node(data, channel, gateway).await? {
-                Some(id) if id != here => Unavailable,
-                _ => Run,
-            });
+            return match self.execution_node(data, channel, gateway).await {
+                Ok(Some(id)) if id != here => Ok(Unavailable),
+                Ok(_) => Ok(Run),
+                Err(()) => Err("execution_lookup"),
+            };
         }
         let nodes = crate::services::chat::actions::node::choice::registry_nodes(
             data.shared.pg_pool.as_ref(),
         )
         .await
-        .map_err(|_| ())?;
+        .map_err(|_| "receiver_lookup")?;
         let app = serde_json::Value::String(event.application_id().to_string());
         let receivers = nodes
             .iter()
@@ -437,31 +438,46 @@ impl CommandBot {
             }
             _ => return,
         };
+        let picker = event
+            .as_message_component()
+            .and_then(|c| actions::node::node_picker_target(&c.data.custom_id));
+        if picker.is_some_and(|target| {
+            target != gateway_holder::gateway_instance_tag(self.cluster.instance_id())
+        }) {
+            return;
+        }
         let deadline = actions::autocomplete::interaction_deadline(Some(event.id()));
         let route = async {
             use command_guard::provider_data;
             let data =
                 provider_data(ctx, &self.registry, self.guild, channel, payload, name).await?;
-            let route = self.route(&data, channel, name, event).await?;
-            Ok::<_, ()>((route, data))
+            let route = if picker.is_some() {
+                CommandRoute::Run
+            } else {
+                self.route(&data, channel, name, event).await?
+            };
+            Ok::<_, &'static str>((route, data))
         };
         let result = tokio::time::timeout_at(deadline.into(), route).await;
-        let notice = match result {
+        let (notice, reason) = match result {
             Ok(Ok((CommandRoute::Skip, _))) => return,
-            Ok(Ok((CommandRoute::Unavailable, _))) => UNAVAILABLE,
+            Ok(Ok((CommandRoute::Unavailable, _))) => (UNAVAILABLE, "no_command_receiver"),
             Ok(Ok((CommandRoute::Run, data))) => {
                 let auth = self.authorized(&data, user, name);
                 match tokio::time::timeout_at(deadline.into(), auth).await {
                     Ok(Ok(true)) if std::time::Instant::now() < deadline => {
                         return self.run(ctx, event, &data, name).await;
                     }
-                    Ok(Ok(false)) => DENIED,
-                    _ => UNAVAILABLE,
+                    Ok(Ok(false)) => (DENIED, "not_authorized"),
+                    Ok(Err(())) => (UNAVAILABLE, "authorization_gateway"),
+                    _ => (UNAVAILABLE, "authorization_deadline"),
                 }
             }
-            _ if self.leader() => UNAVAILABLE,
-            _ => return,
+            _ if picker.is_none() && !self.leader() => return,
+            Ok(Err(reason)) => (UNAVAILABLE, reason),
+            Err(_) => (UNAVAILABLE, "routing_deadline"),
         };
+        tracing::warn!(%channel, command = name, component = event.as_message_component().is_some(), reason, "Command interaction refused");
         let reply = if event.as_autocomplete().is_some() {
             Response::Autocomplete(serenity::CreateAutocompleteResponse::new())
         } else {
