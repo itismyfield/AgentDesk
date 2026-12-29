@@ -678,10 +678,13 @@ async fn restart_forwards_registered_thread_history_once_in_order_pg() {
         assert!(drained.is_ok(), "late={late} {drained:?} {}", logs.finish());
         for expected in [first, second] {
             cleanup::advance_pending(pool, name).await.unwrap();
-            let row = claim()
-                .await
-                .unwrap()
-                .expect("worker receives recovered input");
+            let receive = async || {
+                claim().await.unwrap().ok_or_else(|| {
+                    format!("{name} thread {channel} missing {expected}, live={live} late={late}")
+                })
+            };
+            let row = receive().await.unwrap();
+            assert_eq!(row.channel_id, channel.to_string());
             assert_eq!(row.user_msg_id, expected.to_string());
             assert!(outbox::mark_accepted(pool, row.id, "worker").await.unwrap());
             assert!(outbox::mark_spawned(pool, row.id, "worker").await.unwrap());
