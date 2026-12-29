@@ -249,7 +249,7 @@ class GiantRealSnapshotTest(unittest.TestCase):
         self.assertIn("+1 raw lines", initial[0][0].message)
         self.assertIn("unregistered giant: 'src/extra.rs'", initial[1])
         self.assertEqual(run(), initial)
-        with mock.patch.object(G, "collect_modules", side_effect=OSError("base source unavailable")):
+        with mock.patch.object(audit._INVENTORY, "collect_modules", side_effect=OSError("base source unavailable")):
             self.assertEqual(run(), initial)
             with self.assertRaisesRegex(OSError, "base source unavailable"):
                 run("true")
