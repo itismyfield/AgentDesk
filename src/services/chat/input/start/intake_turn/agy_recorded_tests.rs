@@ -3980,7 +3980,8 @@ async fn restored_input_cleared_without_an_answer_is_reported_and_frees_the_chan
     .await;
     assert_eq!(outcome, IntakeExecution::ConsumedProtected);
     assert_eq!(notices.len(), 1, "{notices:?}");
-    assert!(notices[0].contains("다시 보내 주세요"));
+    assert!(notices[0].contains("자동으로 다시 보내지 않아요"));
+    assert!(notices[0].contains("작업 결과를 먼저 확인해 주세요"));
 }
 
 #[tokio::test(flavor = "current_thread")]

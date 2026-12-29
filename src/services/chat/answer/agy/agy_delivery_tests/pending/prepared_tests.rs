@@ -3220,7 +3220,7 @@ fn a_missing_screen_input_does_not_hide_the_next_confirmed_answer_pg() {
                 vec!["start", "alpha", second]
             };
             assert_eq!(typed, expected);
-            let counts = ["answer A", "answer B", "자동으로 다시 보내지 않았습니다."]
+            let counts = ["answer A", "answer B", "빠진 글만 다시 보내 주세요"]
                 .map(|text| posts_of(rig, text));
             assert_eq!(counts, expected_posts, "{:?}", contents(&rig.wire));
         });

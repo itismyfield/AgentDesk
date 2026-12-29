@@ -799,7 +799,7 @@ fn verify_save_failure(
             outcome.original, outcome.after,
             "{branch:?}: the whole gateway Message stays original"
         );
-        let notice = "큐에 넣지 못해";
+        let notice = "몇 분 뒤에도 시작되지 않으면 다시 보내 주세요";
         assert_eq!(
             outcome
                 .notices

@@ -2221,7 +2221,11 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                     .unwrap()
                     .contains(&id.to_string())
             );
-            assert_eq!(forum.last_send["allowed_mentions"]["users"], json!([]));
+            let mentions = &forum.last_send["allowed_mentions"];
+            assert_eq!(mentions["parse"], json!([]));
+            for key in ["users", "roles"] {
+                assert!(mentions.get(key).is_none_or(|ids| ids == &json!([])));
+            }
         }
         assert!(
             followup::result(&rig.pool, (id, CAPABILITY), "기록을 마쳤어요.")

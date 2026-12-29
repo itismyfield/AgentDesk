@@ -516,7 +516,10 @@ async fn claude_continue_button_delivers_once_across_restart_pg() {
     let mut f = fixture().await;
     let port = GatewayPort::new(f.http.clone(), 99);
     let notice = render(Outcome::ModelUnavailable, Footer::default());
-    let PostOutcome::Created(post) = port.post(42, notice).await else {
+    let PostOutcome::Created(post) = port
+        .post_origin_reply(42, notice, None, None, None, (false, Some("모델 확인")))
+        .await
+    else {
         panic!("footer was not delivered")
     };
     let sent = f.mock.lock().unwrap().sent.last().unwrap().clone();
