@@ -100,6 +100,28 @@ pub(super) async fn settle_recorded(
 }
 
 impl OwnerTurn {
+    pub(super) async fn reject_input(
+        self,
+        channel: ChannelId,
+        error: RestoreError,
+        answer: tokio::sync::oneshot::Receiver<Attempt>,
+    ) -> Attempt {
+        match error {
+            RestoreError::Retry(reason) => {
+                hold_start(&self.mailbox, channel, self.claim.front()).await;
+                Err(Failure::before_key(reason))
+            }
+            RestoreError::Mismatch(origin) => {
+                self.finish_claim(move |queue, claim, _| queue.reject_bound(claim, origin))
+                    .await;
+                answer
+                    .await
+                    .map_err(|_| Failure::before_key("binding settlement unavailable"))??;
+                Err(Failure::before_key("agy input binding mismatch"))
+            }
+        }
+    }
+
     pub async fn settle(self, end: OwnedEnd) {
         let (front, number) = (self.claim.front().clone(), self.claim.number());
         let result = match end {

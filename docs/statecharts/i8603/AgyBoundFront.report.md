@@ -10,9 +10,9 @@
 
 | 입력 또는 재진입 | 호출 위치 | 같은 판정을 쓰는 범위 |
 |---|---|---|
-| 단추와 선택 메뉴 | D `chat_cards.rs:745,730,288,325` | 누른 사람, 채널, 현재 표시한 판본으로 선택을 확정한다. |
-| 카드 양식 제출 | D `chat_cards.rs:708,632,693` | 단추와 같은 `commit`이 `a2ui-modal` 원본을 기록한다. |
-| 카드 최초 전달 및 미완료 재개 | D `chat_cards.rs:330,355,393,413,510` | `a2ui_card` 원문을 보낸다. 원격 전달도 승인한 원문만 사용한다. |
+| 단추와 선택 메뉴 | D `chat_cards.rs:702,687,287,321` | 누른 사람, 채널, 현재 표시한 판본으로 선택을 확정한다. |
+| 카드 양식 제출 | D `chat_cards.rs:665,589,650` | 단추와 같은 `commit`이 `a2ui-modal` 원본을 기록한다. |
+| 카드 최초 전달 및 미완료 재개 | D `chat_cards.rs:326,351,374,394,467` | `a2ui_card` 원문을 보낸다. 원격 전달도 승인한 원문만 사용한다. |
 | 아이메시지 및 카드 HTTP 입력 | `server/routes/domains/runtime.rs:130`, `server/routes/agents_turn_deliver.rs:125,188,209,242` | 요청자, 대상과 출처를 확인하고 사람 입력 정보를 만든다. |
 | 넘겨받기 완료 | `server/routes/desktop_handoff/mod.rs:321,653,658`, `server/routes/agents_turn_deliver.rs:201` | 서버의 완료 호출과 소유자 번호가 필요하다. |
 | 원격 채널 소유자에게 보낸 카드 및 넘겨받기 | `server/routes/domains/runtime.rs:31`, `server/routes/agents_turn_deliver/card.rs:110,153` | 승인 기록을 찾아 같은 전달 함수로 합류한다. |
@@ -27,12 +27,12 @@
 | Init | D `router/message_handler/headless_turn/admission.rs:13`, Q `start.rs:24,81`, Q `origin.rs:32`, `services/turn_orchestrator/queued_head/v2.rs:90` | 일반 사람 입력은 요청자의 번호를 보존한다. 이전 파일에서 읽은 번호 1도 초기 상태에 포함한다. |
 | EndTurn | D `mailbox_finish.rs:130`, Q `drive.rs:768,785`, P `owner_input/acp_input.rs:32` | 실행 중인 턴이 끝나면 다음 입력을 시작할 수 있다. |
 | Restart | V `actor.rs:54,77`, `services/turn_orchestrator/queued_head/v2.rs:246` | 저장한 원문, 작성자와 미정산 기록을 복원한다. |
-| Retry | P `owner_input/acp_input.rs:128`, `services/imsg_reply/agy_input.rs:277`, P `owner_input.rs:1087`, Q `drive.rs:658` | 조회 실패 또는 작성기 준비 중에는 기존 보류와 재시도 경로를 쓴다. |
-| Deliver | `services/imsg_reply/agy_input.rs:238,267,279`, P `owner_input.rs:1118`, P `owner_input/acp_input.rs:103`, V `control.rs:266` | 입력과 대상이 일치해야 넘긴다. 성공한 인계만 해당 원문을 소비한다. |
-| Reject | P `owner_input.rs:1091,807`, V `control.rs:250,274,287,302`, V `origin.rs:98` | 권한과 맨 앞이 일치할 때 한 건만 제거하고 같은 파일에 실패 정산 의무를 남긴다. 뒤의 입력은 보존한다. |
-| NewerPress | D `chat_cards.rs:358,446`, `services/imsg_reply/agy_input.rs:204` | 새 선택은 다른 원본 번호를 갖는다. 늦은 정산이 그 선택을 되돌리지 않는다. |
-| CommitDrop | Q `drive.rs:687`, Q `notice.rs:120`, `services/queue/cancel_effects.rs:406,476,545`, `services/imsg_reply/agy_input.rs:194,220` | 실패가 기록된 경우에만 같은 트랜잭션으로 유효한 원래 카드와 채널 안내를 갱신한다. 정산 성공 뒤에 파일의 의무를 지운다. |
-| Redisplay | D `chat_cards.rs:510,393,481` | 기존 복구 작업이 새 판본을 표시한다. 표시가 끝난 뒤 다시 누를 수 있다. |
+| Retry | P `owner_input/acp_input.rs:150`, `services/imsg_reply/agy_input.rs:266`, P `owner_input/acp_input.rs:110`, Q `drive.rs:658` | 조회 실패 또는 작성기 준비 중에는 기존 보류와 재시도 경로를 쓴다. |
+| Deliver | `services/imsg_reply/agy_input.rs:227,256,268`, P `owner_input.rs:1105`, P `owner_input/acp_input.rs:125`, V `control.rs:266` | 입력과 대상이 일치해야 넘긴다. 성공한 인계만 해당 원문을 소비한다. |
+| Reject | P `owner_input.rs:1086,807`, P `owner_input/acp_input.rs:115`, V `control.rs:250,274,287,302`, V `origin.rs:98` | 권한과 맨 앞이 일치할 때 한 건만 제거하고 같은 파일에 실패 정산 의무를 남긴다. 뒤의 입력은 보존한다. |
+| NewerPress | D `chat_cards.rs:356,419`, `db/chat_cards.rs:20,60,97` | 새 선택은 다른 원본 번호를 갖는다. 늦은 정산이 그 선택을 되돌리지 않는다. |
+| CommitDrop | Q `drive.rs:687`, Q `notice.rs:120`, `services/queue/cancel_effects.rs:406,476,545`, `services/imsg_reply/agy_input.rs:194,211`, `db/chat_cards.rs:97` | 실패가 기록된 경우에만 같은 트랜잭션으로 유효한 원래 카드와 채널 안내를 갱신한다. 정산 성공 뒤에 파일의 의무를 지운다. |
+| Redisplay | D `chat_cards.rs:467,374,442` | 기존 복구 작업이 새 판본을 표시한다. 표시가 끝난 뒤 다시 누를 수 있다. |
 
 ## 검사 범위
 

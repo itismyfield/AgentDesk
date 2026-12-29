@@ -196,21 +196,12 @@ pub(crate) async fn reject(
     receipt: &crate::db::turns::TurnReceipt<'_>,
     origin: &str,
 ) -> Result<(), sqlx::Error> {
+    use crate::domain::outbound::alert_origin::prepend_operational_alert_origin;
     use crate::services::message_outbox::{
         OutboxMessage, enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx,
     };
     let content = if ImessageSource::from_card(origin).is_some() {
-        sqlx::query(
-            "UPDATE discord_chat_cards SET revision=revision+1,status='active',
-            delivery_state='idle',pending_origin=NULL,pending_user_id=NULL,pending_payload=NULL
-            WHERE card_token=split_part($1,':',2) AND pending_origin=$1 AND channel_id::text=$2
-            AND provider=$3 AND expires_at>now()",
-        )
-        .bind(origin)
-        .bind(receipt.channel_id)
-        .bind(receipt.provider)
-        .execute(&mut **tx)
-        .await?;
+        crate::db::chat_cards::reopen(tx, receipt, origin).await?;
         "카드 선택을 전달하지 못했습니다. 단추를 다시 눌러 주세요."
     } else if origin.starts_with("handoff:") {
         "넘겨받기 완료를 전달하지 못했습니다. 이 채널에 이어서 진행해 달라고 보내 주세요."
@@ -221,9 +212,7 @@ pub(crate) async fn reject(
         tx,
         OutboxMessage {
             target: &format!("channel:{}", receipt.channel_id),
-            content: &crate::domain::outbound::alert_origin::prepend_operational_alert_origin(
-                content,
-            ),
+            content: &prepend_operational_alert_origin(content),
             bot: receipt.provider,
             source: "retained_input_notice",
             reason_code: Some(MISMATCH),

@@ -32,9 +32,9 @@ pub async fn pressed(pool: &PgPool, provider: &str, channel: u64, parent: u64) -
     let token = uuid::Uuid::new_v4().simple().to_string();
     let mut snapshot = sample().snapshot();
     snapshot["createSurface"]["oneShot"] = json!(true);
-    sqlx::query("INSERT INTO discord_chat_cards(card_token,agent_id,channel_id,provider,card_message_id,snapshot,expires_at,parent_channel_id)
-        VALUES($1,'agent',$2,$3,8,$4,now()+interval '1 hour',$5)")
-        .bind(&token).bind(channel as i64).bind(provider).bind(snapshot).bind((parent!=channel).then_some(parent as i64)).execute(pool).await.unwrap();
+    let at = (channel, (parent != channel).then_some(parent), 8);
+    let published = cards::publish(pool, &token, at, ("agent", provider), snapshot);
+    assert!(published.await.unwrap());
     press(pool, provider, channel, &token, 0).await;
     sqlx::query_scalar("SELECT pending_payload FROM discord_chat_cards WHERE card_token=$1")
         .bind(token)
