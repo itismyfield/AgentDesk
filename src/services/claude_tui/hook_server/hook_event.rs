@@ -308,14 +308,8 @@ pub fn decide(nonce: &str, seq: u64, allow: bool) -> bool {
     pending.is_some_and(|p| p.sender.send(allow).is_ok())
 }
 
-pub(super) async fn ask(ctx: BindingContext, channel: u64, p: Value) -> Value {
+pub(super) async fn ask(nonce: &str, channel: u64, p: Value, current: impl Fn() -> bool) -> Value {
     use serde_json::json;
-    let nonce = &ctx.execution_nonce;
-    let current = || {
-        !crate::services::session_host::execution_detached(nonce)
-            && !crate::services::session_host::execution_closing(nonce)
-            && super::observation_ingress::current_context("claude", &ctx)
-    };
     let Some(name) = p["tool_name"].as_str().filter(|n| !n.is_empty()) else {
         return json!({});
     };
@@ -351,7 +345,7 @@ pub(super) async fn ask(ctx: BindingContext, channel: u64, p: Value) -> Value {
             open.0,
             Pending {
                 channel,
-                nonce: nonce.clone(),
+                nonce: nonce.to_owned(),
                 agent: p["agent_id"].clone(),
                 question,
                 sender,

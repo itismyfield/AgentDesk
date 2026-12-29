@@ -112,7 +112,7 @@ impl Dialect {
         };
         let own: &[&str] = match self {
             Self::Claude => &[
-                "CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIMEOUT",
+                crate::services::agent_protocol::choice::CLAUDE_RM_WAIT,
                 "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
                 "CLAUDE_CODE_EFFORT_LEVEL",
             ],

@@ -590,9 +590,15 @@ async fn receive_hook(
 
     let receipt = finish_hook_receipt(&state, receipt_ticket, StatusCode::ACCEPTED, body, true);
     if let Some((ctx, channel, payload)) = approval {
+        let nonce = &ctx.execution_nonce;
+        let current = || {
+            !crate::services::session_host::execution_detached(nonce)
+                && !crate::services::session_host::execution_closing(nonce)
+                && observation_ingress::current_context("claude", &ctx)
+        };
         return (
             StatusCode::ACCEPTED,
-            Json(hook_event::ask(ctx, channel, payload).await),
+            Json(hook_event::ask(nonce, channel, payload, current).await),
         );
     }
     receipt

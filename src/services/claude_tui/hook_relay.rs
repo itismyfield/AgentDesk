@@ -140,7 +140,8 @@ where
     if provider == "claude"
         && event == "PermissionRequest"
         && payload["tool_name"] != "AskUserQuestion"
-        && std::env::var(super::session::RM_WAIT).as_deref() == Ok("1")
+        && std::env::var(crate::services::agent_protocol::choice::CLAUDE_RM_WAIT).as_deref()
+            == Ok("1")
     {
         let now = Utc::now();
         let request = OrderedHookRelayRequest {

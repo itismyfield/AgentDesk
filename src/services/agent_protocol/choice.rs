@@ -3,6 +3,8 @@ use serde_json::Value;
 use std::sync::LazyLock;
 use tokio::sync::watch;
 
+pub(crate) const CLAUDE_RM_WAIT: &str = "CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIMEOUT";
+
 #[derive(Default)]
 pub struct Requests {
     pub(crate) live: std::collections::BTreeMap<u64, Pending>,

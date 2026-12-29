@@ -234,7 +234,7 @@ fn persist_claude_continuation_session_files(
     Ok(true)
 }
 
-pub(crate) const RM_WAIT: &str = "CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIMEOUT";
+use crate::services::agent_protocol::choice::CLAUDE_RM_WAIT as RM_WAIT;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ClaudeTuiLaunchSettings<'a> {
