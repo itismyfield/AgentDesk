@@ -382,6 +382,43 @@ pub struct RecoveryScope<'a> {
 }
 
 impl RecoveryScope<'_> {
+    pub(in crate::services::chat) async fn settle_interrupted_turns<F: Future<Output = bool>>(
+        &self,
+        running: impl Fn(crate::domain::ids::ChannelId) -> F,
+    ) -> Result<(), sqlx::Error> {
+        use crate::db::dispatched_sessions::{
+            hosted_execution::HostedRecord, recorded_turn::BootTurn,
+        };
+        let Some(node) = crate::config::session_hosts::local_node() else {
+            return Ok(());
+        };
+        if !idle_scan_complete(self.root) {
+            return Ok(());
+        }
+        let rows = BootTurn::local_pg(self.pool, &node, self.provider, self.token_hash).await?;
+        for row in rows {
+            let Ok(channel) = row.channel_id.parse::<std::num::NonZeroU64>() else {
+                continue;
+            };
+            match HostedRecord::decode(row.hosted_execution.as_ref()) {
+                HostedRecord::Legacy => {}
+                HostedRecord::Known(record)
+                    if record.external().is_none()
+                        && self.owns(&record, channel.get(), Some(&node)) => {}
+                _ => continue,
+            }
+            if running(channel.into()).await {
+                continue;
+            }
+            let root = self.root.to_owned();
+            let turns = tokio::task::spawn_blocking(move || unfinished_all(&root, channel.get()));
+            if matches!(turns.await, Ok(Ok(open)) if open.is_empty()) {
+                row.settle_pg(self.pool).await?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn owns(&self, record: &HostedExecution, channel: u64, node: Option<&str>) -> bool {
         let owner = &record.owner;
         owner.provider == self.provider.as_str()
