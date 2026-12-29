@@ -520,7 +520,7 @@ sys.exit({exit_code})
         digest = self.binary_fixture()
         variants = [{"max_gateway": 2}, {"max_gateway": True}, {"wall_timeout": 0},
                     {"wall_timeout": float("inf")}, {"wall_timeout": float("nan")},
-                    {"wall_timeout": 601}, {"wall_timeout": 60, "stop_grace": 31}, {"stop_grace": 0},
+                    {"wall_timeout": 5401}, {"wall_timeout": 60, "stop_grace": 31}, {"stop_grace": 0},
                     {"wall_timeout": 0.05, "stop_grace": 0.1},
                     {"head": "0" * 40}, {"binary_sha256": "0" * 64}]
         for variant in variants:
@@ -531,6 +531,8 @@ sys.exit({exit_code})
                 spawn.assert_not_called()
                 self.assertFalse((self.fixture.base / lease.seat_file(lease.LEASE_NAME, declarations.profile()["channels"])).exists())
 
+        with self.assertRaisesRegex(InstanceError, "lifecycle resource bounds"):
+            self.supervise(digest, measurement={}, wall_timeout=601)
         with mock.patch.object(lifecycle, 'validate', return_value={**self.manifest, 'codex_login': {}}):
             for kwargs, reason in [({}, 'owned runtime resources'),
                                    ({'resources': {}, 'measurement': {}}, 'measurement requires')]:
@@ -538,6 +540,10 @@ sys.exit({exit_code})
                     self.supervise(digest, spawn=spawn, **kwargs)
                 spawn.assert_not_called()
                 self.assertFalse((self.fixture.base / lease.seat_file(lease.LEASE_NAME, declarations.profile()["channels"])).exists())
+        accepted = self.fixture.cli("up", "--instance", self.fixture.instance_id,
+                                    "--head", self.manifest["head"], "--binary-sha256", digest,
+                                    "--wall-timeout", "5400", "--stop-grace", "0.1")
+        self.assertEqual(accepted.returncode, 0, accepted.stdout)
 
     def test_multiple_gateway_children_refuse_without_spawning(self):
         digest = self.binary_fixture()
@@ -665,6 +671,24 @@ sys.exit({exit_code})
         self.assertEqual(result.returncode, 5, result.stderr)
         self.assertEqual(json.loads(result.stdout), {"status": "DEFERRED_BUSY", "live_ready": False})
 
+    def test_second_long_up_explains_short_run_and_releases_priority(self):
+        digest = self.binary_fixture()
+
+        def run(seconds):
+            result = self.fixture.cli("up", "--instance", self.fixture.instance_id,
+                                      "--head", self.manifest["head"], "--binary-sha256", digest,
+                                      "--wall-timeout", seconds, "--stop-grace", "0.1")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["status"], "STOPPED")
+            return result.stderr
+
+        with lease.acquire_bots(self.fixture.base, BotLeaseTests.OTHER, SECOND, {}, long_run=True):
+            notice = run(601)
+            self.assertIn("장시간 시험", notice)
+            self.assertIn("600초", notice)
+            self.assertNotIn("600초", run(600))
+        self.assertNotIn("600초", run(5400))
+
     def test_gateways_of_one_bot_start_five_seconds_apart_after_slow_preparation(self):
         digest, second, starts = self.binary_fixture(), str(uuid.uuid4()), []
         selected = declarations.profile()
@@ -760,12 +784,13 @@ class KeeperAdmissionTests(unittest.TestCase):
     def test_protocol_binds_exact_root_nonce_and_action(self):
         nonce = str(uuid.uuid4())
         valid = {"root": str(self.root), "nonce": nonce, "action": "down"}
-        self.assertTrue(keeper.valid_request(valid, self.root, nonce))
-        for field, wrong in [("root", str(self.base / str(uuid.uuid4()))),
-                             ("nonce", str(uuid.uuid4())), ("action", "kill-pid")]:
-            value = valid | {field: wrong}
-            self.assertFalse(keeper.valid_request(value, self.root, nonce))
-        self.assertFalse(keeper.valid_request(valid | {"pid": os.getpid()}, self.root, nonce))
+        for action in ("down", "restart"):
+            valid["action"] = action
+            self.assertTrue(keeper.valid_request(valid, self.root, nonce))
+            for field, wrong in [("root", str(self.base / str(uuid.uuid4()))),
+                                 ("nonce", str(uuid.uuid4())), ("action", "kill-pid")]:
+                self.assertFalse(keeper.valid_request(valid | {field: wrong}, self.root, nonce))
+            self.assertFalse(keeper.valid_request(valid | {"pid": os.getpid()}, self.root, nonce))
         for value in (None, [], {}, True):
             self.assertFalse(keeper.valid_request(valid | {"action": value}, self.root, nonce))
 
@@ -1000,6 +1025,78 @@ class ResourceAuthorityTests(ResourceFixture):
 
 
 class VerifiedSupervisorWiringTests(unittest.TestCase):
+    def test_restart_replaces_only_a_verified_exited_gateway(self):
+        from tests.test_dev_instance_down import InstanceDownTests
+        from tests.test_dev_instance_identity import ControlProtocolTests
+        for case in ('restart', 'refused', 'down', 'down_during_health'):
+            with self.subTest(case=case), contextlib.ExitStack() as stack:
+                server, pool = ControlProtocolTests(), InstanceDownTests()
+                server.setUp()
+                stack.callback(server.doCleanups)
+                stack.callback(pool.doCleanups)
+                pool.root, pool.manifest, pool.fixture = server.root, server.manifest, server.base.fixture.fixture
+                root, children = server.root, []
+                owner = stack.enter_context(lease.acquire(root, root.name, pool.manifest['profile']['channels']))
+                server.nonce = owner.nonce
+                if case == 'refused':
+                    server.mode = 'redirect'
+                spec = pool._fixture_spec()
+                process, control = pool._fixture_keeper(f'''
+import socket, sys
+from pathlib import Path
+from scripts.dev_instance import keeper, resources
+from scripts.dev_instance.manifest import read_json
+resources.ResourceOwner.start = lambda self: None
+with socket.socket(fileno=int(sys.argv[1])) as lifeline:
+    keeper.serve(lifeline, read_json(Path(sys.argv[2])/'manifest.json'), read_json(Path(sys.argv[3])), {owner.nonce!r})
+''')
+                def spawn(*args, **kwargs):
+                    if children:
+                        self.assertEqual(children[-1].returncode, 0)
+                        self.assertFalse(server.ack.exists())
+                        self.assertIsNone(process.poll())
+                    server.start()
+                    children.append(server.child)
+                    return server.child
+
+                shutdown = stack.enter_context(socket.socket(socket.AF_UNIX))
+                def down():
+                    shutdown.connect(str(root / keeper.SOCKET_FILE))
+                    keeper.send(shutdown, dict(root=str(root), nonce=owner.nonce, action='down'))
+                    self.assertEqual(keeper.request(root, owner.nonce, 'restart')['state'], 'HOLD')
+
+                def health(manifest, nonce, pid, *args, **kwargs):
+                    if case == 'down_during_health' and len(children) == 2:
+                        down()
+                        kwargs['alive']()
+                    return dict(instance_id=root.name, nonce=nonce, pid=pid, live_ready=True)
+
+                publish = lifecycle.publish_runtime
+                def published(path, name, record, **kwargs):
+                    receipt = publish(path, name, record, **kwargs)
+                    if record['live_ready']:
+                        if len(children) == 1:
+                            with socket.socket(socket.AF_UNIX) as client:
+                                client.connect(str(root / keeper.SOCKET_FILE))
+                                keeper.send(client, dict(root=str(root), nonce=owner.nonce, action='restart'))
+                                self.assertEqual(keeper.receive(client)['state'], 'ACCEPTED')
+                            self.assertEqual(keeper.request(root, owner.nonce, 'restart')['state'], 'HOLD')
+                        if case == 'down' or len(children) == 2:
+                            down()
+                    return receipt
+
+                stack.enter_context(mock.patch.object(keeper, 'launch', return_value=(process, control)))
+                stack.enter_context(mock.patch.object(lifecycle.identity, 'wait_health', health))
+                stack.enter_context(mock.patch.object(lifecycle, 'publish_runtime', published))
+                result = lifecycle._supervise_resources(pool.manifest, spec, Path('/synthetic/agentdesk'),
+                    child_environment(pool.manifest, {}), owner, time.monotonic()+15, 2, spawn, None,
+                    verification=(32, server.digest, server.observed))
+                expected = int(case in ('restart', 'down_during_health'))
+                self.assertEqual((result['max_gateway'], result['restarts'], len(children)), (1, expected, 1+expected))
+                self.assertEqual(result['status'], 'HOLD' if case == 'refused' else 'STOPPED')
+                if case != 'refused':
+                    self.assertTrue(keeper.receive(shutdown)['known_resources_closed'])
+
     def run_verified_stop(self, refused, sockets=None, bots=None):
         from scripts.dev_instance import identity, keeper
         manifest = {'root':'/synthetic/verified-instance', 'head':'a'*40}
@@ -1087,7 +1184,8 @@ class VerifiedSupervisorWiringTests(unittest.TestCase):
         child.kill.assert_not_called()
 
     def test_a_lost_bot_lease_stops_the_gateway_and_never_reports_a_clean_stop(self):
-        result, child = self.run_verified_stop(False, bots=mock.Mock(fd=33, alive=lambda: False))
+        bots = mock.Mock(fd=33, alive=lambda: False, staggered=lambda spawn, deadline: spawn)
+        result, child = self.run_verified_stop(False, bots=bots)
         self.assertEqual((result['status'], child.returncode), ('HOLD', 0))
 
     def test_ready_withdrawal_drops_removed_owned_socket_witness(self):

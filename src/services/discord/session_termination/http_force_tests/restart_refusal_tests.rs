@@ -5,11 +5,12 @@ use crate::db::dispatched_session_canonical_identity::{
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookup, HostedLookupKey, HostedRecord, HostedState, load_hosted_execution_pg,
 };
-use crate::services::discord::commands::restart_channel_for_tests;
+use crate::services::discord::commands::{restart, restart_channel_for_tests};
 use crate::services::discord::queue_io::cancel_backstop_test_support as wake_probe;
 use crate::services::discord::queue_io::input_owner::admission::{
     Admission, AdmissionTicket, TurnBind, admit, exact_turn,
 };
+use crate::services::discord::queue_io::input_owner::restart_seed::SeedStatus;
 use crate::services::turn_orchestrator::{PendingQueueItem, v2_queue};
 use poise::serenity_prelude as serenity;
 
@@ -139,7 +140,8 @@ fn restart_common_refuses_future_unplaced_and_foreign_canonical_rows_pg() {
                 "{case}: a request that ends nothing warns of no lost turn: {replies:?}");
             assert!(replies.iter().all(|reply|
                 !reply.contains("종료를 확인했습니다") && !reply.contains("Ready") &&
-                !reply.contains("인사말 turn을 시작했습니다")), "{case}: {replies:?}");
+                !reply.contains(restart::GREETING_STARTED) &&
+                !reply.contains(restart::hosted::greeting(SeedStatus::Settled))), "{case}: {replies:?}");
             let after_row: Value = sqlx::query_scalar("SELECT to_jsonb(s) FROM sessions s WHERE session_key=$1")
                 .bind(&node.key).fetch_one(&node.pool).await.unwrap();
             assert_eq!(after_row, before_row, "{case}: raw row, selector, status and dispatch are unchanged");

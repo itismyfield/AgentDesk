@@ -97,6 +97,10 @@ fn reviewing(run: &Run) -> bool {
     decision::owner_review(run) && decision::review_thread(run).is_some()
 }
 
+fn worker_handles(run: &Run) -> bool {
+    run.evidence["cancel"] == true || run.evidence["turn_id"].is_null() && !agent::postponed(run)
+}
+
 fn assigned(run: &Run) -> bool {
     run.state != State::Reserved || (run.node_id.is_some() && run.agent().is_some())
 }
@@ -253,9 +257,7 @@ impl Engine {
                 }) else {
                     return Ok(());
                 };
-                if run.node_id.as_ref() != Some(&self.node)
-                    || (run.evidence["cancel"] != true && !run.evidence["turn_id"].is_null())
-                {
+                if run.node_id.as_ref() != Some(&self.node) || !worker_handles(run) {
                     return Ok(());
                 }
                 if let Some(by) = run.agent() {
@@ -309,6 +311,14 @@ impl Engine {
                     let tended = tokio::time::timeout(TEND_LIMIT, tended).await;
                     if let Err(error) = tended.map_err(Error::from).flatten() {
                         tracing::warn!(run = %run.id, %error, "project run not advanced");
+                        if run.agent().is_some()
+                            && agent::overdue(open, run)
+                            && let Err(error) = self
+                                .stalled(config, run, "재호출 조건을 확인하지 못했어요")
+                                .await
+                        {
+                            tracing::warn!(run = %run.id, %error, "project delay not saved");
+                        }
                     }
                 }
             }
@@ -443,6 +453,11 @@ impl Engine {
             .as_deref()
             .filter(|node| *node != agent::THREADS && run.agent().is_some());
         if worker.is_some_and(|node| run.started_at.is_none() || !room.online.contains(node)) {
+            if agent::overdue(open, run) {
+                return self
+                    .stalled(config, run, "실행 노드가 오프라인이에요")
+                    .await;
+            }
             return Ok(());
         }
         let full = room.slots == 0 && run.agent().is_some() || room.capped.contains(&run.id);
@@ -453,7 +468,7 @@ impl Engine {
         }
         let Some(by) = run.agent() else { return Ok(()) };
         let cancelling = run.evidence["cancel"] == true;
-        if worker.is_some() && (cancelling || run.evidence["turn_id"].is_null()) {
+        if worker.is_some() && worker_handles(run) {
             return Ok(());
         }
         if run.state == State::Reserved && !cancelling {

@@ -33,3 +33,9 @@ An old terminal record can remain in storage. A new message uses the current hos
 The server reads `ADK_HOSTED_ADMISSION` at startup. Setting it to `off` stops admission. When the server sees `hosted/admission-off` under the runtime root, admission stays stopped until the file is removed and the server restarts. A failed check of that file blocks the current operation.
 
 To disable cancellation or termination explicitly, set `runtime.session_cancel_enabled` or `runtime.session_terminate_enabled` to `false`. Missing settings leave the operation available subject to its normal authorization checks. A termination veto also blocks automatic expiry.
+
+## Investigate repeated launches
+
+The server reuses the login shell search path for its lifetime. If a credential helper still runs each time a shell starts, check the launcher and the shell startup scripts for that account. Where the credential manager supports it, load the value once into the private parent process and pass it only to authorized children. Restart that parent after rotation. Keep credentials out of command arguments, files and logs.
+
+Claude writes its latest settings and quota when it updates the status line. A quiet window can leave an older record. Check its timestamp before using it to diagnose a settings change.

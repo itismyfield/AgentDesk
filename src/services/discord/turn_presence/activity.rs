@@ -1,7 +1,7 @@
 use crate::services::session_host::with_tmux_source_authority;
 #[cfg(unix)]
 use crate::services::session_host::{
-    model::{BlockedKind, HostLiveness, HostStatusObservation, Osc7501Record, Osc7501State},
+    model::{BlockedKind, HostStatusObservation, Osc7501Record, Osc7501State},
     registry::CoreExecution,
     thread_host::{ReattachRoute, reattach_route},
 };
@@ -510,13 +510,15 @@ async fn read_now(
         _ => return unstamped(observed(Activity::Unknown, "provider_unsupported")),
     };
     #[cfg(unix)]
+    let tick = _quiet.map_or_else(Instant::now, |(_, now)| now.into_std());
+    #[cfg(unix)]
     let (bound, admitted) = match _quiet {
         Some((quiet, now)) => {
             use crate::db::dispatched_sessions::hosted_execution::HostedState;
             let mut run = quiet.hosted_view(shared, provider, channel, now).await;
             if let Some(pending) = run.take_if(|run| run.record.state == HostedState::Pending) {
                 if let Ok(read) =
-                    tokio::task::spawn_blocking(move || HostReading::read(pending)).await
+                    tokio::task::spawn_blocking(move || HostReading::read(pending, tick)).await
                     && reattach_route(channel.get()).as_ref() == Some(&read.route)
                 {
                     choice_window::note(channel.get(), &read, None);
@@ -581,7 +583,7 @@ async fn read_now(
         crate::services::tui_o::shadow::capture::io_trace::take();
         let answer = judge(&held, &ports, shadow, channel.get(), target);
         #[cfg(unix)]
-        let answer = HostReading::observe(&held, admitted, answer);
+        let answer = HostReading::observe(&held, admitted, answer, tick);
         #[cfg(all(unix, any(test, feature = "test-support")))]
         observation_hook_test_support::record_io(
             channel.get(),
@@ -619,15 +621,14 @@ impl HostReading {
             && !crate::services::session_host::execution_closing(&self.nonce)
     }
 
-    fn read(unbound::hosted_bound::View { record, route }: unbound::hosted_bound::View) -> Self {
+    fn read(
+        unbound::hosted_bound::View { record, route }: unbound::hosted_bound::View,
+        tick: Instant,
+    ) -> Self {
         use HostStatusObservation::*;
         use SessionLiveness::*;
-        let read = |core: CoreExecution| match core.host().observe_status(core.session()) {
-            Reported(status) => match core.liveness() {
-                HostLiveness::Live => (Some(status), Alive),
-                HostLiveness::DeadOrAbsent => (None, Missing),
-                HostLiveness::ProbeError => (None, ProbeFailed),
-            },
+        let read = |core: CoreExecution| match core.observed_status(tick) {
+            Reported(status) => (Some(status), Alive),
             Exited => (None, Missing),
             Unavailable(_) => (None, ProbeFailed),
             Silent | Unsupported => (None, Unknown),
@@ -649,13 +650,14 @@ impl HostReading {
         watch: &Mutex<Watch>,
         run: Option<unbound::hosted_bound::View>,
         mut answer: Answer,
+        tick: Instant,
     ) -> Answer {
         use BlockedKind::{Auth, Permission, Question};
         use Osc7501State::*;
         let (Some(run), Some(stamp)) = (run, &mut answer.1) else {
             return answer;
         };
-        let mut next = Self::read(run);
+        let mut next = Self::read(run, tick);
         let mut guard = lock(watch);
         let previous = guard.osc.as_ref().filter(|last| last.nonce == next.nonce);
         let last = previous.and_then(|last| last.turn);
@@ -693,12 +695,12 @@ impl HostReading {
         }
         if let Some(status) = status {
             let closed = stamp.closed.as_ref().ok().and_then(|end| end.range);
-            let finished = matches!(
-                (next.working_from, closed),
-                (Some((_, from)), Some(((open, _), _))) if open >= from
-            );
+            let unproven = match next.working_from {
+                Some((_, from)) => closed.is_some_and(|((open, _), _)| open >= from),
+                None => answer.0.reason == "catching_up",
+            };
             answer.0 = match (status.state, status.kind) {
-                (Working, _) if finished => answer.0,
+                (Working, _) if unproven => answer.0,
                 (Working, _) => observed(Activity::Busy, "osc_working"),
                 (Blocked, Some(Permission)) => observed(Activity::Busy, "osc_permission"),
                 (Blocked, Some(Question)) => observed(Activity::Busy, "osc_question"),

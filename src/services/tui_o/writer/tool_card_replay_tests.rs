@@ -419,7 +419,7 @@ async fn claude_repl_card_hides_only_empty_successful_poll() {
         let payloads = prepared_payloads_for_test(&ledger_path(&harness));
         assert_eq!(payloads[&serial].as_bytes(), saved.as_bytes());
         assert!(
-            matches!(&prepared.outcome, Some(PieceOutcome::Unresolved(reason)) if reason == "tool line missed at restart without message ID")
+            matches!(&prepared.outcome, Some(PieceOutcome::Unresolved(reason)) if reason.as_str() == "tool line missed at restart without message ID")
         );
         assert!(ledger.tool_card_message(&card_key("legacy")).is_none());
         assert_eq!(ledger.violation(), None);

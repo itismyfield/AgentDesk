@@ -92,8 +92,8 @@ def _call_expressions(source, *, raw=None):
 
 
 def _crate(root, repo, coverage, external, local_crates, occurrences=None, reference_expressions=False,
-           *, manifest_dir=None, structure=None):
-    inv = walk(root, repo, production=True, manifest_dir=manifest_dir)
+           *, manifest_dir=None, structure=None, cache_parent=None):
+    inv = walk(root, repo, production=True, manifest_dir=manifest_dir, cache_parent=cache_parent)
     if structure is not None:
         structure_ratchet.observe_sources(structure, inv)
     root, repo = root.resolve(), repo.resolve()
@@ -121,7 +121,7 @@ def _crate(root, repo, coverage, external, local_crates, occurrences=None, refer
         offsets = [t.start for t in tokens]
         rel = source.relative_to(repo).as_posix()
         if structure is not None:
-            structure_ratchet.observe_file_size(structure["files"], rel, inv.source_texts[source])
+            structure_ratchet.observe_file_size(structure["files"], rel, inv.source_texts[source], source)
         if reference_expressions and rel not in expressions:
             expressions[rel] = _call_expressions(source, raw=inv.source_texts[source])
         scopes, owners, metadata, openings = [], [outer], [], {}
@@ -496,7 +496,7 @@ def _workspace_edge(root, path, dependencies, resolvers, *, macro=False, namespa
 
 
 def analyze(repo: Path, *, occurrence_projection: list[dict] | None = None,
-            reference_expressions=False, measure_structure=False) -> dict:
+            reference_expressions=False, measure_structure=False, cache_parent=None) -> dict:
     """Measure every production crate root; unknown constructs always retain evidence."""
     coverage = {"reached_files": set(), "cfg_scope": "all-non-test-cfg-union", "read_failures": [],
                 "module_errors": [], "cfg_uncertainties": [], "unresolved_references": [], "cfg_conditions": [],
@@ -543,7 +543,7 @@ def analyze(repo: Path, *, occurrence_projection: list[dict] | None = None,
             external.update(name.replace("-", "_") for name in cargo.get(section, {}))
         found, crate_edges, references, workspace_refs, resolve_export, reached = _crate(
             repo / rel_root, repo, coverage, external, aliases, occurrences, reference_expressions,
-            manifest_dir=path.parent, structure=structure)
+            manifest_dir=path.parent, structure=structure, cache_parent=cache_parent)
         if rel_root in targets:
             resolvers[rel_root] = resolve_export
         if rel_root in libraries.values():
@@ -602,7 +602,7 @@ def analyze(repo: Path, *, occurrence_projection: list[dict] | None = None,
                     if owner in public:
                         public[owner].setdefault("members", set()).add((item, kind, name))
         graph["structure"] = structure_ratchet.measure(graph, structure["hub_routes"])
-        graph["structure"] |= structure_ratchet.measure_state(graph, structure, repo_path)
+        graph["structure"] |= structure_ratchet.measure_state(graph, structure, repo_path, cache_parent=cache_parent)
         graph["structure"]["public"] = structure_public.surface(public)
         graph["structure"]["giants"] = structure_ratchet.giant_files(structure["files"])
     return graph

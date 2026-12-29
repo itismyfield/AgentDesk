@@ -84,11 +84,12 @@ class ChannelLease:
         self.close()
 
 
-def acquire(state_dir, resource):
+def acquire(state_dir, resource, *, fd=None):
     """Take the lock without waiting; a holder is never preempted, expired or unlinked."""
     key = resource_key(resource)
     path = private_dir(Path(private_dir(state_dir)) / "locks") / f"{key}.lock"
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    if fd is None:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:
         info = os.fstat(fd)
         if (not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600

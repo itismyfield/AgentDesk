@@ -2,6 +2,7 @@
 """Offline native-stdin provider that replays recorded hook, transcript and screen events."""
 import base64
 import datetime
+import errno
 import hashlib
 import json
 import os
@@ -60,7 +61,13 @@ def wait_file(path):
 def wait_dialog_release(path):
     while not path.is_file():
         if select.select([0], [], [], 0.025)[0] and not path.is_file():
-            if not os.read(0, 1):
+            try:
+                data = os.read(0, 1)
+            except OSError as error:
+                if error.errno != errno.EIO:
+                    raise
+                data = b""
+            if not data:
                 raise SystemExit(0)
             append(CASE / "early-inputs.jsonl", {"at": stamp(), "provider": PROVIDER})
             raise RuntimeError("input before release")
@@ -620,4 +627,8 @@ try:
         append(CASE / "post-inputs.jsonl", {"raw_bytes": list(extra)})
 finally:
     if os.isatty(0):
-        termios.tcsetattr(0, termios.TCSANOW, original)
+        try:
+            termios.tcsetattr(0, termios.TCSANOW, original)
+        except termios.error as error:
+            if error.args[0] != errno.EIO:
+                raise
