@@ -7,7 +7,11 @@ use poise::serenity_prelude as serenity;
 
 use super::super::*;
 use super::control::clear_audit::{ClearCommand, failure_reply};
-use super::text_command_match::{TextCommand, TextCommandMatch, match_text_command};
+use super::text_command_match::{
+    TextCommand,
+    TextCommandMatch::{Kept, Retired},
+    match_text_command,
+};
 
 #[doc = "현재 작업을 중지하고 대화 세션은 유지합니다"]
 #[poise::command(slash_command, rename = "stop")]
@@ -89,7 +93,7 @@ pub(in crate::services::discord) async fn cmd_clear(ctx: Context<'_>) -> Result<
     log_command_received!(channel.get(), user_name, "/clear");
     let http = provider_http(&data.shared.http, ctx.serenity_context());
     let report = match ClearCommand::Slash
-        .clear_all(&(&http).into(), data, channel, user_id)
+        .clear_all(&(&http).into(), data, channel, ctx.author())
         .await
     {
         Ok(report) => report,
@@ -120,7 +124,7 @@ pub(in crate::services::discord) async fn clear_from_component(
             &(&ctx.http).into(),
             data,
             id_bridge::channel_id(component.channel_id),
-            id_bridge::user_id(component.user.id),
+            &component.user,
         )
         .await
     {
@@ -137,9 +141,14 @@ pub async fn handle_text_command(
     channel_id: ChannelId,
     text: &str,
 ) -> Result<bool, Error> {
-    let command = match match_text_command(text) {
-        Some(TextCommandMatch::Kept(command)) => command,
-        Some(TextCommandMatch::Retired(name, replacement)) => {
+    use crate::services::discord::http::send_channel_message_reply;
+    let say = |text: String| async move {
+        send_channel_message_reply(&ctx.http, msg, text).await?;
+        Ok::<_, Error>(())
+    };
+    let reply = match match_text_command(text) {
+        None => return Ok(false),
+        Some(Retired(name, replacement)) => {
             tracing::info!(
                 event = "discord_text_command_retired",
                 channel_id = channel_id.get(),
@@ -147,51 +156,43 @@ pub async fn handle_text_command(
                 command = name,
                 "discord_text_command_retired"
             );
-            let reply = match replacement {
+            match replacement {
                 Some(slash) => {
                     format!("`{name}` 텍스트 명령은 없어졌어요. `{slash}` 커맨드를 쓰세요.")
                 }
                 None => format!("`{name}` 텍스트 명령은 없어졌어요."),
-            };
-            let _ =
-                crate::services::discord::http::send_channel_message_reply(&ctx.http, msg, reply)
-                    .await;
-            return Ok(true);
+            }
         }
-        None => return Ok(false),
-    };
-
-    match command {
-        TextCommand::Stop => native_stop::handle(ctx, msg, data, channel_id).await,
-        TextCommand::TuiMode(mode) => {
-            let say = |text: String| async move {
-                crate::services::discord::http::send_channel_message_reply(&ctx.http, msg, text)
-                    .await
-                    .map(|_| ())
-                    .map_err(Error::from)
-            };
+        Some(Kept(TextCommand::Stop)) => {
+            return native_stop::handle(ctx, msg, data, channel_id).await;
+        }
+        Some(Kept(TextCommand::Model(provider))) => {
+            let target = data.shared.channel_runtime(channel_id, &provider).await;
+            if let Ok(target) = target
+                && data.shared.accepts_command(&msg.author).await
+                && target.shared.accepts_command(&msg.author).await
+                && data.choose(channel_id, &provider).await.is_ok()
+            {
+                format!("다음 답변 AI로 {}를 선택했어요.", provider.as_str())
+            } else {
+                "AI를 바꾸지 못했어요.".into()
+            }
+        }
+        Some(Kept(TextCommand::TuiMode(mode))) => {
             super::tuimode::answer(
                 data,
                 (ctx, channel_id, &msg.author),
                 msg.id.get(),
-                mode.map(|value| match value {
-                    super::text_command_match::TuiMode::On => super::tuimode::TuiMode::On,
-                    super::text_command_match::TuiMode::Off => super::tuimode::TuiMode::Off,
-                }),
+                mode,
                 std::future::ready(Ok(())),
                 say,
             )
             .await?;
-            Ok(true)
+            return Ok(true);
         }
-        TextCommand::Clear => {
-            let reply = match ClearCommand::Text
-                .clear_all(
-                    &(&ctx.http).into(),
-                    data,
-                    channel_id,
-                    id_bridge::user_id(msg.author.id),
-                )
+        Some(Kept(TextCommand::Clear)) => {
+            match ClearCommand::Text
+                .clear_all(&(&ctx.http).into(), data, channel_id, &msg.author)
                 .await
             {
                 Ok(report) => report.excluding(id_bridge::message_id(msg.id)).reply(),
@@ -207,15 +208,13 @@ pub async fn handle_text_command(
                     );
                     failure_reply(&error)
                 }
-            };
-            let _ =
-                crate::services::discord::http::send_channel_message_reply(&ctx.http, msg, reply)
-                    .await;
-            Ok(true)
+            }
         }
-        TextCommand::Restart => {
+        Some(Kept(TextCommand::Restart)) => {
             super::restart::run_text_restart(ctx, msg, data, channel_id).await?;
-            Ok(true)
+            return Ok(true);
         }
-    }
+    };
+    let _ = say(reply).await;
+    Ok(true)
 }

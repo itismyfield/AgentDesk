@@ -74,29 +74,6 @@ pub fn retired_provider_id(raw: &str) -> Option<&'static str> {
         .find(|id| *id == normalized)
 }
 
-const FROZEN_FIRST_COUNTERPART: &[(&str, &str)] = &[
-    ("claude", "codex"),
-    ("codex", "claude"),
-    ("antigravity", "codex"),
-];
-
-pub fn derived_counterpart_ids(provider_id: &str) -> Vec<&'static str> {
-    let first = FROZEN_FIRST_COUNTERPART
-        .iter()
-        .find(|(id, _)| *id == provider_id)
-        .map(|(_, first)| *first);
-    let mut rest: Vec<&'static str> = provider_catalog()
-        .iter()
-        .map(|entry| entry.id)
-        .filter(|id| *id != provider_id && Some(*id) != first)
-        .collect();
-    rest.sort_unstable();
-    match first {
-        Some(first) => std::iter::once(first).chain(rest).collect(),
-        None => rest,
-    }
-}
-
 impl ProviderDescriptor {
     pub fn matches_id_or_alias(&self, normalized: &str) -> bool {
         self.id == normalized || self.aliases.contains(&normalized)

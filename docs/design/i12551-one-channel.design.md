@@ -1,6 +1,6 @@
 # 한 에이전트의 같은 채널에서 Claude·Codex·Gemini로 이어 일하기
 
-Refs #12551 · 설계만 · 착수 시 `origin/main 6eba7cdc06dd` 기준. 아래 경로는 현재 코드, 숫자는 줄 번호, 변경량과 시험은 구현 계획이다. 시험 서버 실측은 아직 없다.
+Refs #12551 · 착수 시 `origin/main 6eba7cdc06dd` 기준. 아래 경로와 줄 번호는 설계 당시 기준이다. 변경량과 시험은 구현 계획이다. 시험 서버 실측은 아직 없다.
 **규칙 하나로 되는 것**은 AI 전환·복귀·백그라운드 결과 전달이다. 입력 직전에 그 대화가 받은 마지막 디스코드 글 번호 뒤에서 공개 원문을 고른다. **번호만으로 안 되는 것**은 조회할 필요를 아는 일과 세 봇 중 딱 하나가 답하게 하는 일이다. 채널별로 한 서버가 수신과 전환을 맡는다. 구현 추정 **순감 41줄**.
 `s`는 실제 채널 ID다. 스레드는 자기 ID를 쓴다. `p`는 Claude·Codex·Gemini(내부 Antigravity/agy) 중 하나다. Rust 파일은 `src/` 아래이며 `S/`는 `services/`, `D/`는 `S/discord/`, `R/`는 `server/routes/`다.
 첫 안(3490c1236c)의 별도 기록 표·판 번호·수정 및 삭제 추적·도구 출력 추가 수집은 뺀다. 조회 시점의 디스코드와 공개 카드, 작업 폴더를 쓴다.
@@ -131,26 +131,15 @@ DB·수신 완료, 입력·명령 통합, 커밋 직전에 기준 대비 `git di
 #10926의 `S/tui_o/writer/input_facts/queued.rs:96–103,141`는 Poll에 들어온 정확한 대기 입력만 실행으로 보고 닫힌 턴을 정산한다. `D/turn_presence/activity/unbound/hosted_bound_tests.rs:1058,1245`와 E-53처럼 다른 작업이 남아도 알림 답 종료 10초 내 입력 표시가 꺼지는지 본다. 이것만으로 다중 봇 게시 중복이나 기록 보존까지 증명되지는 않는다.
 
 ## 상태 차트
-`docs/statecharts/i8834/ModeInputs.tla:4–31`의 선택·대기와 `docs/statecharts/i11415/AgyAcpScreen.chart.mmd`의 Settled → Awaiting을 함께 본다. 상태는 담당·기존 턴·대기열에서 계산한다. 마지막 두 상태는 세션별로 독립이다.
+[한 채널의 AI 전환과 초기화](../statecharts/i12551/OneChannel.chart.mmd)에 전이를 모았다. 위쪽은 채널별 수신과 응답 상태이고 Resting, Reporting, ResetPending은 각 AI의 백그라운드 작업 상태다. 초기화 예약은 결과 게시 중에도 남는다. 진행 중인 작업이 없음을 확인한 뒤 다음 입력을 열 때 예약을 해제한다. 기본 봇 연결이 끊기면 복구까지 글이 늦어질 수 있다. 다른 봇에 수신을 넘기지 않는다.
 
-```mermaid
-stateDiagram-v2
-    Idle --> Idle: 즉시 변경 D/model_picker_interaction.rs:48
-    Idle --> Running: 담당 서버 배정 D/router/intake_dispatch/admission.rs:276
-    Running --> Running: 합류 확인 또는 대기 D/router/intake_gate/busy_inject.rs:183
-    Running --> Idle: 선택 유지와 답 완료 D/turn_finalizer/writer_completion.rs:226
-    Running --> Draining: K 뒤 담당 저장 D/model_picker_interaction.rs:183
-    Draining --> Draining: 미시작 원본 이동 D/router/intake_gate/busy_inject.rs:77
-    Draining --> Idle: 옛 답 정산과 대기 이관 완료 D/agy_delivery/projection.rs:404
-    Draining --> Recovering: 연결 교체 D/gateway_tenure.rs:78
-    Running --> Recovering: 시작 불명 D/router/intake_dispatch/replay_admission.rs:68
-    Recovering --> Draining: 변경과 옛 턴 복원 D/queue_io/input_owner/admission.rs:65
-    Recovering --> Running: 진행 확인 D/turn_finalizer/native_prepare.rs:18
-    Recovering --> Idle: 완료 대조 후 대기 재개 D/catch_up/settled_ledger_consult.rs:13
-    Resting --> Reporting: 자율 턴 D/turn_finalizer/active_supply.rs:1468
-    Reporting --> Resting: 게시 확인과 타 AI 조회 표시 D/agy_delivery/replay.rs:538
-```
-TLC에서 봇 3·서버 3·글 2·선택 2·늦은 알림·연결 교체를 교차한다. 미시작 원본 이동 중 장애, 101 대기와 102 합류도 넣는다. 원본당 소비 ≤1, 담당 외 답 0, 옛 답 정산 전 새 실행 0, 같은 세션의 위치 단조성, 증거 복구 뒤 대기 해소를 검사한다.
+### 시험 서버에서 확인할 전환
+- 실제로 초기화된 시험 인스턴스에서만 `!model <AI>`를 인식한다. 일반 서버에서는 기존 `/model` 안내를 유지한다. 인자가 없거나 여럿이거나 지원하지 않는 이름이면 선택을 저장하지 않는다. 시험용 발신 봇은 현재 AI와 대상 AI가 각각 허용해야 한다. 다른 AI의 대화를 지울 때도 해당 AI의 허용 목록을 확인한다.
+- `/model`의 저장, 다른 AI로의 `/resume` 성공, 시험용 글 명령은 모두 `Data::choose`를 거친다. 시험용 글 명령은 AI만 고르고 개별 모델 설정은 유지한다. 수신 연결과 대화 주소도 유지한다. AI별 짝 채널을 찾던 우선순위는 제거했다.
+- 전용 기존 부모 한 곳에서 Claude → Codex → Claude로 돌아오며 매번 직전 답의 임의 낱말을 확인한다. 진행 중 전환은 이전 답의 완료와 두 대기 글의 순서를 검사한다. 별도 전환 직후 대기 원본을 확인하고 서버를 재시작해 선택과 답을 대조한다. 백그라운드 작업의 시작과 종료 사이에 `!clear`가 성공해야 하고 두 AI의 원세션 ID가 모두 달라져야 한다.
+- 시험 서버에는 Antigravity 로그인이 없다. 기존 주소·스레드 상속 시험과 기록 복구 시험으로 확인하는 범위를 구분한다. 배포 후 허가된 시험 채널에서 실제 Antigravity 전환, 작업 중 초기화, 게시와 재시작을 확인해야 한다. 아래 여섯 방향 평가와 TLC 검증은 별도 항목이다.
+
+TLC에서는 봇 3·서버 3·글 2·선택 2·늦은 알림·연결 교체를 교차한다. 미시작 원본 이동 중 장애, 101 대기와 102 합류도 넣는다. 원본당 소비 ≤1, 담당 외 답 0, 옛 답 정산 전 새 실행 0, 같은 세션의 위치 단조성, 증거 복구 뒤 대기 해소를 검사한다.
 
 ## 일이 이어지는지 재는 방법
 ADK E2E의 임대한 기존 부모 하나에서 Claude → Codex → Gemini → Claude → Gemini → Codex → Claude로 진행한다. 방향별 독립 표식 묶음을 이전 AI의 첫 지시·수정 지시·실제 편집·실행 결과·마지막 답에 나눠 둔다. 첫 지시의 공통 규칙은 전체 시작에도 둔다. 이전 방향의 값과 폐기한 대안은 오답이다.

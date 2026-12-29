@@ -763,9 +763,21 @@ pub(in crate::services::discord::queue_io) async fn enqueue_ordered(
 
 impl SharedData {
     pub(in crate::services::discord) async fn accepts_input(&self, input: &Intervention) -> bool {
+        self.accepts_author(input.author_id.get(), input.author_is_bot)
+            .await
+    }
+
+    pub(in crate::services::discord) async fn accepts_command(
+        &self,
+        user: &poise::serenity_prelude::User,
+    ) -> bool {
+        let driver = user.bot && matches!(crate::config::test_instance::current(), Ok(Some(_)));
+        self.accepts_author(user.id.get(), driver).await
+    }
+
+    async fn accepts_author(&self, id: u64, bot: bool) -> bool {
         let auth = self.settings.read().await;
-        let id = input.author_id.get();
-        if input.author_is_bot {
+        if bot {
             auth.allowed_bot_ids.contains(&id)
         } else {
             crate::services::discord::settings::user_is_authorized(&auth, id)

@@ -225,14 +225,14 @@ mod command {
             io: &TurnIo,
             data: &crate::services::discord::Data,
             channel: ChannelId,
-            actor: crate::domain::ids::UserId,
+            user: &poise::serenity_prelude::User,
         ) -> anyhow::Result<ClearReport> {
             let (shared, provider) = (&data.shared, &data.provider);
+            let actor = user.id.get();
             let Some(pool) = &shared.pg_pool else {
                 return self.run(io, shared, provider, channel, actor).await;
             };
             use crate::db::agents::{has_open_session, update_channel};
-            let actor = actor.get();
             let mut targets = Vec::new();
             for p in super::super::super::session::PROVIDERS {
                 if p == *provider {
@@ -248,9 +248,8 @@ mod command {
                     );
                     continue;
                 };
-                let authorized = crate::services::discord::settings::author_authorized;
                 anyhow::ensure!(
-                    authorized(&target.shared, actor).await,
+                    target.shared.accepts_command(user).await,
                     "다른 AI 대화를 초기화할 권한이 없습니다."
                 );
                 targets.push((target, port));

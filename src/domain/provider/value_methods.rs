@@ -1,7 +1,7 @@
 use super::{
     Feature, ProviderCapabilities, ProviderCompactionAdapter, ProviderDefaultBehavior,
     ProviderDescriptor, ProviderExecutionAdapter, ProviderKind, ProviderReadinessAdapter,
-    SessionFeatures, derived_counterpart_ids, provider_catalog,
+    SessionFeatures, provider_catalog,
 };
 
 impl ProviderKind {
@@ -18,23 +18,6 @@ impl ProviderKind {
         self.catalog_entry()
             .map(|entry| entry.display_name)
             .unwrap_or_else(|| self.as_str())
-    }
-
-    pub fn preferred_counterparts(&self) -> Vec<Self> {
-        if self.catalog_entry().is_none() {
-            return Vec::new();
-        }
-        derived_counterpart_ids(self.as_str())
-            .into_iter()
-            .filter_map(Self::from_str)
-            .collect()
-    }
-
-    pub fn counterpart(&self) -> Self {
-        self.preferred_counterparts()
-            .into_iter()
-            .next()
-            .unwrap_or_else(|| self.clone())
     }
 
     pub fn capabilities(&self) -> Option<ProviderCapabilities> {

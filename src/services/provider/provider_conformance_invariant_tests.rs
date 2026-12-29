@@ -170,21 +170,9 @@ fn provider_exec_registry_conformance_invariant() {
         assert!(!encoded_catalog.contains(secret_field));
     }
 
-    let expected_counterparts = [
-        (ProviderKind::Claude, vec![ProviderKind::Codex]),
-        (ProviderKind::Codex, vec![ProviderKind::Claude]),
-    ];
-    for (provider, mut expected) in expected_counterparts {
-        expected.insert(1, ProviderKind::Antigravity);
-        assert_eq!(provider.preferred_counterparts(), expected);
-    }
     assert_eq!(
         ProviderKind::from_str(" AGY "),
         Some(ProviderKind::Antigravity)
-    );
-    assert_eq!(
-        ProviderKind::Antigravity.preferred_counterparts(),
-        vec![ProviderKind::Codex, ProviderKind::Claude,]
     );
     let agy = catalog
         .iter()

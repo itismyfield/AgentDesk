@@ -1,0 +1,21 @@
+stateDiagram-v2
+    [*] --> Idle: 최초 수신 때 기본 AI 또는 부모의 현재 선택을 저장
+    Idle --> Idle: 유휴 상태에서 AI 선택과 이관 완료
+    Idle --> Running: 선택한 AI가 새 입력을 시작
+    Running --> Running: 현재 턴 합류 확인 또는 대기
+    Running --> Idle: 선택을 유지하고 답 완료
+    Running --> Draining: 선택을 저장하고 이전 AI가 답을 마칠 때까지 대기
+    Draining --> Draining: 미시작 원본을 순서대로 이관하고 새 글도 대기
+    Draining --> Idle: 이전 답 정산 및 이관 완료 후 새 AI 깨우기
+    Draining --> Recovering: 전환 중 수신 연결 교체
+    Running --> Recovering: 수신 연결 소실 또는 시작 여부 불명
+    Recovering --> Draining: 이전 AI와 미결 대기 글 확인
+    Recovering --> Running: 진행 중인 턴 확인
+    Recovering --> Idle: 완료 영수증 확인 후 대기 재개
+    Resting --> Reporting: 백그라운드 작업의 독립 응답
+    Reporting --> Resting: 원래 봇 게시 확인과 다른 AI의 읽기 표시
+    Reporting --> ResetPending: 초기화가 예약된 대화의 게시 완료
+    Idle --> Idle: 초기화 성공 후 같은 채널의 모든 AI에 새 경계 적용
+    Resting --> ResetPending: 초기화 때 실행 중인 작업을 보존하고 이전 대화 재개 차단
+    ResetPending --> Reporting: 보존한 작업의 결과 전달
+    ResetPending --> Resting: 작업 종료 뒤 다음 입력 전 남은 초기화 완료
