@@ -23,7 +23,7 @@ Discord의 등록 목록은 [`commands::registration::slash_commands`](../src/se
 | `/queue` | `all` | Discord 기본 boolean UI, ID·이름 인자 아님 | `commands/diagnostics/mod.rs` | #7678-1 |
 | `/health` | 없음 | 대상 인자 없음 | `commands/diagnostics/mod.rs` | #7678-1 |
 | `/allowall` | `action` | 기존 choices: on / off / status | `commands/config.rs` | #6486 |
-| `/usage` | `period` | 기존 choices: ratelimit / month | `commands/receipt.rs` | #7678-1 |
+| `/usage` | `period` | 선택 choices: 한도 기간 / 최근 30일, 생략하면 한도 기간 | `commands/receipt.rs` | #7678-1 |
 | `/usage-footer` | `action` | 선택 choices: on / off, 생략하면 현재 채널의 쿼터 표시를 토글 | `commands/usage_footer.rs` | #8141 |
 | `/help` | 없음 | 대상 인자 없음 | `commands/help.rs` | #7678-1 |
 | `/system-prompt` | 없음 | 대상 인자 없음 | `commands/system_prompt.rs` | #7678-1 |
