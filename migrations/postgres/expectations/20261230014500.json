@@ -1,0 +1,11 @@
+[
+  "constraint:turns_execution_scope",
+  "table:transcript_bodies",
+  "table:archived_transcript_bodies",
+  "table:transcript_turns",
+  "column:session_transcripts.duration_ms",
+  "column:session_transcripts_archive.duration_ms",
+  "index:archived_transcript_turn",
+  "trigger:session_transcripts:adk_store_transcript",
+  "trigger:session_transcripts_archive:adk_archive_transcript"
+]

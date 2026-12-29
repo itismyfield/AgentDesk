@@ -115,32 +115,30 @@ async fn yield_to_foreground(should_yield: &impl Fn() -> bool) {
 }
 
 async fn retain_session_transcripts(pool: &PgPool, report: &mut RetentionReport) -> Result<()> {
+    let mut tx = pool.begin().await?;
     let archived = sqlx::query(
-        "INSERT INTO session_transcripts_archive \
-             (id, turn_id, session_key, channel_id, agent_id, provider, dispatch_id, \
-              user_message, assistant_message, events_json, duration_ms, created_at) \
-         SELECT s.id, s.turn_id, s.session_key, s.channel_id, s.agent_id, s.provider, \
-                s.dispatch_id, s.user_message, s.assistant_message, s.events_json, \
-                s.duration_ms, s.created_at \
-         FROM session_transcripts s \
-         WHERE s.created_at < NOW() - ($1::INT || ' days')::INTERVAL \
-           AND NOT EXISTS ( \
-               SELECT 1 FROM session_transcripts_archive a WHERE a.id = s.id \
-           )",
+        "INSERT INTO archived_transcript_bodies
+             (id, turn_id, session_key, channel_id, agent_id, provider, dispatch_id,
+              user_message, assistant_message, events_json, duration_ms, created_at)
+         SELECT id, turn_id, session_key, channel_id, agent_id, provider, dispatch_id,
+                user_message, assistant_message, events_json, duration_ms, created_at
+         FROM transcript_bodies WHERE created_at < NOW() - make_interval(days => $1)
+         FOR UPDATE ON CONFLICT (id) DO NOTHING",
     )
     .bind(TRANSCRIPT_RETENTION_DAYS)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
     report.record("session_transcripts_archive", "insert", archived);
-
-    retain_table_by_where(
-        pool,
-        report,
-        "session_transcripts",
-        CREATED_AT,
-        TRANSCRIPT_RETENTION_DAYS,
+    let deleted = sqlx::query(
+        "DELETE FROM transcript_bodies b USING archived_transcript_bodies a
+         WHERE a.id = b.id AND b.created_at < NOW() - make_interval(days => $1)",
     )
-    .await
+    .bind(TRANSCRIPT_RETENTION_DAYS)
+    .execute(&mut *tx)
+    .await?;
+    report.record("session_transcripts", "delete", deleted);
+    tx.commit().await?;
+    Ok(())
 }
 
 async fn retain_table_by_where(
@@ -178,7 +176,7 @@ async fn retain_turns(pool: &PgPool, report: &mut RetentionReport) -> Result<()>
          WHERE t.finished_at < NOW() - ($1::INT || ' days')::INTERVAL \
            AND NOT EXISTS ( \
                SELECT 1 FROM turns_archive a WHERE a.turn_id = t.turn_id \
-           )",
+           ) FOR UPDATE",
     )
     .bind(TURNS_RETENTION_DAYS)
     .execute(&mut *tx)

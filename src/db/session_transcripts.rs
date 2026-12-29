@@ -234,15 +234,14 @@ pub async fn persist_ticketless_run_pg(
         return Ok(());
     };
     prepared.channel_context = false;
-    prepared.duration_ms = prepared.duration_ms.map(|ms| ms.min(i32::MAX.into()));
     prepared.record_ids = vec![record_id.to_owned()];
     let mut tx = pool.begin().await?;
     lock_transcript_records(&mut tx, &prepared.record_ids).await?;
     let unstored: bool = sqlx::query_scalar(
         "SELECT $2::timestamptz > NOW() - make_interval(days => $3::int)
-             AND (SELECT COUNT(*) FROM session_transcripts WHERE record_ids && $1::text[]) = 0
+             AND (SELECT COUNT(*) FROM transcript_bodies WHERE record_ids && $1::text[]) = 0
              AND NOT EXISTS (
-                 SELECT 1 FROM session_transcripts
+                 SELECT 1 FROM transcript_bodies
                  WHERE record_ids IS NULL AND created_at >= $2
              )",
     )
@@ -251,53 +250,10 @@ pub async fn persist_ticketless_run_pg(
     .bind(TRANSCRIPT_RETENTION_DAYS)
     .fetch_one(&mut *tx)
     .await?;
-    if unstored && write_turn_pg_on(&mut *tx, &prepared, false).await? {
-        sqlx::query("UPDATE session_transcripts SET created_at = $2 WHERE turn_id = $1")
-            .bind(&prepared.turn_id)
-            .bind(closed_at)
-            .execute(&mut *tx)
-            .await?;
-        record_ticketless_usage(&mut tx, &prepared, closed_at, usage).await?;
+    if unstored {
+        write_turn_pg_on(&mut *tx, &prepared, false, None, Some((closed_at, usage))).await?;
     }
     tx.commit().await?;
-    Ok(())
-}
-
-async fn record_ticketless_usage(
-    tx: &mut Transaction<'_, Postgres>,
-    entry: &PreparedSessionTranscript,
-    closed_at: chrono::DateTime<chrono::Utc>,
-    usage: TurnTokenUsage,
-) -> Result<()> {
-    let count = |tokens: u64| i64::try_from(tokens).unwrap_or(i64::MAX);
-    sqlx::query(
-        "INSERT INTO turns (
-            turn_id, session_key, channel_id, agent_id, provider, started_at, finished_at,
-            duration_ms, input_tokens, cache_create_tokens, cache_read_tokens, output_tokens
-         ) SELECT $1, $2, $3, $4, $5,
-                  $6::timestamptz - GREATEST($7::bigint, 0) * INTERVAL '1 millisecond', $6,
-                  $7, $8, $9, $10, $11
-         WHERE $1 LIKE 'claude-run:%' OR EXISTS (SELECT 1 FROM turns WHERE turn_id = $1)
-         ON CONFLICT (turn_id) DO UPDATE SET
-            input_tokens = EXCLUDED.input_tokens,
-            cache_create_tokens = EXCLUDED.cache_create_tokens,
-            cache_read_tokens = EXCLUDED.cache_read_tokens,
-            output_tokens = EXCLUDED.output_tokens
-         WHERE turns.output_tokens = 0",
-    )
-    .bind(&entry.turn_id)
-    .bind(&entry.session_key)
-    .bind(&entry.channel_id)
-    .bind(&entry.agent_id)
-    .bind(&entry.provider)
-    .bind(closed_at)
-    .bind(entry.duration_ms)
-    .bind(count(usage.input_tokens))
-    .bind(count(usage.cache_create_tokens))
-    .bind(count(usage.cache_read_tokens))
-    .bind(count(usage.output_tokens))
-    .execute(&mut **tx)
-    .await?;
     Ok(())
 }
 
@@ -478,7 +434,7 @@ async fn persist_transcript(
     if committed && !record_ids.is_empty() {
         sqlx::query(
             "WITH replaced AS (
-                 DELETE FROM session_transcripts
+                 DELETE FROM transcript_bodies
                  WHERE record_ids && $1::text[] AND turn_id LIKE 'claude-run:%'
                  RETURNING turn_id
              ) DELETE FROM turns USING replaced WHERE turns.turn_id = replaced.turn_id",
@@ -524,7 +480,7 @@ async fn persist_turn_pg_on<'e, E>(executor: E, entry: &PreparedSessionTranscrip
 where
     E: sqlx::Executor<'e, Database = Postgres>,
 {
-    write_turn_pg_on(executor, entry, true).await?;
+    write_turn_pg_on(executor, entry, true, None, None).await?;
     Ok(())
 }
 
@@ -533,42 +489,16 @@ async fn persist_native_turn_pg_on(
     entry: &PreparedSessionTranscript,
     expected: &NativeTranscriptRevision,
 ) -> Result<bool> {
-    match &expected.row {
-        None if write_turn_pg_on(&mut **tx, entry, false).await? => return Ok(true),
-        None => {}
-        Some((id, version)) => {
-            let written = bind_transcript(
-                "UPDATE session_transcripts SET
-                     session_key = $2,
-                     channel_id = $3,
-                     agent_id = COALESCE(agent_id, $4),
-                     provider = $5,
-                     user_message = $6,
-                     assistant_message = $7,
-                     events_json = CAST($8 AS jsonb),
-                     duration_ms = $9,
-                     channel_context = channel_context AND $10,
-                     record_ids = COALESCE(NULLIF($11::text[], '{}'), record_ids)
-                 WHERE turn_id = $1 AND channel_id = $3 AND id = $12 AND xmin::text = $13",
-                entry,
-            )
-            .bind(id)
-            .bind(version)
-            .execute(&mut **tx)
-            .await?
-            .rows_affected();
-            if written == 1 {
-                return Ok(true);
-            }
-        }
+    if write_turn_pg_on(&mut **tx, entry, false, expected.row.as_ref(), None).await? {
+        return Ok(true);
     }
     let same = sqlx::query_scalar::<_, bool>(
-        "SELECT session_key IS NOT DISTINCT FROM $3
-             AND provider IS NOT DISTINCT FROM $4
-             AND user_message = $5 AND assistant_message = $6 AND events_json = CAST($7 AS jsonb)
-             AND (NOT channel_context OR $8)
-             AND COALESCE(NULLIF(record_ids, '{}') && NULLIF($9::text[], '{}'), TRUE)
-         FROM session_transcripts WHERE turn_id = $1 AND channel_id = $2 FOR UPDATE",
+        "SELECT st.session_key IS NOT DISTINCT FROM $3
+             AND st.provider IS NOT DISTINCT FROM $4
+             AND st.user_message = $5 AND st.assistant_message = $6 AND st.events_json = CAST($7 AS jsonb)
+             AND (NOT st.channel_context OR $8)
+             AND COALESCE(NULLIF(st.record_ids, '{}') && NULLIF($9::text[], '{}'), TRUE)
+         FROM session_transcripts st JOIN transcript_bodies b USING (turn_id) WHERE turn_id = $1 AND st.channel_id = $2 FOR UPDATE OF b",
     )
     .bind(&entry.turn_id)
     .bind(&entry.channel_id)
@@ -588,61 +518,76 @@ async fn write_turn_pg_on<'e, E>(
     executor: E,
     entry: &PreparedSessionTranscript,
     replace: bool,
+    expected: Option<&(i64, String)>,
+    ticketless: Option<(chrono::DateTime<chrono::Utc>, TurnTokenUsage)>,
 ) -> Result<bool>
 where
     E: sqlx::Executor<'e, Database = Postgres>,
 {
-    let result = bind_transcript(
-        "INSERT INTO session_transcripts (
-            turn_id,
-            session_key,
-            channel_id,
-            agent_id,
-            provider,
-            user_message,
-            assistant_message,
-            events_json,
-            duration_ms,
-            channel_context,
-            record_ids
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, CAST($8 AS jsonb), $9, $10, $11::text[])
-         ON CONFLICT (turn_id) DO UPDATE SET
-            session_key = EXCLUDED.session_key,
-            channel_id = EXCLUDED.channel_id,
-            agent_id = COALESCE(EXCLUDED.agent_id, session_transcripts.agent_id),
-            provider = EXCLUDED.provider,
-            user_message = EXCLUDED.user_message,
-            assistant_message = EXCLUDED.assistant_message,
-            events_json = EXCLUDED.events_json,
-            duration_ms = EXCLUDED.duration_ms,
-            channel_context = session_transcripts.channel_context AND EXCLUDED.channel_context,
-            record_ids = COALESCE(NULLIF(EXCLUDED.record_ids, '{}'), session_transcripts.record_ids)
-         WHERE $12",
-        entry,
+    let (closed, usage) = ticketless.unzip();
+    let usage = usage.unwrap_or_default();
+    let count = |tokens: u64| i64::try_from(tokens).unwrap_or(i64::MAX);
+    Ok(sqlx::query_scalar(
+        "WITH stored AS (
+            INSERT INTO transcript_bodies AS b
+                (turn_id, user_message, assistant_message, events_json, channel_context, record_ids, created_at)
+            SELECT $1, $2, $3, $4::jsonb, $5, $6::text[], COALESCE($7, now())
+            WHERE $8::bigint IS NULL OR EXISTS (
+                SELECT FROM session_transcripts st JOIN transcript_bodies prior USING (turn_id)
+                WHERE prior.id = $8 AND turn_id = $1 AND st.channel_id = $9 FOR UPDATE OF prior)
+            ON CONFLICT (turn_id) DO UPDATE SET
+                user_message = EXCLUDED.user_message, assistant_message = EXCLUDED.assistant_message,
+                events_json = EXCLUDED.events_json, channel_context = b.channel_context AND EXCLUDED.channel_context,
+                record_ids = COALESCE(NULLIF(EXCLUDED.record_ids, '{}'), b.record_ids)
+            WHERE $10 OR (b.id = $8 AND b.xmin::text = $11)
+            RETURNING turn_id
+         ), context AS (
+            INSERT INTO turns AS t
+                (turn_id, channel_id, session_key, agent_id, provider, duration_ms, started_at, finished_at,
+                 input_tokens, cache_create_tokens, cache_read_tokens, output_tokens)
+            SELECT turn_id, $9, $12, $13, $14, $15,
+                   CASE WHEN turn_id LIKE 'claude-run:%' THEN
+                       $7::timestamptz - GREATEST($15::bigint, 0) * INTERVAL '1 millisecond' END,
+                   CASE WHEN turn_id LIKE 'claude-run:%' THEN $7 END, $16, $17, $18, $19
+            FROM stored WHERE NOT EXISTS (SELECT FROM turns_archive a WHERE a.turn_id = stored.turn_id)
+            ON CONFLICT (turn_id) DO UPDATE SET
+                channel_id = CASE WHEN t.started_at IS NULL THEN EXCLUDED.channel_id ELSE t.channel_id END,
+                session_key = COALESCE(t.session_key, EXCLUDED.session_key),
+                provider = COALESCE(t.provider, EXCLUDED.provider),
+                agent_id = COALESCE(t.agent_id, EXCLUDED.agent_id),
+                duration_ms = CASE WHEN t.started_at IS NULL THEN EXCLUDED.duration_ms ELSE t.duration_ms END,
+                input_tokens = CASE WHEN $7 IS NOT NULL AND t.output_tokens = 0 THEN $16 ELSE t.input_tokens END,
+                cache_create_tokens = CASE WHEN $7 IS NOT NULL AND t.output_tokens = 0 THEN $17 ELSE t.cache_create_tokens END,
+                cache_read_tokens = CASE WHEN $7 IS NOT NULL AND t.output_tokens = 0 THEN $18 ELSE t.cache_read_tokens END,
+                output_tokens = CASE WHEN $7 IS NOT NULL AND t.output_tokens = 0 THEN $19 ELSE t.output_tokens END
+         ), archived AS (
+            UPDATE turns_archive a SET agent_id = COALESCE(a.agent_id, $13),
+                session_key = COALESCE(a.session_key, $12), provider = COALESCE(a.provider, $14),
+                duration_ms = COALESCE(a.duration_ms, $15)
+            FROM stored WHERE a.turn_id = stored.turn_id
+         ) SELECT EXISTS (SELECT FROM stored)",
     )
+    .bind(&entry.turn_id)
+    .bind(&entry.user_message)
+    .bind(&entry.assistant_message)
+    .bind(&entry.events_json)
+    .bind(entry.channel_context)
+    .bind(&entry.record_ids)
+    .bind(closed)
+    .bind(expected.map(|row| row.0))
+    .bind(&entry.channel_id)
     .bind(replace)
-    .execute(executor)
-    .await
-    .map_err(|e| anyhow!("persist postgres transcript failed: {e}"))?;
-    Ok(result.rows_affected() == 1)
-}
-
-fn bind_transcript(
-    sql: &'static str,
-    entry: &PreparedSessionTranscript,
-) -> sqlx::query::Query<'static, Postgres, sqlx::postgres::PgArguments> {
-    sqlx::query(sql)
-        .bind(&entry.turn_id)
-        .bind(&entry.session_key)
-        .bind(&entry.channel_id)
-        .bind(&entry.agent_id)
-        .bind(&entry.provider)
-        .bind(&entry.user_message)
-        .bind(&entry.assistant_message)
-        .bind(&entry.events_json)
-        .bind(entry.duration_ms)
-        .bind(entry.channel_context)
-        .bind(&entry.record_ids)
+    .bind(expected.map(|row| &row.1))
+    .bind(&entry.session_key)
+    .bind(&entry.agent_id)
+    .bind(&entry.provider)
+    .bind(entry.duration_ms)
+    .bind(count(usage.input_tokens))
+    .bind(count(usage.cache_create_tokens))
+    .bind(count(usage.cache_read_tokens))
+    .bind(count(usage.output_tokens))
+    .fetch_one(executor)
+    .await?)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -888,6 +833,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_partial_transcript_shows_the_receipt_owner_in_either_order_pg() -> Result<()> {
+        use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
+        use crate::services::transcript_view::list_transcripts_pg;
+        use clear_fence_pg_tests::{create_pool, entry};
+
+        let (db, pool) = create_pool().await;
+        sqlx::query("INSERT INTO agents (id, name) VALUES ('reader', 'Reader')")
+            .execute(&pool)
+            .await?;
+        for turn_id in ["receipt-first", "transcript-first"] {
+            let save = || {
+                persist_turn_db(
+                    Some(&pool),
+                    PersistSessionTranscript {
+                        session_key: None,
+                        provider: None,
+                        ..entry(turn_id, "1", 0)
+                    },
+                )
+            };
+            if turn_id == "transcript-first" {
+                assert!(save().await?);
+            }
+            record_turn_receipt(
+                &pool,
+                &TurnReceipt {
+                    turn_id,
+                    channel_id: "1",
+                    agent_id: Some("reader"),
+                    provider: "codex",
+                    session_key: Some("owner"),
+                    started_at: None,
+                    consumed_origin_ids: &[],
+                    outcome: TerminalOutcome::Completed,
+                    confirmed_at: chrono::Utc::now(),
+                },
+            )
+            .await?;
+            if turn_id == "receipt-first" {
+                assert!(save().await?);
+            }
+        }
+        let rows = list_transcripts_pg(&pool, "reader", 10, None).await?;
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            assert_eq!(row.session_key.as_deref(), Some("owner"));
+            assert_eq!(row.provider.as_deref(), Some("codex"));
+            assert_eq!(row.agent_id.as_deref(), Some("reader"));
+        }
+        pool.close().await;
+        db.drop().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn a_transcript_reads_the_confirmed_turn_duration_in_any_store_order_pg() -> Result<()> {
         use crate::db::turns::{
             TerminalOutcome, TurnReceipt, measure_turn_receipt, record_turn_receipt,
@@ -1019,10 +1019,11 @@ mod tests {
         .fetch_all(&pool)
         .await?;
         assert_eq!(raced, [true; 20]);
-        let counted: Vec<String> =
-            sqlx::query_scalar("SELECT turn_id FROM turns ORDER BY finished_at")
-                .fetch_all(&pool)
-                .await?;
+        let counted: Vec<String> = sqlx::query_scalar(
+            "SELECT turn_id FROM turns WHERE finished_at IS NOT NULL ORDER BY finished_at",
+        )
+        .fetch_all(&pool)
+        .await?;
         assert_eq!(counted, ["claude-run:1:kept", "claude-run:1:notice"]);
         pool.close().await;
         db.drop().await;

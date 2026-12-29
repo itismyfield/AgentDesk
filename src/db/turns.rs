@@ -157,6 +157,11 @@ pub(crate) async fn record_turn_receipt_checked(
                    COALESCE($11::bigint, 0), COALESCE($12::bigint, 0), COALESCE($13::bigint, 0), COALESCE($14::bigint, 0), $15)
          ON CONFLICT(turn_id) DO UPDATE SET
             thread_id = COALESCE(turns.thread_id, EXCLUDED.thread_id),
+            channel_id = CASE WHEN turns.started_at IS NULL THEN EXCLUDED.channel_id ELSE turns.channel_id END,
+            session_key = CASE WHEN turns.started_at IS NULL THEN COALESCE(EXCLUDED.session_key, turns.session_key) ELSE turns.session_key END,
+            agent_id = CASE WHEN turns.started_at IS NULL THEN COALESCE(EXCLUDED.agent_id, turns.agent_id) ELSE turns.agent_id END,
+            provider = CASE WHEN turns.started_at IS NULL THEN EXCLUDED.provider ELSE turns.provider END,
+            duration_ms = CASE WHEN turns.started_at IS NULL THEN NULL ELSE turns.duration_ms END,
             consumed_origin_ids = CASE WHEN $10
                 AND turns.terminal_outcome <> EXCLUDED.terminal_outcome
                 AND EXCLUDED.terminal_outcome <> 'completed'
@@ -165,10 +170,10 @@ pub(crate) async fn record_turn_receipt_checked(
                 FROM unnest(turns.consumed_origin_ids || EXCLUDED.consumed_origin_ids) AS origin
                 ORDER BY origin
             ) END,
-            started_at = CASE WHEN $10 AND turns.terminal_outcome IS NULL
+            started_at = CASE WHEN turns.started_at IS NULL OR $10 AND turns.terminal_outcome IS NULL
                 AND turns.session_key IS NOT DISTINCT FROM EXCLUDED.session_key
                 THEN EXCLUDED.started_at ELSE turns.started_at END,
-            finished_at = CASE WHEN $10 AND turns.terminal_outcome IS NULL
+            finished_at = CASE WHEN turns.started_at IS NULL OR $10 AND turns.terminal_outcome IS NULL
                 THEN EXCLUDED.finished_at ELSE turns.finished_at END,
             input_tokens = CASE WHEN turns.terminal_outcome IS NULL THEN COALESCE($11, turns.input_tokens) ELSE turns.input_tokens END,
             cache_create_tokens = CASE WHEN turns.terminal_outcome IS NULL THEN COALESCE($12, turns.cache_create_tokens) ELSE turns.cache_create_tokens END,
@@ -177,7 +182,10 @@ pub(crate) async fn record_turn_receipt_checked(
             terminal_outcome = COALESCE(turns.terminal_outcome, EXCLUDED.terminal_outcome),
             terminal_confirmed_at =
                 COALESCE(turns.terminal_confirmed_at, EXCLUDED.terminal_confirmed_at)
-         WHERE NOT $10::boolean OR (
+         WHERE NOT $10::boolean OR (turns.started_at IS NULL AND
+            (turns.provider IS NULL OR turns.provider = EXCLUDED.provider) AND
+            (turns.channel_id IS NULL OR turns.channel_id = COALESCE(EXCLUDED.thread_id, EXCLUDED.channel_id))
+         ) OR (
             turns.provider = EXCLUDED.provider AND turns.channel_id = EXCLUDED.channel_id
          )",
     )

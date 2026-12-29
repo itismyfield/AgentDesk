@@ -158,7 +158,7 @@ async fn delegation_parent_uses_verified_requester_thread_pg() {
     let foreign_owner = discord_turn_id(requester.get(), requester.get() + 20);
     let seed_transcript = async |id: &str, agent: &str, channel: &str| {
         sqlx::query(
-            "INSERT INTO session_transcripts (turn_id, agent_id, channel_id, provider)
+            "INSERT INTO transcript_bodies (turn_id, agent_id, channel_id, provider)
              VALUES ($1, $2, $3, 'claude')
              ON CONFLICT (turn_id) DO UPDATE
                 SET agent_id = EXCLUDED.agent_id, channel_id = EXCLUDED.channel_id",

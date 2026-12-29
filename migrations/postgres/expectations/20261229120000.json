@@ -1,5 +1,5 @@
 [
   "function:adk_notify_delegation_result",
   "trigger:task_notification_card_state:adk_delegation_task_wakeup",
-  "trigger:session_transcripts:adk_delegation_answer_wakeup"
+  "trigger:transcript_bodies:adk_delegation_answer_wakeup"
 ]
