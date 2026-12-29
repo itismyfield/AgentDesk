@@ -1,5 +1,5 @@
+use crate::services::discord::formatting::text_reply;
 use crate::services::discord::id_bridge;
-use crate::services::discord::text_reply;
 
 use poise::serenity_prelude as serenity;
 use serde_json::Value;

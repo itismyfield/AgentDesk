@@ -22,6 +22,7 @@ fn dependency_refusal(reason: IntakeBlockedReason) -> IntakeAdmission {
 }
 
 pub(super) async fn portable_uploads(
+    deps: &IntakeDeps<'_>,
     pool: &sqlx::PgPool,
     submission: &IntakeSubmission,
     channel_id: &str,
@@ -33,14 +34,13 @@ pub(super) async fn portable_uploads(
             channel_id: channel_id.to_string(),
             user_msg_id: submission.request.user_msg_id.get().to_string(),
         };
-        prepared_uploads =
-            super::super::message_handler::attachments::prepare_portable_attachments(
-                Some(pool),
-                identity,
-                &submission.attachments,
-            )
-            .await
-            .map_err(attachment_failure)?;
+        prepared_uploads = (deps.shared.runtime_ports.prepare_attachments)(
+            Some(pool),
+            identity,
+            &submission.attachments,
+        )
+        .await
+        .map_err(attachment_failure)?;
     }
     let mut attachment_refs = Vec::new();
     for upload in prepared_uploads.iter().chain(&submission.preloaded_uploads) {
@@ -83,7 +83,7 @@ pub(super) async fn turn_mode_uploads(
             detail: "no Postgres for portable attachments".into(),
         }
     })?;
-    portable_uploads(pool, submission, channel_id)
+    portable_uploads(deps, pool, submission, channel_id)
         .await
         .map(|(uploads, _)| uploads)
 }
@@ -244,12 +244,12 @@ pub(super) async fn admit_after_remote_check(
         Err(reason) => return dependency_refusal(reason),
     };
     let (prepared_uploads, attachment_refs) =
-        match portable_uploads(pool, submission, &channel_id).await {
+        match portable_uploads(deps, pool, submission, &channel_id).await {
             Ok(prepared) => prepared,
             Err(reason) => return dependency_refusal(reason),
         };
     let request_owner_id = request.request_owner.get().to_string();
-    let node_override = match super::super::super::commands::node::channel_node_override(
+    let node_override = match super::super::super::commands::node::choice::channel_node_override(
         pool,
         &deps.shared.provider,
         request.channel_id,

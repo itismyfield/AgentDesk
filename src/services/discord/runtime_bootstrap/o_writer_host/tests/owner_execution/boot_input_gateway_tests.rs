@@ -1,6 +1,7 @@
 use super::*;
 use crate::domain::ids::{ChannelId, MessageId, UserId};
 use crate::services::discord::id_bridge;
+use crate::services::discord::outbound::bot_http;
 use crate::services::discord::router;
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use axum::response::IntoResponse;
@@ -18,12 +19,7 @@ async fn prepare_gateway(f: &Fixture) {
     }
     crate::services::discord::host_defer_gate::tests::map_channel(&f.shared, channel, BOOT_GATEWAY)
         .await;
-    let ctx = f
-        .shared
-        .http
-        .cached_serenity_ctx
-        .get()
-        .expect("real mock Gateway context");
+    let ctx = bot_http::context(&f.shared.http).expect("real mock Gateway context");
     assert!(
         crate::services::discord::provider_handles_channel(
             &ctx.into(),
@@ -72,12 +68,7 @@ fn gateway_message(f: &Fixture) -> serenity::FullEvent {
 }
 
 async fn deliver_gateway(f: &Fixture, event: &serenity::FullEvent) {
-    let ctx = f
-        .shared
-        .http
-        .cached_serenity_ctx
-        .get()
-        .expect("real mock Gateway context");
+    let ctx = bot_http::context(&f.shared.http).expect("real mock Gateway context");
     let data = f.gateway_data();
     tokio::time::timeout(
         Duration::from_secs(10),
@@ -143,7 +134,7 @@ async fn ready_gateway(f: &Fixture) -> impl Sized + use<> {
 async fn ready_thread_writer(f: &mut Fixture) -> ChannelId {
     let thread = ChannelId::new(f.channel * 10_000_000 + 1);
     f.gateway_posts.add_thread(thread.get(), f.channel);
-    let ctx = f.shared.http.cached_serenity_ctx.get().unwrap();
+    let ctx = bot_http::context(&f.shared.http).unwrap();
     let serenity::Channel::Guild(guild) = adk_runtime::services::discord_http::admitted(
         id_bridge::sdk_channel(thread).to_channel(&ctx.http),
     )
@@ -208,7 +199,7 @@ async fn check_stall(f: &mut Fixture, stall: Stall) {
     };
     if !matches!(stall, Stall::Direct(_)) {
         let thread = ready_thread_writer(f).await;
-        let ctx = f.shared.http.cached_serenity_ctx.get().unwrap();
+        let ctx = bot_http::context(&f.shared.http).unwrap();
         new_message.channel_id = id_bridge::sdk_channel(thread);
         if matches!(stall, Stall::Cold) {
             assert!(session_runtime::known_thread_parent(thread).is_none());
@@ -228,7 +219,7 @@ async fn check_stall(f: &mut Fixture, stall: Stall) {
             );
         }
     }
-    let ctx = f.shared.http.cached_serenity_ctx.get().unwrap();
+    let ctx = bot_http::context(&f.shared.http).unwrap();
     let channel = new_message.channel_id.get();
     let reads = discord_mock::hang_channel_reads(
         channel,

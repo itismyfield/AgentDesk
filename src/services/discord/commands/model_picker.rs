@@ -1,10 +1,10 @@
+use crate::services::discord::formatting::text_reply;
 use crate::services::discord::id_bridge;
-use crate::services::discord::text_reply;
 
 use poise::CreateReply;
 
 use super::super::model_catalog::provider_supports_model_override;
-use super::super::{Context, Error, check_auth};
+use super::super::{Error, check_auth, formatting::Context};
 use super::config::{
     build_model_picker_components_from_snapshot, build_model_picker_embed_from_snapshot,
     effective_model_snapshot, remember_model_picker_pending,

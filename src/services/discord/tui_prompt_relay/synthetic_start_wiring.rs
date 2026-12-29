@@ -83,7 +83,7 @@ pub(super) async fn post_passive_prompt_notice(
         )
         .await;
     }
-    let Some(post) = notice_gateway::notify_sender(shared, prompt, channel).await else {
+    let Some(post) = notify_sender(shared, prompt, channel).await else {
         return;
     };
     if injected_prompt_suppresses_user_turn_lifecycle(
@@ -158,7 +158,7 @@ pub(super) async fn post_steer_echo(
         return;
     }
     let Some(result) =
-        notice_gateway::channel_provider_sender(shared, &prompt.provider, channel_id).await
+        (shared.runtime_ports.provider_sender)(shared, &prompt.provider, channel_id).await
     else {
         return;
     };
@@ -176,5 +176,30 @@ pub(super) async fn post_steer_echo(
     );
     if let Err(error) = post(channel_id, content).await {
         tracing::warn!(channel_id = channel_id.get(), %error, "failed to send steer echo");
+    }
+}
+
+async fn notify_sender(
+    shared: &Arc<SharedData>,
+    prompt: &ObservedTuiPrompt,
+    channel_id: ChannelId,
+) -> Option<NoticeSender> {
+    let Some(result) =
+        (shared.runtime_ports.provider_sender)(shared, &prompt.provider, channel_id).await
+    else {
+        tracing::warn!(
+            provider = %prompt.provider,
+            channel_id = channel_id.get(),
+            "skipping SSH-direct TUI prompt notify; health registry unavailable"
+        );
+        return None;
+    };
+    match result {
+        Ok(post) => Some(post),
+        Err(error) => {
+            tracing::warn!(provider = %prompt.provider, channel_id = channel_id.get(), %error,
+                "skipping input status notice; channel provider unavailable");
+            None
+        }
     }
 }

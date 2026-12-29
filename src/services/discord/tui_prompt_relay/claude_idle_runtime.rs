@@ -2,7 +2,7 @@ use super::*;
 
 #[cfg(unix)]
 pub(in crate::services::discord) fn spawn_claude_idle_transcript_relay(shared: Arc<SharedData>) {
-    super::super::subagent_card::start_observing();
+    (shared.runtime_ports.start_observing)();
     super::super::task_supervisor::spawn_observed(
         "claude_idle_transcript_relay",
         async move {
