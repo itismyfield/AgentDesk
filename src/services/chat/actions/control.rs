@@ -128,6 +128,7 @@ async fn clear_with_audit(
         .await
         .map_err(|_| anyhow::anyhow!("작업 상태를 확인할 수 없습니다."))?;
     let background = snapshot
+        .as_ref()
         .is_some_and(|s| s.cancel_token.is_some() && s.active_turn_kind.is_background())
         || super::super::agy_delivery::autonomous::has_running(id, p);
     let pool = shared.pg_pool.as_ref();
@@ -139,7 +140,9 @@ async fn clear_with_audit(
     {
         use crate::services::chat::finish::active_supply::canonical_host;
         let host = canonical_host(shared, pool, channel_id).await;
-        native::settlement::pending_child(host, channel_id).await?
+        let idle =
+            snapshot.is_none_or(|s| s.cancel_token.is_none() && s.active_user_message_id.is_none());
+        native::settlement::pending_child(host, channel_id, idle).await?
     } else {
         background
     };
