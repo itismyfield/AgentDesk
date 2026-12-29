@@ -196,9 +196,18 @@ export function useOnboardingWizardActions({
     for (const provider of providers) {
       try {
         const result = await request("/api/onboarding/check-provider", postOptions({ provider }), "OnboardingProviderCheckResponse");
-        statuses[provider] = "installed" in result ? result : { installed: false, logged_in: false };
+        if (!("installed" in result) || (result.failure_kind && result.failure_kind !== "not_found")) {
+          statuses[provider] = {
+            installed: "installed" in result && result.installed,
+            logged_in: false,
+            failure_kind: "unavailable",
+            ...("login" in result ? { login: result.login } : {}),
+          };
+        } else {
+          statuses[provider] = result;
+        }
       } catch {
-        statuses[provider] = { installed: false, logged_in: false };
+        statuses[provider] = { installed: false, logged_in: false, failure_kind: "unavailable" };
       }
     }
     if (current !== providerCheck.current) return;
@@ -206,20 +215,27 @@ export function useOnboardingWizardActions({
     setCheckingProviders(false);
   }, [providerBots, setCheckingProviders, setProviderStatuses]);
 
+  const channelCheck = useRef(0);
   const fetchChannels = useCallback(async () => {
+    const current = ++channelCheck.current;
     const token = commandToken.trim() || providerBots[0]?.token.trim();
+    setGuilds([]);
     if (!token) return;
     try {
       const data = await request("/api/onboarding/channels", postOptions({ token }), "OnboardingChannelsResponse");
-      const guilds = (data.guilds ?? []).filter((guild) => guild.id && guild.name).map((guild) => ({
+      if (current !== channelCheck.current) return;
+      if (data.error || !data.guilds?.length) throw new Error();
+      const guilds = data.guilds.filter((guild) => guild.id && guild.name).map((guild) => ({
         ...guild,
         channels: guild.channels.filter((channel): channel is SelectableOnboardingGuild["channels"][number] =>
           Boolean(channel.id && channel.name)),
       }));
+      if (!guilds.length) throw new Error();
+      if (commandToken.trim()) setError("");
       setGuilds(guilds);
-      if (guilds.length === 1) setSelectedGuild(guilds[0].id);
+      if (guilds.length === 1) setSelectedGuild((prev) => prev || guilds[0].id);
     } catch {
-      setError(tr("채널 목록을 불러오지 못했어요.", "Failed to fetch channels"));
+      if (current === channelCheck.current && commandToken.trim()) setError(tr("채널 목록을 확인하지 못했어요. 봇의 서버 참여와 권한을 확인한 뒤 다시 불러오세요.", "Could not verify channels. Check bot membership and permissions, then reload."));
     }
   }, [commandToken, providerBots, setError, setGuilds, setSelectedGuild, tr]);
 
@@ -293,7 +309,9 @@ export function useOnboardingWizardActions({
     setGeneratingPrompt(false);
   }
 
+  const applying = useRef(false);
   async function handleComplete() {
+    if (applying.current) return;
     if (!completionReady) {
       setError(
         tr(
@@ -304,6 +322,7 @@ export function useOnboardingWizardActions({
       return;
     }
 
+    applying.current = true;
     setCompleting(true);
     setCompletionChecklist(null);
     setError("");
@@ -343,19 +362,27 @@ export function useOnboardingWizardActions({
           onComplete();
         }
       } else {
-        const retryHint =
-          data.partial_apply || data.completion_state?.partial_apply
+        const progress = data.completion_state;
+        let retryHint = "";
+        if (data.partial_apply || progress?.partial_apply) {
+          retryHint = progress?.stage === "channels_resolved" && !progress.channels.some((c) => c.created)
             ? tr(
+                "채널 목록을 다시 확인하세요. 새 채널이 없으면 다시 시도하거나 다른 채널을 선택할 수 있어요.",
+                "Refresh the channel list. If the new channel is absent, retry or choose another channel.",
+              )
+            : tr(
                 "일부만 적용됐어요. 같은 내용으로 다시 마치면 이미 만든 Discord 채널을 이어서 써요.",
                 "Setup was partially applied. Retrying with the same payload will reuse the existing Discord channels.",
-              )
-            : "";
+              );
+        }
         setError([data.error || tr("설정을 저장하지 못했어요.", "Failed to save"), retryHint].filter(Boolean).join(" "));
       }
     } catch {
       setError(tr("설정을 마치지 못했어요. 잠시 뒤 다시 시도해 주세요.", "Failed to complete"));
+    } finally {
+      applying.current = false;
+      setCompleting(false);
     }
-    setCompleting(false);
   }
 
   return {

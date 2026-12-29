@@ -9,15 +9,9 @@ use crate::db::projects::runs::{self, Open};
 use crate::db::projects::{self, Project};
 use crate::db::turns::find_origin_receipt;
 use crate::domain::agent_handoff::InterruptPolicy;
-use crate::domain::bot_role::UtilityBotRole;
-use crate::domain::outbound::alert_origin::prepend_operational_alert_origin;
-use crate::domain::outbound::outbox::OutboxMessage;
 use crate::domain::pipeline::{Case, Kind, Outcome, Run, digest};
-use crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_ttl;
 use crate::services::routines::discord_port::{RoutineInputClaim, RoutineTurnStartRequest};
 use crate::services::routines::provider_choice::ProviderRouteError;
-
-const ALERT_EVERY_S: i64 = 24 * 60 * 60;
 
 pub fn asker<'a>(config: &'a Config, project: &'a Project) -> &'a str {
     let workspace = config.workspaces.get(&project.workspace_id);
@@ -348,29 +342,6 @@ impl Engine {
         }
         runs::close_down(&self.pool, &open.project.id).await?;
         Ok(())
-    }
-
-    pub(super) async fn alert(&self, config: &Config, open: &Open, about: &str, text: &str) {
-        let item = &open.item;
-        tracing::error!(project = %item.project_id, item = %item.id, about, "{text}");
-        let target = agent::parent_of(&self.pool, asker(config, &open.project), None).await;
-        let Ok((_, channel)) = target else {
-            return;
-        };
-        let content = format!("{} / {}: {text}", item.project_id, item.id);
-        let session = format!("project:{}:{about}", item.uid);
-        let message = OutboxMessage {
-            target: &format!("channel:{channel}"),
-            content: &prepend_operational_alert_origin(&content),
-            bot: UtilityBotRole::Notify.alias(),
-            source: "system",
-            reason_code: Some("project_engine"),
-            session_key: Some(&session),
-        };
-        let queued = enqueue_outbox_pg_returning_id_with_ttl(&self.pool, message, ALERT_EVERY_S);
-        if let Err(error) = queued.await {
-            tracing::error!(%error, "project alert not queued");
-        }
     }
 }
 
