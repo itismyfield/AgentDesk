@@ -145,10 +145,8 @@ impl RuntimeHttpCache {
 
 use crate::domain::provider::ProviderKind;
 
-use super::finish::execution_context::ExecutionContext;
 use super::grant_fence::{GrantFence, GrantGate, ShutdownChange};
 use super::{ModelPickerPendingState, SharedData};
-use crate::services::turn_host::TurnHost;
 
 #[cfg(unix)]
 pub use super::native_owners::ChannelOwners;
@@ -200,7 +198,6 @@ pub struct RuntimePorts {
     pub archive_threads: fn(&RuntimeHttpCache, ChannelId),
     pub safety_reset: fn(u64) -> Option<PortFuture<'static, ()>>,
     pub typing: BotPort<ChannelId, Result<(), String>>,
-    pub turn_typing: fn(&Arc<SharedData>, &ProviderKind, &ExecutionContext, &TurnHost),
     pub open_thread: for<'a> fn(
         &'a RuntimeHttpCache,
         ChannelId,
