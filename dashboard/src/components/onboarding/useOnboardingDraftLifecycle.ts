@@ -82,7 +82,6 @@ export function useOnboardingDraftLifecycle({
   notifyBotInfo,
   notifyToken,
   ownerId,
-  providerStatuses,
   selectedGuild,
   engine,
   selectedTemplate,
@@ -189,8 +188,8 @@ export function useOnboardingDraftLifecycle({
   useEffect(() => {
     let cancelled = false;
     const partialApplyMessage = isKo
-      ? "지난번 설정이 중간에 멈췄어요. 같은 내용으로 다시 마치면 이미 만든 채널을 이어서 써요."
-      : "A previous onboarding apply stopped mid-flight. Re-running completion with the same setup will reuse the existing channels.";
+      ? "설정이 중단됐어요. 토큰을 다시 확인하고 채널 목록에서 지난번 채널을 확인해 주세요."
+      : "Setup was interrupted. Verify tokens again and check the previous channels in the list.";
 
     async function loadInitialState() {
       try {
@@ -218,9 +217,7 @@ export function useOnboardingDraftLifecycle({
 
         if (preferredDraft) {
           suppressNextServerDraftSyncRef.current = preferredDraft === serverDraft;
-          const draftToApply = preferredDraft === serverDraft
-            ? restoreServerDraftLocation(serverDraft, statusData)
-            : preferredDraft;
+          const draftToApply = restoreServerDraftLocation(preferredDraft, statusData, draftData?.completion_state);
           applyDraft({
             ...draftToApply,
             hasExistingSetup: serverHasExistingSetup || draftToApply.hasExistingSetup,
@@ -231,10 +228,10 @@ export function useOnboardingDraftLifecycle({
           if (statusData.owner_id) setOwnerId(statusData.owner_id);
           if (statusData.guild_id) setSelectedGuild(statusData.guild_id);
         }
-        if (nextResumeState === "partial_apply" && !preferredDraft) setError(partialApplyMessage);
+        if (nextResumeState === "partial_apply") setError(partialApplyMessage);
+        setDraftSyncReady(true);
       } catch {
-      } finally {
-        if (!cancelled) setDraftSyncReady(true);
+        if (!cancelled) setError(isKo ? "저장된 설정을 확인하지 못했어요. 서버 연결을 확인하고 다시 열어 주세요." : "Could not verify saved setup. Check the server and reopen setup.");
       }
     }
 
@@ -267,7 +264,7 @@ export function useOnboardingDraftLifecycle({
       notifyToken,
       commandBotInfo,
       notifyBotInfo,
-      providerStatuses,
+      providerStatuses: {},
       engine,
       selectedTemplate,
       agents,
@@ -370,7 +367,6 @@ export function useOnboardingDraftLifecycle({
     notifyBotInfo,
     notifyToken,
     ownerId,
-    providerStatuses,
     selectedGuild,
     engine,
     selectedTemplate,
