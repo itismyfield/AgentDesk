@@ -1,5 +1,6 @@
+use std::collections::HashMap;
 use std::sync::{LazyLock, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -15,7 +16,13 @@ pub mod store;
 
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(5);
 const MIN_SAMPLE_TTL: Duration = Duration::from_secs(30);
-static SNAPSHOT: LazyLock<RwLock<Option<MachineResources>>> = LazyLock::new(|| RwLock::new(None));
+#[derive(Default)]
+struct Resources {
+    sample: Option<MachineResources>,
+    views: HashMap<String, Instant>,
+}
+
+static SNAPSHOT: LazyLock<RwLock<Resources>> = LazyLock::new(Default::default);
 
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct MachineResources {
@@ -78,12 +85,33 @@ pub(crate) fn publish(capabilities: &mut Map<String, Value>) {
         SNAPSHOT
             .read()
             .ok()
-            .and_then(|s| s.as_ref().and_then(|s| serde_json::to_value(s).ok()))
+            .and_then(|s| s.sample.as_ref().and_then(|s| serde_json::to_value(s).ok()))
             .unwrap_or(Value::Null),
     );
 }
 
-pub(crate) fn spawn(heartbeat_interval_secs: u64, api_base_url: Option<&str>) {
+pub const GPU_VIEW_HEADER: &str = "x-agentdesk-gpu-view";
+
+pub fn view(instance: &str) {
+    if let Ok(mut resources) = SNAPSHOT.write() {
+        let now = Instant::now();
+        resources.views.retain(|_, until| *until > now);
+        resources
+            .views
+            .insert(instance.into(), now + Duration::from_secs(20));
+    }
+}
+
+pub(crate) fn viewing(instance: &str) -> bool {
+    SNAPSHOT.read().is_ok_and(|resources| {
+        resources
+            .views
+            .get(instance)
+            .is_some_and(|until| *until > Instant::now())
+    })
+}
+
+pub(crate) fn spawn(instance_id: String, heartbeat_interval_secs: u64, api_base_url: Option<&str>) {
     let advertised_ip = api_base_url.and_then(network::advertised_ip);
     let ttl = MIN_SAMPLE_TTL.max(Duration::from_secs(
         heartbeat_interval_secs.saturating_mul(3),
@@ -109,9 +137,11 @@ pub(crate) fn spawn(heartbeat_interval_secs: u64, api_base_url: Option<&str>) {
                 break;
             };
             sampler = Some(next_sampler);
-            snapshot.gpus = gpu.collect().await;
+            if viewing(&instance_id) {
+                snapshot.gpus = gpu.collect().await;
+            }
             if let Ok(mut cached) = SNAPSHOT.write() {
-                *cached = Some(snapshot);
+                cached.sample = Some(snapshot);
             }
         }
     });
