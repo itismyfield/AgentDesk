@@ -7,7 +7,7 @@ export interface WorkflowNode {
   id: string;
   title: string;
   kind: 'tool' | 'agent';
-  tag: string;
+  tag: ReactNode;
   icon: ReactNode;
   status: string;
   active: boolean;

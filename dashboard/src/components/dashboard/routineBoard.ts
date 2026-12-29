@@ -1,7 +1,7 @@
 import type { RoutineRecord } from "../../api";
-import { localeName } from "../../i18n";
+import { resolveAgentProfile } from "../agent-avatar/agentProfile";
 import type { Agent } from "../../types";
-import { avatarRoster, botAvatarFor, botAvatarStill, type BotAvatar } from "../agent-avatar/botAvatar";
+import { avatarRoster } from "../agent-avatar/botAvatar";
 import type { TFunction } from "./model";
 import { KST_OFFSET_MS, routineDisplay, routineSchedule, seoulSchedule, isRoutineRunning, parseTime, runStatusTone } from "./routineModel";
 
@@ -168,12 +168,6 @@ function dayBars(routine: RoutineRecord, slots: number[], dayStart: number, now:
   });
 }
 
-export function resolveRoutineAgent(agentId: string, language: RoutineLanguage, agents: readonly Agent[] | null | undefined, roster?: Map<string, BotAvatar>) {
-  const matched = agents?.find((item) => item.id === agentId || item.role_id === agentId);
-  const fallback = agentId.replace(/^(?:personal|team|agent|bot)-/i, "");
-  return { name: matched ? localeName(language, matched) : fallback || agentId, mark: botAvatarStill(botAvatarFor(matched?.id ?? agentId, roster)) };
-}
-
 export function buildRoutineBoard(
   routines: RoutineRecord[],
   now: number,
@@ -200,7 +194,7 @@ export function buildRoutineBoard(
       const dueMin = Math.floor((due - dayStarts[dueDay]) / 60_000);
       if (!slots[dueDay].some((slot) => Math.floor(slot) === dueMin)) slots[dueDay] = [...slots[dueDay], dueMin].sort((a, b) => a - b);
     }
-    const agent = routine.agent_id ? resolveRoutineAgent(routine.agent_id, language, workspaceAgents, roster) : null;
+    const agent = routine.agent_id ? resolveAgentProfile(routine.agent_id, language, workspaceAgents, roster) : null;
     return {
       id: routine.id,
       ...routineDisplay(routine, t),

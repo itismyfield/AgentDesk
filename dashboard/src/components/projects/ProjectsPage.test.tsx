@@ -14,7 +14,7 @@ import { useProjectLive } from "./projectLive";
 import { projectKey } from "./projectQueries";
 
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-vi.mock("../../contexts/WorkspaceContext", () => ({ useWorkspaceAgents: () => [] }));
+vi.mock("../../contexts/WorkspaceContext", () => ({ useWorkspaceAgents: () => [{ id: "build", name: "Build", name_ko: "개발", created_at: 1 }] }));
 
 type Reply = [status: number, body: unknown];
 type Call = { method: string; path: string; body: any };
@@ -232,6 +232,10 @@ const savedDefinition = () => calls.find(c => c.method === "PUT")?.body.definiti
 
 it("saves a stage name, brief and threshold while keeping the rest of the definition and board", async () => {
   await openGraph();
+  expect(card("implement").querySelectorAll("img")).toHaveLength(1);
+  expect(card("implement").querySelector("img")?.src).toMatch(/^data:image\/svg/);
+  expect(card("implement").textContent).toContain("개발");
+  expect(card("review").querySelector("img")).toBeNull();
   expect(card("implement").textContent).toContain("일감 2개");
   expect(card("implement").textContent).toContain("Claude · Codex · agy");
   expect(container.querySelectorAll("[data-return]")).toHaveLength(0);
@@ -245,6 +249,8 @@ it("saves a stage name, brief and threshold while keeping the rest of the defini
     .toEqual([["모델 · 가장 어려운 일감", "Claude · a"], ["모델 · 기본", "Codex · b"], ["모델 · small", "agy · c"]]);
   expect(await pick("모델 · 기본", "Codex · d")).toEqual(models.map(({ label, description }) => label + description));
   expect(combo("모델 · 기본").textContent).toBe("Codex · d");
+  expect(card("implement").querySelectorAll("img")).toHaveLength(2);
+  expect(card("implement").textContent).toContain("개발 · spare");
   await fill("표시 이름", "만들기");
   await fill("지시문", "바꾸고 확인해요");
   await click(card("review"));

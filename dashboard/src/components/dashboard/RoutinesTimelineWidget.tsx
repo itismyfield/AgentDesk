@@ -2,6 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { CalendarDays, ChevronRight, FileText, MessageSquare, Play, RefreshCw } from "lucide-react";
 import { getDiscordChannelInfo, getRoutineRuns, getRoutines, pauseRoutine, resumeRoutine, type RoutineRecord, type RoutineRunRecord } from "../../api";
 import { request } from "../../api/httpClient";
+import { resolveAgentProfile } from "../agent-avatar/agentProfile";
 import { RoutineForm } from "./RoutineForm";
 import { RoutineSkipReason } from "./RoutineSkipReason";
 import { runNowResponse, type RoutineDisplayRecord } from "../../api/routines";
@@ -18,7 +19,7 @@ import { Drawer } from "../common/overlay/Drawer";
 import { useToast } from "../common/overlay/ToastProvider";
 import type { TFunction } from "./model";
 import { RoutineArchiveCalendar } from "./RoutineArchiveCalendar";
-import { buildRoutineBoard, DAY_LABELS, resolveRoutineAgent, toKstDateKey } from "./routineBoard";
+import { buildRoutineBoard, DAY_LABELS, toKstDateKey } from "./routineBoard";
 import { RoutineDetailBody, routineDetailTitle } from "./RoutineDetail";
 import { routineDisplay, routineSchedule, filterLabel, formatRelative, formatScheduleAbsolute, canChangeRoutine, parseTime, ROUTINE_FILTERS, runInputQueued, runSummaryLabel, runStatusTone, sortRoutinesChronologically, statusLabel, statusTone, type RoutineFilter, DOT_TONE } from "./routineModel";
 import { RoutineTimeline, type RoutineTimelineScale } from "./RoutineTimeline";
@@ -236,7 +237,7 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
         ) : <RoutineDetailBody routine={selectedRoutine} threadUrl={threadUrlFor(selectedRoutine)}
           runs={selectedRuns.filter((run) => run.routine_id === selectedRoutine.id)} runsLoading={runsLoading} runsError={runsError}
           t={t} localeTag={localeTag} language={language} now={now}
-          agentName={selectedRoutine.agent_id ? resolveRoutineAgent(selectedRoutine.agent_id, language, workspaceAgents).name : undefined}
+          agentName={selectedRoutine.agent_id ? resolveAgentProfile(selectedRoutine.agent_id, language, workspaceAgents).name : undefined}
           action={<>
             {canEdit && <Button size="sm" variant="secondary" onClick={() => setEditing(selectedRoutine.id)}>{m("루틴 수정", "Edit routine")}</Button>}
             {!archive && (
@@ -316,7 +317,7 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
                   {open && rows.map((routine) => {
                     const enabled = routine.status === "enabled", selected = selectedRoutineId === routine.id, due = parseTime(routine.next_due_at);
                     const { title, description } = routineDisplay(routine, t), schedule = routineSchedule(routine, language);
-                    const owner = routine.agent_id ? resolveRoutineAgent(routine.agent_id, language, workspaceAgents).name : null;
+                    const owner = routine.agent_id ? resolveAgentProfile(routine.agent_id, language, workspaceAgents).name : null;
                     const nextText = !enabled ? statusLabel(routine, t) : due != null ? formatScheduleAbsolute(due, now, localeTag, t) : m("다음 시각 미정", "Not scheduled");
                     const relative = enabled && due != null ? formatRelative(due, localeTag, now) : null, latest = runSummaryLabel(routine.last_run, t), threadUrl = threadUrlFor(routine);
                     const sourceUrl = normalizeDiscordMessageUrl(routine.source_message_url);
