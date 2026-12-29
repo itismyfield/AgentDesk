@@ -772,7 +772,7 @@ fn resolve_login_shell_path_os() -> Option<OsString> {
 #[cfg(unix)]
 fn login_shell_path(shell: &Path) -> Option<OsString> {
     let env_cmd = format!(
-        "printf '%s' '{delimiter}'; command env; printf '%s' '{delimiter}'; exit",
+        r#"printf '%s' '{delimiter}' "$PATH" '{delimiter}'; exit"#,
         delimiter = SHELL_ENV_DELIMITER
     );
     let child = Command::new(shell)
@@ -791,11 +791,7 @@ fn login_shell_path(shell: &Path) -> Option<OsString> {
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let (_, after_start) = stdout.split_once(SHELL_ENV_DELIMITER)?;
-    let (env_block, _) = after_start.split_once(SHELL_ENV_DELIMITER)?;
-    let path = env_block
-        .lines()
-        .find_map(|line| line.strip_prefix("PATH="))?
-        .trim();
+    let (path, _) = after_start.split_once(SHELL_ENV_DELIMITER)?;
     (!path.is_empty()).then(|| path.into())
 }
 
