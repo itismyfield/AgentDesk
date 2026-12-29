@@ -66,7 +66,7 @@ def write(path, value):
     path.write_text(json.dumps(value), encoding="utf-8")
 
 
-def run(*args, env, cwd, timeout=30):
+def run(*args, env, cwd, timeout=30, capture=True):
     command = Path(args[0]).name
     if command == "bash" and Path(args[1]).name == "dev-instance.sh":
         command = f"dev-instance.sh {args[2]}"
@@ -74,9 +74,11 @@ def run(*args, env, cwd, timeout=30):
         command += f" {args[1]}"
     elif command == "pg_ctl":
         command += " start" if "start" in args else " stop"
+    output = subprocess.PIPE if capture else subprocess.DEVNULL
     try:
-        return subprocess.run(args, check=True, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                              capture_output=True, timeout=timeout, text=True).stdout.strip()
+        result = subprocess.run(args, check=True, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                stdout=output, stderr=output, timeout=timeout, text=True)
+        return result.stdout.strip() if capture else ""
     except subprocess.CalledProcessError as error:
         reason = f"{command} exit={error.returncode}"
         if command.startswith("dev-instance.sh "):
@@ -136,22 +138,26 @@ def provision(package, home):
 
 
 async def native_start(binary, home, env):
+    print("native: install assets", flush=True)
     provision(binary.parent, home)
     pg = Path(os.environ["PGBIN"]) if os.environ.get("PGBIN") else Path(shutil.which("initdb")).parent
     env = dict(env, PATH=str(pg) + os.pathsep + env["PATH"])
     data = home / "pg"
+    print("native: initdb", flush=True)
     run(pg / "initdb", "-D", data, "-U", "candidate", "--auth=trust", "--no-locale", cwd=home, env=env)
     port = free_port()
     control = [pg / "pg_ctl", "-D", data, "-w", "-t", "25"]
     try:
+        print("native: pg_ctl start", flush=True)
         run(*control, "start", "-l", home / "postgres.log",
-            "-o", f"-p {port} -h 127.0.0.1 -c unix_socket_directories=", cwd=home, env=env)
+            "-o", f"-p {port} -h 127.0.0.1 -c unix_socket_directories=", cwd=home, env=env, capture=False)
         api = free_port()
         config = home / "agentdesk.yaml"
         write(config, dict(server=dict(host="127.0.0.1", port=api), database=dict(enabled=True),
                            data=dict(dir=str(home / "data")), agents=[], github=dict(repos=[])))
         child_env = dict(env, AGENTDESK_CONFIG=str(config),
                          DATABASE_URL=f"postgres://candidate@127.0.0.1:{port}/postgres")
+        print("native: dcserver start", flush=True)
         with subprocess.Popen([binary, "dcserver"], cwd=home, env=child_env, stdin=subprocess.DEVNULL,
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as child:
             try:
@@ -166,8 +172,10 @@ async def native_start(binary, home, env):
                         return False
                     finally:
                         http.close()
+                print("native: GET /api/health", flush=True)
                 return await until(health, 60)
             finally:
+                print("native: dcserver stop", flush=True)
                 child.terminate()
                 try:
                     child.wait(timeout=15)
@@ -176,6 +184,7 @@ async def native_start(binary, home, env):
                     raise
     finally:
         if (data / "postmaster.pid").exists():
+            print("native: pg_ctl stop", flush=True)
             run(*control, "stop", "-m", "fast", cwd=home, env=env)
 
 
@@ -343,6 +352,7 @@ class Trial:
         self.candidate = Path(job["candidate"])
         self.previous = Path(job["previous"])
         self.installed = None
+        self.boot = 0
         self.config = site / "agentdesk.yaml"
         self.db = job["db"]
         host = site / "run/hc.sock"
@@ -402,6 +412,7 @@ class Trial:
     @asynccontextmanager
     async def serve(self, binary):
         from aiohttp import ClientConnectionError
+        self.boot += 1
         if binary in (self.candidate, self.previous) and self.installed != binary:
             provision(binary.parent, self.site)
             self.installed = binary
@@ -411,7 +422,10 @@ class Trial:
         child = await asyncio.create_subprocess_exec(binary, "dcserver", cwd=self.site / "work", env=self.env,
                                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
         try:
+            state = "no health response"
+
             async def ready():
+                nonlocal state
                 require(child.returncode is None, f"agentdesk dcserver exit={child.returncode}")
                 try:
                     detail = await self.api("/health/detail")
@@ -419,10 +433,16 @@ class Trial:
                     return False
                 require(version == f"agentdesk {detail['version']}", "server version")
                 connected = any(p["name"] == self.kind and p["connected"] for p in detail["providers"])
-                return detail["db"] and connected and any(
+                accepts = any(
                     row["provider"] == self.kind and row["channel_id"] == CHANNEL and row["accepts"]
                     for row in detail["tui_o_writer_readiness"])
-            await until(ready)
+                state = f"db={bool(detail['db'])} connected={connected} accepts={accepts}"
+                return detail["db"] and connected and accepts
+            try:
+                await until(ready)
+            except TimeoutError as error:
+                source = "previous" if binary == self.previous else "candidate" if binary == self.candidate else "rollback"
+                raise VerificationError(f"{source} boot {self.boot} readiness timeout ({state})") from error
             yield
         finally:
             if child.returncode is None:
@@ -653,6 +673,13 @@ def verify(args, tmp, report, mark):
     mark("install")
     candidate, report["sha256"] = install(args.directory, tmp / "new", args.target, args.commit, args.version)
     mark("start")
+    if os.name == "nt" and args.target == "x86_64-pc-windows-msvc":
+        print("native: prepare PostgreSQL workspace", flush=True)
+        shell = Path(env["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        run(shell, "-NoProfile", "-NonInteractive", "-Command",
+            "$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value; "
+            r"& $env:SystemRoot\System32\icacls.exe . /grant ('*' + $sid + ':(OI)(CI)M'); exit $LASTEXITCODE",
+            cwd=tmp, env=env, capture=False)
     boot_version = (json.loads(run(candidate, "build-info", cwd=candidate.parent, env=env))["version"]
                     if args.target == LINUX else asyncio.run(native_start(candidate, tmp / "native", env)))
     mark("version")
