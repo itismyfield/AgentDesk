@@ -1,17 +1,140 @@
-use super::SharedData;
+use super::{Arc, CancelToken, SharedData};
+use crate::domain::human_input::native_source::{Execution, Ticket};
 use crate::domain::ids::ChannelId;
+use crate::services::discord::native_owners::ChannelOwner;
+use crate::services::tui_o::writer::{
+    input_facts::native::{Idle, Observation},
+    input_notices::NoticeOrigin,
+};
+use crate::services::turn_orchestrator::ChannelMailboxHandle;
 use crate::services::turn_orchestrator::native_settlement::{
-    AttemptId, ChannelStore, Command, Control, Disposition, EffectCapture, EffectClaim,
-    EffectConfirmation, EffectReason, OriginalGroup,
+    AttemptId, AttemptPhase, ChannelStore, Command, Control, Disposition, EffectCapture,
+    EffectClaim, EffectConfirmation, EffectReason, OriginalGroup,
 };
 
-impl crate::services::discord::native_owners::ChannelOwner {
+pub(super) fn active_hosted(
+    state: &ChannelStore,
+    provider: &str,
+    keyed: bool,
+    receipted: bool,
+) -> Vec<(AttemptId, Ticket)> {
+    let settlement = state.settlement();
+    settlement
+        .attempts()
+        .filter_map(|(id, input)| {
+            let running = match input.phase {
+                AttemptPhase::Keyed { .. } => keyed,
+                AttemptPhase::Receipted { .. } => receipted,
+                _ => false,
+            };
+            (running && !settlement.native_control_ends(id)).then_some(())?;
+            let attr = input.attribution.as_ref()?;
+            attr.owning_episode.as_ref()?;
+            let attempt = &attr.key.attempt;
+            (attempt.provider == provider
+                && matches!(attempt.target.execution(), Some(Execution::Hosted(_))))
+            .then_some(())?;
+            Some((id.clone(), state.native_ticket(id)?))
+        })
+        .collect()
+}
+
+pub(super) async fn idle_attempt(
+    owner: &ChannelOwner,
+    provider: &str,
+    mailbox: &ChannelMailboxHandle,
+    token: &Arc<CancelToken>,
+) -> Option<(AttemptId, Ticket)> {
+    let nonce = token.turn_nonce()?;
+    let current = mailbox.try_snapshot().await.ok()?;
+    let message = current.active_user_message_id?.get();
+    if !Arc::ptr_eq(current.cancel_token.as_ref()?, token)
+        || current.active_turn_nonce.as_deref() != Some(nonce)
+    {
+        return None;
+    }
+    let active = active_hosted(&*owner.lock().await, provider, true, true);
+    let mut matching = active.into_iter().filter(|(_, ticket)| {
+        ticket.owning_episode.as_ref().is_some_and(|episode| {
+            episode.turn_nonce == nonce && episode.user_message_id == message
+        })
+    });
+    let attempt = matching.next()?;
+    matching.next().is_none().then_some(attempt)
+}
+
+pub(super) async fn ended_codex(
+    owner: &ChannelOwner,
+    mailbox: Option<ChannelMailboxHandle>,
+    hash: &str,
+    origin: &NoticeOrigin,
+    current: &Observation,
+    idle: Option<Idle>,
+) -> Option<AttemptId> {
+    use crate::services::provider::cancel_token_claude_interrupt::HostedSubmission;
+    let Idle::Codex { start, turn } = idle? else {
+        return None;
+    };
+    let mailbox = mailbox?;
+    let token = mailbox.cancel_token().await.ok()??;
+    let state = token.hosted_interrupt_state()?;
+    let submitted = state.turn_start.get()?.clone();
+    let source = &origin.record.source;
+    let input = state
+        .submission
+        .try_lock()
+        .ok()
+        .map(|i| (i.submission, i.execution.clone()))?;
+    let file = (source.dev, source.ino);
+    if input.0 != HostedSubmission::Submitted
+        || input.1.is_some_and(|n| n != submitted.execution_nonce)
+        || state.owner.provider != "codex"
+        || state.owner.discord_token_hash != hash
+        || state.owner.logical_key != origin.logical_session
+        || submitted.execution_nonce != origin.execution_nonce
+        || submitted.source != source.path
+        || submitted.file.is_some_and(|f| f != file)
+        || state.seen_turn_id().is_some_and(|id| id != turn)
+    {
+        return None;
+    }
+    let (id, ticket) = idle_attempt(owner, "codex", &mailbox, &token).await?;
+    let registered = ticket.source.as_ref()?;
+    if state.owner.channel_id != ticket.channel_id.to_string()
+        || ticket.key.execution_nonce()? != submitted.execution_nonce
+        || ticket.key.owner()? != origin.logical_session
+        || !ticket.matches_binding(&current.binding, &current.devices)
+        || registered.offset > start
+    {
+        return None;
+    }
+    let through = origin.record.end;
+    tokio::task::spawn_blocking(move || {
+        let own = submitted.codex_own_turn().ok()?;
+        (own.started_at == start
+            && own.turn_id == turn
+            && std::fs::metadata(&submitted.source).ok()?.len() == through)
+            .then_some(id)
+    })
+    .await
+    .ok()?
+}
+
+impl ChannelOwner {
     pub async fn cancel_owned(&self, id: &AttemptId) -> Result<(), String> {
         cancel_attempt(&mut *self.lock().await, id).await
     }
 }
 
 pub(super) async fn cancel_attempt(state: &mut ChannelStore, id: &AttemptId) -> Result<(), String> {
+    settle_unreceived(state, id, true).await
+}
+
+pub(super) async fn settle_unreceived(
+    state: &mut ChannelStore,
+    id: &AttemptId,
+    keyed: bool,
+) -> Result<(), String> {
     let input = state
         .settlement()
         .attempt(id)
@@ -22,6 +145,7 @@ pub(super) async fn cancel_attempt(state: &mut ChannelStore, id: &AttemptId) -> 
     let origins = input
         .attribution
         .as_ref()
+        .filter(|_| keyed)
         .and_then(|attribution| attribution.owning_episode.as_ref())
         .and_then(|episode| episode.extra.get("execution"))
         .map(|context| serde_json::from_value(context["input_origin_ids"].clone()))
@@ -36,7 +160,11 @@ pub(super) async fn cancel_attempt(state: &mut ChannelStore, id: &AttemptId) -> 
         confirmed_at: chrono::Utc::now(),
         reason: EffectReason::Outcome,
     };
-    let command = Command::CommitControl(Control::Cancelled { row: None });
+    let command = if keyed {
+        Command::CommitControl(Control::Cancelled { row: None })
+    } else {
+        Command::CommitAbstain { source_idle: true }
+    };
     state
         .publish_effect(id.clone(), command, capture)
         .await

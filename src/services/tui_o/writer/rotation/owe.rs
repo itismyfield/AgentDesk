@@ -798,17 +798,16 @@ impl<B: BindingEvents> Sources<B> {
     }
 
     #[cfg(unix)]
-    fn native_idle(&self, source: &SourceId) -> bool {
+    fn native_idle(&self, source: &SourceId) -> Option<super::super::input_facts::native::Idle> {
         self.native_seed(source)
             .and_then(|seed| seed.projection().ok())
-            .filter(|seed| seed.idle())
             .and_then(|seed| {
                 self.readers
                     .iter()
                     .find(|r| &r.source == source)?
-                    .complete_native_capture(seed.through())
+                    .complete_native_capture(seed.through())?;
+                seed.idle_proof()
             })
-            .is_some()
     }
 
     #[cfg(unix)]
@@ -1129,7 +1128,7 @@ impl<B: BindingEvents> Sources<B> {
             if settle(&kept) == Some(false)
                 || !observed.evidence.is_empty()
                 || !barriers.is_empty()
-                || (has_open_barrier && self.native_idle(&source))
+                || (has_open_barrier && self.native_idle(&source).is_some())
                 || incomplete_capture
             {
                 unsettled.insert(source.clone());
@@ -1163,7 +1162,7 @@ impl<B: BindingEvents> Sources<B> {
                         offered,
                         current,
                         (vec![proof.clone()], current_barriers),
-                        false,
+                        None,
                         origin,
                     )
                     .await
@@ -1225,7 +1224,7 @@ impl<B: BindingEvents> Sources<B> {
             }
             if !offer_held
                 && (kept.has_open_barrier || !barriers.is_empty())
-                && self.native_idle(&source)
+                && let Some(idle) = self.native_idle(&source)
             {
                 let Ok(origin) = self.native_origin(&mut log, &source, &record, Lookup::Latest)
                 else {
@@ -1248,7 +1247,7 @@ impl<B: BindingEvents> Sources<B> {
                         current.clone(),
                         current,
                         (Vec::new(), Vec::new()),
-                        self.native_idle(&source),
+                        Some(idle),
                         origin,
                     )
                     .await

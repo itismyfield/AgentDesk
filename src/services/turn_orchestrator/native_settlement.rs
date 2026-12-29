@@ -688,7 +688,7 @@ impl ChannelSettlement {
                         && frame.hash == FrameHash::Sha256(*raw)
                         && let Some(live) = &mut input.attribution
                         && live.planned_epoch < epoch
-                        && live.key.attempt.provider == "claude"
+                        && matches!(live.key.attempt.provider.as_str(), "claude" | "codex")
                         && live.exact_frame_hash == hex::encode(raw)
                     {
                         frame.hash = FrameHash::Sha256(*digest);
