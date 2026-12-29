@@ -3,7 +3,7 @@ use anyhow::{Result, anyhow};
 use sqlx::{PgPool, Postgres, Transaction};
 
 use crate::db::normalized_opt;
-use crate::db::session_agent_resolution::resolve_agent_id_for_session_pg;
+use crate::db::session_agent_resolution::{SessionAgentEvidence, resolve_session_agent_pg};
 use crate::domain::token_usage::TurnTokenUsage;
 
 pub const TRANSCRIPT_RETENTION_DAYS: i32 = 90;
@@ -49,13 +49,6 @@ async fn begin_channel_clear_boundary_tx(pool: &PgPool) -> Result<Transaction<'_
     pool.begin()
         .await
         .map_err(|error| anyhow!("begin channel clear boundary transaction failed: {error}"))
-}
-
-fn chronological_channel_pairs_from_desc(
-    mut pairs: Vec<ChannelTranscriptPair>,
-) -> Vec<ChannelTranscriptPair> {
-    pairs.reverse();
-    pairs
 }
 
 #[derive(Debug, Clone)]
@@ -392,7 +385,7 @@ async fn persist_transcript(
                 "native completion requires a channel and turn start"
             ));
         }
-        persist_turn_pg(pool, &prepared).await?;
+        persist_turn_pg_on(pool, &prepared).await?;
         return Ok(true);
     };
 
@@ -405,7 +398,7 @@ async fn persist_transcript(
                 error = %error,
                 "transcript clear-fence transaction unavailable; preserving legacy persistence"
             );
-            persist_turn_pg(pool, &prepared).await?;
+            persist_turn_pg_on(pool, &prepared).await?;
             return Ok(true);
         }
     };
@@ -419,7 +412,7 @@ async fn persist_transcript(
             "transcript clear-fence lock unavailable; preserving legacy persistence"
         );
         drop(tx);
-        persist_turn_pg(pool, &prepared).await?;
+        persist_turn_pg_on(pool, &prepared).await?;
         return Ok(true);
     }
 
@@ -467,7 +460,7 @@ async fn persist_transcript(
                     "rollback failed after clear-boundary lookup error ({error}): {rollback_error}"
                 )
             })?;
-            persist_turn_pg(pool, &prepared).await?;
+            persist_turn_pg_on(pool, &prepared).await?;
             return Ok(true);
         }
     }
@@ -525,10 +518,6 @@ async fn lock_transcript_records(
     .execute(&mut **tx)
     .await?;
     Ok(())
-}
-
-async fn persist_turn_pg(pool: &PgPool, entry: &PreparedSessionTranscript) -> Result<()> {
-    persist_turn_pg_on(pool, entry).await
 }
 
 async fn persist_turn_pg_on<'e, E>(executor: E, entry: &PreparedSessionTranscript) -> Result<()>
@@ -783,16 +772,12 @@ async fn prepare_persist_entry_pg(
     let events_json = serde_json::to_string(&events)?;
 
     let session_key = normalized_opt(entry.session_key);
-    let agent_id = resolve_agent_id_for_session_pg(
-        pool,
-        entry.agent_id,
-        session_key.as_deref(),
-        None,
-        None,
-        None,
-    )
-    .await;
-
+    let evidence = SessionAgentEvidence {
+        explicit_agent_id: entry.agent_id,
+        session_key: session_key.as_deref(),
+        ..Default::default()
+    };
+    let agent_id = resolve_session_agent_pg(pool, evidence).await;
     Ok(Some(PreparedSessionTranscript {
         turn_id: turn_id.to_string(),
         session_key,

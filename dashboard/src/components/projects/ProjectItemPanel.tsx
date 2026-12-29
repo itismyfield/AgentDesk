@@ -28,7 +28,7 @@ function OutLink({ href, children }: { href: string; children: ReactNode }) {
   return <a href={href} target="_blank" rel="noopener noreferrer" className={LINK}>{children}<ExternalLink size={12} aria-hidden className="ml-1 inline shrink-0" /></a>;
 }
 
-export function ProjectItemPanel({ project, id, listed, language, tr }: { project: Project; id: string; listed?: ProjectItem; language: string; tr: Tr }) {
+export function ProjectItemPanel({ project, id, listed, today, language, tr }: { project: Project; id: string; listed?: ProjectItem; today: string; language: string; tr: Tr }) {
   const query = useProjectItem(project.id, id);
   const roster = useWorkspaceAgents();
   const [open, setOpen] = useState<Record<string, boolean>>({});
@@ -72,7 +72,7 @@ export function ProjectItemPanel({ project, id, listed, language, tr }: { projec
       <dl className={FACTS}>
         <Fact label={tr("지금", "Now")} testId="item-now">
           <div className="flex min-w-0 flex-wrap items-start gap-x-3 gap-y-1">
-            <ItemProgress item={item} tr={tr} isKo={language === "ko"} />
+            <ItemProgress item={item} today={today} tr={tr} isKo={language === "ko"} />
             {threads.map(({ stage, thread }) => (
               <Thread key={thread} id={thread} tr={tr} name={threads.length > 1 ? [stageName(stage.id), stage.key].filter(Boolean).join(" · ") : undefined} />
             ))}

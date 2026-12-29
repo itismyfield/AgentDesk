@@ -58,7 +58,7 @@ const show = async (cursor: string | null = null, selectedId: string | null = nu
   const cards = items.map(({ depends_on, stages, ...card }) => card);
   await act(async () => root.render(<QueryClientProvider client={client}>
     <ProjectTaskList project={project} board={{ items: cards, finishedCursor: cursor, finishedPages: 1 }}
-      onOpen={vi.fn()} onMoreFinished={more} selectedId={selectedId} language="ko" tr={(ko) => ko} />
+      onOpen={vi.fn()} onMoreFinished={more} selectedId={selectedId} today="2026-12-20" language="ko" tr={(ko) => ko} />
   </QueryClientProvider>));
   await settle();
 };
