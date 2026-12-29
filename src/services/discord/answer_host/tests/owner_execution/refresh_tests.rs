@@ -837,6 +837,7 @@ if test -d "$root/brain/{second}"; then exec 4<"$root/brain/{second}"; fi"#
         use crate::services::cluster::intake_router_hook::owner_record::OwnerIdentity;
         use crate::services::cluster::node_registry;
         use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
+        let _runtime = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let root = crate::config::runtime_root().unwrap();
         crate::config::session_hosts::install_for_test(Some("mac-a"), &[]);
         let db = TestPostgresDb::create().await;
@@ -901,7 +902,7 @@ if test -d "$root/brain/{second}"; then exec 4<"$root/brain/{second}"; fi"#
             .await
             .unwrap();
         config.cluster.instance_id = Some("mac-a".into());
-        let path = crate::config::resolved_config_path();
+        let path = crate::runtime_layout::config_file_path(&root);
         crate::config::save_to_path(&path, &config).unwrap();
         let refused = async |asked: Option<&str>| {
             let request = AdoptRequest {
