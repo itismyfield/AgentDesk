@@ -1,11 +1,10 @@
 use super::super::runtime_store::worktrees_root;
 use super::restore_cwd::restore_thread_worktree_path_from_db;
 use super::*;
-use crate::services::git::worktree_resolver::workspace_for_worktree;
-pub(super) use crate::services::git::worktree_resolver::{
+use crate::services::git::{BaseRefUse, GitCommand, upstream_base_ref, workspace_for_worktree};
+pub(super) use crate::services::git::{
     is_managed_worktree_path, restored_worktree_belongs_to_parent,
 };
-use crate::services::git::{BaseRefUse, GitCommand, upstream_base_ref};
 
 pub use crate::services::discord::health::state::session::WorktreeInfo;
 
