@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::sync::{Arc, LazyLock};
 
-use super::id_bridge::message_id;
+use super::ids::message_id;
 use crate::domain::ids::{ChannelId, MessageId};
 use dashmap::DashMap;
 use poise::serenity_prelude::{ButtonStyle, CreateButton, Http};

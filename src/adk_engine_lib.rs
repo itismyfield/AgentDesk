@@ -152,16 +152,14 @@ pub mod services {
     pub mod turn_lifecycle;
     pub mod turn_orchestrator;
 
-    pub mod discord {
-        pub mod health {
-            pub mod relay_state;
-            pub mod state;
-        }
-        pub mod internal_api;
-        pub mod recovery_known_ids;
-        pub mod synthetic_headless_message_id;
-        pub mod tmux_error_detect;
+    pub mod turn_ports {
+        pub mod relay_state;
+        pub mod state;
+        pub mod synthetic_id;
     }
+    pub mod local_api;
+    pub mod provider_error_text;
+    pub mod recovery_known_ids;
 
     #[cfg(test)]
     #[path = "."]

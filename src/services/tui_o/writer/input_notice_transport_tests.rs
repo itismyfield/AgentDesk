@@ -1,4 +1,4 @@
-use crate::services::discord::krx_tui_o_test_host::admission::{BindingRoot, bind};
+use crate::services::chat::krx_tui_o_test_host::admission::{BindingRoot, bind};
 use crate::services::tui_o::shadow::{SourceId, SourceRange};
 use crate::services::tui_o::shadow::{UnitKey, UnitKind};
 use crate::services::tui_o::store::ledger::LedgerEntry;
@@ -57,7 +57,7 @@ pub(crate) fn materialized_notice_in(
             ..unit(native_key)
         },
         index: 0,
-        payload: crate::services::discord::input_notice_content(prompt).unwrap(),
+        payload: crate::services::chat::input_notice_content(prompt).unwrap(),
         notice_origin: Some(origin.clone()),
         reply: None,
     };

@@ -11,7 +11,7 @@ use crate::db::prompt_manifests::{
 };
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::memory::AnchorRecord;
-use crate::services::discord::prompt_builder::system_prompt_audit::redact;
+use crate::services::chat::prompt::system_prompt_audit::redact;
 
 use super::*;
 

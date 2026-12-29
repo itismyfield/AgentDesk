@@ -29,11 +29,11 @@ fn status_all_keeps_waiting_first_in_one_discord_message() {
 
 #[cfg(unix)]
 use crate::services::{
-    cluster::node_registry::register_boot_for_tests,
-    discord::{
-        admin_host_guard::tests::Recorder, health::HealthRegistry,
-        host_defer_gate::tests::postgres, make_shared_data_for_tests, shared_state::test_rest,
+    chat::{
+        admin_host_guard::tests::Recorder, host_defer_gate::tests::postgres,
+        make_shared_data_for_tests, shared_state::test_rest, status::HealthRegistry,
     },
+    cluster::node_registry::register_boot_for_tests,
 };
 
 #[cfg(unix)]

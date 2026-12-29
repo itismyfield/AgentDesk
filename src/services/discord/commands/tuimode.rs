@@ -2,12 +2,12 @@ use super::super::{Data, Error, check_auth, formatting::Context};
 use crate::domain::ids::ChannelId;
 #[cfg(unix)]
 use crate::domain::provider::ProviderKind;
-use crate::services::discord::formatting::text_reply;
-use crate::services::discord::id_bridge;
+use crate::services::chat::formatting::text_reply;
+use crate::services::chat::ids;
 #[cfg(unix)]
-use crate::services::discord::queue_io::input_owner::{ingress, restart_gate::Gate};
+use crate::services::chat::queue::input_owner::{ingress, restart_gate::Gate};
 #[cfg(unix)]
-use crate::services::discord::{health::e2e_cells::E2eCells, outbound::bot_http::provider_http};
+use crate::services::chat::{outbound::bot_http::provider_http, status::e2e_cells::E2eCells};
 use poise::serenity_prelude as serenity;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, poise::ChoiceParameter)]
@@ -32,16 +32,16 @@ const OFFICIAL_ONLY: &str =
 
 #[doc = "채널이 화면(on)으로 답할지 공식 통신 방식(off)으로 답할지 정합니다"]
 #[poise::command(slash_command, rename = "tuimode")]
-pub(in crate::services::discord) async fn cmd_tuimode(
+pub(in crate::services::chat) async fn cmd_tuimode(
     ctx: Context<'_>,
     #[description = "on / off / on-new(agy 새 대화) (비우면 지금 모드)"] mode: Option<TuiMode>,
 ) -> Result<(), Error> {
     let (user, data) = (ctx.author(), ctx.data());
-    let author = id_bridge::user_id(user.id);
+    let author = ids::user_id(user.id);
     if !check_auth(author, &user.name, &data.shared, &data.token).await {
         return Ok(());
     }
-    let channel = id_bridge::channel_id(ctx.channel_id());
+    let channel = ids::channel_id(ctx.channel_id());
     log_command_received!(channel.get(), &user.name, "/tuimode");
     let say = |text: String| async move { text_reply::say(ctx, text).await.map_err(Error::from) };
     let at = (ctx.serenity_context(), channel, user);
@@ -110,20 +110,21 @@ pub(super) async fn answer<F: Future<Output = Result<(), Error>>>(
 }
 
 #[cfg(unix)]
-pub(in crate::services::discord) mod native {
+#[path = "tuimode/native"]
+pub(in crate::services::chat) mod native {
     use std::sync::Arc;
 
     use super::super::restart::{hosted::select, known_conversation};
-    use super::{ChannelId, Data, ProviderKind, id_bridge, ingress, serenity};
-    use crate::services::discord::agy_delivery::official_ready;
-    use crate::services::discord::official_range;
-    use crate::services::discord::previous_provider_session::canonical_lookup;
+    use super::{ChannelId, Data, ProviderKind, ids, ingress, serenity};
+    use crate::services::chat::agy_delivery::official_ready;
+    use crate::services::chat::official_range;
+    use crate::services::chat::previous_provider_session::canonical_lookup;
     use crate::services::session_host::surface_policy::{Relation, current_mode, mode, relation};
     pub(super) use crate::services::session_host::terminal_choice::Mode;
     use crate::services::session_host::terminal_choice::{saved_mode, switch_mode};
     use crate::services::session_host::terminal_switch::Switch;
 
-    pub(in crate::services::discord::commands) const STOPS_ANSWER: &str =
+    pub(in crate::services::chat::actions) const STOPS_ANSWER: &str =
         "진행 중인 답변은 여기서 멈춰요. 이미 나온 글은 남아요.";
 
     pub(super) fn status(provider: &ProviderKind, channel: u64, old: bool) -> String {
@@ -157,7 +158,7 @@ pub(in crate::services::discord) mod native {
         let owner = shared.check_settings_owner(provider, channel).await;
         owner.map_err(|error| error.to_string())?;
         if let Some(why) =
-            crate::services::discord::external_adopt::external_refusal(shared, channel).await
+            crate::services::chat::external_sessions::external_refusal(shared, channel).await
         {
             return Err(why.into());
         }
@@ -185,9 +186,8 @@ pub(in crate::services::discord) mod native {
                 let id = channel.get();
                 let pool = (shared.pg_pool.as_ref()).ok_or("데이터베이스에 연결할 수 없어요")?;
                 let before = official_range::conversation(selected().await, id).await;
-                use crate::services::discord::router::{
-                    HeadlessTurnReservation,
-                    message_handler::start_reserved_headless_turn_with_owner,
+                use crate::services::chat::input::{
+                    HeadlessTurnReservation, start::start_reserved_headless_turn_with_owner,
                 };
                 use futures::FutureExt;
                 let opened = std::panic::AssertUnwindSafe(start_reserved_headless_turn_with_owner(
@@ -195,7 +195,7 @@ pub(in crate::services::discord) mod native {
                     channel,
                     "",
                     &user.name,
-                    id_bridge::user_id(user.id),
+                    ids::user_id(user.id),
                     &shared,
                     &token,
                     None,

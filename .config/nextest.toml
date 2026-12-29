@@ -35,8 +35,8 @@ leak-timeout = { period = "2s", result = "fail" }
 [[profile.ci.overrides]]
 filter = '''
 binary_id(=agentdesk) & test(/_pg$/) &
-    test(/^services::discord::(router|commands|dl_turn_presence_test_host|dl_session_termination_test_host|tui_prompt_relay)::/)
-| (binary_id(=adk-discord) & test(/_pg$/) & not test(/^services::discord::turn_finalizer::native_input_tests::/))
+    test(/^services::chat::(input|actions|dl_turn_presence_test_host|dl_session_termination_test_host|terminal)::/)
+| (binary_id(=adk-chat) & test(/_pg$/) & not test(/^services::chat::finish::native_input_tests::/))
 '''
 test-group = "serial-pg-a"
 priority = 1
@@ -44,13 +44,13 @@ priority = 1
 [[profile.ci.overrides]]
 # Keep PG and unclassified tests serial.
 # PG tests (_pg) leave the group only in modules measured safe at --test-threads 4 (#8464: 3 runs,
-# each test its own uuid-named database). Still serial: services::discord::router (fails only in
+# each test its own uuid-named database). Still serial: services::chat::input (fails only in
 # parallel), runtime_bootstrap + dl_turn_finalizer_unix_test_host, commands, tui_prompt_relay,
 # discord-named PG tests outside agentdesk, slot_reset_host_pg_tests
 filter = '''
 test(/_pg$/) & not (
     (binary_id(=agentdesk) &
-        not test(/^services::discord::(router|runtime_bootstrap|dl_turn_finalizer_unix_test_host|commands|tui_prompt_relay|dl_turn_presence_test_host|dl_session_termination_test_host|dl_recovery_engine_unix_test_host)::/) &
+        not test(/^services::chat::(input|connect|dl_turn_finalizer_unix_test_host|actions|terminal|dl_turn_presence_test_host|dl_session_termination_test_host|dl_recovery_engine_unix_test_host)::/) &
         not test(/^ke_assembly_test_host::slot_reset_host_pg_tests::/)) |
     ((binary_id(=adk-engine) | binary_id(=adk-runtime) | binary_id(=adk-store)) &
         not test(/discord|tui_o|hosted|session_host::hc::|tmux/))
@@ -69,8 +69,8 @@ not test(/_pg$/) & not (
         test(=config::config_path::tests::config_file_paths_are_built_only_by_the_resolver)
     )) |
     (binary_id(=adk-engine) & test(/^services::(agents|dispatched_sessions::hook|turn_cancel_queue_guard|turn_orchestrator::queued_head::v2::(readiness_hold|source_admission))::/)) |
-    (binary_id(=adk-discord) & test(/^services::discord::(a2ui|formatting|turn_admission|krx_tui_o_test_host::ledger_input_notices)::/)) |
-    (binary_id(=agentdesk) & test(/^services::discord::agent_handoff::/))
+    (binary_id(=adk-chat) & test(/^services::chat::(a2ui|formatting|turn_admission|krx_tui_o_test_host::ledger_input_notices)::/)) |
+    (binary_id(=agentdesk) & test(/^services::chat::handoff::/))
 )
 '''
 test-group = "serial-other"

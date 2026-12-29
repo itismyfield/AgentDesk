@@ -1519,7 +1519,7 @@ _restart_pending_acknowledged() {
   local detail_json
   # NOTE: do NOT pass `-f`. The runtime serves /api/health/detail as HTTP 503
   # the moment `restart_pending` flips to true (build_health_snapshot returns
-  # `unhealthy` for restart-pending — see src/services/discord/health.rs), and
+  # `unhealthy` for restart-pending — see src/services/chat/status.rs), and
   # `-f` would drop the body and report failure exactly when we need to read
   # the body to confirm the gate is armed (#1447 review P1, iteration 2).
   detail_json=$(_restart_pending_snapshot "$port") || return 1

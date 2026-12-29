@@ -1,0 +1,1 @@
+adk-discord src/services/tui_o/writer/deferred_tests.rs services::discord::krx_tui_o_test_host::host_start::deferred::an_open_turn_defers_the_adoption_and_its_close_adopts_it_without_a_restart adk-chat src/services/tui_o/writer/deferred_tests.rs services::chat::krx_tui_o_test_host::host_start::deferred::an_open_turn_defers_the_adoption_and_its_close_adopts_it_without_a_restart

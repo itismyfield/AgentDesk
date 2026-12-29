@@ -1,0 +1,1 @@
+adk-discord src/services/memory/memento_scope_tests.rs services::discord::krx_config_tests::memento_scope_tests::a_thread_remembers_in_its_parents_scope_unless_another_role_speaks adk-chat src/services/memory/memento_scope_tests.rs services::chat::krx_config_tests::memento_scope_tests::a_thread_remembers_in_its_parents_scope_unless_another_role_speaks

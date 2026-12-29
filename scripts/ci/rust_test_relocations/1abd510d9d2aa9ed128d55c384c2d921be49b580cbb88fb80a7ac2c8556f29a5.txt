@@ -1,0 +1,1 @@
+adk-discord src/services/discord/turn_admission.rs services::discord::turn_admission::allowed_turn_sender_tests::announce_authored_operational_alert_does_not_trigger adk-chat src/services/chat/input/admission.rs services::chat::turn_admission::allowed_turn_sender_tests::announce_authored_operational_alert_does_not_trigger

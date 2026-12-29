@@ -1,0 +1,262 @@
+use crate::db::intake_outbox_delivery_proof::{
+    DurableInflightLiveness, SettlementPhase, durable_inflight_liveness_sql, open_stamp_debt_exists,
+};
+use crate::services::chat::SharedData;
+use chrono::{DateTime, Duration, Utc};
+use futures::FutureExt;
+use sqlx::PgPool;
+use std::future::Future;
+use std::panic::AssertUnwindSafe;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+const HEARTBEAT_FRESH_SECS: i64 = 30;
+const SWEEP_INTERVAL_SECS: u64 = 60;
+const SWEEP_INITIAL_DELAY_SECS: u64 = crate::config::INTAKE_DELIVERY_SWEEP_INITIAL_DELAY_SECS;
+static SWEEP_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+pub async fn begin_settlement_transaction(
+    pool: &PgPool,
+) -> Result<sqlx::Transaction<'_, sqlx::Postgres>, sqlx::Error> {
+    let mut transaction = pool.begin().await?;
+    sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+        .bind(format!(
+            "{}s",
+            crate::config::INTAKE_DELIVERY_SWEEP_LOCK_TIMEOUT_SECS
+        ))
+        .execute(&mut *transaction)
+        .await?;
+    Ok(transaction)
+}
+
+fn is_lock_timeout(error: &sqlx::Error) -> bool {
+    matches!(error, sqlx::Error::Database(error) if error.code().as_deref() == Some("55P03"))
+}
+
+#[derive(Clone, Copy)]
+pub struct SweepCutoffs {
+    dispatched: DateTime<Utc>,
+    spawned: DateTime<Utc>,
+    heartbeat_fresh: DateTime<Utc>,
+}
+
+impl SweepCutoffs {
+    fn from_now(dispatched_secs: u64, spawned_secs: u64) -> Self {
+        let now = Utc::now();
+        let dispatched_secs = dispatched_secs.min(crate::config::MAX_INTAKE_SWEEP_CUTOFF_SECS);
+        let spawned_secs = spawned_secs.min(crate::config::MAX_INTAKE_SWEEP_CUTOFF_SECS);
+        Self {
+            dispatched: now - Duration::seconds(dispatched_secs as i64),
+            spawned: now - Duration::seconds(spawned_secs as i64),
+            heartbeat_fresh: now - Duration::seconds(HEARTBEAT_FRESH_SECS),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LiveSignal {
+    Absent,
+    Live,
+    Ambiguous,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SweepStats {
+    pub settled: usize,
+    pub skipped_live: usize,
+    pub skipped_ambiguous: usize,
+    pub truncated_dispatched: i64,
+    pub truncated_spawned: i64,
+}
+
+async fn live_signal(
+    pool: &PgPool,
+    outbox_id: i64,
+    heartbeat_fresh: DateTime<Utc>,
+    absence_cutoff: DateTime<Utc>,
+) -> Result<LiveSignal, sqlx::Error> {
+    let statement = durable_inflight_liveness_sql();
+    let row: (i64, i64, i16) = sqlx::query_scalar(sqlx::AssertSqlSafe(statement))
+        .bind(outbox_id)
+        .bind(heartbeat_fresh)
+        .bind(absence_cutoff)
+        .fetch_one(pool)
+        .await?;
+    let signal = DurableInflightLiveness::from(row);
+    signal.record_absence(outbox_id, "preflight");
+    Ok(match signal.grade {
+        0 => LiveSignal::Absent,
+        2 => LiveSignal::Live,
+        _ => LiveSignal::Ambiguous,
+    })
+}
+
+async fn stale_counts(pool: &PgPool, cutoffs: SweepCutoffs) -> Result<(i64, i64), sqlx::Error> {
+    sqlx::query_as(
+        "SELECT
+           count(*) FILTER (WHERE status='dispatched' AND dispatched_at < $1)::bigint,
+           count(*) FILTER (WHERE status='spawned' AND spawned_at < $2)::bigint
+         FROM public.intake_outbox",
+    )
+    .bind(cutoffs.dispatched)
+    .bind(cutoffs.spawned)
+    .fetch_one(pool)
+    .await
+}
+
+async fn settle(
+    pool: &PgPool,
+    phase: SettlementPhase,
+    id: i64,
+    cutoff: DateTime<Utc>,
+    heartbeat_fresh: DateTime<Utc>,
+) -> Result<bool, sqlx::Error> {
+    let mut transaction = begin_settlement_transaction(pool).await?;
+    let won = phase
+        .settle(&mut transaction, id, cutoff, heartbeat_fresh)
+        .await?;
+    transaction.commit().await?;
+    Ok(won)
+}
+
+fn note_skip(stats: &mut SweepStats, signal: LiveSignal, id: i64) -> bool {
+    match signal {
+        LiveSignal::Absent => false,
+        LiveSignal::Live => {
+            stats.skipped_live += 1;
+            tracing::debug!(
+                outbox_id = id,
+                "intake delivery sweep skipped live inflight heartbeat"
+            );
+            true
+        }
+        LiveSignal::Ambiguous => {
+            stats.skipped_ambiguous += 1;
+            tracing::info!(
+                outbox_id = id,
+                "intake delivery sweep deferred ambiguous inflight heartbeat"
+            );
+            true
+        }
+    }
+}
+
+pub async fn sweep_once(
+    pool: &PgPool,
+    cutoffs: SweepCutoffs,
+    limit: i64,
+) -> Result<SweepStats, sqlx::Error> {
+    if !open_stamp_debt_exists(pool).await? {
+        return Ok(SweepStats::default());
+    }
+    let limit = limit.clamp(1, 500);
+    let totals = stale_counts(pool, cutoffs).await?;
+    let dispatched = SettlementPhase::Dispatched
+        .stale(pool, cutoffs.dispatched, limit)
+        .await?;
+    let spawned = SettlementPhase::Spawned
+        .stale(pool, cutoffs.spawned, limit)
+        .await?;
+    let mut stats = SweepStats {
+        truncated_dispatched: (totals.0 - dispatched.len() as i64).max(0),
+        truncated_spawned: (totals.1 - spawned.len() as i64).max(0),
+        ..SweepStats::default()
+    };
+    for (phase, cutoff, rows) in [
+        (SettlementPhase::Dispatched, cutoffs.dispatched, dispatched),
+        (SettlementPhase::Spawned, cutoffs.spawned, spawned),
+    ] {
+        let label = phase.status().as_str();
+        for id in rows {
+            let signal = live_signal(pool, id, cutoffs.heartbeat_fresh, cutoff).await;
+            match signal {
+                Ok(signal) if note_skip(&mut stats, signal, id) => continue,
+                Err(error) => {
+                    stats.skipped_ambiguous += 1;
+                    tracing::warn!(outbox_id = id, %error, "intake delivery live signal was unreadable; deferring settlement");
+                    continue;
+                }
+                _ => {}
+            }
+            match settle(pool, phase, id, cutoff, cutoffs.heartbeat_fresh).await {
+                Ok(true) => stats.settled += 1,
+                Ok(false) => {}
+                Err(error) if is_lock_timeout(&error) => {
+                    stats.skipped_ambiguous += 1;
+                    tracing::warn!(outbox_id = id, %error, "stale {label} settlement lock timed out; deferring ambiguous row");
+                }
+                Err(error) => {
+                    tracing::error!(outbox_id = id, %error, "stale {label} settlement failed")
+                }
+            }
+        }
+    }
+    if stats.truncated_dispatched > 0 || stats.truncated_spawned > 0 {
+        tracing::warn!(
+            remaining_dispatched = stats.truncated_dispatched,
+            remaining_spawned = stats.truncated_spawned,
+            "intake delivery sweep batch limit left stale rows for a later tick"
+        );
+    }
+    Ok(stats)
+}
+
+struct ActiveTaskGuard<'a>(&'a AtomicBool);
+
+impl Drop for ActiveTaskGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+fn claim_active(latch: &AtomicBool) -> Option<ActiveTaskGuard<'_>> {
+    latch
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .ok()
+        .map(|_| ActiveTaskGuard(latch))
+}
+
+async fn contain_tick<F: Future>(future: F) -> Result<F::Output, Box<dyn std::any::Any + Send>> {
+    AssertUnwindSafe(future).catch_unwind().await
+}
+
+async fn sweep_interval() -> tokio::time::Interval {
+    tokio::time::sleep(std::time::Duration::from_secs(SWEEP_INITIAL_DELAY_SECS)).await;
+    let mut interval = tokio::time::interval(std::time::Duration::from_secs(SWEEP_INTERVAL_SECS));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    interval
+}
+
+pub fn spawn_intake_delivery_sweep(shared: Arc<SharedData>) {
+    let Some(pool) = shared.pg_pool.clone() else {
+        return;
+    };
+    let Some(active) = claim_active(&SWEEP_ACTIVE) else {
+        return;
+    };
+    crate::services::chat::task_supervisor::spawn_observed("intake_delivery_sweep", async move {
+        let _active = active;
+        let mut interval = sweep_interval().await;
+        loop {
+            interval.tick().await;
+            let tick = contain_tick(async {
+                let config = crate::config_live_reload::current()
+                    .unwrap_or_else(|| Arc::new(crate::config::Config::default()));
+                let (dispatched, spawned, limit) = config.runtime.intake_delivery_sweep_settings();
+                sweep_once(&pool, SweepCutoffs::from_now(dispatched, spawned), limit).await
+            })
+            .await;
+            match tick {
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => tracing::error!(%error, "intake delivery sweep tick failed"),
+                Err(_) => {
+                    tracing::error!("intake delivery sweep tick panicked; loop remains active")
+                }
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+#[path = "delivery_sweep/tests.rs"]
+mod tests;

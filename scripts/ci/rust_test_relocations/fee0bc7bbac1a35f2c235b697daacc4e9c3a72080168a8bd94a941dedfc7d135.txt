@@ -1,0 +1,1 @@
+adk-discord src/services/discord/turn_presence/unknown_notice_tests.rs services::discord::turn_presence::supervisor::notices::tests::old_receipt_write_then_recovery_clears_before_the_new_cause_succeeds adk-chat src/services/chat/watch/unknown_notice_tests.rs services::chat::watch::supervisor::notices::tests::old_receipt_write_then_recovery_clears_before_the_new_cause_succeeds

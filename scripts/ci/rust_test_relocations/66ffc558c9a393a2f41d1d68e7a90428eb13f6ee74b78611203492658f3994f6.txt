@@ -1,0 +1,1 @@
+adk-discord src/services/discord/commands/config/effort_settings_tests.rs services::discord::commands::config::effort_settings_tests::default_settings_codex_uses_launch_home_on_reset adk-chat src/services/discord/commands/config/effort_settings_tests.rs services::chat::actions::config::effort_settings_tests::default_settings_codex_uses_launch_home_on_reset

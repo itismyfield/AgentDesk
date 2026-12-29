@@ -69,7 +69,7 @@ class TestOnlySubtreeTest(unittest.TestCase):
         # Gap A / #4394: a file module declared inside an inline cfg(test) mod is
         # test-only, and Rust resolves it under <parent-stem>/<inline-mod>/.
         files = {
-            "src/services/discord/inflight.rs": (
+            "src/services/chat/inflight.rs": (
                 """
                 pub fn production_surface() {}
 
@@ -79,10 +79,10 @@ class TestOnlySubtreeTest(unittest.TestCase):
                 }
                 """
             ),
-            "src/services/discord/inflight/stall_recovery_tests/flake_isolation_4361.rs": (
+            "src/services/chat/inflight/stall_recovery_tests/flake_isolation_4361.rs": (
                 "pub fn helper() {}\n"
             ),
-            "src/services/discord/flake_isolation_4361.rs": (
+            "src/services/chat/flake_isolation_4361.rs": (
                 "pub fn wrong_old_base_must_stay_prod() {}\n"
             ),
         }
@@ -90,12 +90,12 @@ class TestOnlySubtreeTest(unittest.TestCase):
             test_only = {GEN.rel_posix(p) for p in GEN.test_only_module_files()}
             modules = {entry.file_path: entry for entry in GEN.collect_modules()}
         self.assertIn(
-            "src/services/discord/inflight/stall_recovery_tests/flake_isolation_4361.rs",
+            "src/services/chat/inflight/stall_recovery_tests/flake_isolation_4361.rs",
             test_only,
         )
-        self.assertNotIn("src/services/discord/flake_isolation_4361.rs", test_only)
+        self.assertNotIn("src/services/chat/flake_isolation_4361.rs", test_only)
         child = modules[
-            "src/services/discord/inflight/stall_recovery_tests/flake_isolation_4361.rs"
+            "src/services/chat/inflight/stall_recovery_tests/flake_isolation_4361.rs"
         ]
         self.assertEqual((child.prod_line_count, child.test_line_count), (0, 1))
         self.assertEqual(child.prod_line_count + child.test_line_count, child.line_count)

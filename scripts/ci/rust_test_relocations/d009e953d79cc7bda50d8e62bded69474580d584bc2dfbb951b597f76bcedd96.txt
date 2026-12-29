@@ -1,0 +1,1 @@
+adk-discord src/services/discord/model_catalog/effort.rs services::discord::model_catalog::effort::tests::test_instance_effort_cache_rejects_foreign_explicit_and_default_home adk-chat src/services/chat/models/effort.rs services::chat::models::effort::tests::test_instance_effort_cache_rejects_foreign_explicit_and_default_home

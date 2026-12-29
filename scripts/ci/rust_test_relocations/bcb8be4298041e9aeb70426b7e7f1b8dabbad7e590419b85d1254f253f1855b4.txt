@@ -1,0 +1,1 @@
+adk-discord src/services/discord/turn_view_reconciler/tests.rs services::discord::turn_view_reconciler::tests::screen_injection::native_direct_injection_stays_pending_until_join_and_never_shows_mailbox adk-chat src/services/chat/marks/tests.rs services::chat::marks::tests::screen_injection::native_direct_injection_stays_pending_until_join_and_never_shows_mailbox

@@ -1,0 +1,160 @@
+use crate::domain::provider::ProviderKind;
+use crate::domain::provider_auth_profile::{FallbackPolicy, ProfileOverrides};
+use crate::services::chat::org_schema::*;
+use crate::services::chat::org_schema::{
+    configured_launch_profile_for_test as configured_launch_profile,
+    launch_overlay_parts_for_test as launch_overlay_parts,
+};
+use crate::services::provider_auth_profile::ProviderAuthProfileDef;
+use crate::services::provider_auth_profile::fallback::FallbackPolicyRuntime;
+use adk_runtime::services::org_catalog::AuthCatalogSnapshot;
+use std::collections::HashMap;
+
+#[test]
+fn normalized_selection_inputs_preserve_launch_and_fallback_results() {
+    let runtime = crate::config::TestRuntimeRootGuard::with_env_lock();
+    let home = tempfile::tempdir().unwrap();
+    let home_path = std::fs::canonicalize(home.path()).unwrap();
+    let home_guard =
+        crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &home_path);
+    let mut schema = parse_org_schema(
+        "version: 1\nagents:\n  coder:\n    display_name: Coder\n    provider: codex\nchannels:\n  by_id:\n    '61018514':\n      agent: coder\n",
+    ).unwrap();
+    let catalog: HashMap<_, _> = ["a", "b", "c"]
+        .into_iter()
+        .map(|id| {
+            let path = home_path.join(".adk/profiles/codex").join(id);
+            std::fs::create_dir_all(&path).unwrap();
+            (
+                id.to_string(),
+                ProviderAuthProfileDef {
+                    provider: "codex".into(),
+                    home: Some(path.display().to_string()),
+                    ..Default::default()
+                },
+            )
+        })
+        .collect();
+    let policies = [
+        FallbackPolicy::default(),
+        FallbackPolicy {
+            enabled: false,
+            ..Default::default()
+        },
+        FallbackPolicy {
+            fallback_profile: Some("c".into()),
+            priority: vec!["b".into(), "default".into(), "c".into()],
+            ..Default::default()
+        },
+    ];
+    let overrides = [
+        None,
+        Some(""),
+        Some(" \t"),
+        Some(" a "),
+        Some("b"),
+        Some(" default "),
+    ];
+    let normalized = [None, None, None, Some("a"), Some("b"), Some("default")];
+    for primary in ["default", "c"] {
+        schema.provider_auth_primary_profiles =
+            Some(HashMap::from([("codex".into(), primary.into())]));
+        for (channel_index, channel) in overrides.into_iter().enumerate() {
+            for (agent_index, agent) in overrides.into_iter().enumerate() {
+                schema
+                    .channels
+                    .as_mut()
+                    .unwrap()
+                    .by_id
+                    .as_mut()
+                    .unwrap()
+                    .get_mut("61018514")
+                    .unwrap()
+                    .auth_profile = channel.map(str::to_string);
+                schema.agents.get_mut("coder").unwrap().auth_profile = agent.map(str::to_string);
+                let inputs = ProfileOverrides::new(channel, agent);
+                assert_eq!(
+                    (inputs.channel, inputs.agent),
+                    (normalized[channel_index], normalized[agent_index])
+                );
+                let expected = normalized[channel_index]
+                    .or(normalized[agent_index])
+                    .unwrap_or(primary);
+                for (policy_index, policy) in policies.iter().enumerate() {
+                    schema
+                        .provider_auth_fallbacks
+                        .insert("codex".into(), policy.clone());
+                    let (overlay, route) = launch_overlay_parts(
+                        Some(&AuthCatalogSnapshot::from(&schema)),
+                        &ProviderKind::Codex,
+                        Some(61018514),
+                        Some("coder"),
+                        &catalog,
+                    )
+                    .unwrap();
+                    assert_eq!(overlay.profile_id, expected);
+                    let (channel_id, actual_policy) = route.unwrap();
+                    assert_eq!(channel_id, 61018514);
+                    let expected_candidates: Vec<&str> = match (policy_index, expected) {
+                        (0 | 1, value) => vec![value],
+                        (2, "default") => vec!["default", "c", "b"],
+                        (2, "a") => vec!["a", "c", "b", "default"],
+                        (2, "b") => vec!["b", "c", "default"],
+                        (2, "c") => vec!["c", "b", "default"],
+                        _ => unreachable!(),
+                    };
+                    assert_eq!(
+                        actual_policy.candidates(
+                            &ProviderKind::Codex,
+                            &overlay.profile_id,
+                            &catalog
+                        ),
+                        expected_candidates
+                    );
+                }
+            }
+        }
+    }
+    schema.agents.insert(
+        "other".into(),
+        serde_yaml::from_str("display_name: Other\nauth_profile: a").unwrap(),
+    );
+    let profile = configured_launch_profile(
+        Some(&AuthCatalogSnapshot::from(&schema)),
+        &ProviderKind::Codex,
+        Some(61018514),
+        Some("other"),
+    );
+    assert_eq!(profile.as_deref(), Some("a"));
+    schema.agents.get_mut("other").unwrap().auth_profile = Some("missing".into());
+    assert!(
+        launch_overlay_parts(
+            Some(&AuthCatalogSnapshot::from(&schema)),
+            &ProviderKind::Codex,
+            Some(61018514),
+            Some("other"),
+            &catalog
+        )
+        .unwrap_err()
+        .contains("unknown auth_profile")
+    );
+    assert!(
+        launch_overlay_parts(
+            Some(&AuthCatalogSnapshot::from(&schema)),
+            &ProviderKind::Codex,
+            None,
+            Some("other"),
+            &HashMap::new()
+        )
+        .is_err()
+    );
+    assert_eq!(
+        launch_overlay_parts(None, &ProviderKind::Codex, None, None, &HashMap::new())
+            .unwrap()
+            .0
+            .profile_id,
+        "default"
+    );
+    drop(home_guard);
+    drop(runtime);
+}

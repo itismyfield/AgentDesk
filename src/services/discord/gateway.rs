@@ -12,6 +12,7 @@ use crate::domain::outbound::key::OutboundOperationKey;
 use crate::domain::outbound::result::DeliveryResult;
 use crate::domain::outbound::result::delivery_message_id;
 
+#[path = "gateway/outbound_messages.rs"]
 mod outbound_messages;
 pub use self::outbound_messages::{
     ClassifiedOutboundEditError, ClassifiedOutboundPostError, edit_intake_placeholder,
@@ -40,6 +41,7 @@ fn task_card_outbound_message(
 }
 
 #[cfg(test)]
+#[path = "gateway/tests"]
 mod tests {
     use super::*;
 

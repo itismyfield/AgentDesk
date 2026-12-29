@@ -8,7 +8,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
 
-use crate::services::discord::outbound::o_writer_repost_io::RepostHttp;
+use crate::services::chat::outbound::repost::RepostHttp;
 
 pub const CHANNEL: u64 = 63250101;
 

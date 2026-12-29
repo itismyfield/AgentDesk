@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::SystemTime;
 
-use super::id_bridge;
+use super::ids;
 use crate::domain::ids::{ChannelId, MessageId};
 use chrono::{DateTime, Utc};
 use dashmap::DashMap;
@@ -17,10 +17,10 @@ use tokio::sync::Mutex;
 use super::status_panel_orphan_store::{self, SUBAGENT_WAITING, SubagentSource};
 use crate::services::agent_protocol::SubagentSummary;
 use crate::services::channel_roles::config_projection::remember_thread_parent;
+use crate::services::chat::a2ui::DiscordMessage;
+use crate::services::chat::outbound::channel::timed_channel_read;
+use crate::services::chat::subagent_events::{Batch, Event, read_events, terminal_status};
 use crate::services::claude_tui::activity::{ChildCompletion, child_description};
-use crate::services::discord::a2ui::DiscordMessage;
-use crate::services::discord::outbound::channel::timed_channel_read;
-use crate::services::discord::subagent_events::{Batch, Event, read_events, terminal_status};
 
 pub(super) use super::thread_api::CONNECT;
 use status_panel_orphan_store::{RecordedCard, render_subagent_usage};
@@ -132,10 +132,8 @@ impl Relay {
                         .await?;
                         self.sent += 1;
                         if let (Some(tool), Some(line)) = (tool, chunk.strip_suffix('·')) {
-                            self.tools.insert(
-                                tool.clone(),
-                                (id_bridge::message_id(sent.id), line.to_owned()),
-                            );
+                            self.tools
+                                .insert(tool.clone(), (ids::message_id(sent.id), line.to_owned()));
                         }
                     }
                     Output::Done(tool, failed) => {
@@ -194,10 +192,11 @@ static TAILS: LazyLock<DashMap<(ChannelId, PathBuf), SharedTail>> = LazyLock::ne
 static SINCE: OnceLock<DateTime<Utc>> = OnceLock::new();
 
 #[cfg(test)]
+#[path = "subagent_card/fixtures"]
 pub(super) mod fixtures {
     use super::*;
 
-    pub(in crate::services::discord) fn forget_observation_for_tests(
+    pub(in crate::services::chat) fn forget_observation_for_tests(
         channel: ChannelId,
         path: &Path,
         message: MessageId,
@@ -207,7 +206,7 @@ pub(super) mod fixtures {
         (card, tail)
     }
 
-    pub(in crate::services::discord) fn observe_for_tests(
+    pub(in crate::services::chat) fn observe_for_tests(
         owner: Arc<super::super::SharedData>,
         channel: ChannelId,
         path: &Path,
@@ -218,7 +217,7 @@ pub(super) mod fixtures {
     }
 
     impl Tail {
-        pub(in crate::services::discord) fn for_bot(token_hash: String) -> Self {
+        pub(in crate::services::chat) fn for_bot(token_hash: String) -> Self {
             Self {
                 token_hash: Some(token_hash),
                 ..Self::default()
@@ -243,7 +242,7 @@ pub(super) async fn has_output_starter(
         return false;
     }
     if let Some(pool) = pool
-        && let Ok(Some(_)) = super::external_adopt::binding::state(pool, thread.get()).await
+        && let Ok(Some(_)) = super::external_sessions::binding::state(pool, thread.get()).await
     {
         return false;
     }
@@ -302,7 +301,7 @@ fn observe_tail(
             let Some(owner) = route.await else {
                 return Ok(());
             };
-            let Some(http) = crate::services::discord::outbound::bot_http::bot(&owner.http) else {
+            let Some(http) = crate::services::chat::outbound::bot_http::bot(&owner.http) else {
                 return Ok(());
             };
             let changed = tail
@@ -745,7 +744,7 @@ impl Agent {
                 target = candidate;
             }
         }
-        let host = id_bridge::channel_id(target.id());
+        let host = ids::channel_id(target.id());
         let can_connect = matches!(target, serenity::Channel::Guild(c) if matches!(c.kind, ChannelType::Text | ChannelType::News));
         let title = [self.description.as_str(), LABEL][usize::from(self.description.is_empty())];
         let view = View {
@@ -757,7 +756,7 @@ impl Agent {
             connected: can_connect.then_some(false),
         };
         let msg = super::http::dispatch_channel_card(http, source, &view.message()).await?;
-        let message_id = id_bridge::message_id(msg.id);
+        let message_id = ids::message_id(msg.id);
         let view = Arc::new(Mutex::new(view));
         if can_connect {
             let id = (source, message_id);
@@ -781,7 +780,7 @@ fn connect_row(id: impl Into<String>, connected: bool) -> Value {
 async fn join(http: &serenity::Http, id: CardId, thread: ChannelId, user: serenity::UserId) {
     let entry = CARDS.get(&id.1).map(|entry| (entry.0, entry.2.clone()));
     let joined = async {
-        admitted(id_bridge::sdk_channel(thread).add_thread_member(http, user)).await?;
+        admitted(ids::sdk_channel(thread).add_thread_member(http, user)).await?;
         if let Some((card, view)) = entry {
             let mut view = view.lock().await;
             view.connected = Some(true);
@@ -829,8 +828,8 @@ pub(super) async fn connect(
     }
     match connect_card(
         &ctx.http,
-        id_bridge::channel_id(channel),
-        id_bridge::message_id(message.id),
+        ids::channel_id(channel),
+        ids::message_id(message.id),
         component.user.id,
     )
     .await
@@ -852,8 +851,7 @@ async fn existing_thread(
         .await
         .ok()?
         .guild()?;
-    (super::thread_api::card_parent(&thread) == Some(parent))
-        .then_some(id_bridge::channel_id(thread.id))
+    (super::thread_api::card_parent(&thread) == Some(parent)).then_some(ids::channel_id(thread.id))
 }
 
 pub(super) async fn connect_card(
@@ -888,7 +886,7 @@ pub(super) async fn connect_card(
         Some(starter) => starter,
         None => {
             let sent = super::http::dispatch_channel_card(http, host, &opening).await?;
-            let starter = id_bridge::message_id(sent.id);
+            let starter = ids::message_id(sent.id);
             CARDS.insert(starter, ((channel, message), binding, view));
             *bound.starter.insert(starter)
         }
@@ -896,14 +894,14 @@ pub(super) async fn connect_card(
     let name: String = name.chars().take(100).collect();
     let builder = serenity::CreateThread::new(name)
         .auto_archive_duration(serenity::AutoArchiveDuration::OneHour);
-    let thread = match admitted(id_bridge::sdk_channel(host).create_thread_from_message(
+    let thread = match admitted(ids::sdk_channel(host).create_thread_from_message(
         http,
-        id_bridge::sdk_message(starter),
+        ids::sdk_message(starter),
         builder,
     ))
     .await
     {
-        Ok(thread) => id_bridge::channel_id(thread.id),
+        Ok(thread) => ids::channel_id(thread.id),
         Err(error) => existing_thread(http, host, starter).await.ok_or(error)?,
     };
     remember_thread_parent(thread, host);
@@ -915,9 +913,10 @@ pub(super) async fn connect_card(
 }
 
 #[cfg(test)]
+#[path = "subagent_card/tests"]
 mod tests {
     use super::*;
-    use crate::services::discord::test_fixtures::discord_http::{MockDiscord, message_json};
+    use crate::services::chat::test_fixtures::discord_http::{MockDiscord, message_json};
     use crate::test_support::wait::{WAIT_CAP, await_within};
     use serde_json::json;
     use std::io::Write;

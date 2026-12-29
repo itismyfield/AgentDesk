@@ -207,7 +207,7 @@ class SqlVersionDependentEscapeAuditTests(unittest.TestCase):
 
         self.assertEqual(findings, [])
         self.assertIn(
-            REPO_ROOT / "src/services/discord/turn_presence/activity/unbound/live_publication.rs",
+            REPO_ROOT / "src/services/chat/watch/activity/unbound/live_publication.rs",
             rust,
         )
         self.assertIn(

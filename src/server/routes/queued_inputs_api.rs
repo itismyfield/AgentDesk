@@ -19,7 +19,7 @@ use crate::services::automation::list::{
     Automations, Filter, Kind, LiveInput, LiveInputKind, Viewer, forbidden,
 };
 use crate::services::automation::stop::{InputStop, Scope};
-use crate::services::discord::health::{HealthRegistry, waiting_inputs::WaitingInputsError};
+use crate::services::chat::status::{HealthRegistry, waiting_inputs::WaitingInputsError};
 use crate::services::session_forwarding::{
     ForwardCallerContext, ForwardResolution, forward_json_response, resolve_forward_target,
     trusted_request,

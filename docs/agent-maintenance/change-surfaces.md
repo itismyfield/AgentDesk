@@ -1,8 +1,8 @@
 # Change Surfaces
-<!-- doc-path-refs: removed src/services/discord/health/relay_auto_heal.rs src/services/discord/health/stall_liveness.rs src/services/discord/inflight/clear_store/abandon.rs src/services/discord/placeholder_live_events/completion_footer.rs -->
-<!-- doc-path-refs: removed src/services/discord/recovery_engine/completion_delivery.rs src/services/discord/recovery_engine/manual_rebind/adoption.rs src/services/discord/recovery_engine/manual_rebind/codex_tui_replay.rs -->
-<!-- doc-path-refs: removed src/services/discord/recovery_engine/manual_rebind/episode_handoff.rs src/services/discord/recovery_engine/manual_rebind/mod.rs src/services/discord/recovery_engine/manual_rebind/test_barriers.rs -->
-<!-- doc-path-refs: removed src/services/discord/recovery_engine/manual_rebind/watcher_claim.rs src/services/discord/recovery_engine/rebind_runtime.rs src/services/discord/recovery_engine/rebind_runtime/codex_relay_generation.rs -->
+<!-- doc-path-refs: removed src/services/chat/status/relay_auto_heal.rs src/services/chat/status/stall_liveness.rs src/services/chat/inflight/clear_store/abandon.rs src/services/chat/placeholder_live_events/completion_footer.rs -->
+<!-- doc-path-refs: removed src/services/chat/recovery/completion_delivery.rs src/services/chat/recovery/manual_rebind/adoption.rs src/services/chat/recovery/manual_rebind/codex_tui_replay.rs -->
+<!-- doc-path-refs: removed src/services/chat/recovery/manual_rebind/episode_handoff.rs src/services/chat/recovery/manual_rebind/mod.rs src/services/chat/recovery/manual_rebind/test_barriers.rs -->
+<!-- doc-path-refs: removed src/services/chat/recovery/manual_rebind/watcher_claim.rs src/services/chat/recovery/rebind_runtime.rs src/services/chat/recovery/rebind_runtime/codex_relay_generation.rs -->
 
 Session watchers retain turn ownership, host reconciliation and mailbox wakeups. The former card and dispatch callbacks were removed in #8466 and #8705.
 
@@ -54,7 +54,7 @@ Session watchers retain turn ownership, host reconciliation and mailbox wakeups.
 > reuse/cancel recovery; no new logic added to either giant file, and the line
 > deltas were bugfix-only. On top of #3358 round 2 — synthetic-inflight carry-forward now
 > gated on same-generation evidence: `tmux.rs` re-exports the new
-> `committed_frontier_for_current_generation` reader from [pre-T3 tmux session files](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_session_files.rs),
+> `committed_frontier_for_current_generation` reader from [pre-T3 tmux session files](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/chat/tmux_session_files.rs),
 > which pairs the per-channel committed watermark with the `.generation` mtime
 > wrapper-identity signal so a stale pre-restart frontier cannot clamp a
 > freshly-reset synthetic forward — the content-skip guard;
@@ -111,7 +111,7 @@ Changing to `#[ignore]` requires an exact ID. `test_evidence` audits that every 
 
 ### `restart_shutdown_transport`
 
-- canonical_modules: `services::discord::shared_state` owns `ShutdownReader`
+- canonical_modules: `services::chat::shared_state` owns `ShutdownReader`
   (`load` + `Clone` only; `RestartLifecycle::shutdown_reader` is its one
   constructor) and the seven `legacy_*` restart-flag writer adapters. Shutdown
   observers take a reader; the four `runtime_bootstrap` writers call an adapter.
@@ -272,10 +272,10 @@ Changing to `#[ignore]` requires an exact ID. `test_evidence` audits that every 
 ### `task_notification_card_authority`
 
 - canonical_modules:
-  - `src/services/discord/task_notification_delivery/{mod,store,gateway}.rs`
+  - `src/services/chat/cards/{mod,store,gateway}.rs`
     owns semantic identity, PG lease/CAS state, stable Discord nonce, bot
     pinning, and classified create/edit/replacement delivery.
-  - `src/services/discord/tui_prompt_relay/task_notification_prompt.rs` owns
+  - `src/services/chat/terminal/task_notification_prompt.rs` owns
     prompt observation.
   - `src/services/discord/gateway/outbound_messages.rs` adapts task-card
     create/edit operations to outbound v3, while
@@ -310,10 +310,10 @@ are separate authorities. The session reader can reattach only the same recorded
 execution. Successful output delivery must precede offset advancement; cancellation
 or a replacement's stale nonce cannot acknowledge another execution's output.
 
-- Session restart and reattachment: src/services/discord/recovery_engine/session_reader.rs.
-- Exact stop and retirement: src/services/discord/session_termination.rs.
+- Session restart and reattachment: src/services/chat/recovery/session_reader.rs.
+- Exact stop and retirement: src/services/chat/session/terminate.rs.
 - Output: src/services/tui_o/writer/.
-- Turn completion: src/services/discord/turn_finalizer/.
+- Turn completion: src/services/chat/finish/.
 - Compare [historical watcher review surface](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/docs/agent-maintenance/change-surfaces.md#tmux_watcher) for pre-T3 audits only.
 
 ### `dashboard_routes`
@@ -418,7 +418,7 @@ need not match ordinary LoC churn.
   from #3864 moving SIGTERM queue-restore merge inside the mailbox actor; +10
   from #4018 round-2 adding the distinct `MonitorAutoTurn` active-turn marker
   while keeping monitor turns background for queue-yield/cancel semantics).
-- `src/services/discord/standby_relay.rs` (removed) was the gateway-less worker
+- `src/services/chat/standby_relay.rs` (removed) was the gateway-less worker
   standby relay and reached 1012 production LoC. #4765 crossed
   the threshold while fixing the mac-mini dash channel relay miss: durable
   `turn_start_offset` baseline shared by both spawn paths (initial +
@@ -468,16 +468,16 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/agy_acp/relay/recorded_output.rs`
 - `src/services/agy_acp/relay/recorded_turn.rs`
 - `src/services/claude/hosted_turn/handoff.rs`
-- `src/services/discord/agy_delivery/live.rs`
-- `src/services/discord/agy_delivery/producer.rs`
+- `src/services/chat/answer/agy/live.rs`
+- `src/services/chat/answer/agy/producer.rs`
 - `src/services/discord/catch_up.rs`
-- `src/services/discord/commands/restart/hosted.rs`
-- `src/services/discord/previous_provider_session.rs`
-- `src/services/discord/router/message_handler/intake_turn.rs`
-- `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs`
-- `src/services/discord/session_termination.rs`
-- `src/services/discord/turn_finalizer/active_supply.rs`
-- `src/services/discord/turn_presence/activity.rs`
+- `src/services/chat/actions/restart_hosted.rs`
+- `src/services/chat/session/previous.rs`
+- `src/services/chat/input/start/intake_turn.rs`
+- `src/services/chat/input/start/provider_dispatch/owner_input.rs`
+- `src/services/chat/session/terminate.rs`
+- `src/services/chat/finish/active_supply.rs`
+- `src/services/chat/watch/activity.rs`
 - `src/services/onboarding/mod.rs`
 - `src/services/tui_o/writer/deliver.rs`
 - `src/services/tui_o/writer/input_facts.rs`

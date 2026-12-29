@@ -1,0 +1,1 @@
+agentdesk src/services/discord/runtime_bootstrap/spawns_tests.rs services::discord::runtime_bootstrap::spawns::tests::a_committed_restart_survives_late_cancellation_in_a_dedicated_process agentdesk src/services/discord/connect/spawns_tests.rs services::chat::connect::spawns::tests::a_committed_restart_survives_late_cancellation_in_a_dedicated_process

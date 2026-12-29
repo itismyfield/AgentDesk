@@ -123,13 +123,13 @@
       "sha256": "3aaf5586e06c54f2cd39d21c143728644db58028360169fd5eb75e765b7fa50f"
     },
     {
-      "source": "src/services/discord/semantic_boundaries.rs",
+      "source": "src/services/chat/session/semantic_boundaries.rs",
       "git_blob": "d59b0be77095112d5b689177f1c626359bf9a786",
       "sha256": "e38d8e086a8cf1fa5bf2b882a83d581dc82cdf2d0d00575253844ecf4b55e3f1"
     },
     {
-      "extracted": "src/services/discord/semantic_boundaries.rs",
-      "from": "src/services/discord/semantic_boundaries.rs",
+      "extracted": "src/services/chat/session/semantic_boundaries.rs",
+      "from": "src/services/chat/session/semantic_boundaries.rs",
       "selection": "entire unmodified blob",
       "sha256": "e38d8e086a8cf1fa5bf2b882a83d581dc82cdf2d0d00575253844ecf4b55e3f1"
     },
@@ -186,13 +186,13 @@
       "sha256": "589a56260ad4dc97e869f9aec1bcc17852eb370d8917b4efb358b26d44cb7f67"
     },
     {
-      "source": "src/services/discord/runtime_store.rs",
+      "source": "src/services/runtime_store.rs",
       "git_blob": "77686cf31efb33395ef53364434e2998fca7c369",
       "sha256": "aa5c863b6918ea6b4b5fcf8a607738fab5caaff88216a1b6b3fae3ffb48da049"
     },
     {
-      "extracted": "src/services/discord/runtime_store.rs",
-      "from": "src/services/discord/runtime_store.rs",
+      "extracted": "src/services/runtime_store.rs",
+      "from": "src/services/runtime_store.rs",
       "selection": "exact fsync_parent_dir implementations and PARENT_DIR_FSYNC_FLUSHES",
       "sha256": "72fa00469aed7540cc1fda611fcd8e83a7edaf067e5f692607758683f1db89ba"
     },
@@ -208,13 +208,13 @@
       "sha256": "dc3c749dba7327fd9b49c0d4444305c94239afcde41df397ed6b10550bc253f5"
     },
     {
-      "source": "src/services/discord/mod.rs",
+      "source": "src/services/chat/mod.rs",
       "git_blob": "f3f070893d8dec9f12a8903d809fe5be81572471",
       "sha256": "4a32ab54421c073410365dc2ad61d0d1b7e654876fd8a0dec5983d9dafdfe3e4"
     },
     {
-      "extracted": "src/services/discord/mod.rs",
-      "from": "src/services/discord/mod.rs",
+      "extracted": "src/services/chat/mod.rs",
+      "from": "src/services/chat/mod.rs",
       "selection": "exact DISCORD_MSG_LIMIT declaration; module declarations narrowed to included blobs",
       "sha256": "005b2eea03c5a5940e0f491423ade491223a64d088e4aac24401eb9e30f5818b"
     }

@@ -9,7 +9,7 @@ use crate::domain::outbound::{
     DeliveryResult, DiscordOutboundPolicy, OutboundDelivery, OutboundIntent, OutboundTargetKey,
     first_raw_message_id,
 };
-use crate::services::discord::outbound::install_engine_ports;
+use crate::services::chat::outbound::install_engine_ports;
 
 async fn create(State(posts): State<Arc<AtomicUsize>>, Json(_): Json<Value>) -> Json<Value> {
     let n = posts.fetch_add(1, Ordering::SeqCst) + 1;
