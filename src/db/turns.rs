@@ -1,6 +1,6 @@
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
-use sqlx::{PgPool, postgres::PgQueryResult};
+use sqlx::{Acquire, PgPool, Postgres, Transaction, postgres::PgQueryResult};
 
 use crate::db::normalized_opt;
 use crate::db::timestamps::parse_timestamp;
@@ -129,27 +129,21 @@ pub async fn record_native_turn_receipt(
     record_turn_receipt_checked(&mut conn, receipt, true, usage, thread).await
 }
 
-pub(crate) async fn record_turn_receipt_checked(
-    conn: &mut sqlx::PgConnection,
-    receipt: &TurnReceipt<'_>,
-    exact: bool,
-    usage: Option<TurnTokenUsage>,
-    thread: Option<u64>,
-) -> Result<()> {
-    let turn_id = receipt.turn_id.trim();
-    let channel_id = receipt.channel_id.trim();
-    if turn_id.is_empty() || channel_id.is_empty() {
-        return Err(anyhow!("turn receipt needs a turn_id and a channel_id"));
-    }
-    let session_key = normalized_opt(receipt.session_key);
-    let started_at =
-        normalized_opt(receipt.started_at).and_then(|value| parse_timestamp(&value).ok());
-    if exact && started_at.is_none() {
-        return Err(anyhow!("native turn receipt lacks start identity"));
-    }
-    let started_at = started_at.unwrap_or(receipt.confirmed_at);
-    let written = sqlx::query(
-        "INSERT INTO turns (
+pub(super) async fn begin_turn_write<'e>(
+    executor: impl Acquire<'e, Database = Postgres>,
+    turn_id: &str,
+) -> sqlx::Result<Transaction<'e, Postgres>> {
+    let mut tx = executor.begin().await?;
+    sqlx::query("SELECT FROM turns WHERE turn_id = $1 FOR KEY SHARE")
+        .bind(turn_id)
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
+}
+
+macro_rules! receipt_sql {
+    ($table:literal) => {
+        concat!("INSERT INTO ", $table, " AS turns (
             turn_id, session_key, channel_id, agent_id, provider, started_at, finished_at,
             consumed_origin_ids, terminal_outcome, terminal_confirmed_at,
             input_tokens, cache_create_tokens, cache_read_tokens, output_tokens, thread_id
@@ -186,8 +180,41 @@ pub(crate) async fn record_turn_receipt_checked(
             (turns.channel_id IS NULL OR turns.channel_id = COALESCE(EXCLUDED.thread_id, EXCLUDED.channel_id))
          ) OR (
             turns.provider = EXCLUDED.provider AND turns.channel_id = EXCLUDED.channel_id
-         )",
+         )")
+    };
+}
+
+pub(crate) async fn record_turn_receipt_checked(
+    conn: &mut sqlx::PgConnection,
+    receipt: &TurnReceipt<'_>,
+    exact: bool,
+    usage: Option<TurnTokenUsage>,
+    thread: Option<u64>,
+) -> Result<()> {
+    let turn_id = receipt.turn_id.trim();
+    let channel_id = receipt.channel_id.trim();
+    if turn_id.is_empty() || channel_id.is_empty() {
+        return Err(anyhow!("turn receipt needs a turn_id and a channel_id"));
+    }
+    let session_key = normalized_opt(receipt.session_key);
+    let started_at =
+        normalized_opt(receipt.started_at).and_then(|value| parse_timestamp(&value).ok());
+    if exact && started_at.is_none() {
+        return Err(anyhow!("native turn receipt lacks start identity"));
+    }
+    let started_at = started_at.unwrap_or(receipt.confirmed_at);
+    let mut tx = begin_turn_write(conn, turn_id).await?;
+    let archived = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM turns_archive WHERE turn_id = $1 FOR KEY SHARE)",
     )
+    .bind(turn_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    let written = sqlx::query(if archived {
+        receipt_sql!("turns_archive")
+    } else {
+        receipt_sql!("turns")
+    })
     .bind(turn_id)
     .bind(&session_key)
     .bind(channel_id)
@@ -203,7 +230,7 @@ pub(crate) async fn record_turn_receipt_checked(
     .bind(usage.map(|v| u64_to_i64(v.cache_read_tokens)))
     .bind(usage.map(|v| u64_to_i64(v.output_tokens)))
     .bind(thread.map(|id| id.to_string()))
-    .execute(conn)
+    .execute(&mut *tx)
     .await
     .map_err(|e| anyhow!("persist turn receipt failed: {e}"))?;
     if exact && written.rows_affected() == 0 {
@@ -211,6 +238,7 @@ pub(crate) async fn record_turn_receipt_checked(
             "native turn receipt conflicts with stored execution"
         ));
     }
+    tx.commit().await?;
     Ok(())
 }
 
@@ -227,18 +255,19 @@ pub async fn measure_turn_receipt(
 ) -> Result<Option<TurnMeasurement>, sqlx::Error> {
     sqlx::query_as(
         "WITH archived AS (
-            SELECT finished_at, duration_ms FROM turns_archive WHERE turn_id = $1
-         )
-         UPDATE turns SET duration_ms = COALESCE(
-                (SELECT duration_ms FROM archived),
+            SELECT finished_at, duration_ms, terminal_outcome FROM turns_archive WHERE turn_id = $1
+         ), measured AS (
+            UPDATE turns SET duration_ms = COALESCE(
                 CASE WHEN terminal_confirmed_at IS DISTINCT FROM $3 THEN duration_ms END,
                 FLOOR(GREATEST(0, EXTRACT(EPOCH FROM finished_at - started_at) * 1000))::BIGINT)
-          WHERE turn_id = $1 AND terminal_outcome = $2
-         RETURNING COALESCE((SELECT finished_at FROM archived), finished_at) AS finished_at,
-                   duration_ms,
-                   terminal_confirmed_at = $3 AND NOT EXISTS(SELECT 1 FROM archived) AS first",
+            WHERE turn_id = $1 AND terminal_outcome = $2 AND NOT EXISTS (SELECT FROM archived)
+            RETURNING finished_at, duration_ms, terminal_confirmed_at = $3 AS first
+         )
+         SELECT * FROM measured
+         UNION ALL
+         SELECT finished_at, duration_ms, false FROM archived WHERE terminal_outcome = $2",
     )
-    .bind(receipt.turn_id)
+    .bind(receipt.turn_id.trim())
     .bind(receipt.outcome.as_str())
     .bind(receipt.confirmed_at)
     .fetch_optional(conn)

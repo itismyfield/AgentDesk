@@ -509,10 +509,10 @@ async fn lock_transcript_records(
     Ok(())
 }
 
-async fn persist_turn_pg_on<'e, E>(executor: E, entry: &PreparedSessionTranscript) -> Result<()>
-where
-    E: sqlx::Executor<'e, Database = Postgres>,
-{
+async fn persist_turn_pg_on<'e>(
+    executor: impl sqlx::Acquire<'e, Database = Postgres>,
+    entry: &PreparedSessionTranscript,
+) -> Result<()> {
     write_turn_pg_on(executor, entry, true, None, None).await?;
     Ok(())
 }
@@ -547,20 +547,18 @@ async fn persist_native_turn_pg_on(
     Ok(same == Some(true))
 }
 
-async fn write_turn_pg_on<'e, E>(
-    executor: E,
+async fn write_turn_pg_on<'e>(
+    executor: impl sqlx::Acquire<'e, Database = Postgres>,
     entry: &PreparedSessionTranscript,
     replace: bool,
     expected: Option<&(i64, String)>,
     ticketless: Option<(chrono::DateTime<chrono::Utc>, TurnTokenUsage)>,
-) -> Result<bool>
-where
-    E: sqlx::Executor<'e, Database = Postgres>,
-{
+) -> Result<bool> {
     let (closed, usage) = ticketless.unzip();
     let usage = usage.unwrap_or_default();
     let count = |tokens: u64| i64::try_from(tokens).unwrap_or(i64::MAX);
-    Ok(sqlx::query_scalar(
+    let mut tx = super::turns::begin_turn_write(executor, &entry.turn_id).await?;
+    let stored = sqlx::query_scalar(
         "WITH stored AS (
             INSERT INTO session_transcripts AS b
                 (turn_id, user_message, assistant_message, events_json, channel_context, record_ids, created_at)
@@ -619,8 +617,10 @@ where
     .bind(count(usage.cache_create_tokens))
     .bind(count(usage.cache_read_tokens))
     .bind(count(usage.output_tokens))
-    .fetch_one(executor)
-    .await?)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(stored)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -867,7 +867,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_partial_transcript_shows_the_receipt_owner_in_either_order_pg() -> Result<()> {
-        use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
+        use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt_checked};
         use crate::services::transcript_view::list_transcripts_pg;
         use clear_fence_pg_tests::{create_pool, entry};
 
@@ -876,35 +876,39 @@ mod tests {
             .execute(&pool)
             .await?;
         for turn_id in ["receipt-first", "transcript-first"] {
+            let transcript_first = turn_id == "transcript-first";
             let save = || {
                 persist_turn_db(
                     Some(&pool),
                     PersistSessionTranscript {
-                        session_key: None,
+                        session_key: transcript_first.then_some("provisional"),
                         provider: None,
                         ..entry(turn_id, "1", 0)
                     },
                 )
             };
-            if turn_id == "transcript-first" {
+            if transcript_first {
                 assert!(save().await?);
             }
-            record_turn_receipt(
-                &pool,
+            record_turn_receipt_checked(
+                &mut *pool.acquire().await?,
                 &TurnReceipt {
                     turn_id,
-                    channel_id: "1",
+                    channel_id: if transcript_first { "2" } else { "1" },
                     agent_id: Some("reader"),
                     provider: "codex",
                     session_key: Some("owner"),
-                    started_at: None,
+                    started_at: Some("2026-09-21T14:13:15Z"),
                     consumed_origin_ids: &[],
                     outcome: TerminalOutcome::Completed,
                     confirmed_at: chrono::Utc::now(),
                 },
+                true,
+                None,
+                transcript_first.then_some(1),
             )
             .await?;
-            if turn_id == "receipt-first" {
+            if !transcript_first {
                 assert!(save().await?);
             }
         }
@@ -912,6 +916,7 @@ mod tests {
         assert_eq!(rows.len(), 2);
         for row in rows {
             assert_eq!(row.session_key.as_deref(), Some("owner"));
+            assert_eq!(row.channel_id.as_deref(), Some("1"));
             assert_eq!(row.provider.as_deref(), Some("codex"));
             assert_eq!(row.agent_id.as_deref(), Some("reader"));
         }

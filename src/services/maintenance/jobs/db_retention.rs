@@ -588,7 +588,8 @@ mod tests {
     async fn a_transcript_keeps_the_confirmed_duration_of_an_archived_turn_pg() {
         use crate::db::session_transcripts::{PersistSessionTranscript, persist_turn_db};
         use crate::db::turns::{
-            TerminalOutcome, TurnReceipt, measure_turn_receipt, record_turn_receipt,
+            TerminalOutcome, TurnReceipt, find_origin_receipt, measure_turn_receipt,
+            record_turn_receipt,
         };
         use adk_runtime::services::transcript_view::list_transcripts_pg;
         use chrono::SubsecRound;
@@ -605,18 +606,19 @@ mod tests {
             .unwrap();
         let confirmed_at = (chrono::Utc::now() - chrono::Duration::days(91)).trunc_subsecs(0);
         let started_at = (confirmed_at - chrono::Duration::seconds(5)).to_rfc3339();
+        let original = |turn_id| TurnReceipt {
+            turn_id,
+            channel_id: "1",
+            agent_id: None,
+            provider: "antigravity",
+            session_key: None,
+            started_at: Some(&started_at),
+            consumed_origin_ids: &[],
+            outcome: TerminalOutcome::Completed,
+            confirmed_at,
+        };
         for (turn_id, late_duration_ms) in [("measured-late", Some(9_000)), ("unmeasured", None)] {
-            let receipt = TurnReceipt {
-                turn_id,
-                channel_id: "1",
-                agent_id: None,
-                provider: "antigravity",
-                session_key: None,
-                started_at: Some(&started_at),
-                consumed_origin_ids: &[],
-                outcome: TerminalOutcome::Completed,
-                confirmed_at,
-            };
+            let receipt = original(turn_id);
             record_turn_receipt(&pool, &receipt).await.unwrap();
             measure_turn_receipt(&mut pool.acquire().await.unwrap(), &receipt)
                 .await
@@ -642,6 +644,26 @@ mod tests {
         };
         assert_eq!(durations().await, [Some(5_000); 2]);
         db_retention_job(&pool).await.unwrap();
+        assert_eq!(durations().await, [Some(5_000); 2]);
+        let replay = TurnReceipt {
+            consumed_origin_ids: &["late".into()],
+            confirmed_at: chrono::Utc::now(),
+            ..original("measured-late")
+        };
+        record_turn_receipt(&pool, &replay).await.unwrap();
+        let measured = measure_turn_receipt(&mut pool.acquire().await.unwrap(), &replay)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!measured.first);
+        assert_eq!(measured.duration_ms, Some(5_000));
+        let found = find_origin_receipt(&pool, "late", "reader", &[])
+            .await
+            .unwrap();
+        assert_eq!(
+            found.map(|row| row.terminal_confirmed_at),
+            Some(confirmed_at)
+        );
         assert_eq!(durations().await, [Some(5_000); 2]);
         pool.close().await;
         db.drop().await;
