@@ -146,7 +146,7 @@ impl Node {
         let pool = db.connect_and_migrate().await;
         let mut shared =
             crate::services::chat::host_teardown_fixture_test_host::shared_on(&pool).await;
-        let registry = Arc::new(HealthRegistry::new());
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         if *provider != ProviderKind::Claude {
             Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
             shared.settings.write().await.provider = provider.clone();
@@ -806,7 +806,7 @@ fn e07_root_replaced_retired_is_not_http_success_pg() {
         rig.end();
         let http = Arc::new(poise::serenity_prelude::Http::new(""));
 
-        let clear = clear_channel_session_state((&http).into(), &shared, &provider, channel(), "/clear");
+        let clear = clear_channel_session_state(crate::services::chat::outbound::channel::turn_io(&http), &shared, &provider, channel(), "/clear");
         clear.await.expect("a clear always commits");
         assert_eq!(hosted::row(&pool, &key).await, retired(), "the recovery retired it");
         assert!(!hosted::held());

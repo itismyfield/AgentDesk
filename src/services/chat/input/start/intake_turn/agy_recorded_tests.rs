@@ -6,6 +6,8 @@ use crate::services::chat::agy_delivery::{custody_open, finish_recorded};
 use crate::services::chat::ids;
 use crate::services::chat::input::offer_seat;
 use crate::services::chat::outbound::answer_port::GatewayPort;
+use crate::services::chat::outbound::bot_http::test_outbound;
+use crate::services::chat::outbound::channel::turn_io;
 use crate::services::session_host::{
     HostKind,
     registry::session_core_rig_tests::{FakeCore, boot_config},
@@ -89,7 +91,7 @@ async fn owned_inputs(shared: &Arc<SharedData>, channel: ChannelId) -> Vec<u64> 
 }
 
 async fn steer_http(shared: &Arc<SharedData>, channel: ChannelId, id: u64) {
-    use crate::services::chat::status::{HealthRegistry, test_support};
+    use crate::services::chat::status::test_support;
     use axum::{
         body::{Body, to_bytes},
         http::{Request, StatusCode},
@@ -104,7 +106,7 @@ async fn steer_http(shared: &Arc<SharedData>, channel: ChannelId, id: u64) {
     .execute(&pool)
     .await
     .unwrap();
-    let registry = Arc::new(HealthRegistry::new());
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     shared.settings.write().await.provider = ProviderKind::Antigravity;
     registry
         .register("antigravity".into(), shared.clone())
@@ -398,8 +400,7 @@ async fn stopped_join_inputs(
     use crate::services::agy_acp::recorded_steering::SteeringOffer;
     use crate::services::chat::input::receive::busy_inject::acp_steer;
     use crate::services::chat::{
-        Data, connect::install_agy_imessage_writer, input, status::HealthRegistry,
-        terminal::relay_e2e::discord_mock,
+        Data, connect::install_agy_imessage_writer, input, terminal::relay_e2e::discord_mock,
     };
     use crate::services::imsg_reply::{
         AdmissionInput, ReplyObligation,
@@ -423,7 +424,7 @@ async fn stopped_join_inputs(
         settings.owner_user_id = Some(user.get());
         settings.allowed_channel_ids = vec![channel.get()];
     }
-    let registry = Arc::new(HealthRegistry::new());
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     registry
         .register("antigravity".into(), shared.clone())
         .await;
@@ -912,7 +913,7 @@ async fn recorded_sealed_exit(
     crate::services::chat::finish::native_prepare::fixtures::activate(&shared, root.path());
     shared
         .turn_view_reconciler
-        .record_test_reactions(Arc::new(serenity::Http::new("")));
+        .record_test_reactions(test_outbound(Arc::new(serenity::Http::new(""))));
     let before_recovery = shared.turn_view_reconciler.ops().len();
     let mut typing = shared.recorded_prompt_ends.subscribe();
     let mut typing_ended =
@@ -2081,7 +2082,7 @@ async fn check_owned_waiting_inputs() {
     let http = offline_http();
     shared
         .turn_view_reconciler
-        .record_test_reactions(http.clone());
+        .record_test_reactions(test_outbound(http.clone()));
     assert!(
         note_intake_turn_started_current(&shared, channel, message, "agy_v2_actual_start",).await
     );
@@ -2896,7 +2897,7 @@ async fn clear_after_footer(overlap: FooterOverlap) {
             let (_, token) = start_queued(&shared, channel, &[original]).await;
             shared
                 .turn_view_reconciler
-                .record_test_reactions(offline_http());
+                .record_test_reactions(test_outbound(offline_http()));
             crate::services::chat::finish::native_prepare::fixtures::activate(&shared, root.path());
             Some(token)
         } else {
@@ -2952,7 +2953,7 @@ async fn clear_after_footer(overlap: FooterOverlap) {
         assert_eq!(wire.0.lock().unwrap().as_slice(), ["posted", DONE_FOOTER]);
         let http = offline_http();
         let clear =
-            clear_channel_session_state((&http).into(), &shared, &provider, channel, "!clear");
+            clear_channel_session_state(turn_io(&http), &shared, &provider, channel, "!clear");
         tokio::pin!(clear);
         if releases {
             tokio::select! {
@@ -3226,7 +3227,7 @@ async fn clear_active_prompt(
     let http = offline_http();
     shared
         .turn_view_reconciler
-        .record_test_reactions(http.clone());
+        .record_test_reactions(test_outbound(http.clone()));
     crate::services::chat::finish::native_prepare::fixtures::activate(shared, root);
     assert!(
         note_intake_turn_started_current(shared, channel, original, "active clear fixture").await
@@ -3298,7 +3299,7 @@ async fn clear_active_prompt(
         );
     };
     let clear =
-        || clear_channel_session_state((&http).into(), shared, &shared.provider, channel, "!clear");
+        || clear_channel_session_state(turn_io(&http), shared, &shared.provider, channel, "!clear");
     let cleared = if normal_first {
         await_within(Box::pin(async { tokio::join!(finish, join) }), WAIT_CAP).await;
         assert!(
@@ -3475,7 +3476,7 @@ async fn clear_during_reaction(
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     shared
         .turn_view_reconciler
-        .use_test_reaction_http(http.clone());
+        .use_test_reaction_http(test_outbound(http.clone()));
     crate::services::chat::finish::native_prepare::fixtures::activate(shared, root);
     record_custody_scan(root, [channel.get()]);
     let gate = ownership::gate(shared.provider.as_str());
@@ -3511,7 +3512,7 @@ async fn clear_during_reaction(
         .await
         .unwrap();
         let result = clear_channel_session_state(
-            (&http).into(),
+            turn_io(&http),
             shared,
             &shared.provider,
             channel,
@@ -3787,7 +3788,7 @@ async fn failed_start(
     let http = offline_http();
     shared
         .turn_view_reconciler
-        .record_test_reactions(http.clone());
+        .record_test_reactions(test_outbound(http.clone()));
     let gate = Arc::new(OwnershipGate::default());
     let epoch = gate.acquired();
     let inputs = [833_900_801, 833_900_802].map(MessageId::new);

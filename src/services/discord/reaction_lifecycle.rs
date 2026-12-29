@@ -330,7 +330,9 @@ pub(super) mod tests {
         )
         .await;
         let reconciler = &shared.turn_view_reconciler;
-        reconciler.use_test_reaction_http(discord.http.clone());
+        reconciler.use_test_reaction_http(
+            crate::services::chat::outbound::bot_http::test_outbound(discord.http.clone()),
+        );
         let delivered = await_within(
             reconciler.note_turn_started(
                 &shared,
@@ -366,7 +368,9 @@ pub(super) mod tests {
                 adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
             let shared = native_turn::r3_shared(&root, &authority, None, 1);
             let view = &shared.turn_view_reconciler;
-            view.use_test_reaction_http(discord.http.clone());
+            view.use_test_reaction_http(crate::services::chat::outbound::bot_http::test_outbound(
+                discord.http.clone(),
+            ));
             let channel = thread.get();
             let base = format!("PUT /api/v10/channels/{thread}/messages");
             let completed = |id| format!("{base}/{id}/reactions/%E2%9C%85/@me");

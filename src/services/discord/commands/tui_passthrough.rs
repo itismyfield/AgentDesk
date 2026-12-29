@@ -1,5 +1,7 @@
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::formatting::text_reply;
+#[cfg(unix)]
+use crate::services::chat::outbound::channel::turn_io;
 use crate::services::chat::{SharedData, ids};
 #[cfg(unix)]
 use crate::services::session_host::surface_policy::uses_relay;
@@ -45,7 +47,7 @@ pub(in crate::services::chat) async fn cmd_compact(ctx: Context<'_>) -> Result<(
         use crate::services::chat::input::{
             HeadlessTurnReservation, start::start_reserved_headless_turn_with_owner,
         };
-        let io = ctx.serenity_context().into();
+        let io = turn_io(&ctx.serenity_context().http);
         let channel = ids::channel_id(ctx.channel_id());
         let result = async {
             let reservation = HeadlessTurnReservation::agy_compact(&data.shared, channel).await?;

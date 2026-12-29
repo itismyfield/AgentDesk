@@ -5,6 +5,7 @@ use crate::domain::provider::ProviderKind;
 use crate::services::chat::formatting::text_reply;
 use crate::services::chat::ids;
 use crate::services::chat::outbound::bot_http::provider_http;
+use crate::services::chat::outbound::channel::turn_io;
 
 #[path = "../../chat/actions/system_prompt.rs"]
 pub mod reconstruct;
@@ -148,7 +149,7 @@ pub(in crate::services::chat) async fn cmd_system_prompt(ctx: Context<'_>) -> Re
                 None
             } else {
                 let http = provider_http(&data.shared.http, ctx.serenity_context());
-                super::super::resolve_thread_parent(&(&http).into(), channel).await
+                super::super::resolve_thread_parent(&turn_io(&http), channel).await
             };
             let author = (ids::user_id(ctx.author().id), ctx.author().name.as_str());
             reconstruct::build(data, channel, (is_dm, parent), author, &provider, &session).await

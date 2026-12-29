@@ -459,7 +459,7 @@ async fn doctor_session_lookup_timeout_never_posts_repair() {
     let proxy = PgWireProxy::start(&db.database_url, std::time::Duration::ZERO).await;
     let pool = proxy.pool(8);
     proxy.stall("DISTINCT ON (thread_channel_id)");
-    let registry = std::sync::Arc::new(HealthRegistry::new());
+    let registry = std::sync::Arc::new(crate::services::chat::outbound::registry::new_registry());
     let shared = crate::services::chat::make_shared_data_for_tests();
     registry
         .register("claude".to_string(), shared.clone())
@@ -660,7 +660,7 @@ fn doctor_stalled_actor_leaves_answered_rows_a_warning_without_repair() {
         .enable_all()
         .build()
         .unwrap();
-    let registry = std::sync::Arc::new(HealthRegistry::new());
+    let registry = std::sync::Arc::new(crate::services::chat::outbound::registry::new_registry());
     let shared = crate::services::chat::make_shared_data_for_tests();
     main.block_on(registry.register_worker("claude".to_string(), shared.clone()));
     let nameless_turn = crate::services::chat::host_teardown_gate::test_support::nameless_turn;

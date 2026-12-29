@@ -7,6 +7,7 @@ use super::queue_commit::{
 use crate::db::dispatched_sessions::hosted_execution::external;
 use crate::logging::intake_stage::{self, Span};
 use crate::services::chat::discord_io::rate_limit_wait;
+use crate::services::chat::outbound::channel::turn_io;
 use poise::serenity_prelude as serenity;
 
 #[path = "../chat/input/busy_send.rs"]
@@ -107,9 +108,9 @@ async fn can_route_unbound_direct_session(
         return true;
     }
 
-    auto_restore_session_force(&data.shared, channel_id, &ctx.into()).await;
+    auto_restore_session_force(&data.shared, channel_id, &turn_io(&ctx.http)).await;
     if effective_channel_id != channel_id {
-        auto_restore_session_force(&data.shared, effective_channel_id, &ctx.into()).await;
+        auto_restore_session_force(&data.shared, effective_channel_id, &turn_io(&ctx.http)).await;
     }
 
     has_direct_runtime_session(data, channel_id, effective_channel_id).await
@@ -187,7 +188,7 @@ pub async fn handle_event(
                 if super::super::actions::node::is_node_picker_custom_id(&component.data.custom_id) {
                     let settings_snapshot = { data.shared.settings.read().await.clone() };
                     if !super::super::provider_handles_channel(
-                        &ctx.into(),
+                        &turn_io(&ctx.http),
                         &data.provider,
                         &settings_snapshot,
                         ids::channel_id(component.channel_id),
@@ -227,7 +228,7 @@ pub async fn handle_event(
             let dedup = Span::start(message, "dedup");
             let thread_read = Span::start(message, "dedup_thread_http");
             let mut changes = data.shared.restart.grant_fence().changes();
-            let mut observation = session_runtime::observe_intake_channel(&(&ctx.http).into(), channel_id).await;
+            let mut observation = session_runtime::observe_intake_channel(&turn_io(&ctx.http), channel_id).await;
             loop {
                 let owned = settings::has_configured_channel_binding(observation.effective_channel_id(), None);
                 match observation.read_completed() {
@@ -247,7 +248,7 @@ pub async fn handle_event(
                     next = async {
                         tokio::time::sleep(super::dispatch::boot_custody::RECHECK).await;
                         session_runtime::restart_intake_reads();
-                        session_runtime::observe_intake_channel(&(&ctx.http).into(), channel_id).await
+                        session_runtime::observe_intake_channel(&turn_io(&ctx.http), channel_id).await
                     } => observation = next
                 }
                 position = gate::IntakePosition::enter(ctx, data, event);
@@ -396,7 +397,7 @@ pub async fn handle_event(
             let mut deferred_attachment_unbound_check = false;
             let binding = Span::start(message, "policy_binding");
             let status = session_runtime::resolve_intake_channel_binding_status(
-                &(&ctx.http).into(),
+                &turn_io(&ctx.http),
                 &data.provider,
                 &observation,
             )
@@ -495,9 +496,9 @@ pub async fn handle_event(
             }
 
             let deps = crate::services::chat::queue::transport::IntakeDeps {
-                io: (&ctx.http).into(),
-                cache: Some((&ctx.cache).into()),
-                ctx_for_chained_dispatch: Some(ctx.into()),
+                io: turn_io(&ctx.http),
+                cache: Some(crate::services::chat::outbound::channel::channel_cache(&ctx.cache)),
+                ctx_for_chained_dispatch: Some(turn_io(&ctx.http)),
                 shared: &data.shared,
                 token: &data.token,
             };
@@ -653,7 +654,7 @@ pub async fn handle_event(
             }
 
             let restore = Span::start(message, "restore");
-            super::dispatch::attachment::restore_thread_session(&deps, &ctx.into(), channel_id, effective_channel_id).await;
+            super::dispatch::attachment::restore_thread_session(&deps, &turn_io(&ctx.http), channel_id, effective_channel_id).await;
 
             restore.finish("checked");
 

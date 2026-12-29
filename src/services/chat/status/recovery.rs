@@ -102,7 +102,6 @@ mod hard_stop_completion_event_tests {
     use crate::domain::ids::{ChannelId, MessageId, UserId};
     use tracing_subscriber::fmt::MakeWriter;
 
-    use super::super::HealthRegistry;
     use crate::services::chat::SharedData;
     use crate::{domain::provider::ProviderKind, services::provider::CancelToken};
 
@@ -181,7 +180,7 @@ mod hard_stop_completion_event_tests {
     #[tokio::test(flavor = "current_thread")]
     async fn provider_known_cancelled_finish_prefers_mailbox_owner_over_stale_sibling_session() {
         let provider = ProviderKind::Claude;
-        let registry = HealthRegistry::new();
+        let registry = crate::services::chat::outbound::registry::new_registry();
         let first = super::super::super::make_shared_data_for_tests();
         let second = super::super::super::make_shared_data_for_tests();
         let channel = ChannelId::new(4_048_248);
@@ -280,7 +279,7 @@ mod post_cancel_drain_tests {
     #[tokio::test]
     async fn queue_truth_drain_distinguishes_unreachable_from_empty() {
         let shared = crate::services::chat::make_shared_data_for_tests();
-        let registry = HealthRegistry::new();
+        let registry = crate::services::chat::outbound::registry::new_registry();
         registry.register("claude".into(), shared.clone()).await;
         let channel = ChannelId::new(6038732);
         let empty =
@@ -298,7 +297,7 @@ mod post_cancel_drain_tests {
     #[tokio::test]
     async fn drain_restores_disk_queue() {
         let shared = crate::services::chat::make_shared_data_for_tests();
-        let registry = HealthRegistry::new();
+        let registry = crate::services::chat::outbound::registry::new_registry();
         let channel = ChannelId::new(6_038_701);
         let provider = ProviderKind::Claude;
         registry

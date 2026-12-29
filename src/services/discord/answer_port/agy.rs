@@ -523,9 +523,11 @@ mod tests {
                 .set(ChannelOwners::new(active).unwrap())
                 .is_ok()
         );
-        shared
-            .turn_view_reconciler
-            .record_test_reactions(Arc::new(serenity::Http::new("fixture-token")));
+        shared.turn_view_reconciler.record_test_reactions(
+            crate::services::chat::outbound::bot_http::test_outbound(Arc::new(
+                serenity::Http::new("fixture-token"),
+            )),
+        );
         let projection = AgyProjection(shared);
         let channel = ChannelId::new(8_339);
         let stopped = 940_000_000_007_651;
@@ -1091,9 +1093,11 @@ mod tests {
         let active = ActivationRoot::activate(&authority, &base, &namespace).unwrap();
         let owners = ChannelOwners::new(active).unwrap();
         assert!(shared.restart.native_channel_owners.set(owners).is_ok());
-        shared
-            .turn_view_reconciler
-            .record_test_reactions(Arc::new(serenity::Http::new("fixture-token")));
+        shared.turn_view_reconciler.record_test_reactions(
+            crate::services::chat::outbound::bot_http::test_outbound(Arc::new(
+                serenity::Http::new("fixture-token"),
+            )),
+        );
         let projection = AgyProjection(shared);
         let provider = ProviderKind::Antigravity;
         let channel = 8_340;
@@ -1444,9 +1448,9 @@ mod tests {
             );
             chat::bot_runtime::increment_global_active(&shared, "agy fixture a");
             let http = Arc::new(serenity::Http::new("fixture-token"));
-            shared
-                .turn_view_reconciler
-                .record_test_reactions(http.clone());
+            shared.turn_view_reconciler.record_test_reactions(
+                crate::services::chat::outbound::bot_http::test_outbound(http.clone()),
+            );
             let start_view = chat::marks::note_intake_turn_started_current;
             assert!(start_view(&shared, channel, msg_a, "agy fixture a").await);
             let lease = TurnLease {

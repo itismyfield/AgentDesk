@@ -2,6 +2,7 @@ use super::*;
 use crate::services::chat::catch_up::boot_catch_up_with_api;
 use crate::services::chat::catch_up::scan_progress::{self as progress};
 use crate::services::chat::connect::register_candidates;
+use crate::services::chat::outbound::channel::turn_io;
 
 #[tokio::test(flavor = "current_thread")]
 async fn phase1_open_retry_pages_past_terminal_noise_to_new_inputs() {
@@ -211,7 +212,7 @@ async fn transferred_checkpoint_thread_is_retired_by_either_sweep_phase() {
             }
         }
         results.push((
-            chat::resolve_runtime_channel_binding_status(&(&http).into(), &fx.provider, channel)
+            chat::resolve_runtime_channel_binding_status(&turn_io(&http), &fx.provider, channel)
                 .await,
             api.enqueue_log().len(),
             api.fetch_log().len(),
@@ -446,9 +447,9 @@ async fn blocked_input_says_it_will_run_and_runs_once_when_unblocked() {
     let (old, input) = (id(1, 700), human(channel, id(2, 30)));
     fx.seed_checkpoint(channel, old);
     let (http, server, posts) = recording_thread(7_651_401, channel, None).await;
-    let _rest = crate::services::chat::shared_state::test_rest::install(http.clone());
+    let _rest = crate::services::chat::outbound::test_rest::install(http.clone());
     let deps = input::IntakeDeps {
-        io: (&http).into(),
+        io: turn_io(&http),
         cache: None,
         ctx_for_chained_dispatch: None,
         shared: &fx.shared,
@@ -559,7 +560,7 @@ async fn restart_forwards_registered_thread_history_once_in_order_pg() {
             .unwrap();
         let bot = live.then_some(chat::test_fixtures::BOT_ID);
         let (http, server, _) = recording_thread(parent, channel, bot).await;
-        let _rest = chat::shared_state::test_rest::install(http.clone());
+        let _rest = chat::outbound::test_rest::install(http.clone());
         let mut owner = test_support::owner(&channel.to_string());
         owner.provider = name.into();
         owner.owner_node = "mac-b".into();
@@ -752,9 +753,9 @@ async fn permanently_refused_input_is_told_once_and_not_recovered_pg() {
         .unwrap()
         .install_execution_observation(unbound.get(), observation);
     let (http, server, posts) = recording_thread(parent, unbound, None).await;
-    let _rest = crate::services::chat::shared_state::test_rest::install(http.clone());
+    let _rest = crate::services::chat::outbound::test_rest::install(http.clone());
     let deps = input::IntakeDeps {
-        io: (&http).into(),
+        io: turn_io(&http),
         cache: None,
         ctx_for_chained_dispatch: None,
         shared: &fx.shared,
@@ -822,7 +823,7 @@ async fn permanently_refused_input_is_told_once_and_not_recovered_pg() {
         let error = serde_json::json!({"code":code,"message":"Unknown Channel"});
         let mock =
             MockDiscord::start_with(Arc::new(move |_, _| Some((status, error.clone())))).await;
-        let _failed = chat::shared_state::test_rest::install(mock.http.clone());
+        let _failed = chat::outbound::test_rest::install(mock.http.clone());
         let mut finished = false;
         boot_probe::dispatch_boot_live_for_tests(&deps, live_request(&lost), || finished = true)
             .await
@@ -835,7 +836,7 @@ async fn permanently_refused_input_is_told_once_and_not_recovered_pg() {
     posts.lock().unwrap().clear();
     let deps = input::IntakeDeps {
         shared: &fx.shared,
-        io: (&http).into(),
+        io: turn_io(&http),
         cache: None,
         ctx_for_chained_dispatch: None,
         token: "fixture",

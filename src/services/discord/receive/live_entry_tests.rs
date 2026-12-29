@@ -1,5 +1,6 @@
 #![cfg(unix)]
 use crate::services::chat::outbound::bot_http;
+use crate::services::chat::outbound::channel::turn_io;
 
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
@@ -291,7 +292,7 @@ async fn verify_channel_reads(
     assert!(!dedup.contains_key(&format!("mid:{id}")));
 
     let before = transport.channel_reads(channel);
-    let gateway = (&transport.ctx).into();
+    let gateway = turn_io(&transport.ctx.http);
     let restore = route::auto_restore_session_force(shared, channel, &gateway);
     Box::pin(restore).await;
     assert_eq!(transport.channel_reads(channel) - before, 2);
@@ -334,21 +335,21 @@ async fn verify_dm_components(transport: &Transport, data: &Data, original: &ser
     );
     route::scope_intake_reads(true, async {
         let read = route::resolve_channel_category;
-        assert!(read(&(&ctx.http).into(), None, channel).await.0.is_some());
+        assert!(read(&turn_io(&ctx.http), None, channel).await.0.is_some());
         let dm = json!({"id":channel.to_string(),"type":1,"recipients":[message.author]});
         transport
             .channels
             .lock()
             .unwrap()
             .insert(channel.get(), (StatusCode::OK, dm));
-        assert!(read(&(&other).into(), None, channel).await.0.is_none());
+        assert!(read(&turn_io(&other), None, channel).await.0.is_none());
         assert_eq!(transport.channel_reads(channel), 2);
         let background = ctx.http.clone();
-        let task = tokio::spawn(async move { read(&(&background).into(), None, channel).await });
+        let task = tokio::spawn(async move { read(&turn_io(&background), None, channel).await });
         assert!(task.await.unwrap().0.is_none());
         assert_eq!(
             route::validate_rest_channel_routing_with_parent(
-                &(&ctx.http).into(),
+                &turn_io(&ctx.http),
                 provider,
                 &settings,
                 channel,
@@ -358,7 +359,10 @@ async fn verify_dm_components(transport: &Transport, data: &Data, original: &ser
             .map(|_| ()),
             Err(crate::services::chat::settings::BotChannelRoutingGuardFailure::ChannelNotAllowed)
         );
-        assert!(!route::provider_handles_channel(&ctx.into(), provider, &settings, channel).await);
+        assert!(
+            !route::provider_handles_channel(&turn_io(&ctx.http), provider, &settings, channel)
+                .await
+        );
     })
     .await;
 }
@@ -374,7 +378,7 @@ async fn verify_channel_policy_fallbacks(
     };
     let parent = ids::channel_id(original.channel_id);
     let settings = data.shared.settings.read().await.clone();
-    let http = &(&transport.ctx.http).into();
+    let http = &turn_io(&transport.ctx.http);
     for (index, kind) in [(20, 10), (21, 11), (22, 12)] {
         let id = ChannelId::new(parent.get() + index);
         transport.channels.lock().unwrap().insert(id.get(), (StatusCode::OK, json!({
@@ -548,7 +552,7 @@ async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
     shared.turn_view_reconciler.enable_test_http_reactions();
     assert_eq!(
         crate::services::chat::resolve_runtime_channel_binding_status(
-            &(&transport.ctx.http).into(),
+            &turn_io(&transport.ctx.http),
             &ProviderKind::Claude,
             channel
         )
@@ -558,7 +562,7 @@ async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
     );
     assert!(
         crate::services::chat::provider_handles_channel(
-            &(&transport.ctx).into(),
+            &turn_io(&transport.ctx.http),
             &ProviderKind::Claude,
             &shared.settings.read().await.clone(),
             channel
@@ -1168,12 +1172,12 @@ fn routine_announce_and_authorized_reply_reach_the_same_inherited_thread_intake(
                     assert_eq!(settings.allowed_channel_ids, vec![parent.get()]);
                     assert!(!settings.allowed_bot_ids.contains(&announce.get()));
                 }
-                let registry = Arc::new(crate::services::chat::status::HealthRegistry::new());
-                registry
+                let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
+                crate::services::chat::outbound::bot_http::clients(&registry)
                     .set_utility_bot_user_id_for_tests(UtilityBotRole::Command, announce.get())
                     .await;
                 let notify = serenity::UserId::new(parent.get() + 23);
-                registry
+                crate::services::chat::outbound::bot_http::clients(&registry)
                     .set_utility_bot_user_id_for_tests(UtilityBotRole::Notify, notify.get())
                     .await;
                 Arc::get_mut(&mut shared).unwrap().health_registry = std::sync::Arc::downgrade(&registry);
@@ -1235,7 +1239,7 @@ fn routine_announce_and_authorized_reply_reach_the_same_inherited_thread_intake(
                 transport.send(&data, dispatch.clone()).await;
                 wait_started(&observed, 3).await;
                 assert!(transport.channel_reads(parent) > 0);
-                let policy = route::observe_intake_channel(&(&transport.ctx.http).into(), thread).await;
+                let policy = route::observe_intake_channel(&turn_io(&transport.ctx.http), thread).await;
                 assert_eq!(policy.effective_channel_id(), parent);
 
                 #[cfg(unix)]

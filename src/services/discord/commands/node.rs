@@ -1,6 +1,7 @@
 use crate::services::chat::formatting::text_reply;
 use crate::services::chat::ids;
 use crate::services::chat::outbound::bot_http::provider_http;
+use crate::services::chat::outbound::channel::turn_io;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
@@ -239,7 +240,7 @@ pub(in crate::services::chat) async fn handle_node_picker_interaction(
     let mut cleared = false;
     let result = movement::apply(
         crate::services::chat::outbound::ports::IdleClear(
-            &(&provider_http(&data.shared.http, ctx)).into(),
+            &turn_io(&provider_http(&data.shared.http, ctx)),
             &data.shared,
         ),
         &pending,

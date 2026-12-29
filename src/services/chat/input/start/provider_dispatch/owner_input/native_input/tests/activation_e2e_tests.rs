@@ -631,7 +631,7 @@ async fn isolated(kind: &str) {
         .unwrap();
     assert_eq!(result, Completion::Submitted);
     let (rest, _rest_guard) =
-        crate::services::chat::shared_state::test_rest::recording_mock(900, channel.get()).await;
+        crate::services::chat::outbound::test_rest::recording_mock(900, channel.get()).await;
     shared
         .http
         .cached_bot_token

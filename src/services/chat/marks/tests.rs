@@ -1,7 +1,9 @@
 use super::*;
+use crate::services::chat::outbound::bot_http::test_outbound;
 use crate::services::chat::reaction_lifecycle;
 use crate::services::chat::watch::supervisor::{self, tests::LiveSupervisor};
 use crate::services::tui_o::turn_mode::TestConfirmation;
+use poise::serenity_prelude as serenity;
 
 fn target() -> TurnViewTarget {
     target_with(100_000_000_000_001, 100_000_000_000_101)
@@ -473,7 +475,7 @@ async fn intake_reaction_ack_is_the_actual_first_http_success_for_one_original()
             .build(),
     );
     let reconciler = TurnViewReconciler::default();
-    reconciler.use_test_reaction_http(http.clone());
+    reconciler.use_test_reaction_http(test_outbound(http.clone()));
     let shared = crate::services::chat::make_shared_data_for_tests();
     let target = target_with(100_000_000_000_192, 100_000_000_000_193);
     let follower = 100_000_000_000_194;
@@ -2175,7 +2177,7 @@ async fn recovered_input_starts_while_stale_reaction_delete_is_in_flight() {
             .build(),
     );
     let view = &shared.turn_view_reconciler;
-    view.use_test_reaction_http(http.clone());
+    view.use_test_reaction_http(test_outbound(http.clone()));
     let target = target_with(100_000_000_010_181, 100_000_000_010_182);
     let own = ["⏳".into()];
     let mut cleanup = tokio::spawn(recovered_reaction_cleanup(&shared, target, &own).unwrap());

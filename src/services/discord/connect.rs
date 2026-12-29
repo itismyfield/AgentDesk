@@ -503,7 +503,7 @@ mod bootstrap_tests {
     #[tokio::test]
     pub(super) async fn standby_registration_settles_the_reconcile_obligation() {
         let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-        let registry = Arc::new(status::HealthRegistry::new());
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         let shared = crate::services::chat::make_shared_data_for_tests();
         shared
             .restart
@@ -550,7 +550,7 @@ mod restart_lifecycle_characterization_tests {
     fn build_shared_with_injected_shutdown_remaining(
         shutdown_remaining: &Arc<AtomicUsize>,
     ) -> Arc<SharedData> {
-        let health_registry = Arc::new(status::HealthRegistry::new());
+        let health_registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         run_bot_build_shared_data(
             DiscordBotSettings::default(),
             &ProviderKind::Claude,

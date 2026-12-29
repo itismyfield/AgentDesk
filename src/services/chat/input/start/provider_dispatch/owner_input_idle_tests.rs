@@ -89,9 +89,9 @@ async fn first_http_row_mismatch_releases_only_its_claim_for_periodic_recheck() 
 
 #[tokio::test(start_paused = true)]
 async fn busy_front_reobserves_only_proven_transients_within_one_call() {
+    use crate::services::chat::outbound::test_rest::recording_mock;
     use crate::services::chat::queue::input_owner::admission::Admission;
     use crate::services::chat::queue::input_owner::drive::claim_turn;
-    use crate::services::chat::shared_state::test_rest::recording_mock;
     let shared = crate::services::chat::make_shared_data_for_tests();
     use crate::services::chat::queue::input_owner::refusal::{Cause, Failure, NoKey};
     for (offset, (refusal, retry, stop)) in [

@@ -190,7 +190,7 @@ mod startup_doctor_rearm_tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_registration_during_the_skip_write_still_rearms_the_doctor() {
-        let registry = Arc::new(status::HealthRegistry::new());
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         let entered_skip = Arc::new(tokio::sync::Notify::new());
         let release_skip = Arc::new(tokio::sync::Notify::new());
         let ran_now = Arc::new(AtomicUsize::new(0));

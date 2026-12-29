@@ -1,3 +1,4 @@
+use crate::services::chat::outbound::channel::turn_io;
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -371,7 +372,7 @@ async fn enabled(http: &Arc<Http>, channel: ChannelId) -> Result<bool, Error> {
     }
     let parent = match session_runtime::known_thread_parent(channel) {
         Some(parent) => Some(parent.into()),
-        None => session_runtime::checked_thread_parent(&http.into(), channel).await?,
+        None => session_runtime::checked_thread_parent(&turn_io(http), channel).await?,
     };
     Ok(parent.is_some_and(|parent| channel_has_agent_binding(parent, None)))
 }

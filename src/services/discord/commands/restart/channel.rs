@@ -1,3 +1,4 @@
+use crate::services::chat::outbound::channel::turn_io;
 use std::sync::Arc;
 
 use poise::serenity_prelude as serenity;
@@ -179,7 +180,7 @@ where
     };
 
     let reset = super::super::control::reset_channel_provider_state(
-        http.into(),
+        turn_io(http),
         shared,
         provider,
         channel_id,

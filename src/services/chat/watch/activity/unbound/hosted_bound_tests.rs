@@ -410,7 +410,7 @@ async fn thread_rest(
     parent: u64,
 ) -> (
     Arc<AtomicUsize>,
-    crate::services::chat::shared_state::test_rest::Guard,
+    crate::services::chat::outbound::test_rest::Guard,
 ) {
     let reads = Arc::new(AtomicUsize::new(0));
     let counted = reads.clone();
@@ -432,7 +432,7 @@ async fn thread_rest(
         .ratelimiter_disabled(true)
         .build();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let guard = crate::services::chat::shared_state::test_rest::install(Arc::new(http));
+    let guard = crate::services::chat::outbound::test_rest::install(Arc::new(http));
     (reads, guard)
 }
 
@@ -609,7 +609,7 @@ async fn restarted_thread_whose_parent_read_fails_keeps_hold_pg() {
     rig.history(&name);
     unname(&rig, id + 1_000);
     ended_markers(&name);
-    let (log, _rest) = crate::services::chat::shared_state::test_rest::recording_mock(1, id).await;
+    let (log, _rest) = crate::services::chat::outbound::test_rest::recording_mock(1, id).await;
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
     let boot = reading_now(&rig.shared, &ProviderKind::Claude, rig.channel)
         .await
@@ -624,7 +624,7 @@ struct RoutineThread {
     rig: Rig,
     _hosts: crate::config::session_hosts::ForcedSessionHosts,
     _relation: crate::services::session_host::surface_policy::ForcedRelation,
-    _rest: crate::services::chat::shared_state::test_rest::Guard,
+    _rest: crate::services::chat::outbound::test_rest::Guard,
 }
 
 async fn routine_thread(id: u64, run: Option<&str>) -> RoutineThread {
@@ -967,7 +967,6 @@ async fn open_osc_thread(
 
 #[test]
 fn a_live_thread_warns_when_its_binding_stays_on_the_old_session_pg() {
-    use crate::services::chat::status::HealthRegistry;
     use crate::services::chat::watch::activity::Reading;
     use crate::services::tui_prompt_dedupe as bindings;
     let id = 71_341_836;
@@ -975,7 +974,7 @@ fn a_live_thread_warns_when_its_binding_stays_on_the_old_session_pg() {
     presence_runtime(id).block_on(async {
         let rig = Rig::new(id, true, false).await;
         let (path, _held) = open_osc_thread(&rig, &core, id + 1).await;
-        let registry = HealthRegistry::new();
+        let registry = crate::services::chat::outbound::registry::new_registry();
         registry.register("claude".into(), rig.shared.clone()).await;
         core.world().sessions[1].report("working");
         Reading::supervised_for_tests(&rig.shared, rig.channel).await;
@@ -1306,7 +1305,7 @@ fn osc7501_finished_background_turn_stays_idle_after_a_restart_pg() {
 
 #[test]
 fn reattached_source_keeps_the_osc_question_and_wakes_the_queue_once_pg() {
-    use crate::services::chat::status::{HealthRegistry, runtime_registry};
+    use crate::services::chat::status::runtime_registry;
     use crate::services::chat::terminal::rehydration::OBSERVER_BUSY_FOR_TESTS;
     use crate::services::chat::watch::supervisor::{snapshot, tests::LiveSupervisor};
     use crate::services::tui_prompt_dedupe as dedupe;
@@ -1343,7 +1342,7 @@ fn reattached_source_keeps_the_osc_question_and_wakes_the_queue_once_pg() {
         supervisor.tick().await;
         let asked = snapshot()[id.to_string()].clone();
         assert_eq!(asked[0], "blocked");
-        let registry = Arc::new(HealthRegistry::new());
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         registry.register("claude".into(), shared).await;
         runtime_registry::publish_runtime_registry(&registry);
         let seen = Arc::new(tokio::sync::Notify::new());

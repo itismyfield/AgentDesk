@@ -22,7 +22,7 @@ async fn prepare_gateway(f: &Fixture) {
     let ctx = bot_http::context(&f.shared.http).expect("real mock Gateway context");
     assert!(
         crate::services::chat::provider_handles_channel(
-            &ctx.into(),
+            &crate::services::chat::outbound::channel::turn_io(&ctx.http),
             &ProviderKind::Claude,
             &f.shared.settings.read().await.clone(),
             channel,
@@ -32,7 +32,7 @@ async fn prepare_gateway(f: &Fixture) {
     );
     assert_eq!(
         crate::services::chat::resolve_runtime_channel_binding_status(
-            &(&ctx.http).into(),
+            &crate::services::chat::outbound::channel::turn_io(&ctx.http),
             &ProviderKind::Claude,
             channel
         )
@@ -211,10 +211,13 @@ async fn check_stall(f: &mut Fixture, stall: Stall) {
             );
         } else {
             assert_eq!(
-                session_runtime::observe_intake_channel(&(&ctx.http).into(), thread)
-                    .await
-                    .effective_channel_id()
-                    .get(),
+                session_runtime::observe_intake_channel(
+                    &crate::services::chat::outbound::channel::turn_io(&ctx.http),
+                    thread
+                )
+                .await
+                .effective_channel_id()
+                .get(),
                 f.channel
             );
         }

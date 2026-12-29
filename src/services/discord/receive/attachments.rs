@@ -129,7 +129,7 @@ mod attachment_tests {
         let outcome = tokio::time::timeout(
             std::time::Duration::from_secs(5),
             super::prepare_admitted_local_attachment(
-                &(&api.http).into(),
+                &crate::services::chat::outbound::channel::turn_io(&api.http),
                 channel,
                 &attachments,
                 &shared,

@@ -566,9 +566,9 @@ mod forum {
                 settings.owner_user_id = Some(OWNER);
                 settings.allowed_channel_ids = vec![CHANNEL];
             }
-            let registry = Arc::new(HealthRegistry::new());
+            let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
             registry.register("claude".into(), shared.clone()).await;
-            registry
+            crate::services::chat::outbound::bot_http::clients(&registry)
                 .set_utility_bot_http_for_tests(UtilityBotRole::Command, http.clone())
                 .await;
             let (_, gateway, gateway_server) =

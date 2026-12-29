@@ -30,6 +30,9 @@ pub mod send_gate;
 pub mod send_target;
 pub mod send_to_agent;
 pub mod serenity_reference;
+#[cfg(any(test, feature = "test-support"))]
+#[path = "../../chat/state/parts_rest_hook_test_support.rs"]
+pub mod test_rest;
 pub use serenity_reference::recovery_notice;
 mod transport;
 
@@ -74,11 +77,9 @@ pub fn delivery_record_rollout_health_json() -> serde_json::Value {
 
 pub mod registry {
     use super::bot_http::{BotHandles, clients};
-    use crate::services::chat::status::{HealthRegistry, REGISTRY_FACTORY, reply_bots};
+    use super::channel::turn_io;
+    use crate::services::chat::status::{HealthRegistry, reply_bots};
     use std::sync::Arc;
-    pub fn install() {
-        let _ = REGISTRY_FACTORY.set(new_registry);
-    }
     pub fn new_registry() -> HealthRegistry {
         use super::send_gate::{ManualOutboundOptions, send_manual_message};
         use crate::services::chat::{catch_up::RUNTIME_PORTS, shared_state::RegistryPorts};
@@ -96,7 +97,7 @@ pub mod registry {
                         .resolve_bot_http(bot)
                         .await
                         .map_err(|(_, body)| body)?;
-                    Ok((&http).into())
+                    Ok(turn_io(&http))
                 })
             },
             delete: |r, bot, c, m| {

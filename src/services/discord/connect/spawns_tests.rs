@@ -84,7 +84,7 @@ async fn official_restart_records_one_handoff_for_its_turn_and_generation() {
 
 #[tokio::test]
 async fn standby_marker_fences_intake_exposes_ack_and_counts_shutdown_once() {
-    let registry = status::HealthRegistry::new();
+    let registry = crate::services::chat::outbound::registry::new_registry();
     let shared = crate::services::chat::make_shared_data_for_tests();
     shared.restart.shutdown_remaining.store(1, Ordering::SeqCst);
     registry
@@ -503,8 +503,14 @@ async fn intake_worker_processes_waiting_input_after_a_cancelled_restart_pg() {
     ) -> IntakeTurnFuture<'a> {
         Box::pin(async move {
             let http = crate::services::chat::outbound::bot_http::bot(&shared.http).unwrap();
-            execute_intake_turn_core((&http).into(), shared, token, turn.into_request()?, uploads)
-                .await
+            execute_intake_turn_core(
+                crate::services::chat::outbound::channel::turn_io(&http),
+                shared,
+                token,
+                turn.into_request()?,
+                uploads,
+            )
+            .await
         })
     }
 

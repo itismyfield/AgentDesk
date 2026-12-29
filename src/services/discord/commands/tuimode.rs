@@ -63,7 +63,12 @@ pub(super) async fn answer<F: Future<Output = Result<(), Error>>>(
     {
         use native::{Mode, STOPS_ANSWER, admit, status};
         let http = provider_http(&data.shared.http, at.0);
-        if let Err(why) = ingress::command_thread(&(&http).into(), at.1).await {
+        if let Err(why) = ingress::command_thread(
+            &crate::services::chat::outbound::channel::turn_io(&http),
+            at.1,
+        )
+        .await
+        {
             tracing::warn!(channel_id = %at.1, %why, "tuimode thread lookup failed");
             return say("상위 채널을 확인하지 못했어요. 잠시 후 다시 시도해 주세요.".into()).await;
         }
@@ -191,7 +196,7 @@ pub(in crate::services::chat) mod native {
                 };
                 use futures::FutureExt;
                 let opened = std::panic::AssertUnwindSafe(start_reserved_headless_turn_with_owner(
-                    &(&ctx).into(),
+                    &crate::services::chat::outbound::channel::turn_io(&ctx.http),
                     channel,
                     "",
                     &user.name,

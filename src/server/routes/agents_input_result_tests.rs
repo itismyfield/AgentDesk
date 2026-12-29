@@ -889,7 +889,7 @@ async fn completed_transcript_token_usage_matches_agent_and_card_routes_pg() {
     let delegation = handoff_origin(&pool, "usage-agent", "worker", true, None, None, None)
         .await
         .unwrap();
-    let registry = crate::services::chat::status::HealthRegistry::new();
+    let registry = crate::services::chat::outbound::registry::new_registry();
     let parent = async |requested| {
         super::super::agents_turn_target::handoff_parent_turn_id(
             &pool,

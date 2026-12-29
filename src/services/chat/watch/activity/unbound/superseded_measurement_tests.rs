@@ -81,7 +81,7 @@ impl LogSink {
 
 async fn registered_rig(id: u64) -> (Rig, Arc<HealthRegistry>) {
     let mut rig = Rig::new_on(make, id, true, false).await;
-    let registry = Arc::new(HealthRegistry::new());
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     Arc::get_mut(&mut rig.shared).unwrap().health_registry = std::sync::Arc::downgrade(&registry);
     registry.register("claude".into(), rig.shared.clone()).await;
     (rig, registry)

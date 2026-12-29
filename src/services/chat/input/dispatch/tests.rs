@@ -259,7 +259,7 @@ fn deps<'a>(
     shared: &'a Arc<crate::services::chat::SharedData>,
 ) -> IntakeDeps<'a> {
     IntakeDeps {
-        io: http.into(),
+        io: crate::services::chat::outbound::channel::turn_io(http),
         cache: None,
         ctx_for_chained_dispatch: None,
         shared,

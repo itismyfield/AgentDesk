@@ -3,6 +3,7 @@ use crate::domain::provider::ProviderKind;
 use crate::services::chat::formatting::text_reply;
 use crate::services::chat::ids;
 use crate::services::chat::outbound::bot_http::provider_http;
+use crate::services::chat::outbound::channel::turn_io;
 use crate::services::session_host::surface_policy::uses_relay;
 
 use super::super::{Error, formatting::Context, models::effort::codex_supports_fast, org_schema};
@@ -54,7 +55,10 @@ pub(in crate::services::chat) async fn cmd_fast(ctx: Context<'_>) -> Result<(), 
         channel_id,
         &effective_provider,
         ctx.data().shared.feature_command_channel_id(
-            &(&provider_http(&ctx.data().shared.http, ctx.serenity_context())).into(),
+            &turn_io(&provider_http(
+                &ctx.data().shared.http,
+                ctx.serenity_context(),
+            )),
             channel_id,
         ),
     )
