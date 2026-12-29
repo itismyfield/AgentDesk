@@ -168,6 +168,7 @@ impl<H> Drop for LeaseReturn<H> {
 
 #[derive(Default)]
 pub(super) struct StaleProgress {
+    pub(super) answers: std::collections::HashSet<String>,
     pub(super) suspension: super::suspension::Suspension,
     pub(super) closed_through: HashMap<SourceId, u64>,
     pub(super) progress: [HashMap<String, Option<SettledCoord>>; 3],
@@ -794,16 +795,8 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         if open.unit_key.kind == crate::services::tui_o::shadow::UnitKind::ToolImage {
             return self.close_open_image();
         }
-        let tool_line = open.unit_key.kind == UnitKind::Tool && !open.unit_key.is_turn_summary();
-        if recovered && tool_line && serial < self.first_live_serial {
-            let reason = "tool line missed at restart without message ID";
-            self.record(LedgerEntry::Unresolved {
-                serial,
-                reason: reason.into(),
-            })?;
-            tracing::warn!(channel = self.channel, serial, "[tui_o] {reason}");
-            return Ok(());
-        }
+        let display = ledger.is_display(&open.unit_key);
+        let missed = recovered && display && serial < self.first_live_serial;
         let (payload, anchor) = (open.payload.clone(), ledger.anchor());
         let earlier = (0..serial).filter_map(|index| ledger.piece(index));
         let echo = confirm::echo_text(&payload);
@@ -837,7 +830,12 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         };
         let resume_summary =
             open.unit_key.is_turn_summary() && open.nonce.is_some() && self.port.enforces_nonce();
-        let (verdict, blocked) = if recovered && (managed || resume_summary) {
+        let (verdict, blocked) = if missed && open.unit_key.kind == UnitKind::Tool {
+            (
+                Verdict::Unresolved("tool line missed at restart without message ID".into()),
+                false,
+            )
+        } else if missed || recovered && (managed || resume_summary) {
             let verdict = if let Some(verdict) = confirm::scan_once(
                 &*self.port,
                 self.channel,
@@ -848,6 +846,8 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             .await
             {
                 verdict
+            } else if missed {
+                Verdict::Unresolved("thinking missed at restart without message ID".into())
             } else if let Some(nonce) = open.nonce.clone()
                 && self.port.enforces_nonce()
                 && !earlier_same_payload
@@ -905,7 +905,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 Verdict::Unresolved("recovered POST requires repost evidence".into())
             };
             let blocked = matches!(verdict, Verdict::Unresolved(_));
-            if blocked && !managed {
+            if blocked && !managed && !missed {
                 settle().await
             } else {
                 (verdict, blocked)
@@ -949,7 +949,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 let alarm = WriterAlarm::Unresolved {
                     serial,
                     reason: reason.clone(),
-                    stalls_output: open.unit_key.kind == UnitKind::Body,
+                    stalls_output: !display && open.unit_key.kind == UnitKind::Body,
                 };
                 (LedgerEntry::Unresolved { serial, reason }, Some(alarm))
             }
@@ -957,11 +957,11 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         self.record(entry)?;
         self.confirmation_released |= blocked;
         if let Some(alarm) = alarm {
-            if tool_line {
+            if display {
                 tracing::warn!(
                     channel = self.channel,
                     serial,
-                    "[tui_o] tool line unconfirmed"
+                    "[tui_o] display unconfirmed"
                 );
             } else {
                 self.alarms.raise(self.channel, alarm);
@@ -1108,7 +1108,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> TurnWriter for ChannelWrite
 
     fn withholds(&mut self, key: &PieceKey) -> bool {
         self.store.ledger().excluded(key.unit()).is_some()
-            || self.exclude_ended_thought(key.unit())
+            || self.withhold_thought(key.unit(), key.piece_index())
             || self.gate.current().epoch().is_some()
                 && !self.executed(self.piece_origins(key).0.as_ref())
     }

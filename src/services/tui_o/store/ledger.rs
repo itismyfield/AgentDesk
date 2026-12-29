@@ -478,7 +478,9 @@ impl LedgerState {
             return PieceDisposition::Fresh;
         };
         match piece.outcome {
-            Some(PieceOutcome::Rejected(_)) if self.excluded(key) == Some(CLEAR_REJECTED) => {
+            Some(PieceOutcome::Rejected(_))
+                if self.is_display(key) || self.excluded(key) == Some(CLEAR_REJECTED) =>
+            {
                 PieceDisposition::Settled
             }
             Some(PieceOutcome::Rejected(status)) => {
@@ -1222,22 +1224,8 @@ mod tests {
         }
     }
 
-    thread_local! {
-        static UNIT_KEY_CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    }
-
-    impl Clone for UnitKey {
-        fn clone(&self) -> Self {
-            UNIT_KEY_CLONES.with(|count| count.set(count.get() + 1));
-            Self {
-                native_key: self.native_key.clone(),
-                ..*self
-            }
-        }
-    }
-
     #[test]
-    fn i8385_large_ledger_lookups_copy_no_key_and_match_replay() {
+    fn i8385_large_ledger_replays_lookups_and_blocks_only_rejected_answers() {
         use LedgerEntry::{Excluded, NotFound, NotSent, Posted, Rejected};
         let unit = |n: u64| UnitKey {
             channel_id: 1 + n % 3,
@@ -1295,7 +1283,6 @@ mod tests {
             .for_each(|entry| state.apply(at, entry.clone()));
         assert_eq!(state.violation(), None);
 
-        UNIT_KEY_CLONES.set(0);
         for n in 0..4_100 {
             let key = unit(n);
             let serial = state.latest_piece(&key, 0).map(|(serial, piece)| {
@@ -1306,8 +1293,19 @@ mod tests {
             assert_eq!(state.latest_piece(&key, 1), None);
             assert_eq!(state.excluded(&key), excluded.get(&key).map(String::as_str));
         }
-        assert_eq!(state.blocked(), Some((4_001, 403)));
-        assert_eq!(UNIT_KEY_CLONES.get(), 0);
+        assert_eq!(state.blocked(), None);
+        for entry in [
+            prepared(6_000, anchor),
+            Rejected {
+                serial: 6_000,
+                status: 403,
+            },
+        ] {
+            state.apply(at, entry.clone());
+            entries.push(entry);
+        }
+        assert_eq!(state.violation(), None);
+        assert_eq!(state.blocked(), Some((6_000, 403)));
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("ledger");

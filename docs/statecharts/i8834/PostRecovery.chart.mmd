@@ -1,0 +1,23 @@
+stateDiagram-v2
+    [*] --> Unknown : 표시 인계 후 응답 유실
+    Unknown --> Unknown : 다음 출력 관찰 및 조회
+    Unknown --> Omitted : Close · 뒤 발화 또는 Seal
+    Omitted --> Speech : Speak · 차감한 발화 있음
+    Speech --> Speech : 발화 확인 보류
+    Speech --> Ready : ConfirmSpeech · 영수증 확인
+    Omitted --> Ready : 차감한 발화 없음
+    Ready --> Pending : Seal 뒤 Post
+    Pending --> Pending : 증인 없음 또는 귀속 모호
+    Pending --> Pending : Late · 원래 전송이 뒤늦게 도착
+    Pending --> Pending : Restart · 이전 소유자의 응답 폐기
+    Pending --> Once : Absent · 부재 증명 1차
+    Once --> Pending : Restart · 조사 초기화
+    Once --> Twice : Absent · 부재 증명 2차
+    Twice --> Ready : Retry · 한도 사용 기록
+    Pending --> Received : Confirm · 답 확인
+    Once --> Received : Late 후 Confirm
+    Twice --> Pending : Restart · 재전송 기록 전 조사 초기화
+    Received --> Ready : 다음 답 조각
+    Received --> Released : Release · 모두 확인한 뒤 정산
+    Released --> Done : StartNext · 후속 입력 인계
+    Done --> [*]

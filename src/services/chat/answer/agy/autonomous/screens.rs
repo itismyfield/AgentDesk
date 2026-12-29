@@ -160,7 +160,9 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
                 let (end, prompts) = read.await.ok()?;
                 pending = prompts.last().is_some_and(|p| p.terminal.is_none());
                 for prompt in &prompts {
-                    watcher.post(prompt, &mut shown).await.ok()?.then_some(())?;
+                    if !watcher.post(prompt, &mut shown).await.ok()? && prompt.terminal.is_some() {
+                        return None;
+                    }
                 }
                 if !pending && (end >= window.limit() || gone && window.limit() == u64::MAX) {
                     let close = Window::update(&pool, channel, Change::Close(&window, end));

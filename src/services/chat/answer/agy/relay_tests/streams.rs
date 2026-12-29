@@ -732,6 +732,32 @@ async fn steering_waits_for_the_recorded_outcome() {
 }
 
 #[tokio::test]
+async fn autonomous_reply_survives_the_first_history_failure() {
+    use std::sync::atomic::Ordering;
+    within(async {
+        let mut stream = Stream::settled(Dialect::Claude).await;
+        let wire = Wire::default();
+        wire.fail_next_history.store(true, Ordering::SeqCst);
+        stream.watch(&wire);
+        stream.agent.update(tool()).await;
+        until(|| !wire.fail_next_history.load(Ordering::SeqCst)).await;
+        stream.agent.say("after the tool").await;
+        stream.agent.over().await;
+        until(|| stream.sealed().is_some() || !autonomous::watched(CHANNEL, stream.execution()))
+            .await;
+        assert_eq!(
+            contents(&wire)
+                .iter()
+                .filter(|s| *s == "after the tool")
+                .count(),
+            1
+        );
+        stream.restart().await;
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn autonomous_segment_ends_at_the_next_prompt_position() {
     within(async {
         let mut stream = Stream::settled(Dialect::Claude).await;

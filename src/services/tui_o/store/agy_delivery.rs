@@ -14,9 +14,12 @@ use crate::services::platform::private_file::windows;
 use crate::services::tui_input::input_key::{SYNTHETIC_KEY_BASE, is_discord_key};
 use uuid::Uuid;
 
+mod cards;
+
 pub type Hash = [u8; 32];
 const DIR: &str = "agy-delivery";
-pub const READABLE_VERSIONS: [u32; 11] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+pub const READABLE_VERSIONS: [u32; 12] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+pub const SPEECH_PIECE: usize = 1 << 31;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TurnKey {
@@ -124,6 +127,7 @@ pub enum Stage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Attempt {
     Prepared,
+    Omitted(Option<(HistoryFloor, NonZeroU64)>),
     HandedOff,
     HandedOffWithHistory {
         floor: HistoryFloor,
@@ -286,8 +290,9 @@ impl State {
     fn valid_attempt(&self) -> bool {
         match self.attempt {
             Some(Attempt::HandedOffWithHistory { .. }) => {
-                matches!(self.version, 2..=11) && self.receipts.is_empty()
+                matches!(self.version, 2..=12) && self.receipts.is_empty()
             }
+            Some(Attempt::Omitted(_)) => false,
             Some(Attempt::HandedOff) => self.version == 1 || !self.receipts.is_empty(),
             _ => true,
         }
@@ -323,72 +328,12 @@ impl State {
             && self.live.as_ref().is_some_and(|live| live.cards.is_empty())
     }
 
-    pub fn cards_settled(&self) -> bool {
-        self.live
-            .as_ref()
-            .is_none_or(|live| live.cards.iter().all(|card| card.pending.is_none()))
-    }
-
     pub fn is_terminal(&self) -> bool {
         matches!(self.ended, Some(Stage::Complete | Stage::Cleared)) && self.cards_settled()
     }
 
     pub fn cleared(&self) -> bool {
         self.ended == Some(Stage::Cleared) && self.valid_live()
-    }
-
-    fn valid_live(&self) -> bool {
-        let Some(live) = &self.live else {
-            return self.ended != Some(Stage::Cleared);
-        };
-        let mut positions = std::collections::HashSet::new();
-        let mut messages = std::collections::HashSet::new();
-        let mut bot = None;
-        matches!(self.version, 4..=11)
-            && (live.screen_inputs.is_empty() || self.version == 11)
-            && (self.ended != Some(Stage::Cleared)
-                || (self.version >= 5
-                    && self.attempt.is_none()
-                    && live.cards.iter().all(|card| {
-                        card.receipt.is_some() && card.desired.is_none() && card.pending.is_none()
-                    })))
-            && !live.execution_nonce.is_nil()
-            && live.cards.len() <= 4096
-            && live.cards.iter().all(|card| {
-                positions.insert((card.ordinal, card.piece))
-                    && card.translated_payload.as_ref().is_none_or(|text| {
-                        !text.trim().is_empty()
-                            && text.encode_utf16().count()
-                                <= crate::domain::message_split::DISCORD_MSG_LIMIT
-                    })
-                    && card
-                        .desired
-                        .as_ref()
-                        .is_none_or(|payload| !payload.is_empty() && card.pending.is_some())
-                    && match (&card.receipt, &card.pending, card.payload.is_empty()) {
-                        (None, Some(write), true) => {
-                            !write.payload.is_empty()
-                                && matches!(
-                                    write.attempt,
-                                    Attempt::Prepared | Attempt::HandedOffWithHistory { .. }
-                                )
-                        }
-                        (Some(receipt), pending, false) => {
-                            *bot.get_or_insert(receipt.bot) == receipt.bot
-                                && messages.insert(receipt.message)
-                                && pending.as_ref().is_none_or(|write| {
-                                    matches!(write.attempt, Attempt::Prepared | Attempt::HandedOff)
-                                        && !write.payload.is_empty()
-                                        && write.payload != card.payload
-                                })
-                        }
-                        (None, None, true) => card
-                            .image
-                            .as_ref()
-                            .is_some_and(|image| image.data.is_empty()),
-                        _ => false,
-                    }
-            })
     }
 
     pub fn validate_plan(&self, plan: PlanStamp<'_>) -> Result<(), StoreError> {
@@ -400,7 +345,7 @@ impl State {
             | (7, 7, Some(source))
             | (8, 8, Some(source))
             | (9, 9, Some(source))
-            | (10 | 11, 5..=9, Some(source))
+            | (10..=12, 5..=9, Some(source))
                 if source == plan.recorded =>
             {
                 plan.fingerprint
@@ -421,7 +366,6 @@ impl State {
         if self.key != plan.key
             || self.fingerprint != fingerprint
             || self.last_seq != plan.last_seq
-            || !self.valid_attempt()
             || !self.valid_live()
             || self
                 .live
@@ -662,7 +606,7 @@ impl<'a> Journal<'a> {
         {
             return Ok(false);
         }
-        if !matches!(state.version, 5..=11) || !state.valid_live() {
+        if !matches!(state.version, 5..=12) || !state.valid_live() {
             return Err(damage("invalid recorded journal for clear"));
         }
         if state.is_terminal() || (only_unsealed && state.sealed()) {
@@ -802,7 +746,9 @@ impl<'a> Journal<'a> {
         let mut next = self.state.clone();
         f(&mut next);
         if let Some(live) = &next.live {
-            if !live.screen_inputs.is_empty() {
+            if self.state.version == 12 || live.cards.iter().any(Card::omitted) {
+                next.version = 12;
+            } else if !live.screen_inputs.is_empty() {
                 next.version = 11;
             } else if live
                 .cards

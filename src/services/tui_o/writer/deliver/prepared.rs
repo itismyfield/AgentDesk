@@ -293,9 +293,18 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 });
             }
             PostOutcome::Refused(status) => {
-                let reason = if self.store.ledger().piece(serial).is_some_and(|piece| {
-                    matches!(piece.local_retry, Some(LocalRetryMark::Attempt { .. }))
-                }) {
+                if let Err(step) = self.record(LedgerEntry::Rejected { serial, status }) {
+                    return step;
+                }
+                let ledger = self.store.ledger();
+                let piece = ledger.piece(serial);
+                let display = piece.is_some_and(|p| ledger.is_display(&p.unit_key));
+                let reason = if display {
+                    "display skipped"
+                } else if matches!(
+                    piece.and_then(|p| p.local_retry.as_ref()),
+                    Some(LocalRetryMark::Attempt { .. })
+                ) {
                     "local retry budget exhausted"
                 } else {
                     "blocked serial; fix the refusal and use /clear for a fresh session"
@@ -306,8 +315,8 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                     status,
                     "[tui_o] POST rejected; {reason}"
                 );
-                if let Err(step) = self.record(LedgerEntry::Rejected { serial, status }) {
-                    return step;
+                if display {
+                    return Step::Done;
                 }
                 return self.stop(WriterAlarm::Blocked { serial, status });
             }
