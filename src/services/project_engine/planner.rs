@@ -25,7 +25,7 @@ use crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persist
 use crate::services::provider_usage::policy;
 
 const TEND_LIMIT: Duration = Duration::from_secs(60);
-const FINISHED: &str = "SELECT e.seq, i.title FROM project_events e
+pub(super) const FINISHED: &str = "SELECT e.seq, i.title FROM project_events e
      JOIN project_items i ON i.uid = e.item_uid AND i.project_id = $1 AND i.eval IS NULL
      WHERE e.kind = 'item_status' AND e.payload->>'status' = 'done'
        AND EXISTS (SELECT 1 FROM projects WHERE id = $1 AND status = 'active')
@@ -327,6 +327,13 @@ impl Engine {
         evals::conclude(&self.pool, &opened).await?;
         let projects = crate::db::projects::list(&self.pool).await?;
         for project in &projects {
+            if project.live()
+                && let Err(error) = self
+                    .goals(config, project, |provider| room.admit_review(provider, 1))
+                    .await
+            {
+                tracing::warn!(project=%project.id,%error,"goal review deferred");
+            }
             if let Err(error) = self.tell_finished(config, &project.id).await {
                 tracing::warn!(project = %project.id, %error, "finished project not told");
             }
@@ -352,6 +359,16 @@ impl Engine {
         let Some((seq, title)) = finished().fetch_optional(&mut *tx).await? else {
             return Ok(());
         };
+        if !project.goals.is_empty()
+            && (!project.live()
+                || project
+                    .goal_states(&mut tx)
+                    .await?
+                    .iter()
+                    .any(|row| row["phase"] != "met" || row["done"] != seq))
+        {
+            return Ok(());
+        }
         let owner = decision::asker(config, &project);
         let (_, channel) = agent::parent_of(&self.pool, owner, None).await?;
         record(&mut tx, project.at(), "project_done", ACTOR, json!({})).await?;

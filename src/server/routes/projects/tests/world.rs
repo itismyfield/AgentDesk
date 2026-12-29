@@ -581,6 +581,7 @@ impl World {
             let engine = Engine {
                 agent_ports: crate::server::worker_registry::project_agent_ports(),
                 close_decision: crate::services::chat::decisions::project::conclude,
+                post_goal: crate::services::chat::decisions::project::POST_GOAL,
                 pool: pool.clone(),
                 node: node.clone(),
                 bots: Some(bots),
