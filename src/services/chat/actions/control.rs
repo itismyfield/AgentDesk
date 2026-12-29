@@ -32,8 +32,6 @@ pub(super) use provider_reset::consume_reflected;
 use provider_reset::{consume_saved_settings, resolve_session_key_for_clear};
 pub use provider_reset::{reset_channel_provider_state, reset_provider_session_if_pending};
 
-use crate::domain::ids::ChannelId;
-
 impl SharedData {
     pub(in crate::services::chat) async fn reset_pending(
         &self,
