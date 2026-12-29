@@ -1,7 +1,10 @@
 use super::super::runtime_store::worktrees_root;
 use super::restore_cwd::restore_thread_worktree_path_from_db;
 use super::*;
-use crate::services::git::{BaseRefUse, GitCommand, upstream_base_ref};
+use crate::services::git::{BaseRefUse, GitCommand, upstream_base_ref, workspace_for_worktree};
+pub(super) use crate::services::git::{
+    is_managed_worktree_path, restored_worktree_belongs_to_parent,
+};
 
 pub use crate::services::discord::health::state::session::WorktreeInfo;
 
@@ -38,14 +41,11 @@ pub fn create_git_worktree(
     channel_name: &str,
     provider: &str,
 ) -> Result<(String, String), String> {
-    if GitCommand::new()
+    GitCommand::new()
         .repo(repo_path)
         .args(["rev-parse", "--is-inside-work-tree"])
         .run_output()
-        .is_err()
-    {
-        return Err(format!("{} is not a git repository", repo_path));
-    }
+        .map_err(|_| format!("{repo_path} is not a git repository"))?;
 
     let ts = chrono::Local::now().format("%Y%m%d-%H%M%S");
     let safe_name = channel_name
@@ -85,94 +85,19 @@ pub fn create_git_worktree(
     Ok((wt_path, branch))
 }
 
-fn git_command_output(repo_path: &str, args: &[&str]) -> Result<std::process::Output, String> {
-    GitCommand::new()
-        .repo(repo_path)
-        .args(args.iter().copied())
-        .run_output()
-        .map_err(|e| format!("git {:?} failed: {e}", args))
-}
-
-fn git_command_stdout(repo_path: &str, args: &[&str]) -> Result<String, String> {
-    let output = git_command_output(repo_path, args)?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(format!("git {:?} failed: {stderr}", args));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
-}
-
-pub(super) fn restored_worktree_belongs_to_parent(parent_path: &str, worktree_path: &str) -> bool {
-    if !std::path::Path::new(worktree_path).is_dir() {
-        return false;
-    }
-    if !is_linked_worktree(worktree_path) {
-        return false;
-    }
-    let worktree_repo = match git_common_dir(worktree_path) {
-        Some(dir) => dir,
-        None => return false,
-    };
-    let parent_repo = match git_common_dir(parent_path) {
-        Some(dir) => dir,
-        None => return false,
-    };
-    paths_equal(&worktree_repo, &parent_repo)
-}
-
-pub(super) fn is_managed_worktree_path(path: &str) -> bool {
-    let Some(root) = worktrees_root() else {
-        return false;
-    };
-    let root = root.canonicalize().unwrap_or(root);
-    let candidate = std::path::PathBuf::from(path);
-    let candidate = candidate.canonicalize().unwrap_or(candidate);
-    candidate.starts_with(&root)
-}
-
-fn is_linked_worktree(path: &str) -> bool {
-    let git_dir = git_command_stdout(path, &["rev-parse", "--path-format=absolute", "--git-dir"])
-        .ok()
-        .filter(|dir| !dir.is_empty());
-    let common_dir = git_common_dir(path);
-    match (git_dir, common_dir) {
-        (Some(git_dir), Some(common_dir)) => {
-            let git_dir = std::path::PathBuf::from(git_dir);
-            let git_dir = git_dir.canonicalize().unwrap_or(git_dir);
-            !paths_equal(&git_dir, &common_dir)
-        }
-        _ => false,
-    }
-}
-
-fn git_common_dir(path: &str) -> Option<std::path::PathBuf> {
-    let common_dir = git_command_stdout(
-        path,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    )
-    .ok()
-    .filter(|dir| !dir.is_empty())?;
-    let common_dir = std::path::PathBuf::from(common_dir);
-    Some(common_dir.canonicalize().unwrap_or(common_dir))
-}
-
-fn paths_equal(a: &std::path::Path, b: &std::path::Path) -> bool {
-    match (a.canonicalize(), b.canonicalize()) {
-        (Ok(ca), Ok(cb)) => ca == cb,
-        _ => a == b,
-    }
-}
-
 pub(super) fn restored_worktree_info(
     parent_path: &str,
     worktree_path: &str,
 ) -> Option<WorktreeInfo> {
-    let branch_name = git_command_stdout(worktree_path, &["rev-parse", "--abbrev-ref", "HEAD"])
+    let branch_name = GitCommand::new()
+        .repo(worktree_path)
+        .args(["rev-parse", "--abbrev-ref", "HEAD"])
+        .run_text()
         .ok()
+        .map(|name| name.trim().to_owned())
         .filter(|b| !b.is_empty() && b != "HEAD")?;
     Some(WorktreeInfo {
-        original_path: main_checkout_for_worktree(worktree_path)
-            .unwrap_or_else(|| parent_path.to_string()),
+        original_path: parent_path.to_owned(),
         worktree_path: worktree_path.to_string(),
         branch_name,
     })
@@ -203,23 +128,16 @@ pub async fn resolve_reusable_worktree(
 }
 
 pub fn reconstruct_managed_worktree_metadata(session: &mut DiscordSession, path: &str) {
-    if session.worktree.is_some() || !is_managed_worktree_path(path) || !is_linked_worktree(path) {
-        return;
+    if session.worktree.is_none()
+        && let Ok(Some(parent)) = workspace_for_worktree(path)
+        && let Some(wt_info) = restored_worktree_info(&parent, path)
+    {
+        let ts = chrono::Local::now().format("%H:%M:%S");
+        tracing::info!(
+            "  [{ts}] ↻ Restored worktree metadata: {} (branch: {})",
+            wt_info.worktree_path,
+            wt_info.branch_name
+        );
+        session.worktree = Some(wt_info);
     }
-    let Some(wt_info) = restored_worktree_info(path, path) else {
-        return;
-    };
-    let ts = chrono::Local::now().format("%H:%M:%S");
-    tracing::info!(
-        "  [{ts}] ↻ Restored worktree metadata: {} (branch: {})",
-        wt_info.worktree_path,
-        wt_info.branch_name
-    );
-    session.worktree = Some(wt_info);
-}
-
-fn main_checkout_for_worktree(worktree_path: &str) -> Option<String> {
-    let common_dir = git_common_dir(worktree_path)?;
-    let main_checkout = common_dir.parent()?;
-    Some(main_checkout.to_string_lossy().to_string())
 }

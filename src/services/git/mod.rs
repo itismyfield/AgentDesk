@@ -1,7 +1,8 @@
 use crate::config::Config;
+use crate::services::runtime_store::worktrees_root;
 use regex::Regex;
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 pub mod repo_resolver;
@@ -50,6 +51,75 @@ pub async fn project_repo(config: &Config, id: String) -> Result<ProjectRepo, St
     .map_err(|error| error.to_string())?
 }
 
+fn project_workspace(path: &str) -> Option<String> {
+    repo_resolver::configured_repo_dir(&repo_resolver::repo_id_for_dir(path)?)
+}
+
+fn git_dir(path: &str, kind: &str) -> Option<PathBuf> {
+    let dir = GitCommand::new()
+        .repo(path)
+        .args(["rev-parse", "--path-format=absolute", kind])
+        .run_text()
+        .ok()?;
+    Path::new(dir.trim()).canonicalize().ok()
+}
+
+fn linked_repository(path: &str) -> Option<PathBuf> {
+    let common = git_dir(path, "--git-common-dir")?;
+    (git_dir(path, "--git-dir")? != common).then_some(common)
+}
+
+pub fn restored_worktree_belongs_to_parent(parent: &str, path: &str) -> bool {
+    linked_repository(path).is_some_and(|dir| git_dir(parent, "--git-common-dir") == Some(dir))
+}
+
+pub fn is_managed_worktree_path(path: &str) -> bool {
+    let Some(root) = worktrees_root() else {
+        return false;
+    };
+    let candidate = PathBuf::from(path);
+    candidate
+        .canonicalize()
+        .unwrap_or(candidate)
+        .starts_with(root.canonicalize().unwrap_or(root))
+}
+
+pub fn workspace_for_worktree(path: &str) -> Result<Option<String>, String> {
+    if !is_managed_worktree_path(path) {
+        return Ok(None);
+    }
+    let Some(common) = linked_repository(path) else {
+        return Ok(None);
+    };
+    let listed = GitCommand::new()
+        .repo(path)
+        .args(["worktree", "list", "--porcelain", "-z"])
+        .run_text()
+        .map_err(|e| e.to_string())?;
+    let trees = listed
+        .split('\0')
+        .filter_map(|line| line.strip_prefix("worktree "));
+    let main = trees.clone().next().ok_or("missing main worktree")?;
+    let roots: std::collections::HashSet<_> = crate::config::configured_workspaces()
+        .into_iter()
+        .filter_map(|root| Path::new(&root).canonicalize().ok())
+        .collect();
+    let mut registered = trees.filter(|tree| {
+        Path::new(tree)
+            .canonicalize()
+            .is_ok_and(|p| roots.contains(&p))
+    });
+    let workspace = registered
+        .next()
+        .map(|tree| tree.to_owned())
+        .or_else(|| project_workspace(path))
+        .unwrap_or_else(|| main.to_owned());
+    if registered.next().is_some() || git_dir(&workspace, "--git-common-dir") != Some(common) {
+        return Err("cannot identify a unique worktree workspace".into());
+    }
+    Ok(Some(workspace))
+}
+
 fn git_ref_exists(repo_dir: &str, git_ref: &str) -> bool {
     git_stdout_trimmed(repo_dir, &["show-ref", "--verify", "--quiet", git_ref]).is_some()
 }
@@ -61,12 +131,14 @@ pub enum BaseRefUse {
 }
 
 pub fn upstream_base_ref(repo_dir: &str, usage: BaseRefUse) -> Result<String, String> {
+    let workspace = workspace_for_worktree(repo_dir)?;
+    let repo_dir = workspace.as_deref().unwrap_or(repo_dir);
     let query = |args: &[&str]| match GitCommand::new().repo(repo_dir).args(args).run_text() {
         Ok(value) => Ok(value.trim().to_owned()),
         Err(error) if error.status_code() == Some(1) => Ok(String::new()),
         Err(error) => Err(error.to_string()),
     };
-    let head = query(&["symbolic-ref", "--quiet", "main-worktree/HEAD"])?;
+    let head = query(&["symbolic-ref", "--quiet", "HEAD"])?;
     let (branch, remote) = match head.strip_prefix("refs/heads/") {
         Some(branch) => (
             branch,

@@ -1,5 +1,9 @@
 use super::worktree_cleanup::{Preservation, Removal, cleanup as remove_worktree, log_preserved};
-use super::{BaseRefUse, ProjectRepo, git_command, git_stdout_trimmed, upstream_base_ref};
+use super::{
+    BaseRefUse, ProjectRepo, git_command, git_stdout_trimmed, restored_worktree_belongs_to_parent,
+    upstream_base_ref,
+};
+use crate::services::runtime_store::worktrees_root;
 use std::path::{Path, PathBuf};
 
 #[derive(Default)]
@@ -37,19 +41,16 @@ fn managed_worktrees_root(repo_dir: &str) -> Option<PathBuf> {
         .and_then(|name| name.to_str())
         .map(sanitize_path_segment)
         .unwrap_or_else(|| "repo".to_string());
-    crate::config::runtime_root().map(|root| root.join("worktrees").join(repo_name))
+    worktrees_root().map(|root| root.join(repo_name))
 }
 
-fn is_managed_worktree_path(repo_dir: &str, worktree_path: &str) -> bool {
-    let Some(root) = managed_worktrees_root(repo_dir) else {
-        return false;
-    };
-    let canonical_root = std::fs::canonicalize(root).ok();
-    let canonical_path = std::fs::canonicalize(worktree_path).ok();
-    match (canonical_root, canonical_path) {
-        (Some(root), Some(path)) => path.starts_with(root),
-        _ => false,
-    }
+fn is_managed_project_tree(repo: &str, path: &str) -> bool {
+    let root = managed_worktrees_root(repo).and_then(|p| p.canonicalize().ok());
+    root.is_some_and(|root| {
+        Path::new(path)
+            .canonicalize()
+            .is_ok_and(|p| p.starts_with(root))
+    }) && restored_worktree_belongs_to_parent(repo, path)
 }
 
 fn worktree_head_is_merged_to_mainline(repo_dir: &str, worktree_path: &str) -> Option<bool> {
@@ -67,7 +68,9 @@ fn worktree_head_is_merged_to_mainline(repo_dir: &str, worktree_path: &str) -> O
 pub fn cleanup_managed_worktree(repo_dir: &str, worktree_path: &str) -> ManagedWorktreeCleanup {
     let mut cleanup = ManagedWorktreeCleanup::default();
     let path = Path::new(worktree_path);
-    if !is_managed_worktree_path(repo_dir, worktree_path) || !path.exists() {
+    let project = super::project_workspace(repo_dir);
+    let repo_dir = project.as_deref().unwrap_or(repo_dir);
+    if !is_managed_project_tree(repo_dir, worktree_path) {
         cleanup.skipped_unmanaged += 1;
         cleanup.preserved = Some("unmanaged_or_missing");
     } else if git_stdout_trimmed(worktree_path, &["status", "--porcelain"])

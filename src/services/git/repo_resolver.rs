@@ -78,7 +78,7 @@ pub(crate) fn looks_like_explicit_repo_path(raw: &str) -> bool {
         && (bytes[2] == b'/' || bytes[2] == b'\\')
 }
 
-fn configured_repo_dir(repo_id: &str) -> Option<String> {
+pub(super) fn configured_repo_dir(repo_id: &str) -> Option<String> {
     mapped_path(&crate::config::runtime_config_optional()?, repo_id).map(canonical_dir)
 }
 
