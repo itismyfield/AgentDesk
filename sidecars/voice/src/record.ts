@@ -29,12 +29,19 @@ export function handoff(lines: Line[], note: string, request: string) {
 
 export function recording(db: DatabaseSync, call: string, generation: number, changed?: () => void) {
   let serial = 0
+  let paused: string | undefined
   const prefix = `voice-${call}-${generation}-`
   const reference = (u: Turn) => prefix + u.utterance
   const insert = db.prepare('INSERT INTO voice_log(ref,call,speaker,transcript,confidence,kind,shared) VALUES(?,?,?,?,?,?,?)')
   const sound = db.prepare('UPDATE voice_answers SET sound_ms=?-end_ms WHERE ref=? AND sound_ms IS NULL')
   const response = (kind: string) => kind === 'reply' || kind === 'result' || kind === 'work'
   let answered = history(db, call).some(l => response(l.kind))
+  function append(text: string, kind: string, refs?: string[]) {
+    const ref = prefix + 'reply-' + ++serial
+    const uncertain = kind === 'reply' && refs?.some(ref => db.prepare('SELECT 1 FROM voice_log WHERE ref=? AND shared=1').get(ref))
+    insert.run(ref, call, 'assistant', text, null, kind, uncertain ? 1 : 2)
+    return ref
+  }
   return {
     reference,
     read: () => history(db, call),
@@ -46,15 +53,20 @@ export function recording(db: DatabaseSync, call: string, generation: number, ch
     classify(u: Turn, time: number, reason: number, shared = 0) {
       const ref = reference(u)
       db.prepare('UPDATE voice_answers SET classified_ms=?,reason=? WHERE ref=?').run(time, reason, ref)
-      if (shared && db.prepare('UPDATE voice_log SET shared=? WHERE ref=?').run(shared, ref).changes) changed?.()
+      if (shared && db.prepare('UPDATE voice_log SET shared=? WHERE ref=?').run(shared, ref).changes && !paused && changed) queueMicrotask(changed)
     },
     first(kind: string, refs: string[]) {
       if (response(kind)) answered = true
       for (const ref of refs) sound.run(Date.now(), ref)
     },
+    paused(text: string, kind: string, refs?: string[]) {
+      paused ??= append(text, kind, refs)
+    },
     heard(text: string, kind: string, refs?: string[]) {
-      const uncertain = kind === 'reply' && refs?.some(ref => db.prepare('SELECT 1 FROM voice_log WHERE ref=? AND shared=1').get(ref))
-      insert.run(prefix + 'reply-' + ++serial, call, 'assistant', text, null, kind, uncertain ? 1 : 2)
+      if (kind === 'interrupted') db.prepare("UPDATE voice_log SET transcript=rtrim(transcript)||' '||? WHERE ref=?").run(text, prefix + 'reply-' + serial)
+      else if (paused) db.prepare('UPDATE voice_log SET transcript=? WHERE ref=?').run(text, paused)
+      else append(text, kind, refs)
+      paused = undefined
       changed?.()
     },
   }
