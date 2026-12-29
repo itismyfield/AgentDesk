@@ -780,6 +780,9 @@ async fn grant(drive: &Drive, stalled: bool, pass: Pass) -> Option<(Front, bool)
                 return Ok(Err(None));
             }
             let owner = slot.as_mut().ok_or("V2 not adopted")?;
+            if !running {
+                owner.prefer_imessage()?;
+            }
             let mut front = owner.front();
             if (stalled || recheck) && owner.front_outstanding() {
                 return Ok(Err(owner.front_state()));

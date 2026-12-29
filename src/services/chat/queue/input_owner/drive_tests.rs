@@ -1490,3 +1490,30 @@ fn idle_observer_and_transition_refusals_keep_the_cap_across_restart() {
         }
     }
 }
+
+#[tokio::test]
+async fn imessage_idle_grant_runs_first_as_one_turn() {
+    use crate::services::chat::queue::input_owner::admission::{self, Admission};
+    let _root = TestRuntimeRootGuard::with_isolated_config();
+    let channel = 7_272_983;
+    let registry = ChannelMailboxRegistry::default();
+    let mailbox = owner(&registry, channel, 1).await;
+    for n in [1, 2] {
+        let input = original(channel, n);
+        let context = json!({"origin":"headless","source":"imessage","metadata":{
+            "interrupt_policy":"next_turn","human_input":{"origin_id":format!("synthetic-{n}")},
+            "imessage_channel":{"channel":true}}});
+        let result =
+            admission::admit_with_context(&mailbox, &input, AdmissionTicket::new(), context).await;
+        assert!(matches!(result, Admission::Accepted(_)), "{result:?}");
+    }
+    let front = grant_stalled_for_tests(mailbox.clone(), channel)
+        .await
+        .unwrap();
+    assert_eq!(front.1.text, "input 1");
+    let claim = claim_turn(&mailbox, front.1.message_id, &front)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(claim.followers().is_empty());
+}
