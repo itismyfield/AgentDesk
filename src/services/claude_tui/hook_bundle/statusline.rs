@@ -97,7 +97,6 @@ pub(super) fn settings(root: &Path) -> Value {
     };
     json!({
         "type": "command",
-        "refreshInterval": 5,
         "command": format!("python3 -c {} {}", super::shell_quote(&wrapper),
             super::shell_quote(&root.to_string_lossy())),
     })
