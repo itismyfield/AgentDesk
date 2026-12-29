@@ -397,14 +397,11 @@ where
         let Some(turn) = observed(channel).await else {
             continue;
         };
-        let cancel = match turn.as_ref() {
-            Some(turn) if turn.execution == nonce => turn.cancel.as_ref(),
+        let (cancel, waiting) = match turn.as_ref() {
+            Some(turn) if turn.execution == nonce => (turn.cancel.as_ref(), turn.waiting),
             Some(turn) if turn.cancel.is_some() => continue,
-            _ => None,
+            _ => (None, false),
         };
-        let waiting = turn
-            .as_ref()
-            .is_some_and(|turn| turn.execution == nonce && turn.waiting);
         let follow = streams && only.is_some() && cancel.is_some();
         let relay = Recovery::Relay(&dir, &header, host, follow);
         let at = (root, channel);
@@ -751,13 +748,8 @@ where
         let sealed = super::recovery::seal_interrupted(scope.root, gate, epoch, &turn);
         return Ok(Some(sealed));
     }
-    Ok(Some(super::recovery::close_turn(
-        scope.root,
-        gate,
-        epoch,
-        turn,
-        !explicit_clear,
-    )))
+    let closed = super::recovery::close_turn(scope.root, gate, epoch, turn, !explicit_clear);
+    Ok(Some(closed))
 }
 
 pub async fn reconcile_cleared<O>(
