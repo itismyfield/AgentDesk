@@ -194,7 +194,7 @@ impl QueueService {
 
             let owner = session_info
                 .as_ref()
-                .and_then(|session| session.owner_instance_id.as_deref());
+                .and_then(|session| session.execution_node.as_deref());
             if let Err((_, Json(body))) =
                 crate::services::session_forwarding::enforce_receiver_fence(
                     headers,

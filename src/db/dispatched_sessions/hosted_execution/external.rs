@@ -155,12 +155,13 @@ pub async fn register(
     .await?;
     sqlx::query(
         "INSERT INTO sessions
-             (session_key, provider, status, cwd, thread_channel_id,
+             (session_key, instance_id, provider, status, cwd, thread_channel_id,
               channel_id, identity_kind, discord_token_hash, claude_session_id,
               raw_provider_session_id, claude_session_id_recorded_at, last_heartbeat)
-         VALUES ($1, $2, 'idle', $3, $4, $4, 'discord_channel', $5, $6, $6, NOW(), NOW())",
+         VALUES ($1, $2, $3, 'idle', $4, $5, $5, 'discord_channel', $6, $7, $7, NOW(), NOW())",
     )
     .bind(key)
+    .bind(&owner.owner_node)
     .bind(&owner.provider)
     .bind(cwd)
     .bind(thread)

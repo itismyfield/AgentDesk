@@ -7,16 +7,6 @@ LANGUAGE SQL STABLE ROWS 1 AS $$
     ORDER BY o.generation DESC LIMIT 1
 $$;
 
-CREATE FUNCTION adk_session_node(s sessions) RETURNS text LANGUAGE SQL STABLE AS $$
-    SELECT CASE WHEN s.identity_kind = 'discord_channel' AND s.channel_id = s.thread_channel_id
-        AND EXISTS (SELECT FROM external_threads WHERE thread_id = s.channel_id AND bind_state IS NOT NULL)
-        THEN (SELECT CASE WHEN o.status = 'active' THEN o.owner_instance_id
-                          WHEN o.status IS NULL THEN s.instance_id END
-              FROM external_threads e LEFT JOIN adk_latest_owner(s.provider, s.channel_id) o ON TRUE
-              WHERE e.thread_id = s.channel_id AND e.bind_state IN ('registered', 'managed'))
-        ELSE s.instance_id END
-$$;
-
 CREATE OR REPLACE VIEW transcript_records AS
 WITH partial AS NOT MATERIALIZED (
     SELECT b.*, b.xmin FROM session_transcripts b

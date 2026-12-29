@@ -517,8 +517,8 @@ async fn read_scan_page(
             AND s.hosted_execution->>'state' = 'bound'
             AND NULLIF(BTRIM(s.session_key), '') IS NOT NULL
             AND EXTRACT(EPOCH FROM latest.seen) <= EXTRACT(EPOCH FROM NOW()) - latest.minutes * 60
-            AND ($2::text IS NULL OR NULLIF(BTRIM(adk_session_node(s)), '') IS NULL
-                 OR BTRIM(adk_session_node(s)) = ANY($3::text[]))
+            AND ($2::text IS NULL OR NULLIF(BTRIM(s.instance_id), '') IS NULL
+                 OR BTRIM(s.instance_id) = ANY($3::text[]))
             AND ($4::timestamptz IS NULL OR (latest.seen, s.id) > ($4, $5))
           ORDER BY latest.seen, s.id
           LIMIT $6",

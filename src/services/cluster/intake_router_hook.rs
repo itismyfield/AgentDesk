@@ -262,9 +262,9 @@ async fn resolve_target(pool: &PgPool, ctx: &Placement<'_>, check_owner: bool) -
             ctx.leader_instance_id,
             ctx.preserve_on_cancel,
             if agy_home.is_some() {
-                session_owner::Source::Active
+                session_owner::Source::ActiveOwner
             } else {
-                session_owner::Source::WithSessions
+                session_owner::Source::OwnerOrSessions
             },
             ctx.nodes(pool),
         )

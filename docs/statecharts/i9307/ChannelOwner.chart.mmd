@@ -9,6 +9,7 @@ stateDiagram-v2
     Releasing --> Released : Release
     Active --> Active : Keep
     Active --> Active : Transfer
+    Active --> Active : TurnHook
     Active --> Active : Hold
     Inactive --> Active : Reacquire
     Released --> [*]
@@ -19,4 +20,6 @@ stateDiagram-v2
     note right of Active
         Transfer commits the superseded generation
         and its successor together.
+        A running turn stays on its executor
+        until a session hook reports a change.
     end note

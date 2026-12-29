@@ -43,16 +43,16 @@ pub async fn resolve_session_owner(
         channel_id,
         local,
         preserve_on_cancel,
-        Source::WithSessions,
+        Source::OwnerOrSessions,
         nodes,
     )
     .await
 }
 
 pub(super) enum Source {
-    Active,
-    WithSessions,
-    Executions,
+    ActiveOwner,
+    OwnerOrSessions,
+    SessionExecutors,
 }
 
 pub(super) async fn resolve(
@@ -81,17 +81,17 @@ async fn candidates(
     sqlx::query_as(
         "WITH latest AS (SELECT * FROM adk_latest_owner($1,$2) WHERE $4)
          SELECT (SELECT owner_instance_id FROM latest WHERE status='active'), ARRAY(
-             SELECT DISTINCT BTRIM(adk_session_node(sessions)) FROM sessions
+             SELECT DISTINCT BTRIM(instance_id) FROM sessions
              WHERE $5 AND NOT EXISTS (SELECT FROM latest)
                AND CASE WHEN $3::text IS NULL THEN channel_id ELSE COALESCE(NULLIF(thread_channel_id,''),channel_id) END=$2
                AND LOWER(BTRIM(provider))=$1 AND ($3::text IS NULL OR agent_id=$3 OR agent_id IS NULL)
-               AND BTRIM(adk_session_node(sessions))<>'' AND COALESCE(LOWER(BTRIM(status)), '') NOT IN ('disconnected','aborted'))",
+               AND BTRIM(instance_id)<>'' AND COALESCE(LOWER(BTRIM(status)), '') NOT IN ('disconnected','aborted'))",
     )
     .bind(id.provider())
     .bind(id.raw_channel_id())
     .bind(agent)
-    .bind(!matches!(source, Source::Executions))
-    .bind(!matches!(source, Source::Active))
+    .bind(!matches!(source, Source::SessionExecutors))
+    .bind(!matches!(source, Source::ActiveOwner))
     .fetch_one(pool)
     .await
     .map_err(|error| format!("query session owner: {error}"))
@@ -111,7 +111,7 @@ impl SessionOwnerResolution {
             channel,
             local,
             false,
-            Source::Executions,
+            Source::SessionExecutors,
             nodes,
         )
         .await
@@ -125,8 +125,14 @@ impl SessionOwnerResolution {
         local: &str,
         nodes: impl std::future::Future<Output = Result<Vec<Value>, String>>,
     ) -> Result<Option<String>, String> {
-        let (owner, candidates) =
-            candidates(pool, provider, channel, Some(agent), Source::WithSessions).await?;
+        let (owner, candidates) = candidates(
+            pool,
+            provider,
+            channel,
+            Some(agent),
+            Source::OwnerOrSessions,
+        )
+        .await?;
         if owner.is_some() {
             return Ok(owner);
         }

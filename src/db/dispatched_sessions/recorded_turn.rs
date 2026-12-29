@@ -19,7 +19,7 @@ impl BootTurn {
     ) -> Result<Vec<Self>, sqlx::Error> {
         sqlx::query_as(
             "SELECT id, xmin::text AS version, channel_id, hosted_execution FROM sessions
-              WHERE adk_session_node(sessions)=$1 AND provider=$2 AND discord_token_hash=$3
+              WHERE instance_id=$1 AND provider=$2 AND discord_token_hash=$3
                 AND identity_kind='discord_channel' AND channel_id IS NOT NULL
                 AND status IN ('turn_active','working') AND closed_at IS NULL
                 AND active_dispatch_id IS NULL",
@@ -71,7 +71,7 @@ impl RecordedTurn<'_> {
                AND channel_id=$1 AND discord_token_hash=$2
                AND ((active_turn_nonce=$3 AND hosted_execution->>'execution_nonce'=$4)
                  OR (provider='antigravity' AND active_turn_nonce=$3 AND hosted_execution IS NULL AND $4 IS NOT NULL
-                     AND adk_session_node(s)=$6 AND closed_at IS NULL AND status IN ('turn_active','working')
+                     AND instance_id=$6 AND closed_at IS NULL AND status IN ('turn_active','working')
                      AND active_dispatch_id IS NULL AND active_turn_delivery_outbox_id IS NULL
                      AND NOT replay_session_held(current_replay_receipt_id,active_dispatch_id)
                      AND NOT EXISTS (SELECT 1 FROM sessions other WHERE other.id<>s.id
@@ -116,7 +116,7 @@ impl RecordedTurn<'_> {
             "UPDATE sessions s SET active_turn_nonce=NULL, status='disconnected'
               WHERE id=$1 AND hosted_execution=$2 AND active_turn_nonce=$3
                 AND provider=$4 AND identity_kind='discord_channel' AND channel_id=$5
-                AND discord_token_hash=$6 AND (adk_session_node(s) IS NULL OR adk_session_node(s)=$7)
+                AND discord_token_hash=$6 AND (instance_id IS NULL OR instance_id=$7)
                 AND NOT replay_session_held(current_replay_receipt_id,active_dispatch_id)
                 AND NOT EXISTS (SELECT 1 FROM sessions other WHERE other.id<>s.id
                   AND other.provider=s.provider AND other.identity_kind=s.identity_kind

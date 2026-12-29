@@ -115,7 +115,7 @@ pub async fn cancel_queued_inputs(
             && provider
                 .zip(session.provider_name.as_deref())
                 .is_none_or(|(asked, active)| active.eq_ignore_ascii_case(asked))
-            && let Some(owner) = respond::trimmed_nonempty(session.owner_instance_id.as_deref())
+            && let Some(owner) = respond::trimmed_nonempty(session.execution_node.as_deref())
             && owner != local.trim()
         {
             return Err((

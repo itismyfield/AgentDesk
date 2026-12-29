@@ -67,7 +67,8 @@ async fn count_foreign_sessions<'e>(
         "SELECT COUNT(*) FROM sessions
           WHERE channel_id = $1
             AND COALESCE(LOWER(BTRIM(status)), '') NOT IN ('disconnected', 'aborted')
-            AND NULLIF(BTRIM(adk_session_node(sessions)), '') <> $2",
+            AND NULLIF(BTRIM(instance_id), '') IS NOT NULL
+            AND BTRIM(instance_id) <> $2",
     )
     .bind(channel_id)
     .bind(local_instance)

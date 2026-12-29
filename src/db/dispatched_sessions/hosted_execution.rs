@@ -753,7 +753,7 @@ pub async fn load_idle_cleanup_rows_pg(
 ) -> Result<Vec<(CleanupRow, Option<String>)>, sqlx::Error> {
     let rows = sqlx::query(
         "SELECT s.id, s.session_key, s.provider, s.identity_kind, s.discord_token_hash,
-                s.channel_id, s.thread_channel_id, s.hosted_execution, adk_session_node(s) AS owner,
+                s.channel_id, s.thread_channel_id, s.hosted_execution, s.instance_id AS owner,
                 ARRAY(SELECT a.session_key FROM session_key_aliases a
                       WHERE a.session_id = s.id ORDER BY a.session_key) AS aliases
          FROM sessions s WHERE s.session_key = ANY($1)

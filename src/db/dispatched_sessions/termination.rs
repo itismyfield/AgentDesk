@@ -64,7 +64,7 @@ async fn select(
     let row = load_resolved_session::<ForceKillRow>(
         pool, session_key, "force-kill session", "postgres session",
         "SELECT id AS row_id, active_turn_nonce AS nonce, status, active_dispatch_id AS dispatch,
-                agent_id AS agent, thread_channel_id AS channel, provider, adk_session_node(sessions) AS owner,
+                agent_id AS agent, thread_channel_id AS channel, provider, instance_id AS execution_node,
                 session_key AS \"primary\", identity_kind, discord_token_hash, channel_id, hosted_execution
          FROM sessions
          WHERE session_key = $1",
@@ -100,7 +100,7 @@ async fn select(
         execution.agent.clone(),
         runtime_channel_id,
         execution.provider.clone(),
-        execution.owner.clone(),
+        execution.execution_node.clone(),
     );
     Ok(Some((session, row)))
 }
@@ -110,7 +110,8 @@ async fn select(
 pub struct KillExecution {
     row_id: i64,
     pub primary: String,
-    pub owner: Option<String>,
+    #[serde(rename = "owner")]
+    pub execution_node: Option<String>,
     pub nonce: Option<String>,
     pub dispatch: Option<String>,
     status: Option<String>,
@@ -139,7 +140,7 @@ impl KillExecution {
         sqlx::query(
             "SELECT id FROM sessions WHERE id=$1 AND session_key=$2 AND status='turn_active'
             AND active_turn_nonce=$3 AND active_dispatch_id IS NOT DISTINCT FROM $4
-            AND adk_session_node(sessions) IS NOT DISTINCT FROM $5 AND thread_channel_id IS NOT DISTINCT FROM $6
+            AND instance_id IS NOT DISTINCT FROM $5 AND thread_channel_id IS NOT DISTINCT FROM $6
             AND agent_id IS NOT DISTINCT FROM $7 AND provider IS NOT DISTINCT FROM $8 AND hosted_execution IS NOT DISTINCT FROM $9
             FOR UPDATE NOWAIT",
         )
@@ -147,7 +148,7 @@ impl KillExecution {
         .bind(&self.primary)
         .bind(&self.nonce)
         .bind(&self.dispatch)
-        .bind(&self.owner)
+        .bind(&self.execution_node)
         .bind(&self.channel)
         .bind(&self.agent)
         .bind(&self.provider)
@@ -164,14 +165,14 @@ impl LockedExecution {
         sqlx::query(
             "UPDATE sessions SET status='disconnected', active_dispatch_id=NULL
             WHERE id=$1 AND session_key=$2 AND active_turn_nonce=$3 AND status='turn_active'
-            AND active_dispatch_id IS NOT DISTINCT FROM $4 AND adk_session_node(sessions) IS NOT DISTINCT FROM $5
+            AND active_dispatch_id IS NOT DISTINCT FROM $4 AND instance_id IS NOT DISTINCT FROM $5
             RETURNING id",
         )
         .bind(execution.row_id)
         .bind(&execution.primary)
         .bind(&execution.nonce)
         .bind(&execution.dispatch)
-        .bind(&execution.owner)
+        .bind(&execution.execution_node)
         .fetch_one(&mut *self.0)
         .await
         .map_err(|_| "force-kill execution changed".to_owned())?;

@@ -64,7 +64,7 @@ mod recorded {
              SELECT channel_id, $2, $3, $4, $5, $6, $7 FROM sessions
               WHERE provider=$12 AND identity_kind='discord_channel'
                 AND channel_id=$1 AND discord_token_hash=$8 AND active_turn_nonce=$9
-                AND hosted_execution->>'execution_nonce'=$10 AND adk_session_node(sessions)=$11
+                AND hosted_execution->>'execution_nonce'=$10 AND instance_id=$11
                 AND status='turn_active' AND NOT EXISTS (SELECT 1 FROM global_stop)
              ON CONFLICT (channel_id, message_id) DO NOTHING",
         )

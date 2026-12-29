@@ -198,7 +198,7 @@ pub async fn cleanup_idle_agy(shared: &Arc<SharedData>) {
     let candidates: Vec<(String, String)> = match sqlx::query_as(
         "SELECT channel_id, hosted_execution->>'execution_nonce' FROM sessions
          WHERE provider=$3 AND identity_kind='discord_channel'
-           AND channel_id IS NOT NULL AND discord_token_hash=$1 AND adk_session_node(sessions)=$2
+           AND channel_id IS NOT NULL AND discord_token_hash=$1 AND instance_id=$2
            AND status IN ('idle','disconnected') AND active_turn_nonce IS NULL
            AND hosted_execution->>'state'='bound' AND hosted_execution->'ownership' IS NULL
            AND hosted_execution->'source_ref'->>'initial_source' IS NOT NULL
@@ -412,7 +412,7 @@ async fn idle_agy_selector(
         "SELECT raw_provider_session_id FROM sessions
          WHERE id=$1 AND hosted_execution=$2 AND provider=$6
            AND identity_kind='discord_channel' AND discord_token_hash=$3 AND channel_id=$4
-           AND adk_session_node(sessions)=$5 AND status IN ('idle','disconnected')
+           AND instance_id=$5 AND status IN ('idle','disconnected')
            AND active_turn_nonce IS NULL AND session_idle_status(sessions, NULL) = 'disconnected'
            AND COALESCE(last_heartbeat,created_at) <= NOW() - make_interval(secs => $7)
          FOR UPDATE NOWAIT",

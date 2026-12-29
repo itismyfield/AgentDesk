@@ -70,7 +70,7 @@ async fn local_records(
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT channel_id, hosted_execution, raw_provider_session_id, active_turn_nonce::text
          FROM sessions WHERE provider=$1 AND identity_kind='discord_channel'
-         AND discord_token_hash=$2 AND channel_id IS NOT NULL AND adk_session_node(sessions)=$3 AND ($4::text IS NULL OR channel_id=$4)
+         AND discord_token_hash=$2 AND channel_id IS NOT NULL AND instance_id=$3 AND ($4::text IS NULL OR channel_id=$4)
          AND hosted_execution->'state'=$5 AND (hosted_execution->'source_ref'->>'initial_source' IS NOT NULL OR $6)",
     ).bind(scope.provider.as_str()).bind(scope.token_hash).bind(node).bind(only.map(|id| id.to_string())).bind(sqlx::types::Json(state)).bind(screens).fetch_all(scope.pool).await?;
     Ok(rows
@@ -427,7 +427,7 @@ where
             "SELECT s.channel_id FROM sessions s
           WHERE s.provider = $1 AND s.identity_kind = 'discord_channel'
             AND s.discord_token_hash = $2 AND s.channel_id IS NOT NULL
-            AND (adk_session_node(s) IS NULL OR adk_session_node(s) = $3)
+            AND (s.instance_id IS NULL OR s.instance_id = $3)
             AND NOT EXISTS (SELECT 1 FROM sessions other WHERE other.id <> s.id
               AND other.provider = s.provider AND other.identity_kind = s.identity_kind
               AND other.channel_id = s.channel_id)",
@@ -494,7 +494,7 @@ where
             "SELECT EXISTS (SELECT 1 FROM sessions
               WHERE provider=$1 AND identity_kind='discord_channel' AND channel_id=$2
                 AND (discord_token_hash IS DISTINCT FROM $3
-                     OR (adk_session_node(sessions) IS NOT NULL AND adk_session_node(sessions) IS DISTINCT FROM $4)))",
+                     OR (instance_id IS NOT NULL AND instance_id IS DISTINCT FROM $4)))",
         )
         .bind(provider.as_str())
         .bind(channel.to_string())
@@ -699,9 +699,11 @@ where
     .map_err(|error| error.to_string())?;
     let orphaned = match rows.as_slice() {
         [] => true,
-        [(token, owner, active, raw)]
+        [(token, executor, active, raw)]
             if token.as_deref() == Some(scope.token_hash)
-                && owner.as_deref().is_none_or(|owner| Some(owner) == node) =>
+                && executor
+                    .as_deref()
+                    .is_none_or(|location| Some(location) == node) =>
         {
             let awaiting_unbound = !explicit_clear
                 && turn.empty_reservation
@@ -779,7 +781,7 @@ where
     let channel_key = channel.to_string();
     let sql = "SELECT id, active_turn_nonce, hosted_execution
                 FROM sessions s WHERE provider=$1 AND identity_kind='discord_channel' AND channel_id=$2
-                  AND discord_token_hash=$3 AND (adk_session_node(s) IS NULL OR adk_session_node(s)=$4)
+                  AND discord_token_hash=$3 AND (instance_id IS NULL OR instance_id=$4)
                   AND active_turn_nonce IS NOT NULL
                   AND hosted_execution->>'state'='retired'
                   AND NOT replay_session_held(current_replay_receipt_id,active_dispatch_id)
@@ -926,9 +928,9 @@ where
     let rows: Vec<Option<Value>> = sqlx::query_scalar(
         "SELECT s.hosted_execution FROM sessions s
           WHERE s.provider=$1 AND s.identity_kind='discord_channel' AND s.channel_id=$2
-            AND s.discord_token_hash=$3 AND (adk_session_node(s) IS NULL OR adk_session_node(s)=$4)
+            AND s.discord_token_hash=$3 AND (s.instance_id IS NULL OR s.instance_id=$4)
             AND (NOT $6 AND s.active_turn_nonce IS NULL OR
-                (s.provider='antigravity' AND s.active_turn_nonce=$5 AND adk_session_node(s)=$4 AND s.closed_at IS NULL
+                (s.provider='antigravity' AND s.active_turn_nonce=$5 AND s.instance_id=$4 AND s.closed_at IS NULL
                  AND s.status IN ('turn_active','working') AND s.active_dispatch_id IS NULL
                  AND s.active_turn_delivery_outbox_id IS NULL
                  AND NOT replay_session_held(s.current_replay_receipt_id,s.active_dispatch_id)

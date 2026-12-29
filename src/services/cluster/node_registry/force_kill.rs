@@ -238,7 +238,7 @@ impl LegacyPermit {
                     || scope.issuer == owner
                     || forwarding::forwarded_by(headers) != Some(scope.issuer.as_str())
                     || forwarding::forwarded_session_owner(headers) != Some(owner)
-                    || scope.execution.owner.as_deref() != Some(owner)
+                    || scope.execution.execution_node.as_deref() != Some(owner)
                     || scope.execution.primary != key
                     || scope.receiver_boot != authority.boot
                 {
@@ -305,7 +305,7 @@ impl LegacyPermit {
             };
         }
         let origin = &self.authority;
-        let Some(owner) = execution.owner.as_deref() else {
+        let Some(owner) = execution.execution_node.as_deref() else {
             return if origin.instance == "single-node" && !state.config.cluster.enabled {
                 Ok(())
             } else {
