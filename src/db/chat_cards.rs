@@ -1,0 +1,114 @@
+use serde_json::Value;
+use sqlx::{Error, PgPool, Postgres, Transaction};
+
+pub async fn publish(
+    pool: &PgPool,
+    token: &str,
+    (channel, parent, message): (u64, Option<u64>, u64),
+    (agent, provider): (&str, &str),
+    snapshot: Value,
+) -> Result<bool, Error> {
+    let inserted = sqlx::query("INSERT INTO discord_chat_cards
+        (card_token,channel_id,parent_channel_id,agent_id,provider,card_message_id,snapshot,expires_at)
+        VALUES($1,$2,$3,$4,$5,$6,jsonb_set($7::jsonb,'{createSurface,oneShot}',
+            COALESCE($7::jsonb#>'{createSurface,oneShot}','true')),now()+interval '24 hours') ON CONFLICT DO NOTHING")
+        .bind(token).bind(channel as i64).bind(parent.map(|id| id as i64))
+        .bind(agent).bind(provider).bind(message as i64).bind(snapshot).execute(pool).await?;
+    Ok(inserted.rows_affected() == 1)
+}
+
+pub async fn press(
+    pool: &PgPool,
+    token: &str,
+    (channel, message, user): (i64, i64, i64),
+    provider: &str,
+    revision: i64,
+    snapshot: Value,
+    payload: Option<Value>,
+) -> Result<bool, Error> {
+    let won = sqlx::query(
+        "UPDATE discord_chat_cards SET revision=revision+1,snapshot=$6,
+        pending_origin=$7::jsonb->>'origin_id',pending_user_id=$8,pending_payload=$7,
+        delivery_state=CASE WHEN $7 IS NULL THEN 'idle' ELSE 'pending' END
+        WHERE card_token=$1 AND channel_id=$2 AND card_message_id=$3 AND provider=$4 AND revision=$5
+        AND displayed_revision=revision AND status='active' AND expires_at>clock_timestamp()
+        AND delivery_state IN ('idle','confirmed')",
+    )
+    .bind(token)
+    .bind(channel)
+    .bind(message)
+    .bind(provider)
+    .bind(revision)
+    .bind(snapshot)
+    .bind(payload)
+    .bind(user)
+    .execute(pool)
+    .await?;
+    Ok(won.rows_affected() == 1)
+}
+
+pub async fn claim_pending(pool: &PgPool, local: &str, body: &Value) -> bool {
+    let claim = sqlx::query("UPDATE discord_chat_cards SET delivery_state='unknown'
+          WHERE card_token=split_part($1,':',2) AND pending_origin=$1 AND pending_payload=$3 AND delivery_state='pending' AND status='active'
+          AND expires_at>clock_timestamp() AND EXISTS (SELECT FROM intake_session_owners o WHERE o.provider=discord_chat_cards.provider
+          AND o.raw_channel_id=discord_chat_cards.channel_id::text AND o.status='active' AND o.owner_instance_id=$2)")
+        .bind(body["origin_id"].as_str()).bind(local).bind(body);
+    let updated = claim.execute(pool).await;
+    updated.is_ok_and(|r| r.rows_affected() == 1)
+}
+
+pub async fn settle(
+    pool: &PgPool,
+    origin: Option<&str>,
+    previous: &str,
+    state: &str,
+    closed: bool,
+    refusal: Option<Value>,
+) -> Result<(), Error> {
+    sqlx::query(
+        "UPDATE discord_chat_cards SET delivery_state=CASE WHEN $3='idle' AND EXISTS(
+                SELECT 1 FROM imsg_reply_obligations WHERE origin_id=pending_origin
+                AND admission!='refused') THEN 'unknown' ELSE $3 END,
+            status=CASE WHEN $4 THEN 'closed' ELSE 'active' END,
+            displayed_revision=LEAST(displayed_revision,revision-1),pending_payload=COALESCE($5,pending_payload)
+            WHERE card_token=split_part($1,':',2) AND pending_origin=$1 AND delivery_state=$2",
+    )
+    .bind(origin)
+    .bind(previous)
+    .bind(state)
+    .bind(closed)
+    .bind(refusal)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn displayed(pool: &PgPool, token: &str, shown: i64, gone: bool) -> Result<(), Error> {
+    let sql = if gone {
+        "UPDATE discord_chat_cards SET status='closed',expires_at=now() WHERE card_token=$1 AND revision=$2"
+    } else {
+        "UPDATE discord_chat_cards SET displayed_revision=$2 WHERE card_token=$1"
+    };
+    let update = sqlx::query(sql).bind(token).bind(shown);
+    update.execute(pool).await?;
+    Ok(())
+}
+
+pub async fn reopen(
+    tx: &mut Transaction<'_, Postgres>,
+    receipt: &super::turns::TurnReceipt<'_>,
+    origin: &str,
+) -> Result<(), Error> {
+    sqlx::query(
+        "UPDATE discord_chat_cards SET revision=revision+1,status='active',
+            delivery_state='idle',pending_origin=NULL,pending_user_id=NULL,pending_payload=NULL
+            WHERE card_token=split_part($1,':',2) AND pending_origin=$1 AND channel_id::text=$2
+            AND provider=$3 AND expires_at>now()",
+    )
+    .bind(origin)
+    .bind(receipt.channel_id)
+    .bind(receipt.provider)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
