@@ -278,15 +278,14 @@ impl ClaudeTools {
             } else {
                 block
             };
-            let Some(tool) = events.iter().rev().find(|e| {
+            if !events.iter().rev().any(|e| {
                 e.kind == SessionTranscriptEventKind::ToolUse
                     && e.span_id.as_deref() == Some(span)
                     && e.parent_span_id.is_none()
-            }) else {
+            }) {
                 continue;
-            };
+            }
             let result = task_result(block, aggregate);
-            let refused = result == TaskResult::Refused;
             let key = || {
                 background_task_id(aggregate)
                     .map(str::to_owned)
@@ -295,13 +294,6 @@ impl ClaudeTools {
             let task = match result {
                 TaskResult::Running => Some(("running", key())),
                 TaskResult::Stopped(id) => Some(("stopped", Some(id.to_owned()))),
-                TaskResult::Refused
-                    if call.is_some()
-                        || serde_json::from_str::<Value>(&tool.content)
-                            .is_ok_and(|v| v["run_in_background"] == true) =>
-                {
-                    Some(("refused", None))
-                }
                 _ => None,
             };
             if let Some((status, id)) = task {
@@ -309,11 +301,10 @@ impl ClaudeTools {
                     span_id: (status != "stopped").then(|| span.to_owned()),
                     task_id: id.as_deref().map(task_key),
                     status: Some(status.to_owned()),
-                    is_error: status != "running",
                     ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Task)
                 });
             }
-            let Some(call) = call.filter(|_| !refused) else {
+            let Some(call) = call.filter(|_| result != TaskResult::Refused) else {
                 continue;
             };
             if let Some(child) = agent_id_from_tool_use_result(aggregate) {
@@ -371,7 +362,6 @@ impl ClaudeTools {
             events.push(SessionTranscriptEvent {
                 span_id: note.tool_use_id.clone(),
                 task_id: note.task_id.as_deref().map(task_key),
-                is_error: note.status.as_deref().is_some_and(notification_is_error),
                 status: Some("completed".into()),
                 ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Task)
             });
@@ -808,6 +798,9 @@ impl WatcherToolState {
                 && let Some(span) = tool_id(&block["id"])
             {
                 event.parent_span_id = tools.repl_calls.parent(span);
+                if block["input"]["run_in_background"] == true {
+                    event.status = Some("in_progress".into());
+                }
                 tools.observe_call(span, record, matches!(name, "Agent" | "Task"));
             }
         }

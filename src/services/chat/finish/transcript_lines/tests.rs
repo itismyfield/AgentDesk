@@ -943,9 +943,9 @@ mod delegation_runs {
         async fn edit(&self, _: &DelegationOrigin, _: u64, _: &Value) -> Result<(), String> {
             Ok(())
         }
-        async fn wake(&self, _: &PgPool, wake: RequesterWake) -> Result<(), String> {
+        async fn wake(&self, _: &PgPool, wake: RequesterWake) -> Result<WakeOutcome, String> {
             self.0.lock().unwrap().push(wake);
-            Ok(())
+            Ok(WakeOutcome::Submitted)
         }
     }
 

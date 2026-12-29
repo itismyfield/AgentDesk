@@ -1921,8 +1921,9 @@ pub(in crate::server::routes) async fn assert_intake_routing_audit(
 async fn thread_worker_live_origin_lookup_and_stop_pg() {
     use crate::domain::provider::ProviderKind::{Claude, Codex};
     use crate::services::agents::delegation::{
-        DelegationOrigin, DelegationTerms, RequesterWake, RequesterWaker, handoff_origin,
-        keep_accept_card, record_target, require_superseded_stopped, wake_overdue_delegations,
+        DelegationOrigin, DelegationTerms, RequesterWake, RequesterWaker, WakeOutcome,
+        handoff_origin, keep_accept_card, record_target, require_superseded_stopped,
+        wake_overdue_delegations,
     };
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -1974,9 +1975,13 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
                 .push((origin.requester_channel, worker, data.clone()));
             Ok(())
         }
-        async fn wake(&self, _: &sqlx::PgPool, reply: RequesterWake) -> Result<(), String> {
+        async fn wake(
+            &self,
+            _: &sqlx::PgPool,
+            reply: RequesterWake,
+        ) -> Result<WakeOutcome, String> {
             self.replies.lock().unwrap().push(reply);
-            Ok(())
+            Ok(WakeOutcome::Submitted)
         }
     }
     let surface = Surface::default();

@@ -687,7 +687,7 @@ mod claim {
     #[cfg(unix)]
     pub(super) enum StartRefusal {
         Host(crate::services::turn_host::HostedRefusal),
-        MissingWorkspace,
+        Confirmed(super::super::start_failure::Kind, &'static str),
     }
 
     pub struct OwnerTurn {
@@ -779,8 +779,20 @@ impl OwnerTurn {
 
     #[cfg(unix)]
     pub(in crate::services::chat) fn missing_workspace(&self) {
+        self.reject_start(
+            super::start_failure::Kind::ThreadSessionMissing,
+            "thread_workspace_missing",
+        );
+    }
+
+    #[cfg(unix)]
+    pub(in crate::services::chat) fn reject_start(
+        &self,
+        kind: super::start_failure::Kind,
+        reason: &'static str,
+    ) {
         *self.refusal.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some(StartRefusal::MissingWorkspace);
+            Some(StartRefusal::Confirmed(kind, reason));
     }
 
     #[cfg(unix)]
@@ -1165,10 +1177,7 @@ pub async fn start_granted_front(shared: Shared, channel: ChannelId, front: Fron
                 .await
                 .map(|kind| (kind, refusal.reason_code()))
         }
-        Some(StartRefusal::MissingWorkspace) => Some((
-            super::start_failure::Kind::ThreadSessionMissing,
-            "thread_workspace_missing",
-        )),
+        Some(StartRefusal::Confirmed(kind, reason)) => Some((kind, reason)),
         None => None,
     };
     #[cfg(unix)]

@@ -548,6 +548,7 @@ struct FakeWaker {
     ids: Mutex<Vec<String>>,
     edits: Mutex<Vec<(u64, u64, Value)>>,
     refuses: bool,
+    deleted: bool,
     wakes: Mutex<Vec<(String, u64, String)>>,
 }
 
@@ -560,14 +561,17 @@ impl RequesterWaker for FakeWaker {
             .push((o.requester_channel, worker, details.clone()));
         Ok(())
     }
-    async fn wake(&self, _pool: &PgPool, wake: RequesterWake) -> Result<(), String> {
+    async fn wake(&self, _pool: &PgPool, wake: RequesterWake) -> Result<WakeOutcome, String> {
         self.ids.lock().unwrap().push(wake.origin_id);
         let seen = (wake.requester_agent, wake.channel, wake.prompt);
         self.wakes.lock().unwrap().push(seen);
         if self.refuses {
             return Err("no runtime".into());
         }
-        Ok(())
+        if self.deleted {
+            return Ok(WakeOutcome::TargetUnavailable);
+        }
+        Ok(WakeOutcome::Submitted)
     }
 }
 
@@ -962,6 +966,37 @@ async fn claude_background_followup_closed_before_parent_persist_completes_deleg
 }
 
 #[tokio::test]
+async fn a_deleted_requester_does_not_receive_an_old_reply_after_reconnect_pg() {
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    crate::db::agents::insert_agent_channels_for_tests(&pool, "requester", Some("7000001"), None)
+        .await;
+    let origin = delegated(&pool, &DelegationTerms::default()).await;
+    end_turn(
+        &pool,
+        "discord:7340901:607",
+        &[&origin],
+        TerminalOutcome::Cancelled,
+    )
+    .await;
+    let gone = FakeWaker {
+        deleted: true,
+        ..Default::default()
+    };
+    wake_overdue_delegations(&pool, Some(&gone)).await.unwrap();
+    assert_eq!(gone.wakes.into_inner().unwrap().len(), 1);
+    pool.close().await;
+    let restored = db.connect_and_migrate().await;
+    let owner = FakeWaker::default();
+    wake_overdue_delegations(&restored, Some(&owner))
+        .await
+        .unwrap();
+    assert!(owner.wakes.into_inner().unwrap().is_empty());
+    restored.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn failed_non_owner_node_does_not_lock_out_capable_node_edit_or_wake_pg() {
     struct Missing;
     #[async_trait::async_trait]
@@ -969,7 +1004,7 @@ async fn failed_non_owner_node_does_not_lock_out_capable_node_edit_or_wake_pg() 
         async fn edit(&self, _: &DelegationOrigin, _: u64, _: &Value) -> Result<(), String> {
             Err("original mailbox bot unavailable".into())
         }
-        async fn wake(&self, _: &PgPool, _: RequesterWake) -> Result<(), String> {
+        async fn wake(&self, _: &PgPool, _: RequesterWake) -> Result<WakeOutcome, String> {
             Err("local_blocked".into())
         }
     }
@@ -1124,12 +1159,12 @@ async fn failed_requester_wakes_retry_without_another_notification_pg() {
         async fn edit(&self, _: &DelegationOrigin, _: u64, _: &Value) -> Result<(), String> {
             Ok(())
         }
-        async fn wake(&self, _: &PgPool, wake: RequesterWake) -> Result<(), String> {
+        async fn wake(&self, _: &PgPool, wake: RequesterWake) -> Result<WakeOutcome, String> {
             self.0.send(wake.origin_id).unwrap();
             match self.1.fetch_add(1, Ordering::SeqCst) {
                 0 => Err("busy".into()),
                 1 => panic!("requester task lost"),
-                _ => Ok(()),
+                _ => Ok(WakeOutcome::Submitted),
             }
         }
     }

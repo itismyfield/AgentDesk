@@ -4,6 +4,7 @@ use super::*;
 use crate::services::chat::adk_session::build_namespaced_session_key;
 use crate::services::chat::decision_drain;
 use crate::services::turn_host::ExecutionMode;
+use crate::services::turn_orchestrator::queued_head::v2_types::StartFailureKind;
 
 mod admission;
 pub(in crate::services::chat) use admission::owner_start;
@@ -58,8 +59,18 @@ pub async fn start_reserved_headless_turn_admitted(
     owner: &mut Option<super::OwnerTurn>,
     prepared_hosted: bool,
 ) -> Result<HeadlessTurnStartOutcome, HeadlessTurnStartError> {
+    let reject = |kind: StartFailureKind, reason| {
+        #[cfg(unix)]
+        if let Some(owner) = owner.as_ref() {
+            owner.reject_start(kind, "invalid_target");
+        }
+        #[cfg(windows)]
+        let _ = kind;
+        HeadlessTurnStartError::InvalidTarget(reason)
+    };
     if is_dm_hint == Some(true) || metadata.as_ref().is_some_and(retired_dm_target) {
-        return Err(HeadlessTurnStartError::InvalidTarget(
+        return Err(reject(
+            StartFailureKind::EndpointNotLocal,
             "DM turn targets are retired".into(),
         ));
     }
@@ -88,7 +99,8 @@ pub async fn start_reserved_headless_turn_admitted(
     .await
     .map_err(|error| HeadlessTurnStartError::Internal(error.to_string()))?
     {
-        return Err(HeadlessTurnStartError::InvalidTarget(
+        return Err(reject(
+            StartFailureKind::EndpointNotLocal,
             crate::config::remote_agents::LOCAL_BLOCKED.into(),
         ));
     }
@@ -114,7 +126,8 @@ pub async fn start_reserved_headless_turn_admitted(
         .as_ref()
         .is_some_and(|(parent, _)| crate::config::remote_agents::binding(parent.get()).is_some())
     {
-        return Err(HeadlessTurnStartError::InvalidTarget(
+        return Err(reject(
+            StartFailureKind::EndpointNotLocal,
             crate::config::remote_agents::LOCAL_BLOCKED.into(),
         ));
     }
@@ -166,11 +179,14 @@ pub async fn start_reserved_headless_turn_admitted(
         .and_then(|binding| binding.provider.clone())
         .unwrap_or(settings_provider);
     if provider != shared.provider {
-        return Err(HeadlessTurnStartError::InvalidTarget(format!(
-            "headless provider mismatch: mailbox={} execution={}",
-            shared.provider.as_str(),
-            provider.as_str()
-        )));
+        return Err(reject(
+            StartFailureKind::ProviderUnsupported,
+            format!(
+                "headless provider mismatch: mailbox={} execution={}",
+                shared.provider.as_str(),
+                provider.as_str()
+            ),
+        ));
     }
     if provider == ProviderKind::Antigravity
         && let Some(remote) = crate::services::tui_o::cutover::intake_route::unread_writer(
