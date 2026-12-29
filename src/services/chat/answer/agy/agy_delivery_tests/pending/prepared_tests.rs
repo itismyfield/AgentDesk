@@ -1018,13 +1018,9 @@ fn official_resume_without_its_file_opens_a_new_conversation_pg() {
             if opens {
                 let turn = turn_lease(rig.channel, rig.channel + 9).key;
                 let place = (&rig.pool, &rig.gate, id(rig.epoch));
-                let opened = open_recorded(
-                    &placement,
-                    &request,
-                    place,
-                    (turn, &CancelToken::new()),
-                    &projection,
-                );
+                let cancel = CancelToken::new();
+                let opened =
+                    open_recorded(&placement, &request, place, (turn, &cancel), &projection);
                 opened.await.unwrap();
                 placement = rig.prepare(&request).await.unwrap();
                 assert!(placement.reattach);
