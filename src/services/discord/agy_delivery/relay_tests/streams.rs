@@ -1095,7 +1095,7 @@ fn exit_plan_prefers_bypass() {
     assert_eq!(ask(&["reject_once"]), None);
 }
 
-async fn sealed(
+pub(super) async fn sealed(
     dialect: Dialect,
     updates: &[Value],
     ending: Value,
@@ -1121,6 +1121,8 @@ async fn sealed(
                 if ending.is_null() {
                     let refused = json!({"code": -32603, "message": "Internal error"});
                     agent.refuse(id, refused).await;
+                } else if ending.get("code").is_some() {
+                    agent.refuse(id, ending).await;
                 } else {
                     agent.reply(id, ending).await;
                 }
@@ -1133,7 +1135,7 @@ async fn sealed(
     await_within(work, WAIT_CAP).await
 }
 
-fn text(text: &str) -> Value {
+pub(super) fn text(text: &str) -> Value {
     json!({"sessionUpdate": "agent_message_chunk", "messageId": "m1",
         "content": {"type": "text", "text": text}})
 }
@@ -1143,7 +1145,7 @@ fn tool() -> Value {
         "status": "completed", "rawInput": {"command": "ls"}})
 }
 
-fn shown(journal: &Value) -> (Option<&str>, &str) {
+pub(super) fn shown(journal: &Value) -> (Option<&str>, &str) {
     let recorded = &journal["recorded"];
     let body = recorded["terminal"]["Done"]["body"].as_str();
     (body, recorded["footer"].as_str().unwrap())

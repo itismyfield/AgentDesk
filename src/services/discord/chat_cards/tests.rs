@@ -28,7 +28,7 @@ struct Mock {
 struct Fixture {
     db: TestPostgresDb,
     pool: PgPool,
-    http: Http,
+    http: Arc<Http>,
     token: String,
     port: u16,
     server: tokio::task::JoinHandle<()>,
@@ -105,7 +105,7 @@ async fn fixture_for(card: Value) -> Fixture {
                         m.sent.push(body);
                         m.sent_paths.push(path.to_owned());
                     }
-                    (Method::PATCH, "/api/v10/channels/42/messages/8") => {
+                    (Method::PATCH, "/api/v10/channels/42/messages/8" | "/api/v10/channels/42/messages/9") => {
                         m.edits.push(body);
                         status = m.patch.unwrap_or(Code::OK);
                     }
@@ -114,7 +114,9 @@ async fn fixture_for(card: Value) -> Fixture {
                 if !status.is_success() {
                     return (status, Json(json!({"message":"edit failed","code":10008})));
                 }
-                (status, Json(message()))
+                let mut posted = message();
+                posted["id"] = json!((7 + m.sent.len()).to_string());
+                (status, Json(posted))
             }
         },
     );
@@ -132,7 +134,7 @@ async fn fixture_for(card: Value) -> Fixture {
     Fixture {
         db,
         pool,
-        http,
+        http: Arc::new(http),
         token,
         port: addr.port(),
         server,
@@ -334,6 +336,50 @@ async fn reusable_card_second_action_uses_new_revision() {
     assert!(shown.contains("\"default\":true"));
     let sent = f.mock.lock().unwrap().inputs[2]["text"].to_string();
     assert!(sent.contains("select"));
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn claude_continue_button_delivers_once_across_restart_pg() {
+    use crate::services::discord::outbound::o_writer_io::GatewayPort;
+    use crate::services::tui_o::writer::{DiscordPort, PostOutcome};
+    use crate::services::turn_summary_line::{Footer, Outcome, render};
+    let _guard = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    let mut config = crate::config::Config::default();
+    config.agents = serde_yaml::from_str(
+        "[{id: relay, name: Relay, provider: claude, channels: {claude: '42'}}]",
+    )
+    .unwrap();
+    crate::config_live_reload::install(config);
+    let mut f = fixture().await;
+    let port = GatewayPort::new(f.http.clone(), 99);
+    let notice = render(Outcome::ModelUnavailable, Footer::default());
+    let PostOutcome::Created(post) = port.post(42, notice).await else {
+        panic!("footer was not delivered")
+    };
+    let sent = f.mock.lock().unwrap().sent.last().unwrap().clone();
+    assert!(sent["content"].as_str().unwrap().contains("/model"));
+    let buttons = sent["components"][0]["components"].as_array().unwrap();
+    assert_eq!(buttons.len(), 1);
+    assert_eq!(buttons[0]["label"], "이어서 하기");
+    let mut button = f.click(0, 0);
+    button.message.id = post.id.into();
+    button.data.custom_id = buttons[0]["custom_id"].as_str().unwrap().into();
+    let enabled = |id, agent: &str| id == 42 && agent == "relay";
+    let press = async |pool: &PgPool| accept(pool, &button, "claude", enabled).await.unwrap();
+    let (a, b) = tokio::join!(press(&f.pool), press(&f.pool));
+    assert_ne!(a.is_some(), b.is_some());
+    f.token = a.or(b).unwrap();
+    f.pool.close().await;
+    f.pool = f.db.connect_and_migrate().await;
+    f.recover().await.unwrap();
+    assert!(press(&f.pool).await.is_none());
+    f.recover().await.unwrap();
+    let inputs = f.mock.lock().unwrap().inputs.clone();
+    assert_eq!(inputs.len(), 1);
+    assert_eq!(inputs[0]["text"], "이어서 진행해 주세요.");
     f.finish().await;
 }
 
