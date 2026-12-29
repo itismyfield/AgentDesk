@@ -269,7 +269,7 @@ impl CommandBot {
         let pool = shared.pg_pool.as_ref().ok_or(())?;
         let policy = inherited_settings_parent(channel).map_or(channel, |(parent, _)| parent);
         let home = cutover::with_boot_channels(|boot| Some(boot?.configured_home(policy.get())?.1));
-        let chosen = commands::channel_node_override(pool, provider, channel);
+        let chosen = commands::node::channel_node_override(pool, provider, channel);
         let host = host_defer_gate::host_decision_of(shared, provider, channel.get());
         let nodes = async {
             Ok(match host.await {

@@ -88,7 +88,8 @@ mod provider_settings_host {
                 let _rest = crate::services::discord::shared_state::test_rest::install(
                     discord.http.clone(),
                 );
-                let reset = crate::services::discord::commands::reset_provider_session_if_pending;
+                let reset =
+                    crate::services::discord::commands::control::reset_provider_session_if_pending;
                 for id in [fast, channel] {
                     assert!(
                         reset((&discord.http).into(), &shared, &provider, id, id, None)

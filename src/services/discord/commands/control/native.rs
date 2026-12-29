@@ -5,8 +5,6 @@ tokio::task_local! {
 #[cfg(unix)]
 pub mod settlement;
 
-#[cfg(unix)]
-pub(super) use memory::APPLY;
 pub(super) use memory::clear_session_memory;
 mod memory {
     use std::sync::Arc;
@@ -47,37 +45,5 @@ mod memory {
             return forget_conversation(pool, channel_id.get()).await;
         }
         Ok(())
-    }
-
-    #[cfg(unix)]
-    pub(in crate::services::discord::commands::control) const APPLY:
-        super::settlement::ApplyMemory = |shared, channel, discarded, superseded| {
-        Box::pin(async move {
-            if !superseded {
-                clear_session_memory(shared, channel).await?;
-            }
-            use crate::domain::provider::ProviderKind::Claude;
-            use crate::services::discord::catch_up::scan_progress::discard_cleared_backlog;
-            discard_cleared_backlog(shared, &Claude, channel, discarded.into_iter());
-            Ok(())
-        })
-    };
-}
-#[cfg(unix)]
-pub fn clear_ports() -> crate::services::discord::shared_state::NativeClearPorts {
-    use crate::services::discord::shared_state::NativeClearPorts;
-    use settlement::{commit_verified_clear_host, route_clear};
-    NativeClearPorts {
-        idle: |shared, ids, actor| Box::pin(super::clear_idle(shared, ids, actor)),
-        resume: |shared, channel| {
-            Box::pin(async move {
-                let _ = route_clear(shared, &shared.provider, channel, true, None, APPLY).await;
-            })
-        },
-        commit_host: |shared, channel, owner, request, result| {
-            Box::pin(commit_verified_clear_host(
-                shared, channel, owner, request, result, APPLY,
-            ))
-        },
     }
 }

@@ -27,7 +27,7 @@ pub(crate) use queue_io::input_owner::drive as owner_drive_for_test;
 #[cfg(all(test, unix))]
 pub(crate) use router::TurnKind;
 #[cfg(test)]
-pub(crate) use router::execute_intake_turn_core;
+pub(crate) use router::message_handler::execute_intake_turn_core;
 #[cfg(test)]
 use std::sync::Arc;
 #[cfg(test)]
@@ -138,8 +138,6 @@ pub(crate) mod health {
 pub(crate) mod router {
     pub(crate) use adk_discord::services::discord::router::*;
     #[cfg(unix)]
-    pub(super) use test_fixture::ROUTER_PORTS;
-    #[cfg(unix)]
     mod intake_gate {
         use crate::services::discord::session_runtime;
         pub(super) use adk_discord::services::discord::router::intake_gate::{
@@ -154,6 +152,10 @@ pub(crate) mod router {
         #[cfg(all(test, unix))]
         use crate::services::discord::turn_finalizer::execution_context::ExecutionContext;
         pub(crate) use adk_discord::services::discord::router::message_handler::*;
+        #[cfg(unix)]
+        use adk_discord::services::discord::router::{
+            HeadlessTurnReservation, message_handler::test_support::owner_input::OwnerTurn,
+        };
         #[cfg(all(test, unix))]
         pub(crate) use headless_turn::replay_start_tests::Host as HeadlessHost;
         #[cfg(all(test, unix))]
@@ -170,9 +172,7 @@ pub(crate) mod router {
         #[path = "intake_turn"]
         mod agy_recorded {
             use super::recorded_admission::ReadyChannel;
-            use super::test_support::replay_start::{
-                OwnedEnd, OwnedInput, SetupError, settle_owner_setup,
-            };
+            use super::test_support::replay_start::{OwnedEnd, SetupError, settle_owner_setup};
             use super::test_support::{
                 Candidate, Handoff, Input, RestartHold, Start, candidate, recorded_failure,
             };
@@ -182,11 +182,10 @@ pub(crate) mod router {
             use crate::services::cluster::intake_turn::IntakeExecution;
             use crate::services::discord::agy_delivery::{
                 Effect, Placement, ProduceFailure, Projection, TranscriptSource, TurnLease,
-                idle_scan_complete,
-                projection::AgyProjection,
-                recovery_ports::{ChannelLeases, ReplayIo},
+                idle_scan_complete, projection::AgyProjection, recovery_ports::ChannelLeases,
                 unfinished,
             };
+            use crate::services::discord::shared_state::ReplayIo;
             use crate::services::provider_cli::ProviderExecutionContext;
             use crate::services::tui_o::{
                 cutover,
@@ -202,7 +201,7 @@ pub(crate) mod router {
         mod provider_dispatch {
             #[path = "."]
             mod owner_input {
-                pub(super) use super::super::test_support::owner_input::start_idle;
+                pub(super) use super::super::test_support::owner_input::start_granted_front;
                 use super::super::test_support::owner_input::{
                     drive, install_root_recovery_launch, recover,
                 };

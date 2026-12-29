@@ -342,7 +342,7 @@ fn truthful_failed_fast_save_never_publishes_or_resets_live_pg() {
         let _rest =
             crate::services::discord::shared_state::test_rest::install(discord.http.clone());
         for target in [&provider, &codex] {
-            let reset = super::super::reset_provider_session_if_pending;
+            let reset = super::super::control::reset_provider_session_if_pending;
             let pending = reset(
                 (&discord.http).into(),
                 shared,

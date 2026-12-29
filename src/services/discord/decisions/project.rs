@@ -110,7 +110,8 @@ pub async fn submit(
         return Ok(json!({"accepted":true,"revision":p.pipeline_revision,"request_id":request}));
     }
     let uid = runs::get(pool, id).await?.item_uid;
-    let mut open = runs::open(&mut tx, uid, false, &config.workspaces).await?;
+    let whole = report.get("hold_choice").is_some();
+    let mut open = runs::open(&mut tx, uid, whole, &config.workspaces).await?;
     let active = |r: &Run| r.id == id && r.open();
     let index = open.case.runs.iter().position(active).ok_or_else(denied)?;
     let run = &open.case.runs[index];
@@ -119,6 +120,25 @@ pub async fn submit(
         return Err(denied());
     }
     let (retry, escalate) = review_options(&open, run);
+    if let Some(choice) = report.get("hold_choice") {
+        if !run.evidence["hold_review"].is_object() || !review["escalation"].is_null() {
+            return Err(denied());
+        }
+        let reason = report["reason"]
+            .as_str()
+            .filter(|why| !why.trim().is_empty());
+        let choice = choice.as_str().unwrap_or_default();
+        if reason.is_none() || !matches!(choice, "wait" | "go") {
+            return Err(invalid(
+                "hold_choice_invalid",
+                "wait 또는 go와 이유를 적으세요.",
+            ));
+        }
+        let approve = |fresh: &mut Open| Ok(fresh.case.choose(id, choice, reason)?);
+        runs::change_open(&mut tx, &mut open, actor, approve).await?;
+        tx.commit().await?;
+        return Ok(json!({"accepted":true}));
+    }
     if report["choice"] == "retry" {
         let reason = report["reason"]
             .as_str()
@@ -276,6 +296,25 @@ pub fn conclude(
     Box::pin(async move {
         use crate::db::decisions::discussion;
         let closed = match conclusion {
+            DecisionConclusion::Hold(agent_id, channel, question) => {
+                let ask = Ask {
+                    agent_id,
+                    request_ref: id.to_string(),
+                    stage_run_id: Some(id),
+                    record_only: true,
+                    title: "담당자가 답하지 않은 대기를 풀까요?".into(),
+                    context: question.question.chars().take(500).collect(),
+                    images: images::empty(),
+                    options: question.options,
+                    ..Default::default()
+                };
+                store_on(&mut tx, &ask, (channel, channel), &digest(&Uuid::new_v4()))
+                    .await
+                    .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+                tx.commit().await?;
+                runtime::wake();
+                return Ok(());
+            }
             DecisionConclusion::Unanswered(why) => {
                 if discussion::end_if_decided(&mut tx, id).await?.is_some() {
                     return Ok(());

@@ -1,7 +1,7 @@
 use super::id_bridge::{channel_id, sdk_channel, sdk_message, sdk_user};
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePostErrorKind};
-use crate::services::discord::outbound::raw_output::RequestError;
+use crate::services::discord::outbound::raw_output::certainly_unsent;
 use crate::services::discord::outbound::rest::{discord_json, discord_request};
 use adk_runtime::services::channel_roles::config_projection::channel_link_previews_enabled;
 use adk_runtime::services::discord_http::rest_admission::admitted;
@@ -129,7 +129,7 @@ pub fn classify_discord_post_error(error: serenity::Error) -> DispatchMessagePos
             detail,
         );
     }
-    DispatchMessagePostError::new(kind, detail).with_unsent(error.certainly_unsent())
+    DispatchMessagePostError::new(kind, detail).with_unsent(certainly_unsent(&error))
 }
 
 pub fn is_unknown_message(error: &serenity::Error) -> bool {

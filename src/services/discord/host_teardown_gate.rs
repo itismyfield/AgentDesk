@@ -3,7 +3,7 @@ use std::sync::Arc;
 use crate::domain::ids::ChannelId;
 
 use super::SharedData;
-use super::shared_state::health_ports::ChannelRuntimeLookup;
+use super::health::HealthRegistry;
 use crate::domain::provider::ProviderKind;
 
 pub async fn runtime_target_holds(
@@ -37,7 +37,7 @@ pub async fn runtime_target_holds(
 }
 
 pub async fn idle_runtime(
-    registry: &(impl ChannelRuntimeLookup + ?Sized),
+    registry: &HealthRegistry,
     provider: &ProviderKind,
     channel_id: ChannelId,
 ) -> Option<Arc<SharedData>> {
@@ -55,7 +55,7 @@ pub async fn idle_runtime(
 }
 
 pub async fn nameless_runtime_teardown(
-    registry: &(impl ChannelRuntimeLookup + ?Sized),
+    registry: &HealthRegistry,
     provider: &ProviderKind,
     channel_id: ChannelId,
     caller: &str,

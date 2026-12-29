@@ -462,7 +462,7 @@ async fn live_fixture(
 
 async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
     let (message, mut shared) = live_fixture(branch, root).await;
-    Arc::get_mut(&mut shared).unwrap().router_ports.owner_wake = |_, _| {};
+    Arc::get_mut(&mut shared).unwrap().owner_wake = |_, _| {};
     let channel = id_bridge::channel_id(message.channel_id);
     let mailbox = shared.mailbox(channel);
     let persistence = shared.queue_persistence_context(&ProviderKind::Claude);
@@ -1163,7 +1163,7 @@ fn routine_announce_and_authorized_reply_reach_the_same_inherited_thread_intake(
                 registry
                     .set_utility_bot_user_id_for_tests(UtilityBotRole::Notify, notify.get())
                     .await;
-                Arc::get_mut(&mut shared).unwrap().health_registry = (&registry).into();
+                Arc::get_mut(&mut shared).unwrap().health_registry = std::sync::Arc::downgrade(&registry);
                 shared.restart.reconcile_done.store(true, Ordering::Release);
                 let transport = Transport::start().await;
                 assert!(shared.http.cached_serenity_ctx.set(transport.ctx.clone()).is_ok());

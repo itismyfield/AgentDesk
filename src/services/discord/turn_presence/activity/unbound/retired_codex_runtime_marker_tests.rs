@@ -398,8 +398,8 @@ async fn bindingless_retired_codex_thread_dequeues_only_after_its_runtime_marker
 
 #[tokio::test(flavor = "current_thread")]
 async fn unplaced_retired_first_discord_input_starts_on_hc_pg() {
+    use discord::router::boot_probe;
     use discord::router::test_fixture::intake_request as request;
-    use discord::router::{ROUTER_PORTS, boot_probe};
     let id = 69_186_904;
     let mut fixture = RetiredCodex::seed(id, HerdrCore, None).await;
     let _ready = discord::health::HostedReadyChannel::codex(id);
@@ -410,7 +410,7 @@ async fn unplaced_retired_first_discord_input_starts_on_hc_pg() {
     let rig = &mut fixture.rig;
     let shared = Arc::get_mut(&mut rig.shared).unwrap();
     shared.provider = ProviderKind::Codex;
-    shared.router_ports = ROUTER_PORTS;
+    shared.owner_wake = discord::SharedData::wake_owner_drive;
     shared.http.cached_bot_token.set("fixture".into()).unwrap();
     let (_, _http) = discord::shared_state::test_rest::recording_mock(900, id).await;
     let _generation =
@@ -441,9 +441,9 @@ async fn unplaced_retired_first_discord_input_starts_on_hc_pg() {
     boot_probe::dispatch_boot_with_provider_for_tests(&deps, ProviderKind::Codex, input, || {})
         .await
         .unwrap();
-    let first = tokio::time::timeout(std::time::Duration::from_secs(10), starts.recv())
-        .await
-        .unwrap();
+    let first =
+        crate::test_support::wait::await_within(starts.recv(), std::time::Duration::from_secs(10))
+            .await;
     assert_eq!(first, Some((id, message, true)));
     end_switch(id, false);
 }

@@ -54,13 +54,29 @@ pub(in crate::services::discord) async fn cmd_compact(ctx: Context<'_>) -> Resul
     if uses_relay(&effective_provider, ctx.channel_id().get()) {
         ctx.defer_ephemeral().await?;
         let data = ctx.data();
-        let result = (data.shared.router_ports.agy_compact)(
-            &ctx.serenity_context().into(),
-            &data.shared,
-            &data.token,
-            id_bridge::channel_id(ctx.channel_id()),
-            (&ctx.author().name, id_bridge::user_id(ctx.author().id)),
-        )
+        use crate::services::discord::router::{
+            HeadlessTurnReservation, message_handler::start_reserved_headless_turn_with_owner,
+        };
+        let io = ctx.serenity_context().into();
+        let channel = id_bridge::channel_id(ctx.channel_id());
+        let result = async {
+            let reservation = HeadlessTurnReservation::agy_compact(&data.shared, channel).await?;
+            start_reserved_headless_turn_with_owner(
+                &io,
+                channel,
+                "/compact",
+                &ctx.author().name,
+                id_bridge::user_id(ctx.author().id),
+                &data.shared,
+                &data.token,
+                None,
+                None,
+                None,
+                None,
+                reservation,
+            )
+            .await
+        }
         .await;
         text_reply::say(ctx, compact::relay_notice(result)).await?;
         return Ok(());

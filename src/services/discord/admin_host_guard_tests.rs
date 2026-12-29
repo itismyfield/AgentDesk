@@ -5,14 +5,14 @@ use std::sync::Arc;
 use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::{
-    admin_host_guard::ManagedReset,
     commands::{
         build_health_report, build_status_report, clear_channel_session_state,
-        reset_channel_provider_state, reset_provider_session_if_pending,
+        control::reset_provider_session_if_pending, reset_channel_provider_state,
     },
     host_defer_gate::tests::{Case, Nameless, map_channel, postgres},
     host_teardown_fixture_test_host::{shared_on, with_second_bot},
     host_teardown_gate::test_support::channel_key,
+    shared_state::ManagedReset,
 };
 use axum::http::Method;
 use poise::serenity_prelude::Http;
@@ -332,7 +332,7 @@ async fn refused_start_keeps(
     pool: &sqlx::PgPool,
     channel: ChannelId,
 ) -> crate::services::turn_orchestrator::PendingQueueItem {
-    use crate::services::discord::router::message_handler::OwnerTurn;
+    use crate::services::discord::router::message_handler::test_support::owner_input::OwnerTurn;
     let mailbox = shared.mailbox(channel);
     let refused = async {
         loop {
@@ -522,7 +522,8 @@ async fn a_configured_channel_refuses_a_turn_before_any_change_pg() {
 #[tokio::test]
 async fn headless_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
     use crate::services::discord::router::{
-        HeadlessTurnStartError, reserve_headless_turn, start_reserved_headless_turn_with_owner,
+        HeadlessTurnStartError, message_handler::start_reserved_headless_turn_with_owner,
+        reserve_headless_turn,
     };
     use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
     let test = "services::discord::admin_host_guard::tests::headless_refuses_a_configured_turn_before_its_runtime_recreate_pg";
@@ -666,7 +667,7 @@ async fn a_worker_refusal_without_a_session_fails_its_row_with_its_attachments_p
     let _rest = crate::services::discord::shared_state::test_rest::install(api.http.clone());
     let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
     let mut owner = shared_on(&pool).await;
-    Arc::get_mut(&mut owner).unwrap().health_registry = (&registry).into();
+    Arc::get_mut(&mut owner).unwrap().health_registry = std::sync::Arc::downgrade(&registry);
     owner
         .http
         .cached_bot_token

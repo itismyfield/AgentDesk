@@ -5,7 +5,7 @@ use poise::serenity_prelude as serenity;
 
 use super::super::outbound::confirmation::send_command_confirmation_message;
 use super::super::queue_io::transport::QueueTransport;
-use super::super::router::{SourceDisposition, dispatch_skill_intake};
+use super::super::router::{SourceDisposition, intake_dispatch::dispatch_skill_intake};
 use super::super::{Context, Error, auto_restore_session, channel_runs_turn, check_auth};
 use crate::domain::provider::ProviderKind;
 

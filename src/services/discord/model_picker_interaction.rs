@@ -9,7 +9,6 @@ use poise::serenity_prelude as serenity;
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::model_catalog::is_default_picker_value;
 
-use super::commands::ProviderSettingsExt;
 use super::commands::channel_settings::{SettingOutcome, SettingOutcome::*, SettingResult, Target};
 use super::picker_components::{ephemeral_reply, private_followup, selected_string_value};
 use super::{Data, Error, check_auth};
@@ -100,7 +99,7 @@ async fn save_model(
     let Some(model) = next else {
         return Ok((Unchanged, model_picker_no_change_notice()));
     };
-    let update = super::commands::update_channel_model_override;
+    let update = super::commands::config::update_channel_model_override;
     let change = match update(shared, token, channel, provider, model.clone()).await {
         Ok(Some(change)) => change,
         Ok(None) => return Ok((Unchanged, model_picker_no_change_notice())),
@@ -132,8 +131,10 @@ async fn save_model(
             Some(_) => "\n저장된 effort를 지우고 effort도 모델 이름의 등급으로 바꿨습니다.",
             None => "\n기본 모델이 저장된 effort를 지원하지 않아 effort도 기본값으로 되돌렸습니다.",
         });
-    } else if super::commands::model_grade_replaces_configured_effort(shared, channel, provider)
-        .await
+    } else if super::commands::config::model_grade_replaces_configured_effort(
+        shared, channel, provider,
+    )
+    .await
     {
         notice.push_str("\n상위 채널이나 설정 파일의 effort 대신 모델 이름의 등급으로 실행합니다.");
     }
@@ -287,7 +288,7 @@ pub(super) async fn handle_model_picker_interaction(
                     .model_picker_pending
                     .get(&message_id)
                     .and_then(|state| state.pending_model.clone());
-                super::commands::model_picker_pending_to_override(pending.as_deref())
+                super::commands::config::model_picker_pending_to_override(pending.as_deref())
             };
             let result = persist_model_picker_notice(
                 &data.shared,
@@ -329,7 +330,8 @@ pub(super) async fn handle_model_picker_interaction(
         .get(&message_id)
         .and_then(|state| state.pending_model.clone());
 
-    let snapshot = super::commands::effective_model_snapshot(&data.shared, target_channel_id).await;
+    let snapshot =
+        super::commands::config::effective_model_snapshot(&data.shared, target_channel_id).await;
     let embed = super::commands::build_model_picker_embed_from_snapshot(
         &snapshot,
         &provider,
@@ -363,7 +365,7 @@ mod truthful_tests {
     async fn hosted_saved_model_defers_once_and_keeps_the_current_session() {
         use crate::domain::provider::ProviderKind;
         use crate::services::discord::admin_host_guard::tests::Recorder;
-        use crate::services::discord::commands::reset_provider_session_if_pending;
+        use crate::services::discord::commands::control::reset_provider_session_if_pending;
 
         let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let discord = Recorder::start().await;

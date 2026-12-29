@@ -14,9 +14,9 @@ use super::send_target::{
 };
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::provider::ProviderKind;
+use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::outbound::shared_outbound_deduper;
 use crate::services::discord::session_runtime::timed_channel_read;
-use crate::services::discord::shared_state::health_ports::{ChannelRuntimeLookup, RuntimeHealth};
 
 use crate::services::message_outbox::source_registry::{SendCallerClass, validate_send_source_for};
 
@@ -45,7 +45,7 @@ pub struct ManualOutboundOptions {
 }
 
 pub async fn resolve_manual_bot_http(
-    registry: &impl RuntimeHealth,
+    registry: &HealthRegistry,
     bot: &str,
     channel_id: ChannelId,
     options: &ManualOutboundOptions,
@@ -55,11 +55,11 @@ pub async fn resolve_manual_bot_http(
             .await
             .map_err(|error| ("503 Service Unavailable", error));
     }
-    registry.bots().resolve_bot_http(bot).await
+    registry.bots.resolve_bot_http(bot).await
 }
 
 pub async fn post_routing_notice(
-    registry: &impl RuntimeHealth,
+    registry: &HealthRegistry,
     channel_id: u64,
     content: &str,
     bot: &str,
@@ -123,7 +123,7 @@ pub async fn mailbox_receipt(
 }
 
 pub async fn resolve_original_bot_http(
-    registry: &impl RuntimeHealth,
+    registry: &HealthRegistry,
     (channel, guild, bot): (u64, u64, u64),
     dedicated: bool,
 ) -> Result<std::sync::Arc<serenity::Http>, (&'static str, String)> {
@@ -141,7 +141,7 @@ pub async fn resolve_original_bot_http(
                 return Err(());
             }
             for (_, shared) in registry.unbound_runtime_snapshot().await.entries {
-                let Some(http) = shared.serenity_http_or_token_fallback() else {
+                let Some(http) = shared.http.bot() else {
                     continue;
                 };
                 let cached = shared.http.cached_serenity_ctx.get();
@@ -158,7 +158,7 @@ pub async fn resolve_original_bot_http(
             }
             Err(())
         };
-        let named = async { registry.bots().original_reply_http(bot).await.ok_or(()) };
+        let named = async { registry.bots.original_reply_http(bot).await.ok_or(()) };
         let (http, _) = select_ok([named.boxed(), provider.boxed()])
             .await
             .map_err(|()| unavailable("original mailbox bot unavailable"))?;
@@ -222,7 +222,7 @@ impl ManualSend {
 }
 
 pub async fn attempt_manual_delivery<'a>(
-    registry: &impl RuntimeHealth,
+    registry: &HealthRegistry,
     pg_pool: Option<&PgPool>,
     (target, content, source, bot): (&'a str, &'a str, &'a str, &'a str),
     (summary, delivery_id): (Option<&'a str>, Option<ManualOutboundDeliveryId<'a>>),
@@ -256,7 +256,7 @@ fn rejects_untrusted_message_outbox_delivery_id(
 }
 
 async fn authorize_manual_send(
-    registry: &impl RuntimeHealth,
+    registry: &HealthRegistry,
     pg_pool: Option<&PgPool>,
     (target, content, source, bot): (&str, &str, &str, &str),
     delivery_id: Option<ManualOutboundDeliveryId<'_>>,
@@ -428,7 +428,7 @@ async fn authorize_manual_send(
 }
 
 pub async fn send_manual_message<'a>(
-    registry: &impl RuntimeHealth,
+    registry: &HealthRegistry,
     pg_pool: Option<&PgPool>,
     (target, content, source, bot): (&'a str, &'a str, &'a str, &'a str),
     (summary, delivery_id): (Option<&'a str>, Option<ManualOutboundDeliveryId<'a>>),
@@ -492,7 +492,7 @@ fn routine_hint_authorizes(
 }
 
 pub async fn provider_http(
-    registry: &(impl ChannelRuntimeLookup + ?Sized),
+    registry: &HealthRegistry,
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Result<std::sync::Arc<serenity::Http>, String> {
@@ -506,7 +506,8 @@ pub async fn provider_http(
             )
         })?;
     shared
-        .serenity_http_or_token_fallback()
+        .http
+        .bot()
         .ok_or_else(|| "channel provider credentials unavailable".to_string())
 }
 

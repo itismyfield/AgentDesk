@@ -484,7 +484,7 @@ pub async fn handle_event(
                 return Ok(());
             }
 
-            let deps = super::message_handler::IntakeDeps {
+            let deps = crate::services::discord::queue_io::transport::IntakeDeps {
                 io: (&ctx.http).into(),
                 cache: Some((&ctx.cache).into()),
                 ctx_for_chained_dispatch: Some(ctx.into()),
@@ -538,8 +538,8 @@ pub async fn handle_event(
                 if let Some(position) = &position {
                     position.wait().await;
                 }
-                let admission = super::admit_text_intake(&deps, &submission).await;
-                let placement = super::resolve_attachment_admission(admission);
+                let admission = super::intake_dispatch::admit_text_intake(&deps, &submission).await;
+                let placement = super::intake_dispatch::resolve_attachment_admission(admission);
                 attachments.finish(if placement.is_ok() {
                     "local"
                 } else {

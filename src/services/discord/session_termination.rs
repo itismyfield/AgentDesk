@@ -12,7 +12,7 @@ pub use crate::services::turn_orchestrator::RetiredExclusion;
 use adk_runtime::services::session_host::operation_policy::terminate_enabled;
 pub use never_started::{NeverStartedTerminate, terminate_never_started};
 
-use super::shared_state::health_ports::ChannelRuntimeLookup;
+use super::health::HealthRegistry;
 use super::turn_finalizer::{TurnKey, settle_rowless};
 use super::{ChannelId, SharedData};
 use crate::db::dispatched_sessions::hosted_execution::{
@@ -691,8 +691,8 @@ async fn terminate_with_scope(
                 }
                 Ok(Authority::Ordinary) => None,
                 Ok(Authority::Settled(owner, id)) => {
-                    let owners = owners.ok_or(Refused("native owners missing".into()))?;
-                    if (owners.effects().drive)(&shared, &owner, &id).await != Ok(true) {
+                    owners.ok_or(Refused("native owners missing".into()))?;
+                    if shared.native_effects().drive(&owner, &id).await != Ok(true) {
                         return Err(Refused("native turn is still settling".into()));
                     }
                     settled = true;
@@ -955,7 +955,9 @@ async fn settle_owned_termination(
             .await
             .map_err(failure)?;
         if let Some(id) = id {
-            (owners.effects().drive)(shared, &owner, &id)
+            shared
+                .native_effects()
+                .drive(&owner, &id)
                 .await
                 .map_err(failure)?;
         }
@@ -967,10 +969,10 @@ async fn settle_owned_termination(
         if turn.is_none() {
             return Err(failure("native terminated turn is unconfirmed".into()));
         }
-        (owners.effects().cancel)(&owner, &id)
-            .await
-            .map_err(failure)?;
-        (owners.effects().drive)(shared, &owner, &id)
+        owner.cancel_owned(&id).await.map_err(failure)?;
+        shared
+            .native_effects()
+            .drive(&owner, &id)
             .await
             .map_err(failure)?;
         return Ok(true);
@@ -1137,7 +1139,7 @@ pub async fn load(pool: &PgPool, key: &str) -> Result<HostedObservation, Termina
 }
 
 pub async fn terminate_registered_session(
-    registry: &(impl ChannelRuntimeLookup + ?Sized),
+    registry: &HealthRegistry,
     pool: PgPool,
     request: impl Into<ExplicitTerminate>,
     reason: String,
@@ -1183,25 +1185,26 @@ async fn logged_run(
     .unwrap_or_else(|_| TerminationResult::Indeterminate("terminate task cancelled".into()))
 }
 
-pub trait UnownedIdleRuntime: Send + Sync {
-    fn transitions(&self) -> Result<Vec<tokio::sync::OwnedMutexGuard<()>>, &'static str>;
-    fn unoccupied(&self) -> impl std::future::Future<Output = bool> + Send;
+pub(in crate::services::discord) struct UnownedIdle {
+    pub(super) entries: Arc<tokio::sync::Mutex<Vec<super::health::ProviderEntry>>>,
+    pub(super) runtimes: Vec<Arc<SharedData>>,
+    pub(super) provider: ProviderKind,
+    pub(super) channel: ChannelId,
 }
 
-pub enum IdleRuntime<U> {
+pub(in crate::services::discord) enum IdleRuntime {
     Owned(Arc<SharedData>),
-    Unowned(U),
+    Unowned(UnownedIdle),
 }
 
-pub async fn terminate_idle_session<U, F>(
+pub(in crate::services::discord) async fn terminate_idle_session<F>(
     pool: PgPool,
     key: String,
     guard: HostedIdleGuard,
     resolve: impl FnOnce(ProviderKind, ChannelId) -> F + Send,
 ) -> TerminationResult
 where
-    U: UnownedIdleRuntime + 'static,
-    F: std::future::Future<Output = Result<IdleRuntime<U>, String>> + Send,
+    F: std::future::Future<Output = Result<IdleRuntime, String>> + Send,
 {
     if !terminate_enabled() {
         return TerminationResult::Disabled;
@@ -1255,7 +1258,7 @@ async fn terminate_unowned_idle(
     request: &OperatorTerminate,
     row: HostedObservation,
     guard: &HostedIdleGuard,
-    scope: &impl UnownedIdleRuntime,
+    scope: &UnownedIdle,
 ) -> Result<(), TerminationResult> {
     use TerminationResult::{Indeterminate, Refused};
     let HostedRecord::Known(record) = &row.record else {
@@ -1312,7 +1315,7 @@ async fn terminate_unowned_idle(
 }
 
 async fn runtime_of(
-    registry: &(impl ChannelRuntimeLookup + ?Sized),
+    registry: &HealthRegistry,
     pool: &PgPool,
     session_key: &str,
 ) -> Result<Arc<SharedData>, TerminationResult> {

@@ -42,7 +42,7 @@ pub fn b2b_shared(pool: Option<sqlx::PgPool>) -> Arc<SharedData> {
     let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(pool);
     let data = Arc::get_mut(&mut shared).unwrap();
     data.restart.current_generation = 1;
-    data.router_ports.owner_wake = |_, channel| {
+    data.owner_wake = |_, channel| {
         crate::services::discord::queue_io::cancel_backstop_test_support::record_owner_wake(
             channel,
         );
