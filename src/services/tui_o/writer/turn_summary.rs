@@ -1,22 +1,19 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
 use super::input_notices::NoticeOrigin;
-use super::pieces::{Derived, PieceWork};
+use super::pieces::{Derived, Disposed, PieceWork};
 use crate::domain::provider_error::{FailureCause, FailureEvidence, claude_failure};
 use crate::services::codex_tui::rollout_index::summary_context;
 use crate::services::tui_o::shadow::capture::same_file;
 use crate::services::tui_o::shadow::{
     CODEX_BODYLESS_ABORT_VERSION, CODEX_ERROR_FOOTER_VERSION, ShadowProvider, SourceId,
-    TURN_SUMMARY_SUFFIX, UnitKey, UnitKeyRef, UnitKind,
+    TURN_SUMMARY_SUFFIX, UnitKey, UnitKind,
 };
-use crate::services::tui_o::store::ledger::{
-    CardSnapshot, ResultKey, exclusion_reason::TURN_SUMMARY_REPLACED, prefix,
-};
+use crate::services::tui_o::store::ledger::exclusion_reason::TURN_SUMMARY_REPLACED;
 use crate::services::tui_prompt_dedupe::{
     binding_context::verified_codex_execution_root, binding_events as p5,
 };
@@ -93,23 +90,6 @@ fn codex_footer_root(
     )
 }
 
-struct Disposed {
-    hashes: Box<[u64]>,
-    calls: Arc<CardSnapshot>,
-}
-
-impl Disposed {
-    fn contains(&self, key: &UnitKey) -> bool {
-        self.calls
-            .get(&prefix(key))
-            .is_some_and(|calls| calls.excluded(ResultKey::parse(&key.native_key)))
-            || self
-                .hashes
-                .binary_search(&UnitKeyRef::from(key).unit_hash())
-                .is_ok()
-    }
-}
-
 impl TurnSummaryRun {
     pub(super) fn current_thoughts(&mut self) -> Option<&mut Thoughts> {
         self.open
@@ -128,20 +108,14 @@ impl TurnSummaryRun {
     pub(super) fn new(
         channel: u64,
         provider: ShadowProvider,
-        inputs: SummaryInputs,
-        calls: Arc<CardSnapshot>,
+        turn_marks: BTreeSet<String>,
+        disposed: Disposed,
+        context_window: Option<u64>,
     ) -> Self {
         Self {
-            turn_marks: inputs
-                .turn_marks
-                .into_iter()
-                .map(String::into_boxed_str)
-                .collect(),
-            disposed: Disposed {
-                hashes: inputs.disposed.into_iter().collect(),
-                calls,
-            },
-            context_window: inputs.context_window,
+            turn_marks: turn_marks.into_iter().map(String::into_boxed_str).collect(),
+            disposed,
+            context_window,
             codex_profile_for_sessions: |_| None,
             codex_subscription_check: |_| false,
             channel,

@@ -241,16 +241,7 @@ pub(in crate::services::tui_o) type CardKey = ResultKey<Box<str>>;
 pub(in crate::services::tui_o) type CardMap<V> =
     BTreeMap<Prefix, hashbrown::HashMap<Arc<CardKey>, V, RandomState>>;
 
-pub(in crate::services::tui_o) type CardSnapshot = BTreeMap<Prefix, CardCalls>;
-
-type CallTable = hashbrown::HashSet<Arc<CardKey>, RandomState>;
-
-#[derive(Clone, Debug, Default, Eq)]
-pub(in crate::services::tui_o) struct CardCalls {
-    initial: Arc<CallTable>,
-    updates: CallTable,
-    unexcluded: CallTable,
-}
+pub(in crate::services::tui_o) type CardSnapshot = BTreeMap<Prefix, exclusions::CardCalls>;
 
 pub(in crate::services::tui_o) fn prefix(key: &UnitKey) -> Prefix {
     (key.channel_id, key.provider, key.kind)

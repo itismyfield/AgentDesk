@@ -1,14 +1,14 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
-use std::hash::BuildHasher;
+use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
 
 use super::exclusion_reason::{
     ExclusionReason, IMAGE_ATTEMPTED, SHARED_REASONS, TOOL_CALL_CARD, TURN_SUMMARY_REPLACED,
 };
 use super::{
-    CardCalls, CardKey, CardSnapshot, CompactKey, LedgerState, NativeExclusions, PieceOutcome,
-    Prefix, ResultKey, TextExclusions, prefix,
+    CardKey, CardSnapshot, CompactKey, LedgerState, NativeExclusions, PieceOutcome, Prefix,
+    ResultKey, TextExclusions, prefix,
 };
 use crate::services::tui_o::shadow::{
     ShadowProvider, TURN_SUMMARY_SUFFIX, UnitKey, UnitKeyRef, UnitKind,
@@ -279,6 +279,15 @@ impl TextExclusions {
             .map(|map| map_bytes(map.iter(), |(key, reason)| key.len() + reason.owned_bytes()))
             .sum()
     }
+}
+
+type CallTable = hashbrown::HashSet<Arc<CardKey>, RandomState>;
+
+#[derive(Clone, Debug, Default, Eq)]
+pub(in crate::services::tui_o) struct CardCalls {
+    initial: Arc<CallTable>,
+    updates: CallTable,
+    unexcluded: CallTable,
 }
 
 impl PartialEq for CardCalls {

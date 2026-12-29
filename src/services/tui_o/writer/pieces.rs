@@ -20,9 +20,11 @@ use crate::services::tui_o::shadow::seal::{AnnouncedBody, SealOutcome, SealRegis
 use crate::services::tui_o::shadow::unit_plan::{UnitPlan, plan_with_version, split_payload};
 use crate::services::tui_o::shadow::{
     CapturedRecord, IDENTITY_VERSION, SAFETY_REFUSAL_VERSION, ShadowProvider, SourceId,
-    THINKING_LABEL_VERSION, UnitKey, UnitKind,
+    THINKING_LABEL_VERSION, UnitKey, UnitKeyRef, UnitKind,
 };
-use crate::services::tui_o::store::ledger::{NativeExclusions, SettledCoord};
+use crate::services::tui_o::store::ledger::{
+    CardSnapshot, NativeExclusions, ResultKey, SettledCoord, prefix,
+};
 use crate::utils::format::is_no_reply_only;
 
 use crate::services::tui_o::store::ledger::exclusion_reason::THINKING_OFF;
@@ -72,6 +74,23 @@ pub(super) fn owed_coord_key(item: &Derived) -> Option<(&UnitKey, Option<u32>)> 
 enum UnitProjection {
     Record(u32),
     PhysicalEnd(u32),
+}
+
+pub(super) struct Disposed {
+    hashes: Box<[u64]>,
+    calls: Arc<CardSnapshot>,
+}
+
+impl Disposed {
+    pub(super) fn contains(&self, key: &UnitKey) -> bool {
+        self.calls
+            .get(&prefix(key))
+            .is_some_and(|calls| calls.excluded(ResultKey::parse(&key.native_key)))
+            || self
+                .hashes
+                .binary_search(&UnitKeyRef::from(key).unit_hash())
+                .is_ok()
+    }
 }
 
 pub struct UnitDeriver {
@@ -170,8 +189,12 @@ impl UnitDeriver {
         self.summary = Some(TurnSummaryRun::new(
             self.channel,
             self.provider,
-            inputs,
-            calls,
+            inputs.turn_marks,
+            Disposed {
+                hashes: inputs.disposed.into_iter().collect(),
+                calls,
+            },
+            inputs.context_window,
         ));
         self
     }
