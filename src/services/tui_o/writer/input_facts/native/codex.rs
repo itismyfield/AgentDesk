@@ -21,7 +21,7 @@ struct Frame {
 
 struct RunRecords {
     start: u64,
-    mirrors: Vec<String>,
+    mirrors: Vec<[u8; 32]>,
     end: Option<(Range, Disposition)>,
     failed: bool,
 }
@@ -35,8 +35,8 @@ pub(super) fn message_text(parts: &Value) -> Option<String> {
     (!texts.is_empty()).then(|| texts.join("\n"))
 }
 
-fn digest(parts: &Value) -> Option<String> {
-    message_text(parts).map(|text| format!("{:x}", Sha256::digest(text)))
+fn digest(parts: &Value) -> Option<[u8; 32]> {
+    message_text(parts).map(|text| Sha256::digest(text).into())
 }
 
 impl Rollout {
@@ -167,7 +167,7 @@ impl Rollout {
                 && (run
                     .mirrors
                     .iter()
-                    .filter(|hash| fact.hashes.contains(hash))
+                    .filter(|hash| fact.hashes.0.contains(&FrameHash::Digest(**hash)))
                     .count()
                     != 1
                     || self

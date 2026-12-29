@@ -36,7 +36,7 @@ fn covers(kept: &RetainedNoticeEvidence, next: &NoticeEvidence) -> bool {
         && next
             .origin
             .as_ref()
-            .is_none_or(|v| kept.origin.as_ref() == Some(v))
+            .is_none_or(|v| v.record == next.record && kept.matches_origin(v))
 }
 fn snowflake_ceiling(at: chrono::DateTime<chrono::Utc>) -> u64 {
     const DISCORD_EPOCH_MS: i64 = 1_420_070_400_000;
@@ -279,7 +279,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                         origin.record.end,
                     ))
                     && kept.unit_key.as_ref() == Some(&piece.unit_key)
-                    && kept.origin.as_ref() == Some(origin)
+                    && kept.matches_origin(origin)
                     && let Some(payload) = &kept.payload
                 {
                     piece.payload.clone_from(payload);
@@ -303,10 +303,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             .evidence
             .iter()
             .filter(|(id, e)| changed.contains(*id) && !state.terminal(ledger, id, e))
-            .map(|(_, e)| {
+            .map(|(id, e)| {
                 #[cfg(any(test, feature = "test-support"))]
                 EVALUATIONS.set(EVALUATIONS.get() + 1);
-                e.clone().into_materialized()
+                e.as_ref().clone().into_materialized(id)
             })
             .collect::<Result<Vec<_>, _>>();
         let mut evidence = match evidence {
@@ -550,7 +550,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                     ledger.input_notices().evidence.get(&id).is_some_and(|e| {
                         e.unit_key.as_ref() == Some(&piece.unit_key)
                             && e.same_payload(&piece.payload)
-                            && e.origin.as_ref() == Some(origin)
+                            && e.matches_origin(origin)
                     })
                 })
             })
