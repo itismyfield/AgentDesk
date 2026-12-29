@@ -468,6 +468,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/agy_acp/relay/recorded_output.rs`
 - `src/services/agy_acp/relay/recorded_turn.rs`
 - `src/services/chat/actions/restart_hosted.rs`
+- `src/services/chat/answer/agy/boot_recovery.rs`
 - `src/services/chat/answer/agy/live.rs`
 - `src/services/chat/answer/agy/producer.rs`
 - `src/services/chat/finish/active_supply.rs`
@@ -477,6 +478,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/chat/session/terminate.rs`
 - `src/services/chat/watch/activity.rs`
 - `src/services/claude/hosted_turn/handoff.rs`
+- `src/services/discord/session_choice.rs`
 - `src/services/onboarding/mod.rs`
 - `src/services/tui_o/store/agy_delivery.rs`
 - `src/services/tui_o/writer/deliver.rs`

@@ -256,7 +256,6 @@ Usage: `agentdesk send-to-agent [OPTIONS]`
 | `--from <FROM_AGENT_ID>` (required) | `String` |  | Source agent id recorded in the message envelope |
 | `--to <TO_AGENT_ID>` (required) | `String` |  | Target agent id whose Discord channel binding is used |
 | `--message <MESSAGE>` (required) | `String` |  | Message body |
-| `--channel-kind <CHANNEL_KIND>` | `cc`, `cdx` | `cc` | Target channel binding kind |
 | `--no-prefix` | flag |  | Send the body without the automatic handoff prefix |
 | `--expect-reply <EXPECT_REPLY>` (required) | `true`, `false` |  | Required: `true` → 회신 필수, `false` → 회신 불필요. |
 | `--start-turn` | flag |  | #3556 — reserve a headless turn on the target mailbox instead of posting a command-bot message. Authoritative wake-up: exits non-zero on 409 (mailbox busy). Mutually exclusive with the default message-post behavior. |
