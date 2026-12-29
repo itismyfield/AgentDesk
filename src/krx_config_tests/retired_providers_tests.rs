@@ -13,7 +13,7 @@ fn boot_config(provider: &str) -> crate::config::Config {
             "id": "fixture-agent",
             "name": "fixture",
             "provider": provider,
-            "channels": {provider: "1470000000000000001"},
+            "channel":"1470000000000000001",
         }],
         "discord": {"bots": {provider: {"provider": provider, "token": "fixture-token"}}},
     }))
@@ -92,38 +92,23 @@ async fn retired_provider_config_boots_with_one_warning_and_no_retired_bot() {
 }
 
 #[test]
-fn retirement_follows_the_binding_provider_not_its_slot_key() {
+fn retirement_follows_the_fixed_receiver() {
     let config: crate::config::Config = serde_json::from_value(serde_json::json!({
         "server": {},
-        "agents": [{
-            "id": "slot-agent",
-            "name": "slot",
-            "provider": "claude",
-            "channels": {
-                "qwen": {"id": "1470000000000000002", "provider": "claude"},
-                "claude": {"id": "1470000000000000003", "provider": "qwen"},
-            },
-        }],
-    }))
-    .unwrap();
+        "agents": [
+          {"id":"active","name":"active","provider":"claude","channel":{"id":"1470000000000000002"}},
+          {"id":"stopped","name":"stopped","provider":"qwen","channel":{"id":"1470000000000000003"}}
+        ]
+    })).unwrap();
+    let stopped = crate::config::retired_providers::channel_binding_stopped;
+    assert!(!stopped(&config, 1470000000000000002));
+    assert!(stopped(&config, 1470000000000000003));
     assert_eq!(
         crate::config::retired_providers::retired_provider_refs(&config),
-        ["agents.slot-agent.channels.claude"]
+        ["agents.stopped.provider"]
     );
-    let runs = |key: &str, channel: serde_json::Value| {
-        let channel = serde_json::from_value(channel).unwrap();
-        crate::config::retired_providers::binding_runs(key, &channel)
-    };
-    assert!(runs(
-        "qwen",
-        serde_json::json!({"id": "1", "provider": "claude"})
+    assert!(!crate::config::retired_providers::binding_runs(
+        "zz-future",
+        &config.agents[0].channel.clone().unwrap()
     ));
-    assert!(!runs(
-        "claude",
-        serde_json::json!({"id": "1", "provider": "qwen"})
-    ));
-    assert!(
-        !runs("zz-future", serde_json::json!({"id": "1"})),
-        "a slot naming no known provider does not run as the agent default"
-    );
 }

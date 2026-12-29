@@ -5,7 +5,7 @@ use crate::db::projects::runs::{ThreadSession, thread_session};
 use crate::domain::outbound::intent::direct_intent;
 use crate::services::chat::mailbox_finish::release_unstarted_turn;
 use crate::services::chat::previous_provider_session::{self, ExpiryTarget};
-use crate::services::chat::{adk_session, e2e_channels, models, session_identity, session_locator};
+use crate::services::chat::{adk_session, models, session_identity, session_locator};
 use crate::services::cluster::attachment_transfer::{materialize, uploads::Upload};
 use crate::services::provider::session_prompt;
 use crate::services::session_host::surface_policy::uses_relay;
@@ -83,30 +83,13 @@ pub(super) async fn handle_text_message(
             let settings = shared.settings.read().await;
             (settings.provider.clone(), settings.allowed_tools.clone())
         };
-        let early_channel_name = session_channel_name(shared, channel_id).await;
         let early_thread_parent = super::super::super::resolve_thread_parent(io, channel_id).await;
-        let agy_ready = {
-            let name = match early_channel_name {
-                Some(name) => Some(name),
-                None => resolve_channel_category(io, cache, channel_id).await.0,
-            };
-            let early_role_binding = resolve_thread_role_binding(
-                channel_id,
-                name.as_deref(),
-                early_thread_parent.as_ref(),
-            )
-            .role_binding;
-            let early_provider = early_role_binding
-                .as_ref()
-                .and_then(|binding| binding.provider.clone())
-                .unwrap_or_else(|| settings_provider.clone());
-            agy_recorded::admission(
-                shared,
-                (&early_provider, &settings_provider),
-                early_thread_parent.as_ref().map_or(channel_id, |(parent, _)| *parent),
-                (channel_id, user_msg_id),
-            )
-        };
+        let agy_ready = agy_recorded::admission(
+            shared,
+            &settings_provider,
+            early_thread_parent.as_ref().map_or(channel_id, |(parent, _)| *parent),
+            (channel_id, user_msg_id),
+        );
         let inbound = (channel_id, channel_id);
         let input = (preloaded_uploads, agy_ready);
         let channel = channel_lookup.as_ref().and_then(|read| read.as_ref().ok()?.as_ref());
@@ -179,18 +162,11 @@ pub(super) async fn handle_text_message(
                                 let conflict =
                                     detect_worktree_conflict(&data.sessions, &canonical, channel_id);
                                 drop(data);
-                                let provider_isolation_policy =
+                                let provider_isolation_required =
                                     super::super::super::agentdesk_config::resolve_worktree_isolation_policy(
                                         channel_id,
                                         ch_name.as_deref(),
-                                    );
-                                let provider_isolation_required =
-                                    provider_isolation_policy.as_ref().is_some_and(|policy| {
-                                        should_force_provider_worktree_isolation(
-                                            policy.non_main_provider_channel,
-                                            policy.isolate_override,
-                                        )
-                                    });
+                                    ).unwrap_or_default();
                                 let needs_worktree =
                                     is_thread || conflict.is_some() || provider_isolation_required;
                                 let mut fresh_worktree = false;
@@ -349,15 +325,6 @@ pub(super) async fn handle_text_message(
 
         let memory_scope_channel_id = resolved_role_binding.memory_channel_id(channel_id);
         let role_binding = resolved_role_binding.role_binding;
-
-        let provider = if route.role.is_some() || e2e_channels::is_e2e_channel(channel_id) {
-            role_binding
-                .as_ref()
-                .and_then(|rb| rb.provider.clone())
-                .unwrap_or(provider)
-        } else {
-            provider
-        };
 
         let mut session = Selection::settle(
             (io, shared, &provider),
@@ -532,9 +499,14 @@ pub(super) async fn handle_text_message(
             Err(refused) => {
                 release_unstarted_turn(shared, channel_id, &cancel_token).await;
                 clear_view("attachment_prepare_failed").await;
+                if let Some(owner) = start.owner {
+                    let outcome = refused.settle(owner, io, channel_id).await;
+                    let _ = shared.transfer_waiting(channel_id).await;
+                    return Ok(outcome);
+                }
                 return Err(match refused {
-                    Unprepared::Uploads(error) => error.into(),
-                    Unprepared::NoConversation => "agy has no conversation to compact".into(),
+                    Unprepared::Retry(error) => error.into(),
+                    Unprepared::Rejected(reason) => reason.into(),
                 });
             }
         };
@@ -681,15 +653,14 @@ impl Selection {
         ))
         .unwrap_or(DispatchProfile::Full);
         let fast_mode_channel = feature_key(shared, channel, parent).await;
-        if let Some(start) = pending_reset {
-            use crate::services::chat::actions::control::reset_provider_session_if_pending;
-            let _ = reset_provider_session_if_pending(
+        if pending_reset.is_some() {
+            crate::services::chat::actions::control::reset_provider_session_if_pending(
                 io.clone(),
                 shared,
                 provider,
                 channel,
                 fast_mode_channel,
-                Some(start),
+                pending_reset,
             )
             .await;
         }
@@ -752,6 +723,9 @@ impl Selection {
         transition: &tokio::sync::OwnedMutexGuard<()>,
         claimed: Option<&Arc<CancelToken>>,
     ) -> Result<(), &'static str> {
+        if shared.reset_pending(channel).await.unwrap_or(true) {
+            return Err("provider_reset_pending");
+        }
         if let Some(name) = self.channel_name.as_deref() {
             let preferred = adk_session::build_namespaced_session_key(
                 &shared.token_hash,
@@ -865,8 +839,26 @@ pub(super) struct Prepared {
 }
 
 pub(super) enum Unprepared {
-    Uploads(String),
-    NoConversation,
+    Retry(String),
+    Rejected(&'static str),
+}
+
+impl Unprepared {
+    pub(super) async fn settle(
+        &self,
+        owner: OwnerTurn,
+        io: &TurnIo,
+        channel: ChannelId,
+    ) -> IntakeExecution {
+        if let Self::Rejected(reason) = self
+            && (io.replay.send)(channel, reason).await.is_ok()
+        {
+            owner.fail_locally().await;
+            return IntakeExecution::ConsumedProtected;
+        }
+        owner.hold_before_submit("prepare_failed").await;
+        IntakeExecution::Deferred
+    }
 }
 
 pub(super) enum Running {
@@ -944,7 +936,7 @@ impl TurnStart<'_> {
             _ => None,
         };
         if self.compact && agy_resume.is_none() {
-            return Err(Unprepared::NoConversation);
+            return Err(Unprepared::Rejected("agy has no conversation to compact"));
         }
         let starter = match self.parent {
             Some((parent, _))
@@ -969,8 +961,29 @@ impl TurnStart<'_> {
             && (session.session_id.is_some() || restarts)
             && !session.expired
             && !session.cleared;
-        let recent = if self.compact {
+        let recent = if self.compact || self.opening {
             None
+        } else if crate::domain::human_input::is_real_discord_message_id_value(message.get())
+            && let Some(history) =
+                crate::services::chat::prompt::ChannelRecentContextManifestInput::unread(
+                    pool,
+                    provider.as_str(),
+                    crate::services::chat::outbound::bot_http::bot(&shared.http).as_deref(),
+                    channel,
+                    if session.expired || session.cleared {
+                        None
+                    } else {
+                        agy_resume.as_deref().or(session.session_id.as_deref())
+                    },
+                    message.get(),
+                    &turn.source_message_ids,
+                )
+                .await
+                .map_err(|e| {
+                    Unprepared::Retry(format!("이전 글 조회 실패로 입력을 보류했습니다. {e}"))
+                })?
+        {
+            Some(history)
         } else {
             load_channel_recent_context(
                 pool,
@@ -984,6 +997,9 @@ impl TurnStart<'_> {
             )
             .await
         };
+        let recent_from_channel = recent.as_ref().is_some_and(|r| {
+            r.audit_reason.starts_with("channel_history") && !r.rendered_context.is_empty()
+        });
         let strategy = turn_context::panel_strategy(
             session.session_id.clone(),
             session.reason,
@@ -991,7 +1007,14 @@ impl TurnStart<'_> {
         );
         let uploads = super::input_payload::prepare_uploads(self.uploads, pool)
             .await
-            .map_err(Unprepared::Uploads)?;
+            .map_err(|error| match error {
+                crate::services::cluster::attachment_transfer::store::ReadError::Rejected(_) => {
+                    Unprepared::Rejected(
+                        "첨부 파일을 확인하지 못했어요. 수와 크기를 확인한 뒤 다시 보내 주세요.",
+                    )
+                }
+                other => Unprepared::Retry(other.to_string()),
+            })?;
         let (mut prompt, system) = if self.compact {
             ("/compact".to_owned(), String::new())
         } else {
@@ -1055,6 +1078,14 @@ impl TurnStart<'_> {
             );
             (prompt, system)
         };
+        if recent_from_channel
+            && let Some(limit) = provider.default_context_window()
+            && (system.len() + prompt.len() + 8192) as u64 > limit
+        {
+            return Err(Unprepared::Rejected(
+                "이전 글과 현재 지시를 담을 공간이 부족해요. 입력을 줄여 다시 보내 주세요.",
+            ));
+        }
         if self.opening {
             prompt.clear();
         }

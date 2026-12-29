@@ -382,7 +382,7 @@ async fn a_paused_tool_frees_the_project_seat_in_the_same_tick_pg() {
     let waits = item["status_reason"]["waiting"].as_array().unwrap();
     assert!(waits.iter().any(|by| by["reason"] == "paused_build_nodes"));
     assert!(!waits.iter().any(|by| by["reason"] == "no_node"));
-    world.channels(json!({"antigravity":"4444"})).await;
+    world.channel("4444").await;
     world.shaped("observe-agy", json!({"agent":"lab-agent","provider":"antigravity"}), |body| {
         body["pipeline"]["stages"] = json!([{
             "id":"observe","name":"읽기 전용 확인","run":{"agent":"writer","brief":"확인한다"},"outputs":{"doc":"data"}

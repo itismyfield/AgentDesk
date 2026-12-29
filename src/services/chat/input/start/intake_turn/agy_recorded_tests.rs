@@ -645,9 +645,7 @@ async fn recorded_sealed_exit(
         crate::services::turn_host::recorded_endpoint_for_test(channel.get(), logical).unwrap();
     let config = serde_json::from_value(json!({
         "server": {},
-        "agents": [{"id": "fixture", "name": "Fixture", "channels":{
-            "antigravity": {"id": logical.to_string(), "runtime":"tui"}
-        }}],
+        "agents": [{"id": "fixture", "name": "Fixture", "provider":"antigravity","channel":{"id": logical.to_string(), "runtime":"tui"}}],
         "tui_o": {"writer":{"channels":[logical],"all_tui":false}},
     }))
     .unwrap();
@@ -2428,9 +2426,7 @@ async fn unsettled_worker_outbox_input_moves_to_mailbox_retry_and_releases_row_p
 fn agy_target(channel: ChannelId) -> AgyTarget {
     let config = serde_json::from_value(serde_json::json!({
         "server": {},
-        "agents": [{"id":"fixture","name":"Fixture","channels":{
-            "antigravity":{"id":channel.to_string(),"runtime":"tui"}
-        }}],
+        "agents": [{"id":"fixture","name":"Fixture","provider":"antigravity","channel":{"id":channel.to_string(),"runtime":"tui"}}],
         "tui_o":{"writer":{"channels":[channel.get()],"all_tui":false}}
     }))
     .unwrap();

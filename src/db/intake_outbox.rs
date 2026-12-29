@@ -258,8 +258,8 @@ mod migration_pg_tests {
         let pool = pg_db.connect_and_migrate().await;
 
         sqlx::query(
-            "INSERT INTO agents (id, name, provider, discord_channel_id, discord_channel_cc)
-             VALUES ('agent-paired', 'Paired', 'codex', 'ch-cdx-mig', 'ch-cc-mig')",
+            "INSERT INTO agents (id, name, provider, discord_channel_id)
+             VALUES ('agent-paired', 'Paired', 'codex', 'ch-cdx-mig')",
         )
         .execute(&pool)
         .await

@@ -49,12 +49,12 @@ class CellHelpers(unittest.TestCase):
                 self.assertTrue(args.cli_cell_smoke)
                 unverified = Mock()
                 with patch.object(args, "base_url", "https://remote.invalid"), self.assertRaises(ValueError):
-                    cli_cell_context.admit_cli_cell(args, provider="claude", kind="cc", admission=unverified)
+                    cli_cell_context.admit_cli_cell(args, provider="claude", admission=unverified)
                 unverified.assert_not_called()
                 ctx = SimpleNamespace(
                     instance_id=instance, root=root, binary=root / "runtime/agentdesk",
                     environment={"AGENTDESK_API_URL":args.base_url}, cell=args.cell, channel_id=parent,
-                    from_channel_id=other, from_agent="codex", to_agent="claude", channel_kind="cc",
+                    from_channel_id=other, from_agent="codex", to_agent="claude",
                     command_bot_id=command, provider_bot_id=provider, notify_bot_id=notify, verify=Mock(),
                 )
                 public, mailboxes, parent_turn_reads = [], {}, []
@@ -100,7 +100,7 @@ class CellHelpers(unittest.TestCase):
                     name, tail = cmd[2], cmd[3:]
                     val = lambda flag: tail[tail.index(flag) + 1]
                     if name == "send-to-agent":
-                        self.assertEqual((val("--from"), val("--to"), val("--channel-kind")), ("codex", "claude", "cc"))
+                        self.assertEqual((val("--from"), val("--to")), ("codex", "claude"))
                         self.assertNotIn("--no-prefix", tail)
                         want = val("--expect-reply")
                         self.assertIn(want, {"true", "false"})
@@ -108,7 +108,7 @@ class CellHelpers(unittest.TestCase):
                             self.assertNotIn("--delivery-id", tail)
                             early = re.search(r"ADK-CLI-[\w-]+_STARTED", val("--message")).group()
                             provider_turn(parent, "13002", early, val("--message"))
-                            reply = dict(ok=True, to_agent_id="claude", channel_id=parent, channel_kind="cc",
+                            reply = dict(ok=True, to_agent_id="claude", channel_id=parent,
                                          turn_id=f"discord:{parent}:13002", status="started")
                         else:
                             mid = str(16000 + len(public))
@@ -124,7 +124,7 @@ class CellHelpers(unittest.TestCase):
                                 public.append(row)
                             if fault == "duplicate" and want == "true":
                                 public.append(dict(row, id=str(int(mid) + 1)))
-                            reply = dict(to_agent_id="claude", channel_id=parent, channel_kind="cc", bot="command",
+                            reply = dict(to_agent_id="claude", channel_id=parent, bot="command",
                                          prefixed=True, message_id=mid)
                     elif name == "send":
                         self.assertNotIn("--source", tail)
@@ -147,7 +147,7 @@ class CellHelpers(unittest.TestCase):
                     return cli_cell_smoke.run(context, driver=driver, timeout=1, runner=run_cli, quiet_s=0)
                 with patch.dict(os.environ, {"AGENTDESK_E2E_ALLOW_DESTRUCTIVE":"1"}):
                     rc = cli_cell_smoke.main(args, driver, admit=admit, run=simulate)
-                admit.assert_called_once_with(args, provider="claude", kind="cc")
+                admit.assert_called_once_with(args, provider="claude")
                 report = json.loads((root / "report.claude-hc.json").read_text())["scenarios"][0]
                 self.assertEqual(rc, int(bool(fault)), report)
                 steps = report["steps"]
@@ -188,10 +188,6 @@ class CellHelpers(unittest.TestCase):
     def test_default_agent_id(self):
         self.assertEqual(driver.cell_default_agent("claude-hc"), "adk-claude-tui-e2e")
         self.assertEqual(driver.cell_default_agent("codex-hc"), "adk-codex-tui-e2e")
-
-    def test_channel_kind_matches_provider(self):
-        self.assertEqual(driver.cell_channel_kind("claude-hc"), "cc")
-        self.assertEqual(driver.cell_channel_kind("codex-hc"), "cdx")
 
     def test_workspace_substring_safety(self):
         for cell in driver.SUPPORTED_CELLS:
@@ -260,7 +256,7 @@ class ScenarioFilter(unittest.TestCase):
         self.assertEqual({resource["name"] for resource in resources[1:]}, expected)
         examples = driver.yaml.safe_load((ROOT / "agentdesk.example.yaml").read_text())
         example_workers = {agent["id"] for agent in examples["agents"]
-                           if any(channel.get("e2e_cell") for channel in agent.get("channels", {}).values())}
+                           if agent.get("channel", {}).get("e2e_cell")}
         self.assertEqual(example_workers, expected)
 
     def test_all_scenario_cells_are_supported(self):
@@ -569,8 +565,8 @@ class hcCells(unittest.TestCase):
             client.wait_for_message.side_effect = lambda channel, **kw: (
                 next(r for r in replies if kw["predicate"](r)), replies)
             rendezvous = Barrier(2)
-            def send(channel, body, channel_kind):
-                self.assertEqual((channel, channel_kind), ("41", "cdx"))
+            def send(channel, body, provider):
+                self.assertEqual((channel, provider), ("41", "codex"))
                 rendezvous.wait(timeout=2)
                 return {"id": "input-a" if ":A]" in body else "input-b"}
             client.send_prompt.side_effect = send

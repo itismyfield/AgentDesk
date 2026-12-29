@@ -1,9 +1,7 @@
-use crate::services::chat::formatting::text_reply;
 use crate::services::chat::ids;
 
 use poise::CreateReply;
 
-use super::super::models::provider_supports_model_override;
 use super::super::{Error, check_auth, formatting::Context};
 use super::config::{
     build_model_picker_components_from_snapshot, build_model_picker_embed_from_snapshot,
@@ -21,19 +19,6 @@ pub(in crate::services::chat) async fn cmd_model(ctx: Context<'_>) -> Result<(),
 
     let channel_id = ids::channel_id(ctx.channel_id());
     let provider = &ctx.data().provider;
-
-    if !provider_supports_model_override(provider) {
-        log_info_event!(
-            "discord_command_received",
-            channel_id = channel_id.get(),
-            user_name = %user_name,
-            command = "/model",
-            provider = provider.as_str(),
-            status = "unsupported",
-        );
-        text_reply::say(ctx, "이 채널의 AI는 모델 변경을 지원하지 않아요.").await?;
-        return Ok(());
-    }
 
     log_command_received!(
         channel_id.get(),

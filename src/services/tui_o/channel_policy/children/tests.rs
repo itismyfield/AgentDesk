@@ -4,7 +4,7 @@ use crate::services::tui_o::cutover::test_override;
 fn config() -> crate::config::Config {
     serde_json::from_value(serde_json::json!({
         "server": {},
-        "agents": [{"id":"a","name":"A","channels":{"claude":{"id":"42","runtime":"tui"},"codex":{"id":"44","runtime":"tui"}}}],
+        "agents": [{"id":"a","name":"A","channel":{"id":"42","runtime":"tui"}}, {"id":"a-1","name":"a-1","provider":"codex","channel":{"id":"44","runtime":"tui"}}],
         "tui_o":{"writer":{"all_tui":false,"channels":[42,44]}}
     })).unwrap()
 }
@@ -352,11 +352,8 @@ fn provider_switch_isolates_only_conflicting_writer_store() {
             let config = serde_json::from_value(serde_json::json!({
                 "server": {},
                 "agents": [
-                    {"id":"switch","name":"Switch","channels":{
-                        provider: {"id":channel.to_string(),"runtime":"tui"}}},
-                    {"id":"peer","name":"Peer","channels":{
-                        "codex":{"id":PEER_PANE.to_string(),"runtime":"tui"},
-                        "agy":{"id":PEER_AGY.to_string()}}}
+                    {"id":"switch","name":"Switch","provider":provider,"channel":{"id":channel.to_string(),"runtime":"tui"}},
+                    {"id":"peer","name":"Peer","provider":"codex","channel":{"id":PEER_PANE.to_string(),"runtime":"tui"}}, {"id":"peer-1","name":"peer-1","provider":"antigravity","channel":{"id":PEER_AGY.to_string()}}
                 ],
                 "tui_o":{"writer":{"channels":[channel,PEER_PANE,PEER_AGY]}}
             }))

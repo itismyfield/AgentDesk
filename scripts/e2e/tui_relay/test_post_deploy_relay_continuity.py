@@ -19,11 +19,9 @@ class ConfigResolution(unittest.TestCase):
         yaml = """
 agents:
   - id: adk-claude-tui-e2e
-    channels:
-      claude: {id: "222"}
+    channel: {id: "222"}
   - id: adk-codex-tui-e2e
-    channels:
-      codex: {id: "555"}
+    channel: {id: "555"}
 """
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "fixture.yaml"
@@ -45,8 +43,7 @@ agents:
                 """
 agents:
   - id: adk-claude-tui-e2e
-    channels:
-      claude: {id: "222"}
+    channel: {id: "222"}
 """,
                 encoding="utf-8",
             )

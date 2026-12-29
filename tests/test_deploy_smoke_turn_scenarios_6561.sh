@@ -129,8 +129,8 @@ from pathlib import Path
 config = yaml.safe_load(Path(sys.argv[1]).read_text())
 channels = config["session_hosts"]["herdr_core"]["channels"]
 host = {"engine": "hc", "endpoint": "local", "node": "here", "local": True}
-rows = [{"provider": provider, "channel_id": ch["id"], "session_host": host}
-        for agent in config["agents"] for provider, ch in agent["channels"].items() if int(ch["id"]) in channels]
+rows = [{"provider": agent["provider"], "channel_id": agent["channel"]["id"], "session_host": host}
+        for agent in config["agents"] if int(agent["channel"]["id"]) in channels]
 Path(sys.argv[2]).write_text(json.dumps({"mailboxes": [], "tui_o_writer_readiness": rows, "session_cores": {"hc/local": "reachable"}}))
 PY
     [ "$name" = log_absent ] || printf 'boot line\n' > "$root/release/logs/dcserver.stdout.log"
@@ -226,22 +226,26 @@ PY
 
 two_cells='agents:
   - id: adk-claude-tui-e2e
-    channels: {claude: {id: "1000000000000047611"}}
+    provider: claude
+    channel: {id: "1000000000000047611"}
   - id: adk-codex-tui-e2e
-    channels: {codex: {id: "1000000000000084751"}}
+    provider: codex
+    channel: {id: "1000000000000084751"}
 session_hosts:
   herdr_core:
     endpoints: {local: {execution_node: here}}
     channels: {1000000000000047611: local, 1000000000000084751: local}'
 claude_only='agents:
   - id: adk-claude-tui-e2e
-    channels: {claude: {id: "1000000000000047611"}}
+    provider: claude
+    channel: {id: "1000000000000047611"}
 session_hosts:
   herdr_core:
     endpoints: {local: {execution_node: here}}
     channels: {1000000000000047611: local}'
 agy_cells="${two_cells/session_hosts:/  - id: adk-agy-e2e
-    channels: {antigravity: {id: \"1000000000000099001\"\}\}
+    provider: antigravity
+    channel: {id: \"1000000000000099001\"\}
 session_hosts:}"
 export FIXTURES
 
@@ -290,7 +294,8 @@ grep -q '^FAIL: relay E-65 cell=antigravity-acp result=FAIL .*AFTER_CLEAR=0' "$r
 grep -q 'turn scenarios: E-50=pass E-51=pass E-65=FAIL' "$root/alert" || fail_test "agy_fail: alert"
 
 agy_only_codex_absent="${claude_only/session_hosts:/  - id: adk-agy-e2e
-    channels: {antigravity: {id: \"1000000000000099001\"\}\}
+    provider: antigravity
+    channel: {id: \"1000000000000099001\"\}
 session_hosts:}"
 root=$(run_case agy_without_codex 1000000000000047611 "$agy_only_codex_absent" 0)
 grep -qx 'RC=0' "$root/out" || fail_test "agy_without_codex: rc $(cat "$root/out")"

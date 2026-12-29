@@ -215,7 +215,6 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             let id = super::utils::encode_url_component(&args.to_agent_id);
             let mut body = serde_json::json!({
                 "from_agent_id": args.from_agent_id,
-                "channel_kind": args.channel_kind,
                 "prefix": !args.no_prefix,
                 "expect_reply": args.expect_reply,
             });
@@ -481,7 +480,7 @@ mod exit_json_tests {
         use crate::config::snapshot_reader_support::{Fixture, isolated};
         isolated(|| {
             let fixture = Fixture::new();
-            fixture.write("database: {enabled: false}\nagents:\n  - id: fixture\n    name: Fixture\n    channels:\n      claude: {id: '42', runtime: tui}\n");
+            fixture.write("database: {enabled: false}\nagents:\n  - id: fixture\n    name: Fixture\n    channel: {id: '42', runtime: tui}\n");
             if cfg!(windows) {
                 assert!(validate_config_file(&fixture.path).is_ok());
             } else {

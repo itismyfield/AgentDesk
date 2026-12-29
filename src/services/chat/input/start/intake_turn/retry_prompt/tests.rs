@@ -166,3 +166,89 @@ async fn a_borrowed_reminder_survives_six_requeues_and_a_disk_restart_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn antigravity_switch_prepares_unread_channel_history_pg() {
+    use crate::db::agents::{channel_ai, finish_switch, visible};
+    use crate::domain::provider::ProviderKind::{Antigravity, Claude};
+    use crate::services::chat::{
+        ready_gateway_for_test, terminal::relay_e2e::discord_mock as mock,
+    };
+    let root = crate::config::TestRuntimeRootGuard::with_env_lock();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let mut shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let data = Arc::get_mut(&mut shared).unwrap();
+    data.provider = Antigravity;
+    data.settings.get_mut().provider = Antigravity;
+    let id = mock::CHANNEL_ID;
+    let channel = ChannelId::new(id);
+    let state = mock::DiscordMockState::new();
+    state.seed_history_message(mock::history_message_json(id + 1, "unread-apricot", true));
+    let (proxy, gateway, server) = mock::start(state).await;
+    ready_gateway_for_test(&shared, mock::serenity_context(proxy, gateway).await);
+    channel_ai(&pool, id, id, &Claude, None).await.unwrap();
+    visible(&pool, id, Claude.as_str(), &[id + 1], Some(mock::BOT_ID))
+        .await
+        .unwrap();
+    channel_ai(&pool, id, id, &Claude, Some(&Antigravity))
+        .await
+        .unwrap();
+    finish_switch(&pool, id, &Claude, &Antigravity)
+        .await
+        .unwrap();
+    let io = shared.turn_io().unwrap();
+    let session = Selection::settle(
+        (&io, &shared, &Antigravity),
+        (channel, None),
+        ThreadStart::default(),
+        (None, false, root.path().display().to_string()),
+        "new",
+        None,
+    )
+    .await;
+    let message = MessageId::new(id + 2);
+    let profiles = PromptProfiles::for_intake(session.dispatch, message, true);
+    let mut start = TurnStart {
+        io: &io,
+        cache: None,
+        shared: &shared,
+        token: "test-token",
+        provider: &Antigravity,
+        channel,
+        author: (UserId::new(7), "member"),
+        text: "continue",
+        role: None,
+        memory_scope: channel,
+        parent: None,
+        allowed_tools: vec![],
+        uploads: &[],
+        session,
+        cancel: Arc::new(CancelToken::new()),
+        owner: None,
+        recorded: None,
+        headless: false,
+        compact: false,
+        opening: false,
+    };
+    let turn = ExecutionContext::new(Antigravity, id, 7, message.get(), start.text.into());
+    let prompt = PromptContext {
+        trigger: None,
+        reply: None,
+        thread_starter: false,
+        profiles,
+    };
+    let result = Box::pin(start.prepare(prompt, turn, None)).await;
+    match result {
+        Ok(prepared) => assert!(
+            prepared.prompt.contains("unread-apricot")
+                || prepared.system.contains("unread-apricot")
+        ),
+        Err(Unprepared::Rejected(reason)) => panic!("short handoff rejected: {reason}"),
+        Err(Unprepared::Retry(reason)) => panic!("history failed: {reason}"),
+    }
+    server.abort();
+    pool.close().await;
+    db.drop().await;
+}

@@ -224,6 +224,10 @@ pub(in crate::services::chat) async fn reconcile_all_ready_idle_queues(
 
 pub fn spawn_turn_completion_idle_queue_listener(shared: Arc<SharedData>, provider: ProviderKind) {
     let mut rx = super::turn_completion_events::subscribe_turn_completion_events(shared.as_ref());
+    let mut switches = shared
+        .pg_pool
+        .as_ref()
+        .map(crate::services::chat::pg_wakeup::subscribe_channel_switches);
     super::task_supervisor::spawn_observed("turn_completion_idle_queue_listener", async move {
         reconcile_all_ready_idle_queues(&shared, &provider, "turn_completion_listener_start").await;
         #[cfg(any(test, feature = "test-support"))]
@@ -231,7 +235,17 @@ pub fn spawn_turn_completion_idle_queue_listener(shared: Arc<SharedData>, provid
             cancel_backstop_test_support::set_listener_ready(channel_id);
         }
         loop {
-            match rx.recv().await {
+            let event = tokio::select! {
+                event = rx.recv() => event,
+                id = async { switches.as_mut().unwrap().changed().await }, if switches.is_some() => {
+                    shared.resume_switches(id).await;
+                    if id.is_none() {
+                        reconcile_all_ready_idle_queues(&shared, &provider, "channel_switch_reconnect").await;
+                    }
+                    continue;
+                }
+            };
+            match event {
                 Ok(event) => {
                     if !event.queue_is_eligible() {
                         tracing::debug!(
@@ -248,6 +262,9 @@ pub fn spawn_turn_completion_idle_queue_listener(shared: Arc<SharedData>, provid
                         channel_id = event.channel_id.get(),
                         "queue-eligible completion event received; kicking idle queue channel"
                     );
+                    if let Err(error) = shared.transfer_waiting(event.channel_id).await {
+                        tracing::warn!(%error,"queued channel transfer deferred");
+                    }
                     queue_dispatch::kickoff::wake_owner(&shared, &provider, event.channel_id).await;
                     #[cfg(any(test, feature = "test-support"))]
                     cancel_backstop_test_support::listener_event_completed(event.channel_id);
@@ -257,6 +274,7 @@ pub fn spawn_turn_completion_idle_queue_listener(shared: Arc<SharedData>, provid
                         skipped,
                         "Queue completion listener missed events; reconciling queued channels"
                     );
+                    shared.resume_switches(None).await;
                     reconcile_all_ready_idle_queues(
                         &shared,
                         &provider,

@@ -52,8 +52,8 @@ impl RetiredCodex {
         .session_hosts;
         let agent = &mut rig.config.agents[0];
         agent.provider = "codex".into();
-        let channel = agent.channels.get("claude").unwrap().clone();
-        agent.channels = crate::config::AgentChannels::new().with("codex", channel);
+        let channel = agent.channel.as_ref().unwrap().clone();
+        agent.channel = Some(channel);
         let hosts = crate::config::session_hosts::force_config_for_test(&rig.config);
         crate::config_live_reload::install(rig.config.clone());
         std::fs::write(
@@ -347,7 +347,7 @@ async fn bindingless_retired_codex_thread_dequeues_only_after_its_runtime_marker
     let binding =
         serde_json::from_value(serde_json::json!({"id":parent.to_string(), "runtime":"tui"}))
             .unwrap();
-    rig.config.agents[0].channels = crate::config::AgentChannels::new().with("codex", binding);
+    rig.config.agents[0].channel = Some(binding);
     rig.config.session_hosts =
         crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
     crate::config_live_reload::install(rig.config.clone());

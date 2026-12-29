@@ -13,7 +13,6 @@ function entry(
   return {
     id,
     display_name: id,
-    channel_suffix: null,
     binary_name: id,
     execution_surface: id,
     supports_resume: true,

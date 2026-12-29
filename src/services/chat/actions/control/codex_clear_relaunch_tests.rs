@@ -63,7 +63,7 @@ impl CanaryFixture {
         let hosts = crate::config::session_hosts::force_for_test(None, &[]);
         let workspace = serde_json::to_string(root.path()).unwrap();
         let yaml = format!(
-            "server: {{}}\ndiscord:\n  bots:\n    codex: {{token: '{TEST_BOT}', provider: codex}}\nagents:\n  - id: clear-canary\n    name: clear-canary\n    provider: codex\n    channels:\n      codex: {{id: '{CANARY_CHANNEL}', name: adk-codex-tui-e2e, workspace: {workspace}, runtime: tui}}\n"
+            "server: {{}}\ndiscord:\n  bots:\n    codex: {{token: '{TEST_BOT}', provider: codex}}\nagents:\n  - id: clear-canary\n    name: clear-canary\n    provider: codex\n    channel: {{id: '{CANARY_CHANNEL}', name: adk-codex-tui-e2e, workspace: {workspace}, runtime: tui}}\n"
         );
         let mut config: crate::config::Config = serde_yaml::from_str(&yaml).unwrap();
         config.session_hosts =

@@ -96,7 +96,8 @@ pub(super) async fn admit(
     if let Some(reason @ (TransientIntake::WriterStarting | TransientIntake::ExecutionRead)) =
         transient(&observed)
         && let Some(snapshot) = cutover::boot_snapshot()
-        && (reason == TransientIntake::ExecutionRead || snapshot.execution(channel).is_none())
+        && (reason == TransientIntake::ExecutionRead
+            || snapshot.execution_for(channel, provider).is_none())
         && let (Some(pool), Some(local)) = (&deps.shared.pg_pool, snapshot.configured_id())
     {
         let read_pool = snapshot.execution_read_pool(pool);
@@ -105,7 +106,7 @@ pub(super) async fn admit(
             .0
         {
             Err(error) if error.remote_owner.is_some() => {
-                snapshot.suspend_execution_observation(channel, error);
+                snapshot.suspend_execution_observation(provider, channel, error);
                 observed = intake_route::observe_input_placement(provider, channel).await;
             }
             Err(error) if error.temporary => {

@@ -346,7 +346,7 @@ async fn an_owner_channel_http_start_is_admitted_by_the_owner_pg() {
         &pool,
         "owner-start-agent",
         Some(&channel.to_string()),
-        None,
+        "claude",
     )
     .await;
     let registry = std::sync::Arc::new(HealthRegistry::new());
