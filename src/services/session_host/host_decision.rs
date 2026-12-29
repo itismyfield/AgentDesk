@@ -113,18 +113,18 @@ pub async fn admits_thread_bootstrap(
     provider: &ProviderKind,
     channel: u64,
 ) -> bool {
+    use crate::db::dispatched_sessions::hosted_execution::external::bound_cwd;
+    let Some(pool) = pool else { return false };
+    let source = Source::Token(Some(token_hash));
     matches!(
-        decide(
-            pool,
-            Source::Token(Some(token_hash)),
-            Some(provider),
-            channel,
-        )
-        .await,
+        decide(Some(pool), source, Some(provider), channel).await,
         ThreadLaunch::Hosted {
             kind: HostedLaunchKind::ChildFresh,
             ..
         }
+    ) && matches!(
+        bound_cwd(pool, channel, provider.as_str(), token_hash).await,
+        Ok(None)
     )
 }
 

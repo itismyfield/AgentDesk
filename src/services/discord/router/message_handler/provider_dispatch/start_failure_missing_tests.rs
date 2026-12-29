@@ -456,6 +456,70 @@ async fn live_host_change_preserves_input_and_explains_recovery_once_after_resta
 
 #[cfg(unix)]
 #[test]
+fn missing_attached_folder_keeps_each_input_and_releases_the_queue_pg() {
+    use super::super::owner_input::start_granted_front;
+    use crate::services::discord::admin_host_guard::tests::{api_child, intake_replay_rt};
+    use crate::services::discord::health::HostedReadyChannel;
+    use crate::services::discord::queue_io::input_owner::notice;
+    use crate::services::discord::router::message_handler::HeadlessHost;
+    use crate::services::session_host::hosted_turn_launch::tests::bind_resume::attach_conversation;
+    use crate::services::turn_orchestrator::test_support::queue_item;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    if !api_child(concat!(
+        module_path!(),
+        "::missing_attached_folder_keeps_each_input_and_releases_the_queue_pg"
+    )) {
+        return;
+    }
+    intake_replay_rt().block_on(async {
+        let id = 8212225;
+        let channel = ChannelId::new(id);
+        let provider = ProviderKind::Codex;
+        let host = HeadlessHost::with_provider(&[channel], provider.clone()).await;
+        let ready = HostedReadyChannel::codex(id);
+        host.hold_owner_wakes();
+        let folder = tempfile::tempdir().unwrap();
+        let binding = (&host.pool, &provider, host.shared.token_hash.as_str());
+        attach_conversation(binding, id, folder.path()).await;
+        folder.close().unwrap();
+        let mailbox = host.shared.mailbox(channel);
+        mailbox.v2_ensure_channel(&host.shared.queue_persistence_context(&provider), channel).await.unwrap();
+        let context = json!({"origin":"headless","source":"api","request_owner":7,"request_owner_name":"caller"});
+        mailbox.v2_admit_ticket_with_context(queue_item(id, 42, 7, 1, "first"), "queued".into(), context).await.unwrap();
+        mailbox.v2_admit_ticket(queue_item(id, 43, 7, 1, "next"), "next".into()).await.unwrap();
+        for message in [42, 43] {
+            let front = mailbox.v2_request(|slot| {
+                let owner = slot.as_mut().unwrap();
+                let front = owner.front().unwrap();
+                assert!(owner.grant_front(&front)?);
+                Ok(front)
+            }).await.unwrap();
+            assert_eq!(front.1.message_id, message);
+            let started = start_granted_front(host.shared.clone(), channel, front);
+            assert!(await_within(started, WAIT_CAP).await.is_err());
+            notice::drain_synchronously_for_tests(&host.pool, &mailbox, provider.as_str(), id).await.unwrap();
+        }
+        let state = mailbox.v2_request(|slot| {
+            let owner = slot.as_ref().unwrap();
+            assert!(!owner.front_outstanding());
+            owner.json()
+        }).await.unwrap();
+        let kept = state["retained_inputs"].as_array().unwrap();
+        assert_eq!(kept.len(), 2);
+        for (row, text) in kept.iter().zip(["first", "next"]) {
+            assert_eq!(row["input"]["original"]["text"], text);
+            assert!(row["reason"].to_string().contains("thread_workspace_missing"));
+        }
+        let posts: Vec<String> = sqlx::query_scalar("SELECT content FROM message_outbox WHERE target = $1")
+            .bind(format!("channel:{channel}")).fetch_all(&host.pool).await.unwrap();
+        assert_eq!(posts.iter().filter(|p| p.contains("원문을 보관했습니다")).count(), 2);
+        drop((ready,mailbox));
+        host.close().await;
+    });
+}
+
+#[cfg(unix)]
+#[test]
 fn queued_start_after_a_host_change_is_kept_with_instructions_pg() {
     use super::super::owner_input::start_granted_front;
     use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support as rows};
