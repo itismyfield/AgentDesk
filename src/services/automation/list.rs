@@ -278,9 +278,6 @@ impl Automations {
     ) -> AppResult<RoutineRequester> {
         let bindings = load_agent_channel_bindings_pg(self.store.pool(), agent).await;
         let bindings = bindings.map_err(|error| AppError::database(error.to_string()))?;
-        let owned: Vec<u64> = (bindings.iter().flat_map(AgentChannelBindings::all_channels))
-            .filter_map(|channel| resolved(&channel))
-            .collect();
         let failed = |error: anyhow::Error| AppError::database(error.to_string());
         let unowned = || forbidden("requester_channel_not_of_agent");
         let channel = resolved(channel)
@@ -291,10 +288,11 @@ impl Automations {
             return Err(forbidden("routine_turn_required"));
         }
         let parent = (self.thread_parent)(channel).or_else(|| turn.as_ref()?.parent_channel_id);
-        let registered = [Some(channel), parent]
-            .into_iter()
-            .flatten()
-            .find(|id| owned.contains(id))
+        let registered = bindings
+            .as_ref()
+            .and_then(AgentChannelBindings::bound_channel)
+            .and_then(resolved)
+            .filter(|id| *id == channel || Some(*id) == parent)
             .ok_or_else(unowned)?;
         let user_id = self.turn_user(turn.as_ref()).await.map_err(failed)?;
         Ok(RoutineRequester {
