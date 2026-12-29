@@ -139,6 +139,16 @@ impl Refusal {
     }
 }
 
+pub fn goal_met(goal: &Value, measured: &Value) -> Option<bool> {
+    let gate = Gate {
+        measure: goal["measure"].as_str()?.to_owned(),
+        op: serde_json::from_value(goal["op"].clone()).ok()?,
+        value: goal["value"].clone(),
+    };
+    measured.as_f64()?;
+    Some(gate.missed(measured).is_none())
+}
+
 impl Gate {
     fn missed(&self, measured: &Value) -> Option<String> {
         let numbers = measured.as_f64().zip(self.value.as_f64());
