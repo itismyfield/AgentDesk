@@ -6,6 +6,7 @@ use crate::db::{
 use crate::domain::{agent_handoff::InterruptPolicy, ids::ChannelId, provider::ProviderKind};
 use crate::services::agents::input_result::imessage_answer;
 use forwarding::ForwardResolution;
+use futures::future::BoxFuture;
 use sha2::{Digest, Sha256};
 use std::{process::Stdio, time::Duration};
 use tokio::{
@@ -36,7 +37,10 @@ pub(crate) fn start(path: Option<std::ffi::OsString>, state: impl FnOnce() -> Ap
         if cfg["people"].as_array().is_none_or(Vec::is_empty) {
             return;
         }
-        reconnect(async |reader| connection(&state, &cfg, reader).await).await;
+        reconnect((state, cfg), |(state, cfg), reader| {
+            Box::pin(connection(state, cfg, reader))
+        })
+        .await;
     });
 }
 
@@ -70,12 +74,18 @@ impl ReaderStatus {
     }
 }
 
-async fn reconnect(mut connect: impl AsyncFnMut(&mut ReaderStatus) -> Result<(), &'static str>) {
+async fn reconnect<C>(
+    mut context: C,
+    mut connect: impl for<'a> FnMut(
+        &'a mut C,
+        &'a mut ReaderStatus,
+    ) -> BoxFuture<'a, Result<(), &'static str>>,
+) {
     let mut reader = ReaderStatus {
         retry: INITIAL_RETRY,
         issue: None,
     };
-    while let Err(reason) = connect(&mut reader).await {
+    while let Err(reason) = connect(&mut context, &mut reader).await {
         reader.report(Some(reason));
         sleep(reader.retry).await;
         reader.retry = (reader.retry * 2).min(TICK * 60);
@@ -409,19 +419,21 @@ mod tests {
                 .unwrap()
                 .block_on(async {
                     let start = tokio::time::Instant::now();
-                    let worker = reconnect(async |reader| {
+                    let worker = reconnect(&mut attempts, |attempts, reader| {
                         let now = start.elapsed().as_secs();
                         attempts.push(now);
-                        match now {
-                            0..=6 => {}
-                            7..=181 => reader.reply(&json!({"error":"disabled"}))?,
-                            182 => {
-                                reader.reply(&json!({"sent":false}))?;
-                                reader.reply(&json!({"sent":false}))?;
+                        Box::pin(async move {
+                            match now {
+                                0..=6 => {}
+                                7..=181 => reader.reply(&json!({"error":"disabled"}))?,
+                                182 => {
+                                    reader.reply(&json!({"sent":false}))?;
+                                    reader.reply(&json!({"sent":false}))?;
+                                }
+                                _ => return Ok(()),
                             }
-                            _ => return Ok(()),
-                        }
-                        Err("connection closed")
+                            Err("connection closed")
+                        })
                     });
                     crate::test_support::wait::await_within(worker, TICK * 250).await;
                 });
