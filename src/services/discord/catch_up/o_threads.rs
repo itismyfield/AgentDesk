@@ -75,10 +75,7 @@ pub(super) async fn collect<A: CatchUpDiscordApi + ?Sized>(
     if parents.is_empty() {
         return;
     }
-    let cached_guilds = shared
-        .http
-        .cached_serenity_ctx
-        .get()
+    let cached_guilds = crate::services::discord::outbound::bot_http::context(&shared.http)
         .map(|ctx| ctx.cache.guilds())
         .unwrap_or_default();
     for guild in discovery_guilds(http, cached_guilds).await {
@@ -230,7 +227,11 @@ pub(super) async fn enqueue_recovered_message<A: CatchUpDiscordApi + ?Sized>(
     );
     let enqueue = async move {
         if has_attachments(msg) {
-            match router::intake_dispatch::prepare_catch_up_uploads(shared, provider, msg).await {
+            match router::intake_dispatch::attachment::prepare_catch_up_uploads(
+                shared, provider, msg,
+            )
+            .await
+            {
                 Ok(uploads) => intervention.pending_uploads = uploads,
                 Err(error) => {
                     return MailboxEnqueueOutcome {

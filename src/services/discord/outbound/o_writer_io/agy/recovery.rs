@@ -1,5 +1,5 @@
 use crate::services::agy_acp::{CLAUDE_CLI, dialect::Dialect};
-use crate::services::discord::{SharedData, outbound::o_writer_io, serenity::Http};
+use crate::services::discord::{SharedData, outbound::o_writer_io};
 use crate::services::discord::{
     agy_delivery::recovery_ports::ChannelLeases, shared_state::ReplayIo,
 };
@@ -14,6 +14,7 @@ use crate::services::{
 };
 use adk_runtime::services::claude_command::ClaudeBinary;
 use futures::FutureExt;
+use poise::serenity_prelude::Http;
 use std::sync::Arc;
 
 impl o_writer_io::GatewayPort {

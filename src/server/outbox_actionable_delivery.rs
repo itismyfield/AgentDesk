@@ -72,23 +72,25 @@ fn delivery_content(content: &str, source: &str, reason_code: Option<&str>) -> S
 
 pub(super) fn delivery_options(
     row: &PendingMessageOutboxRow,
-) -> Result<crate::services::discord::health::ManualOutboundOptions, &'static str> {
-    Ok(crate::services::discord::health::ManualOutboundOptions {
-        allow_unbound_internal_channel: true,
-        trusted_internal_outbox: true,
-        channel_owner_provider: if row.source
-            == crate::services::message_outbox::LIFECYCLE_NOTIFIER_SOURCE
-            && row.reason_code.as_deref() == Some("lifecycle.background_task_complete")
-        {
-            Some(
-                crate::domain::provider::ProviderKind::from_str(&row.bot)
-                    .ok_or("background completion requires its provider bot")?,
-            )
-        } else {
-            None
+) -> Result<crate::services::discord::outbound::send_gate::ManualOutboundOptions, &'static str> {
+    Ok(
+        crate::services::discord::outbound::send_gate::ManualOutboundOptions {
+            allow_unbound_internal_channel: true,
+            trusted_internal_outbox: true,
+            channel_owner_provider: if row.source
+                == crate::services::message_outbox::LIFECYCLE_NOTIFIER_SOURCE
+                && row.reason_code.as_deref() == Some("lifecycle.background_task_complete")
+            {
+                Some(
+                    crate::domain::provider::ProviderKind::from_str(&row.bot)
+                        .ok_or("background completion requires its provider bot")?,
+                )
+            } else {
+                None
+            },
+            ..Default::default()
         },
-        ..Default::default()
-    })
+    )
 }
 
 async fn deliver_with_bot(
@@ -143,8 +145,8 @@ pub(super) async fn deliver(
             .into();
     }
     if row.source == crate::services::message_outbox::routine_incident::DECISION_FOLLOWUP {
-        let send = crate::services::discord::decisions::followup::send;
-        return send(registry, &registry.bots, pg_pool, row.id, &row.content)
+        use crate::services::discord::{decisions::followup::send, outbound::bot_http::clients};
+        return send(registry, clients(registry), pg_pool, row.id, &row.content)
             .await
             .into();
     }

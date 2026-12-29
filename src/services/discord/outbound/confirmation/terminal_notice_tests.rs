@@ -139,9 +139,11 @@ mod send_gate_host_tests {
             .unwrap();
         registry.register("claude".into(), Arc::clone(&first)).await;
         registry.register("claude".into(), Arc::clone(&owner)).await;
-        registry
-            .bots
-            .register_http("claude".into(), first.http.bot().unwrap())
+        crate::services::discord::outbound::bot_http::clients(&registry)
+            .register_http(
+                "claude".into(),
+                crate::services::discord::outbound::bot_http::bot(&first.http).unwrap(),
+            )
             .await;
         let options = send_gate::ManualOutboundOptions {
             trusted_internal_outbox: true,

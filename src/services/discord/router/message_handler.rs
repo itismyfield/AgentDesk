@@ -109,10 +109,6 @@ async fn try_start_intake_turn(
     started
 }
 
-pub use self::attachments::describe_attachments;
-pub(super) use self::attachments::{
-    LocalAttachmentPreparationPermit, prepare_admitted_local_attachment,
-};
 #[cfg(all(unix, any(test, feature = "test-support")))]
 pub(in crate::services::discord) use self::headless_turn::owner_start;
 #[cfg(unix)]

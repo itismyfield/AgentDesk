@@ -19,9 +19,9 @@ mod write;
 
 use super::DiscordBotSettings;
 use super::agentdesk_config;
-use super::formatting::normalize_allowed_tools;
 use super::org_schema;
 use super::runtime_store::{bot_settings_path, discord_uploads_root};
+use crate::domain::tool_text::normalize_allowed_tools;
 
 use crate::domain::memory::ResolvedMemorySettings;
 pub use crate::services::channel_roles::resolve_agent_memory_settings;
