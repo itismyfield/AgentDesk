@@ -416,12 +416,6 @@ class DiscordClient:
                     raise _fetch_error(status, payload, "expected message array or messages envelope")
                 if not all(isinstance(message, Mapping) for message in messages):
                     raise _fetch_error(status, payload, "message array contains a non-object element")
-                for message in messages:
-                    rows = message.get("components") or []
-                    if not message.get("content") and rows and rows[0].get("type") == 17:
-                        parts = rows[0].get("components") or []
-                        if parts and parts[0].get("type") == 10:
-                            message["content"] = parts[0].get("content", "")
                 if self.body_observations is not None:
                     for message in messages:
                         if (body := relay_body(message)) is not None:

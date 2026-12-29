@@ -1768,7 +1768,7 @@ mod safety_refusal_choice {
     async fn card(rig: &Rig, channel: ChannelId) -> [String; 2] {
         rig.api.take();
         for key in ["first", "first", "second", "third"] {
-            if let Some(post) = refused(channel.get(), key, Some((rig.api.http.clone(), 900_001))) {
+            if let Some(post) = refused(channel.get(), key, Some(rig.api.http.clone())) {
                 post.await.unwrap();
             }
             if key == "first" {
@@ -1776,15 +1776,14 @@ mod safety_refusal_choice {
             }
         }
         let mut calls = rig.api.take();
-        assert!(!calls.iter().any(|call| call.starts_with("POST ")));
-        calls.retain(|call| call.starts_with("PATCH "));
+        calls.retain(|call| call.starts_with("POST "));
         let [call] = calls.as_slice() else {
             panic!("one card: {calls:?}")
         };
         assert!(call.contains(&format!("/channels/{channel}/")));
         let message = body(call);
         assert_eq!(message["flags"].as_u64().unwrap_or(0) & 32768, 32768);
-        assert!(message["content"].is_null());
+        assert!(message.get("content").is_none());
         let container = &message["components"][0];
         assert_eq!(container["type"], 17);
         let parts = &container["components"];
@@ -1861,7 +1860,7 @@ mod safety_refusal_choice {
         assert_eq!(queued(&rig, kept).await, 2);
         assert!(click(&rig, kept, &proceed, OWNER).await.contains("만료"));
         assert_eq!(WOKEN.load(Ordering::SeqCst), 0);
-        assert!(refused(kept.get(), "after", Some((rig.api.http.clone(), 900_001))).is_none());
+        assert!(refused(kept.get(), "after", Some(rig.api.http.clone())).is_none());
 
         let (cleared, _) = rig.channel(46, Fault::Clean).await;
         let [clear, _] = card(&rig, cleared).await;
@@ -1960,14 +1959,7 @@ mod safety_refusal_choice {
             assert_eq!(!replies[0].contains(FAILED), forgets, "{replies:?}");
             let reply = click(&rig, channel, &proceed, OWNER).await;
             assert_eq!(reply.contains("만료"), forgets, "{reply}");
-            assert!(
-                refused(
-                    channel.get(),
-                    "after",
-                    Some((rig.api.http.clone(), 900_001))
-                )
-                .is_none()
-            );
+            assert!(refused(channel.get(), "after", Some(rig.api.http.clone())).is_none());
         }
         drop(hosting);
         rig.finish().await;

@@ -213,17 +213,30 @@ async fn history_page(
     before_message_id: Option<u64>,
     limit: usize,
 ) -> Result<Vec<ResponseChunkHistoryMessage>, CardPostReconcile> {
-    let messages = super::super::http::history(
-        http,
-        channel_id,
-        before_message_id.map(|id| ("before", id)),
-        limit,
+    use serenity::http::{LightMethod, Request, Route};
+    let mut params = vec![("limit", limit.min(100).to_string())];
+    if let Some(id) = before_message_id {
+        params.push(("before", id.to_string()))
+    }
+    let req = Request::new(
+        Route::ChannelMessages {
+            channel_id: serenity::ChannelId::new(channel_id),
+        },
+        LightMethod::Get,
     )
-    .await
-    .map_err(classify_serenity_history_error)?;
+    .params(Some(params));
+    let messages: Vec<serde_json::Value> =
+        super::super::outbound::rest::discord_json(http, req, "history")
+            .await
+            .map_err(classify_serenity_history_error)?;
     messages
         .into_iter()
-        .map(|message| {
+        .map(|raw| {
+            let text = raw["components"][0]["components"][0]["content"]
+                .as_str()
+                .map(str::to_owned);
+            let message: serenity::Message = serde_json::from_value(raw)
+                .map_err(|e| CardPostReconcile::Permanent(e.to_string()))?;
             let created_at = DateTime::from_timestamp_millis(message.timestamp.timestamp_millis())
                 .ok_or_else(|| {
                     CardPostReconcile::Permanent(
@@ -238,7 +251,11 @@ async fn history_page(
                     serenity::model::channel::Nonce::String(value) => value,
                     serenity::model::channel::Nonce::Number(value) => value.to_string(),
                 }),
-                content_hash: content_hash(&message.content),
+                content_hash: content_hash(if message.content.is_empty() {
+                    text.as_deref().unwrap_or_default()
+                } else {
+                    &message.content
+                }),
                 has_reference: message.message_reference.is_some(),
                 created_at,
             })

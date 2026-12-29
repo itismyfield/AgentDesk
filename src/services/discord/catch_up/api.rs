@@ -2,7 +2,7 @@ use adk_runtime::services::discord_http::admitted;
 use std::sync::Arc;
 
 use crate::domain::ids::ChannelId;
-use crate::services::chat::http::{notice_title, raw_history};
+use crate::services::chat::ids;
 use futures::future::BoxFuture;
 use poise::serenity_prelude as serenity;
 
@@ -47,6 +47,15 @@ impl CatchUpFetchRequest {
             ..self
         }
     }
+
+    fn into_get_messages(self) -> serenity::builder::GetMessages {
+        let request = serenity::builder::GetMessages::new().limit(self.limit);
+        match self.cursor {
+            Some(CatchUpFetchCursor::After(id)) => request.after(serenity::MessageId::new(id)),
+            Some(CatchUpFetchCursor::Before(id)) => request.before(serenity::MessageId::new(id)),
+            None => request,
+        }
+    }
 }
 
 #[derive(Clone, Debug, thiserror::Error)]
@@ -78,9 +87,6 @@ impl From<String> for FetchError {
 }
 
 pub(super) trait CatchUpDiscordApi: Sync {
-    fn notice(&self, _message: &serenity::Message) -> Option<bool> {
-        None
-    }
     fn discord_http(&self) -> Option<&Arc<serenity::Http>> {
         None
     }
@@ -185,19 +191,9 @@ pub(super) trait CatchUpDiscordApi: Sync {
 
 pub(super) struct SerenityCatchUpDiscordApi<'a> {
     pub(super) http: &'a Arc<serenity::Http>,
-    pub(super) notices: dashmap::DashMap<(u64, u64, u64), bool>,
 }
 
 impl CatchUpDiscordApi for SerenityCatchUpDiscordApi<'_> {
-    fn notice(&self, message: &serenity::Message) -> Option<bool> {
-        self.notices
-            .get(&(
-                message.channel_id.get(),
-                message.id.get(),
-                message.author.id.get(),
-            ))
-            .map(|v| *v)
-    }
     fn discord_http(&self) -> Option<&Arc<serenity::Http>> {
         Some(self.http)
     }
@@ -227,33 +223,9 @@ impl CatchUpDiscordApi for SerenityCatchUpDiscordApi<'_> {
         request: CatchUpFetchRequest,
     ) -> BoxFuture<'_, Result<Vec<serenity::Message>, FetchError>> {
         Box::pin(async move {
-            let cursor = request.cursor.map(|c| match c {
-                CatchUpFetchCursor::After(id) => ("after", id),
-                CatchUpFetchCursor::Before(id) => ("before", id),
-            });
-            let page = raw_history(
-                self.http,
-                channel_id.get(),
-                cursor,
-                usize::from(request.limit),
-            )
-            .await?;
-            page.into_iter()
-                .map(|raw| {
-                    let notice = notice_title(&raw)
-                        .map(|title| matches!(title, "전달 대기" | "전달 지연" | "전달 완료"));
-                    let msg: serenity::Message =
-                        serde_json::from_value(raw).map_err(|e| FetchError::from(e.to_string()))?;
-                    if msg.author.bot
-                        && msg.content.is_empty()
-                        && let Some(held) = notice
-                    {
-                        self.notices
-                            .insert((channel_id.get(), msg.id.get(), msg.author.id.get()), held);
-                    }
-                    Ok(msg)
-                })
-                .collect()
+            admitted(ids::sdk_channel(channel_id).messages(self.http, request.into_get_messages()))
+                .await
+                .map_err(FetchError::from)
         })
     }
 }

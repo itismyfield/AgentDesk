@@ -143,16 +143,7 @@ async fn the_actor_posts_each_unit_after_the_switch_once_even_across_a_restart()
     halt(stop, task).await;
 }
 
-const SAFETY_REFUSAL_NOTICE: &str = "### 답변 제한\n요청 내용을 고쳐서 보내 주세요.";
-fn visible_posts(posts: Vec<String>) -> Vec<String> {
-    posts
-        .into_iter()
-        .map(|post| {
-            post.trim_start_matches(['\u{200b}', '\u{200c}', '\n'])
-                .to_owned()
-        })
-        .collect()
-}
+const SAFETY_REFUSAL_NOTICE: &str = "⚠️ Claude 안전 검토로 응답이 중단되었습니다. 막힌 메시지는 다음 요청에 포함되지 않으니 표현을 바꿔 이어서 입력해 주세요.";
 
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
@@ -272,7 +263,7 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
             reader.terminal(),
             facts.poll(MAX_READ_BYTES).unwrap().state,
             facts.last_close_aborted(),
-            visible_posts(harness.port.posts())
+            harness.port.posts()
         ),
         (
             Some(NativeTerminalKind::Aborted),
@@ -306,10 +297,7 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
     assert_eq!(next.terminal(), None);
     append(&path, &row("next-answer", "next answer"));
     polls(3).await;
-    assert_eq!(
-        visible_posts(harness.port.posts()),
-        [SAFETY_REFUSAL_NOTICE, "next answer"]
-    );
+    assert_eq!(harness.port.posts(), [SAFETY_REFUSAL_NOTICE, "next answer"]);
     assert!(harness.alarms.taken().is_empty());
     halt(stop, task).await;
 }

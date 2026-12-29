@@ -43,52 +43,6 @@ const HUMAN_ID: u64 = 9_002;
 const UNAUTHORIZED_HUMAN_ID: u64 = 9_003;
 const OWNER_ID: u64 = 9_006;
 
-#[cfg(all(test, unix))]
-#[tokio::test]
-async fn restarted_sweep_recognizes_only_our_queue_card_without_importing_its_body() {
-    use super::api::SerenityCatchUpDiscordApi;
-    use crate::services::chat::terminal::relay_e2e::discord_mock as mock;
-    use serde_json::json;
-    let state = mock::DiscordMockState::new();
-    let channel = ChannelId::new(mock::CHANNEL_ID);
-    let alert = crate::domain::outbound::alert_origin::notice("전달 대기\n잠시 기다려 주세요.");
-    for (id, bot, text, kind) in [
-        (301, mock::BOT_ID, alert.as_str(), 0),
-        (302, 123, alert.as_str(), 0),
-        (303, mock::BOT_ID, "### 전달 대기", 0),
-        (304, mock::BOT_ID, alert.as_str(), 1),
-    ] {
-        let mut row = mock::history_message_json(id, "", true);
-        row["author"]["id"] = json!(bot.to_string());
-        row["message_reference"] =
-            json!({"type":kind,"message_id":(id-100).to_string(),"channel_id":channel.to_string()});
-        row["components"] = json!([{"type":17,"components":[{"type":10,"content":text}]}]);
-        state.seed_history_message(row);
-    }
-    let (proxy, _, server) = mock::start(state).await;
-    let http = Arc::new(
-        serenity::HttpBuilder::new("test-token")
-            .proxy(proxy)
-            .ratelimiter_disabled(true)
-            .build(),
-    );
-    let api = SerenityCatchUpDiscordApi {
-        http: &http,
-        notices: Default::default(),
-    };
-    let scanned = api
-        .fetch_messages(channel, CatchUpFetchRequest::new(20))
-        .await
-        .unwrap();
-    assert_eq!(scanned.len(), 4);
-    assert!(scanned.iter().all(|m| m.content.is_empty()));
-    assert_eq!(
-        super::classification::noticed_messages(&api, &scanned, Some(mock::BOT_ID)),
-        HashSet::from([201])
-    );
-    server.abort();
-}
-
 #[cfg(test)]
 fn view(author_id: u64, author_is_bot: bool, age_secs: i64, text: &str) -> CatchUpMessageView {
     CatchUpMessageView {
@@ -432,12 +386,9 @@ impl CatchUpDiscordApi for TestCatchUpApi {
     ) -> BoxFuture<'_, Result<Vec<serenity::Message>, FetchError>> {
         Box::pin(async move {
             if let Some(http) = &self.fetch_http {
-                return super::api::SerenityCatchUpDiscordApi {
-                    http,
-                    notices: Default::default(),
-                }
-                .fetch_messages(channel_id, request)
-                .await;
+                return super::api::SerenityCatchUpDiscordApi { http }
+                    .fetch_messages(channel_id, request)
+                    .await;
             }
             if self.http.is_some() {
                 return Ok(self

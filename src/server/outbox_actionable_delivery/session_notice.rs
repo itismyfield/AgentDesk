@@ -14,53 +14,6 @@ struct SessionNotice {
     content: String,
 }
 
-pub(super) fn delivery_content(content: &str, source: &str, reason_code: Option<&str>) -> String {
-    if crate::services::message_outbox::is_non_turn_operational_alert(source, reason_code) {
-        crate::domain::outbound::alert_origin::prepend_operational_alert_origin(content)
-    } else {
-        content.to_string()
-    }
-}
-
-pub(super) fn card_notice(row: &PendingMessageOutboxRow) -> bool {
-    matches!(
-        (row.source.as_str(), row.reason_code.as_deref()),
-        ("queue_overflow_notice", Some("queue_overflow.evict"))
-            | (
-                "retained_input_notice",
-                Some(
-                    "refused.readiness_unproven"
-                        | "retained.unconfirmed"
-                        | "provider.exit"
-                        | "pending.unproven"
-                )
-            )
-            | (
-                "lifecycle_notifier",
-                Some(
-                    "lifecycle.session_resume_failed"
-                        | "session_rotation.kept"
-                        | "effort.restart_interrupted"
-                )
-            )
-            | ("tui_o_alarm", Some("tui_o.writer_alarm"))
-            | (
-                "system",
-                Some(
-                    "project_done"
-                        | "project_engine"
-                        | "remote_agent.timeout"
-                        | "remote_agent.registration_failed"
-                        | "remote_agent.delivery_unknown"
-                )
-            )
-            | (
-                "routine-runtime",
-                Some("routine_run_attention" | "routine_paused")
-            )
-    )
-}
-
 fn unavailable(detail: impl Into<String>) -> ManualDeliveryAttempt {
     Err(("503 Service Unavailable", detail.into()))
 }
@@ -95,14 +48,12 @@ async fn deliver_marked(
         Ok(notice) => notice,
         Err(error) => return unavailable(format!("invalid session notice: {error}")),
     };
-    let card = card_notice(row);
     if notice.version != 1
-        || (!card
-            && (!notice.content.starts_with("-# ")
-                || notice
-                    .content
-                    .chars()
-                    .any(|ch| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}'))))
+        || !notice.content.starts_with("-# ")
+        || notice
+            .content
+            .chars()
+            .any(|ch| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}'))
     {
         return unavailable("session notice requires version 1 and one inline subtext line");
     }
@@ -126,15 +77,12 @@ async fn deliver_marked(
         Err(error) => return unavailable(error),
     };
     let options = ManualOutboundOptions {
-        notice: card,
         allow_unbound_internal_channel: true,
         trusted_internal_outbox: true,
         channel_owner_provider: Some(provider.clone()),
         ..Default::default()
     };
-    let content = if card {
-        delivery_content(&row.content, &row.source, row.reason_code.as_deref())
-    } else if crate::services::message_outbox::is_non_turn_operational_alert(
+    let content = if crate::services::message_outbox::is_non_turn_operational_alert(
         &row.source,
         row.reason_code.as_deref(),
     ) {

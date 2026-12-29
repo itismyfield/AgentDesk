@@ -9,11 +9,10 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use crate::domain::ids::{ChannelId, MessageId};
-use crate::services::chat::http::{
-    history, link_preview_flags, message_payload, observed, observed_message, outbound_text,
-};
+use crate::services::chat::http::{link_preview_flags, outbound_text};
 use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude as serenity;
+use serenity::GetMessages;
 use tokio::time::Instant;
 
 use super::super::agy_delivery::recovery_ports::O_LEASE_TTL;
@@ -194,10 +193,10 @@ async fn owner_guarded(
 }
 
 impl DiscordPort for GatewayPort {
-    fn claude_turn_posted(&self, channel: u64, refusal: Option<(&str, u64)>) {
+    fn claude_turn_posted(&self, channel: u64, refusal: Option<&str>) {
         use super::super::safety_refusal_card;
-        if let Some((key, id)) = refusal {
-            safety_refusal_card::refused(channel, key, Some((self.http.clone(), id)));
+        if let Some(key) = refusal {
+            safety_refusal_card::refused(channel, key, Some(self.http.clone()));
         } else if let Some(retire) = safety_refusal_card::reset(channel, None) {
             tokio::spawn(retire);
         }
@@ -284,22 +283,12 @@ impl DiscordPort for GatewayPort {
                 false,
                 agy.as_ref().map(|c| c.nonce.as_str()).or(nonce.as_deref()),
             );
-            let message = if source.is_none()
-                && crate::domain::outbound::alert_origin::retry_notice(&content)
-                && let Some(id) = reply_to
-                && super::super::http::resend_input(&http, channel, id)
-                    .await
-                    .is_some()
-            {
-                message.button(
-                    serenity::CreateButton::new(format!("a2c:resend:{id}")).label("다시 보내기"),
-                )
-            } else if resume {
+            let message = if resume {
                 message.button(serenity::CreateButton::new("a2c:continue").label("이어서 하기"))
             } else {
                 message
             };
-            let body = match serde_json::to_vec(&message_payload(message, None, false)) {
+            let body = match serde_json::to_vec(&message) {
                 Ok(body) => body,
                 Err(error) => return PostOutcome::Uncertain(error.to_string()),
             };
@@ -332,12 +321,7 @@ impl DiscordPort for GatewayPort {
                     PostOutcome::Refused,
                 );
             }
-            match response
-                .json()
-                .await
-                .map_err(serenity::Error::from)
-                .and_then(observed_message)
-            {
+            match response.json::<serenity::Message>().await {
                 Ok(message)
                     if agy.as_ref().is_some_and(|correlation| {
                         !correlation.matches(&message, channel, bot_id)
@@ -413,13 +397,11 @@ impl DiscordPort for GatewayPort {
     ) -> impl Future<Output = Result<Vec<SeenMessage>, String>> + Send {
         let http = Arc::clone(&self.http);
         async move {
-            let messages = history(
-                &http,
-                channel,
-                Some(("after", after.max(1))),
-                confirm::HISTORY_PAGE,
-            )
-            .await;
+            let limit = u8::try_from(confirm::HISTORY_PAGE).unwrap_or(u8::MAX);
+            let page = GetMessages::new()
+                .after(serenity::MessageId::new(after.max(1)))
+                .limit(limit);
+            let messages = admitted(serenity::ChannelId::new(channel).messages(&*http, page)).await;
             Ok(messages
                 .map_err(|error| error.to_string())?
                 .into_iter()
@@ -438,7 +420,7 @@ impl DiscordPort for GatewayPort {
             let Some(id) = std::num::NonZeroU64::new(id) else {
                 return Ok(None);
             };
-            match observed(&http, channel, id).await {
+            match admitted(http.get_message(serenity::ChannelId::new(channel), id.into())).await {
                 Ok(message) => Ok(Some(seen(message))),
                 Err(error) if http_status(&error) == Some(404) => Ok(None),
                 Err(error) => Err(error.to_string()),

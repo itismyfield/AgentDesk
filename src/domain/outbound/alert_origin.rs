@@ -31,22 +31,6 @@ pub fn mailbox_content(part: &str, nonce: &str) -> String {
     )
 }
 
-pub fn notice(body: &str) -> String {
-    format!("{}\n### {body}", hidden_operational_alert_origin_marker())
-}
-
-pub fn retry_notice(text: &str) -> bool {
-    matches!(
-        notice_body(text).and_then(|s| s.lines().next()),
-        Some("모델 확인" | "로그인 필요" | "사용 한도")
-    )
-}
-
-pub fn notice_body(text: &str) -> Option<&str> {
-    text.strip_prefix(hidden_operational_alert_origin_marker())?
-        .strip_prefix("\n### ")
-}
-
 pub fn prepend_operational_alert_origin(text: &str) -> String {
     let trimmed = text.trim();
     if trimmed.is_empty() {

@@ -425,6 +425,7 @@ pub async fn send_issue_announcement_message(
     if let Some(message_id) = edit_message_id {
         let message_id = crate::domain::outbound::result::parse_message_id(message_id.trim())?;
         message.operation = crate::domain::outbound::OutboundOperationKey::Edit { message_id };
+        message.policy = DiscordOutboundPolicy::preserve_inline_content().without_idempotency();
     }
     match client.deliver(message).await {
         DeliveryResult::Sent { messages, .. }

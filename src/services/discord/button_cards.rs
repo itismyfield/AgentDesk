@@ -294,16 +294,6 @@ async fn accept(
     provider: &str,
     enabled: impl FnOnce(u64, &str) -> bool,
 ) -> Result<Option<String>, Error> {
-    accept_with_input(pool, i, provider, enabled, None).await
-}
-
-async fn accept_with_input(
-    pool: &PgPool,
-    i: &ComponentInteraction,
-    provider: &str,
-    enabled: impl FnOnce(u64, &str) -> bool,
-    resend: Option<(String, String)>,
-) -> Result<Option<String>, Error> {
     let values = match &i.data.kind {
         Kind::Button | Kind::Unknown(26) => None,
         Kind::StringSelect { values } => Some(values.as_slice()),
@@ -311,31 +301,19 @@ async fn accept_with_input(
     };
     let custom;
     let mut t = Trigger::from(i);
-    if (resend.is_some() || t.id == "a2c:continue" && provider == "claude")
-        && matches!(i.data.kind, Kind::Button)
-    {
+    if t.id == "a2c:continue" && provider == "claude" && matches!(i.data.kind, Kind::Button) {
         let parent = crate::services::chat::outbound::channel::interaction_binding(
             t.channel,
             i.channel.as_ref(),
         )
         .filter(|id| *id != t.channel);
-        let Some((agent, _)) =
-            binding(parent.unwrap_or(t.channel)).filter(|(_, p)| p.as_str() == provider)
-        else {
+        let Some((agent, ProviderKind::Claude)) = binding(parent.unwrap_or(t.channel)) else {
             return Ok(None);
         };
         let token = continuation_token(t.message.get());
-        let card = if let Some((body, _)) = &resend {
-            json!({"version":"1.0","createSurface":{"surfaceId":"resend","catalogId":super::a2ui::CATALOG,"oneShot":true,
-"components":[{"id":"root","component":"Column","children":["text","send"]},
-{"id":"text","component":"Text","text":body},
-{"id":"send","component":"Button","child":"label","action":{"event":{"name":"resend"}}},
-{"id":"label","component":"Text","text":"다시 보내기"}]}})
-        } else {
-            json!({"version":"1.0","createSurface":{"surfaceId":"continue","catalogId":super::a2ui::CATALOG,"oneShot":true,
+        let card = json!({"version":"1.0","createSurface":{"surfaceId":"continue","catalogId":super::a2ui::CATALOG,"oneShot":true,
             "components":[{"id":"root","component":"Button","child":"label","action":{"event":{"name":"continue"}}},
-                {"id":"label","component":"Text","text":"이어서 하기"}]}})
-        };
+                {"id":"label","component":"Text","text":"이어서 하기"}]}});
         let at = (t.channel.get(), parent.map(|p| p.get()), t.message.get());
         cards::publish(pool, &token, at, (&agent, provider), card).await?;
         custom = format!("a2c:{token}:0:0");
@@ -344,25 +322,12 @@ async fn accept_with_input(
     let Some(mut card) = load(pool, &t, "a2c", provider, enabled).await? else {
         return Ok(None);
     };
-    if card.token == continuation_token(t.message.get())
-        && card.surface.snapshot()["createSurface"]["surfaceId"] == "resend"
-        && resend.is_none()
-    {
-        return Ok(None);
-    }
     let Ok(action) = card.surface.activate(card.index, values) else {
         return Ok(None);
     };
-    Ok(commit(
-        pool,
-        t,
-        provider,
-        card,
-        ("a2ui", resend.map(|(_, text)| text)),
-        action,
-    )
-    .await?
-    .map(str::to_owned))
+    Ok(commit(pool, t, provider, card, "a2ui", action)
+        .await?
+        .map(str::to_owned))
 }
 
 async fn commit<'a>(
@@ -370,7 +335,7 @@ async fn commit<'a>(
     t: Trigger<'a>,
     provider: &str,
     card: Active<'a>,
-    (origin, input): (&str, Option<String>),
+    origin: &str,
     (action, close): (Option<Value>, bool),
 ) -> Result<Option<&'a str>, Error> {
     let Active {
@@ -382,9 +347,7 @@ async fn commit<'a>(
     let user = i64::try_from(t.user.id.get())?;
     let channel = i64::try_from(t.channel.get())?;
     let payload = action.map(|action| {
-        let text = if let Some(input) = input {
-            input
-        } else if token == continuation_token(t.message.get()) {
+        let text = if token == continuation_token(t.message.get()) {
             "이어서 진행해 주세요.".to_owned()
         } else {
             action.to_string()
@@ -494,9 +457,7 @@ async fn project(pool: &PgPool, http: &Http, token: &str, card: &Card) -> Result
         _ => Phase::Live,
     };
     let mut body = json!(surface.card(token, card.revision, phase)?.message);
-    if token == continuation_token(card.card_message_id as u64)
-        && card.snapshot["createSurface"]["surfaceId"] == "continue"
-    {
+    if token == continuation_token(card.card_message_id as u64) {
         body = json!({"components":[body["components"][0]["components"][0]]});
     }
     let id = ChannelId::new(card.channel_id as u64);
@@ -698,7 +659,7 @@ async fn submit(http: &Http, m: &ModalInteraction, data: &Data) -> Result<bool, 
         t,
         provider,
         card,
-        ("a2ui-modal", None),
+        "a2ui-modal",
         (Some(Value::Object(values)), form.close),
     )
     .await?
@@ -739,40 +700,7 @@ async fn select(http: &Http, i: &ComponentInteraction, data: &Data) -> Result<bo
     drop(s);
     let pool = data.shared.pg_pool.as_ref().ok_or("postgres unavailable")?;
     let enabled = |id, agent: &str| bound(data, id, agent);
-    let token = if let Some(raw) = i.data.custom_id.strip_prefix("a2c:resend:") {
-        let t = Trigger::from(i);
-        let Some(id) = raw.parse::<u64>().ok().filter(|id| *id != 0) else {
-            return Ok(false);
-        };
-        let Some(input) = super::http::resend_input(http, t.channel.get(), id)
-            .await
-            .filter(|m| m.author.id == t.user.id)
-        else {
-            return Ok(false);
-        };
-        let card = super::http::channel_message_value(http, t.channel, t.message).await?;
-        let Some(body) = super::http::card_text(&card["components"]) else {
-            return Ok(false);
-        };
-        if !crate::domain::outbound::alert_origin::retry_notice(body)
-            || card["author"]["id"] != i.application_id.to_string()
-            || card["message_reference"]["message_id"] != raw
-            || card["components"][0]["components"][1]["components"][0]["custom_id"] != t.id
-        {
-            return Ok(false);
-        }
-        accept_with_input(
-            pool,
-            i,
-            data.provider.as_str(),
-            enabled,
-            Some((body.to_owned(), input.content)),
-        )
-        .await?
-    } else {
-        accept(pool, i, data.provider.as_str(), enabled).await?
-    };
-    let Some(token) = token else {
+    let Some(token) = accept(pool, i, data.provider.as_str(), enabled).await? else {
         return Ok(false);
     };
     resume(pool, http, &token).await
@@ -801,9 +729,6 @@ pub(super) async fn component(
     i.defer_ephemeral(ctx).await?;
     let answer = match select(&ctx.http, i, data).await {
         Ok(true) => "선택을 기록했습니다.",
-        Ok(false) if i.data.custom_id.starts_with("a2c:resend:") => {
-            "원문을 확인할 수 없어요. 새 글로 보내 주세요."
-        }
         Ok(false) => "현재 이 선택을 받을 수 없습니다.",
         Err(error) => {
             tracing::warn!(%error,"card action unconfirmed");

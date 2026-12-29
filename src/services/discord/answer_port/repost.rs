@@ -5,7 +5,7 @@ use std::time::Duration;
 use super::super::ids::{sdk_channel, sdk_message};
 use super::rest::{bucket, execute, is_loopback_override, post_hook, retry_after};
 use crate::domain::ids::{ChannelId, MessageId, UserId};
-use crate::services::chat::http::{card_text, message_payload, outbound_text, post_request};
+use crate::services::chat::http::{outbound_text, post_request};
 use adk_runtime::services::discord_http::{REQUEST_LIMIT, rest_admission::admitted};
 use poise::serenity_prelude as serenity;
 use reqwest::StatusCode;
@@ -121,12 +121,8 @@ struct Posted {
     author: Author,
     #[serde(default)]
     content: String,
-    #[serde(default)]
-    embeds: Vec<Embed>,
-    #[serde(default)]
-    components: serde_json::Value,
-    #[serde(default)]
-    nonce: Option<serde_json::Value>,
+    #[serde(flatten)]
+    evidence: MessageEvidence,
 }
 
 #[derive(serde::Deserialize)]
@@ -146,14 +142,17 @@ struct Footer {
     text: String,
 }
 
-impl Posted {
-    fn text(&self) -> String {
-        if self.content.is_empty() {
-            card_text(&self.components).unwrap_or_default().to_owned()
-        } else {
-            self.content.clone()
-        }
-    }
+#[derive(serde::Deserialize)]
+struct MessageEvidence {
+    #[serde(default)]
+    embeds: Vec<Embed>,
+    #[serde(default)]
+    components: serde_json::Value,
+    #[serde(default)]
+    nonce: Option<serde_json::Value>,
+}
+
+impl MessageEvidence {
     fn markers(self, history: bool) -> (usize, Vec<String>, Option<String>) {
         let nonce = self.nonce.and_then(|nonce| match nonce {
             serde_json::Value::String(text) => Some(text),
@@ -185,8 +184,8 @@ async fn settle(response: reqwest::Response) -> WireOutcome {
             Ok(posted) => WireOutcome::Created(CreatedMessage {
                 id: posted.id.get(),
                 author_id: posted.author.id.get(),
-                content: posted.text(),
-                footers: posted.markers(false).1,
+                content: posted.content,
+                footers: posted.evidence.markers(false).1,
             }),
             Err(error) => WireOutcome::Uncertain(format!("unreadable success body: {error}")),
         };
@@ -289,16 +288,12 @@ pub async fn acquire_output(
 pub fn repost_message(
     envelope: &RepostEnvelope,
     flags: serenity::MessageFlags,
-) -> serde_json::Value {
+) -> serenity::CreateMessage {
     let nonce = envelope.ids.nonce();
     let reference = envelope
         .reply_to
         .map(|id| (ChannelId::new(envelope.channel), MessageId::new(id)));
-    let mut message = message_payload(
-        outbound_text(envelope.payload(), flags, reference, false, Some(nonce)),
-        None,
-        false,
-    );
+    let message = outbound_text(envelope.payload(), flags, reference, false, Some(nonce));
     if !envelope.additional {
         return message;
     }
@@ -306,14 +301,7 @@ pub fn repost_message(
         .label(REPOST_NOTE)
         .style(serenity::ButtonStyle::Secondary)
         .disabled(true);
-    let row = serenity::CreateActionRow::Buttons(vec![button]);
-    if !message["components"].is_array() {
-        message["components"] = serde_json::json!([]);
-    }
-    if let Some(rows) = message["components"].as_array_mut() {
-        rows.push(serde_json::json!(row));
-    }
-    message
+    message.components(vec![serenity::CreateActionRow::Buttons(vec![button])])
 }
 
 impl BoundedTransport for RepostHttp {
@@ -371,21 +359,23 @@ impl BoundedTransport for RepostHttp {
 
 #[derive(serde::Deserialize)]
 struct Seen {
+    id: MessageId,
     channel_id: ChannelId,
+    author: Author,
+    #[serde(default)]
+    content: String,
     #[serde(flatten)]
-    posted: Posted,
+    evidence: MessageEvidence,
 }
 
 impl Seen {
     fn observed(self) -> ObservedMessage {
-        let posted = self.posted;
-        let (id, author_id, content) = (posted.id.get(), posted.author.id.get(), posted.text());
-        let (rich_embeds, footers, nonce) = posted.markers(true);
+        let (rich_embeds, footers, nonce) = self.evidence.markers(true);
         ObservedMessage {
-            id,
+            id: self.id.get(),
             channel_id: self.channel_id.get(),
-            author_id,
-            content,
+            author_id: self.author.id.get(),
+            content: self.content,
             rich_embeds,
             footers,
             nonce,

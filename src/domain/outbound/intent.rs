@@ -10,6 +10,7 @@ pub struct OutboundIntent {
     pub operation: OutboundOperationKey,
     pub reference: Option<(ChannelId, MessageId)>,
     pub nonce: Option<String>,
+    pub embed: Option<serde_json::Value>,
     pub policy: DiscordOutboundPolicy,
 }
 
@@ -28,6 +29,7 @@ impl OutboundIntent {
             operation: OutboundOperationKey::Send,
             reference: None,
             nonce: None,
+            embed: None,
             policy,
         }
     }

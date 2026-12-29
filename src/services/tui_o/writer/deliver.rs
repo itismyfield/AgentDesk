@@ -474,7 +474,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                             && key.native_key.ends_with("#safety_classifier")
                         {
                             self.port
-                                .claude_turn_posted(self.channel, Some((&key.native_key, msg_id)));
+                                .claude_turn_posted(self.channel, Some(&key.native_key));
                         } else if key.is_turn_summary() {
                             self.port.claude_turn_posted(self.channel, None);
                         }

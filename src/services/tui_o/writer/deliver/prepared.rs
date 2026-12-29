@@ -150,11 +150,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             return Ok(ledger.reply_to(serial));
         }
         let (coord, can_reply) = match &piece.reply {
-            Some(
-                ReplyRef::At(coord)
-                | ReplyRef::Progress(Some(coord))
-                | ReplyRef::Retry(Some(coord)),
-            ) => (coord, true),
+            Some(ReplyRef::At(coord) | ReplyRef::Progress(Some(coord))) => (coord, true),
             Some(ReplyRef::Thinking(Some(coord), _)) => (coord, false),
             Some(ReplyRef::Fixed(anchor)) => return Ok(Some(*anchor)),
             _ => return Ok(None),
@@ -203,12 +199,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         };
         for message in marks {
             self.port.mark_joined(self.channel, message).await;
-        }
-        if crate::domain::outbound::alert_origin::retry_notice(&piece.payload) {
-            return Ok(match inputs.as_slice() {
-                [id] if matches!(piece.reply, Some(ReplyRef::Retry(_))) => Some(*id),
-                _ => None,
-            });
         }
         if !can_reply {
             return Ok(None);

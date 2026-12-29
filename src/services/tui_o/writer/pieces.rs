@@ -42,19 +42,6 @@ pub struct PieceWork {
     pub reply: Option<super::reply_anchor::ReplyRef>,
 }
 
-impl PieceWork {
-    pub(super) fn summary(unit_key: UnitKey, payload: String, retry: bool) -> Derived {
-        Derived::Piece(PieceWork {
-            tool_card_members: Vec::new(),
-            unit_key,
-            index: 0,
-            payload,
-            notice_origin: None,
-            reply: retry.then_some(ReplyRef::Retry(None)),
-        })
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImageAttachment {
     pub(super) sha256: String,
@@ -549,11 +536,6 @@ impl UnitDeriver {
         for fact in facts {
             match fact {
                 RecordFact::Unit(native_key, kind, content) => {
-                    if kind == UnitKind::Tool
-                        && let Some(summary) = &mut self.summary
-                    {
-                        summary.tool();
-                    }
                     let unit_key = self.unit_key(native_key, kind);
                     let meta = (kind == UnitKind::Tool).then(|| tools.next()).flatten();
                     let failed = match self.provider {
@@ -697,15 +679,13 @@ impl UnitDeriver {
             summary.physical_end(&source.path);
         }
         let notice = if version < SAFETY_REFUSAL_VERSION {
-            "Claude의 응답이 안전 분류기에 의해 중단되었습니다.".to_owned()
+            "Claude의 응답이 안전 분류기에 의해 중단되었습니다."
         } else {
-            crate::domain::outbound::alert_origin::notice(
-                "답변 제한\n요청 내용을 고쳐서 보내 주세요.",
-            )
+            "⚠️ Claude 안전 검토로 응답이 중단되었습니다. 막힌 메시지는 다음 요청에 포함되지 않으니 표현을 바꿔 이어서 입력해 주세요."
         };
         self.unit(
             self.unit_key(format!("{target}#safety_classifier"), UnitKind::Body),
-            UnitContent::Payload(notice),
+            UnitContent::Payload(notice.into()),
             None,
             None,
             UnitProjection::Record(version),
@@ -934,9 +914,7 @@ fn bind_replies(items: &mut [Derived], source: &SourceId, range: std::ops::Range
                 range: range.clone(),
             };
             match &mut piece.reply {
-                Some(ReplyRef::Thinking(at, _) | ReplyRef::Progress(at) | ReplyRef::Retry(at)) => {
-                    *at = Some(coord)
-                }
+                Some(ReplyRef::Thinking(at, _) | ReplyRef::Progress(at)) => *at = Some(coord),
                 reply => *reply = Some(ReplyRef::At(coord)),
             }
         }

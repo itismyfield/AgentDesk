@@ -1,10 +1,9 @@
 use super::*;
-use crate::services::chat::http::{
-    channel_message_value, history as read_history, observed_message,
-};
 use crate::services::chat::outbound::bot_http;
 use crate::services::chat::outbound::bot_http::RuntimeHttpCache;
 use crate::services::chat::shared_state::PortFuture;
+use adk_runtime::services::discord_http::admitted;
+use poise::serenity_prelude::http::{LightMethod, Request, Route};
 
 pub(in crate::services::chat) async fn build_reply_context(
     http: &serenity::Http,
@@ -14,13 +13,10 @@ pub(in crate::services::chat) async fn build_reply_context(
     new_message.message_reference.as_ref()?;
     let ref_msg = new_message.referenced_message.as_ref()?;
     let history = Span::start(new_message.id.get(), "reply_history_http");
-    let preceding = read_history(
-        http,
-        channel_id.get(),
-        Some(("before", ref_msg.id.get())),
-        4,
-    )
-    .await;
+    let page = serenity::builder::GetMessages::new()
+        .before(ref_msg.id)
+        .limit(4);
+    let preceding = admitted(ids::sdk_channel(channel_id).messages(http, page)).await;
     history.finish(if preceding.is_ok() {
         "read"
     } else {
@@ -31,19 +27,7 @@ pub(in crate::services::chat) async fn build_reply_context(
         .iter()
         .map(|m| (m.author.name.as_str(), m.content.as_str()))
         .collect::<Vec<_>>();
-    let observed = if ref_msg.content.is_empty() {
-        channel_message_value(
-            http,
-            ids::channel_id(ref_msg.channel_id),
-            ids::message_id(ref_msg.id),
-        )
-        .await
-        .ok()
-        .and_then(|v| observed_message(v).ok())
-    } else {
-        None
-    };
-    message_context(observed.as_ref().unwrap_or(ref_msg), &preceding)
+    message_context(ref_msg, &preceding)
 }
 
 pub(in crate::services::chat) fn thread_starter(
@@ -76,25 +60,27 @@ async fn thread_starter_context(
     };
     if let Some(message) =
         cache.and_then(|cache| cache.message(ids::sdk_channel(parent), ids::sdk_message(starter)))
-        && !message.content.is_empty()
     {
         return quote(&message);
     }
     let read = Span::start(user_message.get(), "thread_starter_http");
-    let lookup = channel_message_value(http, parent, starter);
+    let route = Route::ChannelMessage {
+        channel_id: ids::sdk_channel(parent),
+        message_id: ids::sdk_message(starter),
+    };
+    let request = Request::new(route, LightMethod::Get);
+    let lookup = admitted(http.fire::<serenity::MessageCreateEvent>(request));
     let result = tokio::time::timeout(Duration::from_secs(2), lookup).await;
     read.finish(match &result {
         Ok(Ok(_)) => "read",
         Ok(Err(_)) => "unavailable",
         Err(_) => "timeout",
     });
-    let raw = result.ok()?.ok()?;
-    if let Some(cache) = cache
-        && let Ok(mut event) = serde_json::from_value::<serenity::MessageCreateEvent>(raw.clone())
-    {
+    let mut event = result.ok()?.ok()?;
+    if let Some(cache) = cache {
         cache.update(&mut event);
     }
-    quote(&observed_message(raw).ok()?)
+    quote(&event.message)
 }
 
 fn message_context(

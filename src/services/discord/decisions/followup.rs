@@ -411,10 +411,12 @@ async fn post(
             return Ok(serde_json::json!({"ok":true,"turn_id":turn_id}));
         }
         let text = format!("{body}\n{}", footer(followup));
-        return crate::services::chat::http::send_notice(&ctx.http, logical, &text)
-            .await
-            .map(receipt)
-            .map_err(replied);
+        return crate::services::chat::http::send_channel_message_pinging_only(
+            &ctx.http, logical, &text, None, None,
+        )
+        .await
+        .map(receipt)
+        .map_err(replied);
     }
     let pinged = ((pings || reminds) && publication::can_ping(&ctx.http, &request).await)
         .then_some(audience.recipient);

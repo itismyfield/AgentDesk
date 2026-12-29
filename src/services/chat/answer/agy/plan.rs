@@ -324,15 +324,6 @@ impl Plan {
         self.recorded.thoughts = thoughts;
         self.recorded.model = model;
         self.recorded.tool_spans = tool_spans;
-        if self.recorded.steered.is_empty()
-            && self.recorded.tool_spans.is_empty()
-            && self.body.is_empty()
-            && matches!(self.recorded.terminal, Terminal::Failed)
-            && self.recorded.footer.as_deref() == Some(self.footer.payload.as_str())
-            && crate::domain::outbound::alert_origin::retry_notice(&self.footer.payload)
-        {
-            self.footer.reply_to = self.key.discord_message();
-        }
         Ok(self)
     }
 }

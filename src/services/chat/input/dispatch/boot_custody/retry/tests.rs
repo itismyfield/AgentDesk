@@ -324,52 +324,35 @@ async fn claude_received_head_cannot_post_when_notice_is_due() {
 
 #[tokio::test]
 async fn codex_received_retained_input_clears_the_restored_post_before_turn_end() {
-    for (channel, card) in [(73679102, false), (73679105, true)] {
-        let mut f = Fixture::new(ProviderKind::Codex, channel, false).await;
-        let (id, end) = f.keyed(true).await;
-        assert!(f.post(TransientIntake::WriterStarting).await);
-        assert_eq!(f.visible(), 1);
-        let (notice, _) = update_notice(&f.journal, |_| false).await.unwrap();
-        let Delivery::Posted(posted) = notice.delivery else {
-            panic!("notice not recorded")
-        };
-        let mut visible = discord_mock::history_message_json(posted, STARTING_NOTICE_TEXT, true);
-        visible["channel_id"] = json!(f.channel.to_string());
-        if card {
-            visible["message_reference"] = json!({"type":0,"message_id":f.input.to_string(),"channel_id":f.channel.to_string()});
-            visible["content"] = json!("");
-            visible["components"] =
-                json!([{"type":17,"components":[{"type":10,"content":STARTING_NOTICE_TEXT}]}]);
-            let mut other = visible.clone();
-            other["id"] = json!((posted + 1).to_string());
-            other["components"][0]["components"][0]["content"] = json!("다른 답글");
-            f.state.seed_history_message(other);
-            let mut foreign = visible.clone();
-            foreign["id"] = json!((posted + 2).to_string());
-            foreign["author"]["id"] = json!("10002");
-            f.state.seed_history_message(foreign);
-        } else {
-            visible["embeds"] = json!([{"footer":{"text":format!("hold-{}", f.input)}}]);
-        }
-        f.state.seed_history_message(visible);
-        update_notice(&f.journal, |notice| {
-            notice.delivery = Delivery::ReservedMarked;
-            true
-        })
-        .await
-        .unwrap();
-        f.receive(&id, end).await;
-        f.restart().await;
-        assert!(
-            f.mailbox
-                .v2_request(|slot| Ok(!slot.as_ref().unwrap().snapshot.retained_inputs.is_empty()))
-                .await
-                .unwrap()
-        );
-        f.resumed().await;
-        assert_eq!(f.visible(), 0);
-        assert_eq!(f.state.deleted(), vec![posted]);
-    }
+    let mut f = Fixture::new(ProviderKind::Codex, 73679102, false).await;
+    let (id, end) = f.keyed(true).await;
+    assert!(f.post(TransientIntake::WriterStarting).await);
+    assert_eq!(f.visible(), 1);
+    let (notice, _) = update_notice(&f.journal, |_| false).await.unwrap();
+    let Delivery::Posted(posted) = notice.delivery else {
+        panic!("notice not recorded")
+    };
+    let mut visible = discord_mock::history_message_json(posted, STARTING_NOTICE_TEXT, true);
+    visible["channel_id"] = json!(f.channel.to_string());
+    visible["embeds"] = json!([{"footer":{"text":format!("hold-{}", f.input)}}]);
+    f.state.seed_history_message(visible);
+    update_notice(&f.journal, |notice| {
+        notice.delivery = Delivery::ReservedMarked;
+        true
+    })
+    .await
+    .unwrap();
+    f.receive(&id, end).await;
+    f.restart().await;
+    assert!(
+        f.mailbox
+            .v2_request(|slot| Ok(!slot.as_ref().unwrap().snapshot.retained_inputs.is_empty()))
+            .await
+            .unwrap()
+    );
+    f.resumed().await;
+    assert_eq!(f.visible(), 0);
+    assert_eq!(f.state.deleted(), vec![posted]);
 }
 
 #[tokio::test]

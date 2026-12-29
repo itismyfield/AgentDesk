@@ -6,10 +6,9 @@ use super::{DiscordPort, GatewayPort, PostOutcome, confirm, serenity};
 use crate::domain::ids::ChannelId;
 use crate::services::chat::agy_delivery::projection::execution_of;
 use crate::services::chat::agy_delivery::{Evidence, Piece, Post, Transport, hash, hash_echo};
-use crate::services::chat::http::{history, message_payload, observed};
 use crate::services::cluster::intake_router_hook::owner_record::output::{Artifact, Scope};
 use adk_runtime::services::discord_http::admitted;
-use serenity::{Channel, ChannelType, Nonce, Permissions};
+use serenity::{Channel, ChannelType, GetMessages, Nonce, Permissions};
 
 #[derive(Clone)]
 pub(super) struct Correlation {
@@ -140,14 +139,13 @@ impl Transport for GatewayPort {
         channel: u64,
         before: Option<NonZeroU64>,
     ) -> Result<Vec<Evidence>, String> {
-        let messages = history(
-            &self.http,
-            channel,
-            before.map(|id| ("before", id.get())),
-            confirm::HISTORY_PAGE,
-        )
-        .await
-        .map_err(|error| error.to_string())?;
+        let mut page = GetMessages::new().limit(confirm::HISTORY_PAGE as u8);
+        if let Some(before) = before {
+            page = page.before(before);
+        }
+        let messages = admitted(serenity::ChannelId::new(channel).messages(&*self.http, page))
+            .await
+            .map_err(|error| error.to_string())?;
         Ok(messages.into_iter().map(evidence).collect())
     }
 
@@ -200,7 +198,12 @@ impl crate::services::chat::agy_delivery::LiveTransport for GatewayPort {
 
     async fn activity(&self, channel: u64, id: NonZeroU64) -> Result<Option<Evidence>, String> {
         use super::http_status;
-        match observed(&self.http, channel, id).await {
+        match admitted(
+            self.http
+                .get_message(serenity::ChannelId::new(channel), id.into()),
+        )
+        .await
+        {
             Ok(message) => Ok(Some(evidence(message))),
             Err(error) if http_status(&error) == Some(404) => Ok(None),
             Err(error) => Err(error.to_string()),
@@ -230,7 +233,7 @@ impl crate::services::chat::agy_delivery::LiveTransport for GatewayPort {
                 &http,
                 ChannelId::new(channel),
                 id.into(),
-                message_payload(edit, None, true),
+                edit,
             )
             .await
             {

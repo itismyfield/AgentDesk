@@ -215,7 +215,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
     let current_bot = context.current_bot_user_id;
     let parent = session_runtime::known_thread_parent(channel_id)
         .unwrap_or_else(|| o_threads::policy_channel(provider, channel_id.get()));
-    let noticed = classification::noticed_messages(api, history.scanned, current_bot);
+    let noticed = classification::noticed_messages(history.scanned, current_bot);
     let owned = adk_runtime::services::remote_agent_mailbox::historical_messages(
         shared.pg_pool.as_ref(),
         messages
@@ -229,10 +229,6 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
     let hold_expired = retry.is_some_and(|s| s.hold_expired_at(context.scan_instant));
     for msg in messages {
         let mid = msg.id.get();
-        if api.notice(msg).is_some() {
-            pass.frontier.settle(mid);
-            continue;
-        }
         if unanswered.is_some()
             && scan_progress::read(provider, channel_id).is_some_and(|after| mid <= after)
         {

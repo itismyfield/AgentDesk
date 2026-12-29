@@ -47,7 +47,6 @@ pub(super) struct TurnSummaryRun {
 }
 
 struct Turn {
-    tool_used: bool,
     thoughts: Thoughts,
     source: Option<PathBuf>,
     codex_source: Option<SourceId>,
@@ -178,7 +177,6 @@ impl TurnSummaryRun {
             .map(|(_, model)| (model.model, model.effort))
             .unwrap_or_default();
         self.open = Some(Turn {
-            tool_used: false,
             thoughts: Default::default(),
             source: self.current_source.clone(),
             codex_source: codex_source.cloned(),
@@ -321,12 +319,6 @@ impl TurnSummaryRun {
         }
     }
 
-    pub(super) fn tool(&mut self) {
-        if let Some(turn) = self.open.as_mut() {
-            turn.tool_used = true;
-        }
-    }
-
     pub(super) fn observe(&mut self, value: &Value) {
         if self.provider != ShadowProvider::Codex {
             return;
@@ -437,11 +429,15 @@ impl TurnSummaryRun {
             return Vec::new();
         };
         let mut work = Vec::new();
-        let piece = |unit_key, payload: String| {
-            let retry = !turn.tool_used
-                && turn.started.is_some()
-                && crate::domain::outbound::alert_origin::retry_notice(&payload);
-            PieceWork::summary(unit_key, payload, retry)
+        let piece = |unit_key, payload| {
+            Derived::Piece(PieceWork {
+                tool_card_members: Vec::new(),
+                unit_key,
+                index: 0,
+                payload,
+                notice_origin: None,
+                reply: None,
+            })
         };
         if version >= crate::services::tui_o::shadow::CODEX_TERMINAL_ERROR_VERSION
             && let Some(((error, cause, _), id)) = error.as_ref().zip(id)

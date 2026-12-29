@@ -415,8 +415,8 @@ mod retry {
                     _ => NOTICE_TEXT,
                 };
                 let mut message = direct_intent(channel, text, false);
-                message.nonce = Some(marker);
-                message.reference = Some((channel, input));
+                message.nonce = Some(marker.clone());
+                message.embed = Some(serde_json::json!({"footer":{"text":marker}}));
                 match shared.outbound()?.deliver(message).await {
                     DeliveryResult::TransientFailure {
                         reason: error,

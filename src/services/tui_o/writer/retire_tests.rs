@@ -819,7 +819,7 @@ async fn a_final_prompt_hole_accepts_a_late_classifier_stop() {
     for item in owed {
         writer.deliver(&item).await;
     }
-    assert_eq!(visible_posts(harness.port.posts()), [SAFETY_REFUSAL_NOTICE]);
+    assert_eq!(harness.port.posts(), [SAFETY_REFUSAL_NOTICE]);
 }
 
 type GcActor =

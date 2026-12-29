@@ -98,32 +98,17 @@ async fn find_marked(
     let bot_id = admitted(http.get_current_user()).await?.id;
     let mut cursor = sdk_message(wanted.after);
     loop {
-        let messages = super::super::http::history(
-            http,
-            wanted.channel.get(),
-            Some(("after", cursor.get())),
-            100,
-        )
-        .await?;
+        let page = serenity::GetMessages::new().after(cursor).limit(100);
+        let messages = admitted(sdk_channel(wanted.channel).messages(http, page)).await?;
         if let Some(posted) = messages.iter().find(|message| {
             message.author.id == bot_id
-                && wanted.texts.contains(
-                    &crate::domain::outbound::alert_origin::strip_operational_alert_origin(
-                        &message.content,
-                    )
-                    .0
-                    .trim_start(),
-                )
-                && (message.message_reference.as_ref().is_some_and(|r| {
-                    r.kind == serenity::MessageReferenceKind::Default
-                        && r.message_id == Some(sdk_message(wanted.after))
-                        && r.channel_id == sdk_channel(wanted.channel)
-                }) || message.embeds.iter().any(|embed| {
+                && wanted.texts.contains(&message.content.as_str())
+                && message.embeds.iter().any(|embed| {
                     embed
                         .footer
                         .as_ref()
                         .is_some_and(|footer| footer.text == wanted.footer)
-                }))
+                })
         }) {
             return Ok(Some(message_id(posted.id)));
         }
@@ -149,8 +134,8 @@ pub fn user_name(cache: &RuntimeHttpCache, user: UserId) -> PortFuture<'_, Optio
     })
 }
 
-pub fn safety_refused(_cache: &RuntimeHttpCache, channel: u64, key: &str) {
-    safety_refusal_card::refused(channel, key, None);
+pub fn safety_refused(cache: &RuntimeHttpCache, channel: u64, key: &str) {
+    safety_refusal_card::refused(channel, key, bot_http::bot(cache));
 }
 
 pub fn archive_threads(cache: &RuntimeHttpCache, source: ChannelId) {

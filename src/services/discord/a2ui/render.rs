@@ -3,6 +3,7 @@ use crate::domain::message_split::byte_index_at_discord_message_units as unit_en
 use crate::domain::message_split::{UnicodeWidthStr, discord_message_units};
 use chrono::{DateTime, Utc};
 use regex::Regex;
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
@@ -20,7 +21,27 @@ static IMAGE_URL: LazyLock<Regex> = LazyLock::new(|| {
     .expect("valid image URL pattern")
 });
 
-pub use crate::services::chat::http::DiscordMessage;
+#[derive(Debug, Serialize)]
+pub struct DiscordMessage {
+    flags: u64,
+    allowed_mentions: Value,
+    pub(super) components: [Value; 1],
+}
+
+impl DiscordMessage {
+    pub fn container(components: Vec<Value>, allowed_mentions: Value) -> Self {
+        Self {
+            flags: (1 << 15) | crate::services::chat::http::NO_LINK_PREVIEWS.bits(),
+            allowed_mentions,
+            components: [json!({"type": 17, "components": components})],
+        }
+    }
+
+    pub fn accent(mut self, color: u32) -> Self {
+        self.components[0]["accent_color"] = json!(color);
+        self
+    }
+}
 
 #[derive(Debug)]
 pub struct RenderedSurface {

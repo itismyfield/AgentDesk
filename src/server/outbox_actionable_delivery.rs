@@ -60,7 +60,13 @@ fn should_fallback_to_notify(
         && crate::services::message_outbox::is_actionable_ops_alert(source, reason_code)
 }
 
-use session_notice::{card_notice, delivery_content};
+fn delivery_content(content: &str, source: &str, reason_code: Option<&str>) -> String {
+    if crate::services::message_outbox::is_non_turn_operational_alert(source, reason_code) {
+        crate::domain::outbound::alert_origin::prepend_operational_alert_origin(content)
+    } else {
+        content.to_string()
+    }
+}
 
 pub(super) fn delivery_options(
     row: &PendingMessageOutboxRow,
@@ -69,7 +75,6 @@ pub(super) fn delivery_options(
         crate::services::chat::outbound::send_gate::ManualOutboundOptions {
             allow_unbound_internal_channel: true,
             trusted_internal_outbox: true,
-            notice: card_notice(row),
             channel_owner_provider: if row.source
                 == crate::services::message_outbox::LIFECYCLE_NOTIFIER_SOURCE
                 && row.reason_code.as_deref() == Some("lifecycle.background_task_complete")
@@ -132,7 +137,7 @@ pub(super) async fn deliver(
         .as_deref()
         .is_some_and(|reason| reason.starts_with("remote_agent."))
     {
-        return routing_notice::deliver_owned(registry, pg_pool, row, card_notice(row))
+        return routing_notice::deliver_owned(registry, pg_pool, row)
             .await
             .unwrap_or_else(|(status, reason)| (status.into(), reason))
             .into();

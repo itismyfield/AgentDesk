@@ -134,7 +134,6 @@ impl ManualDeliveryOutcome {
 #[derive(Clone)]
 pub(super) struct SerenityManualOutboundClient {
     pub(super) http: Arc<serenity::Http>,
-    pub(super) notice: bool,
     pub(super) untrusted_text: bool,
     pub(super) preview_parent: Option<ChannelId>,
     pub(super) handoff: Option<HandoffPost>,
@@ -559,28 +558,15 @@ impl SerenityManualOutboundClient {
         let hint = self.preview_parent.filter(|_| {
             known_thread_parent(channel).is_none() && relation(channel.get()) == Relation::NotChild
         });
-        let posted = if self.notice
-            && crate::domain::outbound::alert_origin::notice_body(
-                serde_json::json!(&message)["content"]
-                    .as_str()
-                    .unwrap_or_default(),
-            )
-            .is_some()
-        {
-            use crate::services::chat::http::{message_payload, post_message};
-            post_message(&self.http, channel, message_payload(message, None, false)).await
-        } else {
-            dispatch_channel_message_with_policy(
-                &self.http,
-                channel,
-                message,
-                untrusted,
-                hint.or(Some(channel)),
-            )
-            .await
-        };
-        posted
-            .map(|message| message.id.get().to_string())
-            .map_err(classify_discord_post_error)
+        dispatch_channel_message_with_policy(
+            &self.http,
+            channel,
+            message,
+            untrusted,
+            hint.or(Some(channel)),
+        )
+        .await
+        .map(|message| message.id.get().to_string())
+        .map_err(classify_discord_post_error)
     }
 }

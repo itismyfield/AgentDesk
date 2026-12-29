@@ -95,7 +95,6 @@ pub(super) async fn deliver_owned(
     registry: &HealthRegistry,
     pool: &PgPool,
     row: &PendingMessageOutboxRow,
-    notice: bool,
 ) -> Result<(String, String), (&'static str, String)> {
     use crate::services::chat::outbound::send_gate;
     use adk_runtime::services::remote_agent_mailbox::{Error, destination};
@@ -137,14 +136,7 @@ pub(super) async fn deliver_owned(
         }
         let message = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            send_gate::mailbox_receipt(
-                http,
-                (owner.channel, owner.bot),
-                &content,
-                &nonce,
-                started,
-                notice,
-            ),
+            send_gate::mailbox_receipt(http, (owner.channel, owner.bot), &content, &nonce, started),
         )
         .await
         .map_err(retryable)??;
