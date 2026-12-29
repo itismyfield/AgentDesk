@@ -9,11 +9,25 @@ impl TaskCardPayload {
 
     pub(super) fn is_completion_card(&self) -> bool {
         match self {
-            Self::Task(note) => {
-                !self.is_monitor() && note.result.as_deref().is_some_and(|s| !s.trim().is_empty())
-            }
+            Self::Task(note) => card::has_completion_body(note),
             Self::Subagent(card) => card.lines().skip(1).any(|line| !line.trim().is_empty()),
         }
+    }
+
+    pub(super) fn card_status(&self) -> Option<&'static str> {
+        if !self.is_completion_card() {
+            return None;
+        }
+        let icon = match self {
+            Self::Task(note) => card::note_title(note).0,
+            Self::Subagent(text) => text.split_whitespace().next()?,
+        };
+        Some(match icon {
+            "❌" => "실패",
+            "🛑" => "멈춤",
+            "✅" => "완료",
+            _ => "진행 중",
+        })
     }
 
     pub(super) fn monitor_fingerprint(&self) -> String {
@@ -58,27 +72,10 @@ impl TaskCardPayload {
                     prepend_inline_operational_alert_origin(&inline::subtext(icon, &detail))
                 }
             }
-            Self::Subagent(text) if self.is_completion_card() => {
-                let (header, body) = text.split_once('\n').unwrap_or((text, ""));
-                let (icon, title) = header.split_once(' ').unwrap_or(("📋", header));
-                if title.starts_with("**") && title.ends_with("**") {
-                    text.clone()
-                } else {
-                    format!("{icon} **{title}**\n{body}")
-                }
-            }
+            Self::Subagent(text) if self.is_completion_card() => text.clone(),
             Self::Subagent(text) => {
-                let header = text.lines().next().unwrap_or("📋 Subagent notification");
-                let icon = if header.starts_with('✅') {
-                    "✅"
-                } else if header.starts_with('❌') {
-                    "❌"
-                } else if header.starts_with("⚠️") {
-                    "⚠️"
-                } else {
-                    "📋"
-                };
-                let header = header.strip_prefix(icon).unwrap_or(header).trim_start();
+                let line = text.lines().next().unwrap_or_default();
+                let (icon, header) = line.split_once(' ').unwrap_or(("📋", line));
                 inline::subtext(icon, header)
             }
         }

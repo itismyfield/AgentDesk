@@ -813,36 +813,20 @@ fn storable(text: &str) -> String {
 }
 
 fn normalize_events(events: &[SessionTranscriptEvent]) -> Vec<SessionTranscriptEvent> {
-    events
-        .iter()
-        .filter_map(|event| {
-            let mut normalized = event.clone();
-            normalized.content = storable(&normalized.content);
-            for field in [
-                &mut normalized.summary,
-                &mut normalized.tool_name,
-                &mut normalized.status,
-            ] {
-                *field = field.as_deref().map(storable).filter(|v| !v.is_empty());
-            }
-
-            if normalized.content.is_empty()
-                && normalized.summary.is_none()
-                && normalized.tool_name.is_none()
-                && !matches!(
-                    normalized.kind,
-                    SessionTranscriptEventKind::Thinking
-                        | SessionTranscriptEventKind::Result
-                        | SessionTranscriptEventKind::Error
-                        | SessionTranscriptEventKind::System
-                )
-            {
-                return None;
-            }
-
-            Some(normalized)
-        })
-        .collect()
+    let mut output = Vec::with_capacity(events.len());
+    for event in events {
+        let mut normalized = event.clone();
+        normalized.content = storable(&normalized.content);
+        for field in [
+            &mut normalized.summary,
+            &mut normalized.tool_name,
+            &mut normalized.status,
+        ] {
+            *field = field.as_deref().map(storable).filter(|v| !v.is_empty());
+        }
+        SessionTranscriptEvent::append(&mut output, normalized);
+    }
+    output
 }
 
 #[cfg(test)]
