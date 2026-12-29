@@ -607,8 +607,15 @@ async fn handoff_restores_reply_contract_only_for_the_receiving_session_pg() {
             .unwrap(),
         Handoff::Duplicate
     ));
-    assert_eq!(posted["components"][1]["spoiler"], true);
-    assert!(calls[0].contains("원문"));
+    let parts = &posted["components"][0]["components"];
+    let full = format!("**alice → bob** · 보낸 채널 미상\n{request}");
+    let front = parts[0]["content"].as_str().unwrap();
+    assert!(full.starts_with(front) && front.chars().count() == 200);
+    assert_eq!(parts[1]["type"], 24);
+    let item = &parts[1]["items"][0];
+    assert_eq!(item["label"], "전문 보기");
+    assert_eq!(item["expanded"], false);
+    assert_eq!(item["components"][0]["content"], full);
     assert!(
         !calls[0].contains("회신 필수 계약"),
         "private contract on Discord"
