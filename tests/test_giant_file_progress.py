@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from collections import Counter
 from contextlib import redirect_stderr
 from pathlib import Path
 from unittest import mock
@@ -229,6 +230,63 @@ class GiantRealSnapshotTest(unittest.TestCase):
         with mock.patch.dict(P.os.environ, env, clear=True), mock.patch.object(P, "EVIDENCE", self.evidence), redirect_stderr(err):
             rc = P.main()
         return rc, json.loads(self.evidence.read_text()), err.getvalue()
+
+    @mock.patch.dict(P.os.environ, GITHUB_ACTIONS="false", GFP_EVENT_NAME="")
+    def test_production_cache_tracks_analyzer_imports_across_runs(self):
+        scripts = self.repo / "scripts"
+        for path in (ROOT / "scripts").rglob("*.py"):
+            self.put(path.relative_to(ROOT), path.read_text(encoding="utf-8"))
+        self.git("update-ref", "refs/remotes/origin/main", self.base)
+        self.put("src/fixture.rs", 'fn f() { sqlx::query("SELECT 1"); }\n#[cfg(test)] mod tests {}\n' +
+                 "pub fn fixture() {}\n" * 1200)
+        program = """
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path.cwd()))
+from ci.rust_test_sources import walk
+root = Path.cwd().parent
+source = root / 'src/fixture.rs'
+def report_imports():
+    for module in sys.modules.copy().values():
+        path = getattr(module, '__file__', None)
+        if path and Path(path).is_relative_to(Path.cwd()):
+            print(Path(path).relative_to(Path.cwd()).as_posix())
+inventory = walk(source, root, production=True)
+report_imports()
+from rust_sql_inventory import collect_sql
+result = collect_sql(root, inventory)
+assert result['counts']['literal'] == 1
+report_imports()
+from check_config_snapshot_readers import production_sources
+from generate_inventory_docs import test_line_numbers
+from audit_maintainability.checks.giant_file_ratchet import CHECK
+assert not production_sources(root, [source], set(), [])[1]
+assert test_line_numbers(source.read_text(), source) == {2}
+assert any(row.extra.get('delta') == '2' for row in CHECK.runner(set()))
+"""
+
+        def scan():
+            imports = subprocess.check_output([sys.executable, "-IB", "-c", program], cwd=scripts, text=True)
+            return imports.splitlines(), set((self.repo / ".git").rglob("*.marshal"))
+
+        imports, entries = scan()
+        self.assertTrue(imports)
+        self.assertEqual(len(entries), 5)
+        self.put("scripts/unrelated.py", "x = 1")
+        self.assertEqual(scan()[1], entries)
+        expected = Counter(imports)
+        expected.update({"check_config_snapshot_readers.py": 1, "rust_production.py": 1, "rust_cfg.py": 2,
+                         "ci/rust_test_sources.py": 3, "rust_lex.py": 3, "giant_file_progress.py": 1,
+                         "audit_maintainability/checks/giant_files.py": 1,
+                         "audit_maintainability/checks/giant_file_ratchet.py": 1})
+        expected["generate_inventory_docs.py"] = 2
+        for name, affected in expected.items():
+            with self.subTest(module=name):
+                with (scripts / name).open("a") as script:
+                    script.write("\n")
+                before = entries
+                _, entries = scan()
+                self.assertEqual(len(entries - before), affected)
 
     def test_audit_reuses_only_base_module_counts_outside_ci(self):
         from audit_maintainability.checks import giant_file_ratchet as audit

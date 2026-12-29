@@ -234,13 +234,16 @@ async fn two_nodes_never_share_the_last_seat_of_a_resource_pg() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn released_pause_does_not_admit_two_items_into_one_project_seat_pg() {
     let lab = Lab::new().await;
-    lab.project("code", "checked").await;
+    lab.project("code", "reviewed").await;
     sqlx::query("UPDATE projects SET max_active_items=1 WHERE id='code'")
         .execute(&lab.pool)
         .await
         .unwrap();
     let a = lab.add("code", "a", &[]).await.unwrap();
     let b = lab.add("code", "b", &[]).await.unwrap();
+    for uid in [a.uid, b.uid] {
+        lab.finish(uid, "make", "", made(json!({"doc":1}))).await;
+    }
     let a = lab.plan(a.uid).await.1.remove(0).id;
     let b = lab.plan(b.uid).await.1.remove(0).id;
     let (first, second) = tokio::join!(lab.take(a), lab.take(b));
@@ -249,7 +252,8 @@ async fn released_pause_does_not_admit_two_items_into_one_project_seat_pg() {
     let held = accepted.remove(0);
     let next = if held.id == a { b } else { a };
     assert!(lab.take(next).await.unwrap().is_empty());
-    assert!(lab.report(&held, made(json!({"doc":1}))).await.0);
+    let pass = json!({"status":"ok","criteria":[{"id":"done","pass":true,"reason":"확인"}]});
+    assert!(lab.report(&held, pass).await.0);
     assert_eq!(lab.take(next).await.unwrap().len(), 1);
     lab.close().await;
 }

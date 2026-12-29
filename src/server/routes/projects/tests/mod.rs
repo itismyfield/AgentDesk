@@ -400,60 +400,43 @@ async fn a_paused_tool_frees_the_project_seat_in_the_same_tick_pg() {
 }
 
 #[cfg(unix)]
-async fn overbooked_after_pause() -> (world::World, Config) {
-    use crate::db::projects::runs;
-    let world = world::World::with(|source| {
-        source["projects"]["paused_build_nodes"] = json!(["here"]);
-        source["projects"]["max_agent_runs"] = json!(2);
-    })
-    .await;
+#[tokio::test]
+async fn merge_starts_while_review_uses_the_only_project_seat_pg() {
+    let world = world::World::open().await;
     world
         .shaped("code", world::thread(), |body| {
             body["project"]["max_active_items"] = json!(1);
             body["pipeline"]["stages"] = json!([
-                {"id": "design", "name": "설계", "optional": true,
-                 "run": {"agent": "writer", "brief": "설계한다"}, "outputs": {"doc": "data"}},
-                {"id": "package", "name": "착지 도구", "needs": ["design"],
+                {"id": "review", "name": "리뷰", "optional": true,
+                 "run": {"agent": "writer", "brief": "검토한다"}, "outputs": {"doc": "data"}},
+                {"id": "merge", "name": "합치기", "needs": ["review"],
                  "run": {"tool": "land"}, "outputs": {"main": "data"}},
             ]);
         })
         .await;
-    let mut config = (*world.site.config).clone();
-    let take = async |config: &Config, id: &str, stage: &str| {
-        let runs = item_runs(&world, "code", id).await;
-        let run = runs.iter().find(|run| run["stage_id"] == stage).unwrap();
-        let run = run["id"].as_str().unwrap().parse().unwrap();
-        let seats = &config.projects.resources;
-        let taken = runs::consume(&world.site.pool, &config.workspaces, seats, run, world.node);
-        taken.await.unwrap()
-    };
-    let engine = tick_engine(&world, None);
-    world.add("code", "first", "초안").await;
-    engine.tick(&config).await.unwrap();
-    let design = take(&config, "first", "design").await.remove(0);
-    let token = design.evidence["token"].as_str();
-    let made = json!({"status": "ok", "outputs": {"doc": {"text": "초안"}}});
-    let (pool, workspaces) = (&world.site.pool, &config.workspaces);
-    use crate::services::git::worktree_resolver::clean_review;
-    runs::submit(
-        pool,
-        workspaces,
-        design.id,
-        token,
-        &made,
-        "fixture",
-        clean_review,
-    )
-    .await
-    .unwrap();
-    world.add("code", "second", "초안").await;
-    engine.tick(&config).await.unwrap();
-
-    config.projects.paused_build_nodes.clear();
-    config.projects.max_agent_runs = 1;
-    assert_eq!(take(&config, "first", "package").await.len(), 1);
-    assert!(take(&config, "second", "design").await.is_empty());
-    (world, config)
+    let config = &world.site.config;
+    let engine = tick_engine(&world, Some(world.bots()));
+    world.add("code", "first", "검토 중").await;
+    engine.tick(config).await.unwrap();
+    engine.tick(config).await.unwrap();
+    assert_eq!(
+        item_runs(&world, "code", "first").await[0]["state"],
+        "started"
+    );
+    let ship = json!({"id":"ship", "title":"합치기", "priority":"1", "skip":["review"],
+        "acceptance":[{"id":"done","text":"합친다"}]});
+    world.answers("land-ship", &json!({"status":"ok", "outputs":{"main":1}}));
+    world.site.done("POST", "/projects/code/items", ship).await;
+    engine.tick(config).await.unwrap();
+    for call in world.runner().round(config).await.unwrap().1 {
+        call.await.unwrap();
+    }
+    assert_eq!(world.calls("land-ship").len(), 1);
+    assert_eq!(
+        item_runs(&world, "code", "first").await[0]["state"],
+        "started"
+    );
+    world.site.close().await;
 }
 
 #[cfg(unix)]
@@ -488,18 +471,25 @@ fn observes(body: &mut Value) {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_capped_thread_reservation_leaves_its_slot_to_the_next_project_pg() {
-    let (world, config) = overbooked_after_pause().await;
+    let world = world::World::open().await;
+    let mut config = (*world.site.config).clone();
+    config.projects.max_agent_runs = 2;
+    world.shaped("code", world::thread(), observes).await;
+    let live = tick_engine(&world, Some(world.bots()));
+    world.add("code", "first", "초안").await;
+    live.tick(&config).await.unwrap();
+    live.tick(&config).await.unwrap();
+    world.add("code", "second", "초안").await;
+    live.tick(&config).await.unwrap();
+    let limit = json!({"expected_revision": 1, "max_active_items": 1});
+    world.site.done("PATCH", "/projects/code", limit).await;
     world.shaped("probe", world::thread(), observes).await;
     world.add("probe", "p1", "초안").await;
-    let mut roomy = config.clone();
-    roomy.projects.max_agent_runs = 2;
-    let quiet = tick_engine(&world, None);
-    quiet.tick(&roomy).await.unwrap();
+    live.tick(&config).await.unwrap();
     assert_eq!(
         item_runs(&world, "probe", "p1").await[0]["state"],
         "reserved"
     );
-    let live = tick_engine(&world, Some(world.bots()));
     let aged = "UPDATE stage_runs SET reserved_at=NOW()-INTERVAL '11 minutes' WHERE id=$1";
     let second = item_runs(&world, "code", "second").await;
     world.sql(aged, &second[0]).await;
