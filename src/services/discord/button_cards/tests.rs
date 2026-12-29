@@ -1181,8 +1181,13 @@ fn a_permission_window_is_one_card_that_allows_once_or_refuses_pg() {
         (HostKind::Rex, 86_030_002),
     ] {
         on_desk(kind, (id, None), async |desk| {
-            let command =
-                r#"rm -- "/Users/alice/a b" /home/bob/project @scope https://example.invalid/"#;
+            let command = concat!(
+                r#"rm -- "/Users/alice/a b" /home/bob/project @scope https://example.invalid/ "#,
+                r#"src/services/discord/session_choice ./target/debug/build/agentdesk-cache "#,
+                r#"/Users/alice/.adk/wt/rvtmp-rv-i12631-stop-buttons-945ff9e "#,
+                r#"/tmp/a65c8795-7549-4337-88d7-3ab8e7d9c14f /Users/alice/my\ dir "#,
+                r#"C:\Users\bob\work C:/Users/bob/more /home/bob /Users/alice"#
+            );
             let input =
                 json!({"tool_input":{"command":command,"description":"private-description"}});
             let first = desk.permission("Bash", input.clone());
@@ -1193,6 +1198,14 @@ fn a_permission_window_is_one_card_that_allows_once_or_refuses_pg() {
                 "{card}"
             );
             assert!(shown.contains("https:/\u{200b}/example.invalid/"));
+            assert!(shown.contains(
+                "src/services/discord/session_choice ./target/debug/build/agentdesk-cache"
+            ));
+            assert!(shown.contains("~/.adk/wt/rvtmp-rv-i12631-stop-buttons-945ff9e"));
+            assert!(shown.contains(
+                r#"/tmp/a65c8795-7549-4337-88d7-3ab8e7d9c14f ~/my\\ dir ~\\work ~/more ~ ~"#
+            ));
+            assert!(!shown.contains("alice") && !shown.contains("bob"));
             assert!(!shown.contains("private-description"));
             assert_eq!(
                 buttons(&card).into_iter().map(|b| b.0).collect::<Vec<_>>(),
@@ -1523,6 +1536,13 @@ fn a_command_too_long_to_show_can_only_be_refused_pg() {
             (1, format!("echo {}", "a".repeat(1200))),
             (2, "rm -- a\u{200b}b".into()),
             (3, "curl --token=private-value".into()),
+            (4, "curl https://user:private-value@example.invalid/".into()),
+            (5, "rm -- /home/bob/private-value_ghp_faketoken".into()),
+            (6, r"curl --to\ken=private-value".into()),
+            (
+                7,
+                "echo '-----BEGIN PRIVATE KEY-----\nprivate-value'".into(),
+            ),
         ] {
             let pending = desk.permission("Bash", json!({"tool_input":{"command":command}}));
             let card = desk.shown(id).await;
@@ -2012,9 +2032,26 @@ fn partial_tool_details_allow_refusal_without_disclosing_inputs_pg() {
                 json!({"url":format!("https://example.invalid/?q={private}"),"prompt":private}),
             ),
             (3, "mcp__desk__lookup", json!({"query":private})),
+            (
+                4,
+                "mcp__github__create_pull_request_review",
+                json!({"body":private}),
+            ),
+            (
+                5,
+                "Write",
+                json!({"file_path":"session_lifecycle_transition_tests.rs","content":private}),
+            ),
         ] {
             let hook = desk.permission(tool, json!({"tool_input":input}));
             let card = desk.shown(id).await;
+            assert!(card.to_string().contains(tool));
+            if id == 5 {
+                assert!(
+                    card.to_string()
+                        .contains("session_lifecycle_transition_tests.rs")
+                );
+            }
             let labels: Vec<_> = buttons(&card).into_iter().map(|b| b.0).collect();
             assert_eq!(labels, ["이번 한 번 허용", "거절"]);
             assert!(

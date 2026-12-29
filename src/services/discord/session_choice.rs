@@ -25,6 +25,7 @@ use crate::config::session_hosts::local_node;
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 use crate::db::postgres::shared_config;
 use crate::domain::provider::ProviderKind;
+use crate::domain::tool_summary::{choice_text, permission_text};
 use crate::services::channel_roles::config_projection::{binding_provider, find_channel_binding};
 use crate::services::claude_tui::composer_lock::try_with_composer_mutation_lock;
 use crate::services::claude_tui::hook_server::{
@@ -34,11 +35,9 @@ use crate::services::claude_tui::hook_server::{
 use crate::services::session_host::model::BlockedKind;
 use crate::services::session_host::registry::CoreExecution;
 use crate::services::session_host::{HostKey, HostMutation, HostStatusObservation};
-use crate::utils::redact::redact_known_secrets;
 
 const PREFIX: &str = "sc:";
 const CHOICE: &str = "session_choice";
-const SHOWN_CHARS: usize = 900;
 const CONFIRM_WITHIN: Duration = Duration::from_secs(5);
 const CONFIRM_EVERY: Duration = Duration::from_millis(200);
 const RETRY: Duration = Duration::from_secs(3);
@@ -116,59 +115,30 @@ fn collapsed(text: &str) -> String {
 }
 
 fn asked_in(window: &ChoiceWindow, asked: &ChoiceRequest) -> bool {
-    let Some(record) = &window.record else {
+    let (Some(record), ChoiceRequest::Question { title, options }) = (&window.record, asked) else {
         return false;
     };
-    match asked {
-        ChoiceRequest::Approval { .. } | ChoiceRequest::Permission(..) => false,
-        ChoiceRequest::Question { title, options } => {
-            let labels: Vec<_> = options.iter().map(|(label, _)| label.as_str()).collect();
-            let answer = format!("answer: {title} ({})", labels.join(" · "));
-            record.kind == Some(BlockedKind::Question) && record.says(&collapsed(&answer))
-        }
-    }
+    let labels: Vec<_> = options.iter().map(|(label, _)| label.as_str()).collect();
+    let answer = format!("answer: {title} ({})", labels.join(" · "));
+    record.kind == Some(BlockedKind::Question) && record.says(&collapsed(&answer))
 }
 
-fn unseen(c: char) -> bool {
-    (c.is_control() && !matches!(c, '\n' | '\t'))
-        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
-            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0e}'
-            | '\u{feff}' | '\u{ffa0}' | '\u{e0000}'..='\u{e0fff}')
-}
-
-fn whole(text: &str) -> (String, bool) {
-    let shown: String = redact_known_secrets(text)
-        .chars()
-        .filter(|c| !unseen(*c))
-        .take(SHOWN_CHARS)
-        .collect::<String>()
-        .replace("```", "'''");
-    let whole = shown == text;
-    (shown, whole)
-}
-
-fn permission_prompt(window: &ChoiceWindow, core: &CoreExecution) -> Option<Prompt> {
+fn permission_prompt(window: &ChoiceWindow, core: &CoreExecution, project: bool) -> Option<Prompt> {
     let record = window.record.as_ref()?;
-    let stamp = record.reported_at?;
     if record.kind != Some(BlockedKind::Permission) || record.says("multiple prompts") {
         return None;
     }
     let claude = window.owner.provider == "claude";
-    let mut prompt = Prompt {
-        title: format!("{} 권한 요청", if claude { "Claude" } else { "Codex" }),
-        first_screen: window.first_screen,
-        reported_at: Some(stamp),
-        request: Some((stamp as u64, String::new())),
-        ..Default::default()
-    };
+    let mut prompt = describe(window, project)?;
+    prompt.request = Some((record.reported_at? as u64, String::new()));
     if window.folder_trust() && matches!(window.owner.provider.as_str(), "claude" | "codex") {
         let dir = core.working_dir()?;
         let path = dir.to_str()?;
         let node = &window.owner.owner_node;
         if !dir.is_absolute()
             || node.is_empty()
-            || !whole(path).1
-            || !whole(node).1
+            || !choice_text(path).1
+            || !choice_text(node).1
             || path.chars().chain(node.chars()).any(char::is_control)
         {
             return None;
@@ -179,7 +149,7 @@ fn permission_prompt(window: &ChoiceWindow, core: &CoreExecution) -> Option<Prom
             ""
         };
         prompt.text = format!(
-            "{TRUST}\n컴퓨터 {node}\n```\n{path}\n```\n{scope}신뢰하면 폴더 설정과 훅이 명령을 실행할 수 있어요."
+            "{TRUST}\n컴퓨터 {node}\n```\n{path}\n```\n{scope}신뢰하면 폴더 설정과 훅이 명령을 실행할 수 있어요. 터미널 목록에서 직접 확인할 수도 있어요."
         );
         prompt.text = prompt
             .text
@@ -189,9 +159,7 @@ fn permission_prompt(window: &ChoiceWindow, core: &CoreExecution) -> Option<Prom
         prompt.choices.push(Answer::Trust);
     } else if claude && !window.first_screen && record.status_id.is_none() {
         let target = record.message().strip_prefix("approve Bash: ")?;
-        let text = crate::domain::tool_summary::permission_text(target)
-            .filter(|_| whole(target).1)
-            .unwrap_or_default();
+        let text = permission_text(target).unwrap_or_default();
         prompt.text = format!(
             "요청을 전할 연결이 없어 거절만 누를 수 있어요. 터미널에서 답해 주세요.\n```\n{text}\n```"
         );
@@ -207,19 +175,16 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
     let record = window.record.as_ref();
     let message = record.map_or("", |r| r.message());
     let choice = window.question.as_ref().map(|q| &q.request);
-    let kind = choice
-        .map(|q| match q.2 {
-            ChoiceRequest::Approval { .. } => Permission,
-            _ => Question,
-        })
-        .or_else(|| record?.kind);
+    let kind = match choice {
+        Some((_, _, ChoiceRequest::Approval { .. })) => Some(Permission),
+        Some(_) => Some(Question),
+        None => record.and_then(|r| r.kind),
+    };
     let claude = window.owner.provider == "claude";
     let (kind_name, action) = match kind {
         _ if !claude && !project && choice.is_none() && kind != Some(Permission) => return None,
         Some(Question) => ("질문", "질문에 답해 주세요."),
-        Some(Permission) if window.folder_trust() => {
-            ("권한 요청", "이 폴더를 신뢰할지 직접 선택해 주세요.")
-        }
+        Some(Permission) if window.folder_trust() => ("권한 요청", TRUST),
         Some(Permission) => ("권한 요청", "권한을 허용할지 직접 선택해 주세요."),
         _ if !project && !window.first_screen => return None,
         Some(Auth) => ("로그인 요청", "로그인해 주세요."),
@@ -236,31 +201,28 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
         reported_at: record.and_then(|r| r.reported_at),
         ..Default::default()
     };
-    if window.first_screen {
+    if window.first_screen || (kind == Some(Permission) && choice.is_none()) {
         prompt.text = format!("터미널 목록에서 이 대화의 {provider} 창을 열고 {action}");
         prompt.waiting = project.then(|| prompt.text.clone());
         return Some(prompt);
     }
-    prompt.waiting = (project && choice.is_none()).then(|| {
-        let msg = match kind {
-            Some(Permission) if window.folder_trust() => TRUST.to_owned(),
-            Some(Permission) => action.to_owned(),
-            _ => whole(message).0,
-        };
-        format!(
-            "{kind_name} · {msg} 터미널 목록에서 이 스레드의 {provider} 세션을 열어 답해 주세요."
-        )
-    });
-    prompt.text =
-        "터미널에서 이 세션을 넘겨받아 답해 주세요. 확인된 선택지가 있으면 여기에 버튼이 생겨요."
-            .into();
+    prompt.waiting = match kind {
+        Some(Permission) if project => Some(format!("{kind_name} · {action}")),
+        _ if project && choice.is_none() => Some(format!(
+            "{kind_name} · {} 터미널 목록에서 이 스레드의 {provider} 세션을 열어 답해 주세요.",
+            choice_text(message).0
+        )),
+        _ => None,
+    };
+    prompt.text = "터미널에서 답해 주세요. 어떤 요청인지 확인되면 여기에 버튼이 생겨요.".into();
     let request = choice.cloned().map(|(seq, id, ask)| (seq, id, ask, None));
     let hook = || choice_request(&window.nonce, |asked| claude && asked_in(window, asked));
     let Some((seq, id, asked, agent)) = request.or_else(hook) else {
         return Some(prompt);
     };
     if let Some(agent) = agent {
-        let who = format!("Claude의 서브에이전트 {}", collapsed(&whole(&agent).0));
+        let agent = collapsed(&choice_text(&agent).0);
+        let who = format!("Claude의 서브에이전트 {agent}");
         prompt.title = format!("{} · {kind_name}", who.trim_end());
     }
     prompt.request = Some((seq, id.clone()));
@@ -272,10 +234,7 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
             allow,
             ..
         } => {
-            let text = whole(&detail)
-                .1
-                .then(|| crate::domain::tool_summary::permission_text(&detail))
-                .flatten();
+            let text = permission_text(&detail);
             if text.is_some() && allow.is_some() {
                 prompt.choices.push(Answer::AllowOnce);
                 if private {
@@ -298,7 +257,7 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
                 text.push_str(&format!("\n{number}. {label}{dash}{about}"));
                 prompt.choices.push(Answer::Option(number, label));
             }
-            let (shown, complete) = whole(&text);
+            let (shown, complete) = choice_text(&text);
             prompt.text = shown;
             if complete {
                 prompt.kept = keep_choice_request(&window.nonce, &id);
@@ -681,7 +640,8 @@ fn send<W: FnOnce()>(
             if !matches!(choice, Answer::Option(..)) {
                 return same
                     && !hook_server::permission_open(&window.nonce)
-                    && permission_prompt(window, &core).as_ref() == Some(&card.prompt);
+                    && permission_prompt(window, &core, card.prompt.waiting.is_some()).as_ref()
+                        == Some(&card.prompt);
             }
             if !same || window.question.is_some() {
                 return same && window.current_question(card.channel) == Some(true);
@@ -939,7 +899,7 @@ impl Worker {
             && let Some(core) = CoreExecution::of(&run)
         {
             let snapshot = w.clone();
-            tokio::task::spawn_blocking(move || permission_prompt(&snapshot, &core))
+            tokio::task::spawn_blocking(move || permission_prompt(&snapshot, &core, project))
                 .await?
                 .or_else(|| describe(w, project))
         } else {
@@ -1048,7 +1008,7 @@ impl Worker {
                     (_, false, _) => "창을 더 확인할 수 없어 닫았어요. 터미널에서 답해 주세요.",
                     (.., State::Clicked) => MOVED,
                     _ if row.card.prompt.first_screen => {
-                        "첫 화면이 닫혔어요. 첫 글의 전달 여부를 확인해 주세요."
+                        "첫 화면의 확인 창이 닫혔어요. 첫 글의 전달 여부를 확인해 주세요."
                     }
                     _ => "카드를 누르기 전에 창이 닫혔어요. 터미널이나 일반 글로 답했을 수 있어요.",
                 };
