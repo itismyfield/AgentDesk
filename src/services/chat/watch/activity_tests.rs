@@ -760,11 +760,11 @@ fn broken_records_read_facts_halted_on_first_read_restart_and_after_a_closed_tur
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_channel_outside_turn_mode_never_reaches_the_probe() {
-    use crate::services::chat::status::{HealthRegistry, register_inject_runtime};
+    use crate::services::chat::status::register_inject_runtime;
     let root = tempfile::tempdir().unwrap();
     let _binding = BindingRoot::enter(root.path());
     let channel = 6_100_041_u64;
-    let registry = HealthRegistry::new();
+    let registry = crate::services::chat::outbound::registry::new_registry();
     let shared = register_inject_runtime(&registry, &[channel], None).await;
     let provider = ProviderKind::Claude;
     let path = root.path().join("parent.jsonl");

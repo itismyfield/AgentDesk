@@ -5,7 +5,6 @@ use serde_json::Value;
 use tower::ServiceExt;
 
 use crate::db::pg_wire_proxy::PgWireProxy;
-use crate::services::chat::status::HealthRegistry;
 
 async fn detail_body(app: &axum::Router) -> Value {
     let mut request = axum::http::Request::builder()
@@ -39,7 +38,9 @@ async fn health_gate_kv_timeout_does_not_report_fallback_as_effective() {
         crate::config::Config::default(),
         tx.clone(),
         crate::eventbus::spawn_batch_flusher(tx),
-        Some(Arc::new(HealthRegistry::new())),
+        Some(Arc::new(
+            crate::services::chat::outbound::registry::new_registry(),
+        )),
         Some(pool.clone()),
     );
 

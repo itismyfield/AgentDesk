@@ -1,11 +1,11 @@
 use super::super::*;
 use super::commit_latch::{committed_nonce, latch_commit};
 
-pub(super) fn restart_file_nonce(root: &std::path::Path, name: &str) -> Option<String> {
+pub fn restart_file_nonce(root: &std::path::Path, name: &str) -> Option<String> {
     file_nonce(&root.join(name))
 }
 
-pub(super) fn publish_restart_terminal(
+pub fn publish_restart_terminal(
     root: &std::path::Path,
     nonce: &str,
     body: &str,

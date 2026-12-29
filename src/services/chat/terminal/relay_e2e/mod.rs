@@ -453,7 +453,7 @@ impl RelayE2eHarness {
                 .current_generation = runtime_store::process_generation();
         }
         let health_registry = with_health_registry.then(|| {
-            let registry = Arc::new(crate::services::chat::status::HealthRegistry::new());
+            let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
             Arc::get_mut(&mut shared)
                 .expect("fresh shared")
                 .health_registry = std::sync::Arc::downgrade(&registry);
@@ -791,7 +791,7 @@ mod headless_turn_provider_tests {
             .set("test-token".into())
             .ok()
             .unwrap();
-        let registry = status::HealthRegistry::new();
+        let registry = crate::services::chat::outbound::registry::new_registry();
         registry.register("codex".into(), other.clone()).await;
         registry.register("claude".into(), shared.clone()).await;
         let unrelated_channel = ChannelId::new(CHANNEL_ID + 1);

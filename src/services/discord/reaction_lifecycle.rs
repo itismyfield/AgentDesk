@@ -189,7 +189,7 @@ async fn thread_parent_channel_from_http(
     channel_id: ChannelId,
 ) -> Option<ChannelId> {
     let channel = channel(http, channel_id, "read").await.ok()?.guild()?;
-    let is_thread = crate::services::chat::outbound::channel::is_actual_thread_kind(channel.kind);
+    let is_thread = crate::services::chat::ids::is_actual_thread_kind(channel.kind);
     (ids::channel_id(channel.id) == channel_id && is_thread)
         .then_some(channel.parent_id)
         .flatten()
@@ -330,7 +330,9 @@ pub(super) mod tests {
         )
         .await;
         let reconciler = &shared.turn_view_reconciler;
-        reconciler.use_test_reaction_http(discord.http.clone());
+        reconciler.use_test_reaction_http(
+            crate::services::chat::outbound::bot_http::test_outbound(discord.http.clone()),
+        );
         let delivered = await_within(
             reconciler.note_turn_started(
                 &shared,
@@ -366,7 +368,9 @@ pub(super) mod tests {
                 adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
             let shared = native_turn::r3_shared(&root, &authority, None, 1);
             let view = &shared.turn_view_reconciler;
-            view.use_test_reaction_http(discord.http.clone());
+            view.use_test_reaction_http(crate::services::chat::outbound::bot_http::test_outbound(
+                discord.http.clone(),
+            ));
             let channel = thread.get();
             let base = format!("PUT /api/v10/channels/{thread}/messages");
             let completed = |id| format!("{base}/{id}/reactions/%E2%9C%85/@me");

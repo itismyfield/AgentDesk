@@ -158,8 +158,8 @@ async fn routing_notice_claim_interrupted_mid_post_resumes_inside_nonce_window_p
             .ratelimiter_disabled(true)
             .build(),
     );
-    let registry = std::sync::Arc::new(crate::services::chat::status::HealthRegistry::new());
-    registry
+    let registry = std::sync::Arc::new(crate::services::chat::outbound::registry::new_registry());
+    crate::services::chat::outbound::bot_http::clients(&registry)
         .set_utility_bot_http_for_tests(crate::domain::bot_role::UtilityBotRole::Notify, hanging)
         .await;
     let mut workers = tokio::task::JoinSet::new();

@@ -111,7 +111,7 @@ pub(in crate::services::chat::status) async fn gateway(
 #[test]
 fn health_handler_actor_and_db_share_one_deadline() {
     let main = runtime();
-    let registry = Arc::new(HealthRegistry::new());
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     let claude = main.block_on(gateway(&registry));
     let base = 6_871_350_000;
     let (slow, thread, normal) = (
@@ -201,9 +201,9 @@ fn deploy_ready(body: &Value, jq: bool) -> bool {
 fn health_timeout_consumers_keep_existing_gates() {
     let main = runtime();
     let (parked, slow_parked) = (parked_runtime(), parked_runtime());
-    let stalled_registry = Arc::new(HealthRegistry::new());
-    let ready_registry = Arc::new(HealthRegistry::new());
-    let slow_registry = Arc::new(HealthRegistry::new());
+    let stalled_registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
+    let ready_registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
+    let slow_registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     let stalled = ChannelId::new(6_871_360_001);
     let slow = ChannelId::new(6_871_360_002);
     let (shared, slow_shared) = main.block_on(async {

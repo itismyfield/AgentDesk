@@ -7,7 +7,7 @@ use crate::domain::provider::ProviderKind;
 use crate::domain::provider::{SettingMethod::*, TuiSetting::*};
 use crate::services::session_host::{SettingError, surface_policy::uses_relay};
 
-pub(in crate::services::chat::actions) async fn effort_save_notice(
+pub async fn effort_save_notice(
     shared: &std::sync::Arc<SharedData>,
     token: &str,
     channel_id: ChannelId,
