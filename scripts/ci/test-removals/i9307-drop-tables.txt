@@ -1,0 +1,2 @@
+adk-runtime db::intake_outbox::postgres_tests::residual_home_rows_do_not_route_new_input_and_historical_stamps_stay_held_pg | removed | #9307 삭제한 채널 홈 상태별 반복을 없앴다. 새 입력 배정과 기존 epoch가 붙은 입력의 보류는 new_input_routes_and_historical_home_stamps_stay_held_pg에서 계속 확인한다.
+adk-chat services::chat::krx_tui_o_test_host::repost_turn::residual_home_row_does_not_change_writer_or_turn_host_pg | removed | #9307 삭제된 채널 홈 행이 전송과 호스트 선택에 개입하지 않는지 보던 시험을 삭제했다. 전송과 호스트 선택은 repost_replies_to_the_original_anchor_pg와 unconfigured_tui_refuses_without_refusing_nonterminal_channel_input_pg에서 확인한다.
