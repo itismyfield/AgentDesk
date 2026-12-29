@@ -48,7 +48,7 @@ async fn recorded_discord_input(
     use crate::services::tui_input::human_frame::history;
     use crate::services::tui_prompt_dedupe::take_discord_frame;
     let provider = prompt.provider.as_str();
-    if !matches!(provider, "claude" | "codex") {
+    if provider != "claude" && provider != "codex" {
         return false;
     }
     let frame = history::transcript_frame(provider, &prompt.prompt);
