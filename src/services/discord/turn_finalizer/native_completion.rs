@@ -327,7 +327,7 @@ pub(in crate::services::discord::turn_finalizer) async fn persist_ticketless(
         let payload = CompletionPayload::capture_range(&source, Some(save.run), range, true)?;
         Ok::<_, String>((opener, payload))
     });
-    let (opener, payload) = read.await.map_err(|e| e.to_string())??;
+    let (opener, mut payload) = read.await.map_err(|e| e.to_string())??;
     let Some(closed_at) = payload.closed_at else {
         return Ok(());
     };
@@ -362,6 +362,21 @@ pub(in crate::services::discord::turn_finalizer) async fn persist_ticketless(
         let turn_id = format!("claude-run:{channel}:{uuid}");
         (turn_id, uuid, text.unwrap_or_default().to_owned())
     };
+    if let Some(note) = crate::services::discord::subagent_events::task_notice(&opener)
+        && note
+            .status
+            .as_deref()
+            .is_some_and(crate::services::discord::subagent_events::notification_is_terminal)
+        && let Some(span) = note.tool_use_id
+    {
+        payload.events.push(SessionTranscriptEvent {
+            span_id: Some(span),
+            status: Some("completed".into()),
+            ..SessionTranscriptEvent::new(
+                crate::db::session_transcripts::SessionTranscriptEventKind::Task,
+            )
+        });
+    }
     let (provider, hash) = (&shared.provider, &shared.token_hash);
     let preferred = build_namespaced_session_key(hash, provider, &origin.logical_session);
     let session_key = channel_key(shared, provider, channel, preferred)

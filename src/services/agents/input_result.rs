@@ -253,7 +253,7 @@ fn final_answer_in(
     })
 }
 
-async fn transcript_events(
+pub(super) async fn transcript_events(
     pool: &PgPool,
     receipt: &OriginReceipt,
     agent_id: &str,

@@ -188,7 +188,7 @@ fn completed_command_shows_its_description_or_only_its_program() {
         let shown = title(tool, command, named);
         let expected = [
             format!("-# ✅ 끝남 · {expected}"),
-            format!("✅ **끝남 · {expected}**\n\n> done"),
+            format!("### ✅ 끝남 · {expected}\n> done"),
         ];
         if shown != expected {
             wrong.push((command.to_owned(), shown));

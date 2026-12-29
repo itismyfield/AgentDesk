@@ -54,6 +54,9 @@ pub struct RecordedRequest<'a> {
 }
 
 pub trait RecordedObserver: Send {
+    fn waits_for_commands(&self) -> bool {
+        false
+    }
     fn on_handed_off(&mut self) {}
 
     fn screen_permission(&self) -> Option<String> {
@@ -1082,7 +1085,13 @@ impl Screen {
                     }
                 }
                 stopped
-            } else if !complete || joined {
+            } else if !complete
+                || joined
+                || (observer.waits_for_commands()
+                    && turn.answered
+                    && turn.tools.iter().any(|tool| tool.task.is_some())
+                    && !gone)
+            {
                 None
             } else if turn.answered
                 && (turn.over && matched || !turn.over && resting && (matched || expired || gone))

@@ -77,8 +77,6 @@ pub struct AgentHandoffBody {
     #[serde(default)]
     pub parent_turn_id: Option<String>,
     #[serde(default)]
-    pub report_by: Option<crate::services::agents::delegation::ReportBy>,
-    #[serde(default)]
     pub message_kind: Option<crate::domain::agent_handoff::HandoffMessageKind>,
     #[serde(default)]
     pub interrupt_policy: Option<crate::domain::agent_handoff::InterruptPolicy>,
@@ -622,7 +620,7 @@ pub async fn agent_handoff(
     let terms = match DelegationTerms::from_request(
         delegates,
         &body.from_agent_id,
-        body.report_by,
+        body.expect_reply,
         body.next_check_at.as_deref(),
         supersedes,
     ) {
@@ -704,6 +702,12 @@ pub async fn agent_handoff(
         }
     };
     let mut terms = terms.with_parent(parent_turn_id.as_deref());
+    if let Some(d) = &delegation {
+        terms.title = crate::services::agents::delegation::request_title(&body.prompt);
+        terms.requester_channel = d.origin.requester_channel;
+        terms.requester_provider = d.requester_provider.as_str().to_owned();
+    }
+    let card_title = terms.title.clone();
     if let Some(delegation) = &delegation
         && let Ok(automations) = Automations::new(&state)
     {
@@ -789,7 +793,16 @@ pub async fn agent_handoff(
             if let Some(delegation) = delegation {
                 use crate::services::discord::delegation_card::accept_card;
                 let worker = response.channel_id_num;
-                let card = accept_card(pool, registry, &delegation, worker, card_id).await;
+                let card = accept_card(
+                    pool,
+                    registry,
+                    &delegation,
+                    worker,
+                    card_id,
+                    &card_title,
+                    requester.as_ref().map(|r| r.logical_channel()),
+                )
+                .await;
                 value["origin_id"] = json!(delegation.origin.id());
                 value["accept_card"] = match card {
                     Ok(message_id) => json!({"message_id": message_id}),
