@@ -2425,6 +2425,7 @@ async fn recorded_recovery_keeps_both_footer_times_when_controller_restarts_mid_
         prompt_context: None,
         channel_context: true,
         default_usage_profile: false,
+        usage_profile_id: None,
     };
     let (footer, ended) = recover_permission_turn(Some(source), &Effects::default()).await;
     assert_eq!(
@@ -2507,6 +2508,7 @@ async fn recovered_agy_footer_keeps_elapsed_model_effort_context_and_enabled_quo
             prompt_context: None,
             channel_context: true,
             default_usage_profile,
+            usage_profile_id: None,
         };
         let (footer, _) = recover_permission_turn(Some(source), &effects).await;
         assert_completed_footer(&footer);
@@ -2594,6 +2596,7 @@ async fn imessage_agy_screen_opener_preserves_the_settled_answer_pg() {
         channel_context: true,
         started_at: start.to_rfc3339(),
         default_usage_profile: false,
+        usage_profile_id: None,
         prompt_context: None,
     };
     let header = Header::new(7, Uuid::new_v4(), "fixture".into());
@@ -2703,6 +2706,7 @@ async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg()
         channel_context: true,
         started_at: start.to_rfc3339(),
         default_usage_profile: false,
+        usage_profile_id: None,
         prompt_context: None,
     };
     let usage = crate::db::turns::TurnTokenUsage {
@@ -2996,6 +3000,7 @@ async fn agy_transcript_keeps_public_activity_on_failure_without_raw_output_pg()
             started_at: "2024-01-01T00:00:00Z".into(),
             prompt_context: None,
             default_usage_profile: false,
+            usage_profile_id: None,
         };
         recorded_fixture_log(
             root,
@@ -3308,6 +3313,7 @@ async fn recover_recorded_turn(
         channel_context: true,
         started_at: started.to_rfc3339(),
         default_usage_profile: usage_model.is_some(),
+        usage_profile_id: None,
         prompt_context: None,
     };
     let port = settle_recorded_fixture(root, &header, lease, &transcript, true, effects).await;
@@ -5086,6 +5092,7 @@ IFS= read -r stop
                 dispatch_id: None,
                 user_text: request.prompt.clone(),
                 default_usage_profile: request.auth_overlay.is_default(),
+                usage_profile_id: None,
                 started_at: chrono::Utc::now().to_rfc3339(),
                 channel_context: true,
                 prompt_context: None,
