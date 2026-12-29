@@ -1302,9 +1302,48 @@ fn check_discord_pick() {
 
 #[cfg(unix)]
 #[test]
+fn a_card_reports_one_pick_and_distinguishes_a_window_close_pg() {
+    let kind = crate::services::session_host::HostKind::HerdrCore;
+    on_desk(kind, (86_030_080, None), async |desk| {
+        let writer = CapturingWriter::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(writer.clone())
+            .with_env_filter(crate::logging::DEFAULT_TRACING_DIRECTIVE)
+            .finish();
+        crate::logging::test_capture::pin_callsite_interest();
+        let _capture = tracing::subscriber::set_default(subscriber);
+        let hook = desk.permission("Bash", json!({"tool_input":{"command":"rm private-name"}}));
+        let card = desk.shown(1).await;
+        assert!(desk.press(1, &card, 1).await);
+        await_within(hook, WAIT_CAP).await.unwrap();
+        desk.closed_with(1, "거절").await;
+        assert!(!desk.press(1, &card, 0).await);
+        desk.folder().await;
+        desk.shown(2).await;
+        desk.core.world().sessions[0].report("idle");
+        desk.tick().await;
+        desk.disabled(2).await;
+        let log = String::from_utf8(writer.0.lock().unwrap().clone()).unwrap();
+        let events: Vec<_> = log
+            .lines()
+            .filter(|s| s.contains("choice_answered"))
+            .collect();
+        assert_eq!(events.len(), 2);
+        assert!(events[0].contains("channel_id=86030080") && events[0].contains("claude"));
+        assert!(events[0].contains("permission") && events[0].contains("deny"));
+        assert!(events[0].contains("elapsed_ms=") && events[0].contains("message_id=1"));
+        assert!(events[1].contains("folder_trust") && events[1].contains("closed_without_click"));
+        assert!(!events[0].contains("private-name") && !events[1].contains("/tmp/workspace"));
+    });
+}
+
+#[cfg(unix)]
+#[test]
 fn a_pending_folder_trust_checks_the_same_host_and_directory_pg() {
     use super::super::watch::activity::choice_window::CHOICE_WINDOWS;
     use crate::services::session_host::{HostKind, registry::attach_command};
+    use std::fs;
     for (kind, id) in [
         (HostKind::HerdrCore, 86_030_048),
         (HostKind::Rex, 86_030_049),
@@ -1315,7 +1354,20 @@ fn a_pending_folder_trust_checks_the_same_host_and_directory_pg() {
                 &desk.core.socket(),
             );
             desk.core.world().startup_trust = kind == HostKind::HerdrCore;
-            desk.core.world().sessions[0].cwd = json!("/tmp/workspace");
+            let root = desk.rig.root.path().canonicalize().unwrap();
+            let repo = root.join("main repo");
+            let work = root.join("workspace");
+            fs::create_dir(&work).unwrap();
+            if kind == HostKind::HerdrCore {
+                let admin = repo.join(".git/worktrees/topic");
+                fs::create_dir_all(&admin).unwrap();
+                fs::create_dir(repo.join(".git/objects")).unwrap();
+                fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+                fs::write(work.join(".git"), format!("gitdir: {}\n", admin.display())).unwrap();
+                fs::write(admin.join("commondir"), "../..\n").unwrap();
+                fs::write(admin.join("gitdir"), format!("{}/.git\n", work.display())).unwrap();
+            }
+            desk.core.world().sessions[0].cwd = json!(work);
             desk.ask(
                 "permission",
                 if kind == HostKind::HerdrCore {
@@ -1346,6 +1398,8 @@ fn a_pending_folder_trust_checks_the_same_host_and_directory_pg() {
                 "{card}"
             );
             if kind == HostKind::HerdrCore {
+                assert!(body.contains(repo.to_str().unwrap()) && body.contains("저장소 전체"));
+                assert!(!body.contains("홈 폴더"));
                 let mut wrong = at.clone();
                 wrong.pane_id = "t1;echo".into();
                 assert!(attach_command(&wrong).is_none());
@@ -1359,6 +1413,7 @@ fn a_pending_folder_trust_checks_the_same_host_and_directory_pg() {
                 await_within(desk.keyed.notified(), WAIT_CAP).await;
                 assert_eq!(desk.keys(), ["down", "enter"]);
             } else {
+                assert!(body.contains("저장소와 홈 폴더가 함께 포함될 수 있어요"));
                 desk.core.world().sessions[0].cwd = json!("/tmp/other");
                 assert!(desk.press(1, &card, 0).await);
                 desk.disabled(1).await;
@@ -1523,6 +1578,44 @@ fn permission_reconnect(forged: bool) {
             assert!(desk.keys().is_empty());
             assert!(!stdout.contains("allow"));
             server.abort();
+        });
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn answered_hook_leaves_one_card_until_the_next_permission_pg() {
+    use crate::services::session_host::HostKind;
+    use std::time::Duration;
+    for (kind, id, parent, pick) in [
+        (HostKind::HerdrCore, 86_030_077, None, 0),
+        (HostKind::Rex, 86_030_078, Some(86_030_079), 1),
+    ] {
+        on_desk(kind, (id, parent), async |desk| {
+            let input = json!({"tool_input":{"command":"rm build.out"}});
+            let hook = desk.permission("Bash", input);
+            let card = desk.shown(1).await;
+            desk.ask("permission", "approve Bash: rm build.out").await;
+            assert!(desk.press(1, &card, pick).await);
+            let reply = await_within(hook, WAIT_CAP).await.unwrap();
+            assert_eq!(
+                reply["hookSpecificOutput"]["decision"]["behavior"],
+                ["allow", "deny"][pick]
+            );
+            desk.closed_with(1, "접수").await;
+            if parent.is_some() {
+                desk.restart(|_| {}).await;
+            } else {
+                desk.tick().await;
+            }
+            let extra =
+                tokio::time::timeout(Duration::from_secs(1), desk.card(Method::POST, 2, ""));
+            let _ = await_within(extra, WAIT_CAP).await;
+            assert_eq!(desk.posts(), 1);
+            desk.ask("permission", "approve Bash: printf next").await;
+            assert!(buttons(&desk.shown(2).await).is_empty());
+            assert_eq!(desk.posts(), 2);
+            assert!(desk.keys().is_empty());
         });
     }
 }

@@ -284,7 +284,11 @@ pub(super) fn subagent_help(status: &str) -> &'static str {
     }
 }
 
-pub fn subagent_message(text: &str, status: &str, button: Option<Value>) -> DiscordMessage {
+pub fn subagent_message(
+    text: &str,
+    status: &str,
+    components: impl IntoIterator<Item = Value>,
+) -> DiscordMessage {
     let color = match status {
         "진행 중" => 0x3498DB,
         "완료" => 0x2ECC71,
@@ -292,7 +296,7 @@ pub fn subagent_message(text: &str, status: &str, button: Option<Value>) -> Disc
         _ => 0x95A5A6,
     };
     let text = json!({"type": 10, "content": text});
-    let parts = std::iter::once(text).chain(button).collect();
+    let parts = std::iter::once(text).chain(components).collect();
     DiscordMessage::container(parts, json!({"parse": []})).accent(color)
 }
 

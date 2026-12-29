@@ -467,6 +467,10 @@ async fn deliver_oversize<C: DiscordOutboundClient>(
 #[path = "manual_delivery/compatibility_tests.rs"]
 mod manual_v3_delivery_tests;
 
+pub(crate) fn folded_item(label: &str, body: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({"label":label,"expanded":false,"components":[body]})
+}
+
 impl SerenityManualOutboundClient {
     async fn post_handoff(
         &self,
@@ -519,7 +523,7 @@ impl SerenityManualOutboundClient {
         };
         let parts = if units > 400 {
             let front = json!({"type":10,"content":preview});
-            let item = json!({"label":"전문 보기","expanded":false,"components":[body]});
+            let item = folded_item("전문 보기", body);
             vec![front, json!({"type":24,"items":[item]})]
         } else {
             vec![body]
