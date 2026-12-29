@@ -254,6 +254,8 @@ pub struct Presence {
     last_state: Option<&'static str>,
     activity_since: Option<DateTime<Utc>>,
     generation: u64,
+    typing: Option<(uuid::Uuid, u64)>,
+    ticket: u64,
     pub next_typing_at: Option<Instant>,
     sending: Option<AbortHandle>,
     sent_ok_total: u64,
@@ -273,6 +275,19 @@ pub struct Presence {
 }
 
 impl Presence {
+    pub(super) fn select_typing(&mut self, next: Option<(uuid::Uuid, u64)>) -> Option<Action> {
+        if self.typing == next {
+            return None;
+        }
+        self.typing = next;
+        self.ticket += 1;
+        if let Some(sending) = self.sending.take() {
+            sending.abort();
+        }
+        self.next_typing_at = None;
+        next.map(|_| Action::Typing(self.ticket))
+    }
+
     fn state(&self) -> &'static str {
         match self.observed.reason {
             "osc_blocked" | "osc_permission" | "osc_question" | "osc_auth"
@@ -345,7 +360,7 @@ pub trait Effects: Send + Sync + 'static {
     }
     async fn read(&self, channel: u64, quiet: Supervised<'_>) -> Reading;
     async fn mailbox(&self, channel: u64) -> (bool, Option<u64>, bool);
-    async fn typing(&self, channel: u64) -> Result<(), String>;
+    async fn typing(&self, channel: u64, turn: (uuid::Uuid, u64)) -> Result<(), String>;
     fn idle(&self, channel: u64, aborted: bool);
     fn kickoff(&self, channel: u64);
     fn wake_owner(&self, channel: u64);
@@ -356,7 +371,7 @@ pub trait Effects: Send + Sync + 'static {
 
 pub struct Supervisor<E: Effects> {
     effects: Arc<E>,
-    channels: HashMap<u64, Arc<Mutex<Presence>>>,
+    pub(super) channels: HashMap<u64, Arc<Mutex<Presence>>>,
     #[cfg(unix)]
     quiet_unbound: super::activity::unbound::live::Quiet,
 }
@@ -468,7 +483,7 @@ impl<E: Effects> Supervisor<E> {
         presence.clone()
     }
 
-    fn earliest_deadline(&self) -> Option<Instant> {
+    pub(super) fn earliest_deadline(&self) -> Option<Instant> {
         let due = |presence: &Arc<Mutex<Presence>>| {
             let presence = lock(presence);
             presence
@@ -568,14 +583,14 @@ impl<E: Effects> Supervisor<E> {
         }
     }
 
-    fn send_due(&self, now: Instant) {
+    pub(super) fn send_due(&self, now: Instant) {
         for (&channel, presence) in &self.channels {
             let generation = {
                 let presence = lock(presence);
-                (presence.observed.activity == Activity::Busy
+                (presence.typing.is_some()
                     && presence.sending.is_none()
                     && presence.next_typing_at.is_some_and(|at| at <= now))
-                .then_some(presence.generation)
+                .then_some(presence.ticket)
             };
             if let Some(generation) = generation {
                 self.start_typing(channel, presence, generation, now);
@@ -592,15 +607,15 @@ impl<E: Effects> Supervisor<E> {
     ) {
         let (effects, state) = (self.effects.clone(), presence.clone());
         let mut guard = lock(presence);
-        if guard.observed.activity != Activity::Busy
-            || guard.generation != generation
-            || guard.sending.is_some()
-        {
+        let Some(turn) = guard.typing else {
+            return;
+        };
+        if guard.ticket != generation || guard.sending.is_some() {
             return;
         }
         guard.next_typing_at = None;
         let task = tokio::spawn(async move {
-            let sent = effects.typing(channel).await;
+            let sent = effects.typing(channel, turn).await;
             let mut presence = lock(&state);
             typed(&mut presence, channel, generation, at, sent);
         });
@@ -644,7 +659,9 @@ impl<E: Effects> Supervisor<E> {
                     owner
                         .drive(move |reason| async move {
                             lock(&presence).last_notice_at = Some(Instant::now());
-                            effects.notice(channel, unknown_notice(&reason)).await
+                            effects
+                                .notice(channel, notices::unknown_notice(&reason))
+                                .await
                         })
                         .await;
                 });
@@ -711,17 +728,11 @@ pub fn apply(
             presence.session.as_deref().unwrap_or("-")
         );
         presence.generation += 1;
-        if let Some(sending) = presence.sending.take() {
-            sending.abort();
-        }
-        presence.next_typing_at = None;
         (presence.woken_head, presence.queue_held) = (None, None);
         presence.busy_woken = None;
         presence.held_noticed = false;
-        if observed.activity == Activity::Busy {
-            actions.push(Action::Typing(presence.generation));
-        }
     }
+    actions.extend(presence.select_typing(reading.typing(presence.typing)));
     presence.observed = observed;
     let state = presence.state();
     if observed.reason == "closed" {
@@ -787,7 +798,7 @@ fn wake(
     {
         presence.held_noticed = true;
         presence.last_notice_at = Some(now);
-        actions.push(Action::Notice(held_notice(reason)));
+        actions.push(Action::Notice(notices::held_notice(reason)));
     }
 }
 
@@ -798,7 +809,7 @@ pub fn typed(
     at: Instant,
     sent: Result<(), String>,
 ) {
-    let current = presence.generation == generation && presence.observed.activity == Activity::Busy;
+    let current = presence.ticket == generation && presence.typing.is_some();
     if !current {
         presence.late_ok_total += u64::from(sent.is_ok());
         return;
@@ -823,24 +834,6 @@ pub fn typed(
             presence.next_typing_at = Some(Instant::now() + TYPING_RETRY);
         }
     }
-}
-
-fn clock() -> String {
-    chrono::Local::now().format("%H:%M").to_string()
-}
-
-fn unknown_notice(_reason: &str) -> String {
-    format!(
-        "{} 답변이 끝났는지 몰라 진행 표시를 멈췄어요. 작업 창을 확인한 뒤 멈췄다면 다시 보내 주세요.",
-        clock()
-    )
-}
-
-fn held_notice(_reason: &str) -> String {
-    format!(
-        "{} 대기 중인 글을 전달하지 못하고 있어요. 작업 창을 확인해 주세요.",
-        clock()
-    )
 }
 
 async fn waiting_input(
@@ -874,6 +867,15 @@ async fn waiting_input(
 pub struct LiveEffects {
     pub shared: Arc<SharedData>,
     pub provider: ProviderKind,
+}
+
+impl LiveEffects {
+    pub(super) fn relay_typing(&self, channel: u64) -> Option<(uuid::Uuid, u64)> {
+        use crate::services::tui_o::cutover::intake_route::relay_gate;
+        use adk_runtime::services::agy_acp::relay::launch::recorded_typing;
+        let gate = with_boot_channels(|boot| relay_gate(boot?, self.provider.as_str(), channel))?;
+        recorded_typing(channel, &gate, &self.shared.token_hash)
+    }
 }
 
 #[async_trait]
@@ -931,7 +933,10 @@ impl Effects for LiveEffects {
         waiting_input(&self.shared, &self.provider, ChannelId::new(channel)).await
     }
 
-    async fn typing(&self, channel: u64) -> Result<(), String> {
+    async fn typing(&self, channel: u64, turn: (uuid::Uuid, u64)) -> Result<(), String> {
+        if !self.supervises(channel) && self.relay_typing(channel) != Some(turn) {
+            return Err("typing owner changed".into());
+        }
         (self.shared.runtime_ports.typing)(&self.shared.http, ChannelId::new(channel)).await
     }
 

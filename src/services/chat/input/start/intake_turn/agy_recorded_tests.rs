@@ -741,6 +741,7 @@ async fn recorded_sealed_exit(
         .path()
         .join(format!("o_store/{channel_name}/agy-delivery"));
     let source = completion_key.map(|_| TranscriptSource {
+        typing_bot: Some("fixture".into()),
         session_key: "agy-recorded-fixture".into(),
         logical_channel: 833_900_099,
         channel_name: None,
@@ -914,9 +915,9 @@ async fn recorded_sealed_exit(
         .turn_view_reconciler
         .record_test_reactions(Arc::new(serenity::Http::new("")));
     let before_recovery = shared.turn_view_reconciler.ops().len();
-    let mut typing = shared.recorded_prompt_ends.subscribe();
-    let mut typing_ended =
-        |key: TurnKey| std::iter::from_fn(|| typing.try_recv().ok()).any(|ended| ended == key);
+    let typing = || {
+        crate::services::agy_acp::relay::launch::recorded_typing(channel.get(), &gate, "fixture")
+    };
     let projection = AgyProjection(shared.clone());
     let recover = || {
         Box::pin(boot_recovery::recover_pending(
@@ -1203,7 +1204,7 @@ async fn recorded_sealed_exit(
             .into_iter()
             .collect::<Vec<_>>()
     );
-    assert!(typing_ended(turn));
+    assert!(typing().is_none());
     let settled = shared.mailbox(channel).snapshot().await;
     assert!(settled.cancel_token.is_none());
     assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
@@ -1307,7 +1308,7 @@ async fn recorded_sealed_exit(
         .unwrap();
     recover().await;
     assert!(!idle_clear(root.path(), channel.get(), unbound));
-    assert!(!typing_ended(incoming));
+    assert!(typing().is_none());
     assert_eq!(sink.0.lock().unwrap().len(), 1);
     sqlx::query(
         "UPDATE sessions SET hosted_execution=NULL, status='turn_active' WHERE session_key='agy-recorded-fixture'",
@@ -1325,7 +1326,7 @@ async fn recorded_sealed_exit(
     assert_eq!(relay.path(), prepared.join("relay"));
     recover().await;
     assert!(!idle_clear(root.path(), channel.get(), unbound));
-    assert!(!typing_ended(incoming));
+    assert!(typing().is_none());
     assert_eq!(sink.0.lock().unwrap().len(), 1);
     drop(relay);
     for _ in 0..2 {
@@ -1337,7 +1338,7 @@ async fn recorded_sealed_exit(
             .await
             .unwrap();
     assert_eq!(status, "disconnected");
-    assert!(typing_ended(incoming));
+    assert!(typing().is_none());
     assert!(idle_clear(root.path(), channel.get(), unbound));
     assert!(
         !crate::services::agy_acp::steering::owns_message(&pool, channel.get(), id)
@@ -3863,6 +3864,7 @@ async fn failed_start(
             message: inputs[0],
         },
         transcript: TranscriptSource {
+            typing_bot: Some("fixture".into()),
             session_key: "agy-failed-start".into(),
             logical_channel: channel.get(),
             channel_name: None,
@@ -3886,7 +3888,6 @@ async fn failed_start(
     if matches!(stage, FailedStage::GatewayLost) {
         gate.lost();
     }
-    let mut typing = shared.recorded_prompt_ends.subscribe();
     let actor = shared.clone();
     let restarting = shared.clone();
     let restart_queue = tokio::spawn(async move {
@@ -3918,7 +3919,8 @@ async fn failed_start(
     assert_eq!(saved, waiting, "a restart during {stage:?} loses the input");
     assert_channel_free(&shared, channel, waiting).await;
     assert!(
-        std::iter::from_fn(|| typing.try_recv().ok()).any(|ended| ended == lease.key),
+        crate::services::agy_acp::relay::launch::recorded_typing(channel.get(), &gate, "fixture")
+            .is_none(),
         "typing continues after {stage:?}"
     );
     let mailbox = shared.mailbox(channel);

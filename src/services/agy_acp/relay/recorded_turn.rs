@@ -54,6 +54,9 @@ pub struct RecordedRequest<'a> {
 }
 
 pub trait RecordedObserver: Send {
+    fn typing_bot(&self) -> Option<&str> {
+        None
+    }
     fn waits_for_commands(&self) -> bool {
         false
     }
@@ -170,13 +173,17 @@ pub async fn prompt_on(
         let (setup_done, setup) = oneshot::channel();
         let handed_off = &mut handed_off;
         let forward = async {
+            let _typing;
             if !request.prompt.is_empty() {
-                let source = (launch.dir(), launch.header(), request.key);
+                let dir = screen.map_or(launch.dir(), |_| Path::new(""));
+                let source = (dir, launch.header(), request.key);
                 if !begin_display(source, authority, Some(&launch.plan().owner)) {
                     return Err(PromptFailure::Refused(
-                        "이미 단추로 답한 질문이에요.".into(),
+                        "이미 버튼으로 답한 질문이에요.".into(),
                     ));
                 }
+                let owner = (request.key, launch.header().execution_nonce);
+                _typing = TypingOwner::new(owner, authority.1, observer.typing_bot());
             }
             match screen {
                 Some(screen) => {
@@ -231,9 +238,52 @@ pub struct TurnDisplay {
     pub owner: Option<HostedOwner>,
     pub question: Option<(u64, String, ChoiceRequest)>,
     picked: Option<String>,
+    controller: Option<uuid::Uuid>,
+    typing_bot: Option<String>,
+    typing: crate::services::tui_o::turn_mode::TurnTyping,
 }
 
 static DISPLAYS: LazyLock<Mutex<BTreeMap<u64, TurnDisplay>>> = LazyLock::new(Default::default);
+
+pub static TYPING_CHANGED: LazyLock<watch::Sender<()>> = LazyLock::new(|| watch::channel(()).0);
+
+pub fn recorded_typing(channel: u64, gate: &OwnershipGate, bot: &str) -> Option<(uuid::Uuid, u64)> {
+    let entries = DISPLAYS.lock().ok()?;
+    let shown = entries.get(&channel)?;
+    let token = shown.controller?;
+    let start = shown.typing.active()?;
+    if shown.typing_bot.as_deref() != Some(bot) || !shown.gateway.same_channel(&gate.subscribe()) {
+        return None;
+    }
+    let current = shown.clone();
+    drop(entries);
+    current.valid().then_some((token, start))
+}
+
+struct TypingOwner(Owner, u64, uuid::Uuid);
+
+impl TypingOwner {
+    fn new(owner: Owner, epoch: u64, bot: Option<&str>) -> Self {
+        let token = uuid::Uuid::new_v4();
+        update_display(owner, epoch, |shown| {
+            shown.typing = Default::default();
+            shown.controller = Some(token);
+            shown.typing_bot = bot.map(str::to_owned);
+        });
+        Self(owner, epoch, token)
+    }
+}
+
+impl Drop for TypingOwner {
+    fn drop(&mut self) {
+        update_display(self.0, self.1, |shown| {
+            if shown.controller == Some(self.2) {
+                shown.controller = None;
+                shown.typing.close();
+            }
+        });
+    }
+}
 
 pub fn recorded_channels() -> Vec<u64> {
     let entries = DISPLAYS.lock().unwrap_or_else(|e| e.into_inner());
@@ -242,12 +292,7 @@ pub fn recorded_channels() -> Vec<u64> {
 
 pub fn recorded_state(channel: u64) -> Option<TurnDisplay> {
     let current = DISPLAYS.lock().ok()?.get(&channel)?.clone();
-    current.gateway.has_changed().ok()?;
-    let owned = current.gateway.borrow().epoch() == Some(current.epoch);
-    let kept = current.log.as_os_str().is_empty() || current.log.is_file();
-    let closing =
-        crate::services::session_host::execution_closing(&current.execution.simple().to_string());
-    (owned && current.since.is_some() && kept && !closing).then_some(current)
+    (current.since.is_some() && current.valid()).then_some(current)
 }
 
 fn begin_display(
@@ -291,8 +336,12 @@ fn begin_display(
         owner: source.filter(|o| o.provider == "codex").cloned(),
         question: None,
         picked: None,
+        controller: None,
+        typing_bot: None,
+        typing: Default::default(),
     };
     let prior = entries.insert(header.destination, display);
+    TYPING_CHANGED.send_replace(());
     if prior.is_some_and(|old| old.question.is_some()) {
         CHOICE_REQUESTS.send_modify(|n| *n += 1);
     }
@@ -300,6 +349,15 @@ fn begin_display(
 }
 
 impl TurnDisplay {
+    fn valid(&self) -> bool {
+        self.gateway.has_changed().is_ok()
+            && self.gateway.borrow().epoch() == Some(self.epoch)
+            && (self.log.as_os_str().is_empty() || self.log.is_file())
+            && !crate::services::session_host::execution_closing(
+                &self.execution.simple().to_string(),
+            )
+    }
+
     pub fn relay_running(&self) -> bool {
         self.log
             .parent()
@@ -394,7 +452,11 @@ impl output::RecordedPrompt {
                 current.since = Some(chrono::Utc::now());
                 current.failed = self.failure.is_some();
             }
+            if let Some(at) = self.instruction {
+                current.typing.begin(at);
+            }
             if let Some((_, end)) = &self.terminal {
+                current.typing.close();
                 (current.terminal, current.state_since) = (Some(end.clone()), self.terminal_at);
             }
         });
@@ -408,7 +470,11 @@ fn update_display((key, execution): Owner, epoch: u64, update: impl FnOnce(&mut 
         && current.epoch == epoch
         && current.terminal.is_none()
     {
+        let before = (current.controller, current.typing);
         update(current);
+        if before != (current.controller, current.typing) {
+            TYPING_CHANGED.send_replace(());
+        }
     }
 }
 
@@ -518,6 +584,7 @@ struct ScreenTurn {
     inputs: Vec<(u64, String)>,
     stopping: Option<ScreenStop>,
     baseline: Option<i64>,
+    input_ms: Option<i64>,
     tools: Vec<ScreenTool>,
     notices: VecDeque<(usize, usize, String)>,
     shown: Option<String>,
@@ -600,6 +667,7 @@ impl ScreenTurn {
                     self.over = true;
                     return;
                 }
+                self.input_ms = millis;
                 answer.screen_inputs.push(step.step_index);
                 if self.answered && unspoken(answer) {
                     say(answer, "", true);
@@ -613,6 +681,7 @@ impl ScreenTurn {
                     && !self.wanted.is_empty()
                     && squash(&step.content).contains(&self.wanted);
                 if self.started {
+                    self.input_ms = millis;
                     answer.screen_inputs.push(step.step_index);
                 }
             }
@@ -1015,6 +1084,7 @@ impl Screen {
         let owner = (key, header.execution_nonce);
         let prompt = output::RecordedPrompt::begun(owner, (conversation, id.to_owned()), (1, 0));
         begin_display((Path::new(""), header, key), authority, None);
+        let _typing = TypingOwner::new(owner, authority.1, observer.typing_bot());
         let stop = recovery_cancel(cancel);
         let seat = SteeringSeat::on_screen(self, header, key, authority, Some(stop.clone()));
         let input = (turn, log, prompt);
@@ -1033,6 +1103,8 @@ impl Screen {
         use output::{RecordedTerminal, StopReason};
         let owner = prompt.ownership();
         let resumed = turn.after.is_some();
+        let mut resting_before = false;
+        let initial = turn.baseline;
         let mut rested = None::<Instant>;
         let mut unsure = 0u32;
         let mut beat = Instant::now();
@@ -1160,6 +1232,25 @@ impl Screen {
                 changed = true;
             }
             let ended = prompt.terminal.is_some();
+            let entered = resting
+                && !resting_before
+                && matches!(&seen,
+                HostStatusObservation::Reported(s) if s.reported_at.is_none_or(|at|
+                    initial.is_none_or(|old| at > old) && turn.input_ms.is_none_or(|start| at >= start)));
+            update_display(owner, epoch, |shown| {
+                if turn.started
+                    && !turn.answered
+                    && let Some(input) = prompt.output.screen_inputs.last()
+                {
+                    shown.typing.begin(*input);
+                }
+                if ended || turn.answered || turn.over || gone || entered {
+                    shown.typing.close();
+                }
+            });
+            if readable && matches!(seen, HostStatusObservation::Reported(_)) {
+                resting_before = resting;
+            }
             if !turn.notices.is_empty() && ended {
                 return Err("agy screen notices differ from the recorded turn".into());
             }
@@ -1662,7 +1753,9 @@ async fn reattach_prompt(
     let Some(current) = reader.prompt() else {
         return Ok(None);
     };
-    current.recover_display(dir, header, authority);
+    begin_display((dir, header, current.ownership().0), authority, None);
+    let typing = TypingOwner::new(current.ownership(), authority.1, observer.typing_bot());
+    current.display(authority.1);
     if current.terminal.is_some() {
         return Ok(reader.into_result().0);
     }
@@ -1690,6 +1783,7 @@ async fn reattach_prompt(
         seat.publish(progress.clone());
         let (dir, header) = (dir.to_owned(), header.clone());
         tokio::spawn(async move {
+            let _typing = typing;
             let authority = (gate.as_ref(), gateway);
             let mut driver = Driver {
                 cancel: Some(&stop),
@@ -2178,6 +2272,7 @@ impl Driver<'_> {
     ) -> Result<Option<output::RecordedPrompt>, String> {
         loop {
             if let Some(current) = self.prompt().filter(|p| p.terminal.is_none()) {
+                current.display(self.authority.1);
                 observer.observed(current).await?;
             }
             let epoch = self.authority.1;
