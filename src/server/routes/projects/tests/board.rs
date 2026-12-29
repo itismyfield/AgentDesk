@@ -6,8 +6,10 @@ use sqlx::postgres::PgListener;
 use super::*;
 use crate::config::TestEnvVarGuard;
 use crate::config::test_env_lock::acquire_shared_test_env_lock;
+use crate::domain::pipeline::ItemInput;
 use crate::github::GitHubAdapter;
 use crate::github::sync::sync_projects_with_adapter;
+use crate::server::routes::docs::all_endpoints;
 use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
 
 #[derive(Default)]
@@ -581,6 +583,18 @@ async fn repository_file_scopes_exclude_only_overlapping_reservations_pg() {
     site.settle(&first.unwrap()["id"], report).await;
     assert!(site.start(waiting, "make").await.is_some());
     site.close().await;
+}
+
+#[test]
+fn item_guide_lists_every_accepted_field_and_nothing_else() {
+    let mut guides = all_endpoints().iter();
+    let guide = guides.find(|by| by.method == "POST" && by.path == "/api/projects/{id}/items");
+    let params = guide.unwrap().params.iter();
+    let listed = params.filter(|(_, param)| param.location.split(", ").any(|at| at == "body"));
+    let listed: BTreeSet<_> = listed.map(|(name, _)| name.clone()).collect();
+    let accepted = json!(ItemInput::default());
+    let accepted: BTreeSet<_> = accepted.as_object().unwrap().keys().cloned().collect();
+    assert_eq!(listed, accepted);
 }
 
 #[tokio::test]
