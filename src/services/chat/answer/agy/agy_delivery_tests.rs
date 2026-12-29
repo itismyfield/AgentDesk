@@ -2409,6 +2409,7 @@ async fn imessage_agy_screen_opener_preserves_the_settled_answer_pg() {
     use crate::services::agents::input_result::imessage_answer;
     use crate::services::agy_acp::relay::{Header, output::recorded_prompt};
     use serde_json::json;
+    let env = crate::config::TestRuntimeRootGuard::with_env_lock();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let temp = tempfile::tempdir().unwrap();
@@ -2459,7 +2460,6 @@ async fn imessage_agy_screen_opener_preserves_the_settled_answer_pg() {
     drop(live);
     let effects = Effects::default();
     {
-        let env = crate::config::TestRuntimeRootGuard::with_env_lock();
         let _role = env.set_value("ADK_IMESSAGE_CHANNEL", "owner");
         assert!(
             finish_recorded(

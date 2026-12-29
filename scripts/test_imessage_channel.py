@@ -154,6 +154,37 @@ class ChannelTests(unittest.TestCase):
         self.open().ack("next")
         self.assertEqual(self.open().read(), event)
 
+    def test_retracted_pending_waits_for_server_ack_without_reading_body(self):
+        self.put("withdrawn")
+        self.assertEqual(self.open().read()["guid"], "withdrawn")
+        self.db.execute("UPDATE message SET date_retracted=1")
+        self.put("next")
+        queries = []
+        self.db.set_trace_callback(queries.append)
+        event = self.open().read()
+        self.assertEqual(event, {"guid":"withdrawn", "person":7, "retracted":True})
+        self.assertEqual(self.open().read(), event)
+        self.assertFalse(any("attributedbody" in q.lower() for q in queries))
+        self.open().ack("withdrawn")
+        self.assertEqual(self.open().read()["guid"], "next")
+
+    def test_new_person_requires_explicit_start_position(self):
+        self.config["people"].pop()
+        self.put("first")
+        self.open().read()
+        self.open().ack("first")
+        self.put("old", 5, 3)
+        self.config["people"].append(dict(id=8, handle="two", chat=5))
+        channel = self.open()
+        self.assertIsNone(channel.read())
+        self.assertEqual(channel.error, "unregistered_cursor")
+        cursor = self.root / "channel.json"
+        data = json.loads(cursor.read_text())
+        data["people"]["8"] = dict(last=2, guid="old")
+        cursor.write_text(json.dumps(data))
+        self.put("new", 5, 3)
+        self.assertEqual(self.open().read()["guid"], "new")
+
     def test_replaced_cursor_only_stops_affected_person(self):
         self.put("first")
         self.open().read()

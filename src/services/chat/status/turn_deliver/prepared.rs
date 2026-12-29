@@ -31,7 +31,7 @@ impl HealthRegistry {
         thread: Option<&ThreadTurnRuntime>,
         writer: Option<&agy_input::WriterSelection>,
         claim: impl std::future::Future<Output = Result<(), String>>,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         use crate::services::chat::input::start::provider_dispatch::owner_input;
         use crate::services::chat::queue::input_owner::{ingress, origin::InputOrigin, start};
         let ports = self
@@ -78,18 +78,16 @@ impl HealthRegistry {
             ingress::execution(&req.provider, channel.get()),
             InputOrigin::Imessage,
         );
-        if !matches!(
-            start::admit_synthetic(
-                drive.clone(),
-                origin,
-                (&original, ticket.clone()),
-                context,
-                claim
-            )
-            .await,
-            Some(ingress::Intake::Accepted)
-        ) {
-            return Err("ticket pending".into());
+        use crate::services::chat::queue::input_owner::admission::{self, AdmissionState};
+        let item = (&original, ticket.clone());
+        match start::admit_synthetic(drive.clone(), origin, item, context, claim).await {
+            Some(ingress::Intake::Accepted) => {}
+            Some(ingress::Intake::Rejected(_))
+                if admission::status(&mailbox, &ticket).await? == AdmissionState::Absent =>
+            {
+                return Ok(false);
+            }
+            _ => return Err("ticket pending".into()),
         }
         let stored = mailbox
             .v2_admission_context(original, ticket.as_str().to_owned())
@@ -99,7 +97,7 @@ impl HealthRegistry {
             .await
             .map_err(|e| e.to_string())?;
         crate::services::chat::queue::input_owner::drive::wake(drive);
-        Ok(())
+        Ok(true)
     }
 
     pub async fn prepare_external_human_input_on(

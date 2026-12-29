@@ -8,7 +8,9 @@ stateDiagram-v2
     Select --> Pending: 인용 또는 선행 발신의 세션, 없으면 개인별 기본 채널
     Pending --> Read: 미결 위치 유지, 다음 사람도 확인
     Pending --> Pending: 소유권 이전 시 미사용 승인만 교체
-    Pending --> Pending: 접수 전 대상 없음, 금지, 연결 해제는 본인 기본 채널
+    Pending --> Pending: 접수 전 삭제, 금지, 연결 해제, 제공자 변경은 본인 기본 채널
+    Pending --> Pending: 최초 저장 거절과 티켓 부재 확인 시 해당 시도 승인 복구
+    Pending --> Read: 보내기 취소와 서버 접수 여부 확인 후 위치 갱신
     Pending --> Pending: 저장 시도 뒤 응답 유실은 같은 대상과 GUID로 확인
     Pending --> Saved: 소유자 큐에 단독 실행 저장
     Saved --> Saved: 장부 확정 전 중단 시 큐 선두 또는 재접수로 복구

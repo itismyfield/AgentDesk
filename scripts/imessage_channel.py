@@ -104,16 +104,22 @@ class Channel:
                 pos = self.cursors.get(str(person))
                 if not pos or (pos["last"] and self.db.execute("SELECT guid FROM message WHERE ROWID=?",
                         (pos["last"],)).fetchone() != (pos["guid"],)):
-                    self.error = "cursor"
+                    self.error = "cursor" if pos else "unregistered_cursor"
+                    continue
+                pending = pos.get("pending")
+                if pending and self.db.execute(
+                        "SELECT 1 FROM message WHERE ROWID=:last AND guid=:guid AND date_retracted>0",
+                        pending).fetchone():
+                    rows.append((pending["last"], pending["guid"], None, person, True))
                     continue
                 row = self.db.execute("SELECT m.ROWID,m.guid,m.thread_originator_guid" + SCOPE +
                     "AND m.is_from_me=0 AND m.handle_id=p.handle_id AND m.ROWID>:last ORDER BY m.ROWID LIMIT 1",
                     dict(params, last=pos["last"])).fetchone()
                 if row:
-                    rows.append((*row, person))
+                    rows.append((*row, person, False))
             turn = self.state.get("turn")
             rows.sort(key=lambda r: (str(r[3]) <= turn, str(r[3])) if turn else r[0])
-            for row, guid, quote, person in rows:
+            for row, guid, quote, person, retracted in rows:
                 key = str(person)
                 pending = self.cursors[key].get("pending")
                 if not pending:
@@ -124,14 +130,16 @@ class Channel:
                 if (row, guid, person) != (pending["last"], pending["guid"], pending["person"]):
                     self.error = "cursor"
                     continue
-                text, blob = self.db.execute("SELECT text,attributedBody FROM message WHERE ROWID=?", (row,)).fetchone()
-                if not text and isinstance(blob, bytes):
-                    with contextlib.suppress(IndexError, ValueError):
-                        text = decode(blob)
                 if turn != key or not self.cursors[key].get("pending"):
                     self.state["turn"] = key
                     self.cursors[key]["pending"] = pending
                     store(self.path, self.state)
+                if retracted:
+                    return dict(person=person, guid=guid, retracted=True)
+                text, blob = self.db.execute("SELECT text,attributedBody FROM message WHERE ROWID=?", (row,)).fetchone()
+                if not text and isinstance(blob, bytes):
+                    with contextlib.suppress(IndexError, ValueError):
+                        text = decode(blob)
                 return dict(pending, text=(text or "").replace("\ufffc", "").strip())
         finally:
             self.db.rollback()

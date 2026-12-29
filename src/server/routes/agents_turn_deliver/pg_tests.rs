@@ -1874,6 +1874,7 @@ mod rotation {
 async fn imessage_retry_on_new_owner_routes_missing_quote_to_personal_default_pg() {
     use super::channel::accept;
     use crate::db::imsg_reply::read_obligation;
+    let env = crate::config::TestRuntimeRootGuard::with_env_lock();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     crate::db::agents::insert_agent_channels_for_tests(&pool, "personal", Some("701"), None).await;
@@ -1890,7 +1891,6 @@ async fn imessage_retry_on_new_owner_routes_missing_quote_to_personal_default_pg
     let mut event = json!({"guid":"quoted","person":7,"text":"","target":{
         "agent":"gone","provider":"claude","channel_id":"702"}});
     {
-        let env = crate::config::TestRuntimeRootGuard::with_env_lock();
         let _role = env.set_value("ADK_IMESSAGE_CHANNEL", "owner");
         assert!(accept(&state, &cfg, &event).await.is_none());
         assert!(read_obligation(&pool, "quoted").await.unwrap().is_none());
@@ -1904,6 +1904,139 @@ async fn imessage_retry_on_new_owner_routes_missing_quote_to_personal_default_pg
         event["text"] = json!("changed");
         assert!(accept(&state, &cfg, &event).await.is_none());
     }
+    drop(state);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn imessage_deleted_thread_retries_only_unverified_reads_pg() {
+    use super::channel::accept;
+    use crate::db::imsg_reply::read_obligation;
+    use crate::services::chat::status::{register_inject_runtime, test_support};
+    let env = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let _role = env.set_value("ADK_IMESSAGE_CHANNEL", "owner");
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    crate::db::agents::insert_agent_channels_for_tests(&pool, "personal", Some("701"), None).await;
+    let registry = Arc::new(HealthRegistry::new());
+    let shared = register_inject_runtime(&registry, &[701], Some(pool.clone())).await;
+    let broadcast_tx = crate::eventbus::new_broadcast();
+    let state = super::AppState {
+        pg_pool: Some(pool.clone()),
+        config: Default::default(),
+        batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
+        broadcast_tx,
+        health_registry: Some(registry),
+        cluster_instance_id: Some("local".into()),
+    };
+    let cfg = json!({"people":[{"id":7,"target":{"agent":"personal","provider":"claude","channel_id":"701"}}]});
+    let event = json!({"guid":"deleted-thread","person":7,"text":"","target":{
+        "agent":"personal","provider":"claude","channel_id":"702"}});
+    assert!(accept(&state, &cfg, &event).await.is_none());
+    assert!(
+        read_obligation(&pool, "deleted-thread")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let _gateway = test_support::gateway_ready_for_tests(&shared, &[702]).await;
+    accept(&state, &cfg, &event).await.unwrap();
+    let row = read_obligation(&pool, "deleted-thread")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.channel_id, "701");
+    let changed = json!({"guid":"changed","person":7,"text":"","target":{
+        "agent":"personal","provider":"codex","channel_id":"701"}});
+    accept(&state, &cfg, &changed).await.unwrap();
+    let row = read_obligation(&pool, "changed").await.unwrap().unwrap();
+    assert_eq!(
+        row.admission_result.unwrap()["target"]["provider"],
+        "claude"
+    );
+    for id in ["deleted-thread", "withdrawn"] {
+        let withdrawal = json!({"guid":id,"person":7,"retracted":true});
+        accept(&state, &cfg, &withdrawal).await.unwrap();
+    }
+    assert!(read_obligation(&pool, "withdrawn").await.unwrap().is_none());
+    drop(state);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn imessage_retry_can_move_after_full_queue_rejection_pg() {
+    use super::channel::accept;
+    use crate::db::imsg_reply::read_obligation;
+    use crate::domain::ids::ChannelId;
+    use crate::services::chat::status::{hold_busy_channel, queue_texts, register_inject_runtime};
+    use crate::services::turn_orchestrator::test_support::queue_item;
+    let env = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let _role = env.set_value("ADK_IMESSAGE_CHANNEL", "owner");
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let channel = 7_896_972;
+    let id = ChannelId::new(channel);
+    crate::db::agents::insert_agent_channels_for_tests(
+        &pool,
+        "personal",
+        Some(&channel.to_string()),
+        None,
+    )
+    .await;
+    let registry = Arc::new(HealthRegistry::new());
+    let shared = register_inject_runtime(&registry, &[channel], Some(pool.clone())).await;
+    let _busy = hold_busy_channel(&shared, channel).await;
+    let generation = crate::services::chat::runtime_store::generation_path().unwrap();
+    std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
+    std::fs::write(generation, "1").unwrap();
+    let mailbox = shared.mailbox(id);
+    mailbox
+        .v2_ensure_channel(&shared.queue_persistence_context(&ProviderKind::Claude), id)
+        .await
+        .unwrap();
+    for i in 1..=30 {
+        let item = queue_item(
+            channel,
+            8_000_000_000_000_000_000 + i,
+            200,
+            1,
+            format!("queued {i}"),
+        );
+        mailbox
+            .v2_admit_ticket(item, format!("fixture-{i}"))
+            .await
+            .unwrap();
+    }
+    let broadcast_tx = crate::eventbus::new_broadcast();
+    let mut state = super::AppState {
+        pg_pool: Some(pool.clone()),
+        config: Default::default(),
+        batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
+        broadcast_tx,
+        health_registry: Some(registry),
+        cluster_instance_id: Some("first".into()),
+    };
+    let cfg = json!({"people":[{"id":200,"target":{"agent":"personal","provider":"claude","channel_id":channel.to_string()}}]});
+    let event = json!({"guid":"retry-full","person":200,"text":"retry once","target":null});
+    assert!(accept(&state, &cfg, &event).await.is_none());
+    assert!(
+        read_obligation(&pool, "retry-full")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    mailbox
+        .v2_request(|slot| slot.as_mut().unwrap().clear_waiting().map(drop))
+        .await
+        .unwrap();
+    state.cluster_instance_id = Some("second".into());
+    accept(&state, &cfg, &event).await.unwrap();
+    accept(&state, &cfg, &event).await.unwrap();
+    assert_eq!(queue_texts(&shared, channel).await, ["retry once"]);
     drop(state);
     pool.close().await;
     db.drop().await;

@@ -70,6 +70,7 @@ async fn connection(state: &AppState, cfg: &Value) -> Option<()> {
         .await
         .ok()?;
     let mut ack = Value::Null;
+    let mut last_error = Value::Null;
     loop {
         for row in journal::pending(pool).await.ok()? {
             if let Some(body) = imessage_answer(pool, &row).await {
@@ -87,10 +88,16 @@ async fn connection(state: &AppState, cfg: &Value) -> Option<()> {
         })
         .await
         .ok()??;
-        match reply["error"].as_str() {
-            Some("locked") => tracing::warn!("imessage reader locked"),
-            Some(_) => tracing::warn!("imessage cursor or input invalid"),
-            None => {}
+        if reply["error"] != last_error {
+            last_error = reply["error"].clone();
+            match last_error.as_str() {
+                Some("unregistered_cursor") => {
+                    tracing::warn!("imessage registration needs start position")
+                }
+                Some("locked") => tracing::warn!("imessage reader locked"),
+                Some(_) => tracing::warn!("imessage cursor or input invalid"),
+                None => {}
+            }
         }
         if reply["sent"] == true {
             journal::sent(
@@ -130,8 +137,11 @@ pub(super) async fn accept(state: &AppState, cfg: &Value, event: &Value) -> Opti
     let mut request = json!({"kind":"imessage_channel","person":person,"origin":id,"target":event["target"],"text":event["text"]});
     let fingerprint = digest(&request);
     let confirmed = || read_obligation(pool, id);
+    let retracted = event["retracted"] == true;
     if let Some(row) = confirmed().await.ok()? {
-        return (row.admission_result?["fingerprint"] == fingerprint).then_some(());
+        return (row.person_id == person
+            && (retracted || row.admission_result?["fingerprint"] == fingerprint))
+            .then_some(());
     }
     request["fingerprint"] = fingerprint.clone().into();
     let scope = format!("imsg:{id}");
@@ -139,6 +149,13 @@ pub(super) async fn accept(state: &AppState, cfg: &Value, event: &Value) -> Opti
     let context = state.into();
     let default = &user["target"];
     let previous = setting.read(pool).await.ok()?.unwrap_or_default();
+    if retracted {
+        if !previous.is_empty() && !previous.starts_with('!') {
+            let deleted = setting.delete_value(pool, &previous);
+            return deleted.await.ok()?.then_some(());
+        }
+        return Some(());
+    }
     if !request["target"].is_object()
         || previous
             .trim_start_matches('!')
@@ -175,15 +192,13 @@ pub(super) async fn accept(state: &AppState, cfg: &Value, event: &Value) -> Opti
         }
         request["owner"] = owner.into();
         let offer = approval(&request)?;
-        let claimed = format!("!{offer}");
+        let prefix = format!("!{offer}:");
         if !setting.insert_if_absent(pool, &offer).await.ok()? {
             let old = setting.read(pool).await.ok()??;
-            if old != claimed
-                && old != offer
-                && !(old.starts_with(&format!("{fingerprint}/"))
-                    && setting.exchange(pool, &old, &offer).await.ok()?)
-            {
-                return None;
+            if old != offer && !old.starts_with(&prefix) {
+                old.strip_prefix(&format!("{fingerprint}/"))?;
+                let swapped = setting.exchange(pool, &old, &offer);
+                swapped.await.ok()?.then_some(())?;
             }
         }
         let status = match route {
@@ -211,7 +226,10 @@ pub(super) async fn accept(state: &AppState, cfg: &Value, event: &Value) -> Opti
         {
             return None;
         }
-        setting.delete_value(pool, &claimed).await.ok()?;
+        let used = setting.read(pool).await.ok()?;
+        if let Some(used) = used.filter(|v| v.starts_with(&prefix)) {
+            setting.delete_value(pool, &used).await.ok()?;
+        }
         return Some(());
     }
 }
@@ -233,9 +251,10 @@ pub(super) async fn receive(state: &AppState, request: &Value) -> Option<StatusC
     let scope = format!("imsg:{origin_id}");
     let setting = Setting("approved", &scope);
     let offer = approval(request)?;
-    let claimed = format!("!{offer}");
+    let prefix = format!("!{offer}:");
+    let claimed = format!("{prefix}{}", uuid::Uuid::new_v4());
     let old = setting.read(pool).await.ok()??;
-    if request["owner"] != local || (old != offer && old != claimed) {
+    if request["owner"] != local || (old != offer && !old.starts_with(&prefix)) {
         return None;
     }
     let claim = async {
@@ -263,16 +282,22 @@ pub(super) async fn receive(state: &AppState, request: &Value) -> Option<StatusC
     .await
     {
         Ok(target) => target,
-        Err((StatusCode::FORBIDDEN | StatusCode::NOT_FOUND | StatusCode::GONE, _))
-            if old == offer =>
-        {
+        Err((
+            StatusCode::FORBIDDEN
+            | StatusCode::NOT_FOUND
+            | StatusCode::GONE
+            | StatusCode::CONFLICT
+            | StatusCode::UNPROCESSABLE_ENTITY,
+            _,
+        )) if old == offer => {
             return Some(StatusCode::GONE);
         }
         Err(_) => return None,
     };
     let channel_id = target.channel_id;
     let logical = target.logical_channel();
-    if target.provider.as_str() != provider || dest["channel_id"] != channel_id.to_string() {
+    let canonical = channel_id.to_string();
+    if target.provider.as_str() != provider || dest["channel_id"] != canonical {
         return None;
     }
     let author_id = request["person"].as_u64()?;
@@ -295,7 +320,7 @@ pub(super) async fn receive(state: &AppState, request: &Value) -> Option<StatusC
     } else {
         digest(request)
     };
-    let data = json!({"channel":true,"origin":origin_id,"agent":agent_id,"channel_id":channel_id.to_string(),
+    let data = json!({"channel":true,"origin":origin_id,"agent":agent_id,"channel_id":canonical,
         "person":author_id,"target":dest,"hash":hash,"fingerprint":request["fingerprint"],"unsupported":text.is_empty()});
     if text.is_empty() {
         claim.await.ok()?;
@@ -314,10 +339,16 @@ pub(super) async fn receive(state: &AppState, request: &Value) -> Option<StatusC
             "human_input":{"source":"imessage","origin_id":origin_id,"author_discord_user_id":author_id.to_string()}}),
         ),
     };
-    registry
+    if !registry
         .admit_imessage(input, target.thread.as_ref(), writer.as_ref(), claim)
         .await
-        .ok()?;
+        .ok()?
+    {
+        if old == offer {
+            setting.exchange(pool, &claimed, &offer).await.ok()?;
+        }
+        return None;
+    }
     super::super::imessage_input_notice::echo(
         pool,
         channel_id,
