@@ -1,12 +1,12 @@
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::sync::OnceLock;
 
 pub mod choice;
 pub(crate) mod claude_record;
 pub(crate) mod codex_record;
 mod handoff_kind;
+pub use codex_record::codex_payload_turn_id;
 pub use handoff_kind::RuntimeHandoffKind;
 
 pub const DEFAULT_ALLOWED_TOOLS: &[&str] = &[
@@ -90,11 +90,6 @@ impl NativeTerminalKind {
     pub fn is_completed(&self) -> bool {
         *self == Self::Completed
     }
-}
-
-pub fn codex_payload_turn_id(payload: &Value) -> Option<&str> {
-    let turn_id = payload.get("turn_id").and_then(Value::as_str)?;
-    (!turn_id.trim().is_empty()).then_some(turn_id)
 }
 
 pub fn same_codex_turn(started: Option<&str>, ended: Option<&str>) -> bool {

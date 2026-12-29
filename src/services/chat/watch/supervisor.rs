@@ -275,7 +275,7 @@ pub struct Presence {
 }
 
 impl Presence {
-    fn select_typing(&mut self, next: Option<(uuid::Uuid, u64)>) -> Option<Action> {
+    pub(super) fn select_typing(&mut self, next: Option<(uuid::Uuid, u64)>) -> Option<Action> {
         if self.typing == next {
             return None;
         }
@@ -371,7 +371,7 @@ pub trait Effects: Send + Sync + 'static {
 
 pub struct Supervisor<E: Effects> {
     effects: Arc<E>,
-    channels: HashMap<u64, Arc<Mutex<Presence>>>,
+    pub(super) channels: HashMap<u64, Arc<Mutex<Presence>>>,
     #[cfg(unix)]
     quiet_unbound: super::activity::unbound::live::Quiet,
 }
@@ -483,26 +483,6 @@ impl<E: Effects> Supervisor<E> {
         presence.clone()
     }
 
-    pub(super) fn sync_recorded(
-        &mut self,
-        now: Instant,
-        active: impl Fn(u64) -> Option<(uuid::Uuid, u64)>,
-    ) {
-        for channel in adk_runtime::services::agy_acp::relay::launch::recorded_channels() {
-            let Some(active) = active(channel) else {
-                if let Some(old) = self.channels.remove(&channel) {
-                    lock(&old).select_typing(None);
-                }
-                continue;
-            };
-            let mut presence = lock(self.channels.entry(channel).or_default());
-            if presence.select_typing(Some(active)).is_some() {
-                presence.next_typing_at = Some(now);
-            }
-        }
-        self.send_due(now);
-    }
-
     pub(super) fn earliest_deadline(&self) -> Option<Instant> {
         let due = |presence: &Arc<Mutex<Presence>>| {
             let presence = lock(presence);
@@ -603,7 +583,7 @@ impl<E: Effects> Supervisor<E> {
         }
     }
 
-    fn send_due(&self, now: Instant) {
+    pub(super) fn send_due(&self, now: Instant) {
         for (&channel, presence) in &self.channels {
             let generation = {
                 let presence = lock(presence);
@@ -679,7 +659,9 @@ impl<E: Effects> Supervisor<E> {
                     owner
                         .drive(move |reason| async move {
                             lock(&presence).last_notice_at = Some(Instant::now());
-                            effects.notice(channel, unknown_notice(&reason)).await
+                            effects
+                                .notice(channel, notices::unknown_notice(&reason))
+                                .await
                         })
                         .await;
                 });
@@ -816,7 +798,7 @@ fn wake(
     {
         presence.held_noticed = true;
         presence.last_notice_at = Some(now);
-        actions.push(Action::Notice(held_notice(reason)));
+        actions.push(Action::Notice(notices::held_notice(reason)));
     }
 }
 
@@ -852,26 +834,6 @@ pub fn typed(
             presence.next_typing_at = Some(Instant::now() + TYPING_RETRY);
         }
     }
-}
-
-fn clock() -> String {
-    chrono::Local::now().format("%H:%M").to_string()
-}
-
-fn unknown_notice(reason: &str) -> String {
-    let text = match reason {
-        "open_without_progress" => "답변이 끝났는지 확인하지 못했어요. 답이 오지 않고 세션이 멈춘 것을 확인했다면 메시지를 다시 보내 주세요.".to_owned(),
-        _ => format!("터미널 턴 상태를 확인하지 못했습니다 (사유: {reason}). 새 외부 입력은 실행 상태를 다시 확인하며, 전달할 수 없으면 사유를 알리고 폐기합니다."),
-    };
-    crate::services::chat::session_notice::subtext("⚠️", &format!("{} {text}", clock()))
-}
-
-fn held_notice(reason: &str) -> String {
-    let text = match reason {
-        "legacy_tui_gate" => format!("{} 대기열이 Legacy TUI 판정에 막혀 있습니다.", clock()),
-        _ => format!("{} 대기열이 진행되지 않아 확인이 필요합니다.", clock()),
-    };
-    crate::services::chat::session_notice::subtext("⚠️", &text)
 }
 
 async fn waiting_input(

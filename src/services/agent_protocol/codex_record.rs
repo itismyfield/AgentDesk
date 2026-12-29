@@ -4,11 +4,16 @@ pub(crate) fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
 }
 
+pub fn codex_payload_turn_id(payload: &Value) -> Option<&str> {
+    let turn_id = payload.get("turn_id").and_then(Value::as_str)?;
+    (!turn_id.trim().is_empty()).then_some(turn_id)
+}
+
 pub fn records_activity(record: &Value, turn: &str) -> bool {
     let Some(payload) = record.get("payload") else {
         return false;
     };
-    if super::codex_payload_turn_id(payload).is_some_and(|named| named != turn)
+    if codex_payload_turn_id(payload).is_some_and(|named| named != turn)
         || payload
             .pointer("/internal_chat_message_metadata_passthrough/turn_id")
             .and_then(Value::as_str)

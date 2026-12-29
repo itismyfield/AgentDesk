@@ -1,5 +1,5 @@
 use super::super::SharedData;
-use super::supervisor::{LiveEffects, Supervisor, TICK};
+use super::supervisor::{Effects, LiveEffects, Supervisor, TICK, lock};
 use crate::domain::provider::ProviderKind;
 use adk_runtime::services::agy_acp::relay::launch::TYPING_CHANGED;
 use std::sync::Arc;
@@ -25,6 +25,24 @@ pub(in crate::services::chat) fn spawn(shared: &Arc<SharedData>, provider: &Prov
             }
         }
     });
+}
+
+impl<E: Effects> Supervisor<E> {
+    fn sync_recorded(&mut self, now: Instant, active: impl Fn(u64) -> Option<(uuid::Uuid, u64)>) {
+        for channel in adk_runtime::services::agy_acp::relay::launch::recorded_channels() {
+            let Some(active) = active(channel) else {
+                if let Some(old) = self.channels.remove(&channel) {
+                    lock(&old).select_typing(None);
+                }
+                continue;
+            };
+            let mut presence = lock(self.channels.entry(channel).or_default());
+            if presence.select_typing(Some(active)).is_some() {
+                presence.next_typing_at = Some(now);
+            }
+        }
+        self.send_due(now);
+    }
 }
 
 #[cfg(test)]
