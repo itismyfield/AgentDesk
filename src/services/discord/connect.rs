@@ -183,6 +183,7 @@ pub async fn routine_gateway_for_test(
 pub fn start_command_bot(
     registry: &Arc<status::HealthRegistry>,
     cluster: &crate::services::cluster::node_registry::ClusterRuntime,
+    pool: Option<sqlx::PgPool>,
     config: &crate::config::Config,
 ) -> Option<tokio::task::JoinHandle<()>> {
     if !command_bot_enabled() {
@@ -196,7 +197,7 @@ pub fn start_command_bot(
         tracing::error!("Command gateway requires a configured guild");
         return None;
     };
-    let bot = gateway_runtime::CommandBot::new(registry.clone(), cluster.clone(), guild);
+    let bot = gateway_runtime::CommandBot::new(registry.clone(), cluster.clone(), guild, pool);
     Some(task_supervisor::spawn_observed(
         "command_gateway",
         bot.start(),

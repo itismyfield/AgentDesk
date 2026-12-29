@@ -6,7 +6,11 @@ use crate::services::chat::ids::{self, channel_info};
 use crate::services::chat::{
     formatting::text_reply, gateway_holder, host_defer_gate, sidecar_interaction,
 };
-use crate::services::cluster::{intake_router_hook::command_target, node_registry::ClusterRuntime};
+use crate::services::cluster::intake_worker_capabilities::GatewayCandidate;
+use crate::services::cluster::{
+    intake_router_hook::command_target,
+    node_registry::{self, ClusterRuntime},
+};
 use crate::services::session_host::host_decision::HostDecision;
 use crate::services::tui_o::cutover;
 use adk_runtime::services::discord_http::admitted;
@@ -172,6 +176,8 @@ pub(super) struct CommandBot {
     guild: serenity::GuildId,
     options: poise::FrameworkOptions<Data, Error>,
     manager: Option<Arc<serenity::ShardManager>>,
+    receiver: std::sync::OnceLock<GatewayCandidate>,
+    pool: Option<sqlx::PgPool>,
 }
 
 #[async_trait::async_trait]
@@ -185,6 +191,18 @@ impl serenity::Framework for CommandBot {
             serenity::FullEvent::Ready { data_about_bot }
                 if Some(data_about_bot.application.id) == ctx.http.application_id() =>
             {
+                let app = data_about_bot.application.id.to_string();
+                self.receiver
+                    .get_or_init(|| GatewayCandidate::register("command", &app));
+                if let Some(pool) = self.pool.as_ref().filter(|_| self.cluster.is_clustered())
+                    && let Err(error) = node_registry::refresh_worker_node_runtime_capabilities(
+                        pool,
+                        self.cluster.instance_id(),
+                    )
+                    .await
+                {
+                    tracing::warn!(%error, "Command gateway registration delayed until heartbeat");
+                }
                 match admitted(ctx.http.get_channels(self.guild)).await {
                     Ok(channels) => channels
                         .iter()
@@ -206,21 +224,29 @@ impl serenity::Framework for CommandBot {
     }
 }
 
-const UNAVAILABLE: &str =
-    "채널의 에이전트 또는 실행 노드 확인에 실패했습니다. 명령을 실행하지 않았습니다.";
-const DENIED: &str = "이 채널에서 명령을 실행할 권한이 없습니다.";
+const UNAVAILABLE: &str = "이 채널의 실행 컴퓨터에 명령을 보낼 수 없어요. 실행 컴퓨터의 명령 봇 연결을 확인한 뒤 다시 시도해 주세요.";
+const DENIED: &str = "이 채널에서 명령을 실행할 권한이 없어요.";
+
+enum CommandRoute {
+    Run,
+    Skip,
+    Unavailable,
+}
 
 impl CommandBot {
     pub(super) fn new(
         registry: Arc<status::HealthRegistry>,
         cluster: ClusterRuntime,
         guild: serenity::GuildId,
+        pool: Option<sqlx::PgPool>,
     ) -> Self {
         Self {
             registry,
             cluster,
             guild,
             manager: None,
+            receiver: std::sync::OnceLock::new(),
+            pool,
             options: poise::FrameworkOptions {
                 commands: actions::registration::slash_commands(),
                 ..Default::default()
@@ -261,11 +287,74 @@ impl CommandBot {
             .map_err(|_| ())
     }
 
-    async fn owns(&self, data: &Data, channel: ChannelId, name: &str) -> Result<bool, ()> {
+    async fn route(
+        &self,
+        data: &Data,
+        channel: ChannelId,
+        name: &str,
+        event: &Interaction,
+    ) -> Result<CommandRoute, ()> {
+        use CommandRoute::*;
+        let here = self.cluster.instance_id();
         let gateway = self.gateway(data).await?;
-        if matches!(name, "allowall" | "node") && self.cluster.is_clustered() {
-            return Ok(gateway.ok_or(())? == self.cluster.instance_id());
+        if !self.cluster.is_clustered() {
+            return Ok(match self.execution_node(data, channel, gateway).await? {
+                Some(id) if id != here => Unavailable,
+                _ => Run,
+            });
         }
+        let nodes = actions::node::choice::registry_nodes(data.shared.pg_pool.as_ref())
+            .await
+            .map_err(|_| ())?;
+        let app = serde_json::Value::String(event.application_id().to_string());
+        let receivers = nodes
+            .iter()
+            .filter(|node| {
+                node["status"] == "online"
+                    && node["capabilities"]["discord_gateway_candidates"]["command"]
+                        .as_array()
+                        .is_some_and(|ids| ids.contains(&app))
+            })
+            .filter_map(|node| node["instance_id"].as_str())
+            .collect::<std::collections::BTreeSet<_>>();
+        let receiver = |id: &str| receivers.get(id).copied();
+        let provider = gateway.as_deref().and_then(receiver);
+        let primary = provider
+            .or_else(|| receivers.first().copied())
+            .or_else(|| self.leader().then_some(here));
+        let selected = match name {
+            "allowall" => provider,
+            "help" | "node" | "sidecar" => primary,
+            _ => {
+                let target = self.execution_node(data, channel, gateway).await;
+                let shared = event.as_autocomplete().is_none()
+                    && matches!(
+                        name,
+                        "status" | "stop" | "clear" | "resume" | "system-prompt" | "usage-footer"
+                    );
+                match target {
+                    Ok(Some(id)) => receiver(&id).or(primary.filter(|_| shared)),
+                    Ok(None) if shared => node_registry::online_hub(&nodes)
+                        .and_then(|n| receiver(n["instance_id"].as_str()?))
+                        .or(primary),
+                    Err(()) if name == "status" => primary,
+                    _ => None,
+                }
+            }
+        };
+        Ok(match selected {
+            Some(id) if id == here => Run,
+            None if primary == Some(here) => Unavailable,
+            _ => Skip,
+        })
+    }
+
+    async fn execution_node(
+        &self,
+        data: &Data,
+        channel: ChannelId,
+        gateway: Option<String>,
+    ) -> Result<Option<String>, ()> {
         let (shared, provider) = (&data.shared, &data.provider);
         let pool = shared.pg_pool.as_ref().ok_or(())?;
         let policy = inherited_settings_parent(channel).map_or(channel, |(parent, _)| parent);
@@ -281,10 +370,9 @@ impl CommandBot {
                 HostDecision::Hold(reason) => return Err(reason.to_string()),
             })
         };
-        let target =
-            command_target(pool, provider.as_str(), gateway, [channel, policy], nodes).await;
-        let target = target.map_err(|_| ())?;
-        Ok(target.map_or_else(|| self.leader(), |node| node == self.cluster.instance_id()))
+        command_target(pool, provider.as_str(), gateway, [channel, policy], nodes)
+            .await
+            .map_err(|_| ())
     }
 
     async fn authorized(&self, data: &Data, user: &serenity::User, name: &str) -> Result<bool, ()> {
@@ -349,24 +437,17 @@ impl CommandBot {
         };
         let deadline = actions::autocomplete::interaction_deadline(Some(event.id()));
         let route = async {
-            let data = command_guard::provider_data(
-                ctx,
-                &self.registry,
-                self.guild,
-                channel,
-                payload,
-                name,
-            )
-            .await?;
-            if !self.owns(&data, channel, name).await? {
-                return Ok(None);
-            }
-            Ok::<_, ()>(Some(data))
+            use command_guard::provider_data;
+            let data =
+                provider_data(ctx, &self.registry, self.guild, channel, payload, name).await?;
+            let route = self.route(&data, channel, name, event).await?;
+            Ok::<_, ()>((route, data))
         };
         let result = tokio::time::timeout_at(deadline.into(), route).await;
         let notice = match result {
-            Ok(Ok(None)) => return,
-            Ok(Ok(Some(data))) => {
+            Ok(Ok((CommandRoute::Skip, _))) => return,
+            Ok(Ok((CommandRoute::Unavailable, _))) => UNAVAILABLE,
+            Ok(Ok((CommandRoute::Run, data))) => {
                 let auth = self.authorized(&data, user, name);
                 match tokio::time::timeout_at(deadline.into(), auth).await {
                     Ok(Ok(true)) if std::time::Instant::now() < deadline => {
