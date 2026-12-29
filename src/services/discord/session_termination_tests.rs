@@ -792,7 +792,7 @@ mod external_adoption {
                     .await;
             }
             let settle =
-                async || external_adopt::settle_ended(&restarted, &f.pool, &provider).await;
+                async || external_adopt::settle_ended(&restarted, &f.pool, &provider, None).await;
             settle().await;
             assert!(exit_notices(&f.pool, THREAD).await.is_empty());
             if deleted {
@@ -878,7 +878,7 @@ mod external_adoption {
         };
         begin_terminal_move(&f.pool, THREAD, &moved).await.unwrap();
         binding::request(&f.pool, &id).await.unwrap().unwrap();
-        external_adopt::settle_ended(shared, &f.pool, &provider).await;
+        external_adopt::settle_ended(shared, &f.pool, &provider, None).await;
         let pending = external_adopt::list(&f.pool).await.unwrap();
         assert_eq!(pending["bindings"][0]["bind_state"], "registered");
         assert_eq!(pending["bindings"][0]["release_requested"], true);
@@ -895,7 +895,7 @@ mod external_adoption {
         let pool = f.pool.clone();
         let restarted_provider = provider.clone();
         tokio::spawn(async move {
-            external_adopt::settle_ended(&restarted, &pool, &restarted_provider).await;
+            external_adopt::settle_ended(&restarted, &pool, &restarted_provider, None).await;
         })
         .await
         .unwrap();

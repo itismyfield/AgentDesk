@@ -4,7 +4,7 @@ use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, external};
 use crate::services::{
     agy_acp::relay::launch::Screen,
     discord::{
-        external_adopt::binding::{Window, screen_window, settle_bindings},
+        external_adopt::binding::{Window, screen_window, settle_ended},
         queue_dispatch::canary_workspace::watch_directory,
     },
     session_host::{
@@ -166,7 +166,7 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
                     let closed = window.close(&pool, &id, end).await?;
                     drop(_lock);
                     if closed {
-                        settle_bindings(shared, &pool, &shared.provider, Some(&id)).await;
+                        settle_ended(shared, &pool, &shared.provider, Some(&id)).await;
                     }
                     return Some(closed);
                 }

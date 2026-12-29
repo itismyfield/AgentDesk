@@ -128,7 +128,8 @@ const MAX_PRESSURE_SKIPS: u32 = 3;
 async fn settle_external(shared: Arc<SharedData>, pool: sqlx::PgPool, provider: ProviderKind) {
     loop {
         time::sleep(EXTERNAL_SETTLE).await;
-        crate::services::discord::external_adopt::settle_ended(&shared, &pool, &provider).await;
+        crate::services::discord::external_adopt::settle_ended(&shared, &pool, &provider, None)
+            .await;
     }
 }
 

@@ -15,9 +15,9 @@
 | 서버 복구, 한 채널 깨우기, 재시작한 턴 인계 | `D/outbound/o_writer_io/agy/recovery.rs:39,70,152` → `A/recovery_ports.rs:138` → `A/autonomous/screens.rs:19,49,53` |
 | 기록 폴더 변경, 상태 변경, 정산 신호, 미완료 재검사 | `A/autonomous/screens.rs:71,93,181`, `A/projection.rs:521`, `A/autonomous.rs:47` → `A/autonomous/screens.rs:158` → `R/recorded_turn.rs:907` |
 | Discord 입력 및 복구 | `R/recorded_turn.rs:174,803`, `A/recovery.rs:478` → `R/recorded_turn.rs:1015,1019` |
-| 창에서 해제, 스레드 번호로 해제, 원래 창의 대화 전환 감지 | `src/server/routes/session_termination.rs:237,248`, `D/external_adopt/binding.rs:308,375` → `D/external_adopt/binding.rs:311` |
+| 창에서 해제, 스레드 번호로 해제, 원래 창의 대화 전환 감지 | `src/server/routes/session_termination.rs:237,248`, `D/external_adopt/binding.rs:308,371` → `D/external_adopt/binding.rs:311` |
 | 스레드 삭제 | `D/router/intake_gate.rs:132` → `src/db/dispatched_sessions/hosted_execution/external.rs:190,210`. 삭제된 목적지는 `A/recovery_ports.rs:160`에서 별도 정산한다. |
-| 직접 답 게시 완료, 주기적 정산 | `A/autonomous/screens.rs:169`, `D/runtime_bootstrap/owner_cleanup.rs:131` → `D/external_adopt/binding.rs:349,425` → `src/services/cluster/intake_router_hook/owner_record/plan.rs:325` |
+| 직접 답 게시 완료, 주기적 정산 | `A/autonomous/screens.rs:169`, `D/runtime_bootstrap/owner_cleanup.rs:131` → `D/external_adopt/binding.rs:345,421` → `src/services/cluster/intake_router_hook/owner_record/plan.rs:325` |
 
 ## 모델 전이와 구현
 
@@ -38,11 +38,11 @@
 | Provisional | `R/recorded_turn.rs:962-968`, `A/autonomous/screens.rs:161-163` | 중간 답과 활동 전달 |
 | TypedReady | `R/recorded_turn.rs:615,970-977`, `A/autonomous/screens.rs:109-129` | 답 완료, 다음 입력 또는 끝을 모를 때의 기존 만료 |
 | TypedTerminal | `R/screen.rs:108`, `R/recorded_turn.rs:951-965` | 중단된 답의 본문 보존, 도구 취소와 실패 구분 |
-| FinishTyped | `R/recorded_turn.rs:978-982`, `A/autonomous.rs:375-378`, `A/live.rs:680-702,809-812` | 끝 표시와 입력 번호를 함께 확정 |
+| FinishTyped | `R/recorded_turn.rs:978-982`, `A/autonomous.rs:375-378`, `A/live.rs:680-705,812-815` | 끝 표시와 입력 번호를 함께 확정 |
 | Admit | `A/autonomous/screens.rs:105`, `D/external_adopt/wait.rs:12-29`, `R/recorded_turn.rs:769` | Discord 턴 인계 |
 | IdleAgain | `A/autonomous/screens.rs:176-178` | 다음 읽기 위치 이동 |
 | RequestUnbind | `D/external_adopt/binding.rs:311-337` | 해제 요청과 입력 경계를 같은 트랜잭션에 저장 |
-| Unbind | `A/autonomous/screens.rs:165-171`, `D/external_adopt/binding.rs:140-159,425,490-508` | 게시 완료 확인 뒤 연결 종료 |
+| Unbind | `A/autonomous/screens.rs:165-171`, `D/external_adopt/binding.rs:140-159,421,486-504` | 게시 완료 확인 뒤 연결 종료 |
 | LateReply | `R/recorded_turn.rs:922-937,949` | 경계 안의 시스템 알림 뒤 새 답을 별도 처리 |
 
 `Advance`와 `Next`는 위 전이의 합이다. [검사 설정](AgyAcpScreen.cfg)의 `DirectEvidence`는 확정 전후 중단·실패 판정과 부분 답 보존을, `NoNewInput`은 해제 뒤 신규 턴 차단을 검사한다. `ReleaseWaits`와 `Released`는 요청 시 턴 보존과 최종 해제를 검사한다. 실제 시간, 공급자가 기록하지 않은 글, Discord 전송 성공 여부는 이 모델의 검사 범위에서 제외한다.

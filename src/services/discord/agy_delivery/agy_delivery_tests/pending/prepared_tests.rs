@@ -1360,7 +1360,7 @@ fn unbinding_an_official_agy_relay_frees_the_conversation_for_another_thread_pg(
             .await
             .unwrap()
             .unwrap();
-        binding::settle_ended(&shared, &rig.pool, &shared.provider).await;
+        binding::settle_ended(&shared, &rig.pool, &shared.provider, None).await;
         use crate::services::discord::turn_finalizer::test_support::native_turn::exit_notices;
         let notices = exit_notices(&rig.pool, rig.channel).await;
         assert!(

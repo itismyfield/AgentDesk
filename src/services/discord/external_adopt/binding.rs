@@ -342,11 +342,7 @@ pub async fn request(pool: &PgPool, thread: &str) -> Option<Result<Value, Refusa
     release.await.transpose()
 }
 
-pub async fn settle_ended(shared: &Arc<SharedData>, pool: &PgPool, provider: &ProviderKind) {
-    settle_bindings(shared, pool, provider, None).await;
-}
-
-pub(crate) async fn settle_bindings(
+pub async fn settle_ended(
     shared: &Arc<SharedData>,
     pool: &PgPool,
     provider: &ProviderKind,
