@@ -398,7 +398,7 @@ async fn stopped_join_inputs(
     use crate::services::agy_acp::recorded_steering::SteeringOffer;
     use crate::services::discord::router::intake_gate::busy_inject::acp_steer;
     use crate::services::discord::{
-        Data, health::HealthRegistry, router, runtime_bootstrap::agy_imessage_writer,
+        Data, health::HealthRegistry, router, runtime_bootstrap::install_agy_imessage_writer,
         tui_prompt_relay::relay_e2e::discord_mock,
     };
     use crate::services::imsg_reply::{
@@ -508,7 +508,7 @@ async fn stopped_join_inputs(
             request.metadata.as_ref(),
         )
         .unwrap();
-    agy_input::install_writer_lookup(agy_imessage_writer);
+    install_agy_imessage_writer();
     let writer =
         agy_input::ready(&ProviderKind::Antigravity, channel.get(), channel.get()).unwrap();
     let prepared = registry

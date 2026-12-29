@@ -456,17 +456,25 @@ mod tests {
         pg_pool: Option<sqlx::PgPool>,
         health_registry: Option<Arc<HealthRegistry>>,
     ) -> Router {
+        let state = state_with(config, pg_pool, health_registry);
+        domains::runtime::router(state.clone()).with_state(state)
+    }
+
+    pub(super) fn state_with(
+        config: crate::config::Config,
+        pg_pool: Option<sqlx::PgPool>,
+        health_registry: Option<Arc<HealthRegistry>>,
+    ) -> AppState {
         let broadcast_tx = crate::eventbus::new_broadcast();
         let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
-        let state = AppState {
+        AppState {
             pg_pool,
             config: Arc::new(config),
             broadcast_tx,
             batch_buffer,
             health_registry,
             cluster_instance_id: None,
-        };
-        domains::runtime::router(state.clone()).with_state(state)
+        }
     }
 
     pub(super) async fn deliver(app: &Router, agent: &str, body: &str) -> (StatusCode, Value) {

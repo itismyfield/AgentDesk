@@ -115,11 +115,13 @@ def _crate(root, repo, coverage, external, local_crates, occurrences=None, refer
         key = (path, owner, scope, namespace)
         return pending_exports.setdefault(key, f"{rel_root}::export::{len(pending_exports)}")
 
+    tokens_by_path = {}
     for source, outer, cfgs in inv.sources:
         tokens = inv.source_tokens[source]
         values = [t.value for t in tokens]
         offsets = [t.start for t in tokens]
         rel = source.relative_to(repo).as_posix()
+        tokens_by_path.setdefault(rel, tokens)
         if structure is not None:
             structure_ratchet.observe_file_size(structure["files"], rel, inv.source_texts[source], source)
         if reference_expressions and rel not in expressions:
@@ -445,7 +447,7 @@ def _crate(root, repo, coverage, external, local_crates, occurrences=None, refer
         if caller[5] != "macro" or canonical not in macros:
             continue
         definition_owner, start, end, definition_file, _line = macros[canonical]
-        definition_tokens = next((inv.source_tokens[s] for s, _o, _c in inv.sources if s.relative_to(repo).as_posix() == definition_file), [])
+        definition_tokens = tokens_by_path.get(definition_file, [])
         for body, body_target in body_refs[(definition_file, definition_owner)]:
             if definition_tokens[start].start <= body[6] <= definition_tokens[end - 1].start and caller[1] != body_target:
                 key = (node(caller[1]), node(body_target), "macro")
