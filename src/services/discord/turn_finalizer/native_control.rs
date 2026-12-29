@@ -2,6 +2,7 @@ use super::{Arc, CancelToken, SharedData};
 use crate::domain::human_input::native_source::{Execution, Ticket};
 use crate::domain::ids::ChannelId;
 use crate::services::discord::native_owners::ChannelOwner;
+use crate::services::turn_orchestrator::ChannelMailboxHandle;
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, AttemptPhase, ChannelStore, Command, Control, Disposition, EffectCapture,
     EffectClaim, EffectConfirmation, EffectReason, OriginalGroup,
@@ -35,28 +36,27 @@ pub(super) fn active_hosted(
 }
 
 pub(super) async fn idle_attempt(
-    shared: &Arc<SharedData>,
-    channel: ChannelId,
+    owner: &ChannelOwner,
+    provider: &str,
+    mailbox: &ChannelMailboxHandle,
     token: &Arc<CancelToken>,
-) -> Option<(Arc<ChannelOwner>, AttemptId)> {
+) -> Option<AttemptId> {
     let nonce = token.turn_nonce()?;
-    let current = shared.mailbox_peek(channel)?.try_snapshot().await.ok()?;
+    let current = mailbox.try_snapshot().await.ok()?;
     let message = current.active_user_message_id?.get();
     if !Arc::ptr_eq(current.cancel_token.as_ref()?, token)
         || current.active_turn_nonce.as_deref() != Some(nonce)
     {
         return None;
     }
-    let owners = shared.restart.native_channel_owners.get()?;
-    let owner = owners.existing(channel.get()).await.ok()??;
-    let active = active_hosted(&*owner.lock().await, shared.provider.as_str(), true, true);
+    let active = active_hosted(&*owner.lock().await, provider, true, true);
     let mut matching = active.into_iter().filter(|(_, ticket)| {
         ticket.owning_episode.as_ref().is_some_and(|episode| {
             episode.turn_nonce == nonce && episode.user_message_id == message
         })
     });
     let (id, _) = matching.next()?;
-    matching.next().is_none().then_some((owner, id))
+    matching.next().is_none().then_some(id)
 }
 
 impl ChannelOwner {

@@ -561,7 +561,12 @@ pub async fn settle_ended(
 
 impl NativeEffectPorts<'_> {
     pub async fn settle_idle(&self, channel: ChannelId, token: &Arc<super::CancelToken>) {
-        if let Some((owner, id)) = idle_attempt(self.shared, channel, token).await {
+        let provider = self.shared.provider.as_str();
+        if let Some(owners) = self.shared.restart.native_channel_owners.get()
+            && let Some(mailbox) = self.shared.mailbox_peek(channel)
+            && let Ok(Some(owner)) = owners.existing(channel.get()).await
+            && let Some(id) = idle_attempt(&owner, provider, &mailbox, token).await
+        {
             self.settle_if_answered(&owner, &id).await;
         }
     }
