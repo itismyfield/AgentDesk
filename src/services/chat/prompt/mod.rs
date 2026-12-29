@@ -33,10 +33,14 @@ use memory_guidance::proactive_memory_guidance;
 pub fn session_guide(
     registry: Option<Arc<status::HealthRegistry>>,
 ) -> crate::services::claude_tui::hook_server::SessionGuide {
-    use crate::db::provider_session_prompts::{fetch, replace_discord_guide};
+    use crate::db::provider_session_prompts::{fetch_discord_guide, replace_discord_guide};
+    use crate::services::claude_tui::hook_server::HookEventKind;
     use settings::{SettingsChannel, resolve_dispatch_profile, resolve_role_binding};
+    use sha2::{Digest, Sha256};
+    let seen_since_boot = Arc::new(dashmap::DashMap::new());
     Arc::new(move |id, event, deadline| {
         let registry = registry.clone();
+        let seen_since_boot = seen_since_boot.clone();
         Box::pin(async move {
             let provider = ProviderKind::from_str(&event.provider)?;
             let session = event.payload["session_id"].as_str()?;
@@ -46,9 +50,11 @@ pub fn session_guide(
                 .await?;
             let token = shared.http.cached_bot_token.get()?;
             let pool = shared.pg_pool.as_ref()?;
-            let row = fetch(pool, provider.as_str(), &id.to_string(), session)
+            let source = fetch_discord_guide(pool, provider.as_str(), &id.to_string(), session)
                 .await
                 .ok()??;
+            let row = source.prompt;
+            let launch = source.launch_base.zip(source.launch_runtime);
             let (base, runtime) = row
                 .system_prompt
                 .strip_prefix("<adk:base>\n")?
@@ -70,12 +76,28 @@ pub fn session_guide(
             let view = runtime_guide::PromptViewModel::new(channel, agent, token);
             let runtime =
                 runtime_guide::render(SharedPromptProfile::for_dispatch(profile), &view)?.text;
+            let hash = |text: &str| hex::encode(Sha256::digest(text));
+            let hashes = (hash(&base), hash(&runtime));
             let guide = format!("{base}\n\n{runtime}");
             let updated = format!("{guide}{rest}");
-            if updated == row.system_prompt
-                || !replace_discord_guide(pool, &row, &updated, deadline)
+            let changed = updated != row.system_prompt;
+            if changed
+                && launch.is_some()
+                && !replace_discord_guide(pool, &row, &updated, deadline)
                     .await
                     .ok()?
+            {
+                return None;
+            }
+            if chrono::Utc::now() >= deadline {
+                return None;
+            }
+            let stale = launch
+                .as_ref()
+                .map_or(changed, |original| *original != hashes);
+            let current = (row.provider_session_id, hashes);
+            let previous = seen_since_boot.insert((provider, id), current.clone());
+            if !stale || event.kind == HookEventKind::UserPromptSubmit && previous == Some(current)
             {
                 return None;
             }
