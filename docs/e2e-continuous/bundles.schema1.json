@@ -254,7 +254,7 @@
     },
     "E-36": {
       "path": "tests/e2e/tui_relay/scenarios/E-36-normal-intake-sequential-ten.yaml",
-      "sha256": "113f46019d7d8d15b9b951976be9271b989d81e768766474dff550b4b287abd8",
+      "sha256": "15c0f36a9bb85898e556ee33482ebb107df0deb6e476bb0a84941bd8a1d405ca",
       "coverage_class": "live",
       "cells": [
         "claude-hc",
