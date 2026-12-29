@@ -6,7 +6,8 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::publication;
-use crate::db::decisions::requests::{NewRequest, fill_recommendation};
+use crate::db::decisions::requests::fill_recommendation;
+use crate::domain::decision_options::OptionRow;
 use crate::services::decision_gate::{
     DecisionRequest, DecisionResult, Feature, NoAnswerReason, Question, Scope, installed,
 };
@@ -19,7 +20,12 @@ pub(super) enum Scores {
 
 const CLEAR_FAILURE: f64 = 0.95;
 
-pub(super) async fn review(ask: &NewRequest<'_>) -> Result<Scores, (&'static str, &'static str)> {
+pub(super) async fn review(
+    title: &str,
+    context: &str,
+    rows: &[OptionRow],
+    multiple: bool,
+) -> Result<Scores, (&'static str, &'static str)> {
     let Some(gate) = installed() else {
         return Ok(Scores::Skip);
     };
@@ -29,30 +35,20 @@ pub(super) async fn review(ask: &NewRequest<'_>) -> Result<Scores, (&'static str
     if gate.availability(&scope).is_err() {
         return Ok(Scores::Skip);
     }
-    let choices: Vec<_> = ask
-        .options
-        .iter()
-        .enumerate()
-        .map(|(n, o)| {
-            let shown = publication::option_label(n + 1, &o.label, ask.multiple);
-            (&o.label, &o.detail, o.recommended, shown)
-        })
-        .collect();
-    let recommended = ask.options.iter().any(|o| o.recommended);
-    let buttons: Vec<_> = publication::actions(recommended)
-        .filter(|_| ask.multiple)
-        .map(|(_, label)| label)
-        .collect();
-    let input_text = serde_json::json!([ask.title, ask.context, choices, buttons]).to_string();
+    let labels = rows.iter().enumerate().map(|(n, o)| {
+        let shown = publication::option_label(n + 1, &o.label, multiple);
+        (&o.label, &o.detail, o.recommended, shown)
+    });
+    let recommended = rows.iter().any(|o| o.recommended);
+    let actions = publication::actions(recommended).filter(|_| multiple);
+    let buttons: Vec<_> = actions.map(|(_, label)| label).collect();
+    let input_text =
+        serde_json::json!([title, context, labels.collect::<Vec<_>>(), buttons]).to_string();
     let hash: [u8; 32] = Sha256::digest(&input_text).into();
     if let Some(refusal) = gate.cached_refusal(hash) {
         return Err(refusal);
     }
-    let score = !ask.multiple
-        && !ask
-            .options
-            .iter()
-            .any(|o| o.recommendation_percent.is_some());
+    let score = !multiple && rows.iter().all(|o| o.recommendation_percent.is_none());
     let mut options = vec![
         ("purpose".into(), "무엇을 왜 고르는지 알 수 없다".into()),
         (
@@ -61,7 +57,7 @@ pub(super) async fn review(ask: &NewRequest<'_>) -> Result<Scores, (&'static str
         ),
     ];
     if score {
-        options.extend(ask.options.iter().enumerate().map(|(i, o)| {
+        options.extend(rows.iter().enumerate().map(|(i, o)| {
             (
                 format!("o{}", i + 1),
                 format!("두 조건을 모두 만족한다. 추천: {} {}", o.label, o.detail),

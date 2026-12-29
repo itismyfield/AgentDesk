@@ -136,6 +136,8 @@ it("reconnects with backoff but stops on session expiry", async () => {
   await tick(1);
   await show();
   await close(4001);
+  expect(container.textContent).toContain("화면 공유가 끝났어요");
+  expect(container.textContent).not.toContain("새 링크");
   await tick(5000);
   expect(requests).toHaveLength(3);
   expect(image()).toBeNull();

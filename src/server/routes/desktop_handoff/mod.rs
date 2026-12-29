@@ -660,22 +660,41 @@ async fn done(
                 .then_some(("delivered", None)),
             _ => {
                 let key = format!("{hash}:{viewer}");
-                let mut tx = pool.begin().await.map_err(|_| HandoffError::Unavailable)?;
-                let (agent, payload) = shared_config::take_handoff_viewer(&mut tx, &key)
+                let unavailable = HandoffError::Unavailable;
+                let viewer = shared_config::Setting("handoff_viewer", &key);
+                let claim = shared_config::claim_handoff_viewer(pool, &key)
                     .await
-                    .map_err(|_| HandoffError::Unavailable)?
+                    .map_err(|_| unavailable)?
                     .ok_or(HandoffError::Closed)?;
+                let (agent, payload, _): (String, Value, String) =
+                    serde_json::from_str(&claim).map_err(|_| unavailable)?;
                 let caller = HumanInputCaller::CompletedHandoff;
                 let raw = payload.to_string().into();
-                let send =
-                    deliver_turn_input(caller, State(state), Path(agent), HeaderMap::new(), raw)
-                        .await;
+                let send = deliver_turn_input(
+                    caller,
+                    State(state.clone()),
+                    Path(agent.clone()),
+                    HeaderMap::new(),
+                    raw,
+                )
+                .await;
                 let retryable = send.0.is_server_error();
                 let outcome = resume_status(send, &payload["channel_id"]);
                 if retryable && outcome.0 == "failed" {
-                    return Err(HandoffError::Unavailable);
+                    let original = json!([agent, payload]).to_string();
+                    viewer
+                        .exchange(pool, &claim, &original)
+                        .await
+                        .map_err(|_| unavailable)?;
+                    return Err(unavailable);
                 }
-                tx.commit().await.map_err(|_| HandoffError::Unavailable)?;
+                if !viewer
+                    .delete_value(pool, &claim)
+                    .await
+                    .map_err(|_| unavailable)?
+                {
+                    return Err(HandoffError::Closed);
+                }
                 Some(outcome)
             }
         };

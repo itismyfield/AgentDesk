@@ -245,17 +245,13 @@ pub async fn remember_handoff_viewer(
     save.execute(pool).await.map(drop)
 }
 
-pub async fn take_handoff_viewer(
-    db: &mut PgConnection,
-    key: &str,
-) -> sqlx::Result<Option<(String, Value)>> {
-    let take = sqlx::query_scalar(
-        "DELETE FROM kv_meta WHERE key=(
-            SELECT key FROM kv_meta WHERE setting_name='handoff_viewer' AND scope_key=$1
-              AND expires_at>now() FOR UPDATE SKIP LOCKED) RETURNING value::jsonb",
+pub async fn claim_handoff_viewer(pool: &PgPool, key: &str) -> sqlx::Result<Option<String>> {
+    let claim = sqlx::query_scalar(
+        "UPDATE kv_meta SET value=jsonb_set(value::jsonb, '{2}', to_jsonb(clock_timestamp()+interval '15 seconds'))::text
+         WHERE setting_name='handoff_viewer' AND scope_key=$1 AND expires_at>now()
+           AND COALESCE((value::jsonb->>2)::timestamptz,'-infinity')<=now() RETURNING value",
     );
-    let target = take.bind(key).fetch_optional(db).await?;
-    Ok(target.map(|Json(pair)| pair))
+    claim.bind(key).fetch_optional(pool).await
 }
 
 pub async fn claim_handoff(pool: &PgPool, id: &str, raw: &str, local: &str) -> sqlx::Result<bool> {

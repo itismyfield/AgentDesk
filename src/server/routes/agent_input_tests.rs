@@ -1756,6 +1756,18 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
                 StatusCode::GONE
             );
         }
+        let single = db.connect_and_migrate_with_max_connections(1).await;
+        let cold = handoff_app(
+            root.path(),
+            Some(single.clone()),
+            None,
+            SERVING,
+            Fake::default(),
+        );
+        let unavailable = send(&cold, "POST", &done, TAILNET, &viewer, json!({})).await;
+        assert_eq!(unavailable.status(), StatusCode::SERVICE_UNAVAILABLE);
+        drop(cold);
+        single.close().await;
         assert!(queue_texts(&runtime, channel).await.is_empty());
         let submit = || send(&app, "POST", &done, TAILNET, &viewer, json!({}));
         let (a, b) = tokio::join!(submit(), submit());

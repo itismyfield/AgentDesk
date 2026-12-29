@@ -54,6 +54,23 @@ pub struct Ask {
 }
 
 impl Ask {
+    fn key(&self) -> &str {
+        self.idempotency_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+            .unwrap_or(self.request_ref.trim())
+    }
+
+    fn validate(&self) -> Result<(Vec<OptionRow>, Option<CampaignWait>), AskError> {
+        let options = self.stored_options().map_err(AskError::Invalid)?;
+        let campaign_wait = self.bound_wait(&options).map_err(AskError::Invalid)?;
+        if !self.fits() {
+            return Err(AskError::Invalid("decision_post_too_long"));
+        }
+        Ok((options, campaign_wait))
+    }
+
     pub fn recipient(&self) -> Option<&str> {
         let recipient = self.recipient.as_deref().map(str::trim);
         recipient.filter(|id| !id.is_empty())
@@ -106,16 +123,40 @@ pub enum AskError {
     Storage(sqlx::Error),
 }
 
+async fn review(
+    pool: &PgPool,
+    ask: &Ask,
+    channel: u64,
+) -> Result<recommendation::Scores, AskError> {
+    let (options, _) = ask.validate()?;
+    let exists = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM decision_requests WHERE requester_agent_id=$1 AND logical_channel_id=$2 AND idempotency_key=$3)",
+    );
+    let existing = exists
+        .bind(&ask.agent_id)
+        .bind(channel.to_string())
+        .bind(ask.key());
+    if existing.fetch_one(pool).await.map_err(AskError::Storage)? {
+        return Ok(recommendation::Scores::Skip);
+    }
+    recommendation::review(ask.title.trim(), &ask.context, &options, ask.multiple)
+        .await
+        .map_err(|(code, message)| AskError::Unclear(code, message))
+}
+
 pub async fn store(
     pool: &PgPool,
     ask: &Ask,
     scope: (u64, u64),
     capability_sha256: &str,
 ) -> Result<(Uuid, bool, Publication), AskError> {
+    let scores = review(pool, ask, scope.0).await?;
     let mut tx = pool.begin().await.map_err(AskError::Storage)?;
-    let (stored, scores) = store_on(&mut tx, ask, scope, capability_sha256).await?;
+    let stored = store_on(&mut tx, ask, scope, capability_sha256).await?;
     tx.commit().await.map_err(AskError::Storage)?;
-    recommendation::fill(pool, stored.0, scores).await;
+    if stored.1 {
+        recommendation::fill(pool, stored.0, scores).await;
+    }
     Ok(stored)
 }
 
@@ -124,16 +165,9 @@ async fn store_on(
     ask: &Ask,
     (logical_channel_id, target_channel_id): (u64, u64),
     capability_sha256: &str,
-) -> Result<((Uuid, bool, Publication), recommendation::Scores), AskError> {
-    let options = ask.stored_options().map_err(AskError::Invalid)?;
-    let campaign_wait = ask.bound_wait(&options).map_err(AskError::Invalid)?;
-    if !ask.fits() {
-        return Err(AskError::Invalid("decision_post_too_long"));
-    }
+) -> Result<(Uuid, bool, Publication), AskError> {
+    let (options, campaign_wait) = ask.validate()?;
     let (request_ref, title) = (ask.request_ref.trim(), ask.title.trim());
-    let key = (ask.idempotency_key.as_deref().map(str::trim))
-        .filter(|key| !key.is_empty())
-        .unwrap_or(request_ref);
     let mut payload = serde_json::json!([
         ask.agent_id,
         target_channel_id,
@@ -172,7 +206,7 @@ async fn store_on(
         logical_channel_id,
         target_channel_id,
         request_ref,
-        idempotency_key: key,
+        idempotency_key: ask.key(),
         payload_sha256: &payload_sha256,
         capability_sha256,
         title,
@@ -188,15 +222,8 @@ async fn store_on(
         stage_run_id: ask.stage_run_id,
     };
     match requests::store_once(tx, &new).await {
-        Ok(Stored::Created(id)) => Ok((
-            (id, true, Publication::default()),
-            recommendation::review(&new)
-                .await
-                .map_err(|(code, message)| AskError::Unclear(code, message))?,
-        )),
-        Ok(Stored::Same(id, publication)) => {
-            Ok(((id, false, publication), recommendation::Scores::Skip))
-        }
+        Ok(Stored::Created(id)) => Ok((id, true, Publication::default())),
+        Ok(Stored::Same(id, publication)) => Ok((id, false, publication)),
         Ok(Stored::Conflict) => Err(AskError::Conflict),
         Err(error) => Err(AskError::Storage(error)),
     }
