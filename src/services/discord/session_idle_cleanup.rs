@@ -458,23 +458,23 @@ async fn idle_agy_selector(
     .await
 }
 
-pub fn move_idle(shared: &SharedData, channel: ChannelId) -> bool {
-    use crate::services::{discord::agy_delivery::Plan, tui_o::store::agy_delivery::survey};
-    let Some(root) = crate::config::runtime_root() else {
-        return false;
+pub fn agy_delivery_idle(shared: &SharedData, channel: ChannelId, moving: bool) -> bool {
+    use crate::services::{
+        discord::agy_delivery::{Plan, custody_open},
+        tui_o::store::agy_delivery::survey,
     };
-    delivery_idle(shared, channel)
-        && survey(&root, channel.get()).is_ok_and(|states| states.iter().all(Plan::delivered))
-}
-
-pub fn agy_delivery_idle(shared: &SharedData, channel: ChannelId) -> bool {
-    delivery_idle(shared, channel)
-        && !crate::services::discord::agy_delivery::custody_open(channel.get())
-}
-
-fn delivery_idle(shared: &SharedData, channel: ChannelId) -> bool {
-    crate::services::agy_acp::recorded_steering::active(channel.get()).is_none()
-        && !shared.delivery_lease(channel).is_held()
+    let id = channel.get();
+    if crate::services::agy_acp::recorded_steering::active(id).is_some()
+        || shared.delivery_lease(channel).is_held()
+    {
+        return false;
+    }
+    if !moving {
+        return !custody_open(id);
+    }
+    crate::config::runtime_root().is_some_and(|root| {
+        survey(&root, id).is_ok_and(|states| states.iter().all(Plan::delivered))
+    })
 }
 
 async fn idle_agy_local(
@@ -495,7 +495,7 @@ async fn idle_agy_local(
         None => true,
     };
     mailbox_idle
-        && agy_delivery_idle(shared, channel)
+        && agy_delivery_idle(shared, channel, false)
         && shared
             .core
             .lock()

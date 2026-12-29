@@ -264,14 +264,11 @@ fn refused(channel: u64, reason: &'static str, partial: bool) -> IdleFailure {
 }
 
 async fn finish_idle(
-    shared: &SharedData,
+    id: u64,
     audit: ClearAudit<'_>,
-    report: ClearReport,
+    report: anyhow::Result<ClearReport>,
 ) -> Result<(), IdleFailure> {
-    let id = report.channel_id;
-    let failed = || refused(id, "clear_failed", true);
-    let finish = clear_teardown::finish(shared, &shared.provider, id.into(), report);
-    let report = finish.await.map_err(|_| failed())?;
+    let report = report.map_err(|_| refused(id, "clear_failed", true))?;
     audit.finish(&report).await;
     if report.confirmed() && report.conversation_reset {
         return Ok(());
@@ -309,7 +306,7 @@ async fn clear_idle(shared: &Arc<SharedData>, channels: &[u64], actor: &str) -> 
         held.insert(id, (order, driver, ready));
     }
     for (&id, (_, _, ready)) in &held {
-        if uses_relay(provider, id) && !idle::move_idle(shared, id.into()) {
+        if uses_relay(provider, id) && !idle::agy_delivery_idle(shared, id.into(), true) {
             return Err(blocked(id, "custody"));
         }
         let mailbox = shared.mailbox(ChannelId::new(id));
@@ -337,7 +334,8 @@ async fn clear_idle(shared: &Arc<SharedData>, channels: &[u64], actor: &str) -> 
             .map_err(|error| refused(id, error.0, partial))?;
         let mut report = ClearReport::from_native(&progress);
         report.channel_id = id;
-        finish_idle(shared, audit, report).await?;
+        let finished = clear_teardown::finish(shared, &shared.provider, channel, report).await;
+        finish_idle(id, audit, finished).await?;
         if crate::services::session_host::terminal_choice::switch_mode(id).is_some() {
             let settle_move = crate::services::discord::runtime_store::channel_prefs::settle_move;
             let arrived = switching_to(id, Mode::Stream).map(|host| host.as_str());
@@ -394,7 +392,7 @@ pub async fn clear_idle_direct(
             .try_lock_owned();
         let transition = lock.map_err(|_| blocked(id, "transition"))?;
         if epoch.overlapped_startup()
-            || !idle::move_idle(shared, channel)
+            || !idle::agy_delivery_idle(shared, channel, true)
             || shared.has_active_recorded_mailbox(id).await.unwrap_or(true)
         {
             return Err(blocked(id, "delivery"));
@@ -454,7 +452,7 @@ pub async fn clear_idle_direct(
                     .await
                     .map_err(|why| refused(id, why, partial || why == "retiring"))?;
                 let retire = retire_pg(pool, row, &record.owner, &record.execution_nonce);
-                if !idle::move_idle(shared, channel)
+                if !idle::agy_delivery_idle(shared, channel, true)
                     || !matches!(retire.await, Ok(HostedCasOutcome::Written))
                 {
                     return Err(refused(id, "retire_changed", true));
@@ -503,7 +501,8 @@ pub async fn clear_idle_direct(
             discarded: Some(Default::default()),
             ..Default::default()
         };
-        finish_idle(shared, audit, report).await?;
+        let finished = clear_teardown::finish(shared, &shared.provider, channel, report).await;
+        finish_idle(id, audit, finished).await?;
         results.push(proof);
     }
     Ok(results)

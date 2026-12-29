@@ -282,8 +282,9 @@ impl HeadlessTurnReservation {
         if crate::services::session_host::surface_policy::uses_relay(
             &shared.provider,
             channel.get(),
-        ) && !crate::services::discord::session_idle_cleanup::agy_delivery_idle(shared, channel)
-        {
+        ) && !crate::services::discord::session_idle_cleanup::agy_delivery_idle(
+            shared, channel, false,
+        ) {
             return Some(ExternalHold::Busy);
         }
         external_turn_hold(shared, &shared.provider, channel).await
