@@ -284,6 +284,12 @@ pub fn writer_policy_channel(channel: u64) -> u64 {
     with_boot_channels(|snapshot| snapshot.map_or(channel, |s| s.writer_policy_channel(channel)))
 }
 
+pub(crate) fn install_relation() {
+    use crate::services::session_host::surface_policy::{HOME, RELATION};
+    let _ = HOME.set(|id| with_boot_channels(|boot| Some(boot?.configured_home(id)?.1)));
+    let _ = RELATION.set(relation);
+}
+
 pub(crate) fn relation(channel: u64) -> crate::services::session_host::surface_policy::Relation {
     use crate::services::session_host::surface_policy::Relation;
     with_boot_channels(|snapshot| {
@@ -454,7 +460,7 @@ pub mod test_override {
 
     fn force_snapshot(snapshot: BootChannels) -> ChannelsGuard {
         super::super::writer::host::install_fresh_start_checks();
-        crate::services::session_host::surface_policy::install_relation(super::relation);
+        super::install_relation();
         ChannelsGuard {
             previous: CHANNELS.with(|cell| cell.replace(Some(snapshot))),
         }

@@ -3,9 +3,9 @@ use std::collections::HashMap;
 use std::sync::LazyLock;
 use std::sync::{Mutex, PoisonError};
 
-use super::surface_policy::{Relation, policy_channel, relation, relayed};
+use super::surface_policy::{Relation, effective_home, policy_channel, relation, relayed};
 use crate::config::session_hosts::boot::{
-    ChannelEndpoint, assignment_held as held, core_endpoint, local_cores, local_node,
+    ChannelEndpoint, assignment_held as held, core_endpoint, core_on, local_cores, local_node,
 };
 use crate::domain::host_observation::{EffortResume, HostKind};
 use crate::domain::provider::naming::build_hosted_session_name;
@@ -131,11 +131,7 @@ pub fn recorded_seat(channel: u64, logical: u64) -> Option<RecordedSeat> {
             (node == endpoint.execution_node).then_some(RecordedSeat::Core(endpoint))
         }
         PolicyHost::Unconfigured if allows_direct(channel) => {
-            let parent = match channel == logical {
-                true => policy_channel(channel),
-                false => logical,
-            };
-            selected_home(parent)
+            selected_home(policy_channel(logical))
                 .is_none_or(|home| home == node)
                 .then_some(RecordedSeat::Direct)
         }
@@ -167,16 +163,15 @@ fn policy_for(channel: u64, relation: impl FnOnce() -> Relation, selected: bool)
     if held(channel) || via_parent.is_some_and(held) {
         return PolicyHost::Unknown("session host assignment withheld");
     }
-    let selected = selected
-        .then(|| selected_home(via_parent.unwrap_or(channel)))
-        .flatten();
-    let configured = match (&configured, selected) {
-        (Some(base), Some(node)) => match base.on_node(&node) {
-            Some(endpoint) => Some(endpoint),
+    let policy = via_parent.unwrap_or(channel);
+    let home = selected.then(|| effective_home(policy)).flatten();
+    let configured = match (configured, home) {
+        (Some(_), Some(node)) => match core_on(policy, &node) {
+            Some(core) => Some(core),
             None if relayed(channel) => return PolicyHost::Unconfigured,
             None => return PolicyHost::Unknown("selected node has no matching endpoint"),
         },
-        _ => configured,
+        (base, _) => base,
     };
     let node = configured.as_ref().map(|endpoint| &endpoint.execution_node);
     let runs_here = node.is_none_or(|node| local_node().as_ref() == Some(node));
