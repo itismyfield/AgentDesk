@@ -916,10 +916,8 @@ async fn physical_delivery(channel: u64, case: &str) -> Result<(), String> {
         let evidence = &store.ledger().input_notices().evidence;
         if matches!(case, "floor" | "notice_chain") {
             assert_eq!(evidence.len(), 1);
-            let origin = evidence[&(source.clone(), start, eof)]
-                .origin
-                .as_ref()
-                .unwrap();
+            let id = (source.clone(), start, eof);
+            let origin = evidence[&id].origin_at(&id).unwrap();
             assert_eq!(
                 (
                     origin.binding_seq,

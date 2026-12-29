@@ -34,8 +34,25 @@ pub struct NoticeEvidence {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+struct RetainedOrigin {
+    logical_session: String,
+    binding_seq: u64,
+    execution_nonce: String,
+}
+
+impl RetainedOrigin {
+    fn at(self, record: SourceRange) -> NoticeOrigin {
+        NoticeOrigin {
+            record,
+            logical_session: self.logical_session,
+            binding_seq: self.binding_seq,
+            execution_nonce: self.execution_nonce,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RetainedNoticeEvidence {
-    pub record: SourceRange,
     raw_record: Option<Vec<u8>>,
     raw_sha256: [u8; 32],
     absorbed_remove: bool,
@@ -44,7 +61,7 @@ pub struct RetainedNoticeEvidence {
     pub unit_key: Option<UnitKey>,
     pub payload: Option<String>,
     payload_sha256: Option<[u8; 32]>,
-    pub origin: Option<Box<NoticeOrigin>>,
+    origin: Option<RetainedOrigin>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,13 +131,23 @@ pub struct NoticeState {
 
     pub migration: Option<MigrationSnapshot>,
     pub frozen_at: Option<chrono::DateTime<chrono::Utc>>,
-    pub evidence: HashMap<RecordId, RetainedNoticeEvidence>,
+    pub evidence: HashMap<RecordId, Box<RetainedNoticeEvidence>>,
     pub unresolved: HashMap<RecordId, MigrationDebt>,
     pub imported: BTreeMap<UnitKey, u64>,
     pub reserved_ids: BTreeSet<u64>,
 }
 
 const RELEASED: &str = "settled input notice keeps only its record digest";
+
+impl From<&RecordId> for SourceRange {
+    fn from((source, start, end): &RecordId) -> Self {
+        Self {
+            source: source.clone(),
+            start: *start,
+            end: *end,
+        }
+    }
+}
 
 fn record_id(record: &SourceRange) -> RecordId {
     (record.source.clone(), record.start, record.end)
@@ -228,7 +255,6 @@ impl RetainedNoticeEvidence {
     fn validated(evidence: NoticeEvidence) -> Result<Self, String> {
         evidence.validate()?;
         Ok(Self {
-            record: evidence.record,
             raw_sha256: Sha256::digest(&evidence.raw_record).into(),
             absorbed_remove: is_absorbed_remove(&evidence.raw_record),
             raw_record: Some(evidence.raw_record),
@@ -237,7 +263,11 @@ impl RetainedNoticeEvidence {
             unit_key: evidence.unit_key,
             payload: evidence.payload,
             payload_sha256: None,
-            origin: evidence.origin,
+            origin: evidence.origin.map(|origin| RetainedOrigin {
+                logical_session: origin.logical_session,
+                binding_seq: origin.binding_seq,
+                execution_nonce: origin.execution_nonce,
+            }),
         })
     }
 
@@ -305,16 +335,28 @@ impl RetainedNoticeEvidence {
         self.raw_record().and_then(command_row_uuid)
     }
 
-    pub(crate) fn into_materialized(self) -> Result<NoticeEvidence, String> {
+    pub(crate) fn matches_origin(&self, origin: &NoticeOrigin) -> bool {
+        self.origin.as_ref().is_some_and(|kept| {
+            kept.logical_session == origin.logical_session
+                && kept.binding_seq == origin.binding_seq
+                && kept.execution_nonce == origin.execution_nonce
+        })
+    }
+
+    pub fn origin_at(&self, id: &RecordId) -> Option<NoticeOrigin> {
+        self.origin.clone().map(|origin| origin.at(id.into()))
+    }
+
+    pub(crate) fn into_materialized(self, id: &RecordId) -> Result<NoticeEvidence, String> {
         let prompt = self.prompt()?;
         Ok(NoticeEvidence {
             raw_record: self.raw_record.ok_or(RELEASED)?,
-            record: self.record,
+            record: id.into(),
             prompt,
             prompt_sha256: self.prompt_sha256,
             unit_key: self.unit_key,
             payload: self.payload,
-            origin: self.origin,
+            origin: self.origin.map(|origin| Box::new(origin.at(id.into()))),
         })
     }
 
@@ -339,8 +381,8 @@ impl RetainedNoticeEvidence {
 
 #[cfg(any(test, feature = "test-support"))]
 impl RetainedNoticeEvidence {
-    pub fn materialized_for_test(&self) -> NoticeEvidence {
-        self.clone().into_materialized().unwrap()
+    pub fn materialized_for_test(&self, id: &RecordId) -> NoticeEvidence {
+        self.clone().into_materialized(id).unwrap()
     }
 }
 
@@ -408,7 +450,7 @@ impl NoticeState {
                     next.release();
                 }
                 let terminal_key = settled.then(|| next.unit_key.clone()).flatten();
-                self.evidence.insert(id, next);
+                self.evidence.insert(id, Box::new(next));
                 return Ok(terminal_key);
             }
             NoticeEntry::LegacyImported { input_key, msg_id } => {
@@ -432,7 +474,7 @@ impl NoticeState {
                         && evidence.complete()
                         && !self.unresolved.contains_key(id)
                         && self.migration.as_ref().is_some_and(|snapshot| {
-                            snapshot.contains(&evidence.record) && snapshot.contains_message(msg_id)
+                            snapshot.contains(&id.into()) && snapshot.contains_message(msg_id)
                         })
                 });
                 if !known
