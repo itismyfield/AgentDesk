@@ -9,7 +9,7 @@ impl LedgerState {
 
     pub(crate) fn image_attempted(&self, sha256: &str) -> bool {
         self.excluded
-            .iter()
+            .text_entries()
             .map(|(key, _)| key)
             .chain(
                 self.latest_pieces()
