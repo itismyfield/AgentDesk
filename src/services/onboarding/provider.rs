@@ -127,6 +127,25 @@ pub async fn provider_login_status(
     }
 }
 
+pub(super) async fn diagnose(check: &str) -> Result<(), String> {
+    let providers = if check == "providers" {
+        supported_provider_ids()
+    } else {
+        vec![check]
+    };
+    let mut actions = Vec::new();
+    for provider in providers {
+        match require_provider(provider).await {
+            Ok(()) => return Ok(()),
+            Err(action) => actions.push(action),
+        }
+    }
+    Err(format!(
+        "AI 서비스 준비 단계에서 하나 이상 로그인한 뒤 다시 확인하세요. {}",
+        actions.join(" / ")
+    ))
+}
+
 pub async fn require_provider(provider: &str) -> Result<(), String> {
     let (_, Json(reply)) = check_provider(CheckProviderBody {
         provider: provider.into(),

@@ -433,30 +433,9 @@ pub async fn run(input: Option<Value>) -> Result<(Value, bool), Reply> {
             let pool = bootstrap(&config).await?;
             pool.close().await;
         } else {
-            let providers = if check == "providers" {
-                crate::services::provider::registry::supported_provider_ids()
-            } else {
-                vec![check.as_str()]
-            };
-            let mut actions = Vec::new();
-            for provider in providers {
-                match require_provider(provider).await {
-                    Ok(()) => {
-                        actions.clear();
-                        break;
-                    }
-                    Err(action) => actions.push(action),
-                }
-            }
-            if !actions.is_empty() {
-                return Err(waiting(
-                    "provider",
-                    &format!(
-                        "AI 서비스 준비 단계에서 하나 이상 로그인한 뒤 다시 확인하세요. {}",
-                        actions.join(" / ")
-                    ),
-                ));
-            }
+            provider::diagnose(&check)
+                .await
+                .map_err(|action| waiting("provider", &action))?;
         }
         return Err((
             0,

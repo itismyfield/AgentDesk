@@ -1,14 +1,19 @@
-use adk_runtime::services::discord_http::{GuildChannelAccess, guild_channel_access};
+use adk_runtime::services::discord_http::{
+    GuildChannelAccess, build_discord_reqwest_client, guild_channel_access,
+};
 use axum::{Json, http::StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::error::{AppError, AppResult};
+use std::path::Path;
 
 use super::{
-    ChannelMapping, CompleteBody, build_discord_reqwest_client, discord_api_base_url,
-    discord_list_guild_channels,
+    ChannelMapping, ChannelResolutionKind, CompleteBody, CompleteErrorContext, CompleteReply,
+    OnboardingCompletionState, ResolvedChannelMapping, discord_api_base_url,
+    discord_create_text_channel, discord_list_guild_channels, fail_and_persist_completion_state,
     init::{load_onboarding_config, onboarding_config_path},
+    load_onboarding_completion_state, requested_channel_fingerprint,
 };
 
 pub(super) fn apply_config_defaults(
@@ -242,6 +247,140 @@ pub(super) fn saved_onboarding_bot_token() -> Option<String> {
     crate::credential::resolve_bot_token("provider", token)
 }
 
+pub(super) fn load_existing_completion_for_request(
+    ctx: &CompleteErrorContext,
+    root: &Path,
+    request_fingerprint: &str,
+    body: &CompleteBody,
+) -> Result<Option<OnboardingCompletionState>, CompleteReply> {
+    let existing_completion_state =
+        load_onboarding_completion_state(root).map_err(|error| ctx.internal(error))?;
+
+    if let Some(state) = existing_completion_state.as_ref()
+        && state.partial_apply
+        && state.request_fingerprint != request_fingerprint
+    {
+        let mut original = body.clone();
+        for target in &mut original.channels {
+            if let Some(prior) = state.channels.iter().find(|c| {
+                c.role_id == target.role_id
+                    && c.requested_channel_name
+                        == target.channel_name.trim().trim_start_matches('#')
+                    && (c.channel_id.is_empty() || c.channel_id == target.channel_id.trim())
+                    && (c.created || c.resolution == ChannelResolutionKind::CreatedChannel)
+            }) {
+                target.channel_id.clear();
+                target
+                    .channel_name
+                    .clone_from(&prior.requested_channel_name);
+            }
+        }
+        if requested_channel_fingerprint(&original, &ctx.provider)
+            .ok()
+            .as_ref()
+            != Some(&state.request_fingerprint)
+        {
+            return Err(ctx.reply(
+                StatusCode::CONFLICT, Some(state),
+                Some("Restore the interrupted plan. For an unconfirmed creation, explicitly select the matching Discord channel and recheck permissions.".into()),
+                Vec::new(),
+            ));
+        }
+    }
+
+    Ok(existing_completion_state)
+}
+
+pub(super) fn validate_unique_resolved_channels(
+    resolved_channels: &[ResolvedChannelMapping],
+) -> Result<(), String> {
+    let mut seen_channel_ids = std::collections::BTreeMap::new();
+
+    for mapping in resolved_channels {
+        if mapping.channel_id.is_empty() {
+            continue;
+        }
+        if let Some(previous_role) =
+            seen_channel_ids.insert(mapping.channel_id.clone(), mapping.role_id.clone())
+        {
+            return Err(format!(
+                "channel '{}' is assigned to both '{}' and '{}'",
+                mapping.channel_id, previous_role, mapping.role_id
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+pub(super) async fn create_missing(
+    body: &CompleteBody,
+    ctx: &CompleteErrorContext,
+    root: &Path,
+    request_fingerprint: &str,
+    resolved_channels: &mut [ResolvedChannelMapping],
+    checkpoint: impl Fn(&[ResolvedChannelMapping]) -> Result<OnboardingCompletionState, CompleteReply>,
+) -> Result<(), CompleteReply> {
+    let current = load_existing_completion_for_request(ctx, root, request_fingerprint, body)?;
+    if resolved_channels.iter().any(|c| c.channel_id.is_empty())
+        && current.as_ref().is_some_and(|s| {
+            s.request_fingerprint == request_fingerprint
+                && s.channels.iter().any(|c| {
+                    !c.channel_id.is_empty()
+                        && !resolved_channels
+                            .iter()
+                            .any(|r| r.role_id == c.role_id && r.channel_id == c.channel_id)
+                })
+        })
+    {
+        return Err(ctx.reply(
+            StatusCode::CONFLICT,
+            current.as_ref(),
+            Some("Channel bindings changed. Recheck before creating channels".into()),
+            vec![],
+        ));
+    }
+    let client = build_discord_reqwest_client();
+    for (index, mapping) in body.channels.iter().enumerate() {
+        if !resolved_channels[index].channel_id.is_empty() {
+            continue;
+        }
+        let record = |channels: &[ResolvedChannelMapping]| {
+            let progress = channels
+                .iter()
+                .enumerate()
+                .filter(|(i, c)| *i == index || !c.channel_id.is_empty())
+                .map(|(_, c)| c.clone())
+                .collect::<Vec<_>>();
+            checkpoint(&progress)
+        };
+        let mut intent = record(resolved_channels)?;
+        let target = &mut resolved_channels[index];
+        let new = discord_create_text_channel(
+            &client,
+            body.command_token.as_deref().unwrap_or_default(),
+            &discord_api_base_url(),
+            &body.guild_id,
+            &target.channel_name,
+            mapping,
+        )
+        .await;
+        let Some(id) = new
+            .as_ref()
+            .ok()
+            .and_then(|value| value["id"].as_str())
+            .filter(|id| id.parse::<std::num::NonZeroU64>().is_ok())
+        else {
+            return Err(fail_and_persist_completion_state(ctx, root, &mut intent,
+                "Discord creation unconfirmed. Refresh the list and select the matching channel before retrying.".into()));
+        };
+        target.channel_id = id.into();
+        target.created = true;
+        record(resolved_channels)?;
+    }
+    Ok(())
+}
+
 pub(super) async fn targets(
     body: &CompleteBody,
     checkpoint: Option<&super::OnboardingCompletionState>,
@@ -361,7 +500,7 @@ fn resolve_targets(
         target.created = prior.is_some_and(|c| c.created);
         resolved.push(target);
     }
-    super::validate_unique_resolved_channels(&resolved)?;
+    validate_unique_resolved_channels(&resolved)?;
     Ok(resolved)
 }
 
