@@ -339,7 +339,8 @@ pub(super) async fn refresh(conn: &mut PgConnection, uids: &[Uuid], actor: &str)
                      THEN NOW() ELSE i.stage_entered_at END
              FROM judged j
              WHERE i.uid = j.uid AND i.status IN ('draft', 'waiting', 'ready')
-               AND (i.status, i.status_reason) IS DISTINCT FROM (j.status, j.reason)
+               AND (i.status, NULLIF(i.status_reason - 'waiting', '{}'::jsonb))
+                   IS DISTINCT FROM (j.status, j.reason)
              RETURNING i.project_id, i.uid, i.status, i.status_reason)
          INSERT INTO project_events (project_id, item_uid, kind, actor, payload)
          SELECT project_id, uid, 'item_status', $2,

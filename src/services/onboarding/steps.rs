@@ -25,7 +25,7 @@ pub fn waiting(field: &str, action: &str) -> Reply {
 
 const DISCORD: &str = "Create bots at https://discord.com/developers/applications, enable Message Content and invite them to the guild. Resubmit tokens via --input";
 const RETRY: &str = "Check the runtime directory and retry the same input";
-const STORAGE: &str = "Check PostgreSQL credentials and connectivity, then retry";
+const STORAGE: &str = "Check the existing PostgreSQL host, port, database and user, or manually start a dedicated local PostgreSQL service and create its database and role, then retry";
 
 fn database_error(error: postgres::PgConnectFailure) -> Reply {
     use postgres::PgConnectFailureKind::*;
@@ -159,7 +159,8 @@ pub async fn environment(
 pub(super) async fn check(
     plan: &mut CompletionPlan,
     pool: Option<&sqlx::PgPool>,
-) -> Result<Vec<ResolvedChannelMapping>, Reply> {
+    apply: bool,
+) -> Result<(Option<fs::File>, Vec<ResolvedChannelMapping>), Reply> {
     let found = environment(pool).await.map_err(|e| failed("engine", &e))?;
     if let Some(program) = found
         .programs
@@ -205,25 +206,52 @@ pub(super) async fn check(
         .map_err(|e| waiting("engine", &e))?
         .map(str::to_owned);
     let root = crate::config::runtime_root().ok_or_else(|| failed("root", RETRY))?;
-    let conflict = || {
+    let lease = if apply {
+        let dir = crate::runtime_layout::config_dir(&root);
+        Some(
+            tokio::task::spawn_blocking(move || -> std::io::Result<fs::File> {
+                fs::create_dir_all(&dir)?;
+                let file = fs::OpenOptions::new()
+                    .create(true)
+                    .truncate(false)
+                    .read(true)
+                    .write(true)
+                    .open(dir.join("onboarding.lock"))?;
+                file.lock()?;
+                Ok(file)
+            })
+            .await
+            .map_err(|_| failed("root", RETRY))?
+            .map_err(|_| failed("root", RETRY))?,
+        )
+    } else {
+        None
+    };
+    let state = load_existing_completion_for_request(
+        &plan.ctx,
+        &root,
+        &plan.request_fingerprint,
+        body,
+    )
+    .map_err(|_| {
         failed(
             "checkpoint",
-            "Restore the interrupted channel plan and retry",
+            "Restore the interrupted channel plan, select unconfirmed channels by ID and recheck",
         )
-    };
-    let state = load_existing_completion_for_request(&plan.ctx, &root, &plan.request_fingerprint)
-        .map_err(|_| conflict())?;
+    })?;
     let prior = state
         .as_ref()
-        .filter(|s| s.request_fingerprint == plan.request_fingerprint);
-    channel::targets(body, prior)
+        .filter(|s| s.partial_apply || s.request_fingerprint == plan.request_fingerprint);
+    let targets = channel::targets(body, prior)
         .await
-        .map_err(|e| failed("discord", &e))
+        .map_err(|e| failed("discord", &e))?;
+    Ok((lease, targets))
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Input {
+    diagnose: Option<String>,
     draft: Option<serde_json::Map<String, Value>>,
     database: Option<crate::config::DatabaseConfig>,
     install: Option<String>,
@@ -355,12 +383,26 @@ pub async fn choose_memory(body: memory::MemoryBody) -> memory::OnboardingMemory
     }
 }
 
+async fn bootstrap(config: &crate::config::Config) -> Result<sqlx::PgPool, Reply> {
+    if crate::services::settings::startup::database_summary(config) == "env:DATABASE_URL" {
+        return Err(invalid(
+            "database",
+            "Unset DATABASE_URL before testing and applying the supplied database",
+        ));
+    }
+    crate::services::settings::startup::connect_for_bootstrap(config)
+        .await
+        .map_err(database_error)?
+        .ok_or_else(|| waiting("database", STORAGE))
+}
+
 pub async fn run(input: Option<Value>) -> Result<(Value, bool), Reply> {
     let executing = input.is_some();
     if input.as_ref().is_some_and(|v| !v.is_object()) {
         return Err(invalid("input", "Provide a JSON object"));
     }
     let Input {
+        diagnose,
         draft: patch,
         database,
         install,
@@ -372,6 +414,33 @@ pub async fn run(input: Option<Value>) -> Result<(Value, bool), Reply> {
     let root = crate::config::runtime_root().ok_or_else(|| failed("root", RETRY))?;
     let disk = |_: String| failed("config", RETRY);
     let mut config = saved_config().map_err(disk)?;
+    if let Some(check) = diagnose {
+        if patch.is_some()
+            || install.is_some()
+            || memory.is_some()
+            || apply
+            || start
+            || (database.is_some() && check != "database")
+        {
+            return Err(invalid("diagnose", "Run diagnostics separately from setup"));
+        }
+        if check == "database" {
+            if let Some(db) = database {
+                config.database = db;
+                config.database.enabled = true;
+            }
+            let pool = bootstrap(&config).await?;
+            pool.close().await;
+        } else {
+            provider::diagnose(&check)
+                .await
+                .map_err(|action| waiting("provider", &action))?;
+        }
+        return Err((
+            0,
+            json!({"state":"ready","field":check,"action":"Continue setup"}),
+        ));
+    }
     let memory_only = memory.is_some()
         && !(start || apply || install.is_some() || patch.is_some() || database.is_some());
     if memory_only && has_setup(&config) {
@@ -462,7 +531,7 @@ pub async fn run(input: Option<Value>) -> Result<(Value, bool), Reply> {
         if database.is_none() && !config.database.enabled {
             required.push("database");
         }
-        if executing && (!apply || required.is_empty()) && install.is_none() {
+        if executing && install.is_none() && (!apply || required.is_empty()) {
             save_onboarding_draft(&root, &draft.clone().redact_secrets()).map_err(disk)?;
         }
         if let Some(field) = required.first() {
@@ -525,17 +594,8 @@ pub async fn run(input: Option<Value>) -> Result<(Value, bool), Reply> {
             "Check channel IDs, agent names, duplicates and solo template",
         )
     })?;
-    if crate::services::settings::startup::database_summary(&config) == "env:DATABASE_URL" {
-        return Err(invalid(
-            "database",
-            "Unset DATABASE_URL before testing and applying the supplied database",
-        ));
-    }
-    let pool = crate::services::settings::startup::connect_for_bootstrap(&config)
-        .await
-        .map_err(database_error)?
-        .ok_or_else(|| waiting("database", &dependencies::postgres_guidance()))?;
-    let targets = check(&mut plan, Some(&pool)).await?;
+    let pool = bootstrap(&config).await?;
+    let (_lease, targets) = check(&mut plan, Some(&pool), apply).await?;
     let channel = if restoring {
         let db = status_pg(&pool)
             .await
@@ -571,7 +631,7 @@ pub async fn run(input: Option<Value>) -> Result<(Value, bool), Reply> {
                 if code == StatusCode::CONFLICT {
                     invalid(
                         "channel_assignments",
-                        "Check existing owners and replacement approval",
+                        "Check existing owners and explicitly select the channel by ID before retrying",
                     )
                 } else {
                     failed("save", RETRY)
@@ -797,7 +857,7 @@ mod tests {
             let (_, reply) = save_existing_for_test(&pool, plan)
                 .await
                 .unwrap_or_else(|(_, reply)| panic!("{:?}", reply.error));
-            assert_eq!(reply.agents_created, Some(1));
+            assert_eq!(reply.agents_created, Some(usize::from(first.is_none())));
             let config = saved_config().unwrap();
             assert_eq!(
                 config.discord.bots["provider"].auth.allowed_channel_ids,

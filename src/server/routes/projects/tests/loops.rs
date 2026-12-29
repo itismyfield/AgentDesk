@@ -423,6 +423,12 @@ async fn project_thread_runs_on_its_registered_node_with_the_selected_model_pg()
             provider => panic!("unexpected provider {provider}"),
         }
         drop(worker);
+        config.cluster.enabled = false;
+        leader.tick(&config).await.unwrap();
+        world.waits("code", "fix", "no_node").await;
+        assert_eq!(world.site.get(&turn.run()).await["run"]["state"], "started");
+        config.cluster.enabled = true;
+        leader.tick(&config).await.unwrap();
         config.workspaces.get_mut("lab").unwrap().nodes = vec!["elsewhere".to_string()];
         install(config.clone());
         let restarted = world.serve_node(SOON, false);
@@ -1782,6 +1788,8 @@ async fn deployment_receipt_starts_the_verifier_without_a_coordinator_pg() {
 async fn a_deployed_commit_is_verified_once_without_an_evaluation_or_a_coordinator_pg() {
     let mut world = World::with(|source| {
         source["workspaces"]["lab"]["tools"]["deploy_receipt"] = json!({"argv": ["worker.py"]});
+        source["workspaces"]["lab"]["ops_alerts"] = json!(true);
+        source["workspaces"]["lab"]["decision_agent"] = json!("lab-agent");
         source["projects"]["judge_eval"] = json!({"min_samples": 5});
     })
     .await;
@@ -1819,6 +1827,10 @@ async fn a_deployed_commit_is_verified_once_without_an_evaluation_or_a_coordinat
         world.lift(&format!("{deploy}.hold"));
         if id == "plain" {
             world.waits(id, id, "judge_not_evaluated").await;
+            waits::check_waits(&world, Utc::now() + chrono::TimeDelta::minutes(5)).await;
+            let alert = world.turn().await;
+            assert!(alert.prompt.contains("평가 표본") && alert.prompt.contains("verify"));
+            world.leave(&alert).await;
         } else {
             let verify = world.turn().await;
             let input = &world.work(&verify).await["inputs"];
@@ -1941,7 +1953,7 @@ async fn a_ci_report_is_judged_by_the_stored_history_of_other_items_pg() {
 
 #[tokio::test]
 async fn repository_wait_tracks_the_mapping_and_starts_the_same_run_pg() {
-    let mut world = World::open().await;
+    let mut world = waits::ops_world("claude").await;
     drop(world.repository());
     let _fallback = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
         "AGENTDESK_REPO_DIR",
@@ -2009,6 +2021,10 @@ async fn repository_wait_tracks_the_mapping_and_starts_the_same_run_pg() {
     let mismatch = world.site.get(path).await["item"]["pending"].take();
     let text = mismatch["text"].as_str().unwrap();
     assert!(text.contains("github.repo_dirs.owner/repo") && text.contains("owner/other"));
+    waits::check_waits(&world, Utc::now() + chrono::TimeDelta::minutes(6)).await;
+    let alert = world.turn().await;
+    assert!(alert.prompt.contains("owner/other"), "{}", alert.prompt);
+    world.leave(&alert).await;
     tick().await;
     let turn = world.turn().await;
     assert_eq!(world.site.get(&turn.run()).await["run"]["id"], run);
