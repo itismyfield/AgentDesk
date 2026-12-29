@@ -1194,6 +1194,13 @@ fn concurrent_tool_turns(adopt: bool) {
         .execute(pool)
         .await
         .unwrap();
+        let profile = Uuid::new_v4().to_string();
+        if dialect == Dialect::Codex {
+            use crate::services::turn_summary_line::quota;
+            let now = chrono::Utc::now().timestamp();
+            let data = json!({"buckets":[{"name":"7d","used":36,"limit":100,"reset":now+86400}]});
+            quota::publish("codex", &profile, &data.to_string(), now);
+        }
         let source = TranscriptSource {
             typing_bot: Some("fixture".into()),
             session_key,
@@ -1205,6 +1212,7 @@ fn concurrent_tool_turns(adopt: bool) {
             channel_context: false,
             prompt_context: None,
             default_usage_profile: false,
+            usage_profile_id: Some(profile),
         };
         LiveReplay::reserve_for_test(
             root,
@@ -1309,6 +1317,14 @@ fn concurrent_tool_turns(adopt: bool) {
             .collect();
         assert_eq!(answers.len(), 1, "{dialect:?} {posted:?}");
         assert!(answers[0].contains(&answer), "{dialect:?} {posted:?}");
+        if dialect == Dialect::Codex {
+            assert!(
+                posted
+                    .iter()
+                    .any(|post| post.contains("⏱") && post.contains("7d 36%")),
+                "{posted:?}"
+            );
+        }
         assert!(unfinished(root, channel).unwrap().is_empty(), "{dialect:?}");
         let (done, seen) = stream
             .turn(stream.next(), async |agent: &mut Agent| {
