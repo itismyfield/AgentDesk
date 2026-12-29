@@ -103,7 +103,7 @@ async fn review_retry(with_ci: bool) {
             .0
             .waiting
             .iter()
-            .any(|w| w.reason == "agent_runs_full")
+            .any(|w| w.reason == crate::domain::pipeline::WaitReason::AgentRunsFull)
     );
     sqlx::query("UPDATE project_items SET stage_entered_at = now() - interval '40 minutes'")
         .execute(&lab.pool)
@@ -847,11 +847,9 @@ async fn a_linked_human_wait_needs_selection_time_and_device_pg() {
     .await;
     let (plan, reserved) = lab.plan(item.uid).await;
     assert!(reserved.is_empty());
-    assert!(
-        plan.waiting
-            .iter()
-            .any(|wait| wait.reason == "hold_condition" && wait.until.is_none())
-    );
+    assert!(plan.waiting.iter().any(|wait| wait.reason
+        == crate::domain::pipeline::WaitReason::HoldCondition
+        && wait.until.is_none()));
     assert!(plan.waiting.iter().all(|wait| wait.until.is_none()));
     let revision = lab.view("code", "held").await.item.revision;
     control::hold(

@@ -29,7 +29,7 @@ macro_rules! open_choice {
 pub(super) use open_choice;
 
 macro_rules! listed {
-    ($rest:expr) => {
+    ($labels:literal, $rest:literal) => {
         concat!(
             "WITH approvals AS (
                  SELECT DISTINCT ON (r.item_uid) r.item_uid, d.request_id, d.created_at, r.stage_id,
@@ -68,28 +68,13 @@ macro_rules! listed {
                                  WHERE v.id = i.pipeline_revision_id AND s->>'id' = c.stage), '이 단계') END
                                  || COALESCE(run.delay, ' 결과를 기다려요')
                              WHEN 'deploy' THEN '배포를 기다려요'
-                             WHEN 'needs' THEN '앞선 일감을 기다려요' || COALESCE(' · ' || needs.names, '')
                              WHEN 'planned' THEN '프로젝트를 켜면 시작해요'
                              WHEN 'stopped' THEN '프로젝트를 다시 켜면 이어서 해요'
                              WHEN 'review' THEN '담당 에이전트의 판단을 기다려요'
-                             WHEN 'file_conflict' THEN '같은 파일을 고치는 일감이 끝나기를 기다려요'
-                             WHEN 'judging' THEN '다른 판정이 끝나기를 기다려요'
-                             WHEN 'retry_after' THEN '오류가 나서 잠시 뒤 다시 해요'
-                             WHEN 'provider_limited' THEN 'AI 사용 한도가 풀리기를 기다려요'
-                             WHEN 'provider_paused' THEN '멈춰 둔 AI 서비스가 켜지기를 기다려요'
-                             WHEN 'paused_build_nodes' THEN '멈춰 둔 컴퓨터가 켜지기를 기다려요'
-                             WHEN 'no_node' THEN '일을 맡을 컴퓨터를 기다려요'
-                             WHEN 'repo_unmapped' THEN run.repo_error
-                             WHEN 'workspace_missing' THEN '작업 공간 설정을 기다려요'
-                             WHEN 'budget' THEN '예산이 정해지기를 기다려요'
-                             WHEN 'no_candidate' THEN '맡을 에이전트를 기다려요'
-                             WHEN 'only_makers_left' THEN '맡을 에이전트를 기다려요'
-                             WHEN 'judge_not_evaluated' THEN '맡을 에이전트를 기다려요'
-                             WHEN 'stuck' THEN '이어서 할 일을 찾지 못했어요'
+                             WHEN 'needs' THEN (c.labels->>c.reason) || COALESCE(' · ' || needs.names, '')
+                             WHEN 'repo_unmapped' THEN COALESCE(run.repo_error, c.labels->>c.reason)
                              WHEN 'unknown' THEN '실행이 살아 있는지 확인하지 못했어요'
-                             WHEN 'seat' THEN '시작할 자리가 나기를 기다려요'
-                             WHEN 'agent_runs_full' THEN '시작할 자리가 나기를 기다려요'
-                             ELSE '이어서 할 차례를 기다려요' END) END AS pending
+                             ELSE COALESCE(c.labels->>c.reason, '이어서 할 차례를 기다려요') END) END AS pending
                  FROM project_items i JOIN projects p ON p.id = i.project_id
                  LEFT JOIN approvals a ON a.item_uid = i.uid
                  LEFT JOIN LATERAL (
@@ -140,6 +125,7 @@ macro_rules! listed {
                          WHEN r.verdict->'report'->>'status' = 'pending'
                               AND r.verdict->'report'->>'reason' ~* ", $crate::db::projects::phases::person_wait_pattern!(), "
                              THEN 'user_reply'
+                         WHEN r.evidence->'node_offline' = 'true' THEN 'no_node'
                          WHEN r.state = 'reserved' AND r.evidence->'paused_build' = 'true' THEN 'paused_build_nodes'
                          WHEN r.state IN ('reserved','consumed') AND r.executor->>'type' = 'agent'
                               AND r.evidence->>'error' IS NOT NULL AND r.evidence->>'error_at' IS NULL
@@ -196,7 +182,7 @@ macro_rules! listed {
                            AND jsonb_typeof(r.evidence->'limit_review'->'topic') = 'string'
                            AND jsonb_typeof(r.evidence->'limit_review'->'sent_at') = 'string'
                          ORDER BY r.reserved_at DESC, r.id LIMIT 1) END AS waiting) w
-                 CROSS JOIN LATERAL (SELECT CASE
+                 CROSS JOIN LATERAL (SELECT ", $labels, "::jsonb AS labels, CASE
                      WHEN w.waiting->>'reason' <> 'agent_question'
                           OR i.status NOT IN ('waiting', 'ready', 'running', 'needs_decision') THEN NULL
                      WHEN run.why = 'unknown' OR run.stage_id IS NOT NULL AND run.why IS NULL THEN run.why
@@ -234,6 +220,7 @@ pub(super) struct PhaseClock {
 impl PhaseClock {
     pub(super) async fn read(conn: &mut PgConnection, ids: Vec<Uuid>) -> Result<Self, sqlx::Error> {
         let before = sqlx::query_scalar(listed!(
+            "NULL",
             "SELECT COALESCE(jsonb_object_agg(uid, phases), '{}') FROM listed WHERE uid = ANY($1)"
         ))
         .bind(&ids)
@@ -243,7 +230,7 @@ impl PhaseClock {
     }
 
     pub(super) async fn sync(self, conn: &mut PgConnection) -> Result<(), sqlx::Error> {
-        sqlx::query(listed!(
+        sqlx::query(listed!("NULL",
             "UPDATE project_items i SET stage_entered_at = NOW(), revision = i.revision + 1
              FROM listed l WHERE l.uid = ANY($1) AND i.uid = l.uid
                AND i.stage_entered_at < NOW() AND l.phases IS DISTINCT FROM $2::jsonb->(l.uid::text)"

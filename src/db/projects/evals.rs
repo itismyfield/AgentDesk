@@ -13,7 +13,7 @@ use super::runs::{self, Open};
 use super::{Project, Workspaces, conflict, invalid, lock, pipelines};
 use crate::domain::pipeline::{Candidate, Executor, ItemStatus, Kind, Outcome, Run, Stage};
 
-use crate::domain::pipeline::ItemInput;
+use crate::domain::pipeline::{ItemInput, WaitReason};
 
 const EVALUATED: &str = "judge_evaluated";
 const TRIES: usize = 4;
@@ -219,8 +219,8 @@ fn answer<'a>(open: &'a Open, eval: &Value) -> Option<Option<&'a str>> {
         }
     }
     let status = open.item.status_reason.as_ref();
-    let waiting = status.and_then(|s| s["waiting"][0]["reason"].as_str());
-    let blocked = !matches!(waiting, None | Some("agent_runs_full"));
+    let waiting = status.map(|s| &s["waiting"][0]["reason"]);
+    let blocked = waiting.is_some_and(|w| !w.is_null() && *w != json!(WaitReason::AgentRunsFull));
     (errors >= TRIES || trial && blocked && !open.case.runs.iter().any(Run::open)).then_some(None)
 }
 
