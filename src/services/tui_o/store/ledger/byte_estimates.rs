@@ -16,8 +16,12 @@ impl LedgerState {
         LedgerBytes {
             pieces: map_bytes(self.pieces.iter(), |(_, piece)| {
                 let outcome = match &piece.outcome {
-                    Some(PieceOutcome::Ambiguous(ids)) => ids.len() * size_of::<u64>(),
-                    Some(PieceOutcome::Unresolved(reason)) => reason.len(),
+                    Some(PieceOutcome::Ambiguous(ids)) => {
+                        size_of_val(ids.as_ref()) + ids.len() * size_of::<u64>()
+                    }
+                    Some(PieceOutcome::Unresolved(reason)) => {
+                        size_of_val(reason.as_ref()) + reason.len()
+                    }
                     _ => 0,
                 };
                 let notice = piece.notice_origin.as_deref().map_or(0, |origin| {
