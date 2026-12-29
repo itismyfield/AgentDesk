@@ -225,9 +225,16 @@ thread_local! {
 type ExclusionReasons = HashMap<Box<str>, exclusion_reason::ExclusionReason>;
 
 #[derive(Clone, Debug, Default, Eq)]
-pub(in crate::services::tui_o) struct NativeExclusions {
+struct TextExclusions {
     initial: Arc<ExclusionReasons>,
     updates: ExclusionReasons,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(in crate::services::tui_o) struct NativeExclusions {
+    initial: Arc<hashbrown::HashTable<exclusions::ResultEntry>>,
+    updates: hashbrown::HashTable<exclusions::ResultEntry>,
+    hasher: RandomState,
 }
 
 #[derive(Clone, Debug, Default)]

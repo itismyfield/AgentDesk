@@ -12,7 +12,7 @@ export type Frame = {
 };
 
 export type End = { title: string; message: string };
-export type WindowStop = { windowStopped: End };
+export type WindowStop = { windowStopped: End } | { closed: End };
 export type Refusal = { refused: string };
 
 export const reply = '일을 마쳤다면 아이메시지로 "했어"라고 답해 주세요.';
@@ -22,6 +22,11 @@ export function closed(message = reply): End {
     message: `${message} 도움이 더 필요하거나 서버가 재시작됐다면 아이메시지로 새 링크를 요청해 주세요.`,
   };
 }
+
+export const sharingEnded: End = {
+  title: "화면 공유가 끝났어요",
+  message: "작업을 마쳤다면 ‘다 했어요’를 눌러 주세요.",
+};
 
 export const windowClosed = { title: "창이 닫혔어요", message: "도움이 필요한 작업을 마쳤는지 확인해 주세요." };
 
@@ -67,7 +72,7 @@ export async function requestHandoff(
   }
   const body = await response.json().catch(() => null);
   if (status === 410) {
-    return closed(typeof body?.message === "string" ? body.message : reply);
+    return { closed: closed(typeof body?.message === "string" ? body.message : reply) };
   }
   if (status === 403) {
     return body?.error === "direct_only"

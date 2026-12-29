@@ -215,6 +215,21 @@ pub(in crate::services::discord::router::message_handler::provider_dispatch) asy
     Err(error)
 }
 
+async fn recheck_join(
+    pool: Option<&sqlx::PgPool>,
+    channel: u64,
+    mailbox: &ChannelMailboxHandle,
+    claim: &FrontClaim,
+) -> Attempt {
+    let front = claim.front();
+    if let Ok(context) = front_context(mailbox, front).await
+        && !target::exclusive(pool, channel, None, context.as_ref()).await
+    {
+        return Ok(());
+    }
+    acp_input::hold(mailbox, front.clone(), Some(claim.number()), true).await
+}
+
 impl OwnerTurn {
     pub(in crate::services::discord) async fn early(
         shared: &Shared,
@@ -265,6 +280,14 @@ impl OwnerTurn {
                 return owner.finish_reobservation().await.map(Some);
             }
             return Ok(Some(owner));
+        }
+        if observation.state() == BusyState::Busy {
+            let pool = shared.pg_pool.as_ref();
+            let check = recheck_join(pool, channel.get(), &owner.mailbox, &owner.claim);
+            if let Err(error) = check.await {
+                owner.defer(error);
+                return Err(());
+            }
         }
         let registered = match prepare(
             (&owner.mailbox, provider, owner.origin),
@@ -395,32 +418,36 @@ pub(super) fn late(
     turn: &StreamingTurn<'_>,
     (origin, own_turn): (InputOrigin, bool),
     mailbox: &ChannelMailboxHandle,
-    front: &Front,
+    claim: &FrontClaim,
     legacy: impl FnOnce() -> Result<Registration, Failure>,
 ) -> Result<Registration, Failure> {
-    if turn.force_fresh || *turn.provider != ProviderKind::Claude || own_turn {
+    if turn.force_fresh || own_turn {
         return legacy();
     }
     let Some(session) = turn.tmux_session_name.filter(|session| !session.is_empty()) else {
         return legacy();
     };
-    let observation = claude_handoff::observe_busy(
-        turn.channel_id,
-        session,
-        turn.host,
-        turn.shared
-            .map(|shared| shared.token_hash.as_str())
-            .unwrap_or_default(),
-    );
+    let (provider, channel, host) = (turn.provider, turn.channel_id, turn.host);
+    let token = turn.shared.map_or("", |shared| shared.token_hash.as_str());
+    let check = || {
+        let join = recheck_join(turn.pool, channel, mailbox, claim);
+        tokio::runtime::Handle::current().block_on(join)
+    };
+    if *provider != ProviderKind::Claude {
+        if busy_source::provider_turn_open(token, provider, channel, host, session) {
+            check()?;
+        }
+        return legacy();
+    }
+    let observation = claude_handoff::observe_busy(channel, session, host, token);
     if observation.state() == BusyState::Idle {
         return legacy();
     }
-    let registered = prepare(
-        (mailbox, turn.provider, origin),
-        turn.host,
-        front,
-        &observation,
-    );
+    if observation.state() == BusyState::Busy {
+        check()?;
+    }
+    let front = claim.front();
+    let registered = prepare((mailbox, provider, origin), host, front, &observation);
     if let Err(reason) = &registered {
         hold_late(turn, mailbox, front, &observation, reason);
     }
