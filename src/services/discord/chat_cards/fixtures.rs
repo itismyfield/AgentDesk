@@ -171,6 +171,12 @@ mod desk {
                 .set_token_hash_for_test(&format!("desk-{id}"));
             Arc::get_mut(&mut rig.shared).unwrap().provider = provider.clone();
             rig.shared.settings.write().await.provider = provider.clone();
+            let registry = Arc::new(HealthRegistry::new());
+            if provider == ProviderKind::Codex {
+                Arc::get_mut(&mut rig.shared).unwrap().health_registry = Arc::downgrade(&registry);
+                rig.shared.settings.write().await.allowed_channel_ids = vec![id];
+                registry.register("codex".into(), rig.shared.clone()).await;
+            }
             let agent = &mut rig.config.agents[0];
             agent.provider = provider.as_str().to_owned();
             let mut channel = agent.channels.get("claude").unwrap().clone();
