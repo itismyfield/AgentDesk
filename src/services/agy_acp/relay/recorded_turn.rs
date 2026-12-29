@@ -678,10 +678,10 @@ impl ScreenTurn {
                     (_, Some(_)) => "failed",
                     _ => return,
                 };
-                if let Some(index) = self.tools.iter().position(|t| match task {
-                    Some(id) => t.task.as_deref() == Some(id),
-                    None => t.result == step.step_index,
-                }) {
+                let ready = self.tools.iter().enumerate().filter(|(_, t)| {
+                    t.task.as_deref() == task && (task.is_some() || t.result <= step.step_index)
+                });
+                if let Some((index, _)) = ready.min_by_key(|(_, t)| t.result != step.step_index) {
                     let tool = self.tools.remove(index);
                     answer.screen_result(&tool.id, exit, status, millis);
                 }
