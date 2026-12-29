@@ -28,6 +28,16 @@ fn child_row(r: &Rig, id: &str, terminal: bool) {
     )
     .unwrap();
 }
+async fn stop(r: &Rig, id: &str) {
+    r.hook_payload(
+        "SubagentStop",
+        json!({
+            "session_id":r.ctx.expected_native_session_id,"transcript_path":r.path,
+            "hook_event_name":"SubagentStop","agent_id":id,"agent_transcript_path":child_path(r,id)
+        }),
+    )
+    .await;
+}
 fn launch(r: &Rig, id: &str) {
     let tool = format!("task-{id}");
     let row = json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":tool,
@@ -79,8 +89,7 @@ async fn child_a_stop_cannot_complete_b_or_parent_and_last_stop_keeps_interactiv
     launch(&r, "child-b");
     complete_parent(&r);
     for (id, pending) in [("child-a", true), ("child-b", false)] {
-        r.hook_payload("SubagentStop",json!({"session_id":r.ctx.expected_native_session_id,"transcript_path":r.path,
-            "hook_event_name":"SubagentStop","agent_id":id,"agent_transcript_path":child_path(&r,id)})).await;
+        stop(&r, id).await;
         collector::poll_for_tests();
         assert_eq!(
             collector::observe(&r.session).foreground,
@@ -111,22 +120,27 @@ async fn restart_with_unassigned_async_ack_never_publishes_an_empty_child_set() 
     );
 }
 
-fn notify(r: &Rig, tool: &str, task: &str) {
-    let xml = format!(
+fn notice(tool: &str, task: &str) -> String {
+    format!(
         "<task-notification><task-id>{task}</task-id><tool-use-id>{tool}</tool-use-id><status>completed</status><summary>done</summary></task-notification>"
-    );
-    r.append(json!({"type":"user","isMeta":true,"message":{"content":xml}}));
+    )
+}
+fn notify(r: &Rig, tool: &str, task: &str) {
+    r.append(json!({"type":"user","isMeta":true,"message":{"content":notice(tool,task)}}));
 }
 #[tokio::test]
 async fn bash_task_id_completion_clears_the_collector_without_reopening() {
     let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let r = named();
-    r.append(
-        json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"bash-one","name":"Bash","input":{"run_in_background":true,"description":"work"}}]}}),
-    );
-    r.append(
-        json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"bash-one","content":"running"}]},"toolUseResult":{"backgroundTaskId":"task-one","stdout":"","stderr":""}}),
-    );
+    let bash = |tool: &str, task: &str| {
+        r.append(json!({"type":"assistant","message":{"content":[
+            {"type":"tool_use","id":tool,"name":"Bash","input":{"run_in_background":true,"description":"work"}}
+        ]}}));
+        r.append(json!({"type":"user","message":{"content":[
+            {"type":"tool_result","tool_use_id":tool,"content":"running"}
+        ]},"toolUseResult":{"backgroundTaskId":task,"stdout":"","stderr":""}}));
+    };
+    bash("bash-one", "task-one");
     complete_parent(&r);
     assert_eq!(
         collector::observe(&r.session).background,
@@ -152,6 +166,28 @@ async fn bash_task_id_completion_clears_the_collector_without_reopening() {
         collector::observe(&r.session).background,
         collector::Background::Clear
     );
+    let events = format!(
+        r#"<event nonce="a" kind="task-notification">{}</event>
+        <event nonce="b" kind="task-notification">{}</event>"#,
+        notice("missing", "task-two"),
+        notice("bash-two", "task-two")
+    );
+    r.append(json!({"type":"attachment","attachment":{"type":"poll_events","envelopes":[events]}}));
+    assert_eq!(
+        collector::observe(&r.session).background,
+        collector::Background::Clear
+    );
+    bash("bash-two", "task-two");
+    complete_parent(&r);
+    assert_eq!(
+        collector::observe(&r.session).background,
+        collector::Background::Clear
+    );
+    collector::forget_for_tests(&r.session);
+    assert_eq!(
+        collector::observe(&r.session).background,
+        collector::Background::Clear
+    );
 }
 #[tokio::test]
 async fn batched_sync_results_remain_terminal_across_collector_reads() {
@@ -163,6 +199,11 @@ async fn batched_sync_results_remain_terminal_across_collector_reads() {
         );
     }
     assert_eq!(collector::observe(&r.session).children.len(), 3);
+    stop(&r, "agent-a").await;
+    assert_eq!(
+        collector::observe(&r.session).background,
+        collector::Background::Unknown("unmatched_stop")
+    );
     r.append(
         json!({"type":"user","message":{"content":[
         {"type":"tool_result","tool_use_id":"a","is_error":false},
@@ -179,6 +220,21 @@ async fn batched_sync_results_remain_terminal_across_collector_reads() {
         "every synchronous exact result is terminal"
     );
     assert_eq!(done.background, collector::Background::Clear);
+    assert_eq!(
+        collector::observe(&r.session).background,
+        collector::Background::Clear
+    );
+    for (tool, agent) in [("d", "agent-d"), ("e", "agent-a")] {
+        r.append(json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":tool,"name":"Agent","input":{}}]}}));
+        r.append(json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":tool}]},"toolUseResult":{"agentId":agent}}));
+        complete_parent(&r);
+        stop(&r, agent).await;
+        assert_eq!(
+            collector::observe(&r.session).background,
+            collector::Background::Clear
+        );
+    }
+    collector::forget_for_tests(&r.session);
     assert_eq!(
         collector::observe(&r.session).background,
         collector::Background::Clear
