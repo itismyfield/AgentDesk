@@ -828,6 +828,10 @@ pub enum WakeOutcome {
 
 #[async_trait::async_trait]
 pub trait RequesterWaker: Send + Sync {
+    fn wake_generation(&self) -> u64 {
+        0
+    }
+
     async fn edit(
         &self,
         origin: &DelegationOrigin,
@@ -901,24 +905,36 @@ pub async fn progress(
     }
 }
 
+fn wake_scope(local: &str, waker: &dyn RequesterWaker) -> String {
+    format!("{local}:{}", waker.wake_generation())
+}
+
 async fn warn_deferred<'e>(
     db: impl sqlx::PgExecutor<'e>,
     id: i64,
     state: &Value,
-    field: &str,
+    scope: Option<&str>,
     error: &str,
 ) -> Result<(), sqlx::Error> {
+    let field = if scope.is_some() {
+        "wake_error"
+    } else {
+        "edit_error"
+    };
     let digest = hex::encode(Sha256::digest(error));
     let changed = sqlx::query(
         "UPDATE audit_logs SET detail=detail || jsonb_build_object($2::text,$3::text)
-          || CASE WHEN $2='wake_error' AND detail ? 'wake_error'
-              THEN jsonb_build_object('wake_after',ceil(extract(epoch FROM clock_timestamp()))::bigint+60)
-              ELSE '{}'::jsonb END
-         WHERE id=$1 AND ($2='wake_error' OR detail->>($2::text) IS DISTINCT FROM $3)",
+          || CASE WHEN $4::text IS NULL THEN '{}'::jsonb ELSE
+             jsonb_build_object('wake_retry',COALESCE(detail->'wake_retry','{}'::jsonb)
+               || jsonb_build_object($4::text,CASE WHEN detail->'wake_retry' ? $4::text
+                   THEN ceil(extract(epoch FROM clock_timestamp()))::bigint+60 ELSE 0 END))
+             END
+         WHERE id=$1 AND ($4::text IS NOT NULL OR detail->>($2::text) IS DISTINCT FROM $3)",
     )
     .bind(id)
     .bind(field)
     .bind(&digest)
+    .bind(scope)
     .execute(db)
     .await?;
     if changed.rows_affected() > 0 && state[field] != digest {
@@ -945,12 +961,13 @@ async fn wake_requester(
         .execute(&mut *tx)
         .await?;
     let provider = state["requester_provider"].as_str().unwrap_or_default();
+    let scope = wake_scope(&local, waker);
     let pending: Option<i64> = sqlx::query_scalar(
         "SELECT id FROM (SELECT id,detail FROM audit_logs WHERE entity_type='delegation_target'
             AND entity_id=$1 ORDER BY id LIMIT 1) a
          WHERE (detail ? 'late')=$2 AND detail->>'woken' IS DISTINCT FROM 'true'
          AND NOT detail ? 'wake_rejected'
-         AND COALESCE((detail->>'wake_after')::bigint,0)<=extract(epoch FROM now())
+         AND COALESCE((detail->'wake_retry'->>$4::text)::bigint,0)<=extract(epoch FROM now())
          AND NOT EXISTS (SELECT FROM global_stop)
          AND COALESCE((SELECT status='active' AND owner_instance_id=$3 FROM intake_session_owners
            WHERE provider=a.detail->>'requester_provider' AND raw_channel_id=a.detail->>'requester_channel'
@@ -959,6 +976,7 @@ async fn wake_requester(
     .bind(origin.reference())
     .bind(state["late"] == true)
     .bind(&local)
+    .bind(&scope)
     .fetch_optional(&mut *tx)
     .await?;
     let Some(id) = pending else { return Ok(()) };
@@ -988,7 +1006,7 @@ async fn wake_requester(
         {
             Ok(Some(owner)) if owner != local => return Ok(()),
             Err(error) => {
-                warn_deferred(&mut *tx, id, state, "wake_error", &error).await?;
+                warn_deferred(&mut *tx, id, state, Some(&scope), &error).await?;
                 tx.commit().await?;
                 return Ok(());
             }
@@ -1014,7 +1032,7 @@ async fn wake_requester(
         match start.await.unwrap_or_else(|_| Err("wake timeout".into())) {
             Ok(WakeOutcome::TargetUnavailable) => rejected = true,
             Ok(WakeOutcome::Submitted) => {}
-            Err(error) => warn_deferred(&mut *tx, id, state, "wake_error", &error).await?,
+            Err(error) => warn_deferred(&mut *tx, id, state, Some(&scope), &error).await?,
         }
     }
     let accepted = seen().fetch_one(&mut *tx).await?
@@ -1028,7 +1046,7 @@ async fn wake_requester(
             .is_some();
     if accepted || rejected {
         sqlx::query(
-            "UPDATE audit_logs SET detail=detail-'wake_error'-'wake_after' || jsonb_build_object($3::text,true)
+            "UPDATE audit_logs SET detail=detail-'wake_error'-'wake_retry' || jsonb_build_object($3::text,true)
              WHERE id=$1 AND (detail ? 'late')=$2",
         )
         .bind(id)
@@ -1402,6 +1420,8 @@ async fn check_delegations(
     waker: Option<&dyn RequesterWaker>,
     mut report: impl FnMut(DelegationOrigin, u64, Value),
 ) -> anyhow::Result<(usize, bool)> {
+    let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+    let scope = waker.map(|waker| wake_scope(&local, waker));
     let rows: Vec<(String, String, Value, i64, bool)> = sqlx::query_as(
         "SELECT DISTINCT ON (entity_id) entity_id, action,
          detail || jsonb_build_object('start',extract(epoch FROM timestamp)::bigint),
@@ -1413,7 +1433,7 @@ async fn check_delegations(
            ORDER BY generation DESC LIMIT 1
          ) o ON true CROSS JOIN LATERAL (
            SELECT NOT detail ? 'wake_rejected'
-             AND COALESCE((detail->>'wake_after')::bigint,0)<=extract(epoch FROM now()) AS due
+             AND COALESCE((detail->'wake_retry'->>$2::text)::bigint,0)<=extract(epoch FROM now()) AS due
          ) wake WHERE entity_type='delegation_target' AND detail ? 'original'
           AND NOT EXISTS (SELECT FROM audit_logs first WHERE first.entity_type=a.entity_type
               AND first.entity_id=a.entity_id AND first.id<a.id)
@@ -1422,7 +1442,7 @@ async fn check_delegations(
                OR (wake.due AND COALESCE(o.status='active',true) AND detail->>'woken' IS DISTINCT FROM 'true' AND detail->>'silent'='false'))
           AND (o.status IS DISTINCT FROM 'active' OR o.owner_instance_id=$1)
           AND NOT EXISTS (SELECT FROM global_stop) ORDER BY entity_id,id")
-        .bind(crate::services::cluster::node_registry::resolve_self_instance_id_without_config()).fetch_all(pool).await?;
+        .bind(&local).bind(scope).fetch_all(pool).await?;
     let (mut count, mut pending) = (0, false);
     for (key, action, mut state, now, can_wake) in rows {
         let Some(worker) = recorded_target(&action) else {
@@ -1486,17 +1506,16 @@ async fn check_delegations(
                 report(origin.clone(), worker, state.clone());
             }
         };
-        if state["dirty"] != true || state["card"].is_null() {
+        let dirty = state["dirty"] == true && !state["card"].is_null();
+        let throttled = dirty && state["last"].as_i64().is_some_and(|at| at + 10000 > now);
+        pending |= throttled;
+        if !dirty || throttled {
             publish();
-            continue;
-        }
-        if state["last"].as_i64().is_some_and(|at| at + 10000 > now) {
-            pending = true;
             continue;
         }
         let lock =
             crate::db::postgres::PooledAdvisoryLock::acquire(pool, "delegation_edit", &key).await?;
-        let delivery = &["woken", "wake_error", "wake_after", "wake_rejected"][..];
+        let delivery = &["woken", "wake_error", "wake_retry", "wake_rejected"][..];
         let select = "SELECT id FROM audit_logs WHERE entity_type='delegation_target'
             AND entity_id=$1 AND detail-$3::text[]=$2::jsonb-'start'-$3::text[] ORDER BY id LIMIT 1";
         let find = sqlx::query_scalar(select)
@@ -1516,7 +1535,7 @@ async fn check_delegations(
                    .bind(id).bind(&state).bind(delivery).execute(pool).await?;
                 }
                 Err(error) => {
-                    warn_deferred(pool, id, &state, "edit_error", &error).await?;
+                    warn_deferred(pool, id, &state, None, &error).await?;
                     pending = true
                 }
             }

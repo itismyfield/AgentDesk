@@ -386,6 +386,10 @@ async fn prepare_resolved(
 
 #[async_trait::async_trait]
 impl RequesterWaker for HealthRegistry {
+    fn wake_generation(&self) -> u64 {
+        self.registration_generation()
+    }
+
     async fn edit(
         &self,
         origin: &crate::services::agents::delegation::DelegationOrigin,

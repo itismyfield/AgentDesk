@@ -165,7 +165,12 @@ fn read_run(
         .filter(|s| !s.is_empty())
     {
         for event in &mut fold.tools.transcript_events {
-            if event.kind == Kind::Task {
+            if event.kind == Kind::Task
+                && matches!(
+                    event.status.as_deref(),
+                    Some("running" | "completed" | "stopped")
+                )
+            {
                 event.execution_id =
                     Some(crate::domain::outbound::key::outbound_full_fingerprint(&[
                         nonce,

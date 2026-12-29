@@ -249,7 +249,7 @@ impl HealthRegistry {
         self.providers.lock().await.len()
     }
 
-    pub(super) fn registration_generation(&self) -> u64 {
+    pub(crate) fn registration_generation(&self) -> u64 {
         self.registrations.load(Ordering::Acquire)
     }
 
