@@ -82,7 +82,9 @@ async function mount(tr: typeof ko, extra: Partial<ComponentProps<typeof Setting
 
 describe("SettingsProvidersPanel", () => {
   beforeEach(() => {
-    vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ status: "not_installed" }, { status: 503 }));
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => url === "/api/provider-cli"
+      ? Response.json({ catalog: [] })
+      : Response.json({ status: "not_installed" }, { status: 503 }));
   });
   afterEach(() => {
     vi.restoreAllMocks();
@@ -121,7 +123,20 @@ describe("SettingsProvidersPanel", () => {
 
   it("shows one line per provider, opens details on demand and never polls", async () => {
     vi.useFakeTimers();
+    vi.mocked(fetch).mockImplementation(async (url) => url === "/api/provider-cli"
+      ? Response.json({ catalog: [
+          { id: "claude", display_name: "Claude", supports_resume: true, supports_attachments: true },
+          { id: "codex", display_name: "Codex", supports_resume: true },
+          { id: "limited-cli", display_name: "Limited CLI", supports_resume: false, resume_unavailable_reason: "대화 저장 안 함", supports_attachments: false, attachments_unavailable_reason: "글만 가능" },
+        ] })
+      : Response.json({ status: "not_installed" }, { status: 503 }));
     const { container, accounts, row, button, unmount } = await mount(ko);
+    const features = (name: string) => [...container.querySelectorAll("dt")].find((term) => term.textContent === name)?.parentElement?.textContent;
+    expect(features("Claude")).toContain("파일 첨부 · 지원");
+    expect(features("Codex")).toContain("대화 재개 · 지원");
+    expect(features("Codex")).toContain("파일 첨부 · 확인 불가");
+    expect(features("Limited CLI")).toContain("대화 재개 · 미지원 · 대화 저장 안 함");
+    expect(features("Limited CLI")).toContain("파일 첨부 · 미지원 · 글만 가능");
     expect(row("claude").textContent).toContain("35% 사용");
     expect(row("codex").textContent).toContain("82% 사용");
     expect(container.querySelector('[data-testid^="settings-provider-account-"]')).toBeNull();
