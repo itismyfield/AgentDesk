@@ -237,7 +237,7 @@ pub(super) async fn enqueue_recovered_message<A: CatchUpDiscordApi + ?Sized>(
             else {
                 return Ok(None);
             };
-            queue_io::input_owner::ingress::transfer(shared, channel_id).await?;
+            shared.transfer_waiting(channel_id).await?;
             if p == *provider {
                 return Ok(None);
             }

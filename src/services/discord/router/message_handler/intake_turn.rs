@@ -995,7 +995,13 @@ impl TurnStart<'_> {
             && !session.expired
             && let Some(history) =
                 crate::services::discord::prompt_builder::ChannelRecentContextManifestInput::unread(
-                    shared,
+                    pool,
+                    provider.as_str(),
+                    shared
+                        .http
+                        .cached_serenity_ctx
+                        .get()
+                        .map(|ctx| ctx.http.as_ref()),
                     channel,
                     agy_resume.as_deref().or(session.session_id.as_deref()),
                     message.get(),

@@ -166,7 +166,7 @@ pub struct Config {
     pub shared_prompt: Option<String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub mcp_servers: BTreeMap<String, McpServerConfig>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "agent_memory::deserialize_agents")]
     pub agents: Vec<AgentDef>,
     #[serde(default)]
     pub github: GitHubConfig,
@@ -692,45 +692,11 @@ fn redacted_yaml_error(error: serde_yaml::Error) -> anyhow::Error {
     ))
 }
 
-fn parse_config(contents: &str) -> Result<Config, serde_yaml::Error> {
-    serde_yaml::from_str::<Config>(contents).or_else(|error| {
-        if !error.to_string().contains("unknown field") {
-            return Err(error);
-        }
-        let mut doc: serde_yaml::Value = serde_yaml::from_str(contents)?;
-        let mut retired = false;
-        if let Some(agents) = doc
-            .get_mut("agents")
-            .and_then(serde_yaml::Value::as_sequence_mut)
-        {
-            for agent in agents
-                .iter_mut()
-                .filter_map(serde_yaml::Value::as_mapping_mut)
-            {
-                for key in [
-                    "aliases",
-                    "wake_word",
-                    "voice_enabled",
-                    "sensitivity_mode",
-                    "voice",
-                ] {
-                    retired |= agent.remove(key).is_some();
-                }
-            }
-        }
-        if retired {
-            serde_yaml::from_value(doc).map_err(|_| error)
-        } else {
-            Err(error)
-        }
-    })
-}
-
 pub fn load_from_path(path: &Path) -> Result<Config> {
     crate::utils::redact::register_common_env_secrets();
     let contents = std::fs::read_to_string(path)
         .with_context(|| format!("Failed to read config {}", path.display()))?;
-    let config = parse_config(&contents)
+    let config = serde_yaml::from_str::<Config>(&contents)
         .map_err(redacted_yaml_error)
         .with_context(|| format!("Failed to parse config {}", path.display()))?;
     let runtime_root = runtime_root_for_config_path(path);

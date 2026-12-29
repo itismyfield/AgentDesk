@@ -251,9 +251,7 @@ pub fn spawn_turn_completion_idle_queue_listener(shared: Arc<SharedData>, provid
                         channel_id = event.channel_id.get(),
                         "queue-eligible completion event received; kicking idle queue channel"
                     );
-                    if let Err(error) =
-                        super::input_owner::ingress::transfer(&shared, event.channel_id).await
-                    {
+                    if let Err(error) = shared.transfer_waiting(event.channel_id).await {
                         tracing::warn!(%error,"queued channel transfer deferred");
                     }
                     queue_dispatch::kickoff::wake_owner(&shared, &provider, event.channel_id).await;

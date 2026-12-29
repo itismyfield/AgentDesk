@@ -54,6 +54,29 @@ pub struct AgentDef {
     pub preferred_intake_node_labels: Option<Vec<String>>,
 }
 
+pub(super) fn deserialize_agents<'de, D: Deserializer<'de>>(
+    de: D,
+) -> Result<Vec<AgentDef>, D::Error> {
+    use serde::de::Error;
+    Vec::<serde_yaml::Value>::deserialize(de)?
+        .into_iter()
+        .map(|mut row| {
+            if let Some(mapping) = row.as_mapping_mut() {
+                for key in [
+                    "aliases",
+                    "wake_word",
+                    "voice_enabled",
+                    "sensitivity_mode",
+                    "voice",
+                ] {
+                    mapping.remove(key);
+                }
+            }
+            AgentDef::deserialize(row).map_err(D::Error::custom)
+        })
+        .collect()
+}
+
 impl AgentDef {
     pub fn binding(&self) -> impl Iterator<Item = (&str, &AgentChannelConfig)> {
         self.channel.iter().map(|c| (self.provider.as_str(), c))

@@ -119,7 +119,7 @@ fn read_config_on_disk(path: &Path) -> Result<Option<Config>> {
             return Err(error).with_context(|| format!("Failed to read config {}", path.display()));
         }
     };
-    super::parse_config(&existing)
+    serde_yaml::from_str(&existing)
         .map(Some)
         .with_context(|| format!("Failed to parse existing config {}", path.display()))
 }

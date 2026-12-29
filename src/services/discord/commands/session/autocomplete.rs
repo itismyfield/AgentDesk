@@ -21,6 +21,11 @@ use crate::services::discord::previous_provider_session::canonical_lookup;
 use crate::services::session_resume::catalog;
 use adk_engine::services::session_selector_validity::agy_transcript;
 
+pub(in crate::services::discord::commands) const PROVIDERS: [ProviderKind; 3] = [
+    ProviderKind::Claude,
+    ProviderKind::Codex,
+    ProviderKind::Antigravity,
+];
 pub(super) async fn autocomplete_session(
     ctx: Context<'_>,
     partial: &str,
@@ -50,7 +55,7 @@ pub(super) async fn autocomplete_session(
                 )
             }))
         };
-        futures::future::join_all(super::PROVIDERS.map(query))
+        futures::future::join_all(PROVIDERS.map(query))
             .await
             .into_iter()
             .flatten()

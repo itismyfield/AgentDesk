@@ -47,13 +47,13 @@ pub fn relayed(channel: u64) -> bool {
 }
 
 pub(crate) fn additional_provider(p: &str, channel: u64) -> bool {
-    use crate::services::channel_roles::config_projection::find_channel_binding;
-    let parent = policy_channel(channel);
-    parent != 0
-        && crate::config_live_reload::current().is_some_and(|cfg| {
-            find_channel_binding(&cfg, ChannelId::new(parent), None)
-                .is_some_and(|(_, primary, _)| primary != p)
+    let parent = policy_channel(channel).to_string();
+    crate::config_live_reload::current().is_some_and(|cfg| {
+        cfg.agents.iter().any(|a| {
+            !a.provider.eq_ignore_ascii_case(p)
+                && a.channel.as_ref().and_then(|c| c.channel_id()).as_deref() == Some(&parent)
         })
+    })
 }
 
 pub fn uses_relay(provider: &ProviderKind, channel: u64) -> bool {

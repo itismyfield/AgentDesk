@@ -254,7 +254,7 @@ pub fn owner_drive(
                 && !ingress::assigned(source, ChannelId::new(channel)).await
             {
                 hold_start(&mailbox, ChannelId::new(channel), &front).await;
-                let _ = ingress::transfer(source, ChannelId::new(channel)).await;
+                let _ = source.transfer_waiting(ChannelId::new(channel)).await;
                 return Err(Failure::veto(NoKey::new(
                     Cause::SessionSwitch,
                     "channel_ai_transition",

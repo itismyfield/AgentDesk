@@ -734,110 +734,112 @@ pub(in crate::services::discord::queue_io) async fn enqueue_ordered(
     })
 }
 
-pub(in crate::services::discord) async fn transfer(
-    shared: &SharedData,
-    channel: ChannelId,
-) -> Result<(), Error> {
-    use crate::db::agents::{channel_selection, finish_switch, retire_transferred};
-    use crate::services::discord::settings;
-    use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
-    let Some(pool) = &shared.pg_pool else {
-        return Ok(());
-    };
-    let Some((next, Some(previous))) = channel_selection(pool, channel.get()).await? else {
-        return Ok(());
-    };
-    let source = shared.channel_runtime(channel, &previous).await?.shared;
-    let target = shared.channel_runtime(channel, &next).await?.shared;
-    let lock = source.session_transition_locks.lock(channel);
-    let _serial = lock.lock().await;
-    if channel_selection(pool, channel.get()).await? != Some((next.clone(), Some(previous.clone())))
-    {
-        return Ok(());
-    }
-    if !adopt(&source, &previous, channel).await? {
-        return Err("이전 대기열을 확인할 수 없습니다.".into());
-    }
-    let mailbox = source.mailbox(channel);
-    loop {
-        let claimed = mailbox
-            .v2_request(|slot| {
-                let Some(owner) = slot.as_mut() else {
-                    return Ok(None);
-                };
-                let Some(front) = owner.front() else {
-                    if owner.front_state().is_some() {
-                        return Err("waiting for previous input".into());
+impl SharedData {
+    pub(in crate::services::discord) async fn transfer_waiting(
+        &self,
+        channel: ChannelId,
+    ) -> Result<(), Error> {
+        use crate::db::agents::{channel_selection, finish_switch, retire_transferred};
+        use crate::services::discord::settings;
+        use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
+        let Some(pool) = &self.pg_pool else {
+            return Ok(());
+        };
+        let Some((next, Some(previous))) = channel_selection(pool, channel.get()).await? else {
+            return Ok(());
+        };
+        let source = self.channel_runtime(channel, &previous).await?.shared;
+        let target = self.channel_runtime(channel, &next).await?.shared;
+        let lock = source.session_transition_locks.lock(channel);
+        let _serial = lock.lock().await;
+        if channel_selection(pool, channel.get()).await?
+            != Some((next.clone(), Some(previous.clone())))
+        {
+            return Ok(());
+        }
+        if !adopt(&source, &previous, channel).await? {
+            return Err("이전 대기열을 확인할 수 없습니다.".into());
+        }
+        let mailbox = source.mailbox(channel);
+        loop {
+            let claimed = mailbox
+                .v2_request(|slot| {
+                    let Some(owner) = slot.as_mut() else {
+                        return Ok(None);
+                    };
+                    let Some(front) = owner.front() else {
+                        if owner.front_state().is_some() {
+                            return Err("waiting for previous input".into());
+                        }
+                        return Ok(None);
+                    };
+                    if !crate::services::tui_input::input_key::is_discord_key(front.1.message_id) {
+                        return Ok(None);
                     }
-                    return Ok(None);
-                };
-                if !crate::services::tui_input::input_key::is_discord_key(front.1.message_id) {
-                    return Ok(None);
-                }
-                if owner.front_outstanding() || !owner.grant_front(&front)? {
-                    return Err("previous input still in custody".into());
-                }
-                let claim = owner
-                    .claim_turn(front.1.message_id, &front)
-                    .ok_or("queue head changed")?;
-                Ok(Some((claim, owner.claim_number())))
-            })
-            .await?;
-        let Some((front, number)) = claimed else {
-            break;
-        };
-        let raw = pending_queue_item_to_intervention(
-            front.1.clone(),
-            std::time::SystemTime::now(),
-            std::time::Instant::now(),
-        );
-        let allowed = {
-            let auth = target.settings.read().await;
-            if raw.author_is_bot {
-                auth.allowed_bot_ids.contains(&raw.author_id.get())
-            } else {
-                settings::user_is_authorized(&auth, raw.author_id.get())
-            }
-        };
-        let accepted = allowed
-            && raw.pending_uploads.iter().all(|u| u.is_local())
-            && matches!(
-                admit_raw(&target, &next, channel, &raw, Arrival::Queued, &mut None).await,
-                Some((Intake::Accepted, _))
+                    if owner.front_outstanding() || !owner.grant_front(&front)? {
+                        return Err("previous input still in custody".into());
+                    }
+                    let claim = owner
+                        .claim_turn(front.1.message_id, &front)
+                        .ok_or("queue head changed")?;
+                    Ok(Some((claim, owner.claim_number())))
+                })
+                .await?;
+            let Some((front, number)) = claimed else {
+                break;
+            };
+            let raw = pending_queue_item_to_intervention(
+                front.1.clone(),
+                std::time::SystemTime::now(),
+                std::time::Instant::now(),
             );
-        let moved = accepted
-            && retire_transferred(pool, channel.get(), previous.as_str(), raw.message_id.get())
-                .await
-                .is_ok();
-        mailbox
-            .v2_request(move |slot| {
-                let owner = slot.as_mut().ok_or("queue unavailable")?;
-                if !owner.owns_claim(&front, number) {
-                    return Err("queue claim changed".into());
+            let allowed = {
+                let auth = target.settings.read().await;
+                if raw.author_is_bot {
+                    auth.allowed_bot_ids.contains(&raw.author_id.get())
+                } else {
+                    settings::user_is_authorized(&auth, raw.author_id.get())
                 }
-                if !moved {
-                    owner.hold_front(&front)?;
-                    return Err("새 AI가 대기 글을 확인하지 못해 원본을 보류했습니다.".into());
-                }
-                owner
-                    .hand_off_claimed((&front, number), 0)
-                    .map_err(|e| format!("{e:?}"))
-            })
-            .await?;
+            };
+            let accepted = allowed
+                && raw.pending_uploads.iter().all(|u| u.is_local())
+                && matches!(
+                    admit_raw(&target, &next, channel, &raw, Arrival::Queued, &mut None).await,
+                    Some((Intake::Accepted, _))
+                );
+            let moved = accepted
+                && retire_transferred(pool, channel.get(), previous.as_str(), raw.message_id.get())
+                    .await
+                    .is_ok();
+            mailbox
+                .v2_request(move |slot| {
+                    let owner = slot.as_mut().ok_or("queue unavailable")?;
+                    if !owner.owns_claim(&front, number) {
+                        return Err("queue claim changed".into());
+                    }
+                    if !moved {
+                        owner.hold_front(&front)?;
+                        return Err("새 AI가 대기 글을 확인하지 못해 원본을 보류했습니다.".into());
+                    }
+                    owner
+                        .hand_off_claimed((&front, number), 0)
+                        .map_err(|e| format!("{e:?}"))
+                })
+                .await?;
+        }
+        let snapshot = mailbox
+            .try_snapshot()
+            .await
+            .map_err(|_| "previous queue unavailable")?;
+        if snapshot.cancel_token.is_none() || snapshot.active_turn_kind.is_background() {
+            finish_switch(pool, channel.get(), &previous, &next).await?;
+            target.owner_wake(channel);
+        }
+        Ok(())
     }
-    let snapshot = mailbox
-        .try_snapshot()
-        .await
-        .map_err(|_| "previous queue unavailable")?;
-    if snapshot.cancel_token.is_none() || snapshot.active_turn_kind.is_background() {
-        finish_switch(pool, channel.get(), &previous, &next).await?;
-        target.owner_wake(channel);
-    }
-    Ok(())
 }
-
 pub(in crate::services::discord) async fn assigned(
-    shared: &SharedData,
+    shared: &crate::services::discord::health::state::EngineRuntime,
     channel: ChannelId,
 ) -> bool {
     let Some(pool) = &shared.pg_pool else {

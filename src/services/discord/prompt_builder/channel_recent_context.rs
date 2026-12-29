@@ -289,7 +289,7 @@ fn render_block(pairs: &[(String, String)]) -> String {
     block
 }
 
-use super::super::{SharedData, id_bridge};
+use super::super::id_bridge;
 use crate::db::agents::update_channel;
 use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude::{GetMessages, MessageId};
@@ -364,16 +364,17 @@ fn quoted(rows: &History, channel: u64, guild: &str, fresh: bool) -> String {
 
 impl ChannelRecentContextManifestInput {
     pub(crate) async fn unread(
-        shared: &SharedData,
+        pool: Option<&PgPool>,
+        p: &str,
+        http: Option<&poise::serenity_prelude::Http>,
         channel: ChannelId,
         session: Option<&str>,
         id: u64,
         sources: &[u64],
     ) -> anyhow::Result<Option<Self>> {
-        let Some(pool) = &shared.pg_pool else {
+        let Some(pool) = pool else {
             return Ok(None);
         };
-        let p = shared.provider.as_str();
         let ch = channel.get();
         let state = crate::db::agents::channel_snapshot(pool, ch).await?;
         if state["provider"].is_null() {
@@ -394,17 +395,13 @@ impl ChannelRecentContextManifestInput {
         let mut rows = History::new();
         let mut guild = "@me".to_string();
         if (reset || r["seen"].is_null() || !r["from"].is_null()) && after < high {
-            let ctx = shared
-                .http
-                .cached_serenity_ctx
-                .get()
-                .ok_or_else(|| anyhow::anyhow!("채널 읽기 연결이 없습니다."))?;
+            let http = http.ok_or_else(|| anyhow::anyhow!("채널 읽기 연결이 없습니다."))?;
             while after < high {
                 let page = GetMessages::new()
                     .after(MessageId::new(after.max(1)))
                     .limit(100);
                 let messages =
-                    admitted(id_bridge::sdk_channel(channel).messages(&ctx.http, page)).await?;
+                    admitted(id_bridge::sdk_channel(channel).messages(http, page)).await?;
                 let next = messages.iter().map(|m| m.id.get()).max().unwrap_or(after);
                 if next <= after {
                     break;

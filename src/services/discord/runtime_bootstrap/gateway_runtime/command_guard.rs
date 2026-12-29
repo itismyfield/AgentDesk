@@ -381,3 +381,112 @@ pub(super) async fn on_error(error: poise::FrameworkError<'_, Data, Error>) {
         tracing::error!(%error, "Discord command error response failed");
     }
 }
+
+impl SharedData {
+    pub(in crate::services::discord) async fn channel_runtime(
+        &self,
+        channel: ChannelId,
+        provider: &ProviderKind,
+    ) -> Result<Data, Error> {
+        use crate::services::channel_roles::config_projection::{
+            channel_name, known_thread_parent,
+        };
+        let parent = known_thread_parent(channel)
+            .map(ChannelId::new)
+            .unwrap_or(channel);
+        let name = channel_name(parent.get());
+        let role = settings::direct_role_binding(parent, name.as_deref())
+            .ok_or("채널에 등록된 에이전트가 없어요.")?;
+        let registry = self
+            .health_registry()
+            .ok_or("봇 연결을 확인하지 못했어요.")?;
+        let mut selected = None;
+        for shared in registry.all_shared_for_provider(provider).await {
+            let settings = shared.settings.read().await;
+            if !settings::bot_settings_allow_channel(&settings, parent)
+                || settings.agent.as_deref().is_some_and(|a| {
+                    !a.trim().is_empty() && !a.trim().eq_ignore_ascii_case(&role.role_id)
+                })
+            {
+                continue;
+            }
+            drop(settings);
+            if selected.is_some() {
+                return Err("채널에 사용할 봇이 둘 이상이에요.".into());
+            }
+            let token = shared
+                .http
+                .cached_bot_token
+                .get()
+                .ok_or("봇이 준비되지 않았어요.")?
+                .clone();
+            selected = Some(Data {
+                shared,
+                token,
+                provider: provider.clone(),
+            });
+        }
+        selected.ok_or_else(|| "선택한 AI의 봇이 채널에 연결되지 않았어요.".into())
+    }
+}
+impl Data {
+    pub(in crate::services::discord) async fn authorized_target(
+        &self,
+        channel: ChannelId,
+        user: crate::domain::ids::UserId,
+        name: &str,
+        provider: &ProviderKind,
+    ) -> Result<Self, Error> {
+        let data = self.shared.channel_runtime(channel, provider).await?;
+        if !settings::check_auth(user, name, &data.shared, &data.token).await {
+            return Err("선택한 AI를 사용할 권한이 없어요.".into());
+        }
+        Ok(data)
+    }
+
+    pub(in crate::services::discord) async fn selected(
+        &self,
+        channel: ChannelId,
+        parent: ChannelId,
+        stop: bool,
+    ) -> Result<Option<Self>, Error> {
+        let Some(pool) = self.shared.pg_pool.as_ref() else {
+            return Ok(None);
+        };
+        let provider =
+            crate::db::agents::channel_ai(pool, channel.get(), parent.get(), &self.provider, None)
+                .await?;
+        self.shared.transfer_waiting(channel).await?;
+        let provider = if stop
+            && let Some((_, Some(answering))) =
+                crate::db::agents::channel_selection(pool, channel.get()).await?
+        {
+            answering
+        } else {
+            provider
+        };
+        if provider == self.provider {
+            return Ok(None);
+        }
+        self.shared
+            .channel_runtime(channel, &provider)
+            .await
+            .map(Some)
+    }
+
+    pub(in crate::services::discord) async fn choose(
+        &self,
+        channel: ChannelId,
+        target: &ProviderKind,
+    ) -> Result<(), Error> {
+        let pool = self
+            .shared
+            .pg_pool
+            .as_ref()
+            .ok_or("채널 저장소가 없습니다.")?;
+        let id = channel.get();
+        crate::db::agents::channel_ai(pool, id, id, &self.provider, Some(target)).await?;
+        self.shared.transfer_waiting(channel).await?;
+        Ok(())
+    }
+}

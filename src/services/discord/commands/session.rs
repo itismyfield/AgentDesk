@@ -9,13 +9,9 @@ use resume_key::resume_key;
 #[cfg(all(test, unix))]
 mod resume_key_tests;
 
-use crate::domain::provider::ProviderKind;
-pub(super) const PROVIDERS: [ProviderKind; 3] = [
-    ProviderKind::Claude,
-    ProviderKind::Codex,
-    ProviderKind::Antigravity,
-];
 use super::super::{Context, Error, check_auth};
+use crate::domain::provider::ProviderKind;
+pub(super) use autocomplete::PROVIDERS;
 
 const RESUME_SESSION_KEY_UNRESOLVED: &str = "이 채널의 session_key를 만들 수 없어요. agentdesk.yaml 채널 바인딩에 이 채널의 이름이나 별칭이 있는지 확인하거나, 일반 메시지를 한 번 보내 세션을 연 뒤 다시 시도해 주세요.";
 
