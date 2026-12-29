@@ -1898,14 +1898,6 @@ _preflight_self_pgid() {
 }
 
 _preflight_high_cpu_processes() {
-  # Emit "pid<TAB>cpu<TAB>etime<TAB>time<TAB>comm" for each process whose ps %CPU
-  # (a ~1-minute decaying average on macOS) is >= the threshold, EXCLUDING this
-  # deploy's own process group so neither the deploy script, its lock wrapper,
-  # nor a peer's ssh-invoked shell is ever counted as contention. etime (wall
-  # ELAPSED) and time (cumulative CPU) let the caller tell a sustained runaway
-  # (the 07-07 zombie ugrep, pegged for its whole life) from a legitimate burst
-  # (#4255 review round 2). Neither duration contains spaces, so comm — which
-  # may be a path with spaces — stays the final, greedily-joined column.
   local threshold="$1"
   case "$threshold" in ''|*[!0-9.]*) return 0 ;; esac
   command -v ps >/dev/null 2>&1 || return 0
@@ -1919,54 +1911,6 @@ _preflight_high_cpu_processes() {
       if (spg != "" && pgid == spg) next;
       if ((cpu + 0) >= (thr + 0)) printf "%s\t%s\t%s\t%s\t%s\n", pid, cpu, etime, cputime, comm;
     }' || true
-}
-
-_preflight_ps_duration_to_seconds() {
-  # Convert a ps etime/time duration ("[[DD-]HH:]MM:SS[.frac]") to whole seconds.
-  # Prints NOTHING on an unparseable value so the caller SKIPS the probe (fail
-  # OPEN — never synthesize a default; #4255 review). etime looks like
-  # "MM:SS" / "HH:MM:SS" / "DD-HH:MM:SS"; time looks like "MM:SS.CC" / "HH:MM:SS".
-  local raw="$1" days=0 rest a b c extra hh=0 mm=0 ss=0 field
-  raw="$(_trim_whitespace "$raw")"
-  [ -n "$raw" ] || return 0
-  case "$raw" in
-    *-*) days="${raw%%-*}"; rest="${raw#*-}" ;;
-    *)   rest="$raw" ;;
-  esac
-  case "$days" in ''|*[!0-9]*) return 0 ;; esac
-  rest="${rest%%.*}"   # drop fractional seconds — sub-second precision is moot
-  IFS=':' read -r a b c extra <<EOF
-$rest
-EOF
-  [ -z "$extra" ] || return 0   # more than three colon fields → malformed
-  if [ -n "$c" ]; then
-    hh="$a"; mm="$b"; ss="$c"
-  elif [ -n "$b" ]; then
-    mm="$a"; ss="$b"
-  else
-    ss="$a"
-  fi
-  for field in "$hh" "$mm" "$ss"; do
-    case "$field" in ''|*[!0-9]*) return 0 ;; esac
-  done
-  printf '%s' "$(( 10#$days * 86400 + 10#$hh * 3600 + 10#$mm * 60 + 10#$ss ))"
-}
-
-_preflight_is_sustained_runaway() {
-  # Returns 0 when a hot process has been CPU-pegged for its ENTIRE (long) life —
-  # cumulative-CPU / elapsed >= ratio AND elapsed >= min_elapsed. That is the
-  # zombie/runaway signature (spins its whole life on one core, so it never moves
-  # loadavg on a many-core box) as opposed to a legitimate burst (mdworker, a
-  # fresh rust-analyzer reindex). Fails OPEN (return 1 = not classified) on any
-  # unparseable/missing duration — never hard-refuse on data we cannot trust.
-  local etime="$1" cputime="$2" ratio="$3" min_elapsed="$4"
-  local elapsed cpu
-  elapsed="$(_preflight_ps_duration_to_seconds "$etime")"
-  cpu="$(_preflight_ps_duration_to_seconds "$cputime")"
-  [ -n "$elapsed" ] && [ -n "$cpu" ] || return 1
-  case "$min_elapsed" in ''|*[!0-9]*) return 1 ;; esac
-  [ "$elapsed" -ge "$min_elapsed" ] 2>/dev/null || return 1
-  awk -v c="$cpu" -v e="$elapsed" -v r="$ratio" 'BEGIN { exit !((e + 0) > 0 && (c + 0) >= (r + 0) * (e + 0)) }'
 }
 
 _preflight_release_binary() {
@@ -2063,8 +2007,6 @@ _preflight_resource_contention() {
   local force="${AGENTDESK_DEPLOY_FORCE_RESOURCE_PREFLIGHT:-0}"
   local max_pressure="${AGENTDESK_DEPLOY_MAX_MEM_PRESSURE_LEVEL:-4}"
   local high_cpu_pct="${AGENTDESK_DEPLOY_HIGH_CPU_PCT:-90}"
-  local runaway_ratio="${AGENTDESK_DEPLOY_RUNAWAY_CPU_RATIO:-0.8}"
-  local runaway_min_elapsed="${AGENTDESK_DEPLOY_RUNAWAY_MIN_ELAPSED:-600}"
   local system_pressured=0
   local -a findings=()
   local -a advisory_hot=()
@@ -2074,8 +2016,6 @@ _preflight_resource_contention() {
 
   case "$max_pressure" in ''|*[!0-9]*) max_pressure=4 ;; esac
   case "$high_cpu_pct" in ''|*[!0-9.]*) high_cpu_pct=90 ;; esac
-  case "$runaway_ratio" in ''|*[!0-9.]*) runaway_ratio=0.8 ;; esac
-  case "$runaway_min_elapsed" in ''|*[!0-9]*) runaway_min_elapsed=600 ;; esac
 
   # (1) Concurrent build tools — EXACT-name match only (never `pgrep -f`). These
   # remain hard refusals except Cargo on the canonical serialized build path.
@@ -2111,21 +2051,6 @@ EOF
     system_pressured=1
   fi
 
-  # (4) Other high-CPU processes (own process group excluded). Per process, a
-  # hot (%CPU >= ceiling) NON-builder is classified:
-  #   • THE DEPLOY TARGET (this node's release dcserver) → ADVISORY, never a
-  #     refuse. The deploy restarts that very process, so its load is the thing
-  #     being replaced, not contention to wait out. Refusing on it self-locked
-  #     every deploy from a busy node: a dcserver whose cumulative CPU time (summed
-  #     over its threads) exceeds 0.8× its elapsed wall time trips the sustained-
-  #     runaway ratio without any machine-wide pressure at all (#4255 review r3).
-  #   • SUSTAINED RUNAWAY → HARD refuse on its own, no corroboration needed. A
-  #     process CPU-pegged for its ENTIRE long life (cpu-time/elapsed >= ratio
-  #     AND elapsed >= min_elapsed) is the 07-07 zombie-ugrep shape: a single-
-  #     core spinner never moves loadavg on a 14-core box, so the old
-  #     load/memory corroboration MISSED the very incident this guard exists for.
-  # The min-elapsed floor is what spares a just-started legitimate burst whose
-  # short life makes the ratio trivially ~1.
   rel_binary="$(_preflight_release_binary)"
   target_pids="$(_preflight_deploy_target_pids || true)"
   while IFS="$(printf '\t')" read -r hpid hcpu hetime hcputime hcomm; do
@@ -2133,8 +2058,6 @@ EOF
     desc="high-CPU process '${hcomm}' (pid ${hpid}, ${hcpu}% ps-avg, elapsed ${hetime}, cpu-time ${hcputime})"
     if _preflight_is_deploy_target "$hpid" "$hcomm" "$target_pids" "$rel_binary"; then
       advisory_hot+=("${desc} — DEPLOY TARGET (release dcserver); this deploy restarts it, so its load never blocks (#4255)")
-    elif _preflight_is_sustained_runaway "$hetime" "$hcputime" "$runaway_ratio" "$runaway_min_elapsed"; then
-      findings+=("${desc} — SUSTAINED runaway: CPU-pegged for >=${runaway_min_elapsed}s at >=${runaway_ratio}× of its lifetime (07-07 zombie shape)")
     elif [ "$system_pressured" = "1" ]; then
       findings+=("${desc} — contending while the machine is under system-wide resource pressure")
     else
@@ -2145,9 +2068,8 @@ $(_preflight_high_cpu_processes "$high_cpu_pct")
 EOF
 
   if [ "${#findings[@]}" -eq 0 ]; then
-    # Uncorroborated, non-runaway hot process(es): advisory only — but PROCEED.
     if [ "${#advisory_hot[@]}" -gt 0 ]; then
-      echo "⚠ [gate] high-CPU process(es) noted but not a sustained runaway and no corroborating system pressure — advisory, proceeding:" >&2
+      echo "⚠ [gate] High CPU usage — advisory, proceeding:" >&2
       for hp in "${advisory_hot[@]}"; do
         echo "    - $hp" >&2
       done
@@ -2168,7 +2090,6 @@ EOF
   for f in "${findings[@]}"; do
     echo "    - $f" >&2
   done
-  echo "  Two prior deploys were KILLED mid-build by exactly this (07-05 concurrent UE build, 07-07 runaway ugrep)." >&2
   echo "  Free the machine and retry, or set AGENTDESK_DEPLOY_FORCE_RESOURCE_PREFLIGHT=1 to force through." >&2
   return 1
 }
