@@ -1,14 +1,14 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
-use std::hash::BuildHasher;
+use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
 
 use super::exclusion_reason::{
     ExclusionReason, IMAGE_ATTEMPTED, SHARED_REASONS, TOOL_CALL_CARD, TURN_SUMMARY_REPLACED,
 };
 use super::{
-    CardKey, CardMap, CompactKey, LedgerState, NativeExclusions, PieceOutcome, Prefix, ResultKey,
-    TextExclusions, prefix,
+    CardKey, CardSnapshot, CompactKey, LedgerState, NativeExclusions, PieceOutcome, Prefix,
+    ResultKey, TextExclusions, prefix,
 };
 use crate::services::tui_o::shadow::{
     ShadowProvider, TURN_SUMMARY_SUFFIX, UnitKey, UnitKeyRef, UnitKind,
@@ -63,10 +63,14 @@ impl<'a> ResultKey<&'a str> {
     }
 
     pub(in crate::services::tui_o) fn shared(self) -> Arc<CardKey> {
-        Arc::new(match self {
+        Arc::new(self.owned())
+    }
+
+    pub(in crate::services::tui_o) fn owned(self) -> CardKey {
+        match self {
             Self::Compact(key) => CardKey::Compact(key),
             Self::Text(text) => CardKey::Text(text.into()),
-        })
+        }
     }
 }
 
@@ -77,6 +81,10 @@ impl hashbrown::Equivalent<Arc<CardKey>> for ResultKey<&str> {
 }
 
 impl CardKey {
+    pub(in crate::services::tui_o) fn is_tool_name(&self) -> bool {
+        !matches!(self, CardKey::Text(text) if text.contains('#'))
+    }
+
     fn borrowed(&self) -> ResultKey<&str> {
         match self {
             Self::Compact(key) => ResultKey::Compact(*key),
@@ -273,11 +281,102 @@ impl TextExclusions {
     }
 }
 
+type CallTable = hashbrown::HashSet<Arc<CardKey>, RandomState>;
+
+#[derive(Clone, Debug, Default, Eq)]
+pub(in crate::services::tui_o) struct CardCalls {
+    initial: Arc<CallTable>,
+    updates: CallTable,
+    unexcluded: CallTable,
+}
+
+impl PartialEq for CardCalls {
+    fn eq(&self, other: &Self) -> bool {
+        self.len() == other.len()
+            && self.unexcluded == other.unexcluded
+            && self.keys().all(|key| other.contains(key.borrowed()))
+    }
+}
+
+impl CardCalls {
+    fn get(&self, native: ResultKey<&str>) -> Option<&Arc<CardKey>> {
+        self.initial
+            .get(&native)
+            .or_else(|| self.updates.get(&native))
+    }
+
+    pub(in crate::services::tui_o) fn contains(&self, native: ResultKey<&str>) -> bool {
+        self.get(native).is_some()
+    }
+
+    pub(in crate::services::tui_o) fn excluded(&self, native: ResultKey<&str>) -> bool {
+        self.contains(native) && !self.unexcluded.contains(&native)
+    }
+
+    fn call(&mut self, native: ResultKey<&str>, exclude: bool) -> (Arc<CardKey>, bool) {
+        let mut inserted = false;
+        let create = |_: &ResultKey<&str>| {
+            inserted = true;
+            native.shared()
+        };
+        let key = if self.updates.is_empty()
+            && let Some(initial) = Arc::get_mut(&mut self.initial)
+        {
+            initial.get_or_insert_with(&native, create)
+        } else if let Some(key) = self.initial.get(&native) {
+            key
+        } else {
+            self.updates.get_or_insert_with(&native, create)
+        };
+        if inserted && !exclude {
+            self.unexcluded.insert(key.clone());
+        }
+        let first = exclude && (inserted || self.unexcluded.remove(&native));
+        (key.clone(), first)
+    }
+
+    fn clear(&mut self, native: ResultKey<&str>) {
+        if let Some(key) = self.get(native) {
+            self.unexcluded.insert(key.clone());
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.initial.len() + self.updates.len()
+    }
+
+    fn keys(&self) -> impl Iterator<Item = &Arc<CardKey>> {
+        self.initial.iter().chain(&self.updates)
+    }
+
+    pub(in crate::services::tui_o) fn iter(&self) -> impl Iterator<Item = (&Arc<CardKey>, bool)> {
+        self.keys().map(|key| (key, !self.unexcluded.contains(key)))
+    }
+
+    fn estimated_bytes(&self) -> usize {
+        let calls: usize = [&*self.initial, &self.updates]
+            .into_iter()
+            .map(|table| {
+                map_bytes(table.iter().map(|key| (key, &())), |(key, _)| {
+                    size_of::<CardKey>()
+                        + match key.as_ref() {
+                            CardKey::Compact(_) => 0,
+                            CardKey::Text(text) => text.len(),
+                        }
+                })
+            })
+            .sum();
+        calls
+            + size_of_val(self.initial.as_ref())
+            + self.unexcluded.len() * size_of::<Arc<CardKey>>()
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Exclusions {
     groups: HashMap<Prefix, TextExclusions>,
     results: HashMap<(u64, ShadowProvider), NativeExclusions>,
-    card_calls: CardMap<bool>,
+    card_calls: CardSnapshot,
 }
 
 impl Exclusions {
@@ -286,30 +385,19 @@ impl Exclusions {
             + map_bytes(self.results.iter(), |(_, entries)| {
                 entries.estimated_bytes()
             })
-            + map_bytes(self.card_calls.iter(), |(_, calls)| {
-                map_bytes(calls.iter(), |(key, _)| {
-                    size_of::<CardKey>()
-                        + match key.as_ref() {
-                            CardKey::Compact(_) => 0,
-                            CardKey::Text(text) => text.len(),
-                        }
-                })
-            })
+            + map_bytes(self.card_calls.iter(), |(_, calls)| calls.estimated_bytes())
     }
 
-    fn call(&mut self, key: &UnitKey) -> (&mut Arc<CardKey>, &mut bool) {
-        let native = ResultKey::parse(&key.native_key);
+    fn call(&mut self, key: &UnitKey, exclude: bool) -> (Arc<CardKey>, bool) {
         self.card_calls
             .entry(prefix(key))
             .or_default()
-            .raw_entry_mut()
-            .from_key(&native)
-            .or_insert_with(|| (native.shared(), false))
+            .call(ResultKey::parse(&key.native_key), exclude)
     }
 
     pub(super) fn card_member(&mut self, key: &UnitKey) -> Arc<CardKey> {
         if key.kind == UnitKind::Tool {
-            Arc::clone(self.call(key).0)
+            self.call(key, false).0
         } else {
             ResultKey::parse(&key.native_key).shared()
         }
@@ -330,15 +418,11 @@ impl Exclusions {
                     .groups
                     .get_mut(&prefix)
                     .is_some_and(|entries| entries.remove(&key.native_key));
-                let (member, excluded) = self.call(&key);
-                let first = !*excluded && !replaced;
-                *excluded = true;
-                return first.then(|| (prefix, Arc::clone(member)));
+                let (member, first) = self.call(&key, true);
+                return (first && !replaced).then_some((prefix, member));
             }
-            if let Some(calls) = self.card_calls.get_mut(&prefix)
-                && let Some(excluded) = calls.get_mut(&ResultKey::parse(&key.native_key))
-            {
-                *excluded = false;
+            if let Some(calls) = self.card_calls.get_mut(&prefix) {
+                calls.clear(ResultKey::parse(&key.native_key));
             }
         }
         self.groups
@@ -351,7 +435,7 @@ impl Exclusions {
     pub(super) fn get(&self, key: &UnitKey) -> Option<&str> {
         if key.kind == UnitKind::Tool
             && let Some(calls) = self.card_calls.get(&prefix(key))
-            && calls.get(&ResultKey::parse(&key.native_key)) == Some(&true)
+            && calls.excluded(ResultKey::parse(&key.native_key))
         {
             return Some(TOOL_CALL_CARD);
         }
@@ -501,6 +585,10 @@ impl LedgerState {
         self.excluded(key).is_some() && self.unsent_original(key, index).is_none()
     }
 
+    pub(in crate::services::tui_o) fn card_snapshot(&self) -> Arc<CardSnapshot> {
+        Arc::new(self.excluded.card_calls.clone())
+    }
+
     pub(in crate::services::tui_o) fn card_call_counts(
         &self,
     ) -> impl Iterator<Item = (Prefix, usize)> {
@@ -521,7 +609,7 @@ impl LedgerState {
     ) -> impl Iterator<Item = (Prefix, &Arc<CardKey>)> {
         self.excluded
             .card_exclusions()
-            .filter(|(_, key)| !matches!(key.as_ref(), CardKey::Text(text) if text.contains('#')))
+            .filter(|(_, key)| key.is_tool_name())
     }
 
     pub fn non_card_tool_keys(&self) -> BTreeSet<UnitKey> {
@@ -566,7 +654,9 @@ impl LedgerState {
             .collect()
     }
 
-    pub fn summary_disposed_unit_hashes(&self) -> BTreeSet<u64> {
+    pub(in crate::services::tui_o) fn summary_text_and_piece_hashes(
+        &self,
+    ) -> impl Iterator<Item = u64> {
         self.excluded
             .text_entries()
             .map(|(key, _)| key)
@@ -581,6 +671,10 @@ impl LedgerState {
             )
             .filter(|key| matches!(key.kind, UnitKind::Body | UnitKind::Tool))
             .map(UnitKeyRef::unit_hash)
+    }
+
+    pub fn summary_disposed_unit_hashes(&self) -> BTreeSet<u64> {
+        self.summary_text_and_piece_hashes()
             .chain(
                 self.excluded
                     .card_exclusions()
