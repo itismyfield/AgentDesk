@@ -76,16 +76,37 @@ pub(crate) fn mark_tools(command: &mut Command, channel: u64) {
     command.env("CLAUDE_CODE_TMPDIR", marked);
 }
 
-pub(crate) fn end_orphaned_tools(channel: u64) -> io::Result<()> {
+fn agy_shell(pid: u32, channel: u64) -> bool {
+    use crate::utils::process_image::provenance::{process_environ, process_exec_path};
+    let Some(exe) = process_exec_path(pid) else {
+        return false;
+    };
+    let shell = exe.rsplit('/').next();
+    matches!(shell, Some("sh" | "dash" | "bash" | "zsh" | "fish" | "ksh"))
+        && process_environ(pid).is_ok_and(|env| {
+            env.iter().any(|entry| match entry.split_once('=') {
+                Some(("CLAUDE_CODE_TMPDIR", dir)) => {
+                    dir.ends_with(&format!("/{TOOL_DIR}{channel}"))
+                }
+                Some(("TMPDIR", dir)) => dir.ends_with(&format!("/agy_acp/{channel}/tmp")),
+                _ => false,
+            })
+        })
+}
+
+pub(crate) fn end_orphaned_tools(channel: u64, agy: bool) -> io::Result<()> {
     let parents = parents()?;
     let parent = |pid: &u32| parents.get(pid).copied().filter(|parent| *parent != 0);
     let reapers: Vec<_> = std::iter::successors(Some(std::process::id()), parent).collect();
     let marked = format!("/{TOOL_DIR}{channel}/claude-");
     let orphan = |line: &str| {
         let pid = line.split_whitespace().next()?.parse::<i32>().ok()?;
-        let tool = line.contains("pwd -P >| ") && line.contains(&marked);
-        let orphaned = tool && reapers.contains(&parent(&(pid as u32))?);
-        (orphaned && unsafe { libc::getsid(pid) } == pid).then_some((pid, pid))
+        let orphaned = reapers.contains(&parent(&(pid as u32))?);
+        let claude = line.contains("pwd -P >| ") && line.contains(&marked);
+        (orphaned
+            && unsafe { libc::getsid(pid) } == pid
+            && (claude || agy && agy_shell(pid as u32, channel)))
+        .then_some((pid, pid))
     };
     let processes = listed(&["-ewwo", "pid=,args="])?;
     let Some((group, session)) = processes.lines().find_map(orphan) else {
@@ -93,7 +114,7 @@ pub(crate) fn end_orphaned_tools(channel: u64) -> io::Result<()> {
     };
     let ended = OwnedGroup { group, session }.end()?;
     ended.then_some(()).ok_or(io::ErrorKind::ResourceBusy)?;
-    end_orphaned_tools(channel)
+    end_orphaned_tools(channel, agy)
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]

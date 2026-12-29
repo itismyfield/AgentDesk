@@ -76,11 +76,12 @@ async fn poll(record: &HostedExecution, idle: bool) -> io::Result<IdleRelay> {
                 io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
             ) =>
         {
+            let agy = record.owner.provider == super::dialect::Dialect::Agy.id();
             let ended = tokio::task::spawn_blocking(move || {
                 let end = prefix.durable_end()?;
                 match idle {
                     true => relay::sealed_quiet(prefix, end),
-                    false => relay::ended((&dir, channel), prefix, end),
+                    false => relay::ended((&dir, channel, agy), prefix, end),
                 }
             })
             .await??;

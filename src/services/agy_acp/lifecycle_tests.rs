@@ -843,12 +843,16 @@ tmp = os.environ.get("CLAUDE_CODE_TMPDIR", "/tmp")
 def start(*argv, **env):
     return subprocess.Popen(argv, start_new_session=True, env={**os.environ, **env}).pid
 def tool_command(name):
+    if sys.argv[1] == "agy": return f"echo $$ > {name}; sleep 600 && :"
     return f"echo $$ > {name}; sleep 600 && pwd -P >| {tmp}/claude-ab12-cwd"
 other_claude = """import os, subprocess
 subprocess.run(["/bin/sh", "-c", os.environ["TOOL"]], start_new_session=True)"""
 tool = start("/bin/sh", "-c", tool_command("tool"))
 start(sys.executable, "-c", other_claude, TOOL=tool_command("other"))
-start("/bin/sh", "-c", "echo $$ > detached; exec sleep 600")
+if sys.argv[1] == "agy":
+    start("/bin/sh", "-c", tool_command("detached"), CLAUDE_CODE_TMPDIR="", TMPDIR="")
+else:
+    start("/bin/sh", "-c", "echo $$ > detached; exec sleep 600")
 def stop(*_):
     os.killpg(tool, signal.SIGKILL)
     os._exit(0)
@@ -863,12 +867,18 @@ while True: signal.pause()
             ("stuck", false),
             ("killed", false),
             ("killed", true),
+            ("agy", false),
         ] {
             let tmp = tempfile::tempdir_in("/tmp").unwrap();
             let root = tmp.path().canonicalize().unwrap();
             std::fs::write(root.join("claude.py"), CLAUDE).unwrap();
+            let hello = if claude == "agy" {
+                HELLO.replace("@agentclientprotocol/claude-agent-acp", "agy")
+            } else {
+                HELLO.to_owned()
+            };
             let script = format!(
-                "python3 claude.py {claude} >/dev/null & read -r line; echo '{HELLO}'; while read -r line; do :; done"
+                "python3 claude.py {claude} >/dev/null & read -r line; echo '{hello}'; while read -r line; do :; done"
             );
             let (record, relay, mut client) = serve_recorded(&root, &script).await;
             let cause = client.intent(json!("setup")).await.unwrap().start;
@@ -882,7 +892,7 @@ while True: signal.pause()
             }
             let [cli, tool, other, detached] =
                 ["claude", "tool", "other", "detached"].map(|name| super::pid_file(&root, name));
-            if claude == "killed" {
+            if matches!(claude, "killed" | "agy") {
                 assert_eq!(unsafe { libc::kill(cli as i32, libc::SIGKILL) }, 0);
                 let parent = || crate::services::process::tree::parents().unwrap()[&tool];
                 assert!(super::eventually(WAIT_CAP, || parent() != cli));
