@@ -5,9 +5,7 @@ use std::time::Instant;
 use serde_json::{Value, json};
 
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::discord::health::{
-    HealthRegistry, build_public_health_snapshot, role_expected,
-};
+use crate::services::chat::status::{HealthRegistry, build_public_health_snapshot, role_expected};
 use crate::services::tui_o::alarm::{self, AlarmRouter};
 use crate::services::tui_o::cutover::test_override;
 use crate::services::tui_o::writer::WriterAlarm;
@@ -17,7 +15,7 @@ const CHANNELS: &[(u64, RuntimeHandoffKind)] = &[(WRITER_CHANNEL, RuntimeHandoff
 
 async fn public_body(standby: bool, channels: Option<&[(u64, RuntimeHandoffKind)]>) -> Value {
     let registry = HealthRegistry::new();
-    let shared = crate::services::discord::make_shared_data_for_tests();
+    let shared = crate::services::chat::make_shared_data_for_tests();
     if standby {
         registry.register_standby("claude".into(), shared).await;
     } else {

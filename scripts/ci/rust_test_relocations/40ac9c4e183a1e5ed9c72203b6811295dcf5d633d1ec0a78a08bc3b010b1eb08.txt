@@ -1,0 +1,1 @@
+agentdesk src/services/discord/runtime_bootstrap/spawns_tests.rs services::discord::runtime_bootstrap::spawns::tests::overlapping_provider_gc_retires_each_unused_thread_once_without_refusal_pg agentdesk src/services/discord/connect/spawns_tests.rs services::chat::connect::spawns::tests::overlapping_provider_gc_retires_each_unused_thread_once_without_refusal_pg

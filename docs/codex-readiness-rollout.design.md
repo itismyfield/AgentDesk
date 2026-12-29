@@ -1,8 +1,8 @@
 # Codex 준비·작업 중·/stop 판정을 rollout·훅·프로세스 신호로 옮기기 — #8082 설계 d3
 <!-- doc-path-refs: removed src/services/claude_tui/hook_registry.rs hook_registry.rs claude_tui/hook_registry.rs -->
-<!-- doc-path-refs: removed herdr_row_end.rs src/services/discord/recovery_engine/herdr_row_end.rs src/services/discord/recovery_engine/rebind_runtime/codex_spawn.rs -->
-<!-- doc-path-refs: removed src/services/discord/relay_recovery/idle_tmux.rs -->
-<!-- doc-path-refs: removed src/services/discord/turn_bridge/streaming_edit_text.rs src/services/turn_orchestrator/followup/attempt.rs -->
+<!-- doc-path-refs: removed herdr_row_end.rs src/services/chat/recovery/herdr_row_end.rs src/services/chat/recovery/rebind_runtime/codex_spawn.rs -->
+<!-- doc-path-refs: removed src/services/chat/relay_recovery/idle_tmux.rs -->
+<!-- doc-path-refs: removed src/services/chat/turn_bridge/streaming_edit_text.rs src/services/turn_orchestrator/followup/attempt.rs -->
 <!-- doc-path-refs: removed src/services/turn_orchestrator/followup/mod.rs -->
 <!-- doc-path-refs: removed src/services/codex_tui/input/composer_status.rs src/services/codex_tui/input/composer_status_tier_tests.rs src/services/codex_tui/input/composer_content.rs src/services/codex_tui/input/modal.rs src/services/codex_tui/busy_inject/screen.rs -->
 
@@ -64,7 +64,7 @@ A1에서 더한 것(0.169.0 fixture):
 |---|---|---|---|
 | herdr: 화면이 안 읽히면 유휴 Codex에 영영 입력하지 못한다 | `CodexReadyBeforeNarrow` | [C] herdr `composer_ready` 시간 초과(`codex/herdr_turn.rs:356`~`:368`), owner 경로도 같다 | 2절 준비 판정 |
 | tmux: 화면이 안 읽히면 45초 뒤 pane을 교체해 전달한다. 영구 보류는 아니고 비용은 재기동이다 | `CodexReadyBeforeTmuxNarrow` (GREEN) | [C] `warm_followup.rs` → [T3 이전 absence launch](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex/absence_launch.rs#L248)~`:286` | 0절 표의 tmux "수정 전" |
-| tmux: 대기 중 사람이 TUI에서 연 턴이 45초 뒤 교체로 죽는다 | `CodexReadyBeforeTmuxPerson` | [C] `Replacement::begin`은 turn row와 nonce만 본다([T3 이전 replacement](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/codex_absence/replacement.rs#L63)~`:103`) | 1.7, 2절 |
+| tmux: 대기 중 사람이 TUI에서 연 턴이 45초 뒤 교체로 죽는다 | `CodexReadyBeforeTmuxPerson` | [C] `Replacement::begin`은 turn row와 nonce만 본다([T3 이전 replacement](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/chat/codex_absence/replacement.rs#L63)~`:103`) | 1.7, 2절 |
 | tmux: 종료 기록이 유실되거나 모르는 종료로 끝나면 느슨한 판독이 계속 busy라 후속 입력이 큐에 남는다 | `CodexReadyBeforeTmuxLostRecord`·`…LostBoth`·`…Unnamed` | [C] 사전 확인 `intake_turn.rs`, 느슨한 판독 `tui_turn_state.rs:343`, `:731`~`:735` | 2절 대체 단계 2·3 |
 | tmux: launch 옵션이 바뀐 직후 사람이 연 턴이 교체로 죽는다 | `CodexReadyBeforeTmuxConfigPerson` | [C] eligibility fallback(`warm_followup.rs:92`~`:98`)도 같은 `Replacement::begin`으로 간다 | 1.7, 8절 R5 |
 | 새 판정에서 시간 초과 교체를 그대로 두면 `Busy` 턴을 죽인다 | `CodexReadyTimeoutReplace` | 구현 가드 | 1.7 |
@@ -122,7 +122,7 @@ d2의 P2-B 경로(사람 턴 + 이름 없는 종료 + Stop 훅 없음)는 `Codex
 |---|---|
 | `busy_inject/rollout.rs:35` `NativeEnd{Open, Ended, NoStart, Unknown}`, `:98` `read_native_end` | 최신 턴의 자기 `task_complete`/`turn_aborted`만 종료로 본다. 이름 없는 종료·끊긴 줄은 `Unknown`(`:389`~`:407`) |
 | `busy_inject/rollout.rs:14` `TurnVerdict`, `:75` `read_turn` | busy 입력이 열린 모델 턴인지 본다(`busy_inject.rs`) |
-| [T3 이전 codex observation](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/router/message_handler/tui_followup/codex_observation.rs#L52) `codex_native_end` | binding이 가리키는 rollout만 읽는다. 다른 rollout은 `Unknown` |
+| [T3 이전 codex observation](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/chat/input/start/tui_followup/codex_observation.rs#L52) `codex_native_end` | binding이 가리키는 rollout만 읽는다. 다른 rollout은 `Unknown` |
 | `provider_dispatch/owner_input.rs:786` `native_read`, `:823` `codex_read` | owner 시작: `pane_liveness` + `NativeEnd`. `Ended`만 Ready |
 | `codex_stop_delivery.rs:22` `CodexStopTurnIdentity`, `:717` | /stop이 자기 턴인지 rollout로 확인 |
 | `herdr_row_end.rs:662` `codex_last_turn_closed` | 행 종료가 rollout로 턴 닫힘 확인 |
@@ -133,10 +133,10 @@ d2의 P2-B 경로(사람 턴 + 이름 없는 종료 + Stop 훅 없음)는 `Codex
 | 경로 | 좌표 | 이번 변경과의 관계 |
 |---|---|---|
 | Cancel | 대기 중 취소 `input.rs`, `codex.rs` `wire_cancel_token_to_tmux_session`, 취소 뒤 부분 초안 정리 `input.rs`(화면에서 자기 초안 확인 뒤 `C-u`) | 취소 우선순위(취소 > 기한 > 세션 종료) 보존. 은 자기 초안 판독이라 유지 |
-| /stop | herdr `codex_stop_delivery.rs:693` `deliver`, 늦은 재시도 `:487` `late_stop`, tmux `judged_stop.rs:60`·[T3 이전 session stop](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/turn_stop/session_stop.rs#L98)(binding log로 턴 식별. 1.1의 판독 함수 호출 0) | herdr만 바꾼다 |
+| /stop | herdr `codex_stop_delivery.rs:693` `deliver`, 늦은 재시도 `:487` `late_stop`, tmux `judged_stop.rs:60`·[T3 이전 session stop](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/chat/stop/session_stop.rs#L98)(binding log로 턴 식별. 1.1의 판독 함수 호출 0) | herdr만 바꾼다 |
 | Terminate | `codex.rs:789` `record_codex_tmux_termination`, `herdr_row_end.rs:556`~`:620` | 행 종료의 화면 준비 확인만 뺀다 |
 | clear | Codex `/clear`는 새 session id·새 rollout 파일로 바뀌고, SessionStart `source=clear`는 다음 프롬프트와 함께 온다 [F] `tests/fixtures/hook_payload/codex-0.157.1.json` `tui_bypass_startup_clear` | 그 사이 binding은 옛 rollout(`Ended`)을 가리킨다. 프로세스는 같으므로 입력은 유휴 composer에 들어간다. 새 source가 게시되면 floor를 다시 잡는다 |
-| provider reset·재기동 | [T3 이전 absence launch](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex/absence_launch.rs#L235)~`:286`(warm 실패 → 교체), `warm_followup.rs:29` `InputReadinessFailed`, [T3 이전 replacement](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/codex_absence/replacement.rs#L63) `Replacement::begin` | 교체 전에 판정을 확인한다(2절 시간 초과 표). 대체 단계 4가 이 기존 경로를 호출 |
+| provider reset·재기동 | [T3 이전 absence launch](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex/absence_launch.rs#L235)~`:286`(warm 실패 → 교체), `warm_followup.rs:29` `InputReadinessFailed`, [T3 이전 replacement](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/chat/codex_absence/replacement.rs#L63) `Replacement::begin` | 교체 전에 판정을 확인한다(2절 시간 초과 표). 대체 단계 4가 이 기존 경로를 호출 |
 | Discord 사전 확인 | `intake_turn.rs`~(느슨한 판독이 busy면 대기 없이 큐), 시간 초과 뒤 busy 알림 ~, `busy_retry::defer_owned_front`  | 사전 확인을 2절 판정으로 바꾼다. 사유 있는 보류는 이 알림·재시도 경로를 쓴다 |
 | 부팅 재수화 | `discord/recovery_engine/rebind_runtime/codex_spawn.rs:92` `tail_recovery_rollout_for_tmux` → `following_source.rs:57`(pane busy probe), `codex.rs:552` `register_codex_tui_idle_relay_binding` | probe 교체 대상. 재시작 뒤에는 메모리 증거가 비어 있다 |
 | idle 정리·회복 | [T3 이전 tmux turn liveness](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/tmux_turn_liveness.rs#L159)~`:166`, `discord/relay_recovery/idle_tmux.rs:221`~`:231` → `provider.rs:643` | Codex 분기의 화면 준비 판독을 뺀다 |
@@ -390,7 +390,7 @@ marker 정의를 바꿀 때 영향을 받는 소비자(1.6의 전수에서 "판�
 
 | 조각 | 내용 | 주요 파일 | prod 추정 |
 |---|---|---|---|
-| A | **첫 작업: 0.169.0 fixture 캡처**(아래). `codex_tui/readiness.rs`: 판정·proof·floor(launch context 시각)·Stop/UserPromptSubmit 훅 증거(메모리, source 키). 훅 ingress 연결. `wait_until_codex_tui_input_ready_with_policy`를 판정 대기로 교체(초안 차단 유지). `owner_input.rs:823` `codex_read`, `tui_followup.rs`, Discord 사전 확인(`intake_turn.rs`), PostTurnHandoff 연결. 화면 판정과 불일치 로그 | `codex_tui/readiness.rs`(신규), `codex_tui/mod.rs`, `input.rs`, `busy_inject/rollout.rs`(floor 인자), `hook_server.rs`, `owner_input.rs`, `tui_followup.rs`, [T3 이전 codex observation](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/router/message_handler/tui_followup/codex_observation.rs), `intake_turn.rs`, fixture 1 | 9파일 / +560 −150 |
+| A | **첫 작업: 0.169.0 fixture 캡처**(아래). `codex_tui/readiness.rs`: 판정·proof·floor(launch context 시각)·Stop/UserPromptSubmit 훅 증거(메모리, source 키). 훅 ingress 연결. `wait_until_codex_tui_input_ready_with_policy`를 판정 대기로 교체(초안 차단 유지). `owner_input.rs:823` `codex_read`, `tui_followup.rs`, Discord 사전 확인(`intake_turn.rs`), PostTurnHandoff 연결. 화면 판정과 불일치 로그 | `codex_tui/readiness.rs`(신규), `codex_tui/mod.rs`, `input.rs`, `busy_inject/rollout.rs`(floor 인자), `hook_server.rs`, `owner_input.rs`, `tui_followup.rs`, [T3 이전 codex observation](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/chat/input/start/tui_followup/codex_observation.rs), `intake_turn.rs`, fixture 1 | 9파일 / +560 −150 |
 | B | herdr: `composer_ready`·`empty_composer`·`first_input::write`를 판정+초안 판독으로. `read_execution` 연결과 자식 관측 어댑터. 단계 4 조건에서 `PromptRefused::SourceUnprovable` 거절. `/stop` `deliver`의 진행 중 판정. 행 종료의 준비 확인 제거 | `codex/herdr_turn.rs`, `herdr_turn/first_input.rs`, `input/herdr_cancel.rs`, `codex_stop_delivery.rs`, `herdr_row_end.rs`, `readiness.rs`, `claude_tui/activity/processes.rs`(가시성 한 줄) | 7파일 / +380 −90 |
 | C | **첫 작업: 이관 표 채우기와 재시도 상한의 끝 확인**(1.7의 [U]). turn bridge 재큐에 Codex 분기(`streaming_edit_text.rs:185`, `turn_orchestrator/followup/mod.rs:94`). tmux 제출 게이트: `judge_codex`·`submission_busy`·`admit_codex_prompt_under_lock`·`decide_warm_input`에서 준비·작업 중을 proof로. **1.7 표대로 사유별 교체 전 확인**([T3 이전 absence launch](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex/absence_launch.rs#L274)는 `InputReadinessFailed`·`StrandedDraft`만, [T3 이전 submit](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex_tui/warm_followup/submit.rs#L68)은 `Busy`만)과 `Deferred` 반환. 초안 미판독 정책. pending-tool probe 교체. `provider.rs` Codex 분기. 단계 4 연결과 자식 probe 시험 | [당시 제출 게이트](https://github.com/itismyfield/AgentDesk/blob/082c77aa4e06b81c76b614f55b8fed73ce01923f/src/services/tui_input/actor/gate.rs), [당시 공통 제출 경로](https://github.com/itismyfield/AgentDesk/blob/082c77aa4e06b81c76b614f55b8fed73ce01923f/src/services/tui_input/submission.rs), [당시 Codex 제출 코드](https://github.com/itismyfield/AgentDesk/blob/082c77aa4e06b81c76b614f55b8fed73ce01923f/src/services/codex_tui/input/submission.rs), `input.rs`, `warm_followup.rs`, [T3 이전 submit](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex_tui/warm_followup/submit.rs), [T3 이전 absence launch](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex/absence_launch.rs), [T3 이전 handoff](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex_tui/rollout_tail/handoff.rs), `rollout_tail.rs`, `following_source.rs`, `provider.rs`, [T3 이전 tmux turn liveness](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/tmux_turn_liveness.rs), `discord/turn_bridge/streaming_edit_text.rs`, `turn_orchestrator/followup/mod.rs`, `turn_orchestrator/followup/attempt.rs` | 15파일 / +600 −270(`discord/turn_bridge/streaming_edit_text.rs`, `turn_orchestrator/followup/mod.rs` 포함) |
 | D | 3절 삭제, marker 정의 교체와 Enter 뒤 확인 3 pane 시험, 시험·fixture 정리, 불일치 로그 제거 | `input.rs`, [당시 Codex 제출 코드](https://github.com/itismyfield/AgentDesk/blob/082c77aa4e06b81c76b614f55b8fed73ce01923f/src/services/codex_tui/input/submission.rs), `composer_status.rs`(시험), `herdr_cancel.rs`, `warm_followup.rs`(시험), [T3 이전 submit](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex_tui/warm_followup/submit.rs) | 6파일 / +150 −520 |
@@ -493,7 +493,7 @@ marker 정의를 바꿀 때 영향을 받는 소비자(1.6의 전수에서 "판�
 ## 7. 범위 밖
 
 - 사람 초안 판독 자체(5번)와 Codex busy_inject 초안(31번).
-- tmux /stop(`judged_stop.rs`·[T3 이전 session stop](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/turn_stop/session_stop.rs)): 1.1의 판독 함수를 부르지 않는다.
+- tmux /stop(`judged_stop.rs`·[T3 이전 session stop](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/chat/stop/session_stop.rs)): 1.1의 판독 함수를 부르지 않는다.
 - Claude 경로 전부(#8080·#8081).
 - `.zst` 해제 판독, wrapper·Qwen·Gemini 준비 판정(34번).
 
@@ -513,4 +513,4 @@ marker 정의를 바꿀 때 영향을 받는 소비자(1.6의 전수에서 "판�
 
 <!-- doc-path-refs: removed herdr_cancel.rs input/herdr_cancel.rs -->
 
-<!-- doc-path-refs: removed src/services/discord/health/turn_deliver/inject.rs -->
+<!-- doc-path-refs: removed src/services/chat/status/turn_deliver/inject.rs -->

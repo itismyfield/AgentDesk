@@ -1,7 +1,7 @@
 use super::drain_message_outbox_once;
 use crate::db::dispatch_test_db::DispatchPostgresTestDb;
 use crate::domain::bot_role::UtilityBotRole;
-use crate::services::discord::health::HealthRegistry;
+use crate::services::chat::status::HealthRegistry;
 use crate::services::message_outbox::{self, OutboxMessage};
 use poise::serenity_prelude::{Http, HttpBuilder};
 use sqlx::{PgPool, Row};
@@ -203,7 +203,7 @@ async fn eligible_lifecycle_notice_pins_provider_display_and_deduplicates_after_
     let (db, pool) = database("enqueue-time provider display and restart sentinel").await;
     let discord = Discord::new().await;
     let registry = discord.registry().await;
-    let _provider_rest = crate::services::discord::session_notice_delivery::register_test_provider(
+    let _provider_rest = crate::services::chat::session_notice_delivery::register_test_provider(
         &registry,
         "claude",
         CHANNEL,
@@ -211,7 +211,7 @@ async fn eligible_lifecycle_notice_pins_provider_display_and_deduplicates_after_
         pool.as_ref().clone(),
     )
     .await;
-    let resolved = crate::services::discord::session_notice_delivery::channel_provider(
+    let resolved = crate::services::chat::session_notice_delivery::channel_provider(
         &registry,
         crate::domain::ids::ChannelId::new(CHANNEL),
         None,
@@ -220,7 +220,7 @@ async fn eligible_lifecycle_notice_pins_provider_display_and_deduplicates_after_
     .expect("unhinted lookup must resolve the actual channel owner");
     assert_eq!(resolved.as_str(), "claude");
     assert!(
-        crate::services::discord::session_notice_delivery::channel_provider(
+        crate::services::chat::session_notice_delivery::channel_provider(
             &registry,
             crate::domain::ids::ChannelId::new(CHANNEL + 1),
             None,
@@ -231,26 +231,24 @@ async fn eligible_lifecycle_notice_pins_provider_display_and_deduplicates_after_
     );
     {
         let ambiguous = discord.registry().await;
-        let _claude_rest =
-            crate::services::discord::session_notice_delivery::register_test_provider(
-                &ambiguous,
-                "claude",
-                CHANNEL,
-                discord.provider.clone(),
-                pool.as_ref().clone(),
-            )
-            .await;
-        let _codex_rest =
-            crate::services::discord::session_notice_delivery::register_test_provider(
-                &ambiguous,
-                "codex",
-                CHANNEL,
-                discord.provider.clone(),
-                pool.as_ref().clone(),
-            )
-            .await;
+        let _claude_rest = crate::services::chat::session_notice_delivery::register_test_provider(
+            &ambiguous,
+            "claude",
+            CHANNEL,
+            discord.provider.clone(),
+            pool.as_ref().clone(),
+        )
+        .await;
+        let _codex_rest = crate::services::chat::session_notice_delivery::register_test_provider(
+            &ambiguous,
+            "codex",
+            CHANNEL,
+            discord.provider.clone(),
+            pool.as_ref().clone(),
+        )
+        .await;
         assert!(
-            crate::services::discord::session_notice_delivery::channel_provider(
+            crate::services::chat::session_notice_delivery::channel_provider(
                 &ambiguous,
                 crate::domain::ids::ChannelId::new(CHANNEL),
                 None,
@@ -432,7 +430,7 @@ async fn designated_unknown_owner_retries_without_notify_fallback_pg() {
     );
     assert!(row.get::<Option<String>, _>("error").is_some());
     assert_eq!(designation(&pool, id).await, Some(display.clone()));
-    let _provider_rest = crate::services::discord::session_notice_delivery::register_test_provider(
+    let _provider_rest = crate::services::chat::session_notice_delivery::register_test_provider(
         &registry,
         "claude",
         CHANNEL,
@@ -478,7 +476,7 @@ async fn designated_unknown_owner_retries_without_notify_fallback_pg() {
 #[tokio::test]
 async fn outbox_commit_fans_out_and_reconnect_sweeps_without_polling_pg() {
     use super::{BUSY_RETRY, claim::next_wakeup_delay, wait_for_outbox_batch};
-    use crate::services::discord::pg_wakeup::{FALLBACK, Topic, subscribe};
+    use crate::services::chat::pg_wakeup::{FALLBACK, Topic, subscribe};
     use std::time::Duration;
     use tokio::time::{Instant, timeout};
 

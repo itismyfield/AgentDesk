@@ -1,5 +1,5 @@
 use super::ManualOutboundDeliveryId;
-use crate::services::discord::outbound::outbound_fingerprint;
+use crate::services::chat::outbound::outbound_fingerprint;
 
 const SOURCE: &str = "routine-runtime";
 const FENCED_CORRELATIONS: [(&str, &str); 2] = [

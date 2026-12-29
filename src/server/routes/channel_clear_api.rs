@@ -11,8 +11,8 @@ use super::auth::tailnet_peer::from_registered_node;
 use super::respond::{self, Reply, error as refusal};
 use crate::api_caller_observability::RequestPrincipal;
 use crate::domain::ids::{ChannelId, UserId};
-use crate::services::discord::commands::channel_settings::{ChannelSetting, SettingOutcome};
-use crate::services::discord::health::ChannelClearError;
+use crate::services::chat::actions::channel_settings::{ChannelSetting, SettingOutcome};
+use crate::services::chat::status::ChannelClearError;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -60,9 +60,9 @@ pub async fn clear_channel(
     let actor = format!("api:{caller}");
     let provider = body.provider.as_deref();
     if let Some(ids) = body.idle_family {
-        use crate::services::discord::commands::node::movement::verify_family;
+        use crate::services::chat::actions::node::movement::verify_family;
         use crate::services::turn_orchestrator::native_settlement::{IdleBlock, IdleFailure};
-        use adk_discord::services::discord::outbound::ports::IdleClear;
+        use adk_chat::services::chat::outbound::ports::IdleClear;
         if ids.first() != Some(&channel_id.get()) || body.discord_actor.is_some() {
             return refusal(StatusCode::CONFLICT, "unverified idle clear");
         }

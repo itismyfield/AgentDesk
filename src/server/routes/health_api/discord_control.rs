@@ -8,7 +8,7 @@ use std::net::SocketAddr;
 
 use super::{AppState, legacy_json_response, non_loopback_rejection, standalone_rejection};
 use crate::api_caller_observability::{AuthStrength, RequestPrincipal};
-use crate::services::discord::command_audit::CommandActor;
+use crate::services::chat::command_audit::CommandActor;
 
 pub(super) fn discord_control_endpoints_allowed(
     config: &crate::config::Config,
@@ -61,7 +61,7 @@ pub async fn send_to_agent_handler(
 
     let body_str = String::from_utf8_lossy(&body);
     let (status_str, response_body) =
-        crate::services::discord::outbound::send_to_agent::handle_send_to_agent(
+        crate::services::chat::outbound::send_to_agent::handle_send_to_agent(
             registry,
             state.pg_pool_ref(),
             &body_str,

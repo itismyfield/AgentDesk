@@ -21,7 +21,7 @@ async fn refused_fast_save(shared: &Arc<SharedData>, channel: ChannelId) -> std:
     let provider = &ProviderKind::Codex;
     let save = update_channel_fast_mode(shared, "test-token", channel, provider, true, channel);
     let error = save.await.unwrap_err();
-    let saved = crate::services::discord::settings::load_bot_settings("test-token");
+    let saved = crate::services::chat::settings::load_bot_settings("test-token");
     assert!(saved.channel_fast_modes.is_empty());
     assert!(saved.channel_fast_mode_reset_pending.is_empty());
     error
@@ -37,12 +37,11 @@ async fn truthful_offline_idle_owner_is_stale_and_does_not_override_local_owner_
         "AGENTDESK_CONFIG",
         &scratch.path().join("missing.yaml"),
     );
-    let (db, pool) = crate::services::discord::host_defer_gate::tests::postgres().await;
+    let (db, pool) = crate::services::chat::host_defer_gate::tests::postgres().await;
     seed_worker(&pool, "offline-owner", "offline").await;
     sqlx::query("INSERT INTO sessions (session_key, provider, channel_id, instance_id, status) VALUES ('offline-setting-owner', 'codex', '648670', 'offline-owner', 'idle')")
         .execute(&pool).await.unwrap();
-    let shared =
-        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let channel = ChannelId::new(648670);
     let error = refused_fast_save(&shared, channel).await;
     let notice = error.to_string();
@@ -69,11 +68,10 @@ async fn truthful_active_intake_owner_without_session_is_refused_pg() {
         "AGENTDESK_CONFIG",
         &scratch.path().join("missing.yaml"),
     );
-    let (db, pool) = crate::services::discord::host_defer_gate::tests::postgres().await;
+    let (db, pool) = crate::services::chat::host_defer_gate::tests::postgres().await;
     sqlx::query("INSERT INTO intake_session_owners (provider, raw_channel_id, owner_instance_id, generation) VALUES ('codex', '648671', 'intake-only-owner', 0)")
         .execute(&pool).await.unwrap();
-    let shared =
-        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let channel = ChannelId::new(648671);
     let error = refused_fast_save(&shared, channel).await;
     assert!(

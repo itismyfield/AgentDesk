@@ -1,5 +1,5 @@
-use crate::services::discord::formatting::text_reply;
-use crate::services::discord::id_bridge;
+use crate::services::chat::formatting::text_reply;
+use crate::services::chat::ids;
 
 use poise::CreateReply;
 
@@ -11,7 +11,7 @@ use crate::services::tui_o::store::tool_card_switch::{
 };
 
 #[derive(Debug, Clone, Copy, poise::ChoiceParameter)]
-pub(in crate::services::discord) enum ToolCallAction {
+pub(in crate::services::chat) enum ToolCallAction {
     #[name = "detail"]
     Detail,
     #[name = "minimal"]
@@ -23,7 +23,7 @@ pub(in crate::services::discord) enum ToolCallAction {
 }
 
 #[derive(Debug, Clone, Copy, poise::ChoiceParameter)]
-pub(in crate::services::discord) enum ThinkingAction {
+pub(in crate::services::chat) enum ThinkingAction {
     #[name = "on"]
     On,
     #[name = "off"]
@@ -98,7 +98,7 @@ fn provider(ctx: Context<'_>) -> Option<ProviderKind> {
 async fn run(ctx: Context<'_>, display: Display, enabled: Option<Level>) -> Result<(), Error> {
     let author = ctx.author();
     if !check_auth(
-        id_bridge::user_id(author.id),
+        ids::user_id(author.id),
         &author.name,
         &ctx.data().shared,
         &ctx.data().token,
@@ -179,7 +179,7 @@ fn response(ctx: Context<'_>, display: Display, enabled: Option<Level>) -> Strin
 
 #[doc = "/tool-call detail|minimal|off|status — 도구 카드 수준 설정·조회. minimal은 REPL 내부 줄을 숨기고 같은 묶음 안의 개수만 표시합니다"]
 #[poise::command(slash_command, rename = "tool-call")]
-pub(in crate::services::discord) async fn cmd_tool_call(
+pub(in crate::services::chat) async fn cmd_tool_call(
     ctx: Context<'_>,
     #[description = "상세(detail), 간단히(minimal), 숨기기(off), 설정 확인(status)"]
     action: ToolCallAction,
@@ -194,7 +194,7 @@ pub(in crate::services::discord) async fn cmd_tool_call(
 }
 
 #[poise::command(slash_command, rename = "thinking")]
-pub(in crate::services::discord) async fn cmd_thinking(
+pub(in crate::services::chat) async fn cmd_thinking(
     ctx: Context<'_>,
     #[description = "표시(on), 숨기기(off), 설정 확인(status)"] action: ThinkingAction,
 ) -> Result<(), Error> {

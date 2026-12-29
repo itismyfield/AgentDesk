@@ -4,8 +4,8 @@
 <!-- doc-path-refs: removed src/db/scheduled_messages/writes.rs src/engine/ops/pr_tracking_ops.rs src/engine/transition_executor_pg.rs -->
 <!-- doc-path-refs: removed src/kanban/review_tuning.rs src/server/policy_tick_logging.rs src/server/routes/reviews.rs -->
 <!-- doc-path-refs: removed src/services/auto_queue/cleanup_tasks.rs src/services/discord/a2ui/projection.rs src/services/discord/a2ui/store.rs -->
-<!-- doc-path-refs: removed src/services/discord/tmux_watcher/terminal_token_update.rs src/services/discord/turn_bridge/recovery_text.rs -->
-<!-- doc-path-refs: removed src/services/discord/watchers/lifecycle/restore_support.rs src/services/maintenance/jobs/db_retention/queue_and_dispatch.rs -->
+<!-- doc-path-refs: removed src/services/chat/tmux_watcher/terminal_token_update.rs src/services/chat/turn_bridge/recovery_text.rs -->
+<!-- doc-path-refs: removed src/services/chat/watchers/lifecycle/restore_support.rs src/services/maintenance/jobs/db_retention/queue_and_dispatch.rs -->
 <!-- doc-path-refs: removed src/services/retrospectives.rs src/services/scheduled_messages/context_snapshot.rs src/supervisor/orphan_recovery/boot.rs -->
 <!-- doc-path-refs: removed policies/lib/auto-queue-dispatch.js policies/lib/auto-queue-phase-gate.js -->
 # 삭제 모듈의 표와 보존 경계

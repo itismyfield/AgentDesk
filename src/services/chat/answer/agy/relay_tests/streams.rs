@@ -1,0 +1,1857 @@
+use super::*;
+use crate::db::test_postgres_db::TestPostgresDb;
+use crate::db::turns::TerminalOutcome;
+use crate::services::agy_acp::recorded_steering::{SteeringOffer, cancel_recovered};
+use crate::services::agy_acp::relay::{Steered, steering_outcome};
+use crate::services::agy_acp::relay::{retire_quiet, sealed_quiet};
+use crate::services::chat::agy_delivery::autonomous;
+use crate::services::chat::agy_delivery::recovery_tests::{
+    Delivery, Settled, Wire, contents, seal, share,
+};
+use crate::services::tui_o::ownership;
+use crate::services::tui_o::store::agy_delivery::{TurnLease, survey};
+
+const THREAD: &str = "019b0a2c-7a3e-7c11-8b52-3f1e0d9c4a77";
+const CHANNEL: u64 = 41;
+
+struct Agent {
+    dialect: Dialect,
+    peer: Peer,
+    notices: bool,
+    forms: bool,
+}
+
+impl Agent {
+    fn session(&self) -> &'static str {
+        if self.dialect == Dialect::Codex {
+            THREAD
+        } else {
+            SESSION
+        }
+    }
+
+    fn opened(&self) -> Value {
+        let mode = match self.dialect {
+            Dialect::Agy => "default",
+            Dialect::Claude => "bypassPermissions",
+            Dialect::Codex => "agent-full-access",
+        };
+        json!({"sessionId": self.session(), "configOptions": [{"id": "mode", "currentValue": mode}]})
+    }
+
+    async fn reply(&mut self, id: impl Into<Value>, result: Value) {
+        self.peer
+            .send(json!({"jsonrpc": "2.0", "id": id.into(), "result": result}))
+            .await;
+    }
+
+    async fn refuse(&mut self, id: u64, error: Value) {
+        self.peer
+            .send(json!({"jsonrpc": "2.0", "id": id, "error": error}))
+            .await;
+    }
+
+    async fn greet(&mut self) {
+        let frame = self.frame().await;
+        assert_eq!(frame["method"], "initialize");
+        let id = frame["id"].as_u64().unwrap();
+        self.forms = frame["params"]["clientCapabilities"]["elicitation"]["form"].is_object();
+        self.notices = frame["params"]["clientCapabilities"]["session"]["notices"].is_object();
+        let name = match self.dialect {
+            Dialect::Agy => "antigravity",
+            Dialect::Claude => "@agentclientprotocol/claude-agent-acp",
+            Dialect::Codex => "@agentclientprotocol/codex-acp",
+        };
+        self.reply(
+            id,
+            json!({"protocolVersion": 1, "agentInfo": {"name": name},
+                "agentCapabilities": {"sessionCapabilities": {"resume": {}, "systemPrompt": {}}}}),
+        )
+        .await;
+    }
+
+    async fn open(&mut self) -> u64 {
+        self.greet().await;
+        let id = self.peer.request("session/new").await;
+        self.reply(id, self.opened()).await;
+        self.peer.request("session/prompt").await
+    }
+
+    async fn end(&mut self, id: u64) {
+        self.reply(id, json!({"stopReason": "end_turn"})).await;
+    }
+
+    async fn update(&mut self, update: Value) {
+        let params = json!({"sessionId": self.session(), "update": update});
+        self.peer
+            .send(json!({"jsonrpc": "2.0", "method": "session/update", "params": params}))
+            .await;
+    }
+
+    async fn say(&mut self, text: &str) {
+        self.update(
+            json!({"sessionUpdate": "agent_message_chunk", "messageId": "m1",
+            "content": {"type": "text", "text": text}}),
+        )
+        .await;
+    }
+
+    async fn ask(&mut self, id: &str) {
+        let params = json!({"sessionId": self.session(),
+            "options": [{"kind": "allow_once", "optionId": "once"}]});
+        self.peer
+            .send(
+                json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission",
+                "params": params}),
+            )
+            .await;
+    }
+
+    async fn frame(&mut self) -> Value {
+        let line = self.peer.0.next_line().await.unwrap().unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+
+    async fn allowed(&mut self, id: &str) {
+        let frame = self.frame().await;
+        assert_eq!(frame["id"], id, "{frame}");
+        assert_eq!(frame["result"]["outcome"]["optionId"], "once", "{frame}");
+    }
+
+    async fn over(&mut self) {
+        self.update(match self.dialect {
+            Dialect::Codex => json!({"sessionUpdate": "session_info_update",
+                "_meta": {"codex": {"threadStatus": {"type": "idle"}}}}),
+            _ => json!({"sessionUpdate": "usage_update", "used": 1, "size": 100,
+                "cost": {"amount": 0.1, "currency": "USD"}}),
+        })
+        .await;
+    }
+}
+
+struct Stream {
+    root: tempfile::TempDir,
+    relay: TestRelay,
+    gate: Arc<OwnershipGate>,
+    epoch: u64,
+    agent: Agent,
+}
+
+impl Stream {
+    async fn start(dialect: Dialect) -> Self {
+        Self::start_on(dialect, CHANNEL, Path::new("/tmp")).await
+    }
+
+    async fn start_on(dialect: Dialect, channel: u64, base: &Path) -> Self {
+        let root = tempfile::tempdir_in(base).unwrap();
+        let (relay, peer) = Peer::start_as(root.path(), dialect.id(), channel).await;
+        let gate = ownership::gate(dialect.id());
+        Self {
+            root,
+            relay,
+            epoch: gate.acquired(),
+            gate,
+            agent: Agent {
+                dialect,
+                peer,
+                notices: false,
+                forms: false,
+            },
+        }
+    }
+
+    async fn turn(
+        &mut self,
+        request: RecordedRequest<'_>,
+        script: impl AsyncFnOnce(&mut Agent),
+    ) -> (Result<(), PromptFailure>, Observation) {
+        let mut seen = Observation {
+            bound: request.resume.map(str::to_owned),
+            ..Observation::default()
+        };
+        let authority = (self.gate.as_ref(), self.epoch);
+        let drive = prompt_recorded(&self.relay.launch, request, authority, &mut seen);
+        let (done, ()) = tokio::join!(drive, script(&mut self.agent));
+        (done, seen)
+    }
+
+    async fn settled(dialect: Dialect) -> Self {
+        let mut stream = Self::start(dialect).await;
+        let first = stream.relay.request(None);
+        let (done, seen) = stream
+            .turn(first, async |agent: &mut Agent| {
+                let id = agent.open().await;
+                agent.say("first").await;
+                agent.end(id).await;
+            })
+            .await;
+        done.unwrap();
+        assert_eq!(seen.bound.as_deref(), Some(stream.agent.session()));
+        stream.relay.reattach();
+        stream
+    }
+
+    fn source(&self) -> (std::path::PathBuf, Header) {
+        let launch = &self.relay.launch;
+        (launch.dir().to_owned(), launch.header().clone())
+    }
+
+    fn execution(&self) -> Uuid {
+        self.source().1.execution_nonce
+    }
+
+    fn next(&self) -> RecordedRequest<'static> {
+        RecordedRequest {
+            key: TurnKey {
+                id: NonZeroU64::new(20).unwrap(),
+                nonce: Uuid::new_v4(),
+                ..self.relay.key
+            },
+            prompt: "followup",
+            system: None,
+            model: None,
+            effort: None,
+            fast: None,
+            resume: Some(self.agent.session()),
+            cancel: None,
+            budget: WAIT_CAP,
+        }
+    }
+
+    fn watch(&self, wire: &Wire) {
+        autonomous::watch(
+            self.root.path().to_owned(),
+            self.source(),
+            self.gate.clone(),
+            (share(wire), Delivery, Settled),
+        );
+    }
+
+    async fn restart(&mut self) {
+        self.gate.lost();
+        self.epoch = self.gate.acquired();
+        until(|| !autonomous::watched(CHANNEL, self.execution())).await;
+    }
+
+    fn journals(&self) -> Vec<Value> {
+        survey(self.root.path(), CHANNEL)
+            .unwrap()
+            .iter()
+            .map(|state| serde_json::to_value(state).unwrap())
+            .collect()
+    }
+
+    fn open_journals(&self) -> usize {
+        let journals = self.journals();
+        journals
+            .iter()
+            .filter(|state| state["ended"].is_null())
+            .count()
+    }
+
+    fn sealed(&self) -> Option<(String, String, u64)> {
+        let journals = self.journals();
+        assert!(journals.len() < 2, "{journals:?}");
+        let journal = journals
+            .first()
+            .filter(|state| state["ended"] == "Complete")?;
+        let recorded = &journal["recorded"];
+        Some((
+            recorded["terminal"]["Done"]["body"].as_str()?.to_owned(),
+            recorded["footer"].as_str()?.to_owned(),
+            journal["last_seq"].as_u64()?,
+        ))
+    }
+
+    async fn logged(&self, needle: &str) {
+        until(|| {
+            records(&self.relay).iter().any(|entry| {
+                matches!(&entry.record, Record::Inbound { raw, .. }
+                    if String::from_utf8_lossy(raw).contains(needle))
+            })
+        })
+        .await;
+    }
+
+    fn replies(&self) -> usize {
+        records(&self.relay)
+            .iter()
+            .filter(|entry| {
+                matches!(&entry.record, Record::Accepted { action, .. }
+                    if action.key.starts_with("reply:"))
+            })
+            .count()
+    }
+}
+
+#[track_caller]
+fn within(work: impl Future<Output = ()>) -> impl Future<Output = ()> {
+    await_within(work, WAIT_CAP)
+}
+
+async fn until(mut done: impl FnMut() -> bool) {
+    while !done() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+async fn skip(time: Duration) {
+    tokio::time::pause();
+    tokio::time::advance(time).await;
+    tokio::time::resume();
+}
+
+#[tokio::test]
+async fn recovered_agy_status_uses_only_recorded_end_time() {
+    within(async {
+        let stream = Stream::settled(Dialect::Agy).await;
+        let (dir, header) = stream.source();
+        let mut found = snapshot(&stream.relay, stream.relay.key);
+        let end = found.terminal.take().unwrap();
+        for (terminal, since) in [
+            (None, None),
+            (Some(end.clone()), None),
+            (Some(end), Some(chrono::DateTime::UNIX_EPOCH)),
+        ] {
+            (found.terminal, found.terminal_at) = (terminal, since);
+            found.recover_display(&dir, &header, (&stream.gate, stream.gate.acquired()));
+            assert_eq!(recorded_state(CHANNEL).unwrap().state_since, since);
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn stop_reaches_a_recovered_prompt_while_its_driver_holds_the_seat() {
+    for dialect in Dialect::ALL {
+        within(async {
+            let mut stream = Stream::start(dialect).await;
+            let authority = (stream.gate.as_ref(), stream.epoch);
+            let (relay, agent) = (&stream.relay, &mut stream.agent);
+            let source = (relay.launch.dir(), relay.launch.header(), relay.key);
+            let written = Arc::new(Notify::new());
+            let mut seen = Observation {
+                written: Some(written.clone()),
+                ..Observation::default()
+            };
+            let request = relay.request(None);
+            let prompt = tokio::select! {
+                done = prompt_recorded(&relay.launch, request, authority, &mut seen) =>
+                    panic!("the first driver ended early: {done:?}"),
+                id = async {
+                    let id = agent.open().await;
+                    written.notified().await;
+                    id
+                } => id,
+            };
+            let open = snapshot(relay, relay.key);
+            assert!(open.terminal.is_none());
+            let began = Instant::now();
+            let mut observer = Observation::default();
+            let mut recovery = Box::pin(async {
+                while began.elapsed() < Duration::from_secs(10) {
+                    let done = recover_prompt(source, &open, None, authority, &mut observer);
+                    assert!(done.await.unwrap().is_none());
+                    tokio::task::yield_now().await;
+                }
+            });
+            tokio::select! {
+                () = &mut recovery => panic!("recovery ended before the stop"),
+                () = until(|| active(CHANNEL).is_some()) => {}
+            }
+            skip(Duration::from_secs(11)).await;
+            recovery.await;
+            assert!(
+                active(CHANNEL).is_some_and(|seat| seat.recovered(source.1, relay.key).is_some()),
+                "{dialect:?} lost its recovered seat"
+            );
+            if dialect == Dialect::Agy {
+                agent.ask("resume").await;
+                let blocked = loop {
+                    let state = recorded_state(CHANNEL).unwrap();
+                    if state.permission_pending {
+                        break state.state_since.unwrap();
+                    }
+                    tokio::task::yield_now().await;
+                };
+                agent.allowed("resume").await;
+                until(|| !recorded_state(CHANNEL).unwrap().permission_pending).await;
+                assert!(recorded_state(CHANNEL).unwrap().state_since.unwrap() > blocked);
+            }
+            for _ in 0..2 {
+                assert!(cancel_recovered(relay.key, source.1.execution_nonce));
+            }
+            assert_eq!(agent.frame().await["method"], "session/cancel");
+            agent
+                .reply(prompt, json!({"stopReason": "cancelled"}))
+                .await;
+            until(|| active(CHANNEL).is_none()).await;
+            assert!(matches!(
+                snapshot(relay, relay.key).terminal,
+                Some((
+                    _,
+                    output::RecordedTerminal::Stop(output::StopReason::Cancelled)
+                ))
+            ));
+            assert_eq!(relay.accepted("session/cancel"), 1, "{dialect:?}");
+            assert_eq!(relay.accepted("session/prompt"), 1, "{dialect:?}");
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn a_request_left_by_the_previous_turn_is_answered_once_before_the_next_prompt() {
+    for dialect in Dialect::ALL {
+        within(async {
+            let mut stream = Stream::settled(dialect).await;
+            stream.agent.ask("late").await;
+            stream.logged("late").await;
+            stream
+                .relay
+                .launch
+                .inspect_resident_setup(Some(stream.agent.session()))
+                .await
+                .unwrap();
+            let request = stream.next();
+            let (done, seen) = stream
+                .turn(request, async |agent: &mut Agent| {
+                    agent.allowed("late").await;
+                    let id = agent.peer.request("session/prompt").await;
+                    agent.say("delivered").await;
+                    agent.end(id).await;
+                })
+                .await;
+            done.unwrap();
+            assert_eq!(seen.terminal.as_deref(), Some("delivered"));
+            assert_eq!(stream.replies(), 1, "{dialect:?}");
+            assert_eq!(stream.relay.accepted("session/prompt"), 2);
+            assert_eq!(stream.relay.accepted("session/cancel"), 0);
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn settle_cancels_once_when_the_answer_does_not_clear_the_request() {
+    for clears in [true, false] {
+        within(async {
+            let mut stream = Stream::settled(Dialect::Claude).await;
+            let unread = ["a", "b"].map(|id| id.repeat(1 << 20));
+            for id in &unread {
+                stream.agent.ask(id).await;
+            }
+            stream.logged(&unread[1]).await;
+            let request = stream.next();
+            let (dir, header) = stream.source();
+            let (done, _) = stream
+                .turn(request, async |agent: &mut Agent| {
+                    let mut log = Prefix::open(&dir, &header).unwrap();
+                    for key in ["reply:", "cancel:"] {
+                        until(|| {
+                            let end = log.durable_end().unwrap();
+                            std::iter::from_fn(|| log.next_until(end).unwrap()).any(|entry| {
+                                matches!(entry.record, Record::Accepted { action, .. }
+                                        if action.key.starts_with(key))
+                            })
+                        })
+                        .await;
+                        if clears && key == "cancel:" {
+                            break;
+                        }
+                        skip(Duration::from_secs(3)).await;
+                    }
+                    if !clears {
+                        return;
+                    }
+                    agent.ask("during").await;
+                    for id in &unread {
+                        agent.allowed(id).await;
+                    }
+                    assert_eq!(agent.frame().await["method"], "session/cancel");
+                    let refused = agent.frame().await;
+                    assert_eq!(refused["id"], "during");
+                    assert_eq!(refused["result"]["outcome"]["outcome"], "cancelled");
+                    let id = agent.peer.request("session/prompt").await;
+                    agent.ask("inside").await;
+                    agent.allowed("inside").await;
+                    agent.end(id).await;
+                })
+                .await;
+            if clears {
+                done.unwrap();
+            } else {
+                assert!(matches!(done, Err(PromptFailure::Unsent(reason))
+                        if reason == "activity_not_quiet"));
+            }
+            assert_eq!(stream.relay.accepted("session/cancel"), 1);
+            let prompts = 1 + usize::from(clears);
+            assert_eq!(stream.relay.accepted("session/prompt"), prompts);
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn missing_session_opens_a_new_conversation_and_active_writer_holds_the_front() {
+    for (dialect, selector) in [
+        (Dialect::Claude, "01234567-1234-4123-8123-0123456789ab"),
+        (Dialect::Codex, "01234567-1234-7123-8123-0123456789ab"),
+    ] {
+        for (error, opens) in [
+            (
+                json!({"code": -32002, "message": "Resource not found"}),
+                true,
+            ),
+            (
+                json!({"code": -32600, "message": "busy",
+                    "data": {"reason": "thread_active_writer"}}),
+                false,
+            ),
+            (json!({"code": -32603, "message": "Internal error"}), false),
+        ] {
+            within(async {
+                let mut stream = Stream::start(dialect).await;
+                let request = RecordedRequest {
+                    resume: Some(selector),
+                    ..stream.relay.request(None)
+                };
+                let (done, seen) = stream
+                    .turn(request, async |agent: &mut Agent| {
+                        agent.greet().await;
+                        let id = agent.peer.request("session/resume").await;
+                        agent.refuse(id, error).await;
+                        if opens {
+                            let id = agent.peer.request("session/new").await;
+                            agent.reply(id, agent.opened()).await;
+                            let id = agent.peer.request("session/prompt").await;
+                            agent.end(id).await;
+                        }
+                    })
+                    .await;
+                if opens {
+                    done.unwrap();
+                    assert_eq!(seen.bound.as_deref(), Some(stream.agent.session()));
+                } else {
+                    let Err(PromptFailure::Unsent(reason)) = done else {
+                        panic!("the front was not held: {done:?}");
+                    };
+                    assert!(reason.contains(dialect.label()), "{reason}");
+                    assert_eq!(seen.bound.as_deref(), Some(selector));
+                }
+                for method in ["session/new", "session/prompt"] {
+                    assert_eq!(stream.relay.accepted(method), usize::from(opens));
+                }
+            })
+            .await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn adapter_options_follow_advertised_capabilities() {
+    let select = |id: &str, current: &str, values: &[&str]| {
+        let options: Vec<_> = values.iter().map(|value| json!({"value": value})).collect();
+        json!({"id": id, "type": "select", "currentValue": current, "options": options})
+    };
+    let claude = |levels: &[&str]| {
+        vec![
+            select("effort", "default", levels),
+            select("ultracode", "off", &["on", "off"]),
+            select("fast", "off", &["on", "off"]),
+        ]
+    };
+    let codex = vec![
+        select("reasoning_effort", "medium", &["medium", "high"]),
+        select("fast-mode", "off", &["off", "fast", "ultrafast"]),
+    ];
+    let levels = ["default", "low", "high"];
+    for (dialect, offered, effort, written, refused) in [
+        (
+            Dialect::Claude,
+            claude(&levels),
+            "ultra",
+            vec![("ultracode", "on"), ("fast", "on")],
+            false,
+        ),
+        (
+            Dialect::Claude,
+            claude(&levels),
+            "max",
+            vec![("fast", "on")],
+            false,
+        ),
+        (Dialect::Claude, Vec::new(), "high", Vec::new(), false),
+        (
+            Dialect::Codex,
+            codex,
+            "high",
+            vec![("reasoning_effort", "high"), ("fast-mode", "fast")],
+            false,
+        ),
+        (
+            Dialect::Claude,
+            claude(&levels),
+            "high",
+            vec![("effort", "high")],
+            true,
+        ),
+    ] {
+        within(async {
+            let mut stream = Stream::start(dialect).await;
+            let request = RecordedRequest {
+                effort: Some(effort),
+                fast: Some(true),
+                ..stream.relay.request(None)
+            };
+            let (done, seen) = stream
+                .turn(request, async |agent: &mut Agent| {
+                    agent.greet().await;
+                    assert_eq!(agent.forms, dialect == Dialect::Codex);
+                    let id = agent.peer.request("session/new").await;
+                    let mut opened = agent.opened();
+                    let options = opened["configOptions"].as_array_mut().unwrap();
+                    options.extend(offered);
+                    agent.reply(id, opened.clone()).await;
+                    for (config, value) in written {
+                        let write = agent.frame().await;
+                        assert_eq!(write["method"], "session/set_config_option");
+                        assert_eq!(write["params"]["configId"], config);
+                        assert_eq!(write["params"]["value"], value);
+                        let id = write["id"].as_u64().unwrap();
+                        if refused {
+                            let error = json!({"code": -32602, "message": "Invalid params"});
+                            return agent.refuse(id, error).await;
+                        }
+                        for option in opened["configOptions"].as_array_mut().unwrap() {
+                            if option["id"] == config {
+                                option["currentValue"] = value.into();
+                            }
+                        }
+                        let options = opened["configOptions"].clone();
+                        agent.reply(id, json!({"configOptions": options})).await;
+                    }
+                    let id = agent.peer.request("session/prompt").await;
+                    agent.end(id).await;
+                })
+                .await;
+            assert_eq!(matches!(done, Err(PromptFailure::Refused(_))), refused);
+            assert_eq!(done.is_ok(), !refused, "{done:?}");
+            assert_eq!(seen.ready, !refused);
+            let sent = stream.relay.accepted("session/prompt");
+            assert_eq!(sent, usize::from(!refused));
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn steering_waits_for_the_recorded_outcome() {
+    for (dialect, answer, expected) in [
+        (Dialect::Claude, Some("injected"), Steered::Joined),
+        (Dialect::Codex, Some("startedNewTurn"), Steered::Started),
+        (Dialect::Claude, Some("promptRequired"), Steered::Declined),
+        (Dialect::Codex, Some("failed"), Steered::Declined),
+        (Dialect::Codex, None, Steered::Refused),
+    ] {
+        within(async {
+            let mut stream = Stream::start(dialect).await;
+            let authority = (stream.gate.as_ref(), stream.epoch);
+            let (relay, agent) = (&stream.relay, &mut stream.agent);
+            let source = (relay.launch.dir(), relay.launch.header(), relay.key);
+            let written = Notify::new();
+            let mut seen = Seen(|_: &output::RecordedPrompt| written.notify_one());
+            let request = relay.request(None);
+            let drive = prompt_recorded(&relay.launch, request, authority, &mut seen);
+            let (done, ()) = tokio::join!(drive, async {
+                let prompt = agent.open().await;
+                written.notified().await;
+                let steer = SteerRequest {
+                    header: source.1.clone(),
+                    epoch: records(relay)
+                        .iter()
+                        .filter_map(|entry| match entry.record {
+                            Record::Barrier { epoch, .. } => Some(epoch),
+                            _ => None,
+                        })
+                        .next_back()
+                        .unwrap(),
+                    key: relay.key,
+                    message: 404,
+                    original: "steer".into(),
+                };
+                assert!(
+                    submit_steering(source.0, steer, &AtomicBool::new(false))
+                        .await
+                        .unwrap()
+                );
+                let frame = agent.frame().await;
+                assert_eq!(frame["method"], "_session/steering");
+                let id = frame["id"].as_u64().unwrap();
+                assert_eq!(
+                    steering_outcome(source, 404, Duration::from_millis(300))
+                        .await
+                        .unwrap(),
+                    Steered::Silent
+                );
+                assert_eq!(
+                    steering_outcome(source, 405, Duration::ZERO).await.unwrap(),
+                    Steered::Absent
+                );
+                agent.say("answer").await;
+                agent.end(prompt).await;
+                match answer {
+                    Some(outcome) => agent.reply(id, json!({"outcome": outcome})).await,
+                    None => {
+                        agent
+                            .refuse(id, json!({"code": -32603, "message": "no"}))
+                            .await
+                    }
+                }
+                assert_eq!(
+                    steering_outcome(source, 404, Duration::from_secs(10))
+                        .await
+                        .unwrap(),
+                    expected
+                );
+            });
+            done.unwrap();
+            let status = crate::services::chat::watch::supervisor::status(CHANNEL).unwrap();
+            assert_eq!(status["reason"], "done");
+            assert!(status["activity_since"].is_string(), "{answer:?}");
+            let prompt = snapshot(relay, relay.key);
+            assert_eq!(prompt.output.body, "answer");
+            assert_eq!(
+                prompt.steered.contains(&404),
+                matches!(expected, Steered::Joined | Steered::Started),
+                "{answer:?}"
+            );
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn autonomous_segment_ends_at_the_next_prompt_position() {
+    within(async {
+        let mut stream = Stream::settled(Dialect::Claude).await;
+        let wire = Wire::default();
+        stream.agent.say("start ").await;
+        stream.watch(&wire);
+        until(|| !stream.journals().is_empty()).await;
+        let request = stream.next();
+        let next = request.key;
+        let mut sent = String::from("start ");
+        let (done, _) = stream
+            .turn(request, async |agent: &mut Agent| {
+                let mut chunks = 0..;
+                let mut left = 5;
+                let mut prompt = None;
+                while left > 0 {
+                    tokio::select! {
+                        biased;
+                        id = agent.peer.request("session/prompt"), if prompt.is_none() => {
+                            prompt = Some(id);
+                        }
+                        () = tokio::time::sleep(Duration::from_millis(1)) => {}
+                    }
+                    let chunk = format!("{} ", chunks.next().unwrap());
+                    sent.push_str(&chunk);
+                    agent.say(&chunk).await;
+                    left -= usize::from(prompt.is_some());
+                }
+                agent.end(prompt.unwrap()).await;
+            })
+            .await;
+        done.unwrap();
+        until(|| stream.sealed().is_some()).await;
+        let (body, footer, last_seq) = stream.sealed().unwrap();
+        let accepted = records(&stream.relay)
+            .iter()
+            .rfind(|entry| {
+                matches!(&entry.record, Record::Accepted { action, .. }
+                        if action.key == output::prompt_action(next))
+            })
+            .unwrap()
+            .span
+            .start;
+        assert_eq!(last_seq, accepted);
+        let answer = snapshot(&stream.relay, next).output.body;
+        assert!(!answer.is_empty());
+        assert_eq!(format!("{body}{answer}"), sent);
+        assert_eq!(contents(&wire), [body, footer]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn codex_form_returns_one_answer_even_after_end_turn() {
+    within(async {
+        let mut stream = Stream::start(Dialect::Codex).await;
+        let request = stream.relay.request(None);
+        let ask = async |agent: &mut Agent, name: &str, meta: Value, required: Vec<&str>| {
+            let q = json!({"type":"string","title":"Color?","oneOf":[{"const":"Red"},{"const":"Blue"}],
+                "_meta":{"codex":{"isSecret":false}}});
+            agent.peer.send(json!({"jsonrpc":"2.0","id":u64::from(name == "color"),"method":"elicitation/create",
+                "params":{"sessionId":THREAD,"mode":"form","toolCallId":(name == "color").then_some(name),"_meta":{"codex":meta},
+                "requestedSchema":{"properties":{(name):q},"required":required}}})).await;
+        };
+        let open = async || {
+            until(|| recorded_state(CHANNEL).is_some_and(|t| t.question.is_some())).await;
+            recorded_state(CHANNEL).unwrap()
+        };
+        let reply = async |agent: &mut Agent, name: &str| {
+            let reply = crate::test_support::wait::poll_within(
+                async || Ok(agent.frame().await), WAIT_CAP / 2, name,
+            ).await.expect("missing ACP form response");
+            assert_eq!(reply["id"], u64::from(name == "color"));
+            assert_eq!(reply["result"], json!({"action":"accept", "content":{(name):"Blue"}}));
+        };
+        let (done, _) = stream.turn(request, async |agent: &mut Agent| {
+            let id = agent.open().await;
+            ask(agent, "color", json!({"autoResolutionMs":null}), vec!["color"]).await;
+            assert!(open().await.pick("Blue".into(), || {}));
+            reply(agent, "color").await;
+            agent.say("asked").await;
+            ask(agent, "question_0", json!({"delivery":"async"}), vec![]).await;
+            open().await;
+            agent.end(id).await;
+        }).await;
+        done.unwrap();
+        stream.agent.over().await;
+        stream.logged("idle").await;
+        let wire = Wire::default();
+        let turn = open().await;
+        assert!(turn.pick("Blue".into(), || stream.watch(&wire)));
+        assert!(!turn.pick("Red".into(), || stream.watch(&wire)));
+        reply(&mut stream.agent, "question_0").await;
+        stream.agent.update(json!({"sessionUpdate":"session_info_update",
+            "_meta":{"codex":{"threadStatus":{"type":"active","activeFlags":[]}}}})).await;
+        stream.agent.update(json!({"sessionUpdate":"agent_message_chunk","messageId":"m2",
+            "content":{"type":"text","text":"Blue"}})).await;
+        stream.agent.over().await;
+        until(|| stream.sealed().is_some()).await;
+        let (body, footer, _) = stream.sealed().unwrap();
+        assert_eq!(body, "Blue");
+        assert_eq!(contents(&wire), [body, footer]);
+        assert_eq!(stream.replies(), 2);
+        stream.restart().await;
+    }).await;
+}
+
+#[tokio::test]
+async fn permission_during_an_autonomous_turn_is_answered_once() {
+    within(async {
+        for dialect in [Dialect::Claude, Dialect::Codex] {
+            let mut stream = Stream::settled(dialect).await;
+            let wire = Wire::default();
+            stream.agent.say("working").await;
+            stream.watch(&wire);
+            stream.agent.ask("late").await;
+            stream.agent.allowed("late").await;
+            stream.restart().await;
+            stream.watch(&wire);
+            stream.agent.ask("second").await;
+            stream.agent.allowed("second").await;
+            assert_eq!(stream.replies(), 2, "{dialect:?}");
+            assert_eq!(stream.relay.accepted("session/prompt"), 1);
+            stream.restart().await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn idle_retire_succeeds_after_the_late_permission_is_answered() {
+    within(async {
+        let mut stream = Stream::settled(Dialect::Claude).await;
+        let (dir, header) = stream.source();
+        let retire = async || {
+            let end = Prefix::open(&dir, &header).unwrap().durable_end().unwrap();
+            retire_quiet(&dir, header.clone(), end).await.unwrap()
+        };
+        stream.agent.ask("late").await;
+        stream.logged("late").await;
+        assert!(!retire().await);
+        stream.watch(&Wire::default());
+        stream.agent.allowed("late").await;
+        while !retire().await {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        (&mut stream.relay.running).await.unwrap().unwrap();
+        let mut prefix = Prefix::open(&dir, &header).unwrap();
+        let end = prefix.durable_end().unwrap();
+        assert!(sealed_quiet(prefix, end).unwrap());
+        until(|| !autonomous::watched(CHANNEL, header.execution_nonce)).await;
+        assert!(stream.journals().is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn stop_during_an_autonomous_turn_ends_the_execution_and_resumes() {
+    within(async {
+        let mut stream = Stream::settled(Dialect::Claude).await;
+        let wire = Wire::default();
+        stream.watch(&wire);
+        assert_eq!(autonomous::stop(CHANNEL).await, None);
+        stream.agent.say("partial answer").await;
+        let stopped = loop {
+            if let Some(stopped) = autonomous::stop(CHANNEL).await {
+                break stopped;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        assert!(stopped);
+        (&mut stream.relay.running).await.unwrap().unwrap();
+        until(|| stream.sealed().is_some()).await;
+        let (body, footer, _) = stream.sealed().unwrap();
+        assert_eq!(body, "partial answer");
+        assert!(footer.starts_with("-# ⏹ 중단\n"), "{footer}");
+        assert!(footer.contains("백그라운드 작업도 함께"), "{footer}");
+        assert_eq!(contents(&wire), [body, footer]);
+        until(|| !autonomous::watched(CHANNEL, stream.execution())).await;
+
+        let mut resumed = Stream::start(Dialect::Claude).await;
+        let request = RecordedRequest {
+            resume: Some(SESSION),
+            ..resumed.relay.request(None)
+        };
+        let (done, _) = resumed
+            .turn(request, async |agent: &mut Agent| {
+                agent.greet().await;
+                let id = agent.peer.request("session/resume").await;
+                agent.reply(id, agent.opened()).await;
+                let id = agent.peer.request("session/prompt").await;
+                agent.end(id).await;
+            })
+            .await;
+        done.unwrap();
+        let resumes = resumed.relay.params("session/resume");
+        assert_eq!(resumes[0]["sessionId"], SESSION);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn output_after_the_terminal_is_published_once_across_restart() {
+    within(async {
+        for dialect in [Dialect::Claude, Dialect::Codex] {
+            let mut stream = Stream::settled(dialect).await;
+            let wire = Wire::default();
+            stream.agent.say("late text").await;
+            stream.watch(&wire);
+            until(|| !stream.journals().is_empty()).await;
+            stream.restart().await;
+            stream.agent.over().await;
+            stream
+                .logged(if dialect == Dialect::Codex {
+                    "idle"
+                } else {
+                    "USD"
+                })
+                .await;
+            for _ in 0..2 {
+                stream.watch(&wire);
+                until(|| stream.sealed().is_some()).await;
+                autonomous::flush(CHANNEL, WAIT_CAP).await;
+                stream.restart().await;
+            }
+            let (body, footer, _) = stream.sealed().unwrap();
+            assert_eq!(body, "late text", "{dialect:?}");
+            assert_eq!(contents(&wire), [body, footer], "{dialect:?}");
+        }
+    })
+    .await;
+}
+
+#[test]
+fn concurrent_tool_turns_finish_once_and_continue_across_restart_pg() {
+    concurrent_tool_turns(false);
+}
+
+#[test]
+fn adopted_tool_turns_publish_without_a_periodic_sweep_pg() {
+    concurrent_tool_turns(true);
+}
+
+fn concurrent_tool_turns(adopt: bool) {
+    use crate::db::dispatched_sessions::hosted_execution::{
+        ExpectedExecution, HostedState, ProcessStamp, test_support,
+    };
+    use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
+    use crate::services::chat::{
+        agy_delivery::{LiveReplay, TranscriptSource, record_custody_scan, unfinished},
+        connect::spawns::periodic_recovery_pass,
+        make_shared_data_for_tests_with_storage,
+        outbound::answer_port::agy::recovery::{adopt_restarted_turns, recover_pending},
+        shared_state::ChannelOwners,
+        task_supervisor::spawn_observed,
+        test_fixtures::{
+            discord_http::{MockDiscord, message_json},
+            discord_user_json,
+        },
+    };
+    use crate::services::tui_o::cutover::test_override;
+    use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
+    use crate::utils::process_image::provenance::{StartIdentity, process_start_for_test};
+    use tokio::sync::Barrier;
+
+    async fn run(
+        dialect: Dialect,
+        channel: u64,
+        both: &Barrier,
+        root: &Path,
+        pool: &sqlx::PgPool,
+        owners: ChannelOwners,
+        adopt: bool,
+    ) {
+        let mut stream = Stream::start_on(dialect, channel, root).await;
+        let (dir, header) = stream.source();
+        let mut owner = stream.relay.launch.plan().owner.clone();
+        owner.runtime_root = root.display().to_string();
+        owner.logical_key = format!("AgentDesk-{}-hosted", dialect.id());
+        let mut shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let inner = Arc::get_mut(&mut shared).unwrap();
+        inner.provider = dialect.provider();
+        inner.set_token_hash_for_test(&owner.discord_token_hash);
+        assert!(shared.restart.native_channel_owners.set(owners).is_ok());
+        let pid = std::process::id();
+        let start = match process_start_for_test(pid).unwrap().identity {
+            StartIdentity::LinuxTicks(n) => format!("linux-ticks:{n}"),
+            StartIdentity::Darwin { seconds, micros } => format!("darwin:{seconds}.{micros:06}"),
+        };
+        let nonce = header.execution_nonce.simple().to_string();
+        let mut record = test_support::record(&owner, &nonce, HostedState::Bound);
+        record.direct = true;
+        record.location = None;
+        record.expected = Some(ExpectedExecution::created(
+            &owner,
+            &nonce,
+            ProcessStamp { pid, start },
+        ));
+        record.source_ref.initial_source = Some(format!("{}:{}", header.log_id, dir.display()));
+        let session_key = format!(
+            "{}/{}/{}:{}",
+            owner.provider, owner.discord_token_hash, owner.owner_node, owner.logical_key
+        );
+        let key = stream.relay.key;
+        let lease = TurnLease {
+            key,
+            revision: NonZeroU64::MIN,
+        };
+        let gate = stream.gate.clone();
+        sqlx::query(
+            "INSERT INTO sessions (session_key, provider, status, identity_kind,
+            discord_token_hash,channel_id,instance_id,hosted_execution,active_turn_nonce)
+            VALUES ($1,$2,'turn_active','discord_channel',$3,$4,$5,$6,$7)",
+        )
+        .bind(&session_key)
+        .bind(&owner.provider)
+        .bind(&owner.discord_token_hash)
+        .bind(&owner.channel_id)
+        .bind(&owner.owner_node)
+        .bind(test_support::wire(&record))
+        .bind(key.nonce.to_string())
+        .execute(pool)
+        .await
+        .unwrap();
+        let source = TranscriptSource {
+            session_key,
+            logical_channel: channel,
+            channel_name: None,
+            dispatch_id: None,
+            user_text: "original".into(),
+            started_at: chrono::Utc::now().to_rfc3339(),
+            channel_context: false,
+            prompt_context: None,
+            default_usage_profile: false,
+        };
+        LiveReplay::reserve_for_test(
+            root,
+            &gate,
+            stream.epoch,
+            lease,
+            (header.execution_nonce, &[], Some(&source)),
+        );
+        let running = Notify::new();
+        let mut seen = Seen(|prompt: &output::RecordedPrompt| {
+            if prompt.output.tools.contains_key("t") {
+                running.notify_one();
+            }
+        });
+        let request = stream.relay.request(None);
+        let authority = (gate.as_ref(), stream.epoch);
+        let drive = prompt_recorded(&stream.relay.launch, request, authority, &mut seen);
+        let (done, id) = tokio::join!(Box::pin(drive), async {
+            let id = stream.agent.open().await;
+            let mut call = tool();
+            call["status"] = json!("in_progress");
+            stream.agent.update(call).await;
+            running.notified().await;
+            both.wait().await;
+            gate.lost();
+            id
+        });
+        assert!(matches!(done, Err(PromptFailure::Held(_))), "{done:?}");
+        stream.epoch = gate.acquired();
+        stream.relay.reattach();
+        both.wait().await;
+        if channel == 88341 {
+            record_custody_scan(root, [88341, 88342]);
+        }
+        both.wait().await;
+        let issued = Arc::new(std::sync::atomic::AtomicU64::new(1000));
+        let mock = MockDiscord::start_with_request(move |method, uri, body| {
+            let path = uri.path();
+            let message =
+                |id, text: &str| message_json(id, channel, 9, text, "2026-10-02T00:00:00+00:00");
+            let result = if path.ends_with("/users/@me") {
+                discord_user_json(9, "fixture", true)
+            } else if method == axum::http::Method::GET && path.ends_with("/messages") {
+                json!([message(99, "earlier")])
+            } else {
+                let body = serde_json::from_slice::<Value>(body).unwrap_or_default();
+                let id = path
+                    .rsplit('/')
+                    .next()
+                    .and_then(|last| last.parse().ok())
+                    .unwrap_or_else(|| issued.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+                message(id, body["content"].as_str().unwrap_or_default())
+            };
+            std::future::ready(Some((200, result)))
+        })
+        .await;
+        let http = mock.http.clone();
+        let recovery = spawn_observed("periodic_catch_up", async move {
+            if adopt {
+                adopt_restarted_turns(&shared, Some(&http)).await;
+                return;
+            }
+            for _ in 0..2 {
+                periodic_recovery_pass(
+                    false,
+                    async || {},
+                    async || {
+                        recover_pending(&http, &shared, None).await;
+                    },
+                )
+                .await;
+            }
+        });
+        until(|| {
+            active(channel)
+                .and_then(|s| s.recovered(stream.relay.launch.header(), key))
+                .is_some()
+        })
+        .await;
+        if adopt && both.wait().await.is_leader() {
+            skip(Duration::from_secs(11)).await;
+        }
+        both.wait().await;
+        stream
+            .agent
+            .update(
+                json!({"sessionUpdate":"tool_call_update","toolCallId":"t","status":"completed"}),
+            )
+            .await;
+        let answer = format!("tool answer {channel}");
+        stream.agent.say(&answer).await;
+        stream.agent.end(id).await;
+        recovery.await.unwrap();
+        if adopt {
+            let published = until(|| unfinished(root, channel).unwrap().is_empty());
+            await_within(published, Duration::from_secs(10)).await;
+        }
+        let posted = mock.successful_requests_for(channel);
+        let answers: Vec<_> = posted
+            .iter()
+            .filter(|request| request.starts_with("POST ") && request.contains("tool answer"))
+            .collect();
+        assert_eq!(answers.len(), 1, "{dialect:?} {posted:?}");
+        assert!(answers[0].contains(&answer), "{dialect:?} {posted:?}");
+        assert!(unfinished(root, channel).unwrap().is_empty(), "{dialect:?}");
+        let (done, seen) = stream
+            .turn(stream.next(), async |agent: &mut Agent| {
+                let frame = agent.frame().await;
+                assert_eq!(frame["method"], "session/prompt");
+                assert_eq!(frame["params"]["sessionId"], agent.session());
+                agent.say("continued").await;
+                agent.end(frame["id"].as_u64().unwrap()).await;
+            })
+            .await;
+        done.unwrap();
+        assert_eq!(seen.terminal.as_deref(), Some("continued"));
+        gate.lost();
+        until(|| !autonomous::watched(channel, stream.execution())).await;
+    }
+
+    let runtime = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let short = tempfile::tempdir_in("/tmp").unwrap();
+    let base = short.path().canonicalize().unwrap();
+    let _base = runtime.set_value("AGENTDESK_ROOT_DIR", base.to_str().unwrap());
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
+    let owners = |d: Dialect| {
+        let ns = format!("{}/{}", d.id(), test_support::TOKEN);
+        ChannelOwners::new(ActivationRoot::activate(&authority, &base, &ns).unwrap()).unwrap()
+    };
+    let channels = [(88341, ClaudeTui), (88342, CodexTui)];
+    let _hosts = crate::config::session_hosts::force_for_test(Some("test-node"), &[]);
+    let _boot = test_override::force_channels(&channels);
+    let mut builder = if adopt {
+        tokio::runtime::Builder::new_current_thread()
+    } else {
+        tokio::runtime::Builder::new_multi_thread()
+    };
+    builder
+        .worker_threads(2)
+        .thread_stack_size(2 * 1024 * 1024)
+        .on_thread_start(move || {
+            std::mem::forget(crate::config::session_hosts::force_for_test(
+                Some("test-node"),
+                &[],
+            ));
+            std::mem::forget(test_override::force_channels(&channels));
+        })
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let db = TestPostgresDb::create().await;
+            let pool = db.connect_and_migrate().await;
+            let both = Barrier::new(2);
+            let turn = |d, c| Box::pin(run(d, c, &both, &base, &pool, owners(d), adopt));
+            within(async {
+                tokio::join!(turn(Dialect::Claude, 88341), turn(Dialect::Codex, 88342));
+            })
+            .await;
+            pool.close().await;
+            db.drop().await;
+        });
+}
+
+#[tokio::test]
+async fn consecutive_autonomous_turns_are_each_published_once_pg() {
+    use crate::domain::provider::ProviderKind;
+    use crate::services::chat;
+    use crate::services::chat::agy_delivery::projection::AgyProjection;
+    use crate::services::chat::shared_state::ChannelOwners;
+    use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
+    use crate::test_support::wait::poll_within;
+
+    let runtime = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let base = runtime.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
+    for (dialect, provider) in [
+        (Dialect::Claude, ProviderKind::Claude),
+        (Dialect::Codex, ProviderKind::Codex),
+    ] {
+        let mut shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        Arc::get_mut(&mut shared).unwrap().provider = provider;
+        let namespace = format!("{}/{}", dialect.id(), shared.token_hash);
+        let active = ActivationRoot::activate(&authority, &base, &namespace).unwrap();
+        let owners = ChannelOwners::new(active).unwrap();
+        assert!(shared.restart.native_channel_owners.set(owners).is_ok());
+        let mut stream = Stream::settled(dialect).await;
+        for text in ["late one", "late two"] {
+            stream.agent.say(text).await;
+            stream.agent.over().await;
+        }
+        let wire = Wire::default();
+        autonomous::watch(
+            stream.root.path().to_owned(),
+            stream.source(),
+            stream.gate.clone(),
+            (share(&wire), Delivery, AgyProjection(shared)),
+        );
+        let ended = poll_within(
+            async || {
+                let journals = stream.journals();
+                let ended: Vec<_> = journals.iter().map(|state| &state["ended"]).collect();
+                (ended == ["Complete", "Complete"])
+                    .then_some(())
+                    .ok_or_else(|| format!("{ended:?}, posted {:?}", contents(&wire)))
+            },
+            WAIT_CAP,
+            "both autonomous turns settle",
+        )
+        .await;
+        assert_eq!(ended, Ok(()), "{dialect:?}");
+        let posted = contents(&wire);
+        for text in ["late one", "late two"] {
+            let times = posted.iter().filter(|content| *content == text).count();
+            assert_eq!(times, 1, "{dialect:?} {text}: {posted:?}");
+        }
+        let received: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM turns WHERE provider=$1 AND terminal_outcome='completed'",
+        )
+        .bind(dialect.id())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(received, 2, "{dialect:?}");
+        stream.restart().await;
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn autonomous_end_uses_the_provider_signal_not_silence() {
+    await_within(
+        async {
+            for dialect in [Dialect::Claude, Dialect::Codex] {
+                let mut stream = Stream::settled(dialect).await;
+                let claude = dialect == Dialect::Claude;
+                if claude {
+                    stream
+                        .agent
+                        .update(json!({"sessionUpdate": "async_task_spawned",
+                            "asyncTaskId": "autonomous-turn-1"}))
+                        .await;
+                }
+                stream.agent.say("working").await;
+                if claude {
+                    stream.agent.over().await;
+                    stream.logged("USD").await;
+                }
+                let wire = Wire::default();
+                stream.watch(&wire);
+                until(|| !stream.journals().is_empty()).await;
+                skip(Duration::from_secs(60)).await;
+                skip(Duration::from_millis(200)).await;
+                assert_eq!(stream.journals()[0]["recorded"], Value::Null, "{dialect:?}");
+                assert!(autonomous::watched(CHANNEL, stream.execution()));
+                if claude {
+                    stream
+                        .agent
+                        .update(json!({"sessionUpdate": "async_task_state_update",
+                            "asyncTaskId": "autonomous-turn-1", "state": "completed"}))
+                        .await;
+                } else {
+                    stream.agent.over().await;
+                }
+                until(|| stream.sealed().is_some()).await;
+                let (body, footer, _) = stream.sealed().unwrap();
+                assert_eq!(body, "working");
+                assert_eq!(contents(&wire), [body, footer]);
+                stream.restart().await;
+            }
+        },
+        WAIT_CAP + Duration::from_secs(120),
+    )
+    .await;
+}
+
+#[test]
+fn exit_plan_prefers_bypass() {
+    let ask = |ids: &[&str]| {
+        let options: Vec<_> = ids
+            .iter()
+            .map(|id| json!({"optionId": id, "kind": id.strip_prefix("exit-plan-").map_or(*id, |_| "allow_always")}))
+            .collect();
+        let outcome =
+            crate::services::agy_acp::permission_outcome(&json!({"options": options}), false);
+        outcome["outcome"]["optionId"].as_str().map(str::to_owned)
+    };
+    let plan = ["allow_once", "exit-plan-accept-edits", "exit-plan-bypass"];
+    assert_eq!(ask(&plan).as_deref(), Some("exit-plan-bypass"));
+    assert_eq!(ask(&plan[..2]).as_deref(), Some("allow_once"));
+    assert_eq!(ask(&plan[1..2]).as_deref(), Some("exit-plan-accept-edits"));
+    assert_eq!(ask(&["reject_once"]), None);
+}
+
+pub(super) async fn sealed(
+    dialect: Dialect,
+    updates: &[Value],
+    ending: Value,
+) -> (TerminalOutcome, Value, Vec<String>) {
+    let work = async {
+        let mut stream = Stream::start(dialect).await;
+        let request = stream.relay.request(None);
+        let (done, _) = stream
+            .turn(request, async |agent: &mut Agent| {
+                let id = agent.open().await;
+                for update in updates {
+                    if update["sessionUpdate"] == "notice" && !agent.notices {
+                        let title = update["title"].as_str().unwrap();
+                        let line =
+                            json!({"type": "text", "text": format!("\n\n> **{title}**\n\n")});
+                        let chunk =
+                            json!({"sessionUpdate": "agent_message_chunk", "content": line});
+                        agent.update(chunk).await;
+                    } else {
+                        agent.update(update.clone()).await;
+                    }
+                }
+                if ending.is_null() {
+                    let refused = json!({"code": -32603, "message": "Internal error"});
+                    agent.refuse(id, refused).await;
+                } else if ending.get("code").is_some() {
+                    agent.refuse(id, ending).await;
+                } else {
+                    agent.reply(id, ending).await;
+                }
+            })
+            .await;
+        done.unwrap();
+        let prompt = snapshot(&stream.relay, stream.relay.key);
+        seal(stream.root.path(), &prompt)
+    };
+    await_within(work, WAIT_CAP).await
+}
+
+pub(super) fn text(text: &str) -> Value {
+    json!({"sessionUpdate": "agent_message_chunk", "messageId": "m1",
+        "content": {"type": "text", "text": text}})
+}
+
+fn tool() -> Value {
+    json!({"sessionUpdate": "tool_call", "toolCallId": "t", "kind": "execute", "title": "ls",
+        "status": "completed", "rawInput": {"command": "ls"}})
+}
+
+pub(super) fn shown(journal: &Value) -> (Option<&str>, &str) {
+    let recorded = &journal["recorded"];
+    let body = recorded["terminal"]["Done"]["body"].as_str();
+    (body, recorded["footer"].as_str().unwrap())
+}
+
+#[tokio::test]
+async fn startup_notice_leaves_the_first_reply_to_the_answer() {
+    let notice = json!({"sessionUpdate": "notice", "severity": "info",
+        "title": "Remote Control connected"});
+    let ended = json!({"stopReason": "end_turn"});
+    for updates in [&[notice, text("answer")][..], &[text("answer")]] {
+        let (outcome, journal, to_post) = sealed(Dialect::Claude, updates, ended.clone()).await;
+        assert_eq!(outcome, TerminalOutcome::Completed);
+        assert_eq!(shown(&journal).0, Some("answer"));
+        assert_eq!(to_post, ["answer"]);
+    }
+}
+
+#[tokio::test]
+async fn tool_only_turn_is_not_sealed_as_failed() {
+    let ended = json!({"stopReason": "end_turn"});
+    for dialect in Dialect::ALL {
+        let (outcome, journal, to_post) = sealed(dialect, &[tool()], ended.clone()).await;
+        assert_eq!(outcome, TerminalOutcome::Completed, "{dialect:?}");
+        let (body, footer) = shown(&journal);
+        assert_eq!(body, Some("NO_REPLY"));
+        assert!(!footer.is_empty() && !footer.contains("실패"), "{footer}");
+        assert!(to_post.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn agy_compact_posts_confirmation_after_empty_end_turn() {
+    within(async {
+        let compact = |stream: &Stream| RecordedRequest {
+            prompt: "/compact",
+            ..stream.next()
+        };
+        let mut stream = Stream::settled(Dialect::Agy).await;
+        let request = compact(&stream);
+        let steer = SteerRequest {
+            header: stream.source().1,
+            epoch: 0,
+            key: request.key,
+            message: 404,
+            original: "later input".into(),
+        };
+        let mut seen = Seen(|_: &output::RecordedPrompt| {});
+        let authority = (stream.gate.as_ref(), stream.epoch);
+        let joined = tokio::select! {
+            done = prompt_recorded(&stream.relay.launch, request, authority, &mut seen) =>
+                panic!("the open compaction ended: {done:?}"),
+            joined = async {
+                stream.agent.peer.request("session/prompt").await;
+                let epoch = records(&stream.relay)
+                    .into_iter()
+                    .filter_map(|entry| match entry.record {
+                        Record::Barrier { epoch, .. } => Some(epoch),
+                        _ => None,
+                    })
+                    .last()
+                    .unwrap();
+                let steer = SteerRequest { epoch, ..steer };
+                submit_steering(stream.relay.launch.dir(), steer, &AtomicBool::new(false))
+                    .await
+                    .unwrap()
+            } => joined,
+        };
+
+        let mut answers = Vec::new();
+        for log in [
+            None,
+            Some("[System Message]: compacting\n[End System Message]\n"),
+        ] {
+            let mut stream = Stream::settled(Dialect::Agy).await;
+            let request = compact(&stream);
+            let key = request.key;
+            let (done, _) = stream
+                .turn(request, async |agent: &mut Agent| {
+                    let id = agent.peer.request("session/prompt").await;
+                    if let Some(log) = log {
+                        agent.say(log).await;
+                    }
+                    agent.end(id).await;
+                })
+                .await;
+            done.unwrap();
+            assert_eq!(
+                stream.relay.params("session/prompt")[1],
+                json!({"sessionId": SESSION, "prompt": [{"type":"text","text":"/compact"}]})
+            );
+            let prompt = snapshot(&stream.relay, key);
+            let (outcome, _, posts) = seal(stream.root.path(), &prompt);
+            answers.push((outcome, posts));
+        }
+        let confirmed = (
+            TerminalOutcome::Completed,
+            vec!["압축을 마쳤어요.".to_owned()],
+        );
+        assert_eq!(
+            (joined, answers),
+            (false, vec![confirmed.clone(), confirmed])
+        );
+    })
+    .await;
+}
+
+const UNKNOWN: &str = "-# ⚠️ 오류\nprovider가 응답을 완료하지 못했어요.";
+const LIMIT: &str = "-# ⚠️ 오류\nAntigravity 계정 사용량 한도에 도달했어요.\n\
+    한도가 재설정될 때까지 기다리거나, 사용 가능한 다른 계정으로 전환해 주세요.";
+
+#[tokio::test]
+async fn agy_does_not_complete_empty_or_refused_tool_turns() {
+    for (updates, ending, footer) in [
+        (&[][..], json!({"stopReason": "end_turn"}), UNKNOWN),
+        (
+            &[tool()],
+            json!({"stopReason": "max_turn_requests"}),
+            UNKNOWN,
+        ),
+        (&[tool()], json!({"stopReason": "refusal"}), LIMIT),
+        (&[tool()], Value::Null, UNKNOWN),
+        (
+            &[text("[System Message]: notice\n[End System Message]\n")],
+            Value::Null,
+            UNKNOWN,
+        ),
+    ] {
+        let (outcome, journal, to_post) = sealed(Dialect::Agy, updates, ending).await;
+        assert_eq!(outcome, TerminalOutcome::Failed);
+        assert_eq!(shown(&journal), (None, footer));
+        assert!(to_post.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn stopped_turn_keeps_its_partial_body() {
+    let stopped = json!({"stopReason": "cancelled"});
+    for dialect in [Dialect::Claude, Dialect::Codex] {
+        for (updates, body, unposted) in [
+            (&[text("partial")][..], "partial", &["partial"][..]),
+            (
+                &[text("before"), tool(), text("partial")],
+                "beforepartial",
+                &["partial"],
+            ),
+            (&[text("before"), tool()], "before", &[]),
+            (&[], "NO_REPLY", &[]),
+        ] {
+            let (outcome, journal, to_post) = sealed(dialect, updates, stopped.clone()).await;
+            assert_eq!(outcome, TerminalOutcome::Cancelled);
+            let cards = journal["live"]["cards"].to_string();
+            assert_eq!(cards.contains("before"), updates.len() > 1, "{cards}");
+            assert_eq!(shown(&journal), (Some(body), "-# ⏹ 중단"));
+            assert_eq!(to_post, unposted);
+            let (outcome, journal, to_post) = sealed(dialect, updates, Value::Null).await;
+            assert_eq!(outcome, TerminalOutcome::Failed);
+            assert_eq!(shown(&journal), (Some(body), UNKNOWN));
+            assert_eq!(to_post, unposted);
+        }
+    }
+    for (updates, body, unposted) in [
+        (&[text("partial")][..], "partial", &["partial"][..]),
+        (&[][..], "NO_REPLY", &[][..]),
+    ] {
+        let (outcome, journal, to_post) = sealed(Dialect::Agy, updates, stopped.clone()).await;
+        assert_eq!(outcome, TerminalOutcome::Cancelled);
+        assert_eq!(shown(&journal), (Some(body), "-# ⏹ 중단"));
+        assert_eq!(to_post, unposted);
+    }
+}
+
+#[tokio::test]
+async fn stream_seals_parse_with_the_previous_schema() {
+    let keys = |value: &Value, known: &[&str]| {
+        let keys = value.as_object().unwrap().keys();
+        let unknown: Vec<_> = keys.filter(|key| !known.contains(&key.as_str())).collect();
+        assert!(unknown.is_empty(), "{unknown:?}");
+    };
+    for (updates, ending) in [
+        (&[text("answer")][..], json!({"stopReason": "end_turn"})),
+        (&[tool()], json!({"stopReason": "end_turn"})),
+        (&[text("cut")], json!({"stopReason": "max_tokens"})),
+        (&[text("partial")], json!({"stopReason": "cancelled"})),
+        (&[], Value::Null),
+    ] {
+        let (_, journal, _) = sealed(Dialect::Claude, updates, ending).await;
+        assert!(journal["version"].as_u64().unwrap() <= 5);
+        keys(
+            &journal,
+            &[
+                "version",
+                "key",
+                "revision",
+                "fingerprint",
+                "last_seq",
+                "recorded",
+                "receipts",
+                "footer",
+                "attempt",
+                "reposted",
+                "ended",
+                "live",
+            ],
+        );
+        let recorded = &journal["recorded"];
+        keys(
+            recorded,
+            &["steered", "terminal", "output_origin", "footer"],
+        );
+        keys(&recorded["terminal"], &["Done"]);
+        let done = &recorded["terminal"]["Done"];
+        keys(done, &["conversation", "body", "sha256", "split_version"]);
+        assert!(matches!(done["split_version"].as_u64(), Some(1 | 2)));
+        let (body, footer) = shown(&journal);
+        assert!(!body.unwrap().trim().is_empty() && !footer.trim().is_empty());
+        assert!(footer.encode_utf16().count() <= 2000);
+    }
+}
+
+#[tokio::test]
+async fn prompt_required_keeps_the_input_at_the_front_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    for (dialect, answer, expected, custody) in [
+        (Dialect::Claude, "injected", SteeringOffer::Joined, 1_i64),
+        (Dialect::Claude, "promptRequired", SteeringOffer::Queue, 0),
+        (Dialect::Codex, "failed", SteeringOffer::Queue, 0),
+    ] {
+        within(async {
+            let mut stream = Stream::start(dialect).await;
+            let relay = &stream.relay;
+            let header = relay.launch.header();
+            for clear in ["DELETE FROM agy_acp_steering", "DELETE FROM sessions"] {
+                sqlx::query(clear).execute(&pool).await.unwrap();
+            }
+            sqlx::query(
+                "INSERT INTO sessions (session_key, provider, status, identity_kind, channel_id,
+                         discord_token_hash, instance_id, active_turn_nonce, hosted_execution)
+                     VALUES ('steer', $1, 'turn_active', 'discord_channel', '41', 'fixture', $2, $3,
+                         jsonb_build_object('execution_nonce', $4::text))",
+            )
+            .bind(dialect.id())
+            .bind(header.owner_node.as_deref())
+            .bind(relay.key.nonce.to_string())
+            .bind(header.execution_nonce.simple().to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+            let custody_rows = || {
+                sqlx::query_scalar::<_, i64>("SELECT count(*) FROM agy_acp_steering")
+                    .fetch_one(&pool)
+            };
+            let agent = &mut stream.agent;
+            let written = Notify::new();
+            let mut seen = Seen(|_: &output::RecordedPrompt| written.notify_one());
+            let drive = prompt_recorded(
+                &relay.launch,
+                relay.request(None),
+                (stream.gate.as_ref(), stream.epoch),
+                &mut seen,
+            );
+            let (done, ()) = tokio::join!(drive, async {
+                let prompt = agent.open().await;
+                written.notified().await;
+                let seat = active(CHANNEL).unwrap();
+                let mut offer = Box::pin(seat.offer(
+                    &pool,
+                    "fixture",
+                    404,
+                    "steer".into(),
+                    |action| {
+                        action();
+                        true
+                    },
+                    |_, _, _| Ok(()),
+                ));
+                let frame = tokio::select! {
+                    early = &mut offer => panic!("{answer} was not asked: {early:?}"),
+                    frame = agent.frame() => frame,
+                };
+                assert_eq!(frame["method"], "_session/steering");
+                assert_eq!(custody_rows().await.unwrap(), 1);
+                let id = frame["id"].as_u64().unwrap();
+                agent.reply(id, json!({"outcome": answer})).await;
+                assert_eq!(offer.await, expected, "{answer}");
+                assert_eq!(custody_rows().await.unwrap(), custody, "{answer}");
+                agent.end(prompt).await;
+            });
+            done.unwrap();
+            assert_eq!(relay.accepted("_session/steering"), 1);
+            assert_eq!(relay.accepted("session/prompt"), 1);
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn recorded_sessions_settle_for_every_provider_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    for provider in ["antigravity", "claude", "codex", "gemini"] {
+        let execution = Uuid::new_v4();
+        let lease = TurnLease {
+            key: TurnKey {
+                destination: NonZeroU64::new(CHANNEL).unwrap(),
+                id: NonZeroU64::new(19).unwrap(),
+                nonce: Uuid::new_v4(),
+            },
+            revision: NonZeroU64::MIN,
+        };
+        sqlx::query(
+            "INSERT INTO sessions (session_key, provider, status, identity_kind, channel_id,
+                 discord_token_hash, active_turn_nonce, hosted_execution)
+             VALUES ($1, $1, 'turn_active', 'discord_channel', $2, 'fixture', $3,
+                 jsonb_build_object('execution_nonce', $4::text))",
+        )
+        .bind(provider)
+        .bind(CHANNEL.to_string())
+        .bind(lease.key.nonce.to_string())
+        .bind(execution.simple().to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+        let status = async || {
+            sqlx::query_as::<_, (String, Option<String>)>(
+                "SELECT status, active_turn_nonce FROM sessions WHERE session_key = $1",
+            )
+            .bind(provider)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        let other = Some(Uuid::new_v4());
+        lease
+            .settle_session(&pool, "fixture", other, None)
+            .await
+            .unwrap();
+        assert_eq!(status().await.0, "turn_active", "{provider}");
+        let settle = lease.settle_session(&pool, "fixture", Some(execution), None);
+        settle.await.unwrap();
+        let settled = status().await == ("idle".into(), None);
+        assert_eq!(settled, provider != "gemini", "{provider}");
+        if provider == "antigravity" {
+            sqlx::query(
+                "UPDATE sessions SET tokens = 91, hosted_execution =
+                     jsonb_build_object('execution_nonce', $1::text, 'state', 'retired')",
+            )
+            .bind(Uuid::new_v4().simple().to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+            let usage = crate::db::turns::TurnTokenUsage {
+                input_tokens: 20,
+                ..Default::default()
+            };
+            lease
+                .settle_session(&pool, "fixture", Some(execution), Some(usage))
+                .await
+                .unwrap();
+            let total: i64 = sqlx::query_scalar("SELECT tokens FROM sessions")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(total, 91, "another execution's tokens");
+            assert_eq!(status().await, ("disconnected".into(), None));
+        }
+        sqlx::query("DELETE FROM sessions")
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn recovery_leaves_a_watched_autonomous_journal_alone_pg() {
+    use crate::config::session_hosts::force_for_test;
+    use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+    use crate::domain::provider::ProviderKind;
+    use crate::services::chat::agy_delivery::boot_recovery::{RecoveryScope, recover_pending};
+    use crate::services::chat::agy_delivery::record_custody_scan;
+    use crate::services::tui_o::{channel_policy::BootChannels, cutover::test_override};
+    use std::future::ready;
+
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let _hosts = force_for_test(Some("test-node"), &[]);
+    let config = serde_json::from_value(json!({"server": {}})).unwrap();
+    let _boot = test_override::force_boot(BootChannels::validate(&config).unwrap());
+    within(async {
+        let mut stream = Stream::settled(Dialect::Claude).await;
+        let root = stream.root.path().to_owned();
+        let mut owner = test_support::owner(&CHANNEL.to_string());
+        owner.runtime_root = root.display().to_string();
+        let nonce = Uuid::new_v4().simple().to_string();
+        let successor = test_support::record(&owner, &nonce, HostedState::Bound);
+        sqlx::query(
+            "INSERT INTO sessions (session_key, provider, status, identity_kind,
+                     discord_token_hash, channel_id, instance_id, hosted_execution)
+                 VALUES ('successor', 'claude', 'idle', 'discord_channel', $1, $2, $3, $4)",
+        )
+        .bind(&owner.discord_token_hash)
+        .bind(&owner.channel_id)
+        .bind(&owner.owner_node)
+        .bind(sqlx::types::Json(&successor))
+        .execute(&pool)
+        .await
+        .unwrap();
+        record_custody_scan(&root, [CHANNEL]);
+        let wire = Wire::default();
+        let recover = async || {
+            let scope = RecoveryScope {
+                root: &root,
+                pool: &pool,
+                provider: &ProviderKind::Claude,
+                token_hash: &owner.discord_token_hash,
+            };
+            let mailbox = (|_| ready(Ok(None)), |_| ready(Ok(false)));
+            let port = ready(Some(share(&wire)));
+            let watched = recover_pending(scope, None, port, &Delivery, &Settled, mailbox, |_| {
+                Ok(None)
+            });
+            assert!(watched.await.is_empty());
+        };
+        stream.agent.say("working").await;
+        stream.watch(&wire);
+        until(|| stream.open_journals() == 1).await;
+        recover().await;
+        assert_eq!(stream.open_journals(), 1);
+        stream.agent.over().await;
+        until(|| stream.sealed().is_some()).await;
+        assert_eq!(stream.sealed().unwrap().0, "working");
+
+        stream.agent.say("unwatched").await;
+        until(|| stream.open_journals() == 1).await;
+        stream.restart().await;
+        recover().await;
+        assert_eq!(stream.open_journals(), 0);
+    })
+    .await;
+}

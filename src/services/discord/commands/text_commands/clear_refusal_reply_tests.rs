@@ -1,6 +1,6 @@
 #![cfg(unix)]
 
-use crate::services::discord::health::test_support::queued_for_process;
+use crate::services::chat::status::test_support::queued_for_process;
 use std::sync::Arc;
 
 use crate::domain::ids::{ChannelId, MessageId, UserId};
@@ -10,13 +10,13 @@ use serde_json::Value;
 use crate::db::session_transcripts::{ChannelClearFence, capture_channel_clear_fence_for_test};
 use crate::domain::provider::ProviderKind;
 use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
-use crate::services::discord::admin_host_guard::tests::{LiveCore, Recorder, live_core};
-use crate::services::discord::commands::SESSION_CLEARED_RESPONSE;
-use crate::services::discord::host_defer_gate::tests::{Case, map_channel, postgres};
-use crate::services::discord::host_teardown_fixture_test_host::shared_on;
-use crate::services::discord::host_teardown_gate::test_support::{Stored, channel_key};
-use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
-use crate::services::discord::{Data, Error, SharedData};
+use crate::services::chat::actions::SESSION_CLEARED_RESPONSE;
+use crate::services::chat::admin_host_guard::tests::{LiveCore, Recorder, live_core};
+use crate::services::chat::host_defer_gate::tests::{Case, map_channel, postgres};
+use crate::services::chat::host_teardown_fixture_test_host::shared_on;
+use crate::services::chat::host_teardown_gate::test_support::{Stored, channel_key};
+use crate::services::chat::terminal::relay_e2e::discord_mock;
+use crate::services::chat::{Data, Error, SharedData};
 use crate::services::provider_hosting::ForcedHosting;
 use crate::services::turn_orchestrator::{Intervention, QueuePersistenceContext};
 
@@ -101,7 +101,7 @@ impl Rig {
     async fn text_clear(&self, channel: &Channel) -> (Result<bool, Error>, Vec<(u64, String)>) {
         let mut message = serenity::Message::default();
         message.id = serenity::MessageId::new(channel.id.get() + 2);
-        message.channel_id = crate::services::discord::id_bridge::sdk_channel(channel.id);
+        message.channel_id = crate::services::chat::ids::sdk_channel(channel.id);
         message.author.id = serenity::UserId::new(1);
         message.author.name = "clear-test".into();
         message.content = "!clear".into();

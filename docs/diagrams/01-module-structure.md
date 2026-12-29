@@ -77,7 +77,7 @@ package "Database  (src/db/)" as DbPkg #OldLace {
 ' ============================================================
 ' Discord Service
 ' ============================================================
-package "Discord Service  (src/services/discord/)" as DiscordPkg #AliceBlue {
+package "Discord Service  (src/services/chat/)" as DiscordPkg #AliceBlue {
     [mod.rs\n(bot state, boot)] as DiscordMod
 
     package "Router  (router/)" as RouterPkg {

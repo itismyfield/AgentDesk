@@ -16,8 +16,7 @@ pub mod pg_census;
 const DEFAULT_DCSERVER_LOG_MAX_BYTES: u64 = 100 * 1024 * 1024;
 const DEFAULT_DCSERVER_LOG_MAX_FILES: usize = 10;
 
-pub const DEFAULT_TRACING_DIRECTIVE: &str =
-    "agentdesk=info,adk_discord=info,adk_engine=info,adk_runtime=info,maintenance=info";
+pub const DEFAULT_TRACING_DIRECTIVE: &str = "agentdesk=info,adk_chat=info,adk_discord=info,adk_engine=info,adk_runtime=info,maintenance=info";
 
 fn tracing_env_filter(mut filter: EnvFilter) -> Result<EnvFilter> {
     for directive in DEFAULT_TRACING_DIRECTIVE.split(',') {

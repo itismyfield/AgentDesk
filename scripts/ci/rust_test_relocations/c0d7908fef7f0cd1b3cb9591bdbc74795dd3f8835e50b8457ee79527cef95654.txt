@@ -1,0 +1,1 @@
+adk-discord src/services/discord/mod_tests/idle_queue_background_supersede_tests.rs services::discord::idle_queue_background_supersede_tests::residual_v1_marker_does_not_create_an_owner_or_wake adk-chat src/services/chat/tests/idle_queue_background_supersede_tests.rs services::chat::idle_queue_background_supersede_tests::residual_v1_marker_does_not_create_an_owner_or_wake

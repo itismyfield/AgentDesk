@@ -1,0 +1,1 @@
+adk-discord src/services/discord/prompt_builder/dispatch_contract_tests.rs services::discord::prompt_builder::dispatch_contract_tests::secretary_kind_preserves_plain_prompt_and_scopes_builtin_rules adk-chat src/services/chat/prompt/dispatch_contract_tests.rs services::chat::prompt::dispatch_contract_tests::secretary_kind_preserves_plain_prompt_and_scopes_builtin_rules

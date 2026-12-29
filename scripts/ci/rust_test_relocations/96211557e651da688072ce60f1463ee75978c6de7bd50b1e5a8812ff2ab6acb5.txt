@@ -1,0 +1,1 @@
+adk-discord src/services/discord/runtime_bootstrap/shutdown.rs services::discord::runtime_bootstrap::shutdown::gateway_waiter_tests::a_lease_reacquired_during_the_exit_diagnostic_keeps_o_admission_closed adk-chat src/services/discord/connect/shutdown.rs services::chat::connect::shutdown::gateway_waiter_tests::a_lease_reacquired_during_the_exit_diagnostic_keeps_o_admission_closed

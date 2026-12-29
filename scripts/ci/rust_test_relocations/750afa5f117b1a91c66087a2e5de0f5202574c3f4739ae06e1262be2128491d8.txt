@@ -1,0 +1,1 @@
+adk-discord src/services/discord/subagent_card.rs services::discord::subagent_card::tests::reconnected_subagent_output_inherits_parent_previews adk-chat src/services/discord/subagent_card.rs services::chat::subagent_card::tests::reconnected_subagent_output_inherits_parent_previews

@@ -1,0 +1,172 @@
+use crate::domain::ids::ChannelId;
+use crate::services::chat::queue::input_owner::cold::v2_cold_observed;
+use crate::services::chat::queue::v2_cold_fixture_test_support::v2_cold_fixture;
+use crate::services::chat::status::turn_deliver::inject_codex_tests::QueuedCodex;
+use serde_json::json;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn completion_clock_keeps_retained_a_fence_without_touching_active_b_pg() {
+    let f = QueuedCodex::new(7_272_415).await;
+    let mailbox = f.shared.mailbox(ChannelId::new(f.channel));
+    let (key,original)=mailbox.v2_request(|s| {
+        let owner=s.as_mut().unwrap();let original=serde_json::to_value(&owner.snapshot.items[0]).map_err(|e|e.to_string())?;
+        let attempt=serde_json::from_value(json!({"nonce":"clock-a","provider":"codex","target":{"host":"tmux","owner":"clock-target","root":"/test","execution_nonce":"execution"},"source":{"kind":"pre_source","expected_session_id":null,"expected_transcript":null,"binding_watermark":null}})).unwrap();
+        let key=owner.reserve(attempt,serde_json::from_value(json!({"frame":"clock frame","digest":"clock","attribution":{}})).unwrap())?;
+        Ok((serde_json::to_value(key).map_err(|e|e.to_string())?,original))
+    }).await.unwrap();
+    let armed = key.clone();
+    let late = key.clone();
+    mailbox
+        .v2_request(move |s| {
+            let key = serde_json::from_value(armed).map_err(|e| e.to_string())?;
+            s.as_mut().unwrap().arm(&key, 1000).map(drop)
+        })
+        .await
+        .unwrap();
+    mailbox.v2_request(|s| {let owner=s.as_mut().unwrap();owner.tick(31_000)?;
+        let item=serde_json::from_value(json!({"author_id":7,"message_id":7272416,"channel_id":7272415,"source_message_ids":[7272416],"queued_generation":1,"text":"active B"})).unwrap();
+        owner.enqueue_fixture(&item)?;let attempt=serde_json::from_value(json!({"nonce":"clock-b","provider":"codex","target":{"host":"tmux","owner":"clock-target","root":"/test","execution_nonce":"execution"},"source":{"kind":"pre_source","expected_session_id":null,"expected_transcript":null,"binding_watermark":null}})).unwrap();
+        owner.reserve(attempt,serde_json::from_value(json!({"frame":"B","digest":"B","attribution":{}})).unwrap())?;Ok(())}).await.unwrap();
+    let completed = 1000 + 25 * 60 * 60 * 1000;
+    mailbox
+        .v2_request(move |s| {
+            let key = serde_json::from_value(late).map_err(|e| e.to_string())?;
+            s.as_mut().unwrap().settle(&key, true, completed)
+        })
+        .await
+        .unwrap();
+    let snap = mailbox
+        .v2_request(|s| s.as_ref().unwrap().json())
+        .await
+        .unwrap();
+    assert_eq!(
+        snap["terminal_identities"][0]["settled_at_ms"], completed,
+        "settlement records the completion time, not ARM time"
+    );
+    assert_eq!(
+        snap["head_injection"]["original"]["text"], "active B",
+        "late A cannot settle active B"
+    );
+    mailbox
+        .v2_request(move |s| {
+            let owner = s.as_mut().unwrap();
+            owner.tick(completed + 86_399_999)?;
+            let item = serde_json::from_value(original.clone()).unwrap();
+            assert!(
+                !owner.enqueue_fixture(&item)?,
+                "completion fence lasts a full day"
+            );
+            owner.tick(completed + 86_400_000)?;
+            assert!(
+                owner.enqueue_fixture(&serde_json::from_value(original).unwrap())?,
+                "completion fence expires from actual settlement"
+            );
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(key["attempt"]["nonce"], "clock-a");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_payload_refusal_proof_preserves_raw_without_becoming_restart_authority_pg() {
+    use crate::services::chat::runtime_store::durable_probe::{Plan, Step, Watch};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let fixture = QueuedCodex::new(7_272_425).await;
+    let mailbox = fixture.shared.mailbox(ChannelId::new(fixture.channel));
+    let path = fixture.disk_path().with_file_name("payload-refusal.json");
+    let attempt = json!({"nonce":"payload-refusal","provider":"codex","target":{"host":"herdr_core","owner":"payload-refusal","root":"/test","execution_nonce":"execution"},"source":{"kind":"pre_source","expected_session_id":null,"expected_transcript":null,"binding_watermark":null}});
+    v2_cold_fixture(
+        &mailbox,
+        path.clone(),
+        attempt.clone(),
+        "original kept after refusal".into(),
+        7272425,
+    )
+    .await
+    .unwrap();
+    let keys = Arc::new(AtomicUsize::new(0));
+    let count = keys.clone();
+    let disk = path.clone();
+    let (key, outcome) = v2_cold_observed(&mailbox, 1, Arc::new(|| 90000), move |_| {
+        let _watch = Watch::new(
+            &disk,
+            Plan {
+                fail: vec![Step::ParentSync],
+                ..Default::default()
+            },
+        );
+        crate::services::claude_tui::owner_input::payload(|| {
+            count.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        })
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        keys.load(Ordering::SeqCst),
+        0,
+        "failed payload commit authorizes no content I/O"
+    );
+    assert!(outcome.result.is_err());
+    let proof = outcome
+        .not_sent
+        .expect("a live refusing gate proves no content was entered");
+    mailbox
+        .v2_request(move |s| {
+            let owner = s.as_mut().unwrap();
+            owner.recover()?;
+            owner.retain_not_sent(
+                &serde_json::from_value(key).map_err(|e| e.to_string())?,
+                proof,
+            )
+        })
+        .await
+        .unwrap();
+    let snap = mailbox
+        .v2_request(|s| s.as_ref().unwrap().json())
+        .await
+        .unwrap();
+    assert!(snap["head_injection"].is_null());
+    assert_eq!(snap["retained_inputs"][0]["disposition"], "known_not_sent");
+    assert_eq!(
+        snap["retained_inputs"][0]["input"]["original"]["text"],
+        "original kept after refusal"
+    );
+    mailbox
+        .v2_adopt(path, "cold-scope-7272425".into())
+        .await
+        .unwrap();
+    assert!(
+        v2_cold_observed(&mailbox, 100000, Arc::new(|| 100000), |_| Ok(()))
+            .await
+            .is_err(),
+        "retained proof is not a replay permit"
+    );
+    assert_eq!(keys.load(Ordering::SeqCst), 0);
+    let other = fixture.shared.mailbox(ChannelId::new(7272426));
+    v2_cold_fixture(
+        &other,
+        fixture.disk_path().with_file_name("ambiguous-content.json"),
+        attempt,
+        "maybe sent".into(),
+        7272426,
+    )
+    .await
+    .unwrap();
+    let (_, outcome) = v2_cold_observed(&other, 1, Arc::new(|| 90000), |_| {
+        crate::services::claude_tui::owner_input::payload(|| {
+            Err::<(), _>("ambiguous transport acknowledgement".into())
+        })
+    })
+    .await
+    .unwrap();
+    assert!(outcome.result.is_err());
+    assert!(
+        outcome.not_sent.is_none(),
+        "content entered before an error cannot become KnownNotSent"
+    );
+}

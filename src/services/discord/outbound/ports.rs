@@ -1,4 +1,4 @@
-use crate::services::discord::outbound::bot_http;
+use crate::services::chat::outbound::bot_http;
 use std::sync::Arc;
 
 use adk_runtime::services::discord_http::admitted;
@@ -11,12 +11,12 @@ use super::transport::{SerenityOutboundClient, channel_unavailable};
 use crate::domain::channel::{ChannelMessage, MarkedMessage};
 use crate::domain::ids::{ChannelId, MessageId, UserId};
 use crate::domain::outbound::OutboundDelivery;
-use crate::services::discord::id_bridge::{
+use crate::services::chat::ids::{
     channel_id, message_id, sdk_channel, sdk_message, sdk_user, user_id,
 };
-use crate::services::discord::outbound::bot_http::RuntimeHttpCache;
-use crate::services::discord::shared_state::PortFuture;
-use crate::services::discord::{SharedData, safety_refusal_card, settings, thread_api};
+use crate::services::chat::outbound::bot_http::RuntimeHttpCache;
+use crate::services::chat::shared_state::PortFuture;
+use crate::services::chat::{SharedData, safety_refusal_card, settings, thread_api};
 
 fn bot(cache: &RuntimeHttpCache) -> Result<Arc<Http>, String> {
     bot_http::bot(cache).ok_or_else(|| "no http".to_string())
@@ -53,7 +53,7 @@ pub async fn discard_post(http: Arc<Http>, channel: ChannelId, message_id: Messa
 pub fn channel(
     cache: &RuntimeHttpCache,
     gateway_only: bool,
-) -> Option<crate::services::discord::shared_state::TurnIo> {
+) -> Option<crate::services::chat::shared_state::TurnIo> {
     if gateway_only {
         bot_http::context(cache).map(Into::into)
     } else {
@@ -185,6 +185,6 @@ pub fn close_thread(
     })
 }
 
-pub use crate::services::discord::commands::control::{IdleClear, check_idle};
+pub use crate::services::chat::actions::control::{IdleClear, check_idle};
 #[cfg(windows)]
-pub use crate::services::discord::commands::control::{WINDOWS_RELAY, WindowsRelay};
+pub use crate::services::chat::actions::control::{WINDOWS_RELAY, WindowsRelay};

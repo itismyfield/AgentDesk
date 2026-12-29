@@ -1,10 +1,10 @@
-use crate::services::discord::formatting::text_reply;
-use crate::services::discord::id_bridge;
-use crate::services::discord::outbound::bot_http::provider_http;
+use crate::services::chat::formatting::text_reply;
+use crate::services::chat::ids;
+use crate::services::chat::outbound::bot_http::provider_http;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-use crate::services::discord::a2ui::{DiscordMessage, command::reply};
+use crate::services::chat::a2ui::{DiscordMessage, command::reply};
 use poise::serenity_prelude as serenity;
 use serde_json::json;
 
@@ -29,13 +29,15 @@ fn prune_node_picker_pending() {
     NODE_PICKER_PENDING.retain(|_, entry| entry.updated_at.elapsed() <= NODE_PICKER_TTL);
 }
 
+#[path = "../../chat/actions/node/choice.rs"]
 pub mod choice;
+#[path = "../../chat/actions/move_node.rs"]
 pub mod movement;
 use crate::services::turn_orchestrator::native_settlement::IdleBlock;
-pub(in crate::services::discord) use choice::channel_node_override;
+pub(in crate::services::chat) use choice::channel_node_override;
 use choice::*;
 
-pub(in crate::services::discord) fn is_node_picker_custom_id(custom_id: &str) -> bool {
+pub(in crate::services::chat) fn is_node_picker_custom_id(custom_id: &str) -> bool {
     custom_id == NODE_PICKER_CUSTOM_ID
 }
 
@@ -77,12 +79,12 @@ fn build_node_picker_components(
 
 #[doc = "이 채널에서 대화를 실행할 컴퓨터를 고릅니다"]
 #[poise::command(slash_command, rename = "node")]
-pub(in crate::services::discord) async fn cmd_node(ctx: Context<'_>) -> Result<(), Error> {
+pub(in crate::services::chat) async fn cmd_node(ctx: Context<'_>) -> Result<(), Error> {
     authorize_command!(ctx, "/node");
 
     ctx.defer().await?;
     let (shared, provider) = (&ctx.data().shared, &ctx.data().provider);
-    let channel_id = id_bridge::channel_id(ctx.channel_id());
+    let channel_id = ids::channel_id(ctx.channel_id());
     let parent = inherited_settings_parent(channel_id).map(|(id, _)| id);
     let identity = OwnerIdentity::new(provider.as_str(), &parent.unwrap_or(channel_id).to_string());
     let preference = match shared.pg_pool.as_ref() {
@@ -139,7 +141,7 @@ pub(in crate::services::discord) async fn cmd_node(ctx: Context<'_>) -> Result<(
     NODE_PICKER_PENDING.insert(
         posted,
         NodePickerPending {
-            owner: id_bridge::user_id(ctx.author().id),
+            owner: ids::user_id(ctx.author().id),
             target_channel_id: channel_id,
             updated_at: Instant::now(),
             revision,
@@ -150,12 +152,12 @@ pub(in crate::services::discord) async fn cmd_node(ctx: Context<'_>) -> Result<(
     Ok(())
 }
 
-pub(in crate::services::discord) async fn handle_node_picker_interaction(
+pub(in crate::services::chat) async fn handle_node_picker_interaction(
     ctx: &serenity::Context,
     component: &serenity::ComponentInteraction,
     data: &Data,
 ) -> Result<(), Error> {
-    let user_id = id_bridge::user_id(component.user.id);
+    let user_id = ids::user_id(component.user.id);
     let user_name = &component.user.name;
     if !check_auth(user_id, user_name, &data.shared, &data.token).await {
         return ephemeral_reply(ctx, component, "이 봇을 사용할 권한이 없어요.").await;
@@ -166,7 +168,7 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
         .get(&message_id)
         .filter(|entry| {
             entry.updated_at.elapsed() <= NODE_PICKER_TTL
-                && entry.target_channel_id == id_bridge::channel_id(component.channel_id)
+                && entry.target_channel_id == ids::channel_id(component.channel_id)
                 && entry.provider == data.provider.as_str()
         })
         .map(|entry| entry.clone())
@@ -190,7 +192,7 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
         return Ok(());
     };
 
-    use crate::services::discord::outbound::ports::IdleClear;
+    use crate::services::chat::outbound::ports::IdleClear;
     let channel = pending.target_channel_id.get();
     let warn = |why| private_followup(ctx, component, why);
     let selected = (selected != NODE_PICKER_RESET_VALUE).then_some(selected);
@@ -255,6 +257,7 @@ async fn finish(
 }
 
 #[cfg(test)]
+#[path = "node/tests"]
 mod tests {
     use super::*;
 

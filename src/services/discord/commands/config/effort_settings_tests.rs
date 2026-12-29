@@ -3,9 +3,9 @@ use super::session_override_cluster_characterization_tests::test_rt as runtime;
 use super::*;
 use crate::config::{TestEnvVarGuard, TestRuntimeRootGuard};
 use crate::domain::ids::ChannelId;
-use crate::services::discord::model_catalog::launch::{channel_effort_level, turn_launch_settings};
-use crate::services::discord::settings::{SettingsChannel, resolve_role_binding};
-use crate::services::discord::{
+use crate::services::chat::models::launch::{channel_effort_level, turn_launch_settings};
+use crate::services::chat::settings::{SettingsChannel, resolve_role_binding};
+use crate::services::chat::{
     SharedData, make_shared_data_for_tests, settings::direct_role_binding,
 };
 use std::path::Path;
@@ -18,9 +18,9 @@ const LUNA: &str = "gpt-6-luna";
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn last_session_path_uses_scoped_pool_without_bridge_pg() {
-    use crate::services::discord::host_defer_gate::tests::map_channel;
-    use crate::services::discord::internal_api::with_scoped_for_tests;
-    use crate::services::discord::make_shared_data_for_tests_with_storage;
+    use crate::services::chat::host_defer_gate::tests::map_channel;
+    use crate::services::chat::local_api::with_scoped_for_tests;
+    use crate::services::chat::make_shared_data_for_tests_with_storage;
 
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let public = db.connect_and_migrate().await;
@@ -122,7 +122,7 @@ fn fixture(check: impl FnOnce(&Arc<SharedData>, ChannelId, &Path)) {
         ]
     })).unwrap()).unwrap();
     let _restore =
-        crate::services::discord::health::test_support::HostingConfig::tui(&["claude", "codex"]);
+        crate::services::chat::status::test_support::HostingConfig::tui(&["claude", "codex"]);
     let shared = make_shared_data_for_tests();
     check(&shared, ChannelId::new(8109101), &home);
 }
@@ -165,7 +165,7 @@ fn capability_false_or_unknown_has_zero_save_stop() {
                 );
             }
             assert!(
-                !crate::services::discord::runtime_store::bot_settings_path()
+                !crate::services::chat::runtime_store::bot_settings_path()
                     .unwrap()
                     .exists()
             );
@@ -176,8 +176,8 @@ fn capability_false_or_unknown_has_zero_save_stop() {
 
 #[test]
 fn codex_fast_requires_advertised_priority_and_launch_requests_the_selected_tier() {
+    use crate::services::chat::actions::fast_mode::fast_save_notice;
     use crate::services::codex::{CodexLaunchOptions, build_codex_tui_args};
-    use crate::services::discord::commands::fast_mode::fast_save_notice;
 
     fixture(|shared, channel, home| {
         let _hosted = on_hosted(channel);
@@ -215,7 +215,7 @@ fn codex_fast_requires_advertised_priority_and_launch_requests_the_selected_tier
                 assert_eq!(toggle().await.unwrap(), notice);
                 assert_eq!(shared.channel_fast_mode_setting(channel).await, None);
                 assert!(
-                    !crate::services::discord::runtime_store::bot_settings_path()
+                    !crate::services::chat::runtime_store::bot_settings_path()
                         .unwrap()
                         .exists()
                 );
@@ -316,7 +316,7 @@ fn codex_channel_yaml_effort_reaches_launch_without_a_saved_level() {
 
 #[test]
 fn e2e_codex_launch_uses_yaml_instead_of_persisted_model_and_effort() {
-    use crate::services::discord::e2e_control::TestControlGuard;
+    use crate::services::chat::e2e_control::TestControlGuard;
 
     fixture(|shared, channel, _| {
         let _hosted = on_hosted(channel);
@@ -344,7 +344,7 @@ fn e2e_codex_launch_uses_yaml_instead_of_persisted_model_and_effort() {
                     .await
                     .unwrap()
             );
-            let saved = crate::services::discord::settings::load_bot_settings(TOKEN);
+            let saved = crate::services::chat::settings::load_bot_settings(TOKEN);
             let key = channel.to_string();
             assert_eq!(
                 saved.channel_model_overrides.get(&key).map(String::as_str),
@@ -402,7 +402,7 @@ fn codex_effort_persists_and_restores_on_its_channel() {
                     .await
                     .unwrap()
             );
-            let stored = crate::services::discord::settings::load_bot_settings(TOKEN);
+            let stored = crate::services::chat::settings::load_bot_settings(TOKEN);
             assert_eq!(
                 stored
                     .channel_effort_levels
@@ -441,8 +441,8 @@ fn codex_effort_persists_and_restores_on_its_channel() {
 #[cfg(unix)]
 #[test]
 fn hosted_claude_offers_and_saves_ultra_for_a_supported_model() {
+    use crate::services::chat::host_defer_gate::tests::map_channel;
     use crate::services::claude::capability_probe::tests::{answer, stand_in};
-    use crate::services::discord::host_defer_gate::tests::map_channel;
 
     fixture(|shared, channel, home| {
         let local =
@@ -592,7 +592,7 @@ fn ultra_saved_model_change_rejects_unsupported_model() {
                         assert!(!settings.channel_model_overrides.contains_key(&key));
                     }
                 }
-                let saved = crate::services::discord::settings::load_bot_settings(TOKEN);
+                let saved = crate::services::chat::settings::load_bot_settings(TOKEN);
                 assert_eq!(
                     saved.channel_model_overrides.get(&key).map(String::as_str),
                     supported.then_some(model)
@@ -657,7 +657,7 @@ fn effort_rechecks_the_role_after_waiting_for_settings() {
                     .channel_effort_levels
                     .contains_key(&channel.to_string())
             );
-            let saved = crate::services::discord::settings::load_bot_settings(TOKEN);
+            let saved = crate::services::chat::settings::load_bot_settings(TOKEN);
             assert!(saved.channel_effort_levels.is_empty());
         })
     });
@@ -712,9 +712,8 @@ fn a_bound_codex_thread_under_a_hosted_parent_accepts_effort_pg() {
         runtime().block_on(async {
             let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
-            let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(
-                pool.clone(),
-            ));
+            let shared =
+                crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
             let (parent, thread, tmux) = (8_118_490, 8_118_491, "AgentDesk-codex-s2a1-effort");
             let node =
                 crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
@@ -749,7 +748,7 @@ fn a_bound_codex_thread_under_a_hosted_parent_accepts_effort_pg() {
                  VALUES ($1, 'codex', 'idle', 'discord_channel', $2, $3, $4)",
             )
             .bind(
-                crate::services::discord::adk_session::build_namespaced_session_key(
+                crate::services::chat::adk_session::build_namespaced_session_key(
                     &shared.token_hash,
                     &ProviderKind::Codex,
                     tmux,
@@ -792,7 +791,7 @@ fn a_bound_codex_thread_under_a_hosted_parent_accepts_effort_pg() {
 
 #[test]
 fn a_thread_launches_with_its_own_then_its_parents_then_the_yaml_model_and_effort() {
-    use crate::services::discord::e2e_control::TestControlGuard;
+    use crate::services::chat::e2e_control::TestControlGuard;
 
     fixture(|shared, parent, _| {
         let thread = ChannelId::new(8109111);
@@ -888,7 +887,7 @@ fn default_settings_round_trip_without_a_session() {
                     .unwrap();
                 let file = || {
                     std::fs::read(
-                        crate::services::discord::runtime_store::bot_settings_path().unwrap(),
+                        crate::services::chat::runtime_store::bot_settings_path().unwrap(),
                     )
                     .unwrap()
                 };
@@ -964,7 +963,7 @@ fn default_settings_codex_uses_launch_home_on_reset() {
             model(Some(SOL.into())).await.unwrap().unwrap();
             config(LUNA);
             let notice =
-                crate::services::discord::model_picker_interaction::persist_model_picker_notice(
+                crate::services::chat::model_picker_interaction::persist_model_picker_notice(
                     shared,
                     TOKEN,
                     channel,
@@ -974,7 +973,7 @@ fn default_settings_codex_uses_launch_home_on_reset() {
                 .await
                 .unwrap();
             assert!(notice.contains("effort도 기본값"), "{notice}");
-            let saved = crate::services::discord::settings::load_bot_settings(TOKEN);
+            let saved = crate::services::chat::settings::load_bot_settings(TOKEN);
             assert!(
                 !saved
                     .channel_model_overrides

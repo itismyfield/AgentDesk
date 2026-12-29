@@ -50,7 +50,7 @@ pub(crate) struct DiscordSendmessageArgs {
 pub(crate) struct SendArgs {
     #[arg(
         long,
-        help = crate::services::discord::outbound::send_target::SEND_TARGET_CONTRACT
+        help = crate::services::chat::outbound::send_target::SEND_TARGET_CONTRACT
     )]
     pub(crate) target: String,
     /// Source label recorded in the send envelope

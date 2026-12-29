@@ -1,9 +1,9 @@
 mod handle_send_contract_tests {
 
-    use crate::services::discord::health::HealthRegistry;
+    use crate::services::chat::status::HealthRegistry;
     use crate::services::message_outbox::source_registry::SendCallerClass;
 
-    use crate::services::discord::outbound::send_api::handle_send_with_caller;
+    use crate::services::chat::outbound::send_api::handle_send_with_caller;
 
     async fn assert_source_gate_body(
         caller_class: SendCallerClass,
@@ -86,8 +86,8 @@ mod handle_send_contract_tests {
 }
 
 mod manual_delivery_api_contract_tests {
-    use crate::services::discord::health::HealthRegistry;
-    use crate::services::discord::outbound::send_api::handle_send;
+    use crate::services::chat::outbound::send_api::handle_send;
+    use crate::services::chat::status::HealthRegistry;
 
     #[tokio::test]
     async fn api_send_rejects_user_supplied_message_outbox_delivery_id_namespace() {
@@ -117,10 +117,10 @@ mod manual_delivery_api_contract_tests {
 mod send_gate_host_tests {
     use crate::domain::ids::ChannelId;
     use crate::domain::provider::ProviderKind;
-    use crate::services::discord::outbound::send_gate;
+    use crate::services::chat::outbound::send_gate;
     #[tokio::test]
     async fn provider_notice_uses_channel_owner_tool_card_credentials() {
-        use crate::services::discord::{health::HealthRegistry, make_shared_data_for_tests};
+        use crate::services::chat::{make_shared_data_for_tests, status::HealthRegistry};
         use std::sync::Arc;
         let registry = HealthRegistry::new();
         let first = make_shared_data_for_tests();
@@ -139,10 +139,10 @@ mod send_gate_host_tests {
             .unwrap();
         registry.register("claude".into(), Arc::clone(&first)).await;
         registry.register("claude".into(), Arc::clone(&owner)).await;
-        crate::services::discord::outbound::bot_http::clients(&registry)
+        crate::services::chat::outbound::bot_http::clients(&registry)
             .register_http(
                 "claude".into(),
-                crate::services::discord::outbound::bot_http::bot(&first.http).unwrap(),
+                crate::services::chat::outbound::bot_http::bot(&first.http).unwrap(),
             )
             .await;
         let options = send_gate::ManualOutboundOptions {
