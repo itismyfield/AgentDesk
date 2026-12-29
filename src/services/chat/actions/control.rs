@@ -132,6 +132,8 @@ async fn clear_with_audit(
         .is_some_and(|s| s.cancel_token.is_some() && s.active_turn_kind.is_background())
         || super::super::agy_delivery::autonomous::has_running(id, p);
     let pool = shared.pg_pool.as_ref();
+    #[cfg(unix)]
+    let background = background || native::settlement::pending_child(shared, channel_id).await?;
     if let Some(pool) = pool
         && (background || crate::db::agents::background(pool, id, p).await?)
     {

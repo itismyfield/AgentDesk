@@ -69,6 +69,35 @@ impl SharedData {
     }
 }
 
+pub(in super::super) async fn pending_child(
+    shared: &SharedData,
+    channel: ChannelId,
+) -> anyhow::Result<bool> {
+    let Some(pool) = &shared.pg_pool else {
+        return Ok(false);
+    };
+    if shared.provider != ProviderKind::Claude || uses_relay(&shared.provider, channel.get()) {
+        return Ok(false);
+    }
+    let HostedLookup::Found(row) = canonical_host(shared, pool, channel).await else {
+        return Ok(false);
+    };
+    let HostedRecord::Known(host) = row.record else {
+        return Ok(false);
+    };
+    if host.state != HostedState::Bound || host.is_recorded() || host.external().is_some() {
+        return Ok(false);
+    }
+    Ok(tokio::task::spawn_blocking(move || {
+        crate::services::claude_tui::activity::pending_child(
+            &host.owner.logical_key,
+            channel.get(),
+            &host.execution_nonce,
+        )
+    })
+    .await?)
+}
+
 pub(in super::super) async fn route_clear(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
