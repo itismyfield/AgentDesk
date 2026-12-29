@@ -17,6 +17,7 @@ pub struct WindowQuestion {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChoiceWindow {
+    pub first_screen: bool,
     pub opened: uuid::Uuid,
     pub nonce: String,
     pub owner: HostedOwner,
@@ -120,6 +121,7 @@ pub(super) fn note(channel: u64, run: &HostReading, facts: Option<&InputFacts>) 
             return windows.insert(channel, None) != Some(None);
         };
         if let Some(Some(last)) = windows.get_mut(&channel)
+            && last.first_screen == run.first_screen
             && last.nonce == run.nonce
             && last.owner == run.owner
             && last.question == question
@@ -128,6 +130,7 @@ pub(super) fn note(channel: u64, run: &HostReading, facts: Option<&InputFacts>) 
             return last.record.replace(record.clone()).as_ref() != Some(record);
         }
         let window = ChoiceWindow {
+            first_screen: run.first_screen,
             opened: uuid::Uuid::new_v4(),
             nonce: run.nonce.clone(),
             owner: run.owner.clone(),
