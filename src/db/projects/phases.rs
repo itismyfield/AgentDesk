@@ -28,6 +28,20 @@ macro_rules! open_choice {
 }
 pub(super) use open_choice;
 
+macro_rules! latest_stop {
+    () => {
+        "LEFT JOIN LATERAL (
+                     SELECT NULLIF(r.stage_id, '$budget') AS stage_id,
+                         r.verdict->>'choice' = 'stop' AS user_stopped,
+                         COALESCE(r.evidence->>'error', r.verdict->>'comment') AS text
+                     FROM stage_runs r
+                     WHERE i.status = 'failed' AND r.item_uid = i.uid AND r.outcome = 'stopped'
+                       AND r.revoked_at IS NULL
+                     ORDER BY r.settled_at DESC LIMIT 1) f ON true"
+    };
+}
+pub(super) use latest_stop;
+
 macro_rules! listed {
     ($labels:literal, $rest:literal) => {
         concat!(
@@ -50,6 +64,7 @@ macro_rules! listed {
                               THEN run.since END) AS since,
                      run.phases AS active, run.choice_url, c.stage AS pending_stage,
                      CASE
+                         WHEN f.user_stopped THEN 'user_stopped'
                          WHEN i.status IN ('draft','done','cancelled','failed') THEN i.status
                          WHEN a.request_id IS NOT NULL THEN 'approval'
                          WHEN i.hold_reason IS NOT NULL THEN CASE i.hold_condition->>'kind'
@@ -77,13 +92,7 @@ macro_rules! listed {
                              ELSE COALESCE(c.labels->>c.reason, '이어서 할 차례를 기다려요') END) END AS pending
                  FROM project_items i JOIN projects p ON p.id = i.project_id
                  LEFT JOIN approvals a ON a.item_uid = i.uid
-                 LEFT JOIN LATERAL (
-                     SELECT NULLIF(r.stage_id, '$budget') AS stage_id,
-                         COALESCE(r.evidence->>'error', r.verdict->>'comment') AS text
-                     FROM stage_runs r
-                     WHERE i.status = 'failed' AND r.item_uid = i.uid AND r.outcome = 'stopped'
-                       AND r.revoked_at IS NULL
-                     ORDER BY r.settled_at DESC LIMIT 1) f ON true
+                 ", $crate::db::projects::phases::latest_stop!(), "
                  LEFT JOIN LATERAL (
                      SELECT r.stage_id, r.executor->>'tool' AS tool, y.why, q.prompt, q.choice_url, r.evidence->>'error' AS repo_error,
                          ' 재확인이 ' || to_char(COALESCE(r.check_after, (r.evidence->>'recheck_at')::timestamptz)
@@ -160,6 +169,7 @@ macro_rules! listed {
                      WHERE i.status = 'waiting' AND e.item_uid = i.uid
                        AND d.released_at IS NULL) needs ON true
                  CROSS JOIN LATERAL (SELECT CASE
+                     WHEN f.user_stopped THEN NULL
                      WHEN i.status = 'failed' THEN jsonb_build_object(
                          'reason', 'failed', 'text', COALESCE(f.text, '멈추기로 골랐어요.'))
                      WHEN i.board_stage = '$done' THEN NULL

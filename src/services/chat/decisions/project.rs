@@ -17,7 +17,7 @@ use crate::services::project_engine::{
     DecisionClose, DecisionConclusion,
     agent::parent_of,
     decision::{asker, review_options},
-    rules::prepare,
+    rules::{answer_goals, prepare},
 };
 
 const IMAGES: usize = 4;
@@ -79,12 +79,29 @@ async fn submit_once(
         .bind(actor)
         .execute(&mut *tx)
         .await?;
-    let route = parent_of(&mut *tx, actor, None)
+    let goal = report["goal_review"].as_str();
+    let review_project = goal.or_else(|| report["rule_review"].as_str());
+    let pending = if let Some(project) = review_project {
+        let p = projects::lock(&mut tx, project).await?;
+        let rows = events::pending_reviews(&mut tx, project, true, goal.is_some()).await?;
+        let row = rows
+            .into_iter()
+            .find(|r| r["review"] == id.to_string())
+            .ok_or_else(denied)?;
+        Some((p, row))
+    } else {
+        None
+    };
+    let provider = pending
+        .as_ref()
+        .filter(|_| goal.is_some())
+        .and_then(|(_, r)| r["recipient"][1].as_str());
+    let route = parent_of(&mut *tx, actor, provider)
         .await
         .map_err(|_| denied())?;
     let recipient = json!([actor, route.0, route.1]);
     let valid = |p: &projects::Project, r: &Value| {
-        p.live()
+        (p.live() || goal.is_some() && p.status == crate::domain::pipeline::ProjectStatus::Active)
             && asker(config, p) == actor
             && r["recipient"] == recipient
             && r["token"] == digest(&token)
@@ -92,13 +109,18 @@ async fn submit_once(
     let spec = &report["decision"];
     let channel = route.1;
     let mut created = None;
-    if let Some(project) = report["rule_review"].as_str() {
-        let p = projects::lock(&mut tx, project).await?;
-        let pending = events::pending_rules(&mut tx, project, true).await?;
-        let ours = |r: &Value| {
-            r["review"] == id.to_string() && r["proposals"] != json!([]) && valid(&p, r)
-        };
-        let mut review = pending.into_iter().find(ours).ok_or_else(denied)?;
+    if let Some((p, mut review)) = pending {
+        if !valid(&p, &review) || review["proposals"] == json!([]) {
+            return Err(denied());
+        }
+        if goal.is_some() {
+            let states = p.goal_states(&mut tx).await?;
+            if !answer_goals(&mut tx, &p, &review, &states, Some(report)).await? {
+                return Err(denied());
+            }
+            tx.commit().await?;
+            return Ok(Break(json!({"accepted":true})));
+        }
         if review["revision"] != p.pipeline_revision {
             let code = "pipeline_revision_conflict";
             return Err(conflict(code, "단계 정의가 바뀌었습니다."));
@@ -548,4 +570,137 @@ pub(super) mod settlement {
         runtime::wake();
         Ok(true)
     }
+}
+
+fn goal_question(actor: &str, owner: &str, row: &Value) -> Result<Check, ProjectError> {
+    let goal = &row["goal"];
+    let first = &row["first"];
+    let final_answer = if row["again"].is_object() {
+        &row["again"]
+    } else {
+        first
+    };
+    let target = final_answer["value"]
+        .as_f64()
+        .filter(|v| Some(*v) != goal["value"].as_f64());
+    let number = row["measured"].as_f64().map_or_else(
+        || "아직 잰 값이 없어요".into(),
+        |v| format!("잰 값은 {v}입니다"),
+    );
+    let what = format!(
+        "{} ({} {})",
+        goal["text"]
+            .as_str()
+            .unwrap_or_default()
+            .chars()
+            .take(180)
+            .collect::<String>(),
+        goal["op"].as_str().unwrap_or_default(),
+        goal["value"]
+    );
+    let state = if row["error"].is_string() {
+        "도구가 값을 재지 못했어요.".to_owned()
+    } else {
+        format!("{number}.")
+    };
+    let check = if row["other"]["choice"] == "agree" {
+        "다른 회사도 동의했어요. "
+    } else {
+        "다른 회사의 반대 의견입니다. "
+    };
+    let reasons = [
+        ("담당자의 판단입니다. ", &first["reason"]),
+        (check, &row["other"]["reason"]),
+        ("담당자가 다시 검토했어요. ", &row["again"]["reason"]),
+        ("", &row["note"]),
+    ];
+    let why = reasons
+        .into_iter()
+        .filter_map(|(label, v)| {
+            Some(format!(
+                "{label}{}",
+                v.as_str()?.trim().chars().take(140).collect::<String>()
+            ))
+        })
+        .collect::<Vec<_>>()
+        .join(" / ");
+    let mut choices = Vec::new();
+    if let Some(v) = target {
+        choices.push(json!({"key":"change","label":format!("목표를 {v}로 바꾸기"),"effect":"새 목표로 다시 확인해요."}));
+    }
+    choices.push(json!({"key":"remove","label":"이 목표 빼기","effect":"이 목표를 빼고 나머지 조건을 만족하면 끝내요."}));
+    choices.push(json!({"key":"keep","label":"목표를 그대로 두고 더 하기","effect":"담당자에게 새 일감을 넣어 달라고 해요."}));
+    let recommend = match target {
+        Some(v) => format!("담당자가 제안한 목표는 {v}입니다. 이 숫자로 바꿀지 골라 주세요."),
+        None => "목표를 유지하려면 더 하기를 골라 주세요.".to_owned(),
+    };
+    let keys = choices
+        .iter()
+        .filter_map(|o| Some((o["key"].as_str()?, None)))
+        .collect();
+    let spec = json!({"title":format!("{} 목표를 어떻게 할까요?",what.chars().take(60).collect::<String>()),
+        "what":what,"state":state,"why_now":why,"recommend":recommend,"context":format!("{what}\n{state}\n{why}\n{recommend}"),"options":choices});
+    let missing = || invalid("goal_review_missing", "목표 점검 기록이 없어요.");
+    let id = row["reference"]
+        .as_str()
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(missing)?;
+    let channel = row["channel"].as_u64().ok_or_else(missing)?;
+    Ok((
+        channel,
+        ask_for_run(actor, id, &spec, keys, owner, false)?,
+        vec![],
+    ))
+}
+
+pub(crate) const POST_GOAL: crate::services::project_engine::PostGoal =
+    |pool, config, tx, project, row| Box::pin(post_goal(pool, config, tx, project, row));
+
+async fn post_goal(
+    pool: &PgPool,
+    config: &Config,
+    mut tx: PgTransaction<'static>,
+    p: &projects::Project,
+    mut row: Value,
+) -> Result<(), ProjectError> {
+    let actor = asker(config, p);
+    let owner = digest(&Uuid::new_v4());
+    tx.rollback().await?;
+    let reviewed = async {
+        let check = goal_question(actor, &owner, &row)?;
+        let scores = super::review(pool, &check.1, check.0)
+            .await
+            .map_err(refused)?;
+        Ok::<_, ProjectError>((check, scores))
+    }
+    .await;
+    if crate::db::global_stop::current(pool).await?.is_some() {
+        return Ok(());
+    }
+    tx = pool.begin().await?;
+    let locked = projects::lock(&mut tx, &p.id).await?;
+    if !locked.live() || !locked.goal_states(&mut tx).await?.contains(&row) {
+        return Ok(());
+    }
+    let ready = match reviewed {
+        Ok(ready) => ready,
+        Err(error) if error.cause == projects::Cause::Invalid => {
+            row["phase"] = json!(if row["refusal"].is_null() {
+                "again"
+            } else {
+                "closed"
+            });
+            row["refusal"] = json!(format!("결정 글을 올리지 못했어요. {}", error.message));
+            events::record(&mut tx, locked.at(), "goal_wait", "server", row).await?;
+            return Ok(tx.commit().await?);
+        }
+        Err(error) => return Err(error),
+    };
+    let current = goal_question(asker(config, &locked), &owner, &row)?;
+    let (request, created) = save(&mut tx, current, &owner, ready).await?;
+    row["refusal"] = Value::Null;
+    row["request"] = json!(request);
+    row["phase"] = json!("user");
+    events::record(&mut tx, p.at(), "goal_asked", actor, row).await?;
+    finish(pool, tx, created).await
 }
