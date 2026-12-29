@@ -205,9 +205,10 @@ async fn read_authority(
         ),
     >(
         "WITH managed AS MATERIALIZED (
-             SELECT DISTINCT channel_id FROM intake_outbox
+             SELECT DISTINCT channel_id FROM intake_outbox d
              WHERE provider = $1 AND channel_id = ANY($2::TEXT[])
                AND routing_receipt_id IS NOT NULL
+               AND (routing_state='admitted' OR EXISTS(SELECT 1 FROM intake_session_owners WHERE provider=$1 AND raw_channel_id=d.channel_id))
          ), active_owners AS MATERIALIZED (
              SELECT raw_channel_id, owner_instance_id, generation FROM intake_session_owners
              WHERE provider = $1 AND status = 'active' AND raw_channel_id = ANY($2::TEXT[])

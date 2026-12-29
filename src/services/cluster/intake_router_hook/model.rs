@@ -84,6 +84,7 @@ pub enum IntakeBlockedReason {
     RoutingDependencyFailed { detail: String },
     RemoteOWriter { owner_instance_id: String },
     ExternalSessionUnbound,
+    StreamRequired,
     WriterStartupFailed,
 }
 
