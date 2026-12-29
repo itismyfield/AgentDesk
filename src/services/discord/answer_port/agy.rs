@@ -194,14 +194,6 @@ impl Transport for GatewayPort {
 }
 
 impl crate::services::chat::agy_delivery::LiveTransport for GatewayPort {
-    async fn typing(&self, channel: u64) {
-        crate::services::chat::watch::typing::resume_recorded(
-            self.http.clone(),
-            ChannelId::new(channel),
-        )
-        .await;
-    }
-
     async fn activity(&self, channel: u64, id: NonZeroU64) -> Result<Option<Evidence>, String> {
         use super::http_status;
         match admitted(
@@ -555,6 +547,7 @@ mod tests {
             .unwrap();
         };
         let source = TranscriptSource {
+            typing_bot: Some("fixture".into()),
             session_key: "acp-projection".into(),
             logical_channel: channel.get(),
             channel_name: None,
@@ -1098,6 +1091,7 @@ mod tests {
         let provider = ProviderKind::Antigravity;
         let channel = 8_340;
         let source = TranscriptSource {
+            typing_bot: Some("fixture".into()),
             session_key: "acp-cut".into(),
             logical_channel: channel,
             channel_name: None,

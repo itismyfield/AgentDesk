@@ -93,11 +93,9 @@ pub mod ui;
 pub mod services {
     pub(crate) use adk_runtime::services::agy_acp;
     pub(crate) use adk_runtime::services::channel_roles;
-    pub(crate) use adk_runtime::services::claude;
     pub(crate) use adk_runtime::services::claude_command;
     pub(crate) use adk_runtime::services::claude_tui;
     pub(crate) use adk_runtime::services::cluster;
-    pub(crate) use adk_runtime::services::codex;
     pub(crate) use adk_runtime::services::codex_tui;
     pub(crate) use adk_runtime::services::git;
     pub(crate) use adk_runtime::services::memory;
@@ -107,7 +105,6 @@ pub mod services {
     pub(crate) use adk_runtime::services::process;
     pub(crate) use adk_runtime::services::process_boot;
     pub(crate) use adk_runtime::services::provider;
-    pub(crate) use adk_runtime::services::provider_cli;
     pub(crate) use adk_runtime::services::provider_usage;
     pub(crate) use adk_runtime::services::session_forwarding;
     pub(crate) use adk_runtime::services::session_host;
@@ -137,7 +134,7 @@ pub mod services {
     #[allow(dead_code)]
     pub mod operator_connectors;
     pub mod project_engine;
-    pub mod provider_exec;
+    pub use adk_runtime::services::provider_exec;
     pub mod queue;
     pub mod routines;
     pub mod running_binary;
