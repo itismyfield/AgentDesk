@@ -378,7 +378,14 @@ pub async fn create(
     scope.check(workspace, &definition).await?;
     let agent = body.project.decision_agent.as_deref();
     scope.asks(workspace, agent).await?;
-    let project = projects::create(&scope.pool, &body.project, &definition, &actor).await;
+    let project = projects::create(
+        &scope.pool,
+        &body.project,
+        &definition,
+        &actor,
+        &scope.config.workspaces,
+    )
+    .await;
     let project = project.map_err(error)?;
     if project.umbrella_issue.is_some() {
         scope.sync(&project);
@@ -398,7 +405,7 @@ pub struct Patch {
 
 pub async fn patch(
     scope: Scope,
-    Author(actor, _): Author,
+    Author(actor, agent): Author,
     Path(id): Path<String>,
     body: Body<Patch>,
 ) -> AppResult<Json<ProjectResponse>> {
@@ -410,7 +417,15 @@ pub async fn patch(
         scope.asks(&project.workspace_id, agent.as_str()).await?;
     }
     let expected = body.expected_revision;
-    let project = projects::patch(&scope.pool, &id, expected, body.fields, &actor).await;
+    let project = projects::patch(
+        &scope.pool,
+        &id,
+        expected,
+        body.fields,
+        (&actor, agent),
+        &scope.config.workspaces,
+    )
+    .await;
     let project = project.map_err(error)?;
     if moved.contains(&true) && project.umbrella_issue.is_some() {
         scope.sync(&project);
@@ -556,7 +571,16 @@ pub async fn save(
     scope.check(&project.workspace_id, &body.definition).await?;
     let reason = explained(&body.reason)?;
     let (wanted, definition) = ((body.expected_revision, body.dry_run), &body.definition);
-    let saved = pipelines::save(&scope.pool, &id, wanted, definition, &actor, reason).await;
+    let saved = pipelines::save(
+        &scope.pool,
+        &id,
+        wanted,
+        definition,
+        &actor,
+        reason,
+        &scope.config.workspaces,
+    )
+    .await;
     json_result(saved)
 }
 

@@ -99,7 +99,8 @@ pub async fn submit(
     let token = body.token.as_deref();
     let (pool, config, report) = (&scope.pool, &scope.config, &body.report);
     let owner = body.owner.as_deref().unwrap_or_default();
-    if report.get("rule_review").is_some()
+    if report.get("goal_review").is_some()
+        || report.get("rule_review").is_some()
         || report.get("decision").is_some()
         || report.get("hold_choice").is_some()
         || report["choice"] == "retry"

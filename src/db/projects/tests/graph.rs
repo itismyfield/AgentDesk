@@ -89,9 +89,17 @@ async fn a_started_item_keeps_what_it_started_with_until_repinned_pg() {
     lab.finish(uid, "make", "", made(json!({"doc": 1}))).await;
     let mut edited = lab.pipelines["checked"].clone();
     edited["stages"][1]["pass"][0]["value"] = json!(7);
-    pipelines::save(&lab.pool, "doc", (1, false), &edited, ME, "합격선")
-        .await
-        .unwrap();
+    pipelines::save(
+        &lab.pool,
+        "doc",
+        (1, false),
+        &edited,
+        ME,
+        "합격선",
+        &lab.workspaces,
+    )
+    .await
+    .unwrap();
     let body = json!({"body": "새 본문"}).as_object().unwrap().clone();
     let revision = lab.view("doc", "a").await.item.revision;
     control::patch(&lab.pool, &lab.workspaces, ("doc", "a"), revision, body, ME)
@@ -125,9 +133,17 @@ async fn a_started_item_keeps_what_it_started_with_until_repinned_pg() {
     assert_eq!(makes.count(), 1);
     for revision in [2, 3] {
         edited["stages"][1]["pass"][0]["value"] = json!(revision + 10);
-        pipelines::save(&lab.pool, "doc", (revision, false), &edited, ME, "갱신")
-            .await
-            .unwrap();
+        pipelines::save(
+            &lab.pool,
+            "doc",
+            (revision, false),
+            &edited,
+            ME,
+            "갱신",
+            &lab.workspaces,
+        )
+        .await
+        .unwrap();
     }
     let drop_rev =
         "DELETE FROM project_pipeline_revisions WHERE project_id = 'doc' AND revision = $1";

@@ -329,6 +329,11 @@ def _check_codex_runtime(login):
         raise InstanceError("Codex native executable is unavailable")
 
 
+def _goal_tool(manifest):
+    if manifest["profile"]["features"].get("project_goals"):
+        return _committed_text(manifest["worktree"], manifest["head"], "tests/fixtures/dev_instance_tools/pages.py")
+
+
 def _role_fixture(manifest):
     source = manifest["profile"]["features"].get("claude_agent", {}).get("role_file")
     if source is None:
@@ -397,6 +402,11 @@ def _initialize_files(root, manifest, profile, instance_id, claude_login, codex_
         write_private_text(root, f"config/agents/{provider}.md",
                            role if provider == "claude" and role is not None else "Isolated test agent.\n")
     config = build_config(root, profile, manifest["api"]["port"], manifest["postgres"]["port"], instance_id)
+    tool = _goal_tool(manifest)
+    if tool is not None:
+        (root / "goal-tools").mkdir(mode=0o700)
+        write_private_text(root, "goal-tools/pages", tool)
+        (root / "goal-tools/pages").chmod(0o700)
     if config["routines"]["enabled"]:
         write_private_text(root, "routines/routine-input-probe.js",
                            'agentdesk.routines.register({name:"routine-input-probe",'
@@ -469,6 +479,11 @@ def validate(base, instance_id, ambient, require_credentials=False, check_ports=
                     matches = False
                 if not matches or (root / "config" / path.relative_to("prompts")).exists():
                     raise InstanceError("installed prompt differs from its committed template")
+            tool = _goal_tool(manifest)
+            if tool is not None:
+                path = root / "goal-tools/pages"
+                if read_regular_text(path) != tool or stat.S_IMODE(path.stat().st_mode) != 0o700:
+                    raise InstanceError("goal measurement tool differs from its declaration")
             role = _role_fixture(manifest)
             if role is not None and read_regular_text(root / "config/agents/claude.md", private=True) != role:
                 raise InstanceError("isolated role file differs from its declaration")
