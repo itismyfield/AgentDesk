@@ -280,7 +280,8 @@ fn screen_prompt(window: &ChoiceWindow, core: &CoreExecution) -> Option<Prompt> 
             if single(&lines[start..])
                 && lines[start..]
                     .iter()
-                    .any(|l| once.contains(&compact(l).as_str()))
+                    .position(|l| once.contains(&compact(l).as_str()))
+                    .is_some_and(|n| n > 1)
                 && (menu.contains("No,") || menu.contains("Deny"))
                 && !page.contains('…')
                 && !page.contains("...")
@@ -363,7 +364,9 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
     match asked {
         ChoiceRequest::Permission(..) => return None,
         ChoiceRequest::Approval { detail, allow, .. } => {
-            let (text, complete) = whole(&detail);
+            let visible = crate::domain::tool_summary::safe_section(&detail).unwrap_or_default();
+            let (text, complete) = whole(&visible);
+            let complete = complete && visible == detail && !text.trim().is_empty();
             prompt.text = format!("```\n{text}\n```");
             if complete && allow.is_some() {
                 prompt.choices.push(Answer::AllowOnce);
