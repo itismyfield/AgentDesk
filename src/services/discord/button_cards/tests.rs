@@ -1049,7 +1049,7 @@ fn check_discord_pick() {
     use crate::services::chat::{input, terminal::relay_e2e::discord_mock};
     use crate::services::session_host::HostKind;
     use poise::serenity_prelude::{FullEvent, Interaction};
-    on_desk(HostKind::HerdrCore, (86_030_061, None), async |desk| {
+    with_registered_desk(HostKind::HerdrCore, 86_030_061, async |desk| {
         let shared = desk.rig.shared.clone();
         shared.settings.write().await.owner_user_id = Some(77);
         let data = Data {
@@ -1077,11 +1077,7 @@ fn check_discord_pick() {
                 201,
             )
             .await;
-        {
-            let mut settings = data.shared.settings.write().await;
-            settings.allowed_bot_ids = vec![202];
-            settings.allowed_channel_ids = vec![desk.rig.channel.get()];
-        }
+        data.shared.settings.write().await.allowed_bot_ids = vec![202];
         for author in [201u64, 202] {
             let mut new_message: poise::serenity_prelude::Message =
                 serde_json::from_value(message()).unwrap();
@@ -1458,7 +1454,7 @@ fn codex_thread_question_after_done_accepts_one_click_and_retires_on_text_pg() {
         (86_031_416, HostKind::Rex),
     ] {
         provider_desk(
-            ProviderKind::Codex,
+            Some(ProviderKind::Codex),
             kind,
             (id, Some(id - 1)),
             false,
@@ -2316,7 +2312,7 @@ fn a_failed_save_recovers_the_original_permission_card_pg() {
 #[test]
 fn codex_permission_without_options_waits_for_terminal_input_pg() {
     provider_desk(
-        ProviderKind::Codex,
+        Some(ProviderKind::Codex),
         crate::services::session_host::HostKind::HerdrCore,
         (86_032_402, None),
         false,

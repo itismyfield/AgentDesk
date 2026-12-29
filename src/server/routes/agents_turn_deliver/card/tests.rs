@@ -427,7 +427,7 @@ fn turn_requests_cannot_answer_a_permission_card_pg() {
     use crate::server::routes::domains;
     use crate::services::chat::{
         adk_session,
-        button_cards::fixtures::{buttons, with_desk},
+        button_cards::fixtures::{buttons, with_registered_desk},
         runtime_store, status,
     };
     use crate::services::session_host::HostKind;
@@ -435,15 +435,13 @@ fn turn_requests_cannot_answer_a_permission_card_pg() {
     use crate::test_support::wait::{WAIT_CAP, await_within};
 
     let id = 86_030_077;
-    with_desk(HostKind::HerdrCore, (id, None), false, async |desk| {
+    with_registered_desk(HostKind::HerdrCore, id, async |desk| {
         let shared = &desk.rig.shared;
         let channel = id.to_string();
         let pool = desk.rig.pool();
         crate::db::agents::insert_agent_channels_for_tests(pool, "fixture", Some(&channel), None)
             .await;
-        shared.settings.write().await.allowed_channel_ids = vec![id];
         let registry = shared.health_registry().unwrap();
-        registry.register("claude".into(), shared.clone()).await;
         let mut config = desk.rig.config.clone();
         config.session_hosts = session_hosts::with_boot(|boot| boot.unwrap().config().clone());
         let _generation = runtime_store::allocate_and_publish_process_generation_for_tests(true);

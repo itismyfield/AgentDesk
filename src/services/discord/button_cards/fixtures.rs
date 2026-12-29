@@ -122,11 +122,19 @@ mod desk {
         pending: bool,
         check: impl AsyncFnOnce(&mut Desk<'_>),
     ) {
-        provider_desk(ProviderKind::Claude, kind, (id, parent), pending, check)
+        provider_desk(None, kind, (id, parent), pending, check)
+    }
+
+    pub fn with_registered_desk(
+        kind: crate::services::session_host::HostKind,
+        id: u64,
+        check: impl AsyncFnOnce(&mut Desk<'_>),
+    ) {
+        provider_desk(Some(ProviderKind::Claude), kind, (id, None), false, check)
     }
 
     pub(in crate::services::chat::button_cards) fn provider_desk(
-        provider: ProviderKind,
+        registered: Option<ProviderKind>,
         kind: crate::services::session_host::HostKind,
         (id, parent): (u64, Option<u64>),
         pending: bool,
@@ -144,6 +152,7 @@ mod desk {
         use std::mem::forget;
         use watch::activity::unbound::live::fixture_tests::Rig;
 
+        let provider = registered.clone().unwrap_or(ProviderKind::Claude);
         let core = FakeCore::start(kind);
         let bound = parent.unwrap_or(id).to_string();
         let config = boot_config(("test-node", &bound, &provider), kind, &[&core]);
@@ -172,10 +181,10 @@ mod desk {
             rig.shared.settings.write().await.provider = provider.clone();
             rig.shared.settings.write().await.owner_user_id = Some(77);
             let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
-            Arc::get_mut(&mut rig.shared).unwrap().health_registry = Arc::downgrade(&registry);
-            if provider == ProviderKind::Codex {
+            if registered.is_some() {
+                Arc::get_mut(&mut rig.shared).unwrap().health_registry = Arc::downgrade(&registry);
                 rig.shared.settings.write().await.allowed_channel_ids = vec![id];
-                registry.register("codex".into(), rig.shared.clone()).await;
+                registry.register(provider.as_str().into(), rig.shared.clone()).await;
             }
             let agent = &mut rig.config.agents[0];
             agent.provider = provider.as_str().to_owned();
