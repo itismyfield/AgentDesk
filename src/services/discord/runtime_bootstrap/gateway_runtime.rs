@@ -3,7 +3,10 @@ use crate::services::channel_roles::config_projection::{
     inherited_settings_parent, remember_channel_identity,
 };
 use crate::services::cluster::intake_worker_capabilities::GatewayCandidate;
-use crate::services::cluster::{intake_router_hook::command_target, node_registry::ClusterRuntime};
+use crate::services::cluster::{
+    intake_router_hook::command_target,
+    node_registry::{self, ClusterRuntime},
+};
 use crate::services::discord::id_bridge::{self, channel_info};
 use crate::services::discord::{
     formatting::text_reply, gateway_holder, host_defer_gate, sidecar_interaction,
@@ -172,6 +175,7 @@ pub(super) struct CommandBot {
     options: poise::FrameworkOptions<Data, Error>,
     manager: Option<Arc<serenity::ShardManager>>,
     receiver: std::sync::OnceLock<GatewayCandidate>,
+    pool: Option<sqlx::PgPool>,
 }
 
 #[async_trait::async_trait]
@@ -188,6 +192,15 @@ impl serenity::Framework for CommandBot {
                 let app = data_about_bot.application.id.to_string();
                 self.receiver
                     .get_or_init(|| GatewayCandidate::register("command", &app));
+                if let Some(pool) = self.pool.as_ref().filter(|_| self.cluster.is_clustered())
+                    && let Err(error) = node_registry::refresh_worker_node_runtime_capabilities(
+                        pool,
+                        self.cluster.instance_id(),
+                    )
+                    .await
+                {
+                    tracing::warn!(%error, "Command gateway registration delayed until heartbeat");
+                }
                 match admitted(ctx.http.get_channels(self.guild)).await {
                     Ok(channels) => channels
                         .iter()
@@ -210,8 +223,7 @@ impl serenity::Framework for CommandBot {
     }
 }
 
-const UNAVAILABLE: &str =
-    "이 채널의 실행 컴퓨터에 명령을 전달할 수 없어요. 명령을 실행하지 않았어요.";
+const UNAVAILABLE: &str = "이 채널의 실행 컴퓨터에 명령을 보낼 수 없어요. 실행 컴퓨터의 명령 봇 연결을 확인한 뒤 다시 시도해 주세요.";
 const DENIED: &str = "이 채널에서 명령을 실행할 권한이 없어요.";
 
 enum CommandRoute {
@@ -225,13 +237,15 @@ impl CommandBot {
         registry: Arc<health::HealthRegistry>,
         cluster: ClusterRuntime,
         guild: serenity::GuildId,
+        pool: Option<sqlx::PgPool>,
     ) -> Self {
         Self {
             registry,
             cluster,
             guild,
             manager: None,
-            receiver: Default::default(),
+            receiver: std::sync::OnceLock::new(),
+            pool,
             options: poise::FrameworkOptions {
                 commands: commands::registration::slash_commands(),
                 ..Default::default()
@@ -277,7 +291,7 @@ impl CommandBot {
         data: &Data,
         channel: ChannelId,
         name: &str,
-        app: serenity::ApplicationId,
+        event: &Interaction,
     ) -> Result<CommandRoute, ()> {
         use CommandRoute::*;
         let here = self.cluster.instance_id();
@@ -291,39 +305,41 @@ impl CommandBot {
         let nodes = commands::node::choice::registry_nodes(data.shared.pg_pool.as_ref())
             .await
             .map_err(|_| ())?;
-        let app = app.to_string();
+        let app = serde_json::Value::String(event.application_id().to_string());
         let receivers = nodes
             .iter()
             .filter(|node| {
                 node["status"] == "online"
                     && node["capabilities"]["discord_gateway_candidates"]["command"]
                         .as_array()
-                        .is_some_and(|ids| ids.iter().any(|id| id == app.as_str()))
+                        .is_some_and(|ids| ids.contains(&app))
             })
             .filter_map(|node| node["instance_id"].as_str())
             .collect::<std::collections::BTreeSet<_>>();
-        let provider = gateway.as_deref().and_then(|id| receivers.get(id)).copied();
+        let receiver = |id: &str| receivers.get(id).copied();
+        let provider = gateway.as_deref().and_then(receiver);
         let primary = provider
             .or_else(|| receivers.first().copied())
             .or_else(|| self.leader().then_some(here));
         let selected = match name {
-            "help" | "status" | "system-prompt" | "sidecar" | "node" | "stop" | "clear"
-            | "resume" | "skill" => primary,
             "allowall" => provider,
-            "queue" | "health" | "usage" | "cancel-queued" | "model" | "fast" | "tool-call"
-            | "thinking" | "effort" | "compact" | "restart" | "terminal" | "tuimode"
-            | "usage-footer" => {
+            "help" | "node" | "sidecar" => primary,
+            _ => {
                 let target = self.execution_node(data, channel, gateway).await;
-                target.ok().and_then(|id| {
-                    let owner = id.and_then(|id| receivers.get(id.as_str()).copied());
-                    if name == "usage-footer" {
-                        owner.or_else(|| receivers.first().copied())
-                    } else {
-                        owner
-                    }
-                })
+                let shared = event.as_autocomplete().is_none()
+                    && matches!(
+                        name,
+                        "status" | "stop" | "clear" | "resume" | "system-prompt" | "usage-footer"
+                    );
+                match target {
+                    Ok(Some(id)) => receiver(&id).or(primary.filter(|_| shared)),
+                    Ok(None) if shared => node_registry::online_hub(&nodes)
+                        .and_then(|n| receiver(n["instance_id"].as_str()?))
+                        .or(primary),
+                    Err(()) if name == "status" => primary,
+                    _ => None,
+                }
             }
-            _ => None,
         };
         Ok(match selected {
             Some(id) if id == here => Run,
@@ -420,18 +436,10 @@ impl CommandBot {
         };
         let deadline = commands::autocomplete::interaction_deadline(Some(event.id()));
         let route = async {
-            let data = command_guard::provider_data(
-                ctx,
-                &self.registry,
-                self.guild,
-                channel,
-                payload,
-                name,
-            )
-            .await?;
-            let route = self
-                .route(&data, channel, name, event.application_id())
-                .await?;
+            use command_guard::provider_data;
+            let data =
+                provider_data(ctx, &self.registry, self.guild, channel, payload, name).await?;
+            let route = self.route(&data, channel, name, event).await?;
             Ok::<_, ()>((route, data))
         };
         let result = tokio::time::timeout_at(deadline.into(), route).await;

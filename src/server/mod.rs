@@ -133,6 +133,7 @@ pub(crate) async fn run(
             crate::services::discord::runtime_bootstrap::start_command_bot(
                 registry,
                 &cluster_runtime,
+                pg_pool.clone(),
                 &config,
             ),
         );

@@ -210,7 +210,12 @@ impl Rig {
             .register_standby("claude".into(), data.shared.clone())
             .await;
         let cluster = ClusterRuntime::test_node(node, node == "desk-A");
-        CommandBot::new(registry, cluster, serenity::GuildId::new(COMMAND_GUILD))
+        CommandBot::new(
+            registry,
+            cluster,
+            serenity::GuildId::new(COMMAND_GUILD),
+            data.shared.pg_pool.clone(),
+        )
     }
 
     async fn ready(&self, data: &Data) -> CommandBot {
@@ -291,7 +296,11 @@ impl Rig {
             payload.id = interaction.channel_id;
             let mut bot = self.command_bot(data).await;
             bot.manager = Some(manager);
-            let interaction = serenity::Interaction::Command(interaction);
+            let interaction = if autocomplete {
+                serenity::Interaction::Autocomplete(interaction)
+            } else {
+                serenity::Interaction::Command(interaction)
+            };
             serenity::Framework::dispatch(
                 &bot,
                 self.ctx.clone(),
@@ -1450,28 +1459,24 @@ const COMMAND_CHANNEL: u64 = 940_487_400_011_417;
 const COMMAND_GUILD: u64 = 96_326_000_999;
 
 async fn register_desks(pool: &sqlx::PgPool) {
-    register_workers(pool, true).await;
+    register_workers(pool, "desk-B", true).await;
 }
 
-async fn ready_bot(node: &'static str) -> CommandBot {
-    let rig = command_rig(node, false).await;
-    rig.ready(&data(ProviderKind::Claude)).await
-}
-
-async fn register_workers(pool: &sqlx::PgPool, both_receive: bool) {
+async fn register_workers(pool: &sqlx::PgPool, runner: &'static str, both_receive: bool) {
     register_intake_worker_provider("claude");
     for (node, role) in [
         ("desk-A", crate::config::ClusterRole::Hub),
-        ("desk-B", crate::config::ClusterRole::Runner),
+        (runner, crate::config::ClusterRole::Runner),
     ] {
-        let _bot = if node == "desk-A" || both_receive {
-            Some(ready_bot(node).await)
-        } else {
-            None
-        };
         let mut cfg = crate::config::Config::default();
         cfg.cluster.instance_id = Some(node.into());
         register_boot_for_tests(pool, &cfg, role).await.unwrap();
+        if node == "desk-A" || both_receive {
+            command_rig(node, false)
+                .await
+                .ready(&command_data(pool.clone()))
+                .await;
+        }
     }
 }
 
@@ -1503,6 +1508,9 @@ async fn command_rig(node: &'static str, reject_ack: bool) -> Rig {
 fn command_bot_answers_once_even_when_the_owner_cannot_receive_pg() {
     isolated(async {
         use crate::services::cluster::intake_router_hook::owner_record::OwnerIdentity;
+        use crate::services::discord::{
+            adk_session::build_namespaced_session_key, host_key_derivation::test_support::seed_row,
+        };
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let data = command_data(pool.clone());
@@ -1512,40 +1520,93 @@ fn command_bot_answers_once_even_when_the_owner_cannot_receive_pg() {
             &OwnerIdentity::new("claude", &COMMAND_CHANNEL.to_string()),
             0,
             uuid::Uuid::new_v4(),
-            Some("desk-B"),
+            Some("test-node"),
         )
         .await
         .unwrap();
+        let representative = command_data(pool.clone());
+        representative.shared.settings.write().await.owner_user_id = Some(42);
         let answer_on = async |node: &'static str, name: &str| {
-            command_rig(node, false)
-                .await
-                .invoke(&data, name, None)
-                .await
+            let client = if node == "desk-A" {
+                &representative
+            } else {
+                &data
+            };
+            let rig = command_rig(node, false).await;
+            match name {
+                "resume" => rig.invoke(client, name, Some(("cwd", ""))).await,
+                "skill" => {
+                    rig.invoke_inner(client, name, Some(("skill", "review")), false)
+                        .await
+                }
+                _ => rig.invoke(client, name, None).await,
+            }
         };
-        for (both, gateway) in [(false, "desk-B"), (true, "desk-A")] {
-            register_workers(&pool, both).await;
+        for (both, gateway) in [(true, "desk-A"), (false, "test-node")] {
+            register_workers(&pool, "test-node", both).await;
             let lease = hold_message_gateway(&data, gateway).await;
-            for (name, title) in [("status", "채널 상태"), ("help", "명령 안내")] {
-                let answer = answer_on("desk-A", name).await;
-                assert_eq!(answer["replies"].as_array().unwrap().len(), 1, "{name}");
+            let owner = if both {
+                use crate::services::discord::{
+                    host_teardown_gate::test_support::nameless_turn, mailbox_enqueue_intervention,
+                };
+                let channel = ChannelId::new(COMMAND_CHANNEL);
+                session(&data, COMMAND_CHANNEL, "/work/owner").await;
+                nameless_turn(&data.shared, channel).await;
+                let item = health::test_support::queued_for_process(COMMAND_CHANNEL + 2);
+                assert!(
+                    mailbox_enqueue_intervention(&data.shared, &data.provider, channel, item)
+                        .await
+                        .enqueued
+                );
+                "test-node"
+            } else {
+                let hash = &representative.shared.token_hash;
+                let key = build_namespaced_session_key(hash, &data.provider, "claude-example-cc");
+                seed_row(&pool, "claude", Some(hash), &key, COMMAND_CHANNEL, None).await;
+                "desk-A"
+            };
+            let card = async |node: &'static str, name: &str| {
+                let answer = answer_on(node, name).await;
+                assert_eq!(
+                    answer["replies"].as_array().unwrap().len(),
+                    1,
+                    "{name} on {node}"
+                );
                 let messages = answer["messages"].as_array().unwrap();
                 assert_eq!(messages.len(), 1, "{name}");
-                assert!(messages[0].to_string().contains(title), "{answer}");
-                if both {
-                    let other = answer_on("desk-B", name).await;
-                    assert_eq!(other, json!({"replies": [], "messages": []}));
-                }
-            }
-            if !both {
-                let answer = answer_on("desk-A", "cancel-queued").await;
-                assert_eq!(answer["replies"][0]["type"], 4);
+                messages[0].to_string()
+            };
+            let status = card(owner, "status").await;
+            assert!(status.contains("채널 상태"), "{status}");
+            assert!(card("desk-A", "help").await.contains("명령 안내"));
+            let silent = json!({"replies": [], "messages": []});
+            if both {
                 assert!(
-                    answer["replies"][0]["data"]["content"]
-                        .as_str()
-                        .unwrap()
-                        .contains("실행 컴퓨터")
+                    status.contains("작업 중 · ")
+                        && status.contains("초**")
+                        && status.contains("대기 중인 글 1개"),
+                    "{status}"
                 );
-                assert_eq!(answer["messages"], json!([]));
+                assert_eq!(answer_on("desk-A", "status").await, silent);
+                assert_eq!(answer_on("test-node", "help").await, silent);
+                let resume = answer_on("test-node", "resume").await;
+                assert_eq!(
+                    resume["replies"][0]["data"]["choices"][0]["value"],
+                    "/work/owner"
+                );
+                assert_eq!(answer_on("desk-A", "resume").await, silent);
+            } else {
+                assert!(status.contains("대기 중인 글 확인 불가"), "{status}");
+                for name in ["cancel-queued", "skill"] {
+                    let answer = answer_on("desk-A", name).await;
+                    assert_eq!(answer["replies"][0]["type"], 4);
+                    let reason = answer["replies"][0]["data"]["content"].as_str().unwrap();
+                    assert!(
+                        reason.contains("실행 컴퓨터") && reason.contains("다시"),
+                        "{reason}"
+                    );
+                    assert_eq!(answer["messages"], json!([]));
+                }
             }
             lease.unlock().await.unwrap();
         }
@@ -1565,7 +1626,6 @@ fn command_bot_only_selected_node_toggles_without_session_pg() {
         let mut cfg = crate::config::Config::default();
         cfg.cluster.instance_id = Some("desk-B".into());
         register_intake_worker_provider("claude");
-        let _bot = ready_bot("desk-B").await;
         register_boot_for_tests(&pool, &cfg, crate::config::ClusterRole::Runner)
             .await
             .unwrap();
@@ -1579,6 +1639,7 @@ fn command_bot_only_selected_node_toggles_without_session_pg() {
         .await
         .unwrap();
         let data = command_data(pool.clone());
+        let _bot = command_rig("desk-B", false).await.ready(&data).await;
         for (node, reject_ack, owner, expected, thread) in [
             ("desk-A", false, 42, Value::Null, false),
             ("desk-A", false, 7, Value::Null, false),

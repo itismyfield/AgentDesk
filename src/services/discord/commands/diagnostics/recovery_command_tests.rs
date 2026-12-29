@@ -361,7 +361,7 @@ async fn reports_after_a_restart_show_the_stored_session_of_the_thread_pg() {
             keys.push(key);
         }
         let channel = ChannelId::new(thread);
-        let (_, status) = build_status_report(&shared, &provider, channel).await;
+        let (thread_front, status) = build_status_report(&shared, &provider, channel).await;
         let health = build_health_report(&shared, &provider).await;
         let (front, parent_status) =
             build_status_report(&shared, &provider, ChannelId::new(parent)).await;
@@ -369,6 +369,18 @@ async fn reports_after_a_restart_show_the_stored_session_of_the_thread_pg() {
         assert!(
             parent_status.contains("- 실행 노드: `node-a`"),
             "{parent_status}"
+        );
+        for field in ["owner", "queue", "history", "session_id"] {
+            let line = parent_status
+                .lines()
+                .find(|line| line.starts_with(&format!("- {field}:")))
+                .unwrap();
+            assert!(line.contains("확인 불가"), "{line}");
+        }
+        assert!(
+            thread_front.state.contains("대기 중인 글 확인 불가"),
+            "{}",
+            thread_front.state
         );
         assert!(status.contains("- 실행 노드: `node-b`"), "{status}");
         assert!(status.contains("- cwd: `/stored/thread`"), "{status}");
