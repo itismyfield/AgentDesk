@@ -5,7 +5,7 @@ use crate::db::decisions::EventKind;
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::human_input::ExternalHold;
 #[cfg(unix)]
-use crate::services::session_host::registry::session_core_rig_tests::FakeCore;
+use crate::domain::ids::ChannelId;
 use futures::future::BoxFuture;
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -237,80 +237,74 @@ async fn decision_unapproved_or_unready_event_reserves_and_sends_nothing_pg() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn decision_cold_thread_starts_once_with_the_approved_input_pg() {
-    thread_starts_once(8211000902, false, None).await;
+    cold_thread_starts_once(8211000902, false).await;
 }
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn decision_reaches_a_thread_whose_idle_store_was_retired_pg() {
-    thread_starts_once(8211000903, true, None).await;
+    cold_thread_starts_once(8211000903, true).await;
 }
 
 #[cfg(unix)]
 #[test]
 fn decision_reaches_a_live_thread_after_the_server_restarted_pg() {
-    let core = FakeCore::start(crate::services::session_host::HostKind::HerdrCore);
-    let install = core.thread_installer(("test-node", "8211000901", &ProviderKind::Claude), &[]);
-    install();
+    use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+    use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
+    use crate::services::discord;
+    use crate::services::discord::health::test_support::admit_child_thread;
+    use crate::services::discord::session_runtime::restore_cwd::persist_session_cwd_to_db;
+    use crate::services::session_host::HostKind;
+    use crate::services::session_host::registry::session_core_rig_tests::{FakeCore, boot_config};
+
+    let root = crate::config::TestRuntimeRootGuard::with_env_lock();
+    let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+    let parent = ChannelId::new(8211000901);
+    let child = ChannelId::new(8211000904);
+    let provider = ProviderKind::Claude;
+    let core = FakeCore::start(HostKind::HerdrCore);
+    let id = parent.to_string();
+    let at = ("test-node", id.as_str(), &provider);
+    let config = boot_config(at, core.kind(), &[&core]);
+    let _hosts = crate::config::session_hosts::force_config_for_test(&config);
+    crate::config_live_reload::install(config);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        .on_thread_start(install)
+        .on_thread_start(core.thread_installer(at, &[]))
         .build()
         .unwrap();
-    runtime.block_on(thread_starts_once(8211000904, false, Some(&core)));
+    runtime.block_on(async {
+        let pg = Pg::new().await;
+        let _ready = admit_child_thread(parent, child, ClaudeTui);
+        let previous = discord::make_shared_data_for_tests_with_storage(Some(pg.pool.clone()));
+        let hash = &previous.token_hash;
+        let cwd = root.path().to_str().unwrap();
+        let mut owner = test_support::owner(&child.to_string());
+        owner.discord_token_hash = hash.clone();
+        owner.logical_key = provider.build_tmux_session_name(&format!("decision-agent-t{child}"));
+        owner.runtime_root = cwd.into();
+        let key =
+            discord::adk_session::build_namespaced_session_key(hash, &provider, &owner.logical_key);
+        let nonce = Uuid::new_v4().simple().to_string();
+        let mut execution = test_support::record(&owner, &nonce, HostedState::Bound);
+        test_support::seed_session_row_hashed(&pg.pool, &key, child.get(), hash, None).await;
+        drop(core.take_over_stored(&pg.pool, &mut execution, &[]).await);
+        assert!(persist_session_cwd_to_db(&previous, &provider, &key, child, cwd, None).await);
+        drop(previous);
+        thread_starts_once(pg, parent, child).await;
+    });
 }
 
 #[cfg(unix)]
-async fn bind_live_thread(
-    core: &FakeCore,
-    pool: &PgPool,
-    hash: &str,
-    (parent, child): (u64, u64),
-    root: &std::path::Path,
-) {
-    use crate::db::dispatched_sessions::hosted_execution::test_support;
-    use crate::db::dispatched_sessions::hosted_execution::{HostedOwner, HostedState};
-    let config = serde_json::json!({"server": {}, "agents": [{
-        "id": "decision-agent", "name": "Decision", "provider": "claude",
-        "channels": {"claude": {"id": parent.to_string(), "runtime": "tui", "workspace": root}}}]});
-    let path = crate::runtime_layout::config_file_path(root);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, config.to_string()).unwrap();
-    let name = format!("decision-agent-t{child}");
-    let owner = HostedOwner {
-        discord_token_hash: hash.into(),
-        logical_key: ProviderKind::Claude.build_tmux_session_name(&name),
-        runtime_root: root.display().to_string(),
-        ..test_support::owner(&child.to_string())
-    };
-    let nonce = Uuid::new_v4().simple().to_string();
-    let mut execution = test_support::record(&owner, &nonce, HostedState::Bound);
-    let key = crate::services::discord::adk_session::build_namespaced_session_key(
-        hash,
-        &ProviderKind::Claude,
-        &owner.logical_key,
-    );
-    test_support::seed_session_row_hashed(pool, &key, child, hash, None).await;
-    drop(core.take_over_stored(pool, &mut execution, &[]).await);
-}
-
-#[cfg(unix)]
-async fn thread_starts_once(child: u64, retired: bool, live: Option<&FakeCore>) {
-    use super::super::inject::test_hook;
-    use crate::domain::ids::ChannelId;
-    use crate::services::discord::{
-        self, health::ThreadTurnRuntime, tui_prompt_relay::relay_e2e::discord_mock,
-    };
+async fn cold_thread_starts_once(child: u64, retired: bool) {
     let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let pg = Pg::new().await;
     let parent = ChannelId::new(8211000901);
     let child = ChannelId::new(child);
-    let _hosts = live.is_none().then(|| {
-        crate::config::session_hosts::force_for_test(
-            Some("test-node"),
-            &[(parent.get(), "test-node")],
-        )
-    });
+    let _hosts = crate::config::session_hosts::force_for_test(
+        Some("test-node"),
+        &[(parent.get(), "test-node")],
+    );
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
     use crate::services::tui_o::channel_policy::BootChannels;
     use crate::services::tui_o::cutover::{intake_route::test_probe, test_override};
@@ -355,15 +349,21 @@ async fn thread_starts_once(child: u64, retired: bool, live: Option<&FakeCore>) 
         true,
         Some(root.join("hosted/admission-off")),
     ));
+    thread_starts_once(pg, parent, child).await;
+}
+
+#[cfg(unix)]
+async fn thread_starts_once(pg: Pg, parent: ChannelId, child: ChannelId) {
+    use super::super::inject::test_hook;
+    use crate::services::discord::{
+        self, health::ThreadTurnRuntime, tui_prompt_relay::relay_e2e::discord_mock,
+    };
+
     let shared = discord::make_shared_data_for_tests_with_storage(Some(pg.pool.clone()));
     {
         let mut settings = shared.settings.write().await;
         settings.allowed_channel_ids = vec![parent.get()];
         settings.owner_user_id = Some(200);
-    }
-    if let Some(core) = live {
-        let hash = &shared.token_hash;
-        bind_live_thread(core, &pg.pool, hash, (parent.get(), child.get()), &root).await;
     }
     let mock = discord_mock::DiscordMockState::new();
     mock.name_channel(parent.get(), "decision-agent");
