@@ -565,7 +565,8 @@ impl Engine {
                 let mine = opened.iter().filter(|open| open.project.id == id);
                 let uids: BTreeSet<_> = mine.map(|open| open.item.uid).collect();
                 let runs = room.open.iter().filter(|run| uids.contains(&run.item_uid));
-                runs.filter(|run| room.active(run)).count()
+                runs.filter(|run| run.underway() && !room.parked(run))
+                    .count()
             };
             let heads = queues.iter().filter_map(|(id, queue)| {
                 let open = queue.last()?;

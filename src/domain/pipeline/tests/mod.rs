@@ -331,6 +331,7 @@ impl Flow {
         let plan = self.case.plan(&Desk {
             only: None,
             seat: true,
+            tools_allowed: true,
             files_available: true,
             released: false,
             load: &self.load,

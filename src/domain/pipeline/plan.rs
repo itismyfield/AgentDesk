@@ -77,6 +77,7 @@ impl WaitReason {
 pub struct Desk<'a> {
     pub only: Option<(&'a str, &'a str)>,
     pub seat: bool,
+    pub(crate) tools_allowed: bool,
     pub files_available: bool,
     pub released: bool,
     pub load: &'a dyn Fn(&Stage, &str, &Candidate) -> Result<usize, W>,
@@ -590,7 +591,11 @@ impl Case {
                 Err(reason) => return Err(reason),
             },
         };
-        if !desk.seat && step.ask.is_none() && !step.people {
+        let allowed = match &executor {
+            Executor::Tool(_) => desk.tools_allowed,
+            Executor::Agent(_) | Executor::Decision => desk.seat,
+        };
+        if !allowed && step.ask.is_none() && !step.people {
             return Err(W::Seat);
         }
         if executor == Executor::Decision {

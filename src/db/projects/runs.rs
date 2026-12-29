@@ -264,9 +264,8 @@ impl Open {
         workspaces: &Workspaces,
         seat: Seat<'_>,
     ) -> Result<Plan> {
-        let refresh = seat.seat
-            && self.startable()
-            && !self.blocked
+        let startable = self.startable() && !self.blocked;
+        let refresh = startable
             && self.item.eval.is_none()
             && self.item.status == ItemStatus::Running
             && !self.case.runs.iter().any(Run::open)
@@ -277,7 +276,7 @@ impl Open {
             None
         };
         let open = fresh.as_mut().unwrap_or(self);
-        let free = !seat.seat || files_available(conn, open).await?;
+        let free = !startable || files_available(conn, open).await?;
         let plan = open.replan_with_files(seat, free, false);
         if let Some(fresh) = fresh {
             if plan.reserved.is_empty() {
@@ -321,6 +320,7 @@ impl Open {
         let plan = self.case.plan(&Desk {
             only: seat.only,
             seat: seat.seat && !self.blocked,
+            tools_allowed: !partial && !self.blocked,
             files_available,
             released: self.item.released_at.is_some(),
             load: seat.load,
