@@ -1,7 +1,12 @@
 use super::{SharedData, session_transition::SessionTransitionLease};
+use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 use crate::db::dispatched_sessions::termination;
 use crate::domain::ids::ChannelId;
 use crate::services::chat::session_canonical_identity::lookup_hosted;
+use crate::services::{
+    agy_acp::{self, IdleRelay},
+    session_host::registry,
+};
 use sqlx::PgPool;
 use std::sync::Arc;
 
@@ -272,16 +277,15 @@ pub async fn cleanup_idle_agy(shared: &Arc<SharedData>) {
         let Ok(_transition) = SessionTransitionLease::try_acquire(shared.as_ref(), channel) else {
             continue;
         };
-        if let Err(error) = retire_idle_agy(
+        let retire = retire_idle_agy(
             shared,
             dialect,
             pool,
             (&node, &root),
             channel,
             &candidate_nonce,
-        )
-        .await
-        {
+        );
+        if let Err(error) = retire.await {
             tracing::debug!(channel_id = id.get(), %error, "recorded ACP idle execution preserved");
         }
     }
@@ -299,7 +303,6 @@ async fn retire_idle_agy(
         self, HostedCasOutcome, HostedLookup, HostedRecord, HostedState,
     };
     use crate::domain::intake_identity::OwnerIdentity;
-    use crate::services::agy_acp::IdleRelay;
 
     let raw = channel.get().to_string();
     let HostedLookup::Found(row) =
@@ -314,10 +317,10 @@ async fn retire_idle_agy(
         || record.execution_nonce != candidate_nonce
         || record.owner.owner_node != node
         || std::path::Path::new(&record.owner.runtime_root) != root
-        || match &record.location {
-            Some(location) => location.execution_node != node,
-            None => !record.direct,
-        }
+        || record
+            .location
+            .as_ref()
+            .map_or(!record.direct, |at| at.execution_node != node)
     {
         return Ok(());
     }
@@ -344,7 +347,7 @@ async fn retire_idle_agy(
     {
         return Ok(());
     }
-    if end_agy_relay(record, selector.is_none()).await? != IdleRelay::Sealed
+    if end_agy_relay(record, selector.is_none(), false).await? != IdleRelay::Sealed
         || !idle_agy_local(shared, dialect, channel).await
     {
         return Ok(());
@@ -364,51 +367,74 @@ async fn retire_idle_agy(
     Ok(())
 }
 
-pub async fn agy_custody_settled(
-    record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
-    setup_only: bool,
-) -> bool {
-    use crate::services::chat::agy_delivery;
+pub async fn agy_custody_settled(record: &HostedExecution, setup_only: bool) -> bool {
+    use crate::services::chat::agy_delivery::can_reattach;
     let record = record.clone();
-    tokio::task::spawn_blocking(move || {
+    let check = move || {
         let owner = &record.owner;
-        let (Ok(channel), Ok(nonce)) = (
-            owner.channel_id.parse(),
-            uuid::Uuid::parse_str(&record.execution_nonce),
-        ) else {
-            return false;
-        };
+        let channel = owner.channel_id.parse().ok()?;
+        let nonce = record.execution_nonce.parse().ok()?;
         let root = std::path::Path::new(&owner.runtime_root);
-        agy_delivery::can_reattach(root, channel, nonce, setup_only, &record)
-    })
-    .await
-    .unwrap_or(false)
+        Some(can_reattach(root, channel, nonce, setup_only, &record))
+    };
+    matches!(tokio::task::spawn_blocking(check).await, Ok(Some(true)))
+}
+
+pub async fn release_for_move(record: &HostedExecution, setup: bool) -> Result<(), &'static str> {
+    match end_agy_relay(record, setup, true).await {
+        Ok(IdleRelay::Sealed) => Ok(()),
+        Ok(IdleRelay::Retiring) => Err("retiring"),
+        Ok(IdleRelay::Pending) => Err("custody"),
+        Err(e) if e == "host busy" => Err("host busy"),
+        Err(_) => Err("relay_unavailable"),
+    }
 }
 
 pub async fn end_agy_relay(
-    record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
-    setup_only: bool,
-) -> Result<crate::services::agy_acp::IdleRelay, String> {
-    use crate::services::agy_acp::{IdleRelay, end_relay};
-    if record.source_ref.initial_source.is_none() || !agy_custody_settled(record, setup_only).await
-    {
-        return Ok(IdleRelay::Pending);
+    record: &HostedExecution,
+    setup: bool,
+    moving: bool,
+) -> Result<IdleRelay, String> {
+    use IdleRelay::*;
+    if record.source_ref.initial_source.is_none() || !agy_custody_settled(record, setup).await {
+        return Ok(Pending);
     }
-    let ended = tokio::time::timeout(std::time::Duration::from_secs(6), async {
-        let relay = end_relay(record, true).await;
-        if matches!(relay, Ok(IdleRelay::Sealed)) {
-            crate::services::session_host::registry::wait_ended(record).await;
+    let end = async {
+        if moving {
+            use crate::services::hosted_launch::relay_inactive;
+            let inactive = || !record.direct && matches!(relay_inactive(record), Ok(true));
+            if registry::agy_process_ended(record) || inactive() {
+                return Ok(Sealed);
+            }
+            match agy_acp::leave_quiet(record).await {
+                Ok(true) => (),
+                _ if registry::agy_process_ended(record) => (),
+                Ok(false) => return Err("host busy".into()),
+                Err(e) => return Err(e.to_string()),
+            }
+        } else {
+            let idle = agy_acp::end_relay(record, true)
+                .await
+                .map_err(|e| e.to_string())?;
+            if idle != Sealed {
+                return Ok(idle);
+            }
         }
-        relay.map_err(|error| error.to_string())
-    })
-    .await;
-    ended.unwrap_or(Ok(IdleRelay::Retiring))
+        registry::wait_ended(record).await;
+        Ok(if !moving || agy_custody_settled(record, setup).await {
+            Sealed
+        } else {
+            Pending
+        })
+    };
+    let result = tokio::time::timeout(std::time::Duration::from_secs(6), end);
+    result.await.unwrap_or(Ok(Retiring))
 }
 
 async fn idle_agy_selector(
     tx: &mut sqlx::PgConnection,
     id: i64,
-    record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
+    record: &HostedExecution,
 ) -> Result<Option<Option<String>>, sqlx::Error> {
     let provider = record.owner.provider.as_str();
     let Some(dialect) = crate::services::agy_acp::dialect::Dialect::named(provider) else {
@@ -434,10 +460,21 @@ async fn idle_agy_selector(
     .await
 }
 
-pub fn agy_delivery_idle(shared: &SharedData, channel: ChannelId) -> bool {
-    crate::services::agy_acp::recorded_steering::active(channel.get()).is_none()
-        && !crate::services::chat::agy_delivery::custody_open(channel.get())
-        && !shared.delivery_lease(channel).is_held()
+pub fn agy_delivery_idle(shared: &SharedData, channel: ChannelId, moving: bool) -> bool {
+    use super::agy_delivery::{Plan, custody_open};
+    use crate::services::tui_o::store::agy_delivery::survey;
+    let id = channel.get();
+    if crate::services::agy_acp::recorded_steering::active(id).is_some()
+        || shared.delivery_lease(channel).is_held()
+    {
+        return false;
+    }
+    if !moving {
+        return !custody_open(id);
+    }
+    crate::config::runtime_root().is_some_and(|root| {
+        survey(&root, id).is_ok_and(|states| states.iter().all(Plan::delivered))
+    })
 }
 
 async fn idle_agy_local(
@@ -458,7 +495,7 @@ async fn idle_agy_local(
         None => true,
     };
     mailbox_idle
-        && agy_delivery_idle(shared, channel)
+        && agy_delivery_idle(shared, channel, false)
         && shared
             .core
             .lock()
