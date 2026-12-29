@@ -126,7 +126,10 @@ def main(argv=None):
             print(json.dumps({"status": "UNEVALUABLE", "live_ready": False}))
             return 3
         reason = str(error) or "invalid isolated instance declaration"
-        print(json.dumps({"status": "REJECTED", "reason": reason}))
+        diagnostic = reason if type(error) is InstanceError and not set("/\\\r\n").intersection(reason) else type(error).__name__
+        if isinstance(error, OSError):
+            diagnostic += f" errno={error.errno}"
+        print(json.dumps({"status": "REJECTED", "reason": reason, "diagnostic": diagnostic}))
         return 2
 
 
