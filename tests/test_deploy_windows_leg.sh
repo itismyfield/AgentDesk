@@ -11,14 +11,19 @@ DEPLOY_BUILT_SOURCE_SHA="$(printf '%040d' 1)"
 advance=0
 _migration_floor_may_advance() { [ "$advance" = 1 ]; }
 ssh() {
-    local frame
+    local frame cmd
     IFS= read -r frame && [[ $frame == *. ]] || { echo incomplete-script; return 1; }
     printf '%s' "${frame%.}" | base64 -d >sent.ps1
-    echo "${*: -1}" >>calls
+    cmd="$(sed -E 's/\$[[:alpha:]_][[:alnum:]_]*//g' <<<"${*: -1}")"
+    if [[ $cmd == *' -EncodedCommand '* ]]; then
+        cmd="$(base64 -d <<<"${cmd#* -EncodedCommand }" | iconv -f UTF-16LE -t UTF-8)" || return 1
+    fi
+    echo "$cmd" >>calls
+    if [[ $mode != offline && $cmd =~ [\"\;][[:space:]]*= ]]; then echo ParserError; return 1; fi
     case "$mode" in
         offline) echo unreachable; return 255 ;;
-        fail) if [[ ${*: -1} == *-Activate* ]]; then echo activation-failed; return 1; fi ;;
-        late) if [[ ${*: -1} == *-Activate* ]]; then while [ ! -f resume ]; do sleep .1; done; fi ;;
+        fail) if [[ $cmd == *-Activate* ]]; then printf '활성화 실패\r\n\r\n'; return 1; fi ;;
+        late) if [[ $cmd == *-Activate* ]]; then while [ ! -f resume ]; do sleep .1; done; fi ;;
         slow) while [ ! -e release ]; do sleep .1; done ;;
     esac
 }
@@ -45,7 +50,7 @@ run offline
 grep -q '^⚠ \[windows\].*unreachable' out
 [ "$(wc -l <calls)" -eq 1 ]
 run fail
-grep -q "update failed: activation-failed" out
+grep -q "update failed: 활성화 실패$" out
 [ "$(wc -l <calls)" -eq 2 ]
 AGENTDESK_DEPLOY_WINDOWS_WAIT_SECS=1 run late
 [ "$(wc -l <calls)" -eq 2 ] || { echo "FAIL: retry skipped after failed activation"; exit 1; }
