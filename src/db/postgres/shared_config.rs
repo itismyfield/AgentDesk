@@ -95,11 +95,15 @@ impl Setting<'_> {
         write.execute(db).await.map(drop)
     }
 
-    pub async fn insert_if_absent(self, pool: &PgPool, value: &str) -> sqlx::Result<bool> {
+    pub async fn insert_if_absent(
+        self,
+        db: impl PgExecutor<'_>,
+        value: &str,
+    ) -> sqlx::Result<bool> {
         let query = sqlx::query(
             "INSERT INTO kv_meta(setting_name,scope_key,value) VALUES ($1,$2,$3) ON CONFLICT(key) DO NOTHING",
         );
-        changed(pool, query.bind(self.0).bind(self.1).bind(value)).await
+        changed(db, query.bind(self.0).bind(self.1).bind(value)).await
     }
 
     pub async fn exchange(self, pool: &PgPool, expected: &str, value: &str) -> sqlx::Result<bool> {
