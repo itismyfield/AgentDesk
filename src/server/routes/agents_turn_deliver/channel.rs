@@ -47,6 +47,7 @@ pub(crate) fn start(path: Option<std::ffi::OsString>, state: impl FnOnce() -> Ap
 struct ReaderStatus {
     retry: Duration,
     issue: Option<&'static str>,
+    received: bool,
 }
 
 impl ReaderStatus {
@@ -62,14 +63,18 @@ impl ReaderStatus {
             Some("disabled") => return Err("reader disabled"),
             Some("locked") => return Err("reader locked"),
             Some("invalid") => return Err("cursor or input invalid"),
+            Some("storage") => return Err("reader storage unavailable"),
+            Some("database") => return Err("message database unavailable"),
             _ if !reply["sent"].is_boolean() => return Err("invalid reader response"),
             Some("unregistered_cursor") => Some("registration needs start position"),
             Some("cursor") => Some("cursor mismatch"),
-            Some(_) => Some("reader reported an error"),
-            None => None,
+            _ => None,
         };
-        self.retry = INITIAL_RETRY;
-        self.report(issue);
+        if self.received {
+            self.retry = INITIAL_RETRY;
+            self.report(issue);
+        }
+        self.received = true;
         Ok(())
     }
 }
@@ -84,8 +89,10 @@ async fn reconnect<C>(
     let mut reader = ReaderStatus {
         retry: INITIAL_RETRY,
         issue: None,
+        received: false,
     };
     while let Err(reason) = connect(&mut context, &mut reader).await {
+        reader.received = false;
         reader.report(Some(reason));
         sleep(reader.retry).await;
         reader.retry = (reader.retry * 2).min(TICK * 60);
@@ -139,9 +146,11 @@ async fn connection(
         let reply: Value = timeout(TICK * 8, async {
             let written = stdin.write_all(format!("{command}\n").as_bytes()).await;
             let line = lines.next_line().await.map_err(|_| CLOSED)?.ok_or(CLOSED)?;
-            let reply = serde_json::from_str(&line).map_err(|_| "invalid reader response")?;
-            reader.reply(&reply)?;
-            written.map_err(|_| CLOSED)?;
+            let reply: Value =
+                serde_json::from_str(&line).map_err(|_| "invalid reader response")?;
+            if reply["sent"].is_boolean() {
+                written.map_err(|_| CLOSED)?;
+            }
             Ok::<_, &str>(reply)
         })
         .await
@@ -150,6 +159,7 @@ async fn connection(
             let id = serde_json::from_value(command["send"]["id"].clone()).map_err(|_| STORE)?;
             journal::sent(pool, id).await.map_err(|_| STORE)?;
         }
+        reader.reply(&reply)?;
         let event = &reply["event"];
         ack = Value::Null;
         if event.is_object()
@@ -192,7 +202,11 @@ pub(super) async fn accept(state: &AppState, cfg: &Value, event: &Value) -> Opti
     let scope = format!("imsg:{id}");
     let setting = Setting("approved", &scope);
     let context = state.into();
-    let default = &user["target"];
+    let default = if event["target"].get("probe_parent").is_some() {
+        &event["target"]
+    } else {
+        &user["target"]
+    };
     let previous = setting.read(pool).await.ok()?.unwrap_or_default();
     if retracted {
         if !previous.is_empty() && !previous.starts_with('!') {
@@ -341,6 +355,11 @@ pub(super) async fn receive(state: &AppState, request: &Value) -> Option<StatusC
     };
     let channel_id = target.channel_id;
     let logical = target.logical_channel();
+    if let Some(parent) = dest.get("probe_parent")
+        && (target.thread.is_none() || *parent != logical.to_string())
+    {
+        return None;
+    }
     let canonical = channel_id.to_string();
     if target.provider.as_str() != provider || dest["channel_id"] != canonical {
         return None;
@@ -424,8 +443,9 @@ mod tests {
                         attempts.push(now);
                         Box::pin(async move {
                             match now {
-                                0..=6 => {}
-                                7..=181 => reader.reply(&json!({"error":"disabled"}))?,
+                                0..=6 => reader.reply(&json!({"sent":false}))?,
+                                7..=61 => reader.reply(&json!({"error":"disabled"}))?,
+                                62..=181 => reader.reply(&json!({"error":"storage"}))?,
                                 182 => {
                                     reader.reply(&json!({"sent":false}))?;
                                     reader.reply(&json!({"sent":false}))?;
@@ -439,6 +459,6 @@ mod tests {
                 });
         });
         assert_eq!(attempts, [0, 2, 6, 14, 30, 62, 122, 182, 184]);
-        assert_eq!(logs.lines().count(), 4, "{logs}");
+        assert_eq!(logs.lines().count(), 5, "{logs}");
     }
 }
