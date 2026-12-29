@@ -2676,6 +2676,14 @@ async fn switch_after_the_turn_ended(codex: bool, end: &str, received: bool) {
     assert_eq!(told.into_inner().unwrap(), expected, "{case}");
     if answered {
         retired(&owner, &id, ResultKind::Executed).await;
+        reactions_drained(&owner).await;
+        let ops = shared.turn_view_reconciler.ops();
+        let done = |message: u64| {
+            ops.iter()
+                .any(|op| op.add && op.emoji == '✅' && op.target.message_id.get() == message)
+        };
+        assert!(done(joined), "{case}");
+        assert_eq!(done(channel + 1), end == "answered", "{case}");
     }
     if end == "answered" {
         retired(&owner, &primary, ResultKind::Executed).await;
@@ -2684,15 +2692,6 @@ async fn switch_after_the_turn_ended(codex: bool, end: &str, received: bool) {
         let origin = crate::db::turns::discord_delivery_origin(channel, joined);
         assert_eq!(saved.len(), 1, "{case}");
         assert!(saved[0].0.contains(&origin), "{case} {saved:?}");
-        reactions_drained(&owner).await;
-        let ops = shared.turn_view_reconciler.ops();
-        for message in [channel + 1, joined] {
-            assert!(
-                ops.iter()
-                    .any(|op| op.add && op.emoji == '✅' && op.target.message_id.get() == message),
-                "{case} {message}"
-            );
-        }
     }
     pool.close().await;
     db.drop().await;

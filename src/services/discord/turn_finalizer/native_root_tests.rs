@@ -1577,7 +1577,14 @@ async fn restart_mid_send_replays_only_an_absent_unstarted_input_before_its_foll
                 .await
                 .unwrap();
             match case {
-                "recorded" => busy_rows(&mut file, codex, 2, "first"),
+                "recorded" => {
+                    busy_rows(&mut file, codex, 2, "first");
+                    if codex {
+                        for row in codex_reply("one", "the joined answer", "final_answer") {
+                            writeln!(file, "{row}").unwrap();
+                        }
+                    }
+                }
                 "queued" if codex => writeln!(file, "{}", codex_input("one", "first")[0]).unwrap(),
                 "queued" => {
                     let record = json!({"type":"queue-operation", "operation":"enqueue",
@@ -1639,11 +1646,15 @@ async fn restart_mid_send_replays_only_an_absent_unstarted_input_before_its_foll
                     assert!(text.contains("다시 보내"));
                 }
                 if *case == "recorded" {
+                    let owner = active_owner(&shared, cid.get()).await;
                     assert!(
-                        !owned_receipts(&active_owner(&shared, cid.get()).await, id)
-                            .await
-                            .is_empty()
+                        matches!(
+                            owner.lock().await.settlement().attempt(id).unwrap().phase,
+                            AttemptPhase::Receipted { .. }
+                        ),
+                        "{provider:?} boot {generation}"
                     );
+                    assert!(!owned_receipts(&owner, id).await.is_empty());
                 }
             }
             stop_shared(shared).await;
