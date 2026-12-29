@@ -2,15 +2,13 @@ use super::policy::{DEFAULT_DANGER_PCT, live_setting, stale_sec};
 use super::pressure::account_key;
 use super::snapshots::with_pressure;
 use crate::domain::provider::ProviderKind;
-use crate::services::org_catalog::AuthCatalogSnapshot;
 use crate::services::provider_auth_profile::{
     ProviderAuthOverlay, overlay_for_home, validate_instance_overlay,
 };
 use crate::services::settings;
 
 pub(crate) fn project_choice<'a>(
-    schema: &AuthCatalogSnapshot,
-    candidates: impl Iterator<Item = &'a String>,
+    candidates: impl Iterator<Item = (&'a str, &'a str)>,
     stage: Option<(bool, Option<u64>)>,
 ) -> Result<ProviderAuthOverlay, String> {
     let (makes, danger) = stage.unwrap_or_else(|| (false, Some(launch_danger())));
@@ -18,8 +16,7 @@ pub(crate) fn project_choice<'a>(
     let now = chrono::Utc::now().timestamp();
     let stale = stale_sec();
     let line = super::policy::work_line();
-    let eligible = |id: &String| {
-        let alias = schema.profiles.get(id)?.cswap_account.as_ref()?;
+    let eligible = |(id, alias): (&str, &str)| {
         let (home, fetched_at, buckets) = accounts.as_ref()?.project_usage(alias)?;
         let data =
             serde_json::json!({"provider":"claude","fetched_at":fetched_at,"buckets":buckets});
@@ -35,7 +32,7 @@ pub(crate) fn project_choice<'a>(
             return None;
         }
         let mut overlay = overlay_for_home(ProviderKind::Claude, id, &home);
-        overlay.cswap_account = Some(alias.clone());
+        overlay.cswap_account = Some(alias.to_owned());
         validate_instance_overlay(&overlay).ok()?;
         Some((used, overlay))
     };

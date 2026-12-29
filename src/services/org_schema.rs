@@ -229,12 +229,12 @@ fn project_choice(
 ) -> Option<Result<ProviderAuthOverlay, String>> {
     let schema = schema?;
     let ids = &schema.fallback_policies.get("claude")?.project_profiles;
-    let candidates = ids
-        .iter()
-        .filter(|id| held.is_none_or(|h| h == id.as_str()));
-    (!ids.is_empty()).then(|| {
-        crate::services::provider_usage::auth_profiles::project_choice(schema, candidates, stage)
-    })
+    let candidates = ids.iter().filter_map(|id| {
+        let alias = schema.profiles.get(id)?.cswap_account.as_deref()?;
+        held.is_none_or(|h| h == id).then_some((id.as_str(), alias))
+    });
+    (!ids.is_empty())
+        .then(|| crate::services::provider_usage::auth_profiles::project_choice(candidates, stage))
 }
 
 enum AccountLookup {

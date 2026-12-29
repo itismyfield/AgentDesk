@@ -179,7 +179,4 @@ pub fn select_for_launch(
 }
 
 #[cfg(test)]
-use crate::services::provider_usage::auth_profiles::configured;
-
-#[cfg(test)]
 mod tests;
