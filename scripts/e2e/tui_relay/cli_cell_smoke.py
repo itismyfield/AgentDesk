@@ -79,7 +79,7 @@ def _post(ctx, invoke, marker, expect_reply, timeout, quiet):
             "to_agent_id": ctx.to_agent, "channel_id": channel, "channel_kind": ctx.channel_kind,
             "bot": "command", "prefixed": True,
         })
-        expected = f"**{ctx.from_agent} → {ctx.to_agent}** · 보낸 채널 미상\n{marker}"
+        expected = f"**{ctx.from_agent} → {ctx.to_agent}**\n{marker}"
         bot = ctx.command_bot_id
     message_id = response.get("message_id")
     if type(message_id) is not str or not message_id.isascii() or not message_id.isdecimal():

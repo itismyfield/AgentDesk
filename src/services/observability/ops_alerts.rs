@@ -21,6 +21,12 @@ type Tx = Transaction<'static, Postgres>;
 type Alerts = Vec<(String, String)>;
 type History = BTreeMap<String, Signature>;
 
+#[derive(Default)]
+struct Report {
+    alerts: Alerts,
+    unknown: BTreeSet<ChannelId>,
+}
+
 const LIMIT: usize = 2000;
 const PROMPT_LIMIT: usize = 25;
 const GUARANTEED_DETAILS: usize = PROMPT_LIMIT - 1;
@@ -88,6 +94,7 @@ pub fn error_layer() -> ErrorLayer {
 #[derive(Default)]
 struct Message {
     text: String,
+    channel: Option<u64>,
     outbox: bool,
 }
 
@@ -103,13 +110,22 @@ impl Visit for Message {
     fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
         match field.name() {
             "message" => self.text = format!("{value:?}"),
+            "channel" if self.channel.is_some() => {}
+            "channel_id" | "channel" => {
+                let raw = format!("{value:?}");
+                let raw = raw.trim_matches('"');
+                let id = raw
+                    .strip_prefix("ChannelId(")
+                    .and_then(|s| s.strip_suffix(')'));
+                self.channel = id.unwrap_or(raw).parse().ok().or(self.channel);
+            }
             "outbox_id" => self.outbox = true,
             _ => {}
         }
     }
 }
 
-fn signatures(message: &str, legacy_target: &str) -> [String; 2] {
+fn signatures(message: &Message, legacy_target: &str) -> [String; 2] {
     static VARIABLE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             r#"(?x)
@@ -120,10 +136,14 @@ fn signatures(message: &str, legacy_target: &str) -> [String; 2] {
         )
         .unwrap()
     });
-    let text = redact_known_secrets(message);
+    let text = redact_known_secrets(&message.text);
     let normalized = VARIABLE.replace_all(&text, "");
     ["", legacy_target].map(|prefix| {
         let mut digest = blake3::Hasher::new();
+        if let Some(id) = message.channel {
+            digest.update(&[0xff]);
+            digest.update(&id.to_le_bytes());
+        }
         digest.update(prefix.as_bytes());
         for part in normalized.split_whitespace() {
             digest.update(&[0]);
@@ -146,7 +166,36 @@ struct Signature {
     targets: BTreeMap<String, String>,
     last: i64,
     burst: bool,
+    #[serde(default)]
+    rate: Rate,
     minutes: BTreeMap<i64, Bucket>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Rate {
+    window: i64,
+    hits: u64,
+    average: Option<f64>,
+    notified: i64,
+}
+
+impl Rate {
+    fn observe(&mut self, now: i64, hits: u64) -> bool {
+        let window = now / 900;
+        let elapsed = window - self.window;
+        let mut quiet = false;
+        if elapsed > 0 && self.hits > 0 {
+            let count = self.hits as f64;
+            let mean = self.average.map_or(count, |avg| 0.8 * avg + 0.2 * count);
+            let prior = mean * 0.8_f64.powf((elapsed - 1) as f64);
+            self.average = Some(prior);
+            self.hits = 0;
+            quiet = prior < 0.5;
+        }
+        self.window = window;
+        self.hits += hits;
+        quiet && now - self.notified >= 6 * 3600
+    }
 }
 
 impl Signature {
@@ -201,13 +250,16 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for ErrorLayer {
         if message.outbox {
             return;
         }
-        let [hash, legacy] = signatures(&message.text, target);
+        let [hash, legacy] = signatures(&message, target);
         let now = Utc::now().timestamp_micros();
         let Some(mut pending) = self.pending(since) else {
             return;
         };
         let entry = pending.errors.entry(hash).or_default();
-        entry.targets.insert(target.into(), legacy);
+        let path = message
+            .channel
+            .map_or_else(|| target.into(), |id| format!("{target} <#{id}>"));
+        entry.targets.insert(path, legacy);
         entry.add(Bucket {
             first: now,
             last: now,
@@ -253,7 +305,7 @@ fn kst(at: DateTime<Utc>) -> DateTime<chrono_tz::Tz> {
     at.with_timezone(&chrono_tz::Asia::Seoul)
 }
 
-fn errors(history: &mut History, batch: &Batch, node: &str, alerts: &mut Alerts) {
+fn errors(history: &mut History, batch: &Batch, node: &str, now: i64, alerts: &mut Alerts) {
     let warm = batch.layer.boot.elapsed().as_secs() >= 420;
     for (hash, incoming) in &batch.entries.errors {
         let targets = &incoming.targets;
@@ -269,6 +321,13 @@ fn errors(history: &mut History, batch: &Batch, node: &str, alerts: &mut Alerts)
         }
         let new = previous.is_none();
         let mut state = previous.unwrap_or_default();
+        if !new && state.rate.hits == 0 {
+            for old in state.minutes.values() {
+                state.rate.observe(old.last / 1_000_000, old.count);
+            }
+        }
+        let hits = incoming.minutes.values().map(|b| b.count).sum();
+        let recurred = state.rate.observe(now, hits);
         for &bucket in incoming.minutes.values() {
             state.add(bucket);
         }
@@ -278,15 +337,24 @@ fn errors(history: &mut History, batch: &Batch, node: &str, alerts: &mut Alerts)
         let mut recent = minutes.range(minute - 14..).map(|(_, b)| b);
         let count: u64 = recent.clone().map(|b| b.count).sum();
         let burst = count >= 20 && count >= prior.saturating_mul(5);
-        if new || (warm && burst && !state.burst) {
+        let surge = warm && burst && !state.burst;
+        if recurred {
+            state.rate.notified = now;
+        }
+        if new || surge || recurred {
             let first = recent.next().unwrap().first;
             let start = kst(DateTime::from_timestamp_micros(first).unwrap());
             let end = kst(DateTime::from_timestamp_micros(state.last).unwrap());
-            let kind = if new { "error" } else { "burst" };
-            let what = if new { "새 오류" } else { "오류 급증" };
+            let (kind, what) = if new {
+                ("error", "새 오류")
+            } else if surge {
+                ("burst", "오류 급증")
+            } else {
+                ("recur", "오류 재발")
+            };
             let paths = targets.keys().cloned().collect::<Vec<_>>().join(", ");
             alerts.push((
-                format!("{kind}:{node}:{hash}:{first}"),
+                format!("{kind}:{node}:{hash}:{}", incoming.last),
                 format!("{what} · ERROR {paths} · {count}건 · 처음 {start} · 마지막 {end}"),
             ));
         }
@@ -390,12 +458,10 @@ fn skip_channel(
 
 async fn retained(
     tx: &mut Tx,
-    config: &Config,
-    recipient: u64,
+    (config, recipient): (&Config, u64),
     now: DateTime<Utc>,
     (since, boot): (i64, bool),
-    alerts: &mut Alerts,
-    unknown: &mut BTreeSet<ChannelId>,
+    report: &mut Report,
 ) -> Result<()> {
     let key = "workspace_ops:retained";
     let previous = decode::<i64>(shared_config::value(&mut **tx, key).await?)?;
@@ -419,7 +485,7 @@ async fn retained(
         match channel.map(|id| skip_channel(config, recipient, id, now - created)) {
             Some(Ok(true)) => continue,
             Some(Err(missing)) => {
-                unknown.insert(missing);
+                report.unknown.insert(missing);
                 deferred.push(id.to_string());
                 continue;
             }
@@ -429,7 +495,7 @@ async fn retained(
         let owner = owner
             .map(|node| format!(" · 세션은 {node} 서버"))
             .unwrap_or_default();
-        alerts.push((
+        report.alerts.push((
             format!("retained:{id}:{}", created.timestamp_micros()),
             format!("{message}{channel} · {}{owner}", kst(created)),
         ));
@@ -448,17 +514,15 @@ fn normalize(reason: &str) -> Option<&str> {
         return Some("global_active_counter_out_of_bounds");
     }
     let prefix = reason.trim_end_matches(|c: char| c.is_ascii_digit());
-    Some(if prefix.len() < reason.len() {
-        prefix.trim_end_matches([':', '='])
-    } else {
-        reason
-    })
+    if prefix == reason || reason.starts_with("tui_o:") {
+        return Some(reason);
+    }
+    Some(prefix.trim_end_matches([':', '=']))
 }
 
 async fn health(
     tx: &mut Tx,
-    instance: &str,
-    node: &str,
+    (instance, node): (&str, &str),
     mut sample: Sample,
     (since, boot): (i64, bool),
     now: DateTime<Utc>,
@@ -729,13 +793,12 @@ async fn project_waits(tx: &mut Tx, now: DateTime<Utc>, room: usize) -> Result<A
 
 async fn prepare(
     tx: &mut Tx,
-    (config, scope, recipient, ready): (&Config, &str, u64, bool),
+    (config, scope, recipient, ready): (&Arc<Config>, &str, u64, bool),
     node: &str,
-    alerts: Alerts,
     now: DateTime<Utc>,
     batch: Option<&Batch>,
-    unknown: &mut BTreeSet<ChannelId>,
-) -> Result<Option<Input>> {
+    report: &mut Report,
+) -> Result<Queue> {
     let setting = shared_config::Setting("workspace_ops:input", scope);
     let mut queue = decode::<Queue>(setting.read(&mut **tx).await?)?.unwrap_or_default();
     let mut changed = queue.reconcile_active(tx, node, recipient, ready).await?;
@@ -762,7 +825,7 @@ async fn prepare(
         }
     }
     let input = &mut queue.waiting;
-    for (incident, body) in alerts {
+    for (incident, body) in report.alerts.drain(..) {
         input.push(setting, &incident, || line(&body));
         changed = true;
     }
@@ -770,7 +833,7 @@ async fn prepare(
         let channel = ChannelId::new(held.channel);
         match skip_channel(config, recipient, channel, now - held.created) {
             Err(missing) => {
-                unknown.insert(missing);
+                report.unknown.insert(missing);
                 return true;
             }
             Ok(false) => input.push(setting, id, || std::mem::take(&mut held.line)),
@@ -798,9 +861,7 @@ async fn prepare(
             .put(&mut **tx, &serde_json::to_string(&queue)?, false)
             .await?;
     }
-    Ok(queue
-        .active
-        .filter(|active| ready && !active.accepted && active.targets(node, recipient)))
+    Ok(queue)
 }
 
 async fn locked(pool: &PgPool) -> Result<Tx> {
@@ -815,61 +876,36 @@ pub async fn check(
     pool: &PgPool,
     instance: &str,
     leader_epoch: impl Fn() -> Option<u64>,
-    (config, scope, recipient, ready): (&Arc<Config>, &str, u64, bool),
+    delivery: (&Arc<Config>, &str, u64, bool),
     activation: (i64, bool),
     sample: Option<Sample>,
     now: DateTime<Utc>,
-) -> Result<(Option<Input>, BTreeSet<ChannelId>)> {
+) -> Result<(Option<Input>, BTreeSet<ChannelId>, bool)> {
+    let (config, _, recipient, ready) = delivery;
     let node = instance
         .strip_suffix(&format!("-{}", std::process::id()))
         .filter(|host| *host == crate::services::platform::hostname_short())
         .unwrap_or(instance);
     let mut tx = locked(pool).await?;
-    let mut alerts = Vec::new();
-    let mut unknown = BTreeSet::new();
+    let mut report = Report::default();
     let leader = leader_epoch();
     if leader.is_some() {
-        retained(
-            &mut tx,
-            config,
-            recipient,
-            now,
-            activation,
-            &mut alerts,
-            &mut unknown,
-        )
-        .await?;
+        retained(&mut tx, (config, recipient), now, activation, &mut report).await?;
     }
+    let source = (instance, node);
     if let Some(sample) = sample {
-        health(
-            &mut tx,
-            instance,
-            node,
-            sample,
-            activation,
-            now,
-            &mut alerts,
-        )
-        .await?;
+        health(&mut tx, source, sample, activation, now, &mut report.alerts).await?;
     }
     let mut batch = Batch::take(activation.0);
     if let Some(batch) = batch.as_ref().filter(|b| !b.entries.errors.is_empty()) {
         let key = shared_config::Setting("workspace_ops:errors", node);
         let mut history = decode::<History>(key.read(&mut *tx).await?)?.unwrap_or_default();
-        errors(&mut history, batch, node, &mut alerts);
+        let checked = now.timestamp();
+        errors(&mut history, batch, node, checked, &mut report.alerts);
         key.put(&mut *tx, &serde_json::to_string(&history)?, false)
             .await?;
     }
-    let input = prepare(
-        &mut tx,
-        (config, scope, recipient, ready),
-        node,
-        alerts,
-        now,
-        batch.as_ref(),
-        &mut unknown,
-    )
-    .await?;
+    let queue = prepare(&mut tx, delivery, node, now, batch.as_ref(), &mut report).await?;
     ensure!(
         crate::config::snapshot().is_some_and(|live| Arc::ptr_eq(&live, config))
             && ops_alerts_since() == Some(activation),
@@ -883,5 +919,8 @@ pub async fn check(
     if let Some(batch) = &mut batch {
         batch.entries = Pending::default();
     }
-    Ok((input, unknown))
+    let active = queue.active.filter(|a| !a.accepted);
+    let pending = active.is_some() || queue.waiting.count > 0;
+    let input = active.filter(|a| ready && a.targets(node, recipient));
+    Ok((input, report.unknown, pending))
 }

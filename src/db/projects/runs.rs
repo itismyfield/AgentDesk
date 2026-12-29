@@ -147,7 +147,9 @@ pub(super) async fn load(
             .get(&revision_id)
             .ok_or_else(|| missing("revision", revision_id))?;
         let mut definition = definition.clone();
-        if let Some(eval) = &item.eval
+        let runs = runs_of.remove(&item.uid).unwrap_or_default();
+        let pinned = || brief_trial(&runs, revision_id);
+        if let Some(eval) = item.eval.as_ref().or_else(pinned)
             && let Some(text) = eval["brief"].as_str()
             && let Some(stage) = definition.stages.iter_mut().find(|s| eval["stage"] == s.id)
             && let crate::domain::pipeline::Work::Agent { brief, .. } = &mut stage.run
@@ -155,7 +157,6 @@ pub(super) async fn load(
             text.clone_into(brief);
         }
         let mine = needs.iter().filter(|(uid, ..)| *uid == item.uid);
-        let runs = runs_of.remove(&item.uid).unwrap_or_default();
         Ok(Open {
             case: Case {
                 definition,
@@ -184,6 +185,12 @@ pub(super) async fn load(
         })
     });
     opened.collect()
+}
+
+fn brief_trial(runs: &[Run], revision: Uuid) -> Option<&Value> {
+    runs.iter()
+        .filter(|r| r.pipeline_revision_id == revision)
+        .find_map(|r| r.evidence.get("brief_trial"))
 }
 
 pub async fn open(
@@ -406,7 +413,25 @@ impl Open {
             record(conn, self.item.at(), "cap_confirmed", actor, cap).await?;
         }
         let known: HashMap<Uuid, &Run> = self.stored.iter().map(|run| (run.id, run)).collect();
+        let starting = self.item.eval.is_none()
+            && self.before.pipeline_revision_id.is_none()
+            && self.item.pipeline_revision_id.is_some()
+            && !self.case.runs.is_empty();
+        let trial = if starting {
+            let p = &self.project;
+            pipelines::trial(conn, &p.id, p.pipeline_revision)
+                .await?
+                .and_then(|(trial, _, failed)| (!failed).then_some(trial))
+        } else {
+            brief_trial(&self.stored, self.case.revision_id).cloned()
+        };
         for run in &mut self.case.runs {
+            if let Some(by) = &trial
+                && (starting || by["stage"] == run.stage_id)
+                && !known.contains_key(&run.id)
+            {
+                run.evidence["brief_trial"] = by.clone();
+            }
             if run.state == State::Settled && known.get(&run.id).is_some_and(|old| old.open()) {
                 record_thread_host(conn, run).await?;
             }
