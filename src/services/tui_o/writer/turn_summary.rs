@@ -447,7 +447,7 @@ impl TurnSummaryRun {
                 index: 0,
                 payload,
                 notice_origin: None,
-                reply: retry.then_some(super::reply_anchor::ReplyRef::Retry(None)),
+                reply: retry.then_some(super::pieces::ReplyRef::Retry(None)),
             })
         };
         if version >= crate::services::tui_o::shadow::CODEX_TERMINAL_ERROR_VERSION

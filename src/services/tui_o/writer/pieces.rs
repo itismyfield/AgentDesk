@@ -3,7 +3,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use super::input_notices::{NoticeOrigin, needs_origin};
-use super::reply_anchor::{Coord, ReplyRef};
+use super::reply_anchor::Coord;
+pub(super) use super::reply_anchor::ReplyRef;
 pub use super::tool_cards::ToolCardInputs;
 use super::tool_cards::{ToolCardRun, ToolMeta};
 use super::tool_images::{self, ImageBody, image_label};

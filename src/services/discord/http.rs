@@ -187,12 +187,46 @@ pub(super) fn outbound_text(
     message
 }
 
+use serde_json::{Value, json};
+#[derive(Debug, serde::Serialize)]
+pub struct DiscordMessage {
+    flags: u64,
+    allowed_mentions: Value,
+    pub(super) components: [Value; 1],
+}
+
+impl DiscordMessage {
+    pub fn container(components: Vec<Value>, allowed_mentions: Value) -> Self {
+        Self {
+            flags: (1 << 15) | NO_LINK_PREVIEWS.bits(),
+            allowed_mentions,
+            components: [json!({"type": 17, "components": components})],
+        }
+    }
+
+    pub fn accent(mut self, color: u32) -> Self {
+        self.components[0]["accent_color"] = json!(color);
+        self
+    }
+}
+
+pub fn subagent_message(text: &str, status: &str, button: Option<Value>) -> DiscordMessage {
+    let color = match status {
+        "진행 중" => 0x3498DB,
+        "완료" => 0x2ECC71,
+        "실패" => 0xE74C3C,
+        _ => 0x95A5A6,
+    };
+    let text = json!({"type": 10, "content": text});
+    let parts = std::iter::once(text).chain(button).collect();
+    DiscordMessage::container(parts, json!({"parse": []})).accent(color)
+}
+
 pub(super) fn message_payload(
     message: impl serde::Serialize,
     status: Option<&str>,
     edit: bool,
 ) -> serde_json::Value {
-    use serde_json::json;
     let mut payload = json!(message);
     let Some(text) = payload["content"].as_str() else {
         return payload;
@@ -200,7 +234,7 @@ pub(super) fn message_payload(
     if status.is_none() && crate::domain::outbound::alert_origin::notice_body(text).is_none() {
         return payload;
     }
-    let mut card = json!(super::status_panel_orphan_store::subagent_message(
+    let mut card = json!(subagent_message(
         text,
         status.unwrap_or_default(),
         payload["components"][0].as_object().map(|row| json!(row))

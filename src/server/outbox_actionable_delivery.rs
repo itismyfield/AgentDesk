@@ -60,52 +60,7 @@ fn should_fallback_to_notify(
         && crate::services::message_outbox::is_actionable_ops_alert(source, reason_code)
 }
 
-fn delivery_content(content: &str, source: &str, reason_code: Option<&str>) -> String {
-    if crate::services::message_outbox::is_non_turn_operational_alert(source, reason_code) {
-        crate::domain::outbound::alert_origin::prepend_operational_alert_origin(content)
-    } else {
-        content.to_string()
-    }
-}
-
-fn card_notice(row: &PendingMessageOutboxRow) -> bool {
-    matches!(
-        (row.source.as_str(), row.reason_code.as_deref()),
-        ("queue_overflow_notice", Some("queue_overflow.evict"))
-            | (
-                "retained_input_notice",
-                Some(
-                    "refused.readiness_unproven"
-                        | "retained.unconfirmed"
-                        | "provider.exit"
-                        | "pending.unproven"
-                )
-            )
-            | (
-                "lifecycle_notifier",
-                Some(
-                    "lifecycle.session_resume_failed"
-                        | "session_rotation.kept"
-                        | "effort.restart_interrupted"
-                )
-            )
-            | ("tui_o_alarm", Some("tui_o.writer_alarm"))
-            | (
-                "system",
-                Some(
-                    "project_done"
-                        | "project_engine"
-                        | "remote_agent.timeout"
-                        | "remote_agent.registration_failed"
-                        | "remote_agent.delivery_unknown"
-                )
-            )
-            | (
-                "routine-runtime",
-                Some("routine_run_attention" | "routine_paused")
-            )
-    )
-}
+use session_notice::{card_notice, delivery_content};
 
 pub(super) fn delivery_options(
     row: &PendingMessageOutboxRow,
@@ -177,7 +132,7 @@ pub(super) async fn deliver(
         .as_deref()
         .is_some_and(|reason| reason.starts_with("remote_agent."))
     {
-        return routing_notice::deliver_owned(registry, pg_pool, row)
+        return routing_notice::deliver_owned(registry, pg_pool, row, card_notice(row))
             .await
             .unwrap_or_else(|(status, reason)| (status.into(), reason))
             .into();

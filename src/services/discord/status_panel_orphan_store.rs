@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::domain::provider::ProviderKind;
-use crate::services::chat::a2ui::DiscordMessage;
+pub use crate::services::chat::http::subagent_message;
 use crate::services::chat::runtime_store;
 use crate::services::chat::runtime_store::channel_store_path::{
     channel_file_path_in_root, provider_dir_in_root,
@@ -276,18 +276,6 @@ fn load_pending_entries_in_root(
 }
 
 pub const SUBAGENT_WAITING: &str = "기다리는 중";
-
-pub fn subagent_message(text: &str, status: &str, button: Option<Value>) -> DiscordMessage {
-    let color = match status {
-        "진행 중" => 0x3498DB,
-        "완료" => 0x2ECC71,
-        "실패" => 0xE74C3C,
-        _ => 0x95A5A6,
-    };
-    let text = json!({"type": 10, "content": text});
-    let parts = std::iter::once(text).chain(button).collect();
-    DiscordMessage::container(parts, json!({"parse": []})).accent(color)
-}
 
 #[derive(Default)]
 struct Recovery {

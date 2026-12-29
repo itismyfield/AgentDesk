@@ -95,6 +95,7 @@ pub(super) async fn deliver_owned(
     registry: &HealthRegistry,
     pool: &PgPool,
     row: &PendingMessageOutboxRow,
+    notice: bool,
 ) -> Result<(String, String), (&'static str, String)> {
     use crate::services::chat::outbound::send_gate;
     use adk_runtime::services::remote_agent_mailbox::{Error, destination};
@@ -142,7 +143,7 @@ pub(super) async fn deliver_owned(
                 &content,
                 &nonce,
                 started,
-                super::card_notice(row),
+                notice,
             ),
         )
         .await
