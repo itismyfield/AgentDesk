@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Duration, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -43,6 +43,8 @@ waits! {
     Seat, "seat", Event, "시작할 자리가 나기를 기다려요";
     AgentRunsFull, "agent_runs_full", Event, "시작할 자리가 나기를 기다려요";
     ProviderLimited, "provider_limited", Clock, "AI 사용 한도가 풀리기를 기다려요";
+    ProjectLogin, "project_login", Clock, "프로젝트 계정이 기본 로그인입니다. 다른 계정을 기본 로그인으로 선택하세요";
+    ProjectUsage, "project_usage", Clock, "프로젝트 계정의 별칭과 사용량을 확인해 주세요";
     ProviderPaused, "provider_paused", Action, "AI 서비스가 멈춰 있어요. 서비스의 일시 정지 설정을 확인해 주세요";
     JudgeNotEvaluated, "judge_not_evaluated", Action, "판정자의 평가 기록이 부족해요. 현재 모델의 평가 표본을 확인하고 부족한 표본을 등록해 주세요";
     OnlyMakersLeft, "only_makers_left", Action, "작업자와 다른 판정자를 추가해 주세요";
@@ -319,9 +321,17 @@ impl Case {
                     }
                     Err(W::ProviderLimited) => {
                         let held = |r: &&Run| r.at(place.0, place.1) && r.limited();
-                        let times = self.runs.iter().filter(held).filter_map(|r| r.check_after);
-                        let until = times.filter(|at| *at > self.now).min();
-                        plan.wait(place, W::ProviderLimited, until);
+                        let next = self
+                            .runs
+                            .iter()
+                            .filter(held)
+                            .filter(|r| r.check_after > Some(self.now))
+                            .min_by_key(|r| r.check_after);
+                        let reason = next
+                            .and_then(|r| r.verdict.as_ref())
+                            .and_then(|v| W::deserialize(&v.report["wait_reason"]).ok())
+                            .unwrap_or(W::ProviderLimited);
+                        plan.wait(place, reason, next.and_then(|r| r.check_after));
                     }
                     Err(reason) => plan.wait(place, reason, None),
                 }

@@ -708,9 +708,15 @@ async fn prepare_resume_target(
             .await
             .map_err(|_| resume_refusal())?;
         if let Some(stage) = stage {
-            let profile =
-                project_profile(&current.pool, &shared.token_hash, provider, channel).await;
-            project = Some((parent, stage.project_profile.or(profile)));
+            let profile = project_profile(
+                &current.pool,
+                &shared.token_hash,
+                provider,
+                channel,
+                stage.project_profile,
+            )
+            .await;
+            project = Some((parent, profile));
         }
     }
     let target = tokio::task::spawn_blocking(move || {

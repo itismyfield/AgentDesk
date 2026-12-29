@@ -1182,21 +1182,18 @@ impl TurnStart<'_> {
             session.tmux.clone(),
             session.channel_name.clone(),
         );
-        if let (Some(pool), Some((parent, _))) =
-            (pool, self.parent.filter(|_| session.project.is_some()))
+        if let (Some(pool), Some((parent, _)), Some(stage)) =
+            (pool, self.parent, session.project.as_ref())
         {
             let profile = previous_provider_session::project_profile(
                 pool,
                 &shared.token_hash,
                 provider,
                 channel,
+                stage.project_profile.clone(),
             )
             .await;
-            let held = session
-                .project
-                .as_ref()
-                .and_then(|s| s.project_profile.clone());
-            execution.project_account = Some((parent.get(), held.or(profile)));
+            execution.project_account = Some((parent.get(), profile));
         }
         execution.project_model_specified =
             session.project.as_ref().is_some_and(|p| p.model.is_some());

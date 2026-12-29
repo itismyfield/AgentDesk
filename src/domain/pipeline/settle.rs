@@ -233,11 +233,17 @@ impl Case {
         self.runs[index].verdict.get_or_insert_default().restarts = restarts;
     }
 
-    pub fn withdraw(&mut self, run: &Run, until: chrono::DateTime<chrono::Utc>) {
+    pub fn withdraw(
+        &mut self,
+        run: &Run,
+        until: chrono::DateTime<chrono::Utc>,
+        reason: super::WaitReason,
+    ) {
         if let Some(index) = self.runs.iter().position(|r| r == run && r.open()) {
             let run = &mut self.runs[index];
             run.check_after = Some(until);
-            let report = json!({"status":"pending","started":false,"limited":true});
+            let report =
+                json!({"status":"pending","started":false,"limited":true,"wait_reason":reason});
             run.verdict.get_or_insert_default().report = report;
             self.close(index, Outcome::NotStarted);
         }

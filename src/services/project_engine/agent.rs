@@ -9,9 +9,11 @@ use crate::db::dispatched_sessions::hosted_execution::thread_unoccupied;
 use crate::db::projects::Control;
 use crate::db::projects::runs::{self, Open};
 use crate::db::turns;
-use crate::domain::pipeline::{Candidate, Executor, Kind, Outcome, Run, Stage, State};
+use crate::domain::pipeline::{
+    Candidate, Executor, Kind, Outcome, Run, Stage, State, WaitReason as W,
+};
 use crate::services::git::{ProjectRepo, project_repo};
-use crate::services::org_schema::project_account;
+use crate::services::org_schema::{ProjectWait, project_account};
 use crate::services::provider_usage::{policy, snapshots};
 use crate::services::routines::discord_port::{
     RoutineBotHttpPort, RoutineInputClaim, RoutineInputTarget, RoutineTurnStartRequest,
@@ -155,6 +157,14 @@ pub(super) fn limited(
         || (makes && snapshots::is_at_work_line(provider, pct, free_sec, now))
 }
 
+fn project_delay(wait: ProjectWait) -> (i64, W) {
+    match wait {
+        ProjectWait::Limit(until) => (until, W::ProviderLimited),
+        ProjectWait::DefaultLogin => (Utc::now().timestamp() + 60, W::ProjectLogin),
+        ProjectWait::Unavailable => (Utc::now().timestamp() + 60, W::ProjectUsage),
+    }
+}
+
 fn allowed(
     pool: &PgPool,
     open: &Open,
@@ -166,7 +176,8 @@ fn allowed(
 ) -> RoutineInputClaim {
     let def = &open.case.definition;
     let work = def.stage(&run.stage_id).filter(|_| run.kind == Kind::Work);
-    let makes = work.is_some_and(|s| s.judges().is_none());
+    let makes = run.started_at.is_none() && work.is_some_and(|s| s.judges().is_none());
+    let turn = run.evidence["turn"].as_u64();
     let routed = work.is_some_and(|s| def.code_stage(s));
     let provider = run
         .agent()
@@ -185,28 +196,29 @@ fn allowed(
         let (pool, provider) = (pool.clone(), provider.clone());
         let account = account.clone();
         Box::pin(async move {
-            if !live.bind(id).bind(epoch).fetch_one(&pool).await? {
-                return Ok(false);
-            }
-            if let Some(id) = account {
-                return Ok(project_account("claude", Some(&id), makes, danger)
-                    .ok()
-                    .flatten()
-                    == Some(id));
-            }
-            let Some(provider) = provider else {
-                return Ok(true);
-            };
             let now = Utc::now().timestamp();
-            let reset = if limited(&provider, routed, makes, danger, now) {
-                Some(now)
-            } else if routed {
-                let danger = danger.context("provider pressure unavailable")?;
-                channel_limit(read_profiles, parent, &provider, danger, now)
+            let reset = if let Some(id) = account.as_deref() {
+                project_account("claude", Some(id), makes, danger)
+                    .await
+                    .err()
+                    .map(project_delay)
+            } else if let Some(provider) = provider {
+                if limited(&provider, routed, makes, danger, now) {
+                    Some((now, W::ProviderLimited))
+                } else if routed {
+                    let danger = danger.context("provider pressure unavailable")?;
+                    channel_limit(read_profiles, parent, &provider, danger, now)
+                        .map(|at| (at, W::ProviderLimited))
+                } else {
+                    None
+                }
             } else {
                 None
             };
-            let Some(reset) = reset else {
+            if !live.bind(id).bind(epoch).fetch_one(&pool).await? {
+                return Ok(false);
+            }
+            let Some((reset, reason)) = reset else {
                 return Ok(true);
             };
             let until = DateTime::from_timestamp(reset, 0).context("quota reset")?;
@@ -215,12 +227,14 @@ fn allowed(
                 let pending = |r: &&Run| {
                     r.id == id
                         && r.control_epoch == epoch
-                        && r.started_at.is_none()
-                        && r.evidence["released"] != true
+                        && r.evidence["turn_id"].is_null()
+                        && r.evidence["turn"].as_u64() == turn
+                        && (r.started_at.is_none() || account.is_some())
+                        && (r.started_at.is_some() || r.evidence["released"] != true)
                         && latest.admits(r)
                 };
                 if let Some(run) = latest.case.runs.iter().find(pending).cloned() {
-                    latest.case.withdraw(&run, until);
+                    latest.case.withdraw(&run, until, reason);
                 }
                 Ok(())
             };
@@ -299,32 +313,46 @@ impl Engine {
         let def = &open.case.definition;
         let stage = def.stage(&run.stage_id).filter(|_| run.kind == Kind::Work);
         let code = stage.is_some_and(|s| def.code_stage(s));
-        let held =
-            matching_thread(open, run, by).and_then(|r| r.evidence["project_profile"].as_str());
-        let makes = stage.is_some_and(|s| s.judges().is_none());
-        let account = if running && (pending || ended) {
-            match project_account(&by.provider, held, makes, danger) {
-                Ok(choice) => choice,
-                Err(why) => return self.stalled(config, run, &why).await,
-            }
-        } else {
-            None
-        };
-        if account.is_none() && running && code && (ended || run.state == State::Reserved) {
-            let (agent, provider) = by.subject();
-            let (_, parent) = parent_of(&self.pool, agent, Some(provider)).await?;
-            let now = open.case.now.timestamp();
-            let danger = danger.context("provider pressure unavailable")?;
-            if let Some(reset) = channel_limit(
-                self.agent_ports.channel_profiles,
-                parent,
-                provider,
-                danger,
-                now,
-            ) {
+        let mut account = None;
+        if running && (pending || ended) {
+            let previous = matching_thread(open, run, by);
+            let held = previous.and_then(|r| r.evidence["project_profile"].as_str());
+            let makes = run.started_at.is_none() && stage.is_some_and(|s| s.judges().is_none());
+            let remote = run
+                .node_id
+                .as_deref()
+                .is_some_and(|node| node != THREADS && node != self.node);
+            let legacy = previous.is_some() && held.is_none();
+            let choice = if remote || legacy {
+                Ok(None)
+            } else {
+                project_account(&by.provider, held, makes, danger).await
+            };
+            let delegated = remote && held.is_some();
+            let delay = match choice {
+                Err(wait) => Some(project_delay(wait)),
+                Ok(None) if !delegated && code && (ended || run.state == State::Reserved) => {
+                    let (agent, provider) = by.subject();
+                    let (_, parent) = parent_of(&self.pool, agent, Some(provider)).await?;
+                    let danger = danger.context("provider pressure unavailable")?;
+                    channel_limit(
+                        self.agent_ports.channel_profiles,
+                        parent,
+                        provider,
+                        danger,
+                        open.case.now.timestamp(),
+                    )
+                    .map(|at| (at, W::ProviderLimited))
+                }
+                Ok(selected) => {
+                    account = selected;
+                    None
+                }
+            };
+            if let Some((reset, reason)) = delay {
                 let until = DateTime::from_timestamp(reset, 0).context("quota reset")?;
                 let withdraw = |latest: &mut Open| {
-                    latest.case.withdraw(run, until);
+                    latest.case.withdraw(run, until, reason);
                     Ok(())
                 };
                 let ws = &config.workspaces;

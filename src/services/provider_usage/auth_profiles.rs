@@ -2,45 +2,56 @@ use super::policy::{DEFAULT_DANGER_PCT, live_setting, stale_sec};
 use super::pressure::account_key;
 use super::snapshots::with_pressure;
 use crate::domain::provider::ProviderKind;
+use crate::services::cswap::{ClaudeAccountsResponse, ProjectWait};
 use crate::services::provider_auth_profile::{
     ProviderAuthOverlay, overlay_for_home, validate_instance_overlay,
 };
 use crate::services::settings;
 
 pub(crate) fn project_choice<'a>(
+    accounts: &ClaudeAccountsResponse,
     candidates: impl Iterator<Item = (&'a str, &'a str)>,
     stage: Option<(bool, Option<u64>)>,
-) -> Result<ProviderAuthOverlay, String> {
+) -> Result<ProviderAuthOverlay, ProjectWait> {
+    use ProjectWait::{Limit, Unavailable};
     let (makes, danger) = stage.unwrap_or_else(|| (false, Some(launch_danger())));
-    let accounts = crate::services::cswap::CswapService::global().cached_accounts_for_summary();
+    let danger = danger.ok_or(Unavailable)?;
     let now = chrono::Utc::now().timestamp();
     let stale = stale_sec();
     let line = super::policy::work_line();
-    let eligible = |(id, alias): (&str, &str)| {
-        let (home, fetched_at, buckets) = accounts.as_ref()?.project_usage(alias)?;
+    let evaluate = |(id, alias): (&str, &str)| {
+        let (home, fetched_at, buckets) = accounts.project_usage(alias)?;
         let data =
             serde_json::json!({"provider":"claude","fetched_at":fetched_at,"buckets":buckets});
-        let (_, quota) = super::pressure::snapshot_from_provider_payload(&data)?;
+        let (_, quota) =
+            super::pressure::snapshot_from_provider_payload(&data).ok_or(Unavailable)?;
         let latest = with_pressure(|map| {
             map.get(&account_key("claude", id))
                 .filter(|q| q.fetched_at > fetched_at)
                 .cloned()
         });
         let quota = latest.unwrap_or(quota);
-        let used = quota.utilization(stale, now)?;
-        if used >= danger? || makes && quota.at_work_line(line.pct, line.free_sec, stale, now) {
-            return None;
+        let used = quota.utilization(stale, now).ok_or(Unavailable)?;
+        let work = makes
+            .then(|| quota.work_reset(line.pct, line.free_sec, stale, now))
+            .flatten();
+        if let Some(until) = quota.reset(danger, stale, now).max(work) {
+            return Err(Limit(until));
         }
         let mut overlay = overlay_for_home(ProviderKind::Claude, id, &home);
         overlay.cswap_account = Some(alias.to_owned());
-        validate_instance_overlay(&overlay).ok()?;
-        Some((used, overlay))
+        validate_instance_overlay(&overlay).map_err(|_| Unavailable)?;
+        Ok((used, overlay))
     };
     candidates
-        .filter_map(eligible)
-        .min_by_key(|(used, _)| *used)
+        .map(evaluate)
+        .min_by_key(|result| match result {
+            Ok((used, _)) => (0, *used as i64),
+            Err(Limit(until)) => (1, *until),
+            Err(_) => (2, 0),
+        })
+        .unwrap_or(Err(Unavailable))
         .map(|(_, overlay)| overlay)
-        .ok_or_else(|| "프로젝트 계정 한도를 기다립니다.".into())
 }
 
 pub(crate) fn profile_deferred(provider: &ProviderKind, profile: &str) -> bool {

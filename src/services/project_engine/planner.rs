@@ -22,7 +22,7 @@ use crate::domain::pipeline::{
 };
 use crate::services::cluster::node_registry::list_worker_nodes;
 use crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx;
-use crate::services::org_schema::{project_account, refresh_project_accounts};
+use crate::services::org_schema::project_accounts_enabled;
 use crate::services::provider_usage::policy;
 
 const TEND_LIMIT: Duration = Duration::from_secs(60);
@@ -100,7 +100,9 @@ fn reviewing(run: &Run) -> bool {
 }
 
 fn worker_handles(run: &Run) -> bool {
-    run.evidence["cancel"] == true || run.evidence["turn_id"].is_null() && !agent::postponed(run)
+    run.evidence["cancel"] == true
+        || run.evidence["turn_id"].is_null() && !agent::postponed(run)
+        || run.evidence["project_profile"].is_string() && run.check_after.is_none()
 }
 
 fn assigned(run: &Run) -> bool {
@@ -181,11 +183,7 @@ impl Room {
             return Err(W::ProviderPaused);
         }
         let (routed, makes) = stage.unwrap_or_default();
-        if stage.is_some()
-            && project_account(name, None, makes, self.danger)
-                .map_err(|_| W::ProviderLimited)?
-                .is_some()
-        {
+        if stage.is_some() && name == "claude" && project_accounts_enabled() {
             return Ok(());
         }
         let now = Utc::now().timestamp();
@@ -243,7 +241,8 @@ impl Engine {
         let ids = sqlx::query_scalar::<_, Uuid>(
             "SELECT id FROM stage_runs WHERE node_id = $1 AND state IN ('reserved', 'consumed', 'started')
              AND executor->>'type' = 'agent'
-             AND (evidence->>'turn_id' IS NULL OR evidence->'cancel' = 'true')
+             AND (evidence->>'turn_id' IS NULL OR evidence->'cancel' = 'true'
+                  OR (evidence->>'project_profile' IS NOT NULL AND check_after IS NULL))
              ORDER BY reserved_at",
         )
         .bind(&self.node)
@@ -255,7 +254,6 @@ impl Engine {
         {
             return Ok(());
         }
-        refresh_project_accounts().await;
         crate::services::provider_usage::snapshots::refresh_provider_pressure_from_db(&self.pool)
             .await;
         let danger = policy::effective_danger_pct_pg(&self.pool).await;
@@ -300,9 +298,6 @@ impl Engine {
         }
         runs::name_models(&self.pool).await?;
         let opened = runs::live(&self.pool, &config.workspaces).await?;
-        if !opened.is_empty() {
-            refresh_project_accounts().await;
-        }
         let (offline, online) = self.nodes(config).await?;
         decision::close_ended(&self.pool).await?;
         let mut room = self.room(config, &opened, online).await?;

@@ -258,24 +258,44 @@ pub(crate) fn project_cli(alias: &str, cli: &str) -> Result<String, String> {
     Ok(path.to_string_lossy().into_owned())
 }
 
+#[derive(Clone, Copy, Debug, Error)]
+pub enum ProjectWait {
+    #[error("프로젝트 계정이 기본 로그인입니다. 다른 계정을 기본 로그인으로 선택하세요.")]
+    DefaultLogin,
+    #[error("프로젝트 계정의 별칭과 사용량을 확인할 수 없습니다.")]
+    Unavailable,
+    #[error("프로젝트 계정 한도가 풀리기를 기다립니다.")]
+    Limit(i64),
+}
+
 impl ClaudeAccountsResponse {
-    pub fn project_usage(&self, alias: &str) -> Option<(PathBuf, i64, Vec<Value>)> {
+    pub fn project_usage(&self, alias: &str) -> Result<(PathBuf, i64, Vec<Value>), ProjectWait> {
+        use ProjectWait::{DefaultLogin, Unavailable};
         let mut rows = self
             .accounts
             .iter()
             .filter(|a| a.extra.get("alias").and_then(Value::as_str) == Some(alias));
-        let row = rows.next()?;
-        let number = row.number?;
-        let age = Utc::now().signed_duration_since(self.fetched_at);
+        let row = rows.next().ok_or(Unavailable)?;
+        let number = row.number.ok_or(Unavailable)?;
         if !cfg!(unix)
             || self.usage_data_stale
-            || age.to_std().ok()? > LIST_CACHE_TTL
             || rows.next().is_some()
-            || row.active
-            || number == self.active_account_number?
             || row.extra.get("disabled") == Some(&Value::Bool(true))
-            || row.usage_status.as_deref() != Some("ok")
         {
+            return Err(Unavailable);
+        }
+        if row.active || number == self.active_account_number.ok_or(Unavailable)? {
+            return Err(DefaultLogin);
+        }
+        self.usage_windows(row, number).ok_or(Unavailable)
+    }
+
+    fn usage_windows(
+        &self,
+        row: &ClaudeAccount,
+        number: u64,
+    ) -> Option<(PathBuf, i64, Vec<Value>)> {
+        if row.usage_status.as_deref() != Some("ok") {
             return None;
         }
         let fetched = self
@@ -448,10 +468,6 @@ impl CswapService {
         instance_id: Option<String>,
     ) -> Result<ClaudeAccountsResponse, CswapError> {
         let request_started_at = Instant::now();
-        if let Some(cached) = self.fresh_cached_list().await {
-            return Ok(cached);
-        }
-
         let _fetch_guard = self.list_fetch_lock.lock().await;
         if let Some(cached) = self.fresh_cached_list().await {
             return Ok(cached);
@@ -546,7 +562,7 @@ impl CswapService {
         let _guard = tokio::time::timeout(SWITCH_LOCK_TIMEOUT, self.switch_lock.lock())
             .await
             .map_err(|_| CswapError::SwitchInProgress)?;
-
+        let _fetch_guard = self.list_fetch_lock.lock().await;
         let stdout = self
             .adapter
             .run(
@@ -567,6 +583,7 @@ impl CswapService {
 
     async fn invalidate_list_cache(&self) {
         *self.list_cache.write().await = None;
+        *self.last_list_fetch.write().await = None;
     }
 }
 

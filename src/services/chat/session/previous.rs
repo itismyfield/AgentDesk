@@ -187,6 +187,24 @@ pub(super) async fn project_profile(
     token_hash: &str,
     provider: &ProviderKind,
     channel: ChannelId,
+    recorded: Option<String>,
+) -> Option<String> {
+    if recorded.is_some() {
+        return recorded;
+    }
+    previous_profile(pool, token_hash, provider, channel)
+        .await
+        .or_else(|| {
+            (*provider == ProviderKind::Claude && super::org_schema::project_accounts_enabled())
+                .then(|| "default".to_owned())
+        })
+}
+
+async fn previous_profile(
+    pool: &sqlx::PgPool,
+    token_hash: &str,
+    provider: &ProviderKind,
+    channel: ChannelId,
 ) -> Option<String> {
     use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, resume_plan};
     let HostedLookup::Found(row) = canonical_lookup(pool, token_hash, provider, channel).await
