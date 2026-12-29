@@ -501,7 +501,14 @@ mod projection {
             registrations: &[Registration],
             raw: Option<&terminal::RawWitness>,
         ) -> Result<Analysis, String> {
-            let mut analysis = self.analyze_closed(registrations, raw)?;
+            Ok(self.confirmed(self.analyze_closed(registrations, raw)?, registrations, raw))
+        }
+        fn confirmed(
+            &self,
+            mut analysis: Analysis,
+            registrations: &[Registration],
+            raw: Option<&terminal::RawWitness>,
+        ) -> Analysis {
             let confirmed = |namespace: &str, ticket: &Ticket, row: &str| {
                 registrations.iter().any(|r| {
                     r.namespace == namespace
@@ -526,15 +533,16 @@ mod projection {
                         || evidence.range.1 != last.range.1
                 });
             }
-            Ok(analysis)
+            analysis
         }
         pub fn analyze_ended(&self, registrations: &[Registration]) -> Result<Analysis, String> {
-            if self.binding.provider == ShadowProvider::Codex {
-                return Ok(self
-                    .rollout
-                    .analyze(&self.binding, registrations, self.through, true));
+            if self.binding.provider != ShadowProvider::Codex {
+                return self.analyze_for_settlement(registrations, None);
             }
-            self.analyze_for_settlement(registrations, None)
+            let analysis = self
+                .rollout
+                .analyze(&self.binding, registrations, self.through, true);
+            Ok(self.confirmed(analysis, registrations, None))
         }
         fn raw_closer<'a>(
             &self,
