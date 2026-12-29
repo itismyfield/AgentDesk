@@ -35,7 +35,6 @@ use crate::services::session_host::terminal_switch::Switch;
 use crate::services::session_host::thread_host::order;
 use crate::services::turn_orchestrator::restart_operation::Operation;
 
-pub const GREETING_STARTED: &str = "인사말 turn이 시작됐습니다.";
 const FAILED: &str = "기존 세션의 종료를 확인하지 못했습니다.\n인사말 turn은 시작하지 못했습니다.";
 const UNMOVED: &str = "이어 갈 대화를 확인하지 못해 현재 세션을 그대로 둡니다.";
 const UNSAVED: &str = "전환 기록을 저장하지 못해 현재 세션을 그대로 둡니다.";
@@ -328,10 +327,10 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
     }
 }
 
-fn greeting(status: SeedStatus) -> &'static str {
+pub fn greeting(status: SeedStatus) -> &'static str {
     match status {
         SeedStatus::Queued | SeedStatus::Attempt => "인사말을 대기열에 등록했습니다.",
-        SeedStatus::Settled => GREETING_STARTED,
+        SeedStatus::Settled => "인사말 turn이 시작됐습니다.",
         SeedStatus::Retained => "인사말 turn을 시작하지 못했습니다. 실패 알림을 확인해 주세요.",
         SeedStatus::Gone | SeedStatus::Absent => "인사말 turn은 시작하지 못했습니다.",
     }

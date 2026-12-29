@@ -10,6 +10,7 @@ use crate::services::discord::queue_io::cancel_backstop_test_support as wake_pro
 use crate::services::discord::queue_io::input_owner::admission::{
     Admission, AdmissionTicket, TurnBind, admit, exact_turn,
 };
+use crate::services::discord::queue_io::input_owner::restart_seed::SeedStatus;
 use crate::services::turn_orchestrator::{PendingQueueItem, v2_queue};
 use poise::serenity_prelude as serenity;
 
@@ -140,7 +141,7 @@ fn restart_common_refuses_future_unplaced_and_foreign_canonical_rows_pg() {
             assert!(replies.iter().all(|reply|
                 !reply.contains("종료를 확인했습니다") && !reply.contains("Ready") &&
                 !reply.contains(restart::GREETING_STARTED) &&
-                !reply.contains(restart::hosted::GREETING_STARTED)), "{case}: {replies:?}");
+                !reply.contains(restart::hosted::greeting(SeedStatus::Settled))), "{case}: {replies:?}");
             let after_row: Value = sqlx::query_scalar("SELECT to_jsonb(s) FROM sessions s WHERE session_key=$1")
                 .bind(&node.key).fetch_one(&node.pool).await.unwrap();
             assert_eq!(after_row, before_row, "{case}: raw row, selector, status and dispatch are unchanged");
