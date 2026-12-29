@@ -32,8 +32,8 @@ def run(name, instance):
             time.sleep(min(interval, max(0, deadline - time.monotonic())))
         timeout()
 
-    def events(start):
-        text = driver.instance_log(manifest, start=start).decode(errors="replace")
+    def events(start=0, *, tail=False):
+        text = driver.instance_log(manifest, tail=tail, start=start).decode(errors="replace")
         return re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)
 
     base = Path.home() / ".adk/dev/instances"
@@ -82,7 +82,7 @@ def run(name, instance):
         start = {}
         followup = {}
         before = {}
-        offset = driver.log_end(manifest)
+        handoff_offset = driver.log_end(manifest)
 
         def post(target, at):
             prompt = driver.reply_prompt(keys[target][at], instance)
@@ -91,7 +91,7 @@ def run(name, instance):
             return client.send_prompt(target, prompt)
 
         def observe(count, restarted=False):
-            log = events(offset)
+            log = events(presence_offset) if restarted else events(tail=True)
             complete = True
             for target in targets:
                 rows = client.messages(target, start[target])
@@ -129,7 +129,7 @@ def run(name, instance):
                 phase = "first-input"
                 start[target] = post(target, 0)
                 phase = "first-handoff"
-                wait_for(lambda: driver.handoffs(manifest, target, {start[target]}, offset), 0.1)
+                wait_for(lambda: driver.handoffs(manifest, target, {start[target]}, handoff_offset), 0.1)
                 phase = "working"
                 wait_for(lambda: activity(target) == "working", 0.1)
                 phase = "busy-followup"
@@ -142,7 +142,7 @@ def run(name, instance):
                    text="Reply only with " + keys[parent][2], force=True)
                 wait_for(lambda: observe(3), 1.3)
             phase = "restart"
-            offset = driver.log_end(manifest)
+            presence_offset = driver.log_end(manifest)
             restart = keeper.restart(root)
             current = admit(base, instance, deadline)
             require(restart["old_pid"] == admitted.run["pid"] and restart["new_pid"] == current.run["pid"]
