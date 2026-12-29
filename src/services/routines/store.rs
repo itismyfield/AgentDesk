@@ -75,9 +75,8 @@ mod stop;
 pub use stop::{AutomationRow, RoutineStop};
 
 use chrono::{DateTime, Utc};
-use observation_values::{
-    bounded_observation_push, precomputed_observation_from_kv, truncate_chars,
-};
+pub(super) use observation_values::bounded_observation_push;
+use observation_values::{precomputed_observation_from_kv, truncate_chars};
 pub(super) use records::CloseOutcome;
 pub use records::{
     RoutineLifecycle, RoutineRecord, RoutineRequester, RoutineRunDayCounts, RoutineRunRecord,
