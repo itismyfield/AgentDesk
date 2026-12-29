@@ -862,7 +862,11 @@ async fn codex_form_returns_one_answer_even_after_end_turn() {
         stream.agent.over().await;
         stream.logged("idle").await;
         let wire = Wire::default();
+        let before = open().await;
+        stream.restart().await;
+        stream.watch(&wire);
         let turn = open().await;
+        assert!(!before.pick("Red".into(), || {}));
         assert!(turn.pick("Blue".into(), || stream.watch(&wire)));
         assert!(!turn.pick("Red".into(), || stream.watch(&wire)));
         reply(&mut stream.agent, "question_0").await;

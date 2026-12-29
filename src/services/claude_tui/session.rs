@@ -239,6 +239,7 @@ use crate::services::agent_protocol::choice::CLAUDE_RM_WAIT as RM_WAIT;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ClaudeTuiLaunchSettings<'a> {
     pub(crate) channel: bool,
+    pub(crate) ask_permission: bool,
     pub(crate) model: Option<&'a str>,
     pub(crate) fast_mode: Option<bool>,
     pub(crate) effort: Option<&'a str>,
@@ -308,6 +309,7 @@ pub(crate) fn prepare_claude_tui_launch_with_continuation_owner(
             effort.ultracode(),
             launch.code_mode,
             launch.channel,
+            launch.ask_permission,
         )?;
         write_launch_script(
             &files.launch_script_path,
@@ -393,6 +395,10 @@ fn write_launch_script(
         })?;
     }
     let mut args = launch_args(config, hook_settings_path, effort);
+    let bypass = "--dangerously-skip-permissions";
+    if launch.ask_permission && args.first().is_some_and(|arg| arg == bypass) {
+        args.remove(0);
+    }
     let state_plugin = hook_settings_path.with_file_name("claude-session-state-plugin");
     session_state::write_plugin(&state_plugin)?;
     args.extend([

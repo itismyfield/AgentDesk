@@ -911,6 +911,11 @@ impl Segments {
         &self.session.session
     }
 
+    pub(crate) fn dialect(&self) -> Dialect {
+        let active = self.current.as_ref().map(|p| &p.output);
+        active.unwrap_or(&self.session.turn).dialect
+    }
+
     pub fn position(&self) -> u64 {
         self.prefix.position()
     }

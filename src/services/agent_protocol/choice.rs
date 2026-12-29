@@ -7,12 +7,16 @@ pub(crate) const CLAUDE_RM_WAIT: &str = "CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIMEOU
 
 #[derive(Default)]
 pub struct Requests {
+    pub(crate) stopped:
+        std::collections::HashMap<(String, Option<String>), chrono::DateTime<chrono::Utc>>,
     pub(crate) live: std::collections::BTreeMap<u64, Pending>,
 }
 
 pub(crate) struct Pending {
     pub(crate) channel: u64,
     pub(crate) nonce: String,
+    pub(crate) id: String,
+    pub(crate) started: chrono::DateTime<chrono::Utc>,
     pub(crate) agent: Value,
     pub(crate) question: ChoiceRequest,
     pub(crate) sender: tokio::sync::oneshot::Sender<bool>,
