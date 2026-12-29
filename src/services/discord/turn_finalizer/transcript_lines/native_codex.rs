@@ -179,6 +179,21 @@ pub(super) fn process_native_codex_messages(
     tools: &mut WatcherToolState,
 ) {
     tools.observe_native_codex_run(record);
+    let payload = &record["payload"];
+    if payload["item"]["type"] == "CommandExecution"
+        && tools.codex_rollout.names_started_turn(payload)
+        && let Some(id) = tool_id(&payload["item"]["id"])
+    {
+        match payload["type"].as_str() {
+            Some("item_started") => {
+                tools.open_commands.insert(id.to_owned());
+            }
+            Some("item_completed") => {
+                tools.open_commands.remove(id);
+            }
+            _ => {}
+        }
+    }
     if let Some(span) = completed_item_span(record, tools) {
         SessionTranscriptEvent::append(&mut tools.transcript_events, span);
     }

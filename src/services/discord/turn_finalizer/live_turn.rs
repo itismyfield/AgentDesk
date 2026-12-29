@@ -175,8 +175,11 @@ async fn running(shared: &Arc<SharedData>, channel: u64) -> Vec<RunningTurn> {
             .attempts()
             .filter(|(_, attempt)| attempt.phase.holds_turn())
             .filter_map(|(id, attempt)| {
-                let episode = attempt.attribution.as_ref()?.owning_episode.as_ref()?;
-                let turn = ExecutionContext::of_episode(&shared.provider, channel, episode).ok()?;
+                let attribution = attempt.attribution.as_ref()?;
+                let episode = attribution.owning_episode.as_ref()?;
+                let mut turn =
+                    ExecutionContext::of_episode(&shared.provider, channel, episode).ok()?;
+                turn.source_message_ids = attribution.originals().collect();
                 Some((turn, state.runs.get(id).cloned()))
             })
             .collect()
@@ -363,7 +366,23 @@ fn due(shared: &Arc<SharedData>, channel: u64) -> bool {
 async fn announce(shared: &Arc<SharedData>, channel: u64) {
     let turns = running(shared, channel).await;
     let read = move || {
-        let read = turns.into_iter().map(|turn| (turn.revision(), turn));
+        use crate::db::session_transcripts::SessionTranscriptEventKind::User;
+        use crate::services::agents::delegation::delegations_of;
+        let preview = |s: &Slot| {
+            (
+                s.fold.answer(),
+                s.fold.events().iter().any(|e| e.kind == User),
+            )
+        };
+        let read = turns.into_iter().map(|turn| {
+            let active = delegations_of(&turn.turn.input_origin_ids).next().is_some();
+            let answer = turn
+                .live
+                .as_ref()
+                .filter(|_| active)
+                .and_then(|live| live.run.read(&live.slot, preview).ok());
+            (turn.revision(), turn, answer)
+        });
         read.collect::<Vec<_>>()
     };
     let Ok(turns) = tokio::task::spawn_blocking(read).await else {
@@ -372,11 +391,23 @@ async fn announce(shared: &Arc<SharedData>, channel: u64) {
     let mut before = std::mem::take(&mut state(&mut lock(&LIVE), shared, channel).announced);
     let mut notices = Vec::new();
     let mut announced = Vec::new();
-    for (revision, turn) in turns {
+    for (revision, turn, answer) in turns {
         let known = (before.iter().position(|b| b.turn_id == turn.turn_id))
             .map(|index| before.swap_remove(index).revision);
         let revision = revision.or(known).unwrap_or(0);
         if known != Some(revision) {
+            if let (Some(pool), Some((answer, typed))) = (shared.pg_pool.as_ref(), answer) {
+                let ctx = &turn.turn;
+                crate::services::agents::delegation::progress(
+                    pool,
+                    &ctx.input_origin_ids,
+                    ctx.thread_id.unwrap_or(ctx.channel_id),
+                    &answer,
+                    typed || ctx.source_message_ids.len() > 1,
+                    None,
+                )
+                .await;
+            }
             let op = known.map_or("created", |_| "updated");
             notices.push((op, turn.turn_id.clone(), turn.agent_id.clone()));
         }

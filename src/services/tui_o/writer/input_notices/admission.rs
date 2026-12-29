@@ -87,7 +87,7 @@ pub(crate) fn admit_notice<R>(
         || piece.index != 0
         || evidence.unit_key.as_ref() != Some(&piece.unit_key)
         || evidence.payload.as_ref() != Some(&piece.payload)
-        || evidence.origin.as_deref() != Some(origin)
+        || !evidence.matches_origin(origin)
         || notices.unresolved.contains_key(&id)
     {
         return Err(withheld(
@@ -97,12 +97,7 @@ pub(crate) fn admit_notice<R>(
     let raw = evidence
         .raw_record()
         .ok_or_else(|| withheld("input notice record already settled"))?;
-    let floored = super::evidence::before_migration_floor(
-        notices,
-        &evidence.record,
-        raw,
-        evidence.origin.as_deref(),
-    );
+    let floored = super::evidence::before_migration_floor(notices, record, raw, Some(origin));
     let prompt = evidence
         .prompt()
         .map_err(NoticeRefusal::Violation)?

@@ -1,6 +1,57 @@
 use super::*;
 use crate::services::agy_acp::dialect::Dialect;
 
+pub(super) async fn bounded_setup<T>(
+    header: &Header,
+    deadline: Instant,
+    setup: oneshot::Receiver<()>,
+    forward: impl Future<Output = T>,
+) -> Option<T> {
+    tokio::pin!(forward);
+    tokio::select! {
+        biased;
+        result = &mut forward => Some(result),
+        Ok(()) = setup => Some(forward.await),
+        _ = tokio::time::sleep_until(deadline) => {
+            if recorded_state(header.destination).is_some_and(|turn|
+                turn.execution == header.execution_nonce && turn.permission_pending) {
+                Some(forward.await)
+            } else {
+                None
+            }
+        },
+    }
+}
+
+const RECOVERY_LOST: &str = "agy recovery controller authority changed";
+
+pub(super) fn recovery_watch(
+    (gate, epoch): Authority<'_>,
+) -> Result<watch::Receiver<GatewayObservation>, String> {
+    let updates = gate.subscribe();
+    if updates.borrow().epoch() != Some(epoch) {
+        return Err(RECOVERY_LOST.into());
+    }
+    Ok(updates)
+}
+
+pub(super) fn recovery_cancel(cancel: Option<&Arc<CancelToken>>) -> Arc<CancelToken> {
+    cancel
+        .cloned()
+        .unwrap_or_else(|| Arc::new(CancelToken::new()))
+}
+
+pub(super) async fn while_owned<T>(
+    mut updates: watch::Receiver<GatewayObservation>,
+    run: impl Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    tokio::select! {
+        biased;
+        _ = updates.changed() => Err(RECOVERY_LOST.into()),
+        result = run => result,
+    }
+}
+
 #[derive(Default)]
 pub(super) struct ResidentSetup {
     pub(super) pending: BTreeMap<u64, (String, Value, Option<blake3::Hash>)>,

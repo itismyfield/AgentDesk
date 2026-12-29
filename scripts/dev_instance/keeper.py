@@ -1,5 +1,6 @@
 """Keep original resource handles; uncertain ownership remains a visible HOLD."""
 
+from contextlib import suppress
 import fcntl
 import json
 import math
@@ -225,6 +226,12 @@ def serve(lifeline, manifest, spec, nonce, purpose="gateway"):
                                       live_sockets={path: tuple(identity) for path, identity in value["sockets"].items()})
         return value
 
+    def request_stop(deadline):
+        if not lifeline or gateway_done:
+            return False
+        send(lifeline, {"action": "stop", "nonce": nonce, "deadline": deadline})
+        return True
+
     def cleanup():
         nonlocal state
         try:
@@ -276,9 +283,8 @@ def serve(lifeline, manifest, spec, nonce, purpose="gateway"):
             ready, _, _ = select.select([listener, *([lifeline] if lifeline else [])], [], [], max(0, end-time.monotonic()))
             if not ready:
                 state = "HOLD"
-                if lifeline:
-                    send(lifeline, {"action": "stop", "nonce": nonce, "deadline": stop_end or time.monotonic()+spec["stop_grace"]})
                 end = time.monotonic() + spec["stop_grace"]
+                request_stop(stop_end or end)
                 continue
             if lifeline in ready:
                 try:
@@ -301,20 +307,8 @@ def serve(lifeline, manifest, spec, nonce, purpose="gateway"):
                 except (EOFError, ValueError, OSError):
                     lifeline.close()
                     lifeline = None
-                    gateway_done = False
-                complete = cleanup()
-                if complete:
-                    finalize()
-                result = publish()
-                if waiter:
-                    send(waiter, result)
-                    waiter.close()
-                    waiter = None
-                if complete:
-                    if lifeline:
-                        send(lifeline, result)
-                    return
-            if listener in ready:
+                    stop_end = None
+            else:
                 channel, _ = listener.accept()
                 channel.settimeout(spec["stop_grace"])
                 try:
@@ -342,23 +336,27 @@ def serve(lifeline, manifest, spec, nonce, purpose="gateway"):
                     if purpose == "measure" and lifeline:
                         raise InstanceError("measurement belongs to its supervisor")
                     stop_end = time.monotonic()+spec["stop_grace"]
-                    if lifeline:
-                        send(lifeline, {"action": "stop", "nonce": nonce, "deadline": stop_end})
-                        waiter = channel
-                    else:
-                        complete = cleanup()
-                        if complete:
-                            finalize()
-                        send(channel, publish())
-                        channel.close()
-                        if complete:
-                            return
+                    requested = request_stop(stop_end)
+                    waiter = channel
+                    if requested:
+                        continue
                 except (ValueError, OSError, EOFError):
-                    try:
+                    with channel, suppress(OSError):
                         send(channel, {"state": "HOLD", "live_ready": False})
-                    except OSError:
-                        pass
-                    channel.close()
+                    continue
+            complete = cleanup()
+            if complete:
+                finalize()
+            result = publish()
+            if waiter:
+                with waiter, suppress(OSError):
+                    send(waiter, result)
+                waiter = None
+            if complete:
+                if lifeline:
+                    with suppress(OSError):
+                        send(lifeline, result)
+                return
     except BaseException:
         if owner is None:
             finalize()  # No resource constructor has returned, so no child was spawned.

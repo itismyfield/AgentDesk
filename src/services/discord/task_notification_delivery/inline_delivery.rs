@@ -88,11 +88,13 @@ pub(super) async fn deliver_claim<T: TaskCardTransport>(
         _ => event.payload.render(claimed.update_count),
     };
     let hash = content_hash(&content);
+    let status = event.payload.card_status();
 
     match claimed.action {
         store::ClaimAction::Post => {
             let message_id =
-                deliver_card_post_claim(pool, transport, bot, &claimed, &content, &hash).await?;
+                deliver_card_post_claim(pool, transport, bot, &claimed, &content, &hash, status)
+                    .await?;
             Ok(CardEnsureOutcome {
                 message_id,
                 bot_key: claimed.bot_key,
@@ -105,7 +107,7 @@ pub(super) async fn deliver_claim<T: TaskCardTransport>(
         }
         store::ClaimAction::Edit { message_id } => {
             match transport
-                .edit_card(bot, event.scope.channel_id, message_id, &content)
+                .edit_card(bot, event.scope.channel_id, message_id, &content, status)
                 .await
             {
                 Ok(()) => {
@@ -130,6 +132,7 @@ pub(super) async fn deliver_claim<T: TaskCardTransport>(
                         &replacement,
                         &content,
                         &hash,
+                        status,
                     )
                     .await?;
                     Ok(CardEnsureOutcome {
