@@ -2582,6 +2582,7 @@ async fn a_switch_tells_a_joined_input_only_when_its_turn_ended_without_an_answe
         (false, "refused"),
         (true, "answered"),
         (true, "interrupted"),
+        (true, "answered before the next input"),
     ] {
         for received in [true, false] {
             switch_after_the_turn_ended(codex, end, received).await;
@@ -2591,7 +2592,7 @@ async fn a_switch_tells_a_joined_input_only_when_its_turn_ended_without_an_answe
 
 async fn switch_after_the_turn_ended(codex: bool, end: &str, received: bool) {
     use crate::services::discord::turn_finalizer::active_supply::settle_restart;
-    let answered = end == "answered";
+    let answered = end.starts_with("answered");
     let case = format!("codex={codex} end={end} received={received}");
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().canonicalize().unwrap();
@@ -2650,6 +2651,13 @@ async fn switch_after_the_turn_ended(codex: bool, end: &str, received: bool) {
             }
             codex_event("task_complete", "one")
         }
+        (true, "answered before the next input") => {
+            for row in codex_reply("one", "the joined answer", "final_answer") {
+                writeln!(file, "{row}").unwrap();
+            }
+            busy_rows(&mut file, codex, 1, "next");
+            codex_event("token_count", "one")
+        }
         (true, _) => codex_event("turn_aborted", "one"),
     };
     writeln!(file, "{last}").unwrap();
@@ -2668,21 +2676,22 @@ async fn switch_after_the_turn_ended(codex: bool, end: &str, received: bool) {
     assert_eq!(told.into_inner().unwrap(), expected, "{case}");
     if answered {
         retired(&owner, &id, ResultKind::Executed).await;
+        reactions_drained(&owner).await;
+        let ops = shared.turn_view_reconciler.ops();
+        let done = |message: u64| {
+            ops.iter()
+                .any(|op| op.add && op.emoji == '✅' && op.target.message_id.get() == message)
+        };
+        assert!(done(joined), "{case}");
+        assert_eq!(done(channel + 1), end == "answered", "{case}");
+    }
+    if end == "answered" {
         retired(&owner, &primary, ResultKind::Executed).await;
         let turn = TurnKey::new(ChannelId::new(channel), channel + 1, 1);
         let saved = receipts(&pool, turn).await;
         let origin = crate::db::turns::discord_delivery_origin(channel, joined);
         assert_eq!(saved.len(), 1, "{case}");
         assert!(saved[0].0.contains(&origin), "{case} {saved:?}");
-        reactions_drained(&owner).await;
-        let ops = shared.turn_view_reconciler.ops();
-        for message in [channel + 1, joined] {
-            assert!(
-                ops.iter()
-                    .any(|op| op.add && op.emoji == '✅' && op.target.message_id.get() == message),
-                "{case} {message}"
-            );
-        }
     }
     pool.close().await;
     db.drop().await;

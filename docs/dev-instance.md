@@ -35,6 +35,7 @@ Claude와 Codex의 공식 통신 방식을 시험하려면 Node.js 22 이상과 
 `Reconcile complete — intake open`을 확인한 뒤 전환한다.
 시험 서버에서만 채널이나 스레드에 `!tuimode`로 현재 방식을 조회하고,
 `!tuimode off`로 공식 통신 방식, `!tuimode on`으로 화면 방식을 선택할 수 있다.
+같은 자리에서 `!terminal hc`와 `!terminal rex`는 `/terminal`처럼 터미널 엔진을 바꾼다.
 
 외부 JSON 프로필에는 시험 봇 세 개, 채널 두 개(Claude, Codex 순서), 카테고리의 ID를
 넣는다. 사람 계정이 필요하면 `human_user`를 추가한다. 모든 ID는 서로 다른 양의
