@@ -184,23 +184,26 @@ impl Moving {
             let (Some(open), Some(wanted)) = (self.0.open, outcome.mode) else {
                 return;
             };
-            let lost = match timeout(SETTLE_WAIT, tokio::spawn(open())).await {
-                Ok(Ok(Ok(lost))) => lost,
+            let reply = match timeout(SETTLE_WAIT, tokio::spawn(open())).await {
+                Ok(Ok(Ok(lost))) if switching(channel).is_none() => {
+                    outcome.mode_response(wanted, lost)
+                }
+                Ok(Ok(Ok(_))) | Err(_) => {
+                    tracing::warn!(channel, "the new mode is still opening");
+                    (
+                        "mode_pending",
+                        "아직 열리지 않았어요. 다음 입력이 전환을 이어 가요.".into(),
+                    )
+                }
                 Ok(failed) => {
                     tracing::warn!(channel, ?failed, "the new mode did not open");
-                    let asked = failed.ok().and_then(Result::err);
-                    if let Some(why) = asked.filter(|why| is_agy_question(why)) {
-                        let _ = outcome.reply.set(("confirmation_required", why));
-                        return;
+                    match failed.ok().and_then(Result::err) {
+                        Some(why) if is_agy_question(&why) => ("confirmation_required", why),
+                        _ => ("mode_open_failed", "⚠ 요청한 모드를 열지 못했어요.".into()),
                     }
-                    false
-                }
-                Err(_) => {
-                    tracing::warn!(channel, "the new mode is still opening");
-                    false
                 }
             };
-            let _ = outcome.reply.set(outcome.mode_response(wanted, lost));
+            let _ = outcome.reply.set(reply);
             return;
         }
         let pool = &self.0.pool;
@@ -352,12 +355,6 @@ impl Outcome {
     }
 
     fn mode_response(&self, wanted: Mode, lost: bool) -> (&'static str, String) {
-        if switching(self.channel).is_some() {
-            return (
-                "mode_pending",
-                "아직 열리지 않았어요. 다음 입력이 전환을 이어 가요.".into(),
-            );
-        }
         let (to, it, mismatch) = match wanted {
             Mode::Tui => ("화면 모드로", "화면 모드를", "wanted_tui_got_stream"),
             Mode::Stream => (
