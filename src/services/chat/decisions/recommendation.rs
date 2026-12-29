@@ -18,14 +18,14 @@ pub(super) enum Scores {
     Retry(DecisionRequest),
 }
 
-pub(super) fn actions(recommended: bool) -> impl Iterator<Item = (usize, &'static str)> {
+pub fn actions(recommended: bool) -> impl Iterator<Item = (usize, &'static str)> {
     ["이대로 결정", "추천대로", "모두 제외"]
         .into_iter()
         .enumerate()
         .filter(move |(_, label)| recommended || *label != "추천대로")
 }
 
-pub(super) fn option_label(n: usize, label: &str, multiple: bool) -> String {
+pub fn option_label(n: usize, label: &str, multiple: bool) -> String {
     if multiple {
         format!("{n}. {label:.48}")
     } else {

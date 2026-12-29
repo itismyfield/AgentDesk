@@ -469,7 +469,7 @@ impl PromptReader {
                             prompt.steered.clear();
                             prompt.context_lost = false;
                             prompt.recovery_pairs = 0;
-                            fold.session.turn.reset(fold.session.selected_model());
+                            fold.session.reset_turn();
                         }
                     } else if prompt.followup
                         && fold.listening()
@@ -909,6 +909,11 @@ impl Segments {
 
     pub(crate) fn session(&self) -> &str {
         &self.session.session
+    }
+
+    pub(crate) fn dialect(&self) -> Dialect {
+        let active = self.current.as_ref().map(|p| &p.output);
+        active.unwrap_or(&self.session.turn).dialect
     }
 
     pub fn position(&self) -> u64 {

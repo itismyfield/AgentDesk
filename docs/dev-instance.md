@@ -57,7 +57,7 @@ u64 문자열이다. 아래 자리표시자를 시험용 ID로 바꾸고 운영 
 그 아래의 스레드는 같은 선언을 쓴다.
 
 외부 `features`는 생략할 수 있다. 남아 있으면 실행마다 바꾸는 `claude_agent`,
-`peer_agents`, [`routines`](routines/runtime-reliability.md#isolated-verification)만
+`peer_agents`, `project_goals`, [`routines`](routines/runtime-reliability.md#isolated-verification)만
 덮어쓰고 옛 `env` 등 나머지 칸은 무시한다. 예를 들어 비서와 일반 에이전트를
 비교할 때는 외부 프로필의 `features`에 다음 객체를 넣는다.
 
@@ -70,6 +70,19 @@ u64 문자열이다. 아래 자리표시자를 시험용 ID로 바꾸고 운영 
 
 Claude만 비서가 되며 두 시험 에이전트만 동료 목록에 참여한다.
 `kind`는 `general`(기본)·`secretary`, Claude 모델은 `haiku`(기본)·`sonnet`이다. 역할 파일은 같은 폴더의 해당 HEAD에 커밋된 64 KiB 이하 일반 UTF-8 Markdown만 인스턴스로 복사하며, 항목 생략 시 기존 역할과 설정을 유지한다.
+
+숫자 목표를 수동으로 점검할 때는 외부 프로필의 `features`에 `"project_goals": true`를 지정한다.
+착지 검증에서는 `prepare`가 `tui-live.json`과 같은 폴더의 `preland.files`에서
+`goal-restart-once`, `goal-second-opinion`, `goal-short-more` 중 하나가 선택되면
+이 기능을 켠다. 목록은 NUL로 구분한 `키:시나리오`와 실행 경로의 쌍이다.
+경로 끝이 `키/preland/시나리오`와 일치해야 하며 실행 파일은 열지 않는다.
+프로필에 `project_goals`를 직접 지정하면 그 값이 우선한다.
+
+목표 점검을 켜면 Claude 담당자 한 명이 Claude와 Codex 채널을
+각각의 모델과 인증 프로필로 사용한다. 서버가 두 인증 경로를 확인할 수 있도록
+조직 목록에는 Claude와 Codex 항목을 모두 유지한다. 두 담당자가 필요한 `peer_agents`와는 함께 쓸 수 없다.
+`goalcheck` 작업공간의 `draft`는 첫 일감(`first`)에 한 쪽, 나머지에 두 쪽을 만들고
+`count`는 산출물의 쪽수(`pages`)를 잰다. 기본 프로필은 두 담당자와 `lab`만 사용한다.
 
 preferred execution node는 DB 값이므로 config에 가짜 필드를
 추가하지 않고 `preferred_node_seed_required=true`로 기록한다. 후속 seed는 receipt의
@@ -151,6 +164,12 @@ scripts/dev-instance.sh prepare /absolute/clean/worktree --profile /absolute/pro
 ```
 
 같은 슬롯을 쓰는 인스턴스는 자격 저장소와 OAuth 갱신을 공유한다. WSL의 두 시험 자리는 슬롯 2를 함께 쓴다.
+
+Claude 화면 방식에서 권한 물음을 시험할 때는 시험 프로필의
+`features.claude_agent.ask_permission`에 `true`를 지정한다. 시험 Claude로 로그인한
+첫 번째 등록 채널에서만 권한 생략 인자를 빼고 `printf adk-card-check`에
+권한을 묻도록 지정한다. 스레드와 다른 채널은 이 설정을 물려받지 않는다.
+시험 드라이버는 물음을 띄우고 카드 상태만 관측한다.
 
 ## Linux/WSL의 Codex 시험 로그인
 
@@ -255,6 +274,9 @@ resources JSON은 `postgres_bin`, `initdb_bin`, `psql_bin`, `hc_bin`의 안전�
 `startup_timeout` 상한은 600초다. `--stop-grace`는 30초 이내로 resources의 `stop_grace`와 일치해야 한다.
 stdin 첫 줄에 아래 형식의 비밀 없는 admission JSON을 미리 넣어 live 검증을 명시한다.
 네 application ID는 서로 달라야 하고 준비한 시험 앱과 일치해야 한다.
+서버가 건강 확인을 통과하지 못하면 `up`의 거절 응답에 `gateway_log_tail`이 포함된다.
+서버 표준 오류의 마지막 40줄을 줄마다 최대 1,024자로 제한하고 시험 봇 열쇠와 민감한 값을 가린다.
+인증 파일의 동일성을 재확인할 수 없으면 빈 목록을 반환한다.
 
 ```json
 {"kind":"admission","schema":1,"identities":{"claude_bot_token":"900001","codex_bot_token":"900002","command_bot_token":"900006","notify_bot_token":"900003"}}
@@ -292,6 +314,8 @@ foreground tmux server(`tmux -D`)를 띄워 소유를 확인하고,
 Claude 또는 Codex 로그인이 선언된 인스턴스는 `--resources` 없이 기동하지 않는다.
 완료 시 `STOPPED`, 기한 초과 시 `TIMEOUT`, 회수 불확실 시 `HOLD`를 반환한다.
 `runtime/instance-run.json`의 verified/live_ready는 현재 실행의 검증 결과다.
+실행 확인서를 쓸 때 서버가 교체한 자료의 옛 이름이 사라져도 검증을 계속한다.
+자격 파일과 설정, 실행 소켓과 그 상위 경로는 이 처리에서 제외한다.
 Discord identity와 Driver는 공통 `DiscordBot (https://github.com/itismyfield/AgentDesk, 0.1)`
 User-Agent를 사용한다.
 
@@ -317,7 +341,9 @@ Driver는 시험 스레드를 만들기 전에 `outputs/created-thread-<uuid>.js
 `down`(종료가 `HOLD`여도)과 `STOPPED` 밖으로 끝난 `up`은 이 기록이 현재 인스턴스 및 Discord 응답과 일치하고,
 Driver 봇이 만들었고 사람 글이 없는 스레드만 보관 처리한다. 메시지 기록을 다 읽었는지 확인할 수 없으면 `unconfirmed`로 남긴다.
 삭제하지 않으며, 429를 받으면 바로 멈추고 남긴 스레드와 이유를 stderr와 `down` 결과의 `threads`에 적는다.
-root 밖 경로, release 경로, 임의 symlink, hardlink 및 소유하지 않은 특수 파일을 거절한다.
+root 밖 경로, release 경로, 임의 symlink, 다른 사용자의 파일과 확인되지 않은 특수 파일을 거절한다.
+종료 후 하드링크는 소유한 일반 파일의 이름 두 개가 같은 하위 디렉터리에 모두 있을 때만 지운다.
+root 바로 아래와 `config`, `credential`, `runtime` 안에서는 이 짝도 거절한다.
 제품 호환 alias `config/credential`만 단일 owned symlink이고 대상이 root 내부의
 다른 symlink 없는 디렉터리로 해석될 때 허용한다. 검증은 대상을 순회하지 않으며
 down은 링크 자체만 unlink한다.

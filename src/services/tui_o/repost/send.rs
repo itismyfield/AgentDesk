@@ -90,6 +90,7 @@ pub struct RepostEnvelope {
     pub ids: RepostIds,
     pub additional: bool,
     pub body: bool,
+    pub title: Option<&'static str>,
     pub output_origin:
         Option<crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
     pub reply_to: Option<u64>,
@@ -128,6 +129,7 @@ impl RepostEnvelope {
             ids,
             additional: false,
             body: false,
+            title: None,
             output_origin: None,
             reply_to: None,
         }

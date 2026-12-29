@@ -73,7 +73,7 @@ export const discord: Transport = {
 const recoveryMs = 20_000
 
 export function startVoice(
-  env: NodeJS.ProcessEnv, emit: (event: VoiceEvent) => void, io: Transport = discord, store?: DatabaseSync,
+  env: NodeJS.ProcessEnv, emit: (event: VoiceEvent) => void, io: Transport = discord, store?: DatabaseSync, prepare?: (bot: string) => Promise<void>,
 ): VoiceCall | undefined {
   if (env.VOICE_ENABLED !== '1') return
   const { DISCORD_BOT_TOKEN: token, VOICE_GUILD_ID: guildId, VOICE_CHANNEL_ID: channelId } = env
@@ -93,7 +93,7 @@ export function startVoice(
   let adapter: DiscordGatewayAdapterLibraryMethods | undefined
   let generation = 0
   let attempts = 0, decodeStalled = false
-  let closed = false
+  let closed = false, preparing = false
   let leaving = false
   let sequence: number | null = null
   let acknowledged = true
@@ -186,7 +186,7 @@ export function startVoice(
             attempts = 0; decodeStalled = false
           }
           emit(event)
-        }, () => { if (current()) stalled() })
+        }, () => { if (current()) stalled() }, prepare ? owner : undefined)
         if (current() && attempts && !decodeStalled) stable = setTimeout(() => {
           if (current() && !decodeStalled) attempts = 0
         }, recoveryMs)
@@ -249,7 +249,12 @@ export function startVoice(
         for (const member of packet.d.members ?? []) if (member.user?.bot) bots.add(member.user.id)
         for (const state of packet.d.voice_states ?? []) if (state.channel_id === channelId) present.add(state.user_id)
         if (owner && (!present.has(owner) || bots.has(owner))) return fail(stage())
-        enter()
+        if (prepare) {
+          if (!packet.d.channels?.some(c => c.id === channelId && c.type === 2)) return fail(stage())
+          if (preparing) return
+          preparing = true
+          void prepare(self).then(() => { if (!closed) enter() }).catch(() => fail(stage()))
+        } else enter()
       } else if (packet.t === 'GUILD_DELETE' && packet.d.id === guildId) return fail(stage())
       else if (packet.t === 'VOICE_SERVER_UPDATE' && packet.d.guild_id === guildId) {
         adapter?.onVoiceServerUpdate(packet.d)

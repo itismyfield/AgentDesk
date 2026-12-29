@@ -7,6 +7,7 @@ import sys
 import uuid
 from pathlib import Path
 
+from .claude_codex_review import select_review
 from .config import BlockedClaudeLogin, BlockedCodexLogin, host_claude_login, host_codex_login
 from .down import remove
 from .files import BlockedBinary, InstanceError, instance_root, safe_absolute, write_credential
@@ -69,7 +70,9 @@ def main(argv=None):
         if args.command == "prepare":
             if args.codex_cli is not None and not args.codex_login:
                 raise InstanceError("--codex-cli requires --codex-login")
-            profile = read_json(Path(args.profile).absolute())
+            profile_path = Path(args.profile).absolute()
+            profile = read_json(profile_path)
+            select_review(profile_path, profile)
             instance_id = args.instance or str(uuid.uuid4())
             result = prepare(base, instance_id, Path(args.worktree).absolute(), profile, os.environ,
                              args.api_port, args.pg_port, host_claude_login(Path.home(), args.claude_slot) if args.claude_login else None,
@@ -126,7 +129,13 @@ def main(argv=None):
             print(json.dumps({"status": "UNEVALUABLE", "live_ready": False}))
             return 3
         reason = str(error) or "invalid isolated instance declaration"
-        print(json.dumps({"status": "REJECTED", "reason": reason}))
+        diagnostic = reason if type(error) is InstanceError and not set("/\\\r\n").intersection(reason) else type(error).__name__
+        if isinstance(error, OSError):
+            diagnostic += f" errno={error.errno}"
+        result = {"status": "REJECTED", "reason": reason, "diagnostic": diagnostic}
+        if getattr(args, "command", None) == "up" and hasattr(error, "gateway_log_tail"):
+            result["gateway_log_tail"] = error.gateway_log_tail
+        print(json.dumps(result))
         return 2
 
 

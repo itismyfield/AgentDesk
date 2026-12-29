@@ -37,7 +37,7 @@ async fn sweep(
         .unwrap();
     let restart = &fx.shared.restart.reconcile_done;
     restart.store(false, std::sync::atomic::Ordering::SeqCst);
-    let rest = crate::services::chat::shared_state::test_rest::recording_mock;
+    let rest = crate::services::chat::outbound::test_rest::recording_mock;
     let (log, _rest) = rest(7_800_100, channel_id.get()).await;
     let history = std::iter::once(own_reply(channel_id, checkpoint)).chain(seen);
     let api = StrictApi::new(&fx.shared).with_history(channel_id, history.collect());
@@ -83,14 +83,20 @@ async fn sweep(
 async fn phase_one_recovery_reuses_this_bots_notice_reply_to_the_message() {
     let channel_id = ChannelId::new(7_800_101);
     let (checkpoint, q, posted) = (id(1, 400), id(2, 120), id(3, 100));
-    let seen = vec![human(channel_id, q), notice(channel_id, posted, q)];
-    let (enqueued, phase1) = sweep(channel_id, checkpoint, seen, true).await;
-    assert_eq!(phase1, [posted.get(), q.get()], "phase 1 read both");
-    assert_eq!(
-        enqueued,
-        [(q.get(), true, None)],
-        "phase 1 recovers it once"
-    );
+    for old in [false, true] {
+        let mut previous = notice(channel_id, posted, q);
+        if old {
+            previous.content = "큐에 들어갔습니다".into();
+        }
+        let seen = vec![human(channel_id, q), previous];
+        let (enqueued, phase1) = sweep(channel_id, checkpoint, seen, true).await;
+        assert_eq!(phase1, [posted.get(), q.get()], "phase 1 read both");
+        assert_eq!(
+            enqueued,
+            [(q.get(), true, None)],
+            "phase 1 recovers it once"
+        );
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -336,7 +342,7 @@ async fn boot_recovery_releases_prioritized_channel_before_slow_peer_finishes() 
     );
 
     let (_rest_log, _rest) =
-        chat::shared_state::test_rest::recording_mock(7_800_200, active.get()).await;
+        chat::outbound::test_rest::recording_mock(7_800_200, active.get()).await;
     let (active_hook, mut active_deliveries, active_history_owner) =
         recording_boot_delivery(&fx.shared, active);
     let (slow_hook, mut slow_deliveries, _) = recording_boot_delivery(&fx.shared, slow);
@@ -534,8 +540,7 @@ async fn boot_delivers_an_unsaved_thread_message_before_the_later_one_saved_ahea
         .reconcile_done
         .store(false, Ordering::Release);
     fx.seed_checkpoint(thread, checkpoint);
-    let (_log, _rest) =
-        chat::shared_state::test_rest::recording_mock(7_800_400, thread.get()).await;
+    let (_log, _rest) = chat::outbound::test_rest::recording_mock(7_800_400, thread.get()).await;
     let (_hook, mut deliveries, _) = recording_boot_delivery(&fx.shared, thread);
     let sent = [first, unsaved, later].map(|message| human(thread, message));
     let history = std::iter::once(own_reply(thread, checkpoint)).chain(sent);
@@ -844,8 +849,7 @@ async fn boot_runs_a_new_threads_missed_input_before_reading_unproven_channels()
         .v2_adopt(path, format!("claude/{}", fx.shared.token_hash))
         .await
         .unwrap();
-    let (rest, _rest) =
-        chat::shared_state::test_rest::recording_mock(7_800_300, thread.get()).await;
+    let (rest, _rest) = chat::outbound::test_rest::recording_mock(7_800_300, thread.get()).await;
     let (_hook, mut deliveries, _) = recording_boot_delivery(&fx.shared, thread);
     let (returned, deliveries_after) = tokio::sync::oneshot::channel();
     let shared = fx.shared.clone();

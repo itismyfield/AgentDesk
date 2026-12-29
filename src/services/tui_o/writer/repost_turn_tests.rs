@@ -101,6 +101,7 @@ impl Io {
                 author_id: message.author_id,
                 content: message.content.clone(),
                 rich_embeds: 0,
+                notice: None,
                 footers: Vec::new(),
                 nonce: None,
             });

@@ -166,15 +166,20 @@ impl Children {
             .flatten()
             .filter(|b| b["type"] == "tool_result")
             .filter_map(|block| Some((block, block["tool_use_id"].as_str()?)));
-        for (i, (block, id)) in results.enumerate() {
-            let aggregate = if i == 0 && !block["toolUseResult"].is_object() {
+        let single = results.clone().nth(1).is_none();
+        for (block, id) in results {
+            let aggregate = if single && !block["toolUseResult"].is_object() {
                 row
             } else {
                 block
             };
+            let result = events::task_result(block, aggregate);
+            if let events::TaskResult::Stopped(id) = result {
+                self.stop_task(id);
+            }
             let agent = events::agent_id_from_tool_use_result(aggregate);
             let Some(slot) = self.unique_tool(id) else {
-                if events::tool_use_result_is_async_launch(aggregate)
+                if result == events::TaskResult::Running
                     || agent.is_some()
                     || events::summary_from_tool_use_result(aggregate).is_some()
                 {
@@ -182,16 +187,12 @@ impl Children {
                 }
                 continue;
             };
-            if block["is_error"] == true {
+            if result == events::TaskResult::Refused {
                 slot.child.finished = Some(false);
                 continue;
             }
-            let task = aggregate["toolUseResult"]["backgroundTaskId"]
-                .as_str()
-                .map(str::trim)
-                .filter(|id| !id.is_empty())
-                .map(str::to_owned);
-            if events::tool_use_result_is_async_launch(aggregate) || task.is_some() {
+            let task = events::background_task_id(aggregate).map(str::to_owned);
+            if result == events::TaskResult::Running {
                 slot.child.asynchronous = true;
                 slot.child.agent_id = agent;
                 slot.child.task_id = task;
@@ -204,15 +205,8 @@ impl Children {
                 slot.child.finished = Some(true);
             }
         }
-        if let Some(task) = stopped_task(row)
-            && let Some(slot) = self.slots.values_mut().find(|slot| {
-                slot.child.finished.is_none()
-                    && [&slot.child.task_id, &slot.child.agent_id]
-                        .into_iter()
-                        .any(|id| id.as_deref() == Some(task))
-            })
-        {
-            slot.child.finished = Some(false);
+        if single && let Some(task) = events::stopped_task(row) {
+            self.stop_task(task);
         }
         let mut agents = std::collections::HashSet::new();
         self.overflow |= self
@@ -235,29 +229,19 @@ impl Children {
         }
     }
     pub(super) fn poll_events(&mut self, text: &str) {
-        let mut rest = text.trim();
-        if rest.starts_with("<system>")
-            && let Some((_, tail)) = rest.split_once("</system>")
-        {
-            rest = tail.trim_start();
-        }
-        while let Some(event) = rest.strip_prefix("<event ")
-            && let Some((header, body)) = event.split_once('>')
-            && let Some((nonce, kind)) = header
-                .strip_prefix("nonce=\"")
-                .and_then(|s| s.split_once("\" kind=\""))
-            && !nonce.is_empty()
-            && !nonce.contains('"')
-            && let Some((content, tail)) = body
-                .split_once(&format!("</event nonce=\"{nonce}\">"))
-                .or_else(|| body.split_once("</event>"))
-        {
-            if kind.starts_with("task-notification\"") {
-                self.complete(content);
-            }
-            rest = tail.trim_start();
+        events::poll_notices(text, |s| self.complete(s));
+    }
+    fn stop_task(&mut self, task: &str) {
+        let mut targets = self.slots.values_mut().filter(|slot| {
+            [&slot.child.task_id, &slot.child.agent_id]
+                .into_iter()
+                .any(|id| id.as_deref() == Some(task))
+        });
+        if let (Some(slot), None) = (targets.next(), targets.next()) {
+            slot.child.finished = Some(false);
         }
     }
+
     fn complete(&mut self, text: &str) {
         if let Some(stop) = notice(text) {
             self.remember_stop(stop);
@@ -358,11 +342,6 @@ fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     let (_, body) = text.split_once(&format!("<{name}>"))?;
     let (value, _) = body.split_once(&format!("</{name}>"))?;
     Some(value.trim())
-}
-fn stopped_task(row: &Value) -> Option<&str> {
-    let result = &row["toolUseResult"];
-    result["task_type"].as_str()?;
-    result["task_id"].as_str().filter(|id| !id.is_empty())
 }
 fn native_notice(row: &Value) -> Option<&str> {
     let native = |record: &Value| record["origin"]["kind"] == "task-notification";

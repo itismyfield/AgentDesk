@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
 
 _windows_ssh() {
-    local script
+    local script command encoded
     script="$(base64 <"$SCRIPT_DIR/update-windows-runtime.ps1")" || return 1
+    command="[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
+    command+="\$s = [Console]::In.ReadLine(); if (!\$s.EndsWith('.')) { throw 'Incomplete update' }; "
+    command+="& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(\$s.TrimEnd('.'))))) "
+    command+="-Commit '$DEPLOY_BUILT_SOURCE_SHA' -Generation $generation $1"
+    encoded="$(printf '%s' "$command" | iconv -f UTF-8 -t UTF-16LE | base64)" || return 1
     ssh -o BatchMode=yes -o ConnectTimeout="$DEPLOY_SSH_CONNECT_TIMEOUT" \
         -o ServerAliveInterval=15 -o ServerAliveCountMax=4 "$node" \
-        "powershell.exe -NoProfile -NonInteractive -Command \"\$s = [Console]::In.ReadLine(); if (!\$s.EndsWith('.')) { throw 'Incomplete update' }; & ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(\$s.TrimEnd('.'))))) -Commit '$DEPLOY_BUILT_SOURCE_SHA' -Generation $generation $1\"" \
+        "powershell.exe -NoProfile -NonInteractive -EncodedCommand ${encoded//$'\n'/}" \
         <<<"${script//$'\n'/}."
 }
 
@@ -75,6 +80,6 @@ _finish_windows_leg() {
     if wait "$WINDOWS_LEG_PID"; then
         echo "✓ [windows] running $DEPLOY_BUILT_SOURCE_SHA"
     else
-        echo "⚠ [windows] update failed: $(tail -1 "$WINDOWS_LOG")"
+        echo "⚠ [windows] update failed: $(LC_ALL=C sed 's/[[:space:]]*$//; /^$/d' "$WINDOWS_LOG" | tail -1)"
     fi
 }

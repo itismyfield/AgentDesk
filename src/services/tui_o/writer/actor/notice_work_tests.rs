@@ -213,6 +213,7 @@ fn undelivered_reports_notice_debt_once_across_queue_and_evidence() {
         unit_key: evidence.unit_key.unwrap(),
         index: 0,
         payload: evidence.payload.unwrap(),
+        summary: None,
         notice_origin: evidence.origin,
         reply: None,
     };

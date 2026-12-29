@@ -89,7 +89,7 @@ pub use desk::*;
 mod desk {
     use super::*;
     use crate::services::chat::{
-        adk_session, make_shared_data_for_tests_with_storage, session_choice, shared_state, watch,
+        adk_session, make_shared_data_for_tests_with_storage, outbound, session_choice, watch,
     };
     use crate::services::session_host::registry::session_core_rig_tests::CoreSession;
     use crate::test_support::wait::{WAIT_CAP, await_within};
@@ -122,11 +122,19 @@ mod desk {
         pending: bool,
         check: impl AsyncFnOnce(&mut Desk<'_>),
     ) {
-        provider_desk(ProviderKind::Claude, kind, (id, parent), pending, check)
+        provider_desk(None, kind, (id, parent), pending, check)
+    }
+
+    pub fn with_registered_desk(
+        kind: crate::services::session_host::HostKind,
+        id: u64,
+        check: impl AsyncFnOnce(&mut Desk<'_>),
+    ) {
+        provider_desk(Some(ProviderKind::Claude), kind, (id, None), false, check)
     }
 
     pub(in crate::services::chat::button_cards) fn provider_desk(
-        provider: ProviderKind,
+        registered: Option<ProviderKind>,
         kind: crate::services::session_host::HostKind,
         (id, parent): (u64, Option<u64>),
         pending: bool,
@@ -144,6 +152,7 @@ mod desk {
         use std::mem::forget;
         use watch::activity::unbound::live::fixture_tests::Rig;
 
+        let provider = registered.clone().unwrap_or(ProviderKind::Claude);
         let core = FakeCore::start(kind);
         let bound = parent.unwrap_or(id).to_string();
         let config = boot_config(("test-node", &bound, &provider), kind, &[&core]);
@@ -171,11 +180,11 @@ mod desk {
             Arc::get_mut(&mut rig.shared).unwrap().provider = provider.clone();
             rig.shared.settings.write().await.provider = provider.clone();
             rig.shared.settings.write().await.owner_user_id = Some(77);
-            let registry = Arc::new(HealthRegistry::new());
-            if provider == ProviderKind::Codex {
+            let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
+            if registered.is_some() {
                 Arc::get_mut(&mut rig.shared).unwrap().health_registry = Arc::downgrade(&registry);
                 rig.shared.settings.write().await.allowed_channel_ids = vec![id];
-                registry.register("codex".into(), rig.shared.clone()).await;
+                registry.register(provider.as_str().into(), rig.shared.clone()).await;
             }
             let agent = &mut rig.config.agents[0];
             agent.provider = provider.as_str().to_owned();
@@ -236,7 +245,7 @@ mod desk {
             }));
             let discord = Arc::new(Mutex::new(Reply::default()));
             let (sent, http, server) = desk_discord(id, parent, discord.clone()).await;
-            let _rest = shared_state::test_rest::install(http.clone());
+            let _rest = outbound::test_rest::install(http.clone());
             let mut desk = Desk {
                 serving: tokio::spawn(session_choice::follow(
                     Arc::downgrade(&rig.shared),
@@ -325,9 +334,7 @@ mod desk {
         (sent, Arc::new(http), server)
     }
 
-    pub(in crate::services::chat::button_cards) fn buttons(
-        card: &Value,
-    ) -> Vec<(String, String, bool)> {
+    pub fn buttons(card: &Value) -> Vec<(String, String, bool)> {
         match card {
             Value::Array(items) => items.iter().flat_map(buttons).collect(),
             Value::Object(fields) if fields.get("type") == Some(&json!(2)) => {
@@ -402,6 +409,11 @@ mod desk {
                     .unwrap();
                 serde_json::from_slice(&bytes).unwrap()
             })
+        }
+
+        pub async fn folder(&self) {
+            self.core.world().sessions[0].cwd = json!("/tmp/workspace");
+            self.ask("permission", "trust this folder").await;
         }
 
         pub async fn bash(&self, id: &str, command: &str) {

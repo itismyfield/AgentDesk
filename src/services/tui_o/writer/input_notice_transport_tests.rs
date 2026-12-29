@@ -58,6 +58,7 @@ pub(crate) fn materialized_notice_in(
         },
         index: 0,
         payload: crate::services::chat::input_notice_content(prompt).unwrap(),
+        summary: None,
         notice_origin: Some(origin.clone()),
         reply: None,
     };

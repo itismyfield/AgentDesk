@@ -211,6 +211,7 @@ pub(super) async fn recover(
             if follow.is_some() || screen.is_some() {
                 let (steps, observed) = tokio::sync::mpsc::unbounded_channel();
                 let mut resumed = ResumedTurn {
+                    pool: screen.map(|s| s.pool).or_else(|| projection.usage_pool()),
                     typing_bot: live
                         .transcript
                         .as_ref()
@@ -348,20 +349,34 @@ async fn seal_resumed(
         .filter(|(started, ended)| started <= ended);
     let dialect = prompt.output.dialect;
     let default_profile = source.is_some_and(|source| source.default_usage_profile);
+    let profile = source.and_then(|source| {
+        use adk_runtime::services::provider_auth_profile::DEFAULT_PROFILE_ID;
+        source
+            .usage_profile_id
+            .as_deref()
+            .or_else(|| default_profile.then_some(DEFAULT_PROFILE_ID))
+    });
     let quota = if times.is_some()
         && let Some(pool) = projection.usage_pool()
-        && (default_profile || dialect == Dialect::Claude)
+        && match dialect {
+            Dialect::Agy => default_profile,
+            Dialect::Claude => true,
+            Dialect::Codex => profile.is_some(),
+        }
         && crate::services::chat::runtime_store::usage_footer::enabled(Some(pool), channel).await
     {
         use crate::services::turn_summary_line::quota;
-        use adk_runtime::services::provider_auth_profile::DEFAULT_PROFILE_ID;
-        let model = prompt.output.model.as_ref().map(|model| model.id.as_str());
-        let profile = (dialect.id(), default_profile.then_some(DEFAULT_PROFILE_ID));
+
         match dialect.streams() {
-            true => prompt
-                .output
-                .stream_quota(profile, channel, chrono::Utc::now()),
-            false => quota::antigravity::for_recorded_prompt(pool, model).await,
+            true => {
+                prompt
+                    .output
+                    .stream_quota((dialect.id(), profile), channel, chrono::Utc::now())
+            }
+            false => {
+                let model = prompt.output.model.as_ref().map(|model| model.id.as_str());
+                quota::antigravity::for_recorded_prompt(pool, model).await
+            }
         }
     } else {
         None
@@ -381,6 +396,43 @@ pub struct RecoveryScope<'a> {
 }
 
 impl RecoveryScope<'_> {
+    pub(in crate::services::chat) async fn settle_interrupted_turns<F: Future<Output = bool>>(
+        &self,
+        running: impl Fn(crate::domain::ids::ChannelId) -> F,
+    ) -> Result<(), sqlx::Error> {
+        use crate::db::dispatched_sessions::{
+            hosted_execution::HostedRecord, recorded_turn::BootTurn,
+        };
+        let Some(node) = crate::config::session_hosts::local_node() else {
+            return Ok(());
+        };
+        if !idle_scan_complete(self.root) {
+            return Ok(());
+        }
+        let rows = BootTurn::local_pg(self.pool, &node, self.provider, self.token_hash).await?;
+        for row in rows {
+            let Ok(channel) = row.channel_id.parse::<std::num::NonZeroU64>() else {
+                continue;
+            };
+            match HostedRecord::decode(row.hosted_execution.as_ref()) {
+                HostedRecord::Legacy => {}
+                HostedRecord::Known(record)
+                    if record.external().is_none()
+                        && self.owns(&record, channel.get(), Some(&node)) => {}
+                _ => continue,
+            }
+            if running(channel.into()).await {
+                continue;
+            }
+            let root = self.root.to_owned();
+            let turns = tokio::task::spawn_blocking(move || unfinished_all(&root, channel.get()));
+            if matches!(turns.await, Ok(Ok(open)) if open.is_empty()) {
+                row.settle_pg(self.pool).await?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn owns(&self, record: &HostedExecution, channel: u64, node: Option<&str>) -> bool {
         let owner = &record.owner;
         owner.provider == self.provider.as_str()
@@ -494,6 +546,7 @@ enum ResumedStep {
 }
 
 struct ResumedTurn<'a> {
+    pool: Option<&'a sqlx::PgPool>,
     typing_bot: Option<&'a str>,
     follow: bool,
     inputs: &'a [String],
@@ -569,8 +622,10 @@ impl RecordedObserver for ResumedTurn<'_> {
     }
 
     async fn observed(&mut self, prompt: &RecordedPrompt) -> Result<(), String> {
-        if let Some((screen, cards)) = &mut self.screen {
-            super::live::delegation_progress(screen.pool, self.inputs, prompt).await;
+        if let Some(pool) = self.pool {
+            super::live::delegation_progress(pool, self.inputs, prompt).await;
+        }
+        if let Some((_, cards)) = &mut self.screen {
             self.changes
                 .verify_screen(self.root, self.channel, prompt, cards)?;
             *cards = &[];
@@ -835,7 +890,7 @@ pub(super) fn seal_unbound(
     Ok(())
 }
 
-const INTERRUPTED: &str = "화면 agy의 답을 끝까지 옮기지 못했어요. 답은 터미널 화면에 남아 있어요.";
+const INTERRUPTED: &str = "답을 끝까지 옮기지 못했어요. 작업 창에서 남은 답을 확인해 주세요.";
 
 pub(super) fn seal_interrupted(
     root: &Path,

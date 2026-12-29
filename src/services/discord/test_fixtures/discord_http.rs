@@ -1,3 +1,5 @@
+use axum::{Json, Router};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::body::Bytes;
@@ -205,4 +207,46 @@ pub fn message_json(
         "tts": false, "mention_everyone": false, "mentions": [], "mention_roles": [],
         "attachments": [], "embeds": [], "pinned": false, "type": 0
     })
+}
+
+pub async fn idle_recap(
+    content: &str,
+    with_button: bool,
+) -> (Arc<Http>, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+    let deletes = Arc::new(AtomicUsize::new(0));
+    let observed = deletes.clone();
+    let content = content.to_owned();
+    let app = Router::new().fallback(move |method: Method| {
+        let observed = observed.clone();
+        let content = content.clone();
+        async move {
+            if method == Method::DELETE {
+                observed.fetch_add(1, Ordering::SeqCst);
+                return StatusCode::NO_CONTENT.into_response();
+            }
+            assert_eq!(method, Method::GET, "cleanup must never create or edit a message");
+            let components = if with_button {
+                serde_json::json!([{"type":1,"components":[{"type":2,"style":2,"label":"새 세션 시작","custom_id":"idle_recap:clear:4242"}]}])
+            } else { serde_json::json!([]) };
+            Json(serde_json::json!({
+                "id":"4242", "channel_id":"777", "content":content,
+                "author":{"id":"1","username":"test","discriminator":"0001","avatar":null},
+                "timestamp":"2026-09-27T00:00:00+00:00", "edited_timestamp":null,
+                "tts":false, "mention_everyone":false, "mentions":[], "mention_roles":[],
+                "attachments":[], "embeds":[], "pinned":false, "type":0,
+                "components":components
+            })).into_response()
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let http = Arc::new(
+        HttpBuilder::new("test-token")
+            .proxy(format!("http://{}", listener.local_addr().unwrap()))
+            .ratelimiter_disabled(true)
+            .build(),
+    );
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (http, deletes, server)
 }

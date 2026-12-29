@@ -567,7 +567,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
 
     async fn card_bot(registry: &HealthRegistry) -> MockDiscord {
         let mock = MockDiscord::start().await;
-        registry
+        crate::services::chat::outbound::bot_http::clients(registry)
             .set_utility_bot_http_for_tests(UtilityBotRole::Notify, mock.http.clone())
             .await;
         mock
@@ -760,7 +760,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
     #[tokio::test]
     async fn desktop_handoff_refuses_restart_and_held_deploy_before_capture() {
         let root = tempfile::tempdir().unwrap();
-        let registry = Arc::new(HealthRegistry::new());
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         let runtime = register_inject_runtime(&registry, &[], None).await;
         let app = handoff_app(root.path(), None, Some(registry), SERVING, Fake::default());
         let auth = [("authorization", BEARER)];
@@ -848,7 +848,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             None,
         )
         .await;
-        let registry = Arc::new(HealthRegistry::new());
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         let runtime = register_inject_runtime(&registry, &[7_896_451], Some(pool.clone())).await;
         let capture = Fake::default();
         let bot = card_bot(&registry).await;
@@ -965,10 +965,10 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             let hide = kind == Hidden;
             let path = root.path().join("tree.json");
             std::fs::write(&path, before.to_string()).unwrap();
-            let registry = Arc::new(HealthRegistry::new());
+            let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
             let bot = card_bot(&registry).await;
             let dispatch = MockDiscord::start().await;
-            registry
+            crate::services::chat::outbound::bot_http::clients(&registry)
                 .set_utility_bot_http_for_tests(UtilityBotRole::Command, dispatch.http.clone())
                 .await;
             let serve = || {
@@ -1023,7 +1023,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             let card = writes.iter().find(|w| w.contains(url)).unwrap();
             assert!(card.contains("버튼을 눌러 주세요") && card.contains("ExampleApp"));
             assert!(card.contains("기기 확인이 필요해요") && !card.contains("private attempt"));
-            assert!(card.contains("KST") && !card.contains("private instructions"));
+            assert!(card.contains("한국 시간") && !card.contains("private instructions"));
             assert!(!card.contains("private label") && !card.contains("private value"));
             let actual = (card.contains("window.jpg"), card.contains("filename="));
             if actual != (attach, attach) {
@@ -1046,7 +1046,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             let (app, pool, db, _, guards) = pg_app(root.path()).await;
             issue(&app).await;
             drop((app, guards));
-            let registry = Arc::new(HealthRegistry::new());
+            let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
             let first = AtomicBool::new(true);
             let mock = MockDiscord::start_with(Arc::new(move |method, _| {
                 (*method == axum::http::Method::PATCH
@@ -1054,7 +1054,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
                 .then(|| (403, json!({"code":50013,"message":"no access"})))
             }))
             .await;
-            registry
+            crate::services::chat::outbound::bot_http::clients(&registry)
                 .set_utility_bot_http_for_tests(UtilityBotRole::Notify, mock.http.clone())
                 .await;
             let _next = handoff_app(root.path(), None, Some(registry), SERVING, Fake::default());
@@ -1591,7 +1591,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             Some(&destination),
         )
         .await;
-        let registry = Arc::new(HealthRegistry::new());
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         let runtime = register_inject_runtime_for_provider(
             &registry,
             &[channel],
@@ -1614,7 +1614,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             }
         })
         .await;
-        registry
+        crate::services::chat::outbound::bot_http::clients(&registry)
             .set_utility_bot_http_for_tests(UtilityBotRole::Notify, bot.http.clone())
             .await;
         let app = handoff_app(
@@ -1649,11 +1649,9 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         create["human_only"] = json!("verification");
         complete(&app, create, &auth, "delivered").await;
         let writes = bot.requests_for(channel);
-        assert!(
-            writes
-                .iter()
-                .any(|w| w.contains("/handoff/") && w.contains("KST") && w.contains("본인 인증"))
-        );
+        assert!(writes.iter().any(|w| w.contains("/handoff/")
+            && w.contains("한국 시간")
+            && w.contains("본인 인증")));
         assert!(writes.iter().all(|w| !w.contains("continue exact channel")));
         let messages = queue_texts(&runtime, channel).await;
         await_within(release.wait(), WAIT_CAP).await;
@@ -1727,7 +1725,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             .unwrap();
         drop(app);
         drop(guards);
-        let registry = Arc::new(HealthRegistry::new());
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         let runtime = register_inject_runtime(&registry, &[channel], Some(pool.clone())).await;
         let busy = hold_busy_channel(&runtime, channel).await;
         let bot = card_bot(&registry).await;

@@ -11,12 +11,12 @@ use crate::services::session_forwarding::{ForwardCallerContext, forward_remote_c
 use std::sync::Arc;
 use stop::{ChannelStop, CommandStop};
 
-pub(super) const FORWARD_FAILED: &str =
+pub const FORWARD_FAILED: &str =
     "중지 요청을 owner에 전달하지 못했어요. 잠시 후 다시 시도해 주세요.";
-pub(super) const NO_ACTIVE_TURN_RESPONSE: &str = "중지할 활성 턴이 없어요.";
-pub(super) const TEXT_STOP: &str = "!stop";
+pub const NO_ACTIVE_TURN_RESPONSE: &str = "중지할 활성 턴이 없어요.";
+pub const TEXT_STOP: &str = "!stop";
 
-pub(super) async fn forward_cancel(
+pub async fn forward_cancel(
     forward: &ForwardCallerContext,
     channel: ChannelId,
 ) -> Result<Option<String>, (axum::http::StatusCode, String)> {
@@ -31,12 +31,12 @@ pub(super) async fn forward_cancel(
     Ok(answer.as_ref().map(remote_cancel_reply))
 }
 
-pub(in crate::services::chat) struct StopReply {
+pub struct StopReply {
     stop: CommandStop,
     cancelled_hosted: Option<Arc<CancelToken>>,
 }
 
-pub(super) fn command_text(stop: &CommandStop) -> &'static str {
+pub fn command_text(stop: &CommandStop) -> &'static str {
     match stop {
         CommandStop::Observed(sent) => stop::observed_stop_text(*sent),
         CommandStop::Stop(_) => STOPPING_RESPONSE,
@@ -52,7 +52,7 @@ pub(super) fn command_text(stop: &CommandStop) -> &'static str {
 }
 
 impl StopReply {
-    pub(in crate::services::chat) fn text(&self) -> &'static str {
+    pub fn text(&self) -> &'static str {
         command_text(&self.stop)
     }
 
@@ -80,7 +80,7 @@ impl StopReply {
         }
     }
 
-    pub(in crate::services::chat) async fn finish(
+    pub async fn finish(
         self,
         shared: &Arc<SharedData>,
         provider: &ProviderKind,
@@ -102,7 +102,7 @@ impl StopReply {
     }
 }
 
-pub(in crate::services::chat) async fn run_slash_stop(
+pub async fn run_slash_stop(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
@@ -203,7 +203,7 @@ fn holder_reply(answer: &serde_json::Value) -> String {
     fixed.to_owned()
 }
 
-pub(super) async fn finish_native_stop(
+pub async fn finish_native_stop(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,

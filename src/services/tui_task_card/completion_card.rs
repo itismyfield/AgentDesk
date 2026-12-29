@@ -5,18 +5,23 @@ use super::{
 
 pub fn format_task_notification_card(note: &TaskNotification, update_count: u64) -> String {
     let (icon, title) = note_title(note);
-    let mut lines = vec![format!("### {icon} {}", sanitize_oneline(&title))];
+    let mut lines = vec![format!("### 작업 집계 · {}", sanitize_oneline(&title))];
     if update_count > 1 {
         lines.push(format!("갱신 {update_count}회"))
     }
     let result = decode_entities_once(note.result.as_deref().unwrap_or_default());
     lines.push(render_result_preview(&result, ""));
     for url in extract_pr_urls(&result) {
-        lines.push(format!("🔗 {url}"))
+        lines.push(url.to_string())
     }
-    if icon == "❌" {
-        lines.push("작업 기록을 확인해 주세요.".into())
-    }
+    lines.push(
+        if icon == "✅" {
+            "작업을 마쳤어요. 따로 하실 일은 없어요."
+        } else {
+            "작업 기록을 확인해 주세요."
+        }
+        .into(),
+    );
     let mut usage = Vec::new();
     if let Some(n) = note
         .agent_count
@@ -35,10 +40,10 @@ pub fn format_task_notification_card(note: &TaskNotification, update_count: u64)
         .and_then(format_duration_ms)
         .or_else(|| note.duration.as_deref().map(sanitize_oneline))
     {
-        usage.push(format!("⏱ {elapsed}"))
+        usage.push(format!("걸린 시간 {elapsed}"))
     }
     if let Some(n) = note.subagent_tokens.as_deref().and_then(|n| n.parse().ok()) {
-        usage.push(format!("🪙 {} 토큰", compact_tokens(n)))
+        usage.push(format!("{} 토큰", compact_tokens(n)))
     }
     if !usage.is_empty() {
         lines.push(format!("-# {}", usage.join(" · ")))

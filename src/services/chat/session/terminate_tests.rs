@@ -604,7 +604,7 @@ mod external_adoption {
     }
 
     struct Fixture {
-        _rest: crate::services::chat::shared_state::test_rest::Guard,
+        _rest: crate::services::chat::outbound::test_rest::Guard,
         _root: crate::config::TestRuntimeRootGuard,
         _hosts: crate::config::session_hosts::ForcedSessionHosts,
         db: TestPostgresDb,
@@ -645,7 +645,7 @@ mod external_adoption {
             "position": 0, "permission_overwrites": []});
             let place = Place {
                 shared: crate::services::chat::make_shared_data_for_tests(),
-                io: (&http).into(),
+                io: crate::services::chat::outbound::channel::turn_io(&http),
                 parent: channel_info(&serde_json::from_value(parent).unwrap()),
                 thread: ChannelId::new(THREAD),
                 checked: None,
@@ -653,7 +653,7 @@ mod external_adoption {
             let db = TestPostgresDb::create().await;
             let pool = db.connect_and_migrate_with_max_connections(4).await;
             Self {
-                _rest: crate::services::chat::shared_state::test_rest::install(http),
+                _rest: crate::services::chat::outbound::test_rest::install(http),
                 _hosts: crate::config::session_hosts::force_for_test(Some(NODE), &[]),
                 db,
                 pool,

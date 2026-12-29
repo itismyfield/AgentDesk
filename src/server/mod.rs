@@ -180,6 +180,9 @@ pub(crate) async fn run(
         cluster_instance_id: Some(cluster_instance_id.clone()),
     };
 
+    routes::start_imessage(crate::services::imsg_reply::channel_role(), || {
+        control_plane_auth_state.clone()
+    });
     let app = web_surface::router(
         control_plane_auth_state,
         &dashboard_dir,

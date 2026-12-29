@@ -49,11 +49,10 @@ impl Fixture {
         }
     }
     async fn live(&self, provider: ProviderKind) -> Result<(), crate::services::chat::Error> {
-        let _rest =
-            crate::services::chat::shared_state::test_rest::install(self.discord.http.clone());
+        let _rest = crate::services::chat::outbound::test_rest::install(self.discord.http.clone());
         let checkpoint = self.checkpoints.clone();
         let deps = crate::services::chat::input::IntakeDeps {
-            io: (&self.discord.http).into(),
+            io: crate::services::chat::outbound::channel::turn_io(&self.discord.http),
             cache: None,
             ctx_for_chained_dispatch: None,
             shared: &self.shared,
@@ -83,14 +82,20 @@ impl Fixture {
         assert_eq!(self.checkpoints.load(Ordering::SeqCst), 0);
         assert_eq!(self.effects.load(Ordering::SeqCst), 0);
         assert!(
-            self.discord
-                .posts
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|body| body["content"]
-                    .as_str()
-                    .is_some_and(|text| text.starts_with("⛔"))),
+            self.discord.posts.lock().unwrap().iter().any(|body| {
+                let title = body["embeds"][0]["title"].as_str();
+                let Some(text) = body["content"].as_str() else {
+                    return false;
+                };
+                match title {
+                    Some("입력 실패") => boot_refusal(text),
+                    Some("입력 보류") => {
+                        text.contains("대화를 시작할 수 없어요")
+                            || text.contains("준비되면 자동으로 전달해요")
+                    }
+                    _ => false,
+                }
+            }),
             "an actual Discord refusal ACK is recorded"
         );
     }
@@ -259,7 +264,7 @@ async fn check_skill_custody(f: &Fixture, owner: Option<&str>, registered: bool)
             !f.gateway_posts
                 .written_texts()
                 .iter()
-                .any(|text| text.starts_with("⛔"))
+                .any(|text| boot_refusal(text))
         );
         assert_eq!(f.checkpoint(), before);
         assert_no_custody(f).await;
@@ -646,7 +651,8 @@ async fn writer_boot_failed_custody_sends_refusal_and_keeps_checkpoint_pg() {
                     assert_eq!(posts.len(), refused, "{posts:?}");
                     let notice = posts[refused - 1]["content"].as_str().unwrap();
                     assert!(
-                        notice.contains("실행하지 않았") && notice.contains("다시 보내 주세요"),
+                        notice.contains("글을 접수하지 못해")
+                            && notice.contains("다시 보내 주세요"),
                         "the sender learns the input did not run and when to resend: {notice}"
                     );
                     f.release.add_permits(1);
@@ -674,3 +680,14 @@ mod race_tests;
 
 #[path = "boot_input_placement_tests.rs"]
 mod boot_input_placement_tests;
+
+fn boot_refusal(text: &str) -> bool {
+    text.starts_with("⛔")
+        || text.contains("아직 대화를 시작할 수 없어요")
+        || matches!(
+            text,
+            "대화 연결이 끊겼어요. 채널에 다시 쓰거나 연결을 복구해 주세요."
+                | "대화를 준비하지 못했어요. 보관한 글을 확인해 주세요."
+                | "대화를 시작하지 못했어요. 잠시 뒤 다시 보내 주세요."
+        )
+}

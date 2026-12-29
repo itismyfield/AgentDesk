@@ -27,7 +27,7 @@ async fn remote_mailbox_held_progress_releases_the_final_reply_pg() {
         .unwrap();
     }
     tx.commit().await.unwrap();
-    let registry = HealthRegistry::new();
+    let registry = crate::services::chat::outbound::registry::new_registry();
     let mut sent = Vec::new();
     for _ in 0..2 {
         drain_message_outbox_batch_once(&pool, None, |row| {

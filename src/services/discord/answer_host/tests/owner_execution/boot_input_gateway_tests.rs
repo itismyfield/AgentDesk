@@ -22,7 +22,7 @@ async fn prepare_gateway(f: &Fixture) {
     let ctx = bot_http::context(&f.shared.http).expect("real mock Gateway context");
     assert!(
         crate::services::chat::provider_handles_channel(
-            &ctx.into(),
+            &crate::services::chat::outbound::channel::turn_io(&ctx.http),
             &ProviderKind::Claude,
             &f.shared.settings.read().await.clone(),
             channel,
@@ -32,7 +32,7 @@ async fn prepare_gateway(f: &Fixture) {
     );
     assert_eq!(
         crate::services::chat::resolve_runtime_channel_binding_status(
-            &(&ctx.http).into(),
+            &crate::services::chat::outbound::channel::turn_io(&ctx.http),
             &ProviderKind::Claude,
             channel
         )
@@ -106,7 +106,7 @@ async fn first_gateway_input_between_actor_resume_and_writer_publication_is_deli
             let event = gateway_message(f);
             assert_route_reason(f.message, "transient", "WriterStarting", deliver_gateway(f, &event)).await;
             assert_one_custody(f);
-            assert!(f.gateway_posts.written_texts().iter().all(|text| !text.starts_with("⛔")));
+            assert!(f.gateway_posts.written_texts().iter().all(|text| !boot_refusal(text)));
             drop(home);
             publish.send(()).unwrap();
             release_and_assert_one_effect(f).await;
@@ -211,10 +211,13 @@ async fn check_stall(f: &mut Fixture, stall: Stall) {
             );
         } else {
             assert_eq!(
-                session_runtime::observe_intake_channel(&(&ctx.http).into(), thread)
-                    .await
-                    .effective_channel_id()
-                    .get(),
+                session_runtime::observe_intake_channel(
+                    &crate::services::chat::outbound::channel::turn_io(&ctx.http),
+                    thread
+                )
+                .await
+                .effective_channel_id()
+                .get(),
                 f.channel
             );
         }
@@ -263,10 +266,7 @@ async fn check_stall(f: &mut Fixture, stall: Stall) {
         .expect("admission within the first reaction window")
         .unwrap();
     let posts = f.gateway_posts.written_texts();
-    assert!(
-        posts.iter().all(|text| !text.starts_with("⛔")),
-        "{posts:?}"
-    );
+    assert!(posts.iter().all(|text| !boot_refusal(text)), "{posts:?}");
     let started = tokio::time::timeout_at(end, starts.recv())
         .await
         .unwrap_or_else(|_| panic!("turn did not start: {posts:?}"));
@@ -298,7 +298,7 @@ async fn check_stall(f: &mut Fixture, stall: Stall) {
         f.gateway_posts
             .written_texts()
             .iter()
-            .all(|text| !text.starts_with("⛔"))
+            .all(|text| !boot_refusal(text))
     );
 }
 
@@ -422,7 +422,7 @@ async fn stopping_writer_refuses_gateway_input_without_custody_pg() {
                     f.gateway_posts
                         .written_texts()
                         .iter()
-                        .any(|text| text.starts_with("⛔"))
+                        .any(|text| boot_refusal(text))
                 );
                 drop(home);
                 publish.send(()).unwrap();
@@ -542,7 +542,7 @@ async fn ready_writer_keeps_first_input_until_worker_placement_ready_pg() {
                     f.gateway_posts
                         .written_texts()
                         .iter()
-                        .all(|text| !text.starts_with("⛔"))
+                        .all(|text| !boot_refusal(text))
                 );
 
                 assert_eq!(
@@ -641,7 +641,7 @@ async fn input_placed_off_the_gateway_waits_and_runs_once_when_it_returns_pg() {
                 deliver_gateway(f, &event).await;
                 let posts = f.gateway_posts.written_texts();
                 assert!(
-                    posts.iter().all(|text| !text.starts_with("⛔") && !text.contains("다시 보내")),
+                    posts.iter().all(|text| !boot_refusal(text) && !text.contains("다시 보내")),
                     "a brief node mismatch must not ask for a resend: {posts:?}"
                 );
                 assert_one_custody(f);
@@ -718,7 +718,7 @@ async fn boot_input_recovery_clears_writer_starting_notice_pg() {
 
     const CASE: &str =
         "boot_input_gateway_tests::boot_input_recovery_clears_writer_starting_notice_pg";
-    const HELD: &str = "세션을 준비하는 중이에요. 준비되면 이 글을 바로 처리할게요.";
+    const HELD: &str = "대화를 준비하고 있어요. 준비되면 바로 처리해요. 따로 하실 일은 없어요.";
     if !cutover::test_override::isolated_binding_case(&format!(
         "{}::{CASE}",
         module_path!().rsplit_once("::").unwrap().0,
@@ -915,7 +915,8 @@ async fn boot_input_recovery_keeps_writer_after_lease_socket_eof_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn writer_boot_native_gateway_redelivery_starts_one_original_after_ready_pg() {
     const CASE: &str = "boot_input_gateway_tests::writer_boot_native_gateway_redelivery_starts_one_original_after_ready_pg";
-    const HELD: &str = "잠시 연결이 불안정해 입력을 보관했어요. 연결이 돌아오면 이어서 처리할게요.";
+    const HELD: &str =
+        "연결이 불안정해 글을 보관했어요. 연결되면 이어서 처리해요. 따로 하실 일은 없어요.";
     if !cutover::test_override::isolated_binding_case(&format!(
         "{}::{CASE}",
         module_path!().rsplit_once("::").unwrap().0
@@ -935,10 +936,7 @@ async fn writer_boot_native_gateway_redelivery_starts_one_original_after_ready_p
                     deliver_gateway(f, &event).await;
                     let posts = f.gateway_posts.written_texts();
                     assert_eq!(
-                        (
-                            posts.iter().any(|text| text.starts_with("⛔")),
-                            f.disk().len()
-                        ),
+                        (posts.iter().any(|text| boot_refusal(text)), f.disk().len()),
                         (false, 1),
                         "Unknown lease must retain exactly one original without a blocked notice"
                     );
@@ -990,7 +988,7 @@ async fn writer_boot_native_gateway_redelivery_starts_one_original_after_ready_p
                     f.gateway_posts
                         .written_texts()
                         .iter()
-                        .all(|text| !text.starts_with("⛔"))
+                        .all(|text| !boot_refusal(text))
                 );
                 assert_eq!(f.effects.load(Ordering::SeqCst), 1);
                 assert!(f.disk().is_empty());
@@ -1040,7 +1038,7 @@ async fn assert_startup_custody(f: &mut Fixture, initial_read_timeout: bool) {
         .gateway_posts
         .written_texts()
         .iter()
-        .any(|text| text.starts_with("⛔"));
+        .any(|text| boot_refusal(text));
     assert_eq!(
         (blocked, f.disk().len()),
         (false, 1),
@@ -1077,7 +1075,7 @@ async fn assert_startup_custody(f: &mut Fixture, initial_read_timeout: bool) {
         f.gateway_posts
             .written_texts()
             .iter()
-            .all(|text| !text.starts_with("⛔"))
+            .all(|text| !boot_refusal(text))
     );
 }
 
@@ -1161,7 +1159,7 @@ async fn writer_boot_startup_custody_refuses_damaged_store_pg() {
                     f.gateway_posts
                         .written_texts()
                         .iter()
-                        .all(|text| !text.starts_with("⛔"))
+                        .all(|text| !boot_refusal(text))
                 );
                 let posted = {
                     use crate::services::turn_orchestrator::pending_queue_file_path;
@@ -1239,7 +1237,7 @@ async fn writer_boot_startup_custody_refuses_damaged_store_pg() {
                         Some("no writer era")
                     );
                 }
-                let held_notice = "⛔ 세션을 준비하지 못해 보관해 둔 글을 처리하지 못했어요.";
+                let held_notice = "대화를 준비하지 못했어요. 보관한 글을 확인해 주세요.";
                 crate::test_support::wait::poll_within(
                     async || {
                         let snapshot =
@@ -1280,7 +1278,7 @@ async fn writer_boot_startup_custody_refuses_damaged_store_pg() {
                 deliver_gateway(f, &gateway_message(f)).await;
                 assert!(
                     f.gateway_posts.written_texts().iter().any(|text| {
-                        text.starts_with("⛔")
+                        boot_refusal(text)
                             && text.as_str() != held_notice
                             && !text.contains("/o_store/")
                     }),
@@ -1722,6 +1720,7 @@ async fn restored_custody_notice_reservation_reconciles_discord_history_pg() {
                 };
                 let notice =
                     "잠시 연결이 불안정해 입력을 보관했어요. 연결이 돌아오면 이어서 처리할게요.";
+                let current = "연결이 불안정해 글을 보관했어요. 연결되면 이어서 처리해요. 따로 하실 일은 없어요.";
                 let visible_id = f.message + 1;
                 if existing {
                     let mut visible = discord_mock::history_message_json(visible_id, notice, true);
@@ -1766,7 +1765,7 @@ async fn restored_custody_notice_reservation_reconciles_discord_history_pg() {
                     .await
                     .unwrap();
                     assert_eq!(read_delivery(), json!("ReservedMarked"));
-                    assert_eq!(f.gateway_posts.post_count(f.channel, notice), 0);
+                    assert_eq!(f.gateway_posts.post_count(f.channel, current), 0);
                 }
                 if marked {
                     poll_within(
@@ -1811,7 +1810,7 @@ async fn restored_custody_notice_reservation_reconciles_discord_history_pg() {
                     assert_eq!(f.gateway_posts.history_reads(), 0);
                 }
                 assert_eq!(
-                    f.gateway_posts.post_count(f.channel, notice),
+                    f.gateway_posts.post_count(f.channel, current),
                     usize::from(!existing)
                 );
                 lock.rollback().await.unwrap();
@@ -1831,7 +1830,9 @@ async fn restored_custody_notice_reservation_reconciles_discord_history_pg() {
                 .await
                 .unwrap();
                 assert_eq!(
-                    f.gateway_posts.post_count(f.channel, notice) + usize::from(existing),
+                    f.gateway_posts.post_count(f.channel, notice)
+                        + f.gateway_posts.post_count(f.channel, current)
+                        + usize::from(existing),
                     1
                 );
             })
@@ -1972,7 +1973,7 @@ async fn check_owner_returns(f: &mut Fixture, parent: u64) {
                 stamp.clone(),
                 Some((90101 + round * 2) as u64),
                 None,
-                true,
+                (true, None),
             )
         };
         let sent = post().await;
@@ -2083,6 +2084,7 @@ async fn i9307_owner_change_recovers_withheld_reply_once_pg() {
         index: 0,
         payload: "saved answer".into(),
         tool_card_members: vec![],
+        summary: None,
         notice_origin: None,
         reply: Some(ReplyRef::Fixed(90100)),
     });

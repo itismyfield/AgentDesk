@@ -47,7 +47,6 @@ fn startup_health_snapshot_uses_published_port_and_boot_fallback() {
 #[test]
 fn doctor_explains_a_running_server_without_bots() {
     use crate::config::snapshot_reader_support::{Fixture, isolated};
-    use crate::services::chat::status::HealthRegistry;
     use axum::{Json, Router, http::StatusCode, routing::get};
 
     isolated(|| {
@@ -74,7 +73,9 @@ fn doctor_explains_a_running_server_without_bots() {
                 Default::default(),
                 crate::eventbus::new_broadcast(),
                 Default::default(),
-                Some(std::sync::Arc::new(HealthRegistry::new())),
+                Some(std::sync::Arc::new(
+                    crate::services::chat::outbound::registry::new_registry(),
+                )),
                 None,
             );
             Router::new().nest("/api", api)

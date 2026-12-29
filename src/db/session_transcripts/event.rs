@@ -34,6 +34,10 @@ pub struct SessionTranscriptEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub span_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_span_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset_ms: Option<i64>,
@@ -61,6 +65,8 @@ impl SessionTranscriptEvent {
             status: None,
             is_error: false,
             span_id: None,
+            task_id: None,
+            execution_id: None,
             parent_span_id: None,
             offset_ms: None,
             exec_ms: None,

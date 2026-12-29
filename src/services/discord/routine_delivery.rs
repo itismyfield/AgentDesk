@@ -2,6 +2,7 @@ use crate::domain::ids::ChannelId;
 use crate::services::chat::a2ui::DiscordMessage;
 use crate::services::chat::http::{dispatch_channel_card, dispatch_untrusted_channel_text};
 use crate::services::chat::outbound::bot_http::{BotHandles, RuntimeHttpCache};
+use crate::services::chat::outbound::channel::turn_io;
 use crate::services::chat::session_runtime::read_thread_parent;
 use crate::services::chat::{ids, thread_api};
 use adk_engine::services::routines::discord_port::{
@@ -23,21 +24,26 @@ impl BotHandles {
 pub fn routine_owner(
     cache: &RuntimeHttpCache,
 ) -> Option<crate::services::chat::status::routine_ports::RoutineOwner> {
-    let http = super::outbound::bot_http::context(cache)?.http.clone();
+    let http = super::outbound::bot_http::bot(cache)?;
+    let owner: Arc<dyn Send + Sync> = cache.routine_identity.clone();
     Some(crate::services::chat::status::routine_ports::RoutineOwner {
-        io: (&http).into(),
-        owner: http.clone(),
-        target: Box::new(move || routine_http_target(http)),
+        io: turn_io(&http),
+        owner: owner.clone(),
+        target: Box::new(move || input_target(http, owner)),
     })
 }
 pub fn routine_http_target(http: Arc<Http>) -> RoutineInputTarget {
+    input_target(http.clone(), http)
+}
+
+fn input_target(http: Arc<Http>, owner: Arc<dyn Send + Sync>) -> RoutineInputTarget {
     let open = http.clone();
     let read = http.clone();
     let reopen = http.clone();
     let category = http.clone();
     let notice = http.clone();
     RoutineInputTarget::new(
-        http,
+        owner,
         move |parent, name, private, strict| {
             let http = open.clone();
             Box::pin(async move {
@@ -78,7 +84,7 @@ pub fn routine_http_target(http: Arc<Http>) -> RoutineInputTarget {
         move |thread| {
             let http = read.clone();
             Box::pin(async move {
-                read_thread_parent(&(&http).into(), ChannelId::new(thread))
+                read_thread_parent(&turn_io(&http), ChannelId::new(thread))
                     .await
                     .map(|parent| parent.map(ChannelId::get))
                     .map_err(|error| (error.status.unwrap_or_default(), error.to_string()))

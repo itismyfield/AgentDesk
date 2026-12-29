@@ -162,6 +162,8 @@ pub struct TranscriptSource {
     pub prompt_context: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub default_usage_profile: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_profile_id: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -194,8 +196,8 @@ pub struct Card {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<CardImage>,
     pub ordinal: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool_end: Option<usize>,
+    #[serde(rename = "tool_end", default, skip_serializing_if = "Option::is_none")]
+    pub activity_end: Option<usize>,
     pub piece: usize,
     pub body_offset: usize,
     pub payload: String,
@@ -751,7 +753,7 @@ impl<'a> Journal<'a> {
             } else if live
                 .cards
                 .iter()
-                .any(|card| card.tool_end.is_some() || card.image.is_some())
+                .any(|card| card.activity_end.is_some() || card.image.is_some())
             {
                 next.version = 10;
             }
@@ -971,6 +973,7 @@ impl TurnLease {
             pool,
             execution.map(|execution| execution.simple().to_string()),
             tokens,
+            crate::config::session_hosts::local_node(),
         )
         .await
         .map_err(|error| error.to_string())

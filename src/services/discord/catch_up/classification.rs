@@ -122,7 +122,7 @@ pub(in crate::services::chat) fn classify_catch_up_message(
     if existing_ids.contains(&msg.message_id) {
         return CatchUpClassification::Duplicate;
     }
-    if is_restart_gap_notice(&msg.trimmed_text) {
+    if msg.author_is_bot && is_restart_gap_notice(&msg.trimmed_text) {
         return CatchUpClassification::SelfAuthored;
     }
     if msg.trimmed_text.is_empty() {
@@ -131,7 +131,7 @@ pub(in crate::services::chat) fn classify_catch_up_message(
     if Some(msg.author_id) == notify_bot_id {
         return CatchUpClassification::NotAllowed;
     }
-    if !super::is_allowed_turn_sender(
+    if !crate::services::chat::turn_admission::is_allowed_turn_sender(
         allowed_bot_ids,
         command_bot_id,
         msg.author_id,

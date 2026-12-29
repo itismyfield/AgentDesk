@@ -47,6 +47,22 @@ impl Window {
 }
 
 impl Quota {
+    const LABELS: [&'static str; 3] = ["5h", "7d", "Fable 7d"];
+
+    pub(crate) fn line_range(payload: &str) -> Option<std::ops::Range<usize>> {
+        let (header, tail) = payload.split_once('\n')?;
+        let line = tail.lines().next()?;
+        let usage = line.strip_prefix("-# ")?;
+        Self::LABELS
+            .into_iter()
+            .any(|label| {
+                usage
+                    .strip_prefix(label)
+                    .is_some_and(|rest| rest.starts_with(' '))
+            })
+            .then_some(header.len()..header.len() + 1 + line.len())
+    }
+
     pub(crate) fn limit_reset(self) -> Option<DateTime<Utc>> {
         [self.five_hour, self.seven_day, self.fable_seven_day]
             .into_iter()
@@ -56,10 +72,11 @@ impl Quota {
     }
 
     pub(super) fn append(self, line: &mut String) {
+        let [five, seven, fable] = Self::LABELS;
         let windows = [
-            ("5h", self.five_hour, "%H:%M"),
-            ("7d", self.seven_day, "%m/%d %H:%M"),
-            ("Fable 7d", self.fable_seven_day, "%m/%d %H:%M"),
+            (five, self.five_hour, "%H:%M"),
+            (seven, self.seven_day, "%m/%d %H:%M"),
+            (fable, self.fable_seven_day, "%m/%d %H:%M"),
         ]
         .into_iter()
         .filter_map(|(label, window, format)| Some((label, window?, format)))
@@ -356,25 +373,9 @@ fn profile_quota(
     fresh(*fetched, now).then_some(*quota)?.current(now)
 }
 
-pub fn for_profile(
-    (provider, profile): (&str, &str),
-    channel: u64,
-    now: DateTime<Utc>,
-) -> Option<Quota> {
+pub(crate) fn verified_codex_quota(profile: &str, now: DateTime<Utc>) -> Option<Quota> {
     let cache = CACHE.try_read().ok()?;
-    if (provider, profile) != ("claude", "default") {
-        return profile_quota(&cache, provider, profile, now);
-    }
-    let launched = cache.profiles.get(&(provider.to_string(), channel))?;
-    let account = launched.default_claude_account?;
-    drop(cache);
-    let response = CswapService::global().cached_accounts_for_summary()?;
-    (response.active_account_number == Some(account)).then(|| claude(&response, now))?
-}
-
-pub(crate) fn verified_codex_quota(profile: &str) -> Option<Quota> {
-    let cache = CACHE.try_read().ok()?;
-    profile_quota(&cache, "codex", profile, Utc::now())
+    profile_quota(&cache, "codex", profile, now)
 }
 
 pub fn codex_exhausted_reset(
@@ -420,19 +421,27 @@ fn cached_codex(
     profile_quota(&cache, "codex", &selected.profile, now)
 }
 
-fn cached_claude(
+pub(crate) fn claude_footer(
     channel: u64,
     selection: Option<Selected>,
-    session_id: &str,
-    logical_session: &str,
+    profile: Option<&str>,
     session: Option<Quota>,
     now: DateTime<Utc>,
 ) -> Option<Quota> {
-    let profile =
-        crate::services::tmux_common::claude_session_auth(logical_session, session_id).ok()??;
+    let account = profile.and_then(|id| cached_claude(channel, selection, id, session, now));
+    merge_claude(session, account)
+}
+
+fn cached_claude(
+    channel: u64,
+    selection: Option<Selected>,
+    profile: &str,
+    session: Option<Quota>,
+    now: DateTime<Utc>,
+) -> Option<Quota> {
     let cache = CACHE.try_read().ok()?;
     if profile != "default" {
-        return profile_quota(&cache, "claude", &profile, now);
+        return profile_quota(&cache, "claude", profile, now);
     }
     let witnessed = profile_quota(&cache, "claude", "default", now)
         .filter(|account| same_account(session, account));
@@ -471,7 +480,7 @@ fn merge_claude(session: Option<Quota>, account: Option<Quota>) -> Option<Quota>
         .seven_day
         .or(account.and_then(|quota| quota.seven_day));
     session.fable_seven_day = account.and_then(|quota| quota.fable_seven_day);
-    Some(session)
+    session.current(session.as_of)
 }
 
 pub struct Snapshot {
@@ -528,12 +537,12 @@ pub fn snapshot(
         match provider {
             "claude" => {
                 let own = statusline.as_ref().and_then(|record| record.quota(now));
-                let account = session_id
+                let profile = session_id
                     .zip(logical_session)
                     .and_then(|(session, logical)| {
-                        cached_claude(channel, selection, session, logical, own, now)
+                        crate::services::tmux_common::claude_session_auth(logical, session).ok()?
                     });
-                merge_claude(own, account)
+                claude_footer(channel, selection, profile.as_deref(), own, now)
             }
             "codex" => {
                 selection.and_then(|selection| cached_codex(&CACHE, channel, selection, now))

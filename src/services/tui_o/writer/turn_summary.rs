@@ -429,12 +429,13 @@ impl TurnSummaryRun {
             return Vec::new();
         };
         let mut work = Vec::new();
-        let piece = |unit_key, payload| {
+        let piece = |unit_key, payload, summary| {
             Derived::Piece(PieceWork {
                 tool_card_members: Vec::new(),
                 unit_key,
                 index: 0,
                 payload,
+                summary,
                 notice_origin: None,
                 reply: None,
             })
@@ -457,7 +458,7 @@ impl TurnSummaryRun {
                 native_key: format!("{id}#terminal_error"),
                 kind: UnitKind::Body,
             };
-            work.push(piece(key, payload));
+            work.push(piece(key, payload, Some(Outcome::Failed)));
             if version < CODEX_ERROR_FOOTER_VERSION {
                 return work;
             }
@@ -561,7 +562,7 @@ impl TurnSummaryRun {
                 .and_then(|origin| codex_footer_root(key.channel_id, source, started, &origin))
                 .and_then(|root| (self.codex_profile_for_sessions)(&root))
                 .as_deref()
-                .and_then(quota::verified_codex_quota)
+                .and_then(|profile| quota::verified_codex_quota(profile, Utc::now()))
         } else {
             snapshot.as_ref().and_then(|snapshot| snapshot.quota)
         };
@@ -595,10 +596,11 @@ impl TurnSummaryRun {
         {
             payload.push_str(&reset_notice(reset));
         }
+        let summary = (!completed || restored_pairs.is_some()).then_some(outcome);
         if let Some(pairs) = restored_pairs {
             payload.push_str(&format!("\n-# {}", recovery::notice(pairs)));
         }
-        work.push(piece(key, payload));
+        work.push(piece(key, payload, summary));
         work
     }
 }

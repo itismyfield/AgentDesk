@@ -82,7 +82,7 @@ export function ProjectTimeline(props: Props) {
   const retry = () => void query.refetch();
   const states: Record<RunState, string> = {
     done: tr("끝남", "Done"), scheduled: tr("대기", "Waiting"), running: tr("진행 중", "Running"),
-    failed: tr("실패", "Failed"), "needs-you": tr("결정 대기", "Decision needed"),
+    stopped: tr("사용자가 멈춤", "Stopped by user"), failed: tr("실패", "Failed"), "needs-you": tr("결정 대기", "Decision needed"),
   };
   const totals = [tr("걸린 시간", "Elapsed"), tr("작업", "Work"), tr("검사·배포", "Checks & deploy"), tr("대기", "Waiting")];
   const empty = workspace ? tr("이 기간에 움직인 프로젝트가 없어요", "No active projects in this period")

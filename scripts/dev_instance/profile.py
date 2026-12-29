@@ -15,7 +15,7 @@ ENV_FLAGS = {
 }
 CHANNEL_FLAG = "ADK_BUSY_INJECT_DISCORD_CHANNELS"
 FEATURE_KEYS = {"env", "tui_writer", "tui_turn", "preferred_node"}
-RUN_FEATURE_KEYS = {"routines", "claude_agent", "peer_agents"}
+RUN_FEATURE_KEYS = {"routines", "claude_agent", "peer_agents", "project_goals"}
 
 
 class Unevaluable(InstanceError):
@@ -53,6 +53,10 @@ def resolve_profile(profile, features):
     return {**profile, "features": features}
 
 
+def channel_agent(profile, provider):
+    return "claude" if profile["features"].get("project_goals") else provider
+
+
 def validate_profile(profile):
     required = {"schema_version", "name", "bots", "channels", "category_id"}
     human = isinstance(profile, dict) and "human_user" in profile
@@ -76,7 +80,8 @@ def validate_profile(profile):
     if FEATURE_KEYS - set(features):
         raise Unevaluable("missing feature declarations")
     agent = features.get("claude_agent", {})
-    if (not isinstance(agent, dict) or agent.keys() - {"kind", "model", "role_file"}
+    if (not isinstance(agent, dict) or agent.keys() - {"kind", "model", "role_file", "ask_permission"}
+            or type(agent.get("ask_permission", False)) is not bool
             or agent.get("kind", "general") not in ("general", "secretary")
             or agent.get("model", "haiku") not in ("haiku", "sonnet")):
         raise InstanceError("invalid Claude test agent declaration")
@@ -99,9 +104,11 @@ def validate_profile(profile):
     if any(snowflake(value) not in channels for value in selected):
         raise InstanceError("feature channel outside test allowlist")
     applied[CHANNEL_FLAG] = ",".join(selected)
-    for key in ("tui_writer", "tui_turn", "routines", "peer_agents"):
+    for key in ("tui_writer", "tui_turn", "routines", "peer_agents", "project_goals"):
         if key in features and type(features[key]) is not bool:
             raise InstanceError("feature switches must be explicit booleans")
+    if features.get("project_goals") and features.get("peer_agents"):
+        raise InstanceError("project goals require one agent with both provider channels")
     if features["preferred_node"] != "local":
         raise InstanceError("invalid test node preference")
     return applied

@@ -7,6 +7,7 @@ use crate::services::chat::SharedData;
 use crate::services::chat::finish::TurnKey;
 use crate::services::chat::finish::active_supply::port;
 use crate::services::chat::finish::test_support::native_turn::{self, *};
+use crate::services::chat::outbound::bot_http::test_outbound;
 use crate::services::chat::queue::input_owner::admission;
 use crate::services::chat::runtime_store::durable_publish::flush_probe::{Gate, Plan, Step, Watch};
 use crate::services::chat::turn_completion_events::subscribe_turn_completion_events;
@@ -25,6 +26,7 @@ use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, AttemptPhase, Disposition as ResultKind,
 };
 use adk_test_support::test_support::wait::{WAIT_CAP, await_within, poll_within};
+use poise::serenity_prelude::Http;
 use serde_json::{Value, json};
 use std::fs;
 use std::fs::File;
@@ -160,7 +162,7 @@ async fn r1_shared_history_publish_latch_of_one_channel_holds_no_other_channel()
         )
         .await;
         let report = crate::services::chat::actions::clear_channel_session_state(
-            (&Arc::new(poise::serenity_prelude::Http::new(""))).into(),
+            crate::services::chat::outbound::channel::turn_io(&Arc::new(Http::new(""))),
             &shared,
             &ProviderKind::Claude,
             ChannelId::new(channel(3)),
@@ -249,7 +251,7 @@ async fn restart_keyed_keeps_hourglass_and_notifies_once_without_resend_pg() {
     let shared = r3_boot(&root, &singleton, &pool, 1);
     shared
         .turn_view_reconciler
-        .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+        .record_test_reactions(test_outbound(Arc::new(Http::new(""))));
     let mut prior = Vec::new();
     for (channel, receipt_at) in [
         (channel, 4),
@@ -306,7 +308,7 @@ async fn restart_keyed_keeps_hourglass_and_notifies_once_without_resend_pg() {
     let shared = with_root_ports(r3_shared(&root, &singleton, None, 2));
     shared
         .turn_view_reconciler
-        .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+        .record_test_reactions(test_outbound(Arc::new(Http::new(""))));
     for (channel, target, receipt_at, fixture, id, _, bytes, end) in &prior {
         let mailbox = shared.mailbox(*channel);
         let (_wake, _) = ResumeOwnerWakeProbe::install(&shared, *channel, &mailbox);
@@ -371,7 +373,7 @@ async fn restart_keyed_keeps_hourglass_and_notifies_once_without_resend_pg() {
         let shared = r3_boot(&root, &singleton, &pool, generation);
         shared
             .turn_view_reconciler
-            .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+            .record_test_reactions(test_outbound(Arc::new(Http::new(""))));
         for (channel, target, receipt_at, fixture, id, key, bytes, end) in &prior {
             let mailbox = shared.mailbox(*channel);
             let (_wake, _) = ResumeOwnerWakeProbe::install(&shared, *channel, &mailbox);
@@ -454,8 +456,8 @@ async fn restart_keyed_keeps_hourglass_and_notifies_once_without_resend_pg() {
         assert!(
             rows[0]
                 .1
-                .contains("이 입력은 전달 여부를 확인하지 못해 원문을 보관했습니다")
-                && rows[0].1.contains("자동으로 다시 보내지 않습니다"),
+                .contains("전달 여부를 확인하지 못해 원문을 보관했어요")
+                && rows[0].1.contains("자동으로 다시 보내지 않아요"),
             "{rows:?}"
         );
         stop_shared(shared).await;
@@ -504,7 +506,7 @@ async fn upgrade_reuses_unacked_native_notice_pg() {
     let shared = r3_boot(&root, &singleton, &pool, 2);
     shared
         .turn_view_reconciler
-        .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+        .record_test_reactions(test_outbound(Arc::new(Http::new(""))));
     let mailbox = shared.mailbox(channel);
     let (wake, _) = ResumeOwnerWakeProbe::install(&shared, channel, &mailbox);
     assert!(Box::pin(owner_recover(&shared, channel)).await);
@@ -655,7 +657,7 @@ async fn native_8148_fix1_boot_dynamic_channel_transcript_pg() {
         }
         let turn_id = turn(&run);
         {
-            let registry = crate::services::chat::status::HealthRegistry::new();
+            let registry = crate::services::chat::outbound::registry::new_registry();
             registry.register("claude".into(), shared.clone()).await;
             let live = registry.live_turns(&ProviderKind::Claude, run.channel_id, None);
             let (live, unreadable) = live.await;
@@ -1423,7 +1425,7 @@ async fn stopping_before_a_receipt_releases_the_thread_for_parent_node_selection
     let root = runtime.path().canonicalize().unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let http = Arc::new(poise::serenity_prelude::Http::new(""));
+    let http = Arc::new(Http::new(""));
     for (provider, restart, stop) in [
         (Claude, false, InterruptAccepted),
         (Claude, true, InterruptAccepted),
@@ -1476,7 +1478,10 @@ async fn stopping_before_a_receipt_releases_the_thread_for_parent_node_selection
             &channel.to_string(),
         );
         verify_family(
-            IdleClear(&(&http).into(), &shared),
+            IdleClear(
+                &crate::services::chat::outbound::channel::turn_io(&http),
+                &shared,
+            ),
             &[parent, channel],
             &local.owner_node,
         )
@@ -1515,7 +1520,7 @@ async fn restart_mid_send_replays_only_an_absent_unstarted_input_before_its_foll
             fixtures::activate(&shared, &root);
             shared
                 .turn_view_reconciler
-                .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+                .record_test_reactions(test_outbound(Arc::new(Http::new(""))));
             shared
         };
         let shared = boot(1);
@@ -2194,7 +2199,7 @@ async fn codex_exit_mid_turn(status_written: bool, core: Option<&FakeCore>) {
     };
     let notices = exit_notices(&pool, channel).await;
     assert_eq!(notices.len(), 1, "{notices:?}");
-    assert!(notices[0].contains("공급자 프로세스가 종료되어"));
+    assert!(notices[0].contains("작업이 끝나 답변이 멈췄어요"));
     let next = NextCodexLaunch(hosted_resume(&shared, turn.channel_id).await.unwrap());
     let at = record.location.as_ref().unwrap();
     let launch = launch_of_for_test(

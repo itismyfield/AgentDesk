@@ -669,7 +669,7 @@ async fn failed_turn_with_quota(channel: u64, reset: Option<i64>) {
             .filter(|line| line.starts_with("재설정 시각은"))
             .collect::<Vec<_>>(),
         reset
-            .map(|_| "재설정 시각은 2100-01-01 09:00:37 KST입니다.")
+            .map(|_| "재설정 시각은 2100-01-01 09:00:37 KST이에요.")
             .as_slice(),
     );
     assert_eq!(posts.len(), 5, "{posts:?}");
@@ -723,6 +723,7 @@ async fn boot_excludes_stale_progress_when_claude_binding_session_id_is_empty() 
         },
         index: 0,
         payload: "-# ⏱️ 7초 (00:55)".into(),
+        summary: None,
         notice_origin: None,
         reply: None,
     });
@@ -770,6 +771,7 @@ async fn boot_hold_keeps_a_posted_thinking_blocks_retried_piece_after_restart() 
             unit_key: unit("thought-tail:0"),
             index,
             payload: payload.into(),
+            summary: None,
             notice_origin: None,
             reply: None,
         })

@@ -61,6 +61,7 @@ fn fixture_with_debt(
             entries.push(LedgerEntry::Prepared {
                 tool_card_members: Vec::new(),
                 reply_to: None,
+                summary: None,
                 notice_origin: None,
                 serial,
                 unit_key: piece.unit_key.clone(),
@@ -83,6 +84,7 @@ fn fixture_with_debt(
             entries.push(LedgerEntry::Prepared {
                 tool_card_members: Vec::new(),
                 reply_to: None,
+                summary: None,
                 notice_origin: None,
                 serial: settled as u64,
                 unit_key: piece.unit_key.clone(),

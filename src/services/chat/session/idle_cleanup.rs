@@ -62,60 +62,7 @@ pub async fn spawn_clear_captured_idle_recap_for_channel<F>(
 #[path = "idle_cleanup/test_support"]
 pub mod test_support {
     use super::*;
-    use axum::{
-        Json, Router,
-        http::{Method, StatusCode},
-        response::IntoResponse,
-    };
-    use poise::serenity_prelude as serenity;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
-
-    pub async fn discord(
-        content: &str,
-        with_button: bool,
-    ) -> (
-        Arc<serenity::Http>,
-        Arc<AtomicUsize>,
-        tokio::task::JoinHandle<()>,
-    ) {
-        let deletes = Arc::new(AtomicUsize::new(0));
-        let observed = deletes.clone();
-        let content = content.to_owned();
-        let app = Router::new().fallback(move |method: Method| {
-            let observed = observed.clone();
-            let content = content.clone();
-            async move {
-                if method == Method::DELETE {
-                    observed.fetch_add(1, Ordering::SeqCst);
-                    return StatusCode::NO_CONTENT.into_response();
-                }
-                assert_eq!(method, Method::GET, "cleanup must never create or edit a message");
-                let components = if with_button {
-                    serde_json::json!([{"type":1,"components":[{"type":2,"style":2,"label":"새 세션 시작","custom_id":"idle_recap:clear:4242"}]}])
-                } else { serde_json::json!([]) };
-                Json(serde_json::json!({
-                    "id":"4242", "channel_id":"777", "content":content,
-                    "author":{"id":"1","username":"test","discriminator":"0001","avatar":null},
-                    "timestamp":"2026-09-27T00:00:00+00:00", "edited_timestamp":null,
-                    "tts":false, "mention_everyone":false, "mentions":[], "mention_roles":[],
-                    "attachments":[], "embeds":[], "pinned":false, "type":0,
-                    "components":components
-                })).into_response()
-            }
-        });
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let http = Arc::new(
-            serenity::HttpBuilder::new("test-token")
-                .proxy(format!("http://{}", listener.local_addr().unwrap()))
-                .ratelimiter_disabled(true)
-                .build(),
-        );
-        let server = tokio::spawn(async move {
-            axum::serve(listener, app).await.unwrap();
-        });
-        (http, deletes, server)
-    }
 
     pub async fn seed_for_channel(pool: &PgPool, message: i64, channel: u64) {
         sqlx::query("INSERT INTO sessions (session_key, provider, idle_recap_message_id, idle_recap_channel_id) VALUES ('recap-cleanup', 'claude', $1, $2)")
@@ -150,8 +97,9 @@ pub mod test_support {
 #[cfg(test)]
 #[path = "idle_cleanup/recap_cleanup_tests"]
 mod recap_cleanup_tests {
-    use super::test_support::{assert_cleared, discord, pointer, seed_for_channel};
+    use super::test_support::{assert_cleared, pointer, seed_for_channel};
     use super::*;
+    use crate::services::chat::test_fixtures::discord_http::idle_recap;
     use std::sync::atomic::Ordering;
 
     #[tokio::test]
@@ -163,7 +111,7 @@ mod recap_cleanup_tests {
         .await;
         let pool = db.connect_and_migrate().await;
         seed_for_channel(&pool, 4242, 777).await;
-        let (http, deletes, server) = discord("📦 응답 완료 · 이어서 질문 가능", true).await;
+        let (http, deletes, server) = idle_recap("📦 응답 완료 · 이어서 질문 가능", true).await;
         spawn_clear_captured_idle_recap_for_channel(
             pool.clone(),
             777,
@@ -199,7 +147,7 @@ mod recap_cleanup_tests {
             ("📦 quoted ordinary answer", false, 0),
             ("📦 응답 완료 · 이어서 질문 가능", true, 1),
         ] {
-            let (http, deletes, server) = discord(content, with_button).await;
+            let (http, deletes, server) = idle_recap(content, with_button).await;
             clear_specific_idle_recap_card(
                 &pool,
                 "recap-cleanup",
@@ -390,6 +338,26 @@ pub async fn release_for_move(record: &HostedExecution, setup: bool) -> Result<(
     }
 }
 
+async fn relay_ended_for_move(record: &HostedExecution) -> bool {
+    use crate::services::agy_acp::relay::launch::retention_status;
+    if registry::agy_process_ended(record) {
+        return true;
+    }
+    if !record.direct {
+        return false;
+    }
+    let record = record.clone();
+    let released = move || {
+        crate::services::hosted_launch::relay_spec(&record)?;
+        let source = record.source_ref.initial_source.as_deref()?;
+        let (_, dir) = source.split_once(':')?;
+        let base = std::path::Path::new(dir).parent()?;
+        let (channel, released) = retention_status(base, &Default::default()).ok()?;
+        Some(released && channel.to_string() == record.owner.channel_id)
+    };
+    matches!(tokio::task::spawn_blocking(released).await, Ok(Some(true)))
+}
+
 pub async fn end_agy_relay(
     record: &HostedExecution,
     setup: bool,
@@ -403,12 +371,12 @@ pub async fn end_agy_relay(
         if moving {
             use crate::services::hosted_launch::relay_inactive;
             let inactive = || !record.direct && matches!(relay_inactive(record), Ok(true));
-            if registry::agy_process_ended(record) || inactive() {
+            if relay_ended_for_move(record).await || inactive() {
                 return Ok(Sealed);
             }
             match agy_acp::leave_quiet(record).await {
-                Ok(true) => (),
-                _ if registry::agy_process_ended(record) => (),
+                Ok(true) => registry::wait_ended(record).await,
+                _ if relay_ended_for_move(record).await => (),
                 Ok(false) => return Err("host busy".into()),
                 Err(e) => return Err(e.to_string()),
             }
@@ -419,8 +387,8 @@ pub async fn end_agy_relay(
             if idle != Sealed {
                 return Ok(idle);
             }
+            registry::wait_ended(record).await;
         }
-        registry::wait_ended(record).await;
         Ok(if !moving || agy_custody_settled(record, setup).await {
             Sealed
         } else {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::chat::shared_state::TurnIo;
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 use poise::serenity_prelude as serenity;
 use std::path::Path;
@@ -64,13 +65,13 @@ pub(in crate::services::chat::input) async fn prepare_admitted_local_attachment(
     _permit: &LocalAttachmentPreparationPermit,
 ) -> Result<PendingUploads, Error> {
     let Some(save_dir) = channel_upload_dir(channel_id) else {
-        let text = "Cannot resolve upload directory.".to_string();
+        let text = "파일을 저장할 곳을 찾지 못했어요. 관리자에게 알려 주세요.".into();
         (io.upload_status)(shared, channel_id, text).await;
         return Err("cannot resolve upload directory".into());
     };
 
     if let Err(e) = std::fs::create_dir_all(&save_dir) {
-        let text = format!("Failed to prepare upload directory: {}", e);
+        let text = "저장할 폴더를 만들지 못했어요. 관리자에게 알려 주세요.".into();
         (io.upload_status)(shared, channel_id, text).await;
         return Err(e.into());
     }
@@ -80,17 +81,21 @@ pub(in crate::services::chat::input) async fn prepare_admitted_local_attachment(
     let mut upload_records = Vec::new();
     for (attachment, entry) in attachments.iter().zip(downloaded) {
         let ts = chrono::Utc::now().timestamp_millis();
-        let (dest, upload_record) =
-            match persist_attachment(&save_dir, attachment, &entry.bytes, ts) {
-                Ok(saved) => saved,
-                Err(e) => {
-                    let text = format!("Failed to save file: {}", e);
-                    (io.upload_status)(shared, channel_id, text).await;
-                    return Err(e.into());
-                }
-            };
+        let (_, upload_record) = match persist_attachment(&save_dir, attachment, &entry.bytes, ts) {
+            Ok(saved) => saved,
+            Err(e) => {
+                let text =
+                    "파일을 저장하지 못했어요. 원본 파일을 새 글에 다시 첨부해 주세요.".into();
+                (io.upload_status)(shared, channel_id, text).await;
+                return Err(e.into());
+            }
+        };
 
-        let text = format!("Saved: {}\n({} bytes)", dest.display(), entry.bytes.len());
+        let text = format!(
+            "{} 파일을 저장했어요. ({}바이트) 따로 하실 일은 없어요.",
+            attachment.filename,
+            entry.bytes.len()
+        );
         (io.upload_status)(shared, channel_id, text).await;
         upload_records.push(upload_record.into());
     }
@@ -137,7 +142,7 @@ mod attachment_tests {
         let outcome = tokio::time::timeout(
             std::time::Duration::from_secs(5),
             super::prepare_admitted_local_attachment(
-                &(&api.http).into(),
+                &crate::services::chat::outbound::channel::turn_io(&api.http),
                 channel,
                 &attachments,
                 &shared,
@@ -173,16 +178,17 @@ mod attachment_tests {
         )
         .unwrap();
         let text = body["content"].as_str().unwrap();
+        assert_eq!(body["embeds"][0]["title"], "첨부 파일");
         match scenario {
             0 => {
-                assert!(text.starts_with("Saved: "));
+                assert!(text.contains("저장했어요"));
                 assert!(
                     text.contains(&filename),
                     "filename remains in the status body"
                 );
             }
-            1 => assert!(text.starts_with("Failed to prepare upload directory: ")),
-            2 => assert!(text.starts_with("Failed to save file: ")),
+            1 => assert!(text.contains("폴더를 만들지 못했어요")),
+            2 => assert!(text.contains("다시 첨부해 주세요")),
             _ => unreachable!(),
         }
         body
@@ -192,10 +198,7 @@ mod attachment_tests {
     #[tokio::test(flavor = "current_thread")]
     async fn attachment_saved_status_p2_allowed_mentions_keep_filename() {
         let body = attachment_status_on_wire(0).await;
-        assert_eq!(
-            body["allowed_mentions"]["parse"],
-            serde_json::json!(["users"])
-        );
+        assert_eq!(body["allowed_mentions"]["parse"], serde_json::json!([]));
     }
 
     use super::{AttachmentDescriptor, download::is_allowed_discord_attachment_url};

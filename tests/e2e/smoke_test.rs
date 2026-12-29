@@ -1255,7 +1255,7 @@ mod fake_discord {
                     let event=test.send(marker);
                     test.queued(&event).await;
                 }
-                test.visible("큐에 들어갔습니다").await;
+                test.visible("글을 보관했어요. 작업 창에서 질문에 답하면 자동으로 전달해요.").await;
                 test.assert_inputs(&markers[..1]);
                 test.restart().await;
                 test.release();
@@ -1428,7 +1428,7 @@ mod fake_discord {
                 adk_test_support::test_support::wait::poll_within(
                     async || {
                         t.assert_handled();
-                        (t.count("이 입력은 전달되지 않은 것을 확인해 원문을 보관했습니다") == 1)
+                        (t.count("글을 전달하지 못해 원문을 보관했어요") == 1)
                             .then_some(())
                             .ok_or_else(|| "missing non-delivery notice".to_string())
                     },
@@ -1596,7 +1596,7 @@ mod fake_discord {
                 t.send("approved9379");
                 t.blocked().await;
                 let pending = t.send("pending9379");
-                t.visible("큐에 들어갔습니다").await;
+                t.visible("글을 보관했어요. 작업 창에서 질문에 답하면 자동으로 전달해요.").await;
                 t.queued(&pending).await;
                 t.assert_inputs(&["approved9379"]);
                 t.release();
@@ -1977,7 +1977,7 @@ mod fake_discord {
             assert!(state["state"]["attempts"].as_array().unwrap().iter().any(|attempt| {
                 attempt[0]["key"] == nonce && attempt[1]["phase"].get("Keyed").is_some()
             }), "{state}");
-            let notice = "이 입력은 전달 여부를 확인하지 못해 원문을 보관했습니다";
+            let notice = "전달 여부를 확인하지 못해 원문을 보관했어요";
             assert_eq!(t.count(notice), 0);
             t.assert_inputs(&[marker]);
             assert!(t.reactions(&event).contains("⏳"));
@@ -2184,9 +2184,9 @@ mod fake_discord {
     async fn fake_discord_agy_quota_notice_and_footer_once_across_restart_pg() {
         await_within(
             async {
-                const LIMIT: &str = "Antigravity 계정 사용량 한도에 도달했어요.";
+                const LIMIT: &str = "계정 사용량 한도에 도달했어요.";
                 const RESET: &str = "재설정 시각은 ";
-                const ERROR: &str = "-# ⚠️ 오류";
+                const ERROR: &str = "-# 답변 실행 실패";
                 let mut t = Scenario::start_for(
                     "antigravity",
                     "agy-quota",
@@ -2211,7 +2211,7 @@ mod fake_discord {
                     assert!(!visible.contains("다시 시도"), "{visible}");
                     let reset = visible
                         .lines()
-                        .find_map(|line| line.strip_prefix(RESET)?.strip_suffix(" KST입니다."))
+                        .find_map(|line| line.strip_prefix(RESET)?.strip_suffix(" KST이에요."))
                         .expect("quota reset time in KST");
                     chrono::NaiveDateTime::parse_from_str(reset, "%Y-%m-%d %H:%M:%S").unwrap()
                 };
@@ -2360,7 +2360,7 @@ mod fake_discord {
                 .await;
                 let stop = t.slash("stop", "fixture-agy-first-stop").await;
                 assert!(stop.starts_with("중지하고 있어요..."), "{stop}");
-                t.visible("-# ⏹ 중단").await;
+                t.visible("답변을 멈췄어요. 따로 하실 일은 없어요.").await;
                 t.until("cancelled turn released", || {
                     t.agy_journal(&first)
                         .is_some_and(|state| state["ended"] == "Complete")

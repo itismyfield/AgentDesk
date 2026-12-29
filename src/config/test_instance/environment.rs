@@ -21,6 +21,7 @@ pub(super) const CREDENTIALS: &[&str] = &[
 #[derive(Debug)]
 pub struct Environment {
     api: String,
+    claude_permission_channel: Option<u64>,
     claude_login: Option<ClaudeLogin>,
     codex_login: Option<CodexLogin>,
     pub(super) required: BTreeMap<String, String>,
@@ -133,8 +134,14 @@ impl Environment {
         }) {
             return Err(rejected("environment.flags"));
         }
+        let profile = &manifest["profile"];
+        let claude_permission_channel = (profile["features"]["claude_agent"]["ask_permission"]
+            == true)
+            .then(|| profile["channels"][0].as_str()?.parse().ok())
+            .flatten();
         Ok(Self {
             api,
+            claude_permission_channel,
             claude_login,
             codex_login,
             required,
@@ -544,6 +551,13 @@ pub fn provider_shell_environment(overlay: &ProviderAuthOverlay) -> Result<Strin
         script.push_str(&claude_provider_exports()?);
     }
     Ok(script)
+}
+
+pub(crate) fn claude_permission_check(channel: Option<u64>) -> Result<bool, String> {
+    Ok(channel.is_some()
+        && scope()?.is_some_and(|env| {
+            env.claude_login.is_some() && env.claude_permission_channel == channel
+        }))
 }
 
 pub(crate) fn claude_launch_args() -> Vec<String> {

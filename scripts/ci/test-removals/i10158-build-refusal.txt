@@ -1,0 +1,2 @@
+# Shell tests/test_deploy_preflight_resources_4255.sh | removed | #10158 장시간 CPU 사용만으로 거절하는 규칙과 전용 시간 파서 단언을 삭제하고 자원 여유에 따른 진행·거절과 진단을 확인한다.
+# Python tests/test_build_token_serialization_5663.py | removed | #10158 토큰 획득 뒤 장시간 CPU 사용만으로 거절하던 하위 사례를 삭제한다. 동시 빌드 도구와 자원 부족 거절은 유지한다.

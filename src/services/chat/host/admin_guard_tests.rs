@@ -1,4 +1,5 @@
 use crate::domain::ids::{MessageId, UserId};
+use crate::services::chat::outbound::channel::turn_io;
 use crate::services::session_host;
 use std::sync::Arc;
 
@@ -96,7 +97,7 @@ async fn a_clear_goes_ahead_on_any_host_while_a_reset_refuses_a_kept_session_pg(
         let core = live_core(&pool, channel).await;
 
         let clear =
-            clear_channel_session_state((&http).into(), &shared, &provider, channel, "/clear");
+            clear_channel_session_state(turn_io(&http), &shared, &provider, channel, "/clear");
         clear.await.expect("a clear never refuses");
         assert!(
             !session_id(&shared, channel).await,
@@ -109,7 +110,7 @@ async fn a_clear_goes_ahead_on_any_host_while_a_reset_refuses_a_kept_session_pg(
         if kept {
             remember().await;
             let reset = reset_channel_provider_state(
-                (&http).into(),
+                turn_io(&http),
                 &shared,
                 &provider,
                 channel,
@@ -125,7 +126,7 @@ async fn a_clear_goes_ahead_on_any_host_while_a_reset_refuses_a_kept_session_pg(
             pending.insert(channel);
             let discord = Recorder::start().await;
             reset_provider_session_if_pending(
-                (&discord.http).into(),
+                turn_io(&discord.http),
                 &shared,
                 &provider,
                 channel,
@@ -171,7 +172,7 @@ async fn a_nameless_channel_clears_whatever_its_own_row_says_pg() {
             .await;
 
         let clear =
-            clear_channel_session_state((&http).into(), &shared, &provider, channel, "/clear");
+            clear_channel_session_state(turn_io(&http), &shared, &provider, channel, "/clear");
         clear.await.expect("a clear never refuses");
         assert!(
             !session_id(&shared, channel).await,
@@ -387,7 +388,7 @@ async fn intake_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
     let (db, pool) = postgres().await;
     let shared = shared_on(&pool).await;
     let api = Recorder::start().await;
-    let _rest = crate::services::chat::shared_state::test_rest::install(api.http.clone());
+    let _rest = crate::services::chat::outbound::test_rest::install(api.http.clone());
     (shared.http.cached_bot_token)
         .set("test-token".into())
         .unwrap();
@@ -425,7 +426,7 @@ async fn intake_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
         let request = intake_request(channel, "hello");
         let preloaded = vec!["preloaded-upload".into()];
         intake(
-            (&api.http).into(),
+            turn_io(&api.http),
             &shared,
             "test-token",
             request,
@@ -471,7 +472,7 @@ async fn a_configured_channel_refuses_a_turn_before_any_change_pg() {
         ChannelId::new(1_479_671_303_340_000_000),
     );
     let api = Recorder::start_with(dispatch_api(thread, parent)).await;
-    let _rest = crate::services::chat::shared_state::test_rest::install(api.http.clone());
+    let _rest = crate::services::chat::outbound::test_rest::install(api.http.clone());
     (shared.http.cached_bot_token)
         .set("test-token".into())
         .unwrap();
@@ -499,7 +500,7 @@ async fn a_configured_channel_refuses_a_turn_before_any_change_pg() {
     let intake = crate::services::chat::execute_intake_turn_core;
     let request = intake_request(thread, "DISPATCH:p9b1-dispatch-1 implement it");
     intake(
-        (&api.http).into(),
+        turn_io(&api.http),
         &shared,
         "test-token",
         request,
@@ -537,7 +538,7 @@ async fn headless_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
     let (proxy, gateway, _server) =
         discord_mock::start(discord_mock::DiscordMockState::new()).await;
     let ctx = discord_mock::serenity_context(proxy, gateway).await;
-    let io = (&ctx).into();
+    let io = turn_io(&ctx.http);
     let workdir = tempfile::tempdir().unwrap();
     for configured in [true, false] {
         let channel = ChannelId::new(1_479_671_303_423_000_000 + u64::from(configured));
@@ -664,8 +665,8 @@ async fn a_worker_refusal_without_a_session_fails_its_row_with_its_attachments_p
     let insert = crate::db::intake_outbox::insert_pending;
     let row = insert(&pool, &payload, 1, None).await.unwrap();
     let api = Recorder::start().await;
-    let _rest = crate::services::chat::shared_state::test_rest::install(api.http.clone());
-    let registry = Arc::new(crate::services::chat::status::HealthRegistry::new());
+    let _rest = crate::services::chat::outbound::test_rest::install(api.http.clone());
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     let mut owner = shared_on(&pool).await;
     Arc::get_mut(&mut owner).unwrap().health_registry = std::sync::Arc::downgrade(&registry);
     owner
@@ -780,7 +781,7 @@ async fn a_configured_thread_refuses_bootstrap_pg() {
         let before = before.map(|s| (s.current_path, s.worktree.is_some()));
         let path = workdir.path().display().to_string();
         let bootstrap = crate::services::chat::bootstrap_thread_session;
-        let fresh = bootstrap(&shared, thread, &path, &(&api.http).into(), None).await;
+        let fresh = bootstrap(&shared, thread, &path, &turn_io(&api.http), None).await;
         assert_eq!(
             sessions().await,
             before,
@@ -819,7 +820,7 @@ async fn an_unmanaged_runtime_clear_of_a_configured_channel_resets_it_without_tm
         .seed(&pool, &channel_key(&shared, &name), &name, channel.get())
         .await;
 
-    let clear = clear_channel_session_state((&http).into(), &shared, &provider, channel, "/clear");
+    let clear = clear_channel_session_state(turn_io(&http), &shared, &provider, channel, "/clear");
     clear.await.expect("a configured channel's clear commits");
     let core = shared.core.lock().await;
     let session = &core.sessions[&channel];

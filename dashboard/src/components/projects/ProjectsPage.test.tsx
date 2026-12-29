@@ -572,6 +572,19 @@ it.each([["wide", false], ["phone", true]])("focuses the close button and closes
   vi.restoreAllMocks();
 });
 
+it("separates a user's stop from an expired decision in the timeline", async () => {
+  const end = "2026-12-25T18:00:00Z";
+  const start = "2026-12-25T15:00:00Z";
+  vi.setSystemTime(new Date("2026-12-26T05:00:00Z"));
+  server.timeline = ["선택", "만료"].map((id) => ({
+    project_id: "p1", id, title: id, status: "failed", user_stopped: id === "선택", first_at: start, last_at: end,
+    runs: [{ id, stage_id: "check", name: "검사", start, end, outcome: "stopped", decision: true }],
+  }));
+  await mountTimeline(`?view=timeline&id=p1&range=6h&end=${end}`);
+  expect(button("선택").textContent).toContain("사용자가 멈춤");
+  expect(button("만료").textContent).toContain("실패");
+});
+
 it("combines overlapping runs under the current stage name in the period summary (#7438)", async () => {
   const end = "2026-12-25T18:00:00Z";
   vi.setSystemTime(new Date("2026-12-26T05:00:00Z"));

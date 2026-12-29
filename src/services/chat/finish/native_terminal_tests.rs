@@ -720,7 +720,7 @@ async fn claude_exit_mid_turn(row: RowAtNotice, core: Option<&FakeCore>) {
     }
     assert_eq!(posts, ["output before the exit"]);
     assert_eq!(notices.len(), 1, "{notices:?}");
-    assert!(notices[0].contains("공급자 프로세스가 종료되어"));
+    assert!(notices[0].contains("작업이 끝나 답변이 멈췄어요"));
     for recovery in ["재시작", "restart", "끝까지 전달하지 못했습니다"] {
         assert!(!notices[0].contains(recovery), "{}", notices[0]);
     }
@@ -1515,9 +1515,11 @@ async fn native_9054_expired_withdrawals_complete_without_outbox_pg() {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let shared = r3_boot(&root, &authority, &pool, 1);
-    shared
-        .turn_view_reconciler
-        .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+    shared.turn_view_reconciler.record_test_reactions(
+        crate::services::chat::outbound::bot_http::test_outbound(Arc::new(
+            poise::serenity_prelude::Http::new(""),
+        )),
+    );
     let now_ms = chrono::Utc::now().timestamp_millis();
     for (index, age_ms) in [21 * 86_400_000, 1_000].into_iter().enumerate() {
         let channel = 9054400 + index as u64;

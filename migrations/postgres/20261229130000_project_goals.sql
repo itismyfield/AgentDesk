@@ -1,0 +1,1 @@
+ALTER TABLE projects ADD COLUMN goals JSONB NOT NULL DEFAULT '[]';

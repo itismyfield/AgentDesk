@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { RoutineRecord } from "../../api/routines";
 import { mergeAgentStatus } from "../../contexts/session-overlay";
 import type { Agent, DispatchedSession } from "../../types";
+import { itemState, nextStep } from "../projects/projectView";
 import { projectFixture, projectItemFixture } from "../projects/projectFixtures";
 import {
   agentLine, autoPauseRule, buildProjectRows, buildSystemRows, buildTodayRoutines, buildTodoItems, buildTriageAlerts, buildUsageRows, classifyAgents, describeHealthReasons, homePersonaState, monitorView, pauseMeterScale, systemNeedsAttention, todoHeaderLink, todoStatus, usageDetail,
@@ -65,6 +66,30 @@ describe("home agents", () => {
 });
 
 describe("home to-dos", () => {
+  it("drops elapsed quota windows from alerts and usage while keeping a future limit", () => {
+    const now = Math.floor(Date.now() / 1000);
+    const buckets = [now - 1, now, now + 3600].map((reset, i) => ({
+      name: ["5h", "7d", "7d Fable"][i], used: 99, remaining: 1, limit: 100, reset,
+    }));
+    const usageRows = buildUsageRows([{ provider: "claude", fetched_at: now - 60, stale: true, buckets }], true, now * 1000);
+    const rule = { enabled: true, pct: 99 };
+    const alerts = buildTriageAlerts({ usageRows, rule, sessions: [], health: null, tr, isKo: true, now: now * 1000 });
+    expect(alerts.map(({ title }) => title)).toEqual(["Claude 7일 Fable 99%"]);
+    expect(usageDetail(usageRows[0], rule, tr)).toBe("초기화 후 새 사용량 기다림");
+    expect(usageRows.map(({ pct }) => pct)).toEqual([null, null, 99]);
+  });
+
+  it("shows a user's stop on the project and keeps only actual failures in to-dos", () => {
+    const project = projectFixture();
+    const stopped = projectItemFixture({ id: "a", status: "failed", phases: [{ stage: "make", kind: "user_stopped", round: 0 }], waiting: null });
+    const failed = projectItemFixture({ id: "b", status: "failed", phases: [{ stage: "make", kind: "failed", round: 0 }],
+      waiting: { reason: "failed", text: "결정 기한이 지났어요.", decision_request_id: null } });
+    const waiting = [stopped, failed].map((item) => ({ project, item }));
+    expect(buildTodoItems({ waiting, tr, isKo: true }).map(({ chip }) => chip)).toEqual(["실패"]);
+    expect(itemState(stopped, tr)).toEqual({ tone: "neutral", text: "사용자가 멈춤" });
+    expect(nextStep({ project, item: stopped, unread: "", tr, isKo: true })).toBe("더 할 일이 없어요");
+  });
+
   it("lists open decisions first, then waiting items, and never the same decision twice", () => {
     const decisions = [
       { request_id: "d-1", title: "issue-11376 설계 리뷰(884e2c0a1f): 대시보드", created_at: "2026-12-22T00:00:00Z", agent_id: "ada" },
@@ -221,8 +246,8 @@ describe("home routines and usage", () => {
       bucket("7d Fable", 60, fetched_at + 3.5 * day),
       bucket("7d Sonnet 5", 50, fetched_at + 3.5 * day),
       bucket("5h", 0, fetched_at + 18_000),
-    ] }], true);
-    expect(rows.map((row) => [row.label, row.expectedPct, usageDetail(row, null, tr)])).toEqual([
+    ] }], true, fetched_at * 1000);
+    expect(rows.map((row) => [row.label, row.expectedPct, usageDetail(row, null, tr, fetched_at * 1000)])).toEqual([
       ["7일", 54, "12/29 16:00 초기화"],
       ["7일 Fable", 50, "12/29 22:26 초기화"],
       ["7일 Sonnet 5", 50, "12/29 22:26 초기화"],

@@ -2,9 +2,9 @@ use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
 use crate::domain::ids::{ChannelId, MessageId, UserId};
 use crate::domain::provider::ProviderKind;
 use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::chat::outbound::test_rest;
 use crate::services::chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests;
 use crate::services::chat::queue::input_owner::ingress;
-use crate::services::chat::shared_state::test_rest;
 use crate::services::chat::{Intervention, SharedData};
 use poise::serenity_prelude as serenity;
 use serde_json::{Value, json};
@@ -93,7 +93,9 @@ fn queue_notices(posts: &Posts) -> usize {
     let posts = posts.lock().unwrap();
     posts
         .iter()
-        .filter(|body| body["content"] == "큐에 들어갔습니다")
+        .filter(|body| {
+            body["content"] == "글을 보관했어요. 준비되면 자동으로 전달해요. 따로 하실 일은 없어요."
+        })
         .count()
 }
 
@@ -424,7 +426,7 @@ async fn an_exhausted_forward_leaves_the_front_with_one_resend_reply_pg() {
         "the next input reaches the front"
     );
 
-    let registry = Arc::new(crate::services::chat::status::HealthRegistry::new());
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     standby.settings.write().await.allowed_channel_ids = vec![CHANNEL];
     registry.register("claude".into(), standby.clone()).await;
     let rows: Vec<Value> = sqlx::query_scalar("SELECT to_jsonb(m) FROM message_outbox m")
@@ -648,13 +650,10 @@ fn setting_wait_keeps_input_through_transition_and_restart_pg() {
                     (MESSAGE, item.text)
                 );
                 assert!(items(&active).await.is_empty());
-                assert!(
-                    !posts
-                        .lock()
-                        .unwrap()
-                        .iter()
-                        .any(|post| post.to_string().contains("이 입력을 폐기했습니다"))
-                );
+                assert!(!posts.lock().unwrap().iter().any(|post| {
+                    post.to_string()
+                        .contains("이전 대화를 이어가지 못해 글을 처리하지 못했어요")
+                }));
             }
             pool.close().await;
             db.drop().await;

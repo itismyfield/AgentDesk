@@ -4,7 +4,7 @@ use serde_json::json;
 use crate::domain::agent_handoff::InterruptPolicy;
 use crate::services::agents::delegation::{HandoffOrigin, thread_worker::ThreadWorker};
 
-pub use crate::services::agents::delegation::{RequesterWake, RequesterWaker};
+pub use crate::services::agents::delegation::{RequesterWake, RequesterWaker, WakeOutcome};
 #[path = "agents_turn_target/thread.rs"]
 mod thread;
 
@@ -352,16 +352,24 @@ pub async fn prepare_start(
     pool: &sqlx::PgPool,
     registry: &HealthRegistry,
     (agent, provider, channel): (&str, Option<&str>, Option<&str>),
+    input: (Option<String>, Option<serde_json::Value>),
+) -> Result<HttpStart, (StatusCode, String)> {
+    let target = resolve_agent_turn_target(pool, Some(registry), agent, provider, channel)
+        .await
+        .map_err(|(status, body)| (status, body.0.to_string()))?;
+    prepare_resolved(registry, target, agent, channel, input).await
+}
+
+async fn prepare_resolved(
+    registry: &HealthRegistry,
+    mut target: AgentTurnTarget,
+    agent: &str,
+    channel: Option<&str>,
     (source, metadata): (Option<String>, Option<serde_json::Value>),
 ) -> Result<HttpStart, (StatusCode, String)> {
-    let refused =
-        |(status, body): (StatusCode, Json<serde_json::Value>)| (status, body.0.to_string());
-    let mut target = resolve_agent_turn_target(pool, Some(registry), agent, provider, channel)
-        .await
-        .map_err(refused)?;
     let input = (source.as_deref(), metadata.as_ref());
-    if let Some(refusal) = check_http_start(&mut target, input, agent, channel).await {
-        return Err(refused(refusal));
+    if let Some((status, body)) = check_http_start(&mut target, input, agent, channel).await {
+        return Err((status, body.0.to_string()));
     }
     target
         .prepare_http_start(registry, source, metadata)
@@ -384,24 +392,34 @@ impl RequesterWaker for HealthRegistry {
         worker: u64,
         details: &serde_json::Value,
     ) -> Result<(), String> {
-        crate::services::chat::delegation_card::edit(self, origin, worker, details).await
+        (self.bots.edit_delegation)(self, origin, worker, details).await
     }
-    async fn wake(&self, pool: &sqlx::PgPool, wake: RequesterWake) -> Result<(), String> {
+    async fn wake(&self, pool: &sqlx::PgPool, wake: RequesterWake) -> Result<WakeOutcome, String> {
         let refused = |(status, error): (StatusCode, String)| format!("{status}: {error}");
         let metadata = start_metadata(None, Some(wake.origin_id.clone()), None)
             .map_err(|(status, body)| refused((status, body.0.to_string())))?;
         let metadata = Some(InterruptPolicy::NextTurn.place(metadata)?);
         let channel = wake.channel.to_string();
-        let target = (wake.requester_agent.as_str(), None, Some(channel.as_str()));
+        let channel = Some(channel.as_str());
+        let agent = wake.requester_agent.as_str();
+        let target = match resolve_agent_turn_target(pool, Some(self), agent, None, channel).await {
+            Ok(target) => target,
+            Err((StatusCode::NOT_FOUND | StatusCode::FORBIDDEN, _)) => {
+                return Ok(WakeOutcome::TargetUnavailable);
+            }
+            Err((status, body)) => return Err(refused((status, body.0.to_string()))),
+        };
         let input = (Some("delegation-wake".to_owned()), metadata);
-        let start = prepare_start(pool, self, target, input)
+        let start = prepare_resolved(self, target, agent, channel, input)
             .await
             .map_err(refused)?;
-        if start.previous(pool, &wake.origin_id).await?.is_some() {
-            return Ok(());
+        if start.previous(pool, &wake.origin_id).await?.is_none() {
+            start
+                .start(wake.prompt)
+                .await
+                .map_err(|error| error.to_string())?;
         }
-        let started = start.start(wake.prompt).await;
-        started.map(|_| ()).map_err(|error| error.to_string())
+        Ok(WakeOutcome::Submitted)
     }
 }
 
@@ -424,7 +442,13 @@ pub async fn resolve_agent_turn_target(
     }
 
     let bindings = crate::db::agents::load_agent_channel_bindings_pg(pool, id).await;
-    let Some(bindings) = bindings.ok().flatten() else {
+    let Some(bindings) = bindings.map_err(|_| {
+        target_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "channel bindings unavailable",
+        )
+    })?
+    else {
         let error = "agent channel binding not found";
         return Err(target_error(StatusCode::NOT_FOUND, error));
     };

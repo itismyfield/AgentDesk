@@ -16,8 +16,11 @@ pub enum NativeBoot {
 }
 
 pub async fn prepare_native_boot(shared: &Arc<SharedData>, provider: &ProviderKind) -> bool {
+    if crate::services::agy_acp::dialect::Dialect::named(provider.as_str()).is_none() {
+        return true;
+    }
     #[cfg(windows)]
-    if crate::services::agy_acp::dialect::Dialect::named(provider.as_str()).is_some() {
+    {
         use crate::services::chat::agy_delivery::scan_recorded_custody;
         if shared.restart.reconcile_done.load(Ordering::Acquire) {
             return false;
@@ -33,10 +36,7 @@ pub async fn prepare_native_boot(shared: &Arc<SharedData>, provider: &ProviderKi
         }
     }
     #[cfg(unix)]
-    if matches!(
-        provider,
-        ProviderKind::Claude | ProviderKind::Codex | ProviderKind::Antigravity
-    ) {
+    {
         use crate::services::chat::shared_state::ChannelOwners;
 
         let sigterm = super::boot_sigterm::watch();
@@ -83,14 +83,30 @@ pub async fn prepare_native_boot(shared: &Arc<SharedData>, provider: &ProviderKi
             }
             NativeBoot::Ready
         };
-        return await_native_boot(
+        if !await_native_boot(
             provider,
             shared,
             sigterm,
             NATIVE_RESTORE_RETRY_INTERVAL,
             attempt,
         )
-        .await;
+        .await
+        {
+            return false;
+        }
+    }
+    if let (Some(pool), Some(root)) = (&shared.pg_pool, crate::config::runtime_root()) {
+        use crate::services::chat::{agy_delivery::boot_recovery::RecoveryScope, mailbox_probe};
+        let scope = RecoveryScope {
+            root: &root,
+            pool,
+            provider,
+            token_hash: &shared.token_hash,
+        };
+        let running = |channel| mailbox_probe::channel_runs_turn(shared, channel);
+        if let Err(error) = scope.settle_interrupted_turns(running).await {
+            tracing::warn!(%error, "interrupted session recovery incomplete");
+        }
     }
     true
 }

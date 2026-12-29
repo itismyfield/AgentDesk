@@ -3,14 +3,15 @@ use super::*;
 use crate::services::runtime_store::usage_footer;
 use crate::services::tui_o::shadow::UnitKind;
 use crate::services::tui_o::store::ledger::PieceDetails;
+use crate::services::turn_summary_line::quota::Quota;
 
 async fn apply_preference(pool: Option<&sqlx::PgPool>, piece: &PieceWork) -> PieceWork {
     let mut piece = piece.clone();
     if piece.unit_key.is_turn_summary()
-        && let Some((first_line, _)) = piece.payload.split_once("\n-# ")
+        && let Some(range) = Quota::line_range(&piece.payload)
         && !usage_footer::enabled(pool, piece.unit_key.channel_id).await
     {
-        piece.payload.truncate(first_line.len());
+        piece.payload.replace_range(range, "");
     }
     piece
 }
@@ -84,6 +85,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                         unit_key: original.unit_key.clone(),
                         index: original.piece_index,
                         payload: original.payload.clone(),
+                        summary: original.summary,
                         notice_origin: original.notice_origin.clone(),
                         reply: ledger
                             .reply_to(rejected_serial)
@@ -105,6 +107,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             let record = PieceRecord {
                 details: PieceDetails {
                     prepared_at: chrono::Utc::now(),
+                    summary: piece.summary,
                     notice_origin: piece.notice_origin.clone(),
                     payload: piece.payload.clone(),
                     ..PieceDetails::default()

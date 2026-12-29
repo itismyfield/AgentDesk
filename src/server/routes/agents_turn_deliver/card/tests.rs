@@ -166,7 +166,7 @@ async fn handoff_route_case(provider: &str, channel: u64, parent: u64, owner: Ha
     for id in ["a", "b"] {
         config.cluster.nodes.insert(id.into(), node.clone());
     }
-    let registry = Arc::new(HealthRegistry::new());
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     let shared = register_inject_runtime_for_provider(
         &registry,
         &[channel],
@@ -229,7 +229,9 @@ async fn handoff_route_case(provider: &str, channel: u64, parent: u64, owner: Ha
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let gateway = AppState {
         cluster_instance_id: Some("a".into()),
-        health_registry: Some(Arc::new(HealthRegistry::new())),
+        health_registry: Some(Arc::new(
+            crate::services::chat::outbound::registry::new_registry(),
+        )),
         ..state
     };
     if available {
@@ -415,4 +417,131 @@ async fn agy_owner_uses_only_the_pressed_payload_once_pg() {
 async fn handoff_owner_refusal_and_missing_endpoint_leave_only_the_outcome_pg() {
     handoff_route_case("claude", 1016017, 1016017, HandoffOwner::Refused).await;
     handoff_route_case("claude", 1016018, 1016018, HandoffOwner::NoEndpoint).await;
+}
+
+#[cfg(unix)]
+#[test]
+fn turn_requests_cannot_answer_a_permission_card_pg() {
+    use super::super::tests::post;
+    use crate::config::session_hosts;
+    use crate::server::routes::domains;
+    use crate::services::chat::{
+        adk_session,
+        button_cards::fixtures::{buttons, with_registered_desk},
+        runtime_store, status,
+    };
+    use crate::services::session_host::HostKind;
+    use crate::services::turn_orchestrator::ActiveTurnKind;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    let id = 86_030_077;
+    with_registered_desk(HostKind::HerdrCore, id, async |desk| {
+        let shared = &desk.rig.shared;
+        let channel = id.to_string();
+        let pool = desk.rig.pool();
+        crate::db::agents::insert_agent_channels_for_tests(pool, "fixture", Some(&channel), None)
+            .await;
+        let registry = shared.health_registry().unwrap();
+        let mut config = desk.rig.config.clone();
+        config.session_hosts = session_hosts::with_boot(|boot| boot.unwrap().config().clone());
+        let _generation = runtime_store::allocate_and_publish_process_generation_for_tests(true);
+        let _ready = status::HostedReadyChannel::claude(id);
+        let _desk_hosts = session_hosts::force_config_for_test(&config);
+        let _gateway = status::test_support::gateway_ready_for_tests(shared, &[id]).await;
+        let _active = status::claim_kinded(shared, id, ActiveTurnKind::UserOrAgent).await;
+        config.discord.owner_id = Some(77);
+        config.server.auth_token = None;
+        let state = AppState {
+            config: config.into(),
+            pg_pool: Some(pool.clone()),
+            broadcast_tx: crate::eventbus::new_broadcast(),
+            batch_buffer: Default::default(),
+            health_registry: Some(registry),
+            cluster_instance_id: Some("test-node".into()),
+        };
+        let app = axum::Router::new().nest(
+            "/api",
+            domains::runtime::router(state.clone()).with_state(state),
+        );
+        let hook = desk.permission("Bash", json!({"tool_input":{"command":"printf x"}}));
+        let open = buttons(&desk.shown(1).await);
+        let allow = &open[0].1;
+        assert!(!open[0].2 && open[0].0.contains("허용"));
+        let key = adk_session::build_namespaced_session_key(
+            &shared.token_hash,
+            &shared.provider,
+            &desk.rig.name(),
+        );
+        let resume = format!(
+            "/api/sessions/{}/resume-previous",
+            forwarding::encode_path_segment(&key)
+        );
+        let deliver = "/api/agents/fixture/turn/deliver";
+        let input = json!({"text":"허용","author_discord_user_id":"77","channel_id":channel,"provider":"claude"});
+        let mut card = input.clone();
+        card["source"] = json!("a2ui_card");
+        card["origin_id"] = json!(allow);
+        let (code, reply) = post(&app, deliver, &card.to_string()).await;
+        assert_eq!(
+            (code, reply["error"].as_str()),
+            (StatusCode::FORBIDDEN, Some("invalid_card_input"))
+        );
+        assert!(!hook.is_finished());
+        assert_eq!(buttons(&desk.shown(1).await), open);
+        for (path, body) in [
+            (
+                "/api/internal/approved-input",
+                json!({"kind":"a2ui_card","id":allow,"text":"허용"}),
+            ),
+            (
+                "/api/internal/approved-input",
+                json!({"kind":"handoff","id":allow,"text":"허용"}),
+            ),
+            (resume.as_str(), json!({"text":"허용","custom_id":allow})),
+            (
+                "/api/agents/fixture/turn/start",
+                json!({"prompt":"허용","channel_id":channel,"provider":"claude"}),
+            ),
+            (deliver, input),
+        ] {
+            let (code, reply) = post(&app, path, &body.to_string()).await;
+            if path == "/api/internal/approved-input" {
+                assert_eq!(code, StatusCode::NO_CONTENT);
+            } else if path == deliver {
+                assert_eq!(code, StatusCode::OK, "{reply}");
+                assert_eq!(reply["delivery"], "queued", "{reply}");
+            } else if path == resume {
+                assert!(
+                    reply["command_error"].is_string() && reply["error"] != "session not found",
+                    "{code} {reply}"
+                );
+            } else {
+                assert!(
+                    code.is_success() || code == StatusCode::CONFLICT,
+                    "{path} {code} {reply}"
+                );
+            }
+            assert!(!hook.is_finished() && desk.keys().is_empty(), "{path}");
+            assert_eq!(buttons(&desk.shown(1).await), open, "{path}");
+            assert!(desk.core.world().sessions[0].typed.is_empty(), "{path}");
+        }
+        for path in [
+            format!("/api/turns/{id}/cancel"),
+            "/api/agents/fixture/turn/stop".into(),
+        ] {
+            let (code, reply) = post(
+                &app,
+                &path,
+                &json!({"text":"허용","custom_id":allow}).to_string(),
+            )
+            .await;
+            assert!(
+                code.is_success() || code == StatusCode::CONFLICT,
+                "{path} {code} {reply}"
+            );
+        }
+        desk.hook("Stop", "", None, json!({})).await;
+        assert_eq!(await_within(hook, WAIT_CAP).await.unwrap(), json!({}));
+        assert!(desk.keys().is_empty());
+    });
 }

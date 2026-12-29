@@ -10,7 +10,7 @@ pub(super) use crate::services::git::{
 
 pub use crate::services::chat::status::state::session::WorktreeInfo;
 
-pub(crate) fn session_workspace(session: &DiscordSession) -> Option<&str> {
+pub fn session_workspace(session: &DiscordSession) -> Option<&str> {
     let path = session.current_path.as_deref()?;
     let wt = session
         .worktree

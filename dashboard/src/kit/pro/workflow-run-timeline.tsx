@@ -4,9 +4,9 @@ import { ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react';
 
 export type RunPhaseKind = 'trigger' | 'lookup' | 'agent' | 'approval' | 'action' | 'wait' | 'record';
 export type RunTime = string | number | Date;
-export interface RunPhase { id: string; kind: RunPhaseKind; title: string; start: RunTime; end?: RunTime; status?: 'done' | 'running' | 'needs-you' | 'failed'; note?: string }
+export interface RunPhase { id: string; kind: RunPhaseKind; title: string; start: RunTime; end?: RunTime; status?: 'done' | 'running' | 'needs-you' | 'failed' | 'stopped'; note?: string }
 export interface WorkflowRun { id: string; label: string; subject?: string; scheduled?: RunTime; until?: RunTime; phases: RunPhase[] }
-export type RunState = 'needs-you' | 'failed' | 'running' | 'scheduled' | 'done';
+export type RunState = 'needs-you' | 'stopped' | 'failed' | 'running' | 'scheduled' | 'done';
 export interface WorkflowRunTimelineLabels {
   kinds: Record<RunPhaseKind, string>;
   states: Record<RunState, string>;
@@ -16,7 +16,7 @@ export interface WorkflowRunTimelineLabels {
 }
 const defaultLabels: WorkflowRunTimelineLabels = {
   kinds: { trigger: '시작', lookup: '조회', agent: '에이전트', approval: '승인', action: '실행', wait: '대기', record: '기록' },
-  states: { 'needs-you': '확인 필요', failed: '실패', running: '실행 중', scheduled: '예정', done: '완료' },
+  states: { 'needs-you': '확인 필요', stopped: '사용자가 멈춤', failed: '실패', running: '실행 중', scheduled: '예정', done: '완료' },
   summary: (total, needs, failed) => [`실행 ${total}건`, needs ? `확인 필요 ${needs}` : '', failed ? `실패 ${failed}` : ''].filter(Boolean).join(' · '),
   earlier: '이전 기간', later: '다음 기간', open: '실행 열기', now: '지금', phases: '단계 종류', runs: '실행 목록', empty: '이 기간에는 실행이 없어요', loading: '실행 기록을 불러오는 중', retry: '다시 시도',
   duration: (ms) => {
@@ -54,6 +54,7 @@ export function runState(run: WorkflowRun, now: number): RunState {
   if (run.phases.some((phase) => phase.status === 'needs-you')) return 'needs-you';
   if (run.phases.some((phase) => phase.status === 'failed')) return 'failed';
   if (run.phases.some((phase) => phase.status === 'running')) return 'running';
+  if (run.phases.some((phase) => phase.status === 'stopped')) return 'stopped';
   if (!run.phases.length || stamp(run.scheduled) > now) return 'scheduled';
   return 'done';
 }
@@ -65,7 +66,7 @@ export function runBounds(run: WorkflowRun, now: number) {
   const end = ends.length ? Math.max(...ends) : scheduled;
   return { start, end, until: Math.max(end, stamp(run.until) || end) };
 }
-const tone: Record<RunState, string> = { 'needs-you': 'warn', failed: 'err', running: 'accent', scheduled: 'muted', done: 'ok' };
+const tone: Record<RunState, string> = { 'needs-you': 'warn', stopped: 'muted', failed: 'err', running: 'accent', scheduled: 'muted', done: 'ok' };
 const two = (value: number) => String(value).padStart(2, '0');
 export function runTicks(from: number, to: number, most = 5): number[] {
   const steps = [1, 5, 10, 15, 30, 60, 120, 180, 360, 720, 1440, 2880, 10080].map((minutes) => minutes * 60_000);
@@ -145,7 +146,7 @@ export function WorkflowRunTimeline({ runs, from, to, now, onShift, onOpen, maxH
               return <li key={phase.id}>
                 <i className="aui-workflow-run-timeline-key" data-kind={phase.kind} aria-hidden="true" />
                 <span className="aui-workflow-run-timeline-phasebody"><span dir="auto">{phase.title}</span><span className="aui-workflow-run-timeline-muted">{labels.kinds[phase.kind]} · {fullTime(start)}{phase.note ? ` · ${phase.note}` : ''}</span></span>
-                {phase.status && phase.status !== 'done' && <span className="aui-workflow-run-timeline-status" data-tone={phase.status === 'failed' ? 'err' : phase.status === 'running' ? 'accent' : 'warn'}><i className="aui-workflow-run-timeline-dot" aria-hidden="true" />{labels.states[phase.status]}</span>}
+                {phase.status && phase.status !== 'done' && <span className="aui-workflow-run-timeline-status" data-tone={tone[phase.status]}><i className="aui-workflow-run-timeline-dot" aria-hidden="true" />{labels.states[phase.status]}</span>}
                 <span className="aui-workflow-run-timeline-muted">{labels.duration(end - start)}</span>
               </li>;
             })}</ol>}

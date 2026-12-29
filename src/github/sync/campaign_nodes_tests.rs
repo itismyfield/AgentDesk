@@ -1076,41 +1076,38 @@ struct MockDiscordHarness {
 
 fn install_test_discord_http_port() {
     adk_runtime::services::discord_http::install(
-        |_conn, _intent| {
-            Box::pin(async {
-                crate::domain::outbound::DeliveryResult::Skip {
-                    reason: "unused in announcement sync tests".to_string(),
-                }
-            })
-        },
-        |conn, channel_id, message_id, content| {
+        |conn, intent| {
             Box::pin(async move {
+                use crate::domain::outbound::{
+                    DeliveryResult, OutboundOperationKey, OutboundTargetKey,
+                    result::DeliveredMessage,
+                };
+                let OutboundTargetKey::Channel { channel } = intent.target;
+                let OutboundOperationKey::Edit { message_id } = intent.operation else {
+                    panic!("expected an announcement edit")
+                };
                 let url = adk_runtime::services::discord_http::discord_api_url(
                     &conn.discord_api_base,
-                    &format!("channels/{channel_id}/messages/{message_id}"),
+                    &format!("channels/{channel}/messages/{message_id}"),
                 );
-                let resp = conn
+                let response = conn
                     .client
-                    .patch(&url)
+                    .patch(url)
                     .header("Authorization", format!("Bot {}", conn.token))
-                    .json(&json!({ "content": content }))
+                    .json(&json!({"content": intent.content, "embeds": [intent.embed]}))
                     .send()
                     .await
-                    .map_err(|error| {
-                        crate::domain::outbound::port::DispatchMessagePostError::new(
-                            crate::domain::outbound::port::DispatchMessagePostErrorKind::Other,
-                            error.to_string(),
-                        )
-                    })?;
-                if !resp.status().is_success() {
-                    return Err(
-                        crate::domain::outbound::port::DispatchMessagePostError::new(
-                            crate::domain::outbound::port::DispatchMessagePostErrorKind::Other,
-                            format!("mock discord returned HTTP {}", resp.status()),
-                        ),
-                    );
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap();
+                let reply: Value = response.json().await.unwrap();
+                DeliveryResult::Sent {
+                    dedup_key: intent.idempotency.key_for(intent.target, intent.operation),
+                    messages: vec![DeliveredMessage::single_raw(
+                        channel,
+                        reply["id"].as_str().unwrap(),
+                    )],
                 }
-                Ok(message_id.to_string())
             })
         },
         |_, _, _, _, _| Box::pin(async { Err("unused in announcement sync tests".into()) }),
@@ -1407,6 +1404,15 @@ async fn completes_closed_and_mainline_announcements_without_querying_non_announ
     let edits = harness.captured_edits();
     assert_eq!(edits.len(), 2, "expected exactly 2 Discord edit calls");
     assert_eq!(edits[0].1, "9001");
+    let merged = &edits[0].2;
+    assert_eq!(merged["embeds"][0]["title"], "일감 완료");
+    assert!(
+        merged["content"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("PR #501 <{pr_url}>")),
+        "{merged}"
+    );
     assert_eq!(edits[1].1, "9002");
 
     pool.close().await;

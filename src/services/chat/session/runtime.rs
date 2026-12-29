@@ -33,22 +33,48 @@ pub use self::restore_cwd::{
 use self::restore_cwd::{
     persist_session_cwd_to_db, restore_hosted_cwd, restore_session_cwd_from_db,
 };
-pub(crate) use self::worktree::session_workspace;
 pub use self::worktree::{
     WorktreeInfo, create_git_worktree, detect_worktree_conflict,
-    reconstruct_managed_worktree_metadata, resolve_reusable_worktree,
+    reconstruct_managed_worktree_metadata, resolve_reusable_worktree, session_workspace,
 };
-pub(super) use intake_reads::INTAKE_READS;
 pub use intake_reads::{
-    read_deadline, restart_intake_reads, scope_intake_reads, scope_read_deadline,
+    cached_intake_read, push_intake_read, read_deadline, restart_intake_reads, scope_intake_reads,
+    scope_read_deadline, without_intake_cache,
 };
 #[path = "runtime/intake_reads"]
 mod intake_reads {
     use adk_runtime::services::discord_http::REQUEST_LIMIT;
     use tokio::time::Instant;
     tokio::task_local! {
-        pub(in crate::services::chat) static INTAKE_READS: Option<std::cell::RefCell<Option<Box<dyn std::any::Any + Send>>>>;
+        static INTAKE_READS: Option<std::cell::RefCell<Option<Box<dyn std::any::Any + Send>>>>;
         static INTAKE_DEADLINE: std::cell::Cell<Option<Instant>>;
+    }
+
+    pub fn without_intake_cache<F: Future>(handler: F) -> impl Future<Output = F::Output> {
+        INTAKE_READS.scope(None, handler)
+    }
+
+    pub fn cached_intake_read<T: 'static, R>(find: impl FnOnce(&[T]) -> Option<R>) -> Option<R> {
+        INTAKE_READS
+            .try_with(|reads| {
+                let cache = reads.as_ref()?.borrow();
+                find(cache.as_ref()?.downcast_ref::<Vec<T>>()?)
+            })
+            .ok()
+            .flatten()
+    }
+
+    pub fn push_intake_read<T: Send + 'static>(make: impl FnOnce() -> T) {
+        let _ = INTAKE_READS.try_with(|reads| {
+            if let Some(reads) = reads
+                && let Some(cache) = reads
+                    .borrow_mut()
+                    .get_or_insert_with(|| Box::new(Vec::<T>::new()))
+                    .downcast_mut::<Vec<T>>()
+            {
+                cache.push(make());
+            }
+        });
     }
 
     pub fn scope_intake_reads<F: Future>(
@@ -147,10 +173,8 @@ pub fn missing_workspace_notice(workspace: Option<&str>) -> String {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or(path);
-    let node = crate::config::session_hosts::local_node()
-        .unwrap_or_else(crate::services::platform::hostname_short);
     format!(
-        "이 컴퓨터(`{node}`)에 `{folder}` 작업 폴더가 없어 시작하지 못했어요. 폴더를 만들거나 `/node`로 다른 컴퓨터를 고른 뒤 요청을 다시 보내 주세요."
+        "이 컴퓨터에 `{folder}` 작업 폴더가 없어요. 폴더를 만들거나 `/node`로 다른 컴퓨터를 고른 뒤 다시 보내 주세요."
     )
 }
 

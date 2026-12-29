@@ -11,7 +11,6 @@ use super::*;
 use crate::db::session_transcripts::SessionTranscriptEvent;
 use crate::domain::message_split::DISCORD_MSG_LIMIT;
 use crate::domain::provider_error::FailureCause;
-use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
 use crate::services::tui_o::alarm::UnconfirmedPost;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::repost::probe::evidence::SECOND_PASS_AFTER;
@@ -25,45 +24,6 @@ use crate::test_support::wait::{WAIT_CAP, await_within};
 use proptest::prelude::*;
 use proptest::test_runner::{RngSeed, TestRunner};
 use uuid::Uuid;
-
-impl<'a> Replay<'a> {
-    fn open(
-        store: &'a mut ChannelStore,
-        gate: &'a OwnershipGate,
-        epoch: u64,
-        lease: TurnLease,
-        plan: &'a Plan,
-    ) -> Result<Self, Error> {
-        Self::open_journal(store, gate, epoch, plan, Some(lease))
-    }
-
-    fn recover(
-        store: &'a mut ChannelStore,
-        gate: &'a OwnershipGate,
-        epoch: u64,
-        plan: &'a Plan,
-    ) -> Result<Self, Error> {
-        Self::open_journal(store, gate, epoch, plan, None)
-    }
-
-    fn open_journal(
-        store: &'a mut ChannelStore,
-        gate: &'a OwnershipGate,
-        epoch: u64,
-        plan: &'a Plan,
-        lease: Option<TurnLease>,
-    ) -> Result<Self, Error> {
-        Self::under_gate(gate, epoch, plan, || {
-            Journal::open(store, plan.stamp(), lease)
-        })
-    }
-}
-
-impl Plan {
-    fn derive(seal: Seal, output_origin: Option<&Origin>) -> Result<Self, &'static str> {
-        Self::record(seal, output_origin, None, None)
-    }
-}
 
 const fn id(value: u64) -> NonZeroU64 {
     NonZeroU64::new(value).unwrap()
@@ -161,6 +121,7 @@ impl Fixture {
 
 #[derive(Default)]
 pub(crate) struct Wire {
+    titles: Mutex<Vec<Option<&'static str>>>,
     attachments: Mutex<Vec<Vec<u8>>>,
     replies: Mutex<Vec<(String, u64)>>,
     alarms: Option<crate::services::tui_o::alarm::AlarmRouter>,
@@ -233,6 +194,7 @@ impl Transport for Wire {
     }
 
     async fn post(&self, channel: u64, piece: &Piece) -> Post {
+        self.titles.lock().unwrap().push(piece.title);
         self.calls.fetch_add(1, Ordering::Relaxed);
         if let Some((_, bytes)) = &piece.attachment {
             self.attachments.lock().unwrap().push(bytes.clone());
@@ -1149,6 +1111,7 @@ async fn unconfirmed_activity_does_not_block_the_reply_or_reopen_after_restart()
             };
             live.queue(
                 output::RenderedActivity {
+                    notice: false,
                     ordinal: 0,
                     piece: 0,
                     body_offset: 0,
@@ -1284,6 +1247,7 @@ async fn agy_restart_settles_tool_edits_and_delivers_the_remaining_reply_once() 
         let mut live =
             LiveReplay::reserve_recorded(root, &f.gate, f.epoch(), f.lease, turn, None).unwrap();
         let running = output::RenderedActivity {
+            notice: false,
             ordinal: 0,
             piece: 0,
             tool_end: None,
@@ -1342,6 +1306,49 @@ async fn agy_restart_settles_tool_edits_and_delivers_the_remaining_reply_once() 
 }
 
 #[tokio::test]
+async fn recovered_question_and_identical_reply_keep_their_own_titles() {
+    use crate::services::agy_acp::relay::output::RenderedActivity;
+    use crate::services::tui_o::store::agy_delivery::SPEECH_PIECE;
+
+    let root = tempfile::tempdir().unwrap();
+    let lease = turn_lease(7, 100);
+    let gate = OwnershipGate::default();
+    let epoch = gate.acquired();
+    let execution = Uuid::new_v4();
+    let port = Wire::default();
+    let mut live = LiveReplay::reserve_recorded(
+        root.path(),
+        &gate,
+        epoch,
+        lease,
+        (execution, &[], None),
+        None,
+    )
+    .unwrap();
+    let text = crate::services::session_host::model::agy_question(None);
+    for (ordinal, notice) in [false, true].into_iter().enumerate() {
+        live.queue(
+            RenderedActivity {
+                notice,
+                ordinal,
+                piece: SPEECH_PIECE,
+                tool_end: None,
+                body_offset: (ordinal + 1) * text.len(),
+                payload: text.clone(),
+            },
+            true,
+            None,
+        )
+        .unwrap();
+    }
+    drop(live);
+    let mut live =
+        LiveReplay::open_recorded(root.path(), &gate, epoch, lease, execution, None).unwrap();
+    live.drain_all(&port, &Delivery).await.unwrap();
+    assert_eq!(*port.titles.lock().unwrap(), [None, Some("응답 대기")]);
+}
+
+#[tokio::test]
 async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
     use crate::services::agy_acp::relay::output::RenderedActivity;
     use crate::services::tui_o::store::agy_delivery::{Journal, holds_recorded};
@@ -1354,6 +1361,7 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
     let port = Wire::default();
     let effects = Effects::default();
     let revision = |text: &str| RenderedActivity {
+        notice: false,
         tool_end: None,
         ordinal: 0,
         piece: 0,
@@ -1521,6 +1529,7 @@ async fn clear_discards_only_unposted_changes_of_the_retired_execution() {
     let execution = Uuid::new_v4();
     let successor = Uuid::new_v4();
     let card = |ordinal, text: &str| RenderedActivity {
+        notice: false,
         tool_end: None,
         ordinal,
         piece: 0,
@@ -1774,6 +1783,7 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
         .unwrap();
         live.queue(
             crate::services::agy_acp::relay::output::RenderedActivity {
+                notice: false,
                 tool_end: None,
                 ordinal: 0,
                 piece: 0,
@@ -1799,6 +1809,7 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
         .unwrap();
         live.queue(
             crate::services::agy_acp::relay::output::RenderedActivity {
+                notice: false,
                 tool_end: None,
                 ordinal: 0,
                 piece: 0,
@@ -2052,6 +2063,7 @@ async fn one_boot_pass_closes_an_orphan_before_the_pool_takes_back_its_connectio
     .unwrap()
     .queue(
         crate::services::agy_acp::relay::output::RenderedActivity {
+            notice: false,
             tool_end: None,
             ordinal: 0,
             piece: 0,
@@ -2138,7 +2150,7 @@ async fn recorded_unsent_custody_releases_only_the_old_turn_and_wakes_its_next_i
     assert!(recovery::sealed_plans(root.path(), 7).unwrap().is_empty());
     assert_eq!(
         wire.messages.lock().unwrap()[0].content,
-        "-# ⚠️ 오류\nprovider가 응답을 완료하지 못했어요."
+        "-# 답변 실행 실패\n답을 끝까지 받지 못했어요. 잠시 뒤 다시 보내 주세요."
     );
     assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
     assert!(effects.session.get().is_none());
@@ -2217,7 +2229,7 @@ async fn vacant_bound_relay_recovers_an_unsent_reservation_after_epoch_loss() {
             assert_eq!(port.calls.load(Ordering::Relaxed), 1);
             assert_eq!(
                 port.messages.lock().unwrap()[0].content,
-                "-# ⚠️ 오류\nprovider가 응답을 완료하지 못했어요."
+                "-# 답변 실행 실패\n답을 끝까지 받지 못했어요. 잠시 뒤 다시 보내 주세요."
             );
             assert!(effects.session.get().is_none());
             assert_eq!(effects.releases.get(), 1);
@@ -2377,7 +2389,7 @@ async fn recorded_seal_without_prompt_response_replays_failed_once_and_releases(
             assert_eq!(port.calls.load(Ordering::Relaxed), 1);
             assert_eq!(
                 port.messages.lock().unwrap()[0].content,
-                "-# ⚠️ 오류\nprovider가 응답을 완료하지 못했어요."
+                "-# 답변 실행 실패\n답을 끝까지 받지 못했어요. 잠시 뒤 다시 보내 주세요."
             );
             assert!(matches!(
                 effects.calls.borrow().as_slice(),
@@ -2413,6 +2425,7 @@ async fn recorded_recovery_keeps_both_footer_times_when_controller_restarts_mid_
         prompt_context: None,
         channel_context: true,
         default_usage_profile: false,
+        usage_profile_id: None,
     };
     let (footer, ended) = recover_permission_turn(Some(source), &Effects::default()).await;
     assert_eq!(
@@ -2495,6 +2508,7 @@ async fn recovered_agy_footer_keeps_elapsed_model_effort_context_and_enabled_quo
             prompt_context: None,
             channel_context: true,
             default_usage_profile,
+            usage_profile_id: None,
         };
         let (footer, _) = recover_permission_turn(Some(source), &effects).await;
         assert_completed_footer(&footer);
@@ -2560,6 +2574,114 @@ async fn recovered_agy_footer_shows_usage_collected_after_the_turn_ended_pg() {
 }
 
 #[tokio::test]
+async fn imessage_agy_screen_opener_preserves_the_settled_answer_pg() {
+    use crate::db::imsg_reply::{channel, read_obligation};
+    use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
+    use crate::services::agents::input_result::imessage_answer;
+    use crate::services::agy_acp::relay::{Header, output::recorded_prompt};
+    use serde_json::json;
+    let env = crate::config::TestRuntimeRootGuard::with_env_lock();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let start = chrono::Utc::now();
+    let source = TranscriptSource {
+        typing_bot: Some("fixture".into()),
+        session_key: "fixture".into(),
+        logical_channel: 7,
+        channel_name: None,
+        dispatch_id: None,
+        user_text: "original".into(),
+        channel_context: true,
+        started_at: start.to_rfc3339(),
+        default_usage_profile: false,
+        usage_profile_id: None,
+        prompt_context: None,
+    };
+    let header = Header::new(7, Uuid::new_v4(), "fixture".into());
+    let lease = turn_lease(7, 100);
+    recorded_fixture_log(
+        root,
+        &header,
+        lease.key,
+        None,
+        &[],
+        (
+            Some(start + chrono::Duration::seconds(8)),
+            json!({"stopReason":"end_turn"}),
+        ),
+    );
+    let mut prompt = recorded_prompt(&root.join("relay"), &header, lease.key)
+        .unwrap()
+        .unwrap();
+    prompt.output.screen_inputs.push(0);
+    let gate = OwnershipGate::default();
+    let epoch = gate.acquired();
+    let mut live = LiveReplay::reserve_recorded(
+        root,
+        &gate,
+        epoch,
+        lease,
+        (header.execution_nonce, &[], Some(&source)),
+        None,
+    )
+    .unwrap();
+    live.capture(root, &prompt.output, prompt.terminal.as_ref())
+        .unwrap();
+    let plan = live.seal(&prompt, None, Default::default(), None).unwrap();
+    drop(live);
+    let effects = Effects::default();
+    {
+        let _role = env.set_value("ADK_IMESSAGE_CHANNEL", "owner");
+        assert!(
+            finish_recorded(
+                root,
+                &gate,
+                epoch,
+                &plan,
+                &Wire::default(),
+                &Delivery,
+                &effects
+            )
+            .await
+            .unwrap()
+        );
+    }
+    let turn = "discord:7:100";
+    let origin = "opening";
+    let events = serde_json::to_value(effects.delivered_events.borrow().as_slice()).unwrap();
+    sqlx::query("INSERT INTO session_transcripts(turn_id,channel_id,provider,events_json) VALUES ($1,'7','antigravity',$2)")
+        .bind(turn).bind(events).execute(&pool).await.unwrap();
+    let receipt = TurnReceipt {
+        turn_id: turn,
+        channel_id: "7",
+        agent_id: None,
+        provider: "antigravity",
+        session_key: None,
+        started_at: None,
+        consumed_origin_ids: &[origin.to_owned()],
+        outcome: TerminalOutcome::Completed,
+        confirmed_at: chrono::Utc::now(),
+    };
+    record_turn_receipt(&pool, &receipt).await.unwrap();
+    channel::confirm(
+        &pool,
+        &json!({"channel":true,"person":7,"origin":origin,"agent":"fixture",
+        "channel_id":"7","hash":"test","turn":turn,"target":{"provider":"antigravity"}}),
+    )
+    .await
+    .unwrap();
+    let row = read_obligation(&pool, origin).await.unwrap().unwrap();
+    assert_eq!(
+        imessage_answer(&pool, &row).await.as_deref(),
+        Some("answer")
+    );
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg() {
     use crate::db::session_transcripts::{
         NativeTranscriptWrite, PersistSessionTranscript, SessionTranscriptEvent,
@@ -2584,6 +2706,7 @@ async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg()
         channel_context: true,
         started_at: start.to_rfc3339(),
         default_usage_profile: false,
+        usage_profile_id: None,
         prompt_context: None,
     };
     let usage = crate::db::turns::TurnTokenUsage {
@@ -2877,6 +3000,7 @@ async fn agy_transcript_keeps_public_activity_on_failure_without_raw_output_pg()
             started_at: "2024-01-01T00:00:00Z".into(),
             prompt_context: None,
             default_usage_profile: false,
+            usage_profile_id: None,
         };
         recorded_fixture_log(
             root,
@@ -3189,6 +3313,7 @@ async fn recover_recorded_turn(
         channel_context: true,
         started_at: started.to_rfc3339(),
         default_usage_profile: usage_model.is_some(),
+        usage_profile_id: None,
         prompt_context: None,
     };
     let port = settle_recorded_fixture(root, &header, lease, &transcript, true, effects).await;
@@ -3683,9 +3808,28 @@ async fn restart_after_long_send_debt_clear_before_terminal_mirror_does_not_repo
 
 #[tokio::test]
 async fn exact_replay_keeps_v4_footer_bytes_after_custody_is_reopened() {
+    for (footer, title) in [
+        ("-# 완료 · Gemini · 5h 27%", None),
+        (
+            "-# 답변 실행 실패\n작업 창이 닫혀 답을 끝까지 받지 못했어요. 같은 대화를 이어가려면 다시 보내 주세요.",
+            Some("답변 중단"),
+        ),
+        (
+            "-# 완료\n-# 전달됐는지 확인하지 못했어요.",
+            Some("전달 확인"),
+        ),
+        (
+            "-# 완료\n-# 최근 대화 3개를 불러왔어요. 따로 하실 일은 없어요.",
+            Some("새 대화"),
+        ),
+    ] {
+        replay_footer(footer, title).await;
+    }
+}
+
+async fn replay_footer(footer: &str, title: Option<&str>) {
     let fixture = Fixture::new();
     let output = "one recorded Antigravity answer";
-    let footer = "-# 완료 · Gemini · 5h 27%";
     let plan = Plan::record(
         Seal {
             steered: vec![101],
@@ -3735,6 +3879,7 @@ async fn exact_replay_keeps_v4_footer_bytes_after_custody_is_reopened() {
     assert_eq!(messages.len(), 2);
     assert_eq!(messages[0].content, output);
     assert_eq!(messages[1].content, footer);
+    assert_eq!(*wire.titles.lock().unwrap(), [None, title]);
 }
 
 #[tokio::test]
@@ -4163,6 +4308,7 @@ async fn lost_activity_card_is_posted_again_once_after_history_proves_it_absent(
     let mut live =
         LiveReplay::reserve_recorded(root.path(), &gate, epoch, lease, source, None).unwrap();
     let card = |ordinal, payload: &str| RenderedActivity {
+        notice: false,
         tool_end: None,
         ordinal,
         piece: 0,
@@ -4946,6 +5092,7 @@ IFS= read -r stop
                 dispatch_id: None,
                 user_text: request.prompt.clone(),
                 default_usage_profile: request.auth_overlay.is_default(),
+                usage_profile_id: None,
                 started_at: chrono::Utc::now().to_rfc3339(),
                 channel_context: true,
                 prompt_context: None,

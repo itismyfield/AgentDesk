@@ -1,9 +1,10 @@
 use futures::future::BoxFuture;
 
-use super::super::queue_commit::{
-    IntakeQueueCommitEffects, PendingReactionRepair, SoftInterventionSpec,
-};
 use super::*;
+use crate::services::chat::input::queue_commit::{
+    IntakeQueueCommitEffects, IntakeQueuePendingReactionPolicy, PendingReactionRepair,
+    SoftInterventionSpec,
+};
 use crate::services::chat::outbound::reaction_control::ensure_queue_reaction_or_fallback_http;
 
 async fn queued_interventions(
@@ -73,7 +74,7 @@ impl IntakeQueueCommitEffects for IntakeGateQueueEffects<'_> {
     fn enqueue_soft_intervention(
         &mut self,
         intervention: SoftInterventionSpec,
-    ) -> BoxFuture<'_, crate::services::chat::MailboxEnqueueOutcome> {
+    ) -> BoxFuture<'_, crate::services::chat::queue_dispatch::MailboxEnqueueOutcome> {
         Box::pin(async move {
             let channel_id = intervention.channel_id;
             let human = !intervention.author_is_bot;
@@ -95,7 +96,7 @@ impl IntakeQueueCommitEffects for IntakeGateQueueEffects<'_> {
         &mut self,
         channel_id: ChannelId,
         message_id: MessageId,
-        policy: super::super::queue_commit::IntakeQueuePendingReactionPolicy,
+        policy: IntakeQueuePendingReactionPolicy,
     ) -> BoxFuture<'_, Option<PendingReactionRepair>> {
         Box::pin(async move {
             repair_queued_source_pending_reaction_from_mailbox(
@@ -132,7 +133,7 @@ async fn repair_queued_source_pending_reaction_from_mailbox(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
     message_id: MessageId,
-    policy: super::super::queue_commit::IntakeQueuePendingReactionPolicy,
+    policy: IntakeQueuePendingReactionPolicy,
 ) -> Option<PendingReactionRepair> {
     let queue = queued_interventions(shared, channel_id).await.ok()?;
     let intervention = queue.iter().find(|intervention| {
@@ -145,10 +146,10 @@ async fn repair_queued_source_pending_reaction_from_mailbox(
         .find(|source| source.message_id == message_id)?
         .queued_generation;
     let emoji = match policy {
-        super::super::queue_commit::IntakeQueuePendingReactionPolicy::QueueState => {
+        IntakeQueuePendingReactionPolicy::QueueState => {
             crate::services::chat::queue_reactions::QUEUE_STANDALONE_PENDING_REACTION
         }
-        super::super::queue_commit::IntakeQueuePendingReactionPolicy::Static(emoji) => emoji,
+        IntakeQueuePendingReactionPolicy::Static(emoji) => emoji,
     };
     let delivered = crate::services::chat::queue_marker::note_added_queued_generation(
         shared,

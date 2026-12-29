@@ -17,10 +17,10 @@ from . import discord_rest
 from .turn_evidence import admission_witness, transcript_request
 from .driver_admission import IdentityRefused, admit
 from .files import InstanceError, safe_absolute, save_attempt_text, _open_parent
-from .identity import request_json
+from .identity import redact_log, request_json
 from .manifest import child_environment
 from .resources import live_terminals
-from .profile import PROFILE_NAME, snowflake
+from .profile import PROFILE_NAME, channel_agent, snowflake
 
 MAX_OBSERVE_SECONDS = 600
 
@@ -79,11 +79,7 @@ def preserve_instance_log(manifest, provider='claude'):
     child_environment(manifest, {})
     root, limit = Path(manifest['root']), 8*1024*1024
     data = instance_log(manifest)
-    content = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', data.decode('utf-8', errors='replace'))
-    content = re.sub(r'https?://[^\s\"<>]+|[\w.!#$%&*+/=?^`{|}~-]+@[\w.-]+[.][A-Za-z]{2,}', '<redacted>', content)
-    content = re.sub(r'(?<![A-Za-z0-9_-])(?:mfa[.][A-Za-z0-9_-]{80,100}|[A-Za-z0-9_-]{23,28}[.][A-Za-z0-9_-]{6}[.][A-Za-z0-9_-]{27,45}|[A-Za-z0-9_-]{40,})(?![A-Za-z0-9_-])', '<redacted>', content)
-    content = re.sub(r"(?im)((?:token|password|authorization|api[_-]?key|(?:client[_-]?)?secret|(?:set[-_])?cookie|private[_-]?key)[\"']?\s*[=:]\s*)[^\r\n]+", r'\1<redacted>', content)
-    content = re.sub(r"(?im)^.*\b(?:account|organization|subscription)\w*[\"']?\s*[:=].*$", '<redacted>', content)
+    content = redact_log(data)
     relative = f'outputs/{provider}-instance-startup-{uuid.uuid4().hex}.log'
     save_attempt_text(root, relative, content)
     return {'status': 'SAVED', 'path': relative, 'source_bytes': len(data), 'limit_bytes': limit, 'redacted': True}
@@ -115,11 +111,11 @@ def observe_messages(client, manifest, provider, target, message):
     rows = client.messages(target, message)
     posted = {row.get('id') for row in rows if row.get('channel_id') == target
               and isinstance(row.get('author'), dict) and row['author'].get('bot') is True
-              and row['author'].get('id') == manifest['profile']['bots'][provider]
-              and isinstance(row.get('content'), str) and row['content'].startswith('⛔')}
-    if not posted:
+              and row['author'].get('id') == manifest['profile']['bots'][provider] and row.get('id')}
+    try:
+        facts = intake_evidence(manifest, {(target, message)}) if posted else ()
+    except FileNotFoundError:
         return rows, None
-    facts = intake_evidence(manifest, {(target, message)})
     for row in facts:
         if (row.get('provider') == provider and row.get('notice_id') in posted
                 and row.get('reason_class') == 'permanent' and row.get('notice_kind') == 'blocked'):
@@ -214,7 +210,8 @@ def inject_wake(manifest, provider, thread, marker, deadline):
                            origin_id=marker, prompt='Reply with exactly '+marker))
     conn = http.client.HTTPConnection('127.0.0.1', manifest['api']['port'], timeout=max(0, deadline-time.monotonic()))
     try:
-        conn.request('POST', f'/api/agents/{provider}/turn/start', body, {'Content-Type':'application/json'})
+        agent = channel_agent(manifest['profile'], provider)
+        conn.request('POST', f'/api/agents/{agent}/turn/start', body, {'Content-Type':'application/json'})
         reply = conn.getresponse()
         if reply.status != 200:
             raise InstanceError('wake-watch refused')
@@ -268,9 +265,10 @@ def api_turn_witness(manifest, provider, target, message, marker, deadline):
     url = manifest['api']['self_url']
     if url != f"http://127.0.0.1:{manifest['api']['port']}":
         return None
-    page = request_json(url + f'/api/agents/{provider}/transcripts?limit=10', deadline, max_body_bytes=2*1024*1024)
+    agent = channel_agent(manifest['profile'], provider)
+    page = request_json(url + f'/api/agents/{agent}/transcripts?limit=10', deadline, max_body_bytes=2*1024*1024)
     rows = page.get('transcripts')
-    if page.get('agent_id') != provider or type(rows) is not list or len(rows) > 10:
+    if page.get('agent_id') != agent or type(rows) is not list or len(rows) > 10:
         return None
     turn_id = f'discord:{target}:{message}'
     exact = [row for row in rows if type(row) is dict and row.get('turn_id') == turn_id]

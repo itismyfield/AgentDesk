@@ -190,6 +190,10 @@ fn child_parent(record: &Value) -> Result<Option<&str>, ()> {
         .ok_or(())
 }
 
+fn task_key(id: &str) -> String {
+    crate::domain::outbound::key::outbound_full_fingerprint(&[id])
+}
+
 impl ClaudeTools {
     fn observe_call(&mut self, span: &str, record: &Value, agent: bool) {
         if let Some(existing) = self.calls.get_mut(span) {
@@ -248,60 +252,116 @@ impl ClaudeTools {
         owner
     }
 
-    fn observe_results(&mut self, record: &Value) {
+    fn observe_results(&mut self, record: &Value, events: &mut Vec<SessionTranscriptEvent>) {
         use crate::services::claude_tui::activity::events::{
-            agent_id_from_tool_use_result, tool_use_result_is_async_launch,
+            TaskResult, agent_id_from_tool_use_result, background_task_id, task_result,
         };
 
         let shared = self.record_result_span(record);
         for (span, block) in tool_results(record) {
-            let Some(call) = self.calls.get_mut(span) else {
+            let call = self.calls.get_mut(span);
+            if call.as_ref().is_some_and(|c| c.ambiguous) {
                 continue;
-            };
+            }
             let origin = &block["sourceToolAssistantUUID"];
-            if block["is_error"] == true
-                || (!origin.is_null()
-                    && call
-                        .uuid
-                        .as_deref()
-                        .is_none_or(|uuid| origin.as_str() != Some(uuid)))
-            {
+            let uuid = call
+                .as_ref()
+                .and_then(|c| c.uuid.as_deref())
+                .or_else(|| self.other_origins.get(span)?.as_deref());
+            if !origin.is_null() && origin.as_str() != uuid {
                 continue;
             }
             let aggregate = if block["toolUseResult"].is_object() {
                 block
-            } else if !call.ambiguous && shared == Some(span) {
+            } else if shared == Some(span) {
                 record
             } else {
+                block
+            };
+            if !events.iter().rev().any(|e| {
+                e.kind == SessionTranscriptEventKind::ToolUse
+                    && e.span_id.as_deref() == Some(span)
+                    && e.parent_span_id.is_none()
+            }) {
+                continue;
+            }
+            let result = task_result(block, aggregate);
+            let key = || {
+                background_task_id(aggregate)
+                    .map(str::to_owned)
+                    .or_else(|| agent_id_from_tool_use_result(aggregate))
+            };
+            let task = match result {
+                TaskResult::Running => Some(("running", key())),
+                TaskResult::Stopped(id) => Some(("stopped", Some(id.to_owned()))),
+                _ => None,
+            };
+            if let Some((status, id)) = task {
+                events.push(SessionTranscriptEvent {
+                    span_id: (status != "stopped").then(|| span.to_owned()),
+                    task_id: id.as_deref().map(task_key),
+                    status: Some(status.to_owned()),
+                    ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Task)
+                });
+            }
+            let Some(call) = call.filter(|_| result != TaskResult::Refused) else {
                 continue;
             };
             if let Some(child) = agent_id_from_tool_use_result(aggregate) {
                 call.associate(child);
             }
-            let result = &aggregate["toolUseResult"];
+            let data = &aggregate["toolUseResult"];
             let usage = (
-                result["totalDurationMs"].as_u64(),
-                result["totalTokens"].as_u64(),
+                data["totalDurationMs"].as_u64(),
+                data["totalTokens"].as_u64(),
             );
-            if !tool_use_result_is_async_launch(aggregate) {
+            if result != TaskResult::Running {
                 call.record_usage(usage);
             }
         }
     }
 
     fn observe_notice(&mut self, record: &Value, events: &mut Vec<SessionTranscriptEvent>) {
-        use crate::services::chat::subagent_events::{
-            notice_is_waiting, notification_is_error, notification_is_terminal, task_notice,
-        };
+        use crate::services::chat::subagent_events::task_notice;
+        if let Some(note) = task_notice(record) {
+            self.record_notice(note, events);
+        }
+        if record["type"] == "attachment"
+            && record["attachment"]["type"] == "poll_events"
+            && let Some(envelopes) = record["attachment"]["envelopes"].as_array()
+        {
+            for envelope in envelopes.iter().filter_map(Value::as_str) {
+                crate::services::claude_tui::activity::events::poll_notices(envelope, |text| {
+                    if text.trim_start().starts_with("<task-notification>") {
+                        self.record_notice(
+                            adk_runtime::services::tui_task_card::parse_task_notification(text),
+                            events,
+                        );
+                    }
+                });
+            }
+        }
+    }
 
-        let Some(note) = task_notice(record).filter(|n| {
-            !notice_is_waiting(n) && n.status.as_deref().is_some_and(notification_is_terminal)
-        }) else {
-            return;
+    fn record_notice(
+        &mut self,
+        note: adk_runtime::services::tui_task_card::TaskNotification,
+        events: &mut Vec<SessionTranscriptEvent>,
+    ) {
+        use crate::services::chat::subagent_events::{
+            notice_is_waiting, notification_is_error, notification_is_terminal,
         };
-        if let Some(span) = &note.tool_use_id {
+        if notice_is_waiting(&note) || !note.status.as_deref().is_some_and(notification_is_terminal)
+        {
+            return;
+        }
+        if note.tool_use_id.is_some()
+            || note.task_id.is_some()
+            || crate::services::imsg_reply::channel_role().is_some()
+        {
             events.push(SessionTranscriptEvent {
-                span_id: Some(span.clone()),
+                span_id: note.tool_use_id.clone(),
+                task_id: note.task_id.as_deref().map(task_key),
                 status: Some("completed".into()),
                 ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Task)
             });
@@ -408,9 +468,6 @@ impl ClaudeTools {
         self.through = self.through.max(claude_transcript_line_timestamp(record));
         self.times.observe(record);
         self.repl_calls.observe(record);
-        if record["type"] == "user" {
-            self.observe_results(record);
-        }
         false
     }
 
@@ -636,16 +693,29 @@ impl WatcherToolState {
         tools
     }
 
+    pub(super) fn observe_codex_user(&mut self, record: &Value) {
+        if record["type"] == "event_msg"
+            && record["payload"]["type"] == "user_message"
+            && crate::services::imsg_reply::channel_role().is_some()
+            && std::mem::replace(&mut self.codex_user_seen, true)
+        {
+            self.transcript_events.push(SessionTranscriptEvent::new(
+                SessionTranscriptEventKind::User,
+            ));
+        }
+    }
+
     pub(in crate::services::chat) fn observe_native_codex_head(
         &mut self,
         head: impl BufRead,
     ) -> Result<(), String> {
         for line in head.split(b'\n') {
             let line = line.map_err(|error| error.to_string())?;
-            if let Ok(record) = serde_json::from_slice::<Value>(&line)
-                && record["type"] == "turn_context"
-            {
-                self.codex_rollout.decode(&record);
+            if let Ok(record) = serde_json::from_slice::<Value>(&line) {
+                self.observe_codex_user(&record);
+                if record["type"] == "turn_context" {
+                    self.codex_rollout.decode(&record);
+                }
             }
         }
         Ok(())
@@ -657,6 +727,9 @@ impl WatcherToolState {
         };
         if tools.observe_record(record) {
             return true;
+        }
+        if record["type"] == "user" {
+            tools.observe_results(record, &mut self.transcript_events);
         }
         tools.observe_notice(record, &mut self.transcript_events);
         false
@@ -725,6 +798,9 @@ impl WatcherToolState {
                 && let Some(span) = tool_id(&block["id"])
             {
                 event.parent_span_id = tools.repl_calls.parent(span);
+                if block["input"]["run_in_background"] == true {
+                    event.status = Some("in_progress".into());
+                }
                 tools.observe_call(span, record, matches!(name, "Agent" | "Task"));
             }
         }

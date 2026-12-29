@@ -505,6 +505,11 @@ sys.exit({exit_code})
         ready = {"state": "RUNNING", "sockets": {}}
         closed = {"state": "STOPPED", "known_resources_closed": True}
         reason = "runtime exited before health verification"
+        def launch(*args, stderr, **kwargs):
+            lines = [f"entry {n}" for n in range(41)] + ["authorization: Bot synthetic-private", "Error: host rejected"]
+            stderr.sendall("\n".join(lines).encode())
+            return child
+
         with (
             mock.patch.object(lifecycle, "initial_frame", return_value=({}, None)),
             mock.patch.object(identity, "probe", return_value=[]),
@@ -515,8 +520,12 @@ sys.exit({exit_code})
             mock.patch.object(identity, "wait_health", side_effect=InstanceError(reason)),
             self.assertRaises(InstanceError) as refused,
         ):
-            self.supervise(digest, spawn=mock.Mock(return_value=child), resources={})
+            self.supervise(digest, spawn=launch, resources={})
         self.assertEqual(str(refused.exception), f"runtime witness verification refused: {reason}")
+        tail = getattr(refused.exception, "gateway_log_tail", [])
+        self.assertEqual(len(tail), 40)
+        self.assertEqual((tail[0], tail[-1]), ("entry 3", "Error: host rejected"))
+        self.assertNotIn("synthetic-private", str(tail))
 
     def test_bounds_and_source_mismatch_refuse_before_spawn_or_lease(self):
         digest = self.binary_fixture()

@@ -9,7 +9,7 @@ use super::super::shared_state::catch_up_retry::scan::clear_channel_discarding_c
 pub(super) mod cancel_queued;
 use super::super::{SharedData, saturating_decrement_global_active};
 use clear_teardown::stop_released_turn;
-pub(super) mod clear_audit;
+pub mod clear_audit;
 pub mod clear_report;
 pub mod clear_teardown;
 pub(in crate::services::chat) use clear_teardown::execution_cleanup;
@@ -55,10 +55,9 @@ async fn clear_channel_session_state_with_audit(
     let _order = {
         use super::super::queue::input_owner::restart_gate::held;
         let changing = || held(shared, channel_id).is_some_and(|(_, mode)| mode);
-        let refusal = "전환 중이에요. 전환이 끝난 뒤 다시 시도해 주세요.";
-        anyhow::ensure!(!changing(), refusal);
+        anyhow::ensure!(!changing(), clear_audit::SwitchInProgress);
         let order = crate::services::session_host::thread_host::order(channel_id.get()).await;
-        anyhow::ensure!(!changing(), refusal);
+        anyhow::ensure!(!changing(), clear_audit::SwitchInProgress);
         order
     };
     #[cfg(unix)]

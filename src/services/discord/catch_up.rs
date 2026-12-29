@@ -1,3 +1,4 @@
+use crate::services::chat::mailbox_probe::settled_turn_channels;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -608,7 +609,7 @@ fn retire_unowned_candidate(
     let channel_id = candidate.channel_id;
     shared.last_message_ids.remove(&channel_id);
     shared.catch_up_retry_pending.remove(&channel_id);
-    scan_progress::remove(provider, channel_id);
+    super::shared_state::catch_up_retry::scan::remove(provider, channel_id);
     let canonical_path = runtime_store::last_message_root().map(|root| {
         root.join(provider.as_str())
             .join(format!("{channel_id}.txt"))
@@ -1463,8 +1464,11 @@ mod catch_up_recovery_tests {
 
     #[test]
     fn expiry_notice_is_recognized_without_hiding_a_users_quoted_or_similar_text() {
-        for agy in [true, false] {
-            let notice = super::restart_notice::expired(agy, 2);
+        for notice in [
+            super::restart_notice::expired(2),
+            "⚠️ 24시간 안에 처리하지 못한 agy 요청 2건을 실행하지 않았습니다. 필요하면 다시 보내주세요.".into(),
+            "⚠️ 24시간 안에 처리하지 못한 요청 2건을 실행하지 않았습니다. 필요하면 다시 보내주세요.".into(),
+        ] {
             assert!(is_restart_gap_notice(&notice));
             assert!(!is_restart_gap_notice(&format!("지난 안내: {notice}")));
             assert!(!is_restart_gap_notice(&format!("{notice} 왜 그런가요?")));

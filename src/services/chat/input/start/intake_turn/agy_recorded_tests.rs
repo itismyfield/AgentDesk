@@ -6,6 +6,8 @@ use crate::services::chat::agy_delivery::{custody_open, finish_recorded};
 use crate::services::chat::ids;
 use crate::services::chat::input::offer_seat;
 use crate::services::chat::outbound::answer_port::GatewayPort;
+use crate::services::chat::outbound::bot_http::test_outbound;
+use crate::services::chat::outbound::channel::turn_io;
 use crate::services::session_host::{
     HostKind,
     registry::session_core_rig_tests::{FakeCore, boot_config},
@@ -89,7 +91,7 @@ async fn owned_inputs(shared: &Arc<SharedData>, channel: ChannelId) -> Vec<u64> 
 }
 
 async fn steer_http(shared: &Arc<SharedData>, channel: ChannelId, id: u64) {
-    use crate::services::chat::status::{HealthRegistry, test_support};
+    use crate::services::chat::status::test_support;
     use axum::{
         body::{Body, to_bytes},
         http::{Request, StatusCode},
@@ -104,7 +106,7 @@ async fn steer_http(shared: &Arc<SharedData>, channel: ChannelId, id: u64) {
     .execute(&pool)
     .await
     .unwrap();
-    let registry = Arc::new(HealthRegistry::new());
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     shared.settings.write().await.provider = ProviderKind::Antigravity;
     registry
         .register("antigravity".into(), shared.clone())
@@ -361,6 +363,266 @@ async fn recover_live(
     }
 }
 
+#[tokio::test]
+async fn agy_unlaunched_boot_runs_front_and_next_once_pg() {
+    Box::pin(unlaunched_front(false)).await;
+}
+
+#[tokio::test]
+async fn agy_unlaunched_cancel_skips_front_and_releases_home_pg() {
+    Box::pin(unlaunched_front(true)).await;
+}
+
+async fn unlaunched_front(cancel_first: bool) {
+    use super::super::super::receive::busy_inject::payload_tests::AcpSink;
+    use crate::db::dispatched_session_canonical_identity::{
+        CanonicalSessionIdentity, SessionIdentityKind, upsert_hook_session_with_identity_pg,
+    };
+    use crate::db::dispatched_sessions::{HookSessionUpsert, hosted_execution::test_support};
+    use crate::db::intake_outbox as outbox;
+    use crate::server::routes::{cancel_route_test_app, cancel_route_test_post};
+    use crate::services::agy_acp::{
+        lifecycle_tests::fake_launch, plan::RecordedStdio, relay::launch::RelayLaunch,
+    };
+    use crate::services::chat::{
+        actions::control::clear_idle_direct,
+        agy_delivery::{
+            LiveReplay, SettledInput, boot_recovery::scan_journal_custody, settled_input,
+        },
+        input::replay_admission::discord_input,
+        make_shared_data_for_tests_with_storage,
+        queue::input_owner::drive,
+        status::HealthRegistry,
+    };
+    use crate::services::cluster::intake_router_hook::owner_record::{
+        custody, input_start::admit_source,
+    };
+    use crate::services::cluster::node_registry::resolve_self_instance_id_without_config;
+    use crate::services::tui_o::channel_policy::BootChannels;
+    use crate::services::tui_o::writer::host::test_io::ready_delivery_writer;
+    use crate::test_support::wait::{WAIT_CAP, poll_within};
+    use serde_json::json;
+    use uuid::Uuid;
+
+    let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let _enabled = crate::services::agy_acp::relay::steering_tests::enable();
+    let home_id = 833_900_001;
+    let channel = ChannelId::new(home_id);
+    let [front, next] = [21, 22].map(|n| MessageId::new(100_000_833_900_000 + n));
+    let mut owner = test_support::owner(&channel.to_string());
+    owner.owner_node = resolve_self_instance_id_without_config();
+    owner.provider = "antigravity".into();
+    owner.logical_key = "AgentDesk-antigravity-hosted".into();
+    owner.runtime_root = root.path().display().to_string();
+    let node = owner.owner_node.as_str();
+    let _hosts = crate::config::session_hosts::force_for_test(Some(node), &[]);
+    let mut config: crate::config::Config = serde_json::from_value(json!({
+        "server": {}, "agents":[{"id":"custody-agent","name":"Fixture","channels":{
+            "antigravity":{"id":channel.to_string(),"runtime":"tui"}}}],
+        "tui_o":{"writer":{"channels":[home_id],"all_tui":false}}
+    }))
+    .unwrap();
+    let _selection = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
+    let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+    crate::config_live_reload::install(config.clone());
+    let mut shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let data = Arc::get_mut(&mut shared).unwrap();
+    data.provider = ProviderKind::Antigravity;
+    data.set_token_hash_for_test(&owner.discord_token_hash);
+    shared.restart.reconcile_done.store(true, Ordering::Release);
+    let key = TurnKey {
+        destination: channel.into(),
+        id: front.into(),
+        nonce: Uuid::new_v4(),
+    };
+    let identity = SessionIdentityKind::DiscordChannel;
+    let session = format!(
+        "antigravity/{}/{node}:{}",
+        owner.discord_token_hash, owner.logical_key
+    );
+    let mut payload = output::tests::payload(&owner.channel_id, &front.to_string(), "gateway");
+    payload.provider.clone_from(&owner.provider);
+    payload.user_text = format!("input {front}");
+    payload.request_owner_id = "7".into();
+    sqlx::query("INSERT INTO agents(id,name,provider,discord_channel_id) VALUES('custody-agent','Fixture','antigravity',$1)")
+        .bind(&owner.channel_id).execute(&pool).await.unwrap();
+    let delivery = custody::stage(
+        &pool,
+        custody::StageRequest {
+            payload: &payload,
+            home_revision: 0,
+            wait_generation: None,
+            grace_seconds: 0,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        custody::promote(&pool, delivery, node, None, custody::SwitchReadiness::Wait)
+            .await
+            .unwrap()
+    );
+    let row = outbox::claim_pending_for_target(&pool, node, &owner.provider, "worker")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        outbox::mark_accepted(&pool, row.id, "worker")
+            .await
+            .unwrap()
+    );
+    assert!(outbox::mark_spawned(&pool, row.id, "worker").await.unwrap());
+    let _writer = ready_delivery_writer(&pool, &row).await;
+    admit_fixture(&shared, channel, front, &payload.user_text).await;
+    let input = discord_input(&row.provider, home_id, front.get(), [], &row.user_text);
+    let start = || {
+        admit_source(
+            &pool,
+            &input,
+            None,
+            Some((json!([owner.discord_token_hash, 5, null]), false)),
+            cutover::intake_route::input_writer,
+        )
+    };
+    assert!(start().await.unwrap().unwrap().local);
+    upsert_hook_session_with_identity_pg(
+        &pool,
+        HookSessionUpsert {
+            session_key: &session,
+            instance_id: Some(node),
+            provider: &owner.provider,
+            status: "turn_active",
+            channel_id: Some(&owner.channel_id),
+            turn_start_nonce: Some(&key.nonce.to_string()),
+            agent_id: None,
+            session_info: None,
+            model: None,
+            tokens: None,
+            cwd: None,
+            thread_channel_id: None,
+            claude_session_id: None,
+            raw_provider_session_id: None,
+            dispatched_origin: false,
+        },
+        Some(CanonicalSessionIdentity {
+            kind: identity,
+            discord_token_hash: &owner.discord_token_hash,
+            channel_id: &owner.channel_id,
+        }),
+    )
+    .await
+    .unwrap();
+    let execution = Uuid::new_v4();
+    let plan = RecordedStdio {
+        logical_channel: home_id,
+        core: None,
+        owner: owner.clone(),
+        identity,
+        execution_nonce: execution,
+    };
+    let launch = RelayLaunch::prepare(
+        &root.path().join("ar"),
+        plan,
+        &fake_launch(root.path(), "uuid"),
+        "fixture".into(),
+        std::path::Path::new("/bin/false"),
+    )
+    .unwrap();
+    let lease = TurnLease {
+        key,
+        revision: NonZeroU64::MIN,
+    };
+    let snapshot = cutover::boot_snapshot().unwrap();
+    let gate = cutover::intake_route::relay_gate(&snapshot, &owner.provider, home_id).unwrap();
+    let epoch = gate.current().epoch().unwrap();
+    LiveReplay::reserve_for_test(root.path(), &gate, epoch, lease, (execution, &[], None));
+    drop(launch);
+    gate.lost();
+    gate.acquired();
+    scan_journal_custody(&shared.provider).unwrap();
+    let home = [home_id];
+    let _ready =
+        crate::services::chat::status::test_support::gateway_ready_for_tests(&shared, &home).await;
+    {
+        let mut settings = shared.settings.write().await;
+        settings.provider = ProviderKind::Antigravity;
+        settings.owner_user_id = Some(7);
+        settings.allowed_channel_ids = home.to_vec();
+    }
+    assert!(clear_idle_direct(&shared, &home, "owner").await.is_err());
+    let sink = AcpSink::default();
+    let recover = || recover_channels(&shared, None, std::future::ready(Some(sink.clone())));
+    if cancel_first {
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
+        registry
+            .register(owner.provider.clone(), shared.clone())
+            .await;
+        config.server.auth_token = Some("fixture".into());
+        let app = cancel_route_test_app(config, Some(pool.clone()), Some(registry), node);
+        let uri = format!("/turns/{channel}/cancel");
+        let (status, answer) =
+            cancel_route_test_post(&app, &uri, &[("authorization", "Bearer fixture")], "{}").await;
+        assert!(
+            status.is_success() && answer["ok"] == true && answer["effect_started"] == true,
+            "{status} {answer}"
+        );
+        assert!(matches!(
+            settled_input(root.path(), home_id, key.id),
+            Ok(Some(SettledInput::Cleared))
+        ));
+        Box::pin(reenter(
+            &shared,
+            root.path(),
+            &gate,
+            (channel, front),
+            home_id,
+        ))
+        .await;
+    }
+    admit_fixture(&shared, channel, next, "following-input").await;
+    let _launch = super::super::install_root_recovery_launch(
+        channel,
+        acp_launch(channel, root.path().to_owned()),
+    );
+    Box::pin(recover()).await;
+    assert!(
+        !custody_open(home_id),
+        "boot left the unlaunched input waiting"
+    );
+    if !cancel_first {
+        assert!(start().await.unwrap().unwrap().local);
+        assert_eq!(settled_input(root.path(), home_id, key.id).unwrap(), None);
+    }
+    shared.wake_owner_drive(channel);
+    poll_within(
+        async || {
+            let waiting = owned_inputs(&shared, channel).await;
+            (waiting.is_empty() && !drive::running_for_test(home_id))
+                .then_some(())
+                .ok_or_else(|| format!("waiting {waiting:?}"))
+        },
+        WAIT_CAP,
+        "the next input reaches ACP",
+    )
+    .await
+    .unwrap();
+    Box::pin(recover()).await;
+    let receipt = std::fs::read_to_string(root.path().join("acp-received")).unwrap();
+    let prompts: Vec<_> = receipt
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|frame| frame["method"] == "session/prompt")
+        .map(|frame| frame["params"]["prompt"][0]["text"].clone())
+        .collect();
+    let expected = [json!(payload.user_text), json!("following-input")];
+    assert_eq!(prompts, &expected[usize::from(cancel_first)..]);
+    clear_idle_direct(&shared, &home, "owner").await.unwrap();
+    pool.close().await;
+    db.drop().await;
+}
+
 fn received_by_acp(root: &std::path::Path, text: &str) -> usize {
     let frames = std::fs::read_to_string(root.join("acp-received")).unwrap();
     frames.lines().filter(|line| line.contains(text)).count()
@@ -398,8 +660,7 @@ async fn stopped_join_inputs(
     use crate::services::agy_acp::recorded_steering::SteeringOffer;
     use crate::services::chat::input::receive::busy_inject::acp_steer;
     use crate::services::chat::{
-        Data, connect::install_agy_imessage_writer, input, status::HealthRegistry,
-        terminal::relay_e2e::discord_mock,
+        Data, connect::install_agy_imessage_writer, input, terminal::relay_e2e::discord_mock,
     };
     use crate::services::imsg_reply::{
         AdmissionInput, ReplyObligation,
@@ -423,7 +684,7 @@ async fn stopped_join_inputs(
         settings.owner_user_id = Some(user.get());
         settings.allowed_channel_ids = vec![channel.get()];
     }
-    let registry = Arc::new(HealthRegistry::new());
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     registry
         .register("antigravity".into(), shared.clone())
         .await;
@@ -749,6 +1010,7 @@ async fn recorded_sealed_exit(
         user_text: "original".into(),
         started_at: chrono::Utc::now().to_rfc3339(),
         default_usage_profile: false,
+        usage_profile_id: None,
         channel_context: true,
         prompt_context: None,
     });
@@ -913,7 +1175,7 @@ async fn recorded_sealed_exit(
     crate::services::chat::finish::native_prepare::fixtures::activate(&shared, root.path());
     shared
         .turn_view_reconciler
-        .record_test_reactions(Arc::new(serenity::Http::new("")));
+        .record_test_reactions(test_outbound(Arc::new(serenity::Http::new(""))));
     let before_recovery = shared.turn_view_reconciler.ops().len();
     let typing = || {
         crate::services::agy_acp::relay::launch::recorded_typing(channel.get(), &gate, "fixture")
@@ -1162,7 +1424,7 @@ async fn recorded_sealed_exit(
     } else {
         assert_eq!(
             delivered,
-            ["-# ⚠️ 오류\nprovider가 응답을 완료하지 못했어요."]
+            ["-# 답변 실행 실패\n답을 끝까지 받지 못했어요. 잠시 뒤 다시 보내 주세요."]
         );
     }
     assert!(idle_clear(root.path(), channel.get(), execution));
@@ -1348,7 +1610,7 @@ async fn recorded_sealed_exit(
     );
     assert_eq!(
         *sink.0.lock().unwrap(),
-        ["-# ⚠️ 오류\nprovider가 응답을 완료하지 못했어요."; 2]
+        ["-# 답변 실행 실패\n답을 끝까지 받지 못했어요. 잠시 뒤 다시 보내 주세요."; 2]
     );
     let store_fixture = async |pending: &HostedExecution| {
         sqlx::query(
@@ -1480,7 +1742,7 @@ async fn recorded_sealed_exit(
         assert!(idle_clear(root.path(), channel.get(), execution));
         assert_eq!(
             sink.0.lock().unwrap()[before..],
-            ["-# ⚠️ 오류\nprovider가 응답을 완료하지 못했어요."]
+            ["-# 답변 실행 실패\n답을 끝까지 받지 못했어요. 잠시 뒤 다시 보내 주세요."]
         );
         assert_eq!(stored_state().await, "retired");
     }
@@ -2088,7 +2350,7 @@ async fn check_owned_waiting_inputs() {
     let http = offline_http();
     shared
         .turn_view_reconciler
-        .record_test_reactions(http.clone());
+        .record_test_reactions(test_outbound(http.clone()));
     assert!(
         note_intake_turn_started_current(&shared, channel, message, "agy_v2_actual_start",).await
     );
@@ -2903,7 +3165,7 @@ async fn clear_after_footer(overlap: FooterOverlap) {
             let (_, token) = start_queued(&shared, channel, &[original]).await;
             shared
                 .turn_view_reconciler
-                .record_test_reactions(offline_http());
+                .record_test_reactions(test_outbound(offline_http()));
             crate::services::chat::finish::native_prepare::fixtures::activate(&shared, root.path());
             Some(token)
         } else {
@@ -2959,7 +3221,7 @@ async fn clear_after_footer(overlap: FooterOverlap) {
         assert_eq!(wire.0.lock().unwrap().as_slice(), ["posted", DONE_FOOTER]);
         let http = offline_http();
         let clear =
-            clear_channel_session_state((&http).into(), &shared, &provider, channel, "!clear");
+            clear_channel_session_state(turn_io(&http), &shared, &provider, channel, "!clear");
         tokio::pin!(clear);
         if releases {
             tokio::select! {
@@ -3092,7 +3354,7 @@ async fn clear_active_prompt(
         }
 
         async fn post(&self, channel: u64, piece: &Piece) -> Post {
-            if piece.payload.starts_with("-# ⏹ 중단") {
+            if piece.payload.starts_with("-# 중단했습니다") {
                 let current = self
                     .shared
                     .mailbox(ChannelId::new(channel))
@@ -3233,7 +3495,7 @@ async fn clear_active_prompt(
     let http = offline_http();
     shared
         .turn_view_reconciler
-        .record_test_reactions(http.clone());
+        .record_test_reactions(test_outbound(http.clone()));
     crate::services::chat::finish::native_prepare::fixtures::activate(shared, root);
     assert!(
         note_intake_turn_started_current(shared, channel, original, "active clear fixture").await
@@ -3305,7 +3567,7 @@ async fn clear_active_prompt(
         );
     };
     let clear =
-        || clear_channel_session_state((&http).into(), shared, &shared.provider, channel, "!clear");
+        || clear_channel_session_state(turn_io(&http), shared, &shared.provider, channel, "!clear");
     let cleared = if normal_first {
         await_within(Box::pin(async { tokio::join!(finish, join) }), WAIT_CAP).await;
         assert!(
@@ -3369,11 +3631,15 @@ async fn clear_active_prompt(
         assert_eq!(
             posted
                 .iter()
-                .filter(|message| message.starts_with("-# ⏹ 중단"))
+                .filter(|message| message.starts_with("-# 중단했습니다"))
                 .count(),
             if normal_first { 0 } else { 1 }
         );
-        assert!(posted.iter().all(|message| !message.contains("⚠️ 오류")));
+        assert!(
+            posted
+                .iter()
+                .all(|message| !message.contains("답변 실행 실패"))
+        );
     }
     poll_within(
         async || {
@@ -3482,7 +3748,7 @@ async fn clear_during_reaction(
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     shared
         .turn_view_reconciler
-        .use_test_reaction_http(http.clone());
+        .use_test_reaction_http(test_outbound(http.clone()));
     crate::services::chat::finish::native_prepare::fixtures::activate(shared, root);
     record_custody_scan(root, [channel.get()]);
     let gate = ownership::gate(shared.provider.as_str());
@@ -3518,7 +3784,7 @@ async fn clear_during_reaction(
         .await
         .unwrap();
         let result = clear_channel_session_state(
-            (&http).into(),
+            turn_io(&http),
             shared,
             &shared.provider,
             channel,
@@ -3715,7 +3981,8 @@ async fn restored_input_cleared_without_an_answer_is_reported_and_frees_the_chan
     .await;
     assert_eq!(outcome, IntakeExecution::ConsumedProtected);
     assert_eq!(notices.len(), 1, "{notices:?}");
-    assert!(notices[0].contains("다시 보내 주세요"));
+    assert!(notices[0].contains("자동으로 다시 보내지 않아요"));
+    assert!(notices[0].contains("작업 결과를 먼저 확인해 주세요"));
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -3794,7 +4061,7 @@ async fn failed_start(
     let http = offline_http();
     shared
         .turn_view_reconciler
-        .record_test_reactions(http.clone());
+        .record_test_reactions(test_outbound(http.clone()));
     let gate = Arc::new(OwnershipGate::default());
     let epoch = gate.acquired();
     let inputs = [833_900_801, 833_900_802].map(MessageId::new);
@@ -3874,6 +4141,7 @@ async fn failed_start(
             user_text: state.user_text.clone(),
             started_at: state.started_at.clone(),
             default_usage_profile: request.auth_overlay.is_default(),
+            usage_profile_id: None,
             channel_context: true,
             prompt_context: None,
         },

@@ -111,7 +111,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
     use crate::services::chat::session_termination::route_tests;
     use crate::services::chat::{
         outbound::{send_gate, send_to_agent},
-        status::{HealthRegistry, runtime_registry::publish_runtime_registry},
+        status::runtime_registry::publish_runtime_registry,
     };
     use crate::test_support::wait::{WAIT_CAP, await_within};
     use adk_runtime::services::remote_agent_mailbox as mailbox;
@@ -251,12 +251,12 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         let id = message.id.get();
         let guild = message.guild_id.unwrap().get();
         let (command, allowed, notify, unknown) = (201, 202, 203, 204);
-        let registry = Arc::new(HealthRegistry::new());
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         registry.init_bot_tokens().await;
         crate::config_live_reload::install(config.clone());
         publish_runtime_registry(&registry);
-        registry.set_utility_bot_user_id_for_tests(UtilityBotRole::Command, command).await;
-        registry.set_utility_bot_http_for_tests(UtilityBotRole::Notify, ctx.http.clone()).await;
+        crate::services::chat::outbound::bot_http::clients(&registry).set_utility_bot_user_id_for_tests(UtilityBotRole::Command, command).await;
+        crate::services::chat::outbound::bot_http::clients(&registry).set_utility_bot_http_for_tests(UtilityBotRole::Notify, ctx.http.clone()).await;
         let mut shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         Arc::get_mut(&mut shared).unwrap().health_registry = std::sync::Arc::downgrade(&registry);
         {
@@ -290,7 +290,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
             input::handle_event(&ctx, &serenity::FullEvent::Message { new_message: sample }, &data).await.unwrap();
             assert!(mailbox::historical_message(Some(&pool), id + offset).await.unwrap(), "known sender {author} lost while the notify bot is unresolved");
         }
-        registry.set_utility_bot_user_id_for_tests(UtilityBotRole::Notify, notify).await;
+        crate::services::chat::outbound::bot_http::clients(&registry).set_utility_bot_user_id_for_tests(UtilityBotRole::Notify, notify).await;
         let mut other = message.clone();
         other.author.id = serenity::UserId::new(205);
         other.id = serenity::MessageId::new(id + 1);
@@ -321,7 +321,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         let mut ordinary = message.clone();
         ordinary.channel_id = serenity::ChannelId::new(channel.get() + 1);
         let agy = Data { shared: shared.clone(), token: data.token.clone(), provider: ProviderKind::Antigravity };
-        let observation = super::session_runtime::observe_intake_channel(&(&ctx.http).into(), ids::channel_id(ordinary.channel_id)).await;
+        let observation = super::session_runtime::observe_intake_channel(&crate::services::chat::outbound::channel::turn_io(&ctx.http), ids::channel_id(ordinary.channel_id)).await;
         assert!(!super::remote_agent::consumes(&ctx, &agy, &ordinary, &observation).await.unwrap());
 
         let event = serenity::FullEvent::Message { new_message: message };
@@ -458,7 +458,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         drop(events);
         let mut rebound = config.clone();
         rebound.remote_agents.bindings[0].reply_bot = Some("answer_b".into());
-        let delivery = Arc::new(HealthRegistry::new());
+        let delivery = Arc::new(crate::services::chat::outbound::registry::new_registry());
         delivery.init_bot_tokens().await;
         crate::config_live_reload::install(rebound.clone());
         publish_runtime_registry(&delivery);
@@ -466,7 +466,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
             crate::server::outbox_worker::drain_message_outbox_once(&outbox_pool,&delivery,owner).await;
         }
         rebound.discord.bots.remove("answer_a");
-        let unavailable = Arc::new(HealthRegistry::new());
+        let unavailable = Arc::new(crate::services::chat::outbound::registry::new_registry());
         unavailable.init_bot_tokens().await;
         crate::config_live_reload::install(rebound);
         publish_runtime_registry(&unavailable);
@@ -482,12 +482,21 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
             assert_eq!(posts.len(),5);
             let bodies:Vec<_>=posts.iter().map(|post|post["content"].as_str().unwrap()).collect();
             assert_eq!(bodies.iter().filter(|s|s.contains("/clear @everyone https://example.test/")).count(),3);
-            assert_eq!(bodies.iter().filter(|s|s.contains("다시 보내지 않습니다")).count(),1);
-            assert_eq!(bodies.iter().filter(|s|s.contains("등록하지 못했습니다")).count(),1);
+            assert_eq!(bodies.iter().filter(|s|s.contains("다시 보내지 않아요")).count(),1);
+            assert_eq!(bodies.iter().filter(|s|s.contains("요청을 전달하지 못했어요")).count(),1);
             for post in posts.iter() {
                 assert_eq!(post["allowed_mentions"]["parse"],json!([]));
                 assert_eq!(post["allowed_mentions"]["replied_user"],json!(false));
-                assert_eq!(post["flags"],json!(4));
+                let content = post["content"].as_str().unwrap();
+                let expected = if content.contains("다시 보내지 않아요") {
+                    Some("접수 확인")
+                } else if content.contains("요청을 전달하지 못했어요") {
+                    Some("접수 실패")
+                } else {
+                    None
+                };
+                assert_eq!(post["embeds"][0]["title"].as_str(), expected);
+                assert_eq!(post["flags"], if expected.is_some() {json!(0)} else {json!(4)});
                 assert!(post["nonce"].as_str().is_some_and(|value|!value.is_empty()));
                 assert_eq!(post["enforce_nonce"],json!(true));
             }

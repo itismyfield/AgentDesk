@@ -566,9 +566,9 @@ mod forum {
                 settings.owner_user_id = Some(OWNER);
                 settings.allowed_channel_ids = vec![CHANNEL];
             }
-            let registry = Arc::new(HealthRegistry::new());
+            let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
             registry.register("claude".into(), shared.clone()).await;
-            registry
+            crate::services::chat::outbound::bot_http::clients(&registry)
                 .set_utility_bot_http_for_tests(UtilityBotRole::Command, http.clone())
                 .await;
             let (_, gateway, gateway_server) =
@@ -2075,7 +2075,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         assert!(
             !posts
                 .iter()
-                .any(|(_, _, text)| text.contains("처리 결과가 아직 없어요."))
+                .any(|(_, _, text)| text.contains("결과가 하루째 올라오지 않았어요."))
         );
         assert_eq!(
             posts
@@ -2221,7 +2221,11 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                     .unwrap()
                     .contains(&id.to_string())
             );
-            assert_eq!(forum.last_send["allowed_mentions"]["users"], json!([]));
+            let mentions = &forum.last_send["allowed_mentions"];
+            assert_eq!(mentions["parse"], json!([]));
+            for key in ["users", "roles"] {
+                assert!(mentions.get(key).is_none_or(|ids| ids == &json!([])));
+            }
         }
         assert!(
             followup::result(&rig.pool, (id, CAPABILITY), "기록을 마쳤어요.")

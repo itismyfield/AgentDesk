@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timedelta, timezone
+import errno
 from http.client import HTTPConnection
 import json
 import os
@@ -17,6 +18,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import traceback
 import uuid
 import zipfile
 
@@ -36,18 +38,65 @@ AGENT = "candidate"
 AGENTS = f"/agents/{AGENT}"
 
 
+class VerificationError(ValueError):
+    pass
+
+
 def require(ok, reason):
     if not ok:
-        raise ValueError(reason)
+        raise VerificationError(reason)
+
+
+def failure(error, phase="cleanup"):
+    detail = type(error).__name__
+    if isinstance(error, VerificationError):
+        detail = str(error)
+    elif isinstance(error, OSError) and error.errno is not None:
+        detail += f" errno={error.errno} {errno.errorcode.get(error.errno, '')}"
+    else:
+        if type(getattr(error, "status", None)) is int:
+            detail += f" HTTP {error.status}"
+        where = [f"{frame.f_code.co_name}:{line}" for frame, line in traceback.walk_tb(error.__traceback__)
+                 if frame.f_code.co_filename == __file__]
+        detail = " ".join([detail, *where[-2:]])
+    return f"{failure(error.__context__)} -> {phase} {detail}" if error.__context__ else detail
 
 
 def write(path, value):
     path.write_text(json.dumps(value), encoding="utf-8")
 
 
-def run(*args, env, cwd, timeout=30):
-    return subprocess.run(args, check=True, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                          capture_output=True, timeout=timeout, text=True).stdout.strip()
+def run(*args, env, cwd, timeout=30, capture=True):
+    command = Path(args[0]).name
+    if command == "bash" and Path(args[1]).name == "dev-instance.sh":
+        command = f"dev-instance.sh {args[2]}"
+    elif command in ("agentdesk", "agentdesk.exe", "previous", "git"):
+        command += f" {args[1]}"
+    elif command == "pg_ctl":
+        command += " start" if "start" in args else " stop"
+    output = subprocess.PIPE if capture else subprocess.DEVNULL
+    try:
+        result = subprocess.run(args, check=True, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                stdout=output, stderr=output, timeout=timeout, text=True)
+        return result.stdout.strip() if capture else ""
+    except subprocess.CalledProcessError as error:
+        reason = f"{command} exit={error.returncode}"
+        if command.startswith("dev-instance.sh "):
+            with suppress(ValueError, TypeError):
+                match json.loads(error.stdout):
+                    case {"status": "REJECTED", "diagnostic": str(why)}:
+                        reason += f" REJECTED {why}"
+                    case {"status": status} as result if status in ("REJECTED", "HOLD", "DEFERRED_BUSY", "TIMEOUT", "FAILED", "BLOCKED_BINARY"):
+                        reason += f" {status}"
+                        if type(result.get("child_exit")) is int:
+                            reason += f" child_exit={result['child_exit']}"
+    except subprocess.TimeoutExpired:
+        reason = f"{command} timeout={timeout}s"
+    except OSError as error:
+        reason = f"{command} {failure(error)}"
+    if command == "dev-instance.sh up" and (diagnostic := cwd / "job.failure").is_file():
+        reason += f" ({diagnostic.read_text()})"
+    raise VerificationError(reason)
 
 
 def isolated(home):
@@ -89,27 +138,31 @@ def provision(package, home):
 
 
 async def native_start(binary, home, env):
+    print("native: install assets", flush=True)
     provision(binary.parent, home)
     pg = Path(os.environ["PGBIN"]) if os.environ.get("PGBIN") else Path(shutil.which("initdb")).parent
     env = dict(env, PATH=str(pg) + os.pathsep + env["PATH"])
     data = home / "pg"
+    print("native: initdb", flush=True)
     run(pg / "initdb", "-D", data, "-U", "candidate", "--auth=trust", "--no-locale", cwd=home, env=env)
     port = free_port()
     control = [pg / "pg_ctl", "-D", data, "-w", "-t", "25"]
     try:
+        print("native: pg_ctl start", flush=True)
         run(*control, "start", "-l", home / "postgres.log",
-            "-o", f"-p {port} -h 127.0.0.1 -c unix_socket_directories=", cwd=home, env=env)
+            "-o", f"-p {port} -h 127.0.0.1 -c unix_socket_directories=", cwd=home, env=env, capture=False)
         api = free_port()
         config = home / "agentdesk.yaml"
         write(config, dict(server=dict(host="127.0.0.1", port=api), database=dict(enabled=True),
                            data=dict(dir=str(home / "data")), agents=[], github=dict(repos=[])))
         child_env = dict(env, AGENTDESK_CONFIG=str(config),
                          DATABASE_URL=f"postgres://candidate@127.0.0.1:{port}/postgres")
+        print("native: dcserver start", flush=True)
         with subprocess.Popen([binary, "dcserver"], cwd=home, env=child_env, stdin=subprocess.DEVNULL,
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as child:
             try:
                 async def health():
-                    require(child.poll() is None, "native server exited")
+                    require(child.poll() is None, f"agentdesk dcserver exit={child.returncode}")
                     http = HTTPConnection("127.0.0.1", api, timeout=3)
                     try:
                         http.request("GET", "/api/health")
@@ -119,8 +172,10 @@ async def native_start(binary, home, env):
                         return False
                     finally:
                         http.close()
+                print("native: GET /api/health", flush=True)
                 return await until(health, 60)
             finally:
+                print("native: dcserver stop", flush=True)
                 child.terminate()
                 try:
                     child.wait(timeout=15)
@@ -129,6 +184,7 @@ async def native_start(binary, home, env):
                     raise
     finally:
         if (data / "postmaster.pid").exists():
+            print("native: pg_ctl stop", flush=True)
             run(*control, "stop", "-m", "fast", cwd=home, env=env)
 
 
@@ -141,9 +197,8 @@ def rollback_commit(commit):
 def instance(tmp, tree, stage, candidate, previous, hc, python=sys.executable):
     case = tmp / str(SCENARIOS.index(stage))
     env = isolated(case)
-    instance_id = str(uuid.uuid4())
     dev = ["bash", ROOT / "scripts/dev-instance.sh"]
-    who = ["--instance", instance_id]
+    who = ["--instance", str(uuid.uuid4())]
     pg = Path(run("pg_config", "--bindir", env=env, cwd=case))
     profile = case / "profile.json"
     write(profile, dict(name="tui-live", schema_version=1, category_id=CATEGORY,
@@ -155,9 +210,9 @@ def instance(tmp, tree, stage, candidate, previous, hc, python=sys.executable):
                           max_aux=2 + bool(shutil.which("tmux", path="/usr/bin:/bin")),
                           startup_timeout=30, stop_grace=15))
     manifest = json.loads(run(*dev, "prepare", tree, *who, "--profile", profile, env=env, cwd=case))
+    job = case / "job.json"
     try:
         rollback = rollback_commit(manifest["head"]) if stage == "rollback_guard" else None
-        job = case / "job.json"
         write(job, dict(stage=stage, candidate=str(candidate), previous=str(previous), rollback_commit=rollback, pg=str(pg),
                         db=manifest["postgres"], api=manifest["api"], root=manifest["root"], hc=str(hc)))
         launcher = tree / "target/debug/agentdesk"
@@ -237,7 +292,14 @@ class Receiver:
             return web.Response(status=204)
         messages = f"channels/{CHANNEL}/messages"
         if path == messages and request.method == "GET":
-            return web.json_response(list(reversed(self.messages.values())))
+            limit = int(request.query.get("limit", 50))
+            if "after" in request.query:
+                after = int(request.query["after"])
+                page = [row for mid, row in self.messages.items() if int(mid) > after][:limit]
+                return web.json_response(page[::-1])
+            before = int(request.query.get("before", self.next_id))
+            page = [row for mid, row in reversed(self.messages.items()) if int(mid) < before]
+            return web.json_response(page[:limit])
         mid = path.removeprefix(messages + "/")
         if path == messages and request.method == "POST":
             mid = str(self.next_id)
@@ -290,6 +352,7 @@ class Trial:
         self.candidate = Path(job["candidate"])
         self.previous = Path(job["previous"])
         self.installed = None
+        self.boot = 0
         self.config = site / "agentdesk.yaml"
         self.db = job["db"]
         host = site / "run/hc.sock"
@@ -349,6 +412,7 @@ class Trial:
     @asynccontextmanager
     async def serve(self, binary):
         from aiohttp import ClientConnectionError
+        self.boot += 1
         if binary in (self.candidate, self.previous) and self.installed != binary:
             provision(binary.parent, self.site)
             self.installed = binary
@@ -358,18 +422,27 @@ class Trial:
         child = await asyncio.create_subprocess_exec(binary, "dcserver", cwd=self.site / "work", env=self.env,
                                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
         try:
+            state = "no health response"
+
             async def ready():
-                require(child.returncode is None, "server exited")
+                nonlocal state
+                require(child.returncode is None, f"agentdesk dcserver exit={child.returncode}")
                 try:
                     detail = await self.api("/health/detail")
                 except ClientConnectionError:
                     return False
                 require(version == f"agentdesk {detail['version']}", "server version")
                 connected = any(p["name"] == self.kind and p["connected"] for p in detail["providers"])
-                return detail["db"] and connected and any(
+                accepts = any(
                     row["provider"] == self.kind and row["channel_id"] == CHANNEL and row["accepts"]
                     for row in detail["tui_o_writer_readiness"])
-            await until(ready)
+                state = f"db={bool(detail['db'])} connected={connected} accepts={accepts}"
+                return detail["db"] and connected and accepts
+            try:
+                await until(ready)
+            except TimeoutError as error:
+                source = "previous" if binary == self.previous else "candidate" if binary == self.candidate else "rollback"
+                raise VerificationError(f"{source} boot {self.boot} readiness timeout ({state})") from error
             yield
         finally:
             if child.returncode is None:
@@ -528,6 +601,14 @@ class Trial:
                 require(followup["session_key"] == before["turn"]["session_key"]
                         and followup["turn_id"] != before["turn"]["turn_id"], "lost conversation")
             require(self.receiver.count(self.answer) == self.receiver.count(self.delivered) == 1, "reply count")
+            first, = (mid for mid, row in self.receiver.messages.items() if self.answer in row["content"])
+            base = self.env["AGENTDESK_DISCORD_API_BASE_URL"]
+            async with self.client.get(f"{base}/api/v10/channels/{CHANNEL}/messages", params={"after": first},
+                                       headers={"Authorization": "Bot provider"}) as response:
+                response.raise_for_status()
+                newer = await response.json()
+                require(all(int(row["id"]) > int(first) for row in newer)
+                        and any(self.delivered in row["content"] for row in newer), "invalid reply history")
         elif self.stage == "upgrade_once":
             await self.upgrade(before)
         else:
@@ -592,6 +673,13 @@ def verify(args, tmp, report, mark):
     mark("install")
     candidate, report["sha256"] = install(args.directory, tmp / "new", args.target, args.commit, args.version)
     mark("start")
+    if os.name == "nt" and args.target == "x86_64-pc-windows-msvc":
+        print("native: prepare PostgreSQL workspace", flush=True)
+        shell = Path(env["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        run(shell, "-NoProfile", "-NonInteractive", "-Command",
+            "$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value; "
+            r"& $env:SystemRoot\System32\icacls.exe . /grant ('*' + $sid + ':(OI)(CI)M'); exit $LASTEXITCODE",
+            cwd=tmp, env=env, capture=False)
     boot_version = (json.loads(run(candidate, "build-info", cwd=candidate.parent, env=env))["version"]
                     if args.target == LINUX else asyncio.run(native_start(candidate, tmp / "native", env)))
     mark("version")
@@ -633,27 +721,41 @@ def main():
                   run=os.environ["GITHUB_RUN_ID"], previous=None, rollback_commit=None, stages=results)
     output = args.directory / f"candidate-{args.target}.json"
 
-    def mark(stage=None, status="failed"):
+    def mark(label, status="failed"):
         if results and results[-1][1] == "failed":
             results[-1][1] = "pass"
-        if stage:
-            results.append([stage, status])
-            print(f"{args.target} {args.version} {stage} {status if status == 'not_run' else 'running'}", flush=True)
-        write(output, report)
+        results.append([label, status])
+        print(f"{args.target} {args.version} {label} {status if status == 'not_run' else 'running'}", flush=True)
+        save()
+
+    def save():
+        try:
+            write(output, report)
+        except OSError as error:
+            parser.exit(1, f"{args.target} {args.version} report failed ({failure(error, 'report')})\n")
 
     try:
         with tempfile.TemporaryDirectory(prefix="rc-") as directory:
             verify(args, Path(directory).resolve(), report, mark)
-        mark()
+            mark("cleanup")
+        results.pop()
     except Exception as error:
-        stage = results[-1][0] if results else "install"
-        write(output, report)
+        if not results:
+            results.append(["workspace", "failed"])
+        stage = results[-1][0]
         comparison = f" previous={PREVIOUS_VERSION}" if stage == "comparison" else ""
-        parser.exit(1, f"{args.target} {args.version} {stage} failed{comparison} ({type(error).__name__})\n")
+        save()
+        parser.exit(1, f"{args.target} {args.version} {stage} failed{comparison} ({failure(error)})\n")
+    save()
 
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--instance-job"]:
-        asyncio.run(instance_job(Path(sys.argv[2])))
+        job = Path(sys.argv[2])
+        try:
+            asyncio.run(instance_job(job))
+        except (Exception, asyncio.CancelledError) as error:
+            job.with_suffix(".failure").write_text(failure(error))
+            sys.exit(1)
     else:
         main()

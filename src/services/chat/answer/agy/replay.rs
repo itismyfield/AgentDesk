@@ -18,6 +18,8 @@ use crate::services::tui_o::repost::probe::evidence::{
 use crate::services::tui_o::repost::probe::matcher::{AttributionSnapshot, ObservedMessage};
 use crate::services::tui_o::repost::probe::{ProbeRead, ProbeSession, Progress as Pass};
 use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKind};
+#[cfg(all(unix, any(test, feature = "test-support")))]
+use crate::services::tui_o::store::ChannelStore;
 use crate::services::tui_o::store::StoreError;
 use crate::services::tui_o::store::agy_delivery::{
     Attempt, HistoryFloor, Journal, Receipt, Recorded, Stage, State, TurnKey,
@@ -340,6 +342,40 @@ pub(crate) struct Replay<'a> {
     pub(super) lease: TurnLease,
     pub(super) plan: &'a Plan,
     pub(super) journal: Journal<'a>,
+}
+
+#[cfg(all(unix, any(test, feature = "test-support")))]
+impl<'a> Replay<'a> {
+    pub fn open(
+        store: &'a mut ChannelStore,
+        gate: &'a OwnershipGate,
+        epoch: u64,
+        lease: TurnLease,
+        plan: &'a Plan,
+    ) -> Result<Self, Error> {
+        Self::open_journal(store, gate, epoch, plan, Some(lease))
+    }
+
+    pub fn recover(
+        store: &'a mut ChannelStore,
+        gate: &'a OwnershipGate,
+        epoch: u64,
+        plan: &'a Plan,
+    ) -> Result<Self, Error> {
+        Self::open_journal(store, gate, epoch, plan, None)
+    }
+
+    fn open_journal(
+        store: &'a mut ChannelStore,
+        gate: &'a OwnershipGate,
+        epoch: u64,
+        plan: &'a Plan,
+        lease: Option<TurnLease>,
+    ) -> Result<Self, Error> {
+        Self::under_gate(gate, epoch, plan, || {
+            Journal::open(store, plan.stamp(), lease)
+        })
+    }
 }
 
 impl<'a> Replay<'a> {
@@ -834,6 +870,7 @@ impl<P: Transport + Sync> HistoryReader<'_, P> {
                 author_id: message.bot,
                 content: message.content,
                 rich_embeds: 0,
+                notice: None,
                 footers: Vec::new(),
                 nonce: None,
             })

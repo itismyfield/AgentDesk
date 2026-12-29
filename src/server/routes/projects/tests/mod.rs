@@ -312,6 +312,7 @@ async fn a_paused_tool_frees_the_project_seat_in_the_same_tick_pg() {
     let engine = Engine {
         agent_ports: crate::server::worker_registry::project_agent_ports(),
         close_decision: crate::services::chat::decisions::project::conclude,
+        post_goal: crate::services::chat::decisions::project::POST_GOAL,
         pool: pool.clone(),
         node: world.node.to_owned(),
         bots: None,
@@ -469,6 +470,7 @@ fn tick_engine(
     crate::services::project_engine::Engine {
         agent_ports: crate::server::worker_registry::project_agent_ports(),
         close_decision: crate::services::chat::decisions::project::conclude,
+        post_goal: crate::services::chat::decisions::project::POST_GOAL,
         pool: world.site.pool.clone(),
         node: world.node.to_owned(),
         bots,
@@ -694,8 +696,16 @@ async fn a_finished_project_tells_its_owner_once_even_after_a_restart_pg() {
     .await
     .unwrap();
     assert_eq!(rows.len(), 2);
-    assert!(rows[0].0.ends_with("마지막으로 끝난 일감: A 완료 일감"));
-    let title = rows[1].0.split_once("마지막으로 끝난 일감: ").unwrap().1;
+    let titles = rows
+        .iter()
+        .map(|(message, _)| {
+            let (_, end) = message.split_once("마지막 일감 ‘").unwrap();
+            end.strip_suffix("’까지 마쳤어요. 따로 하실 일은 없어요.")
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(titles[0], "A 완료 일감");
+    let title = titles[1];
     assert!(title.starts_with("B 완료 일감"));
     assert_eq!(title.chars().count(), 100);
     assert!(!title.contains("<@42>"));

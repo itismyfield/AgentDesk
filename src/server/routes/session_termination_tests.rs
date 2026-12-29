@@ -44,7 +44,9 @@ fn state(token: Option<&str>, pool: sqlx::PgPool) -> crate::server::routes::AppS
         config: Arc::new(config(token)),
         batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
         broadcast_tx,
-        health_registry: Some(Arc::new(HealthRegistry::new())),
+        health_registry: Some(Arc::new(
+            crate::services::chat::outbound::registry::new_registry(),
+        )),
         cluster_instance_id: None,
     }
 }
@@ -61,7 +63,7 @@ fn act_route_switch_off_refuses_before_any_read() {
     current_thread().block_on(async {
         let (results, _logs) = capture();
         let disabled = refusal(StatusCode::CONFLICT, "disabled", "terminate disabled");
-        let empty = Arc::new(HealthRegistry::new());
+        let empty = Arc::new(crate::services::chat::outbound::registry::new_registry());
         let valid = body("claude/h/mac-mini:AgentDesk-claude-act", "nonce");
         let unknown = r#"{"session_key":"k","execution_nonce":"n","reason":"r","pane_id":"w1-1"}"#;
         let cases = [
@@ -110,7 +112,9 @@ fn act_route_non_loopback_peer_or_browser_origin_refused() {
     current_thread().block_on(async {
         let forbidden = refusal(StatusCode::FORBIDDEN, "forbidden", "local operator only");
         let pool = closed_pool().await;
-        let registry = Some(Arc::new(HealthRegistry::new()));
+        let registry = Some(Arc::new(
+            crate::services::chat::outbound::registry::new_registry(),
+        ));
         let valid = body("k", "n");
         let bearer = format!("Bearer {TOKEN}");
         for on in [true, false] {
@@ -192,7 +196,9 @@ fn act_route_token_mode_requires_server_admin() {
     switch(false);
     current_thread().block_on(async {
         let pool = closed_pool().await;
-        let registry = Some(Arc::new(HealthRegistry::new()));
+        let registry = Some(Arc::new(
+            crate::services::chat::outbound::registry::new_registry(),
+        ));
         let local = format!("http://127.0.0.1:{}", config(None).server.port);
         let referer = format!("{local}/");
         let (bearer, wrong) = (format!("Bearer {TOKEN}"), "Bearer nope".to_string());

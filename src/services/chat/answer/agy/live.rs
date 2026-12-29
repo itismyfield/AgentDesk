@@ -9,15 +9,14 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::plan::{
-    DONE_SPLIT_VERSION, Piece, Plan, STEERING_NOTICE, UNCONFIRMED_NOTICE, UNREAD_NOTICE, hash,
-    hash_echo,
+    DONE_SPLIT_VERSION, LOST_NOTICE, Piece, Plan, STEERING_NOTICE, UNCONFIRMED_NOTICE,
+    UNREAD_NOTICE, hash, hash_echo,
 };
 use super::replay::{
     self, Error, Evidence, Post, Progress, Replay, SteeredInputs, Transport, abandon_image,
     guarded, post_recorded,
 };
 use super::translate::{ThoughtPiece, Translations};
-use crate::domain::provider::ProviderKind;
 use crate::domain::provider_error::FailureCause;
 use crate::services::agy_acp::relay::output::{
     Activity, RecordedPrompt, RecordedTerminal, RenderedActivity, StopReason, TurnOutput,
@@ -66,6 +65,7 @@ fn speech_cards(ordinal: usize, body_offset: usize, text: &str) -> Vec<RenderedA
             ordinal,
             tool_end: None,
             piece: SPEECH_PIECE + index,
+            notice: false,
             body_offset,
             payload,
         })
@@ -382,7 +382,8 @@ impl<'a> LiveReplay<'a> {
             tool_ends: live
                 .cards
                 .iter()
-                .filter_map(|c| Some((c.ordinal, c.tool_end?)))
+                .filter(|c| !c.speech())
+                .filter_map(|c| Some((c.ordinal, c.activity_end?)))
                 .collect(),
             hidden_through: live.hidden_through,
             posted: self.posted_speech(),
@@ -512,6 +513,10 @@ impl<'a> LiveReplay<'a> {
             }
             Publication::Show => {}
         }
+        let activity_end = activity
+            .notice
+            .then_some(activity.ordinal)
+            .or(activity.tool_end);
         let write = CardWrite {
             payload: activity.payload,
             attempt: Attempt::Prepared,
@@ -526,13 +531,13 @@ impl<'a> LiveReplay<'a> {
             }
             if let Some(pending) = &old.pending {
                 let desired = (pending.payload != write.payload).then_some(write.payload);
-                if old.desired == desired && old.tool_end == activity.tool_end {
+                if old.desired == desired && old.activity_end == activity_end {
                     return Ok(Progress::Complete);
                 }
                 return self.commit(|state| {
                     let card = state.card_mut(index);
                     card.desired = desired;
-                    card.tool_end = activity.tool_end;
+                    card.activity_end = activity_end;
                 });
             }
             if old.payload == write.payload {
@@ -543,13 +548,13 @@ impl<'a> LiveReplay<'a> {
             let live = state.live.as_mut().expect("open live journal");
             match card {
                 Some(index) => {
-                    live.cards[index].tool_end = activity.tool_end;
+                    live.cards[index].activity_end = activity_end;
                     live.cards[index].pending = Some(write);
                 }
                 None => live.cards.push(Card {
                     image,
                     ordinal: activity.ordinal,
-                    tool_end: activity.tool_end,
+                    activity_end,
                     piece: activity.piece,
                     body_offset: activity.body_offset,
                     payload: String::new(),
@@ -580,15 +585,9 @@ impl<'a> LiveReplay<'a> {
         };
         let dialect = prompt.output.dialect;
         let unconfirmed = dialect.streams() && prompt.unconfirmed;
-        let with_notice = |mut footer: String, done: bool| {
-            let lost = prompt.context_lost.then(|| {
-                format!(
-                    "이전 {} 세션을 이어갈 수 없어 새 세션을 시작했습니다.",
-                    dialect.label()
-                )
-            });
-            let restored = (prompt.recovery_pairs > 0 && (done || !prompt.context_lost))
-                .then(|| recovery::notice(prompt.recovery_pairs));
+        let with_notice = |mut footer: String, restored: bool| {
+            let lost = prompt.context_lost.then(|| LOST_NOTICE.to_owned());
+            let restored = restored.then(|| recovery::notice(prompt.recovery_pairs));
             for (mark, notice) in ["\n-# ", " "]
                 .into_iter()
                 .zip(lost.into_iter().chain(restored))
@@ -678,7 +677,10 @@ impl<'a> LiveReplay<'a> {
             posted = 0;
             body = "NO_REPLY".into();
         }
-        let silent = prompt.followup && failure.is_none() && body.trim().is_empty();
+        let silent = prompt.followup
+            && failure.is_none()
+            && prompt.output.screen_error.is_none()
+            && body.trim().is_empty();
         if silent {
             posted = 0;
             body.clear();
@@ -702,20 +704,22 @@ impl<'a> LiveReplay<'a> {
         );
         let background =
             self.lease.key.is_autonomous(self.execution) && prompt.output.screen_inputs.is_empty();
-        if prompt.claude_model_missing() {
+        let model = prompt
+            .claude_model_missing()
+            .then_some(crate::services::turn_summary_line::CLAUDE_MODEL_NOTICE);
+        if let Some(message) = model.or(prompt.output.screen_error) {
             footer.push('\n');
-            footer.push_str(crate::services::turn_summary_line::CLAUDE_MODEL_NOTICE);
+            footer.push_str(message);
         } else if outcome == Outcome::Failed
             && !(prompt.screen_pending.is_some() && matches!(terminal, RecordedTerminal::Refused))
         {
             footer.push('\n');
             footer.push_str(&failure_notice(
-                &dialect.provider(),
                 failure.map_or(FailureCause::Other, |failure| failure.cause()),
                 failure.and_then(|failure| failure.resets()),
             ));
         } else if cancelled && background {
-            footer.push_str("\n-# 실행 중이던 백그라운드 작업도 함께 끝났습니다.");
+            footer.push_str("\n-# 뒤에서 진행하던 작업도 끝났어요. 따로 하실 일은 없어요.");
         }
         let terminal = if silent || answered {
             Terminal::Done {
@@ -729,21 +733,26 @@ impl<'a> LiveReplay<'a> {
             Terminal::Failed
         };
         let done = matches!(&terminal, Terminal::Done { .. });
+        let restored = !silent && prompt.recovery_pairs > 0 && (done || !prompt.context_lost);
         let mut members = steering.joined;
         if cancelled && let Some(pending) = &prompt.screen_pending {
             members.extend(pending);
         }
-        self.save_seal(
+        let plan = self.save_seal(
             *last_seq,
             terminal,
             if silent {
                 String::new()
             } else {
-                with_notice(footer, done)
+                with_notice(footer, restored)
             },
             members.into_iter().collect(),
             Some(&prompt.output),
-        )
+        )?;
+        if restored && dialect.streams() {
+            recovery::publish(dialect.id(), self.lease.key.destination.get(), 0);
+        }
+        Ok(plan)
     }
 
     pub(super) fn discard_unsent(self) -> Result<(), Error> {
@@ -755,8 +764,7 @@ impl<'a> LiveReplay<'a> {
     }
 
     pub(super) fn seal_unsent(&mut self, cause: FailureCause) -> Result<Plan, Error> {
-        let provider = crate::domain::provider::ProviderKind::Antigravity;
-        self.seal_refused(&failure_notice(&provider, cause, None))
+        self.seal_refused(&failure_notice(cause, None))
     }
 
     pub(super) fn seal_refused(&mut self, notice: &str) -> Result<Plan, Error> {
@@ -1095,14 +1103,17 @@ impl<'a> LiveReplay<'a> {
     }
 
     fn piece(&self, card: &Card, text: &str) -> Piece {
-        live_piece(
+        let mut piece = live_piece(
             self.lease.key,
             card.ordinal,
             card.piece,
             card.body_offset,
             text.to_owned(),
             self.origin,
-        )
+        );
+        piece.title =
+            (card.speech() && card.activity_end == Some(card.ordinal)).then_some("응답 대기");
+        piece
     }
 
     fn commit(&mut self, update: impl FnOnce(&mut State)) -> Result<Progress, Error> {
@@ -1231,13 +1242,12 @@ pub(super) fn visible_cards(
             )
         ))
     );
-    let visible = |display: Display| {
+    let level = |display: Display| {
         tool_card_switch::effective(display.global_enabled(), &display.status(root, channel))
-            != Level::Off
     };
-    let tools = visible(Display::Tool);
-    let summarized = output.dialect.provider() == ProviderKind::Codex;
-    let thoughts = !summarized && visible(Display::Thinking);
+    let tool_level = level(Display::Tool);
+    let tools = tool_level != Level::Off;
+    let thoughts = level(Display::Thinking) != Level::Off;
     let join = |first, next| {
         known.tool_ends.get(&first).is_some_and(|end| next <= *end)
             || (tools
@@ -1245,12 +1255,20 @@ pub(super) fn visible_cards(
                 && known.seen.get(&(first, 0)) != Some(&None)
                 && !known.seen.contains_key(&(next, 0)))
     };
-    let cards = output.render_with_speech(finished, &known.posted, join, |ordinal, end, text| {
-        speech_cards(ordinal, end, &render_speech(output, text).0)
-    });
-    if cards.is_empty() {
-        return Vec::new();
-    }
+    let display = |ordinal| (tool_level, known.seen.contains_key(&(ordinal, 0)));
+    let cards = output.render_with_speech(
+        finished,
+        &known.posted,
+        display,
+        join,
+        |ordinal, end, text| {
+            let mut pieces = speech_cards(ordinal, end, &render_speech(output, text).0);
+            if let [one] = pieces.as_mut_slice() {
+                one.notice = output.notice_ends.contains(&end);
+            }
+            pieces
+        },
+    );
     use crate::services::tui_o::writer::tool_images::{ImageBody, image_label};
     let mut visible = Vec::new();
     for activity in cards {
@@ -1303,6 +1321,7 @@ pub(super) fn visible_cards(
                         ordinal,
                         tool_end: None,
                         piece: index + 1,
+                        notice: false,
                         body_offset,
                         payload,
                     },

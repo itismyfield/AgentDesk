@@ -68,7 +68,8 @@ enum Answer {
 impl Answer {
     fn key(&self) -> Option<HostKey> {
         match self {
-            Self::Trust | Self::AllowOnce => Some(HostKey::Enter),
+            Self::Trust => Some(HostKey::Enter),
+            Self::AllowOnce => None,
             Self::Deny => Some(HostKey::Escape),
             Self::Option(number, _) => HostKey::digit(*number),
         }
@@ -125,48 +126,38 @@ fn asked_in(window: &ChoiceWindow, asked: &ChoiceRequest) -> bool {
 
 fn permission_prompt(window: &ChoiceWindow, core: &CoreExecution, project: bool) -> Option<Prompt> {
     let record = window.record.as_ref()?;
-    if record.kind != Some(BlockedKind::Permission) || record.says("multiple prompts") {
+    if !window.folder_trust()
+        || record.says("multiple prompts")
+        || !matches!(window.owner.provider.as_str(), "claude" | "codex")
+    {
         return None;
     }
     let claude = window.owner.provider == "claude";
     let mut prompt = describe(window, project)?;
     prompt.request = Some((record.window_stamp()? as u64, String::new()));
-    if window.folder_trust() && matches!(window.owner.provider.as_str(), "claude" | "codex") {
-        let dir = core.working_dir()?;
-        let path = dir.to_str()?;
-        let node = &window.owner.owner_node;
-        if !dir.is_absolute()
-            || node.is_empty()
-            || !choice_text(path).1
-            || !choice_text(node).1
-            || path.chars().chain(node.chars()).any(char::is_control)
-        {
-            return None;
-        }
-        let scope = if claude {
-            "저장소와 홈 폴더가 함께 포함될 수 있어요. "
-        } else {
-            ""
-        };
-        prompt.text = format!(
-            "{TRUST}\n컴퓨터 {node}\n```\n{path}\n```\n{scope}신뢰하면 폴더 설정과 훅이 명령을 실행할 수 있어요. 터미널 목록에서 직접 확인할 수도 있어요."
-        );
-        prompt.text = prompt
-            .text
-            .replace('@', "@\u{200b}")
-            .replace("://", ":/\u{200b}/");
-        prompt.down = claude;
-        prompt.choices.push(Answer::Trust);
-    } else if claude && !window.first_screen && record.status_id.is_none() {
-        let target = record.message().strip_prefix("approve Bash: ")?;
-        let text = permission_text(target).unwrap_or_default();
-        prompt.text = format!(
-            "요청을 전할 연결이 없어 거절만 누를 수 있어요. 터미널에서 답해 주세요.\n```\n{text}\n```"
-        );
-    } else {
+    let dir = core.working_dir()?;
+    let path = dir.to_str()?;
+    let node = &window.owner.owner_node;
+    if !dir.is_absolute()
+        || node.is_empty()
+        || !choice_text(path).1
+        || !choice_text(node).1
+        || path.chars().chain(node.chars()).any(char::is_control)
+    {
         return None;
     }
-    prompt.choices.push(Answer::Deny);
+    let scope = claude
+        .then_some("저장소와 홈 폴더가 함께 포함될 수 있어요. ")
+        .unwrap_or_default();
+    prompt.text = format!(
+        "{TRUST}\n컴퓨터 {node}\n```\n{path}\n```\n{scope}신뢰하면 폴더 설정과 훅이 명령을 실행할 수 있어요. 터미널 목록에서 직접 확인할 수도 있어요."
+    );
+    prompt.text = prompt
+        .text
+        .replace('@', "@\u{200b}")
+        .replace("://", ":/\u{200b}/");
+    prompt.down = claude;
+    prompt.choices = vec![Answer::Trust, Answer::Deny];
     Some(prompt)
 }
 
@@ -185,6 +176,10 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
         _ if !claude && !project && choice.is_none() && kind != Some(Permission) => return None,
         Some(Question) => ("질문", "질문에 답해 주세요."),
         Some(Permission) if window.folder_trust() => ("권한 요청", TRUST),
+        Some(Permission) if choice.is_none() => (
+            "권한 요청",
+            "권한을 직접 선택해 주세요. 대화를 멈추려면 `!stop`을 입력해 주세요.",
+        ),
         Some(Permission) => ("권한 요청", "권한을 허용할지 직접 선택해 주세요."),
         _ if !project && !window.first_screen => return None,
         Some(Auth) => ("로그인 요청", "로그인해 주세요."),
@@ -204,7 +199,9 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
         ..Default::default()
     };
     if window.first_screen || (kind == Some(Permission) && choice.is_none()) {
-        prompt.text = format!("터미널 목록에서 이 대화의 {provider} 창을 열고 {action}");
+        prompt.text = format!(
+            "{kind_name} 단계에서 멈췄어요. 터미널 목록에서 이 대화의 {provider} 창을 열고 {action}"
+        );
         prompt.waiting = project.then(|| prompt.text.clone());
         return Some(prompt);
     }
@@ -351,6 +348,15 @@ impl Card {
         Ok(json!(surface.render_as(id, phase)?.message))
     }
 
+    fn hook(&self) -> Option<&str> {
+        let (_, id) = self.prompt.request.as_ref()?;
+        id.starts_with("hook-v1/").then_some(id)
+    }
+
+    fn recorded(&self) -> bool {
+        self.nonce == self.opened.simple().to_string()
+    }
+
     fn shows(&self, boot: Uuid, window: &ChoiceWindow, prompt: &Prompt) -> bool {
         if self.nonce != window.nonce {
             return false;
@@ -360,6 +366,9 @@ impl Card {
                 && self.picked.is_some()
                 && (((window.answers_by_text() || window.location.is_none())
                     && self.prompt.request == prompt.request)
+                    || self
+                        .hook()
+                        .is_some_and(|id| prompt.request.as_ref().is_some_and(|r| r.1 == id))
                     || (self.prompt.reported_at.is_some()
                         && self.prompt.reported_at == prompt.reported_at
                         && (self.state == State::Sending
@@ -409,6 +418,13 @@ impl Row {
             let (channel, message) = (ChannelId::new(card.channel), MessageId::new(card.message));
             match dispatch_channel_edit(http, channel, message, card.body()?).await {
                 Ok(_) => {}
+                Err(error)
+                    if card.state == State::Open && super::http::is_unknown_message(&error) =>
+                {
+                    return Ok(
+                        shared_config::change_choice(pool, &card.nonce, &self.raw, None).await?,
+                    );
+                }
                 Err(error)
                     if super::http::is_missing_message_or_channel(&error)
                         && card.state == State::Closed => {}
@@ -581,24 +597,20 @@ fn send<W: FnOnce()>(
             Answer::Deny => ("deny", accepted("거절")),
             Answer::Trust => return Sent::Changed,
         };
+        let Some(execution) =
+            owner().filter(|run| run.execution_nonce == window.nonce && run.owner == window.owner)
+        else {
+            return Sent::Changed;
+        };
         if window.location.is_some() {
-            let Some(execution) = owner() else {
-                return Sent::Changed;
-            };
-            if execution.execution_nonce == window.nonce
-                && execution.owner == window.owner
-                && execution.location == window.location
+            if execution.location == window.location
                 && execution.external().is_none()
                 && claim()
-                && hook_server::decide(&window.nonce, *seq, label == "allow")
+                && hook_server::decide(&window.nonce, *seq, id, label == "allow")
             {
                 return message;
             }
-        } else if (matches!(choice, Answer::Option(..))
-            || owner().is_some_and(|run| {
-                run.execution_nonce == window.nonce && run.owner == window.owner
-            }))
-            && claim()
+        } else if claim()
             && let Some(turn) = recorded_state(card.channel)
             && turn.execution == window.opened
             && turn.question.as_ref() == window.question.as_ref().map(|q| &q.request)
@@ -719,64 +731,48 @@ struct Worker {
     posting: Option<String>,
     done: Option<(Uuid, Option<(u64, String)>)>,
     boot: Uuid,
-    started: Instant,
+    lost: Option<Instant>,
+    preferred: Option<String>,
 }
 
 impl Worker {
-    async fn recorded(&self) -> Option<ChoiceWindow> {
-        let turn = recorded_state(self.channel)?;
-        let request = turn.question?;
-        let nonce = turn.execution.simple().to_string();
-        let owner = if matches!(request.2, ChoiceRequest::Approval { .. }) {
-            let bot = &self.shared.token_hash;
-            let run =
-                channel_execution(&self.pool, bot, &self.provider, self.channel.into()).await?;
-            if run.execution_nonce != nonce || turn.owner.is_some_and(|o| o != run.owner) {
-                return None;
-            }
-            run.owner
-        } else {
-            turn.owner?
-        };
-        Some(ChoiceWindow {
+    async fn seen(&self) -> Option<Option<ChoiceWindow>> {
+        let ours = |window: &ChoiceWindow| window.belongs(&self.shared, &self.provider);
+        let live = |run: HostedExecution, opened, request, hook: bool| ChoiceWindow {
+            nonce: run.execution_nonce,
+            owner: run.owner,
+            location: if hook { run.location } else { None },
             first_screen: false,
-            opened: turn.execution,
-            nonce,
-            owner,
+            opened,
             record: None,
-            location: None,
             question: Some(WindowQuestion {
                 request,
                 by_text: false,
             }),
-        })
-    }
-
-    async fn seen(&self) -> Option<Option<ChoiceWindow>> {
-        let ours = |window: &ChoiceWindow| window.belongs(&self.shared, &self.provider);
+        };
+        let channel = self.channel.into();
         if self.provider == ProviderKind::Claude
-            && let Some((seq, nonce, ask)) = hook_server::permission(self.channel)
-            && let Some(run) =
-                admitted_execution(&self.shared, &self.provider, self.channel.into(), None).await
+            && let Some((nonce, request)) =
+                hook_server::permission(self.channel, self.preferred.as_deref())
+            && let Some(run) = admitted_execution(&self.shared, &self.provider, channel, None).await
             && run.execution_nonce == nonce
             && run.location.is_some()
             && run.external().is_none()
         {
-            return Some(Some(ChoiceWindow {
-                nonce,
-                owner: run.owner,
-                location: run.location,
-                first_screen: false,
-                opened: Uuid::from_u128(seq as u128),
-                record: None,
-                question: Some(WindowQuestion {
-                    request: (seq, seq.to_string(), ask),
-                    by_text: false,
-                }),
-            }));
+            let opened = Uuid::from_u128(request.0 as u128);
+            return Some(Some(live(run, opened, request, true)));
         }
-        if let Some(window) = self.recorded().await.filter(ours) {
-            return Some(Some(window));
+        let bot = &self.shared.token_hash;
+        if let Some(turn) = recorded_state(self.channel)
+            && let Some(request) = turn.question
+            && let Some(run) = channel_execution(&self.pool, bot, &self.provider, channel).await
+            && run.execution_nonce == turn.execution.simple().to_string()
+            && turn.owner.is_none_or(|o| o == run.owner)
+        {
+            let window = live(run, turn.execution, request, false);
+            if ours(&window) {
+                return Some(Some(window));
+            }
         }
         let windows = CHOICE_WINDOWS.borrow();
         let window = windows.get(&self.channel)?;
@@ -797,6 +793,7 @@ impl Worker {
             self.posting = None;
         }
         let mut row = Row::load(&self.pool, nonce).await?;
+        self.preferred = row.as_ref().and_then(|r| r.card.hook().map(str::to_owned));
         let project = window.is_some() && sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT FROM stage_runs WHERE state <> 'settled' AND revoked_at IS NULL AND evidence->>'thread_id' = $1)"
         ).bind(self.channel.to_string()).fetch_one(&self.pool).await?;
@@ -804,19 +801,30 @@ impl Worker {
             return Ok(Some(Duration::ZERO));
         }
         if let Some(row) = &mut row
-            && row.card.boot != self.boot
-            && (matches!(row.card.state, State::Open | State::Clicked)
-                || self.provider == ProviderKind::Codex && row.card.picked.is_some())
+            && row.card.state != State::Closed
+            && window.as_ref().is_none_or(|w| w.nonce == row.card.nonce)
         {
-            if seen.is_none() && self.started.elapsed() < SEEN_AGAIN_WITHIN {
-                return Ok(Some(RETRY));
-            }
-            if let Some(window) = &window
-                && window.record.is_some()
+            let card = &row.card;
+            let old = card.boot != self.boot;
+            let question = window.as_ref().and_then(|w| w.question.as_ref());
+            let missing = match card.hook() {
+                Some(id) => question.is_none_or(|q| q.request.1 != id),
+                None => old && (seen.is_none() || card.recorded() && window.is_none()),
+            };
+            if missing
+                && let Some(left) = SEEN_AGAIN_WITHIN
+                    .checked_sub(self.lost.get_or_insert_with(Instant::now).elapsed())
             {
-                self.resume(row, window).await?;
+                self.nonce = Some(card.nonce.clone());
+                return Ok(Some(left.min(RETRY)));
+            }
+            if let Some(w) = &window
+                && (old || w.opened != card.opened && w.record.is_none())
+            {
+                self.resume(row, w).await?;
             }
         }
+        self.lost = None;
         let prompt = self.prompt(window.as_ref(), project).await?;
         let now = window.zip(prompt);
         let http = crate::services::chat::outbound::bot_http::bot(&self.shared.http);
@@ -897,32 +905,57 @@ impl Worker {
 
     async fn resume(&self, row: &mut Row, window: &ChoiceWindow) -> Result<(), Error> {
         let card = &row.card;
-        let at = window.record.as_ref().and_then(|r| r.window_stamp());
-        let here = card.nonce == window.nonce && card.channel == self.channel;
+        if card.channel != self.channel {
+            return Ok(());
+        }
         let project = card.prompt.waiting.is_some();
-        let by_text = window.answers_by_text();
-        let same = here && at.is_some() && card.prompt.reported_at == at;
-        if let Some(kept) = card.prompt.kept.clone().filter(|_| same) {
-            restore_choice_request(&window.nonce, kept);
-        } else if !here
-            || (!by_text
+        let live = window.record.is_none();
+        let hook = card.hook();
+        if let Some(record) = &window.record {
+            if card.state != State::Open || hook.is_some() || card.recorded() {
+                return Ok(());
+            }
+            let at = record.window_stamp();
+            let same = at.is_some() && card.prompt.reported_at == at;
+            if let Some(kept) = card.prompt.kept.clone().filter(|_| same) {
+                restore_choice_request(&window.nonce, kept);
+            } else if !window.answers_by_text()
                 && !same
-                && ((!project && !window.first_screen) || card.prompt.request.is_some()))
-        {
+                && ((!project && !window.first_screen) || card.prompt.request.is_some())
+            {
+                return Ok(());
+            }
+        } else if card.state == State::Sending && hook.is_none() {
             return Ok(());
         }
         let Some(mut prompt) = self.prompt(Some(window), project).await? else {
             return Ok(());
         };
-        prompt.reported_at = card.prompt.reported_at;
+        if !live {
+            prompt.reported_at = card.prompt.reported_at;
+        }
         let request = std::mem::replace(&mut prompt.request, card.prompt.request.clone());
-        if card.state == State::Open
-            && prompt == card.prompt
-            && (card.prompt.kept.is_some() || request == card.prompt.request)
-        {
+        let same = match (hook, live) {
+            (Some(id), _) => request.as_ref().is_some_and(|r| r.1 == id),
+            (None, true) => card.recorded() && request == card.prompt.request,
+            (None, false) => card.prompt.kept.is_some() || request == card.prompt.request,
+        };
+        let notice = live
+            && card.state == State::Open
+            && card.prompt.request.is_none()
+            && card.prompt.title == prompt.title
+            && card.prompt.choices.is_empty();
+        if notice || same && prompt == card.prompt {
+            prompt.request = request;
             row.change(&self.pool, |card| {
                 (card.boot, card.opened) = (self.boot, window.opened);
-                card.prompt.request = request;
+                card.prompt = prompt;
+                if card.state == State::Sending {
+                    card.state = State::Open;
+                    card.picked = None;
+                    card.result =
+                        Some("답을 보냈는지 확인하지 못했어요. 다시 선택해 주세요.".into());
+                }
                 card.revision += 1;
             })
             .await?;
@@ -970,6 +1003,20 @@ impl Worker {
         Ok(())
     }
 
+    async fn recorded_end(&self, nonce: &str) -> Result<&'static str, Error> {
+        use crate::services::session_host::{HostLiveness, registry};
+        let bot = &self.shared.token_hash;
+        let run = channel_execution(&self.pool, bot, &self.provider, self.channel.into()).await;
+        if let Some(run) = run
+            && run.execution_nonce == nonce
+            && tokio::task::spawn_blocking(move || registry::recorded_liveness(&run)).await?
+                == HostLiveness::DeadOrAbsent
+        {
+            return Ok("기다리던 실행이 끝났어요. 대화를 이어서 요청해 주세요.");
+        }
+        Ok("실행 상태를 확인하지 못했어요. 대화를 다시 확인해 주세요.")
+    }
+
     async fn advance(
         &mut self,
         row: &mut Row,
@@ -987,10 +1034,14 @@ impl Worker {
         let Some((window, prompt)) = same else {
             if row.card.state != State::Closed {
                 let ours = row.card.boot == self.boot;
-                let recorded = row.card.nonce == row.card.opened.simple().to_string();
+                let recorded = row.card.recorded();
                 let seen = ours && CHOICE_WINDOWS.borrow().contains_key(&self.channel);
                 let why = match (ours, recorded || seen, row.card.state) {
+                    _ if recorded && !ours => self.recorded_end(&row.card.nonce).await?,
                     (.., State::Sending) => DELIVERY_UNKNOWN,
+                    _ if row.card.hook().is_some() => {
+                        "요청 연결이 끊겼어요. 터미널에서 답하거나 `!stop`으로 대화를 멈춰 주세요."
+                    }
                     (false, ..) => RESTARTED,
                     (_, false, _) => "창을 더 확인할 수 없어 닫았어요. 터미널에서 답해 주세요.",
                     (.., State::Clicked) => MOVED,
@@ -1225,7 +1276,8 @@ pub(super) async fn follow(shared: Weak<SharedData>, provider: ProviderKind) {
                 nonce,
                 posting: None,
                 done: None,
-                started: Instant::now(),
+                lost: None,
+                preferred: None,
             };
             serving.insert(workers.spawn(worker.run()).id(), channel);
         }

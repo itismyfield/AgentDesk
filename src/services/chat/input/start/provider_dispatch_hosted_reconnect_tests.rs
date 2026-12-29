@@ -112,7 +112,11 @@ async fn attached_thread_keeps_its_conversation_after_restart_pg() {
             }
             let thread = Selection::thread(context, id, target.1).await.unwrap();
             let state = (None, false, folder.path().display().to_string());
-            let ctx = (&(&http).into(), &shared, &provider);
+            let ctx = (
+                &crate::services::chat::outbound::channel::turn_io(&http),
+                &shared,
+                &provider,
+            );
             let session = Selection::settle(ctx, target, thread, state, "restart", None).await;
             let (port, server) = selector_api(&rig.pool).await;
             let key = rig.session_key();

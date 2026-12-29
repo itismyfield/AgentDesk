@@ -107,11 +107,25 @@ The host must report the same timestamp and window before it receives a choice k
 
 - **Folder trust** uses a single blocked permission record, a matching execution and an absolute working directory. The host identifies Codex by `startup/trust`. Claude can also report the OSC message `trust this folder`. The same Claude signal can include the repository and home directory, so the card warns about both. The card shows the execution computer, directory and the risk of running hooks. The server rechecks ownership, location, directory, status and timestamp before sending keys. The host cannot compare and send atomically. Local keyboard input can still change the selection between checks. Other pending sessions stay ineligible for ordinary input.
 - **Permission details** show the command or the tool and file name. Edit text, file contents, search terms, prompts and third-party arguments stay out of the card and its stored copy. The user can inspect private details at the execution computer and choose once or refuse. Unsafe or incomplete command text leaves only refusal. The acknowledgement confirms that AgentDesk received the selection. The connection may close before the provider receives it.
-- **Claude screen** sends the answer to the individual live `PermissionRequest` hook. A subagent can ask while the root is working. A disconnect, server restart or handover discards the pending hook. The terminal can still receive a manual answer. A single-select question with 1–9 options must match the recorded title and ordered labels and fit on the card.
+- **Terminal prompts** do not supply button labels through status text. When a permission card has no live request, Discord cannot deliver a refusal either. Answer in the terminal or use `!stop` to stop the turn. Model, safeguard and usage-limit menus without ordered choices cannot be answered from Discord.
+- **Claude screen** sends the answer to the individual live `PermissionRequest` hook. A subagent can ask while the root is working. A running hook can reconnect to the same endpoint for up to 90 seconds after a disconnect. The overall wait is limited to 86,390 seconds. Each attempt has a separate receipt. The hook checks a keyed response bound to that attempt and the original request before returning a decision. A terminal answer remains possible. Hooks launched before this change cannot reconnect. A single-select question with 1–9 options must match the recorded title and ordered labels and fit on the card.
 - **Codex screen** uses the session record for the question and its options. A synchronous `request_user_input` requires a live `blocked` window with `kind=question`. The selected number and Enter go to that window. An unanswered agent message with `delivery=async` can open a card during `working`, `done` or `idle`. The same card stays active across those transitions. A click submits the label as user text. The card acknowledges the selected label when the session host confirms text submission. An uncertain submission keeps the warning. Permission and folder trust prompts cannot receive a question answer.
 - **Codex official** uses the [recorded relay](../src/services/agy_acp/relay/recorded_turn.rs) for a single, non-secret form with enumerated answers. The reply contains the field ID and the selected value. The adapter continues the conversation. Plain text and free responses have no choice buttons.
 - **Official permissions** use `session/request_permission`. Only a `switch_mode` call offering `exit-plan-bypass` or `implement_plan` can continue automatically. The relay matches each decision to the session and request. A missing or ambiguous one-time option leaves refusal available. Active, recovered, scheduled and autonomous turns use the original channel or thread and the same human access checks. The relay cancels an empty request or an unanswered request inherited during setup. It cancels and records a refusal notice if the worker cannot enable a card within eight seconds. A worker serving an open card renews the delivery check for 90 seconds at a time. A human can take longer to answer. Setup and recovery retain their own deadlines.
 - **Claude adapter refusals** can happen before ACP sends a question. The pinned adapter rejects some dangerous removal commands internally. When the failed result carries this safety message, the reply reports the refusal and the command. There is no pending call for a button to answer.
+
+### Restarting the server
+
+A surviving Claude hook or an unanswered official relay request can reclaim its original
+message. The card waits up to 30 seconds from losing the connection, including when the
+terminal status arrives first. A new revision invalidates older buttons. An already saved
+click is checked against the current user permissions and request before dispatch. A Claude
+hook reconnecting during an interrupted send requires a fresh click. If the message was
+deleted, one worker may replace it after Discord confirms the deletion.
+
+A normal systemd service stop also ends AI processes in the service control group. If the
+relay has ended, continue the conversation with a new request. If the server cannot verify
+the execution, check the conversation before continuing.
 
 ### Permission and question card transitions
 
@@ -122,10 +136,10 @@ stateDiagram-v2
     Open --> Open: Same question across turn end, restart or updated details
     Open --> Clicked: First authorized Discord user selects an active button
     Clicked --> Sending: Recheck authorization and claim once
-    Sending --> Open: Input explicitly refused
+    Sending --> Open: Input explicitly refused or same live hook reconnected
     Open --> Closed: Answered elsewhere, source changed or permission card unavailable
     Clicked --> Closed: Source or access changed before dispatch
-    Sending --> Closed: Submitted, uncertain or interrupted by restart
+    Sending --> Closed: Submitted, uncertain or no surviving hook
     Closed --> Closed: Same async question or uncertain delivery
     Closed --> Absent: Source retires or changes
 ```
@@ -140,7 +154,7 @@ stateDiagram-v2
 | Text answer, changed question, lost ownership or new session | Stay absent | Close | Close | Close without retry | Stay closed |
 | Explicit refusal before input | Stay absent | Wait | Wait | Reopen with new revision | Stay closed |
 | Submitted or uncertain outcome | Stay absent | Wait | Wait | Close | Stay closed |
-| Recover stored card | Stay absent | Revalidate or retire | Retire | Mark delivery unknown without replay | Keep closed while the same question is pending |
+| Recover stored card | Stay absent | Revalidate or retire | Recheck live request and human access | Reopen the same live hook for a new click or mark delivery unknown | Keep closed while the same question is pending |
 | Disable buttons and retire | Stay absent | Wait | Wait | Wait | Retain the closed card for the same async question or uncertain delivery |
 
 ### What the live check covered

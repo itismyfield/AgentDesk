@@ -268,8 +268,12 @@ impl Stream {
     }
 
     async fn logged(&self, needle: &str) {
+        Self::wait_for_record(&self.relay, needle).await;
+    }
+
+    async fn wait_for_record(relay: &TestRelay, needle: &str) {
         until(|| {
-            records(&self.relay).iter().any(|entry| {
+            records(relay).iter().any(|entry| {
                 matches!(&entry.record, Record::Inbound { raw, .. }
                     if String::from_utf8_lossy(raw).contains(needle))
             })
@@ -561,6 +565,75 @@ async fn missing_session_opens_a_new_conversation_and_active_writer_holds_the_fr
             .await;
         }
     }
+}
+
+#[tokio::test]
+async fn codex_posts_thoughts_before_the_answer_and_keeps_recovery_on_the_first_footer() {
+    use crate::services::{
+        chat::agy_delivery::LiveReplay, provider::session_prompt, turn_summary_line::recovery,
+    };
+    within(async {
+        let channel = 8_834_612;
+        let mut stream = Stream::start_on(Dialect::Codex, channel, Path::new("/tmp")).await;
+        let token = CancelToken::new();
+        let provider = Dialect::Codex.provider();
+        session_prompt::arm(&token, None, &provider, channel, "fresh", vec![]);
+        token.plan_recent_pairs(3);
+        recovery::publish("codex", channel, 3);
+        let (relay, root) = (&stream.relay, stream.root.path());
+        let key = relay.key;
+        let lease = TurnLease {
+            key,
+            revision: NonZeroU64::MIN,
+        };
+        let source = (stream.execution(), &[][..], None);
+        let gate = &*stream.gate;
+        let mut live =
+            LiveReplay::reserve_recorded(root, gate, stream.epoch, lease, source, None).unwrap();
+        let port = Wire::default();
+        let expected = [
+            "-# 💭 생각\nNext step here",
+            "-# 💭 생각\n다음 생각",
+            "-# 💭 생각\n마지막 생각",
+        ];
+        let request = relay.request(Some(&token));
+        let mut seen = Observation::default();
+        let drive = prompt_recorded(&relay.launch, request, (gate, stream.epoch), &mut seen);
+        let agent = &mut stream.agent;
+        let (done, ()) = tokio::join!(drive, async {
+            let id = agent.open().await;
+            for (item, text, shown) in [
+                ("a", "I'm looking at how the", 0),
+                ("a", " token is refreshed.", 0),
+                ("b", "Next step", 0),
+                ("b", " here", 0),
+                ("c", "다음 생각", 1),
+                ("d", "마지막 생각", 2),
+            ] {
+                let thought = json!({"sessionUpdate":"agent_thought_chunk","messageId":item,
+                    "content":{"type":"text","text":text}});
+                agent.update(thought).await;
+                Stream::wait_for_record(relay, text).await;
+                live.capture(root, &snapshot(relay, key).output, None)
+                    .unwrap();
+                live.drain_all(&port, &Delivery).await.unwrap();
+                assert_eq!(contents(&port), &expected[..shown]);
+            }
+            agent.say("answer").await;
+            agent.end(id).await;
+        });
+        done.unwrap();
+        let prompt = snapshot(relay, key);
+        live.capture(root, &prompt.output, prompt.terminal.as_ref())
+            .unwrap();
+        live.drain_all(&port, &Delivery).await.unwrap();
+        assert_eq!(contents(&port), expected);
+        let plan = live.seal(&prompt, None, Default::default(), None).unwrap();
+        let next = recovery::for_turn("codex", channel, chrono::Utc::now(), "screen");
+        assert!(plan.footer.payload.contains("최근 대화 3개"));
+        assert_eq!(next, None);
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -862,7 +935,11 @@ async fn codex_form_returns_one_answer_even_after_end_turn() {
         stream.agent.over().await;
         stream.logged("idle").await;
         let wire = Wire::default();
+        let before = open().await;
+        stream.restart().await;
+        stream.watch(&wire);
         let turn = open().await;
+        assert!(!before.pick("Red".into(), || {}));
         assert!(turn.pick("Blue".into(), || stream.watch(&wire)));
         assert!(!turn.pick("Red".into(), || stream.watch(&wire)));
         reply(&mut stream.agent, "question_0").await;
@@ -968,8 +1045,8 @@ async fn stop_during_an_autonomous_turn_ends_the_execution_and_resumes() {
         until(|| stream.sealed().is_some()).await;
         let (body, footer, _) = stream.sealed().unwrap();
         assert_eq!(body, "partial answer");
-        assert!(footer.starts_with("-# ⏹ 중단\n"), "{footer}");
-        assert!(footer.contains("백그라운드 작업도 함께"), "{footer}");
+        assert!(footer.starts_with("-# 중단했습니다\n"), "{footer}");
+        assert!(footer.contains("뒤에서 진행하던 작업도"), "{footer}");
         assert_eq!(contents(&wire), [body, footer]);
         until(|| !autonomous::watched(CHANNEL, stream.execution())).await;
 
@@ -1117,6 +1194,13 @@ fn concurrent_tool_turns(adopt: bool) {
         .execute(pool)
         .await
         .unwrap();
+        let profile = Uuid::new_v4().to_string();
+        if dialect == Dialect::Codex {
+            use crate::services::turn_summary_line::quota;
+            let now = chrono::Utc::now().timestamp();
+            let data = json!({"buckets":[{"name":"7d","used":36,"limit":100,"reset":now+86400}]});
+            quota::publish("codex", &profile, &data.to_string(), now);
+        }
         let source = TranscriptSource {
             typing_bot: Some("fixture".into()),
             session_key,
@@ -1128,6 +1212,7 @@ fn concurrent_tool_turns(adopt: bool) {
             channel_context: false,
             prompt_context: None,
             default_usage_profile: false,
+            usage_profile_id: Some(profile),
         };
         LiveReplay::reserve_for_test(
             root,
@@ -1232,6 +1317,14 @@ fn concurrent_tool_turns(adopt: bool) {
             .collect();
         assert_eq!(answers.len(), 1, "{dialect:?} {posted:?}");
         assert!(answers[0].contains(&answer), "{dialect:?} {posted:?}");
+        if dialect == Dialect::Codex {
+            assert!(
+                posted
+                    .iter()
+                    .any(|post| post.contains("⏱") && post.contains("7d 36%")),
+                "{posted:?}"
+            );
+        }
         assert!(unfinished(root, channel).unwrap().is_empty(), "{dialect:?}");
         let (done, seen) = stream
             .turn(stream.next(), async |agent: &mut Agent| {
@@ -1651,8 +1744,9 @@ async fn agy_compact_posts_confirmation_after_empty_end_turn() {
     .await;
 }
 
-const UNKNOWN: &str = "-# ⚠️ 오류\nprovider가 응답을 완료하지 못했어요.";
-const LIMIT: &str = "-# ⚠️ 오류\nAntigravity 계정 사용량 한도에 도달했어요.\n\
+const STOPPED: &str = "-# 중단했습니다\n답변을 멈췄어요. 따로 하실 일은 없어요.";
+const UNKNOWN: &str = "-# 답변 실행 실패\n답을 끝까지 받지 못했어요. 잠시 뒤 다시 보내 주세요.";
+const LIMIT: &str = "-# 답변 실행 실패\n계정 사용량 한도에 도달했어요.\n\
     한도가 재설정될 때까지 기다리거나, 사용 가능한 다른 계정으로 전환해 주세요.";
 
 #[tokio::test]
@@ -1697,7 +1791,7 @@ async fn stopped_turn_keeps_its_partial_body() {
             assert_eq!(outcome, TerminalOutcome::Cancelled);
             let cards = journal["live"]["cards"].to_string();
             assert_eq!(cards.contains("before"), updates.len() > 1, "{cards}");
-            assert_eq!(shown(&journal), (Some(body), "-# ⏹ 중단"));
+            assert_eq!(shown(&journal), (Some(body), STOPPED));
             assert_eq!(to_post, unposted);
             let (outcome, journal, to_post) = sealed(dialect, updates, Value::Null).await;
             assert_eq!(outcome, TerminalOutcome::Failed);
@@ -1711,7 +1805,7 @@ async fn stopped_turn_keeps_its_partial_body() {
     ] {
         let (outcome, journal, to_post) = sealed(Dialect::Agy, updates, stopped.clone()).await;
         assert_eq!(outcome, TerminalOutcome::Cancelled);
-        assert_eq!(shown(&journal), (Some(body), "-# ⏹ 중단"));
+        assert_eq!(shown(&journal), (Some(body), STOPPED));
         assert_eq!(to_post, unposted);
     }
 }

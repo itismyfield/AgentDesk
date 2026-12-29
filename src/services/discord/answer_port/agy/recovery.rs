@@ -22,12 +22,18 @@ impl answer_port::GatewayPort {
             send: Arc::new(move |channel, content| {
                 let http = send.clone();
                 Box::pin(async move {
-                    crate::services::chat::http::send_channel_message(&http, channel, content)
-                        .await
-                        .map(drop)
-                        .map_err(|error| -> Box<dyn std::error::Error + Send + Sync> {
-                            Box::new(error)
-                        })
+                    crate::services::chat::http::send_notice(
+                        &http,
+                        channel,
+                        content,
+                        "결과 미확인",
+                        None,
+                    )
+                    .await
+                    .map(drop)
+                    .map_err(
+                        |error| -> Box<dyn std::error::Error + Send + Sync> { Box::new(error) },
+                    )
                 })
             }),
             wake: Arc::new(move |shared, channel| wake_timer(&wake, shared, channel)),
@@ -88,7 +94,8 @@ pub async fn adopt_restarted_turns(
 ) -> Vec<u64> {
     use crate::domain::ids::{ChannelId, UserId};
     use crate::services::chat::{
-        bot_runtime::increment_global_active, mailbox_clear_recovery_marker, task_supervisor,
+        bot_runtime::increment_global_active, mailbox_finish::mailbox_clear_recovery_marker,
+        task_supervisor,
     };
 
     if Dialect::named(shared.provider.as_str()).is_none() {

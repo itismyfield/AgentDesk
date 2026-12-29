@@ -1,3 +1,4 @@
+use crate::services::chat::outbound::channel::turn_io;
 use adk_runtime::services::discord_http::admitted;
 use std::sync::Arc;
 
@@ -10,8 +11,8 @@ use crate::domain::provider::ProviderKind;
 use crate::services::turn_orchestrator::{ClaimObservation, Intervention};
 
 use super::super::{
-    MailboxEnqueueOutcome, RuntimeChannelBindingStatus, SharedData, queue, reaction_cleanup,
-    resolve_runtime_channel_binding_status, status,
+    RuntimeChannelBindingStatus, SharedData, queue, queue_dispatch::MailboxEnqueueOutcome,
+    reaction_cleanup, resolve_runtime_channel_binding_status, status,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,8 +142,14 @@ pub(super) trait CatchUpDiscordApi: Sync {
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             if let Some(http) = self.discord_http()
-                && let Err(error) =
-                    super::super::http::send_channel_message_reply(http, original, notice).await
+                && let Err(error) = super::super::http::send_notice(
+                    http,
+                    crate::domain::ids::ChannelId::new(original.channel_id.get()),
+                    &notice,
+                    "입력 만료",
+                    Some(original),
+                )
+                .await
             {
                 tracing::warn!(%error, channel_id = %original.channel_id, message = %original.id, "catch-up expiry reply failed");
             }
@@ -213,7 +220,7 @@ impl CatchUpDiscordApi for SerenityCatchUpDiscordApi<'_> {
         channel_id: ChannelId,
     ) -> BoxFuture<'a, RuntimeChannelBindingStatus> {
         Box::pin(async move {
-            resolve_runtime_channel_binding_status(&self.http.into(), provider, channel_id).await
+            resolve_runtime_channel_binding_status(&turn_io(self.http), provider, channel_id).await
         })
     }
 

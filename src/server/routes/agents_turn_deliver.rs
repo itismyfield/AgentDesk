@@ -23,6 +23,7 @@ use crate::services::session_forwarding::{self as forwarding, AuditCaller};
 pub(super) mod agy_input;
 mod audit;
 pub(super) mod card;
+pub(super) mod channel;
 mod origin_admission;
 
 const MAX_SOURCE_LEN: usize = 64;
@@ -105,6 +106,9 @@ pub(super) fn refuse_decision_source(
     metadata: Option<&Value>,
 ) -> Option<RouteResponse> {
     use crate::services::chat::decision_drain::{SOURCE_REFUSED, self_declared};
+    if metadata.is_some_and(|v| v.get("imessage_channel").is_some()) {
+        return Some(bad_request("reserved_channel"));
+    }
     self_declared(source, metadata).then(|| bad_request(SOURCE_REFUSED))
 }
 
@@ -618,7 +622,7 @@ mod tests {
             let seed = crate::db::agents::insert_agent_channels_for_tests;
             seed(&pool, agent, Some(&channel.to_string()), None).await;
         }
-        let registry = Arc::new(HealthRegistry::new());
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         let mut runtimes = Vec::new();
         for (_, channel) in agents {
             runtimes.push(register_inject_runtime(&registry, &[channel], Some(pool.clone())).await);
@@ -882,3 +886,8 @@ mod agy_input_pg_tests;
 
 #[cfg(all(test, unix))]
 mod legacy_origin_tests;
+
+#[test]
+fn imessage_off_skips_runtime_preparation() {
+    channel::start(None, || panic!("unexpected runtime preparation"));
+}
