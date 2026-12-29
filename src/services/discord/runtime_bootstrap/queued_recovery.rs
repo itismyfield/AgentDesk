@@ -1,4 +1,7 @@
 use super::super::session_runtime::resolve_queued_channel_binding_status;
+use super::super::*;
+
+#[cfg(test)]
 use super::*;
 use crate::services::discord::shared_state::RestartWork;
 use std::collections::HashSet;

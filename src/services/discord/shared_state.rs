@@ -15,10 +15,29 @@ use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use super::task_notification_delivery::{CardEnsureError, TaskCardEvent};
+use super::tui_prompt_relay::NoticeSender;
 use crate::domain::channel::{ChannelMessage, MarkedMessage};
 use crate::domain::ids::{ChannelId, MessageId, UserId};
 use crate::domain::outbound::OutboundDelivery;
-use crate::services::discord::outbound::bot_http::RuntimeHttpCache;
+use crate::services::cluster::attachment_transfer::{
+    AttachmentMessageIdentity, store::ReadError, uploads::PendingUploads,
+};
+
+#[derive(Default)]
+pub struct RuntimeHttpCache {
+    pub gateway: tokio::sync::OnceCell<Connection>,
+    pub cached_bot_token: tokio::sync::OnceCell<String>,
+}
+pub struct Connection {
+    pub channels: ChannelCache,
+    pub client: Box<dyn std::any::Any + Send + Sync>,
+}
+impl RuntimeHttpCache {
+    pub fn channel_cache(&self) -> Option<ChannelCache> {
+        self.gateway.get().map(|ctx| ctx.channels.clone())
+    }
+}
 
 use crate::domain::provider::ProviderKind;
 
@@ -33,7 +52,36 @@ pub use super::native_owners::ChannelOwners;
 type BotPort<A, T> = for<'a> fn(&'a RuntimeHttpCache, A) -> PortFuture<'a, T>;
 type OutboundPort = fn(&SharedData, Option<&str>) -> Option<Arc<dyn OutboundDelivery>>;
 
+#[derive(Clone, Copy)]
 pub struct RuntimePorts {
+    pub refresh_writers: for<'a> fn(
+        &'a Arc<SharedData>,
+        &'a ProviderKind,
+        Option<&'a crate::services::tui_o::shadow::tap::TuiOConfig>,
+    ) -> PortFuture<'a, ()>,
+    pub prepare_owner: fn(&SharedData) -> PortFuture<'_, bool>,
+    pub prepare_attachments: for<'a> fn(
+        Option<&'a sqlx::PgPool>,
+        AttachmentMessageIdentity,
+        &'a [super::router::intake_dispatch::AttachmentDescriptor],
+    ) -> PortFuture<'a, Result<PendingUploads, ReadError>>,
+    pub routine_owner: fn(&RuntimeHttpCache) -> Option<super::health::routine_ports::RoutineOwner>,
+    pub fallback_notice: fn(&RuntimeHttpCache) -> Option<NoticeSender>,
+    pub deliver_card: for<'a> fn(
+        &'a Arc<SharedData>,
+        &'a str,
+        ChannelId,
+        &'a TaskCardEvent,
+    ) -> PortFuture<'a, Result<(), CardEnsureError>>,
+    pub provider_sender: for<'a> fn(
+        &'a SharedData,
+        &'a str,
+        ChannelId,
+    ) -> PortFuture<'a, Option<Result<NoticeSender, String>>>,
+    #[cfg(unix)]
+    pub start_observing: fn(),
+    #[cfg(unix)]
+    pub observe: fn(&Arc<SharedData>, ChannelId, &std::path::Path),
     pub outbound: OutboundPort,
     pub channel: fn(&RuntimeHttpCache, bool) -> Option<TurnIo>,
     pub message: BotPort<(ChannelId, MessageId), Result<ChannelMessage, String>>,
@@ -392,5 +440,32 @@ pub(in crate::services::discord) mod restart_lifecycle_tests {
                 "consumed token must block any further decrement"
             );
         });
+    }
+}
+
+pub(super) fn should_archive(
+    provider: &ProviderKind,
+    previous: Option<&str>,
+    next: Option<&str>,
+) -> bool {
+    let uuid = |id: &str| uuid::Uuid::parse_str(id.trim()).ok();
+    let Some(old) = previous.map(str::trim).filter(|id| !id.is_empty()) else {
+        return false;
+    };
+    cfg!(unix)
+        && *provider == ProviderKind::Claude
+        && !next
+            .is_some_and(|id| old == id.trim() || uuid(old).is_some_and(|a| Some(a) == uuid(id)))
+}
+impl SharedData {
+    pub fn archive_replaced_session(
+        &self,
+        provider: &ProviderKind,
+        channel: ChannelId,
+        (previous, next): (Option<&str>, Option<&str>),
+    ) {
+        if should_archive(provider, previous, next) {
+            (self.runtime_ports.archive_threads)(&self.http, channel);
+        }
     }
 }

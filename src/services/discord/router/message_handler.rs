@@ -112,10 +112,6 @@ async fn try_start_intake_turn(
     started
 }
 
-pub use self::attachments::describe_attachments;
-pub(super) use self::attachments::{
-    LocalAttachmentPreparationPermit, prepare_admitted_local_attachment,
-};
 #[cfg(unix)]
 pub use self::headless_turn::owner_start_session_key;
 pub use self::headless_turn::{start_headless_turn, start_reserved_headless_turn_with_owner};

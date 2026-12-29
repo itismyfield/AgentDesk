@@ -29,7 +29,7 @@ async fn for_member(
     let bots = all
         .entries
         .into_iter()
-        .filter_map(|(_, bot)| bot.http.bot());
+        .filter_map(|(_, bot)| crate::services::discord::outbound::bot_http::bot(&bot.http));
     let visible = visible_channels(bots, gid, user).await?;
     let nodes = list_worker_nodes(pool, cluster.lease_ttl_secs).await?;
     let rows = crate::db::agent_read::list_open_session_rows(pool).await?;

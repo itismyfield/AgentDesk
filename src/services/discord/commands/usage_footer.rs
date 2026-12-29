@@ -1,7 +1,7 @@
-use crate::services::discord::text_reply;
+use crate::services::discord::formatting::text_reply;
 use poise::CreateReply;
 
-use super::super::{Context, Error, runtime_store::usage_footer};
+use super::super::{Error, formatting::Context, runtime_store::usage_footer};
 
 #[derive(Debug, Clone, Copy, poise::ChoiceParameter)]
 pub(in crate::services::discord) enum UsageFooterAction {

@@ -19,13 +19,13 @@ fn sender(http: Arc<serenity::Http>) -> NoticeSender {
     })
 }
 
-pub(super) fn fallback_notice_sender(
+pub(in crate::services::discord) fn fallback_notice_sender(
     cache: &super::super::RuntimeHttpCache,
 ) -> Option<NoticeSender> {
-    cache.bot().map(sender)
+    crate::services::discord::outbound::bot_http::bot(cache).map(sender)
 }
 
-pub(super) async fn deliver_card(
+pub(in crate::services::discord) async fn deliver_card(
     shared: &Arc<SharedData>,
     provider: &str,
     channel_id: ChannelId,
@@ -34,7 +34,9 @@ pub(super) async fn deliver_card(
     let registry = shared.health_registry();
     let notify_role = crate::domain::bot_role::UtilityBotRole::Notify;
     let notify_http = if let Some(registry) = registry.as_ref() {
-        match registry.bots.resolve_utility_bot_http(notify_role) {
+        match crate::services::discord::outbound::bot_http::clients(&registry)
+            .resolve_utility_bot_http(notify_role)
+        {
             Ok(post) => Some(post),
             Err((status, body)) => {
                 tracing::warn!(
@@ -50,9 +52,9 @@ pub(super) async fn deliver_card(
     } else {
         None
     };
-    let provider_http = shared.http.bot();
+    let provider_http = crate::services::discord::outbound::bot_http::bot(&shared.http);
     let (clients, transport) =
-        super::super::task_notification_delivery::DiscordTaskCardTransport::new(
+        super::super::task_notification_delivery::gateway::DiscordTaskCardTransport::new(
             shared.clone(),
             notify_http
                 .map(|http| (CardBot::new(notify_role.alias()), http))
@@ -76,30 +78,7 @@ pub(super) async fn deliver_card(
     Ok(())
 }
 
-pub(super) async fn notify_sender(
-    shared: &Arc<SharedData>,
-    prompt: &ObservedTuiPrompt,
-    channel_id: ChannelId,
-) -> Option<NoticeSender> {
-    let Some(result) = channel_provider_sender(shared, &prompt.provider, channel_id).await else {
-        tracing::warn!(
-            provider = %prompt.provider,
-            channel_id = channel_id.get(),
-            "skipping SSH-direct TUI prompt notify; health registry unavailable"
-        );
-        return None;
-    };
-    match result {
-        Ok(post) => Some(post),
-        Err(error) => {
-            tracing::warn!(provider = %prompt.provider, channel_id = channel_id.get(), %error,
-                "skipping input status notice; channel provider unavailable");
-            None
-        }
-    }
-}
-
-pub(super) async fn channel_provider_sender(
+pub(in crate::services::discord) async fn channel_provider_sender(
     shared: &SharedData,
     provider: &str,
     channel_id: ChannelId,

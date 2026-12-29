@@ -77,9 +77,13 @@ pub async fn ask(
             if let (PublicationState::Pending, Some(registry)) =
                 (publication.publication, state.health_registry.as_ref())
             {
-                if let Err(error) =
-                    worker::publish_now(pool, registry.clone(), registry.bots.clone(), request_id)
-                        .await
+                if let Err(error) = worker::publish_now(
+                    pool,
+                    registry.clone(),
+                    crate::services::discord::outbound::bot_http::clients(&registry).clone(),
+                    request_id,
+                )
+                .await
                 {
                     tracing::warn!(%request_id, %error, "decision publication deferred");
                 }

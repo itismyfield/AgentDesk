@@ -1,13 +1,13 @@
-use super::super::{Context, Data, Error, check_auth};
+use super::super::{Data, Error, check_auth, formatting::Context};
 use crate::domain::ids::ChannelId;
 #[cfg(unix)]
 use crate::domain::provider::ProviderKind;
+use crate::services::discord::formatting::text_reply;
 #[cfg(unix)]
 use crate::services::discord::health::e2e_cells::E2eCells;
 use crate::services::discord::id_bridge;
 #[cfg(unix)]
 use crate::services::discord::queue_io::input_owner::restart_gate::Gate;
-use crate::services::discord::text_reply;
 use poise::serenity_prelude as serenity;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, poise::ChoiceParameter)]

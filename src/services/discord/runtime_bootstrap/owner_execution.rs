@@ -1,6 +1,10 @@
+use super::super::*;
+use super::instance;
+#[cfg(test)]
 use super::*;
 use crate::logging::pg_census;
 use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::tui_o::writer::host;
 use crate::services::tui_o::{cutover, ownership::execution};
 use futures::StreamExt as _;
 use std::future::Future;
@@ -119,8 +123,7 @@ pub async fn prepare(provider: &ProviderKind, pool: Option<&sqlx::PgPool>) {
     if channels.is_empty() {
         return;
     }
-    let local =
-        super::o_writer_host::local_id(snapshot.configured_id(), Duration::from_secs(10)).await;
+    let local = super::instance::local_id(snapshot.configured_id(), Duration::from_secs(10)).await;
     let local = &local;
     let limit = pool.map_or(1, |pool| pool.options().get_max_connections() / 2);
     let read = |channel| async move {
@@ -342,16 +345,13 @@ impl Settled {
         provider: &ProviderKind,
         writers: bool,
     ) -> bool {
-        use super::o_writer_host;
-        use crate::services::tui_o::writer::host;
         let Some(snapshot) = cutover::boot_snapshot() else {
             return self.0.is_empty();
         };
         let Some(channels) = local_channels(&snapshot, provider) else {
             return self.0.is_empty();
         };
-        let Ok(local) = o_writer_host::local_id(snapshot.configured_id(), Duration::ZERO).await
-        else {
+        let Ok(local) = instance::local_id(snapshot.configured_id(), Duration::ZERO).await else {
             return false;
         };
         if channels.len() != self.0.len()
@@ -377,8 +377,8 @@ impl Settled {
                 candidate.is_some() && self.0.contains_key(&channel) && !ready.is_hosted(channel)
             })
         };
-        !(writers && missing(o_writer_host::execution_candidates())
-            || o_writer_host::gateway_candidates(shared, provider)
+        !(writers && missing(execution_candidates())
+            || gateway_candidates(shared, provider)
                 .await
                 .is_some_and(missing))
     }
@@ -403,8 +403,7 @@ pub(in crate::services::discord) async fn refresh_on<F: Future<Output = ()>>(
     if channels.is_empty() {
         return Some(Settled::default());
     }
-    let local =
-        super::o_writer_host::local_id(snapshot.configured_id(), Duration::from_secs(10)).await;
+    let local = super::instance::local_id(snapshot.configured_id(), Duration::from_secs(10)).await;
     let authority = match (pool, &local) {
         (Some(pool), Ok(_)) => {
             let read_pool = snapshot.execution_read_pool(pool);
@@ -506,4 +505,70 @@ pub(in crate::services::discord) async fn refresh_on<F: Future<Output = ()>>(
     }
     let all_settled = changed.into_iter().all(stable);
     authority.filter(|_| all_settled).map(Settled)
+}
+
+pub fn execution_candidates() -> host::OwnedChannels {
+    let snapshot = crate::services::tui_o::cutover::boot_snapshot();
+    crate::services::tui_o::cutover::boot_ownership()
+        .into_iter()
+        .filter(|(ch, _, _)| {
+            snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.execution(*ch).is_some())
+        })
+        .collect()
+}
+
+pub(super) async fn gateway_candidates(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+) -> Option<host::OwnedChannels> {
+    let serving = || {
+        !shared
+            .restart
+            .shutting_down
+            .load(std::sync::atomic::Ordering::Acquire)
+            && !shared
+                .restart
+                .restart_pending
+                .load(std::sync::atomic::Ordering::Acquire)
+    };
+    if &shared.provider != provider || !serving() {
+        return None;
+    }
+    let registry = shared.health_registry()?;
+    let gate = crate::services::tui_o::ownership::gate(provider.as_str());
+    let observed = gate.current();
+    if !matches!(
+        observed,
+        crate::services::tui_o::ownership::GatewayOwnership::Owned { .. }
+    ) {
+        return None;
+    }
+    let allowed = shared.settings.read().await.allowed_channel_ids.clone();
+    let entries = registry.provider_entries_snapshot().await;
+    let mut gateways = entries.iter().filter(|entry| {
+        entry.role == health::ProviderRuntimeRole::Gateway
+            && entry.name.eq_ignore_ascii_case(provider.as_str())
+    });
+    if !gateways
+        .next()
+        .is_some_and(|entry| Arc::ptr_eq(&entry.shared, shared))
+        || gateways.next().is_some()
+    {
+        return None;
+    }
+    let snapshot = crate::services::tui_o::cutover::boot_snapshot()?;
+    let owned = crate::services::tui_o::cutover::boot_ownership()
+        .into_iter()
+        .filter(|(channel, _, _)| {
+            snapshot.execution(*channel).is_none()
+                && (allowed.is_empty()
+                    || allowed.contains(&snapshot.writer_policy_channel(*channel)))
+        })
+        .collect();
+    if !serving() || gate.current() != observed {
+        return None;
+    }
+    Some(owned)
 }

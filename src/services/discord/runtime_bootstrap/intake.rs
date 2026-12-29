@@ -1,3 +1,6 @@
+use super::super::*;
+
+#[cfg(test)]
 use super::*;
 use crate::services::cluster::intake_worker::{IntakeTurnPort, IntakeWorkerConfig, WorkerTurn};
 use crate::services::cluster::node_registry::register_intake_worker_provider;
@@ -7,7 +10,7 @@ use crate::services::discord::{
 
 #[cfg(windows)]
 async fn relay_ready(provider: &str) -> bool {
-    use crate::services::discord::outbound::ports::WINDOWS_RELAY;
+    use crate::services::discord::commands::control::WINDOWS_RELAY;
     use crate::services::{discord::agy_delivery::idle_scan_complete, tui_o::cutover};
     let (Some(relay), Some(boot)) = (WINDOWS_RELAY.get(), cutover::boot_snapshot()) else {
         return false;

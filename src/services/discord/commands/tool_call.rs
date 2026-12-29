@@ -1,9 +1,9 @@
+use crate::services::discord::formatting::text_reply;
 use crate::services::discord::id_bridge;
-use crate::services::discord::text_reply;
 
 use poise::CreateReply;
 
-use super::super::{Context, Error, check_auth};
+use super::super::{Error, check_auth, formatting::Context};
 use crate::domain::provider::ProviderKind;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::tui_o::store::tool_card_switch::{

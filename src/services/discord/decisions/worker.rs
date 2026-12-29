@@ -1,4 +1,5 @@
 use crate::services::discord::health::HealthRegistry;
+use crate::services::discord::outbound::bot_http;
 use std::sync::{Arc, atomic::Ordering};
 use std::time::Duration;
 
@@ -76,7 +77,7 @@ fn identity(shared: &SharedData) -> Option<(u64, u64)> {
     let ready = shared.bot_connected.load(Ordering::Acquire)
         && shared.restart.reconcile_done.load(Ordering::Acquire)
         && !shared.restart.restart_pending.load(Ordering::Acquire);
-    let ctx = (shared.http.cached_serenity_ctx.get()).filter(|_| ready)?;
+    let ctx = (bot_http::context(&shared.http)).filter(|_| ready)?;
     let app = ctx.http.application_id()?;
     Some((ctx.cache.current_user().id.get(), app.get()))
 }
@@ -123,11 +124,7 @@ async fn process_locked(
     let Some((bot, app)) = identity(shared) else {
         return Ok(());
     };
-    let ctx = shared
-        .http
-        .cached_serenity_ctx
-        .get()
-        .ok_or("decision bot unavailable")?;
+    let ctx = bot_http::context(&shared.http).ok_or("decision bot unavailable")?;
     let load = || async {
         let request = requests::load(pool, id).await?;
         request.ok_or_else(|| Error::from("decision request unavailable"))

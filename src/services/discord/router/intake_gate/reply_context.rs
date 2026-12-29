@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::discord::outbound::bot_http;
 use crate::services::discord::outbound::bot_http::RuntimeHttpCache;
 use crate::services::discord::shared_state::PortFuture;
 use adk_runtime::services::discord_http::admitted;
@@ -34,8 +35,8 @@ pub(in crate::services::discord) fn thread_starter(
     (parent, thread, message): (ChannelId, ChannelId, MessageId),
 ) -> PortFuture<'_, Option<String>> {
     Box::pin(async move {
-        let http = cache.bot()?;
-        let messages = cache.cached_serenity_ctx.get().map(|ctx| &ctx.cache);
+        let http = bot_http::bot(cache)?;
+        let messages = bot_http::context(cache).map(|ctx| &ctx.cache);
         thread_starter_context(&http, messages, parent, thread, message).await
     })
 }

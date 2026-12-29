@@ -1,7 +1,7 @@
-use super::super::{Context, Data, Error};
+use super::super::{Data, Error, formatting::Context};
 use super::text_command_match::TEXT_COMMANDS;
 use crate::domain::provider::ProviderKind;
-use crate::services::discord::text_reply;
+use crate::services::discord::formatting::text_reply;
 
 const HELP_MESSAGE_CHAR_BUDGET: usize = 1900;
 const HELP_DESCRIPTION_CHAR_LIMIT: usize = 100;
@@ -117,7 +117,7 @@ pub(in crate::services::discord) async fn cmd_help(ctx: Context<'_>) -> Result<(
     for message in messages {
         text_reply::say(ctx, message).await?;
     }
-    let risk_block = super::risk_tier_summary_for_help();
+    let risk_block = super::command_policy::risk_tier_summary_for_help();
     text_reply::say(ctx, risk_block).await?;
     Ok(())
 }

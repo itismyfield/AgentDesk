@@ -1,5 +1,7 @@
 use super::catch_up::boot_catch_up;
-use super::startup_doctor::StartupDoctorEffects;
+use crate::services::discord::outbound::bot_http;
+use poise::serenity_prelude as serenity;
+
 use super::{health, *};
 use crate::services::cluster::node_registry::GatewayWaiterGuard;
 
@@ -20,6 +22,17 @@ mod intake;
 pub mod intake_delivery_sweep;
 pub mod native_input;
 pub mod o_writer_host;
+pub(super) async fn refresh_writers(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    config: Option<&crate::services::tui_o::shadow::tap::TuiOConfig>,
+) {
+    o_writer_host::resume_gateway(shared, provider, config).await;
+    if config.is_some() {
+        o_writer_host::spawn_execution(shared, provider, config);
+    }
+}
+pub(super) use o_writer_host::prepare_owner_rest;
 pub mod orphan_recovery;
 pub mod owner_cleanup;
 pub mod owner_execution;
@@ -79,21 +92,20 @@ mod framework_setup {
         shared
             .bot_connected
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        let _ = shared.http.cached_serenity_ctx.set(ctx.clone());
+        let _ = shared.http.gateway.set(bot_http::connection(ctx.clone()));
         let health_registry_for_setup = &reconcile.health_registry;
         super::super::chat_cards::recover(&shared, health_registry_for_setup);
         super::super::decisions::worker::spawn(
             &shared,
             health_registry_for_setup.clone(),
-            health_registry_for_setup.bots.clone(),
+            bot_http::clients(health_registry_for_setup).clone(),
         );
         super::super::user_pairing::spawn(&shared);
         super::spawn_turn_completion_idle_queue_listener(
             shared.clone(),
             provider_for_setup.clone(),
         );
-        health_registry_for_setup
-            .bots
+        bot_http::clients(health_registry_for_setup)
             .register_http(provider_for_setup.as_str().to_string(), ctx.http.clone())
             .await;
 
@@ -124,13 +136,7 @@ mod framework_setup {
     }
 }
 
-pub struct ReconcileBarrier {
-    remaining: std::sync::atomic::AtomicUsize,
-    started: std::sync::atomic::AtomicBool,
-    health_registry: Arc<health::HealthRegistry>,
-    api_port: u16,
-    effects: Arc<dyn StartupDoctorEffects>,
-}
+pub use self::startup_doctor::ReconcileBarrier;
 
 pub struct GatewayLeaseTask {
     pub join: tokio::task::JoinHandle<()>,

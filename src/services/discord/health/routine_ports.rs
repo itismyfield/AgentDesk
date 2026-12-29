@@ -11,7 +11,16 @@ use crate::services::cluster::node_registry::ClusterRuntime;
 use crate::services::discord::adk_session::registered_channel_fallback_name;
 use crate::services::discord::agentdesk_config::thread_inheritance_enabled;
 use crate::services::discord::router::HeadlessTurnStartError;
-use crate::services::discord::routine_delivery::RoutineOwner;
+pub struct RoutineOwner {
+    pub io: crate::services::discord::shared_state::TurnIo,
+    pub owner: Arc<dyn Send + Sync>,
+    pub target: Box<dyn FnOnce() -> RoutineInputTarget + Send + Sync>,
+}
+impl RoutineOwner {
+    fn owns(self, target: &RoutineInputTarget) -> bool {
+        target.owns(self.owner)
+    }
+}
 use crate::services::discord::session_runtime::resolve_channel_name;
 use crate::services::discord::settings::validate_bot_channel_routing;
 use crate::services::routines::RoutineDiscordLogger;
@@ -175,7 +184,7 @@ pub fn build_routine_discord_logger(
 
 impl RoutineBotHttpPort for HealthRegistry {
     fn resolve<'a>(&'a self, bot: &'a str) -> BoxFuture<'a, RoutineBotHttpResult> {
-        Box::pin(self.bots.routine_bot(bot))
+        (self.bots.routine)(self, bot)
     }
 
     fn input_target<'a>(
@@ -199,7 +208,7 @@ impl RoutineBotHttpPort for HealthRegistry {
                 bail!(crate::config::remote_agents::LOCAL_BLOCKED);
             }
             let name = if thread {
-                let name = resolve_channel_name(&owner_bot.io(), parent).await?;
+                let name = resolve_channel_name(&owner_bot.io, parent).await?;
                 if !thread_inheritance_enabled(parent, name.as_deref()) {
                     bail!("routine thread does not inherit the parent channel policy");
                 }
@@ -220,7 +229,7 @@ impl RoutineBotHttpPort for HealthRegistry {
             }
             validate_bot_channel_routing(&settings, &kind, parent, name.as_deref(), false)
                 .map_err(|error| anyhow!("routine bot cannot route this channel: {error:?}"))?;
-            Ok(owner_bot.target())
+            Ok((owner_bot.target)())
         })
     }
 
@@ -256,9 +265,7 @@ fn ready_owner(owner: &SharedData) -> Result<(RoutineOwner, &PgPool)> {
         .get()
         .filter(|token| !token.is_empty())
         .context("routine channel owner token unavailable")?;
-    let bot = owner
-        .http
-        .routine_owner()
+    let bot = (owner.runtime_ports.routine_owner)(&owner.http)
         .context("routine channel owner context unavailable")?;
     Ok((bot, pool))
 }
@@ -369,7 +376,7 @@ mod tests {
 
     async fn assert_failed_routine_edit() {
         use crate::services::discord::{
-            outbound::send_gate::attempt_manual_delivery, session_runtime::timed_channel_read,
+            outbound::channel::timed_channel_read, outbound::send_gate::attempt_manual_delivery,
         };
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;

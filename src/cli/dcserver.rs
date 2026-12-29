@@ -636,7 +636,8 @@ pub fn handle_dcserver(token: Option<String>) {
         let global_active = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let global_finalizing = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
-        let health_registry = std::sync::Arc::new(services::discord::health::HealthRegistry::new());
+        let health_registry =
+            std::sync::Arc::new(services::discord::outbound::bot_http::new_registry());
         health_registry.init_bot_tokens().await;
 
         let discord_pg_pool = {

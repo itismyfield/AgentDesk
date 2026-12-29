@@ -1,5 +1,7 @@
 use crate::domain::ids::ChannelId;
+use crate::services::discord::formatting::{Context, text_reply};
 use crate::services::discord::id_bridge;
+use crate::services::discord::outbound::ports::provider_http;
 mod native_stop;
 use poise::serenity_prelude as serenity;
 
@@ -88,7 +90,7 @@ pub(in crate::services::discord) async fn cmd_clear(ctx: Context<'_>) -> Result<
     }
 
     log_command_received!(channel.get(), user_name, "/clear");
-    let http = data.shared.provider_http(ctx.serenity_context());
+    let http = provider_http(&data.shared, ctx.serenity_context());
     let report = match ClearCommand::Slash
         .run(
             &(&http).into(),
@@ -182,7 +184,10 @@ pub async fn handle_text_command(
                 data,
                 (ctx, channel_id, &msg.author),
                 msg.id.get(),
-                mode,
+                mode.map(|value| match value {
+                    super::text_command_match::TuiMode::On => super::tuimode::TuiMode::On,
+                    super::text_command_match::TuiMode::Off => super::tuimode::TuiMode::Off,
+                }),
                 std::future::ready(Ok(())),
                 say,
             )

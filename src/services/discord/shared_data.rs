@@ -1,4 +1,4 @@
-use crate::services::discord::outbound::bot_http::RuntimeHttpCache;
+use crate::services::discord::shared_state::RuntimeHttpCache;
 #[cfg(any(test, feature = "test-support"))]
 pub(super) mod test_fixture;
 

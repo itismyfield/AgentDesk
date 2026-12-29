@@ -47,7 +47,7 @@ pub(super) async fn claude_source_phase(shared: &Arc<SharedData>) {
                         .is_some()
                 })
         {
-            super::super::subagent_card::observe(
+            (shared.runtime_ports.observe)(
                 shared,
                 ChannelId::new(channel),
                 Path::new(&binding.output_path),

@@ -176,14 +176,12 @@ pub(super) trait CatchUpDiscordApi: Sync {
                 );
             };
             (
-                registry
-                    .bots
+                crate::services::discord::outbound::bot_http::clients(&registry)
                     .utility_bot_user_id_resolution(
                         crate::domain::bot_role::UtilityBotRole::Command,
                     )
                     .await,
-                registry
-                    .bots
+                crate::services::discord::outbound::bot_http::clients(&registry)
                     .utility_bot_user_id_resolution(crate::domain::bot_role::UtilityBotRole::Notify)
                     .await,
             )

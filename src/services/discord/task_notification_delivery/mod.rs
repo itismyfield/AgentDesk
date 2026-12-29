@@ -1,7 +1,7 @@
 mod card_post;
 mod card_render;
 mod footer_only_marker;
-mod gateway;
+pub(super) mod gateway;
 mod inline_delivery;
 mod store;
 mod terminal_identity;
@@ -224,7 +224,7 @@ mod tests;
 
 use sqlx::PgPool;
 
-use crate::services::discord::outbound::{
+use crate::domain::outbound::key::{
     outbound_fingerprint as fingerprint, outbound_full_fingerprint as full_fingerprint,
 };
 
@@ -234,7 +234,6 @@ use self::inline_delivery::deliver_claim;
 #[cfg(unix)]
 pub const CARD_RETENTION_DAYS: i64 = store::RETENTION_DAYS;
 pub(in crate::services::discord) use self::terminal_identity::footer_background_marker_session_key;
-pub use gateway::DiscordTaskCardTransport;
 pub use transport::{
     CardBot, CardDeliveryClients, CardPostReconcile, TaskCardTransport, TaskCardTransportError,
 };
@@ -429,8 +428,6 @@ pub(super) fn stable_nonce(scope: &TaskCardScope, revision: i32) -> String {
     ]);
     format!("adktn{}", &digest[..20])
 }
-
-pub(crate) use gateway::reconcile_post;
 
 pub(crate) fn content_hash(content: &str) -> String {
     full_fingerprint(&[content])

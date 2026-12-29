@@ -1,5 +1,5 @@
 use super::super::formatting::send_long_message_ctx;
-use super::super::{Context, Error};
+use super::super::{Error, formatting::Context};
 use crate::services::discord::id_bridge;
 
 pub mod reports;
@@ -190,7 +190,7 @@ pub(in crate::services::discord) async fn cmd_status(
             .inspect_err(|error| tracing::warn!(%error, "status all could not read channels"))
             .unwrap_or_else(|_| "채널 상태를 읽지 못했습니다.".into());
         let reply = poise::CreateReply::default().content(text).ephemeral(true);
-        crate::services::discord::text_reply::send(ctx, reply).await?;
+        crate::services::discord::formatting::text_reply::send(ctx, reply).await?;
         return Ok(());
     }
     run_status(ctx).await

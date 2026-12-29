@@ -6,6 +6,8 @@ use super::intake_queue_transaction::{
 };
 use crate::db::dispatched_sessions::hosted_execution::external;
 use crate::logging::intake_stage::{self, Span};
+use crate::services::discord::discord_io::rate_limit_wait;
+use poise::serenity_prelude as serenity;
 
 pub mod busy_inject;
 pub mod busy_queue;
@@ -112,7 +114,7 @@ pub async fn handle_command_panel(
     name: &str,
 ) -> Result<(), Error> {
     match name {
-        "node" => commands::handle_node_picker_interaction(ctx, component, data).await,
+        "node" => commands::node::handle_node_picker_interaction(ctx, component, data).await,
         "sidecar" => sidecar_interaction::handle_sidecar_interaction(ctx, component, data).await,
         "model" => component_events::apply_model_picker(ctx, component, data).await,
         _ => Ok(()),
@@ -161,14 +163,14 @@ pub async fn handle_event(
                     return Ok(());
                 }
                 let refused = super::super::safety_refusal::component(ctx, component, data, async || {
-                    commands::clear_from_component(ctx, component, data).await
+                    commands::text_commands::clear_from_component(ctx, component, data).await
                 });
                 if refused.await?
                     || component_events::handle_component_if_applicable(ctx, component, data).await?
                 {
                     return Ok(());
                 }
-                if super::super::commands::is_node_picker_custom_id(&component.data.custom_id) {
+                if super::super::commands::node::is_node_picker_custom_id(&component.data.custom_id) {
                     let settings_snapshot = { data.shared.settings.read().await.clone() };
                     if !super::super::provider_handles_channel(
                         &ctx.into(),
@@ -479,7 +481,7 @@ pub async fn handle_event(
                 shared: &data.shared,
                 token: &data.token,
             };
-            let attachments = super::message_handler::describe_attachments(new_message);
+            let attachments = super::message_handler::attachments::describe_attachments(new_message);
             let has_reply_boundary = new_message.message_reference.is_some();
             let merge_consecutive = false;
             let new_submission = |origin, text: &str, reply_context, attachments, preloaded_uploads| {
@@ -527,7 +529,7 @@ pub async fn handle_event(
                     position.wait().await;
                 }
                 let admission = super::intake_dispatch::admit_text_intake(&deps, &submission).await;
-                let placement = super::intake_dispatch::resolve_attachment_admission(admission);
+                let placement = super::intake_dispatch::attachment::resolve_attachment_admission(admission);
                 attachments.finish(if placement.is_ok() {
                     "local"
                 } else {
@@ -572,7 +574,7 @@ pub async fn handle_event(
                 );
                 crate::logging::intake_stage::mark(new_message.id.get(), "recv", None);
                 let attachments = Span::start(message, "attachments");
-                let prepared = super::prepare_admitted_live_attachments(
+                let prepared = super::intake_dispatch::attachment::prepare_admitted_live_attachments(
                     &deps,
                     permit,
                     channel_id,
@@ -621,7 +623,7 @@ pub async fn handle_event(
                 .await;
                 upload_records_appended_to_session =
                     append_pending_uploads(&data.shared, channel_id, &upload_records).await;
-                let command = commands::handle_text_command(
+                let command = commands::text_commands::handle_text_command(
                     ctx, new_message, data, channel_id, &cmd_text,
                 );
                 let handled = scope_intake_reads(false, command).await?;
@@ -631,7 +633,7 @@ pub async fn handle_event(
             }
 
             let restore = Span::start(message, "restore");
-            super::intake_dispatch::restore_thread_session(&deps, &ctx.into(), channel_id, effective_channel_id).await;
+            super::intake_dispatch::attachment::restore_thread_session(&deps, &ctx.into(), channel_id, effective_channel_id).await;
 
             restore.finish("checked");
 

@@ -186,6 +186,7 @@ async fn decision_ask_stored_before_record_only_is_still_the_same_request_pg() {
 
 #[cfg(unix)]
 mod forum {
+    use crate::services::discord::outbound::bot_http;
     mod dashboard_tests;
 
     use std::sync::{Arc, Mutex};
@@ -573,7 +574,7 @@ mod forum {
             let (_, gateway, gateway_server) =
                 discord_mock::start(discord_mock::DiscordMockState::new()).await;
             let ctx = discord::gateway_context_for_test(http, gateway).await;
-            assert!(shared.http.cached_serenity_ctx.set(ctx).is_ok());
+            assert!(shared.http.gateway.set(bot_http::connection(ctx)).is_ok());
             shared
                 .bot_connected
                 .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -628,7 +629,7 @@ mod forum {
             worker::sweep(
                 &self.pool,
                 &*self.registry,
-                &self.registry.bots,
+                bot_http::clients(&self.registry),
                 &self.shared,
             )
             .await
@@ -699,8 +700,14 @@ mod forum {
             let mut sent = Vec::new();
             for (id, body) in rows {
                 sent.push(
-                    followup::send(&self.registry, &self.registry.bots, &self.pool, id, &body)
-                        .await,
+                    followup::send(
+                        &self.registry,
+                        bot_http::clients(&self.registry),
+                        &self.pool,
+                        id,
+                        &body,
+                    )
+                    .await,
                 );
                 sqlx::query("UPDATE message_outbox SET status = 'sent' WHERE id = $1")
                     .bind(id)
@@ -893,9 +900,14 @@ mod forum {
         assert_eq!(initial["created"], true);
         let id: Uuid = initial["request_id"].as_str().unwrap().parse().unwrap();
         await_within(scorer.retry.notified(), WAIT_CAP).await;
-        worker::sweep(&rig.pool, &*rig.registry, &rig.registry.bots, &rig.shared)
-            .await
-            .unwrap();
+        worker::sweep(
+            &rig.pool,
+            &*rig.registry,
+            bot_http::clients(&rig.registry),
+            &rig.shared,
+        )
+        .await
+        .unwrap();
         let open = rig.read(id).await;
         assert_eq!(open.publication.publication, PublicationState::Disabled);
         assert_eq!(open.options, ask.stored_options().unwrap());
@@ -909,9 +921,14 @@ mod forum {
             discussion::select(&chosen, &rig.shared).await.unwrap(),
             discussion::Selection::Recorded
         );
-        worker::sweep(&rig.pool, &*rig.registry, &rig.registry.bots, &rig.shared)
-            .await
-            .unwrap();
+        worker::sweep(
+            &rig.pool,
+            &*rig.registry,
+            bot_http::clients(&rig.registry),
+            &rig.shared,
+        )
+        .await
+        .unwrap();
         let closed = rig.read(id).await;
         assert_eq!(closed.lifecycle, Lifecycle::Closed);
         assert_eq!(closed.selected_option, Some(2));
@@ -952,10 +969,10 @@ mod forum {
         assert!(updated.moderated_at.is_none());
         let mut finishing = closed;
         finishing.moderated_at = None;
-        let ctx = rig.shared.http.cached_serenity_ctx.get().unwrap();
+        let ctx = bot_http::context(&rig.shared.http).unwrap();
         super::super::publication::project(
             &rig.pool,
-            &rig.registry.bots,
+            bot_http::clients(&rig.registry),
             &ctx.http,
             &finishing,
             serenity::UserId::new(OWNER),
@@ -964,9 +981,14 @@ mod forum {
         .unwrap();
         assert!(rig.read(id).await.moderated_at.is_none());
 
-        worker::sweep(&rig.pool, &*rig.registry, &rig.registry.bots, &rig.shared)
-            .await
-            .unwrap();
+        worker::sweep(
+            &rig.pool,
+            &*rig.registry,
+            bot_http::clients(&rig.registry),
+            &rig.shared,
+        )
+        .await
+        .unwrap();
         let (text, disabled) = rig.starter();
         assert!(
             text.contains("**1. 진행** · 추천 25%") && text.contains("**2. 축소** · 추천 75%"),
@@ -1012,18 +1034,28 @@ mod forum {
     async fn decision_record_only_image_closes_with_gallery_and_releases_upload_pg() {
         let rig = Rig::new().await;
         let id = rig.ask_with(json!({"record_only":true, "images":[{"file":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}]})).await;
-        worker::sweep(&rig.pool, &*rig.registry, &rig.registry.bots, &rig.shared)
-            .await
-            .unwrap();
+        worker::sweep(
+            &rig.pool,
+            &*rig.registry,
+            bot_http::clients(&rig.registry),
+            &rig.shared,
+        )
+        .await
+        .unwrap();
         let open = rig.read(id).await;
         let chosen = click(&open, OWNER, &open.button_handles[1], 800);
         assert_eq!(
             discussion::select(&chosen, &rig.shared).await.unwrap(),
             discussion::Selection::Recorded
         );
-        worker::sweep(&rig.pool, &*rig.registry, &rig.registry.bots, &rig.shared)
-            .await
-            .unwrap();
+        worker::sweep(
+            &rig.pool,
+            &*rig.registry,
+            bot_http::clients(&rig.registry),
+            &rig.shared,
+        )
+        .await
+        .unwrap();
         let closed = rig.read(id).await;
         assert_eq!(closed.lifecycle, Lifecycle::Closed);
         assert!(closed.uploads.is_empty());
@@ -1083,9 +1115,14 @@ mod forum {
         }
         let mut seen = Vec::new();
         for _ in 0..5 {
-            worker::sweep(&rig.pool, &*rig.registry, &rig.registry.bots, &rig.shared)
-                .await
-                .unwrap();
+            worker::sweep(
+                &rig.pool,
+                &*rig.registry,
+                bot_http::clients(&rig.registry),
+                &rig.shared,
+            )
+            .await
+            .unwrap();
             seen.push({
                 let forum = rig.mock.lock().unwrap();
                 (forum.post_attempts.len(), forum.posts)
@@ -1136,12 +1173,22 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         let id = rig.ask_with(body).await;
         assert_eq!(rig.read(id).await.uploads.len(), 2);
         rig.mock.lock().unwrap().lose_post = true;
-        worker::sweep(&rig.pool, &*rig.registry, &rig.registry.bots, &rig.shared)
-            .await
-            .unwrap();
-        worker::sweep(&rig.pool, &*rig.registry, &rig.registry.bots, &rig.shared)
-            .await
-            .unwrap();
+        worker::sweep(
+            &rig.pool,
+            &*rig.registry,
+            bot_http::clients(&rig.registry),
+            &rig.shared,
+        )
+        .await
+        .unwrap();
+        worker::sweep(
+            &rig.pool,
+            &*rig.registry,
+            bot_http::clients(&rig.registry),
+            &rig.shared,
+        )
+        .await
+        .unwrap();
         let open = rig.read(id).await;
         assert!(open.uploads.is_empty());
         let handle = {
@@ -1220,7 +1267,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         let rig = Rig::new().await;
         let name = "게임-결정";
         rig.mock.lock().unwrap().name = Some(name);
-        let http = super::super::publication::command(&rig.registry.bots).unwrap();
+        let http = super::super::publication::command(bot_http::clients(&rig.registry)).unwrap();
         discord::decision_forums::resolve_or_create(
             &rig.pool,
             &http,
@@ -1234,9 +1281,14 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         .unwrap();
 
         let id = rig.ask().await;
-        worker::sweep(&rig.pool, &*rig.registry, &rig.registry.bots, &rig.shared)
-            .await
-            .unwrap();
+        worker::sweep(
+            &rig.pool,
+            &*rig.registry,
+            bot_http::clients(&rig.registry),
+            &rig.shared,
+        )
+        .await
+        .unwrap();
         let receipt = rig.read(id).await.publication;
         assert_eq!(rig.mock.lock().unwrap().posts, 1);
         assert_eq!(receipt.forum_id, Some(FORUM.to_string()));
@@ -1787,7 +1839,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         worker::publish_now(
             &rig.pool,
             rig.registry.clone(),
-            rig.registry.bots.clone(),
+            bot_http::clients(&rig.registry).clone(),
             id,
         )
         .await
@@ -1899,8 +1951,14 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         let (outbox, body): (i64, String) = sqlx::query_as(
             "SELECT id, content FROM message_outbox WHERE source='decision_followup' AND status='pending'"
         ).fetch_one(&rig.pool).await.unwrap();
-        let refused =
-            followup::send(&*rig.registry, &rig.registry.bots, &rig.pool, outbox, &body).await;
+        let refused = followup::send(
+            &*rig.registry,
+            bot_http::clients(&rig.registry),
+            &rig.pool,
+            outbox,
+            &body,
+        )
+        .await;
         assert_eq!(refused.0, "409 Conflict", "{refused:?}");
         rig.mock.lock().unwrap().child_archived = true;
         let deliveries = rig
@@ -2184,15 +2242,24 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             .decision_deliveries
             .get_or_init(Default::default);
         let id = rig.ask().await;
-        worker::sweep(&rig.pool, &rig.registry, &rig.registry.bots, &rig.shared)
-            .await
-            .unwrap();
+        worker::sweep(
+            &rig.pool,
+            &rig.registry,
+            bot_http::clients(&rig.registry),
+            &rig.shared,
+        )
+        .await
+        .unwrap();
         rig.shared.restart.input_grants.set_stopped(true);
         let open = rig.read(id).await;
         let chosen = click(&open, OWNER, &open.button_handles[1], 800);
         let answer = discussion::select(&chosen, &rig.shared).await.unwrap();
         assert_eq!(answer, discussion::Selection::Recorded);
-        worker::spawn(&rig.shared, rig.registry.clone(), rig.registry.bots.clone());
+        worker::spawn(
+            &rig.shared,
+            rig.registry.clone(),
+            bot_http::clients(&rig.registry).clone(),
+        );
         let pending = async || {
             rig.starter()
                 .0
@@ -2220,9 +2287,14 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         )
         .await
         .unwrap();
-        worker::sweep(&rig.pool, &rig.registry, &rig.registry.bots, &rig.shared)
-            .await
-            .unwrap();
+        worker::sweep(
+            &rig.pool,
+            &rig.registry,
+            bot_http::clients(&rig.registry),
+            &rig.shared,
+        )
+        .await
+        .unwrap();
         assert_eq!(*deliveries.lock().unwrap(), [stored[0].1.clone()]);
         rig.close().await;
     }
@@ -2519,9 +2591,14 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             .registry
             .decision_deliveries
             .get_or_init(Default::default);
-        worker::sweep(pool, &rig.registry, &rig.registry.bots, &rig.shared)
-            .await
-            .unwrap();
+        worker::sweep(
+            pool,
+            &rig.registry,
+            bot_http::clients(&rig.registry),
+            &rig.shared,
+        )
+        .await
+        .unwrap();
         let (shown, disabled) = rig.starter();
         assert!(shown.contains("외부 요청 · Gemini"));
         assert!(shown.contains(payload) && !shown.contains("추천"));
@@ -2716,9 +2793,14 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                 super::super::work_result::settle(pool).await.unwrap();
                 crate::config_live_reload::install(cfg);
                 let prior = deliveries.lock().unwrap().clone();
-                worker::sweep(pool, &rig.registry, &rig.registry.bots, &rig.shared)
-                    .await
-                    .unwrap();
+                worker::sweep(
+                    pool,
+                    &rig.registry,
+                    bot_http::clients(&rig.registry),
+                    &rig.shared,
+                )
+                .await
+                .unwrap();
                 assert_eq!(*deliveries.lock().unwrap(), prior);
                 assert_eq!(
                     get(&owner, "work_result").await.unwrap(),
@@ -2732,9 +2814,14 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                 rig.close().await;
                 return;
             }
-            worker::sweep(pool, &rig.registry, &rig.registry.bots, &rig.shared)
-                .await
-                .unwrap();
+            worker::sweep(
+                pool,
+                &rig.registry,
+                bot_http::clients(&rig.registry),
+                &rig.shared,
+            )
+            .await
+            .unwrap();
             assert_eq!(
                 *deliveries.lock().unwrap(),
                 [format!("[외부 요청 · Gemini]\n{payload}")]
@@ -2788,9 +2875,14 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             assert!(matches!(get(&owner, "work_status").await, Err(Error::Busy)));
         }
         let prior = deliveries.lock().unwrap().clone();
-        worker::sweep(pool, &rig.registry, &rig.registry.bots, &rig.shared)
-            .await
-            .unwrap();
+        worker::sweep(
+            pool,
+            &rig.registry,
+            bot_http::clients(&rig.registry),
+            &rig.shared,
+        )
+        .await
+        .unwrap();
         assert_eq!(*deliveries.lock().unwrap(), prior);
         rig.close().await;
     }
@@ -2944,9 +3036,14 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             .decision_deliveries
             .get_or_init(Default::default);
         for _ in 0..2 {
-            worker::sweep(&rig.pool, &rig.registry, &rig.registry.bots, &rig.shared)
-                .await
-                .unwrap();
+            worker::sweep(
+                &rig.pool,
+                &rig.registry,
+                bot_http::clients(&rig.registry),
+                &rig.shared,
+            )
+            .await
+            .unwrap();
         }
         assert_eq!(
             *deliveries.lock().unwrap(),

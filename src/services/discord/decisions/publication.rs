@@ -44,7 +44,7 @@ impl Audience {
     }
 
     pub async fn of(shared: &SharedData, request: &RequestRow) -> Option<Self> {
-        let ctx = shared.http.cached_serenity_ctx.get();
+        let ctx = crate::services::discord::outbound::bot_http::context(&shared.http);
         let bot = ctx.map(|ctx| ctx.cache.current_user().id.to_string());
         let posts = request.provider_bot_id.is_none() || request.provider_bot_id == bot;
         let recipient = request.recipient.as_deref().filter(|_| posts);

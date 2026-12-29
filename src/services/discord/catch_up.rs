@@ -424,7 +424,25 @@ async fn boot_catch_up_with_api<A: CatchUpDiscordApi + ?Sized, R: Future>(
     restore.await
 }
 
+use super::tui_prompt_relay::notice_gateway;
 pub(crate) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
+    refresh_writers: |s, p, c| Box::pin(super::runtime_bootstrap::refresh_writers(s, p, c)),
+    prepare_owner: |s| Box::pin(super::runtime_bootstrap::prepare_owner_rest(s)),
+    prepare_attachments: |pool, id, items| {
+        Box::pin(
+            super::router::message_handler::attachments::prepare_portable_attachments(
+                pool, id, items,
+            ),
+        )
+    },
+    routine_owner: super::routine_delivery::routine_owner,
+    fallback_notice: notice_gateway::fallback_notice_sender,
+    deliver_card: |s, p, c, e| Box::pin(notice_gateway::deliver_card(s, p, c, e)),
+    provider_sender: |s, p, c| Box::pin(notice_gateway::channel_provider_sender(s, p, c)),
+    #[cfg(unix)]
+    start_observing: super::subagent_card::start_observing,
+    #[cfg(unix)]
+    observe: super::subagent_card::observe,
     outbound: ports::outbound,
     channel: ports::channel,
     message: ports::message,

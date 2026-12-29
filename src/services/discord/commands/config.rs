@@ -1,6 +1,7 @@
 use crate::domain::ids::{ChannelId, MessageId, UserId};
+use crate::services::discord::formatting::text_reply;
 use crate::services::discord::id_bridge;
-use crate::services::discord::text_reply;
+use crate::services::discord::outbound::ports::provider_http;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -12,7 +13,7 @@ pub(in crate::services::discord) use super::super::model_catalog::launch::{
     model_picker_pending_to_override, resolve_model_for_turn,
 };
 use super::super::settings::save_bot_settings;
-use super::super::{Context, Error, SharedData, check_auth, check_owner};
+use super::super::{Error, SharedData, check_auth, check_owner, formatting::Context};
 use super::model_ui::{
     build_model_picker_options, build_model_picker_summary_lines, provider_card_color,
 };
@@ -34,7 +35,7 @@ pub(super) async fn feature_target(ctx: Context<'_>) -> (ProviderKind, Option<St
     let mut name = super::autocomplete::routed_name(ctx).await;
     let (data, channel) = (ctx.data(), id_bridge::channel_id(ctx.channel_id()));
     if name.is_none() {
-        let http = data.shared.provider_http(ctx.serenity_context());
+        let http = provider_http(&data.shared, ctx.serenity_context());
         name = super::super::session_runtime::fallback_channel_name(&(&http).into(), channel).await;
     }
     channel_target(&data.shared, channel, &data.provider, name).await
@@ -153,10 +154,11 @@ mod provider_settings_host {
     mod thread_owner_tests;
 }
 pub(in crate::services::discord) use channel::{channel_target, session_toggle_reset_line};
+pub(in crate::services::discord) use effort::effort_entry_choices;
+#[cfg(test)]
+use effort::validate_effort_entry;
 #[cfg(any(test, feature = "test-support"))]
-pub use effort::channel_model_and_effort;
-pub use effort::update_channel_effort;
-pub(in crate::services::discord) use effort::{effort_entry_choices, validate_effort_entry};
+pub use effort::{channel_model_and_effort, update_channel_effort};
 pub(in crate::services::discord) use provider_settings::{
     session_endpoint, update_channel_fast_mode, update_channel_model_override,
 };

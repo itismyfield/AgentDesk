@@ -1,10 +1,13 @@
 use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
+use crate::services::discord::formatting::text_reply;
 use crate::services::discord::id_bridge;
-use crate::services::discord::text_reply;
+use crate::services::discord::outbound::ports::provider_http;
 use crate::services::session_host::surface_policy::uses_relay;
 
-use super::super::{Context, Error, model_catalog::effort::codex_supports_fast, org_schema};
+use super::super::{
+    Error, formatting::Context, model_catalog::effort::codex_supports_fast, org_schema,
+};
 use super::config::provider_settings::settings_store_channel;
 use super::config::{
     feature_target, resolve_model_for_turn, session_toggle_reset_line, update_channel_fast_mode,
@@ -53,7 +56,7 @@ pub(in crate::services::discord) async fn cmd_fast(ctx: Context<'_>) -> Result<(
         channel_id,
         &effective_provider,
         ctx.data().shared.feature_command_channel_id(
-            &(&ctx.data().shared.provider_http(ctx.serenity_context())).into(),
+            &(&provider_http(&ctx.data().shared, ctx.serenity_context())).into(),
             channel_id,
         ),
     )

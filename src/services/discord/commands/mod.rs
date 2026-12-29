@@ -2,7 +2,7 @@ macro_rules! authorize_command {
     ($ctx:ident, $command:expr) => {
         let (user, data) = ($ctx.author(), $ctx.data());
         if !$crate::services::discord::check_auth(
-            $crate::services::discord::id_bridge::user_id(user.id),
+            $crate::domain::ids::UserId::new(user.id.get()),
             &user.name,
             &data.shared,
             &data.token,
@@ -64,6 +64,26 @@ mod tuimode;
 mod usage_footer;
 
 pub mod channel_settings {
+    pub mod notices {
+        use crate::domain::provider::ProviderKind;
+        pub const COMPACT: &str = "/compact";
+        pub fn prompt_ready_timeout_notice(provider: &ProviderKind) -> String {
+            let name = COMPACT;
+            let provider = provider.display_name();
+            format!(
+                "{name} 명령을 전달하지 않았습니다. {provider}의 입력 준비를 기다리다 시간이 초과됐습니다. 자동 재시도하지 않으니 현재 작업이 끝난 뒤 {name} 명령을 다시 실행해 주세요."
+            )
+        }
+
+        pub fn live_session_required_notice(provider: &ProviderKind) -> String {
+            let provider = provider.display_name();
+            let name = COMPACT;
+            format!(
+                "{name} needs a live {provider} session for this channel. Start or resume the {provider} session first."
+            )
+        }
+    }
+
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "lowercase")]
     pub enum ChannelSetting {
@@ -113,21 +133,13 @@ pub mod channel_settings {
 
 pub use control::clear_report::SESSION_CLEARED_RESPONSE;
 
-pub(in crate::services::discord) use command_policy::risk_tier_summary_for_help;
 pub(in crate::services::discord) use text_command_match::is_text_command;
 
 pub(in crate::services::discord) use super::model_catalog::{
     provider_supports_model_override, validate_model_input,
 };
-pub(super) use config::cmd_allowall;
-pub(in crate::services::discord) use config::{
-    ModelPickerAction, build_model_picker_components_from_snapshot,
-    build_model_picker_embed_from_snapshot, clear_model_picker_pending,
-    parse_model_picker_custom_id,
-};
 #[cfg(any(test, feature = "test-support"))]
 pub use config::{channel_model_and_effort, update_channel_effort};
-pub(super) use control::cancel_queued::cmd_cancel_queued;
 pub use control::clear_audit::ClearCommand;
 #[cfg(any(test, feature = "test-support"))]
 pub use control::clear_channel_session_state;
@@ -135,29 +147,10 @@ pub use control::clear_channel_session_state;
 pub use control::reset_channel_provider_state;
 #[cfg(any(test, feature = "test-support"))]
 pub use diagnostics::{build_health_report, build_status_report};
-pub(super) use diagnostics::{cmd_health, cmd_queue, cmd_status};
-pub(super) use fast_mode::cmd_fast;
-pub(super) use help::cmd_help;
-pub(super) use model_picker::cmd_model;
-pub(super) use node::cmd_node;
-pub(in crate::services::discord) use node::{
-    handle_node_picker_interaction, is_node_picker_custom_id,
-};
-pub(super) use receipt::cmd_usage;
-pub(super) use restart::{cmd_restart, cmd_terminal};
-pub(super) use session::cmd_resume;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use session::session_choices;
-pub(super) use sidecar::cmd_sidecar;
-pub(super) use skill::cmd_skill;
-pub(super) use system_prompt::cmd_system_prompt;
-pub(in crate::services::discord) use text_commands::clear_from_component;
+#[cfg(any(test, feature = "test-support"))]
 pub use text_commands::handle_text_command;
-pub(super) use text_commands::{cmd_clear, cmd_stop};
-pub(super) use tool_call::{cmd_thinking, cmd_tool_call};
-pub(super) use tui_passthrough::{cmd_compact, cmd_effort};
-pub(super) use tuimode::cmd_tuimode;
-pub(super) use usage_footer::cmd_usage_footer;
 
 pub(super) use super::model_catalog::effort_capability;
 #[cfg(unix)]
@@ -166,7 +159,7 @@ pub mod effort_restart;
 #[cfg(unix)]
 pub(in crate::services::discord) use restart::hosted::resume as resume_hosted;
 #[cfg(unix)]
-pub(in crate::services::discord) use restart::hosted_seed_permit;
+pub(in crate::services::discord) use restart::hosted::seed_permit as hosted_seed_permit;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use restart::{SayProbe, restart_channel_probed_for_tests};
 #[cfg(all(any(test, feature = "test-support"), unix))]

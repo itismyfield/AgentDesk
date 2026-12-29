@@ -12,10 +12,34 @@ use crate::domain::outbound::key::ManualOutboundDeliveryId;
 use crate::domain::provider::ProviderKind;
 use crate::services::agents::delegation::DelegationTerms;
 use crate::services::discord::command_audit::CommandActor;
-use crate::services::discord::outbound::send_gate::{
-    ManualOutboundOptions, ManualSend, send_manual_message,
-};
-use crate::services::message_outbox::source_registry::SendCallerClass;
+pub type ManualDeliveryAttempt = Result<(&'static str, String), (&'static str, String)>;
+
+pub enum ManualSend {
+    BeforePost(&'static str, String),
+    BotUnavailable(&'static str, String),
+    Answered(&'static str, String),
+    DiscordFailed(&'static str, String),
+}
+
+impl ManualSend {
+    pub fn attempt(self) -> ManualDeliveryAttempt {
+        match self {
+            Self::BeforePost(status, body) | Self::BotUnavailable(status, body) => {
+                Err((status, body))
+            }
+            Self::Answered(status, body) => Ok((status, body)),
+            Self::DiscordFailed(status, detail) => {
+                let error = format!("Discord send failed: {detail}");
+                let body = serde_json::json!({"ok": false, "error": error});
+                Ok((status, body.to_string()))
+            }
+        }
+    }
+
+    pub fn reply(self) -> (&'static str, String) {
+        self.attempt().unwrap_or_else(std::convert::identity)
+    }
+}
 
 mod thread_worker;
 
@@ -512,16 +536,12 @@ pub async fn send_agent_handoff(
     );
     let target = format!("channel:{channel_id}");
     let command = UtilityBotRole::Command.alias();
-    let sent = send_manual_message(
+    let sent = (registry.bots.handoff)(
         registry,
-        Some(pg_pool),
+        pg_pool,
         (&target, &content, from_agent_id, command),
-        (None, delivery_id),
-        ManualOutboundOptions {
-            command_audit_actor: Some(audit_actor),
-            ..Default::default()
-        },
-        SendCallerClass::LoopbackInternal,
+        delivery_id,
+        audit_actor,
     )
     .await;
     let response_json = sent_response(sent)?;
