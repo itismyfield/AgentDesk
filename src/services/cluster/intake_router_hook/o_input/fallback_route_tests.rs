@@ -443,12 +443,10 @@ async fn held_first_input_follows_a_cleared_offline_default_pg() {
     let pending = forwarded(&f, &ctx).await;
     assert_eq!(row(&f, pending).await.0, "held");
     assert!(
-        crate::services::tui_o::ownership::execution::read_observation(
-            &f.pool, "claude", 8486018, "mac-a"
-        )
-        .await
-        .unwrap()
-        .is_none()
+        crate::services::tui_o::ownership::execution::read(&f.pool, "claude", 8486018, "mac-a")
+            .await
+            .unwrap()
+            .is_none()
     );
     sqlx::query("UPDATE agents SET default_execution_node_id=NULL, execution_requirements='{}' WHERE id='custody-agent'")
         .execute(&f.pool).await.unwrap();

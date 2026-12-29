@@ -311,6 +311,7 @@ async fn agy_home_removal_admits_the_return_before_local_execution_pg() {
     );
     drop(first);
     let _home = boot(None);
+    crate::services::tui_o::ownership::gate(ctx.provider).acquired();
     let observed = execution::read_observation(&f.pool, ctx.provider, channel.get(), "mac-a").await;
     assert!(observed.is_err());
     cutover::boot_snapshot()
