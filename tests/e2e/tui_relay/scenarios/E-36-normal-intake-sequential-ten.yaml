@@ -68,3 +68,4 @@ steps:
     relay_author: provider
 assertions:
   - no_duplicate_content: true
+  - raw_text_absent: "⌨️ tui direct input"
