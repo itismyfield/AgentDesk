@@ -64,7 +64,7 @@ pub async fn list_queued_inputs(
     Query(query): Query<WaitingInputsQuery>,
 ) -> Reply {
     let channel_id = try_reply!(respond::channel_id(&channel_id));
-    let registry = try_reply!(respond::channel_registry(&state));
+    let registry = try_reply!(super::channel_registry(&state));
     let provider = query.provider.as_deref();
     let waiting = registry.waiting_inputs(channel_id, provider).await;
     let (provider, inputs) = try_reply!(waiting.map_err(runtime_error));
@@ -87,7 +87,7 @@ pub async fn cancel_queued_inputs(
         try_reply!(serde_json::from_slice(&body).map_err(respond::invalid_body))
     };
     let channel_id = try_reply!(respond::channel_id(&channel_id));
-    let registry = try_reply!(respond::channel_registry(&state));
+    let registry = try_reply!(super::channel_registry(&state));
     let target = match body.message_id {
         None => None,
         Some(raw) => {

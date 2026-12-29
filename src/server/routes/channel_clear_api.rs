@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::AppState;
 use super::auth::tailnet_peer::from_registered_node;
-use super::respond::{self, Reply, channel_registry, error as refusal, registry_unavailable};
+use super::respond::{self, Reply, error as refusal, registry_unavailable};
 use crate::api_caller_observability::RequestPrincipal;
 use crate::domain::ids::{ChannelId, UserId};
 use crate::services::chat::actions::channel_settings::{ChannelSetting, SettingOutcome};
@@ -36,7 +36,7 @@ pub async fn clear_channel(
     if reason.is_empty() {
         return refusal(StatusCode::BAD_REQUEST, "reason is required");
     }
-    let registry = try_reply!(channel_registry(&state));
+    let registry = try_reply!(super::channel_registry(&state));
     let caller = principal
         .and_then(|Extension(principal)| principal.claimed_agent_id)
         .unwrap_or_else(|| "anonymous".into());
@@ -130,7 +130,7 @@ pub async fn channel_settings(
         return refusal(StatusCode::FORBIDDEN, "Full server required");
     }
     let (channel, setting) = try_reply!(channel_request(&id, body));
-    let registry = try_reply!(channel_registry(&state));
+    let registry = try_reply!(super::channel_registry(&state));
     let result = registry.channel_settings(channel, setting).await;
     let (provider, (outcome, notice)) =
         try_reply!(result.map_err(|error| channel_error(error, "channel has no provider binding")));

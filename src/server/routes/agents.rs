@@ -11,7 +11,7 @@ use sqlx::PgPool;
 use super::agents_turn_deliver::check_decision_source;
 use super::agents_turn_target::rotation;
 use super::respond::{self, Reply, fail, ok, require_db_pool};
-use super::{AppState, HealthRegistry, agents_turn_target::start_metadata};
+use super::{AppState, agents_turn_target::start_metadata};
 use crate::api_caller_observability::{AuthStrength, RequestPrincipal};
 use crate::domain::agent_handoff::AgentHandoffChannelKind;
 use crate::domain::outbound::key::ManualOutboundDeliveryId;
@@ -29,7 +29,7 @@ use crate::services::agents::turn::{AgentTurnStatus, load_agent_turn_status_pg};
 use crate::services::automation::list::Automations;
 use crate::services::chat::command_audit::CommandActor;
 use crate::services::chat::handoff::{AgentCommandRequest, send_agent_handoff};
-use crate::services::chat::status::turn_busy;
+use crate::services::chat::status::{HealthRegistry, turn_busy};
 use crate::services::observability::session_inventory::{
     derive_visual_status, load_child_inventory_by_parent_key_pg,
 };
@@ -307,8 +307,9 @@ pub async fn start_agent_turn(
         );
     }
 
-    let pool =
-        try_reply!(respond::turn_pool(&state).inspect_err(|_| not_echoed(0, "pool_unavailable")));
+    let pool = try_reply!(
+        respond::turn_pool(state.pg_pool_ref()).inspect_err(|_| not_echoed(0, "pool_unavailable"))
+    );
     let mut target = try_reply!(
         super::agents_turn_target::resolve_agent_turn_target(
             pool,

@@ -8,9 +8,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::AppState;
+use super::agents_turn_target::target_error as failure;
 use super::agents_turn_target::{AgentTurnTarget, resolve_agent_turn_target};
 use super::auth::HumanInputCaller;
-use super::respond::{self, Reply as RouteResponse, fail as failure};
+use super::respond::{self, Reply as RouteResponse};
 use crate::domain::human_input::{HumanInputDelivery, HumanInputError};
 use crate::services::agents::input_result::{MAX_ORIGIN_ID_LEN, validate_public_origin};
 use crate::services::chat::status::{
@@ -189,8 +190,9 @@ async fn deliver(
     }});
     try_reply!(check_decision_source(Some(&source), Some(&human_input)));
 
-    let pool =
-        try_reply!(respond::turn_pool(state).inspect_err(|_| not_echoed(0, "pool_unavailable")));
+    let pool = try_reply!(
+        respond::turn_pool(state.pg_pool_ref()).inspect_err(|_| not_echoed(0, "pool_unavailable"))
+    );
     if handoff
         && (caller != HumanInputCaller::CompletedHandoff
             || state.config.discord.owner_id != Some(author_id))

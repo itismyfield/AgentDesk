@@ -36,7 +36,7 @@ pub async fn input_result(
     if origin.len() > MAX_ORIGIN_ID_LEN {
         return fail(StatusCode::BAD_REQUEST, "origin_id_too_long");
     }
-    let pool = try_reply!(turn_pool(&state));
+    let pool = try_reply!(turn_pool(state.pg_pool_ref()));
     let unavailable = || fail(StatusCode::SERVICE_UNAVAILABLE, "input_result_unavailable");
     let bindings = match crate::db::agents::load_agent_channel_bindings_pg(pool, &id).await {
         Ok(Some(bindings)) => bindings,

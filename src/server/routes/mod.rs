@@ -282,6 +282,13 @@ pub(crate) use queue_api::forwarding_tests::{
     app_with as cancel_route_test_app, post as cancel_route_test_post,
 };
 
+fn channel_registry(state: &AppState) -> Result<&HealthRegistry, respond::Reply> {
+    state
+        .health_registry
+        .as_deref()
+        .ok_or_else(respond::registry_unavailable)
+}
+
 fn pg_pool(state: &AppState) -> crate::error::AppResult<&sqlx::PgPool> {
     state.pg_pool_ref().ok_or_else(|| {
         AppError::new(

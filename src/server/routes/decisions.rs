@@ -36,7 +36,7 @@ pub async fn ask(
         }
         Err(error) => return fail(error.status(), error.body_text()),
     };
-    let pool = try_reply!(turn_pool(&state));
+    let pool = try_reply!(turn_pool(state.pg_pool_ref()));
     let Some(capability) = capability(&headers) else {
         return fail(StatusCode::BAD_REQUEST, "decision_owner_required");
     };
@@ -145,7 +145,7 @@ fn owned<'a>(
     headers: &HeaderMap,
     id: &str,
 ) -> Result<(&'a sqlx::PgPool, uuid::Uuid, String), Reply> {
-    let pool = turn_pool(state)?;
+    let pool = turn_pool(state.pg_pool_ref())?;
     let id = uuid::Uuid::parse_str(id.trim())
         .map_err(|_| fail(StatusCode::BAD_REQUEST, "invalid_request_id"))?;
     let capability = capability(headers).ok_or_else(not_request_owner)?;

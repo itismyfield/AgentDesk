@@ -34,13 +34,6 @@ pub(super) fn registry_unavailable() -> Reply {
     )
 }
 
-pub(super) fn channel_registry(state: &super::AppState) -> Result<&super::HealthRegistry, Reply> {
-    state
-        .health_registry
-        .as_deref()
-        .ok_or_else(registry_unavailable)
-}
-
 pub(super) fn invalid_body(error: impl std::fmt::Display) -> Reply {
     crate::utils::api::bad_request(format!("invalid body: {error}"))
 }
@@ -58,10 +51,8 @@ pub(super) fn ok<T>(body: T) -> Reply<T> {
 
 pub(super) use adk_chat::agents_turn_target::target_error as fail;
 
-pub(super) fn turn_pool(state: &super::AppState) -> Result<&PgPool, Reply> {
-    state
-        .pg_pool_ref()
-        .ok_or_else(|| fail(StatusCode::SERVICE_UNAVAILABLE, POOL_UNAVAILABLE))
+pub(super) fn turn_pool(pool: Option<&PgPool>) -> Result<&PgPool, Reply> {
+    pool.ok_or_else(|| fail(StatusCode::SERVICE_UNAVAILABLE, POOL_UNAVAILABLE))
 }
 
 pub(super) fn pool_unavailable() -> Reply {
