@@ -25,9 +25,10 @@ pub fn failure_reply(error: &anyhow::Error) -> String {
         .unwrap_or_else(|| SESSION_CLEAR_FAILED_RESPONSE.to_owned())
 }
 
+#[derive(Clone)]
 pub enum ClearCommand {
-    Slash,
-    Text,
+    Slash(u64),
+    Text(u64),
     Http { reason: String },
     Forwarded(&'static str),
 }
@@ -261,12 +262,16 @@ mod command {
                 );
                 targets.push((target, port));
             }
-            let report = self.run(io, shared, provider, channel, &actor).await?;
+            let report = self
+                .clone()
+                .run(io, shared, provider, channel, &actor)
+                .await?;
             if !report.selector_cleared() {
                 return Ok(report);
             }
             for (target, io) in targets {
-                let result = Self::Slash
+                let result = self
+                    .clone()
                     .run(&io, &target.shared, &target.provider, channel, &actor)
                     .await?;
                 if !result.selector_cleared() {
@@ -296,47 +301,61 @@ mod command {
             channel: ChannelId,
             actor: impl std::fmt::Display,
         ) -> anyhow::Result<ClearReport> {
-            use crate::services::session_forwarding::{
-                self as forward, ForwardCallerContext, ForwardResolution,
+            use crate::services::chat::actions::{
+                channel_control::{self, ChannelClearBody},
+                node::{choice::UNCLEAR, movement},
             };
-            let discord = matches!(self, Self::Slash | Self::Text);
             let forwarded = matches!(self, Self::Forwarded(_));
-            let (command, reason) = match self {
-                Self::Slash => ("/clear", None),
-                Self::Text => ("!clear", None),
-                Self::Http { reason } => ("POST /api/channels/{id}/clear", Some(reason)),
-                Self::Forwarded(command) => (command, None),
+            let (command, reason, event) = match self {
+                Self::Slash(id) => ("/clear", None, Some(id)),
+                Self::Text(id) => ("!clear", None, Some(id)),
+                Self::Http { reason } => ("POST /api/channels/{id}/clear", Some(reason), None),
+                Self::Forwarded(command) => (command, None, None),
             };
             let Some(pool) = shared.pg_pool.as_ref() else {
                 anyhow::ensure!(!forwarded, "clear owner unavailable");
                 return clear_channel_session_state(io.clone(), shared, provider, channel, command)
                     .await;
             };
-            if discord {
+            if event.is_some() {
                 ingress::command_thread(io, channel).await?;
             }
             if let Some(owner) = remote_clear_owner(shared, pool, provider, channel)
                 .await
                 .map_err(|error| ClearOwnerRefused(error.to_string()))?
             {
-                let state = ForwardCallerContext::from_live_globals(Some(pool.clone()));
-                if discord
-                    && let ForwardResolution::Forward(target) =
-                        forward::resolve_forward_target(&state, Some(&owner), pool).await
-                {
-                    let path = format!("/api/channels/{channel}/clear");
-                    let request =
-                        forward::trusted_request(&state, &target, reqwest::Method::POST, &path)
-                            .map_err(|_| anyhow::anyhow!("clear forwarding unavailable"))?;
-                    let response = request.json(&serde_json::json!({
-                    "provider": provider.as_str(), "reason": command, "discord_actor": actor.to_string()
-                })).send().await?;
-                    let success = response.status().is_success();
-                    let remote: RemoteClear = response.json().await?;
-                    anyhow::ensure!(
-                        !remote.refused && remote.cleared == success,
-                        "remote clear refused"
-                    );
+                if let Some(event) = event {
+                    let body = ChannelClearBody {
+                        provider: Some(provider.as_str().into()),
+                        reason: command.into(),
+                        discord_actor: Some(actor.to_string().parse()?),
+                        idle_family: None,
+                    };
+                    let refused = |reason: &str| {
+                        tracing::warn!(%channel,%owner,reason,"forwarded clear refused");
+                        let text = movement::message(reason);
+                        let text = if text == UNCLEAR { reason } else { text };
+                        ClearOwnerRefused(format!("노드 `{owner}` · {text}"))
+                    };
+                    let channel_control::Reply(status, body, _) = channel_control::send(
+                        pool,
+                        &shared.token_hash,
+                        &owner,
+                        channel,
+                        body,
+                        None,
+                        &format!("{event}:{}", provider.as_str()),
+                    )
+                    .await
+                    .map_err(refused)?;
+                    if let Some(error) = body["error"].as_str() {
+                        return Err(refused(error).into());
+                    }
+                    let remote: RemoteClear =
+                        serde_json::from_value(body).map_err(|_| refused("invalid_reply"))?;
+                    if remote.refused || remote.cleared != (200..300).contains(&status) {
+                        return Err(refused(&remote.notice).into());
+                    }
                     return Ok(ClearReport {
                         remote: Some(remote),
                         ..Default::default()

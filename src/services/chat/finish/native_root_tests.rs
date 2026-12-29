@@ -690,7 +690,7 @@ async fn native_8148_fix1_boot_dynamic_channel_transcript_pg() {
                 "dynamic channel loses its transcript at boot: {case}"
             );
             let owner: Option<String> =
-                sqlx::query_scalar("SELECT agent_id FROM session_transcripts WHERE turn_id = $1")
+                sqlx::query_scalar("SELECT agent_id FROM transcript_records WHERE turn_id = $1")
                     .bind(&turn_id)
                     .fetch_one(pool)
                     .await

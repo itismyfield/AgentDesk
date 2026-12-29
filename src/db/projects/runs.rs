@@ -1209,7 +1209,7 @@ pub async fn get(pool: &PgPool, id: Uuid) -> Result<Run> {
         && let Some(turn) = run.evidence["turn_id"].as_str()
     {
         let host = sqlx::query_scalar::<_, String>(
-            "SELECT s.instance_id FROM session_transcripts t JOIN sessions s USING (session_key)
+            "SELECT s.instance_id FROM transcript_records t JOIN sessions s USING (session_key)
              WHERE t.turn_id = $1 AND s.thread_channel_id = $2 AND s.created_at <= $3
                AND s.instance_id IS NOT NULL",
         )

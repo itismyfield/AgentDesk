@@ -1,0 +1,16 @@
+[
+  "constraint:turns_execution_scope",
+  "table:transcript_records",
+  "table:archived_transcript_records",
+  "column:transcript_records.duration_ms",
+  "column:archived_transcript_records.duration_ms",
+  "index:turns_transcript_channel",
+  "index:turns_transcript_session",
+  "index:turns_archive_transcript_channel",
+  "index:turns_archive_transcript_agent",
+  "index:transcript_owner",
+  "index:turns_transcript_owner",
+  "index:turns_archive_transcript_owner",
+  "index:archived_transcript_turn",
+  "trigger:session_transcripts_archive:adk_expire_transcript_context"
+]

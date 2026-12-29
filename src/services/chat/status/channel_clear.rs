@@ -72,13 +72,18 @@ impl HealthRegistry {
         actor: &str,
         reason: String,
         forwarded: Option<&'static str>,
+        bot: Option<&str>,
     ) -> Result<ChannelClearOutcome, ChannelClearError> {
         if forwarded.is_some()
             && let Some(kind) = provider.and_then(ProviderKind::from_str)
         {
             let workers = self.all_shared_for_provider(&kind).await;
             let mut checked = Ok(());
-            for io in workers.iter().filter_map(|worker| worker.turn_io()) {
+            for io in workers
+                .iter()
+                .filter(|worker| bot.is_none_or(|token| token == worker.token_hash))
+                .filter_map(|worker| worker.turn_io())
+            {
                 checked = ingress::command_thread(&io, channel_id).await;
                 if checked.is_ok() {
                     break;
@@ -87,6 +92,9 @@ impl HealthRegistry {
             checked.map_err(|error| ChannelClearError::Runtime(error.to_string()))?;
         }
         let (io, shared) = self.channel_runtime(channel_id, provider).await?;
+        if bot.is_some_and(|token| token != shared.token_hash) {
+            return Err(ChannelClearError::Runtime("owner".into()));
+        }
         Ok(Self::clear_resolved_target(&io, &shared, channel_id, actor, reason, forwarded).await)
     }
 

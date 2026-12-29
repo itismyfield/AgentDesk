@@ -238,6 +238,7 @@ pub fn capabilities_with_runtime_state(base: &Value) -> Value {
     let (providers, features) = {
         let mut features = features;
         features.push(DIRECT_RELAY);
+        features.push(crate::db::postgres::shared_config::CHANNEL_CONTROL);
         let mut providers = providers;
         let node = json!({"status":"online", "capabilities":capabilities});
         let now = chrono::Utc::now().timestamp_millis();

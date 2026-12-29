@@ -151,6 +151,127 @@ async fn snapshot(handle: &ChannelMailboxHandle) -> serde_json::Value {
     (handle.v2_request(|s| s.as_ref().unwrap().json()).await).unwrap()
 }
 
+#[test]
+fn late_card_denial_delivers_the_waiting_message_once_pg() {
+    waiting_message(86_039_105, None);
+}
+
+#[test]
+fn late_card_denial_after_restart_delivers_the_waiting_message_once_pg() {
+    waiting_message(86_039_106, Some(86_039_107));
+}
+
+fn waiting_message(channel: u64, parent: Option<u64>) {
+    use super::super::delay_notice::DelayNotice;
+    use crate::services::chat::button_cards::fixtures::with_desk;
+    use crate::services::session_host::HostKind;
+    use crate::services::turn_orchestrator::queued_head::{v2_queue, v2_types::InputLocation};
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    with_desk(
+        HostKind::HerdrCore,
+        (channel, parent),
+        false,
+        async |desk| {
+            let _on = owner_input::force_pre_key_hold_for_test(channel);
+            let shared = desk.rig.shared.clone();
+            let context = shared.queue_persistence_context(&ProviderKind::Claude);
+            let mailbox = shared.mailbox(channel.into());
+            mailbox
+                .v2_ensure_channel(&context, channel.into())
+                .await
+                .unwrap();
+            let hook = if parent.is_some() {
+                desk.folder().await;
+                None
+            } else {
+                Some(desk.permission("Bash", json!({"tool_input":{"command":"pwd"}})))
+            };
+            let mut card = desk.shown(1).await;
+            let drive = Arc::new(Drive {
+                channel,
+                mailbox: mailbox.clone(),
+                shutdown: None,
+                settled: None,
+                notice: Some(DelayNotice::Discord(shared)),
+                handoff: handoff(
+                    mailbox.clone(),
+                    channel,
+                    |_| Box::pin(async {}),
+                    |_| Completion::ReadinessHeld(NoKey::new(Cause::Modal, MODAL)),
+                ),
+            });
+            let block = async |n| {
+                let item = original(channel, n);
+                admit(&mailbox, &item, AdmissionTicket::new()).await;
+                let (front, _) = grant(&drive, false, Pass::Wake).await.unwrap();
+                assert!((drive.handoff)(front).await.is_err());
+                item.message_id
+            };
+            let start = chrono::Utc::now().timestamp_millis() as u64 - 1_100_000;
+            test_clock::pin(channel, start);
+            let message = block(0).await;
+            if parent.is_some() {
+                let (path, namespace) = v2_queue(&context, channel.into()).unwrap();
+                mailbox.v2_adopt(path, namespace).await.unwrap();
+                mailbox
+                    .v2_request(move |s| s.as_mut().unwrap().boot_tick(start + 300_000))
+                    .await
+                    .unwrap();
+                desk.restart(|_| {}).await;
+                card = desk.renewed(1, &card).await;
+            }
+            test_clock::pin(channel, start + 700_000);
+            settle_due(&drive, true).await.unwrap();
+            assert!(matches!(
+                mailbox.v2_input_location(message).await,
+                Ok(InputLocation::Queued)
+            ));
+            let post = desk
+                .card(axum::http::Method::POST, 2, "전달 대기")
+                .await
+                .to_string();
+            assert!(
+                post.contains(&format!("https://discord.com/channels/12/{channel}/1")),
+                "{post}"
+            );
+            test_clock::pin(channel, start + 1_100_000);
+            assert!(desk.press(1, &card, 1).await);
+            desk.closed_with(1, "거절").await;
+            if let Some(hook) = hook {
+                let reply = await_within(hook, WAIT_CAP).await.unwrap();
+                assert_eq!(reply["hookSpecificOutput"]["decision"]["behavior"], "deny");
+            }
+            test_clock::pin(channel, start + 1_600_000);
+            settle_due(&drive, false).await.unwrap();
+            let (send, mut delivered) = tokio::sync::mpsc::unbounded_channel();
+            let submit = handoff(
+                mailbox.clone(),
+                channel,
+                |_| Box::pin(async {}),
+                move |text| {
+                    send.send(text.to_owned()).unwrap();
+                    Completion::Submitted
+                },
+            );
+            for _ in 0..2 {
+                if let Some((front, _)) = grant(&drive, false, Pass::Wake).await {
+                    submit(front).await.unwrap();
+                }
+            }
+            assert_eq!(delivered.try_recv().as_deref(), Ok("input 0"));
+            assert!(delivered.try_recv().is_err());
+            let next = block(1).await;
+            test_clock::pin(channel, start + 2_210_000);
+            settle_due(&drive, false).await.unwrap();
+            assert_eq!(
+                snapshot(&mailbox).await["retained_inputs"][0]["input"]["original"]["message_id"],
+                next
+            );
+        },
+    );
+}
+
 async fn settled(handle: &ChannelMailboxHandle) -> serde_json::Value {
     for _ in 0..200 {
         let now = snapshot(handle).await;

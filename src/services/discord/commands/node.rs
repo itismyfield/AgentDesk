@@ -225,7 +225,10 @@ pub(in crate::services::chat) async fn handle_node_picker_interaction(
             let thread = at
                 .filter(|at| at.channel != channel)
                 .map_or_else(String::new, |at| format!("<#{}> ", at.channel));
-            format!("{prefix}{thread}{message}")
+            let reason = at
+                .filter(|_| message == UNCLEAR)
+                .map_or(String::new(), |at| format!(" ({})", at.reason));
+            format!("{prefix}{thread}{message}{reason}")
         }
     };
     finish(ctx, component, &content).await?;

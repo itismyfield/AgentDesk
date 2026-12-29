@@ -2,19 +2,15 @@ use super::choice::{NodePickerPending, STREAM_REQUIRED, UNCLEAR, default_home};
 use crate::db::channel_home_preferences::{self as homes, WriteOutcome};
 use crate::db::dispatched_sessions::hosted_execution::http_force::detach_retired;
 use crate::domain::provider::ProviderKind;
+use crate::services::chat::actions::channel_control::{self, ChannelClearBody};
 use crate::services::chat::actions::control::{IdleClear, check_idle as mailbox_idle, clear_idle};
 use crate::services::cluster::intake_router_hook::owner_record::*;
-use crate::services::session_forwarding::{
-    self as forward, ForwardCallerContext, ForwardResolution,
-};
 use crate::services::session_host::surface_policy::uses_relay;
 use crate::services::tui_o::cutover;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 use crate::services::turn_orchestrator::native_settlement::{IdleBlock, IdleFailure, IdleResult};
 use anyhow::{Context as _, Result, ensure};
 use std::collections::{BTreeMap, btree_map::Entry};
-
-pub const NODE_DELIVERIES: &str = "x-agentdesk-node-deliveries";
 
 pub fn message(reason: &str) -> &'static str {
     match reason {
@@ -25,7 +21,35 @@ pub fn message(reason: &str) -> &'static str {
         "transition" | "native clear transition busy" | "retiring" => SWITCHING,
         "host busy" | "busy" => "이전 컴퓨터에서 작업이 끝났는지 확인한 뒤 다시 골라 주세요.",
         "custody" | "delivery" => "답변이 도착했는지 /status로 확인해 주세요.",
-        "offline" | "relay_unavailable" => "이전 컴퓨터의 연결을 확인한 뒤 다시 골라 주세요.",
+        "offline" => "이전 컴퓨터가 꺼져 있거나 연결되지 않았어요. 다시 연결한 뒤에 시도해 주세요.",
+        "not_ready" | "relay_unavailable" => "이전 컴퓨터가 아직 대화를 정리할 준비가 안 됐어요.",
+        "upgrade" => "윈도우에서 AgentDesk를 업데이트한 뒤 다시 시도해 주세요.",
+        "unverified forwarded clear" => {
+            "보낸 컴퓨터의 신원을 확인하지 못했어요 (unverified forwarded clear)."
+        }
+        "unverified idle clear" => {
+            "이동할 채널과 스레드를 확인하지 못했어요 (unverified idle clear)."
+        }
+        "invalid clear command" => "지원하지 않는 비우기 명령이에요 (invalid clear command).",
+        "health registry unavailable in this runtime" => {
+            "이전 컴퓨터에서 채널 목록을 확인하지 못했어요."
+        }
+        "expired" => "이전 컴퓨터가 10초 안에 요청을 시작하지 못했어요.",
+        "restarted" => "요청 중 컴퓨터가 다시 시작됐어요. 현재 배정을 확인해 주세요.",
+        "duplicate" => "이미 받은 요청이에요. /status로 결과를 확인해 주세요.",
+        "invalid_request" => "비우기 요청의 형식을 확인하지 못했어요.",
+        "unknown_result" | "invalid_reply" => {
+            "이전 컴퓨터의 처리 결과를 확인하지 못했어요. /status를 확인해 주세요."
+        }
+        "host_lookup" => "이전 컴퓨터의 실행 기록을 읽지 못했어요.",
+        "host_state" => "이전 실행이 종료 가능한 상태인지 확인하지 못했어요.",
+        "host_owner" => "이전 실행의 컴퓨터 또는 봇이 채널 배정과 달라요.",
+        "provider_session" => "AI 대화의 세션 번호를 확인하지 못했어요.",
+        "queue_load" => "저장된 대기 글을 불러오지 못했어요.",
+        "mailbox" => "채널에 처리 중인 글이 있는지 확인하지 못했어요.",
+        "unread" => "저장한 화면 설정을 읽지 못했어요.",
+        "owner" => "현재 대화를 담당하는 컴퓨터나 봇을 확인해 주세요.",
+        "markers" => "이전 실행의 종료 표시를 정리하지 못했어요.",
         "absent_selector" | "selector_capture" | "selector" => {
             "대화가 바뀌었어요. /status로 확인해 주세요."
         }
@@ -227,6 +251,19 @@ impl IdleTargets {
         let needed = |id: &u64| self.clear.contains(id) || switch_mode(*id).is_some();
         let clear: Vec<_> = self.rows.iter().map(|r| r.0).filter(needed).collect();
         let routed = |id| self.queued.contains_key(&id);
+        #[cfg(all(unix, any(test, feature = "test-support")))]
+        let direct = crate::services::session_host::thread_host::DIRECT_FOR_TEST
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&self.rows[0].0);
+        #[cfg(all(unix, any(test, feature = "test-support")))]
+        let ended = if direct {
+            crate::services::chat::actions::control::clear_idle_direct(runtime.1, &clear, actor)
+                .await?
+        } else {
+            clear_idle(runtime, &clear, actor, routed).await?
+        };
+        #[cfg(not(all(unix, any(test, feature = "test-support"))))]
         let ended = clear_idle(runtime, &clear, actor, routed).await?;
         for (&channel, (mailbox, expected)) in &self.queued {
             let proof = mailbox
@@ -425,36 +462,52 @@ async fn clear(
     pick: &NodePickerPending,
 ) -> IdleResult {
     let shared = runtime.1;
-    let state = ForwardCallerContext::from_live_globals(shared.pg_pool.clone());
-    let offline = || IdleFailure::Blocked(IdleBlock::new(targets.rows[0].0, "offline"));
-    let pool = shared.pg_pool.as_ref().ok_or(false)?;
-    match forward::resolve_forward_target(&state, Some(old), pool).await {
-        ForwardResolution::Local if state.cluster_instance_id.as_deref() == Some(old) => {
-            targets.run(runtime, &pick.owner.to_string()).await
-        }
-        ForwardResolution::Forward(target) => {
-            let channels: Vec<_> = targets.rows.iter().map(|row| row.0).collect();
-            let path = format!("/api/channels/{}/clear", channels[0]);
-            let request = forward::trusted_request(&state, &target, reqwest::Method::POST, &path)
-                .map_err(|_| offline())?;
-            let response = request.header("x-agentdesk-node-operation", pick.operation.to_string()).json(&serde_json::json!({"reason":"/node","provider":shared.provider.as_str(),"idle_family":channels}))
-                .send().await.map_err(|_| offline())?;
-            if response.status() == reqwest::StatusCode::CONFLICT {
-                return Err(response.json::<IdleFailure>().await.map_err(|_| false)?);
-            }
-            let response = response.error_for_status().map_err(|_| offline())?;
-            let mut values = response.headers().get_all(NODE_DELIVERIES).iter();
-            let deliveries = match (values.next(), values.next()) {
-                (None, _) => Ok(BTreeMap::new()),
-                (Some(value), None) => serde_json::from_slice(value.as_bytes()).map_err(|_| true),
-                _ => Err(true),
-            };
-            let proofs = response.json::<IdleResult>().await.map_err(|_| false)??;
-            targets.deliveries = deliveries?;
-            Ok(proofs)
-        }
-        _ => Err(offline()),
+    if old == crate::services::cluster::node_registry::resolve_self_instance_id_without_config() {
+        return targets.run(runtime, &pick.owner.to_string()).await;
     }
+    let channel = pick.target_channel_id;
+    let body = ChannelClearBody {
+        reason: "/node".into(),
+        provider: Some(shared.provider.as_str().into()),
+        idle_family: Some(targets.rows.iter().map(|row| row.0).collect()),
+        discord_actor: None,
+    };
+    let blocked = |reason: &str| {
+        IdleFailure::Blocked(IdleBlock {
+            channel: channel.get(),
+            reason: reason.into(),
+            partial: matches!(reason, "unknown_result" | "invalid_reply"),
+        })
+    };
+    let channel_control::Reply(status, body, deliveries) = channel_control::send(
+        shared.pg_pool.as_ref().ok_or(false)?,
+        &shared.token_hash,
+        old,
+        channel,
+        body,
+        Some(pick.operation),
+        &pick.operation.to_string(),
+    )
+    .await
+    .map_err(blocked)?;
+    if let Some(reason) = body["error"].as_str() {
+        return Err(blocked(reason));
+    }
+    if status == 409 {
+        return Err(serde_json::from_value(body).map_err(|_| blocked("invalid_reply"))?);
+    }
+    if status != 200 {
+        return Err(blocked("offline"));
+    }
+    let proofs =
+        serde_json::from_value::<IdleResult>(body).map_err(|_| blocked("invalid_reply"))??;
+    targets.deliveries = deliveries
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|_| true)?
+        .unwrap_or_default();
+    Ok(proofs)
 }
 
 pub async fn apply(

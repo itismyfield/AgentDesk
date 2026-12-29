@@ -168,7 +168,9 @@ impl Hold {
         matches!(
             text.trim(),
             QUEUE_NOTICE | MODAL_NOTICE | "큐에 들어갔습니다"
-        )
+        ) || text.starts_with("답을 기다리고 있어요. [위 ")
+            && text.ends_with("답하면 글을 자동으로 전달해요.")
+            || text.starts_with("[위 ") && text.ends_with("에 보낸 답을 확인하고 있어요.")
     }
 
     #[cfg(unix)]
@@ -330,7 +332,15 @@ async fn held_once(
     }
     use crate::domain::outbound::intent::direct_intent;
     let message = MessageId::new(original.item.message_id);
-    let mut notice = direct_intent(channel, &hold.notice(), true).notice("전달 대기");
+    #[cfg(unix)]
+    let choice = crate::services::chat::session_choice::waiting(shared, channel.get())
+        .await
+        .ok()
+        .flatten();
+    #[cfg(not(unix))]
+    let choice = None::<String>;
+    let text = choice.unwrap_or_else(|| hold.notice());
+    let mut notice = direct_intent(channel, &text, true).notice("전달 대기");
     notice.reference = Some((channel, message));
     shared.deliver(notice).await.is_ok()
 }

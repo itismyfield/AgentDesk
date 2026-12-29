@@ -3,13 +3,25 @@ import { fillerCycle, type FillerGroup } from './fillers.ts'
 import type { SpokenClip } from './tts.ts'
 export type SpeechDecision = 'continued' | 'stop' | 'backchannel' | 'cough'
 type Source = { kind?: string; refs?: string[] }
-interface Clip extends SpokenClip, Source { userId: string; offset: number; filler?: FillerGroup; onFirstFrame?(): void; reply?: number; done?: boolean }
+type Heard = (text: string, kind: string, refs?: string[]) => void
+const sentences = new Intl.Segmenter('ko', { granularity: 'sentence' })
+type Batch = { bytes: number; complete: boolean }
+interface Clip extends SpokenClip, Source { userId: string; offset: number; start?: number; batch?: Batch; filler?: FillerGroup; onFirstFrame?(): void; reply?: number; done?: boolean }
 
-export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | undefined, delayMs = 1500, heard?: (text: string, kind: string, refs?: string[]) => void, first?: (kind: string, refs: string[]) => void) {
+function spokenPrefix({ text, pcm16, offset, start = 0, batch }: Clip) {
+  text = text.trim()
+  const bytes = batch?.bytes ?? pcm16.length
+  const index = batch && !batch.complete ? 0 : Math.ceil((start + offset) * text.length / bytes) - 1
+  const sentence = sentences.segment(text).containing(index)
+  return sentence && text.slice(0, sentence.index + sentence.segment.length).trimEnd()
+}
+
+export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | undefined, delayMs = 1500, heard?: Heard,
+  first?: (kind: string, refs: string[]) => void, events: { paused?: Heard; noticeDropped?(reason: string): void } = {}) {
   const pick = fillerCycle(cached)
   const pending = new Set<number>()
-  const replies = new Map<number, AbortController>()
-  let waiting: { id: number; userId: string; refs?: string[]; late: number; timer?: NodeJS.Timeout } | undefined
+  const replies = new Map<number, { cut: AbortController; kind?: string; batch?: Batch }>()
+  let waiting: { id: number; userId: string; refs?: string[]; late: number; follow: FillerGroup; timer?: NodeJS.Timeout } | undefined
   const queue: Clip[] = []
   let generation: number | undefined
   let lastGeneration = -1
@@ -17,6 +29,7 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
   let active: Clip | undefined
   let last: Clip | undefined
   let paused: Clip | undefined
+  let partial: Clip | undefined
   let base = 0
 
   const current = () => active ?? paused ?? (speaking === undefined ? undefined : last)
@@ -26,31 +39,49 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
     clearTimeout(waiting?.timer)
     waiting = undefined
     queue.splice(0, Infinity, ...queue.filter(clip => !clip.filler))
-    if (id !== undefined && current()?.filler === 'work') return
-    if (paused?.filler) paused = undefined
-    if (active?.filler) silence()
+    const clip = active ?? paused
+    if (clip?.filler && (id === undefined || (!clip.offset && clip.filler !== 'work'))) silence()
+  }
+
+  function publish(state: 'paused' | 'interrupted' | 'finished') {
+    if (!partial) return
+    const clip = partial
+    const kind = clip.filler && clip.filler !== 'work' ? 'filler' : clip.filler ?? clip.kind ?? 'reply'
+    const text = state === 'finished' ? clip.text : spokenPrefix(clip)
+    if (state === 'paused') {
+      if (text) events.paused?.(text, kind, clip.refs)
+      return
+    }
+    partial = undefined
+    if (text) heard?.(state === 'interrupted' ? text + ' (말하다가 끊김)' : text, kind, clip.refs)
   }
 
   function silence() {
+    publish(active && active.stream !== 'chunk' && active.offset === active.pcm16.length ? 'finished' : 'interrupted')
     const stop = active || paused || speaking !== undefined
     active = paused = speaking = undefined
     if (stop) call.stopPlayback()
   }
 
-  function drop(reply: number) {
-    const dropped = replies.get(reply), next = paused ?? queue.find(clip => clip.reply === reply)
+  function drop(reply: number, reason = 'speech') {
+    const dropped = replies.get(reply), next = paused?.reply === reply ? paused : queue.find(clip => clip.reply === reply)
+    const between = !partial && audible === reply
+    if ((dropped?.kind === 'intro' || dropped?.kind === 'arrival') && !(between && next?.done)) {
+      const state = audible === reply ? 'audible' : pending.size ? 'pending' : current()?.reply === reply ? 'playing' : 'queued'
+      events.noticeDropped?.([dropped.kind, state, reason].join(':'))
+    }
     stopFiller(reply)
     replies.delete(reply)
-    dropped?.abort()
+    dropped?.cut.abort()
     queue.splice(0, Infinity, ...queue.filter(clip => clip.reply !== reply))
     if (current()?.reply !== reply) return
-    if (audible === reply && !next?.done && (current()?.kind === 'reply' || current()?.kind === 'result'))
+    if (between && !next?.done && (current()?.kind === 'reply' || current()?.kind === 'result'))
       heard?.('(말하다가 끊김)', 'interrupted')
     silence()
   }
 
-  function discard() {
-    for (const reply of replies.keys()) drop(reply)
+  function discard(reason: string) {
+    for (const reply of replies.keys()) drop(reply, reason)
     silence()
     queue.length = 0
   }
@@ -61,14 +92,13 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
       if (waiting?.id !== id) return
       waiting.timer = undefined
       waiting.late++
-      filler('late', id)
+      filler(waiting.follow, id)
     }, waiting.late === 0 ? delayMs : 8000)
   }
 
   function finish(clip: Clip) {
     if (clip.stream === 'chunk' || clip.offset !== clip.pcm16.length) return
-    const kind = clip.filler && clip.filler !== 'work' ? 'filler' : clip.filler ?? clip.kind ?? 'reply'
-    heard?.(clip.text, kind, clip.refs)
+    publish('finished')
     if (clip.filler) schedule(clip.reply!)
   }
 
@@ -88,8 +118,7 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
     base = clip.offset
     last = active = clip
     if (!call.play({ generation, userId: clip.userId, pcm16: clip.pcm16.subarray(base), stream: clip.stream })) {
-      active = undefined
-      discard()
+      discard('play-rejected')
     }
   }
 
@@ -105,12 +134,12 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
   function observe(event: VoiceEvent): number | undefined {
     if (event.type === 'joined') {
       if (event.generation <= lastGeneration) return
-      discard(); pending.clear(); generation = lastGeneration = event.generation
+      discard('generation'); pending.clear(); generation = lastGeneration = event.generation
       return
     }
     if (generation === undefined || generation !== event.generation) return
     if (event.type === 'left' || event.type === 'reconnecting' || (event.type === 'error' && event.fatal)) {
-      discard(); pending.clear()
+      discard(event.type); pending.clear()
       generation = undefined
     } else if (event.type === 'speechStart') {
       const id = ++serial
@@ -119,6 +148,7 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
       else paused = active ?? paused
       active = undefined
       call.stopPlayback()
+      publish('paused')
       return id
     } else if (event.type === 'playbackProgress' && active?.userId === event.userId) {
       if (Number.isSafeInteger(event.acceptedBytes) && event.acceptedBytes % 2 === 0
@@ -128,13 +158,18 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
           if (!active.filler || active.filler === 'work') first?.(active.filler ?? active.kind ?? 'reply', active.refs ?? [])
         }
         active.offset = base + event.acceptedBytes
+        if (active.offset) partial = active
         if (active.offset && !active.filler) audible = active.reply
       }
     } else if (event.type === 'playbackStopped' && active?.userId === event.userId) {
       const clip = active
-      active = undefined
-      if (event.reason !== 'finished' || (clip.stream === 'chunk' && clip.offset !== clip.pcm16.length)) { discard(); return }
       finish(clip)
+      if (event.reason !== 'finished') return void discard(event.reason)
+      if (clip.offset !== clip.pcm16.length) {
+        if (clip.reply === undefined) silence()
+        else drop(clip.reply, 'incomplete')
+      }
+      active = undefined
       pump()
     }
   }
@@ -142,24 +177,31 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
   function say(clip: SpokenClip, source: number, userId: string, reply?: number, done = false) {
     if (source !== generation || (!clip.pcm16.length && clip.stream !== 'end' && !done) || clip.pcm16.length % 2) return
     if (reply !== undefined) stopFiller(reply)
-    queue.push({ ...clip, userId, offset: 0, reply, done })
+    const stream = reply !== undefined && !done ? replies.get(reply) : undefined
+    const batch = stream?.batch ?? { bytes: 0, complete: false }
+    const start = batch.bytes
+    batch.bytes += clip.pcm16.length
+    batch.complete = clip.stream !== 'chunk'
+    if (stream) stream.batch = batch.complete ? undefined : batch
+    queue.push({ ...clip, userId, offset: 0, start, batch, reply, done })
     pump()
   }
 
   return {
     observe, say,
-    stream(source: number, userId: string, meta?: Source, group?: Exclude<FillerGroup, 'late'>) {
+    stream(source: number, userId: string, meta?: Source, group?: Exclude<FillerGroup, 'late' | 'wait'>) {
       const id = ++serial, cut = new AbortController(), { signal } = cut
       let closed = false
-      replies.set(id, cut)
+      replies.set(id, { cut, kind: meta?.kind })
+      if (source !== generation) drop(id, 'generation')
       if (group && source === generation) {
         stopFiller()
-        waiting = { id, userId, refs: meta?.refs, late: 0 }
+        waiting = { id, userId, refs: meta?.refs, late: 0, follow: group === 'neutral' ? 'wait' : 'late' }
         filler(group, id)
       }
       const enqueue = (clip: SpokenClip, done = false) => { if (!closed && !signal.aborted) say({ ...clip, ...meta }, source, userId, id, done) }
       return Object.assign((clip: SpokenClip) => enqueue(clip), {
-        signal, cut: () => { drop(id); pump() },
+        signal, cut: (reason?: string) => { drop(id, reason); pump() },
         close() { enqueue({ text: '', pcm16: Buffer.alloc(0) }, true); closed = true },
       })
     },
@@ -167,11 +209,10 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
     idle: () => !pending.size && !current() && !queue.length,
     speechDecision(source: number, id: number, decision: SpeechDecision) {
       if (source !== generation || !pending.delete(id)) return
-      if (decision === 'stop') discard()
+      if (decision === 'stop') discard('stop')
       else if (decision === 'continued') {
         stopFiller()
-        const intro = [current(), ...queue].find(c => c?.kind === 'intro')
-        if (intro?.reply !== undefined) drop(intro.reply)
+        for (const [id, reply] of replies) if (reply.kind === 'intro') drop(id)
         if (audible !== undefined && current()?.kind !== 'arrival') drop(audible)
       }
       pump()

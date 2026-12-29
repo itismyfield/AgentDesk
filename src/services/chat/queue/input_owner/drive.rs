@@ -708,6 +708,14 @@ async fn rest_front_hold(drive: &Drive) {
 async fn settle_due(drive: &Arc<Drive>, notices: bool) -> Result<bool, String> {
     let now = wall_ms(drive.channel);
     let shutdown = drive.shutdown.clone();
+    let choice = match &drive.notice {
+        #[cfg(unix)]
+        Some(super::delay_notice::DelayNotice::Discord(shared)) if staged(drive) => {
+            crate::services::chat::session_choice::waiting(shared, drive.channel).await
+        }
+        _ => Ok::<_, String>(None::<String>),
+    };
+    let waiting = choice.as_ref().map(Option::is_some).map_err(Clone::clone);
     let (claimed, regrant) = drive
         .mailbox
         .v2_request(move |slot| {
@@ -721,18 +729,25 @@ async fn settle_due(drive: &Arc<Drive>, notices: bool) -> Result<bool, String> {
                 return Ok((None, false));
             }
             let deadline = owner.deadline_due().is_some_and(|due| now >= due);
-            owner.tick(now)?;
+            let choosing = owner.front_due().is_some_and(|due| now >= due) && waiting?;
+            if !choosing {
+                owner.tick(now)?;
+            }
             let claimed = if notices {
                 owner.claim_hold_notice(now)?
             } else {
                 None
             };
+            if choosing {
+                owner.settle_choice_wait(now, false)?;
+                owner.tick(now)?;
+            }
             let regrant = deadline || claimed.as_ref().is_none_or(|claim| !claim.delivered);
             Ok((claimed, regrant))
         })
         .await?;
     if let Some(claimed) = claimed {
-        super::delay_notice::spawn(drive.clone(), claimed);
+        super::delay_notice::spawn(drive.clone(), claimed, choice.ok().flatten());
     }
     if regrant {
         crate::services::tui_o::store::wake_writer(drive.channel);

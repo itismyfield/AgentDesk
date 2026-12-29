@@ -807,8 +807,12 @@ impl World {
         poll_within(next, WAIT_CAP, "an agent turn").await.unwrap()
     }
 
+    pub fn try_turn(&mut self) -> Result<Turn, String> {
+        self.turns.try_recv().map_err(|error| error.to_string())
+    }
+
     pub fn quiet(&mut self) -> bool {
-        self.turns.try_recv().is_err()
+        self.try_turn().is_err()
     }
 
     pub fn file(&self, name: &str, text: &str) -> String {

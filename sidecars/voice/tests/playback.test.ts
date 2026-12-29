@@ -29,6 +29,24 @@ function fixture(t: TestContext) {
   return { player, played, call, start, observe, progress, finish, answer, stops: () => stops }
 }
 
+test('an interrupted clip keeps every sentence already sent', t => {
+  const f = fixture(t), play = f.player.stream(1, 'one')
+  f.answer(play, '하나야. 둘이야. 셋이야. 넷이야.')
+  f.progress(1200)
+  const id = f.observe('speechStart')!
+  f.player.speechDecision(1, id, 'continued')
+  assert.match(f.player.history(), /셋이야\./)
+  assert.match(f.player.history(), /\(말하다가 끊김\)$/)
+  const next = f.player.stream(1, 'one'), text = '하나야. 둘이야. 셋이야. 넷이야.'
+  next({ text, pcm16: Buffer.alloc(960), stream: 'chunk' })
+  next({ text, pcm16: Buffer.alloc(1920), stream: 'chunk' })
+  next({ text, pcm16: Buffer.alloc(480), stream: 'end' })
+  f.finish()
+  f.progress(960)
+  f.player.speechDecision(1, f.observe('speechStart')!, 'continued')
+  assert.equal(f.player.history(), text + ' (말하다가 끊김) 하나야. 둘이야. 셋이야. (말하다가 끊김)')
+})
+
 test('first filler immediately, two bounded late fillers, no repeated group choice before exhaustion', t => {
   const f = fixture(t)
   f.start()
@@ -46,10 +64,10 @@ test('first filler immediately, two bounded late fillers, no repeated group choi
   f.finish()
   t.mock.timers.tick(60000)
   assert.equal(f.played.length, 3)
-  for (const [group, count] of [['check', 7], ['think', 7], ['work', 6], ['late', 10]] as const) {
+  for (const [group, count] of [['check', 7], ['think', 6], ['work', 5], ['neutral', 2], ['late', 7], ['wait', 3]] as const) {
     const play = () => {
-      const reply = f.player.stream(1, 'one', undefined, group === 'late' ? 'think' : group)
-      if (group === 'late') { f.finish(); t.mock.timers.tick(1500) }
+      const reply = f.player.stream(1, 'one', undefined, group === 'late' ? 'think' : group === 'wait' ? 'neutral' : group)
+      if (group === 'late' || group === 'wait') { f.finish(); t.mock.timers.tick(1500) }
       const text = f.player.playing()
       f.finish()
       reply.close()
@@ -108,6 +126,18 @@ test('a ready answer cuts its filler and skips fillers queued behind an unheard 
   assert.equal(f.player.history(), '답변 다음')
 })
 
+test('a ready answer follows the audible filler without cutting or replaying it', t => {
+  const f = fixture(t), play = f.start(), filler = f.player.playing()
+  f.progress(640)
+  f.answer(play, '네 개야.')
+  play.close()
+  assert.equal(f.player.playing(), filler)
+  f.finish()
+  assert.equal(f.player.playing(), '네 개야.')
+  f.finish()
+  assert.equal(f.player.history(), filler + ' 네 개야.')
+})
+
 test('speech pauses at accepted PCM offset; cough resumes; genuine speech drops remaining chunks and stale synthesis', t => {
   const f = fixture(t)
   const id = f.start()
@@ -127,7 +157,7 @@ test('speech pauses at accepted PCM offset; cough resumes; genuine speech drops 
   f.player.speechDecision(1, genuine, 'continued')
   f.answer(id, '늦은 문장')
   assert.equal(f.played.length, 4)
-  assert.equal(f.player.history(), '첫 문장')
+  assert.equal(f.player.history(), '첫 문장 둘째 문장 (말하다가 끊김)')
 })
 
 test('reconnect and leave discard voice queue and history does not accept stale events', t => {
@@ -209,20 +239,20 @@ test('streamed text is acknowledged only after all audio and the final marker ar
   assert.equal(f.player.history(), text)
   play.close()
   const next = f.player.stream(1, 'one')
-  next({ text: '중단', pcm16: Buffer.alloc(ttsFrameBytes), stream: 'chunk' })
-  f.progress(120)
+  next({ text: '중단. 미확인.', pcm16: Buffer.alloc(ttsFrameBytes), stream: 'chunk' })
+  f.progress(ttsFrameBytes - 2)
   const id = f.observe('speechStart')!
   f.player.speechDecision(1, id, 'continued')
   const count = f.played.length
-  next({ text: '중단', pcm16: Buffer.alloc(ttsFrameBytes), stream: 'chunk' })
-  next({ text: '중단', pcm16: Buffer.alloc(0), stream: 'end' })
+  next({ text: '중단. 미확인.', pcm16: Buffer.alloc(ttsFrameBytes), stream: 'chunk' })
+  next({ text: '중단. 미확인.', pcm16: Buffer.alloc(0), stream: 'end' })
   assert.equal(f.played.length, count)
-  assert.equal(f.player.history(), text)
+  assert.equal(f.player.history(), text + ' 중단. (말하다가 끊김)')
   const missing = f.player.stream(1, 'one')
   missing({ text: '미확인', pcm16: Buffer.alloc(ttsFrameBytes), stream: 'chunk' })
   f.player.observe({ type: 'playbackStopped', generation: 1, userId: 'one', reason: 'finished' })
   missing({ text: '미확인', pcm16: Buffer.alloc(0), stream: 'end' })
-  assert.equal(f.player.history(), text)
+  assert.equal(f.player.history(), text + ' 중단. (말하다가 끊김)')
 })
 
 test('a concurrent stream cannot interleave with playback gaps in the current sentence', t => {

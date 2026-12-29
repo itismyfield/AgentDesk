@@ -2559,7 +2559,14 @@ async fn first_thread_command_clears_on_the_moved_parent_worker_pg() {
         .register_worker("claude".into(), rig.shared().clone())
         .await;
     let result = registry
-        .clear_channel(thread, Some("claude"), "1", "!clear".into(), Some("!clear"))
+        .clear_channel(
+            thread,
+            Some("claude"),
+            "1",
+            "!clear".into(),
+            Some("!clear"),
+            None,
+        )
         .await;
     rig.finish().await;
     if let Err(crate::services::chat::status::ChannelClearError::Runtime(why)) = &result {

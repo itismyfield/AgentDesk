@@ -30,7 +30,7 @@ pub enum ExecutionCleanup {
 pub struct RemoteClear {
     pub cleared: bool,
     pub refused: bool,
-    notice: String,
+    pub(super) notice: String,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
