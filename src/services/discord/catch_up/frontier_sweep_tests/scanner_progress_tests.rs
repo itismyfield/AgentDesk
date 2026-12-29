@@ -662,6 +662,8 @@ async fn restart_forwards_registered_thread_history_once_in_order_pg() {
             assert!(claim().await.unwrap().is_none());
             discover().await;
         }
+        let started = std::time::Instant::now();
+        let time_left = || Duration::from_secs(5).saturating_sub(started.elapsed());
         let drained = poll_within(
             async || {
                 let remaining = chat::mailbox_snapshot(&fx.shared, channel)
@@ -671,8 +673,8 @@ async fn restart_forwards_registered_thread_history_once_in_order_pg() {
                     .then_some(())
                     .ok_or_else(|| format!("{remaining} inputs still at gateway"))
             },
-            Duration::from_secs(5),
-            "remote thread delivery",
+            time_left(),
+            "gateway queue drain",
         )
         .await;
         assert!(drained.is_ok(), "late={late} {drained:?} {}", logs.finish());
@@ -683,7 +685,9 @@ async fn restart_forwards_registered_thread_history_once_in_order_pg() {
                     format!("{name} thread {channel} missing {expected}, live={live} late={late}")
                 })
             };
-            let row = receive().await.unwrap();
+            let row = poll_within(receive, time_left(), "remote thread delivery")
+                .await
+                .unwrap();
             assert_eq!(row.channel_id, channel.to_string());
             assert_eq!(row.user_msg_id, expected.to_string());
             assert!(outbox::mark_accepted(pool, row.id, "worker").await.unwrap());
