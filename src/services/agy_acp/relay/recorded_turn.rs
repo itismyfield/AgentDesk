@@ -94,6 +94,9 @@ pub trait RecordedObserver: Send {
         None
     }
 
+    fn holds(&mut self, _: &str) -> impl Future<Output = Result<bool, String>> + Send {
+        std::future::ready(Ok(true))
+    }
     fn discard(&mut self, selector: &str) -> impl Future<Output = Result<(), String>> + Send;
     fn bind(&mut self, session: &str) -> impl Future<Output = Result<(), String>> + Send;
     fn ready(&mut self) -> impl Future<Output = Result<(), String>> + Send {
@@ -1265,8 +1268,14 @@ async fn drive(
     };
     driver.next_id = setup.last_id;
     let mut initialized = setup.initialized;
+    let kept = match (&setup.session, request.resume) {
+        (Some(_), Some(selector)) => observer.holds(selector).await?,
+        (Some(_), None) => !(setup.resumed && dialect.streams()),
+        (None, _) => true,
+    };
     let mut resident = setup
         .session
+        .filter(|_| kept)
         .map(|id| (id, setup.system_hash, setup.models, false));
     let mut recovery_intent = None;
     let mut setup_done = Some(setup_done);
@@ -1292,7 +1301,7 @@ async fn drive(
                 if !dialect.is_session_id(selector) || !advertises_resume(&init) {
                     return Err("agy cannot resume the recorded selector".into());
                 }
-                match driver
+                let reply = driver
                     .call_reply(
                         "session/resume",
                         protocol::resume_session_params(
@@ -1302,20 +1311,17 @@ async fn drive(
                             system.filter(|_| capabilities.system_prompt_append),
                         ),
                     )
-                    .await?
-                {
-                    Ok(result) => {
-                        protocol::parse_resume(&result)?;
-                        Some((selector.to_owned(), result))
-                    }
-                    Err(error)
-                        if protocol::resume_rejected(dialect, &error, selector)
-                            && launch.keeps(selector) =>
-                    {
+                    .await?;
+                let lost = match &reply {
+                    Ok(_) => !observer.holds(selector).await?,
+                    Err(error) => protocol::resume_rejected(dialect, error, selector),
+                };
+                match reply {
+                    Err(error) if lost && launch.keeps(selector) => {
                         tracing::warn!(?error, "agy refused a conversation whose files remain");
                         return Err(PromptFailure::Refused(KEPT.into()));
                     }
-                    Err(error) if protocol::resume_rejected(dialect, &error, selector) => {
+                    _ if lost => {
                         observer.discard(selector).await?;
                         if opening {
                             return driver.opened(observer).await;
@@ -1330,6 +1336,10 @@ async fn drive(
                         });
                         system = fallback.as_ref().map(|(text, _)| text.as_str()).or(system);
                         None
+                    }
+                    Ok(result) => {
+                        protocol::parse_resume(&result)?;
+                        Some((selector.to_owned(), result))
                     }
                     Err(error) => return Err(driver.refusal(&error, "session/resume").into()),
                 }

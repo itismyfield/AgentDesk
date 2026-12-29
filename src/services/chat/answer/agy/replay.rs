@@ -223,7 +223,6 @@ pub struct SteeredInputs {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Entry {
     Resuming,
-    Resumed,
     Fresh,
 }
 
@@ -238,6 +237,15 @@ pub trait Projection {
         _: Entry,
     ) -> impl Future<Output = Result<(), String>> + Send {
         std::future::ready(Ok(()))
+    }
+
+    fn holds_conversation(
+        &self,
+        _: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
+        _: &str,
+        _: EntryPlace<'_>,
+    ) -> impl Future<Output = Result<bool, String>> + Send {
+        std::future::ready(Ok(true))
     }
 
     fn conversation_ready(
