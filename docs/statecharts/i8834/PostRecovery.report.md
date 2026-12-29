@@ -19,7 +19,7 @@
 | 자율 턴·직접 입력한 agy 화면 | `A/autonomous.rs:198–251,308–379`, `A/autonomous/screens.rs:151–191`. 종료 전 일시 보류에도 다음 변화를 관찰한다. |
 | 기록형 실제 전송·조회 | `A/recovery_ports.rs:45–110`, `D/agy.rs:74–84,109–193,211–230`, `discord/answer_port.rs:260–348`. 소유권·저장 실패는 중지한다. |
 | Claude·Codex 화면 전송·재시작 | `O/store/ledger/piece.rs:115–121`, `O/store/ledger.rs:474–500`, `O/writer/deliver.rs:793–965`, `O/writer/deliver/prepared.rs:277–316`. 요약 외 도구와 첫 조각에 생각 표지가 있는 글에만 적용한다. 과거 거절도 같은 판정이다. 재시작한 생각은 한 번 조회해 유일한 글의 번호를 채택한다. 도구 줄은 조회하지 않는다. |
-| 화면의 지연·재시도·재게시 | `O/writer/actor/expiry.rs:106`, `O/writer/local_retry.rs:132–180`, `O/repost/runner.rs:677–705`. 실행 중에는 두 시점 확인을 유지한다. 닫힌 표시의 새 재게시를 열지 않는다. 이미 인계한 기록과 출처 미확인 처리는 유지한다. |
+| 화면의 지연·재시도·재게시 | `O/writer/actor/expiry.rs:106`, `O/writer/local_retry.rs:132–180`, `O/repost/runner.rs:546–555`, `O/writer/stale_backlog.rs:379–399`. 두 시점 확인 뒤 전송 직전에 원문에서 답변으로 확인한 키를 보호한다. 종료한 생각은 원장에 제외를 기록한다. 열린 턴의 생각 표시도 다시 보내지 않으며 출처 미확인 처리는 유지한다. |
 | 취소·명시적 초기화·완료 확인 | `A/boot_recovery.rs:615–633,741–742`, `A/recovery.rs:663–742`, `O/store/agy_delivery.rs:329–335,607–632`. 초기화는 턴을 포기하며 전송 성공으로 기록하지 않는다. |
 
 ## 모델 전이와 구현
