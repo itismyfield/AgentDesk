@@ -251,8 +251,6 @@ pub trait Projection {
         None
     }
 
-    fn recorded_prompt_ended(&self, _: TurnLease) {}
-
     fn steering(
         &self,
         _: &crate::services::agy_acp::relay::output::RecordedPrompt,
