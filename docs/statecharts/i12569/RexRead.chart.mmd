@@ -1,0 +1,17 @@
+stateDiagram-v2
+  [*] --> Detached
+  Detached --> Attached: Open / welcome then session.attach
+  Attached --> Attached: Report / root OSC or initial snapshot
+  Attached --> Attached: Observe / use this connection's report
+  Attached --> Detached: Forget / idle slot released
+  Attached --> Lost: Disconnect / discard report
+  Lost --> Attached: Reconnect / fresh hello and attach
+  Lost --> Unknown: Fail / refused or out of time
+  Detached --> Unknown: Fail / no reply
+  Attached --> Unknown: Fail / invalid reply
+  Unknown --> Detached: NextRead
+  Attached --> Gone: Exit / block, child or session ended
+  Detached --> Gone: Missing / confirmed absent on attach
+  Lost --> Gone: Missing / confirmed absent on reattach
+  Attached --> Gone: Missing / block not found
+  Gone --> [*]

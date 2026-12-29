@@ -316,9 +316,6 @@ pub(super) async fn fail_tick(
 
 use crate::services::platform::resolve_self_instance_id_without_config as node;
 use crate::services::routines::store::CloseOutcome;
-use crate::services::session_forwarding::{
-    ForwardCallerContext, ForwardResolution, resolve_forward_target, trusted_request,
-};
 use anyhow::anyhow;
 
 impl RoutineStore {
@@ -354,19 +351,8 @@ impl RoutineStore {
                 .local_watch_receipt(run, bot.ok_or_else(|| anyhow!("input unavailable"))?)
                 .await;
         }
-        let ctx = ForwardCallerContext::from_live_globals(Some(self.pool().clone()));
-        let ForwardResolution::Forward(target) =
-            resolve_forward_target(&ctx, Some(owner), self.pool()).await
-        else {
-            anyhow::bail!("previous node unavailable")
-        };
         let path = format!("/api/routines/runs/{run}/receipt");
-        let response = trusted_request(&ctx, &target, reqwest::Method::GET, &path)
-            .map_err(|_| anyhow!("watch receipt request unavailable"))?
-            .send()
-            .await?
-            .error_for_status()?;
-        Ok(response.json::<bool>().await?)
+        crate::services::routines::discord_port::forward_receipt(self.pool(), owner, &path).await
     }
 
     pub(in crate::services::routines) async fn recover_once(
