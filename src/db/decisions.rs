@@ -115,7 +115,7 @@ pub async fn load_event(
     ))
 }
 
-enum_labels!(
+stored_labels!(
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum AttemptState {
         NotStarted => "not_started",
@@ -128,26 +128,9 @@ enum_labels!(
         Failed => "failed",
         UnknownClosed => "unknown_closed",
     }
+    pub fn parse;
     fn as_str(self) -> &'static str
 );
-
-impl AttemptState {
-    const ALL: [Self; 9] = [
-        Self::NotStarted,
-        Self::Resolving,
-        Self::NormalWait,
-        Self::Normalizing,
-        Self::MayHaveSent,
-        Self::Closing,
-        Self::Delivered,
-        Self::Failed,
-        Self::UnknownClosed,
-    ];
-
-    pub fn parse(state: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|known| known.as_str() == state)
-    }
-}
 
 static HOLDER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
