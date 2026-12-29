@@ -249,14 +249,33 @@ allowed_bot_ids: [900003]
         with self.assertRaisesRegex(InstanceError, "explicit config differs"):
             validate(self.base, self.instance_id, {})
 
-    def test_project_goal_review_uses_both_bound_channels_and_measures_finished_pages(self):
-        from scripts.dev_instance.config import build_config, build_org
-
+    def install_page_counter(self):
         source = Path("tests/fixtures/dev_instance_tools/pages.py")
         (self.worktree / source).parent.mkdir(parents=True)
         shutil.copyfile(REPOSITORY / source, self.worktree / source)
         self.git("add", source)
         self.git("commit", "-qm", "page counter")
+
+    def test_prepare_selects_goal_review_only_for_requested_scenarios(self):
+        self.install_page_counter()
+        selected = self.home / "tui-live.json"
+        external = profile()
+        del external["features"]
+        selected.write_text(json.dumps(external))
+        for name in ("goal-restart-once", "goal-second-opinion", "goal-short-more", "goal-short-more-other"):
+            with self.subTest(name=name):
+                plan = f"other:ordinary\0/goal-short-more/ordinary\0review:{name}\0/review/preland/{name}\0"
+                (self.home / "preland.files").write_text(plan)
+                result = self.cli("prepare", self.worktree, "--profile", selected)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                instance = json.loads(result.stdout)["instance_id"]
+                current = validate(self.base, instance, {})["profile"]
+                self.assertIs(current["features"].get("project_goals", False), name != "goal-short-more-other")
+
+    def test_project_goal_review_uses_both_bound_channels_and_measures_finished_pages(self):
+        from scripts.dev_instance.config import build_config, build_org
+
+        self.install_page_counter()
         selected = profile()
         selected["features"]["project_goals"] = True
         prepared = self.prepare(selected)
