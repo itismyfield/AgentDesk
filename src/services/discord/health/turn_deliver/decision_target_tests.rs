@@ -237,13 +237,13 @@ async fn decision_unapproved_or_unready_event_reserves_and_sends_nothing_pg() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn decision_cold_thread_starts_once_with_the_approved_input_pg() {
-    cold_thread_starts_once(false, None).await;
+    thread_starts_once(8211000902, false, None).await;
 }
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn decision_reaches_a_thread_whose_idle_store_was_retired_pg() {
-    cold_thread_starts_once(true, None).await;
+    thread_starts_once(8211000903, true, None).await;
 }
 
 #[cfg(unix)]
@@ -257,7 +257,7 @@ fn decision_reaches_a_live_thread_after_the_server_restarted_pg() {
         .on_thread_start(install)
         .build()
         .unwrap();
-    runtime.block_on(cold_thread_starts_once(false, Some(&core)));
+    runtime.block_on(thread_starts_once(8211000904, false, Some(&core)));
 }
 
 #[cfg(unix)]
@@ -295,7 +295,7 @@ async fn bind_live_thread(
 }
 
 #[cfg(unix)]
-async fn cold_thread_starts_once(retired: bool, live: Option<&FakeCore>) {
+async fn thread_starts_once(child: u64, retired: bool, live: Option<&FakeCore>) {
     use super::super::inject::test_hook;
     use crate::domain::ids::ChannelId;
     use crate::services::discord::{
@@ -304,7 +304,7 @@ async fn cold_thread_starts_once(retired: bool, live: Option<&FakeCore>) {
     let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let pg = Pg::new().await;
     let parent = ChannelId::new(8211000901);
-    let child = ChannelId::new(8211000902);
+    let child = ChannelId::new(child);
     let _hosts = live.is_none().then(|| {
         crate::config::session_hosts::force_for_test(
             Some("test-node"),
@@ -388,16 +388,18 @@ async fn cold_thread_starts_once(retired: bool, live: Option<&FakeCore>) {
     )
     .await;
     let _start = test_hook::start_without_gateway(child.get());
+    let _parent_start = test_hook::start_without_gateway(parent.get());
     let attempt = || deliver_once(&registry, &pg.pool, (event, text), &provider, Some(&thread));
     let outcome = attempt().await.unwrap();
     let FirstAttempt::Started { turn_id } = outcome else {
-        panic!("cold thread start: {outcome:?}");
+        panic!("thread {child} start: {outcome:?}");
     };
     assert!(turn_id.starts_with(&format!("discord:{child}:")));
     assert_eq!(attempt().await.unwrap(), FirstAttempt::AlreadyReserved);
     assert_eq!(test_hook::started_inputs(child.get()), [text]);
+    assert!(test_hook::started_inputs(parent.get()).is_empty());
     test_hook::clear(child.get());
-    assert!(test_hook::starts_seen(parent.get()).is_empty());
+    test_hook::clear(parent.get());
     let (state, normalized, _, turn) = pg.row(event).await;
     assert_eq!(
         (state.as_str(), normalized, turn),
