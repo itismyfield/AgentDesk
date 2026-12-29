@@ -6,6 +6,44 @@ for prerequisites, single-cell and matrix commands, coverage classes and the
 automatic deployment subset. Use the selected scenario’s `cells` list to choose
 a supported worker. A dry run or fixture cannot establish live coverage.
 
+## Provider input and CLI conformance
+
+`GET /api/provider-cli` lists the installed catalog. Settings shows conversation
+features even for providers without extra account slots. Read `supports_resume`
+and `supports_attachments` independently. A missing flag means unknown. A false
+flag can carry `resume_unavailable_reason` or `attachments_unavailable_reason`.
+The same catalog decision applies to explicit `/resume` and to files in both
+direct and forwarded messages, before downloads and session changes. A plain
+message needs neither capability. `/restart` still follows the existing restart
+policy, including a fresh session when there is no usable session ID.
+
+| Installed provider | Resume source | Attachment input | Execution check |
+| --- | --- | --- | --- |
+| Claude | Project transcript | Uploaded file record in the prompt | One text reply on stdout |
+| Codex | Rollout | Uploaded file record in the prompt | Completed agent message, cancellation and failed exit |
+| Antigravity (agy) | Conversation | Uploaded file record in the prompt | One recorded ACP prompt and reply, simple execution refused |
+
+A descriptor selects existing session features, declares accepted inputs and
+supplies the display metadata. Enabling a feature requires an implementation
+that can consume it. The isolated `limited-cli` registration uses an injected
+command, stdin text and a single final line. Identical final lines represent
+one reply. Conflicting lines and unsuccessful exits fail the request. The
+registration stays out of discovery, channel bindings and the installed
+catalog. An unregistered name cannot select a binary.
+
+Use a dedicated adapter for a different wire protocol, authentication or
+launch policy, stream framing, session storage or shutdown handshake. For
+example, agy needs an ACP channel even when the requested result is plain text.
+A capability declaration alone cannot supply that protocol.
+
+Run `provider_cli_checks_declared_features_against_execution` with the registry
+invariant on Unix. The mock process must exit on cancellation and expiry. It
+also writes a plausible answer before exiting unsuccessfully for advertised
+resume and attachment probes. Both declarations must fail conformance.
+`provider_command_errors_show_their_cause_and_guidance` and
+`forwarded_inputs_reach_live_intake` exercise the same registration through
+the slash command and the message gateway using local Discord responses.
+
 ## Scenario evidence
 
 A `wait_for_discord_text` step (or an `E-36` request) with `relay_author: provider`

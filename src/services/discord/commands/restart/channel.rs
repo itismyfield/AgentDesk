@@ -6,7 +6,7 @@ use super::super::super::{Data, Error, SharedData, channel_runs_turn, mailbox_ca
 #[cfg(unix)]
 use super::hosted;
 use crate::domain::ids::ChannelId;
-use crate::domain::provider::ProviderKind;
+use crate::domain::provider::{ProviderInput, ProviderKind};
 #[cfg(unix)]
 use crate::services::chat::queue::input_owner::restart_gate::Gate;
 use crate::services::chat::shared_state::ManagedReset;
@@ -55,11 +55,13 @@ pub(super) enum RestartSeedStatus {
 
 pub(super) fn restart_resume_note(provider: &ProviderKind, action: &RestartAction) -> String {
     match action {
-        RestartAction::ActiveSessionResumable { session_id } if provider.supports_resume() => {
-            format!("대화 컨텍스트는 session_id `{session_id}`에서 `--resume`으로 이어집니다.")
-        }
-        RestartAction::ActiveSessionResumable { .. } => {
-            "이 provider는 resume을 지원하지 않아 신규 세션으로 시작합니다.".to_string()
+        RestartAction::ActiveSessionResumable { session_id } => {
+            match provider.require(ProviderInput::Resume) {
+                Ok(()) => format!(
+                    "대화 컨텍스트는 session_id `{session_id}`에서 `--resume`으로 이어집니다."
+                ),
+                Err(reason) => format!("{reason} 신규 세션으로 시작합니다."),
+            }
         }
         RestartAction::ActiveSessionWithoutSessionId => {
             "기존 session_id가 없어 신규 세션으로 시작합니다.".to_string()
@@ -183,7 +185,7 @@ where
         shared,
         provider,
         channel_id,
-        !provider.supports_resume(),
+        provider.require(ProviderInput::Resume).is_err(),
         Some((&transition, cancelled.as_ref())),
     )
     .await;

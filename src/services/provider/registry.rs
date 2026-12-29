@@ -74,3 +74,65 @@ pub(super) fn resolve_kind_runtime_path(kind: &ProviderKind) -> Option<String> {
         ProviderKind::Unsupported(_) => None,
     }
 }
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod fixture {
+    use super::*;
+    use crate::domain::provider::{
+        ProviderDefaultBehavior, ProviderExecutionAdapter, ProviderReadinessAdapter,
+        SessionFeatures,
+    };
+
+    const UNAVAILABLE: &str = "이 AI는 단일 요청만 처리합니다.";
+    pub const fn descriptor(resume: bool, attachments: bool) -> ProviderDescriptor {
+        let adapter = ProviderExecutionAdapter::SimpleCli {
+            resume,
+            attachments,
+        };
+        ProviderDescriptor {
+            id: adapter.provider_id(),
+            aliases: &[],
+            display_name: "Limited CLI",
+            channel_suffix: None,
+            default_channel_provider: false,
+            capabilities: adapter.supported_capabilities(),
+            execution_adapter: adapter,
+            session_features: SessionFeatures {
+                transcript: Err(UNAVAILABLE),
+                effort: Err(UNAVAILABLE),
+                compact: Err(UNAVAILABLE),
+                resume: if resume {
+                    Ok(crate::domain::provider::SessionFile::Projects)
+                } else {
+                    Err("이 AI는 대화를 저장하지 않아 이전 대화를 재개할 수 없어요.")
+                },
+                fast: Err(UNAVAILABLE),
+                usage: Err(UNAVAILABLE),
+                thinking: Err(UNAVAILABLE),
+            },
+            readiness_adapter: ProviderReadinessAdapter::SimpleCli,
+            default_behavior: ProviderDefaultBehavior {
+                resume_without_reset: false,
+                runtime_model: None,
+                source_label: "test",
+            },
+            default_context_window: 0,
+            context_window_known: false,
+            supports_restricted_tool_policy: false,
+            supports_tui_hosting: false,
+            system_prompt_transport: "none",
+        }
+    }
+    pub const fn registration(descriptor: &'static ProviderDescriptor) -> ProviderRegistryEntry {
+        ProviderRegistryEntry {
+            descriptor,
+            auth: ProviderAuthSpec {
+                credential_paths: &[],
+                env_keys: &[],
+                auth_check_argv: None,
+            },
+        }
+    }
+    pub const LIMITED_DESCRIPTOR: ProviderDescriptor = descriptor(false, false);
+    pub const LIMITED: ProviderRegistryEntry = registration(&LIMITED_DESCRIPTOR);
+}
