@@ -30,7 +30,7 @@
 | 글 수신, 보류 입력 승격 | `router/o_input.rs:10,33` → `router/o_input/fallback_route.rs:315,323` → `record/cleanup.rs:280,292`. 원래 계획의 세대와 현재 세대를 재검사한다. |
 | 이전 실행 정리, 재시작 후 승격 | `services/chat/recovery/boot/owner_cleanup.rs:197,239,245` → `record/cleanup.rs:171,256,268` → `record/custody.rs:156`. 전달의 세대 표식과 정리 결과를 대조한다. |
 | 수동 배정과 해제 | `services/discord/commands/node.rs:216` → `services/chat/actions/move_node.rs:505,511,580,587,609`. 가족별 소유권과 설정 변경을 커밋한 뒤 설정의 개정 번호를 메모리에 반영한다. |
-| 일반 입력, 루틴과 명령 | `services/cluster/intake_router_hook.rs:196,258,278,362`, `router/routine_placement.rs:13,55,83,126` → `router/session_owner.rs:81,135`. 현재 담당자가 끊겼을 때 과거 세션으로 보내지 않는다. 처음 만드는 스레드에는 부모 세대를 지정하지 않는다. |
+| 일반 입력, 루틴과 명령 | `services/cluster/intake_router_hook.rs:196,258,278,362`, `router/routine_placement.rs:13,55,83,126` → `router/session_owner.rs:82,143`. 현재 담당자가 끊겼을 때 과거 세션으로 보내지 않는다. 처음 만드는 스레드에는 부모 세대를 지정하지 않는다. |
 | 카드, 인계, 위임 | `server/routes/agents.rs:702`, `server/routes/agents_turn_deliver/channel.rs:238`, `server/routes/agents_turn_deliver/card.rs:25,57`, `services/agents/delegation.rs:955,979`. 활성 담당자가 있으면 그쪽으로만 전달을 시도한다. |
 | 제어와 초기화 | `services/chat/actions/session_owner.rs:45,91,115,207`. 현재 담당자와 실제로 살아 있는 실행의 위치를 각각 검사한다. |
 | 부팅, 실행 허가와 출력 | `services/chat/recovery/boot/owner_execution.rs:225`, `services/chat/recovery/boot/queued_held.rs:22`, `services/tui_o/ownership/execution.rs:257,284,306`, `db/o_channel_activation/owner.rs:17`. 허가의 컴퓨터와 세대가 원장과 맞아야 한다. |

@@ -180,7 +180,7 @@ async fn session_executors(
         provider.as_str(),
         &channel.get().to_string(),
         local,
-        worker_lease_ttl(),
+        list_worker_nodes(pool, worker_lease_ttl()),
     )
     .await
     .map_err(unread_owner)

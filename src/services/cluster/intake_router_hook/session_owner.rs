@@ -103,11 +103,18 @@ impl SessionOwnerResolution {
         provider: &str,
         channel: &str,
         local: &str,
-        ttl: u64,
+        nodes: impl std::future::Future<Output = Result<Vec<Value>, String>>,
     ) -> Result<Self, String> {
-        let (_, ids) = candidates(pool, provider, channel, None, Source::Executions).await?;
-        let nodes = crate::services::cluster::node_registry::list_worker_nodes(pool, ttl);
-        Self::from_candidates(ids, local, nodes, Some((provider, false))).await
+        resolve(
+            pool,
+            provider,
+            channel,
+            local,
+            false,
+            Source::Executions,
+            nodes,
+        )
+        .await
     }
 
     pub async fn handoff_owner(
