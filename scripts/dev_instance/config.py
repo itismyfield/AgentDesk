@@ -336,6 +336,8 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
     database_name = "adktest_" + instance_id.replace("-", "")
     api_url = f"http://127.0.0.1:{api_port}"
     hc = declared_hosts(root, instance_id)["hc"]
+    project_dir = str(root / "home/workspaces/claude")
+    project_repo = "adk-test-local/session-check"
     agents = []
     bots = {}
     for provider, channel in zip(PROVIDERS, channels):
@@ -387,6 +389,13 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
             **({"owner_id": int(profile["human_user"])} if "human_user" in profile else {}),
         },
         "agents": agents,
+        "workspaces": {
+            "lab": {
+                "name": "Test projects",
+                "decision_agent": "claude",
+                "tools_dir": project_dir,
+            },
+        },
         "providers": {
             provider: {"runtime": "tui", "transcript_homes": []}
             for provider in PROVIDERS
@@ -428,7 +437,11 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
             "additional_dirs": [],
             "hot_reload": False,
         },
-        "github": {"repos": [], "repo_dirs": {}},
+        "github": {
+            "repos": [project_repo],
+            "repo_dirs": {project_repo: project_dir},
+            "sync_interval_minutes": 0,
+        },
         "mcp_servers": {},
         "review": {"enabled": False},
         "memory": {

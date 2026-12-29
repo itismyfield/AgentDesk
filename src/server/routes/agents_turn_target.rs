@@ -383,7 +383,13 @@ pub async fn resolve_agent_turn_target(
     }
 
     let bindings = crate::db::agents::load_agent_channel_bindings_pg(pool, id).await;
-    let Some(bindings) = bindings.ok().flatten() else {
+    let Some(bindings) = bindings.map_err(|_| {
+        target_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "channel bindings unavailable",
+        )
+    })?
+    else {
         let error = "agent channel binding not found";
         return Err(target_error(StatusCode::NOT_FOUND, error));
     };

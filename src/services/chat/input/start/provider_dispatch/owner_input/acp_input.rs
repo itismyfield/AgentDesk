@@ -7,6 +7,31 @@ use crate::services::imsg_reply::agy_input::{
     ClaimedInput, RestoreError, bound_row, restore_bound,
 };
 
+#[cfg(unix)]
+pub(super) async fn recheck_join(
+    pool: Option<&sqlx::PgPool>,
+    channel: u64,
+    mailbox: &ChannelMailboxHandle,
+    claim: &FrontClaim,
+) -> Attempt {
+    let front = claim.front();
+    let active = if crate::services::imsg_reply::channel_role().is_some() {
+        mailbox
+            .snapshot()
+            .await
+            .active_user_message_id
+            .map(|id| id.get())
+    } else {
+        None
+    };
+    if let Ok(context) = front_context(mailbox, front).await
+        && !target::exclusive(pool, channel, active, context.as_ref()).await
+    {
+        return Ok(());
+    }
+    hold(mailbox, front.clone(), Some(claim.number()), true).await
+}
+
 pub(super) async fn hold(
     mailbox: &ChannelMailboxHandle,
     front: Front,
@@ -81,6 +106,7 @@ pub(super) async fn dispatch(
         )));
     }
     wait_for_turn(shared, mailbox, channel, front).await?;
+    prefer_idle_imessage(mailbox, front).await?;
     idle(front.clone()).await
 }
 

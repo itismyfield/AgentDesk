@@ -321,6 +321,71 @@ pub async fn terminal_details(
     agent_id: &str,
 ) -> Result<TerminalDetails, String> {
     let events = transcript_events(pool, receipt, agent_id).await?;
+    details_from_events(receipt, events)
+}
+
+fn isolated(events: &[Value]) -> bool {
+    events.iter().enumerate().all(|(index, e)| {
+        if e["kind"] == "task" && e["status"] == "completed" {
+            return e["span_id"].as_str().is_some_and(|id| {
+                !id.trim().is_empty()
+                    && events[..index]
+                        .iter()
+                        .any(|call| call["kind"] == "tool_use" && call["span_id"] == id)
+            });
+        }
+        e["kind"] != "user"
+    })
+}
+
+pub async fn imessage_answer(
+    pool: &PgPool,
+    row: &crate::db::imsg_reply::Obligation,
+) -> Option<String> {
+    let data = row.admission_result.as_ref()?;
+    if data["unsupported"] == true {
+        return Some("지금은 글자 메시지만 전달할 수 있어요.".into());
+    }
+    let r = find_agent_input_receipt(
+        pool,
+        &row.origin_id,
+        &row.agent_id,
+        std::slice::from_ref(&row.channel_id),
+    )
+    .await
+    .ok()??;
+    let events = transcript_events(pool, &r, &row.agent_id).await.ok()?;
+    let own = r.channel_id == row.channel_id
+        && Some(&r.turn_id) == row.admitted_turn_id.as_ref()
+        && r.provider.as_deref() == data["target"]["provider"].as_str()
+        && r.consumed_origin_ids.iter().all(|v| v == &row.origin_id)
+        && events
+            .as_ref()
+            .ok()
+            .and_then(Value::as_array)
+            .is_some_and(|v| isolated(v));
+    let result = details_from_events(&r, events).ok()?;
+    if awaits_record(&r, &result) {
+        return None;
+    }
+    if own
+        && result.status == "success"
+        && let Some(answer) = result.answer
+    {
+        let body = crate::utils::redact::redact_known_secrets(&answer.text);
+        let tags = regex::Regex::new(r"<(?:@|#|/)[^>\n]+>|@(?:everyone|here)\b").ok()?;
+        let clean = tags.replace_all(&body, "");
+        if !clean.trim().is_empty() {
+            return Some(clean.trim().chars().take(1500).collect());
+        }
+    }
+    Some("디스코드에서 확인해 주세요.".into())
+}
+
+fn details_from_events(
+    receipt: &OriginReceipt,
+    events: Result<Value, AnswerAbsenceReason>,
+) -> Result<TerminalDetails, String> {
     let completed = receipt.terminal_outcome == TerminalOutcome::Completed.as_str();
     let answer = match &events {
         _ if !completed => Err(AnswerAbsenceReason::NotCompleted),
