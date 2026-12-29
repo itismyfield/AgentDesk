@@ -7,6 +7,20 @@ use super::{
 use crate::domain::outbound::port::DispatchMessagePostErrorKind;
 use crate::services::discord::formatting::discord_message_units;
 
+pub(super) async fn send_resolved_manual_message<C: DiscordOutboundClient>(
+    client: &C,
+    dedup: &OutboundDeduper,
+    request: super::ResolvedManualMessage<'_>,
+) -> (&'static str, String) {
+    let options = super::super::send_gate::ManualOutboundOptions {
+        trusted_internal_outbox: request.notification.routine_nonce_enabled,
+        ..Default::default()
+    };
+    super::send_authorized_manual_message(client, dedup, request, &options)
+        .await
+        .reply()
+}
+
 #[derive(Clone, Default)]
 pub(super) struct MockManualOutboundClient {
     pub(super) stall_and_fail_second: bool,
@@ -69,7 +83,7 @@ async fn send(
             source: "test",
             summary: None,
             delivery_id: None,
-            headless_nonce_enabled: false,
+            routine_nonce_enabled: false,
         },
     )
     .await
