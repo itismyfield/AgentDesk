@@ -2,6 +2,7 @@ use super::autonomous::{Relay, owns, watched};
 use super::producer::BootHost;
 pub use super::recovery::RecoveryScope;
 use super::recovery::{Recovery, ScreenRecovery, recover, screen_record, screen_turn};
+pub use super::recovery_ports::RecoveryTurn;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedRecord, HostedState, SourceRef,
 };
@@ -156,19 +157,6 @@ pub(super) fn fence(
     let gate = relay_gate(snapshot, provider.as_str(), channel)?;
     let epoch = gate.current().epoch()?;
     Some((gate, epoch))
-}
-
-pub struct RecoveryTurn {
-    pub lease: super::TurnLease,
-    pub execution: uuid::Uuid,
-    pub cancel: Option<Arc<crate::services::provider::CancelToken>>,
-    pub restarted: bool,
-}
-
-impl RecoveryTurn {
-    fn same(&self, current: &Self) -> bool {
-        current.restarted && current.lease == self.lease && current.execution == self.execution
-    }
 }
 
 pub(super) async fn selected_destination(snapshot: &BootChannels, channel: u64) -> bool {
@@ -900,7 +888,7 @@ where
             Unbound::Pending(record) => record,
         };
         let source = record.source_ref.clone();
-        if !unadmitted(scope.root, &turn, &record).await?
+        if !turn.unadmitted(scope.root, &record).await?
             || !observe(channel).await?.is_some_and(|now| turn.same(&now))
         {
             return Ok(false);
@@ -961,10 +949,8 @@ where
     if !observe(channel).await?.is_some_and(|now| turn.same(&now)) {
         return Ok(Unbound::Done);
     }
-    let unlaunched =
-        || no_local_launch(scope.root, turn.execution).map_err(|error| error.to_string());
     let unbound = match HostedRecord::decode(raw.as_ref()) {
-        HostedRecord::Legacy => resolved_source.is_none() && unlaunched()?,
+        HostedRecord::Legacy => resolved_source.is_none() && turn.no_local_launch(scope.root)?,
         HostedRecord::Known(record)
             if resolved_source.is_none()
                 && record.state == HostedState::Pending
@@ -979,9 +965,9 @@ where
         {
             if record.execution_nonce == nonce {
                 resolved_source.is_none_or(|source| source == &record.source_ref)
-                    && unadmitted(scope.root, turn, &record).await?
+                    && turn.unadmitted(scope.root, &record).await?
             } else {
-                resolved_source.is_none() && unlaunched()?
+                resolved_source.is_none() && turn.no_local_launch(scope.root)?
             }
         }
         HostedRecord::Known(_) | HostedRecord::Unknown(_) => false,
@@ -1004,57 +990,4 @@ where
             .map_err(|error| format!("{error:?}"))?;
     }
     Ok(Unbound::Done)
-}
-
-async fn unadmitted(
-    root: &Path,
-    turn: &RecoveryTurn,
-    record: &HostedExecution,
-) -> Result<bool, String> {
-    if record.source_ref.initial_source.is_none() {
-        return no_local_launch(root, turn.execution).map_err(|error| error.to_string());
-    }
-    if crate::services::hosted_launch::unplaced::launch_in_flight(&record.execution_nonce) {
-        return Ok(false);
-    }
-    let (record, key) = (record.clone(), turn.lease.key);
-    tokio::task::spawn_blocking(move || {
-        crate::services::agy_acp::relay::launch::RelayLaunch::unadmitted_for_recovery(
-            (
-                &record.owner.runtime_root,
-                &record.execution_nonce,
-                &record.owner.owner_node,
-            ),
-            record.source_ref.initial_source.as_deref(),
-            (key.destination, key.nonce),
-        )
-    })
-    .await
-    .map_err(|error| error.to_string())?
-    .map_err(|error| error.to_string())
-}
-
-fn no_local_launch(root: &Path, execution: uuid::Uuid) -> std::io::Result<bool> {
-    let nonce = execution.simple().to_string();
-    if execution.is_nil() || crate::services::hosted_launch::unplaced::launch_in_flight(&nonce) {
-        return Ok(false);
-    }
-    let mut dir = root.to_owned();
-    for part in ["ar", &nonce] {
-        dir.push(part);
-        match std::fs::symlink_metadata(&dir) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
-            Err(error) => return Err(error),
-            Ok(meta) if meta.is_dir() => {}
-            Ok(_) => return Ok(false),
-        }
-    }
-    for entry in ["process.json", "relay"] {
-        match std::fs::symlink_metadata(dir.join(entry)) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-            Ok(_) => return Ok(false),
-        }
-    }
-    Ok(true)
 }
