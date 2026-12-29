@@ -1596,7 +1596,7 @@ mod fake_discord {
                 t.send("approved9379");
                 t.blocked().await;
                 let pending = t.send("pending9379");
-                t.visible("글을 보관했어요. 준비되면 자동으로 전달해요.").await;
+                t.visible("글을 보관했어요. 작업 창에서 질문에 답하면 자동으로 전달해요.").await;
                 t.queued(&pending).await;
                 t.assert_inputs(&["approved9379"]);
                 t.release();

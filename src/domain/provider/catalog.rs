@@ -98,7 +98,30 @@ pub fn derived_counterpart_ids(provider_id: &str) -> Vec<&'static str> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProviderInput {
+    Resume,
+    Attachment,
+}
+
 impl ProviderDescriptor {
+    pub fn require(&self, input: ProviderInput) -> Feature<()> {
+        match input {
+            ProviderInput::Resume => {
+                self.session_features.resume?;
+                self.capabilities
+                    .supports_resume
+                    .then_some(())
+                    .ok_or("이 AI는 이전 대화의 재개를 지원하지 않아요.")
+            }
+            ProviderInput::Attachment => self
+                .capabilities
+                .supports_attachments
+                .then_some(())
+                .ok_or("이 AI는 첨부파일을 받을 수 없어요. 파일 없이 글만 보내 주세요."),
+        }
+    }
+
     pub fn matches_id_or_alias(&self, normalized: &str) -> bool {
         self.id == normalized || self.aliases.contains(&normalized)
     }
@@ -218,6 +241,15 @@ pub struct ProviderCatalogEntry {
     pub binary_name: String,
     pub execution_surface: String,
     pub supports_resume: bool,
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resume_unavailable_reason: Option<String>,
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supports_attachments: Option<bool>,
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachments_unavailable_reason: Option<String>,
     pub supports_structured_output: bool,
     pub supports_tool_stream: bool,
     pub supports_restricted_tool_policy: bool,
@@ -227,14 +259,19 @@ pub struct ProviderCatalogEntry {
 }
 
 impl ProviderCatalogEntry {
-    fn from_descriptor(entry: &ProviderDescriptor) -> Self {
+    pub fn from_descriptor(entry: &ProviderDescriptor) -> Self {
+        let resume = entry.require(ProviderInput::Resume);
+        let attachments = entry.require(ProviderInput::Attachment);
         Self {
             id: entry.id.to_string(),
             display_name: entry.display_name.to_string(),
             channel_suffix: entry.channel_suffix.map(str::to_string),
             binary_name: entry.capabilities.binary_name.to_string(),
             execution_surface: entry.execution_adapter.execution_surface().to_string(),
-            supports_resume: entry.capabilities.supports_resume,
+            supports_resume: resume.is_ok(),
+            resume_unavailable_reason: resume.err().map(str::to_owned),
+            supports_attachments: Some(attachments.is_ok()),
+            attachments_unavailable_reason: attachments.err().map(str::to_owned),
             supports_structured_output: entry.capabilities.supports_structured_output,
             supports_tool_stream: entry.capabilities.supports_tool_stream,
             supports_restricted_tool_policy: entry.supports_restricted_tool_policy,

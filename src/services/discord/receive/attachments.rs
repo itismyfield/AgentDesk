@@ -27,8 +27,11 @@ pub fn describe_attachments(msg: &serenity::Message) -> Vec<AttachmentDescriptor
 pub(in crate::services::chat::input) struct LocalAttachmentPreparationPermit(());
 
 impl LocalAttachmentPreparationPermit {
-    pub(in crate::services::chat::input) fn after_local_admission() -> Self {
-        Self(())
+    pub(in crate::services::chat::input) fn after_local_admission(
+        provider: &crate::domain::provider::ProviderDescriptor,
+    ) -> crate::domain::provider::Feature<Self> {
+        provider.require(crate::domain::provider::ProviderInput::Attachment)?;
+        Ok(Self(()))
     }
 }
 
@@ -129,7 +132,12 @@ mod attachment_tests {
             filename: filename.clone(),
             url: url.clone(),
         }];
-        let permit = super::LocalAttachmentPreparationPermit::after_local_admission();
+        let permit = super::LocalAttachmentPreparationPermit::after_local_admission(
+            crate::domain::provider::ProviderKind::Claude
+                .descriptor()
+                .unwrap(),
+        )
+        .unwrap();
         let outcome = tokio::time::timeout(
             std::time::Duration::from_secs(5),
             super::prepare_admitted_local_attachment(

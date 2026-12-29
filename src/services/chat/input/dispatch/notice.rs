@@ -7,7 +7,7 @@ use super::{IntakeDeps, IntakeSubmission, SourceDisposition};
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::domain::outbound::intent::direct_intent;
 use crate::domain::outbound::result::{DeliveryResult, delivery_message_id};
-use crate::domain::provider::ProviderKind;
+use crate::domain::provider::{ProviderInput, ProviderKind};
 use crate::services::chat::SharedData;
 use crate::services::chat::outbound::completed_turn_ledger::{read_ledger, settle_without_turn};
 use crate::services::cluster::intake_router_hook::IntakeBlockedReason;
@@ -91,8 +91,16 @@ pub(super) async fn notify_blocked_intake(
             "파일을 기다리고 있어요. 따로 하실 일은 없어요.".to_owned()
         }
         IntakeBlockedReason::AttachmentUnavailable { detail } => {
-            tracing::warn!(%detail,"attachment unavailable");
-            "파일 크기와 보관 기한을 확인하고 원본을 다시 첨부해 주세요.".into()
+            match deps
+                .shared
+                .require_input(&submission.provider, ProviderInput::Attachment)
+            {
+                Err(reason) => reason.to_string(),
+                Ok(()) => {
+                    tracing::warn!(provider, channel_id = channel.get(), %detail, "attachment unavailable");
+                    "파일 크기와 보관 기한을 확인하고 원본을 다시 첨부해 주세요.".into()
+                }
+            }
         }
         IntakeBlockedReason::StaleSessionOwners { .. } => {
             owner("이전 대화 상태를 확인할 수 없어요.")
