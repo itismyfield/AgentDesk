@@ -57,7 +57,30 @@ function Runtime {
             if ($health.status -eq 'healthy') { break }
         } catch {}
     }
-    [pscustomobject]@{ Process = $p; Listening = [bool]$ports; Health = $health }
+    [pscustomobject]@{ Process = $p; Listening = [bool]$ports; Health = $health; Origin = $origin }
+}
+function Show-Intake($runtime) {
+    $origin = $runtime.Origin
+    try {
+        $cluster = Invoke-RestMethod "$origin/api/cluster/nodes" -Headers @{ Origin = $origin } -TimeoutSec 3
+        $node = $cluster.nodes | Where-Object instance_id -CEQ $cluster.cluster.local_instance_id
+        $caps = $node.capabilities
+        $boot = $runtime.Health.boot_incarnation
+        if (!$boot -or !$node.instance_id -or $node.status -ne 'online' -or $caps.running_build.boot_id -cne $boot) {
+            return 'Windows intake claude/codex/agy unknown (current boot not online)'
+        }
+        $summary = foreach ($id in 'claude','codex','antigravity') {
+            $name = $id -replace '^antigravity$', 'agy'
+            if ($caps.intake_worker.enabled -and $caps.intake_worker.providers -contains $id) {
+                "$name=ready"
+            } else {
+                $reason = $node.provider_readiness.providers.$id.failure
+                if (!$reason) { $reason = if ($caps.intake_poller.$id) { 'not advertised' } else { 'no intake poll' } }
+                "$name=missing($reason)"
+            }
+        }
+        "Windows intake $summary"
+    } catch { 'Windows intake claude/codex/agy unknown (cluster query failed)' }
 }
 function Start-Runtime {
     Enable-ScheduledTask -TaskName $task | Out-Null
@@ -67,20 +90,35 @@ function Install {
     $digest = (Get-FileHash $built).Hash
     $source = Get-Content "$built.source.json" -Raw | ConvertFrom-Json
     if ($source.source_sha -ne $Commit -or $source.sha256 -ne $digest) { throw 'build mismatch' }
-    $running = (Runtime).Health
-    if ($running.status -eq 'healthy' -and $running.running_binary.source_sha -eq $Commit -and $running.running_binary.binary_digest -eq $digest) { return }
-    $adapters = "$root\acp-agents"
-    $set = "$adapters\sets\$((Get-FileHash sidecars\acp-agents\package-lock.json).Hash)"
-    if (!(Test-Path $set)) {
-        $stage = "$set.$Generation"
-        New-Item -ItemType Directory -Path $stage -Force | Out-Null
-        'package.json','package-lock.json','.npmrc' | ForEach-Object { Copy-Item "sidecars\acp-agents\$_" $stage }
-        Push-Location $stage
-        Check npm.cmd @('ci','--omit=dev','--omit=optional','--ignore-scripts','--no-audit','--no-fund')
-        Pop-Location
-        Check node @('sidecars\acp-agents\verify.mjs', $stage)
-        Move-Item $stage $set
+    $adapters = Join-Path $root 'acp-agents'
+    $files = 'package.json','package-lock.json','.npmrc','verify.mjs'
+    $current = Runtime
+    $running = $current.Health
+    if ($running.status -eq 'healthy' -and $running.running_binary.source_sha -eq $Commit -and $running.running_binary.binary_digest -eq $digest) {
+        $stale = $files | Where-Object {
+            !(Test-Path "$adapters\$_") -or (Get-FileHash "$adapters\$_").Hash -ne (Get-FileHash "sidecars\acp-agents\$_").Hash
+        }
+        if (!$stale -and (Test-Path "$adapters\node_modules")) { return Show-Intake $current }
     }
+    $cache = "$adapters.cache"
+    $store = if (Test-Path $cache) { $cache } else { $adapters }
+    $previous = if ($store -eq $cache) { Join-Path $cache "$Generation.old" } else { $cache }
+    $hash = (Get-FileHash sidecars\acp-agents\package-lock.json).Hash
+    $set = "$store\sets\$hash"
+    $next = "$adapters.$Generation.new"
+    New-Item -ItemType Directory -Path $next | Out-Null
+    $files | ForEach-Object { Copy-Item "sidecars\acp-agents\$_" $next }
+    if (Test-Path "$set\node_modules") {
+        Check node @("$next\verify.mjs", $set)
+    } else {
+        Push-Location $next
+        try { Check npm.cmd @('ci','--omit=dev','--omit=optional','--ignore-scripts','--no-audit','--no-fund') }
+        finally { Pop-Location }
+        Check node @("$next\verify.mjs", $next)
+        New-Item -ItemType Directory -Path $set -Force | Out-Null
+        Move-Item "$next\node_modules" $set
+    }
+    $saved = $null
     $old = "$binary.$Generation.old"
     $meta = "$binary.source.json"
     Copy-Item $built "$binary.new" -Force
@@ -101,36 +139,38 @@ function Install {
         if ($current -and !$current.Process.HasExited -and !$current.Process.WaitForExit(30000)) { throw 'runtime still running' }
         [IO.File]::Replace("$binary.new", $binary, $old)
         Copy-Item "$built.source.json" $meta -Force
-        $link = "$adapters\node_modules"
-        if (Test-Path $link) {
-            if ((Get-Item $link).Attributes -band [IO.FileAttributes]::ReparsePoint) { [IO.Directory]::Delete($link) }
-            else { Move-Item $link "$link.$Generation.old" }
+        if (Test-Path $adapters) {
+            [IO.Directory]::Move($adapters, $previous)
+            $saved = $previous
         }
-        New-Item -ItemType Junction -Path $link -Target "$set\node_modules" | Out-Null
+        New-Item -ItemType Junction -Path "$next\node_modules" -Target "$cache\sets\$hash\node_modules" | Out-Null
+        [IO.Directory]::Move($next, $adapters)
         Check python @('scripts\install_runtime_assets.py', $repo, $root)
         Start-Runtime
         $deadline = (Get-Date).AddSeconds(120)
         do {
-            $health = (Runtime).Health
+            $current = Runtime
+            $health = $current.Health
             if ($health.status -eq 'healthy' -and $health.running_binary.binary_digest -eq $digest -and (Get-Date) -lt $deadline) {
                 Remove-Item $old,"$old.source.json" -ErrorAction SilentlyContinue
-                return
+                return Show-Intake $current
             }
             Start-Sleep 1
         } while ((Get-Date) -lt $deadline)
         throw 'health timeout'
     } catch {
-        try {
-            if (Test-Path $old) {
-                Disable-ScheduledTask -TaskName $task | Out-Null
-                Stop-ScheduledTask -TaskName $task
-                $failed = Runtime
-                if ($failed -and !$failed.Process.HasExited) { $null = $failed.Process.WaitForExit(30000) }
-                [IO.File]::Replace($old, $binary, "$binary.failed.$Generation")
-                if (Test-Path "$old.source.json") { Copy-Item "$old.source.json" $meta -Force }
-                else { Remove-Item $meta -ErrorAction SilentlyContinue }
-            }
-        } finally { Start-Runtime }
+        if (Test-Path $old) {
+            Disable-ScheduledTask -TaskName $task | Out-Null
+            Stop-ScheduledTask -TaskName $task
+            $failed = Runtime
+            if ($failed -and !$failed.Process.HasExited) { $null = $failed.Process.WaitForExit(30000) }
+            if (!(Test-Path $next)) { [IO.Directory]::Move($adapters, $next) }
+            if ($saved) { [IO.Directory]::Move($saved, $adapters) }
+            [IO.File]::Replace($old, $binary, "$binary.failed.$Generation")
+            if (Test-Path "$old.source.json") { Copy-Item "$old.source.json" $meta -Force }
+            else { Remove-Item $meta -ErrorAction SilentlyContinue }
+        }
+        Start-Runtime
         throw
     }
 }
