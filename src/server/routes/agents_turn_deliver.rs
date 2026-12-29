@@ -620,7 +620,7 @@ mod tests {
         ];
         for (agent, channel) in agents {
             let seed = crate::db::agents::insert_agent_channels_for_tests;
-            seed(&pool, agent, Some(&channel.to_string()), None).await;
+            seed(&pool, agent, Some(&channel.to_string()), "claude").await;
         }
         let registry = Arc::new(HealthRegistry::new());
         let mut runtimes = Vec::new();

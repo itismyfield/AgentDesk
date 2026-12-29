@@ -25,91 +25,32 @@ impl<T: Into<String>> From<T> for AgentChannelConfig {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-#[serde(transparent)]
-pub struct AgentChannels {
-    inner: BTreeMap<String, AgentChannelConfig>,
+pub(super) fn deserialize_channel<'de, D: Deserializer<'de>>(
+    de: D,
+) -> Result<Option<AgentChannelConfig>, D::Error> {
+    Ok(
+        Option::<ChannelEntry>::deserialize(de)?.map(|entry| match entry {
+            ChannelEntry::Target(target) => target.into(),
+            ChannelEntry::Binding(binding) => *binding,
+        }),
+    )
 }
 
-impl<'de> Deserialize<'de> for AgentChannels {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        type Entries = BTreeMap<String, ChannelEntry>;
-        let inner = Entries::deserialize(deserializer)?
-            .into_iter()
-            .map(|(key, entry)| match entry {
-                ChannelEntry::Target(target) => (key, target.into()),
-                ChannelEntry::Binding(binding) => (key, *binding),
-            })
-            .collect();
-        Ok(Self { inner })
-    }
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ChannelExecution {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    #[serde(alias = "tuiHosting", skip_serializing_if = "Option::is_none")]
+    pub tui_hosting: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
 }
 
-impl AgentChannels {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    fn normalize_key(raw: &str) -> String {
-        raw.trim().to_ascii_lowercase()
-    }
-
-    pub fn get(&self, id: &str) -> Option<&AgentChannelConfig> {
-        self.inner.get(&Self::normalize_key(id))
-    }
-
-    pub fn insert(
-        &mut self,
-        id: impl AsRef<str>,
-        channel: AgentChannelConfig,
-    ) -> Option<AgentChannelConfig> {
-        self.inner.insert(Self::normalize_key(id.as_ref()), channel)
-    }
-
-    pub fn take_moved(&mut self, id: &str, channel_id: &str) -> Vec<AgentChannelConfig> {
-        let key = Self::normalize_key(id);
-        let moved = self.inner.extract_if(.., |other, channel| {
-            *other != key && channel.channel_id().as_deref() == Some(channel_id)
-        });
-        moved.map(|(_, channel)| channel).collect()
-    }
-
-    #[cfg(test)]
-    pub fn contains_key(&self, id: &str) -> bool {
-        self.inner.contains_key(&Self::normalize_key(id))
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn with(mut self, id: impl AsRef<str>, channel: AgentChannelConfig) -> Self {
-        self.insert(id, channel);
-        self
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = (&str, &AgentChannelConfig)> {
-        self.inner
-            .iter()
-            .map(|(key, channel)| (key.as_str(), channel))
-    }
-
-    #[cfg(test)]
-    pub fn keys(&self) -> impl Iterator<Item = &str> {
-        self.inner.keys().map(String::as_str)
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.inner
-            .values()
-            .all(|channel| channel.target().is_none())
-    }
-
-    pub fn first_present(&self) -> Option<(&str, &AgentChannelConfig)> {
-        self.iter().next()
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct AgentChannelConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub o_home: Option<String>,
@@ -128,8 +69,8 @@ pub struct AgentChannelConfig {
     pub prompt_file: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub provider: Option<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub providers: BTreeMap<String, ChannelExecution>,
     #[serde(alias = "tuiHosting", skip_serializing_if = "Option::is_none")]
     pub tui_hosting: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -137,41 +78,13 @@ pub struct AgentChannelConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub runtime: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reasoning_effort: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub peer_agents: Option<bool>,
-    #[serde(skip_serializing_if = "is_true")]
-    pub thread_inherit: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread_inherit: Option<bool>,
     #[serde(alias = "dispatchProfile", skip_serializing_if = "Option::is_none")]
     pub dispatch_profile: Option<String>,
     #[serde(alias = "isolateOverride", skip_serializing_if = "Option::is_none")]
     pub isolate_override: Option<bool>,
-}
-
-impl Default for AgentChannelConfig {
-    fn default() -> Self {
-        Self {
-            id: None,
-            o_home: None,
-            owner_id: None,
-            name: None,
-            prompt_file: None,
-            workspace: None,
-            provider: None,
-            tui_hosting: None,
-            e2e_cell: None,
-            runtime: None,
-            model: None,
-            reasoning_effort: None,
-            peer_agents: None,
-            dispatch_profile: None,
-            isolate_override: None,
-            aliases: Vec::new(),
-            thread_inherit: true,
-        }
-    }
 }
 
 impl AgentChannelConfig {
@@ -181,7 +94,10 @@ impl AgentChannelConfig {
     }
 
     pub fn channel_id(&self) -> Option<String> {
-        normalized_channel_value(self.id.clone()).filter(|value| value.parse::<u64>().is_ok())
+        normalized_channel_value(self.id.clone())?
+            .parse::<std::num::NonZeroU64>()
+            .ok()
+            .map(|id| id.to_string())
     }
 
     pub fn channel_name(&self) -> Option<String> {
@@ -200,10 +116,6 @@ impl AgentChannelConfig {
         names
     }
 
-    pub fn aliases(&self) -> Vec<String> {
-        self.all_names()
-    }
-
     pub fn prompt_file(&self) -> Option<String> {
         normalized_channel_value(self.prompt_file.clone())
     }
@@ -212,24 +124,34 @@ impl AgentChannelConfig {
         normalized_channel_value(self.workspace.clone())
     }
 
-    pub fn provider(&self) -> Option<String> {
-        normalized_channel_value(self.provider.clone())
+    pub fn execution(&self, provider: &str) -> Option<&ChannelExecution> {
+        self.providers.get(provider).or_else(|| match provider {
+            "antigravity" => self.providers.get("agy"),
+            "agy" => self.providers.get("antigravity"),
+            _ => None,
+        })
     }
 
-    pub fn tui_hosting(&self) -> Option<bool> {
-        self.tui_hosting
+    pub fn tui_hosting(&self, provider: &str) -> Option<bool> {
+        self.execution(provider)
+            .and_then(|p| p.tui_hosting)
+            .or(self.tui_hosting)
     }
 
-    pub fn runtime_mode_raw(&self) -> Option<String> {
-        normalized_channel_value(self.runtime.clone())
+    pub fn runtime_mode_raw(&self, provider: &str) -> Option<String> {
+        normalized_channel_value(
+            self.execution(provider)
+                .and_then(|p| p.runtime.clone())
+                .or_else(|| self.runtime.clone()),
+        )
     }
 
-    pub fn model(&self) -> Option<String> {
-        normalized_channel_value(self.model.clone())
+    pub fn model(&self, provider: &str) -> Option<String> {
+        normalized_channel_value(self.execution(provider)?.model.clone())
     }
 
-    pub fn reasoning_effort(&self) -> Option<String> {
-        normalized_channel_value(self.reasoning_effort.clone())
+    pub fn reasoning_effort(&self, provider: &str) -> Option<String> {
+        normalized_channel_value(self.execution(provider)?.reasoning_effort.clone())
     }
 
     pub fn peer_agents(&self) -> Option<bool> {

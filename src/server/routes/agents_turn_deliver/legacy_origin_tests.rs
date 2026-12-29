@@ -41,7 +41,7 @@ impl Fixture {
             &pool,
             AGENT,
             Some(&channel.to_string()),
-            None,
+            "claude",
         )
         .await;
         let registry = Arc::new(HealthRegistry::new());

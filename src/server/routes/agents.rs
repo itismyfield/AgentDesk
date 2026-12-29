@@ -13,7 +13,6 @@ use super::agents_turn_target::rotation;
 use super::respond::{self, Reply, fail, ok, require_db_pool};
 use super::{AppState, agents_turn_target::start_metadata};
 use crate::api_caller_observability::{AuthStrength, RequestPrincipal};
-use crate::domain::agent_handoff::AgentHandoffChannelKind;
 use crate::domain::outbound::key::ManualOutboundDeliveryId;
 use crate::domain::provider::ProviderKind;
 use crate::error::{AppError, AppResult};
@@ -423,12 +422,11 @@ pub use transcripts::{
 };
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AgentMessageBody {
     pub from_channel_id: Option<u64>,
     pub from_agent_id: String,
     pub message: String,
-    #[serde(default)]
-    pub channel_kind: Option<String>,
     #[serde(default)]
     pub prefix: Option<bool>,
     #[serde(default)]
@@ -437,11 +435,10 @@ pub struct AgentMessageBody {
     pub semantic_event_id: Option<String>,
 }
 
-fn handoff_context<'a>(
-    state: &'a AppState,
-    kind: Option<&str>,
+fn handoff_context(
+    state: &AppState,
     not_echoed: impl Fn(&str),
-) -> Result<(&'a PgPool, &'a HealthRegistry, AgentHandoffChannelKind), Reply> {
+) -> Result<(&PgPool, &HealthRegistry), Reply> {
     let pool = state.pg_pool_ref().ok_or_else(|| {
         not_echoed("pool_unavailable");
         respond::pool_unavailable()
@@ -453,11 +450,7 @@ fn handoff_context<'a>(
             "Discord not available (standalone mode)",
         )
     })?;
-    let kind = AgentHandoffChannelKind::parse(kind).map_err(|error| {
-        not_echoed("invalid_channel_kind");
-        bad_request(error)
-    })?;
-    Ok((pool, registry, kind))
+    Ok((pool, registry))
 }
 
 pub async fn agent_message(
@@ -471,8 +464,7 @@ pub async fn agent_message(
         body.semantic_event_id.as_deref(),
     );
     let delivery_id = delivery_id.map_err(bad_request)?;
-    let kind = body.channel_kind.as_deref();
-    let (pool, registry, channel_kind) = handoff_context(&state, kind, |_| {})?;
+    let (pool, registry) = handoff_context(&state, |_| {})?;
 
     let (strength, claimed) = principal.map_or((AuthStrength::None, None), |p| {
         (p.0.auth_strength, p.0.claimed_caller())
@@ -486,7 +478,6 @@ pub async fn agent_message(
             from_agent_id: &body.from_agent_id,
             to_agent_id: &to_agent_id,
             message: &body.message,
-            channel_kind,
             prefix: body.prefix.unwrap_or(true),
             expect_reply: body.expect_reply,
             delivery_id,
@@ -528,8 +519,7 @@ pub async fn agent_handoff(
     let not_echoed = |reason: &str| {
         super::imessage_input_notice::not_echoed(notice.as_deref(), 0, "handoff", reason)
     };
-    let kind = body.channel_kind.as_deref();
-    let (pool, registry, channel_kind) = match handoff_context(&state, kind, not_echoed) {
+    let (pool, registry) = match handoff_context(&state, not_echoed) {
         Ok(context) => context,
         Err(reply) => return reply,
     };
@@ -685,7 +675,7 @@ pub async fn agent_handoff(
                     Ok(None) => return refuse((404, "agent not found")),
                     Err(_) => return unavailable(),
                 };
-            let (_, provider, channel) = match handoff_channel(&bindings, agent, channel_kind) {
+            let (_, provider, channel) = match handoff_channel(&bindings, agent) {
                 Ok(target) => target,
                 Err(error) => return (error.status(), Json(error.body())),
             };
@@ -767,7 +757,6 @@ pub async fn agent_handoff(
                     &to_agent_id,
                     target_bindings,
                     &body.prompt,
-                    channel_kind,
                     header,
                     body.expect_reply,
                     body.source,

@@ -32,7 +32,7 @@ pub async fn standby_channel_owned(
             return Some(false);
         }
         let view = crate::services::tui_o::cutover::boot_snapshot()
-            .and_then(|boot| boot.execution(channel.get()));
+            .and_then(|boot| boot.execution_for(channel.get(), provider.as_str()));
         if view.as_ref().is_some_and(|view| {
             !view.permit.as_ref().is_ok_and(|permit| {
                 permit.identity == identity

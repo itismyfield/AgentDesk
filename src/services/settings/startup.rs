@@ -2,53 +2,29 @@ use super::{
     KvSeedAction, RETIRED_CONFIG_KEY_PREFIXES, RETIRED_CONFIG_KEYS, config_default_seed_actions,
 };
 use crate::config::{AgentChannelConfig, AgentDef, ClusterRole, Config};
-use crate::db::agents::{AgentChannelColumns, AgentDefinition};
+use crate::db::agents::AgentDefinition;
 use crate::db::postgres::shared_config::{
     delete_kv_meta, delete_kv_meta_prefix, put_kv_meta_if_absent, shared_config_initialized,
     upsert_kv_meta,
 };
 use crate::db::postgres::{self, PgConnectFailure, register_repo};
-use crate::domain::provider::ProviderKind;
 use sqlx::{PgConnection, PgPool, postgres::PgConnectOptions};
 use std::collections::BTreeSet;
 use std::str::FromStr;
 
-impl From<&AgentDef> for AgentChannelColumns {
-    fn from(agent: &AgentDef) -> Self {
-        let target = |key: &str| agent.channels.get(key).and_then(AgentChannelConfig::target);
-        let cc = target("claude");
-        let cdx = target("codex");
-        let provider_primary = match ProviderKind::from_str(&agent.provider) {
-            Some(ProviderKind::Claude | ProviderKind::Codex) | None => None,
-            Some(_) => target(&agent.provider),
-        };
-        Self {
-            id: provider_primary.or_else(|| cc.clone()),
-            alt: cdx.clone(),
-            cc,
-            cdx,
-        }
-    }
+pub fn configured_address(agent: &AgentDef) -> Option<String> {
+    agent.channel.as_ref().and_then(AgentChannelConfig::target)
 }
 
 fn definition_from_config(agent: &AgentDef) -> AgentDefinition<'_> {
-    let provider_channels: serde_json::Map<String, serde_json::Value> = agent
-        .channels
-        .iter()
-        .filter_map(|(key, channel)| {
-            let provider = ProviderKind::from_str(key).filter(ProviderKind::is_supported)?;
-            Some((provider.as_str().to_string(), channel.target()?.into()))
-        })
-        .collect();
-
+    let channel = configured_address(agent);
     AgentDefinition {
         id: &agent.id,
         name: &agent.name,
         name_ko: agent.name_ko.as_deref(),
         provider: &agent.provider,
         avatar_emoji: agent.avatar_emoji.as_deref(),
-        channels: AgentChannelColumns::from(agent),
-        provider_channels: serde_json::Value::Object(provider_channels),
+        channel,
         preferred_intake_node_labels: agent
             .preferred_intake_node_labels
             .as_ref()

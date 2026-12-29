@@ -290,28 +290,17 @@ class DiscordClient:
         channel_id: int | str,
         content: str,
         *,
-        channel_kind: str = "cc",
+        provider: str | None = None,
     ) -> dict[str, Any]:
-        """Send a prompt that needs to land in the target agent's TUI.
-
-        Routes through `agentdesk send-to-agent --no-prefix` when a handoff
-        identity is configured. Each E2E worker agent owns a single channel
-        bound as `cc`, so `channel_kind` defaults to `cc`.
-        """
-
         if not self.handoff_to_agent or not self.handoff_from_agent:
             return self.send(channel_id, content)
 
-        if channel_kind not in ("cc", "cdx"):
-            raise ValueError(f"channel_kind must be 'cc' or 'cdx', got {channel_kind!r}")
-
-        provider = "codex" if channel_kind == "cdx" else "claude"
         _gate(content)
         body = json.dumps(
             {
                 "prompt": content,
                 "source": self.handoff_from_agent,
-                "provider": provider,
+                **({"provider": provider} if provider else {}),
                 "channel_id": str(channel_id),
                 "metadata": {"e2e_handoff_from": self.handoff_from_agent},
             }

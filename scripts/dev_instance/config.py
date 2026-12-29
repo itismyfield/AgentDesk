@@ -346,22 +346,21 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
             "id": provider,
             "name": f"Test {provider.title()}",
             "provider": provider,
-            "auth_profile": f"test-{provider}",
             **({"kind": "secretary"} if agent.get("kind") == "secretary" else {}),
             "peer_directory": peers,
             "peer_keywords": [],
             "preferred_intake_node_labels": [],
-            "channels": {provider: {
+            "channel": {
                 "id": channel,
-                "provider": provider,
-                "auth_profile": f"test-{provider}",
                 "runtime": "tui",
                 "peer_agents": peers,
                 "workspace": str(root / "home/workspaces" / provider),
-                **CHANNEL_MODELS[provider],
-                **({"model": agent["model"]} if "model" in agent else {}),
+                "providers": {provider: {
+                    **CHANNEL_MODELS[provider],
+                    **({"model": agent["model"]} if "model" in agent else {}),
+                }},
                 "prompt_file": str(root / "config" / "agents" / f"{provider}.md"),
-            }},
+            },
         })
         bots[provider] = {
             "provider": provider,

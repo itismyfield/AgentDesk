@@ -58,7 +58,10 @@ pub(in crate::services::chat) async fn wake_owner(
         }
         #[cfg(any(test, feature = "test-support"))]
         owner_race_pause(channel, "owner_wake_before_dispatch").await;
-        if waiting && mailbox.cancel_active_background_turn_if_current().await {
+        if waiting
+            && !shared.reset_pending(channel).await.unwrap_or(true)
+            && mailbox.cancel_active_background_turn_if_current().await
+        {
             return;
         }
         if shared

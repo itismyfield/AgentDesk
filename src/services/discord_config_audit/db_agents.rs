@@ -171,7 +171,7 @@ pub(super) fn apply_db_agent_drift(report: &mut ConfigAuditReport, drift: DbAgen
 }
 
 async fn load_db_agents_pg(pool: &PgPool) -> Result<BTreeMap<String, ComparableAgent>, String> {
-    let rows = crate::db::agents::load_all_agent_channel_bindings_pg(pool)
+    let rows = crate::db::agents::configured_agent_bindings(pool)
         .await
         .map_err(|error| format!("Failed to query postgres agent audit rows: {error}"))?;
 
@@ -184,9 +184,6 @@ async fn load_db_agents_pg(pool: &PgPool) -> Result<BTreeMap<String, ComparableA
                 provider: normalize_provider(bindings.provider.as_deref())
                     .unwrap_or_else(|| "claude".to_string()),
                 discord_channel_id: normalize_optional_string(bindings.discord_channel_id),
-                discord_channel_alt: normalize_optional_string(bindings.discord_channel_alt),
-                discord_channel_cc: normalize_optional_string(bindings.discord_channel_cc),
-                discord_channel_cdx: normalize_optional_string(bindings.discord_channel_cdx),
             },
         );
     }

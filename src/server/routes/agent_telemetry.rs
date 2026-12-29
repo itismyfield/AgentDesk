@@ -43,7 +43,7 @@ const TIME_SPLIT_SQL: &str = concat!(
          FROM turns t
          WHERE t.finished_at > $2 AND t.started_at < $3
            AND (t.agent_id = $1 OR (t.agent_id IS NULL
-                AND (t.channel_id = ANY($4) OR t.thread_id = ANY($4))))
+                AND (t.channel_id = $4 OR t.thread_id = $4)))
      ), tool AS (
          SELECT COUNT(*) FILTER (WHERE event->>'kind' = 'tool_use') AS calls,
                 COUNT(*) FILTER (WHERE event->>'kind' = 'tool_use'
@@ -121,7 +121,7 @@ const TOOL_ACTIVITY_SQL: &str = daily_matrix_sql!(
      FROM session_transcripts st
      CROSS JOIN LATERAL
          jsonb_path_query(st.events_json, '$[*] ? (@.kind == \"tool_use\")') AS event
-     WHERE (st.agent_id = $1 OR (st.agent_id IS NULL AND st.channel_id = ANY($5)))
+     WHERE (st.agent_id = $1 OR (st.agent_id IS NULL AND st.channel_id = $5))
        AND st.created_at >= $2 AND st.created_at < $3"
 );
 
@@ -197,11 +197,11 @@ pub(super) struct ToolActivityResponse {
     series: Vec<ToolActivitySeries>,
 }
 
-async fn agent_channels(pool: &PgPool, id: &str) -> AppResult<Vec<String>> {
+async fn agent_channel(pool: &PgPool, id: &str) -> AppResult<Option<String>> {
     load_agent_channel_bindings_pg(pool, id)
         .await
         .map_err(query_error)?
-        .map(|bindings| bindings.all_channels())
+        .map(|bindings| bindings.primary_channel())
         .ok_or_else(|| AppError::not_found("agent not found"))
 }
 
@@ -217,14 +217,14 @@ pub(super) async fn load_time_split(
     window_end: DateTime<Utc>,
     as_of: DateTime<Utc>,
 ) -> AppResult<AgentTimeSplitResponse> {
-    let channels = agent_channels(pool, &agent_id).await?;
+    let channel = agent_channel(pool, &agent_id).await?;
     let window_start = window_end - span;
     let mut tx = pool.begin_with(SNAPSHOT).await.map_err(query_error)?;
     let TimeSplitRow { totals, coverage } = sqlx::query_as(TIME_SPLIT_SQL)
         .bind(&agent_id)
         .bind(window_start)
         .bind(window_end)
-        .bind(channels)
+        .bind(channel)
         .fetch_one(&mut *tx)
         .await
         .map_err(query_error)?;
@@ -254,7 +254,7 @@ pub(super) async fn load_tool_activity(
     end: DateTime<Utc>,
     as_of: DateTime<Utc>,
 ) -> AppResult<ToolActivityResponse> {
-    let channels = agent_channels(pool, &agent_id).await?;
+    let channel = agent_channel(pool, &agent_id).await?;
     let days = dates.len() as i64;
     let (sql, source) = match kind {
         "skill" => (SKILL_ACTIVITY_SQL, "skill_usage"),
@@ -266,7 +266,7 @@ pub(super) async fn load_tool_activity(
         .bind(end)
         .bind(&dates);
     if kind == "tool" {
-        query = query.bind(channels);
+        query = query.bind(channel);
     }
     let series = query.fetch_all(pool).await.map_err(query_error)?;
     Ok(ToolActivityResponse {

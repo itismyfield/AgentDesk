@@ -292,7 +292,7 @@ fi
 PEER_READERS=""
 
 echo "§7 a peer exempts only the reader alarms of the cells its smoke resolves"
-printf 'agents:\n  - {id: adk-claude-tui-e2e, channels: {claude: {id: "444"}}}\n  - {id: adk-codex-tui-e2e, channels: {codex: {id: "222"}}}\n' > "$TMP_ROOT/smoke.yaml"
+printf 'agents:\n  - {id: adk-claude-tui-e2e, channel: {id: "444"}}\n  - {id: adk-codex-tui-e2e, channel: {id: "222"}}\n' > "$TMP_ROOT/smoke.yaml"
 peer_verdict() {
     PEER_SMOKE=$(_deploy_e2e_smoke_channel_ids "$REPO_ROOT" "$TMP_ROOT/smoke.yaml" "$1" codex-hc)
     PEER_HEALTH_BODY="$(body "[\"$2\"]")"

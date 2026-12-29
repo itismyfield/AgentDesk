@@ -507,8 +507,8 @@ mod forum {
             let db = TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
             sqlx::query(
-                "INSERT INTO agents (id, name, provider, discord_channel_id, discord_channel_cc)
-             VALUES ('asker', 'asker', 'claude', $1, $1)",
+                "INSERT INTO agents (id, name, provider, discord_channel_id)
+             VALUES ('asker', 'asker', 'claude', $1)",
             )
             .bind(CHANNEL.to_string())
             .execute(&pool)
@@ -2615,7 +2615,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             .inbound
             .insert(other.clone(), vec!["asker".into()]);
         if case == "reject" {
-            sqlx::query("INSERT INTO agents (id,name,name_ko,provider,discord_channel_cc) VALUES
+            sqlx::query("INSERT INTO agents (id,name,name_ko,provider,discord_channel_id) VALUES
                 ('forbidden','Tester','시험 에이전트','claude',$1),('unbound','Offline',NULL,'claude',NULL)")
                 .bind(CHILD.to_string()).execute(pool).await.unwrap();
             cfg.remote_agents.inbound.insert(

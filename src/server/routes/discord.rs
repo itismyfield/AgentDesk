@@ -31,13 +31,7 @@ pub struct DiscordBinding {
     agent_id: String,
     #[serde(rename = "channelId")]
     channel_id: Option<String>,
-    #[serde(rename = "counterModelChannelId")]
-    counter_model_channel_id: Option<String>,
     provider: Option<String>,
-    discord_channel_id: Option<String>,
-    discord_channel_alt: Option<String>,
-    discord_channel_cc: Option<String>,
-    discord_channel_cdx: Option<String>,
     source: &'static str,
 }
 
@@ -94,21 +88,11 @@ pub async fn list_bindings(
             .await
             .map_err(|error| AppError::internal(format!("pg query failed: {error}")))?
             .into_iter()
-            .filter(|(_, b)| {
-                b.discord_channel_id.is_some()
-                    || b.discord_channel_alt.is_some()
-                    || b.discord_channel_cc.is_some()
-                    || b.discord_channel_cdx.is_some()
-            })
+            .filter(|(_, b)| b.primary_channel().is_some())
             .map(|(agent_id, b)| DiscordBinding {
                 agent_id,
                 channel_id: b.primary_channel(),
-                counter_model_channel_id: b.counter_model_channel(),
                 provider: b.provider,
-                discord_channel_id: b.discord_channel_id,
-                discord_channel_alt: b.discord_channel_alt,
-                discord_channel_cc: b.discord_channel_cc,
-                discord_channel_cdx: b.discord_channel_cdx,
                 source: "config",
             })
             .collect();

@@ -90,9 +90,10 @@ pub(crate) fn is_channel_upload(channel: u64, path: &std::path::Path) -> bool {
 pub async fn prepare(
     uploads: &[Upload],
     pool: Option<&sqlx::PgPool>,
-) -> Result<MaterializedUploads, String> {
+) -> Result<MaterializedUploads, super::store::ReadError> {
+    use super::store::ReadError::{Rejected, Temporary};
     if uploads.len() > super::store::MAX_FILES {
-        return Err("too many upload references".into());
+        return Err(Rejected("too many upload references".into()));
     }
     let mut bundles = Vec::new();
     let mut total = 0;
@@ -100,17 +101,17 @@ pub async fn prepare(
         let bundle = match upload {
             Upload::Local(_) => continue,
             Upload::Bundle(reference) => {
-                super::store::load(pool.ok_or("attachment storage unavailable")?, reference)
-                    .await
-                    .map_err(|e| e.to_string())?
+                super::store::load(
+                    pool.ok_or_else(|| Temporary("attachment storage unavailable".into()))?,
+                    reference,
+                )
+                .await?
             }
-            Upload::Staged(reference) => super::staged::load(reference.clone())
-                .await
-                .map_err(|e| e.to_string())?,
+            Upload::Staged(reference) => super::staged::load(reference.clone()).await?,
         };
         total += bundle.as_bundle().byte_len();
         if total > super::store::MAX_BUNDLE_BYTES {
-            return Err("merged attachments exceed 24 MiB".into());
+            return Err(Rejected("merged attachments exceed 24 MiB".into()));
         }
         bundles.push(bundle);
     }
@@ -172,7 +173,8 @@ pub async fn prepare(
         })
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| Temporary(e.to_string()))?
+    .map_err(Temporary)
 }
 
 #[cfg(test)]

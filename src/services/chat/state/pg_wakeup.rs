@@ -87,6 +87,7 @@ pub(crate) struct Hub {
     dropped: Arc<Notify>,
     topics: [Signal; TOPICS.len()],
     dashboard: broadcast::Sender<DashboardNotice>,
+    switches: broadcast::Sender<Option<u64>>,
     listening: watch::Sender<bool>,
     intake: Mutex<HashMap<IntakeKey, Weak<Signal>>>,
 }
@@ -127,6 +128,7 @@ impl Hub {
             signal.pulse();
         }
         let _ = self.dashboard.send(DashboardNotice::Missed);
+        let _ = self.switches.send(None);
         self.wake_intake(None);
         self.listening.send_replace(true);
     }
@@ -257,6 +259,23 @@ pub fn subscribe_queue_release(pool: &PgPool, provider: &str, channel: &str) -> 
     subscribe_intake(pool, &format!("queue-release:{provider}"), channel)
 }
 
+pub struct ChannelSwitches {
+    _hub: Arc<Hub>,
+    events: broadcast::Receiver<Option<u64>>,
+}
+
+pub fn subscribe_channel_switches(pool: &PgPool) -> ChannelSwitches {
+    let hub = hub(pool);
+    let events = hub.switches.subscribe();
+    ChannelSwitches { _hub: hub, events }
+}
+
+impl ChannelSwitches {
+    pub async fn changed(&mut self) -> Option<u64> {
+        self.events.recv().await.unwrap_or_default()
+    }
+}
+
 pub fn subscribe_dashboard(
     pool: &PgPool,
 ) -> impl futures::Stream<Item = DashboardNotice> + Send + use<> {
@@ -309,6 +328,7 @@ fn hub(pool: &PgPool) -> Arc<Hub> {
         dropped: Arc::new(Notify::new()),
         topics: Default::default(),
         dashboard: broadcast::Sender::new(DASHBOARD_BACKLOG),
+        switches: broadcast::Sender::new(256),
         listening: watch::Sender::new(false),
         intake: Mutex::new(HashMap::new()),
     });
@@ -390,7 +410,13 @@ async fn receive(pool: &PgPool, hub: &Weak<Hub>) -> Result<(), sqlx::Error> {
                 INTAKE if notice.payload().is_empty() => connected.wake_intake(None),
                 INTAKE => {
                     if let Ok(key) = serde_json::from_str::<IntakeKey>(notice.payload()) {
-                        connected.wake_intake(Some(&key));
+                        if key.0 == "channel-ai" {
+                            let _ = connected
+                                .switches
+                                .send(key.1.parse().ok().filter(|id| *id != 0));
+                        } else {
+                            connected.wake_intake(Some(&key));
+                        }
                     }
                 }
                 channel => {
