@@ -126,7 +126,21 @@ pub async fn post(
         .and_then(|s| s.http.bot())
         .ok_or(Code::SERVICE_UNAVAILABLE)?;
     let target = (agent.as_str(), provider.as_str());
-    publish(pool, &http, (id, parent), target, card).await
+    let result = publish(pool, &http, (id, parent), target, card).await;
+    if let Err(error) = &result {
+        let reason = match error {
+            PostError::Invalid(_) => "invalid_card",
+            PostError::Status(code) => code.as_str(),
+        };
+        tracing::warn!(
+            channel = id.get(),
+            agent = target.0,
+            provider = target.1,
+            reason,
+            "card post failed"
+        );
+    }
+    result
 }
 
 async fn publish(
@@ -146,14 +160,16 @@ async fn publish(
     };
     let rendered = surface.card(&token, 0, Phase::Live);
     let fallback = rendered.is_err();
+    let mut controls = false;
     match rendered {
         Ok(rendered) => {
+            controls = !rendered.controls.is_empty();
             let message = if rendered.charts.is_empty() {
                 send(json!(rendered.message)).await?
             } else {
                 post_charts(http, id, &rendered).await?
             };
-            if !rendered.controls.is_empty() {
+            if controls {
                 let insert = sqlx::query("INSERT INTO discord_chat_cards
                     (card_token,channel_id,parent_channel_id,agent_id,provider,card_message_id,snapshot,expires_at)
                     VALUES($1,$2,$3,$4,$5,$6,jsonb_set($7::jsonb,'{createSurface,oneShot}',
@@ -185,6 +201,16 @@ async fn publish(
             }
         }
     }
+    tracing::info!(
+        channel = id.get(),
+        parent = parent.get(),
+        agent,
+        provider,
+        message_ids = ?ids,
+        fallback,
+        controls,
+        "card posted"
+    );
     Ok(json!({"ok":true,"message_ids":ids,"fallback":fallback}))
 }
 
