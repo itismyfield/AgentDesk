@@ -27,12 +27,13 @@ interface Column extends BoardStage {
 
 export function ItemProgress({ item, tr, isKo }: { item: ProjectItem; tr: Tr; isKo: boolean }) {
   const state = itemState(item, tr);
-  const now = useNow(10_000);
+  const finished = ["done", "cancelled", "failed"].includes(item.status);
+  const now = useNow(60_000, !finished);
   const at = item.stage_entered_at;
   const date = seoulDate(at);
   const time = (date === seoulDate(now) ? "" : date.slice(5).replace("-", "/") + " ") + seoulTime(at);
   let timeLabel: string;
-  if (["done", "cancelled", "failed"].includes(item.status)) {
+  if (finished) {
     timeLabel = tr(`${time}에 ${state.text}`, `${state.text} at ${time}`);
   } else {
     const seconds = Math.max(0, Math.floor((now - Date.parse(at)) / 1000));
