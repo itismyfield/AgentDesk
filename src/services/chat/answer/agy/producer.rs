@@ -1156,14 +1156,32 @@ fn screen_of(
 
 pub(super) fn hosted_screen(record: &HostedExecution, gate: &Arc<OwnershipGate>) -> Option<Screen> {
     let core = registry::CoreExecution::of(record)?;
-    Some(Screen(Arc::new(Hosted(core, gate.clone()))))
+    Some(Screen(Arc::new(Hosted(core, gate.clone(), record.clone()))))
 }
 
-struct Hosted(registry::CoreExecution, Arc<OwnershipGate>);
+struct Hosted(registry::CoreExecution, Arc<OwnershipGate>, HostedExecution);
 
 impl ScreenHost for Hosted {
     fn status(&self) -> HostStatusObservation {
-        self.0.observed_status(std::time::Instant::now())
+        let observed = self.0.observed_status(std::time::Instant::now());
+        #[cfg(unix)]
+        if let Ok(channel) = self.2.owner.channel_id.parse() {
+            let status = match &observed {
+                HostStatusObservation::Reported(r) => Some(r),
+                HostStatusObservation::Unavailable(_) => return observed,
+                _ => None,
+            };
+            crate::services::chat::watch::activity::choice_window::observe(
+                channel,
+                &self.2.owner,
+                &self.2.location,
+                &self.2.execution_nonce,
+                false,
+                status,
+                None,
+            );
+        }
+        observed
     }
 
     fn start(&self, text: &str, epoch: u64) -> bool {
