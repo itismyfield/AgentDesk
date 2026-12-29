@@ -2154,8 +2154,9 @@ fn codex_permission_without_options_waits_for_terminal_input_pg() {
         false,
         async |desk| {
             desk.ask("permission", "").await;
-            let card = desk.card(Method::POST, 1, "Codex").await;
+            let card = desk.card(Method::POST, 1, "").await;
             let shown = card.to_string();
+            assert!(shown.contains("Codex"), "{card}");
             assert!(buttons(&card).is_empty());
             assert!(desk.keys().is_empty());
             assert!(shown.contains("터미널") && shown.contains("권한"), "{card}");
