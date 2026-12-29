@@ -53,7 +53,11 @@ Configure `ADK_MAILBOX_WORK_SUBJECT`, `ADK_MAILBOX_WORK_CLIENT` and `ADK_MAILBOX
 
 In the Gemini web app, open **Settings → Connected Apps → Custom apps** and add a custom app. Enter the public HTTPS MCP server URL ending in `/mcp`. Expand **Advanced features** and enter the work client ID from `ADK_MAILBOX_WORK_CLIENT`. Leave the client secret blank for the public client and follow the authorization prompts.
 
-A successful private probe is required to list the work tools. This grant has no Dot tools or event subscription. Gemini asks for confirmation before every write (`submit_work`). Both `work_status` and `work_result` are read-only. To verify the connection, submit a harmless request. The owner must still review the Decision forum card and press **Start** before the agent runs.
+Gemini can choose an agent from the `agent` field of `submit_work`. The enum lists the IDs available to this account. The description pairs each ID with its display name when available. Send the ID. If the private probe fails or returns an empty or invalid list, the work tools stay hidden. Older servers omit the list, so the field still accepts a typed ID during an upgrade.
+
+Generate a random UUID for each new task. Keep the original UUID for retries and check `work_status` on a conflict. Keep using that ID while the task is waiting or running. Once the task has ended and its original ten-minute approval window has elapsed, even identical submissions conflict. Use a fresh UUID for new work. The original UUID still works for `work_status` and `work_result` during retention.
+
+This grant has no Dot tools or event subscription. Gemini asks for confirmation before every write (`submit_work`). Both `work_status` and `work_result` are read-only. To verify the connection, submit a harmless request. The owner must still review the Decision forum card and press **Start** before the agent runs.
 
 Apply per-source rate limits at the public proxy. The sidecar does not block authenticated clients based on a shared count of HTTP errors. Invalid work input, a conflicting request ID and a busy or rate-limited mailbox each have a distinct fixed error. Other failures hide private details.
 
