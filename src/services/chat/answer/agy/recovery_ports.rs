@@ -234,6 +234,30 @@ impl SharedData {
         if stopped.is_some() {
             return Ok(stopped);
         }
+        if self.provider == ProviderKind::Antigravity
+            && super::idle_scan_complete(&root)
+            && let Some(snapshot) = crate::services::tui_o::cutover::boot_snapshot()
+        {
+            let scope = boot_recovery::RecoveryScope {
+                root: &root,
+                pool,
+                provider: &self.provider,
+                token_hash: &self.token_hash,
+            };
+            if boot_recovery::finish_unbound(
+                &scope,
+                &snapshot,
+                (channel, &node),
+                (&|id| observe_turn(self, id), &|id| {
+                    self.try_agy_boot_host(id).map(Some)
+                }),
+                Some(&turn),
+            )
+            .await?
+            {
+                return Ok(Some(true));
+            }
+        }
         adk_runtime::services::session_forwarding::acp_cancel::cancel_recovered_local(
             pool,
             (&self.token_hash, &node, &root),

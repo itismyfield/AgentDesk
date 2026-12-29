@@ -60,15 +60,23 @@ impl RecordedTurn<'_> {
         pool: &PgPool,
         execution: Option<String>,
         tokens: Option<i64>,
+        local_node: Option<String>,
     ) -> Result<(), sqlx::Error> {
-        sqlx::query(
-            "UPDATE sessions SET status=session_idle_status(sessions, hosted_execution),
+        let updated = sqlx::query(
+            "UPDATE sessions s SET status=session_idle_status(s, hosted_execution),
                     active_turn_nonce=NULL, last_heartbeat=NOW(),
                     tokens=CASE WHEN $5::bigint IS NOT NULL AND hosted_execution->>'execution_nonce'=$4 THEN $5 ELSE tokens END,
                     tokens_updated_at=CASE WHEN $5::bigint IS NOT NULL AND hosted_execution->>'execution_nonce'=$4 THEN NOW() ELSE tokens_updated_at END
              WHERE provider IN ('antigravity','claude','codex') AND identity_kind='discord_channel'
                AND channel_id=$1 AND discord_token_hash=$2
                AND ((active_turn_nonce=$3 AND hosted_execution->>'execution_nonce'=$4)
+                 OR (provider='antigravity' AND active_turn_nonce=$3 AND hosted_execution IS NULL AND $4 IS NOT NULL
+                     AND instance_id=$6 AND closed_at IS NULL AND status IN ('turn_active','working')
+                     AND active_dispatch_id IS NULL AND active_turn_delivery_outbox_id IS NULL
+                     AND NOT replay_session_held(current_replay_receipt_id,active_dispatch_id)
+                     AND NOT EXISTS (SELECT 1 FROM sessions other WHERE other.id<>s.id
+                       AND other.provider=s.provider AND other.identity_kind=s.identity_kind
+                       AND other.channel_id=s.channel_id))
                  OR (active_turn_nonce IS NULL AND (hosted_execution IS NULL
                      OR hosted_execution->>'state'='retired'
                      OR hosted_execution->>'execution_nonce'=$4)))",
@@ -78,9 +86,24 @@ impl RecordedTurn<'_> {
         .bind(self.turn_nonce)
         .bind(execution)
         .bind(tokens)
+        .bind(local_node)
         .execute(pool)
-        .await
-        .map(drop)
+        .await?;
+        if updated.rows_affected() == 0
+            && sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM sessions WHERE provider='antigravity'
+               AND identity_kind='discord_channel' AND channel_id=$1 AND discord_token_hash=$2
+               AND active_turn_nonce=$3 AND hosted_execution IS NULL)",
+            )
+            .bind(self.channel_id)
+            .bind(self.discord_token_hash)
+            .bind(self.turn_nonce)
+            .fetch_one(pool)
+            .await?
+        {
+            return Err(sqlx::Error::RowNotFound);
+        }
+        Ok(())
     }
 
     pub async fn disconnect_retired_pg(
