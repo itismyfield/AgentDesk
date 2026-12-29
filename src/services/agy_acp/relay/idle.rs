@@ -346,13 +346,13 @@ pub(in crate::services::agy_acp) fn ended(
         sealed = matches!(entry.record, Record::Seal);
         accepted |= matches!(entry.record, Record::Accepted { .. });
     }
-    if sealed {
+    if sealed && !agy {
         return Ok(true);
     }
     #[cfg(windows)]
     let _ = (channel, agy);
     #[cfg(windows)]
-    if super::journal::exited(relay)? {
+    if sealed || super::journal::exited(relay)? {
         return Ok(true);
     }
     #[cfg(unix)]
@@ -361,12 +361,14 @@ pub(in crate::services::agy_acp) fn ended(
         child => {
             let group: crate::services::process::tree::OwnedGroup =
                 serde_json::from_reader(child?)?;
-            let ended = group.end()?;
-            return crate::services::process::tree::end_orphaned_tools(channel, agy)
-                .map(|()| ended);
+            if !sealed && !group.end()? {
+                return Ok(false);
+            }
+            crate::services::process::tree::end_orphaned_tools(channel, agy.then_some(&group))?;
+            return Ok(true);
         }
     }
-    Ok(!accepted)
+    Ok(sealed || !accepted)
 }
 
 pub(super) fn sealed_unadmitted(prefix: Prefix, end: u64) -> io::Result<bool> {

@@ -45,8 +45,7 @@ const CONFIRM_EVERY: Duration = Duration::from_millis(200);
 const RETRY: Duration = Duration::from_secs(3);
 const SEEN_AGAIN_WITHIN: Duration = Duration::from_secs(30);
 
-const DISCONNECTED: &str =
-    "요청 연결이 끊겼어요. 터미널에서 답하거나 `!stop`으로 대화를 멈춰 주세요.";
+const DISCONNECTED: &str = "카드 대기가 끝났어요. 창이 남아 있으면 터미널에서 답해 주세요.";
 const RESTARTED: &str = "서버가 다시 시작돼 닫았어요. 창이 남아 있으면 새 카드를 올려요.";
 const DELIVERY_UNKNOWN: &str = "답을 보냈는지 확인하지 못했어요. 터미널을 확인해 주세요.";
 const MOVED: &str = "누른 답을 보내기 전에 창이 바뀌어 보내지 않았어요.";
@@ -131,6 +130,10 @@ struct Card {
 
 fn collapsed(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn released_answer(user: u64, choice: &str) -> String {
+    format!("<@{user}>의 ‘{choice}’ 답을 보냈고 창이 닫혔어요. 결과를 확인하지 못했어요.")
 }
 
 fn asked_in(window: &ChoiceWindow, asked: &ChoiceRequest) -> bool {
@@ -264,7 +267,7 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
         Some(Permission) if window.folder_trust() => ("권한 요청", TRUST),
         Some(Permission) if choice.is_none() => (
             "권한 요청",
-            "권한을 직접 선택해 주세요. 대화를 멈추려면 `!stop`을 입력해 주세요.",
+            "권한을 직접 선택해 주세요. 진행 중인 본 작업은 `!stop`으로 멈출 수 있어요.",
         ),
         Some(Permission) => ("권한 요청", "권한을 허용할지 직접 선택해 주세요."),
         _ if !project && !window.first_screen => return None,
@@ -346,8 +349,8 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
                 prompt.waiting.as_deref().unwrap_or_default()
             );
             let units = crate::domain::message_split::discord_message_units;
-            if units(&heading) + units(&prompt.text) + units(DISCONNECTED) > super::a2ui::TEXT_LIMIT
-            {
+            let result = released_answer(u64::MAX, "이번 한 번 허용");
+            if units(&heading) + units(&prompt.text) + units(&result) > super::a2ui::TEXT_LIMIT {
                 prompt.text = format!("첨부 파일에서 전체 요청을 확인해 주세요.{notice}");
                 prompt.file = Some(text.replace('\u{200b}', ""));
             }
@@ -358,7 +361,8 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
             multiple,
         } => {
             if multiple && record.is_some() {
-                return None;
+                prompt.text = "여러 항목을 고르는 질문이에요. 터미널에서 답해 주세요.".into();
+                return Some(prompt);
             }
             let mut labels = Vec::new();
             let mut text = format!("{title}\n");
@@ -965,6 +969,7 @@ struct Worker {
     nonce: Option<String>,
     posting: Option<String>,
     done: Option<(Uuid, Option<(u64, String)>)>,
+    covered_permission: Option<(Uuid, i64)>,
     boot: Uuid,
     lost: Option<Instant>,
     preferred: Option<String>,
@@ -1076,6 +1081,12 @@ impl Worker {
             let same = now
                 .as_ref()
                 .filter(|(w, p)| row.card.shows(self.boot, w, p));
+            if let Some((w, _)) = same
+                && row.card.hook().is_some()
+                && let Some(covered) = permission_window(self.channel, w)
+            {
+                self.covered_permission = Some(covered);
+            }
             let wait = self.advance(&mut row, same, now.is_none()).await?;
             let keep = row.card.permission_window.is_some()
                 || row.card.result.as_deref() == Some(DELIVERY_UNKNOWN);
@@ -1110,7 +1121,17 @@ impl Worker {
         let answered = self.done.as_ref().is_some_and(|(opened, request)| {
             *opened == window.opened && (prompt.request.is_none() || &prompt.request == request)
         });
+        let covered = prompt.request.is_none()
+            && !window.folder_trust()
+            && window
+                .record
+                .as_ref()
+                .is_some_and(|r| r.kind == Some(BlockedKind::Permission))
+            && prompt
+                .reported_at
+                .is_some_and(|stamp| self.covered_permission == Some((window.opened, stamp)));
         if !answered
+            && !covered
             && let Some(access) = self.shared.choice_access()
             && let Some(server) =
                 guild(&access, self.channel.into(), self.provider.as_str(), None).await?
@@ -1461,7 +1482,7 @@ impl Worker {
                     Answer::AllowOnce => "이번 한 번 허용",
                     Answer::Option(..) | Answer::Select(_) => "선택",
                 };
-                format!("{who}의 ‘{choice}’ 답을 보냈고 창이 닫혔어요. 결과를 확인하지 못했어요.")
+                released_answer(user, choice)
             }
             Sent::Delivered { released: false } => {
                 format!("{who}의 답을 보냈지만 결과를 확인하지 못했어요. 터미널을 확인해 주세요.")
@@ -1600,6 +1621,7 @@ pub(super) async fn follow(shared: Weak<SharedData>, provider: ProviderKind) {
                 nonce,
                 posting: None,
                 done: None,
+                covered_permission: None,
                 lost: None,
                 preferred: None,
             };

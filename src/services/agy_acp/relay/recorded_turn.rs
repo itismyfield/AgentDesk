@@ -451,7 +451,11 @@ impl TurnDisplay {
             return active.then_some(None);
         }
         let meta = &p["_meta"]["codex"];
-        let asynchronous = permission || dialect == Dialect::Codex && meta["delivery"] == "async";
+        let asynchronous = if permission {
+            dialect.streams()
+        } else {
+            dialect == Dialect::Codex && meta["delivery"] == "async"
+        };
         let live = active && turn.live_form(asynchronous);
         if live
             && turn.question.is_some()
@@ -507,7 +511,8 @@ impl TurnDisplay {
         if !valid || p["mode"] != "form" || choices.next().is_some() {
             return None;
         }
-        let request = ChoiceRequest::question(q, "oneOf", "const")?;
+        let message = p["message"].as_str().filter(|_| !codex);
+        let request = ChoiceRequest::question(q, "oneOf", "const", message)?;
         turn.since.get_or_insert_with(chrono::Utc::now);
         turn.question = Some((cause, key.clone(), request));
         CHOICE_REQUESTS.send_modify(|_| {});
@@ -533,7 +538,11 @@ impl output::RecordedPrompt {
             if let Some((_, end)) = &self.terminal {
                 current.typing.close();
                 (current.terminal, current.state_since) = (Some(end.clone()), self.terminal_at);
-                let keep = self.output.dialect == Dialect::Codex && current.card_deadline.is_none();
+                let keep = if current.card_deadline.is_some() {
+                    self.output.dialect.streams()
+                } else {
+                    self.output.dialect == Dialect::Codex
+                };
                 if !current.live_form(keep) {
                     current.take_question();
                 }
@@ -2669,6 +2678,8 @@ impl Driver<'_> {
                 rpc::response(id, outcome)
             } else if let Some(Some(answer)) = &reply {
                 rpc::response(id, answer.clone())
+            } else if method == "elicitation/create" && self.dialect == Dialect::Agy && matches {
+                rpc::response(id, json!({"action":"cancel"}))
             } else {
                 rpc::error_response(id, rpc::METHOD_NOT_FOUND, "not supported by AgentDesk")
             };

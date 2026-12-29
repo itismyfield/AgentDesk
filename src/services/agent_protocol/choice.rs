@@ -38,7 +38,8 @@ pub fn stop_pending(nonce: &str, at: DateTime<Utc>, agent: Option<&Value>) -> bo
             mark(id);
         }
         requests.live.retain(|_, p| {
-            if p.nonce != nonce || p.started > at || agent.is_some_and(|id| *id != p.agent) {
+            let matches = agent.map_or_else(|| p.agent.is_string(), |id| *id == p.agent);
+            if p.nonce != nonce || p.started > at || !matches {
                 return true;
             }
             mark(&p.agent);
@@ -120,10 +121,15 @@ impl ChoiceRequest {
         let [q] = input["questions"].as_array()?.as_slice() else {
             return None;
         };
-        Self::question(q, "options", field)
+        Self::question(q, "options", field, None)
     }
 
-    pub(crate) fn question(q: &Value, options: &str, field: &str) -> Option<Self> {
+    pub(crate) fn question(
+        q: &Value,
+        options: &str,
+        field: &str,
+        message: Option<&str>,
+    ) -> Option<Self> {
         let array = field == "const" && q["type"] == "array";
         let multiple = array || q["multiSelect"] == true;
         let source = if array { &q["items"] } else { q };
@@ -163,10 +169,14 @@ impl ChoiceRequest {
             "label" => &q["question"],
             _ => &q["title"],
         };
-        let title = title
-            .as_str()
-            .or_else(|| q["description"].as_str())?
-            .to_owned();
+        let title = title.as_str().or_else(|| q["description"].as_str());
+        let title = match (message.filter(|s| !s.trim().is_empty()), title) {
+            (Some(question), Some(label)) if question != label && !label.is_empty() => {
+                format!("{question}\n{label}")
+            }
+            (Some(question), _) => question.to_owned(),
+            (_, title) => title?.to_owned(),
+        };
         let options = items.iter().map(option).collect::<Option<_>>()?;
         Some(Self::Question {
             title,

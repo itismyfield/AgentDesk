@@ -15,6 +15,38 @@ use crate::services::turn_lifecycle::{
     TurnLifecycleTarget, stop_turn_preserving_queue_without_cancel_event,
 };
 
+#[test]
+fn stopping_a_root_permission_never_claims_an_unsent_interrupt_pg() {
+    use crate::services::chat::button_cards::fixtures::with_desk;
+    use crate::services::session_host::HostKind;
+    with_desk(
+        HostKind::HerdrCore,
+        (86_030_090, None),
+        false,
+        async |desk| {
+            let hook =
+                desk.permission("Bash", serde_json::json!({"tool_input":{"command":"make"}}));
+            let card = desk.shown(1).await;
+            let stop = begin_user_stop(
+                &desk.rig.shared,
+                &ProviderKind::Claude,
+                desk.rig.channel,
+                "!stop",
+            )
+            .await;
+            assert!(!matches!(stop, CommandStop::Observed(true)));
+            if desk.keys().is_empty() {
+                assert!(desk.press(1, &card, 1).await);
+                let reply = hook.await.unwrap();
+                assert_eq!(reply["hookSpecificOutput"]["decision"]["behavior"], "deny");
+            } else {
+                assert!(matches!(desk.keys().as_slice(), [key] if key == "esc" || key == "escape"));
+                hook.abort();
+            }
+        },
+    );
+}
+
 async fn runtime() -> (Arc<SharedData>, Arc<HealthRegistry>) {
     let shared = crate::services::chat::make_shared_data_for_tests();
     let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());

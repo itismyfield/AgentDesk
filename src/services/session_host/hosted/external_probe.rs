@@ -71,12 +71,20 @@ fn conversation(
             (id, file)
         }
         _ => {
-            use crate::services::codex_tui::session::source_observation::verify_resume_source;
+            use crate::services::codex_tui::session::source_observation::{
+                CodexHookSourceRejection, verify_resume_source,
+            };
             let (id, path) =
                 codex_transcript(pid, &home.path).ok_or(ProbeRefusal::TranscriptUnproven)?;
             if binding {
-                verify_resume_source(&home.path.join("sessions"), &id, &path)
-                    .map_err(|_| ProbeRefusal::CodexNotResumable)?;
+                verify_resume_source(&home.path.join("sessions"), &id, &path).map_err(
+                    |reason| match reason {
+                        CodexHookSourceRejection::SourceMismatch { .. } => {
+                            ProbeRefusal::CodexNotResumable
+                        }
+                        _ => ProbeRefusal::TranscriptUnproven,
+                    },
+                )?;
             }
             (id, path)
         }
