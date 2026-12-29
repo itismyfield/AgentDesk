@@ -37,9 +37,9 @@ stateDiagram-v2
   Assigned --> Working: 해당 작업의 출력
   Assigned --> Stopped: 취소 확인
   Assigned --> DelegationFailed: 실패 확인
-  Working --> Waiting: 해당 턴에서 시작한 작업 번호가 남음
-  Waiting --> Waiting: 다른 작업 종료 또는 일부 완료
-  Waiting --> Done: 마지막 작업 완료와 이어진 답 확인
+  Working --> Waiting: 비동기 시작 확인 또는 자식 위임 접수
+  Waiting --> Waiting: 후속 작업 시작 또는 중간 담당의 답 대기
+  Waiting --> Done: 모두 닫힌 뒤 최종 답 또는 일부 완료 확인
   Working --> Done: 남은 작업 없이 답이 끝남
   Done --> Sent: 결과 전달
   Stopped --> Sent: 중단 전달
@@ -48,7 +48,7 @@ stateDiagram-v2
   Stopped --> Silent: 회신 생략
   DelegationFailed --> Silent: 회신 생략
   Sent --> Sent: DB에 턴이 없으면 같은 번호로 재접수
-  Sent --> Woken: DB에서 해당 턴 확인
+  Sent --> Woken: 대기열 접수 또는 입력 소비 확인
   Following --> Foreign: 미처리 글과 다른 터미널 입력
   Foreign --> Closed: 뒤의 답 제외
   Following --> Closed: 전체 대조 또는 30초 휴지 뒤 누락 안내

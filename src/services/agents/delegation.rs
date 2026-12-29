@@ -4,8 +4,9 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 
 use super::input_result::{
-    DelegatedChannel, InputResult, awaits_record, lookup, origin_channels, resolve_channel,
-    start_metadata_with_delegation, start_metadata_with_origin, terminal_details,
+    AnswerAbsenceReason, DelegatedChannel, InputResult, awaits_record, details_from_events, lookup,
+    origin_channels, resolve_channel, start_metadata_with_delegation, start_metadata_with_origin,
+    transcript_events,
 };
 use super::origin_metadata::{
     ORIGIN_PREFIX, REFERENCE_FIELD, REFERENCE_PREFIX, is_receipt_reference,
@@ -13,6 +14,7 @@ use super::origin_metadata::{
 };
 use crate::config::Config;
 use crate::db::postgres::shared_config;
+use crate::db::turns::{OriginReceipt, find_agent_input_receipt};
 use crate::domain::provider::ProviderKind;
 use crate::services::channel_roles::config_projection::channel_owner;
 
@@ -706,21 +708,22 @@ pub enum CardOrigin {
 
 impl CardOrigin {
     pub async fn resolve(self, pool: Option<&PgPool>) -> Result<DelegationOrigin, String> {
-        match self {
-            Self::Minted(origin) => Ok(origin),
-            Self::Reference(reference) => {
-                let pool = pool.ok_or("delegation route unavailable")?;
-                let route: Option<sqlx::types::Json<CallerRoute>> =
-                    sqlx::query_scalar("SELECT value::JSONB FROM kv_meta WHERE key = $1")
-                        .bind(reference)
-                        .fetch_optional(pool)
-                        .await
-                        .map_err(|_| "delegation route unavailable")?;
-                route
-                    .map(|route| route.0.origin())
-                    .ok_or("delegation route missing".into())
-            }
-        }
+        let pool = pool.ok_or("delegation route unavailable")?;
+        let key = match self {
+            Self::Minted(origin) => origin.id(),
+            Self::Reference(reference) => reference,
+        };
+        let raw: Option<Option<String>> = sqlx::query_scalar(
+            "SELECT detail->>'original' FROM audit_logs WHERE entity_type=$1 AND entity_id=$2 AND actor='agent-handoff' ORDER BY id LIMIT 1",
+        ).bind(TARGET_AUDIT_TYPE).bind(&key).fetch_optional(pool).await
+            .map_err(|_| "delegation route unavailable")?;
+        let raw = raw.ok_or("delegation route missing")?;
+        let raw = raw.as_deref().unwrap_or(&key);
+        recorded_delegation(pool, raw)
+            .await?
+            .filter(|d| d.channel.is_some() && d.origin.id() == raw && d.origin.reference() == key)
+            .map(|d| d.origin)
+            .ok_or_else(|| "delegation route missing".into())
     }
 }
 
@@ -762,7 +765,6 @@ impl Actor {
 
 #[async_trait::async_trait]
 pub trait DelegationControl {
-    async fn input_result(&self, agent_id: &str, origin_id: &str) -> Result<Value, String>;
     async fn stop(&self, origin_id: &str) -> Result<Value, String>;
 }
 
@@ -775,35 +777,14 @@ pub async fn click_reply(
     if actor.owner != Some(actor.user) || actor.channel != origin.requester_channel {
         return "이 위임 카드는 비서 채널 소유자만 이 채널에서 조작할 수 있습니다.".to_string();
     }
-    let state = match control
-        .input_result(&origin.worker_agent, &origin.id())
-        .await
-    {
-        Ok(state) => state,
-        Err(error) => return format!("상태를 읽지 못해 중단하지 않았습니다: {error}"),
-    };
-    let execution = state["execution_id"].as_str();
-    let stoppable = match state["consumption"].as_str() {
-        Some("accepted") => execution.is_none(),
-        Some("consumed") => state["terminal"].is_null() && execution.is_some(),
-        _ => false,
-    };
-    if !stoppable {
-        return "중단할 실행이 없어요.".into();
-    }
-    let refused = |reason: &str| format!("중단 요청이 받아들여지지 않았습니다: {reason}");
-    let answer = match control.stop(&origin.id()).await {
-        Ok(answer) => answer,
-        Err(error) => return refused(&error),
-    };
+    let answer = control.stop(&origin.id()).await.unwrap_or_default();
     match answer["result"].as_str() {
-        Some("stopped") => "⏹ 중단했습니다.".to_string(),
-        Some("cancelled_before_start") => "⏹ 시작 전에 취소했습니다.".to_string(),
-        Some("already_ended") => "이미 끝난 위임입니다.".to_string(),
-        Some("unconfirmed") => {
-            "⚠️ 중단을 요청했지만 끝났는지 확인하지 못했습니다. 잠시 뒤 다시 눌러 주세요.".into()
+        Some("stopped") => "⏹ 중단했습니다.".into(),
+        Some("cancelled_before_start") => "⏹ 시작 전에 취소했습니다.".into(),
+        Some("already_ended") => {
+            "맡은 턴은 끝났어요. 남은 작업은 작업 채널에서 멈춰 주세요.".into()
         }
-        _ => refused(answer["reason"].as_str().unwrap_or("result_missing")),
+        _ => "⚠️ 중단 여부를 확인하지 못했습니다. 잠시 뒤 다시 눌러 주세요.".into(),
     }
 }
 
@@ -839,6 +820,11 @@ pub struct RequesterWake {
     pub prompt: String,
 }
 
+pub enum WakeOutcome {
+    Submitted,
+    TargetUnavailable,
+}
+
 #[async_trait::async_trait]
 pub trait RequesterWaker: Send + Sync {
     async fn edit(
@@ -847,7 +833,7 @@ pub trait RequesterWaker: Send + Sync {
         worker: u64,
         details: &Value,
     ) -> Result<(), String>;
-    async fn wake(&self, pool: &PgPool, wake: RequesterWake) -> Result<(), String>;
+    async fn wake(&self, pool: &PgPool, wake: RequesterWake) -> Result<WakeOutcome, String>;
 }
 
 fn recorded_target(action: &str) -> Option<u64> {
@@ -861,7 +847,7 @@ async fn change(pool: &PgPool, key: &str, patch: Value) -> Result<bool, String> 
         WHERE id=(SELECT id FROM audit_logs WHERE entity_type='delegation_target' AND entity_id=$1 ORDER BY id LIMIT 1)
           AND (NOT detail ? 'mixed' OR NOT $2 ? 'done' OR $2->>'preview'='')
           AND NOT detail @> $2::jsonb AND (NOT detail ? 'done' OR $2 ? 'card' OR $2 ? 'late')
-          AND (NOT detail ? 'mixed' OR NOT $2 ? 'preview' OR $2 ? 'done')
+          AND (NOT detail ? 'mixed' OR NOT $2 ? 'preview' OR $2 ? 'done' OR $2->>'preview'='')
           AND (NOT detail ? 'card' OR NOT $2 ? 'card')
         RETURNING id) SELECT pg_notify('adk_delegation_result','') FROM changed")
         .bind(key).bind(patch).fetch_optional(pool).await.map(|r|r.is_some()).map_err(|e| e.to_string())
@@ -917,19 +903,24 @@ pub async fn progress(
 async fn warn_deferred<'e>(
     db: impl sqlx::PgExecutor<'e>,
     id: i64,
+    state: &Value,
     field: &str,
     error: &str,
 ) -> Result<(), sqlx::Error> {
+    let digest = hex::encode(Sha256::digest(error));
     let changed = sqlx::query(
         "UPDATE audit_logs SET detail=detail || jsonb_build_object($2::text,$3::text)
-         WHERE id=$1 AND detail->>($2::text) IS DISTINCT FROM $3",
+          || CASE WHEN $2='wake_error' AND detail ? 'wake_error'
+              THEN jsonb_build_object('wake_after',ceil(extract(epoch FROM clock_timestamp()))::bigint+60)
+              ELSE '{}'::jsonb END
+         WHERE id=$1 AND ($2='wake_error' OR detail->>($2::text) IS DISTINCT FROM $3)",
     )
     .bind(id)
     .bind(field)
-    .bind(hex::encode(Sha256::digest(error)))
+    .bind(&digest)
     .execute(db)
     .await?;
-    if changed.rows_affected() > 0 {
+    if changed.rows_affected() > 0 && state[field] != digest {
         tracing::warn!(%error, field, "delegation delivery deferred");
     }
     Ok(())
@@ -942,10 +933,11 @@ async fn wake_requester(
     worker: u64,
     state: &Value,
 ) -> anyhow::Result<()> {
-    let mut key = format!("dlg-wake:{}", hex::encode(Sha256::digest(origin.id())));
+    let mut key = wake_key(&origin.id());
     if state["late"] == true {
         key.push_str(":late")
     }
+    let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext('delegation_wake'), hashtext($1))")
         .bind(&key)
@@ -956,6 +948,8 @@ async fn wake_requester(
         "SELECT id FROM (SELECT id,detail FROM audit_logs WHERE entity_type='delegation_target'
             AND entity_id=$1 ORDER BY id LIMIT 1) a
          WHERE (detail ? 'late')=$2 AND detail->>'woken' IS DISTINCT FROM 'true'
+         AND NOT detail ? 'wake_rejected'
+         AND COALESCE((detail->>'wake_after')::bigint,0)<=extract(epoch FROM now())
          AND NOT EXISTS (SELECT FROM global_stop)
          AND COALESCE((SELECT status='active' AND owner_instance_id=$3 FROM intake_session_owners
            WHERE provider=a.detail->>'requester_provider' AND raw_channel_id=a.detail->>'requester_channel'
@@ -963,7 +957,7 @@ async fn wake_requester(
     )
     .bind(origin.reference())
     .bind(state["late"] == true)
-    .bind(crate::services::cluster::node_registry::resolve_self_instance_id_without_config())
+    .bind(&local)
     .fetch_optional(&mut *tx)
     .await?;
     let Some(id) = pending else { return Ok(()) };
@@ -971,19 +965,43 @@ async fn wake_requester(
          SELECT FROM turns WHERE consumed_origin_ids @> ARRAY[$1]::text[]
          UNION ALL SELECT FROM turns_archive WHERE consumed_origin_ids @> ARRAY[$1]::text[])";
     let seen = || sqlx::query_scalar::<_, bool>(confirmed).bind(&key);
+    let mut rejected = false;
     if !seen().fetch_one(&mut *tx).await? {
+        use crate::services::cluster::intake_router_hook::SessionOwnerResolution;
+        let requester_agent = requester_agent(pool, &origin.id())
+            .await
+            .map_err(anyhow::Error::msg)?;
+        let ttl = crate::config::snapshot()
+            .map_or_else(crate::config::default_cluster_lease_ttl_secs, |config| {
+                config.cluster.lease_ttl_secs
+            });
+        match SessionOwnerResolution::handoff_owner(
+            pool,
+            &requester_agent,
+            provider,
+            &origin.requester_channel.to_string(),
+            &local,
+            crate::services::cluster::node_registry::list_worker_nodes(pool, ttl),
+        )
+        .await
+        {
+            Ok(Some(owner)) if owner != local => return Ok(()),
+            Err(error) => {
+                warn_deferred(&mut *tx, id, state, "wake_error", &error).await?;
+                tx.commit().await?;
+                return Ok(());
+            }
+            _ => {}
+        }
         let wake = RequesterWake {
-            requester_agent: requester_agent(pool, &origin.id())
-                .await
-                .map_err(anyhow::Error::msg)?,
+            requester_agent,
             channel: origin.requester_channel,
             origin_id: key.clone(),
             prompt: if state["mixed"] == true {
                 format!("위임 결과를 <#{worker}>에서 직접 확인하도록 요청자에게 알려 주세요.")
             } else {
                 format!(
-                    "{} 위임 결과 ({}). 요청자에게 알려 주세요.\n{}\n{}",
-                    short_text(&origin.id()),
+                    "위임 결과 ({}). 요청자에게 알려 주세요.\n{}\n{}",
                     state["phase"].as_str().unwrap_or_default(),
                     state["preview"].as_str().unwrap_or_default(),
                     state["action"].as_str().unwrap_or_default()
@@ -992,11 +1010,13 @@ async fn wake_requester(
         };
         let start =
             tokio::time::timeout(std::time::Duration::from_secs(30), waker.wake(pool, wake));
-        if let Err(error) = start.await.unwrap_or_else(|_| Err("wake timeout".into())) {
-            warn_deferred(&mut *tx, id, "wake_error", &error).await?;
+        match start.await.unwrap_or_else(|_| Err("wake timeout".into())) {
+            Ok(WakeOutcome::TargetUnavailable) => rejected = true,
+            Ok(WakeOutcome::Submitted) => {}
+            Err(error) => warn_deferred(&mut *tx, id, state, "wake_error", &error).await?,
         }
     }
-    if seen().fetch_one(&mut *tx).await?
+    let accepted = seen().fetch_one(&mut *tx).await?
         || !provider.is_empty()
             && crate::services::turn_orchestrator::waiting_origin(
                 provider,
@@ -1004,14 +1024,15 @@ async fn wake_requester(
                 &key,
             )
             .map_err(anyhow::Error::msg)?
-            .is_some()
-    {
+            .is_some();
+    if accepted || rejected {
         sqlx::query(
-            "UPDATE audit_logs SET detail=detail-'wake_error' || '{\"woken\":true}'::jsonb
+            "UPDATE audit_logs SET detail=detail-'wake_error'-'wake_after' || jsonb_build_object($3::text,true)
              WHERE id=$1 AND (detail ? 'late')=$2",
         )
         .bind(id)
         .bind(state["late"] == true)
+        .bind(if accepted { "woken" } else { "wake_rejected" })
         .execute(&mut *tx)
         .await?;
     }
@@ -1025,93 +1046,204 @@ fn user_input(events: &Value) -> bool {
         .is_some_and(|es| es.iter().any(|e| e["kind"] == "user"))
 }
 
-fn completed(events: &Value) -> impl Iterator<Item = &str> {
-    events
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|e| e["kind"] == "task" && e["status"] == "completed")
-        .filter_map(|e| e["span_id"].as_str())
+fn wake_key(id: &str) -> String {
+    format!("dlg-wake:{}", hex::encode(Sha256::digest(id)))
 }
 
-async fn remaining(
-    pool: &PgPool,
-    worker: u64,
-    turn: &str,
-    agent: &str,
-    events: &Value,
-) -> anyhow::Result<(bool, Option<String>)> {
-    let mut ids = std::collections::HashSet::new();
-    let mut keys = Vec::new();
-    for event in events.as_array().into_iter().flatten() {
-        let Some(span) = event["span_id"].as_str().filter(|s| !s.trim().is_empty()) else {
+async fn children(pool: &PgPool, turn: &OriginReceipt, agent: &str) -> anyhow::Result<Vec<Value>> {
+    let rows: Vec<(String, Value)> = sqlx::query_as(
+        "SELECT a.entity_id,a.detail FROM audit_logs a
+         WHERE a.entity_type='delegation_target' AND a.actor='agent-handoff'
+           AND a.detail->>'requester_agent'=$1 AND a.detail->>'requester_channel'=$2
+           AND a.detail->>'requester_provider'=$3 AND a.detail ? 'original'
+           AND (a.detail->>'parent_turn_id'=$4 OR
+                ($5 AND COALESCE(a.detail->>'parent_turn_id','')='' AND EXISTS (
+                    SELECT FROM (SELECT started_at, finished_at FROM turns WHERE turn_id=$4
+                        UNION ALL SELECT started_at, finished_at FROM turns_archive WHERE turn_id=$4) t
+                    WHERE a.timestamp BETWEEN t.started_at AND t.finished_at)))
+           AND NOT EXISTS (SELECT FROM audit_logs f WHERE f.entity_type=a.entity_type
+                AND f.entity_id=a.entity_id AND f.id<a.id)")
+        .bind(agent).bind(&turn.channel_id).bind(&turn.provider).bind(&turn.turn_id)
+        .bind(turn.turn_id.starts_with("claude-run:")).fetch_all(pool).await?;
+    let mut children = Vec::new();
+    for (key, state) in rows {
+        let Some(raw) = state["original"].as_str() else {
             continue;
         };
-        if event["kind"] == "tool_use"
-            && event["parent_span_id"].is_null()
-            && event["content"]
-                .as_str()
-                .and_then(|s| serde_json::from_str::<Value>(s).ok())
-                .is_some_and(|v| v["run_in_background"] == true)
+        if let Some(child) = recorded_delegation(pool, raw)
+            .await
+            .map_err(anyhow::Error::msg)?
+            && child.channel.is_some()
+            && child.origin.reference() == key
+            && child.origin.id() == raw
+            && child.requester_agent.as_deref() == Some(agent)
+            && child.origin.requester_channel.to_string() == turn.channel_id
         {
-            ids.insert(span.to_owned());
-        }
-        if event["kind"] == "task"
-            && event["tool_name"] == "CommandExecution"
-            && event["status"] == "running"
-        {
-            let digest = crate::domain::outbound::key::outbound_fingerprint(&[span]);
-            keys.push(format!("tool:{digest}"));
+            children.push(state);
         }
     }
-    if !keys.is_empty() {
-        keys.sort_unstable();
-        keys.dedup();
-        let ended: i64 = sqlx::query_scalar(
-            "SELECT count(DISTINCT event_key) FROM task_notification_card_state
+    Ok(children)
+}
+
+type Followup = (String, Value, bool, chrono::DateTime<chrono::Utc>);
+
+#[derive(Default)]
+struct Work {
+    mixed: bool,
+    partial: bool,
+    waiting: bool,
+    evidence: bool,
+    replies: std::collections::HashSet<String>,
+}
+
+impl Work {
+    fn close(jobs: &mut Vec<&Value>, events: &Value) -> bool {
+        let before = jobs.len();
+        for end in events.as_array().into_iter().flatten().filter(|e| {
+            e["kind"] == "task" && matches!(e["status"].as_str(), Some("completed" | "stopped"))
+        }) {
+            let mut matching = jobs.iter().enumerate().filter(|(_, job)| {
+                let same = |field: &str| {
+                    job[field].is_null() || end[field].is_null() || job[field] == end[field]
+                };
+                same("execution_id")
+                    && same("span_id")
+                    && same("task_id")
+                    && (!end["span_id"].is_null()
+                        || (!end["task_id"].is_null() && end["task_id"] == job["task_id"]))
+            });
+            if let (Some((i, _)), None) = (matching.next(), matching.next()) {
+                jobs.remove(i);
+            }
+        }
+        before != jobs.len()
+    }
+
+    async fn jobs(
+        &mut self,
+        pool: &PgPool,
+        turn: &OriginReceipt,
+        agent: &str,
+        events: &Value,
+    ) -> anyhow::Result<Vec<Followup>> {
+        use crate::db::dispatched_sessions::hosted_execution::{
+            HostedLookup, HostedLookupKey, HostedRecord, HostedState, load_hosted_execution_pg,
+        };
+        use crate::domain::outbound::key::{outbound_fingerprint, outbound_full_fingerprint};
+        let roots = events.as_array().into_iter().flatten().filter(|e| {
+            e["parent_span_id"].is_null()
+                && e["span_id"].as_str().is_some_and(|s| !s.trim().is_empty())
+        });
+        let tasks = roots
+            .clone()
+            .filter(|e| e["kind"] == "task" && e["status"] == "running");
+        let legacy = roots.filter(|e| {
+            turn.provider.as_deref() == Some("claude")
+                && e["kind"] == "tool_use"
+                && (e["status"].is_null() || e["status"] == "running")
+                && e["content"]
+                    .as_str()
+                    .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                    .is_some_and(|v| v["run_in_background"] == true)
+        });
+        let mut seen = std::collections::HashSet::new();
+        let mut jobs = tasks
+            .chain(legacy)
+            .filter(|job| seen.insert(job["span_id"].as_str().unwrap_or_default().to_owned()))
+            .collect::<Vec<_>>();
+        if jobs.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.evidence = true;
+        let (key, cleared): (Option<String>, bool) = sqlx::query_as(
+            "SELECT t.session_key, EXISTS(SELECT FROM channel_session_clear_boundaries c
+              WHERE c.channel_id=t.channel_id AND t.id<=c.cleared_through_id AND t.created_at<=c.cleared_at)
+             FROM (SELECT session_key,id,channel_id,created_at FROM session_transcripts WHERE turn_id=$1
+              UNION ALL SELECT session_key,id,channel_id,created_at FROM session_transcripts_archive WHERE turn_id=$1) t LIMIT 1")
+            .bind(&turn.turn_id).fetch_one(pool).await?;
+        let mut linked = Vec::new();
+        if turn.provider.as_deref() == Some("codex") {
+            let fingerprint = |e: &Value| {
+                format!(
+                    "tool:{}",
+                    outbound_fingerprint(&[e["span_id"].as_str().unwrap_or_default()])
+                )
+            };
+            let ids: Vec<_> = jobs.iter().map(|e| fingerprint(e)).collect();
+            let done: Vec<String> = sqlx::query_scalar(
+                "SELECT event_key FROM task_notification_card_state
                 WHERE channel_id=$1 AND provider='codex' AND event_key=ANY($2)",
-        )
-        .bind(worker as i64)
-        .bind(&keys)
-        .fetch_one(pool)
-        .await?;
-        if ended < keys.len() as i64 {
-            return Ok((true, None));
+            )
+            .bind(turn.channel_id.parse::<i64>()?)
+            .bind(ids)
+            .fetch_all(pool)
+            .await?;
+            jobs.retain(|e| !done.contains(&fingerprint(e)));
+        } else {
+            Self::close(&mut jobs, events);
+            if jobs.is_empty() {
+                return Ok(linked);
+            }
+            let keys: Vec<_> = jobs
+                .iter()
+                .flat_map(|e| [e["span_id"].as_str(), e["task_id"].as_str()])
+                .flatten()
+                .map(str::to_owned)
+                .collect();
+            let rows: Vec<Followup> = sqlx::query_as(
+                "WITH records AS (
+                 SELECT turn_id,events_json,user_message,created_at,id,agent_id FROM session_transcripts
+                  WHERE session_key=$1 AND channel_id=$2 AND provider='claude'
+                 UNION ALL SELECT turn_id,events_json,user_message,created_at,id,agent_id FROM session_transcripts_archive
+                  WHERE session_key=$1 AND channel_id=$2 AND provider='claude')
+                 SELECT t.turn_id,t.events_json,t.user_message<>'',COALESCE(u.finished_at,t.created_at)
+                 FROM records t LEFT JOIN turns u USING(turn_id)
+                 WHERE (t.agent_id IS NULL OR t.agent_id=$3) AND t.turn_id<>$4
+                 AND EXISTS(SELECT FROM jsonb_array_elements(t.events_json) e WHERE e->>'kind'='task'
+                   AND e->>'status' IN ('completed','stopped')
+                   AND (e->>'span_id'=ANY($5) OR e->>'task_id'=ANY($5)))
+                 ORDER BY 4,t.id")
+                .bind(&key).bind(&turn.channel_id).bind(agent).bind(&turn.turn_id).bind(keys)
+                .fetch_all(pool).await?;
+            for row in rows {
+                if Self::close(&mut jobs, &row.1) {
+                    if row.2 || user_input(&row.1) || !row.0.starts_with("claude-run:") {
+                        self.mixed = true
+                    } else {
+                        linked.push(row)
+                    }
+                }
+            }
         }
-    }
-    for span in completed(events) {
-        ids.remove(span);
-    }
-    if ids.is_empty() {
-        return Ok((false, None));
-    }
-    let later: Vec<(Value, bool)> = sqlx::query_as(
-        "SELECT t.events_json,t.user_message <> '' FROM session_transcripts s
-           JOIN session_transcripts t USING(session_key,channel_id,provider)
-           WHERE s.turn_id=$1 AND t.provider='claude' AND starts_with(t.turn_id,'claude-run:')
-           AND (t.agent_id IS NULL OR t.agent_id=$2)
-           AND EXISTS (SELECT FROM jsonb_array_elements(t.events_json) e
-                       WHERE e->>'kind'='task' AND e->>'span_id'=ANY($3))
-           ORDER BY t.created_at,t.id",
-    )
-    .bind(turn)
-    .bind(agent)
-    .bind(ids.iter().cloned().collect::<Vec<_>>())
-    .fetch_all(pool)
-    .await?;
-    for (next, human) in later {
-        for span in completed(&next) {
-            ids.remove(span);
+        if !jobs.is_empty() {
+            let mut lost = cleared;
+            if !lost
+                && let Some(key) = key
+                && let HostedLookup::Found(row) =
+                    load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(&key)).await
+                && let HostedRecord::Known(record) = row.record
+                && record.owner.channel_id == turn.channel_id
+                && Some(&record.owner.provider) == turn.provider.as_ref()
+            {
+                let current = outbound_full_fingerprint(&[&record.execution_nonce]);
+                let before = jobs.len();
+                jobs.retain(|job| {
+                    !job["execution_id"]
+                        .as_str()
+                        .is_some_and(|id| match record.state {
+                            HostedState::Retired => id == current,
+                            HostedState::Bound => id != current,
+                            HostedState::Pending => false,
+                        })
+                });
+                self.partial |= before != jobs.len();
+                lost = jobs.is_empty();
+            }
+            self.partial |= lost;
+            self.waiting |= !lost;
         }
-        if ids.is_empty() {
-            let answer = crate::db::session_transcripts::headless_final_message("claude", &next)
-                .ok()
-                .filter(|_| !human && !user_input(&next))
-                .map(|m| m.text.to_owned());
-            return Ok((false, Some(answer.unwrap_or_default())));
-        }
+        Ok(linked)
     }
-    Ok((true, None))
 }
 
 async fn finish(
@@ -1120,72 +1252,146 @@ async fn finish(
     worker: u64,
     state: &Value,
 ) -> anyhow::Result<Option<Value>> {
-    let key = origin.reference();
-    let Some(receipt) = crate::db::turns::find_agent_input_receipt(
-        pool,
-        &key,
-        &origin.worker_agent,
-        &[worker.to_string()],
-    )
-    .await?
+    let agent = &origin.worker_agent;
+    let channels = [worker.to_string()];
+    let Some(root) = find_agent_input_receipt(pool, &origin.reference(), agent, &channels).await?
     else {
         return Ok(None);
     };
-    let result = terminal_details(pool, &receipt, &origin.worker_agent)
-        .await
-        .map_err(anyhow::Error::msg)?;
-    if awaits_record(&receipt, &result) {
-        return Ok(Some(Value::Null));
-    }
-    let events = super::input_result::transcript_events(pool, &receipt, &origin.worker_agent)
-        .await
-        .map_err(anyhow::Error::msg)?
-        .unwrap_or_default();
-    let mixed = state["mixed"] == true
-        || other_input(origin, &receipt.consumed_origin_ids)
-        || user_input(&events);
-    let mut at = receipt.terminal_confirmed_at.timestamp();
-    let (waiting, followup) = if receipt.terminal_outcome == "completed" && !mixed {
-        let agent = &origin.worker_agent;
-        remaining(pool, worker, &receipt.turn_id, agent, &events).await?
-    } else {
-        (false, None)
+    let mut work = Work {
+        mixed: state["mixed"] == true || other_input(origin, &root.consumed_origin_ids),
+        ..Default::default()
     };
-    if waiting {
-        return Ok(Some(json!({"phase":"waiting"})));
+    let mut turns = vec![(root, None)];
+    let mut seen = std::collections::HashSet::new();
+    let mut last = None;
+    let mut missing = false;
+    let mut at = i64::MIN;
+    while let Some((turn, loaded)) = turns.pop() {
+        if !seen.insert(turn.turn_id.clone()) {
+            continue;
+        }
+        let events = match loaded {
+            Some(events) => Ok(events),
+            None => transcript_events(pool, &turn, agent)
+                .await
+                .map_err(anyhow::Error::msg)?,
+        };
+        let mut result = details_from_events(&turn, &events).map_err(anyhow::Error::msg)?;
+        if result.summary.is_none() {
+            result.summary = turn.retained_reason.clone();
+        }
+        if (turn.terminal_outcome == "completed" || seen.len() == 1)
+            && awaits_record(&turn, &result)
+        {
+            return Ok(Some(Value::Null));
+        }
+        missing |= turn.terminal_outcome == "completed"
+            && result.answer_absence == Some(AnswerAbsenceReason::RecordMissing);
+        work.partial |= result.answer_absence == Some(AnswerAbsenceReason::RecordMismatch);
+        let select = || {
+            let stamp = turn.terminal_confirmed_at.timestamp_micros();
+            if stamp >= at {
+                at = stamp;
+                last = Some(result);
+            }
+        };
+        if turn.terminal_outcome != "completed" {
+            select();
+            work.partial |= seen.len() > 1;
+            continue;
+        }
+        let events = events.unwrap_or_default();
+        work.mixed |= user_input(&events);
+        let next = work.jobs(pool, &turn, agent, &events).await?;
+        let mut replies = Vec::new();
+        for child in children(pool, &turn, agent).await? {
+            work.evidence = true;
+            if child["done"].is_null() {
+                work.waiting = true;
+                continue;
+            }
+            work.mixed |= child["mixed"] == true;
+            if child["wake_rejected"] == true {
+                work.partial = true;
+                continue;
+            }
+            if child["silent"] != true
+                && let Some(raw) = child["original"].as_str()
+            {
+                let key = wake_key(raw);
+                if work.replies.insert(key.clone()) {
+                    replies.push(key);
+                }
+            }
+        }
+        if next.is_empty() && replies.is_empty() {
+            select();
+        }
+        for key in replies {
+            let receipt = find_agent_input_receipt(pool, &key, agent, &channels).await?;
+            let Some(reply) =
+                receipt.filter(|r| r.provider == turn.provider && r.channel_id == turn.channel_id)
+            else {
+                work.waiting = true;
+                continue;
+            };
+            work.mixed |= reply
+                .consumed_origin_ids
+                .iter()
+                .any(|id| !work.replies.contains(id));
+            turns.push((reply, None));
+        }
+        for (id, events, _, finished) in next.into_iter().rev() {
+            let followup = OriginReceipt {
+                turn_id: id,
+                terminal_confirmed_at: finished,
+                ..turn.clone()
+            };
+            turns.push((followup, Some(events)));
+        }
     }
-    if state["phase"] == "waiting" || followup.is_some() {
-        at = chrono::Utc::now().timestamp()
+    if state["phase"] == "waiting" && !work.evidence {
+        if missing {
+            return Ok(None);
+        }
+        work.partial = true;
     }
-    let answer = if mixed {
+    if work.waiting {
+        let mut waiting = json!({"phase":"waiting"});
+        if work.mixed {
+            waiting["mixed"] = json!(true);
+            waiting["preview"] = json!("");
+        }
+        return Ok(Some(waiting));
+    }
+    let Some(result) = last else { return Ok(None) };
+    let at = if state["phase"] == "waiting" || seen.len() > 1 {
+        chrono::Utc::now().timestamp()
+    } else {
+        at / 1_000_000
+    };
+    let hidden = work.mixed || work.partial || missing;
+    let text = if hidden {
         ""
     } else {
-        followup
-            .as_deref()
-            .or(result.summary.as_deref())
-            .or(receipt.retained_reason.as_deref())
-            .unwrap_or_default()
+        result.summary.as_deref().unwrap_or_default()
     };
-    let preview = preview(answer);
-    let phase = if mixed || followup.as_deref() == Some("") {
-        "partial"
-    } else if followup.is_some() {
-        "success"
-    } else {
-        result.status
-    };
-    if !state["done"].is_null() {
-        return Ok(
-            (!preview.is_empty() && state["preview"] != preview && !mixed).then(
-                || json!({"late":true,"woken":false,"phase":phase,"preview":preview,"done":at}),
-            ),
-        );
+    let phase = if hidden { "partial" } else { result.status };
+    let mut done = json!({"done":at,"phase":phase,"preview":preview(text),"overdue":false});
+    if work.mixed {
+        done["mixed"] = json!(true)
+    } else if missing && !work.partial {
+        done["missing"] = json!(true)
+    } else if !hidden && let Some(action) = result.next_human_action {
+        done["action"] = json!(short_text(&action))
     }
-    let mut done = json!({"done":at,"phase":phase,"preview":preview});
-    if mixed || followup.as_deref() == Some("") {
-        done["mixed"] = json!(true);
-    } else if let Some(action) = result.next_human_action {
-        done["action"] = json!(short_text(&action));
+    if !state["done"].is_null() {
+        if state["missing"] != true || text.is_empty() || missing {
+            return Ok(None);
+        }
+        done["late"] = json!(true);
+        done["woken"] = json!(false);
     }
     Ok(Some(done))
 }
@@ -1195,22 +1401,24 @@ async fn check_delegations(
     waker: Option<&dyn RequesterWaker>,
     mut report: impl FnMut(DelegationOrigin, u64, Value),
 ) -> anyhow::Result<(usize, bool)> {
-    let rows:Vec<(String,String,Value,i64,bool)>=sqlx::query_as(
+    let rows: Vec<(String, String, Value, i64, bool)> = sqlx::query_as(
         "SELECT DISTINCT ON (entity_id) entity_id, action,
          detail || jsonb_build_object('start',extract(epoch FROM timestamp)::bigint),
          (extract(epoch FROM clock_timestamp())*1000)::bigint,
-         COALESCE(o.status='active' AND o.owner_instance_id=$1,true)
+         COALESCE(o.status='active' AND o.owner_instance_id=$1,true) AND wake.due
          FROM audit_logs a LEFT JOIN LATERAL (
            SELECT status, owner_instance_id FROM intake_session_owners
            WHERE provider=a.detail->>'requester_provider' AND raw_channel_id=a.detail->>'requester_channel'
            ORDER BY generation DESC LIMIT 1
-         ) o ON true WHERE entity_type='delegation_target' AND detail ? 'original'
-          AND timestamp > now()-interval '7 days'
+         ) o ON true CROSS JOIN LATERAL (
+           SELECT NOT detail ? 'wake_rejected'
+             AND COALESCE((detail->>'wake_after')::bigint,0)<=extract(epoch FROM now()) AS due
+         ) wake WHERE entity_type='delegation_target' AND detail ? 'original'
           AND NOT EXISTS (SELECT FROM audit_logs first WHERE first.entity_type=a.entity_type
               AND first.entity_id=a.entity_id AND first.id<a.id)
           AND (NOT detail ? 'done' OR (detail ? 'card' AND detail ? 'dirty')
-               OR (detail->>'phase'='partial' AND detail->>'preview'='' AND NOT detail ? 'late' AND NOT detail ? 'mixed')
-               OR (COALESCE(o.status='active',true) AND detail->>'woken' IS DISTINCT FROM 'true' AND detail->>'silent'='false'))
+               OR (timestamp > now()-interval '7 days' AND detail->>'missing'='true' AND NOT detail ? 'late')
+               OR (wake.due AND COALESCE(o.status='active',true) AND detail->>'woken' IS DISTINCT FROM 'true' AND detail->>'silent'='false'))
           AND (o.status IS DISTINCT FROM 'active' OR o.owner_instance_id=$1)
           AND NOT EXISTS (SELECT FROM global_stop) ORDER BY entity_id,id")
         .bind(crate::services::cluster::node_registry::resolve_self_instance_id_without_config()).fetch_all(pool).await?;
@@ -1230,25 +1438,27 @@ async fn check_delegations(
             continue;
         }
         if state["done"].is_null()
-            || state["mixed"] != true
+            || state["missing"] == true
                 && state["phase"] == "partial"
                 && state["late"] != true
                 && state["preview"] == ""
         {
-            let update = match finish(pool, &origin, worker, &state).await? {
+            let mut update = match finish(pool, &origin, worker, &state).await? {
                 Some(Value::Null) => {
                     pending = true;
-                    continue;
+                    Value::Null
                 }
                 Some(done) => done,
-                None if state["next_check_at_ms"]
-                    .as_i64()
-                    .is_some_and(|at| at <= now) =>
-                {
-                    json!({"overdue":true})
-                }
                 None => Value::Null,
             };
+            if state["done"].is_null()
+                && update["done"].is_null()
+                && state["next_check_at_ms"]
+                    .as_i64()
+                    .is_some_and(|at| at <= now)
+            {
+                update["overdue"] = json!(true);
+            }
             if let Value::Object(fields) = &update
                 && fields.iter().any(|(k, v)| state[k] != *v)
             {
@@ -1266,11 +1476,17 @@ async fn check_delegations(
             }
         }
         let Some(waker) = waker else { continue };
-        if can_wake && !state["done"].is_null() && state["silent"] != true && state["woken"] != true
-        {
-            report(origin.clone(), worker, state.clone());
-        }
+        let mut publish = || {
+            if can_wake
+                && !state["done"].is_null()
+                && state["silent"] != true
+                && state["woken"] != true
+            {
+                report(origin.clone(), worker, state.clone());
+            }
+        };
         if state["dirty"] != true || state["card"].is_null() {
+            publish();
             continue;
         }
         if state["last"].as_i64().is_some_and(|at| at + 10000 > now) {
@@ -1279,24 +1495,35 @@ async fn check_delegations(
         }
         let lock =
             crate::db::postgres::PooledAdvisoryLock::acquire(pool, "delegation_edit", &key).await?;
+        let delivery = &["woken", "wake_error", "wake_after", "wake_rejected"][..];
         let select = "SELECT id FROM audit_logs WHERE entity_type='delegation_target'
-            AND entity_id=$1 AND detail-'woken'-'wake_error'=$2::jsonb-'start'-'woken'-'wake_error' ORDER BY id LIMIT 1";
-        let find = sqlx::query_scalar(select).bind(&key).bind(&state);
+            AND entity_id=$1 AND detail-$3::text[]=$2::jsonb-'start'-$3::text[] ORDER BY id LIMIT 1";
+        let find = sqlx::query_scalar(select)
+            .bind(&key)
+            .bind(&state)
+            .bind(delivery);
         let current: Option<i64> = find.fetch_optional(pool).await?;
         if let Some(id) = current {
-            match waker.edit(&origin, worker, &state).await {
+            let edit = tokio::time::timeout(
+                std::time::Duration::from_secs(30),
+                waker.edit(&origin, worker, &state),
+            );
+            match edit.await.unwrap_or_else(|_| Err("edit timeout".into())) {
                 Ok(()) => {
-                    sqlx::query("UPDATE audit_logs SET detail=(CASE WHEN detail-'woken'-'wake_error'=$2::jsonb-'start'-'woken'-'wake_error'
+                    sqlx::query("UPDATE audit_logs SET detail=(CASE WHEN detail-$3::text[]=$2::jsonb-'start'-$3::text[]
                    THEN detail-'dirty'-'edit_error' ELSE detail END) || jsonb_build_object('last',(extract(epoch FROM clock_timestamp())*1000)::bigint) WHERE id=$1")
-                   .bind(id).bind(&state).execute(pool).await?;
+                   .bind(id).bind(&state).bind(delivery).execute(pool).await?;
                 }
                 Err(error) => {
-                    warn_deferred(pool, id, "edit_error", &error).await?;
+                    warn_deferred(pool, id, &state, "edit_error", &error).await?;
                     pending = true
                 }
             }
         }
         lock.unlock().await?;
+        if current.is_some() {
+            publish()
+        }
     }
     Ok((count, pending))
 }

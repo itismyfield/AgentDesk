@@ -370,7 +370,7 @@ async fn announce(shared: &Arc<SharedData>, channel: u64) {
         use crate::services::agents::delegation::delegations_of;
         let preview = |s: &Slot| {
             (
-                s.fold.answer(),
+                s.fold.progress_text(),
                 s.fold.events().iter().any(|e| e.kind == User),
             )
         };

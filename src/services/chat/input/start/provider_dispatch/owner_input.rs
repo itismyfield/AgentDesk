@@ -124,6 +124,10 @@ impl Registration {
     }
 }
 
+fn discord_unavailable() -> Failure {
+    Failure::veto(NoKey::new(Cause::PaneUnavailable, "discord_unavailable"))
+}
+
 pub fn owner_drive(
     (mailbox, pool): (ChannelMailboxHandle, Option<sqlx::PgPool>),
     (provider, channel): (ProviderKind, u64),
@@ -221,18 +225,45 @@ pub fn owner_drive(
             {
                 return settled;
             }
-            let kept = front_context(&mailbox, &front).await?;
-            if let Some(data) = kept
-                .as_ref()
-                .and_then(|ctx| ctx.pointer("/metadata/imessage_channel"))
-            {
-                let store = pool
+            let granted = original.clone();
+            let mut grant = mailbox
+                .v2_request(move |slot| {
+                    Ok(slot
+                        .as_ref()
+                        .and_then(|owner| owner.grant_number_of(&granted)))
+                })
+                .await?;
+            let checked = async {
+                let kept = front_context(&mailbox, &front).await?;
+                if let Some(data) = kept
                     .as_ref()
-                    .ok_or_else(|| Failure::before_key("imessage store unavailable"))?;
-                crate::db::imsg_reply::channel::confirm(store, data)
-                    .await
-                    .map_err(|e| Failure::before_key(e.to_string()))?;
+                    .and_then(|ctx| ctx.pointer("/metadata/imessage_channel"))
+                {
+                    let store = pool
+                        .as_ref()
+                        .ok_or_else(|| Failure::before_key("imessage store unavailable"))?;
+                    crate::db::imsg_reply::channel::confirm(store, data)
+                        .await
+                        .map_err(|e| Failure::before_key(e.to_string()))?;
+                }
+                Ok::<_, Failure>(kept)
             }
+            .await;
+            let kept = match checked {
+                Ok(kept) => kept,
+                Err(error) => {
+                    if let Some(grant) = grant {
+                        mailbox
+                            .v2_request(move |slot| {
+                                slot.as_mut()
+                                    .ok_or("V2 not adopted")?
+                                    .hold_unclaimed_front(&front, grant)
+                            })
+                            .await?;
+                    }
+                    return Err(error);
+                }
+            };
             if crate::services::chat::input::dispatch::writer_boot_held(
                 runtime.as_ref(),
                 &provider,
@@ -253,14 +284,6 @@ pub fn owner_drive(
                     "writer_boot_held",
                 )));
             }
-            let granted = original.clone();
-            let mut grant = mailbox
-                .v2_request(move |slot| {
-                    Ok(slot
-                        .as_ref()
-                        .and_then(|owner| owner.grant_number_of(&granted)))
-                })
-                .await?;
             let origin = InputOrigin::from_context(kept.as_ref());
             let synthetic = !channel_input(origin, kept.as_ref());
             if origin == InputOrigin::Discord
@@ -452,9 +475,7 @@ async fn busy_target(
         })
         .ok_or_else(unobserved)?;
     if InputOrigin::from_context(kept) == InputOrigin::Routine {
-        let http = shared
-            .turn_io()
-            .ok_or_else(|| Failure::before_key("discord_unavailable"))?;
+        let http = shared.turn_io().ok_or_else(discord_unavailable)?;
         start_wait::checked_context(shared, (id, &http), mailbox, front).await?;
     }
     Ok(RunningTarget {
@@ -690,7 +711,7 @@ mod claim {
     #[cfg(unix)]
     pub(super) enum StartRefusal {
         Host(crate::services::turn_host::HostedRefusal),
-        MissingWorkspace,
+        Confirmed(super::super::start_failure::Kind, &'static str),
     }
 
     pub struct OwnerTurn {
@@ -782,8 +803,20 @@ impl OwnerTurn {
 
     #[cfg(unix)]
     pub(in crate::services::chat) fn missing_workspace(&self) {
+        self.reject_start(
+            super::start_failure::Kind::ThreadSessionMissing,
+            "thread_workspace_missing",
+        );
+    }
+
+    #[cfg(unix)]
+    pub(in crate::services::chat) fn reject_start(
+        &self,
+        kind: super::start_failure::Kind,
+        reason: &'static str,
+    ) {
         *self.refusal.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some(StartRefusal::MissingWorkspace);
+            Some(StartRefusal::Confirmed(kind, reason));
     }
 
     #[cfg(unix)]
@@ -968,8 +1001,7 @@ pub async fn start_granted_front(shared: Shared, channel: ChannelId, front: Fron
     let deps = transport
         .as_ref()
         .map(|transport| transport.intake_deps(&shared));
-    let deps = deps
-        .ok_or_else(|| Failure::veto(NoKey::new(Cause::PaneUnavailable, "discord_unavailable")))?;
+    let deps = deps.ok_or_else(discord_unavailable)?;
     let mailbox = shared.mailbox(channel);
     #[cfg(unix)]
     let kept = start_wait::checked_context(&shared, (channel, &deps.io), &mailbox, &front).await?;
@@ -1118,24 +1150,19 @@ pub async fn start_granted_front(shared: Shared, channel: ChannelId, front: Fron
     let name = owner_name(&shared, intervention.author_id).await;
     let at = (shared.provider.clone(), channel);
     let with_claim = crate::services::imsg_reply::agy_input::with_claim;
-    let started = match (&kept, deps.ctx_for_chained_dispatch.as_ref()) {
-        (Some(context), Some(ctx)) => {
+    let mut pending = None;
+    let started = match &kept {
+        Some(context) => {
+            pending = Some(owner);
             let start = super::super::headless_turn::start_owner_headless;
-            let at = (ctx, &shared, deps.token);
-            let start = start(at, channel, (&intervention.text, context), owner);
-            let started = with_claim(input, start).await;
-            started
+            let at = (&deps.io, &shared, deps.token);
+            let start = start(at, channel, (&intervention.text, context), &mut pending);
+            with_claim(input, start)
+                .await
                 .map(drop)
                 .map_err(|error| Failure::from(error.to_string()))
         }
-        (Some(_), None) => {
-            drop(owner);
-            Err(Failure::veto(NoKey::new(
-                Cause::PaneUnavailable,
-                "discord_unavailable",
-            )))
-        }
-        (None, _) => {
+        None => {
             let start = crate::services::chat::input::dispatch::start_owner_front;
             let deadline = shared
                 .dispatch
@@ -1173,10 +1200,7 @@ pub async fn start_granted_front(shared: Shared, channel: ChannelId, front: Fron
                 .await
                 .map(|kind| (kind, refusal.reason_code()))
         }
-        Some(StartRefusal::MissingWorkspace) => Some((
-            super::start_failure::Kind::ThreadSessionMissing,
-            "thread_workspace_missing",
-        )),
+        Some(StartRefusal::Confirmed(kind, reason)) => Some((kind, reason)),
         None => None,
     };
     #[cfg(unix)]
@@ -1188,6 +1212,9 @@ pub async fn start_granted_front(shared: Shared, channel: ChannelId, front: Fron
         {
             return Err(Failure::start_failed());
         }
+    }
+    if let Some(owner) = pending {
+        owner.hold_before_submit("headless_not_submitted").await;
     }
     let answered = answer.await;
     if !matches!(answered, Ok(Ok(()))) {

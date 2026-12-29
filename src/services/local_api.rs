@@ -121,11 +121,6 @@ where
     read_response(send(method, path, |request| request.json(body)).await?).await
 }
 
-pub async fn get_input_result(agent_id: &str, origin_id: &str) -> Result<Value, String> {
-    let path = format!("/api/agents/{agent_id}/input-result");
-    request_query(Method::GET, &path, &[("origin_id", origin_id)]).await
-}
-
 pub async fn stop_automation(id: &str) -> Result<Value, String> {
     let body = serde_json::json!({"action": "stop", "scope": "item", "id": id});
     request_body(Method::POST, "/api/automations/control", &body).await

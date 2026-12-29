@@ -21,6 +21,7 @@ pub(crate) struct Host {
     calls: std::path::PathBuf,
     channels: Vec<ChannelId>,
     _workspace: tempfile::TempDir,
+    _rest: Option<crate::services::chat::outbound::test_rest::Guard>,
     vars: Vec<crate::config::TestEnvVarGuard>,
     db: TestPostgresDb,
     _legacy: crate::services::tui_o::cutover::test_override::ChannelsGuard,
@@ -33,6 +34,14 @@ impl Host {
     }
 
     pub(crate) async fn with_provider(channels: &[ChannelId], provider: ProviderKind) -> Self {
+        Self::with_transport(channels, provider, true).await
+    }
+
+    pub(crate) async fn with_transport(
+        channels: &[ChannelId],
+        provider: ProviderKind,
+        gateway: bool,
+    ) -> Self {
         use crate::app_state::AppState;
         use crate::services::dispatched_sessions::hook_session_with_query;
 
@@ -109,8 +118,8 @@ impl Host {
         for &channel in channels {
             mock.allow_guild_channel(channel.get(), &Self::channel_name(&provider, channel));
         }
-        let (proxy, gateway, discord) = discord_mock::start(mock.clone()).await;
-        let ctx = discord_mock::serenity_context(proxy, gateway).await;
+        let (proxy, mock_gateway, discord) = discord_mock::start(mock.clone()).await;
+        let ctx = discord_mock::serenity_context(proxy, mock_gateway).await;
         let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         crate::services::chat::outbound::bot_http::clients(&registry)
             .register_http(provider.as_str().into(), ctx.http.clone())
@@ -130,11 +139,18 @@ impl Host {
             inner.api_port = port;
             inner.health_registry = std::sync::Arc::downgrade(&registry);
         }
-        shared
-            .http
-            .gateway
-            .set(crate::services::chat::outbound::bot_http::connection(ctx))
-            .unwrap_or_else(|_| panic!("context already set"));
+        let rest = if gateway {
+            shared
+                .http
+                .gateway
+                .set(crate::services::chat::outbound::bot_http::connection(ctx))
+                .unwrap();
+            None
+        } else {
+            Some(crate::services::chat::outbound::test_rest::install(
+                ctx.http.clone(),
+            ))
+        };
         shared
             .http
             .cached_bot_token
@@ -160,6 +176,7 @@ impl Host {
             calls,
             channels: channels.to_vec(),
             _workspace: workspace,
+            _rest: rest,
             vars,
             db,
             _legacy: legacy,
@@ -253,7 +270,7 @@ fn agy_standby_http_start_refuses_without_queueing_pg() {
             Some(Host::channel_name(&provider, channel)),
             Some(false),
             crate::services::chat::input::reserve_headless_turn().http_start(),
-            None,
+            &mut None,
             false,
         )).await;
         let mailbox = crate::services::chat::mailbox_snapshot(&host.shared,channel).await;
@@ -402,7 +419,8 @@ fn agy_start_failure_before_launch_frees_the_channel_pg() {
             });
             let io = host.shared.gateway_io().unwrap();
             let at = (&io, &host.shared, "test-token");
-            let result = start_owner_headless(at, channel, ("headless", &context), owner).await;
+            let result =
+                start_owner_headless(at, channel, ("headless", &context), &mut Some(owner)).await;
             assert!(
                 matches!(
                     &result,

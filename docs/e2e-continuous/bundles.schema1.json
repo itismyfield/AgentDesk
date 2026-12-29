@@ -245,7 +245,7 @@
     },
     "E-35": {
       "path": "tests/e2e/tui_relay/scenarios/E-35-durable-delivery-record.yaml",
-      "sha256": "7ac7a609c087f4c942e595732edf763910518c6fd776077899043752fd65fde3",
+      "sha256": "45725276398024339ceac140335c04b4304f9980fafcdabc9f73b51cf1a35f8e",
       "coverage_class": "live",
       "cells": [
         "claude-hc",
@@ -329,7 +329,7 @@
     },
     "E-66": {
       "path": "tests/e2e/tui_relay/scenarios/E-66-agy-stop-and-steer.yaml",
-      "sha256": "489b331de848552701c52107afe7f7e63d13324824c909960c12f3ff9c08e875",
+      "sha256": "32186993fd90d9eac3356698e27734e40aefcf23d3efbff23dab5ee822bfa403",
       "coverage_class": "live",
       "cells": [
         "antigravity-acp"

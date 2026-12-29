@@ -556,6 +556,91 @@ async fn commit_receipt(
 #[cfg(unix)]
 #[tokio::test]
 async fn worker_without_gateway_receives_one_delegation_result_after_transfer_pg() {
+    remote_delegation(false).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn delegation_card_cancels_only_the_remote_waiting_input_pg() {
+    remote_delegation(true).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn routine_starts_on_standby_and_rejects_a_replaced_owner_pg() {
+    use crate::domain::ids::ChannelId;
+    use crate::services::chat::{
+        host_defer_gate::tests::map_channel,
+        make_shared_data_for_tests_with_storage,
+        outbound::{registry::new_registry, test_rest},
+        status::{HostedReadyChannel, claim_kinded, queue_texts},
+    };
+    use crate::services::routines::discord_port::{
+        RoutineBotHttpPort, RoutineInputClaim, RoutineTurnStartRequest,
+    };
+    use crate::services::turn_orchestrator::ActiveTurnKind;
+
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
+    let channel = 7340830;
+    let _ready = HostedReadyChannel::claude(channel);
+    let _rest = test_rest::recording_mock(900, channel).await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let runtime = async || {
+        let registry = new_registry();
+        let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        shared
+            .http
+            .cached_bot_token
+            .set("test-token".into())
+            .unwrap();
+        shared.settings.write().await.allowed_channel_ids = vec![channel];
+        shared
+            .restart
+            .reconcile_done
+            .store(true, std::sync::atomic::Ordering::Release);
+        registry
+            .register_worker("claude".into(), shared.clone())
+            .await;
+        map_channel(&shared, ChannelId::new(channel), "ask-cc").await;
+        (registry, shared)
+    };
+    let (previous, _old) = runtime().await;
+    let old = previous
+        .input_target("claude", channel, false)
+        .await
+        .unwrap();
+    let (current, shared) = runtime().await;
+    let _busy = claim_kinded(&shared, channel, ActiveTurnKind::UserOrAgent).await;
+    let request = || RoutineTurnStartRequest {
+        admission: RoutineInputClaim::new(|| Box::pin(async { Ok(true) })),
+        provider: "claude".into(),
+        interrupt_policy: None,
+        parent_channel_id: channel,
+        channel_id: channel,
+        prompt: "routine input".into(),
+        origin_id: "routine:standby:1".into(),
+    };
+    let error = current
+        .start_agent_turn(&old, request())
+        .await
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("owner changed"), "{error}");
+    assert!(queue_texts(&shared, channel).await.is_empty());
+    let target = current
+        .input_target("claude", channel, false)
+        .await
+        .unwrap();
+    current.start_agent_turn(&target, request()).await.unwrap();
+    assert_eq!(queue_texts(&shared, channel).await, ["routine input"]);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[cfg(unix)]
+async fn remote_delegation(stop: bool) {
+    use super::super::queued_inputs_api::{cancel_queued_inputs, control_automations, node_inputs};
     use crate::db::agents::insert_agent_channels_for_tests as bind;
     use crate::domain::ids::ChannelId;
     use crate::services::agents::delegation::{
@@ -619,12 +704,13 @@ async fn worker_without_gateway_receives_one_delegation_result_after_transfer_pg
     ]);
     sqlx::query("INSERT INTO session_transcripts (turn_id,channel_id,provider,events_json) VALUES ($1,'7340822','codex',$2)")
         .bind(turn).bind(events).execute(&pool).await.unwrap();
+    let origin = h.delegation.unwrap().origin.id();
     commit_receipt(
         &pool,
         turn,
         "7340822",
         "codex",
-        &h.delegation.unwrap().origin.id(),
+        &origin,
         crate::db::turns::TerminalOutcome::Completed,
         Some("work"),
     )
@@ -642,6 +728,29 @@ async fn worker_without_gateway_receives_one_delegation_result_after_transfer_pg
     publish(&peer, Some(&offline)).await.unwrap();
     publish(&pool, Some(&offline)).await.unwrap();
     assert!(queue_texts(&shared, channel).await.is_empty());
+    let backed_off: bool = sqlx::query_scalar(
+        "SELECT COALESCE((detail->>'wake_after')::bigint > extract(epoch FROM now()),false)
+         FROM audit_logs WHERE entity_type='delegation_target' AND entity_id=$1",
+    )
+    .bind(&origin)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        backed_off,
+        "two unavailable runtimes must defer the next wake"
+    );
+    publish(&pool, Some(worker.as_ref())).await.unwrap();
+    assert!(queue_texts(&shared, channel).await.is_empty());
+    let due = sqlx::query(
+        "UPDATE audit_logs SET detail=detail || jsonb_build_object('wake_after',0)
+         WHERE entity_type='delegation_target' AND entity_id=$1 AND detail ? 'wake_after'",
+    )
+    .bind(&origin)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(due.rows_affected(), 1);
     tokio::try_join!(
         publish(&peer, Some(worker.as_ref())),
         publish(&pool, Some(worker.as_ref()))
@@ -716,6 +825,11 @@ async fn worker_without_gateway_receives_one_delegation_result_after_transfer_pg
         ..receiver.clone()
     };
     let app = Router::new()
+        .route("/api/automations/inputs", axum::routing::get(node_inputs))
+        .route(
+            "/api/channels/{id}/queued-inputs/cancel",
+            axum::routing::post(cancel_queued_inputs),
+        )
         .route(
             "/api/agents/{id}/handoff",
             axum::routing::post(
@@ -775,6 +889,53 @@ async fn worker_without_gateway_receives_one_delegation_result_after_transfer_pg
             .as_str()
             .is_some_and(|id| id.starts_with("dlg:7340822:"))
     );
+    if stop {
+        use crate::services::agents::delegation::{
+            Actor, Click, DelegationOrigin, click_reply, parse_click,
+        };
+        use crate::services::chat::local_api::with_scoped_for_tests;
+        use adk_chat::services::chat::delegation_card::Loopback;
+        let mut caller = gateway.clone();
+        Arc::make_mut(&mut caller.config).cluster.enabled = true;
+        let api = Router::new()
+            .route(
+                "/api/automations/control",
+                axum::routing::post(control_automations),
+            )
+            .with_state(caller);
+        let http = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = http.local_addr().unwrap().port();
+        let control = tokio::spawn(async move { axum::serve(http, api).await.unwrap() });
+        let origin = DelegationOrigin::parse(direct["origin_id"].as_str().unwrap()).unwrap();
+        let (click, route) = parse_click(&Click::Stop.custom_id(&origin)).unwrap();
+        let target = route.resolve(Some(&pool)).await.unwrap();
+        let owner = Actor::for_card_click(None, Some(7), 7, 7_340_822, None);
+        let press = || {
+            with_scoped_for_tests(
+                port,
+                Some(pool.clone()),
+                click_reply(&Loopback, click, &target, &owner),
+            )
+        };
+        let before = queue_texts(&shared, channel).await;
+        assert_eq!(
+            before
+                .iter()
+                .filter(|s| s.contains("another request"))
+                .count(),
+            1
+        );
+        let answer = press().await;
+        assert!(answer.contains("시작 전에 취소"), "{answer}");
+        let _ = press().await;
+        assert!(!_busy.cancelled.load(std::sync::atomic::Ordering::SeqCst));
+        let kept: Vec<_> = before
+            .into_iter()
+            .filter(|s| !s.contains("another request"))
+            .collect();
+        assert_eq!(queue_texts(&shared, channel).await, kept);
+        control.abort();
+    }
     server.abort();
     mock.abort();
     let card = &response["accept_card"]["message_id"];
@@ -1782,8 +1943,9 @@ pub(in crate::server::routes) async fn assert_intake_routing_audit(
 async fn thread_worker_live_origin_lookup_and_stop_pg() {
     use crate::domain::provider::ProviderKind::{Claude, Codex};
     use crate::services::agents::delegation::{
-        DelegationOrigin, DelegationTerms, RequesterWake, RequesterWaker, handoff_origin,
-        keep_accept_card, record_target, require_superseded_stopped, wake_overdue_delegations,
+        DelegationOrigin, DelegationTerms, RequesterWake, RequesterWaker, WakeOutcome,
+        handoff_origin, keep_accept_card, record_target, require_superseded_stopped,
+        wake_overdue_delegations,
     };
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -1833,9 +1995,13 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
                 .push((origin.requester_channel, worker, data.clone()));
             Ok(())
         }
-        async fn wake(&self, _: &sqlx::PgPool, reply: RequesterWake) -> Result<(), String> {
+        async fn wake(
+            &self,
+            _: &sqlx::PgPool,
+            reply: RequesterWake,
+        ) -> Result<WakeOutcome, String> {
             self.replies.lock().unwrap().push(reply);
-            Ok(())
+            Ok(WakeOutcome::Submitted)
         }
     }
     let surface = Surface::default();
@@ -1940,9 +2106,37 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
     assert_eq!(gate, Ok(()));
     let (status, error) = stop(thread, fence("requester", &execution)).await;
     assert_eq!((status, error.as_str()), (409, "delegation_already_ended"));
+    let edited = sqlx::query(
+        "UPDATE audit_logs SET detail=detail || jsonb_build_object('last',(extract(epoch FROM clock_timestamp())*1000)::bigint)
+         WHERE entity_type='delegation_target' AND entity_id=$1 AND detail ? 'last'",
+    )
+    .bind(&origin)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(edited.rows_affected(), 1);
     wake_overdue_delegations(&pool, Some(&surface))
         .await
         .unwrap();
+    assert!(surface.replies.lock().unwrap().is_empty());
+    let due = sqlx::query(
+        "UPDATE audit_logs SET detail=detail || jsonb_build_object('last',0)
+         WHERE entity_type='delegation_target' AND entity_id=$1 AND detail ? 'last'",
+    )
+    .bind(&origin)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(due.rows_affected(), 1);
+    wake_overdue_delegations(&pool, Some(&surface))
+        .await
+        .unwrap();
+    {
+        let edits = surface.edits.lock().unwrap();
+        assert_eq!(edits.len(), 2);
+        assert_eq!(edits[1].2["phase"], "cancelled");
+        assert_eq!(edits[1].2["card"]["id"], "121");
+    }
     {
         let replies = surface.replies.lock().unwrap();
         assert_eq!(replies.len(), 1);

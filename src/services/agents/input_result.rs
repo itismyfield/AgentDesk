@@ -321,7 +321,7 @@ pub async fn terminal_details(
     agent_id: &str,
 ) -> Result<TerminalDetails, String> {
     let events = transcript_events(pool, receipt, agent_id).await?;
-    details_from_events(receipt, events)
+    details_from_events(receipt, &events)
 }
 
 fn isolated(events: &[Value]) -> bool {
@@ -364,7 +364,7 @@ pub async fn imessage_answer(
             .ok()
             .and_then(Value::as_array)
             .is_some_and(|v| isolated(v));
-    let result = details_from_events(&r, events).ok()?;
+    let result = details_from_events(&r, &events).ok()?;
     if awaits_record(&r, &result) {
         return None;
     }
@@ -382,12 +382,12 @@ pub async fn imessage_answer(
     Some("디스코드에서 확인해 주세요.".into())
 }
 
-fn details_from_events(
+pub(super) fn details_from_events(
     receipt: &OriginReceipt,
-    events: Result<Value, AnswerAbsenceReason>,
+    events: &Result<Value, AnswerAbsenceReason>,
 ) -> Result<TerminalDetails, String> {
     let completed = receipt.terminal_outcome == TerminalOutcome::Completed.as_str();
-    let answer = match &events {
+    let answer = match events {
         _ if !completed => Err(AnswerAbsenceReason::NotCompleted),
         Ok(events) => final_answer_in(&receipt.turn_id, receipt.provider.as_deref(), events),
         Err(reason) => Err(*reason),
