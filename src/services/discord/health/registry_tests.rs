@@ -57,7 +57,18 @@ async fn accept_card_uses_the_requesting_channels_bot() {
         WAIT_CAP,
     )
     .await;
-    let owner_bot = await_within(MockDiscord::start(), WAIT_CAP).await;
+    let owner_bot = await_within(
+        MockDiscord::start_with(Arc::new(|method, path| {
+            (*method == Method::GET && path.ends_with("/channels/101")).then(|| {
+                (
+                    200,
+                    json!({"id":"101","guild_id":"999","name":"asks","type":0}),
+                )
+            })
+        })),
+        WAIT_CAP,
+    )
+    .await;
     let (_, gateway, server) = await_within(
         discord_mock::start(discord_mock::DiscordMockState::new()),
         WAIT_CAP,
@@ -87,7 +98,11 @@ async fn accept_card_uses_the_requesting_channels_bot() {
     }
     server.abort();
 
-    let result = await_within(post_accept_card(&registry, &delegation, 103), WAIT_CAP).await;
+    let result = await_within(
+        post_accept_card(&registry, &delegation, 103, "할 일", None),
+        WAIT_CAP,
+    )
+    .await;
 
     let post = format!("POST /api/v10/channels/{channel}/messages ");
     let other_requests = other_bot.requests_for(channel);
@@ -112,9 +127,18 @@ async fn accept_card_uses_the_requesting_channels_bot() {
     result.expect("post the accept card");
 
     let payload: Value = serde_json::from_str(payloads[0]).unwrap();
-    let buttons = payload["components"][0]["components"].as_array().unwrap();
+    let parts = &payload["components"][0]["components"];
+    assert!(
+        parts[0]["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("### 할 일")
+    );
+    let buttons = parts[1]["components"].as_array().unwrap();
     assert_eq!(buttons.len(), 2);
-    for (label, click) in [("상태", Click::Status), ("중단", Click::Stop)] {
+    assert_eq!(buttons[0]["url"], "https://discord.com/channels/999/103");
+    {
+        let (label, click) = ("중단", Click::Stop);
         assert!(
             buttons.iter().any(|button| {
                 button["label"] == label
@@ -671,7 +695,7 @@ mod subagent_card_regressions {
                     );
                     let text = parts[0]["content"].as_str().unwrap();
                     let (title, small) = text.split_once("\n-# ").unwrap();
-                    assert!(title.starts_with("**") && title.ends_with("**"), "{text}");
+                    assert!(title.starts_with("### "), "{text}");
                     let status = small.split(" · ").nth(1).unwrap().to_owned();
                     (status, card["accent_color"].as_u64().unwrap())
                 })
@@ -1224,7 +1248,7 @@ mod subagent_card_regressions {
             let components = &body["components"];
             let text = components[0]["components"][0]["content"].as_str().unwrap();
             assert!(
-                text.starts_with("**Scout**\n-# 백그라운드 서브에이전트 · "),
+                text.starts_with("### Scout\n-# 백그라운드 서브에이전트 · "),
                 "{text}"
             );
             assert!(text.contains(status), "{text}");

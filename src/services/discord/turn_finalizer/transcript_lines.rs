@@ -20,6 +20,7 @@ pub struct WatcherToolState {
     pub transcript_events: Vec<SessionTranscriptEvent>,
     prose_diagnostics_recorded: [bool; ProviderProseDiagnostic::COUNT],
     codex_rollout: crate::services::codex_tui::rollout_tail::RolloutRecordDecoder,
+    pub(super) open_commands: std::collections::BTreeSet<String>,
     native_codex_enabled: bool,
     native_run: Option<NativeRun>,
 }

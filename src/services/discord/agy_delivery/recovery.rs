@@ -205,6 +205,7 @@ pub(super) async fn recover(
             if follow.is_some() || screen.is_some() {
                 let (steps, observed) = tokio::sync::mpsc::unbounded_channel();
                 let mut resumed = ResumedTurn {
+                    inputs: &live.inputs,
                     screen: screen.map(|screen| (screen, live.cards.as_slice())),
                     root,
                     channel,
@@ -493,6 +494,7 @@ enum ResumedStep {
 }
 
 struct ResumedTurn<'a> {
+    inputs: &'a [String],
     screen: Option<(ScreenRecovery<'a>, &'a [Card])>,
     root: &'a Path,
     channel: u64,
@@ -550,8 +552,15 @@ impl RecordedObserver for ResumedTurn<'_> {
         Ok(())
     }
 
+    fn waits_for_commands(&self) -> bool {
+        crate::services::agents::delegation::delegations_of(self.inputs)
+            .next()
+            .is_some()
+    }
+
     async fn observed(&mut self, prompt: &RecordedPrompt) -> Result<(), String> {
-        if let Some((_, cards)) = &mut self.screen {
+        if let Some((screen, cards)) = &mut self.screen {
+            super::live::delegation_progress(screen.pool, self.inputs, prompt).await;
             self.changes
                 .verify_screen(self.root, self.channel, prompt, cards)?;
             *cards = &[];

@@ -166,6 +166,7 @@ fn held(origin_id: &str, channels: &[OriginChannel]) -> Result<Option<InputResul
                 let at = chrono::DateTime::from_timestamp_millis(owed.at_ms as i64)
                     .ok_or("owed receipt instant out of range")?;
                 let receipt = OriginReceipt {
+                    consumed_origin_ids: vec![origin_id.to_owned()],
                     provider: Some(channel.provider.clone()),
                     turn_id: format!("discord:{id}:{}", owed.message_id),
                     channel_id: id.to_string(),
@@ -253,7 +254,7 @@ fn final_answer_in(
     })
 }
 
-async fn transcript_events(
+pub(super) async fn transcript_events(
     pool: &PgPool,
     receipt: &OriginReceipt,
     agent_id: &str,

@@ -122,8 +122,17 @@ pub async fn mailbox_receipt(
 
 pub async fn resolve_original_bot_http(
     registry: &HealthRegistry,
+    target: (u64, u64, u64),
+    dedicated: bool,
+) -> Result<std::sync::Arc<serenity::Http>, (&'static str, String)> {
+    original_with_parent(registry, target, dedicated, None).await
+}
+
+pub async fn original_with_parent(
+    registry: &HealthRegistry,
     (channel, guild, bot): (u64, u64, u64),
     dedicated: bool,
+    parent: Option<u64>,
 ) -> Result<std::sync::Arc<serenity::Http>, (&'static str, String)> {
     let unavailable = |reason: &str| ("503 Service Unavailable", reason.to_owned());
     let refused = |reason: &str| ("422 Unprocessable Entity", reason.to_owned());
@@ -164,7 +173,18 @@ pub async fn resolve_original_bot_http(
             Ok(serenity::Channel::Guild(verified))
                 if id_bridge::channel_id(verified.id) == channel
                     && verified.guild_id.get() == guild
-                    && verified.kind == serenity::ChannelType::Text
+                    && match parent {
+                        Some(id) => {
+                            !dedicated
+                                && matches!(
+                                    verified.kind,
+                                    serenity::ChannelType::PublicThread
+                                        | serenity::ChannelType::PrivateThread
+                                )
+                                && verified.parent_id.map(|p| p.get()) == Some(id)
+                        }
+                        None => verified.kind == serenity::ChannelType::Text,
+                    }
                     && (!dedicated
                         || super::super::settings::direct_role_binding(
                             channel,

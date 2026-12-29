@@ -804,3 +804,72 @@ fn native_codex_completed_items_become_timed_spans() {
         "a late command never hides the answer"
     );
 }
+
+#[cfg(unix)]
+fn read_native_rows(
+    provider: &str,
+    rows: &[&str],
+) -> super::super::terminal_handler::native_supply::native_completion::RunFold {
+    use crate::domain::human_input::native_source::Source;
+    use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion::RunFold;
+    use std::io::Write;
+    let mut log = tempfile::NamedTempFile::new().unwrap();
+    for row in rows {
+        writeln!(log, "{row}").unwrap();
+    }
+    let source = Source {
+        origin: Source::origin(
+            serde_json::Value::Null,
+            provider.into(),
+            "native".into(),
+            log.path().into(),
+        ),
+        file: [0, 0],
+        offset: 0,
+        binding_watermark: None,
+    };
+    let file = log.as_file();
+    let range = (0, file.metadata().unwrap().len());
+    let mut fold = RunFold::open(&source, Some(0), range, file).unwrap();
+    fold.read(range, file).unwrap();
+    fold
+}
+
+#[cfg(unix)]
+#[test]
+fn codex_completion_without_timing_keeps_the_final_answer() {
+    let fold = read_native_rows(
+        "codex",
+        &[
+            r#"{"type":"event_msg","payload":{"type":"task_started","turn_id":"ours"}}"#,
+            r#"{"type":"event_msg","payload":{"type":"item_started","turn_id":"ours","item":{"type":"CommandExecution","id":"c1"}}}"#,
+            r#"{"type":"event_msg","payload":{"type":"item_completed","turn_id":"ours","item":{"type":"CommandExecution","id":"c1"}}}"#,
+            r#"{"type":"response_item","payload":{"type":"message","role":"assistant","id":"answer","phase":"final_answer","content":[{"type":"output_text","text":"still here"}]}}"#,
+            r#"{"type":"event_msg","payload":{"type":"task_complete","turn_id":"ours"}}"#,
+        ],
+    );
+    assert!(fold.answer().contains("still here"));
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_followup_keeps_terminal_notice_and_marks_direct_input_without_storing_it() {
+    let fold = read_native_rows(
+        "claude",
+        &[
+            r#"{"type":"user","uuid":"first","origin":{"kind":"task-notification"},"message":{"content":"<task-notification><tool-use-id>nested</tool-use-id><status>completed</status><summary>Agent is waiting on its own background work</summary></task-notification>"}}"#,
+            r#"{"type":"user","uuid":"direct","message":{"content":"private interrupt"}}"#,
+            r#"{"type":"user","uuid":"second","origin":{"kind":"task-notification"},"message":{"content":"<task-notification><tool-use-id>mine</tool-use-id><status>completed</status><summary>done</summary></task-notification>"}}"#,
+        ],
+    );
+    let events = serde_json::to_value(fold.events()).unwrap();
+    assert!(!events.to_string().contains("private interrupt"));
+    let rows = events.as_array().unwrap();
+    assert!(rows.iter().any(|row| row["kind"] == "user"));
+    let closed: Vec<_> = rows
+        .iter()
+        .filter(|row| row["kind"] == "task" && row["status"] == "completed")
+        .filter_map(|row| row["span_id"].as_str())
+        .collect();
+    assert_eq!(closed, ["mine"]);
+}
