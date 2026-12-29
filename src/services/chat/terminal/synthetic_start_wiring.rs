@@ -45,12 +45,14 @@ async fn recorded_discord_input(
     prompt: &ObservedTuiPrompt,
     channel: ChannelId,
 ) -> bool {
-    use crate::services::tui_input::human_frame::history::v2::native::frame_hashes;
+    use crate::services::tui_input::human_frame::history;
     use crate::services::tui_prompt_dedupe::take_discord_frame;
-    if prompt.provider != "codex" {
+    let provider = prompt.provider.as_str();
+    if !matches!(provider, "claude" | "codex") {
         return false;
     }
-    let hashes = frame_hashes(&prompt.prompt);
+    let frame = history::transcript_frame(provider, &prompt.prompt);
+    let hashes = history::v2::native::frame_hashes(&frame);
     if take_discord_frame(prompt, channel.get(), &hashes).is_some() {
         return true;
     }
@@ -63,8 +65,14 @@ async fn recorded_discord_input(
     };
     let registrations = owner.lock().await.native_evidence_registrations();
     registrations.iter().any(|sent| {
+        let key = &sent.ticket.key;
         !sent.not_sent
-            && sent.ticket.key.owner() == Some(prompt.tmux_session_name.as_str())
+            && key.provider() == Some(provider)
+            && key.owner() == Some(prompt.tmux_session_name.as_str())
+            && prompt
+                .hosted_source
+                .as_ref()
+                .is_none_or(|source| key.execution_nonce() == Some(source.execution_nonce.as_str()))
             && hashes.contains(&sent.frame_hash)
     })
 }
