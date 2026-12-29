@@ -1,3 +1,4 @@
+use crate::services::discord::text_reply::command_reason;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -169,7 +170,7 @@ pub async fn target_at(
     .bind(provider.as_str())
     .fetch_one(pool)
     .await
-    .map_err(|e| format!("세션 정보를 읽지 못했어요. {}",super::super::command_reason(e)))?;
+    .map_err(|e| format!("세션 정보를 읽지 못했어요. {}",command_reason(e)))?;
     let (cwd, recorded_agent, native) = metadata;
     let cwd = cwd.ok_or("채널 작업 폴더를 찾지 못했어요")?;
     if !wait_for_id && native.is_none() {
@@ -279,7 +280,7 @@ impl Command {
             .map_err(|e| {
                 format!(
                     "세션에 적용했지만 채널 설정 저장 실패로 다음 실행에 반영되지 않아요. {}",
-                    super::super::command_reason(e)
+                    command_reason(e)
                 )
             })
             .map_err(SettingError::Unconfirmed)?;
@@ -320,7 +321,7 @@ impl Command {
 }
 
 pub fn with_next_step(error: SettingError) -> String {
-    let error = super::super::command_reason(error);
+    let error = command_reason(error);
     format!(
         "설정 변경을 확인하지 못했어요. {error}. 채널의 Claude 화면에 뜬 안내를 확인하고 입력을 받을 수 있게 되면 같은 명령을 다시 실행해 주세요."
     )

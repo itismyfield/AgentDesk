@@ -61,7 +61,10 @@ pub(in crate::services::discord) async fn cmd_fast(ctx: Context<'_>) -> Result<(
     text_reply::say(
         ctx,
         notice.unwrap_or_else(|error| {
-            format!("설정을 저장하지 못했어요. {}", super::command_reason(error))
+            format!(
+                "설정을 저장하지 못했어요. {}",
+                text_reply::command_reason(error)
+            )
         }),
     )
     .await?;

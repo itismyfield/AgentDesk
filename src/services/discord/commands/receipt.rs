@@ -1,6 +1,7 @@
 use super::super::a2ui::command::reply;
 use super::super::{Context, Error};
 use crate::receipt;
+use crate::services::discord::text_reply::command_reason;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, poise::ChoiceParameter)]
 enum UsagePeriod {
@@ -43,7 +44,7 @@ pub(in crate::services::discord) async fn cmd_usage(
     let label_owned = label.to_string();
     let data = tokio::task::spawn_blocking(move || receipt::collect(start, now, &label_owned))
         .await
-        .map_err(|e| format!("사용량을 집계하지 못했어요. {}", super::command_reason(e)))?;
+        .map_err(|e| format!("사용량을 집계하지 못했어요. {}", command_reason(e)))?;
 
     reply(ctx, &build_usage_report(&data), None, vec![]).await?;
     Ok(())

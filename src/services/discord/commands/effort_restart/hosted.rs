@@ -1,4 +1,4 @@
-use super::super::command_reason;
+use crate::services::discord::text_reply::command_reason;
 use std::sync::Arc;
 
 use crate::domain::ids::ChannelId;

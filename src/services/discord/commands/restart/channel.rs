@@ -310,7 +310,7 @@ where
     let switch = match Switch::admit(of, engine, conversation, agy_screen).await {
         Ok(switch) => switch,
         Err(why) => {
-            let why = super::super::command_reason(why);
+            let why = crate::services::discord::text_reply::command_reason(why);
             return say(format!("터미널 엔진을 바꾸지 않았어요. {why}")).await;
         }
     };
