@@ -1529,7 +1529,8 @@ pub(in crate::server::routes) async fn assert_intake_routing_audit(
 async fn thread_worker_live_origin_lookup_and_stop_pg() {
     use crate::domain::provider::ProviderKind::{Claude, Codex};
     use crate::services::agents::delegation::{
-        DelegationTerms, handoff_origin, record_target, require_superseded_stopped,
+        DelegationOrigin, DelegationTerms, RequesterWake, RequesterWaker, handoff_origin,
+        keep_accept_card, record_target, require_superseded_stopped, wake_overdue_delegations,
     };
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -1555,6 +1556,38 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
     record_target(&pool, handoff.metadata.as_ref(), thread, &terms, None)
         .await
         .unwrap();
+    keep_accept_card(
+        &pool,
+        &DelegationOrigin::parse(&origin).unwrap(),
+        json!({"id":"121"}),
+    )
+    .await
+    .unwrap();
+    #[derive(Default)]
+    struct Surface {
+        edits: std::sync::Mutex<Vec<(u64, u64, Value)>>,
+        replies: std::sync::Mutex<Vec<RequesterWake>>,
+    }
+    #[async_trait::async_trait]
+    impl RequesterWaker for Surface {
+        async fn edit(
+            &self,
+            origin: &DelegationOrigin,
+            worker: u64,
+            data: &Value,
+        ) -> Result<(), String> {
+            self.edits
+                .lock()
+                .unwrap()
+                .push((origin.requester_channel, worker, data.clone()));
+            Ok(())
+        }
+        async fn wake(&self, _: &sqlx::PgPool, reply: RequesterWake) -> Result<(), String> {
+            self.replies.lock().unwrap().push(reply);
+            Ok(())
+        }
+    }
+    let surface = Surface::default();
     let app = router_with(crate::config::Config::default(), Some(pool.clone()));
     let uri = format!("/agents/threaded/input-result?origin_id={specialist}");
     let (status, body) = local_get(&app, &uri).await;
@@ -1578,16 +1611,18 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
     assert_eq!(gate, Err((409, "superseded_delegation_not_stopped")));
     let gate = require_superseded_stopped(&pool, "threaded", Some(&origin)).await;
     assert_eq!(gate, Err((403, "superseded_requester_mismatch")));
-    let told: Vec<(String, String)> = sqlx::query_as(
-        "SELECT target, bot FROM message_outbox WHERE reason_code = 'delegation.supersede_refused'",
-    )
-    .fetch_all(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        told,
-        [("channel:7340920".to_string(), "notify".to_string())]
-    );
+    wake_overdue_delegations(&pool, Some(&surface))
+        .await
+        .unwrap();
+    {
+        let edits = surface.edits.lock().unwrap();
+        assert_eq!(edits.len(), 1);
+        let (asked, worker, card) = &edits[0];
+        assert_eq!((*asked, *worker), (7_340_920, thread));
+        assert_eq!(card["card"]["id"], "121");
+        assert_eq!(card["hold"], true);
+        assert!(surface.replies.lock().unwrap().is_empty());
+    }
 
     let stop = |channel: u64, fence: Value| {
         let app = app.clone();
@@ -1654,6 +1689,18 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
     assert_eq!(gate, Ok(()));
     let (status, error) = stop(thread, fence("requester", &execution)).await;
     assert_eq!((status, error.as_str()), (409, "delegation_already_ended"));
+    wake_overdue_delegations(&pool, Some(&surface))
+        .await
+        .unwrap();
+    {
+        let replies = surface.replies.lock().unwrap();
+        assert_eq!(replies.len(), 1);
+        assert_eq!(
+            (replies[0].requester_agent.as_str(), replies[0].channel),
+            ("requester", 7_340_920)
+        );
+        assert!(replies[0].prompt.contains("cancelled"));
+    }
     pool.close().await;
     db.drop().await;
 }

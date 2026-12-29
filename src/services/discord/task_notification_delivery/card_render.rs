@@ -14,6 +14,22 @@ impl TaskCardPayload {
         }
     }
 
+    pub(super) fn card_status(&self) -> Option<&'static str> {
+        if !self.is_completion_card() {
+            return None;
+        }
+        let icon = match self {
+            Self::Task(note) => card::note_title(note).0,
+            Self::Subagent(text) => text.split_whitespace().next()?,
+        };
+        Some(match icon {
+            "❌" => "실패",
+            "🛑" => "멈춤",
+            "✅" => "완료",
+            _ => "진행 중",
+        })
+    }
+
     pub(super) fn monitor_fingerprint(&self) -> String {
         let Self::Task(note) = self else {
             return content_hash(&format!("{self:?}"));

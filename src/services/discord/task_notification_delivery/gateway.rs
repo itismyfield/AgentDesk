@@ -56,6 +56,7 @@ impl TaskCardTransport for DiscordTaskCardTransport {
         channel_id: u64,
         content: &str,
         nonce: &str,
+        status: Option<&'static str>,
     ) -> Result<u64, TaskCardTransportError> {
         super::super::gateway::send_outbound_message_with_nonce_classified(
             self.http(bot)?.clone(),
@@ -63,6 +64,7 @@ impl TaskCardTransport for DiscordTaskCardTransport {
             ChannelId::new(channel_id),
             content,
             nonce,
+            status,
         )
         .await
         .map(|message_id| message_id.get())
@@ -75,6 +77,7 @@ impl TaskCardTransport for DiscordTaskCardTransport {
         channel_id: u64,
         message_id: u64,
         content: &str,
+        status: Option<&'static str>,
     ) -> Result<(), TaskCardTransportError> {
         super::super::gateway::edit_outbound_message_classified(
             self.http(bot)?.clone(),
@@ -82,7 +85,7 @@ impl TaskCardTransport for DiscordTaskCardTransport {
             ChannelId::new(channel_id),
             MessageId::new(message_id),
             content,
-            true,
+            status,
         )
         .await
         .map_err(|error| match error {

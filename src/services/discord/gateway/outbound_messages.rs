@@ -90,8 +90,7 @@ pub async fn edit_intake_placeholder(
     message_id: MessageId,
 ) -> Result<(), ClassifiedOutboundEditError> {
     let placeholder = super::super::formatting::build_processing_status_block("⠋");
-    edit_outbound_message_classified(http, shared, channel_id, message_id, &placeholder, false)
-        .await
+    edit_outbound_message_classified(http, shared, channel_id, message_id, &placeholder, None).await
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -119,9 +118,10 @@ pub async fn send_outbound_message_with_nonce_classified(
     channel_id: ChannelId,
     content: &str,
     nonce: &str,
+    status: Option<&'static str>,
 ) -> Result<MessageId, ClassifiedOutboundPostError> {
     let mut client = SerenityOutboundClient::new(http, shared.api_timestamps.clone());
-    client.task_card = true;
+    client.task_status = status;
     let msg = task_card_outbound_message(channel_id, content, nonce);
     let result = deliver_outbound(&client, shared_outbound_deduper(), msg).await;
     if let Some(error) = classify_terminal_post_result(&result) {
@@ -277,10 +277,10 @@ pub async fn edit_outbound_message_classified(
     channel_id: ChannelId,
     message_id: MessageId,
     content: &str,
-    task: bool,
+    status: Option<&'static str>,
 ) -> Result<(), ClassifiedOutboundEditError> {
     let mut client = SerenityOutboundClient::new(http, shared.api_timestamps.clone());
-    client.task_card = task;
+    client.task_status = status;
     let msg = gateway_outbound_message(channel_id, content)
         .with_operation(OutboundOperationKey::Edit { message_id });
     classify_outbound_edit_result(deliver_outbound(&client, shared_outbound_deduper(), msg).await)

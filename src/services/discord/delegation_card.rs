@@ -15,15 +15,6 @@ use crate::domain::ids::{ChannelId, MessageId};
 use crate::services::agents::delegation::DelegationOrigin;
 use serde_json::json;
 
-fn details(guild: u64, worker: u64, done: bool, answer: Option<u64>) -> Value {
-    let anchor = answer
-        .filter(|_| done)
-        .map(|id| format!("/{id}"))
-        .unwrap_or_default();
-    json!({"type":2,"style":5,"label":if done{"전체 답 보기"}else{"작업 보기"},
-        "url":format!("https://discord.com/channels/{guild}/{worker}{anchor}")})
-}
-
 fn card(origin: &DelegationOrigin, worker: u64, state: &Value) -> Value {
     let start = state["start"].as_i64().unwrap_or_default();
     let done = state["done"].as_i64();
@@ -34,15 +25,17 @@ fn card(origin: &DelegationOrigin, worker: u64, state: &Value) -> Value {
             format!("{}분 {}초", seconds / 60, seconds % 60)
         },
     );
-    let (label, color, action) = match state["phase"].as_str() {
+    let (label, color, mut action) = match state["phase"].as_str() {
+        _ if done.is_none() && state["hold"] == true => {
+            ("이관 보류", "실패", "앞선 작업이 멈췄는지 확인해 주세요.")
+        }
+        _ if state["mixed"] == true && done.is_some() => ("답변 확인 필요", "멈춤", ""),
+        Some("partial") => ("일부 완료", "멈춤", ""),
         Some("success") => ("끝남", "완료", ""),
         Some("cancelled") => ("중단", "멈춤", ""),
         Some("retained") => ("보관", "멈춤", "실행하지 않고 보관했어요."),
         Some("waiting") => ("기다리는 중", "대기", "남은 작업을 기다려요."),
         Some(_) => ("실패", "실패", "작업 내용을 확인해 주세요."),
-        None if state["hold"] == true => {
-            ("이관 보류", "실패", "앞선 작업이 멈췄는지 확인해 주세요.")
-        }
         None if state["overdue"] == true => (
             "작업 중",
             "진행 중",
@@ -57,25 +50,24 @@ fn card(origin: &DelegationOrigin, worker: u64, state: &Value) -> Value {
         origin.requester_channel
     );
     if state["mixed"] != true {
-        for line in state["preview"]
-            .as_str()
-            .unwrap_or_default()
-            .lines()
-            .take(2)
-        {
+        let preview = state["preview"].as_str().unwrap_or_default();
+        for line in preview.lines().take(2) {
             text.push_str(&format!("\n> {line}"));
         }
+        action = state["action"].as_str().unwrap_or(action);
     }
     if !action.is_empty() {
         text.push_str(&format!("\n{action}"))
     }
     let guild = state["card"]["guild"].as_u64().unwrap_or_default();
-    let mut buttons = vec![details(
-        guild,
-        worker,
-        state["phase"] == "success",
-        state["answer"].as_u64(),
-    )];
+    let success = state["phase"] == "success" && state["mixed"] != true;
+    let mut url = format!("https://discord.com/channels/{guild}/{worker}");
+    if success && let Some(id) = state["answer"].as_u64() {
+        url.push_str(&format!("/{id}"));
+    }
+    let mut buttons = vec![
+        json!({"type":2,"style":5,"label":if success{"전체 답 보기"}else{"작업 보기"},"url":url}),
+    ];
     if done.is_none() {
         buttons.push(
             json!({"type":2,"style":4,"label":"중단","custom_id":Click::Stop.custom_id(origin)}),

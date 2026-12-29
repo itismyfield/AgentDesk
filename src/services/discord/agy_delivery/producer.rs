@@ -1510,15 +1510,7 @@ impl<P: LiveTransport, L: DeliveryLease, J: Projection + Sync> RecordedObserver
             .is_some()
     }
     async fn observed(&mut self, prompt: &RecordedPrompt) -> Result<(), String> {
-        crate::services::agents::delegation::progress(
-            self.selected.pool,
-            self.inputs,
-            prompt.ownership().0.destination.get(),
-            &prompt.output.body,
-            !prompt.steered.is_empty(),
-            None,
-        )
-        .await;
+        super::projection::delegation_progress(self.selected.pool, self.inputs, prompt).await;
         if self.plan.is_some() {
             return Ok(());
         }

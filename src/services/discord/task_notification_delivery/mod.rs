@@ -63,6 +63,7 @@ pub mod inline_contract_test_support {
             channel_id: u64,
             content: &str,
             nonce: &str,
+            _status: Option<&'static str>,
         ) -> Result<u64, TaskCardTransportError> {
             assert_eq!(channel_id, CHANNEL);
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
@@ -97,6 +98,7 @@ pub mod inline_contract_test_support {
             channel_id: u64,
             message_id: u64,
             content: &str,
+            _status: Option<&'static str>,
         ) -> Result<(), TaskCardTransportError> {
             assert_eq!(channel_id, CHANNEL);
             self.edits.lock().unwrap().push(WireCall {

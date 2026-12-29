@@ -366,16 +366,21 @@ fn due(shared: &Arc<SharedData>, channel: u64) -> bool {
 async fn announce(shared: &Arc<SharedData>, channel: u64) {
     let turns = running(shared, channel).await;
     let read = move || {
+        use crate::db::session_transcripts::SessionTranscriptEventKind::User;
+        use crate::services::agents::delegation::delegations_of;
+        let preview = |s: &Slot| {
+            (
+                s.fold.answer(),
+                s.fold.events().iter().any(|e| e.kind == User),
+            )
+        };
         let read = turns.into_iter().map(|turn| {
-            let active =
-                crate::services::agents::delegation::delegations_of(&turn.turn.input_origin_ids)
-                    .next()
-                    .is_some();
+            let active = delegations_of(&turn.turn.input_origin_ids).next().is_some();
             let answer = turn
                 .live
                 .as_ref()
                 .filter(|_| active)
-                .and_then(|live| live.run.read(&live.slot, |s| s.fold.answer()).ok());
+                .and_then(|live| live.run.read(&live.slot, preview).ok());
             (turn.revision(), turn, answer)
         });
         read.collect::<Vec<_>>()
@@ -391,14 +396,14 @@ async fn announce(shared: &Arc<SharedData>, channel: u64) {
             .map(|index| before.swap_remove(index).revision);
         let revision = revision.or(known).unwrap_or(0);
         if known != Some(revision) {
-            if let (Some(pool), Some(answer)) = (shared.pg_pool.as_ref(), answer) {
+            if let (Some(pool), Some((answer, typed))) = (shared.pg_pool.as_ref(), answer) {
                 let ctx = &turn.turn;
                 crate::services::agents::delegation::progress(
                     pool,
                     &ctx.input_origin_ids,
                     ctx.thread_id.unwrap_or(ctx.channel_id),
                     &answer,
-                    ctx.source_message_ids.len() > 1,
+                    typed || ctx.source_message_ids.len() > 1,
                     None,
                 )
                 .await;

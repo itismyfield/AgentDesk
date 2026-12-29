@@ -122,7 +122,7 @@ pub(in crate::services::discord) struct SerenityOutboundClient {
     http: Arc<serenity::Http>,
     slots: Option<Arc<ApiSlots>>,
     reply_required: bool,
-    pub(in crate::services::discord) task_card: bool,
+    pub(in crate::services::discord) task_status: Option<&'static str>,
 }
 
 impl SerenityOutboundClient {
@@ -134,7 +134,7 @@ impl SerenityOutboundClient {
             http,
             slots: Some(slots),
             reply_required: false,
-            task_card: false,
+            task_status: None,
         }
     }
 
@@ -258,10 +258,12 @@ impl SerenityOutboundClient {
             );
         }
         self.pace(channel_id).await;
-        if self.task_card {
-            let mut payload = task_card(content);
-            payload["nonce"] = serde_json::json!(nonce);
-            payload["enforce_nonce"] = serde_json::json!(true);
+        if let Some(status) = self.task_status {
+            let mut payload = task_card(content, status);
+            if let Some(nonce) = nonce {
+                payload["nonce"] = serde_json::json!(nonce);
+                payload["enforce_nonce"] = serde_json::json!(true);
+            }
             return post_message(&self.http, channel_id, payload)
                 .await
                 .map(|m| m.id.to_string())
@@ -274,14 +276,7 @@ impl SerenityOutboundClient {
     }
 }
 
-fn task_card(content: &str) -> serde_json::Value {
-    let status = if content.starts_with("### ❌") {
-        "실패"
-    } else if content.starts_with("###") {
-        "완료"
-    } else {
-        "진행 중"
-    };
+fn task_card(content: &str, status: &str) -> serde_json::Value {
     serde_json::json!(super::super::status_panel_orphan_store::subagent_message(
         content, status, None
     ))
@@ -347,8 +342,8 @@ impl DiscordOutboundClient for SerenityOutboundClient {
         let channel_id = parse_channel_id(target_channel)?;
         let message_id = parse_message_id(message_id).map_err(refused)?;
         self.pace(channel_id).await;
-        if self.task_card {
-            let mut payload = task_card(content);
+        if let Some(status) = self.task_status {
+            let mut payload = task_card(content, status);
             payload["content"] = serde_json::Value::Null;
             return dispatch_channel_edit(&self.http, channel_id, message_id, payload)
                 .await
@@ -373,7 +368,7 @@ impl OutboundDelivery for SerenityOutboundClient {
             http: self.http.clone(),
             slots: self.slots.clone().filter(|_| policy.paced),
             reply_required: policy.reply_required,
-            task_card: self.task_card,
+            task_status: self.task_status,
         };
         Box::pin(async move {
             let footer = intent.footer.clone();

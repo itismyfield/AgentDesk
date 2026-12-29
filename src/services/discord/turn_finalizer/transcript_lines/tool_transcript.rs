@@ -289,20 +289,26 @@ impl ClaudeTools {
         }
     }
 
-    fn observe_notice(&mut self, record: &Value) {
+    fn observe_notice(&mut self, record: &Value, events: &mut Vec<SessionTranscriptEvent>) {
         use crate::services::discord::subagent_events::{
             notice_is_waiting, notification_is_error, notification_is_terminal, task_notice,
         };
 
-        let Some(note) = task_notice(record).filter(|note| {
-            note.kind() == "subagent"
-                && !notice_is_waiting(note)
-                && note.status.as_deref().is_some_and(|status| {
-                    notification_is_terminal(status) && !notification_is_error(status)
-                })
+        let Some(note) = task_notice(record).filter(|n| {
+            !notice_is_waiting(n) && n.status.as_deref().is_some_and(notification_is_terminal)
         }) else {
             return;
         };
+        if let Some(span) = &note.tool_use_id {
+            events.push(SessionTranscriptEvent {
+                span_id: Some(span.clone()),
+                status: Some("completed".into()),
+                ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Task)
+            });
+        }
+        if note.kind() != "subagent" || note.status.as_deref().is_some_and(notification_is_error) {
+            return;
+        }
         let (span, child) = (note.tool_use_id.as_ref(), note.task_id.as_ref());
         let mut owners = self.calls.iter_mut().filter(|(id, call)| {
             let known = call.child.as_ref();
@@ -405,7 +411,6 @@ impl ClaudeTools {
         if record["type"] == "user" {
             self.observe_results(record);
         }
-        self.observe_notice(record);
         false
     }
 
@@ -647,10 +652,14 @@ impl WatcherToolState {
     }
 
     pub(super) fn observe_native_claude_record(&mut self, record: &Value) -> bool {
-        self.native_run
-            .as_mut()
-            .and_then(|run| run.claude.as_mut())
-            .is_some_and(|tools| tools.observe_record(record))
+        let Some(tools) = self.native_run.as_mut().and_then(|run| run.claude.as_mut()) else {
+            return false;
+        };
+        if tools.observe_record(record) {
+            return true;
+        }
+        tools.observe_notice(record, &mut self.transcript_events);
+        false
     }
 
     pub(in crate::services::discord) fn native_codex_started_at(&self) -> Option<DateTime<Utc>> {

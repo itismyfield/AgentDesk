@@ -477,22 +477,6 @@ impl NativeEffectPorts<'_> {
                 } else {
                     None
                 };
-                if claim
-                    .capture()
-                    .origins
-                    .iter()
-                    .any(|id| id.starts_with("dlg:discord:") && id.ends_with("#delivered"))
-                {
-                    crate::services::agents::delegation::progress(
-                        pool,
-                        &turn.input_origin_ids,
-                        turn.channel_id,
-                        "",
-                        true,
-                        None,
-                    )
-                    .await;
-                }
                 receipt_settle::commit_native_receipt(
                     pool,
                     &turn,

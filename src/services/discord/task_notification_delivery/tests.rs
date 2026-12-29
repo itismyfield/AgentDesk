@@ -225,6 +225,7 @@ impl TaskCardTransport for FakeTransport {
         _channel_id: u64,
         content: &str,
         nonce: &str,
+        _status: Option<&'static str>,
     ) -> Result<u64, TaskCardTransportError> {
         self.post_calls.fetch_add(1, Ordering::AcqRel);
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -297,6 +298,7 @@ impl TaskCardTransport for FakeTransport {
         _channel_id: u64,
         _message_id: u64,
         _content: &str,
+        _status: Option<&'static str>,
     ) -> Result<(), TaskCardTransportError> {
         self.edit_calls.fetch_add(1, Ordering::AcqRel);
         Ok(())
@@ -943,7 +945,13 @@ async fn old_restart_after_card_post_reconciles_history_without_nonce_replay_pg(
     assert!(!boundary.resumed);
     let bot = clients.by_key("notify").expect("notify test bot");
     let original_id = transport
-        .post_card(bot, event.scope.channel_id, &seed, &claimed.discord_nonce)
+        .post_card(
+            bot,
+            event.scope.channel_id,
+            &seed,
+            &claimed.discord_nonce,
+            event.payload.card_status(),
+        )
         .await
         .expect("Discord accepted create before worker crash");
     sqlx::query(
@@ -1055,4 +1063,73 @@ async fn old_card_post_boundary_without_history_fails_closed_without_repost_pg()
         retained, 1,
         "ambiguous POST authority must outlive ordinary retention cleanup"
     );
+}
+
+#[tokio::test]
+async fn task_inline_and_completion_payloads_reach_discord_in_their_own_format() {
+    use crate::services::discord::{
+        make_shared_data_for_tests, test_fixtures::discord_http::MockDiscord,
+    };
+    let mock = MockDiscord::start().await;
+    let bot = CardBot::new("notify");
+    let (_, transport) = DiscordTaskCardTransport::new(
+        make_shared_data_for_tests(),
+        [(bot.clone(), mock.http.clone())],
+    );
+    let task = |summary: &str, status: &str, detail: &str| {
+        TaskCardEvent::from_task_prompt(
+        4_912,"claude","fixture",
+        &format!("<task-notification><task-id>t</task-id><status>{status}</status><summary>{summary}</summary>{detail}</task-notification>")
+    ).payload
+    };
+    for (channel, payload, color) in [
+        (
+            7_340_971,
+            task("Monitor event: feed", "completed", "<result>ok</result>"),
+            None,
+        ),
+        (7_340_972, task("build", "completed", ""), None),
+        (
+            7_340_973,
+            task("build", "killed", "<result>done</result>"),
+            Some(0x95A5A6),
+        ),
+        (
+            7_340_974,
+            TaskCardPayload::Subagent("❌ Subagent failed\n> err".into()),
+            Some(0xE74C3C),
+        ),
+        (
+            7_340_975,
+            TaskCardPayload::Subagent("✅ Subagent completed\n> done".into()),
+            Some(0x2ECC71),
+        ),
+    ] {
+        let status = payload.card_status();
+        let content = payload.render(1);
+        let nonce = format!("task-{channel}");
+        let message = transport
+            .post_card(&bot, channel, &content, &nonce, status)
+            .await
+            .unwrap();
+        transport
+            .edit_card(&bot, channel, message, &content, status)
+            .await
+            .unwrap();
+        let calls = mock.successful_requests_for(channel);
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        for call in calls {
+            let body: serde_json::Value =
+                serde_json::from_str(&call[call.find('{').unwrap()..]).unwrap();
+            if let Some(color) = color {
+                let card = &body["components"][0];
+                assert_eq!(card["type"], 17);
+                assert_eq!(card["accent_color"], color);
+                assert_eq!(card["components"][0]["content"], content);
+            } else {
+                assert_eq!(body["content"], content);
+                assert!(body["components"].is_null());
+            }
+        }
+    }
 }

@@ -180,25 +180,18 @@ pub(super) fn process_native_codex_messages(
 ) {
     tools.observe_native_codex_run(record);
     let payload = &record["payload"];
-    if matches!(
-        payload["type"].as_str(),
-        Some("item_started" | "item_completed")
-    ) && payload["item"]["type"] == "CommandExecution"
+    if payload["item"]["type"] == "CommandExecution"
         && tools.codex_rollout.names_started_turn(payload)
         && let Some(id) = tool_id(&payload["item"]["id"])
     {
-        tools.transcript_events.retain(|e| {
-            e.kind != SessionTranscriptEventKind::Task
-                || e.status.as_deref() != Some("running")
-                || e.span_id.as_deref() != Some(id)
-        });
-        if payload["type"] == "item_started" {
-            tools.transcript_events.push(SessionTranscriptEvent {
-                tool_name: Some("CommandExecution".into()),
-                span_id: Some(id.to_owned()),
-                status: Some("running".into()),
-                ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Task)
-            });
+        match payload["type"].as_str() {
+            Some("item_started") => {
+                tools.open_commands.insert(id.to_owned());
+            }
+            Some("item_completed") => {
+                tools.open_commands.remove(id);
+            }
+            _ => {}
         }
     }
     if let Some(span) = completed_item_span(record, tools) {

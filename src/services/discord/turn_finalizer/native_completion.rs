@@ -1,5 +1,6 @@
 use crate::db::session_transcripts::{
-    PersistSessionTranscript, SessionTranscriptEvent, persist_ticketless_run_pg,
+    PersistSessionTranscript, SessionTranscriptEvent, SessionTranscriptEventKind as Kind,
+    persist_ticketless_run_pg,
 };
 use crate::db::turns::{TerminalOutcome, TurnTokenUsage, completed_duration_ms};
 use crate::domain::ids::MessageId;
@@ -153,6 +154,14 @@ fn read_run(
     };
     let codex_started = fold.tools.native_codex_started_at();
     fold.tools.attach_native_claude_tools(&source.transcript);
+    for span in fold.tools.open_commands {
+        fold.tools.transcript_events.push(SessionTranscriptEvent {
+            tool_name: Some("CommandExecution".into()),
+            span_id: Some(span),
+            status: Some("running".into()),
+            ..SessionTranscriptEvent::new(Kind::Task)
+        });
+    }
     Ok(CompletionPayload {
         body: fold.body,
         local_command_parent: terminal.as_ref().and_then(native::local_command_parent),
@@ -241,7 +250,15 @@ impl RunFold {
                 return Err("native completion range read short".into());
             }
             self.digest.update(line.as_bytes());
-            self.record_ids.extend(typed_record_id(&line));
+            if let Some(id) = typed_record_id(&line) {
+                if self.record_ids.first().is_some_and(|first| first != &id) {
+                    self.tools.transcript_events.push(SessionTranscriptEvent {
+                        summary: Some("추가 입력".into()),
+                        ..SessionTranscriptEvent::new(Kind::User)
+                    });
+                }
+                self.record_ids.push(id);
+            }
             let seen = self.tools.transcript_events.len();
             process_watcher_lines(&line, &mut self.state, &mut self.body, &mut self.tools);
             safe_truncate(&mut self.body, MAX_PARTIAL_BYTES);
@@ -283,7 +300,10 @@ fn record_id(row: &serde_json::Value) -> Option<String> {
 }
 
 fn typed_record_id(line: &str) -> Option<String> {
-    let row = serde_json::from_str(line).ok()?;
+    let row: serde_json::Value = serde_json::from_str(line).ok()?;
+    if row["isMeta"] == true {
+        return None;
+    }
     typed(&classify(&row)?, &row).and_then(|_| record_id(&row))
 }
 
@@ -327,7 +347,7 @@ pub(in crate::services::discord::turn_finalizer) async fn persist_ticketless(
         let payload = CompletionPayload::capture_range(&source, Some(save.run), range, true)?;
         Ok::<_, String>((opener, payload))
     });
-    let (opener, mut payload) = read.await.map_err(|e| e.to_string())??;
+    let (opener, payload) = read.await.map_err(|e| e.to_string())??;
     let Some(closed_at) = payload.closed_at else {
         return Ok(());
     };
@@ -362,21 +382,6 @@ pub(in crate::services::discord::turn_finalizer) async fn persist_ticketless(
         let turn_id = format!("claude-run:{channel}:{uuid}");
         (turn_id, uuid, text.unwrap_or_default().to_owned())
     };
-    if let Some(note) = crate::services::discord::subagent_events::task_notice(&opener)
-        && note
-            .status
-            .as_deref()
-            .is_some_and(crate::services::discord::subagent_events::notification_is_terminal)
-        && let Some(span) = note.tool_use_id
-    {
-        payload.events.push(SessionTranscriptEvent {
-            span_id: Some(span),
-            status: Some("completed".into()),
-            ..SessionTranscriptEvent::new(
-                crate::db::session_transcripts::SessionTranscriptEventKind::Task,
-            )
-        });
-    }
     let (provider, hash) = (&shared.provider, &shared.token_hash);
     let preferred = build_namespaced_session_key(hash, provider, &origin.logical_session);
     let session_key = channel_key(shared, provider, channel, preferred)

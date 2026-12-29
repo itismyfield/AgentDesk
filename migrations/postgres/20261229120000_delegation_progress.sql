@@ -22,6 +22,6 @@ FOR EACH ROW WHEN (NEW.provider='codex' AND starts_with(NEW.event_key,'tool:'))
 EXECUTE FUNCTION adk_notify_delegation_result();
 
 CREATE TRIGGER adk_delegation_answer_wakeup
-AFTER INSERT ON session_transcripts
+AFTER INSERT OR UPDATE OF events_json ON session_transcripts
 FOR EACH ROW WHEN (starts_with(NEW.turn_id,'claude-run:') OR starts_with(NEW.turn_id,'discord:'))
 EXECUTE FUNCTION adk_notify_delegation_result();
