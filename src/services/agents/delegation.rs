@@ -873,13 +873,14 @@ fn recorded_target(action: &str) -> Option<u64> {
 async fn change(pool: &PgPool, key: &str, patch: Value) -> Result<bool, String> {
     sqlx::query("WITH changed AS (
         UPDATE audit_logs SET detail=detail || $2::jsonb ||
-            CASE WHEN $2 ? 'card' THEN '{}'::jsonb ELSE '{\"dirty\":true}'::jsonb END
+            CASE WHEN $2 ? 'card' OR $2 ? 'answer' THEN '{}'::jsonb ELSE '{\"dirty\":true}'::jsonb END
         WHERE id=(SELECT id FROM audit_logs WHERE entity_type='delegation_target' AND entity_id=$1 ORDER BY id LIMIT 1)
           AND (NOT detail ? 'mixed' OR NOT $2 ? 'done' OR $2->>'preview'='')
           AND NOT detail @> $2::jsonb AND (NOT detail ? 'done' OR $2 ? 'card' OR $2 ? 'late')
           AND (NOT detail ? 'mixed' OR NOT $2 ? 'preview' OR $2 ? 'done' OR $2->>'preview'='')
           AND (NOT detail ? 'card' OR NOT $2 ? 'card')
-        RETURNING id) SELECT pg_notify('adk_delegation_result','') FROM changed")
+        RETURNING detail) SELECT pg_notify('adk_delegation_result','') FROM changed
+        WHERE NOT $2 ? 'answer' OR detail ? 'dirty'")
         .bind(key).bind(patch).fetch_optional(pool).await.map(|r|r.is_some()).map_err(|e| e.to_string())
 }
 
@@ -1443,6 +1444,33 @@ async fn finish(
     Ok(Some(done))
 }
 
+pub fn card_status(state: &Value) -> (&'static str, &'static str, &'static str) {
+    let quiet = "따로 하실 일은 없어요.";
+    let check = "작업 내용을 확인해 주세요.";
+    match state["phase"].as_str() {
+        _ if state["done"].is_null() && state["hold"] == true => {
+            ("이관 대기", "실패", "앞선 작업이 멈췄는지 확인해 주세요.")
+        }
+        _ if state["mixed"] == true && !state["done"].is_null() => ("답변 확인", "멈춤", check),
+        Some("partial") => ("일부 완료", "멈춤", "남은 작업을 확인해 주세요."),
+        Some("success") => ("결과 전달", "완료", quiet),
+        Some("cancelled") => ("중단", "멈춤", quiet),
+        Some("retained") => ("보관", "멈춤", "보관한 글을 확인해 주세요."),
+        Some("waiting") if state["overdue"] == true => {
+            ("작업 대기 · 기한 경과", "대기", "남은 작업을 기다려요.")
+        }
+        Some("waiting") => ("작업 대기", "대기", quiet),
+        Some(_) => ("실패", "실패", check),
+        None if state["overdue"] == true => (
+            "확인 기한 경과",
+            "진행 중",
+            "약속한 시간까지 끝나지 않았어요. 작업을 확인해 주세요.",
+        ),
+        None if state["preview"].is_string() => ("위임 진행", "진행 중", quiet),
+        None => ("접수", "진행 중", quiet),
+    }
+}
+
 async fn check_delegations(
     pool: &PgPool,
     waker: Option<&dyn RequesterWaker>,
@@ -1536,7 +1564,14 @@ async fn check_delegations(
             publish();
             continue;
         }
-        if state["last"].as_i64().is_some_and(|at| at + 10000 > now) {
+        let view = (
+            card_status(&state),
+            state["preview"].as_str().unwrap_or_default(),
+        );
+        let shown = hex::encode(Sha256::digest(serde_json::to_vec(&view)?));
+        let unchanged =
+            state["done"].is_null() && state["shown"] == shown && state["edit_error"].is_null();
+        if !unchanged && state["last"].as_i64().is_some_and(|at| at + 10000 > now) {
             pending = true;
             continue;
         }
@@ -1551,15 +1586,22 @@ async fn check_delegations(
             .bind(delivery);
         let current: Option<i64> = find.fetch_optional(pool).await?;
         if let Some(id) = current {
-            let edit = tokio::time::timeout(
-                std::time::Duration::from_secs(30),
-                waker.edit(&origin, worker, &state),
-            );
-            match edit.await.unwrap_or_else(|_| Err("edit timeout".into())) {
+            let edit = if unchanged {
+                Ok(())
+            } else {
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(30),
+                    waker.edit(&origin, worker, &state),
+                )
+                .await
+                .unwrap_or_else(|_| Err("edit timeout".into()))
+            };
+            match edit {
                 Ok(()) => {
                     sqlx::query("UPDATE audit_logs SET detail=(CASE WHEN detail-$3::text[]=$2::jsonb-'start'-$3::text[]
-                   THEN detail-'dirty'-'edit_error' ELSE detail END) || jsonb_build_object('last',(extract(epoch FROM clock_timestamp())*1000)::bigint) WHERE id=$1")
-                   .bind(id).bind(&state).bind(delivery).execute(pool).await?;
+                   THEN detail-'dirty'-'edit_error' ELSE detail END) || CASE WHEN $4::text IS NULL THEN '{}'::jsonb
+                   ELSE jsonb_build_object('shown',$4::text,'last',(extract(epoch FROM clock_timestamp())*1000)::bigint) END WHERE id=$1")
+                   .bind(id).bind(&state).bind(delivery).bind((!unchanged).then_some(shown)).execute(pool).await?;
                 }
                 Err(error) => {
                     warn_deferred(pool, id, &state, "edit_error", &error).await?;
