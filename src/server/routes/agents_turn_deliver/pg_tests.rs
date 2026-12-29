@@ -579,18 +579,9 @@ async fn turn_start_refusals_and_new_session_contract_pg() {
     );
     assert_ne!(replay.1["session_cleared"], true);
     assert_eq!(clears().await, [parent.to_string()]);
-    let state = mailbox
-        .v2_request(|owner| owner.as_ref().unwrap().json())
-        .await
-        .unwrap();
-    let admitted = state["admission_binds"].as_array().unwrap();
-    assert_eq!(admitted.len(), 1, "{state}");
-    assert!(
-        admitted[0]["context"]["original"]["text"]
-            .as_str()
-            .unwrap()
-            .contains("fresh-context-9747"),
-        "{state}"
+    assert_eq!(
+        queue_texts(&host.shared, parent.get()).await,
+        ["fresh-context-9747"]
     );
     drop(app);
     host.close().await;
@@ -1726,6 +1717,7 @@ mod rotation {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn new_session_never_discards_input_that_already_waits_pg() {
+        use crate::services::chat::status::queue_texts;
         use crate::services::turn_orchestrator::queued_head::v2_types::{
             AttemptIdentity, AttemptSource, PreparedPayload, TargetIdentity,
         };
@@ -1753,14 +1745,19 @@ mod rotation {
         }
         f.host.shared.restart.legacy_deferred_begin();
         end_turn(&f.host.shared, f.channel).await;
-        assert!(f.advance().await);
-        assert_eq!((f.clears().await, f.kept().await), (1, 1));
-        assert!(f.owner_input().await.contains("handoff rotate-1"));
+        let check_waiting = async |f: &mut Rotating, kept: i64| {
+            assert!(f.advance().await);
+            assert_eq!((f.clears().await, f.kept().await), (1, kept));
+            assert_eq!(
+                queue_texts(&f.host.shared, f.channel).await,
+                ["handoff rotate-1"]
+            );
+        };
+        check_waiting(&mut f, 1).await;
 
         let direct = f.ask("rotate-3").await;
         assert_eq!(direct["status"], "queued", "{direct}");
-        assert!(f.advance().await);
-        assert_eq!((f.clears().await, f.kept().await), (1, 2));
+        check_waiting(&mut f, 2).await;
 
         let attempt = AttemptIdentity {
             nonce: "sent-rotation".into(),
@@ -1792,9 +1789,7 @@ mod rotation {
             })
             .await
             .unwrap();
-        assert!(f.advance().await);
-        assert_eq!((f.clears().await, f.kept().await), (1, 2));
-        assert!(f.owner_input().await.contains("handoff rotate-1"));
+        check_waiting(&mut f, 2).await;
         f.close().await;
     }
 
