@@ -325,7 +325,7 @@ fn claim_for_placement(
                 || snapshot.channels().is_empty(),
                 |id| {
                     !snapshot.channels().contains(&id)
-                        && !intake_route::matches_provider(snapshot, provider, id)
+                        && !intake_route::matches_target(snapshot, provider, id)
                 },
             )
         {

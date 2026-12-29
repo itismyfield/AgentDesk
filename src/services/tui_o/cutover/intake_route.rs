@@ -59,7 +59,7 @@ pub(crate) fn site_home(provider: &str, channel: u64) -> Option<(u64, String, bo
 fn read_home(provider: &str, channel: u64, site_only: bool) -> Option<(u64, String, bool)> {
     super::with_boot_channels(|snapshot| {
         let boot = snapshot?;
-        if !matches_provider(boot, provider, channel) {
+        if !matches_target(boot, provider, channel) {
             return None;
         }
         if site_only {
@@ -193,11 +193,8 @@ pub(crate) fn agy_home_instance(provider: &str, channel: &str, leader: &str) -> 
 
 pub fn agy_parent(channel: u64) -> Option<u64> {
     super::with_boot_channels(|boot| {
-        Some(
-            boot.filter(|b| b.agy_acp_enabled())?
-                .agy_target(channel)?
-                .logical_channel(),
-        )
+        let boot = boot.filter(|b| b.agy_acp_enabled())?;
+        Some(boot.agy_target(channel)?.logical_channel())
     })
 }
 
@@ -205,13 +202,16 @@ pub fn unread_writer(provider: &str, channel: u64) -> Option<RemoteWriter> {
     remote_writer(provider, channel).filter(|_| routed_home(provider, channel).is_none())
 }
 
-pub(super) fn matches_provider(boot: &super::BootChannels, provider: &str, channel: u64) -> bool {
-    if provider == "antigravity" {
-        boot.agy_acp_enabled() && boot.agy_target(channel).is_some()
-    } else {
-        boot.kind(channel)
-            .is_some_and(|kind| Some(kind) == provider_kind(provider))
+fn matches_provider(boot: &super::BootChannels, provider: &str, channel: u64) -> bool {
+    match boot.kind(channel) {
+        Some(kind) => provider_kind(provider) == Some(kind),
+        None => provider == "antigravity" && boot.agy_acp_enabled(),
     }
+}
+
+pub(super) fn matches_target(boot: &super::BootChannels, provider: &str, channel: u64) -> bool {
+    matches_provider(boot, provider, channel)
+        && (provider != "antigravity" || boot.agy_target(channel).is_some())
 }
 
 pub(super) fn remote_in(
@@ -500,7 +500,7 @@ impl Observed {
                 return Claim::NoSnapshot;
             };
             let home = matches!(snapshot.site(channel), super::Site::Home);
-            if !matches_provider(snapshot, provider, channel) {
+            if !matches_target(snapshot, provider, channel) {
                 return Claim::OtherKind;
             }
             if prelaunch_in(snapshot, channel) {
