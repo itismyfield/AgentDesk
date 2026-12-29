@@ -34,12 +34,39 @@ enum Action {
 pub async fn handle(pool: &PgPool, Work { principal, action }: Work) -> Result<Value, Error> {
     let config = crate::config::snapshot().ok_or(Error::Denied)?;
     let remote = &config.remote_agents;
-    if remote.inbound.get(&principal).is_none_or(Vec::is_empty) {
+    let ids = remote.inbound.get(&principal).ok_or(Error::Denied)?;
+    if ids.is_empty() {
         return Err(Error::Denied);
     }
     let mailbox = remote.mailbox.as_ref().ok_or(Error::Denied)?;
+    let mut tx = pool.begin().await?;
     let (id, submit, result) = match action {
-        Action::Probe {} => return Ok(json!({"state":"waiting"})),
+        Action::Probe {} => {
+            static PRIVATE: std::sync::LazyLock<regex::Regex> =
+                std::sync::LazyLock::new(|| regex::Regex::new(r"[/\\\p{C}]|\d{12}").unwrap());
+            let candidates: Vec<(String, String)> = sqlx::query_as(
+                "SELECT id,coalesce(nullif(trim(name_ko),''),trim(name))
+                 FROM agents WHERE id=ANY($1) ORDER BY id",
+            )
+            .bind(ids)
+            .fetch_all(&mut *tx)
+            .await?;
+            let mut agents = Vec::new();
+            for (id, name) in candidates {
+                if id.encode_utf16().count() > 128
+                    || PRIVATE.is_match(&id)
+                    || target(&mut tx, &principal, &id).await?.is_none()
+                {
+                    continue;
+                }
+                let mut agent = json!({"id":id});
+                if !name.is_empty() && !PRIVATE.is_match(&name) {
+                    agent["name"] = json!(name);
+                }
+                agents.push(agent);
+            }
+            return Ok(json!({"state":"waiting","agents":agents}));
+        }
         Action::SubmitWork {
             request_id,
             agent,
@@ -48,24 +75,24 @@ pub async fn handle(pool: &PgPool, Work { principal, action }: Work) -> Result<V
         Action::WorkStatus { request_id } => (request_id, None, false),
         Action::WorkResult { request_id } => (request_id, None, true),
     };
-    let mut tx = pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(11422,1)")
         .execute(&mut *tx)
         .await?;
-    let held: Option<(String,String,String,String,Option<String>)> = sqlx::query_as(
+    let held: Option<(String,String,String,String,Option<String>,bool)> = sqlx::query_as(
         "SELECT w.work_owner,r.requester_agent_id,w.input_digest,
             CASE WHEN w.terminal_digest='declined' THEN 'declined' WHEN w.state='registered' THEN 'waiting'
             WHEN w.state='progress' THEN 'running' WHEN w.state='timed_out' THEN 'expired'
-            WHEN w.state='final' THEN 'final' ELSE 'failed' END,w.reply_text
+            WHEN w.state='final' THEN 'final' ELSE 'failed' END,w.reply_text,
+            w.settled_at IS NOT NULL AND w.deadline_at<=clock_timestamp()
          FROM remote_agent_requests w JOIN decision_requests r ON r.request_id=w.work_decision
-         WHERE w.request_id=$1 AND w.request_text IS NOT NULL FOR UPDATE OF w")
-        .bind(id).fetch_optional(&mut *tx).await?;
-    if let Some((owner, agent, hash, state, reply)) = held {
+         WHERE w.request_id=$1 AND (w.request_text IS NOT NULL OR $2) FOR UPDATE OF w")
+        .bind(id).bind(submit.is_some()).fetch_optional(&mut *tx).await?;
+    if let Some((owner, agent, hash, state, reply, stale)) = held {
         if owner != principal || !allowed(&owner, &agent) {
             return Err(Error::Denied);
         }
         if let Some((requested, text)) = submit
-            && (requested != agent || digest(&text) != hash)
+            && (stale || requested != agent || digest(&text) != hash)
         {
             return Err(Error::Conflict);
         }
