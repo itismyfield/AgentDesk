@@ -32,35 +32,6 @@ pub async fn fetch_latest_session_id(
         .bind(provider).bind(channel).fetch_optional(pool).await
 }
 
-#[derive(FromRow)]
-pub struct DiscordGuideSource {
-    #[sqlx(flatten)]
-    pub prompt: SessionPrompt,
-    pub launch_base: Option<String>,
-    pub launch_runtime: Option<String>,
-}
-
-pub async fn fetch_discord_guide(
-    pool: &PgPool,
-    provider: &str,
-    channel: &str,
-    session: &str,
-) -> Result<Option<DiscordGuideSource>, sqlx::Error> {
-    sqlx::query_as(
-        "SELECT p.*, b.content_sha256 AS launch_base, r.content_sha256 AS launch_runtime
-         FROM provider_session_system_prompts p
-         LEFT JOIN prompt_manifests m ON m.turn_id=p.source_turn_id AND m.channel_id=p.channel_id
-         LEFT JOIN prompt_manifest_layers b ON b.manifest_id=m.id AND b.layer_name='base_discord' AND b.enabled
-         LEFT JOIN prompt_manifest_layers r ON r.manifest_id=m.id AND r.layer_name='agentdesk_runtime_guide' AND r.enabled
-         WHERE p.provider=$1 AND p.channel_id=$2 AND p.provider_session_id=$3",
-    )
-    .bind(provider)
-    .bind(channel)
-    .bind(session)
-    .fetch_optional(pool)
-    .await
-}
-
 pub async fn replace_discord_guide(
     pool: &PgPool,
     row: &SessionPrompt,
