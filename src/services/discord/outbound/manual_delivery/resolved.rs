@@ -10,7 +10,7 @@ pub(in crate::services::discord::outbound) struct ManualNotification<'a> {
     pub source: &'a str,
     pub summary: Option<&'a str>,
     pub delivery_id: Option<ManualOutboundDeliveryId<'a>>,
-    pub headless_nonce_enabled: bool,
+    pub routine_nonce_enabled: bool,
 }
 
 pub(in crate::services::discord::outbound) struct ResolvedManualMessage<'a> {
@@ -22,14 +22,19 @@ pub(in crate::services::discord::outbound) struct ResolvedManualMessage<'a> {
     pub transcript_source_label: Option<&'a str>,
 }
 
-async fn send_resolved_with_origin<C: DiscordOutboundClient>(
+pub(in crate::services::discord::outbound) async fn send_authorized_manual_message<
+    C: DiscordOutboundClient,
+>(
     client: &C,
     dedup: &OutboundDeduper,
-    request: ResolvedManualMessage<'_>,
-    options: Option<&ManualOutboundOptions>,
+    mut request: ResolvedManualMessage<'_>,
+    options: &ManualOutboundOptions,
 ) -> ManualSend {
-    let origin = options.and_then(|options| options.output_origin.as_ref());
-    let command_actor = options.and_then(|options| options.command_audit_actor.clone());
+    request.notification.routine_nonce_enabled = routine_incident_nonce::enabled(
+        options.trusted_internal_outbox,
+        request.notification.source,
+    );
+    let command_actor = options.command_audit_actor.clone();
     let ResolvedManualMessage {
         channel_id_raw,
         target,
@@ -45,30 +50,6 @@ async fn send_resolved_with_origin<C: DiscordOutboundClient>(
         ..
     } = notification;
     let channel_id = ChannelId::new(channel_id_raw);
-    use crate::services::cluster::intake_router_hook::owner_record::output;
-    let scope = match (pg_pool, origin) {
-        (Some(pool), Some(origin)) => Some(output::Scope {
-            pool: pool.clone(),
-            provider: origin.provider().into(),
-            execution: None,
-        }),
-        _ => None,
-    };
-    let guard = match (pg_pool, origin) {
-        (Some(pool), None) if source == "headless_turn" => {
-            output::acquire_unstamped(pool, &channel_id_raw.to_string()).await
-        }
-        _ => output::acquire(scope.as_ref(), &channel_id_raw.to_string(), content, origin).await,
-    };
-    let guard = match guard {
-        Ok(guard) => guard,
-        Err(output::AcquireError::Withheld(reason)) => {
-            return ManualSend::Answered("409 Conflict", reason.into());
-        }
-        Err(output::AcquireError::Database(error)) => {
-            return ManualSend::Answered("503 Service Unavailable", error.to_string());
-        }
-    };
     let command_intent = if let Some(actor) = command_actor {
         let Some(pool) = pg_pool else {
             return ManualSend::Answered(
@@ -91,13 +72,7 @@ async fn send_resolved_with_origin<C: DiscordOutboundClient>(
     } else {
         None
     };
-    let send_result = match guard
-        .run(deliver_manual_notification(client, dedup, notification))
-        .await
-    {
-        Ok(result) => result,
-        Err(error) => return ManualSend::Answered("503 Service Unavailable", error),
-    };
+    let send_result = deliver_manual_notification(client, dedup, notification).await;
     match send_result {
         ManualDeliveryOutcome::Sent {
             message_id,
@@ -151,202 +126,5 @@ async fn send_resolved_with_origin<C: DiscordOutboundClient>(
             tracing::warn!("  [{ts}] ⚠ ROUTE: failed to send to channel {channel_id}: {detail}");
             ManualSend::DiscordFailed(send_result.failure_status(), detail.clone())
         }
-    }
-}
-
-pub(in crate::services::discord::outbound) async fn send_authorized_manual_message<
-    'a,
-    C: DiscordOutboundClient,
->(
-    client: &C,
-    dedup: &OutboundDeduper,
-    mut request: ResolvedManualMessage<'a>,
-    options: &'a ManualOutboundOptions,
-) -> ManualSend {
-    request.notification.headless_nonce_enabled =
-        headless_nonce::headless_discord_nonce_enabled(options.trusted_internal_outbox)
-            || routine_incident_nonce::enabled(
-                options.trusted_internal_outbox,
-                request.notification.source,
-            );
-    send_resolved_with_origin(client, dedup, request, Some(options)).await
-}
-
-#[cfg(test)]
-pub(super) mod origin_tests {
-    use super::*;
-    use crate::services::cluster::intake_router_hook::owner_record::{
-        OwnerIdentity, custody, output,
-    };
-    use crate::services::provider::registry::supported_provider_ids;
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-    };
-    use tokio::sync::Notify;
-
-    pub(in crate::services::discord::outbound) async fn send_resolved_manual_message<
-        C: DiscordOutboundClient,
-    >(
-        client: &C,
-        dedup: &OutboundDeduper,
-        request: ResolvedManualMessage<'_>,
-    ) -> (&'static str, String) {
-        send_resolved_with_origin(client, dedup, request, None)
-            .await
-            .reply()
-    }
-
-    struct Client {
-        pool: PgPool,
-        entered: Notify,
-        release: Notify,
-        guarded: AtomicBool,
-        done: AtomicBool,
-        calls: AtomicUsize,
-    }
-    impl DiscordOutboundClient for Client {
-        async fn post_message(
-            &self,
-            channel: &str,
-            _: &str,
-        ) -> Result<String, DispatchMessagePostError> {
-            let mut guarded = true;
-            for provider in supported_provider_ids() {
-                let mut tx = self.pool.begin().await.unwrap();
-                let available: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
-                    .bind(OwnerIdentity::new(provider, channel).advisory_key())
-                    .fetch_one(&mut *tx)
-                    .await
-                    .unwrap();
-                guarded &= !available;
-                tx.rollback().await.unwrap();
-            }
-            self.guarded.store(guarded, Ordering::SeqCst);
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            self.entered.notify_one();
-            self.release.notified().await;
-            self.done.store(true, Ordering::SeqCst);
-            Ok("99".into())
-        }
-
-        async fn post_text_attachment(
-            &self,
-            _: &str,
-            _: &str,
-            _: Option<&str>,
-            _: Option<&str>,
-        ) -> Result<String, DispatchMessagePostError> {
-            unreachable!()
-        }
-    }
-    async fn send(client: &Client, pool: &PgPool) -> (&'static str, String) {
-        send_resolved_with_origin(
-            client,
-            &OutboundDeduper::new(),
-            ResolvedManualMessage {
-                channel_id_raw: 7336910,
-                target: "channel:7336910",
-                notification: ManualNotification {
-                    channel_id: "7336910",
-                    content: "legacy answer",
-                    bot: "claude",
-                    source: "headless_turn",
-                    summary: None,
-                    delivery_id: None,
-                    headless_nonce_enabled: false,
-                },
-                pg_pool: Some(pool),
-                record_transcript: false,
-                transcript_source_label: None,
-            },
-            None,
-        )
-        .await
-        .reply()
-    }
-    #[tokio::test]
-    async fn output_origin_unstamped_consumer_holds_existing_fences_until_send_pg() {
-        let (db, pool, _) = output::tests::fixture("7336909").await;
-        let single = db.single_pool().await;
-        let client = Arc::new(Client {
-            pool: pool.clone(),
-            entered: Notify::new(),
-            release: Notify::new(),
-            guarded: AtomicBool::new(false),
-            done: AtomicBool::new(false),
-            calls: AtomicUsize::new(0),
-        });
-        let sending = {
-            let client = client.clone();
-            let single = single.clone();
-            tokio::spawn(async move { send(&client, &single).await })
-        };
-        tokio::time::timeout(std::time::Duration::from_secs(5), client.entered.notified())
-            .await
-            .unwrap();
-        assert!(
-            client.guarded.load(Ordering::SeqCst),
-            "actual legacy POST must retain every supported provider owner lock"
-        );
-        let staged = {
-            let client = client.clone();
-            let pool = pool.clone();
-            tokio::spawn(async move {
-                let payload = output::tests::payload("7336910", "90002", "gateway");
-                let id = custody::stage(
-                    &pool,
-                    custody::StageRequest {
-                        payload: &payload,
-                        home_revision: 0,
-                        wait_generation: None,
-                        grace_seconds: 0,
-                    },
-                )
-                .await
-                .unwrap();
-                assert!(
-                    client.done.load(Ordering::SeqCst),
-                    "managed admission cannot precede legacy POST completion"
-                );
-                id
-            })
-        };
-        client.release.notify_one();
-        assert_eq!(sending.await.unwrap().0, "200 OK");
-        assert!(staged.await.unwrap() > 0);
-        assert_eq!(send(&client, &single).await.0, "409 Conflict");
-        assert_eq!(client.calls.load(Ordering::SeqCst), 1);
-        single.close().await;
-        pool.close().await;
-    }
-    #[tokio::test]
-    async fn output_origin_unstamped_consumer_refuses_a_retired_gemini_receipt_pg() {
-        let (_db, pool, _) = output::tests::fixture("7336909").await;
-        let mut payload = output::tests::payload("7336910", "90003", "gateway");
-        payload.provider = "gemini".into();
-        let request = custody::StageRequest {
-            payload: &payload,
-            home_revision: 0,
-            wait_generation: None,
-            grace_seconds: 0,
-        };
-        assert!(custody::stage(&pool, request).await.unwrap() > 0);
-        let client = Client {
-            pool: pool.clone(),
-            entered: Notify::new(),
-            release: Notify::new(),
-            guarded: AtomicBool::new(false),
-            done: AtomicBool::new(false),
-            calls: AtomicUsize::new(0),
-        };
-        client.release.notify_one();
-        assert_eq!(send(&client, &pool).await.0, "409 Conflict");
-        assert_eq!(
-            client.calls.load(Ordering::SeqCst),
-            0,
-            "no POST on any provider"
-        );
-        pool.close().await;
     }
 }

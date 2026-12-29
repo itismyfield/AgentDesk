@@ -138,21 +138,24 @@ async fn insert_owner_row(
     id: &OwnerIdentity,
     owner_instance_id: &str,
     generation: i64,
-    adopted_from_session: bool,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
+    successor: bool,
+) -> Result<u64, sqlx::Error> {
+    let mut sql = String::from(
         "INSERT INTO intake_session_owners
-             (provider, raw_channel_id, owner_instance_id, generation, status, adopted_from_session)
-         VALUES ($1, $2, $3, $4, 'active', $5)",
-    )
-    .bind(id.provider())
-    .bind(id.raw_channel_id())
-    .bind(owner_instance_id)
-    .bind(generation)
-    .bind(adopted_from_session)
-    .execute(&mut **tx)
-    .await?;
-    Ok(())
+             (provider, raw_channel_id, owner_instance_id, generation, status)
+         VALUES ($1, $2, $3, $4, 'active')",
+    );
+    if successor {
+        sql.push_str(" ON CONFLICT (provider, raw_channel_id, generation) DO NOTHING");
+    }
+    let inserted = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(id.provider())
+        .bind(id.raw_channel_id())
+        .bind(owner_instance_id)
+        .bind(generation)
+        .execute(&mut **tx)
+        .await?;
+    Ok(inserted.rows_affected())
 }
 
 async fn supersede_active_owner(
@@ -235,19 +238,7 @@ where
     }
     before_successor_insert().await;
 
-    let inserted = sqlx::query(
-        "INSERT INTO intake_session_owners
-             (provider, raw_channel_id, owner_instance_id, generation, status)
-         VALUES ($1, $2, $3, $4, 'active')
-         ON CONFLICT (provider, raw_channel_id, generation) DO NOTHING",
-    )
-    .bind(id.provider())
-    .bind(id.raw_channel_id())
-    .bind(target_owner)
-    .bind(expected_generation + 1)
-    .execute(&mut **tx)
-    .await?;
-    if inserted.rows_affected() != 1 {
+    if insert_owner_row(tx, id, target_owner, expected_generation + 1, true).await? != 1 {
         return Ok(TransferOutcome::CasConflict);
     }
 

@@ -90,28 +90,17 @@ async fn concurrent_terminals_keep_one_outcome_with_its_own_instant_pg() {
 #[tokio::test]
 async fn analytics_rows_and_receipts_share_a_row_in_either_order_pg() {
     let (db, pool) = database("turn_receipt_analytics").await;
-    let analytics = |turn_id: &str| PersistTurnOwned {
-        turn_id: turn_id.into(),
-        session_key: Some("receipt-session".into()),
-        thread_id: None,
-        thread_title: None,
-        channel_id: "7340".into(),
-        agent_id: Some("receipt-agent".into()),
-        provider: Some("claude".into()),
-        session_id: Some("provider-session".into()),
-        started_at: Some("2026-10-27T15:00:00Z".into()),
-        finished_at: Some("2026-10-27T15:01:00Z".into()),
-        duration_ms: Some(60_000),
-        token_usage: TurnTokenUsage {
-            input_tokens: 11,
-            ..TurnTokenUsage::default()
-        },
-    };
     let ids = origins(&["G-shared"]);
     let at = now_us();
-    upsert_turn_owned_db(Some(&pool), &analytics("discord:7340:21"))
-        .await
-        .unwrap();
+    sqlx::query(
+        "INSERT INTO turns (turn_id, session_key, channel_id, agent_id, provider, session_id,
+                            started_at, finished_at, duration_ms, input_tokens)
+         VALUES ('discord:7340:21', 'receipt-session', '7340', 'receipt-agent', 'claude',
+                 'provider-session', '2026-10-27T15:00:00Z', '2026-10-27T15:01:00Z', 60000, 11)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     assert_eq!(
         stored(&pool, "turns", "discord:7340:21").await,
         (Vec::new(), None, None),
@@ -129,15 +118,33 @@ async fn analytics_rows_and_receipts_share_a_row_in_either_order_pg() {
     )
     .await
     .unwrap();
-    record_turn_receipt(
-        &pool,
-        &receipt("discord:7340:22", &ids, TerminalOutcome::Empty, at),
-    )
-    .await
-    .unwrap();
-    upsert_turn_owned_db(Some(&pool), &analytics("discord:7340:22"))
+    let mut native = receipt("discord:7340:22", &ids, TerminalOutcome::Empty, at);
+    native.started_at = Some("2026-10-27T15:00:00Z");
+    record_native_turn_receipt(&pool, &native, None, None)
         .await
         .unwrap();
+    let entry = PersistTurnOwned {
+        turn_id: native.turn_id.into(),
+        session_key: native.session_key.map(str::to_owned),
+        thread_id: None,
+        thread_title: None,
+        channel_id: native.channel_id.into(),
+        agent_id: native.agent_id.map(str::to_owned),
+        provider: Some(native.provider.into()),
+        session_id: Some("provider-session".into()),
+        started_at: native.started_at.map(str::to_owned),
+        finished_at: Some("2026-10-27T15:01:00Z".into()),
+        token_usage: TurnTokenUsage {
+            input_tokens: 11,
+            ..TurnTokenUsage::default()
+        },
+    };
+    assert!(
+        complete_native_metadata(&pool, &entry, native.outcome)
+            .await
+            .unwrap()
+            .is_some()
+    );
     for turn in ["discord:7340:21", "discord:7340:22"] {
         let (receipt_ids, outcome, confirmed) = stored(&pool, "turns", turn).await;
         assert_eq!(
