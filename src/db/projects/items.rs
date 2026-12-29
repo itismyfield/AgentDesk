@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use super::error::{ProjectError, Result};
 use super::events::{Place, record};
-use super::{Project, claim_issue, conflict, find, invalid, lock, missing, named, pipelines};
+use super::{Project, claim_issue, conflict, find, invalid, lock, missing, named};
 use crate::domain::pipeline::{Condition, Criterion, ItemInput, ItemStatus, Priority, Spec};
 use crate::utils::dag::{self, DagError};
 
@@ -54,6 +54,20 @@ pub struct Item {
 }
 
 impl Item {
+    pub(super) fn goal_report<'a>(&self, report: &'a Value) -> Result<&'a Value> {
+        if let Some(eval) = &self.eval
+            && let Some(name) = eval["goal"]["goal"]["measure"].as_str()
+            && report["status"] != "pending"
+            && (report["status"] != "ok" || !report["measures"][name].is_number())
+        {
+            return Err(invalid(
+                "goal_measure_missing",
+                "도구가 목표 숫자를 돌려주지 않았어요.",
+            ));
+        }
+        Ok(report)
+    }
+
     pub(super) fn issue_changed(&self) -> Result<bool> {
         let (Some(old), Some(_)) = (&self.pinned_spec, self.issue_number) else {
             return Ok(false);
@@ -424,7 +438,7 @@ pub(super) async fn valid(
     if input.skip.is_empty() {
         return Ok(());
     }
-    let current = pipelines::current(conn, project).await?;
+    let current = project.definition(conn).await?;
     let optional = |id: &&String| !current.stage(id).is_some_and(|stage| stage.optional());
     match input.skip.iter().find(optional) {
         Some(stage) => Err(invalid("stage_not_optional", stage)),

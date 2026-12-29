@@ -94,7 +94,7 @@ export function itemTimeline(item: TimelineItem, window: Window, tr: Tr) {
   }
   if (!phases.length) return null;
   const state = activeState ?? (item.status === "needs_decision" ? "needs-you"
-    : !closed ? "scheduled" : item.status === "failed" ? "failed" : "done");
+    : !closed ? "scheduled" : item.user_stopped ? "stopped" : item.status === "failed" ? "failed" : "done");
   const total = last - Math.max(first, from);
   const time = duration(state === "scheduled" ? last - cursor : total, tr);
   const subject = state === "scheduled" ? tr(`${time}째 대기`, `Waiting · ${time}`)
@@ -108,11 +108,11 @@ export function itemTimeline(item: TimelineItem, window: Window, tr: Tr) {
 }
 
 type Item = NonNullable<ReturnType<typeof itemTimeline>>;
-const byTime = (a: Row, b: Row) => a.state === "done" ? b.end - a.end : b.start - a.start;
+const byTime = (a: Row, b: Row) => a.state === "done" || a.state === "stopped" ? b.end - a.end : b.start - a.start;
 const order = (rank: Record<RunState, number>) => (a: Row, b: Row) => rank[a.state] - rank[b.state] || byTime(a, b);
 
 export function projectRows(items: Item[]) {
-  return items.map((item) => item.row).sort(order({ "needs-you": 0, failed: 1, scheduled: 2, running: 2, done: 3 }));
+  return items.map((item) => item.row).sort(order({ "needs-you": 0, failed: 1, scheduled: 2, running: 2, stopped: 3, done: 3 }));
 }
 
 export function projectSummary(items: TimelineItem[], { from, to }: Window, board: Project["board"]) {
@@ -182,7 +182,7 @@ function projectRow(project: Project, items: Item[], window: Window, tr: Tr) {
   return row(project.id, project.name, subject, phases, state);
 }
 
-const workspaceOrder = order({ "needs-you": 0, failed: 1, scheduled: 2, running: 3, done: 4 });
+const workspaceOrder = order({ "needs-you": 0, failed: 1, scheduled: 2, running: 3, stopped: 4, done: 4 });
 export function workspaceRows(projects: Project[], items: TimelineItem[], window: Window, tr: Tr) {
   const groups = new Map<string, Item[]>();
   for (const item of items) {

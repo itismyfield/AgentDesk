@@ -89,14 +89,23 @@ impl Engine {
         (provider, parent): &(String, u64),
         (id, who, token): (Uuid, &str, Uuid),
         origin_id: String,
-        title: &str,
+        (title, existing): (&str, Option<u64>),
         (task, escalate): (String, bool),
         (project, pending): (&Project, Option<Run>),
     ) -> Result<u64> {
         let bots = self.bots.as_ref().context("담당 봇 연결 실패")?;
         let target = bots.input_target(provider, *parent, true).await?;
-        let thread = target.open_thread(*parent, title).await?;
-        let (submit, guide) = if escalate {
+        let thread = match existing {
+            Some(id) => id,
+            None => target.open_thread(*parent, title).await?,
+        };
+        let goal = origin_id.starts_with("project-goal:");
+        let (submit, guide) = if goal {
+            (
+                "판단 결과는 대화에 쓰지 말고",
+                "목표는 사용자만 바꿉니다. 결정 글은 서버가 올립니다. 내부 이름, 번호, 경로 없이 사용자가 읽을 수 있는 말로 근거를 쓰세요.",
+            )
+        } else if escalate {
             (
                 "결과는 대화에 쓰지 말고",
                 r#"사용자만 정할 일은 decision-forum처럼 쉬운 말로 쓰세요. 각 선택지에 받은 key를 그대로 한 번씩 적으세요. key가 없으면 원래 label을 key로 쓰세요. 이름에는 내부 번호를 쓰지 마세요. 이 글이 그대로 올라갑니다. 빠지거나 길면 이유를 보고 고쳐서 다시 내세요. 서버가 선택을 처리하고 결과를 남깁니다. 선택 전에 물음을 거둘 때만 agentdesk decision close <request_id> "결론"으로 닫으세요.
@@ -131,7 +140,8 @@ impl Engine {
                 Ok(current.id == project.id
                     && (pending.is_some() || current == project)
                     && asker(&config, &current) == who
-                    && agent::parent_of(&pool, &who, None).await? == route
+                    && agent::parent_of(&pool, &who, goal.then_some(route.0.as_str())).await?
+                        == route
                     && crate::db::global_stop::current(&pool).await?.is_none())
             })
         });
@@ -257,7 +267,7 @@ impl Engine {
         let title = work::title(open, run);
         let turn = (id, who, token);
         let task = (task, escalate);
-        let start = self.review(&route, turn, origin.clone(), &title, task, claim);
+        let start = self.review(&route, turn, origin.clone(), (&title, None), task, claim);
         let thread = match start.await {
             Ok(thread) => thread,
             Err(error) => {

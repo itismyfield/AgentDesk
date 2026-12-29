@@ -249,6 +249,60 @@ allowed_bot_ids: [900003]
         with self.assertRaisesRegex(InstanceError, "explicit config differs"):
             validate(self.base, self.instance_id, {})
 
+    def install_page_counter(self):
+        source = Path("tests/fixtures/dev_instance_tools/pages.py")
+        (self.worktree / source).parent.mkdir(parents=True)
+        shutil.copyfile(REPOSITORY / source, self.worktree / source)
+        self.git("add", source)
+        self.git("commit", "-qm", "page counter")
+
+    def test_prepare_selects_goal_review_only_for_requested_scenarios(self):
+        self.install_page_counter()
+        selected = self.home / "tui-live.json"
+        external = profile()
+        del external["features"]
+        selected.write_text(json.dumps(external))
+        for name in ("goal-restart-once", "goal-second-opinion", "goal-short-more", "goal-short-more-other"):
+            with self.subTest(name=name):
+                plan = f"other:ordinary\0/goal-short-more/ordinary\0review:{name}\0/review/preland/{name}\0"
+                (self.home / "preland.files").write_text(plan)
+                result = self.cli("prepare", self.worktree, "--profile", selected)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                instance = json.loads(result.stdout)["instance_id"]
+                current = validate(self.base, instance, {})["profile"]
+                self.assertIs(current["features"].get("project_goals", False), name != "goal-short-more-other")
+
+    def test_project_goal_review_uses_both_bound_channels_and_measures_finished_pages(self):
+        from scripts.dev_instance.config import build_config, build_org
+
+        self.install_page_counter()
+        selected = profile()
+        selected["features"]["project_goals"] = True
+        prepared = self.prepare(selected)
+        root = Path(prepared["root"])
+        current = validate(self.base, self.instance_id, {})["profile"]
+        config = build_config(root, current, prepared["api"]["port"], prepared["postgres"]["port"], self.instance_id)
+        self.assertIn("goalcheck", config["workspaces"])
+        workspace = config["workspaces"]["goalcheck"]
+        owner = next(a for a in config["agents"] if a["id"] == workspace["decision_agent"])
+        routes = build_org(root, current)["channels"]["by_id"]
+        for provider, channel in zip(("claude", "codex"), selected["channels"]):
+            self.assertEqual(owner["channels"][provider]["id"], channel)
+            self.assertEqual(routes[channel]["agent"], owner["id"])
+            self.assertEqual(routes[channel]["provider"], provider)
+
+        def invoke(tool, **fields):
+            program, *args = workspace["tools"][tool]["argv"]
+            data = json.dumps({"runs": [{"run_id": "sample", **fields}]})
+            result = subprocess.check_output([Path(workspace["tools_dir"]) / program, *args], input=data, text=True)
+            return json.loads(result)["results"]["sample"]
+
+        self.assertIn("pages", workspace["tools"]["count"]["measures"])
+        for item, expected in (("first", 1), ("extra", 2)):
+            pages = invoke("draft", item={"id": item})["outputs"]["pages"]
+            measured = invoke("count", inputs={"make": {"pages": {"value": pages}}})
+            self.assertEqual(measured["measures"]["pages"], expected)
+
     def test_project_workspace_is_local_and_cannot_be_redirected(self):
         self.prepare()
         root = self.base / self.instance_id
