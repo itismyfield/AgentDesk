@@ -17,7 +17,14 @@ pub enum IdleRelay {
     Pending,
 }
 
-fn inspect(record: &HostedExecution) -> io::Result<Option<(PathBuf, Header, Prefix, u64)>> {
+type Inspected = Option<(PathBuf, Header, Prefix, u64)>;
+
+async fn inspect(record: &HostedExecution) -> io::Result<Inspected> {
+    let scope = record.clone();
+    tokio::task::spawn_blocking(move || read(&scope)).await?
+}
+
+fn read(record: &HostedExecution) -> io::Result<Inspected> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "recorded ACP identity changed");
     let (owner, source) = (&record.owner, &record.source_ref.initial_source);
     let (id, dir) =
@@ -51,43 +58,36 @@ fn inspect(record: &HostedExecution) -> io::Result<Option<(PathBuf, Header, Pref
 }
 
 async fn poll(record: &HostedExecution, idle: bool) -> io::Result<IdleRelay> {
-    let scope = record.clone();
-    let read = tokio::task::spawn_blocking(move || inspect(&scope)).await??;
-    let Some((dir, header, mut prefix, end)) = read else {
-        return Ok(match idle {
-            true => IdleRelay::Pending,
-            false => IdleRelay::Sealed,
-        });
+    use IdleRelay::*;
+    let Some((dir, header, mut prefix, end)) = inspect(record).await? else {
+        return Ok(if idle { Pending } else { Sealed });
     };
     let channel = header.destination;
     let asked = match idle {
         true => relay::retire_idle(&dir, header, end).await,
         false => relay::close(&dir, header).await,
     };
-    let ended = match asked {
-        Ok(true) => return Ok(IdleRelay::Retiring),
-        Ok(false) => false,
+    match asked {
+        Ok(true) => Ok(Retiring),
+        Ok(false) => Ok(Pending),
         Err(error)
             if matches!(
                 error.kind(),
                 io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
             ) =>
         {
-            tokio::task::spawn_blocking(move || {
+            let ended = tokio::task::spawn_blocking(move || {
                 let end = prefix.durable_end()?;
                 match idle {
                     true => relay::sealed_quiet(prefix, end),
                     false => relay::ended((&dir, channel), prefix, end),
                 }
             })
-            .await??
+            .await??;
+            Ok(if ended { Sealed } else { Pending })
         }
-        Err(error) => return Err(error),
-    };
-    Ok(match ended {
-        true => IdleRelay::Sealed,
-        false => IdleRelay::Pending,
-    })
+        Err(error) => Err(error),
+    }
 }
 
 pub async fn end_relay(record: &HostedExecution, idle: bool) -> io::Result<IdleRelay> {
@@ -107,8 +107,7 @@ pub async fn end_relay(record: &HostedExecution, idle: bool) -> io::Result<IdleR
 }
 
 pub async fn leave_quiet(record: &HostedExecution) -> io::Result<bool> {
-    let scope = record.clone();
-    match tokio::task::spawn_blocking(move || inspect(&scope)).await?? {
+    match inspect(record).await? {
         Some((dir, header, _, end)) => relay::retire_quiet(&dir, header, end).await,
         None => Ok(false),
     }
