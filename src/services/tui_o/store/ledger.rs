@@ -224,14 +224,14 @@ thread_local! {
 
 pub(in crate::services::tui_o) type Prefix = (u64, ShadowProvider, UnitKind);
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub(in crate::services::tui_o) enum CompactKey {
     Tool([u8; 24]),
     Message([u8; 24], u16),
     Uuid(uuid::Uuid, bool),
 }
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub(in crate::services::tui_o) enum ResultKey<S> {
     Compact(CompactKey),
     Text(S),
@@ -240,6 +240,8 @@ pub(in crate::services::tui_o) enum ResultKey<S> {
 pub(in crate::services::tui_o) type CardKey = ResultKey<Box<str>>;
 pub(in crate::services::tui_o) type CardMap<V> =
     BTreeMap<Prefix, hashbrown::HashMap<Arc<CardKey>, V, RandomState>>;
+
+pub(in crate::services::tui_o) type CardSnapshot = BTreeMap<Prefix, exclusions::CardCalls>;
 
 pub(in crate::services::tui_o) fn prefix(key: &UnitKey) -> Prefix {
     (key.channel_id, key.provider, key.kind)
