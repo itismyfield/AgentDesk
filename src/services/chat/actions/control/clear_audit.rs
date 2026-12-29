@@ -12,6 +12,9 @@ pub(in crate::services::chat) const SESSION_CLEAR_FAILED_RESPONSE: &str =
 struct ClearOwnerRefused(String);
 
 pub fn failure_reply(error: &anyhow::Error) -> String {
+    if let Some(refusal) = error.downcast_ref::<super::SwitchInProgress>() {
+        return refusal.to_string();
+    }
     error
         .downcast_ref::<ClearOwnerRefused>()
         .map(ToString::to_string)

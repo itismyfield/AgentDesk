@@ -65,10 +65,11 @@ where
     let gate = match gate.unwrap_or_else(|| Gate::begin(&shared, channel, false)) {
         Ok(gate) => gate,
         Err(_) => {
+            let switching = switch.as_ref().is_some_and(|s| s.outcome.mode.is_some());
             drop(switch);
             let held = restart_gate::held(&shared, channel);
             let waited = restart_gate::wait_completed(&operation).await;
-            return say(waited.unwrap_or_else(|| busy(held.map(|held| held.0)))).await;
+            return say(waited.unwrap_or_else(|| busy(held, switching))).await;
         }
     };
     if let Some(response) = restart_gate::completed(&operation) {
@@ -153,9 +154,10 @@ where
     said
 }
 
-fn busy(held: Option<std::time::Duration>) -> String {
+fn busy(held: Option<(std::time::Duration, bool)>, switching: bool) -> String {
     match held {
-        Some(held) => format!(
+        Some((_, true)) | None if switching => super::super::control::SwitchInProgress.to_string(),
+        Some((held, _)) => format!(
             "다른 재시작 요청을 처리하고 있습니다({}초 경과).",
             held.as_secs()
         ),

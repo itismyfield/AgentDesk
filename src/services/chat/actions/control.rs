@@ -32,6 +32,10 @@ pub(super) use provider_reset::consume_reflected;
 use provider_reset::{consume_saved_settings, resolve_session_key_for_clear};
 pub use provider_reset::{reset_channel_provider_state, reset_provider_session_if_pending};
 
+#[derive(Debug, thiserror::Error)]
+#[error("전환 중이에요. 전환이 끝난 뒤 다시 시도해 주세요.")]
+pub(super) struct SwitchInProgress;
+
 pub async fn clear_channel_session_state(
     io: TurnIo,
     shared: &Arc<SharedData>,
@@ -55,10 +59,9 @@ async fn clear_channel_session_state_with_audit(
     let _order = {
         use super::super::queue::input_owner::restart_gate::held;
         let changing = || held(shared, channel_id).is_some_and(|(_, mode)| mode);
-        let refusal = "전환 중이에요. 전환이 끝난 뒤 다시 시도해 주세요.";
-        anyhow::ensure!(!changing(), refusal);
+        anyhow::ensure!(!changing(), SwitchInProgress);
         let order = crate::services::session_host::thread_host::order(channel_id.get()).await;
-        anyhow::ensure!(!changing(), refusal);
+        anyhow::ensure!(!changing(), SwitchInProgress);
         order
     };
     #[cfg(unix)]
