@@ -56,6 +56,7 @@ dependencies = [
  "toml_edit",
  "tracing",
  "tracing-subscriber",
+ "tungstenite",
  "unicode-width",
  "ureq",
  "url",

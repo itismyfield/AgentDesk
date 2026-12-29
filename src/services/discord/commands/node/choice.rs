@@ -7,9 +7,7 @@ use crate::db::channel_home_preferences::{self as homes, WriteOutcome};
 use crate::domain::ids::{ChannelId, UserId};
 use crate::domain::provider::ProviderKind;
 use crate::services::channel_roles::config_projection::inherited_settings_parent;
-use crate::services::cluster::intake_router_hook::{
-    EffectiveIntakeRoutingConfig, owner_record::OwnerIdentity,
-};
+use crate::services::cluster::intake_router_hook::owner_record::OwnerIdentity;
 use crate::services::cluster::node_registry::node_supports_intake_provider;
 use crate::services::discord::SharedData;
 
@@ -31,18 +29,65 @@ pub struct NodeChoice {
     pub hostname: Option<String>,
     pub status: String,
     pub session_api_routable: bool,
-    pub labels: Vec<String>,
     pub direct: bool,
 }
 
-pub fn intake_routing_unavailable_message(effective: &EffectiveIntakeRoutingConfig) -> String {
-    format!(
-        "`/node`는 현재 사용할 수 없습니다. 현재 intake routing mode는 `{}` (source: `{}`)입니다. \
-         `cluster.intake_routing.enabled=true` 및 `mode=enforce`로 설정하거나 \
-         긴급 시 `ADK_INTAKE_ROUTING_MODE=enforce` override로 실행해야 노드 선택을 저장합니다.",
-        effective.mode.as_str(),
-        effective.source.as_str()
-    )
+pub const DISABLED: &str = "컴퓨터 선택 기능이 꺼져 있어요.";
+
+fn hostname(name: Option<&str>, nodes: &[serde_json::Value]) -> String {
+    let Some(host) = name.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "이름 확인 불가".into();
+    };
+    let host = host.trim_end_matches(".local");
+    let family = |s: &str| {
+        let name = s.to_ascii_lowercase();
+        if name.contains("macbook") {
+            Some("맥북")
+        } else if name.contains("mac-mini") || name.contains("macmini") {
+            Some("맥 미니")
+        } else {
+            None
+        }
+    };
+    let label = family(host);
+    if let Some(label) = label
+        && !nodes
+            .iter()
+            .filter_map(|n| n["hostname"].as_str())
+            .any(|n| n.trim_end_matches(".local") != host && family(n) == Some(label))
+    {
+        return label.into();
+    }
+    host.to_owned()
+}
+
+pub fn computer_name(id: &str, nodes: Option<&[serde_json::Value]>) -> String {
+    match id {
+        "실행 중인 세션 없음" => "없음".into(),
+        "확인 불가" => id.into(),
+        _ => {
+            let Some(nodes) = nodes else {
+                return "확인 불가".into();
+            };
+            let node = nodes.iter().find(|n| n["instance_id"] == id);
+            use crate::services::cluster::node_registry::resolve_self_instance_id_without_config;
+            if node.is_none()
+                && (id == "single-node" || id == resolve_self_instance_id_without_config())
+            {
+                let local = crate::services::platform::hostname_short();
+                return hostname(Some(&local), nodes);
+            }
+            hostname(node.and_then(|n| n["hostname"].as_str()), nodes)
+        }
+    }
+}
+
+impl NodeChoice {
+    pub(super) fn name(&self) -> String {
+        self.hostname
+            .clone()
+            .unwrap_or_else(|| "이름 확인 불가".into())
+    }
 }
 
 pub async fn channel_node_override(
@@ -83,12 +128,6 @@ pub fn node_choice_from_json(node: &serde_json::Value) -> Option<NodeChoice> {
         status: node["status"].as_str().unwrap_or("unknown").to_owned(),
         session_api_routable: node["session_api_routable"].as_bool() == Some(true),
         direct: crate::services::cluster::intake_worker_capabilities::direct_relay(node),
-        labels: node["labels"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|label| label.as_str().map(str::to_owned))
-            .collect(),
     })
 }
 
@@ -96,25 +135,33 @@ pub async fn list_online_node_choices(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
 ) -> Result<Vec<NodeChoice>, String> {
-    let Some(pool) = shared.pg_pool.as_ref() else {
-        return Err(
-            "Postgres pool is unavailable; cluster node registry cannot be read.".to_string(),
-        );
-    };
-    let lease_ttl_secs = crate::config::runtime_config()
+    Ok(choices(
+        &registry_nodes(shared.pg_pool.as_ref()).await?,
+        provider,
+    ))
+}
+
+pub async fn registry_nodes(pool: Option<&sqlx::PgPool>) -> Result<Vec<serde_json::Value>, String> {
+    let pool = pool.ok_or("컴퓨터 목록을 읽지 못했어요.")?;
+    let ttl = crate::config::runtime_config()
         .cluster
         .lease_ttl_secs
         .max(1);
-    let nodes =
-        crate::services::cluster::node_registry::list_worker_nodes(pool, lease_ttl_secs).await?;
+    crate::services::cluster::node_registry::list_worker_nodes(pool, ttl).await
+}
+
+pub fn choices(nodes: &[serde_json::Value], provider: &ProviderKind) -> Vec<NodeChoice> {
     let mut choices: Vec<_> = nodes
         .iter()
         .filter(|node| node_supports_intake_provider(node, provider.as_str()))
         .filter_map(node_choice_from_json)
+        .map(|mut node| {
+            node.hostname = Some(hostname(node.hostname.as_deref(), nodes));
+            node
+        })
         .collect();
     choices.sort_by(|a, b| a.instance_id.cmp(&b.instance_id));
-    choices.truncate(NODE_PICKER_MAX_OPTIONS - 1);
-    Ok(choices)
+    choices
 }
 
 pub fn default_home(channel: u64) -> Option<String> {
@@ -131,7 +178,7 @@ pub fn node_selection_rejection(
     use crate::services::session_host::thread_host::{PolicyHost, configured_policy};
     use crate::services::tui_o::cutover::intake_route::configured_home;
     if node.status != "online" || !node.session_api_routable {
-        return Some("선택한 노드가 꺼져 있거나 세션 API 접속점이 없습니다.");
+        return Some("선택한 컴퓨터가 꺼져 있거나 세션에 연결할 수 없어요.");
     }
     let home = configured_home(provider.as_str(), channel);
     if node.direct {

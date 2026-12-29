@@ -160,12 +160,14 @@ fn policy_for(channel: u64, relation: impl FnOnce() -> Relation, selected: bool)
         Some(endpoint) => (Some(endpoint), None),
         None => match relation() {
             Relation::NotChild => (None, None),
-            Relation::Unresolved => return PolicyHost::Unknown("thread parent unresolved"),
+            Relation::Unresolved => {
+                return PolicyHost::Unknown("스레드의 부모 채널을 확인하지 못했어요");
+            }
             Relation::Child { parent } => (core_endpoint(parent), Some(parent)),
         },
     };
     if held(channel) || via_parent.is_some_and(held) {
-        return PolicyHost::Unknown("session host assignment withheld");
+        return PolicyHost::Unknown("세션을 실행할 컴퓨터 지정이 보류됐어요");
     }
     let selected = selected
         .then(|| selected_home(via_parent.unwrap_or(channel)))
@@ -174,7 +176,7 @@ fn policy_for(channel: u64, relation: impl FnOnce() -> Relation, selected: bool)
         (Some(base), Some(node)) => match base.on_node(&node) {
             Some(endpoint) => Some(endpoint),
             None if relayed(channel) => return PolicyHost::Unconfigured,
-            None => return PolicyHost::Unknown("selected node has no matching endpoint"),
+            None => return PolicyHost::Unknown("선택한 컴퓨터에 연결할 주소가 없어요"),
         },
         _ => configured,
     };
@@ -187,7 +189,7 @@ fn policy_for(channel: u64, relation: impl FnOnce() -> Relation, selected: bool)
         (Some(host), Some(endpoint)) if endpoint.host == host => endpoint,
         (Some(host), _) => match local_cores().into_iter().find(|core| core.host == host) {
             Some(core) => core,
-            None => return PolicyHost::Unknown("chosen session host is not on this node"),
+            None => return PolicyHost::Unknown("선택한 세션은 다른 컴퓨터에서 실행돼요"),
         },
     };
     endpoint.session_name = build_hosted_session_name(channel);

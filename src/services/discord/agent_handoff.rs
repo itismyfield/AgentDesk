@@ -8,6 +8,7 @@ use super::router::{HeadlessTurnStartError, HeadlessTurnStartOutcome};
 use crate::db::agents::AgentChannelBindings;
 use crate::domain::agent_handoff::{HandoffMessageKind, InterruptPolicy};
 use crate::domain::bot_role::UtilityBotRole;
+use crate::domain::channel::ChannelInfo;
 use crate::domain::outbound::key::ManualOutboundDeliveryId;
 use crate::domain::provider::ProviderKind;
 use crate::services::agents::delegation::DelegationTerms;
@@ -16,6 +17,7 @@ use crate::services::discord::outbound::send_gate::{
     ManualOutboundOptions, ManualSend, send_manual_message,
 };
 use crate::services::message_outbox::source_registry::SendCallerClass;
+use crate::services::session_host::surface_policy::VerifiedSurface;
 
 mod thread_worker;
 
@@ -133,23 +135,48 @@ impl AgentHandoffError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReplyRoute {
     Mailbox,
+    Bound,
     ChannelOnly,
     Requester(u64),
 }
 
+async fn origin_channel(registry: &HealthRegistry, from: Option<u64>) -> Option<ChannelInfo> {
+    use super::session_runtime::timed_channel_read;
+    let channel = super::id_bridge::channel_from_raw(from?).ok()?;
+    let role = UtilityBotRole::Command;
+    let http = registry.bots.resolve_utility_bot_http(role).ok()?;
+    let result = timed_channel_read(&http, channel, "handoff_origin").await;
+    let info = result.ok()?.guild()?;
+    (info.id.get() == channel.get()).then(|| super::id_bridge::channel_info(&info))
+}
+
 async fn resolve_reply_route(
-    pg_pool: &PgPool,
-    agent_id: &str,
+    pool: &PgPool,
+    agent: &str,
+    from: Option<u64>,
+    origin: Option<&ChannelInfo>,
 ) -> Result<ReplyRoute, AgentHandoffError> {
-    let routable = crate::db::agents::load_agent_channel_bindings_pg(pg_pool, agent_id.trim())
+    let b = crate::db::agents::load_agent_channel_bindings_pg(pool, agent.trim())
         .await
-        .map_err(|error| {
-            AgentHandoffError::internal(format!("query reply-target channels: {error}"))
-        })?
-        .and_then(|bindings| bindings.primary_channel())
-        .is_some();
-    Ok(if routable {
-        ReplyRoute::Mailbox
+        .map_err(|e| AgentHandoffError::internal(format!("query reply-target channels: {e}")))?
+        .unwrap_or_default();
+    let Some(address) = b.primary_channel() else {
+        return Ok(ReplyRoute::ChannelOnly);
+    };
+    let Some(id) = from else {
+        return Ok(ReplyRoute::Mailbox);
+    };
+    let Some(bound) = crate::config::channel_snowflake(&address) else {
+        return Ok(ReplyRoute::ChannelOnly);
+    };
+    Ok(if bound == id {
+        ReplyRoute::Bound
+    } else if origin
+        .filter(|surface| surface.id.get() == id)
+        .and_then(VerifiedSurface::checked_parent)
+        == Some(bound)
+    {
+        ReplyRoute::Requester(id)
     } else {
         ReplyRoute::ChannelOnly
     })
@@ -160,15 +187,20 @@ fn reply_expectation_contract(
     expect_reply: bool,
     reply_route: ReplyRoute,
 ) -> String {
+    let note = if reply_route == ReplyRoute::Bound {
+        ""
+    } else {
+        "(요청 채널 미상) "
+    };
     match (expect_reply, reply_route) {
         (true, ReplyRoute::Requester(channel)) => format!(
             "──────────\n📨 **회신 필수 계약**: 작업 결과와 상세 결론을 원 요청 채널 <#{channel}>에 `agentdesk send --target channel:{channel} --content \"...\"`로 직접 게시하세요."
         ),
-        (true, ReplyRoute::Mailbox) => format!(
-            "──────────\n📨 **회신 필수 계약**: 이 핸드오프는 회신을 요구합니다. 작업/검토를 마치면 결과·결론을 요청자 `{from_agent_id}`에게 반드시 회신하세요. 회신은 `agentdesk send-to-agent --from <self> --to {from_agent_id} --message \"...\" --expect-reply false` 로 보냅니다(현재 요청의 callback 정보·채널 규칙 우선)."
+        (true, ReplyRoute::Mailbox | ReplyRoute::Bound) => format!(
+            "──────────\n📨 **회신 필수 계약**: 이 핸드오프는 회신을 요구합니다. 작업/검토를 마치면 결과·결론을 요청자 `{from_agent_id}`에게 반드시 회신하세요. {note}회신은 `agentdesk send-to-agent --from <self> --to {from_agent_id} --message \"...\" --expect-reply false` 로 보냅니다(현재 요청의 callback 정보·채널 규칙 우선)."
         ),
         (true, ReplyRoute::ChannelOnly) => format!(
-            "──────────\n📨 **회신 필수 계약**: 이 핸드오프는 회신을 요구합니다. 작업/검토를 마치면 결과·결론을 반드시 보고하세요. 단 요청자 `{from_agent_id}`는 메일박스가 없어 `send-to-agent`로 회신할 수 없습니다 — 이 핸드오프가 도착한 채널에 결과를 보고하세요."
+            "──────────\n📨 **회신 필수 계약**: 이 핸드오프는 회신을 요구합니다. 작업/검토를 마치면 결과·결론을 반드시 보고하세요. {note}요청자 `{from_agent_id}`의 회신 채널을 확인할 수 없어 `send-to-agent`로 회신할 수 없습니다 — 이 핸드오프가 도착한 채널에 결과를 보고하세요."
         ),
         (false, _) => "──────────\n📭 **회신 불필요 계약**: 이 핸드오프는 회신을 요구하지 않습니다. 별도 보고 없이 처리하세요(중대한 이슈를 발견한 경우에만 자율적으로 회신).".to_string(),
     }
@@ -271,10 +303,7 @@ fn resolve_agent_handoff_turn_target(
     let provider = bindings
         .resolved_primary_provider_kind()
         .ok_or_else(|| AgentHandoffError::channel_unset(to_agent_id))?;
-    let Some(channel_id_num) = crate::config::resolve_channel_alias(&channel_id)
-        .or_else(|| channel_id.parse::<u64>().ok())
-        .filter(|id| *id > 0)
-    else {
+    let Some(channel_id_num) = crate::config::channel_snowflake(&channel_id) else {
         return Err(AgentHandoffError::internal(format!(
             "agent {to_agent_id} channel is invalid: {channel_id}"
         )));
@@ -352,6 +381,7 @@ impl HandoffInput {
 pub async fn start_agent_handoff_turn(
     registry: &HealthRegistry,
     pg_pool: &PgPool,
+    from_channel_id: Option<u64>,
     from_agent_id: &str,
     to_agent_id: &str,
     prompt: &str,
@@ -373,7 +403,8 @@ pub async fn start_agent_handoff_turn(
         .ok_or_else(|| AgentHandoffError::agent_not_found(to_agent_id_trimmed))?;
 
     let reply_route = if expect_reply == Some(true) {
-        resolve_reply_route(pg_pool, from_agent_id).await?
+        let origin = origin_channel(registry, from_channel_id).await;
+        resolve_reply_route(pg_pool, from_agent_id, from_channel_id, origin.as_ref()).await?
     } else {
         ReplyRoute::Mailbox
     };
@@ -411,7 +442,26 @@ pub async fn start_agent_handoff_turn(
     map_turn_start_result(&target, result)
 }
 
+pub(super) fn public_handoff(
+    from_agent_id: &str,
+    to_agent_id: &str,
+    origin: Option<&str>,
+    message: &str,
+) -> String {
+    let short = |s: &str| {
+        super::formatting::truncate_chars(&s.split_whitespace().collect::<Vec<_>>().join(" "), 40)
+    };
+    format!(
+        "**{} → {}** · {}\n{}",
+        short(from_agent_id),
+        short(to_agent_id),
+        origin.unwrap_or("보낸 채널 미상"),
+        super::session_notice::public_input(message)
+    )
+}
+
 pub struct AgentCommandRequest<'a> {
+    pub from_channel_id: Option<u64>,
     pub from_agent_id: &'a str,
     pub to_agent_id: &'a str,
     pub message: &'a str,
@@ -427,6 +477,7 @@ pub async fn send_agent_handoff(
     audit_actor: CommandActor,
 ) -> Result<AgentHandoffResponse, AgentHandoffError> {
     let AgentCommandRequest {
+        from_channel_id,
         from_agent_id,
         to_agent_id,
         message,
@@ -455,8 +506,9 @@ pub async fn send_agent_handoff(
         .primary_channel()
         .ok_or_else(|| AgentHandoffError::channel_unset(to_agent_id))?;
 
+    let origin = origin_channel(registry, from_channel_id).await;
     let reply_route = if expect_reply == Some(true) {
-        resolve_reply_route(pg_pool, from_agent_id).await?
+        resolve_reply_route(pg_pool, from_agent_id, from_channel_id, origin.as_ref()).await?
     } else {
         ReplyRoute::Mailbox
     };
@@ -470,6 +522,10 @@ pub async fn send_agent_handoff(
     );
     let target = format!("channel:{channel_id}");
     let command = UtilityBotRole::Command.alias();
+    let origin = origin.map(|info| format!("#{}", info.name));
+    let visible = public_handoff(from_agent_id, to_agent_id, origin.as_deref(), message);
+    use super::outbound::manual_delivery::HandoffPost;
+    let post = HandoffPost::new(pg_pool, delivery_id, &content, visible);
     let sent = send_manual_message(
         registry,
         Some(pg_pool),
@@ -477,6 +533,7 @@ pub async fn send_agent_handoff(
         (None, delivery_id),
         ManualOutboundOptions {
             command_audit_actor: Some(audit_actor),
+            handoff: Some(post),
             ..Default::default()
         },
         SendCallerClass::LoopbackInternal,
@@ -568,6 +625,14 @@ mod tests {
         );
         assert!(contract.contains("--to project-agentdesk"));
         assert!(contract.contains("--expect-reply false"));
+        let request = reply_expectation_contract("alice", true, ReplyRoute::Bound);
+        assert!(request.contains("--to alice --message"));
+        assert!(request.contains("--expect-reply false"));
+        assert!(contract.contains("요청 채널 미상") && !contract.contains("--channel-kind"));
+        assert!(
+            reply_expectation_contract("alice", true, ReplyRoute::Requester(13))
+                .contains("--target channel:13 ")
+        );
     }
 
     #[test]
@@ -694,6 +759,25 @@ mod tests {
         let pool = db.connect_and_migrate().await;
         seed_agent(&pool, "sec", Some("7100001"), "claude").await;
         seed_agent(&pool, "worker", Some("7100012"), "claude").await;
+        assert_eq!(
+            resolve_reply_route(&pool, "worker", Some(7100012), None)
+                .await
+                .unwrap(),
+            ReplyRoute::Bound
+        );
+        let thread = ChannelInfo::thread_for_test(7100100, 7100001);
+        for (sender, route) in [
+            ("sec", ReplyRoute::Requester(7100100)),
+            ("unregistered", ReplyRoute::ChannelOnly),
+            ("worker", ReplyRoute::ChannelOnly),
+        ] {
+            assert_eq!(
+                resolve_reply_route(&pool, sender, Some(7100100), Some(&thread))
+                    .await
+                    .unwrap(),
+                route
+            );
+        }
         let HandoffOrigin {
             metadata,
             delegation,
@@ -707,6 +791,7 @@ mod tests {
         let start = start_agent_handoff_turn(
             &registry,
             &pool,
+            None,
             "sec",
             "worker",
             "prompt",

@@ -347,6 +347,95 @@ pub async fn channel_message_value(
     discord_json(http, Request::new(route, LightMethod::Get), "read").await
 }
 
+pub(super) enum Handoff {
+    Ordinary,
+    Received(Box<Message>),
+    Duplicate,
+}
+
+pub(super) async fn handoff_input(
+    pool: &sqlx::PgPool,
+    scope: &str,
+    input: Option<&str>,
+    message: Option<u64>,
+) -> anyhow::Result<(String, Option<u64>)> {
+    use crate::db::postgres::shared_config::{Setting, insert_discord_handoff};
+    let entry = Setting("discord_handoff", scope);
+    if let Some(input) = input {
+        let pending = serde_json::to_string(&(input, None::<u64>))?;
+        if insert_discord_handoff(pool, scope, &pending).await? {
+            return Ok((input.to_owned(), None));
+        }
+    }
+    let raw = entry.read(pool).await?.ok_or(sqlx::Error::RowNotFound)?;
+    let (text, posted): (String, Option<u64>) = serde_json::from_str(&raw)?;
+    if let Some(id) = message
+        && posted.is_none()
+    {
+        let confirmed = serde_json::to_string(&(&text, id))?;
+        if entry.exchange(pool, &raw, &confirmed).await? {
+            return Ok((text, Some(id)));
+        }
+        let current = entry.read(pool).await?.ok_or(sqlx::Error::RowNotFound)?;
+        return Ok(serde_json::from_str(&current)?);
+    }
+    Ok((text, posted))
+}
+
+pub(super) const HANDOFF_TAG: &str = "agentdesk:handoff:";
+
+pub(super) fn handoff_token(message: &Message) -> Option<&str> {
+    if !message.author.bot || message.webhook_id.is_some() || message.interaction_metadata.is_some()
+    {
+        return None;
+    }
+    let serenity::ActionRowComponent::Button(serenity::Button {
+        data: serenity::ButtonKind::NonLink { custom_id, .. },
+        disabled: true,
+        ..
+    }) = message.components.last()?.components.first()?
+    else {
+        return None;
+    };
+    custom_id.strip_prefix(HANDOFF_TAG)
+}
+
+pub(super) async fn original_handoff(
+    pool: Option<&sqlx::PgPool>,
+    message: &Message,
+    command: Option<u64>,
+) -> serenity::Result<Handoff> {
+    let Some(token) = handoff_token(message) else {
+        return Ok(Handoff::Ordinary);
+    };
+    if command != Some(message.author.id.get()) {
+        return Ok(Handoff::Ordinary);
+    }
+    let unavailable = || serenity::Error::Other("요청 본문을 읽지 못했어요.");
+    let scope = format!("{}:{token}", message.channel_id);
+    let id = message.id.get();
+    use crate::db::postgres::shared_config::HANDOFF_DAYS;
+    let input = handoff_input(pool.ok_or_else(unavailable)?, &scope, None, Some(id)).await;
+    if let Err(e) = &input
+        && matches!(
+            e.downcast_ref::<sqlx::Error>(),
+            Some(sqlx::Error::RowNotFound)
+        )
+        && chrono::Utc::now() - *message.id.created_at()
+            > chrono::Duration::days(HANDOFF_DAYS.into())
+    {
+        return Ok(Handoff::Duplicate);
+    }
+    let (text, posted) = input.map_err(|_| unavailable())?;
+    if posted != Some(id) {
+        return Ok(Handoff::Duplicate);
+    }
+    let mut restored = Box::new(message.clone());
+    restored.content = text;
+    restored.attachments.clear();
+    Ok(Handoff::Received(restored))
+}
+
 pub async fn dispatch_channel_card(
     http: &serenity::Http,
     channel_id: ChannelId,

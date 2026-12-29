@@ -20,9 +20,15 @@ const POLLER_TTL_MS: i64 = 30_000;
 const NOTIFIED_POLLER_TTL_MS: i64 = 60_000 + POLLER_TTL_MS;
 const NOTIFIED_POLLER: &str = "intake_poller_pg_wakeup";
 pub(super) const PROBE_INTERVAL: Duration = Duration::from_millis(PROBE_TTL_MS as u64 / 4);
-static SNAPSHOT: LazyLock<RwLock<Option<ExecutionProbe>>> = LazyLock::new(|| RwLock::new(None));
-static POLLERS: LazyLock<RwLock<BTreeMap<String, i64>>> =
-    LazyLock::new(|| RwLock::new(BTreeMap::new()));
+
+#[derive(Default)]
+struct LocalEvidence {
+    probe: Option<ExecutionProbe>,
+    pollers: BTreeMap<String, i64>,
+}
+
+static SNAPSHOT: LazyLock<RwLock<LocalEvidence>> = LazyLock::new(Default::default);
+
 pub fn boot_id() -> String {
     crate::services::process_boot::initialize().id.clone()
 }
@@ -141,6 +147,7 @@ pub async fn gateway_execution_reasons(provider: &ProviderKind) -> Vec<String> {
     let profile = expected_auth_profile(provider.as_str(), "", "");
     if let Some(reasons) = SNAPSHOT.read().ok().and_then(|snapshot| {
         snapshot
+            .probe
             .as_ref()
             .filter(|p| probe_is_fresh(p, now))
             .map(|p| {
@@ -348,26 +355,27 @@ pub fn attach_diagnostics(node: &mut Value) {
 }
 
 pub(crate) fn record_poller_progress(provider: &str) -> bool {
-    POLLERS.write().is_ok_and(|mut pollers| {
-        pollers
+    SNAPSHOT.write().is_ok_and(|mut state| {
+        state
+            .pollers
             .insert(provider.to_owned(), chrono::Utc::now().timestamp_millis())
             .is_none()
     })
 }
 
-fn shared_json<T: Serialize>(shared: &RwLock<T>) -> Value {
-    let value = shared.read().ok();
-    value
-        .and_then(|value| serde_json::to_value(&*value).ok())
-        .unwrap_or_default()
-}
-
 pub(crate) fn publish(capabilities: &mut serde_json::Map<String, Value>) {
+    let state = SNAPSHOT.read().ok();
     capabilities.extend([
         ("execution_readiness_version".into(), json!(1)),
         (NOTIFIED_POLLER.into(), json!(true)),
-        ("execution_readiness".into(), shared_json(&SNAPSHOT)),
-        ("intake_poller".into(), shared_json(&POLLERS)),
+        (
+            "execution_readiness".into(),
+            json!(state.as_ref().and_then(|s| s.probe.as_ref())),
+        ),
+        (
+            "intake_poller".into(),
+            json!(state.as_ref().map(|s| &s.pollers)),
+        ),
     ]);
 }
 
@@ -567,12 +575,13 @@ pub async fn refresh(config: Arc<Config>) -> Result<ProviderObservation, ProbeEr
             return Err(ProbeError::Timeout);
         }
         if cached
+            .probe
             .as_ref()
             .is_some_and(|old| old.observed_at_ms >= snapshot.observed_at_ms)
         {
             return Err(ProbeError::EvidenceStale);
         }
-        *cached = Some(snapshot);
+        cached.probe = Some(snapshot);
         Ok(observation)
     });
     let result = tokio::time::timeout(COLLECTION_LIMIT, rx.wait_for(Option::is_some))

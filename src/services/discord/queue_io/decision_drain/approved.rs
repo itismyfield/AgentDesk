@@ -40,6 +40,9 @@ pub fn turn_input(text: &str) -> String {
 
 pub fn preserved_frame(author_name: &str, input: &str) -> Option<String> {
     approving(input, |event| {
+        if event.external_work() {
+            return Some(input.to_owned());
+        }
         human_frame::preserved_decision_body(event, author_name, input)
     })
 }

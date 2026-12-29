@@ -256,7 +256,6 @@ Usage: `agentdesk send-to-agent [OPTIONS]`
 | `--from <FROM_AGENT_ID>` (required) | `String` |  | Source agent id recorded in the message envelope |
 | `--to <TO_AGENT_ID>` (required) | `String` |  | Target agent id whose Discord channel binding is used |
 | `--message <MESSAGE>` (required) | `String` |  | Message body |
-| `--channel-kind <CHANNEL_KIND>` | `cc`, `cdx` | `cc` | Target channel binding kind |
 | `--no-prefix` | flag |  | Send the body without the automatic handoff prefix |
 | `--expect-reply <EXPECT_REPLY>` (required) | `true`, `false` |  | Required: `true` → 회신 필수, `false` → 회신 불필요. |
 | `--start-turn` | flag |  | #3556 — reserve a headless turn on the target mailbox instead of posting a command-bot message. Authoritative wake-up: exits non-zero on 409 (mailbox busy). Mutually exclusive with the default message-post behavior. |
@@ -298,6 +297,9 @@ Usage: `agentdesk screen-handoff [OPTIONS]`
 | `--agent <AGENT>` (required) | `String` |  | Agent to resume (alias `--agent-id`) |
 | `--channel <CHANNEL>` | `String` |  | Post the card here. Omit for a link only (alias `--channel-id`) |
 | `--task <TASK>` | `String` |  | Public task, one or two lines |
+| `--tried <TRIED>` | `String` |  | What you tried before requesting help |
+| `--blocked <BLOCKED>` | `String` |  | Public reason you could not continue, one line |
+| `--human-only <HUMAN_ONLY>` | `String` |  | Instead of --tried and --blocked: payment, verification, terms, password, captcha or trust |
 | `--title <TITLE>` | `String` |  | Unique part of the window title |
 | `--window-id <WINDOW_ID>` | `u64` |  | Exact window number |
 | `--dir <DIR>` | `PathBuf` |  | Start Terminal in this directory |
@@ -736,7 +738,7 @@ Usage: `agentdesk project item wait [OPTIONS] <PROJECT> <ITEM>`
 | `<ITEM>` | `String` |  |  |
 | `--reason <REASON>` | `String` |  | conflicts with `clear` |
 | `--text <TEXT>` | `String` |  | 1 to 300 characters |
-| `--condition <CONDITION>` | `Value` |  | JSON: {kind: after, at, automatic: retry\|quota\|scheduled}, {kind: item_released, uid}, {kind: deployment, run_id}, or {kind: decision, request_id, option, optional after, optional owner_device: true}; link human waits to a published decision; without a condition the operator is asked |
+| `--condition <CONDITION>` | `Value` |  | JSON: {kind: after, at, automatic: quota\|scheduled\|user_time, why, optional earlier: item_released or deployment} requires owner review, {kind: item_released, uid, required_result}, {kind: deployment, run_id}, or {kind: decision, request_id, option, optional after, optional owner_device: true}; link human waits to a published decision; without a condition the operator is asked |
 | `--clear` | flag |  | Remove the hold |
 | `--agent <AGENT>` (required) | `String` |  | Your agent ID |
 

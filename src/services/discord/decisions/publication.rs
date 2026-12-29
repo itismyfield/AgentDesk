@@ -529,11 +529,25 @@ fn layout(
     Ok(DiscordMessage::container(parts, json!(mentions)))
 }
 
+pub(super) fn actions(recommended: bool) -> impl Iterator<Item = (usize, &'static str)> {
+    ["이대로 결정", "추천대로", "모두 제외"]
+        .into_iter()
+        .enumerate()
+        .filter(move |(_, label)| recommended || *label != "추천대로")
+}
+
+pub(super) fn option_label(n: usize, label: &str, multiple: bool) -> String {
+    if multiple {
+        format!("{n}. {label:.48}")
+    } else {
+        format!("{n}. {label}").chars().take(80).collect()
+    }
+}
+
 fn controls(request: &RequestRow, ids: &[String]) -> Result<[Value; 2], Error> {
-    let options = (1..).zip(&request.options).map(|(n, option)| {
-        let label: String = option.label.chars().take(48).collect();
-        json!({"value":n.to_string(), "label":format!("{n}. {label}")})
-    });
+    let options = (1..).zip(&request.options).map(
+        |(n, option)| json!({"value":n.to_string(), "label":option_label(n, &option.label, true)}),
+    );
     let draft = request.draft.iter().map(i16::to_string);
     let picker = json!({"id":"root", "component":"ChoicePicker", "variant":"multipleSelection",
         "label":"여러 개를 고를 수 있습니다", "options":options.collect::<Vec<_>>(),
@@ -543,10 +557,11 @@ fn controls(request: &RequestRow, ids: &[String]) -> Result<[Value; 2], Error> {
         "dataModel":{"draft":draft.collect::<Vec<_>>()}}}))?;
     let mut menu = json!(surface.render(|_| ids[0].clone())?.message);
     let recommended = request.options.iter().any(|option| option.recommended);
-    let labels = ["이대로 결정", "추천대로", "모두 제외"];
-    let buttons: Vec<_> = (ids[1..].iter().zip(labels))
-        .filter(|(_, label)| recommended || *label != "추천대로")
-        .map(|(id, label)| discord::CreateButton::new(id).label(label))
+    let buttons: Vec<_> = actions(recommended)
+        .filter_map(|(index, label)| {
+            ids.get(index + 1)
+                .map(|id| discord::CreateButton::new(id).label(label))
+        })
         .collect();
     let buttons = json!({"type":1, "components":buttons});
     Ok([menu["components"][0]["components"][0].take(), buttons])
@@ -557,9 +572,8 @@ fn buttons(request: &RequestRow, ids: &[String], disabled: bool) -> Vec<discord:
     options
         .filter(|_| !request.multiple)
         .map(|(index, (option, id))| {
-            let label = format!("{}. {}", index + 1, option.label);
             discord::CreateButton::new(id)
-                .label(label.chars().take(80).collect::<String>())
+                .label(option_label(index + 1, &option.label, false))
                 .disabled(disabled)
         })
         .collect()

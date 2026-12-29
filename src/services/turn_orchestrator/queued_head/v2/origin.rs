@@ -1,5 +1,7 @@
 use super::super::compat::read;
-use super::super::v2_types::{AdmissionBind, BindAt, InputAttempt, OwedDrop, SnapshotV2};
+use super::super::v2_types::{
+    AdmissionBind, AttemptIdentity, BindAt, InputAttempt, OwedDrop, SnapshotV2,
+};
 use super::Owner;
 use crate::db::turns::TerminalOutcome;
 use crate::domain::agent_handoff::{InterruptPolicy, ROUTINE_SOURCE, is_ops_origin};
@@ -87,12 +89,17 @@ impl SnapshotV2 {
         let Some(attempt) = &input.attempt else {
             return;
         };
-        let origins = (self.admission_binds.iter())
-            .filter(|bind| bind.for_attempt(attempt))
-            .flat_map(origins_of)
-            .collect();
+        let origins = self.attempt_origins(attempt);
         let message_id = input.original.message_id;
         self.owe(message_id, origins, outcome, at_ms, retained_reason);
+    }
+
+    pub(super) fn attempt_origins(&self, attempt: &AttemptIdentity) -> Vec<String> {
+        self.admission_binds
+            .iter()
+            .filter(|bind| bind.for_attempt(attempt))
+            .flat_map(origins_of)
+            .collect()
     }
 
     pub(super) fn owe(
@@ -138,8 +145,8 @@ impl Owner {
             })
     }
 
-    pub fn front_waits_for_turn(&self) -> bool {
-        self.snapshot.queued_binds(0).any(|bind| {
+    pub fn waits_for_turn(&self, index: usize) -> bool {
+        self.snapshot.queued_binds(index).any(|bind| {
             InterruptPolicy::waits_for_turn(bind.execution().and_then(|kept| kept.get("metadata")))
         })
     }

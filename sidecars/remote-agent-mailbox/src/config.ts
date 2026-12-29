@@ -51,12 +51,14 @@ export function config(env: NodeJS.ProcessEnv) {
   demand(key.length === 32 && key.toString('base64') === raw && isAbsolute(state))
   const service = env.ADK_MAILBOX_SERVICE ?? 'dot'
   demand(/^[a-z][a-z0-9_-]{0,63}$/.test(service) && !/^(grok(bot)?|pickle|muse)$/.test(service.replace(/[-_]/g, '')))
+  const dotClient = env.ADK_MAILBOX_DOT_CLIENT === undefined ? undefined : get('DOT_CLIENT')
   const work = env.ADK_MAILBOX_WORK_SUBJECT
     ? { subject: get('WORK_SUBJECT'), client: get('WORK_CLIENT'), token: get('WORK_TOKEN') }
     : undefined
-  if (work) demand(work.subject !== get('OWNER') && /^[!-~]{32,}$/.test(work.token) && work.token !== env.ADK_MAILBOX_PUBLISH_TOKEN)
+  if (work) demand(work.client !== dotClient && work.subject !== get('OWNER') && /^[!-~]{32,}$/.test(work.token) && work.token !== env.ADK_MAILBOX_PUBLISH_TOKEN)
   return {
     work,
+    dotClient,
     register,
     replies,
     mcp,

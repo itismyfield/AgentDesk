@@ -91,6 +91,7 @@ pub struct World {
     pub starting: usize,
     pub after_status: Option<fn(&mut World)>,
     pub status_unavailable: bool,
+    pub status_reply: Option<Value>,
     pub missed_status: Option<&'static str>,
     pub calls: Vec<String>,
     pub pid: Option<u32>,
@@ -365,6 +366,10 @@ impl World {
                 let session = json!({"session_id": format!("session:{index}")});
                 Ok(json!({"session": session, "initial_windows": window(index)}))
             }
+            "session.attach" => {
+                session(field("session_id"))?;
+                Ok(json!({}))
+            }
             "session.list" => Ok(json!({"sessions": self.rex_sessions()})),
             "session.view" => {
                 let index = session(field("session_id"))?;
@@ -434,13 +439,16 @@ impl World {
                 if self.status_unavailable {
                     return Err((4, "unavailable"));
                 }
+                if let Some(reply) = self.status_reply.take() {
+                    return Ok(reply);
+                }
                 let root = self.sessions[index].reported();
                 if let Some(after) = self.after_status.take() {
                     after(self);
                 }
                 let root = root.map(|record| json!({"id": "", "record": record}));
                 if let Some(missed) = self.missed_status.take() {
-                    self.sessions[index].status = Some(missed);
+                    self.sessions[index].report(missed);
                 }
                 let task = json!({"id": "task-1", "record": {"state": "error"}});
                 let records: Vec<_> = [task].into_iter().chain(root).collect();
@@ -491,7 +499,12 @@ impl World {
             )
         };
         let status = |id: &str, state: &str| {
-            let record = json!({"id": id, "record": {"state": state}, "reason": "reported"});
+            let current = &self.sessions[session];
+            let data = current
+                .reported()
+                .filter(|root| id.is_empty() && root["state"] == state)
+                .unwrap_or_else(|| json!({"state":state}));
+            let record = json!({"id": id, "record": data, "reason": "reported"});
             block("program_status_changed", record)
         };
         let closed = wrap(json!({"type": "block_closed", "payload": {"block_id": block_id}}));
@@ -861,8 +874,6 @@ fn answer_hc(mut stream: &UnixStream, world: &Mutex<World>, stop: &AtomicBool) -
 
 struct RexCall {
     dir: PathBuf,
-    lines: usize,
-    subscription: Option<Subscription>,
 }
 
 impl RexCall {
@@ -872,17 +883,12 @@ impl RexCall {
             std::fs::write(&part, text).and_then(|()| std::fs::rename(part, self.dir.join(name)));
     }
 
-    fn print(&mut self, line: &Value) {
-        self.put(&format!("line.{}", self.lines), &format!("{line}\n"));
-        self.lines += 1;
-    }
-
     fn exit(&self, code: i32, error: &str) {
         self.put("err", error);
         self.put("code", &code.to_string());
     }
 
-    fn answer(&mut self, world: &mut World) -> bool {
+    fn answer(&self, world: &mut World) {
         let read = |name: &str| std::fs::read_to_string(self.dir.join(name)).unwrap_or_default();
         let (args, stdin) = (read("args"), read("stdin"));
         let args: Vec<_> = args.lines().skip(3).collect();
@@ -891,19 +897,7 @@ impl RexCall {
         world.calls.push(method.clone());
         if world.down {
             self.exit(4, "Error: cannot reach the server");
-            return false;
-        }
-        if let ["events", "-s", session, "--json"] = args[..] {
-            let session = session.trim_start_matches("session:").parse().ok();
-            let Some(session) = session.filter(|index| *index < world.sessions.len()) else {
-                self.exit(
-                    3,
-                    "Error: no such session (status=404 code=session_not_found)",
-                );
-                return false;
-            };
-            self.subscription = Some(Subscription::new(world, session));
-            return true;
+            return;
         }
         let input = serde_json::from_str(&stdin).unwrap_or_default();
         let answer = world.rex(&args, &input);
@@ -911,60 +905,124 @@ impl RexCall {
             && std::mem::take(&mut world.lose_reply)
         {
             self.exit(1, "Error: server went away (status=500 code=internal)");
-            return false;
+            return;
         }
         match answer {
             Ok(reply) => {
-                self.print(&reply);
+                self.put("line.0", &reply.to_string());
                 self.exit(0, "");
             }
             Err((code, why)) => self.exit(code, &format!("Error: refused (status=400 code={why})")),
         }
-        false
+    }
+}
+
+use tungstenite::handshake::server::{Callback, ErrorResponse, Request, Response};
+
+struct RexProtocol;
+
+impl Callback for RexProtocol {
+    fn on_request(self, _: &Request, mut res: Response) -> Result<Response, ErrorResponse> {
+        res.headers_mut()
+            .insert("sec-websocket-protocol", "rex.control.v1".parse().unwrap());
+        Ok(res)
+    }
+}
+
+struct RexPeer {
+    socket: tungstenite::WebSocket<UnixStream>,
+    subscription: Option<Subscription>,
+}
+
+impl RexPeer {
+    fn accept(stream: UnixStream) -> Option<Self> {
+        stream.set_nonblocking(false).ok()?;
+        stream.set_read_timeout(Some(Duration::from_secs(1))).ok()?;
+        let socket = tungstenite::accept_hdr(stream, RexProtocol).ok()?;
+        socket.get_ref().set_nonblocking(true).ok()?;
+        Some(Self {
+            socket,
+            subscription: None,
+        })
     }
 
-    fn forward(&mut self, world: &World) -> bool {
-        let Some(subscription) = &mut self.subscription else {
-            return false;
-        };
-        let session = subscription.session;
-        let Some(events) = subscription.unread(world) else {
-            self.exit(1, "Error: connection closed");
-            return false;
-        };
-        for event in &events {
-            for line in world.rex_lines(session, event) {
-                self.print(&line);
+    fn send(&mut self, frame: Value) -> Option<()> {
+        self.socket
+            .send(tungstenite::Message::text(frame.to_string()))
+            .ok()
+    }
+
+    fn forward(&mut self, world: &World) -> Option<()> {
+        if let Some(sub) = self.subscription.as_mut() {
+            let index = sub.session;
+            for event in sub.unread(world)? {
+                for line in world.rex_lines(index, &event) {
+                    self.send(json!({"type":"event","payload":line}))?;
+                }
             }
         }
-        true
+        Some(())
+    }
+
+    fn pump(&mut self, world: &mut World) -> Option<()> {
+        if world.down {
+            return None;
+        }
+        self.forward(world)?;
+        let text = match self.socket.read() {
+            Ok(tungstenite::Message::Text(text)) => text,
+            Err(tungstenite::Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                return Some(());
+            }
+            _ => return None,
+        };
+        let req: Value = serde_json::from_str(&text).ok()?;
+        if req["type"] == "hello" {
+            return self.send(json!({"type":"welcome","protocol":"rex.control.v1"}));
+        }
+        let method = req["method"].as_str()?;
+        world.calls.push(method.into());
+        let input = &req["payload"];
+        let mut frame = json!({"type":"response","id":req["id"]});
+        match world.rex(&["api", "call", method, "-"], input) {
+            Ok(reply) => {
+                if method == "session.attach" {
+                    let index = input["session_id"]
+                        .as_str()?
+                        .strip_prefix("session:")?
+                        .parse()
+                        .ok()?;
+                    self.subscription = Some(Subscription::new(world, index));
+                }
+                frame["payload"] = reply;
+            }
+            Err((_, code)) => {
+                frame["error"] =
+                    json!({"code":code,"status":if code.ends_with("not_found"){404}else{500}})
+            }
+        }
+        if !world.down {
+            self.forward(world)?;
+        }
+        self.send(frame)
     }
 }
 
 fn serve_rex((listener, calls): (&UnixListener, &Path), world: &Mutex<World>, stop: &AtomicBool) {
     let mut seen = HashSet::new();
-    let mut streams: Vec<RexCall> = Vec::new();
+    let mut peers: Vec<RexPeer> = vec![];
     while !stop.load(Ordering::SeqCst) {
         for entry in std::fs::read_dir(calls).into_iter().flatten().flatten() {
             let dir = entry.path();
-            if !dir.join("ready").exists() || !seen.insert(dir.clone()) {
-                continue;
-            }
-            let mut call = RexCall {
-                dir,
-                lines: 0,
-                subscription: None,
-            };
-            if call.answer(&mut locked(world)) {
-                streams.push(call);
+            if dir.join("ready").exists() && seen.insert(dir.clone()) {
+                RexCall { dir }.answer(&mut locked(world));
             }
         }
-        streams.retain_mut(|call| call.forward(&locked(world)));
-        while listener.accept().is_ok() {}
+        while let Ok((stream, _)) = listener.accept() {
+            peers.extend(RexPeer::accept(stream));
+        }
+        peers.retain_mut(|peer| peer.pump(&mut locked(world)).is_some());
         sleep(TICK);
-    }
-    for call in streams {
-        call.exit(1, "Error: connection closed");
     }
 }
 
