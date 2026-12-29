@@ -44,6 +44,44 @@ pub(super) async fn while_owned<T>(
     }
 }
 
+impl Driver<'_> {
+    pub(super) async fn take_missing_session(
+        &mut self,
+        resident: &mut Option<String>,
+    ) -> Result<Option<String>, String> {
+        let Some(session) = resident.as_deref().filter(|_| self.dialect.streams()) else {
+            return Ok(None);
+        };
+        let method = "session/set_config_option";
+        let probe = || json!({"sessionId": session, "configId": "agentdesk-session-presence", "value": "check"});
+        let target = || json!({"sessionId": session});
+        let closed =
+            |error: &rpc::RpcError| error.exact && error.code == -32603 && error.data.is_null();
+        let mut reply = self.call_reply(method, probe()).await?;
+        if reply.as_ref().is_err_and(closed)
+            && self.call("session/status", target()).await?["status"] == "open"
+        {
+            reply = self.call_reply(method, probe()).await?;
+            if reply.as_ref().is_err_and(closed) {
+                self.call("session/close", target()).await?;
+                reply = self.call_reply(method, probe()).await?;
+            }
+        }
+        match reply {
+            Err(e)
+                if e.exact
+                    && e.code == rpc::RESOURCE_NOT_FOUND
+                    && e.data["sessionId"] == session =>
+            {
+                Ok(resident.take())
+            }
+            Err(e) if e.exact && e.code == protocol::INVALID_PARAMS => Ok(None),
+            Err(e) => Err(self.refusal(&e, method)),
+            Ok(_) => Ok(None),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct ResidentSetup {
     pub(super) pending: BTreeMap<u64, (String, Value, Option<blake3::Hash>)>,

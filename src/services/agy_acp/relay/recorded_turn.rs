@@ -1429,14 +1429,7 @@ async fn drive(
         (None, _) => true,
     };
     let mut session = setup.session.filter(|_| kept);
-    let missing = if let Some(id) = session.as_deref()
-        && dialect.streams()
-        && driver.session_missing(id).await?
-    {
-        session.take()
-    } else {
-        None
-    };
+    let missing = driver.take_missing_session(&mut session).await?;
     let resume = missing.as_deref().or(request.resume);
     let mut resident = session.map(|id| (id, setup.system_hash, setup.models, false));
     let mut recovery_intent = None;
@@ -2416,36 +2409,6 @@ impl Driver<'_> {
         self.call_reply(method, params)
             .await?
             .map_err(|error| self.refusal(&error, method))
-    }
-
-    async fn session_missing(&mut self, session: &str) -> Result<bool, String> {
-        let method = "session/set_config_option";
-        let probe = || json!({"sessionId": session, "configId": "agentdesk-session-presence", "value": "check"});
-        let target = || json!({"sessionId": session});
-        let closed =
-            |error: &rpc::RpcError| error.exact && error.code == -32603 && error.data.is_null();
-        let mut reply = self.call_reply(method, probe()).await?;
-        if reply.as_ref().is_err_and(closed)
-            && self.call("session/status", target()).await?["status"] == "open"
-        {
-            reply = self.call_reply(method, probe()).await?;
-            if reply.as_ref().is_err_and(closed) {
-                self.call("session/close", target()).await?;
-                reply = self.call_reply(method, probe()).await?;
-            }
-        }
-        match reply {
-            Err(e)
-                if e.exact
-                    && e.code == rpc::RESOURCE_NOT_FOUND
-                    && e.data["sessionId"] == session =>
-            {
-                Ok(true)
-            }
-            Err(e) if e.exact && e.code == protocol::INVALID_PARAMS => Ok(false),
-            Err(e) => Err(self.refusal(&e, method)),
-            Ok(_) => Ok(false),
-        }
     }
 
     async fn configure(&mut self, params: Value) -> Result<Value, PromptFailure> {
