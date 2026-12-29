@@ -5,6 +5,7 @@ import argparse
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+import errno
 from http.client import HTTPConnection
 import json
 import os
@@ -17,6 +18,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import traceback
 import uuid
 import zipfile
 
@@ -36,9 +38,23 @@ AGENT = "candidate"
 AGENTS = f"/agents/{AGENT}"
 
 
+class VerificationError(ValueError):
+    pass
+
+
 def require(ok, reason):
     if not ok:
-        raise ValueError(reason)
+        raise VerificationError(reason)
+
+
+def failure(error):
+    if isinstance(error, VerificationError):
+        return str(error)
+    if isinstance(error, OSError) and error.errno is not None:
+        return f"{type(error).__name__} errno={error.errno} {errno.errorcode.get(error.errno, '')}"
+    where = [f"{frame.f_code.co_name}:{line}" for frame, line in traceback.walk_tb(error.__traceback__)
+             if frame.f_code.co_filename == __file__]
+    return " ".join([type(error).__name__, *where[-2:]])
 
 
 def write(path, value):
@@ -46,8 +62,33 @@ def write(path, value):
 
 
 def run(*args, env, cwd, timeout=30):
-    return subprocess.run(args, check=True, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                          capture_output=True, timeout=timeout, text=True).stdout.strip()
+    command = Path(args[0]).name
+    if command == "bash" and Path(args[1]).name == "dev-instance.sh":
+        command = f"dev-instance.sh {args[2]}"
+    elif command in ("agentdesk", "agentdesk.exe", "previous", "git"):
+        command += f" {args[1]}"
+    elif command == "pg_ctl":
+        command += " start" if "start" in args else " stop"
+    try:
+        return subprocess.run(args, check=True, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                              capture_output=True, timeout=timeout, text=True).stdout.strip()
+    except subprocess.CalledProcessError as error:
+        reason = f"{command} exit={error.returncode}"
+        if command.startswith("dev-instance.sh "):
+            try:
+                result = json.loads(error.stdout)
+            except (ValueError, TypeError):
+                result = None
+            if isinstance(result, dict):
+                if result.get("status") in ("REJECTED", "HOLD", "DEFERRED_BUSY", "TIMEOUT", "FAILED", "BLOCKED_BINARY"):
+                    reason += f" {result['status']}"
+                if type(result.get("child_exit")) is int:
+                    reason += f" child_exit={result['child_exit']}"
+        raise VerificationError(reason) from None
+    except subprocess.TimeoutExpired:
+        raise VerificationError(f"{command} timeout={timeout}s") from None
+    except OSError as error:
+        raise VerificationError(f"{command} {failure(error)}") from None
 
 
 def isolated(home):
@@ -109,7 +150,7 @@ async def native_start(binary, home, env):
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as child:
             try:
                 async def health():
-                    require(child.poll() is None, "native server exited")
+                    require(child.poll() is None, f"agentdesk dcserver exit={child.returncode}")
                     http = HTTPConnection("127.0.0.1", api, timeout=3)
                     try:
                         http.request("GET", "/api/health")
@@ -155,9 +196,9 @@ def instance(tmp, tree, stage, candidate, previous, hc, python=sys.executable):
                           max_aux=2 + bool(shutil.which("tmux", path="/usr/bin:/bin")),
                           startup_timeout=30, stop_grace=15))
     manifest = json.loads(run(*dev, "prepare", tree, *who, "--profile", profile, env=env, cwd=case))
+    job = case / "job.json"
     try:
         rollback = rollback_commit(manifest["head"]) if stage == "rollback_guard" else None
-        job = case / "job.json"
         write(job, dict(stage=stage, candidate=str(candidate), previous=str(previous), rollback_commit=rollback, pg=str(pg),
                         db=manifest["postgres"], api=manifest["api"], root=manifest["root"], hc=str(hc)))
         launcher = tree / "target/debug/agentdesk"
@@ -170,6 +211,11 @@ def instance(tmp, tree, stage, candidate, previous, hc, python=sys.executable):
                      env=env, cwd=case, timeout=150)
         require(json.loads(result)["child_exit"] == 0, "isolated gateway failed")
         return rollback
+    except VerificationError as error:
+        diagnostic = job.with_suffix(".failure")
+        if diagnostic.is_file():
+            raise VerificationError(f"{error} ({diagnostic.read_text()})") from None
+        raise
     finally:
         run(*dev, "down", *who, env=env, cwd=case, timeout=45)
 
@@ -359,7 +405,7 @@ class Trial:
                                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
         try:
             async def ready():
-                require(child.returncode is None, "server exited")
+                require(child.returncode is None, f"agentdesk dcserver exit={child.returncode}")
                 try:
                     detail = await self.api("/health/detail")
                 except ClientConnectionError:
@@ -633,27 +679,44 @@ def main():
                   run=os.environ["GITHUB_RUN_ID"], previous=None, rollback_commit=None, stages=results)
     output = args.directory / f"candidate-{args.target}.json"
 
-    def mark(stage=None, status="failed"):
+    stage = "workspace"
+
+    def mark(label=None, status="failed"):
+        nonlocal stage
         if results and results[-1][1] == "failed":
             results[-1][1] = "pass"
-        if stage:
-            results.append([stage, status])
-            print(f"{args.target} {args.version} {stage} {status if status == 'not_run' else 'running'}", flush=True)
-        write(output, report)
+        if label:
+            results.append([label, status])
+            print(f"{args.target} {args.version} {label} {status if status == 'not_run' else 'running'}", flush=True)
+            stage = "report"
+            write(output, report)
+            stage = label
 
     try:
         with tempfile.TemporaryDirectory(prefix="rc-") as directory:
             verify(args, Path(directory).resolve(), report, mark)
-        mark()
-    except Exception as error:
-        stage = results[-1][0] if results else "install"
+            mark()
+            stage = "cleanup"
+        stage = "report"
         write(output, report)
+    except Exception as error:
+        if stage in ("workspace", "cleanup"):
+            results.append([stage, "failed"])
+            try:
+                write(output, report)
+            except OSError as write_error:
+                print(f"report failed ({failure(write_error)})", file=sys.stderr)
         comparison = f" previous={PREVIOUS_VERSION}" if stage == "comparison" else ""
-        parser.exit(1, f"{args.target} {args.version} {stage} failed{comparison} ({type(error).__name__})\n")
+        parser.exit(1, f"{args.target} {args.version} {stage} failed{comparison} ({failure(error)})\n")
 
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--instance-job"]:
-        asyncio.run(instance_job(Path(sys.argv[2])))
+        job = Path(sys.argv[2])
+        try:
+            asyncio.run(instance_job(job))
+        except Exception as error:
+            job.with_suffix(".failure").write_text(failure(error))
+            sys.exit(1)
     else:
         main()
