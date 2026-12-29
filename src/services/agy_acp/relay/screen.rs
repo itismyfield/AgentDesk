@@ -106,10 +106,8 @@ pub(super) struct Step {
 
 impl Step {
     pub(super) fn cancelled(&self) -> bool {
-        matches!(
-            self.status.as_str(),
-            "CANCELED" | "CANCELLED" | "ABORTED" | "INTERRUPTED"
-        )
+        let status = self.status.as_str();
+        matches!(status, "CANCELED" | "CANCELLED" | "ABORTED" | "INTERRUPTED")
     }
 
     pub(super) fn running_task_id(&self) -> Option<&str> {

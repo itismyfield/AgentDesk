@@ -959,7 +959,10 @@ impl Screen {
                 if cancelled || failed {
                     let stop = Stop(StopReason::Cancelled);
                     terminal = Some(if cancelled { stop } else { Refused });
-                    break;
+                    let next = |s: &Step| s.kind == "GENERIC" && s.cancelled();
+                    if failed || !steps.peek().is_some_and(next) {
+                        break;
+                    }
                 }
                 if turn.answered && unspoken(&prompt.output) {
                     say(&mut prompt.output, "", true);

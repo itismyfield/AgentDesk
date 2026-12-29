@@ -3,7 +3,7 @@ use crate::db::postgres::shared_config::Setting;
 use crate::services::agy_acp::relay::launch::Screen;
 use crate::services::channel_roles;
 use crate::services::cluster::intake_router_hook::owner_record::plan;
-use crate::services::discord::agy_delivery::autonomous;
+use crate::services::discord::agy_delivery::{Plan, autonomous};
 use crate::services::discord::runtime_store::channel_prefs::{TerminalMove, begin_terminal_move};
 use crate::services::discord::shared_state::ChannelOwners;
 use crate::services::session_host::{
@@ -35,8 +35,8 @@ pub(in crate::services::discord) async fn state(
 #[derive(serde::Serialize, Deserialize, PartialEq)]
 pub(crate) struct Window {
     pub(crate) path: PathBuf,
-    pub(crate) edges: Vec<u64>,
-    pub(crate) start: Option<u64>,
+    edges: Vec<u64>,
+    start: Option<u64>,
 }
 
 fn problem(error: impl std::fmt::Debug) -> String {
@@ -52,6 +52,10 @@ pub(crate) enum Change<'a> {
 }
 
 impl Window {
+    pub(crate) fn cursor(&self) -> u64 {
+        self.start.or(self.edges.last().copied()).unwrap_or(0)
+    }
+
     pub(crate) fn limit(&self) -> u64 {
         match self.edges.chunks(2).next_back() {
             Some([_, end]) => *end,
@@ -61,7 +65,7 @@ impl Window {
 
     pub(crate) async fn initial(transcript: &Path) -> Result<Self, String> {
         let path = transcript.with_file_name("transcript_full.jsonl");
-        let measure = move || {
+        let task = tokio::task::spawn_blocking(move || {
             use crate::services::codex_tui::session::checkpoint;
             let start = match path.metadata() {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => None,
@@ -70,8 +74,7 @@ impl Window {
             };
             let edges = start.into_iter().collect();
             Ok(Self { path, edges, start })
-        };
-        let task = tokio::task::spawn_blocking(measure);
+        });
         task.await.map_err(problem)?
     }
 
@@ -81,32 +84,28 @@ impl Window {
         key.put(db, &value, false).await.map_err(problem)
     }
 
-    pub(crate) async fn update(
-        pool: &PgPool,
-        id: u64,
-        change: Change<'_>,
-    ) -> Result<Option<Self>, String> {
+    pub async fn update(db: &PgPool, id: u64, op: Change<'_>) -> Result<Option<Self>, String> {
         use Change::*;
         let thread = id.to_string();
         let key = Setting("agy_window", &thread);
         let mut sample: Option<(_, Self)> = None;
         loop {
-            let mut tx = pool.begin().await.map_err(problem)?;
+            let mut tx = db.begin().await.map_err(problem)?;
             let owner = sqlx::query_as::<_, (bool,bool)>(
                 "SELECT coalesce(s.instance_id=$2,false) AND e.bind_state <> 'released', e.release_requested
                  FROM external_threads e LEFT JOIN sessions s ON s.channel_id=e.thread_id
+                    AND s.identity_kind='discord_channel' AND s.provider='antigravity'
                  WHERE e.thread_id=$1 AND e.bind_state IS NOT NULL FOR UPDATE OF e")
                 .bind(&thread).bind(crate::config::session_hosts::local_node())
                 .fetch_optional(&mut *tx).await.map_err(problem)?;
-            let (local, releasing) = owner.unwrap_or((true, false));
-            if !local {
+            let (true, releasing) = owner.unwrap_or((true, false)) else {
                 return Ok(None);
-            }
+            };
             let raw = key.lock_preference(&mut tx).await.map_err(problem)?;
             let decode = |s: &str| serde_json::from_str::<Self>(s).map_err(problem);
             let mut current = raw.as_deref().map(decode).transpose()?;
             let open = current.as_ref().is_some_and(|w| w.limit() == u64::MAX);
-            let path = match (change, current.as_mut()) {
+            let path = match (op, current.as_mut()) {
                 (Close(expected, end), Some(w)) if w == expected && !(releasing && open) => {
                     w.edges.extend(w.edges.is_empty().then_some(0));
                     w.edges.extend(open.then_some(end));
@@ -124,23 +123,28 @@ impl Window {
                 let version = (releasing, raw);
                 let Some((_, mut fresh)) = sample.filter(|(v, _)| v == &version) else {
                     tx.rollback().await.map_err(problem)?;
-                    sample = Some((version, Self::initial(path).await?));
+                    let measured = Self::initial(path).await?;
+                    let history = current.is_some_and(|w| !w.edges.is_empty());
+                    if releasing && history && measured.start.is_none() {
+                        let check = tokio::task::spawn_blocking(move || delivered(id));
+                        check.await.map_err(problem)??;
+                    }
+                    sample = Some((version, measured));
                     continue;
                 };
                 if let Some(mut w) = current.filter(|w| w.path == fresh.path) {
                     let last = w.edges.last().copied().unwrap_or(0);
+                    let renew = !releasing && open && matches!(op, Switch(true));
                     let end = match fresh.start {
-                        None if w.edges.is_empty() => return Ok(None),
+                        None if renew && w.edges.is_empty() => return Ok(Some(w)),
+                        None if releasing || last == 0 => last,
                         Some(end) if end >= last => end,
                         _ => return Err("agy transcript missing or truncated".into()),
                     };
+                    w.start = Some(if releasing || renew { w.cursor() } else { end });
                     w.edges.extend(w.edges.is_empty().then_some(0));
                     w.edges.push(end);
-                    if !releasing && open && matches!(change, Switch(true)) {
-                        w.edges.push(end);
-                    } else if !releasing {
-                        w.start = Some(end);
-                    }
+                    w.edges.extend(renew.then_some(end));
                     fresh = w;
                 }
                 current = Some(fresh);
@@ -148,7 +152,7 @@ impl Window {
             let window = current.ok_or("agy window disappeared")?;
             window.store(&mut *tx, id).await?;
             tx.commit().await.map_err(problem)?;
-            if releasing && open || !releasing && matches!(change, Switch(false)) {
+            if releasing && open || !releasing && matches!(op, Switch(false)) {
                 autonomous::signal_screen(id, releasing);
             }
             return Ok(Some(window));
@@ -172,28 +176,29 @@ pub(crate) async fn switch_window(pool: &PgPool, id: u64, screen: bool) -> Resul
     Window::update(pool, id, switch).await.map(drop)
 }
 
-pub(crate) async fn agy_notice(pool: &PgPool, id: u64) -> Result<bool, String> {
+fn delivered(id: u64) -> Result<Vec<store::agy_delivery::State>, String> {
     let root = crate::config::runtime_root().ok_or("runtime root is missing")?;
-    use crate::services::discord::agy_delivery::Plan;
+    let turns = store::agy_delivery::survey(&root, id).map_err(problem)?;
+    let sent = turns.iter().all(Plan::delivered);
+    sent.then_some(turns)
+        .ok_or_else(|| "agy delivery is still pending".into())
+}
+
+pub(crate) async fn agy_notice(pool: &PgPool, id: u64) -> Result<bool, String> {
     let window = Window::update(pool, id, Change::Read).await?;
-    tokio::task::spawn_blocking(move || {
-        let turns = store::agy_delivery::survey(&root, id).map_err(problem)?;
-        if !turns.iter().all(Plan::delivered) {
-            return Err("agy delivery is still pending".into());
-        }
-        let logs = turns.into_iter().filter_map(|turn| turn.live);
+    let task = tokio::task::spawn_blocking(move || {
+        let logs = delivered(id)?.into_iter().filter_map(|turn| turn.live);
         let sent = logs.flat_map(|live| live.screen_inputs).collect();
         let Some(w) = window else { return Ok(false) };
         match Screen::missed(&w.path, &w.edges, &sent) {
-            Ok(true) if w.limit() != u64::MAX && w.start.unwrap_or_default() < w.limit() => {
+            Ok(true) if w.limit() != u64::MAX && w.cursor() < w.limit() => {
                 Err("agy input awaits delivery".into())
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
             result => result.map_err(problem),
         }
-    })
-    .await
-    .map_err(problem)?
+    });
+    task.await.map_err(problem)?
 }
 
 pub(super) async fn bind(
@@ -341,7 +346,7 @@ pub async fn release_self(pool: &PgPool, pid: u32) -> Result<Value, Refusal> {
     let (provider, intent) = blocking(move || external_probe::caller(pid)).await??;
     let missing = || Refusal::new(404, "not_bound", "이 세션과 연결된 스레드가 없습니다.");
     let thread:String=sqlx::query_scalar("SELECT s.channel_id FROM sessions s JOIN external_threads e ON s.channel_id=e.thread_id
-        WHERE s.provider=$1 AND s.claude_session_id=$2 AND e.bind_state IN ('registered','managed') AND s.instance_id=$3")
+        WHERE s.identity_kind='discord_channel' AND s.provider=$1 AND s.claude_session_id=$2 AND e.bind_state IN ('registered','managed') AND s.instance_id=$3")
         .bind(provider.as_str()).bind(intent.native_session).bind(crate::config::session_hosts::local_node()).fetch_optional(pool).await.map_err(unavailable)?.ok_or_else(missing)?;
     request(pool, &thread).await.ok_or_else(missing)?
 }
@@ -366,7 +371,7 @@ pub async fn settle_ended(
     use crate::services::discord::mailbox_probe;
     let rows = sqlx::query_as::<_, (String, bool)>(
         "SELECT e.thread_id,e.release_requested
-        FROM external_threads e JOIN sessions s ON s.channel_id=e.thread_id
+        FROM external_threads e JOIN sessions s ON s.channel_id=e.thread_id AND s.identity_kind='discord_channel'
         WHERE (e.bind_state='registered' OR (e.bind_state='managed' AND release_requested))
         AND s.instance_id=$1 AND s.provider=$2 AND s.discord_token_hash=$3
         AND ($4::text IS NULL OR e.thread_id=$4)",
@@ -409,7 +414,7 @@ pub async fn settle_ended(
         }
         let raw = sqlx::query_as::<_, (Option<Value>, Option<String>)>(
             "SELECT hosted_execution, COALESCE(raw_provider_session_id, claude_session_id)
-             FROM sessions WHERE channel_id=$1 AND provider=$2",
+             FROM sessions WHERE channel_id=$1 AND provider=$2 AND identity_kind='discord_channel'",
         )
         .bind(&thread)
         .bind(provider.as_str())

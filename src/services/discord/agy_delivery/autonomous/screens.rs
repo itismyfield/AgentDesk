@@ -4,10 +4,7 @@ use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, external};
 use crate::services::{
     agy_acp::relay::launch::Screen,
     discord::{
-        external_adopt::binding::{
-            Change::{Close, Read},
-            Window, screen_window, settle_ended,
-        },
+        external_adopt::binding::{Change, Window, screen_window, settle_ended},
         queue_dispatch::canary_workspace::watch_directory,
     },
     session_host::{
@@ -53,15 +50,15 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
                 (key, Some((host, r)), window)
             }
             HostedRecord::Legacy if original && registered() => {
-                let window = Window::update(scope.pool, channel, Read).await.ok()??;
-                (conversation, None, window)
+                let read = Window::update(scope.pool, channel, Change::Read);
+                (conversation, None, read.await.ok()??)
             }
             _ => {
                 signal_screen(channel, false);
                 return None;
             }
         };
-        let mut start = window.start.unwrap_or_default();
+        let mut start = window.cursor();
         (start < window.limit()).then_some(())?;
         let (tx, mut changed) = watch::channel(true);
         let signal = Some(((conversation, epoch), tx.clone()));
@@ -146,7 +143,7 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
                 let source = (dest, execution, conversation);
                 let at = (window.path.clone(), start);
                 let limit = async {
-                    let next = Window::update(&pool, channel, Read).await?;
+                    let next = Window::update(&pool, channel, Change::Read).await?;
                     let same = next.filter(|w| w.path == window.path);
                     window = same.ok_or("agy window changed")?;
                     Ok(window.limit())
@@ -155,11 +152,10 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
                 let (end, prompts) = read.await.ok()?;
                 pending = prompts.last().is_some_and(|p| p.terminal.is_none());
                 for prompt in &prompts {
-                    let post = watcher.post(prompt, &mut shown);
-                    post.await.ok()?.then_some(())?;
+                    watcher.post(prompt, &mut shown).await.ok()?.then_some(())?;
                 }
                 if !pending && (end >= window.limit() || gone && window.limit() == u64::MAX) {
-                    let close = Window::update(&pool, channel, Close(&window, end));
+                    let close = Window::update(&pool, channel, Change::Close(&window, end));
                     if close.await.ok()?.is_none() {
                         changed.mark_changed();
                         continue;
