@@ -579,6 +579,73 @@ fn failed_open(node: &Node) -> crate::services::session_host::terminal_switch::O
 }
 
 #[test]
+fn terminal_waits_for_first_input_and_keeps_both_waiting_messages_pg() {
+    use crate::services::chat::finish::test_support::native_turn as native;
+    use crate::services::hosted_launch::clear_epoch::Launching;
+    let name =
+        "restart_channel_tests::terminal_waits_for_first_input_and_keeps_both_waiting_messages_pg";
+    let Some((rig, [hc, rex], runtime, root)) = terminal_child(name, None) else {
+        return;
+    };
+    runtime.block_on(async {
+        let state = hosted::HostedState::Bound;
+        let node = Node::bind_booted(&rig, Some(state), None, &ProviderKind::Claude, 1).await;
+        seed_selector(&node).await;
+        let mut record = rig.record_as((&node.shared.token_hash, &node.key), state, "claude");
+        let _hosts = hc.take_over_stored(&node.pool, &mut record, &[&rex]).await;
+        let root = root.path().canonicalize().unwrap();
+        let stored = StoredRuntime::at(&root);
+        stored.attach(&node.shared);
+        install_owner(&node).await;
+        let opening = Launching::for_launch(&record.owner).unwrap();
+        let path = root.join("opening.jsonl");
+        std::fs::write(&path, []).unwrap();
+        let target = native::target(&root, &record.owner.logical_key, hosted::EXECUTION);
+        let source = native::R3Source {
+            file: native::file_id(&path),
+            origin: native::R3Source::origin(target, "claude".into(), "native".into(), path),
+            offset: 0,
+            binding_watermark: None,
+        };
+        let shared = &node.shared;
+        shared
+            .turn_view_reconciler
+            .record_test_reactions(test_outbound(Arc::new(serenity::Http::new(""))));
+        let (id, key) =
+            native::reserve_receipt(shared, CHANNEL, CHANNEL + 1, &source, "first", true).await;
+        node.start(CHANNEL + 1, &format!("episode-{CHANNEL}")).await;
+        let inputs = [CHANNEL + 70, CHANNEL + 71];
+        for id in inputs {
+            waiting_id(&node, id).await;
+        }
+        let (handed, previous) = hand_waiting_inputs(&node, true);
+        let data = data(&node);
+        let ask = |engine, id| Box::pin(switch_terminal_for_tests(&data, channel(), engine, id));
+        let mut older = ask("hc", "900812896");
+        let mut asked = ask("rex", "900812897");
+        assert!(futures::poll!(&mut older).is_pending());
+        assert!(futures::poll!(&mut asked).is_pending());
+        assert!(hc.world().sessions[0].live && handed.lock().unwrap().is_empty());
+        native::r3_keyed(shared, CHANNEL, &id, &key).await;
+        opening.scope_for_test().finish_start_for_test();
+        let (cancelled, told) = tokio::time::timeout(WAIT, async { tokio::join!(older, asked) })
+            .await
+            .unwrap();
+        assert!(cancelled.unwrap().iter().any(|line| line.contains("취소")));
+        let told = told.unwrap();
+        assert!(!hc.world().sessions[0].live, "{told:?}");
+        assert_eq!(
+            handed.lock().unwrap().first().cloned(),
+            Some((WAITING.into(), Some(HostKind::Rex))),
+            "{told:?}"
+        );
+        assert_eq!(waiting_ids(&node).await, inputs);
+        wake_probe::set_owner_wake_for_tests(channel(), previous);
+        node.finish().await;
+    });
+}
+
+#[test]
 fn clear_and_an_overlapping_mode_change_explain_the_switch_in_progress() {
     use crate::services::chat::actions::{control::clear_audit::failure_reply, while_switching};
     use crate::services::session_host::terminal_choice::Mode;
