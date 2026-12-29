@@ -251,17 +251,17 @@ pub(super) async fn release_hold(
     case: &mut Case,
     ask: bool,
     actor: &str,
-) -> Result<()> {
+) -> Result<bool> {
     let Some(condition) = &item.hold_condition else {
-        return Ok(());
+        return Ok(false);
     };
     match progress(conn, &item.project_id, item.uid, condition).await? {
-        Progress::Pending => return Ok(()),
+        Progress::Pending => return Ok(false),
         Progress::Satisfied => {}
         Progress::Impossible(why) => {
             let stopped = |r: &Run| r.ended(Outcome::Stopped) && r.revoked_at.is_none();
             if !ask || case.runs.iter().any(stopped) {
-                return Ok(());
+                return Ok(true);
             }
             if matches!(condition, Condition::ItemReleased { .. }) {
                 let current = dependency(conn, item, false).await?;
@@ -269,20 +269,20 @@ pub(super) async fn release_hold(
                     r.evidence["hold_review"]["since"] == current["since"]
                         && (r.open() || r.answered() || !case.review_due(r))
                 }) {
-                    return Ok(());
+                    return Ok(false);
                 }
             }
             let why: String = why.chars().take(240).collect();
             let question = format!("{}\n{why}", item.hold_text.as_deref().unwrap_or_default());
             if case.review_wait(question, Value::Null).is_err() {
-                return Ok(());
+                return Ok(true);
             }
         }
     }
     write_hold(conn, item, json!({"condition":condition,"to":null}), actor).await?;
     item.hold_condition = None;
     item.revision += 1;
-    Ok(())
+    Ok(false)
 }
 
 pub(super) async fn reconsider(

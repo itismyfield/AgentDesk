@@ -222,6 +222,61 @@ fn recorded_storage_rejects_another_owner_and_junctions() {
     assert!(std::fs::read_dir(outside.path()).unwrap().next().is_none());
 }
 
+#[tokio::test]
+async fn execution_owned_direct_launch_reaches_clear_refusal_without_stalling() {
+    use crate::services::agy_acp::relay::launch::{RelayLaunch, recorded_fixture::TestRelay};
+    use crate::services::hosted_launch::clear_epoch::begin_clear;
+    #[cfg(unix)]
+    use crate::services::session_host::thread_host::DIRECT_FOR_TEST;
+    use crate::services::tui_o::{cutover, ownership::execution};
+    use crate::test_support::wait::{WAIT_CAP, join_within};
+
+    let root = crate::config::TestRuntimeRootGuard::with_env_lock();
+    let channel = 11_360_003;
+    let mut plan = TestRelay::plan();
+    plan.logical_channel = channel;
+    plan.core = None;
+    plan.owner.channel_id = channel.to_string();
+    plan.owner.runtime_root = root.path().display().to_string();
+    if cfg!(unix) {
+        plan.owner.provider = "claude".into();
+    }
+    let owner = &plan.owner;
+    let permit = execution::tests::fresh_permit(&owner.provider, channel, &owner.owner_node);
+    permit.pool.close().await;
+    let _clear = begin_clear(&owner.provider, &owner.discord_token_hash, channel);
+    let cli = crate::services::agy_acp::Launch {
+        program: "unused".into(),
+        resolution: None,
+        cwd: root.path().into(),
+        args: vec![],
+        env: vec![],
+        unset_env: vec![],
+    };
+    let entry = std::env::current_exe().unwrap();
+    let dir = root.path().join("ar");
+    let relay = RelayLaunch::prepare(&dir, plan, &cli, "direct".into(), &entry).unwrap();
+    #[cfg(unix)]
+    DIRECT_FOR_TEST.lock().unwrap().insert(channel);
+    let runtime = tokio::runtime::Handle::current();
+    let launch = std::thread::spawn(move || {
+        let _node = crate::config::session_hosts::force_for_test(Some(&permit.executor), &[]);
+        let _channels = cutover::test_override::force_channels(&[]);
+        let boot = cutover::boot_snapshot().unwrap();
+        boot.install_execution(channel, Some(Ok(permit.clone())));
+        let provider = &relay.plan().owner.provider;
+        let gate = cutover::intake_route::relay_gate(&boot, provider, channel).unwrap();
+        let epoch = gate.current().epoch().unwrap();
+        let relay = relay.into();
+        let start = super::producer::launch_bound(&permit.pool, channel, &relay, &gate, epoch);
+        runtime.block_on(start)
+    });
+    let result = join_within(launch, WAIT_CAP);
+    #[cfg(unix)]
+    DIRECT_FOR_TEST.lock().unwrap().remove(&channel);
+    assert!(result.unwrap_err().contains("clear is in progress"));
+}
+
 #[cfg(windows)]
 #[test]
 fn relay_started_without_a_terminal() {

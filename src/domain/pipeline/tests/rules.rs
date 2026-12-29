@@ -51,7 +51,7 @@ fn code(settled: Result<bool, Refusal>) -> &'static str {
 fn a_provider_never_reviews_its_own_commit() {
     let mut flow = ready_to_review(|_, _, by| match &*by.provider {
         "codex" => Ok(0),
-        _ => Err("provider_limit"),
+        _ => Err(WaitReason::ProviderLimited),
     });
     let made = flow.at("implement", "")[0].agent().unwrap();
     assert_eq!(made.provider, "codex");
@@ -59,7 +59,8 @@ fn a_provider_never_reviews_its_own_commit() {
     assert!(
         waiting
             .iter()
-            .any(|waiting| waiting.stage == "review" && waiting.reason == "provider_limit")
+            .any(|waiting| waiting.stage == "review"
+                && waiting.reason == WaitReason::ProviderLimited)
     );
     assert_eq!(flow.works("review"), 0);
 
@@ -492,7 +493,7 @@ fn a_model_that_handed_its_work_over_at_its_limit_never_reviews_the_result() {
     flow.plan();
     assert_eq!(implementer(&flow), "codex");
     flow.load = |stage, _, by| match (&*stage.id, &*by.provider) {
-        ("review", "antigravity") => Err("provider_paused"),
+        ("review", "antigravity") => Err(WaitReason::ProviderPaused),
         _ => Ok(0),
     };
     for place in ["implement", "precheck", "pre_devverify"] {
@@ -504,11 +505,11 @@ fn a_model_that_handed_its_work_over_at_its_limit_never_reviews_the_result() {
         let mut waiting = waiting.filter(|by| by.stage == "review");
         waiting.next().map(|by| by.reason)
     };
-    assert_eq!(waits(&mut flow), Some("provider_paused"));
+    assert_eq!(waits(&mut flow), Some(WaitReason::ProviderPaused));
     assert_eq!(flow.works("review"), 0);
     let reviewers = flow.case.definition.roles.get_mut("reviewer").unwrap();
     reviewers.retain(|by| by.provider != "antigravity");
-    assert_eq!(waits(&mut flow), Some("only_makers_left"));
+    assert_eq!(waits(&mut flow), Some(WaitReason::OnlyMakersLeft));
 }
 
 #[test]
