@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -26,15 +27,12 @@ pub(super) async fn review(
     rows: &[OptionRow],
     multiple: bool,
 ) -> Result<Scores, (&'static str, &'static str)> {
-    let Some(gate) = installed() else {
-        return Ok(Scores::Skip);
-    };
     let scope = Scope {
         feature: Feature::Api,
     };
-    if gate.availability(&scope).is_err() {
+    let Some(gate) = installed().filter(|g| g.availability(&scope).is_ok()) else {
         return Ok(Scores::Skip);
-    }
+    };
     let labels = rows.iter().enumerate().map(|(n, o)| {
         let shown = publication::option_label(n + 1, &o.label, multiple);
         (&o.label, &o.detail, o.recommended, shown)
@@ -42,8 +40,7 @@ pub(super) async fn review(
     let recommended = rows.iter().any(|o| o.recommended);
     let actions = publication::actions(recommended).filter(|_| multiple);
     let buttons: Vec<_> = actions.map(|(_, label)| label).collect();
-    let input_text =
-        serde_json::json!([title, context, labels.collect::<Vec<_>>(), buttons]).to_string();
+    let input_text = json!([title, context, labels.collect::<Vec<_>>(), buttons]).to_string();
     let hash: [u8; 32] = Sha256::digest(&input_text).into();
     if let Some(refusal) = gate.cached_refusal(hash) {
         return Err(refusal);
@@ -89,28 +86,24 @@ pub(super) async fn review(
         )) if score => return Ok(Scores::Retry(request)),
         _ => return Ok(Scores::Skip),
     };
-    let refusal = if confidence.min(probabilities["purpose"]) >= CLEAR_FAILURE {
-        Some((
+    let unclear = |key: &str| confidence.min(probabilities[key]) >= CLEAR_FAILURE;
+    let refusal = if unclear("purpose") {
+        (
             "decision_purpose_unclear",
             "무엇을 왜 골라야 하는지 제목과 본문에 적어 주세요.",
-        ))
-    } else if confidence.min(probabilities["buttons"]) >= CLEAR_FAILURE {
-        Some((
+        )
+    } else if unclear("buttons") {
+        (
             "decision_buttons_unclear",
             "각 단추를 눌렀을 때의 결과가 한 가지로만 읽히도록 설명해 주세요.",
-        ))
+        )
+    } else if score {
+        return Ok(Scores::Ready(probabilities));
     } else {
-        None
+        return Ok(Scores::Skip);
     };
-    if let Some(refusal) = refusal {
-        gate.remember_refusal(hash, refusal);
-        return Err(refusal);
-    }
-    Ok(if score {
-        Scores::Ready(probabilities)
-    } else {
-        Scores::Skip
-    })
+    gate.remember_refusal(hash, refusal);
+    Err(refusal)
 }
 
 pub(super) async fn fill(pool: &PgPool, id: Uuid, result: Scores) {

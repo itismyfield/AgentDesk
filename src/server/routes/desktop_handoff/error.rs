@@ -22,6 +22,12 @@ pub(super) enum HandoffError {
     NoFocusedTextInput,
 }
 
+impl From<sqlx::Error> for HandoffError {
+    fn from(_: sqlx::Error) -> Self {
+        Self::Unavailable
+    }
+}
+
 impl IntoResponse for HandoffError {
     fn into_response(self) -> Response {
         let (status, error) = match self {

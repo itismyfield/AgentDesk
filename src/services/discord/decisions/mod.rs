@@ -10,7 +10,9 @@ pub mod runtime;
 pub mod work_result;
 pub mod worker;
 
+use recommendation::Scores;
 use serde::Deserialize;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -27,28 +29,23 @@ pub struct Target {
 #[derive(Debug, Default, Deserialize)]
 pub struct Ask {
     pub agent_id: String,
-    #[serde(default)]
     pub target: Option<Target>,
     #[serde(default)]
     pub record_only: bool,
     #[serde(default)]
     pub multiple: bool,
-    #[serde(default)]
     pub provider_hint: Option<String>,
-    #[serde(default)]
     pub recipient: Option<String>,
     #[serde(rename = "ref")]
     pub request_ref: String,
-    #[serde(default)]
     pub idempotency_key: Option<String>,
     pub title: String,
     #[serde(default)]
     pub context: String,
     #[serde(default = "images::empty")]
-    pub images: serde_json::Value,
+    pub images: Value,
     pub options: Vec<AskOption>,
-    #[serde(default)]
-    campaign_wait: Option<serde_json::Value>,
+    campaign_wait: Option<Value>,
     #[serde(skip)]
     stage_run_id: Option<Uuid>,
 }
@@ -123,11 +120,7 @@ pub enum AskError {
     Storage(sqlx::Error),
 }
 
-async fn review(
-    pool: &PgPool,
-    ask: &Ask,
-    channel: u64,
-) -> Result<recommendation::Scores, AskError> {
+async fn review(pool: &PgPool, ask: &Ask, channel: u64) -> Result<Scores, AskError> {
     let (options, _) = ask.validate()?;
     let exists = sqlx::query_scalar(
         "SELECT EXISTS (SELECT FROM decision_requests WHERE requester_agent_id=$1 AND logical_channel_id=$2 AND idempotency_key=$3)",
@@ -137,7 +130,7 @@ async fn review(
         .bind(channel.to_string())
         .bind(ask.key());
     if existing.fetch_one(pool).await.map_err(AskError::Storage)? {
-        return Ok(recommendation::Scores::Skip);
+        return Ok(Scores::Skip);
     }
     recommendation::review(ask.title.trim(), &ask.context, &options, ask.multiple)
         .await
@@ -168,35 +161,25 @@ async fn store_on(
 ) -> Result<(Uuid, bool, Publication), AskError> {
     let (options, campaign_wait) = ask.validate()?;
     let (request_ref, title) = (ask.request_ref.trim(), ask.title.trim());
-    let mut payload = serde_json::json!([
-        ask.agent_id,
-        target_channel_id,
-        request_ref,
-        title,
-        ask.context,
-        options
-    ]);
-    if let (true, Some(items)) = (ask.record_only, payload.as_array_mut()) {
-        items.push(true.into());
-    }
     let (images, uploads) = images::validate(&ask.images, &options)
         .await
         .ok_or(AskError::Invalid(images::RULE))?;
-    if !images.is_empty() {
-        payload.as_array_mut().unwrap().push(ask.images.clone());
-    }
-    if let (Some(wait), Some(items)) = (&campaign_wait, payload.as_array_mut()) {
-        items.push(serde_json::json!(wait));
-    }
-    if let (Some(id), Some(items)) = (ask.recipient(), payload.as_array_mut()) {
-        items.push(serde_json::json!({ "recipient": id }));
-    }
-    if let (true, Some(items)) = (ask.multiple, payload.as_array_mut()) {
-        items.push(serde_json::json!({ "multiple": true }));
-    }
-    let payload_sha256 = hex::encode(Sha256::digest(payload.to_string().as_bytes()));
+    let mut items = vec![
+        json!(ask.agent_id),
+        target_channel_id.into(),
+        request_ref.into(),
+        title.into(),
+        json!(ask.context),
+        json!(options),
+    ];
+    items.extend(ask.record_only.then_some(Value::Bool(true)));
+    items.extend((!images.is_empty()).then(|| ask.images.clone()));
+    items.extend(campaign_wait.as_ref().map(|wait| json!(wait)));
+    items.extend(ask.recipient().map(|id| json!({ "recipient": id })));
+    items.extend(ask.multiple.then(|| json!({ "multiple": true })));
+    let payload_sha256 = hex::encode(Sha256::digest(Value::Array(items).to_string()));
     let expires_at = match &campaign_wait {
-        Some(wait) => blocked_until(tx, &serde_json::json!(wait))
+        Some(wait) => blocked_until(tx, &json!(wait))
             .await
             .map_err(AskError::Storage)?,
         None => None,

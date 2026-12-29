@@ -5,7 +5,7 @@ mod runtime {
     use crate::config::decision_gate::DecisionGateConfig;
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::{Arc, Mutex, OnceLock};
+    use std::sync::{Arc, Mutex, OnceLock, PoisonError};
     use std::time::Duration;
     use tokio::time::Instant;
 
@@ -196,21 +196,14 @@ mod runtime {
         }
 
         pub fn cached_refusal(&self, hash: [u8; 32]) -> Option<Refusal> {
-            let recent = self
-                .refusals
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let recent = self.refusals.lock().unwrap_or_else(PoisonError::into_inner);
             recent
                 .iter()
-                .find(|entry| entry.0 == hash)
-                .map(|entry| entry.1)
+                .find_map(|(key, reason)| (*key == hash).then_some(*reason))
         }
 
         pub fn remember_refusal(&self, hash: [u8; 32], refusal: Refusal) {
-            let mut recent = self
-                .refusals
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut recent = self.refusals.lock().unwrap_or_else(PoisonError::into_inner);
             recent.truncate(1023);
             recent.push_front((hash, refusal));
         }
