@@ -274,6 +274,7 @@ pub struct AlarmRouter {
     alert_channel: Option<u64>,
     notifier: Option<Arc<dyn AlarmNotifier>>,
     health: Arc<AlarmHealth>,
+    execution_is_remote: fn(u64) -> bool,
     provider: Option<ProviderKind>,
     verified_input: Option<(u64, u64)>,
     retained_post_source: bool,
@@ -289,10 +290,16 @@ impl AlarmRouter {
             alert_channel,
             notifier,
             health,
+            execution_is_remote: |_| false,
             provider: None,
             verified_input: None,
             retained_post_source: false,
         }
+    }
+
+    pub fn with_execution_check(mut self, is_remote: fn(u64) -> bool) -> Self {
+        self.execution_is_remote = is_remote;
+        self
     }
 
     pub fn with_provider(mut self, provider: Option<ProviderKind>) -> Self {
@@ -342,10 +349,7 @@ impl AlarmRouter {
                         ..
                     }
             );
-        let remote = (gateway_loss || local_notice)
-            && super::cutover::with_boot_channels(|boot| {
-                boot.is_some_and(|boot| boot.execution_is_remote(channel))
-            });
+        let remote = (gateway_loss || local_notice) && (self.execution_is_remote)(channel);
         if remote && gateway_loss {
             return;
         }
@@ -1182,7 +1186,7 @@ mod postgres_tests {
             TransferOutcome, transfer_owner_in_tx,
         };
         use crate::services::tui_o::{
-            cutover,
+            channel_policy, cutover,
             ownership::execution,
             writer::{
                 deliver::{ChannelWriter, Step},
@@ -1198,6 +1202,7 @@ mod postgres_tests {
         execution::tests::admission(&pool, "codex", CHANNEL, "old").await;
         let h = Harness::new();
         let (router, recorder, _) = super::tests::router(None);
+        let router = router.with_execution_check(channel_policy::execution_is_remote);
         let writer = |permit: &execution::OwnerPermit| {
             ChannelWriter::new(
                 h.channel(),

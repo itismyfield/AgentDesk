@@ -393,16 +393,6 @@ impl BootChannels {
         self.executions().get(&channel).cloned()
     }
 
-    pub(super) fn execution_is_remote(&self, channel: u64) -> bool {
-        let _install = self
-            .execution_install
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        self.executions()
-            .get(&channel)
-            .is_some_and(|view| view.remote_owner.is_some())
-    }
-
     #[cfg(any(test, feature = "test-support"))]
     pub fn output_candidate_for_test(&self, channel: u64) -> Option<Candidate> {
         self.output_candidate(channel)
@@ -598,6 +588,19 @@ pub fn with_boot_channels<R>(evaluate: impl FnOnce(Option<&BootChannels>) -> R) 
     #[cfg(any(test, feature = "test-support"))]
     let access = |evaluate| super::cutover::test_override::with_channels_override(evaluate, access);
     access(evaluate)
+}
+
+pub fn execution_is_remote(channel: u64) -> bool {
+    with_boot_channels(|snapshot| {
+        let Some(boot) = snapshot else { return false };
+        let _install = boot
+            .execution_install
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        boot.executions()
+            .get(&channel)
+            .is_some_and(|view| view.remote_owner.is_some())
+    })
 }
 
 pub(crate) fn owns_output(
