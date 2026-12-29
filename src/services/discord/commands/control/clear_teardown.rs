@@ -51,10 +51,11 @@ pub(super) async fn finish(
             Err(_) => report.fail("blocked_writer", "writer readiness timed out"),
         }
     }
-    if !report.confirmed()
-        && let Some(mailbox) = shared.mailbox_peek(channel)
-    {
-        report.turn_continues = matches!(mailbox.cancel_token().await, Ok(Some(_)));
+    if !report.confirmed() {
+        if let Some(mailbox) = shared.mailbox_peek(channel) {
+            report.turn_continues = matches!(mailbox.cancel_token().await, Ok(Some(_)));
+        }
+        tracing::warn!(%channel, failed = ?report.failed, reason = %report.reply(), "unconfirmed clear");
     }
     Ok(report)
 }
