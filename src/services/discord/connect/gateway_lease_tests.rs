@@ -560,13 +560,21 @@ async fn gateway_self_fence_keeps_the_execution_owner_and_native_session_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn saturated_pool_still_self_fences_when_a_peer_takes_the_lease_pg() {
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let direct = fixture.connect_and_migrate().await;
+    for missing in [false, true] {
+        fence_after_disconnect(&direct, missing).await;
+    }
+    direct.close().await;
+    fixture.drop().await;
+}
+
+async fn fence_after_disconnect(direct: &sqlx::PgPool, missing: bool) {
     use crate::db::postgres::AdvisoryLockLease;
     use crate::test_support::wait::poll_within;
     use std::time::Duration;
 
     const TOKEN: &str = "discord_7465737467617465";
-    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let direct = fixture.connect_and_migrate().await;
     let options = direct.connect_options();
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
@@ -574,7 +582,10 @@ async fn saturated_pool_still_self_fences_when_a_peer_takes_the_lease_pg() {
         .connect_with((*options).clone())
         .await
         .unwrap();
-    let shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let shared = crate::services::chat::make_shared_data_for_tests_with_storage(
+        (!missing).then(|| pool.clone()),
+    );
+    let (_capture, reader) = observability_capture();
     shared
         .bot_connected
         .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -620,7 +631,7 @@ async fn saturated_pool_still_self_fences_when_a_peer_takes_the_lease_pg() {
     let lock_id = discord_gateway_lock_id(TOKEN);
     let peer = poll_within(
         async || {
-            AdvisoryLockLease::try_acquire(&direct, lock_id, "peer gateway")
+            AdvisoryLockLease::try_acquire(direct, lock_id, "peer gateway")
                 .await?
                 .ok_or_else(|| "old backend still holds the lease".to_string())
         },
@@ -650,11 +661,20 @@ async fn saturated_pool_still_self_fences_when_a_peer_takes_the_lease_pg() {
             .bot_connected
             .load(std::sync::atomic::Ordering::SeqCst)
     );
+    let logs = observability_logs(reader);
+    let alarm = if missing {
+        "gateway lease recovery has no PG pool"
+    } else {
+        "singleton lease taken by another instance"
+    };
+    assert!(
+        logs.lines()
+            .any(|line| line.contains("ERROR") && line.contains(alarm)),
+        "{logs}"
+    );
     drop(peer);
     drop(_busy);
     pool.close().await;
-    direct.close().await;
-    fixture.drop().await;
 }
 
 fn test_shard_manager() -> Arc<serenity::gateway::ShardManager> {

@@ -411,6 +411,19 @@ fn a_reservation_whose_save_was_unconfirmed_returns_to_the_queue() {
             let disk = std::fs::read_to_string(&owner.path).map_err(|e| e.to_string())?;
             assert!(!disk.contains("nonce-300"), "{disk}");
             assert!(owner.front().is_some());
+            owner.fault = Fault::Third;
+            let alarm = crate::logging::tests::capture_logs_with_default_filter(|| {
+                assert!(owner.reserve(attempt(300), unit()).is_err());
+            });
+            assert!(
+                alarm.lines().any(|line| line.contains("ERROR")
+                    && line.contains("queued input custody preserved")),
+                "{alarm}"
+            );
+            owner.fault = Fault::None;
+            assert!(owner.recover().is_err());
+            assert_eq!(std::fs::read(&owner.path).unwrap(), b"third state");
+            assert_eq!(ids(&owner.json()?), [300]);
             Ok(())
         });
         released.await.unwrap();
