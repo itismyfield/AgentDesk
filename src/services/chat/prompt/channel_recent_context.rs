@@ -305,6 +305,53 @@ fn channel_bot_post(body: &str, reply_to: Option<&str>, is_command: fn(&str) -> 
         || reply_to.is_some_and(is_command))
 }
 
+fn history_body(
+    message: &poise::serenity_prelude::Message,
+    is_command: fn(&str) -> bool,
+) -> Option<String> {
+    let bot = message.author.bot;
+    let visible = |text: &str| {
+        if !bot {
+            return text.to_owned();
+        }
+        use crate::domain::outbound::alert_origin::strip_operational_alert_origin;
+        let (outer, marked) = strip_operational_alert_origin(text);
+        let (part, _) = strip_operational_alert_origin(&outer);
+        let (body, _) =
+            crate::services::chat::turn_admission::strip_monitor_auto_turn_origin(&part);
+        if marked {
+            let plain = body.trim_end_matches(['\u{200b}', '\u{200c}']);
+            let bits = (body.len() - plain.len()) / '\u{200b}'.len_utf8();
+            if bits > 0 && bits.is_multiple_of(8) {
+                return plain.to_owned();
+            }
+        }
+        body.into_owned()
+    };
+    if bot
+        && !channel_bot_post(
+            &visible(crate::services::chat::http::message_text(message)),
+            message
+                .referenced_message
+                .as_ref()
+                .map(|r| r.content.as_str()),
+            is_command,
+        )
+    {
+        return None;
+    }
+    let mut parts = vec![visible(&message.content)];
+    for embed in &message.embeds {
+        parts.extend(embed.title.iter().cloned());
+        parts.extend(embed.description.iter().map(|s| visible(s)));
+        for field in &embed.fields {
+            parts.push(format!("{} {}", field.name, field.value));
+        }
+    }
+    parts.retain(|part| !part.is_empty());
+    (!parts.is_empty()).then(|| parts.join("\n"))
+}
+
 type History = BTreeMap<u64, (bool, String)>;
 
 fn quote_channel_body(body: &str) -> String {
@@ -436,11 +483,6 @@ impl ChannelRecentContextManifestInput {
                         if !state["bots"]
                             .as_object()
                             .is_some_and(|bots| bots.values().any(|b| b == m.author.id.get()))
-                            || !channel_bot_post(
-                                &m.content,
-                                m.referenced_message.as_ref().map(|r| r.content.as_str()),
-                                is_command,
-                            )
                         {
                             continue;
                         }
@@ -450,15 +492,7 @@ impl ChannelRecentContextManifestInput {
                     if let Some(server) = m.guild_id {
                         guild = server.to_string();
                     }
-                    let mut body = m.content;
-                    for e in m.embeds {
-                        body.push_str(&e.title.unwrap_or_default());
-                        body.push_str(&e.description.unwrap_or_default());
-                        for field in e.fields {
-                            body.push_str(&format!("\n{} {}", field.name, field.value))
-                        }
-                    }
-                    if !body.is_empty() {
+                    if let Some(body) = history_body(&m, is_command) {
                         rows.insert(
                             n,
                             (
@@ -509,6 +543,38 @@ mod tests {
 
     const END: &str =
         "[이전 대화 복원 끝 — 여기까지는 참고용이며, 아래가 지금 처리할 사용자 요청입니다.]";
+
+    #[test]
+    fn channel_history_keeps_completed_work_without_discord_delivery_markers() {
+        use crate::domain::outbound::alert_origin::{
+            mailbox_content, prepend_inline_operational_alert_origin,
+        };
+        let mut message = poise::serenity_prelude::Message::default();
+        message.author.bot = true;
+        let shown = "-# ✅ 작업 종료 10 32";
+        let delivered = prepend_inline_operational_alert_origin(shown);
+        message.content = delivered.clone();
+        assert_eq!(history_body(&message, |_| false).as_deref(), Some(shown));
+        message.author.bot = false;
+        assert_eq!(history_body(&message, |_| false), Some(delivered));
+        message.author.bot = true;
+        message.content.clear();
+        message.embeds.push(
+            serde_json::from_value(serde_json::json!({
+                "type":"rich", "title":"결과", "color":0x3498DB,
+                "description":mailbox_content("작업 종료 10 32", "n1")
+            }))
+            .unwrap(),
+        );
+        assert_eq!(
+            history_body(&message, |_| false).as_deref(),
+            Some("결과\n작업 종료 10 32")
+        );
+        message.embeds[0].description = Some(prepend_inline_operational_alert_origin(
+            "-# ⌨️ tui direct input\n입력",
+        ));
+        assert_eq!(history_body(&message, |_| false), None);
+    }
 
     #[test]
     fn returning_to_a_channel_keeps_past_speakers_quoted_and_the_new_request_separate() {
