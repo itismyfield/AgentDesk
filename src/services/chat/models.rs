@@ -351,22 +351,13 @@ pub mod settings {
             Err(error) => return Err((Failed, error)),
         };
         let saved = model.as_deref();
-        let key = channel.get().to_string();
-        let relaunch = shared
-            .settings
-            .read()
-            .await
-            .channel_relaunch_pending
-            .contains(&key);
-        let relayed = crate::services::session_host::surface_policy::uses_relay;
         let mut notice = model_picker_change_notice(
-            (provider, relayed(provider, channel.get())),
             saved,
-            relaunch,
             shared
                 .overrides
                 .model_session_reset_pending
                 .contains(&channel),
+            crate::services::chat::mailbox_probe::channel_runs_turn(shared, channel).await,
         );
         if change.effort_reset {
             notice.push_str(match saved {
@@ -388,35 +379,18 @@ pub mod settings {
     }
 
     fn model_picker_change_notice(
-        (provider, relayed): (&crate::domain::provider::ProviderKind, bool),
         saved: Option<&str>,
-        relaunch: bool,
         reset_pending: bool,
+        answering: bool,
     ) -> String {
-        if relayed && !reset_pending {
-            return format!("{} 다음 턴부터 적용됩니다.", model_picker_saved(saved));
-        }
-        let mut notice = if relaunch {
-            let model = saved.map_or_else(|| "기본값".to_string(), |model| format!("`{model}`"));
-            format!(
-                "모델 설정을 {model}(으)로 저장했습니다. 다음 새 턴 시작 때 같은 세션에 적용하고, 실행 중에 바꿀 수 없으면 TUI를 재기동합니다(맥락 유지, 수 초). 진행 중인 턴에 합류하는 메시지는 기존 모델로 처리됩니다."
-            )
+        let applies = if reset_pending {
+            "다음 사용자 턴 시작 전 세션 리셋이 필요합니다(맥락 소실). 리셋 후 새 세션에 반영됩니다."
+        } else if answering {
+            "지금 답은 쓰던 모델로 마치고, 그 답이 끝난 뒤 보내는 글부터 적용됩니다. 대화는 그대로 이어집니다."
         } else {
-            let session_note = if reset_pending {
-                "다음 사용자 턴 시작 전 세션 리셋이 필요합니다(맥락 소실). 리셋 후 새 세션에 반영됩니다."
-            } else {
-                "현재 대화는 유지됩니다. 저장한 모델은 TUI를 다시 띄우거나 새 세션을 시작할 때 적용됩니다."
-            };
-            format!("{} {session_note}", model_picker_saved(saved))
+            "다음 글부터 적용됩니다. 대화는 그대로 이어집니다."
         };
-        if relaunch || !reset_pending {
-            notice.push(' ');
-            notice.push_str(match provider.require(crate::domain::provider::ProviderInput::Resume) {
-                Ok(()) => "기존 세션 ID가 있으면 `/restart`로 대화를 유지한 채 바로 적용할 수 있습니다.",
-                Err(reason) => reason,
-            });
-        }
-        notice
+        format!("{} {applies}", model_picker_saved(saved))
     }
 
     fn model_picker_saved(saved_model: Option<&str>) -> String {
