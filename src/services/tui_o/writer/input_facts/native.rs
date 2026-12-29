@@ -526,6 +526,14 @@ mod projection {
             }
             Ok(analysis)
         }
+        pub fn analyze_ended(&self, registrations: &[Registration]) -> Result<Analysis, String> {
+            if self.binding.provider == ShadowProvider::Codex {
+                return Ok(self
+                    .rollout
+                    .analyze(&self.binding, registrations, self.through, true));
+            }
+            self.analyze_for_settlement(registrations, None)
+        }
         fn raw_closer<'a>(
             &self,
             raw: Option<&'a terminal::RawWitness>,
@@ -540,7 +548,7 @@ mod projection {
             if self.binding.provider == ShadowProvider::Codex {
                 return Ok(self
                     .rollout
-                    .analyze(&self.binding, registrations, self.through));
+                    .analyze(&self.binding, registrations, self.through, false));
             }
             let raw = self.raw_closer(raw);
             let closer = raw.map(|raw| Fact::closing(raw.range(), self.closed_as(raw.aborted)));
