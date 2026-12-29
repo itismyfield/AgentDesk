@@ -81,7 +81,12 @@ pub fn local_command_parent(row: &Value) -> Option<String> {
 }
 
 pub fn typed<'a>(record: &'a QueueRecord, value: &Value) -> Option<&'a str> {
+    use crate::services::tui_o::shadow::identity::record_is_compact_summary;
     use crate::services::tui_prompt_control as control;
+    let row = crate::services::agent_protocol::claude_record::ClaudeRecord::new(value);
+    if row.meta || row.sidechain || record_is_compact_summary(value) {
+        return None;
+    }
     let text = match record {
         QueueRecord::Human(text) => text,
         QueueRecord::Prompt(text)
@@ -813,7 +818,6 @@ mod projection {
             let meta = claude.meta
                 || crate::services::tui_o::shadow::identity::record_is_compact_summary(value);
             let typed = row.is_some()
-                && !meta
                 && queued
                     .as_ref()
                     .is_some_and(|queued| super::typed(queued, value).is_some());

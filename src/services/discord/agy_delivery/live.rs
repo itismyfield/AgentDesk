@@ -40,6 +40,22 @@ use crate::services::turn_summary_line::{
 
 const SPEECH_PIECE: usize = 1 << 31;
 
+pub(super) async fn delegation_progress(
+    pool: &sqlx::PgPool,
+    inputs: &[String],
+    prompt: &RecordedPrompt,
+) {
+    crate::services::agents::delegation::progress(
+        pool,
+        inputs,
+        prompt.ownership().0.destination.get(),
+        &prompt.output.body,
+        !prompt.steered.is_empty(),
+        None,
+    )
+    .await;
+}
+
 fn speech_cards(ordinal: usize, body_offset: usize, text: &str) -> Vec<RenderedActivity> {
     if text.trim().is_empty() || crate::utils::format::is_no_reply_only(text) {
         return Vec::new();

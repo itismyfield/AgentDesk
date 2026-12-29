@@ -56,6 +56,7 @@ pub trait TaskCardTransport: Send + Sync {
         channel_id: u64,
         content: &str,
         nonce: &str,
+        status: Option<&'static str>,
     ) -> Result<u64, TaskCardTransportError>;
 
     async fn edit_card(
@@ -64,6 +65,7 @@ pub trait TaskCardTransport: Send + Sync {
         channel_id: u64,
         message_id: u64,
         content: &str,
+        status: Option<&'static str>,
     ) -> Result<(), TaskCardTransportError>;
 
     async fn reconcile_card_post(

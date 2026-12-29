@@ -209,7 +209,7 @@ mod recorded {
             },
             true,
             usage,
-            None,
+            (channel != original.channel_id.trim()).then_some(key.destination.get()),
         )
         .await?;
         sqlx::query(

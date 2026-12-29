@@ -90,7 +90,7 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
     let secret = ["ghp", "0123456789abcdefABCDEF0123456789abcd"].join("_");
     let first_line = format!("환불 {secret} 내역 {}", "가".repeat(60));
     let prompt = format!("{first_line}\n시험 표식");
-    let delegate = async |to: &str, origin: &str, channel: Option<u64>, report: Option<&str>| {
+    let delegate = async |to: &str, origin: &str, channel: Option<u64>, check: Option<bool>| {
         let broadcast_tx = crate::eventbus::new_broadcast();
         let state = AppState {
             pg_pool: Some(host.pool.clone()),
@@ -104,7 +104,7 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
             "from_agent_id":AGENT, "prompt":prompt, "delegation":true,
             "origin_id":origin, "requester_channel_id":channel.map(|id| id.to_string()),
             "message_kind":"user_decision",
-            "report_by":report, "next_check_at":report.map(|_| due.to_rfc3339())
+            "next_check_at":check.map(|_| due.to_rfc3339())
         }))
         .unwrap();
         let handoff = Box::pin(agent_handoff(State(state), Path(to.into()), Json(body)));
@@ -114,7 +114,7 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
 
     let without_worker = delegate("expert", "G-0", Some(parent.get()), None).await;
     host.mock.close_thread(thread.get(), false);
-    let (status, unstarted) = delegate(AGENT, "G-1", Some(requester), Some("worker_direct")).await;
+    let (status, unstarted) = delegate(AGENT, "G-1", Some(requester), Some(true)).await;
     assert_eq!(status, 503, "{unstarted}");
     host.mock.add_thread_kind(thread.get(), parent.get(), 12);
 
@@ -127,7 +127,7 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
 
     host.mock.hold_accept.store(true, Ordering::SeqCst);
     let ((status, first), (retry_status, retry), ()) = {
-        let first = delegate(AGENT, "G-1", Some(requester), Some("worker_direct"));
+        let first = delegate(AGENT, "G-1", Some(requester), Some(true));
         tokio::pin!(first);
         tokio::select! {
             result = &mut first => panic!("missing accept card: {result:?}"),
@@ -170,17 +170,16 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
         submitted.contains(&format!("{header}\n\n> {first_line}\n> 시험 표식")),
         "{submitted}"
     );
-    assert!(submitted.contains(&requester.to_string()), "{submitted}");
+    assert!(!submitted.contains("회신 필수"), "{submitted}");
     assert!(!submitted.contains(&format!("--to {AGENT}")), "{submitted}");
     {
         let posts = host.mock.channel_posts.lock().unwrap();
         let mut cards = posts
             .iter()
-            .filter(|(channel, text)| *channel == requester && text.contains("위임 접수"));
+            .filter(|(channel, text)| *channel == requester && text.contains("**접수**"));
         let (_, card) = cards.next().unwrap();
-        assert!(card.contains(&format!("📤 **보냄** · <#{requester}> → `{AGENT}`")));
-        assert!(card.contains(&format!("📨 **위임 접수** · <#{}>", thread.get())));
-        assert!(card.contains("origin `G-1`"));
+        assert!(card.contains(&format!("<#{requester}> → <#{}>", thread.get())));
+        assert!(!card.contains("G-1") && !card.contains(&secret));
         assert!(cards.next().is_none());
     }
     mailbox_finish_turn(&host.shared, &ProviderKind::Claude, thread).await;

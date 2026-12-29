@@ -10,61 +10,173 @@ use crate::services::agents::delegation::{
     Actor, Click, Delegation, DelegationControl, click_reply, parse_click,
 };
 
+use super::{http, outbound::send_gate};
+use crate::domain::ids::{ChannelId, MessageId};
+use crate::services::agents::delegation::DelegationOrigin;
+use serde_json::json;
+
+fn card(origin: &DelegationOrigin, worker: u64, state: &Value) -> Value {
+    let start = state["start"].as_i64().unwrap_or_default();
+    let done = state["done"].as_i64();
+    let elapsed = done.map_or_else(
+        || format!("<t:{start}:R> 시작"),
+        |end| {
+            let seconds = (end - start).max(0);
+            format!("{}분 {}초", seconds / 60, seconds % 60)
+        },
+    );
+    let (label, color, mut action) = match state["phase"].as_str() {
+        _ if done.is_none() && state["hold"] == true => {
+            ("이관 보류", "실패", "앞선 작업이 멈췄는지 확인해 주세요.")
+        }
+        _ if state["mixed"] == true && done.is_some() => ("답변 확인 필요", "멈춤", ""),
+        Some("partial") => ("일부 완료", "멈춤", ""),
+        Some("success") => ("끝남", "완료", ""),
+        Some("cancelled") => ("중단", "멈춤", ""),
+        Some("retained") => ("보관", "멈춤", "실행하지 않고 보관했어요."),
+        Some("waiting") => ("기다리는 중", "대기", "남은 작업을 기다려요."),
+        Some(_) => ("실패", "실패", "작업 내용을 확인해 주세요."),
+        None if state["overdue"] == true => (
+            "작업 중",
+            "진행 중",
+            "약속한 시간까지 작업이 끝나지 않았어요.",
+        ),
+        None if state["preview"].is_string() => ("작업 중", "진행 중", ""),
+        None => ("접수", "진행 중", ""),
+    };
+    let title = state["title"].as_str().unwrap_or_default();
+    let mut text = format!(
+        "### {title}\n<#{}> → <#{worker}>\n**{label}** · {elapsed}",
+        origin.requester_channel
+    );
+    if state["mixed"] != true {
+        let preview = state["preview"].as_str().unwrap_or_default();
+        for line in preview.lines().take(2) {
+            text.push_str(&format!("\n> {line}"));
+        }
+        action = state["action"].as_str().unwrap_or(action);
+    }
+    if !action.is_empty() {
+        text.push_str(&format!("\n{action}"))
+    }
+    let guild = state["card"]["guild"].as_u64().unwrap_or_default();
+    let success = state["phase"] == "success" && state["mixed"] != true;
+    let mut url = format!("https://discord.com/channels/{guild}/{worker}");
+    if success && let Some(id) = state["answer"].as_u64() {
+        url.push_str(&format!("/{id}"));
+    }
+    let mut buttons = vec![
+        json!({"type":2,"style":5,"label":if success{"전체 답 보기"}else{"작업 보기"},"url":url}),
+    ];
+    if done.is_none() {
+        buttons.push(
+            json!({"type":2,"style":4,"label":"중단","custom_id":Click::Stop.custom_id(origin)}),
+        );
+    }
+    let row = json!({"type":1,"components":buttons});
+    json!(super::status_panel_orphan_store::subagent_message(
+        &text,
+        color,
+        Some(row)
+    ))
+}
+
 pub async fn accept_card(
     pool: &sqlx::PgPool,
     registry: &HealthRegistry,
     delegation: &Delegation,
-    worker_channel: u64,
+    worker: u64,
     existing: Option<String>,
+    title: &str,
+    parent: Option<u64>,
 ) -> Result<String, String> {
     if let Some(id) = existing {
         return Ok(id);
     }
-    let id = post_accept_card(registry, delegation, worker_channel)
-        .await?
-        .to_string();
-    crate::services::agents::delegation::keep_accept_card(pool, &delegation.origin, &id).await?;
-    Ok(id)
+    let address = post_accept_card(registry, delegation, worker, title, parent).await?;
+    crate::services::agents::delegation::keep_accept_card(
+        pool,
+        &delegation.origin,
+        address.clone(),
+    )
+    .await?;
+    Ok(address["id"].as_str().unwrap_or_default().to_owned())
 }
 
 pub async fn post_accept_card(
     registry: &HealthRegistry,
     delegation: &Delegation,
-    worker_channel: u64,
-) -> Result<u64, String> {
+    worker: u64,
+    title: &str,
+    parent: Option<u64>,
+) -> Result<Value, String> {
+    use sha2::{Digest, Sha256};
     let origin = &delegation.origin;
-    let channel = crate::domain::ids::ChannelId::new(origin.requester_channel);
-    let http = super::outbound::send_gate::provider_http(
+    let raw = origin.requester_channel;
+    let parent = parent.filter(|p| *p != raw);
+    let channel = ChannelId::new(raw);
+    let http = send_gate::provider_http(
         registry,
         &delegation.requester_provider,
-        channel,
+        ChannelId::new(parent.unwrap_or(raw)),
     )
     .await?;
-    let (worker, id) = (&origin.worker_agent, origin.card_id_text());
-    let content = format!(
-        "📤 **보냄** · <#{}> → `{worker}`\n📨 **위임 접수** · <#{worker_channel}>\n-# origin `{id}`",
-        origin.requester_channel
-    );
-    let buttons = vec![
-        serenity::CreateButton::new(Click::Status.custom_id(origin))
-            .label("상태")
-            .style(serenity::ButtonStyle::Secondary),
-        serenity::CreateButton::new(Click::Stop.custom_id(origin))
-            .label("중단")
-            .style(serenity::ButtonStyle::Danger),
-    ];
-    use sha2::{Digest, Sha256};
-    let nonce = hex::encode(Sha256::digest(format!("delegation-accept:{}", origin.id())));
-    super::http::send_components_with_nonce(
-        &http,
-        channel,
-        &content,
-        vec![serenity::CreateActionRow::Buttons(buttons)],
-        Some(&nonce[..24]),
+    let verified = adk_runtime::services::discord_http::admitted(
+        id_bridge::sdk_channel(channel).to_channel(&http),
     )
     .await
-    .map(|message| message.id.get())
-    .map_err(|error| error.to_string())
+    .map_err(|e| e.to_string())?;
+    let serenity::Channel::Guild(at) = verified else {
+        return Err("missing delegation guild".into());
+    };
+    if at.id.get() != raw || parent.is_some_and(|id| at.parent_id.map(|p| p.get()) != Some(id)) {
+        return Err("delegation thread changed".into());
+    }
+    let guild = at.guild_id.get();
+    let state =
+        json!({"card":{"guild":guild},"title":title,"start":chrono::Utc::now().timestamp()});
+    let mut payload = card(origin, worker, &state);
+    let nonce = hex::encode(Sha256::digest(format!("delegation-accept:{}", origin.id())));
+    payload["nonce"] = json!(&nonce[..24]);
+    payload["enforce_nonce"] = json!(true);
+    let msg = http::dispatch_channel_card(&http, channel, &payload)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(json!({"id":msg.id.to_string(),"guild":guild,"parent":parent,"bot":msg.author.id.get()}))
+}
+
+pub async fn edit(
+    registry: &HealthRegistry,
+    origin: &DelegationOrigin,
+    worker: u64,
+    state: &Value,
+) -> Result<(), String> {
+    let at = &state["card"];
+    let raw = origin.requester_channel;
+    let target = (
+        raw,
+        at["guild"].as_u64().ok_or("missing guild")?,
+        at["bot"].as_u64().ok_or("missing bot")?,
+    );
+    let http = send_gate::original_with_parent(registry, target, false, at["parent"].as_u64())
+        .await
+        .map_err(|e| e.1)?;
+    let id = at["id"]
+        .as_str()
+        .and_then(|s| s.parse().ok())
+        .ok_or("missing card")?;
+    match http::dispatch_channel_edit(
+        &http,
+        ChannelId::new(raw),
+        MessageId::new(id),
+        card(origin, worker, state),
+    )
+    .await
+    {
+        Ok(_) => Ok(()),
+        Err(error) if http::is_unknown_message(&error) => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 pub(super) async fn component(
