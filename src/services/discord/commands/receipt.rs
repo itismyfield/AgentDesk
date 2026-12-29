@@ -1,7 +1,7 @@
 use super::super::a2ui::command::reply;
-use super::super::{Context, Error};
+use super::super::{Error, formatting::Context};
 use crate::receipt;
-use crate::services::discord::text_reply::command_reason;
+use crate::services::discord::formatting::tool_markdown::command_reason;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, poise::ChoiceParameter)]
 enum UsagePeriod {

@@ -1,11 +1,14 @@
-use super::*;
+use super::choice::{NodePickerPending, STREAM_REQUIRED, UNCLEAR, default_home};
+use crate::db::channel_home_preferences::{self as homes, WriteOutcome};
 use crate::db::dispatched_sessions::hosted_execution::http_force::detach_retired;
+use crate::domain::provider::ProviderKind;
 use crate::services::cluster::intake_router_hook::owner_record::*;
-use crate::services::discord::outbound::ports::{IdleClear, check_idle as mailbox_idle};
+use crate::services::discord::commands::control::{IdleClear, check_idle as mailbox_idle};
 use crate::services::session_forwarding::{
     self as forward, ForwardCallerContext, ForwardResolution,
 };
 use crate::services::tui_o::cutover;
+use crate::services::turn_orchestrator::native_settlement::IdleBlock;
 use crate::services::turn_orchestrator::native_settlement::{IdleFailure, IdleResult};
 use anyhow::{Context as _, Result, ensure};
 
@@ -31,6 +34,17 @@ const QUEUED: &str =
 const ATTACHED_SESSION: &str = "외부 세션이 연결되어 있어요. 연결을 푼 뒤에 다시 골라 주세요.";
 const SWITCHING: &str = "대화를 시작하거나 끝내는 중이에요. 잠시 뒤에 다시 골라 주세요.";
 const UNRESOLVED: &str = "어느 채널의 스레드인지 확인하지 못했어요. 잠시 뒤에 다시 골라 주세요.";
+
+pub(super) fn thread_action(reason: &str) -> &'static str {
+    match reason {
+        "stream" => "`/tuimode off`로 공식 통신 방식을 선택한 뒤 다시 옮겨 주세요.",
+        "external" => "외부 세션 연결을 푼 뒤 다시 옮겨 주세요.",
+        "queued" | "v2_queue" | "reservations" => "대기 글을 취소하거나 답변을 기다려 주세요.",
+        "answering" | "cancel_token" | "active attempt" | "episode" => ANSWERING,
+        "unresolved" => "상위 채널을 확인한 뒤 다시 옮겨 주세요.",
+        _ => "진행 중인 작업을 확인한 뒤 다시 옮겨 주세요.",
+    }
+}
 
 async fn family(
     db: &mut sqlx::PgConnection,
@@ -107,11 +121,15 @@ pub struct IdleTargets {
 
 impl IdleTargets {
     pub async fn run(&self, runtime: IdleClear<'_>, actor: &str) -> IdleResult {
-        let ended = runtime.run(&self.clear, actor).await?;
-        if ended.len() != self.clear.len() {
+        use crate::services::session_host::terminal_choice::switch_mode;
+        let ids = self.rows.iter().map(|row| row.0);
+        let needs_clear = |id: &u64| self.clear.contains(id) || switch_mode(*id).is_some();
+        let clear: Vec<_> = ids.filter(needs_clear).collect();
+        let ended = runtime.run(&clear, actor).await?;
+        if ended.len() != clear.len() {
             return Err(true.into());
         }
-        let mut proofs: std::collections::HashMap<_, _> = self.clear.iter().zip(ended).collect();
+        let mut proofs: std::collections::HashMap<_, _> = clear.iter().zip(ended).collect();
         let ordered = self.rows.iter().map(|row| proofs.remove(&row.0).flatten());
         Ok(ordered.collect())
     }
@@ -282,6 +300,7 @@ pub async fn apply(
         .map(|o| o.owner_instance_id.as_str())
         .or_else(|| home.as_ref()?.home_instance_id.as_deref())
         .unwrap_or(&default);
+    let targets = idle_targets(&mut tx, runtime, &channels, old).await?;
     if direct && shared.provider != ProviderKind::Antigravity {
         use crate::services::discord::runtime_store::channel_prefs::{surfaces, terminal_moves};
         use crate::services::session_host::terminal_choice::Mode;
@@ -291,23 +310,32 @@ pub async fn apply(
         );
         let saved = surfaces(pool).await.map_err(anyhow::Error::msg)?;
         let moves = terminal_moves(pool).await.map_err(anyhow::Error::msg)?;
-        let mut inherited = None;
         for &channel in &channels {
-            ensure!(
-                !moves.iter().any(|(id, _)| *id == channel),
-                IdleBlock::new(channel, "transition")
-            );
+            let blocked = |why| IdleBlock::new(channel, why);
+            let pending = match moves.iter().find(|(id, _)| *id == channel) {
+                Some((_, Err(_))) => return Err(blocked("unread").into()),
+                Some((_, Ok(m))) => Some(m.mode.ok_or_else(|| blocked("transition"))?),
+                None => None,
+            };
             let mode = saved
                 .get(&channel)
-                .map_or(Ok(None), |r| r.as_ref().map(|surface| surface.mode));
+                .map_or(Ok(None), |s| s.as_ref().map(|s| s.mode))
+                .map_err(|_| blocked("unread"))?;
+            let empty = channel != parent && (mode.is_none() || !targets.clear.contains(&channel));
+            if empty || [mode, pending].contains(&Some(Mode::Stream)) {
+                continue;
+            }
+            ensure!(channel != parent, blocked("stream"));
+            let read = runtime.0.channel(channel.into()).await;
+            let info = read.map_err(|_| blocked("unresolved"))?;
             ensure!(
-                matches!(mode, Ok(value) if value.or(inherited) == Some(Mode::Stream)),
-                IdleBlock::new(channel, "stream")
+                info.is_some_and(|c| c.id.get() == channel
+                    && c.closed
+                    && c.parent_id == Some(parent.into())),
+                blocked("stream")
             );
-            inherited = Some(Mode::Stream);
         }
     }
-    let targets = idle_targets(&mut tx, runtime, &channels, old).await?;
     let proofs = match clear(runtime, old, &targets, pick.owner).await {
         Ok(proofs) => proofs,
         Err(IdleFailure::Blocked(at)) => anyhow::bail!(at),

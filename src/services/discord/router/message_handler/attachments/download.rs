@@ -1,3 +1,4 @@
+use super::AttachmentDescriptor;
 use super::Url;
 use crate::services::cluster::attachment_transfer::store::ReadError::{self, Rejected, Temporary};
 use crate::services::cluster::attachment_transfer::{
@@ -82,7 +83,7 @@ pub(super) async fn download_discord_attachment(raw_url: &str) -> Result<Vec<u8>
     Ok(bytes)
 }
 
-pub(in crate::services::discord::router) async fn prepare_portable_attachments(
+pub(in crate::services::discord) async fn prepare_portable_attachments(
     pool: Option<&sqlx::PgPool>,
     identity: attachment_transfer::AttachmentMessageIdentity,
     attachments: &[AttachmentDescriptor],
@@ -143,10 +144,4 @@ pub(super) async fn download_all(
         });
     }
     Ok(entries)
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AttachmentDescriptor {
-    pub filename: String,
-    pub url: String,
 }

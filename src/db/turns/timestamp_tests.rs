@@ -1,5 +1,5 @@
 use super::*;
-use chrono::{DateTime, Duration, Local, Utc};
+use chrono::{DateTime, Duration, Local, SubsecRound, Utc};
 
 #[tokio::test]
 async fn utc_session_preserves_turn_instants_pg() {
@@ -42,21 +42,7 @@ async fn utc_session_preserves_turn_instants_pg() {
             .unwrap(),
         "UTC"
     );
-    let mut entry = PersistTurnOwned {
-        turn_id: "timestamp-turn".into(),
-        session_key: None,
-        thread_id: None,
-        thread_title: None,
-        channel_id: "timestamp-channel".into(),
-        agent_id: None,
-        provider: None,
-        session_id: None,
-        started_at: None,
-        finished_at: None,
-        duration_ms: None,
-        token_usage: TurnTokenUsage::default(),
-    };
-    let mut failures = Vec::new();
+    let confirmed_at = Utc::now().trunc_subsecs(6);
     for (label, started, finished, expected) in [
         ("missing", None, None, None),
         ("blank", Some(" \t"), Some(""), None),
@@ -79,63 +65,102 @@ async fn utc_session_preserves_turn_instants_pg() {
             Some("2026-10-27T15:00:00Z"),
         ),
     ] {
-        entry.started_at = started.map(str::to_string);
-        entry.finished_at = finished.map(str::to_string);
-        let before = Utc::now() - Duration::seconds(1);
-        upsert_turn_owned_db(Some(&pool), &entry).await.unwrap();
-        let after = Utc::now();
-        let (started, finished, created): (DateTime<Utc>, DateTime<Utc>, DateTime<Utc>) =
-            sqlx::query_as(
-                "SELECT started_at, finished_at, created_at FROM turns WHERE turn_id = $1",
+        let receipt = TurnReceipt {
+            turn_id: label,
+            channel_id: "timestamp-channel",
+            agent_id: None,
+            provider: "claude",
+            session_key: None,
+            started_at: started,
+            consumed_origin_ids: &[],
+            outcome: TerminalOutcome::Completed,
+            confirmed_at,
+        };
+        let mut entry = PersistTurnOwned {
+            turn_id: label.into(),
+            session_key: None,
+            thread_id: None,
+            thread_title: None,
+            channel_id: receipt.channel_id.into(),
+            agent_id: None,
+            provider: Some(receipt.provider.into()),
+            session_id: Some("native".into()),
+            started_at: started.map(str::to_owned),
+            finished_at: finished.map(str::to_owned),
+            token_usage: TurnTokenUsage::default(),
+        };
+        let native = record_native_turn_receipt(&pool, &receipt, None, None).await;
+        let stored = || {
+            sqlx::query_as::<_, (DateTime<Utc>, DateTime<Utc>, Option<String>)>(
+                "SELECT started_at, finished_at, session_id FROM turns WHERE turn_id = $1",
             )
-            .bind(&entry.turn_id)
+            .bind(label)
             .fetch_one(&pool)
-            .await
-            .unwrap();
-        for (column, stored) in [("started_at", started), ("finished_at", finished)] {
-            let correct = if let Some(expected) = expected {
-                stored
-                    == DateTime::parse_from_rfc3339(expected)
-                        .unwrap()
-                        .with_timezone(&Utc)
-            } else {
-                stored >= before
-                    && stored <= after
-                    && (label != "missing" || (created >= before && created <= after))
-            };
-            if !correct {
-                failures.push(format!("{label} {column}: stored={stored}, expected={expected:?}, actual={before}..{after}"));
+        };
+        if let Some(expected) = expected {
+            native.unwrap();
+            let instant = DateTime::parse_from_rfc3339(expected)
+                .unwrap()
+                .with_timezone(&Utc);
+            let original = (instant, confirmed_at, None);
+            assert_eq!(stored().await.unwrap(), original, "{label}");
+            for (bad_start, bad_finish) in [
+                ("not-a-timestamp", finished.unwrap()),
+                (started.unwrap(), "2026-02-30 12:00:00"),
+            ] {
+                entry.started_at = Some(bad_start.into());
+                entry.finished_at = Some(bad_finish.into());
+                assert!(
+                    complete_native_metadata(&pool, &entry, receipt.outcome)
+                        .await
+                        .is_err()
+                );
+                assert_eq!(stored().await.unwrap(), original, "{label}");
             }
-        }
-    }
-    for invalid_field in ["started_at", "finished_at"] {
-        entry.started_at = Some("2026-10-27T15:00:00Z".into());
-        entry.finished_at = Some("2026-10-27T15:00:00Z".into());
-        if invalid_field == "started_at" {
-            entry.started_at = Some("not-a-timestamp".into());
+            entry.started_at = started.map(str::to_owned);
+            entry.finished_at = finished.map(str::to_owned);
+            assert!(
+                complete_native_metadata(&pool, &entry, receipt.outcome)
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
+            assert_eq!(
+                stored().await.unwrap(),
+                (instant, instant, Some("native".into())),
+                "{label}"
+            );
         } else {
-            entry.finished_at = Some("2026-02-30 12:00:00".into());
+            assert!(native.is_err(), "{label}");
+            let before = Utc::now() - Duration::seconds(1);
+            record_turn_receipt(&pool, &receipt).await.unwrap();
+            let after = Utc::now();
+            let created: DateTime<Utc> =
+                sqlx::query_scalar("SELECT created_at FROM turns WHERE turn_id = $1")
+                    .bind(label)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert!((before..=after).contains(&created));
+            assert!(
+                complete_native_metadata(&pool, &entry, receipt.outcome)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(
+                stored().await.unwrap(),
+                (confirmed_at, confirmed_at, None),
+                "{label}"
+            );
         }
-        assert!(upsert_turn_owned_db(Some(&pool), &entry).await.is_err());
-        let stored: (DateTime<Utc>, DateTime<Utc>) =
-            sqlx::query_as("SELECT started_at, finished_at FROM turns WHERE turn_id = $1")
-                .bind(&entry.turn_id)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        let expected = DateTime::parse_from_rfc3339("2026-10-27T15:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-        assert_eq!(stored, (expected, expected));
     }
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM turns")
             .fetch_one(&pool)
             .await
             .unwrap(),
-        1
+        5
     );
     pool.close().await;
     db.drop().await;
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

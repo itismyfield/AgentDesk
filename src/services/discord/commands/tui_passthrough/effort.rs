@@ -57,7 +57,7 @@ pub(super) async fn save_effort(
         level
     };
     let validated =
-        super::super::config::validate_effort_entry(shared, provider, channel_id, level);
+        super::super::config::effort::validate_effort_entry(shared, provider, channel_id, level);
     let level = match validated.await {
         Ok(level) => level,
         Err(reason) => return (Refused, format!("effort를 바꾸지 않았습니다: {reason}")),
@@ -97,9 +97,10 @@ pub(super) async fn save_effort(
         Hosted(_) if level == DEFAULT_EFFORT => "다음 세션부터 적용됩니다.",
         Hosted(_) => "다음 Claude TUI 기동부터 적용합니다.",
     };
-    let result =
-        super::super::config::update_channel_effort(shared, token, channel_id, provider, level)
-            .await;
+    let result = super::super::config::effort::update_channel_effort(
+        shared, token, channel_id, provider, level,
+    )
+    .await;
     super::super::channel_settings::effort_saved(result, level, applies)
 }
 
@@ -116,6 +117,6 @@ pub(super) async fn save_dormant_effort(
     {
         return None;
     }
-    let save = super::super::config::update_channel_effort;
+    let save = super::super::config::effort::update_channel_effort;
     Some(save(shared, token, channel, &ProviderKind::Claude, level).await)
 }

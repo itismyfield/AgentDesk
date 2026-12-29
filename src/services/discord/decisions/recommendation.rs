@@ -6,7 +6,6 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::publication;
 use crate::db::decisions::requests::fill_recommendation;
 use crate::domain::decision_options::OptionRow;
 use crate::services::decision_gate::{
@@ -17,6 +16,21 @@ pub(super) enum Scores {
     Skip,
     Ready(BTreeMap<String, f64>),
     Retry(DecisionRequest),
+}
+
+pub(super) fn actions(recommended: bool) -> impl Iterator<Item = (usize, &'static str)> {
+    ["이대로 결정", "추천대로", "모두 제외"]
+        .into_iter()
+        .enumerate()
+        .filter(move |(_, label)| recommended || *label != "추천대로")
+}
+
+pub(super) fn option_label(n: usize, label: &str, multiple: bool) -> String {
+    if multiple {
+        format!("{n}. {label:.48}")
+    } else {
+        format!("{n}. {label}").chars().take(80).collect()
+    }
 }
 
 const CLEAR_FAILURE: f64 = 0.95;
@@ -34,11 +48,11 @@ pub(super) async fn review(
         return Ok(Scores::Skip);
     };
     let labels = rows.iter().enumerate().map(|(n, o)| {
-        let shown = publication::option_label(n + 1, &o.label, multiple);
+        let shown = option_label(n + 1, &o.label, multiple);
         (&o.label, &o.detail, o.recommended, shown)
     });
     let recommended = rows.iter().any(|o| o.recommended);
-    let actions = publication::actions(recommended).filter(|_| multiple);
+    let actions = actions(recommended).filter(|_| multiple);
     let buttons: Vec<_> = actions.map(|(_, label)| label).collect();
     let input_text = json!([title, context, labels.collect::<Vec<_>>(), buttons]).to_string();
     let hash: [u8; 32] = Sha256::digest(&input_text).into();

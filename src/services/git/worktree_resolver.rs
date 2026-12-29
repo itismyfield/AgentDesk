@@ -1,5 +1,9 @@
 use super::worktree_cleanup::{Preservation, Removal, cleanup as remove_worktree, log_preserved};
-use super::{BaseRefUse, ProjectRepo, git_command, git_stdout_trimmed, upstream_base_ref};
+use super::{
+    BaseRefUse, ProjectRepo, git_command, git_stdout_trimmed, restored_worktree_belongs_to_parent,
+    upstream_base_ref,
+};
+use crate::services::runtime_store::worktrees_root;
 use std::path::{Path, PathBuf};
 
 #[derive(Default)]
@@ -12,50 +16,23 @@ pub struct ManagedWorktreeCleanup {
     pub preserved: Option<Preservation>,
 }
 
-fn sanitize_path_segment(value: &str) -> String {
-    let sanitized: String = value
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
-                ch
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    let trimmed = sanitized.trim_matches('-');
-    if trimmed.is_empty() {
-        "repo".to_string()
-    } else {
-        trimmed.to_string()
-    }
-}
-
 fn managed_worktrees_root(repo_dir: &str) -> Option<PathBuf> {
-    let repo_name = Path::new(repo_dir)
+    let name = Path::new(repo_dir)
         .file_name()
         .and_then(|name| name.to_str())
-        .map(sanitize_path_segment)
-        .unwrap_or_else(|| "repo".to_string());
-    crate::config::runtime_root().map(|root| root.join("worktrees").join(repo_name))
-}
-
-fn is_managed_worktree_path(repo_dir: &str, worktree_path: &str) -> bool {
-    let Some(root) = managed_worktrees_root(repo_dir) else {
-        return false;
-    };
-    let canonical_root = std::fs::canonicalize(root).ok();
-    let canonical_path = std::fs::canonicalize(worktree_path).ok();
-    match (canonical_root, canonical_path) {
-        (Some(root), Some(path)) => path.starts_with(root),
-        _ => false,
-    }
+        .unwrap_or_default();
+    let safe = name.replace(
+        |c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_'),
+        "-",
+    );
+    let segment = safe.trim_matches('-');
+    worktrees_root().map(|root| root.join(if segment.is_empty() { "repo" } else { segment }))
 }
 
 fn worktree_head_is_merged_to_mainline(repo_dir: &str, worktree_path: &str) -> Option<bool> {
     let head = git_stdout_trimmed(worktree_path, &["rev-parse", "HEAD"])
         .filter(|head| !head.is_empty())?;
-    let base_ref = upstream_base_ref(repo_dir, BaseRefUse::Project).ok()?;
+    let base_ref = upstream_base_ref(repo_dir, BaseRefUse::Cleanup).ok()?;
     let status = git_command()
         .args(["merge-base", "--is-ancestor", &head, &base_ref])
         .current_dir(repo_dir)
@@ -67,7 +44,14 @@ fn worktree_head_is_merged_to_mainline(repo_dir: &str, worktree_path: &str) -> O
 pub fn cleanup_managed_worktree(repo_dir: &str, worktree_path: &str) -> ManagedWorktreeCleanup {
     let mut cleanup = ManagedWorktreeCleanup::default();
     let path = Path::new(worktree_path);
-    if !is_managed_worktree_path(repo_dir, worktree_path) || !path.exists() {
+    let source = super::worktree_source(worktree_path, None, true)
+        .ok()
+        .flatten();
+    let repo = source.as_deref().unwrap_or(repo_dir);
+    if source.is_none()
+        || !super::under_root(managed_worktrees_root(repo), worktree_path)
+        || !restored_worktree_belongs_to_parent(repo_dir, worktree_path)
+    {
         cleanup.skipped_unmanaged += 1;
         cleanup.preserved = Some("unmanaged_or_missing");
     } else if git_stdout_trimmed(worktree_path, &["status", "--porcelain"])
@@ -75,7 +59,7 @@ pub fn cleanup_managed_worktree(repo_dir: &str, worktree_path: &str) -> ManagedW
     {
         cleanup.skipped_dirty += 1;
         cleanup.preserved = Some("dirty_or_status_failed");
-    } else if worktree_head_is_merged_to_mainline(repo_dir, worktree_path) != Some(true) {
+    } else if worktree_head_is_merged_to_mainline(repo, worktree_path) != Some(true) {
         cleanup.skipped_unmerged += 1;
         cleanup.preserved = Some("unmerged_or_merge_check_failed");
     }
@@ -83,7 +67,7 @@ pub fn cleanup_managed_worktree(repo_dir: &str, worktree_path: &str) -> ManagedW
         log_preserved(path, reason);
         return cleanup;
     }
-    let repo = Path::new(repo_dir);
+    let repo = Path::new(repo);
     match remove_worktree(path, Removal::Git(repo, false, None)) {
         Ok(()) => {
             let _ = remove_worktree(repo, Removal::Prune);
@@ -142,6 +126,7 @@ pub fn project_tree(
             Some(b) => vec!["-b", b, path, &revision],
         };
         git(&repo, &[&add[..], &args].concat())?;
+        super::record_worktree_workspace(path, &repo)?;
     }
     let common = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
     ensure!(

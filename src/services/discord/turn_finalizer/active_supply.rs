@@ -1,3 +1,4 @@
+use super::native_control::{active_hosted, ended_codex, idle_attempt};
 use super::native_effects::{NativeEffectPorts, capture_evidence, drain_reactions};
 use super::terminal_handler::native_supply::{
     check_origin, check_target,
@@ -22,15 +23,14 @@ use crate::services::tui_o::writer::{
     host::no_debt,
     input_facts::native::terminal::Tail,
     input_facts::native::{
-        Barrier as ObservedBarrier, Evidence, Observation, Registration, registrations_fingerprint,
-        with_devices,
+        Barrier as ObservedBarrier, Evidence, Idle, Observation, Registration,
+        registrations_fingerprint, with_devices,
     },
     input_notices::NoticeOrigin,
 };
 use crate::services::turn_orchestrator::native_settlement::{
-    AttemptId, AttemptPhase, Barrier, ChannelSettlement, ChannelStore, Command, Control,
-    Disposition, EffectCapture, EffectReason, NativeControlResult, Receipt, ReceiptKind, Refusal,
-    StoreError,
+    AttemptId, AttemptPhase, Barrier, ChannelSettlement, ChannelStore, Control, Disposition,
+    EffectReason, NativeControlResult, Receipt, ReceiptKind, Refusal, StoreError,
 };
 use std::collections::{BTreeMap, HashSet};
 use std::{future::Future, pin::Pin};
@@ -379,33 +379,6 @@ pub async fn interrupts_response(shared: &SharedData, channel: ChannelId, nonce:
     token.is_some()
 }
 
-fn active_hosted(
-    state: &ChannelStore,
-    provider: &str,
-    keyed: bool,
-    receipted: bool,
-) -> Vec<(AttemptId, Ticket)> {
-    let settlement = state.settlement();
-    settlement
-        .attempts()
-        .filter_map(|(id, input)| {
-            let running = match input.phase {
-                AttemptPhase::Keyed { .. } => keyed,
-                AttemptPhase::Receipted { .. } => receipted,
-                _ => false,
-            };
-            (running && !settlement.native_control_ends(id)).then_some(())?;
-            let attr = input.attribution.as_ref()?;
-            attr.owning_episode.as_ref()?;
-            let attempt = &attr.key.attempt;
-            (attempt.provider == provider
-                && matches!(attempt.target.execution(), Some(Execution::Hosted(_))))
-            .then_some(())?;
-            Some((id.clone(), state.native_ticket(id)?))
-        })
-        .collect()
-}
-
 pub async fn recover_ended(
     shared: &Arc<SharedData>,
     channel: ChannelId,
@@ -586,7 +559,24 @@ pub async fn settle_ended(
 }
 
 impl NativeEffectPorts<'_> {
+    pub async fn settle_idle(&self, channel: ChannelId, token: &Arc<super::CancelToken>) -> bool {
+        let provider = self.shared.provider.as_str();
+        if let Some(owners) = self.shared.restart.native_channel_owners.get()
+            && let Some(mailbox) = self.shared.mailbox_peek(channel)
+            && let Ok(Some(owner)) = owners.existing(channel.get()).await
+            && let Some((id, _)) = idle_attempt(&owner, provider, &mailbox, token).await
+        {
+            self.settle_terminal(&owner, &id, true).await;
+            return matches!(mailbox.has_active_turn().await, Ok(false));
+        }
+        false
+    }
+
     pub async fn settle_if_answered(&self, owner: &ChannelOwner, id: &AttemptId) {
+        self.settle_terminal(owner, id, false).await;
+    }
+
+    async fn settle_terminal(&self, owner: &ChannelOwner, id: &AttemptId, live: bool) {
         let (ticket, seq) = {
             let store = owner.lock().await;
             let bound = store.settlement().attempt(id);
@@ -598,7 +588,9 @@ impl NativeEffectPorts<'_> {
         };
         let channel_id = ticket.channel_id;
         if let Some(port) = logged_port(self.shared.clone(), channel_id)
-            && let Err(detail) = port.settle_answered(owner, ticket, seq).await
+            && let Err(detail) = port
+                .settle_terminal(owner, ticket, seq, live.then_some(id))
+                .await
         {
             tracing::debug!(channel_id, %detail, "ended input has no answer");
         }
@@ -635,13 +627,16 @@ fn registered(owner: &ChannelStore, observed: &Observation) -> Vec<Registration>
 }
 
 impl Port {
-    async fn settle_answered(
+    async fn settle_terminal(
         &self,
         owner: &ChannelOwner,
         ticket: Ticket,
         seq: u64,
+        live: Option<&AttemptId>,
     ) -> Result<(), String> {
-        use crate::services::tui_input::human_frame::history::v2::native::Disposition::Executed;
+        use crate::services::tui_input::human_frame::history::v2::native::Disposition::{
+            Cancelled, Executed, Failed,
+        };
         let (asked, generation) = (ticket.clone(), self.shared.restart.current_generation);
         let read = tokio::task::spawn_blocking(move || ended_rows(&asked, seq, generation));
         let (rows, mut seen, origin) = (read.await.map_err(|error| error.to_string())?)
@@ -651,7 +646,11 @@ impl Port {
             seen.registrations_fingerprint = registrations_fingerprint(&registrations)?;
             seen.receipts = rows.receipts(&registrations);
             if seen.receipts.is_empty() || round > registrations.len() {
-                seen.evidence = rows.analyze_ended(&registrations)?.evidence;
+                seen.evidence = match live {
+                    Some(_) => rows.analyze_for_settlement(&registrations, None)?,
+                    None => rows.analyze_ended(&registrations)?,
+                }
+                .evidence;
                 break;
             }
             let recorded = self.record_receipt(seen.clone(), seen.clone(), origin.clone());
@@ -660,11 +659,27 @@ impl Port {
             }
         }
         let position = |found: &dyn Fn(&Evidence) -> bool| seen.evidence.iter().position(found);
-        let own = position(&|it| it.ticket == ticket && it.disposition == Executed)
-            .ok_or("ended input was not answered")?;
-        let run = &seen.evidence[own].run;
+        let Some(own) = position(&|it| {
+            it.ticket == ticket
+                && (it.disposition == Executed
+                    || live.is_some() && matches!(it.disposition, Cancelled | Failed))
+        }) else {
+            if let Some(id) = live
+                && let Some(idle @ Idle::Codex { .. }) = rows.idle_proof()
+            {
+                let proofs = Default::default();
+                self.record_barriers(seen.clone(), seen, proofs, Some(idle), origin, live)
+                    .await?;
+                let ports = self.shared.native_effects();
+                return ports.drive(owner, id).await.map(drop);
+            }
+            return Err("ended input was not answered".into());
+        };
+        let asked = &seen.evidence[own];
         let lead = position(&|it| {
-            it.run == *run && it.disposition == Executed && it.ticket.owning_episode.is_some()
+            it.run == asked.run
+                && it.disposition == asked.disposition
+                && it.ticket.owning_episode.is_some()
         });
         self.publish(seen.clone(), seen, lead.unwrap_or(own), origin)
             .await
@@ -732,9 +747,15 @@ impl Port {
             generation: self.shared.restart.current_generation,
             registrations: owner.native_evidence_registrations(),
             registry_revisions: vec![state.revision()],
-            has_open_barrier: state
-                .attempts()
-                .any(|(id, input)| awaits_idle(state, id, &input.phase)),
+            has_open_barrier: state.attempts().any(|(id, input)| {
+                awaits_idle(state, id, &input.phase)
+                    || self.shared.provider == ProviderKind::Codex
+                        && matches!(input.phase, AttemptPhase::Keyed { .. })
+                        && input
+                            .attribution
+                            .as_ref()
+                            .is_some_and(|a| a.owning_episode.is_some())
+            }),
         }))
     }
 
@@ -993,10 +1014,15 @@ impl Port {
         observed: Observation,
         current: Observation,
         proofs: (Vec<ObservedBarrier>, Vec<ObservedBarrier>),
-        idle: bool,
+        idle: Option<Idle>,
         origin: NoticeOrigin,
+        live: Option<&AttemptId>,
     ) -> Result<(), String> {
         let owner = self.owner().await?;
+        let observed_idle = idle.is_some();
+        let mailbox = self.shared.mailbox_peek(ChannelId::new(self.channel));
+        let hash = &self.shared.token_hash;
+        let ended = ended_codex(&owner, mailbox, hash, &origin, &current, idle).await;
         let mut state = owner.lock().await;
         let ordinals = self.check(&state, &observed, &current, &origin)?;
         if proofs.0 != proofs.1 {
@@ -1026,21 +1052,13 @@ impl Port {
                 .await
                 .map_err(store_error)?;
         }
-        if !idle {
+        if !observed_idle {
             return Ok(());
         }
+        use crate::services::tui_o::writer::binding::BindingRecord::Bound;
         let events = self.bindings.binding_events_since(self.channel, 0)?;
-        if events
-            .iter()
-            .rev()
-            .find(|e| {
-                matches!(
-                    e.record,
-                    crate::services::tui_o::writer::binding::BindingRecord::Bound { .. }
-                )
-            })
-            .is_none_or(|e| e.seq != origin.binding_seq)
-        {
+        let last = events.iter().rfind(|e| matches!(e.record, Bound { .. }));
+        if last.map(|e| e.seq) != Some(origin.binding_seq) {
             return Err("native idle binding superseded".into());
         }
         let ledger = state.settlement();
@@ -1049,29 +1067,16 @@ impl Port {
             .filter_map(|(id, a)| {
                 let source = a.phase.source()?;
                 let keyed = matches!(a.phase, AttemptPhase::Keyed { .. });
+                let confirmed = keyed && ended.as_ref() == Some(id);
                 (ordinals.contains(&source.ordinal)
-                    && awaits_idle(ledger, id, &a.phase)
+                    && live.is_none_or(|asked| asked == id && confirmed)
+                    && (confirmed || awaits_idle(ledger, id, &a.phase))
                     && (!keyed || current.through > source.range[0] && current.receipts.is_empty()))
                 .then(|| (id.clone(), keyed))
             })
             .collect();
         for (id, keyed) in ids {
-            if keyed {
-                super::native_control::cancel_attempt(&mut state, &id).await?;
-                continue;
-            }
-            let capture = EffectCapture {
-                joined: Vec::new(),
-                origins: Vec::new(),
-                row: None,
-                confirmed_at: chrono::Utc::now(),
-                proof: None,
-                reason: EffectReason::Outcome,
-            };
-            state
-                .publish_effect(id, Command::CommitAbstain { source_idle: true }, capture)
-                .await
-                .map_err(store_error)?;
+            super::native_control::settle_unreceived(&mut state, &id, keyed).await?;
         }
         Ok(())
     }
@@ -1416,10 +1421,10 @@ impl EvidencePort for Port {
         observed: Observation,
         current: Observation,
         proofs: (Vec<ObservedBarrier>, Vec<ObservedBarrier>),
-        idle: bool,
+        idle: Option<Idle>,
         origin: NoticeOrigin,
     ) -> Reply<'_, Result<(), String>> {
-        Box::pin(self.record_barriers(observed, current, proofs, idle, origin))
+        Box::pin(self.record_barriers(observed, current, proofs, idle, origin, None))
     }
 
     fn terminal(

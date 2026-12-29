@@ -351,8 +351,7 @@ async fn command_http_for_cli(
         .health_registry
         .as_ref()
         .ok_or_else(|| "Discord health registry not available".to_string())?;
-    registry
-        .bots
+    crate::services::discord::outbound::bot_http::clients(&registry)
         .utility_bot(crate::domain::bot_role::UtilityBotRole::Command)
         .client()
         .http

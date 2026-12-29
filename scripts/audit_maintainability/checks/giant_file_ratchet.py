@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Iterable
 
 import giant_file_progress as progress
+from ci.rust_test_sources import cached_analysis, production_cache
 from ratchet_admission import comparison_base
 
 from .. import common
@@ -23,10 +24,20 @@ def _run(allowlist: set[str]) -> Iterable[Finding]:
     if base_sha is None:
         return [Finding("giant_file_ratchet", "error", "src", None,
                         error or "missing giant comparison base")]
+
+    def base_modules():
+        repo = common.REPO_ROOT
+        return cached_analysis(
+            production_cache(repo), b"giant-base-modules", repo, repo, None,
+            _INVENTORY.collect_modules, data=base_sha.encode("ascii"),
+            encode=lambda modules: [vars(entry) for entry in modules],
+            decode=lambda rows: [_INVENTORY.ModuleEntry(**row) for row in rows],
+        )
+
     with tempfile.TemporaryDirectory(prefix="giant-audit-base-") as tmp:
         base_root = Path(tmp)
         progress.archive(base_sha, base_root, repo_root=common.REPO_ROOT)
-        snapshot = _INVENTORY.giant_file_snapshot(base_root)
+        snapshot = _INVENTORY.giant_file_snapshot(base_root, module_loader=base_modules)
 
     findings = []
     for rel, loc in current.items():

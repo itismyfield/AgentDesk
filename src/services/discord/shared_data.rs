@@ -1,8 +1,9 @@
-use crate::services::discord::outbound::bot_http::RuntimeHttpCache;
+use crate::services::discord::shared_state::RuntimeHttpCache;
 #[cfg(any(test, feature = "test-support"))]
 pub(super) mod test_fixture;
 
-pub type HealthRegistry = super::health::registry::HealthRegistry<Arc<SharedData>>;
+pub type HealthRegistry =
+    super::health::registry::HealthRegistry<Arc<SharedData>, shared_state::RegistryPorts>;
 pub(super) type ProviderEntry = super::health::registry::ProviderEntry<Arc<SharedData>>;
 use super::health::relay_state::{coord::RelayState, lease::DeliveryLeaseCell};
 use super::shared_state::catch_up_retry::CatchUpRetryState;

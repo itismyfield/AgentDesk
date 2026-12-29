@@ -232,33 +232,24 @@ pub async fn ensure_provider_worktree_isolation(
         .map(|path| path.display().to_string())
         .unwrap_or_else(|_| current_path.clone());
 
-    let (already_isolated, reconstructed, session_channel_name, conflict) = {
+    let (session_channel_name, conflict) = {
         let mut data = shared.core.lock().await;
         let conflict = detect_worktree_conflict(&data.sessions, &canonical, channel_id);
-        let already_isolated = data
-            .sessions
-            .get(&channel_id)
-            .and_then(|session| session.worktree.as_ref())
-            .is_some();
-        let reconstructed = conflict.is_none()
-            && data.sessions.get_mut(&channel_id).is_some_and(|session| {
-                reconstruct_managed_worktree_metadata(session, &canonical);
-                session.worktree.is_some()
-            });
-        let session_channel_name = data
-            .sessions
-            .get(&channel_id)
-            .and_then(|session| session.channel_name.clone());
-        (
-            already_isolated,
-            reconstructed,
-            session_channel_name,
-            conflict,
-        )
+        let name = if let Some(session) = data.sessions.get_mut(&channel_id) {
+            if conflict.is_none() && session.worktree.is_none() {
+                let name = session.channel_name.as_deref().or(channel_name);
+                let parent = settings::resolve_workspace(channel_id, name);
+                reconstruct_managed_worktree_metadata(session, &canonical, parent.as_deref());
+            }
+            if session.worktree.is_some() {
+                return ProviderWorktreeIsolationOutcome::default();
+            }
+            session.channel_name.clone()
+        } else {
+            None
+        };
+        (name, conflict)
     };
-    if already_isolated || reconstructed {
-        return ProviderWorktreeIsolationOutcome::default();
-    }
 
     let worktree_channel_name = session_channel_name
         .as_deref()

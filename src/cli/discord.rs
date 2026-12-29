@@ -31,7 +31,7 @@ impl LegacyDiscordSender for ServiceLegacyDiscordSender {
         channel_id: u64,
         path: &str,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        services::discord::send_file_to_channel(token, channel_id, path).await
+        services::discord::discord_io::send_file_to_channel(token, channel_id, path).await
     }
 
     async fn send_channel_message(
@@ -40,7 +40,7 @@ impl LegacyDiscordSender for ServiceLegacyDiscordSender {
         channel_id: u64,
         message: &str,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        services::discord::send_message_to_channel(token, channel_id, message).await
+        services::discord::discord_io::send_message_to_channel(token, channel_id, message).await
     }
 }
 

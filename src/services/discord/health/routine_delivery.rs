@@ -3,7 +3,6 @@ use crate::services::discord::a2ui::DiscordMessage;
 use crate::services::discord::http::{dispatch_channel_card, dispatch_untrusted_channel_text};
 use crate::services::discord::outbound::bot_http::{BotHandles, RuntimeHttpCache};
 use crate::services::discord::session_runtime::read_thread_parent;
-use crate::services::discord::shared_state::TurnIo;
 use crate::services::discord::{id_bridge, thread_api};
 use adk_engine::services::routines::discord_port::{
     RoutineBotHttpResult, RoutineInputTarget, RoutineNotice,
@@ -21,28 +20,18 @@ impl BotHandles {
     }
 }
 
-pub struct RoutineOwner(Arc<Http>);
-
-impl RuntimeHttpCache {
-    pub fn routine_owner(&self) -> Option<RoutineOwner> {
-        Some(RoutineOwner(self.cached_serenity_ctx.get()?.http.clone()))
-    }
+pub fn routine_owner(
+    cache: &RuntimeHttpCache,
+) -> Option<crate::services::discord::health::routine_ports::RoutineOwner> {
+    let http = super::outbound::bot_http::context(cache)?.http.clone();
+    Some(
+        crate::services::discord::health::routine_ports::RoutineOwner {
+            io: (&http).into(),
+            owner: http.clone(),
+            target: Box::new(move || routine_http_target(http)),
+        },
+    )
 }
-
-impl RoutineOwner {
-    pub fn io(&self) -> TurnIo {
-        (&self.0).into()
-    }
-
-    pub fn owns(self, target: &RoutineInputTarget) -> bool {
-        target.owns(self.0)
-    }
-
-    pub fn target(self) -> RoutineInputTarget {
-        routine_http_target(self.0)
-    }
-}
-
 pub fn routine_http_target(http: Arc<Http>) -> RoutineInputTarget {
     let open = http.clone();
     let read = http.clone();
@@ -106,7 +95,7 @@ pub fn routine_http_target(http: Arc<Http>) -> RoutineInputTarget {
         move |channel| {
             let http = category.clone();
             Box::pin(async move {
-                match crate::services::discord::session_runtime::timed_channel_read(
+                match crate::services::discord::outbound::channel::timed_channel_read(
                     &http,
                     ChannelId::new(channel),
                     "decision_target",

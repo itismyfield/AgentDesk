@@ -378,7 +378,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         assert_eq!(mailbox::local_input_excluded(Some(&pool),channel.get()+1,other_id).await, Ok(false));
         assert_eq!(mailbox::local_input_excluded(None,channel.get()+1,other_id).await, Err(mailbox::Error::Storage));
         assert_eq!(mailbox::local_input_excluded(None,channel.get(),id).await, Ok(true));
-        shared.http.cached_serenity_ctx.set(ctx.clone()).ok().unwrap();
+        shared.http.gateway.set(crate::services::discord::outbound::bot_http::connection(ctx.clone())).ok().unwrap();
         registry.register("claude".into(), shared).await;
         let target = config.remote_agents.bindings[0].service.as_str();
         let request = AgentCommandRequest {

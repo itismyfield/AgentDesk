@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use crate::domain::ids::ChannelId;
 use poise::serenity_prelude::CreateAutocompleteResponse;
 
-use super::super::super::Context;
+use super::super::super::formatting::Context;
 use super::super::autocomplete::{authorized, complete, query_deadline};
 use super::resume_key::resume_key;
 #[cfg(unix)]

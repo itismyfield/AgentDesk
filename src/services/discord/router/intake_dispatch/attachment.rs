@@ -82,15 +82,16 @@ pub async fn prepare_admitted_live_attachments(
     restore_thread_session(deps, ctx, channel_id, effective_channel_id).await;
 
     let attachment_permit =
-        super::super::message_handler::LocalAttachmentPreparationPermit::after_local_admission();
-    let upload_records = super::super::message_handler::prepare_admitted_local_attachment(
-        &deps.io,
-        channel_id,
-        attachments,
-        deps.shared,
-        &attachment_permit,
-    )
-    .await?;
+        super::super::message_handler::attachments::LocalAttachmentPreparationPermit::after_local_admission();
+    let upload_records =
+        super::super::message_handler::attachments::prepare_admitted_local_attachment(
+            &deps.io,
+            channel_id,
+            attachments,
+            deps.shared,
+            &attachment_permit,
+        )
+        .await?;
     record_upload_history(deps.shared, channel_id, &upload_records).await;
     Ok(upload_records)
 }
@@ -113,7 +114,8 @@ pub async fn restore_thread_session(
                 let data = deps.shared.core.lock().await;
                 data.sessions
                     .get(&effective_channel_id)
-                    .and_then(|session| session.current_path.clone())
+                    .and_then(crate::services::discord::session_runtime::session_workspace)
+                    .map(|path| path.to_owned())
             };
             if let Some(path) = parent_path {
                 bootstrap_thread_session(

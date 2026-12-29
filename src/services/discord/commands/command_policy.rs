@@ -47,10 +47,10 @@ pub(in crate::services::discord) fn risk_tier_summary_for_help() -> String {
 mod command_policy_tests {
     #[test]
     fn only_exact_command_words_are_text_commands() {
+        use super::super::text_command_match::TuiMode;
         use super::super::text_command_match::{
             TextCommand, TextCommandMatch::*, match_text_command, match_text_command_for,
         };
-        use super::super::tuimode::TuiMode;
         use crate::domain::host_observation::HostKind;
         let cases = [
             ("!clear", Some(Kept(TextCommand::Clear))),

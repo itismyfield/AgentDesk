@@ -28,46 +28,30 @@ pub(in crate::services::discord::health::turn_deliver) fn start<'a>(
         let channel = request.channel_id;
         let owner = UserId::new(request.author_id);
         let claim = crate::services::discord::router::claim_reserved_headless_turn;
-        match claim(shared, channel, owner, reservation, None).await {
-            Ok(_) => StartAttempt::Started(reservation.turn_id(channel)),
-            Err(_) => admit(shared, request, reservation, metadata).await,
+        let recorded = cfg!(unix) && crate::services::imsg_reply::agy_input::claimed().is_some();
+        if !recorded
+            && claim(shared, channel, owner, reservation, None)
+                .await
+                .is_ok()
+        {
+            return StartAttempt::Started(reservation.turn_id(channel));
         }
+        #[cfg(unix)]
+        {
+            use crate::services::discord::router::message_handler::owner_start;
+            owner_start(
+                (shared, channel, reservation),
+                &request.text,
+                (request.author_id, &request.source),
+                (Some(&request.source), metadata.as_ref()),
+                (request.channel_name_hint.as_deref(), None),
+            )
+            .await
+            .map_or(StartAttempt::Busy, Into::into)
+        }
+        #[cfg(not(unix))]
+        StartAttempt::Busy
     })
-}
-
-#[cfg(unix)]
-async fn admit(
-    shared: &Arc<crate::services::discord::SharedData>,
-    request: &HumanInputRequest,
-    reservation: &crate::services::discord::router::HeadlessTurnReservation,
-    metadata: &Option<serde_json::Value>,
-) -> StartAttempt {
-    use crate::services::discord::queue_io::input_owner::{ingress::Intake, start};
-    use crate::services::discord::router::message_handler::provider_dispatch::owner_admit_start;
-    let turn_id = reservation.turn_id(request.channel_id);
-    let context = start::HeadlessProvenance {
-        owner: (request.author_id, &request.source),
-        source: Some(&request.source),
-        metadata: metadata.clone(),
-        channel_hint: None,
-        dm: None,
-    }
-    .json(&turn_id);
-    let input = (turn_id.as_str(), request.text.as_str());
-    match owner_admit_start(shared, request.channel_id, input, context).await {
-        Some(Intake::Accepted) => StartAttempt::Accepted(turn_id),
-        _ => StartAttempt::Busy,
-    }
-}
-
-#[cfg(not(unix))]
-async fn admit(
-    _: &Arc<crate::services::discord::SharedData>,
-    _: &HumanInputRequest,
-    _: &crate::services::discord::router::HeadlessTurnReservation,
-    _: &Option<serde_json::Value>,
-) -> StartAttempt {
-    StartAttempt::Busy
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

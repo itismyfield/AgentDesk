@@ -1,5 +1,6 @@
+use crate::services::discord::formatting::text_reply;
 use crate::services::discord::id_bridge;
-use crate::services::discord::text_reply;
+use crate::services::discord::outbound::bot_http::provider_http;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
@@ -12,7 +13,7 @@ use crate::services::channel_roles::config_projection::inherited_settings_parent
 use crate::services::cluster::intake_router_hook::effective_intake_routing_config;
 
 use super::super::picker_components::{ephemeral_reply, private_followup, selected_string_value};
-use super::super::{Context, Data, Error, check_auth};
+use super::super::{Data, Error, check_auth, formatting::Context};
 use crate::db::channel_home_preferences::{self as homes, WriteOutcome};
 use crate::services::cluster::intake_router_hook::owner_record::OwnerIdentity;
 use uuid::Uuid;
@@ -236,7 +237,7 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
     let mut cleared = false;
     let result = movement::apply(
         crate::services::discord::outbound::ports::IdleClear(
-            &(&data.shared.provider_http(ctx)).into(),
+            &(&provider_http(&data.shared.http, ctx)).into(),
             &data.shared,
         ),
         &pending,
@@ -255,7 +256,10 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
                 _ if cleared => {
                     "대화는 비웠지만 옮기지 못했어요. 컴퓨터 연결을 확인해 주세요.".to_owned()
                 }
-                Some(at) if at.channel != channel => format!("<#{}> 스레드: {message}", at.channel),
+                Some(at) if at.channel != channel => {
+                    let action = movement::thread_action(&at.reason);
+                    format!("<#{}> 스레드에서 {action}", at.channel)
+                }
                 _ => message.to_owned(),
             }
         }
