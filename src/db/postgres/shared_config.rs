@@ -138,6 +138,45 @@ impl Setting<'_> {
     }
 }
 
+pub const CHANNEL_CONTROL: &str = "channel_control_v1";
+
+pub async fn post_control(pool: &PgPool, key: &str, body: &str) -> sqlx::Result<bool> {
+    sqlx::query("DELETE FROM kv_meta WHERE setting_name=$1 AND expires_at <= now()")
+        .bind(CHANNEL_CONTROL)
+        .execute(pool)
+        .await?;
+    let insert = sqlx::query(
+        "INSERT INTO kv_meta(setting_name,scope_key,value,expires_at)
+         VALUES($1,$2,$3,clock_timestamp()+interval '24 hours') ON CONFLICT(key) DO NOTHING
+         RETURNING pg_notify('adk_channel_control','')",
+    );
+    changed(pool, insert.bind(CHANNEL_CONTROL).bind(key).bind(body)).await
+}
+
+pub async fn control_fresh(pool: &PgPool, key: &str) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT expires_at > clock_timestamp()+interval '24 hours -10 seconds'
+        FROM kv_meta WHERE setting_name=$1 AND scope_key=$2",
+    )
+    .bind(CHANNEL_CONTROL)
+    .bind(key)
+    .fetch_one(pool)
+    .await
+}
+
+pub async fn pending_controls(
+    pool: &PgPool,
+    target: &str,
+    bot: &str,
+    provider: &str,
+) -> sqlx::Result<Vec<(String, String)>> {
+    sqlx::query_as("WITH pending AS MATERIALIZED (SELECT scope_key,value FROM kv_meta WHERE setting_name=$1
+        AND expires_at > clock_timestamp()+interval '24 hours -10 seconds')
+        SELECT scope_key,value FROM pending WHERE value::jsonb#>>'{request,target}'=$2 AND value::jsonb#>>'{request,bot}'=$3
+        AND value::jsonb#>>'{request,body,provider}'=$4 AND value::jsonb->>'phase'='Pending'")
+        .bind(CHANNEL_CONTROL).bind(target).bind(bot).bind(provider).fetch_all(pool).await
+}
+
 pub async fn choices(pool: &PgPool) -> sqlx::Result<Vec<String>> {
     let query = sqlx::query_scalar("SELECT value FROM kv_meta WHERE setting_name='session_choice'");
     query.fetch_all(pool).await

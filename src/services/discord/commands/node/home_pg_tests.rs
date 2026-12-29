@@ -1215,7 +1215,7 @@ mod movement_tests {
         if matches!(scenario, TextClear) {
             use chat::actions::{ClearCommand, SESSION_CLEARED_RESPONSE};
             let clear = async || {
-                ClearCommand::Text
+                ClearCommand::Text(1)
                     .run(
                         &turn_io(&http),
                         &shared,
@@ -1790,7 +1790,13 @@ mod movement_tests {
         use crate::services::{
             cluster::intake_router_hook::owner_record, session_forwarding::loopback_seam,
         };
-        use axum::{Json, Router, http::HeaderMap, response::IntoResponse, routing::post};
+        use axum::{
+            Json, Router,
+            body::to_bytes,
+            extract::Request,
+            middleware::{Next, from_fn},
+            response::IntoResponse,
+        };
         let _root = RuntimeRoot::new();
         let _id = local(NODE);
         let db = TestPostgresDb::create().await;
@@ -1804,7 +1810,7 @@ mod movement_tests {
         peer(&mut config, &pool, B, &format!("http://{address}")).await;
         let _hosts = force_config_for_test(&config);
         let _boot = force_boot(BootChannels::validate(&config).unwrap());
-        crate::config_live_reload::install(config);
+        crate::config_live_reload::install(config.clone());
         let (http, shared, _runtime) = runtime(&pool, &Claude);
         let runtime = IdleClear(&turn_io(&http), &shared);
         acquire(&pool, parent, B).await;
@@ -1820,20 +1826,62 @@ mod movement_tests {
             provider: Claude.as_str().into(),
             updated_at: Instant::now(),
         };
-        let malformed = pick.operation;
-        let handler = move |headers: HeaderMap, Json(body): Json<serde_json::Value>| async move {
+        use chat::actions::control::clear_audit::{ClearCommand, failure_reply};
+        let router = receiver(config, &shared, parent).await;
+        let blocked = pick.operation;
+        let malformed = Uuid::new_v4();
+        let handler = move |request: Request, next: Next| async move {
+            let op = request.headers().get("x-agentdesk-node-operation").cloned();
+            if op
+                .as_ref()
+                .is_none_or(|op| op == blocked.to_string().as_str())
+            {
+                let response = next.run(request).await;
+                let status = response.status();
+                let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+                let reply: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(status.as_u16(), 409, "{reply}");
+                assert_eq!(reply["error"], "unverified forwarded clear");
+                return (status, Json(reply)).into_response();
+            }
+            let bytes = to_bytes(request.into_body(), 4096).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(body["idle_family"], json!([parent]));
             let mut reply = Json(json!({"Ok":[null]})).into_response();
-            if headers["x-agentdesk-node-operation"] == malformed.to_string().as_str() {
+            if op.unwrap() == malformed.to_string().as_str() {
                 reply
                     .headers_mut()
                     .insert("x-agentdesk-node-deliveries", "invalid".parse().unwrap());
             }
             reply
         };
-        let app = Router::new().route(&format!("/api/channels/{parent}/clear"), post(handler));
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let app = Router::new().nest("/api", router).layer(from_fn(handler));
+        let server = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .unwrap()
+        });
         let mut cleared = false;
+        let refused = movement::apply(runtime, &pick, None, false, &mut cleared)
+            .await
+            .unwrap_err();
+        let at = refused.downcast_ref::<IdleBlock>().unwrap();
+        let error = ClearCommand::Slash(2)
+            .run(runtime.0, &shared, &Claude, parent.into(), 42)
+            .await
+            .err()
+            .unwrap();
+        let notice = failure_reply(&error);
+        assert!(
+            movement::message(&at.reason).contains("unverified forwarded clear")
+                && notice.contains("unverified forwarded clear"),
+            "{at}, {notice}"
+        );
+        placement(&pool, &pick, parent, B).await;
+        pick.operation = malformed;
         let refused = movement::apply(runtime, &pick, None, false, &mut cleared)
             .await
             .unwrap_err();
@@ -1855,6 +1903,177 @@ mod movement_tests {
             .unwrap();
         assert_eq!(owner.owner_instance_id, NODE);
         tx.rollback().await.unwrap();
+        pool.close().await;
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn windows_control_fences_restarts_and_clears_each_command_once_pg() {
+        use crate::services::cluster::readiness::boot_id;
+        use crate::services::session_host::thread_host::{
+            DIRECT_FOR_TEST, Mode, begin_move, end_switch,
+        };
+        use chat::actions::{ClearCommand, channel_control::receiver::consume};
+        use chat::pg_wakeup::{self, Topic};
+        let parent = 7930730_u64;
+        let channel = ChannelId::new(parent);
+        let _root = RuntimeRoot::new();
+        let _id = local(NODE);
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let mut config = boot_config((NODE, &parent.to_string(), &Claude), HerdrCore, &[]);
+        config.tui_o = serde_json::from_value(json!({"writer":{"channels":[parent]}})).unwrap();
+        let _hosts = force_config_for_test(&config);
+        let _boot = force_boot(BootChannels::validate(&config).unwrap());
+        crate::config_live_reload::install(config);
+        let (http, worker, _store) = runtime(&pool, &Claude);
+        let _rest = adk_chat::services::chat::outbound::test_rest::install(http.clone());
+        let mut sender = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let data = Arc::get_mut(&mut sender).unwrap();
+        data.provider = Claude;
+        data.token_hash = TOKEN.into();
+        worker
+            .settings
+            .write()
+            .await
+            .allowed_channel_ids
+            .push(parent);
+        let registry = chat::outbound::registry::new_registry();
+        registry
+            .register_worker("claude".into(), worker.clone())
+            .await;
+        acquire(&pool, parent, B).await;
+        let id = OwnerIdentity::new("claude", &parent.to_string());
+        homes::write(&pool, &id, 0, Uuid::new_v4(), Some(B))
+            .await
+            .unwrap();
+        let io = turn_io(&http);
+        let idle = IdleClear(&io, &sender);
+        let pick = NodePickerPending {
+            owner: 42.into(),
+            target_channel_id: channel,
+            revision: 1,
+            operation: Uuid::new_v4(),
+            provider: "claude".into(),
+            updated_at: Instant::now(),
+        };
+        let move_back = async || {
+            let attempt = NodePickerPending {
+                operation: Uuid::new_v4(),
+                ..pick.clone()
+            };
+            movement::apply(idle, &attempt, None, false, &mut false).await
+        };
+        let rejection = |e: anyhow::Error| e.downcast::<IdleBlock>().unwrap().reason;
+        assert_eq!(rejection(move_back().await.unwrap_err()), "offline");
+        let register = async |node: &str, boot: String, features: serde_json::Value| {
+            let capabilities = json!({"running_build":{"boot_id":boot},"routing_owner":{"rest":["claude"]},
+                "intake_worker":{"features":features},"execution_readiness":{"os":"windows"}});
+            sqlx::query("INSERT INTO worker_nodes(instance_id,status,last_heartbeat_at,capabilities) VALUES($1,'online',now(),$2)
+                ON CONFLICT(instance_id) DO UPDATE SET last_heartbeat_at=now(),capabilities=EXCLUDED.capabilities")
+                .bind(node).bind(capabilities).execute(&pool).await.unwrap();
+        };
+        register(B, boot_id(), json!(["direct_relay_v1"])).await;
+        assert_eq!(rejection(move_back().await.unwrap_err()), "upgrade");
+        let ready = async |node: &str, boot: String| {
+            register(node, boot, json!(["direct_relay_v1", "channel_control_v1"])).await
+        };
+        ready(NODE, boot_id()).await;
+        ready(B, boot_id()).await;
+        let _listener = pg_wakeup::listening_for_tests(&pool).await;
+        let serve = async |restart: Option<&str>| {
+            let mut wake = pg_wakeup::subscribe(&pool, Topic::ChannelControl);
+            tokio::time::timeout(Duration::from_secs(5), wake.changed())
+                .await
+                .unwrap();
+            if let Some(node) = restart {
+                ready(node, Uuid::new_v4().to_string()).await;
+            }
+            let _here = local(B);
+            let _direct = crate::config::session_hosts::force_for_test(Some(B), &[]);
+            consume(&pool, &registry, B, "other-bot", "claude")
+                .await
+                .unwrap();
+            let (first, second) = tokio::join!(
+                consume(&pool, &registry, B, TOKEN, "claude"),
+                consume(&pool, &registry, B, TOKEN, "claude")
+            );
+            first.unwrap();
+            second.unwrap();
+        };
+        for restart in [NODE, B] {
+            let ((), refused) = tokio::join!(biased; serve(Some(restart)),move_back());
+            assert_eq!(rejection(refused.unwrap_err()), "restarted");
+            placement(&pool, &pick, parent, B).await;
+            ready(restart, boot_id()).await;
+        }
+        DIRECT_FOR_TEST.lock().unwrap().insert(parent);
+        begin_move(parent, HerdrCore, None, Some(Mode::Stream));
+        end_switch(parent, true);
+        chat::agy_delivery::record_custody_scan(&crate::config::runtime_root().unwrap(), [parent]);
+        worker
+            .mailbox(channel)
+            .v2_ensure_channel(&worker.queue_persistence_context(&Claude), channel)
+            .await
+            .unwrap();
+        assert!(
+            chat::mailbox_try_start_turn(
+                &worker,
+                channel,
+                Arc::new(chat::CancelToken::new()),
+                pick.owner,
+                89.into()
+            )
+            .await
+        );
+        let ((), busy) = tokio::join!(biased;serve(None),move_back());
+        assert_eq!(
+            movement::message(&rejection(busy.unwrap_err())),
+            "지금 답이 끝난 뒤에 다시 골라 주세요."
+        );
+        worker
+            .mailbox(channel)
+            .finish_turn(worker.queue_persistence_context(&Claude))
+            .await;
+        let item = crate::services::turn_orchestrator::test_support::queue_item(
+            parent, 90, 100, 1, "unsent",
+        );
+        worker
+            .mailbox(channel)
+            .v2_admit_ticket(item, "not-routed".into())
+            .await
+            .unwrap();
+        let ((), queued) = tokio::join!(biased;serve(None),move_back());
+        assert_eq!(rejection(queued.unwrap_err()), "unproven");
+        placement(&pool, &pick, parent, B).await;
+        let clear = async |cmd: ClearCommand| {
+            cmd.run(&io, &sender, &Claude, channel, pick.owner)
+                .await
+                .unwrap()
+        };
+        let ((), slash) = tokio::join!(biased;serve(None),clear(ClearCommand::Slash(101)));
+        assert!(slash.confirmed(), "{slash:?}");
+        assert_eq!(clear(ClearCommand::Slash(101)).await.reply(), slash.reply());
+        let ((), text) = tokio::join!(biased;serve(None),clear(ClearCommand::Text(102)));
+        assert!(text.confirmed(), "{text:?}");
+        assert_eq!(clear(ClearCommand::Text(102)).await.reply(), text.reply());
+        placement(&pool, &pick, parent, B).await;
+        let ((), moved) = tokio::join!(biased;serve(None),move_back());
+        DIRECT_FOR_TEST.lock().unwrap().remove(&parent);
+        assert!(
+            matches!(&moved,Ok(WriteOutcome::Applied(home)) if home.home_instance_id.is_none()),
+            "{moved:?}"
+        );
+        let owner:String=sqlx::query_scalar("SELECT owner_instance_id FROM intake_session_owners WHERE status='active' AND raw_channel_id=$1")
+            .bind(parent.to_string()).fetch_one(&pool).await.unwrap();
+        assert_eq!(owner, NODE);
+        let resets: Vec<String> = sqlx::query_scalar(
+            "SELECT detail->>'command' FROM audit_logs WHERE action='reset' ORDER BY 1",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(resets, ["!clear", "/clear", "/node"]);
         pool.close().await;
         db.drop().await;
     }
