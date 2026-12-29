@@ -179,7 +179,7 @@ pub async fn rate_limits(
     body["work_line"] = response_value(crate::services::provider_usage::policy::work_line());
     if let Some(channel) = params.get("channel_id").and_then(|id| id.parse().ok())
         && let Some((provider, profiles)) =
-            crate::services::discord::org_schema::channel_launch_profiles(channel)
+            crate::services::chat::org_schema::channel_launch_profiles(channel)
     {
         body["channel_profiles"] = response_value(HashMap::from([(provider.as_str(), profiles)]));
     }

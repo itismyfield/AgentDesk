@@ -46,7 +46,7 @@ impl UtilityBotClient {
         clients
             .entry(format!("Bot {token}"))
             .or_insert_with_key(|token| {
-                let http = crate::services::discord::outbound::rest::build_serenity_http(token);
+                let http = crate::services::chat::outbound::rest::build_serenity_http(token);
                 Self::with_http(Arc::new(http))
             })
             .clone()
@@ -88,7 +88,7 @@ impl UtilityBotRuntime {
     }
 }
 
-pub use crate::services::discord::health::UtilityBotUserIdResolution;
+pub use crate::services::chat::status::UtilityBotUserIdResolution;
 impl BotHandles {
     pub async fn register_http(&self, provider: String, http: Arc<Http>) {
         self.discord_http.lock().await.push((provider, http));
@@ -199,8 +199,8 @@ fn bot_names_match(registered: &str, requested: &str) -> bool {
     }
 }
 
-use crate::services::discord::shared_state::Connection;
-pub use crate::services::discord::shared_state::RuntimeHttpCache;
+use crate::services::chat::shared_state::Connection;
+pub use crate::services::chat::shared_state::RuntimeHttpCache;
 
 pub fn connection(ctx: serenity::Context) -> Connection {
     Connection {
@@ -215,7 +215,7 @@ pub fn context(cache: &RuntimeHttpCache) -> Option<&serenity::Context> {
 
 pub fn bot(cache: &RuntimeHttpCache) -> Option<Arc<serenity::http::Http>> {
     #[cfg(any(test, feature = "test-support"))]
-    if let Some(http) = crate::services::discord::shared_state::test_rest::current() {
+    if let Some(http) = crate::services::chat::shared_state::test_rest::current() {
         return Some(http);
     }
     if let Some(ctx) = context(cache) {
@@ -223,7 +223,7 @@ pub fn bot(cache: &RuntimeHttpCache) -> Option<Arc<serenity::http::Http>> {
     }
     if let Some(token) = cache.cached_bot_token.get() {
         return Some(Arc::new(
-            crate::services::discord::outbound::rest::build_serenity_http(token),
+            crate::services::chat::outbound::rest::build_serenity_http(token),
         ));
     }
     None
@@ -236,7 +236,7 @@ pub fn owner_bot(cache: &RuntimeHttpCache) -> Result<Arc<serenity::http::Http>, 
 pub fn provider_http(cache: &RuntimeHttpCache, ctx: &serenity::Context) -> Arc<Http> {
     bot(cache).unwrap_or_else(|| ctx.http.clone())
 }
-use crate::services::discord::health::HealthRegistry;
+use crate::services::chat::status::HealthRegistry;
 
 pub fn clients(registry: &HealthRegistry) -> &Arc<BotHandles> {
     registry

@@ -1,7 +1,7 @@
 use crate::domain::ids::ChannelId;
-use crate::services::discord::formatting::text_reply;
-use crate::services::discord::id_bridge;
-use crate::services::discord::outbound::bot_http::provider_http;
+use crate::services::chat::formatting::text_reply;
+use crate::services::chat::ids;
+use crate::services::chat::outbound::bot_http::provider_http;
 use poise::serenity_prelude as serenity;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 use std::sync::Arc;
@@ -11,18 +11,20 @@ use crate::services::session_host::terminal_switch::Switch;
 
 use super::super::{Data, Error, check_auth, formatting::Context};
 
+#[path = "restart/channel.rs"]
 mod channel;
 #[cfg(unix)]
+#[path = "../../chat/actions/restart_hosted.rs"]
 pub mod hosted;
 use channel::*;
 #[cfg(unix)]
 pub(super) use channel::{keeps_old, known_conversation, run_switch};
 
 #[cfg(unix)]
-pub(in crate::services::discord) use hosted::seed_permit as hosted_seed_permit;
+pub(in crate::services::chat) use hosted::seed_permit as hosted_seed_permit;
 
 #[cfg(unix)]
-use crate::services::discord::queue_io::input_owner::restart_seed::PROMPT as RESTART_SEED_PROMPT;
+use crate::services::chat::queue::input_owner::restart_seed::PROMPT as RESTART_SEED_PROMPT;
 #[cfg(not(unix))]
 const RESTART_SEED_PROMPT: &str = "안녕하세요. 세션 재시작 완료.";
 
@@ -44,7 +46,7 @@ async fn start_restart_seed_turn(
     });
 
     retry_restart_seed(|| async {
-        super::super::router::message_handler::start_headless_turn(
+        super::super::input::start::start_headless_turn(
             (&serenity_ctx.into(), &data.shared, &data.token),
             channel_id,
             RESTART_SEED_PROMPT,
@@ -61,9 +63,9 @@ async fn start_restart_seed_turn(
 
 #[doc = "현재 대화 세션을 다시 시작합니다"]
 #[poise::command(slash_command, rename = "restart")]
-pub(in crate::services::discord) async fn cmd_restart(ctx: Context<'_>) -> Result<(), Error> {
+pub(in crate::services::chat) async fn cmd_restart(ctx: Context<'_>) -> Result<(), Error> {
     let command_name = "/restart";
-    let user_id = id_bridge::user_id(ctx.author().id);
+    let user_id = ids::user_id(ctx.author().id);
     let user_name = &ctx.author().name;
     if !check_auth(user_id, user_name, &ctx.data().shared, &ctx.data().token).await {
         return Ok(());
@@ -73,14 +75,14 @@ pub(in crate::services::discord) async fn cmd_restart(ctx: Context<'_>) -> Resul
     restart_channel(
         &provider_http(&ctx.data().shared.http, serenity_ctx),
         ctx.data(),
-        id_bridge::channel_id(ctx.channel_id()),
+        ids::channel_id(ctx.channel_id()),
         (user_name, command_name, ctx.id()),
         say,
         || {
             start_restart_seed_turn(
                 serenity_ctx,
                 ctx.data(),
-                id_bridge::channel_id(ctx.channel_id()),
+                ids::channel_id(ctx.channel_id()),
                 command_name,
             )
         },
@@ -95,7 +97,7 @@ pub(super) async fn run_text_restart(
     channel_id: ChannelId,
 ) -> Result<(), Error> {
     let say = |text: String| async move {
-        crate::services::discord::http::send_channel_message_reply(&ctx.http, msg, text)
+        crate::services::chat::http::send_channel_message_reply(&ctx.http, msg, text)
             .await
             .map(|_| ())
             .map_err(Error::from)
@@ -113,7 +115,7 @@ pub(super) async fn run_text_restart(
 
 use crate::domain::host_observation::hosted_kinds;
 
-pub(in crate::services::discord) fn cmd_terminal() -> poise::Command<Data, Error> {
+pub(in crate::services::chat) fn cmd_terminal() -> poise::Command<Data, Error> {
     let mut command = terminal();
     let labels: Vec<_> = hosted_kinds().map(|kind| kind.label()).collect();
     let names = labels.join(" / ");
@@ -142,7 +144,7 @@ async fn terminal(ctx: Context<'_>, engine: usize) -> Result<(), Error> {
     let say = |text: String| async move { text_reply::say(ctx, text).await.map_err(Error::from) };
     choose_terminal(
         ctx.data(),
-        id_bridge::channel_id(ctx.channel_id()),
+        ids::channel_id(ctx.channel_id()),
         engine.label(),
         (&ctx.id().to_string(), &ctx.author().name),
         say,
@@ -158,7 +160,7 @@ pub(super) async fn run_text_terminal(
     engine: &str,
 ) -> Result<(), Error> {
     let say = |text: String| async move {
-        crate::services::discord::http::send_channel_message_reply(&ctx.http, msg, text)
+        crate::services::chat::http::send_channel_message_reply(&ctx.http, msg, text)
             .await
             .map(|_| ())
             .map_err(Error::from)
@@ -185,15 +187,16 @@ async fn choose_terminal<SayFut: Future<Output = Result<(), Error>>>(
 
 #[cfg(test)]
 #[cfg(unix)]
+#[path = "restart/host_guard_tests"]
 mod host_guard_tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
     use crate::domain::provider::ProviderKind;
-    use crate::services::discord::admin_host_guard::tests::live_core;
-    use crate::services::discord::host_defer_gate::tests::{Case, map_channel, postgres};
-    use crate::services::discord::host_teardown_fixture_test_host::shared_on;
-    use crate::services::discord::host_teardown_gate::test_support::{
+    use crate::services::chat::admin_host_guard::tests::live_core;
+    use crate::services::chat::host_defer_gate::tests::{Case, map_channel, postgres};
+    use crate::services::chat::host_teardown_fixture_test_host::shared_on;
+    use crate::services::chat::host_teardown_gate::test_support::{
         busy_turn, channel_key, turn_kept,
     };
 
@@ -202,7 +205,7 @@ mod host_guard_tests {
         let (db, pool) = postgres().await;
         let shared = shared_on(&pool).await;
         let (provider, http) = (ProviderKind::Claude, Arc::new(serenity::Http::new("")));
-        use crate::services::discord::host_teardown_gate::test_support::Stored;
+        use crate::services::chat::host_teardown_gate::test_support::Stored;
         use crate::services::hosted_admission::{Admission, force_for_test};
         let channel = ChannelId::new(1_479_671_303_173_000_000);
         let name = provider.build_tmux_session_name("p9b1-restart");
@@ -241,6 +244,7 @@ mod host_guard_tests {
 }
 
 #[cfg(test)]
+#[path = "restart/seed_tests.rs"]
 mod seed_tests;
 
 #[cfg(all(test, unix))]
@@ -298,9 +302,8 @@ pub async fn switch_mode_for_tests(
     };
     let loses = super::tuimode::native::STOPS_ANSWER;
     let by = (id, "/tuimode", "mode-fixture");
-    let gate = crate::services::discord::queue_io::input_owner::restart_gate::Gate::begin(
-        shared, channel, true,
-    );
+    let gate =
+        crate::services::chat::queue::input_owner::restart_gate::Gate::begin(shared, channel, true);
     run_switch(data, channel, (switch, gate), by, loses, say).await?;
     Ok(replies.into_inner().unwrap())
 }

@@ -7,9 +7,9 @@
 mod services {
     pub(crate) use adk_runtime::services::{agent_protocol, codex_tui};
 
-    pub(crate) mod discord {
+    pub(crate) mod chat {
 
-        mod tui_prompt_relay {
+        mod terminal {
             mod tests {
                 mod scenario_census_e2e;
             }

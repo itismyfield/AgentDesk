@@ -426,7 +426,7 @@ fn settled_policy_replays_without_origin_and_never_accepts_a_human_header() {
         ),
     ] {
         assert_eq!(
-            crate::services::discord::input_notice_content(prompt).is_none(),
+            crate::services::chat::input_notice_content(prompt).is_none(),
             nonhuman
         );
         let mut input = evidence("policy", prompt, 0);
@@ -464,7 +464,7 @@ fn settled_policy_replays_without_origin_and_never_accepts_a_human_header() {
             assert!(state.violation().is_some());
             assert!(state.input_notices().settled.is_empty());
         } else {
-            assert!(crate::services::discord::input_notice_content(prompt).is_none());
+            assert!(crate::services::chat::input_notice_content(prompt).is_none());
             assert!(state.violation().is_none());
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("ledger.jsonl");

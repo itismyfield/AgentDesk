@@ -8,7 +8,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::db::pg_wire_proxy::PgWireProxy;
 use crate::db::test_postgres_db::TestPostgresDb;
-use crate::services::discord::health::HealthRegistry;
+use crate::services::chat::status::HealthRegistry;
 use crate::services::hang_forensics;
 
 pub(super) mod resource_regression_tests;
@@ -129,12 +129,12 @@ async fn http_get(addr: SocketAddr, path: &str) -> (u16, Value, Duration) {
 
 async fn registry_with_mailboxes(channels: &[u64]) -> Arc<HealthRegistry> {
     let registry = Arc::new(HealthRegistry::new());
-    let shared = crate::services::discord::make_shared_data_for_tests();
+    let shared = crate::services::chat::make_shared_data_for_tests();
     registry
         .register("claude".to_string(), shared.clone())
         .await;
     for channel in channels {
-        crate::services::discord::host_teardown_gate::test_support::nameless_turn(
+        crate::services::chat::host_teardown_gate::test_support::nameless_turn(
             &shared,
             ChannelId::new(*channel),
         )
@@ -172,7 +172,7 @@ fn counted_runtime() -> tokio::runtime::Runtime {
 
 #[tokio::test]
 async fn health_e2e_cell_alarms_stay_out_of_operational_ok() {
-    use adk_discord::services::discord::session_runtime::remember_thread_parent_for_tests;
+    use adk_chat::services::chat::session_runtime::remember_thread_parent_for_tests;
     use serde_json::json;
 
     use crate::services::agent_protocol::RuntimeHandoffKind;
@@ -212,7 +212,7 @@ async fn health_e2e_cell_alarms_stay_out_of_operational_ok() {
     remember_thread_parent_for_tests(ChannelId::new(CELL_THREAD), ChannelId::new(CELL));
     let _channels = test_override::force_channels(&[]);
     let registry = Arc::new(HealthRegistry::new());
-    let shared = crate::services::discord::make_shared_data_for_tests();
+    let shared = crate::services::chat::make_shared_data_for_tests();
     shared
         .restart
         .reconcile_done
@@ -339,9 +339,7 @@ async fn registry_body_after(
     let registry = state.health_registry.clone().expect("registry arm");
     let snapshot = async {
         use super::response::RegistrySnapshot;
-        use crate::services::discord::health::{
-            build_health_snapshot, build_public_health_snapshot,
-        };
+        use crate::services::chat::status::{build_health_snapshot, build_public_health_snapshot};
 
         tokio::time::sleep(delay).await;
         match injected {

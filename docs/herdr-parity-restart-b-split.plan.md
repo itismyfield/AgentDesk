@@ -9,10 +9,10 @@
 
 | 구현 묶음 | 실제 연결 근거 | 예상 순 코드 |
 |---|---|---:|
-| queue admission·상태·철회·gate 및 claim followers | `src/services/turn_orchestrator/queued_head/v2/source_admission.rs:627`, `src/services/turn_orchestrator/queued_head/v2.rs:395`, `src/services/discord/queue_io/input_owner/start.rs:13` | +354~448 |
-| clear epoch·효과 허가·startup 추적·owner 폐기 보정 여유 | `src/services/herdr_launch/prepared.rs:43`, `src/services/claude/herdr_turn/first_input.rs:99`, `src/services/codex/herdr_turn/first_input.rs:162`, `src/services/discord/commands/control/clear_teardown.rs:137` | +320~465 |
-| 공개 명령·operation 응답·detached 종료/postlude | `src/services/discord/commands/restart.rs:259`, `src/services/discord/herdr_terminate/http_force.rs:15`, `src/services/turn_orchestrator/retired_exclusion.rs:102` | +250~300 |
-| idle close-crash 복구·seed permit·headless/Codex 배선 | `src/services/discord/herdr_terminate.rs:216`, `src/services/discord/router/message_handler/headless_turn.rs:147`, `src/services/discord/router/message_handler/provider_dispatch.rs:601` | +200~250 |
+| queue admission·상태·철회·gate 및 claim followers | `src/services/turn_orchestrator/queued_head/v2/source_admission.rs:627`, `src/services/turn_orchestrator/queued_head/v2.rs:395`, `src/services/chat/queue/input_owner/start.rs:13` | +354~448 |
+| clear epoch·효과 허가·startup 추적·owner 폐기 보정 여유 | `src/services/herdr_launch/prepared.rs:43`, `src/services/claude/herdr_turn/first_input.rs:99`, `src/services/codex/herdr_turn/first_input.rs:162`, `src/services/chat/actions/control/clear_teardown.rs:137` | +320~465 |
+| 공개 명령·operation 응답·detached 종료/postlude | `src/services/discord/commands/restart.rs:259`, `src/services/chat/herdr_terminate/http_force.rs:15`, `src/services/turn_orchestrator/retired_exclusion.rs:102` | +250~300 |
+| idle close-crash 복구·seed permit·headless/Codex 배선 | `src/services/chat/herdr_terminate.rs:216`, `src/services/chat/input/start/headless_turn.rs:147`, `src/services/chat/input/start/provider_dispatch.rs:601` | +200~250 |
 | 합계 | 독립 조사에서 API·소유·worker 경계를 대조한 추정 | **+1124~1463 (중심 +1294)** |
 
 초기 방향 비교의 +480~620 및 r3 합계 +715~980 추정에는 아래 비용이 충분히 들어 있지 않았다.
@@ -38,11 +38,11 @@
 | `src/services/claude/herdr_turn/first_input.rs` | CreatedSubmit에 scope 전달, 실제 composer mutation 전 허가 | +18~25 |
 | `src/services/codex/herdr_turn.rs` | sync execute 등록과 Bound followup write 허가 | +10~15 |
 | `src/services/codex/herdr_turn/first_input.rs` | 별도 worker의 실제 submit 허가와 startup 종료 | +18~25 |
-| `src/services/discord/commands/control.rs` | clear 시작~종료 ClearGuard | +4~6 |
-| `src/services/discord/commands/control/clear_teardown.rs` | transition 해제 후 startup/effects 대기, row 재읽기, Retired selector CAS | +50~65 |
-| `src/services/discord/commands/control/herdr_recovery.rs` | sticky startup overlap이면 기존 Held 특수 경로 대신 일반 clear | +6~10 |
+| `src/services/chat/actions/control.rs` | clear 시작~종료 ClearGuard | +4~6 |
+| `src/services/chat/actions/control/clear_teardown.rs` | transition 해제 후 startup/effects 대기, row 재읽기, Retired selector CAS | +50~65 |
+| `src/services/chat/actions/control/herdr_recovery.rs` | sticky startup overlap이면 기존 Held 특수 경로 대신 일반 clear | +6~10 |
 | `src/services/turn_orchestrator/queued_head/v2.rs` | claim 시 followers 고정, reserve에서 같은 ordered originals 대조, revoke 때 해제 | +14~28 |
-| 조건부 `src/services/turn_orchestrator/queued_head/v2/control.rs`, `src/services/discord/mailbox_finish.rs` | claimed 미제출 단위와 clear receipt 결산이 기존 동작으로 충족되는지 실제 진입 시험으로 확인; 부족할 때만 보정 | +0~25 |
+| 조건부 `src/services/turn_orchestrator/queued_head/v2/control.rs`, `src/services/chat/queue/mailbox_finish.rs` | claimed 미제출 단위와 clear receipt 결산이 기존 동작으로 충족되는지 실제 진입 시험으로 확인; 부족할 때만 보정 | +0~25 |
 
 합계 범위에는 clear 묶음의 불확실성 여유를 포함한다. giant에는 선언·연결·거절 분기만 둔다.
 SnapshotV2·serde variant·turn 필드 추가는 0이다. followers는 비내구 Owner 상태에만 둔다.
@@ -53,7 +53,7 @@ startup 등록도 같은 상태 아래에서 clearing을 확인한다. clear 중
 허가는 물리 I/O가 끝날 때까지 살아 있어야 한다. 허가를 받자마자 놓고 backend를 호출하면 clear 완료 뒤 효과가 발생할 수 있다.
 
 sync execute의 TLS에는 registration Arc를 둔다. async launch는 await 너머 TLS를 설치하지 않고 worker로 Arc만 넘긴다.
-`src/services/discord/queue_io/input_owner/cold.rs:48`의 별도 blocking thread에는 CreatedSubmit가 Arc를 명시 전달한다.
+`src/services/chat/queue/input_owner/cold.rs:48`의 별도 blocking thread에는 CreatedSubmit가 Arc를 명시 전달한다.
 startup 완료는 물리 첫 제출 반환 때 내려 AI 답변 완료나 Source 대기를 clear가 기다리지 않게 한다.
 그 뒤 늦은 source/bind 완료는 기존 exact row/nonce CAS에 의해 clear가 끝낸 세션이나 selector를 되살리지 못해야 한다.
 모델이 launcher 종료를 bind까지 추상화한다면 이 시각 차이는 모델의 증명 범위에서 제외하고 실제 진입 시험으로 확인한다.
@@ -75,7 +75,7 @@ B2 실행 중 공식 파서 실측에서 재추정이 +1052~1248로 올라 추�
 - B1의 followers 고정과 clear 효과 허가를 그대로 소비한다. 새 serde variant·V2 필드·새 Core/trait는 0이다.
 
 queue child 후보는 새 `src/services/turn_orchestrator/queued_head/v2/source_admission/restart_seed.rs`,
-서비스 gate 후보는 새 `src/services/discord/queue_io/input_owner/restart_seed.rs`다.
+서비스 gate 후보는 새 `src/services/chat/queue/input_owner/restart_seed.rs`다.
 명령 orchestration과 idle 복구는 작은 child에 두고 `restart.rs`·`headless_turn.rs`·`owner_input.rs`·`herdr_terminate.rs`에는 typed 연결·거절만 둔다.
 
 operation의 기존 receipt/context를 **현재 row로 새 context를 만들기 전에** 읽는다. Existing/Joined/Expired/Conflict는 재종료하지 않는다.

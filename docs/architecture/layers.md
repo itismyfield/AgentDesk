@@ -11,7 +11,7 @@
 | foundation (1) | 순수 계산·경로·문자열 구현 | `runtime_layout::paths`, `cli::restart_terminal_proof`, 검토된 `utils` leaf |
 | adapter (2) | 저장·provider·process/platform 실행 | `db`, `services::provider`, `services::platform` |
 | application (3) | 업무 정책·상태 전이 orchestration | `services::cluster`, `services::routines` |
-| discord (4) | Discord 입력·출력·세션 제어면 | `services::discord`, TUI O writer/repost |
+| discord (4) | Discord 입력·출력·세션 제어면 | `services::chat`, TUI O writer/repost |
 | assembly (5) | HTTP handler·최종 조립 | `app_state`, `server`, `cli` |
 
 같거나 낮은 rank로의 의존은 이 층 검사에서 허용한다. 낮은 rank에서 높은
@@ -26,8 +26,8 @@ rank로 가는 정본 edge는 역방향 의존으로 기록한다. 미분류 end
 책임이 다른 하위 모듈은 긴 prefix로 구분한다. 아직 검토하지 않았거나
 책임을 정하지 못한 모듈은 사유와 함께 미분류로 남긴다.
 `domain::lifecycle`은 stale turn 유예 시간 상수만 소유하며 vocabulary다.
-`domain::memory`(vocabulary)가 memory backend 값·기본값을, `utils::discord`(foundation)가 token hash 계산을 소유하고 `services::discord::settings`는 둘을 재노출한다.
-`services::discord::session_identity`는 domain의 같은 타입을 재노출하는 vocabulary 호환 경계이고,
+`domain::memory`(vocabulary)가 memory backend 값·기본값을, `utils::discord`(foundation)가 token hash 계산을 소유하고 `services::chat::settings`는 둘을 재노출한다.
+`services::chat::session_identity`는 domain의 같은 타입을 재노출하는 vocabulary 호환 경계이고,
 `cli::restart_terminal_proof`의 nonce·경로·파일 증거 판정은 foundation이다.
 두 leaf는 부모의 Discord/최종 조립 책임보다 긴 prefix 규칙으로 분류한다.
 모든 규칙의 이유와 `file:line` 근거는 TOML에 있으며, 미분류 모듈의 전체 목록은
@@ -93,7 +93,7 @@ allowlist로 덮지 않는다. 구조 경고는 기존 수치와 문구를 유�
 | `SharedData` 인자 | error | 매개변수 목록에 `SharedData`가 있는 제품 함수의 수가 늘면 차단한다. |
 | 잠금 전역 | error | 타입에 `Mutex`·`RwLock`·`ReentrantMutex`·`DashMap`·`DashSet`이 직접 적힌 전역 static의 수가 늘면 차단한다. 구조체 안에 숨은 잠금은 세지 않는다. |
 | 가장 큰 순환 | error | 가장 큰 SCC에 든 고유 파일의 수가 늘면 차단한다. |
-| 허브 | warning | `config`, `services::discord`, `services::provider`, `services::session_host`의 각 크레이트 인스턴스에서 직접 및 두 단계 이내의 고유 인접 모듈을 유입·유출별로 잰다. 재수출 경유 이름은 허브 측정에도 반영한다. |
+| 허브 | warning | `config`, `services::chat`, `services::provider`, `services::session_host`의 각 크레이트 인스턴스에서 직접 및 두 단계 이내의 고유 인접 모듈을 유입·유출별로 잰다. 재수출 경유 이름은 허브 측정에도 반영한다. |
 | 공개 표면 | warning | `src/`의 크레이트 루트, 공개 최상위 모듈 및 핵심 경계 모듈별로 제한 없는 `pub` 선언과 재수출을 센다. 해석되는 glob은 전이 대상을 센다. 테스트 전용·제한 공개는 제외한다. 매크로가 생성하는 API까지 컴파일해서 확인하는 검사는 아니다. |
 | 미해석 공개 glob | error | base에 없던 미해석 공개 glob은 공개 심볼 수가 늘지 않아도 차단한다. |
 | 거대 파일 | warning | base에서 기존 giant가 아닌 파일이 프로덕션 모듈 그래프에 연결되며 제품 코드 1,000줄 이상이면 경고한다. 파일 이름이 시험처럼 보여도 프로덕션에 연결되면 잰다. 기존 1,000줄 이상 파일은 #6930의 경고·등록 정책을 그대로 따른다. |
@@ -182,10 +182,10 @@ PR마다 새 파일 하나(`<이슈>-<slug>.toml`)로 적는다. 효력은 base�
 
 이 절과 하위 절은 커밋 기준선 시절의 편입·재분류 이력이다. 적힌 생성기 모드와 기준선 갱신은 지금 없다.
 
-`services::discord::tmux_error_detect`는 긴 prefix로 foundation에 분류한다.
-`src/services/discord/tmux_error_detect.rs:1`의 prompt 길이 판독과 :46의 provider 진단 분류,
+`services::provider_error_text`는 긴 prefix로 foundation에 분류한다.
+`src/services/provider_error_text.rs:1`의 prompt 길이 판독과 :46의 provider 진단 분류,
 :61·:83의 인증·과부하 문자열 판독은 I/O 없이 문자열과 정적 진단 값만 다룬다.
-기존 known 층의 정교화이므로 `--update-reductions --reclassify services::discord::tmux_error_detect`로
+기존 known 층의 정교화이므로 `--update-reductions --reclassify services::provider_error_text`로
 기록하고, 이후 미분류 편입의 이전 매핑은 이 갱신을 담은 commit으로 고정한다.
 
 `services::tmux_common` 본체와 `host_marker`·`session_markers`는 adapter다.
@@ -282,13 +282,13 @@ C5·C6도 이전 조각의 실제 squash와 검토한 accepted를 대조하는 �
 `UtilityBotRole`의 실제 소유는 `domain::bot_role`이다. 기존 enum·정적 구현·T2 시험을
 바이트 동일하게 이동했으며 Announce=0/Notify=1, ALL 순서, alias·credential label·emoji·
 oversize attachment 정책과 Display/FromStr 계약을 보존한다. 기존 serde 구현은 없다.
-소비처는 `domain::bot_role`을 직접 가져오며(옛 `services::discord::bot_role` 재노출 경로는 지웠다),
+소비처는 `domain::bot_role`을 직접 가져오며(옛 `services::chat::bot_role` 재노출 경로는 지웠다),
 domain의 생산 의존은 표준 라이브러리뿐이다. 기존 vocabulary 층과 rank는 유지한다.
 
 바깥 18 consumer 파일의 작성 경로 25개만 정본으로 바꿨다. S01 source
 `da4f9e6ad1b5ed0c8ab2faa1788c1e4bbdf0ae1a`와 같은 도구로 비교한 결과
 W588→563, G488→464 ID·871→836회이며, canonical target도
-`services::discord::bot_role`에서 `domain::bot_role`로 이동했다.
+`services::chat::bot_role`에서 `domain::bot_role`로 이동했다.
 기존 Discord·legacy 소비자의 작성 경로와 동작은 유지한다.
 `cli/direct.rs`의 역할 경로 한 줄은 같은 이슈 S4 조각의 startup 변경과 구간이 분리된
 공동 파일 사용 승인을 받아 치환했다. 기준선은 source 커밋 뒤 공식 감소 갱신만 적용한다.

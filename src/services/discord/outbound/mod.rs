@@ -2,15 +2,17 @@ use std::sync::OnceLock;
 pub mod bot_http;
 pub mod channel;
 
+#[path = "../answer_port.rs"]
+pub mod answer_port;
+#[path = "../../chat/finish/done_ledger.rs"]
 pub mod completed_turn_ledger;
 pub mod confirmation;
 pub mod delivery;
 #[cfg(test)]
+#[path = "../../image_format_tests.rs"]
 mod image_format_tests;
 pub(crate) mod manual_delivery;
 pub mod message;
-pub mod o_writer_io;
-pub mod o_writer_repost_io;
 #[cfg(test)]
 mod outbound_delivery_port_tests;
 pub(crate) mod policy;
@@ -18,7 +20,10 @@ pub mod ports;
 mod raw_message;
 pub mod raw_output;
 pub mod reaction_control;
+#[path = "../answer_port/repost.rs"]
+pub mod repost;
 pub mod rest;
+#[path = "../../chat/recovery/restart_report_types.rs"]
 pub mod restart_report_types;
 pub mod send_api;
 pub mod send_gate;
@@ -69,14 +74,14 @@ pub fn delivery_record_rollout_health_json() -> serde_json::Value {
 
 pub mod registry {
     use super::bot_http::{BotHandles, clients};
-    use crate::services::discord::health::{HealthRegistry, REGISTRY_FACTORY, reply_bots};
+    use crate::services::chat::status::{HealthRegistry, REGISTRY_FACTORY, reply_bots};
     use std::sync::Arc;
     pub fn install() {
         let _ = REGISTRY_FACTORY.set(new_registry);
     }
     pub fn new_registry() -> HealthRegistry {
         use super::send_gate::{ManualOutboundOptions, send_manual_message};
-        use crate::services::discord::{catch_up::RUNTIME_PORTS, shared_state::RegistryPorts};
+        use crate::services::chat::{catch_up::RUNTIME_PORTS, shared_state::RegistryPorts};
         use crate::services::message_outbox::source_registry::SendCallerClass;
         HealthRegistry::with_ports(RegistryPorts {
             clients: Box::new(Arc::new(BotHandles::default())),

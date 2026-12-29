@@ -20,4 +20,4 @@ pub mod test_support;
 
 #[cfg(test)]
 #[path = "transport_observation_tests.rs"]
-pub(in crate::services::discord) mod tests;
+pub(in crate::services::chat) mod tests;

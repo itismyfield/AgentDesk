@@ -1,0 +1,1 @@
+agentdesk src/services/discord/admin_host_guard_tests.rs services::discord::admin_host_guard::tests::a_worker_refusal_without_a_session_fails_its_row_with_its_attachments_pg agentdesk src/services/chat/host/admin_guard_tests.rs services::chat::admin_host_guard::tests::a_worker_refusal_without_a_session_fails_its_row_with_its_attachments_pg

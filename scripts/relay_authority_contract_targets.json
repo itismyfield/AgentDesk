@@ -5,15 +5,15 @@
   "condition3_mutations": [
     {
       "name": "lease-held",
-      "file": "src/services/discord/health/relay_state/lease.rs",
-      "target": "services::discord::health::relay_state::lease::tests::a_held_lease_admits_no_one_until_its_holder_releases_it",
-      "judge": "src/services/discord/health/relay_state/lease.rs"
+      "file": "src/services/turn_ports/relay_state/lease.rs",
+      "target": "services::turn_ports::relay_state::lease::tests::a_held_lease_admits_no_one_until_its_holder_releases_it",
+      "judge": "src/services/turn_ports/relay_state/lease.rs"
     },
     {
       "name": "late-release",
-      "file": "src/services/discord/health/relay_state/lease.rs",
-      "target": "services::discord::health::relay_state::lease::tests::an_expired_lease_is_free_and_its_late_release_keeps_the_successor",
-      "judge": "src/services/discord/health/relay_state/lease.rs"
+      "file": "src/services/turn_ports/relay_state/lease.rs",
+      "target": "services::turn_ports::relay_state::lease::tests::an_expired_lease_is_free_and_its_late_release_keeps_the_successor",
+      "judge": "src/services/turn_ports/relay_state/lease.rs"
     },
     {
       "name": "uncertain-post",
@@ -23,15 +23,15 @@
     },
     {
       "name": "foreign-claim",
-      "file": "src/services/discord/turn_finalizer/episode.rs",
-      "target": "services::discord::session_termination::tests::idle_cleanup_requires_the_same_expired_rowless_turn",
-      "judge": "src/services/discord/session_termination_tests.rs"
+      "file": "src/services/chat/finish/episode.rs",
+      "target": "services::chat::session_termination::tests::idle_cleanup_requires_the_same_expired_rowless_turn",
+      "judge": "src/services/chat/session/terminate_tests.rs"
     }
   ],
   "authority_surface_comment": "Relay authority paths, each with the guards that protect it: a fixed mutation row, a named target lane run on every PR, a production entry test, or a known gap citing its issue. Authority cannot be decided from a path pattern, so new authority files are added here by review.",
   "authority_surface": [
     {
-      "path": "src/services/discord/health/relay_state/lease.rs",
+      "path": "src/services/turn_ports/relay_state/lease.rs",
       "decides": "whether the channel's one delivery lease admits a writer and whose release frees it",
       "guards": [
         "mutation_row:lease-held",
@@ -55,7 +55,7 @@
       ]
     },
     {
-      "path": "src/services/discord/tui_prompt_relay.rs",
+      "path": "src/services/chat/terminal.rs",
       "decides": "TUI prompt relay delivery for every executed YAML e2e scenario class",
       "guards": [
         "named_target:relay-e2e-scenario-census"
@@ -65,49 +65,49 @@
       "path": "src/services/discord/catch_up.rs",
       "decides": "the sweep order that shares retry/barrier state from phase 1 into phase 2 and re-arms open barriers last",
       "guards": [
-        "entry_test:services::discord::tui_prompt_relay::relay_e2e::queue_recovery_e2e::a_queued_message_holds_the_checkpoint_while_it_waits",
-        "entry_test:services::discord::catch_up::classification_order_tests::queue_membership_alone_does_not_advance_the_phase2_checkpoint"
+        "entry_test:services::chat::terminal::relay_e2e::queue_recovery_e2e::a_queued_message_holds_the_checkpoint_while_it_waits",
+        "entry_test:services::chat::catch_up::classification_order_tests::queue_membership_alone_does_not_advance_the_phase2_checkpoint"
       ]
     },
     {
       "path": "src/services/discord/catch_up/phase2_sweep.rs",
       "decides": "when catch-up may advance the phase-2 checkpoint past a queued message",
       "guards": [
-        "entry_test:services::discord::tui_prompt_relay::relay_e2e::queue_recovery_e2e::a_queued_message_holds_the_checkpoint_while_it_waits",
-        "entry_test:services::discord::catch_up::classification_order_tests::queue_membership_alone_does_not_advance_the_phase2_checkpoint"
+        "entry_test:services::chat::terminal::relay_e2e::queue_recovery_e2e::a_queued_message_holds_the_checkpoint_while_it_waits",
+        "entry_test:services::chat::catch_up::classification_order_tests::queue_membership_alone_does_not_advance_the_phase2_checkpoint"
       ]
     },
     {
       "path": "src/services/discord/catch_up/recovery.rs",
       "decides": "whether a source may be recovered, replayed or used to advance the checkpoint in either scan",
       "guards": [
-        "entry_test:services::discord::catch_up::classification_order_tests::queue_membership_alone_does_not_advance_the_phase2_checkpoint",
-        "entry_test:services::discord::catch_up::classification_order_tests::injected_catch_up_tests::both_phases_refresh_custody_without_replaying_an_answered_command"
+        "entry_test:services::chat::catch_up::classification_order_tests::queue_membership_alone_does_not_advance_the_phase2_checkpoint",
+        "entry_test:services::chat::catch_up::classification_order_tests::injected_catch_up_tests::both_phases_refresh_custody_without_replaying_an_answered_command"
       ]
     },
     {
-      "path": "src/services/discord/session_termination.rs",
+      "path": "src/services/chat/session/terminate.rs",
       "decides": "whether a captured hosted turn can enter rowless settlement and whether its release is confirmed",
       "guards": [
         "named_target:relay-e2e-local-model-queue-wake"
       ]
     },
     {
-      "path": "src/services/discord/turn_finalizer.rs",
+      "path": "src/services/chat/finish.rs",
       "decides": "the direct rowless settlement boundary for the captured turn",
       "guards": [
         "named_target:relay-e2e-local-model-queue-wake"
       ]
     },
     {
-      "path": "src/services/discord/turn_finalizer/finalize.rs",
+      "path": "src/services/chat/finish/finalize.rs",
       "decides": "whether a claimed rowless release performs the once-only bookkeeping and publishes queue eligibility",
       "guards": [
         "named_target:relay-e2e-local-model-queue-wake"
       ]
     },
     {
-      "path": "src/services/discord/turn_finalizer/episode.rs",
+      "path": "src/services/chat/finish/episode.rs",
       "decides": "that a finalized turn finishes its own mailbox episode and no other",
       "guards": [
         "mutation_row:foreign-claim",
@@ -115,7 +115,7 @@
       ]
     },
     {
-      "path": "src/services/discord/mailbox_finish.rs",
+      "path": "src/services/chat/queue/mailbox_finish.rs",
       "decides": "which active turn a finish call may end",
       "guards": [
         "named_target:relay-e2e-local-model-queue-wake"
@@ -142,13 +142,13 @@
       "name": "t1-writer-post-outcome",
       "boundary": "T1",
       "status": "active",
-      "module": "services::discord::krx_tui_o_test_host::local_retry_tests",
+      "module": "services::chat::krx_tui_o_test_host::local_retry_tests",
       "command": [
         "cargo",
         "test",
         "--lib",
-        "--package=adk-discord",
-        "services::discord::krx_tui_o_test_host::local_retry_tests"
+        "--package=adk-chat",
+        "services::chat::krx_tui_o_test_host::local_retry_tests"
       ],
       "minimum": 2,
       "derivation": "Two tests of the production delivery loop: an unconfirmed POST gets one more attempt and never a third across restarts, whatever that attempt answers, and a debt below the migration floor is excluded without a POST."
@@ -179,7 +179,7 @@
       "name": "t3-execution-registry-nonce",
       "boundary": "T3",
       "status": "gap",
-      "module": "services::discord::turn_finalizer::execution_context",
+      "module": "services::chat::finish::execution_context",
       "reason": "No T3 contract target exists yet: durable turn_nonce values are persisted, but the execution registry and contract/registry admission wiring that T3 will add do not exist."
     },
     {
@@ -201,12 +201,12 @@
       "name": "relay-e2e-local-model-queue-wake",
       "boundary": "relay-e2e",
       "status": "active",
-      "module": "services::discord::tui_prompt_relay::local_model_queue_wake_e2e",
+      "module": "services::chat::terminal::local_model_queue_wake_e2e",
       "command": [
         "cargo",
         "test",
         "--lib",
-        "services::discord::tui_prompt_relay::local_model_queue_wake_e2e"
+        "services::chat::terminal::local_model_queue_wake_e2e"
       ],
       "minimum": 1,
       "derivation": "One end-to-end test drives the local Discord mock, mailbox lifecycle, durable queue wake and production workers. The four other tests of the lane checked only the event checker of the removed bridge-run turn and left with it."
@@ -215,13 +215,13 @@
       "name": "relay-e2e-scenario-census",
       "boundary": "relay-e2e",
       "status": "active",
-      "module": "services::discord::tui_prompt_relay::tests::scenario_census_e2e",
+      "module": "services::chat::terminal::tests::scenario_census_e2e",
       "command": [
         "cargo",
         "test",
         "--lib",
         "--package=adk-upper-relay",
-        "services::discord::tui_prompt_relay::tests::scenario_census_e2e"
+        "services::chat::terminal::tests::scenario_census_e2e"
       ],
       "minimum": 1,
       "derivation": "One test relays the E-25 task_complete body exactly once through codex_tui::rollout_tail::replay_rollout_file. The floor is the count declared before each mutation run; a run that selects fewer is a failure, not a pass."

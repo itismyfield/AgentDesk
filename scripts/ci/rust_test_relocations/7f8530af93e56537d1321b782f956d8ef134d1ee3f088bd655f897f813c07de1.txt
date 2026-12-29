@@ -1,0 +1,1 @@
+adk-discord src/services/tui_o/writer/host_tests.rs services::discord::krx_tui_o_test_host::host_start::an_unregistered_member_starts_no_writer_and_rebinding_resumes_its_store adk-chat src/services/tui_o/writer/host_tests.rs services::chat::krx_tui_o_test_host::host_start::an_unregistered_member_starts_no_writer_and_rebinding_resumes_its_store

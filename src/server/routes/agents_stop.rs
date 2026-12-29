@@ -53,7 +53,7 @@ pub async fn stop_agent_turn(
         && let Some(expected) = &session.hosted_stop
         && let Some(registry) = state.health_registry.as_deref()
     {
-        let stop = crate::services::discord::run_hosted_agent_stop;
+        let stop = crate::services::chat::run_hosted_agent_stop;
         if let Some(mut body) = stop(registry, expected).await {
             let accepted = matches!(
                 body["intent"].as_str(),

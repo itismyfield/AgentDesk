@@ -1,0 +1,1 @@
+adk-discord src/services/discord/turn_finalizer/transcript_lines/tests.rs services::discord::turn_finalizer::transcript_lines::tests::generic_auth_and_overload_error_results_remain_hard_results adk-chat src/services/chat/finish/transcript_lines/tests.rs services::chat::finish::transcript_lines::tests::generic_auth_and_overload_error_results_remain_hard_results

@@ -1,0 +1,1 @@
+adk-discord src/services/discord/model_catalog/effort.rs services::discord::model_catalog::effort::tests::unknown_or_ambiguous_codex_metadata_never_offers_guessed_efforts adk-chat src/services/chat/models/effort.rs services::chat::models::effort::tests::unknown_or_ambiguous_codex_metadata_never_offers_guessed_efforts

@@ -1,0 +1,124 @@
+use super::{CHANNEL_ID, RelayE2eHarness};
+use crate::db::test_postgres_db::TestPostgresDb;
+use crate::domain::ids::{ChannelId, MessageId};
+use crate::services::chat::input::replay_admission;
+use crate::services::chat::runtime_store;
+
+const MESSAGE_ID: u64 = 940_487_400_006_002;
+
+async fn harness_with_replay_lookup_down() -> (RelayE2eHarness, TestPostgresDb, String) {
+    let mut database = None;
+    let harness = RelayE2eHarness::start_bound_on(async {
+        let fixture = TestPostgresDb::create().await;
+        let pool = fixture.connect_and_migrate().await;
+        database = Some(fixture);
+        pool
+    })
+    .await;
+    let pool = harness.shared.pg_pool.clone().expect("PG-backed runtime");
+    let lookup_definition = sqlx::query_scalar(
+        "SELECT pg_get_functiondef('replay_sources_blocked(text,text,text[],bigint)'::regprocedure)",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("save the actual replay lookup before breaking it");
+    sqlx::raw_sql(
+        "CREATE OR REPLACE FUNCTION replay_sources_blocked(
+           p_provider TEXT, p_channel TEXT, p_sources TEXT[], p_except BIGINT DEFAULT NULL)
+           RETURNS BOOLEAN LANGUAGE plpgsql AS $$
+           BEGIN RAISE EXCEPTION 'replay lookup unavailable'; END $$;
+         ALTER TABLE intake_outbox RENAME COLUMN replay_preserved TO replay_preserved_unavailable;",
+    )
+    .execute(&pool)
+    .await
+    .expect("break the replay lookups");
+    (
+        harness,
+        database.expect("isolated PostgreSQL database"),
+        lookup_definition,
+    )
+}
+
+fn checkpoints(harness: &RelayE2eHarness) -> (Option<u64>, Option<u64>) {
+    let memory = harness
+        .shared
+        .last_message_ids
+        .get(&ChannelId::new(CHANNEL_ID))
+        .map(|id| *id);
+    let path = runtime_store::last_message_root()
+        .expect("checkpoint root")
+        .join("claude")
+        .join(format!("{CHANNEL_ID}.txt"));
+    let disk = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| text.trim().parse().ok());
+    (memory, disk)
+}
+
+async fn queued_ids(harness: &RelayE2eHarness) -> Vec<u64> {
+    harness
+        .queue_items()
+        .await
+        .iter()
+        .map(|item| item.message_id.get())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn producer_off_lookup_failure_keeps_gateway_custody_until_recovery_pg() {
+    if !crate::services::tui_o::cutover::test_override::in_empty_list_process(concat!(
+        module_path!(),
+        "::producer_off_lookup_failure_keeps_gateway_custody_until_recovery_pg"
+    )) {
+        return;
+    }
+    lookup_failure_keeps_custody_until_recovery().await;
+}
+
+async fn lookup_failure_keeps_custody_until_recovery() {
+    const INPUT: &str = "a request while the replay lookup is down";
+    let (harness, database, lookup_definition) = harness_with_replay_lookup_down().await;
+    harness.register_channel_in_role_map();
+    harness.cache_relay_transport();
+
+    harness
+        .deliver_user_message(MESSAGE_ID, INPUT)
+        .await
+        .expect("the held message is handled");
+
+    assert_eq!(
+        queued_ids(&harness).await,
+        vec![MESSAGE_ID],
+        "an unreadable receipt cannot be treated as an unprotected request"
+    );
+    let durable = harness.durable_queue();
+    assert_eq!(durable.len(), 1, "the checkpoint must have durable custody");
+    assert_eq!(durable[0].message_id.get(), MESSAGE_ID);
+    assert_eq!(
+        durable[0].source_message_ids,
+        vec![MessageId::new(MESSAGE_ID)]
+    );
+    assert_eq!(durable[0].text, INPUT);
+    assert_eq!(checkpoints(&harness), (Some(MESSAGE_ID), Some(MESSAGE_ID)));
+    assert_eq!(harness.local_note_posts(), 1, "one visible deferral notice");
+
+    let pool = harness.shared.pg_pool.as_ref().unwrap();
+    sqlx::raw_sql(
+        "ALTER TABLE intake_outbox RENAME COLUMN replay_preserved_unavailable TO replay_preserved",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(lookup_definition))
+        .execute(pool)
+        .await
+        .unwrap();
+    let input =
+        replay_admission::discord_input("claude", CHANNEL_ID, MESSAGE_ID, [MESSAGE_ID], INPUT);
+    assert!(matches!(
+        replay_admission::preflight_source(pool, &input).await,
+        replay_admission::ReplayPreflight::LegacyUnprotected
+    ));
+    drop(harness);
+    database.drop().await;
+}

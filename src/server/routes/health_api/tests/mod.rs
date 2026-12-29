@@ -12,7 +12,7 @@ fn test_api_router_with_config(config: crate::config::Config) -> axum::Router {
 
 pub(super) fn test_api_router_with_config_and_registry(
     config: crate::config::Config,
-    health_registry: Option<Arc<crate::services::discord::health::HealthRegistry>>,
+    health_registry: Option<Arc<crate::services::chat::status::HealthRegistry>>,
 ) -> axum::Router {
     let tx = crate::eventbus::new_broadcast();
     let buf = crate::eventbus::spawn_batch_flusher(tx.clone());
@@ -56,7 +56,7 @@ async fn discord_control_router_rejects_same_origin_bypass_without_bearer() {
 async fn discord_send_router_applies_explicit_cli_source_gate_on_loopback() {
     let mut config = crate::config::Config::default();
     config.server.host = "0.0.0.0".to_string();
-    let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
+    let registry = Arc::new(crate::services::chat::status::HealthRegistry::new());
     let app = test_api_router_with_config_and_registry(config, Some(registry));
 
     let mut request = control_request_for(
@@ -247,7 +247,7 @@ fn summary_and_detail_routes_agree_on_status_and_degraded_reasons() {
         .build()
         .expect("test runtime");
     let registry = Some(Arc::new(
-        crate::services::discord::health::HealthRegistry::new(),
+        crate::services::chat::status::HealthRegistry::new(),
     ));
 
     let public = runtime.block_on(health_body("/health", registry.clone()));
@@ -287,7 +287,7 @@ fn health_get(uri: &str) -> Request<Body> {
 
 pub(super) async fn health_body(
     uri: &str,
-    registry: Option<Arc<crate::services::discord::health::HealthRegistry>>,
+    registry: Option<Arc<crate::services::chat::status::HealthRegistry>>,
 ) -> serde_json::Value {
     let mut config = crate::config::Config::default();
     config.server.host = "0.0.0.0".to_string();

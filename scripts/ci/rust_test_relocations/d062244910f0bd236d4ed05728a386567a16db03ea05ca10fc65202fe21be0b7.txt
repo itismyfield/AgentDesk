@@ -1,0 +1,1 @@
+agentdesk src/services/discord/runtime_bootstrap/spawns_tests.rs services::discord::runtime_bootstrap::spawns::tests::superseded_owner_releases_slot_but_preserves_fence_for_next_nonce agentdesk src/services/discord/connect/spawns_tests.rs services::chat::connect::spawns::tests::superseded_owner_releases_slot_but_preserves_fence_for_next_nonce

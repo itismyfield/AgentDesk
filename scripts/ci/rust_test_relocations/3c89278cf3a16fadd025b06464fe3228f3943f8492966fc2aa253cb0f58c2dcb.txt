@@ -1,0 +1,1 @@
+agentdesk src/services/discord/runtime_bootstrap/spawns_tests.rs services::discord::runtime_bootstrap::spawns::tests::standby_marker_fences_intake_exposes_ack_and_counts_shutdown_once agentdesk src/services/discord/connect/spawns_tests.rs services::chat::connect::spawns::tests::standby_marker_fences_intake_exposes_ack_and_counts_shutdown_once

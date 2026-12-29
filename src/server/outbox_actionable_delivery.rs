@@ -2,10 +2,8 @@ use sqlx::PgPool;
 
 use super::PendingMessageOutboxRow;
 use crate::domain::outbound::outbox::source::RETIRED_SEND_SOURCES;
-use crate::services::discord::health::HealthRegistry;
-use crate::services::discord::outbound::send_gate::{
-    ManualDeliveryAttempt, attempt_manual_delivery,
-};
+use crate::services::chat::outbound::send_gate::{ManualDeliveryAttempt, attempt_manual_delivery};
+use crate::services::chat::status::HealthRegistry;
 
 #[path = "outbox_actionable_delivery/routine_incident.rs"]
 pub(super) mod routine_incident;
@@ -72,9 +70,9 @@ fn delivery_content(content: &str, source: &str, reason_code: Option<&str>) -> S
 
 pub(super) fn delivery_options(
     row: &PendingMessageOutboxRow,
-) -> Result<crate::services::discord::outbound::send_gate::ManualOutboundOptions, &'static str> {
+) -> Result<crate::services::chat::outbound::send_gate::ManualOutboundOptions, &'static str> {
     Ok(
-        crate::services::discord::outbound::send_gate::ManualOutboundOptions {
+        crate::services::chat::outbound::send_gate::ManualOutboundOptions {
             allow_unbound_internal_channel: true,
             trusted_internal_outbox: true,
             channel_owner_provider: if row.source
@@ -145,12 +143,12 @@ pub(super) async fn deliver(
             .into();
     }
     if row.source == crate::services::message_outbox::routine_incident::DECISION_FOLLOWUP {
-        use crate::services::discord::{decisions::followup::send, outbound::bot_http::clients};
+        use crate::services::chat::{decisions::followup::send, outbound::bot_http::clients};
         return send(registry, clients(registry), pg_pool, row.id, &row.content)
             .await
             .into();
     }
-    if let Some(result) = crate::services::discord::outbound::recovery_notice::deliver(
+    if let Some(result) = crate::services::chat::outbound::recovery_notice::deliver(
         registry,
         (&row.source, row.reason_code.as_deref()),
         (&row.target, &row.bot),
@@ -363,13 +361,13 @@ mod tests {
             "routine-runtime",
             Some("routine_run_attention"),
         );
-        assert!(crate::services::discord::turn_admission::has_non_turn_provenance(&routine));
+        assert!(crate::services::chat::turn_admission::has_non_turn_provenance(&routine));
         let marked = delivery_content(
             "watchdog alert",
             "dispatch_watchdog",
             Some("dispatch_stuck"),
         );
-        assert!(crate::services::discord::turn_admission::has_non_turn_provenance(&marked));
+        assert!(crate::services::chat::turn_admission::has_non_turn_provenance(&marked));
         assert_eq!(
             delivery_content("handoff", "lifecycle_notifier", Some("runtime_started")),
             "handoff"

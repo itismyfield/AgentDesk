@@ -1,10 +1,10 @@
-use crate::services::discord::formatting::text_reply;
-use crate::services::discord::id_bridge;
+use crate::services::chat::formatting::text_reply;
+use crate::services::chat::ids;
 
 use poise::serenity_prelude as serenity;
 use serde_json::Value;
 
-use super::health::HealthRegistry;
+use super::status::HealthRegistry;
 use super::{Data, Error};
 use crate::services::agents::delegation::{
     Actor, Click, Delegation, DelegationControl, click_reply, parse_click,
@@ -121,11 +121,10 @@ pub async fn post_accept_card(
         ChannelId::new(parent.unwrap_or(raw)),
     )
     .await?;
-    let verified = adk_runtime::services::discord_http::admitted(
-        id_bridge::sdk_channel(channel).to_channel(&http),
-    )
-    .await
-    .map_err(|e| e.to_string())?;
+    let verified =
+        adk_runtime::services::discord_http::admitted(ids::sdk_channel(channel).to_channel(&http))
+            .await
+            .map_err(|e| e.to_string())?;
     let serenity::Channel::Guild(at) = verified else {
         return Err("missing delegation guild".into());
     };
@@ -184,7 +183,7 @@ pub(super) async fn component(
     component: &serenity::ComponentInteraction,
     data: &Data,
 ) -> Result<bool, Error> {
-    let channel = id_bridge::channel_id(component.channel_id);
+    let channel = ids::channel_id(component.channel_id);
     let delegation = parse_click(&component.data.custom_id);
     #[cfg(unix)]
     let connect = super::thread_api::connect_source(&component.data.custom_id, channel).is_some();
@@ -238,12 +237,12 @@ struct Loopback;
 #[async_trait::async_trait]
 impl DelegationControl for Loopback {
     async fn input_result(&self, agent_id: &str, origin_id: &str) -> Result<Value, String> {
-        super::internal_api::get_input_result(agent_id, origin_id).await
+        super::local_api::get_input_result(agent_id, origin_id).await
     }
 
     async fn stop(&self, origin_id: &str) -> Result<Value, String> {
         let id = format!("delegation:{origin_id}");
-        let mut answer = super::internal_api::stop_automation(&id).await?;
+        let mut answer = super::local_api::stop_automation(&id).await?;
         let results = answer["results"].as_array_mut().into_iter().flatten();
         let own = results
             .into_iter()

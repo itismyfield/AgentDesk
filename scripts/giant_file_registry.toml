@@ -79,21 +79,21 @@ grandfathered_baseline_paths = [
   # below so a re-expansion can never be re-grandfathered — it would have to
   # land as a full [[entry]] (owner + deadline + decompose_issue) or fail the
   # generation gate.
-  "src/services/discord/health/recovery.rs",
+  "src/services/chat/status/recovery.rs",
   # meeting_orchestrator.rs was decomposed in #4712 (selection, lifecycle,
   # rounds, records, and selection-runtime clusters moved verbatim into
   # meeting_orchestrator/ children); no longer a prod-giant. Removed from the
   # frozen baseline and [[entry]] so a re-expansion cannot be grandfathered.
-  "src/services/discord/mod.rs",
-  "src/services/discord/recovery_engine.rs",
-  "src/services/discord/router/intake_gate.rs",
-  "src/services/discord/router/message_handler/headless_turn.rs",
-  "src/services/discord/router/message_handler/intake_turn.rs",
+  "src/services/chat/mod.rs",
+  "src/services/chat/recovery.rs",
+  "src/services/discord/receive.rs",
+  "src/services/chat/input/start/headless_turn.rs",
+  "src/services/chat/input/start/intake_turn.rs",
   # session_runtime.rs decomposed in #3842 (worktree, restore_cwd, and
   # channel_routing child modules); no longer a prod-giant, so it is removed
   # from `grandfathered` and the frozen baseline below (win-locked: a
   # re-expanded session_runtime cannot be re-grandfathered).
-  "src/services/discord/settings.rs",
+  "src/services/chat/settings.rs",
   # tui_prompt_relay.rs dropped below the prod-giant threshold in #3833 after
   # external-input ownership, synthetic-start, and Claude idle relay glue moved
   # into `tui_prompt_relay/` child modules. Removed from the promoted entry list
@@ -176,13 +176,13 @@ decompose_issue = "#4710"
 # registration; all resulting production modules remain below 1000 lines.
 
 [[entry]]
-file = "src/services/discord/mod.rs"
+file = "src/services/chat/mod.rs"
 decision = "keep"
 owner = "discord-relay"
 keep_reason = "Discord gateway setup, shared relay context, and framework entrypoints form one integration boundary with existing child modules owning domain logic; further movement merely to satisfy line counts would spread that wiring without removing a responsibility. Keep fixes and clarifications here, and review a split when adding an independent responsibility."
 
 [[entry]]
-file = "src/services/discord/router/message_handler/headless_turn.rs"
+file = "src/services/chat/input/start/headless_turn.rs"
 decision = "keep"
 owner = "discord-relay"
 keep_reason = "Headless turn admission, provider/session selection, dispatch, and completion handoff share the same turn lifecycle and identity; keeping their orchestration together makes early-return and cleanup ordering reviewable. Existing helpers already own separate concerns, so split only for an independent responsibility rather than to meet a line count."
@@ -250,7 +250,7 @@ decompose_issue = "#4710"
 # #3721 first-batch promotion: Discord message intake execution mixes request
 # normalization, mailbox effects, and turn lifecycle wiring. #4552 continues
 # the behavior-preserving decomposition of claim-success bootstrap effects.
-file = "src/services/discord/router/message_handler/intake_turn.rs"
+file = "src/services/chat/input/start/intake_turn.rs"
 owner = "discord-relay"
 deadline = "2026-10-31"
 decompose_issue = "#4712"
@@ -258,14 +258,14 @@ decompose_issue = "#4712"
 [[entry]]
 # #3721 first-batch promotion: Discord admission gate owns mention/self/queue,
 # stale-turn, placeholder, reaction, and event side effects.
-file = "src/services/discord/router/intake_gate.rs"
+file = "src/services/discord/receive.rs"
 owner = "discord-relay"
 deadline = "2026-10-31"
 decompose_issue = "#4712"
 
 [[entry]]
 # 2026-09-04 giant retirement track ended (decision recorded on #5447): shrink -> keep, with size recorded as an advisory reference.
-file = "src/services/discord/health/snapshot.rs"
+file = "src/services/chat/status/snapshot.rs"
 decision = "keep"
 owner = "discord-relay"
 keep_reason = "Retain per-channel health snapshot composition as one maintained diagnostic surface after the decomposition campaign was retired; future additions are reviewed for cohesive responsibility and reported as size warnings."
@@ -283,10 +283,10 @@ keep_reason = "Retain per-channel health snapshot composition as one maintained 
 # giants and must not be re-registered. Measured prod LoC (threshold 1000):
 #   - src/server/worker_registry.rs                              483 (#5688)
 #   - services/discord/outbound/turn_output_controller.rs        996 (#5679)
-#   - src/services/discord/turn_finalizer.rs                     844
+#   - src/services/chat/finish.rs                     844
 # turn_output_controller.rs was deleted later with the old relay (#7651).
 
-# NOTE: src/services/discord/relay_recovery.rs previously had an [[entry]] here;
+# NOTE: src/services/chat/relay_recovery.rs previously had an [[entry]] here;
 # #4712 extracted decision, idle-tmux repair, and action apply clusters into
 # child modules, dropping the root below the prod-giant threshold. Its entry and
 # ratchet baseline are removed to avoid a ghost registration.

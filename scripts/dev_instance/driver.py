@@ -92,7 +92,7 @@ def preserve_instance_log(manifest, provider='claude'):
 def intake_evidence(manifest, inputs):
     facts = []
     records = (r'^(?:[0-9]{4}-[^ \n]+[ \t]+)?[ \t]*INFO[ \t]+(?:\w+\{[^\n{}]*\}:[ \t]*)*'
-               r'(?:\w+::)+(?:intake_stage: (intake_stage)|intake_dispatch::notice: (intake_notice_posted))\s+(.*)$')
+               r'(?:\w+::)+(?:intake_stage: (intake_stage)|dispatch::notice: (intake_notice_posted))\s+(.*)$')
     text = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', instance_log(manifest, tail=True).decode(errors='replace'))
     for line in text.splitlines():
         header = re.match(records, line)

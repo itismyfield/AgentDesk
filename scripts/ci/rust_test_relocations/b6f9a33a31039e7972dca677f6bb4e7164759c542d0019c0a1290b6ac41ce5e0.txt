@@ -1,0 +1,1 @@
+adk-discord src/services/discord/agentdesk_config.rs services::discord::agentdesk_config::worktree_isolation_policy_tests::bindings_fixture_preserves_inherited_external_config_bytes adk-chat src/services/chat/settings/agentdesk_config.rs services::chat::agentdesk_config::worktree_isolation_policy_tests::bindings_fixture_preserves_inherited_external_config_bytes

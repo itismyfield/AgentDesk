@@ -1,8 +1,8 @@
-use super::id_bridge::{channel_id, sdk_channel, sdk_message, sdk_user};
+use super::ids::{channel_id, sdk_channel, sdk_message, sdk_user};
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePostErrorKind};
-use crate::services::discord::outbound::raw_output::certainly_unsent;
-use crate::services::discord::outbound::rest::{discord_json, discord_request};
+use crate::services::chat::outbound::raw_output::certainly_unsent;
+use crate::services::chat::outbound::rest::{discord_json, discord_request};
 use adk_runtime::services::channel_roles::config_projection::channel_link_previews_enabled;
 use adk_runtime::services::discord_http::rest_admission::admitted;
 use futures::future::BoxFuture;
@@ -142,7 +142,7 @@ pub fn is_missing_message_or_channel(error: &serenity::Error) -> bool {
         if response.status_code.as_u16() == 404 && matches!(response.error.code, 10003 | 10008))
 }
 
-pub(in crate::services::discord) fn discord_content_or_zwsp(
+pub(in crate::services::chat) fn discord_content_or_zwsp(
     content: &str,
 ) -> Result<&str, &'static str> {
     let content = if content.is_empty() {
@@ -265,7 +265,7 @@ pub async fn dispatch_channel_message_with_policy(
     admitted("post", sdk_channel(channel_id).send_message(http, message)).await
 }
 
-pub(in crate::services::discord) async fn send_notice_with_reference(
+pub(in crate::services::chat) async fn send_notice_with_reference(
     http: &serenity::Http,
     channel: ChannelId,
     content: &str,
@@ -526,6 +526,7 @@ pub async fn delete_channel_message(
 }
 
 #[cfg(test)]
+#[path = "http/tests"]
 mod tests {
     use super::relay_allowed_mentions;
     use super::{
@@ -535,7 +536,7 @@ mod tests {
     };
     use crate::domain::ids::{ChannelId, MessageId};
     use crate::domain::message_split::DISCORD_MSG_LIMIT;
-    use crate::services::discord::formatting::discord_message_units;
+    use crate::services::chat::formatting::discord_message_units;
     use poise::serenity_prelude::{CreateActionRow, CreateButton, EditMessage, HttpBuilder};
 
     #[tokio::test]
@@ -918,8 +919,8 @@ mod tests {
     #[test]
     fn agent_text_follows_live_parent_but_controls_do_not() {
         use crate::config::snapshot_reader_support::{Fixture, isolated};
-        use crate::services::discord::formatting::text_reply;
-        use crate::services::discord::test_fixtures::discord_http::MockDiscord;
+        use crate::services::chat::formatting::text_reply;
+        use crate::services::chat::test_fixtures::discord_http::MockDiscord;
         use adk_runtime::services::session_host::surface_policy::{
             Relation, force_relation_for_test,
         };

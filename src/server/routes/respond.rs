@@ -38,7 +38,7 @@ pub(super) fn ok<T>(body: T) -> Reply<T> {
     (StatusCode::OK, Json(body))
 }
 
-pub(super) use adk_discord::agents_turn_target::target_error as fail;
+pub(super) use adk_chat::agents_turn_target::target_error as fail;
 
 pub(super) fn pool_unavailable() -> Reply {
     error(StatusCode::SERVICE_UNAVAILABLE, POOL_UNAVAILABLE)

@@ -1,0 +1,1 @@
+adk-discord src/services/discord/outbound/send_api.rs services::discord::outbound::send_api::handle_send_contract_tests::transcript_recording_is_opt_in_and_accepts_both_json_spellings adk-chat src/services/discord/outbound/send_api.rs services::chat::outbound::send_api::handle_send_contract_tests::transcript_recording_is_opt_in_and_accepts_both_json_spellings

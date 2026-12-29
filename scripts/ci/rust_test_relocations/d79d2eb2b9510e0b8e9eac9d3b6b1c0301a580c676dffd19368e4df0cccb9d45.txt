@@ -1,0 +1,1 @@
+agentdesk src/services/discord/decision_forums_tests.rs services::discord::decision_forums::tests::channel_create_forum_kind_requires_category agentdesk src/services/discord/decision_forums_tests.rs services::chat::decision_forums::tests::channel_create_forum_kind_requires_category
