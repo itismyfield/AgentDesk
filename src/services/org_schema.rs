@@ -77,7 +77,13 @@ fn configured_launch_profile(
 ) -> Option<String> {
     let channel_profile = channel_id.and_then(|id| {
         let snapshot = schema?;
-        let channel = id.to_string();
+        let channel = std::num::NonZeroU64::new(id)
+            .and_then(|id| {
+                crate::services::channel_roles::SettingsChannel::of(id.into(), None)
+                    .inherited_parent()
+            })
+            .map_or(id, ChannelId::get)
+            .to_string();
         snapshot
             .bindings
             .iter()

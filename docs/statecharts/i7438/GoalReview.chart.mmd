@@ -1,0 +1,22 @@
+stateDiagram-v2
+    [*] --> Measure
+    state "재기" as Measure
+    state "맞음" as Met
+    state "판단 기다림" as Review
+    state "다른 회사 확인" as Other
+    state "사용자 답 기다림" as User
+    state "목표 바뀜" as Changed
+    state "새 완료 기다림" as Work
+    Measure --> Met : 마지막 일감으로 달성 확인
+    Measure --> Review : 시작 점검 또는 미달·측정 실패
+    Review --> Work : 시작 때 문제 없음 또는 새 일감 추가
+    Review --> Other : 현실성·모순·불가능 판단
+    Other --> Review : 반대하면 한 번만 재검토
+    Other --> User : 동의 또는 답 없음
+    Review --> User : 다른 채널 없음·무응답·재검토 후에도 문제
+    User --> Changed : 사용자가 숫자 변경
+    User --> Work : 유지하고 더 하기 또는 선택 없이 닫음
+    Changed --> Measure
+    Work --> Measure : 새 완료
+    Met --> Measure : 다른 일감 완료
+    Met --> [*] : 같은 완료이고 다른 조건도 충족

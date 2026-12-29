@@ -19,6 +19,7 @@ export const projectFixture = (patch: Partial<Project> = {}): Project => ({
   pipeline_revision: 1,
   counts: { total: 1, todo: 0, active: 1, pending: 0, waiting: 0, done: 0 },
   stage_counts: [],
+  goals: [],
   created_at: "2026-12-01T00:00:00Z",
   updated_at: "2026-12-20T00:00:00Z",
   sources: { github: { status: "ok", as_of: null, error: null } },
