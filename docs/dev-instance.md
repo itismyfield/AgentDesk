@@ -57,7 +57,7 @@ u64 문자열이다. 아래 자리표시자를 시험용 ID로 바꾸고 운영 
 그 아래의 스레드는 같은 선언을 쓴다.
 
 외부 `features`는 생략할 수 있다. 남아 있으면 실행마다 바꾸는 `claude_agent`,
-`peer_agents`, [`routines`](routines/runtime-reliability.md#isolated-verification)만
+`peer_agents`, `project_goals`, [`routines`](routines/runtime-reliability.md#isolated-verification)만
 덮어쓰고 옛 `env` 등 나머지 칸은 무시한다. 예를 들어 비서와 일반 에이전트를
 비교할 때는 외부 프로필의 `features`에 다음 객체를 넣는다.
 
@@ -70,6 +70,12 @@ u64 문자열이다. 아래 자리표시자를 시험용 ID로 바꾸고 운영 
 
 Claude만 비서가 되며 두 시험 에이전트만 동료 목록에 참여한다.
 `kind`는 `general`(기본)·`secretary`, Claude 모델은 `haiku`(기본)·`sonnet`이다. 역할 파일은 같은 폴더의 해당 HEAD에 커밋된 64 KiB 이하 일반 UTF-8 Markdown만 인스턴스로 복사하며, 항목 생략 시 기존 역할과 설정을 유지한다.
+
+숫자 목표를 점검하는 시험에서는 준비할 때 외부 프로필의 `features`에
+`"project_goals": true`를 지정한다. 이때 Claude 담당자 한 명이 Claude와 Codex 채널을
+각각의 모델과 인증 프로필로 사용한다. 두 담당자가 필요한 `peer_agents`와는 함께 쓸 수 없다.
+`goalcheck` 작업공간의 `draft`는 첫 일감(`first`)에 한 쪽, 나머지에 두 쪽을 만들고
+`count`는 산출물의 쪽수(`pages`)를 잰다. 기본 프로필은 두 담당자와 `lab`만 사용한다.
 
 preferred execution node는 DB 값이므로 config에 가짜 필드를
 추가하지 않고 `preferred_node_seed_required=true`로 기록한다. 후속 seed는 receipt의
