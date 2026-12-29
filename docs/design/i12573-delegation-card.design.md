@@ -35,15 +35,15 @@
 
 |전이|근거와 효과|코드 좌표|
 |---|---|---|
-|Idle → Assigned|맡을 채널이나 스레드의 담당이 원격이면 기존 서버 간 전달로 넘긴다. 받은 서버가 담당을 다시 확인하고 원본 번호와 요청 위치, 담당자, 회신 여부, 마스킹한 제목을 위임 기록에 보관한다. 재접수는 첫 메시지 번호를 쓴다|R/routes/agents.rs 618, 703, 751, 863 · R/routes/agents_turn_deliver/card.rs 17 · D/handoff.rs 301, 431 · D/handoff/thread_worker.rs 62 · A 519, 616, 647|
+|Idle → Assigned|요청을 받은 서버가 요청자 스레드와 부모 턴, 재위임 가능 여부를 확인한다. 원격 담당에게는 원본 번호와 검증한 요청 정보를 담아 승인한 작업을 한 번 넘긴다. 작업 서버는 승인과 담당을 확인하고 턴을 접수해 대상을 기록한다. 요청을 받은 서버가 작업 채널 번호로 접수 카드를 올리고 첫 메시지 번호를 보관해 재사용한다|R/routes/agents.rs 660, 676, 699, 704, 791, 798, 813, 845, 911 · R/routes/agents/handoff.rs 46, 52, 75, 108 · R/routes/agents_turn_deliver/card.rs 17 · D/handoff.rs 301, 431 · D/handoff/thread_worker.rs 62 · A 519, 616, 647|
 |Assigned → Working, Working → Working|위임 원본·참조와 실제 작업 채널을 맞춘 뒤 빈 줄을 뺀 마지막 두 줄을 기존 가림 함수로 처리한다. 저장한 전체 원본에 다른 입력이 있거나 직접 입력 신호가 보이면 카드와 회신에서 답과 후속 조치를 빼고 작업 위치만 알린다|D/finish/live_turn.rs 178, 366 · D/finish/native_completion.rs 259, 378 · D/answer/agy/live.rs 43 · src/db/turns.rs 308 · A 871, 886, 1141|
 |Assigned → Stopped 또는 Failed|중단은 원래 위치와 소유자를 대조한다. 취소·실패·보관은 실제 처리 기록으로 확정한다|A 366, 770, 1118 · S/agents/input_result.rs 324|
 |Working → Done|담당자와 작업 위치가 일치하는 종료 기록을 찾고 결과 기록의 도착을 기다린다. Codex는 성공한 결과가 하나이고 그 뒤에 작업이 없으면 직전의 유효한 최종 답을 사용한다. 중간 글을 합친 문자열은 비교하지 않는다. 남은 작업이 없으면 바로 확정한다|A 1118, 1171 · S/agents/input_result.rs 257, 330 · src/db/session_transcripts/event.rs 125, 184|
 |Working → Waiting|해당 턴의 도구 기록에서 시작한 번호만 모은다. agy 화면은 위임일 때만 명령 종료를 기다린다. 직접 입력의 종료 조건은 유지한다|A 1038, 1148 · S/agy_acp/relay/recorded_turn.rs 57, 653, 681 · D/answer/agy/producer.rs 1507 · D/answer/agy/recovery.rs 555|
 |Waiting → Waiting|다른 번호는 무시한다. 여러 작업 중 일부만 닫혔으면 계속 기다린다|A 1038, 1068 · D/finish/transcript_lines/native_codex.rs 182|
 |Waiting → Done|Claude는 같은 턴에서 끝난 번호를 빼고 같은 세션·채널의 후속 기록에서 남은 번호를 찾는다. 후속 기록이 먼저 저장돼도 인정한다. Codex 화면은 명령별 완료 기록이 다 모이면 확정한다|src/db/session_transcripts.rs 815 · D/finish/transcript_lines/tool_transcript.rs 292 · D/finish/native_completion.rs 157 · A 1029, 1038|
-|Done, Stopped, Failed → Silent 또는 Sent|회신 생략은 카드만 고친다. 그 밖에는 기존 RequesterWaker의 다음 턴 접수로 전달한다|A 1267, 939 · R/routes/agents_turn_target.rs 380, 400|
-|Sent → Sent|담당과 전송 상태를 잠금 안에서 다시 확인한다. 접수 증거가 없으면 복구 완료·소유 변경·기존 재확인 때 같은 번호로 시도한다. 연속된 같은 실패는 한 번만 경고한다|A 918, 939, 1194, 1318 · R/routes/agents_turn_target.rs 400 · D/status/headless_turn.rs 139 · D/state/bot_runtime.rs 128|
+|Done, Stopped, Failed → Silent 또는 Sent|회신 생략은 카드만 고친다. 그 밖에는 기존 RequesterWaker의 다음 턴 접수로 전달한다|A 1270, 939 · R/routes/agents_turn_target.rs 380, 400|
+|Sent → Sent|담당과 전송 상태를 잠금 안에서 다시 확인한다. 접수 증거가 없으면 복구 완료·소유 변경·기존 재확인 때 같은 번호로 시도한다. 연속된 같은 실패는 한 번만 경고한다|A 918, 939, 1194, 1323 · R/routes/agents_turn_target.rs 400 · D/status/headless_turn.rs 139 · D/state/bot_runtime.rs 128|
 |Sent → Woken|현재·보관 턴의 소비 기록 또는 담당의 영속 입력 대기열에 같은 번호가 확인되면 재제출을 멈춘다. 바쁜 세션은 대기열에서 다음 턴으로 넘긴다. 게이트웨이 없는 담당도 일반 입력과 같은 전송을 쓴다|A 962, 1000 · D/status/turn_deliver/prepared.rs 11 · D/state/parts.rs 401 · S/turn_orchestrator/queued_head/v2/origin.rs 175 · S/agy_acp/steering.rs 212|
 |늦은 답|빈 부분 결과로 이미 닫힌 뒤 검증된 답이 새로 도착한 경우만 한 번 추가로 알린다. 보통의 작업 대기에는 이 경로를 쓰지 않는다|A 946, 1179, 1267|
 

@@ -1196,23 +1196,27 @@ async fn check_delegations(
     waker: Option<&dyn RequesterWaker>,
     mut report: impl FnMut(DelegationOrigin, u64, Value),
 ) -> anyhow::Result<(usize, bool)> {
-    let rows:Vec<(String,String,Value,i64)>=sqlx::query_as(
+    let rows:Vec<(String,String,Value,i64,bool)>=sqlx::query_as(
         "SELECT DISTINCT ON (entity_id) entity_id, action,
          detail || jsonb_build_object('start',extract(epoch FROM timestamp)::bigint),
-         (extract(epoch FROM clock_timestamp())*1000)::bigint
-         FROM audit_logs a WHERE entity_type='delegation_target' AND detail ? 'original'
+         (extract(epoch FROM clock_timestamp())*1000)::bigint,
+         COALESCE(o.status='active' AND o.owner_instance_id=$1,true)
+         FROM audit_logs a LEFT JOIN LATERAL (
+           SELECT status, owner_instance_id FROM intake_session_owners
+           WHERE provider=a.detail->>'requester_provider' AND raw_channel_id=a.detail->>'requester_channel'
+           ORDER BY generation DESC LIMIT 1
+         ) o ON true WHERE entity_type='delegation_target' AND detail ? 'original'
           AND timestamp > now()-interval '7 days'
           AND NOT EXISTS (SELECT FROM audit_logs first WHERE first.entity_type=a.entity_type
               AND first.entity_id=a.entity_id AND first.id<a.id)
           AND (NOT detail ? 'done' OR (detail ? 'card' AND detail ? 'dirty')
                OR (detail->>'phase'='partial' AND detail->>'preview'='' AND NOT detail ? 'late' AND NOT detail ? 'mixed')
-               OR (detail->>'woken' IS DISTINCT FROM 'true' AND detail->>'silent'='false'))
-          AND NOT EXISTS (SELECT FROM intake_session_owners WHERE provider=a.detail->>'requester_provider'
-              AND raw_channel_id=a.detail->>'requester_channel' AND status='active' AND owner_instance_id<>$1)
+               OR (COALESCE(o.status='active',true) AND detail->>'woken' IS DISTINCT FROM 'true' AND detail->>'silent'='false'))
+          AND (o.status IS DISTINCT FROM 'active' OR o.owner_instance_id=$1)
           AND NOT EXISTS (SELECT FROM global_stop) ORDER BY entity_id,id")
         .bind(crate::services::cluster::node_registry::resolve_self_instance_id_without_config()).fetch_all(pool).await?;
     let (mut count, mut pending) = (0, false);
-    for (key, action, mut state, now) in rows {
+    for (key, action, mut state, now, can_wake) in rows {
         let Some(worker) = recorded_target(&action) else {
             continue;
         };
@@ -1263,7 +1267,8 @@ async fn check_delegations(
             }
         }
         let Some(waker) = waker else { continue };
-        if !state["done"].is_null() && state["silent"] != true && state["woken"] != true {
+        if can_wake && !state["done"].is_null() && state["silent"] != true && state["woken"] != true
+        {
             report(origin.clone(), worker, state.clone());
         }
         if state["dirty"] != true || state["card"].is_null() {

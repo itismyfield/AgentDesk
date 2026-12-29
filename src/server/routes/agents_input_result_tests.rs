@@ -683,34 +683,116 @@ async fn worker_without_gateway_receives_one_delegation_result_after_transfer_pg
         health_registry: Some(worker),
         cluster_instance_id: Some(local),
     };
+    use crate::services::chat::status::register_inject_runtime_for_provider;
+    use crate::services::chat::terminal::relay_e2e::discord_mock;
+    let requester = Arc::new(HealthRegistry::new());
+    let codex = register_inject_runtime_for_provider(
+        &requester,
+        &[7_340_822],
+        Some(pool.clone()),
+        crate::domain::provider::ProviderKind::Codex,
+    )
+    .await;
+    codex
+        .http
+        .cached_bot_token
+        .set("test-token".into())
+        .unwrap();
+    let discord = discord_mock::DiscordMockState::new();
+    discord.allow_guild_channel(channel, "ask-cc");
+    discord.allow_guild_channel(7_340_822, "work-cdx");
+    discord.add_thread(7_340_829, 7_340_822);
+    let (proxy, _, mock) = discord_mock::start(discord.clone()).await;
+    let _http = test_rest::install(Arc::new(
+        poise::serenity_prelude::HttpBuilder::new("test-token")
+            .proxy(proxy)
+            .ratelimiter_disabled(true)
+            .build(),
+    ));
     let gateway = AppState {
         pg_pool: Some(pool.clone()),
         cluster_instance_id: Some("other".into()),
-        health_registry: Some(Arc::new(HealthRegistry::new())),
+        health_registry: Some(requester),
         ..receiver.clone()
     };
     let app = Router::new()
         .route(
             "/api/agents/{id}/handoff",
-            axum::routing::post(super::super::agents::agent_handoff),
+            axum::routing::post(
+                |axum::extract::State(state): axum::extract::State<AppState>,
+                 axum::extract::Path(agent): axum::extract::Path<String>,
+                 headers: axum::http::HeaderMap,
+                 axum::Json(work): axum::Json<Value>| async move {
+                    let submit = async |payload: Value| {
+                        Box::pin(super::super::agents::agent_handoff(
+                            axum::extract::State(state.clone()),
+                            axum::extract::Path(agent.clone()),
+                            headers.clone(),
+                            axum::Json(serde_json::from_value(payload).unwrap()),
+                        ))
+                        .await
+                    };
+                    let mut changed = work.clone();
+                    changed["body"]["prompt"] = json!("changed in transit");
+                    let (status, axum::Json(error)) = submit(changed).await;
+                    assert_eq!(status, StatusCode::FORBIDDEN);
+                    assert_eq!(error["error"], "invalid_handoff_approval");
+                    let accepted = submit(work.clone()).await;
+                    let (status, axum::Json(error)) = submit(work).await;
+                    assert_eq!(status, StatusCode::FORBIDDEN);
+                    assert_eq!(error["error"], "invalid_handoff_approval");
+                    accepted
+                },
+            ),
         )
         .with_state(receiver);
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let body = serde_json::from_value(json!({
-        "from_agent_id":"work", "requester_channel_id":"7340822", "delegation":true,
-        "prompt":"reverse request", "origin_id":"reverse-7340821"
-    }))
-    .unwrap();
-    let (status, axum::Json(response)) = Box::pin(super::super::agents::agent_handoff(
-        axum::extract::State(gateway),
-        axum::extract::Path("ask".into()),
-        Default::default(),
-        axum::Json(body),
-    ))
-    .await;
-    server.abort();
-    assert_eq!(status, StatusCode::OK, "{response}");
+    let delegate = async |from: &str, origin: Option<&str>, prompt: &str| {
+        let body = serde_json::from_value(json!({
+            "from_agent_id":"work", "requester_channel_id":from, "delegation":true,
+            "parent_turn_id":format!("discord:{from}:123"), "prompt":prompt, "origin_id":origin
+        }))
+        .unwrap();
+        let (status, axum::Json(response)) = Box::pin(super::super::agents::agent_handoff(
+            axum::extract::State(gateway.clone()),
+            axum::extract::Path("ask".into()),
+            Default::default(),
+            axum::Json(body),
+        ))
+        .await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+        assert!(
+            response["accept_card"]["message_id"].is_string(),
+            "{response}"
+        );
+        response
+    };
+    let response = delegate("7340829", Some("reverse-7340821"), "reverse request").await;
     assert_eq!(response["origin_id"], "reverse-7340821");
+    let direct = delegate("7340822", None, "another request").await;
+    assert!(
+        direct["origin_id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("dlg:7340822:"))
+    );
+    server.abort();
+    mock.abort();
+    let card = &response["accept_card"]["message_id"];
+    assert_eq!(
+        discord
+            .channel_posts
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(ch, text)| *ch == 7_340_829 && text.contains("**접수**"))
+            .count(),
+        1
+    );
+    let detail: Value = sqlx::query_scalar("SELECT detail FROM audit_logs WHERE entity_type='delegation_target' AND detail->>'original'='reverse-7340821' ORDER BY id LIMIT 1")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(&detail["card"]["id"], card);
+    assert_eq!(detail["card"]["parent"], 7_340_822);
+    assert_eq!(detail["parent_turn_id"], "discord:7340829:123");
     let queued = queue_texts(&shared, channel).await;
     assert_eq!(
         queued
