@@ -492,7 +492,7 @@ async fn an_off_plan_keeps_the_turn_host_judgement_and_a_relay_plan_is_never_tmu
         logical_channel: CHANNEL,
         core: Some(crate::services::agy_acp::plan::RelayCore {
             endpoint,
-            witness: session_host::ServerWitness::for_test(1),
+            witness: Some(session_host::ServerWitness::for_test(1)),
         }),
         owner: HostedOwner {
             provider: ProviderKind::Antigravity.as_str().into(),
@@ -567,7 +567,7 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
         logical_channel: CHANNEL,
         core: Some(crate::services::agy_acp::plan::RelayCore {
             endpoint: recorded_endpoint_for_test(CHANNEL, CHANNEL).unwrap(),
-            witness: session_host::ServerWitness::for_test(1),
+            witness: Some(session_host::ServerWitness::for_test(1)),
         }),
         owner: HostedOwner {
             provider: agy.as_str().into(),

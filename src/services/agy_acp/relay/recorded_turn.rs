@@ -117,6 +117,7 @@ pub enum PromptFailure {
     Unsent(String),
     Refused(String),
     Held(String),
+    Disconnected(String),
 }
 
 impl PromptFailure {
@@ -126,7 +127,7 @@ impl PromptFailure {
             _ => reason,
         };
         match self {
-            Self::TimerWoken | Self::Refused(_) => self,
+            Self::TimerWoken | Self::Refused(_) | Self::Disconnected(_) => self,
             Self::Unsent(reason) => Self::Unsent(name(reason)),
             Self::Held(reason) => Self::Held(name(reason)),
         }
@@ -1146,7 +1147,7 @@ impl Screen {
         let prompt = output::RecordedPrompt::begun(owner, (conversation, id.to_owned()), (1, 0));
         begin_display((Path::new(""), header, key), authority, None);
         let _typing = TypingOwner::new(owner, authority.1, observer.typing_bot());
-        let stop = recovery_cancel(cancel);
+        let stop = recovery_cancel(cancel, key);
         let seat = SteeringSeat::on_screen(self, header, key, authority, Some(stop.clone()));
         let input = (turn, log, prompt);
         let run = self.follow(input, &seat, Some(&stop), authority.1, observer);
@@ -1376,9 +1377,10 @@ async fn send_stop(
     dir: &Path,
     control: &PromptControl,
     force: bool,
+    explicit: bool,
     authority: Authority<'_>,
 ) -> Result<bool, String> {
-    let mut stop = std::pin::pin!(control.stop(dir, force));
+    let mut stop = std::pin::pin!(control.stop(dir, force, explicit));
     admitting(authority, "cancellation", |cx| {
         stop.as_mut().poll(cx).map_err(error)
     })
@@ -1616,6 +1618,7 @@ async fn drive(
             prompt_id,
             output::prompt_action(request.key),
         );
+        let mut disconnected = false;
         let forward = async {
             driver
                 .send(
@@ -1644,7 +1647,7 @@ async fn drive(
             let mut open_tool = false;
             loop {
                 let Some((terminal, progress, has_open_tool)) = ({
-                    let next = driver.next_prompt(relay, seat.as_ref());
+                    let next = driver.next_prompt(relay, seat.as_ref(), &mut disconnected);
                     tokio::pin!(next);
                     loop {
                         tokio::select! {
@@ -1705,6 +1708,12 @@ async fn drive(
         if *handed_off && !matches!(&again, Err(reason) if reason == output::UNSENT) {
             observer.on_handed_off();
         }
+        if disconnected
+            && dialect.streams()
+            && let Err(reason) = &again
+        {
+            return Err(PromptFailure::Disconnected(reason.clone()));
+        }
         if !again? {
             return Ok(());
         }
@@ -1713,7 +1722,7 @@ async fn drive(
 }
 
 async fn watch_cancel(
-    dir: &Path,
+    (dir, key): (&Path, TurnKey),
     control: &PromptControl,
     cancel: Option<&CancelToken>,
     authority: Authority<'_>,
@@ -1724,12 +1733,19 @@ async fn watch_cancel(
     };
     let mut poll = tokio::time::interval(crate::services::process::stream_child::EXIT_POLL);
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let explicit = || {
+        token.cancel_source_kind() == Some(CancelSource::ExplicitStop)
+            && token
+                .turn_nonce()
+                .and_then(|s| uuid::Uuid::parse_str(s).ok())
+                == Some(key.nonce)
+    };
     let mut sent = None;
     loop {
         poll.tick().await;
         if let Some(force) = cancel_kind(token)
             && sent < Some(force)
-            && send_stop(dir, control, force, authority).await?
+            && send_stop(dir, control, force, explicit(), authority).await?
         {
             sent = Some(force);
             *forced = force;
@@ -1748,7 +1764,7 @@ async fn drive_with_cancel<T>(
     let mut forced = false;
     let result = tokio::select! {
         biased;
-        stop = watch_cancel(dir, control, cancel, authority, &mut forced) => {
+        stop = watch_cancel((dir, key), control, cancel, authority, &mut forced) => {
             if let Err(error) = stop {
                 tracing::warn!(channel = key.destination.get(), %error, "agy recorded stop awaits custody");
             }
@@ -1759,7 +1775,7 @@ async fn drive_with_cancel<T>(
     if result.is_ok()
         && !forced
         && cancel.is_some_and(|token| cancel_kind(token) == Some(true))
-        && let Err(error) = send_stop(dir, control, true, authority).await
+        && let Err(error) = send_stop(dir, control, true, false, authority).await
     {
         tracing::warn!(channel = key.destination.get(), %error, "agy recorded force stop held");
     }
@@ -1835,7 +1851,7 @@ async fn reattach_prompt(
         cancel: cancel.map(Arc::as_ref),
         authority,
     };
-    let stop = recovery_cancel(cancel);
+    let stop = recovery_cancel(cancel, key);
     if let Some(gate) = authority.0.handle()
         && let Some(seat) = driver.seat(relay, Some(stop.clone()))
     {
@@ -2276,7 +2292,7 @@ impl Controller {
             .await
             .map_err(error)?;
         let control = self.prompt_control(header, id, key);
-        send_stop(dir, &control, true, authority).await
+        send_stop(dir, &control, true, false, authority).await
     }
 }
 
@@ -2354,7 +2370,8 @@ impl Driver<'_> {
                 observer.observed(current).await?;
             }
             let epoch = self.authority.1;
-            let next = while_observing(observer, self.next_prompt(relay, seat)).await??;
+            let next =
+                while_observing(observer, self.next_prompt(relay, seat, &mut false)).await??;
             if let Some(done) = next.filter(|p| p.terminal.is_some()) {
                 done.display(epoch);
                 return Ok(self
@@ -2482,6 +2499,7 @@ impl Driver<'_> {
         &mut self,
         relay: Source<'_>,
         seat: Option<&SteeringSeat>,
+        disconnected: &mut bool,
     ) -> Result<Option<&output::RecordedPrompt>, String> {
         let mut progress = Ok(());
         if let Some(reader) = &mut self.prompt_reader
@@ -2534,6 +2552,7 @@ impl Driver<'_> {
                 return Ok(self.prompt());
             }
         } else {
+            *disconnected = progress.is_err();
             progress?;
         }
         let (mut pending, cancelling, after) = reader.commands();

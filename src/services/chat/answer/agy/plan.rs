@@ -9,7 +9,7 @@ use crate::services::cluster::intake_router_hook::owner_record::output::{Artifac
 use crate::services::tui_o::store::agy_delivery::{Hash, PlanStamp, Stage, State, TurnKey};
 pub(crate) use crate::services::tui_o::store::agy_delivery::{Recorded, Seal, Terminal};
 use crate::services::tui_o::store::{StoreError, damage};
-use crate::services::turn_summary_line::{CANCELLED_MARK, FAILED_MARK};
+use crate::services::turn_summary_line::{CANCELLED_MARK, FAILED_MARK, INTERRUPTED_MARK};
 use crate::utils::format::is_no_reply_only;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -47,7 +47,10 @@ pub struct Piece {
 
 fn shows_failure(footer: &str) -> bool {
     let line = footer.lines().next().unwrap_or_default();
-    line.starts_with("-# ⚠️ 오류") || line.starts_with(FAILED_MARK) || line.ends_with(" 실행 실패")
+    line == INTERRUPTED_MARK
+        || line.starts_with("-# ⚠️ 오류")
+        || line.starts_with(FAILED_MARK)
+        || line.ends_with(" 실행 실패")
 }
 
 fn shows_stop(footer: &str) -> bool {
@@ -266,7 +269,10 @@ impl Plan {
         let delivery = [UNCONFIRMED_NOTICE, STEERING_NOTICE, UNREAD_NOTICE];
         let restored = |s: &str| s.starts_with(LOST_NOTICE) || s.starts_with("최근 대화 ");
         footer.title = match () {
-            _ if shows_stop(footer_text) || lines().any(Screen::is_interruption) => {
+            _ if shows_stop(footer_text)
+                || footer_text.lines().next() == Some(INTERRUPTED_MARK)
+                || lines().any(Screen::is_interruption) =>
+            {
                 Some("답변 중단")
             }
             _ if shows_failure(footer_text) && lines().any(|s| s == model) => Some("모델 확인"),

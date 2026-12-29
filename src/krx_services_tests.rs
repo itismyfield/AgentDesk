@@ -97,7 +97,7 @@ fn a_relay_pane_command_starts_the_relay_through_run_from_args() {
                 socket_addr: "/adk/hosted.sock".into(),
                 session_name: "agentdesk".into(),
             },
-            witness: crate::services::session_host::ServerWitness::for_test(1),
+            witness: Some(crate::services::session_host::ServerWitness::for_test(1)),
         }),
         owner,
         identity:
@@ -195,7 +195,7 @@ fn recorded_relay_enters_from_test_instance_hosted_home() {
                 socket_addr: root.join("runtime/hc/socket").display().to_string(),
                 session_name: "test".into(),
             },
-            witness: ServerWitness::for_test(1),
+            witness: Some(ServerWitness::for_test(1)),
         }),
         owner,
         identity:

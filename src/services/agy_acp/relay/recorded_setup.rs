@@ -27,10 +27,12 @@ pub(super) fn recovery_watch(
     Ok(updates)
 }
 
-pub(super) fn recovery_cancel(cancel: Option<&Arc<CancelToken>>) -> Arc<CancelToken> {
-    cancel
-        .cloned()
-        .unwrap_or_else(|| Arc::new(CancelToken::new()))
+pub(super) fn recovery_cancel(cancel: Option<&Arc<CancelToken>>, key: TurnKey) -> Arc<CancelToken> {
+    cancel.cloned().unwrap_or_else(|| {
+        Arc::new(CancelToken::from_persisted_turn_nonce(Some(
+            key.nonce.to_string(),
+        )))
+    })
 }
 
 pub(super) async fn while_owned<T>(

@@ -113,6 +113,7 @@ pub struct RecordedPrompt {
     pub declined: BTreeMap<u64, String>,
     pub accepted_ms: Option<i64>,
     pub unconfirmed: bool,
+    pub explicit_stop: Option<bool>,
     pub context_lost: bool,
     pub recovery_pairs: usize,
     key: TurnKey,
@@ -152,6 +153,7 @@ impl RecordedPrompt {
             declined: BTreeMap::new(),
             accepted_ms: None,
             unconfirmed: false,
+            explicit_stop: None,
             context_lost: false,
             recovery_pairs: 0,
             key,
@@ -598,6 +600,7 @@ struct Fold {
     effects: bool,
     frozen: bool,
     cancelling: bool,
+    cancel: Option<(u64, u64, bool)>,
     replies: BTreeSet<u64>,
     pending: PermissionFrames,
 }
@@ -637,6 +640,13 @@ impl Fold {
         if active && entry.record.cancels(Some(&prompt.session)) {
             self.effects = true;
             self.cancelling = true;
+            if let Record::Accepted { epoch, action } = &entry.record
+                && let Some((at, owner, explicit)) = self.cancel.take()
+                && (*epoch, action.cause) == (owner, at)
+                && action.key == format!("cancel:{}", prompt_action(key))
+            {
+                prompt.explicit_stop = Some(explicit);
+            }
         }
         let open = self.written.is_none() || self.listening();
         if !active || !open {
@@ -653,6 +663,13 @@ impl Fold {
             return Ok(());
         }
         match &entry.record {
+            Record::Intent { epoch, body }
+                if body["kind"] == "recorded_cancel" && body["prompt"] == id =>
+            {
+                self.cancel = body["explicit"]
+                    .as_bool()
+                    .map(|v| (entry.span.start, *epoch, v));
+            }
             Record::Intent { epoch, body } if body["kind"] == "steering_prompt" => {
                 if let Some(message) = body["message"].as_u64()
                     && *body == crate::services::agy_acp::relay::steering::intent(key, message)
@@ -791,6 +808,9 @@ impl Fold {
                     if response_id == id {
                         let stop = match outcome {
                             Ok(result) => RecordedTerminal::Stop(wire::parse_stop_reason(&result)),
+                            Err(error) if dialect.streams() && rpc::process_exit(&error, raw) => {
+                                RecordedTerminal::Exited
+                            }
                             Err(error) => {
                                 self.media = crate::services::agy_acp::turn_outcome::media_failure(
                                     &error.message,

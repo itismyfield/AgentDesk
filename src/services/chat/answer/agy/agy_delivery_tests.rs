@@ -5028,7 +5028,7 @@ IFS= read -r stop
                 logical_channel: channel,
                 core: Some(crate::services::agy_acp::plan::RelayCore {
                     endpoint: endpoint.clone(),
-                    witness: core.host().server_witness().unwrap(),
+                    witness: Some(core.host().server_witness().unwrap()),
                 }),
                 owner: owner.clone(),
                 identity,
@@ -5624,7 +5624,7 @@ IFS= read -r stop
                     logical_channel: channel,
                     core: Some(crate::services::agy_acp::plan::RelayCore {
                         endpoint: endpoint.clone(),
-                        witness: core.host().server_witness().unwrap(),
+                        witness: Some(core.host().server_witness().unwrap()),
                     }),
                     owner: owner.clone(),
                     identity,

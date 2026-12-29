@@ -60,6 +60,13 @@ impl Spec {
         Prefix::header(&self.dir, self.header.log_id).is_ok_and(|header| header == self.header)
     }
 
+    pub fn writer_active(&self) -> io::Result<bool> {
+        if !self.recorded() {
+            return Err(invalid("relay header changed"));
+        }
+        super::journal::exited(&self.dir).map(|gone| !gone)
+    }
+
     pub fn folder(&self) -> Option<Folder> {
         self.args.last().and_then(|name| Folder::named(name))
     }
@@ -253,6 +260,13 @@ impl RelayLaunch {
         config_id: String,
         relay_entry: &Path,
     ) -> io::Result<Self> {
+        if plan
+            .core
+            .as_ref()
+            .is_some_and(|core| core.witness.is_none())
+        {
+            return Err(invalid("relay creation requires a server witness"));
+        }
         let destination = plan
             .owner
             .channel_id
@@ -350,6 +364,19 @@ impl RelayLaunch {
         source: &str,
         provider: &Launch,
     ) -> io::Result<Self> {
+        let (launch, changed) = Self::resident(root, plan, source, provider)?;
+        if changed {
+            return Err(invalid("relay source differs from the launch"));
+        }
+        Ok(launch)
+    }
+
+    pub fn resident(
+        root: &Path,
+        plan: RecordedStdio,
+        source: &str,
+        provider: &Launch,
+    ) -> io::Result<(Self, bool)> {
         let (id, source) = source
             .split_once(':')
             .ok_or_else(|| invalid("invalid relay source"))?;
@@ -361,50 +388,32 @@ impl RelayLaunch {
         }
         let spec: Spec = serde_json::from_reader(open_private(&base.join(SPEC))?)?;
         let header = Prefix::header(&dir, id)?;
-        let differing = [
-            ("header", header != spec.header),
-            ("dir", spec.dir != dir),
-            ("cwd", spec.cwd != provider.cwd),
-            ("program", spec.program != provider.program),
-            ("args", spec.args != provider.args),
-            (
-                "env",
-                !identity_env(&spec.env).eq(identity_env(&resolved_env(provider))),
-            ),
-            ("unset_env", spec.unset_env != provider.unset_env),
-            (
-                "destination",
-                header.destination.to_string() != plan.owner.channel_id,
-            ),
-            (
-                "owner_node",
-                header.owner_node.as_deref() != Some(plan.owner.owner_node.as_str()),
-            ),
-            (
-                "execution_nonce",
-                header.execution_nonce != plan.execution_nonce,
-            ),
-        ]
-        .into_iter()
-        .filter_map(|(name, differs)| differs.then_some(name))
-        .collect::<Vec<_>>()
-        .join(",");
-        if !differing.is_empty() {
-            tracing::warn!(channel = header.destination, %differing, "agy running execution differs from the turn's launch");
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("relay source differs from the launch: {differing}"),
-            ));
+        if header != spec.header
+            || spec.dir != dir
+            || spec.direct != plan.core.is_none()
+            || header.destination.to_string() != plan.owner.channel_id
+            || header.owner_node.as_deref() != Some(plan.owner.owner_node.as_str())
+            || header.execution_nonce != plan.execution_nonce
+        {
+            return Err(invalid("relay source belongs to another execution"));
         }
-        Ok(Self {
-            plan,
-            header,
-            dir,
-            cwd: spec.cwd,
-            command: String::new(),
-            profile: provider.data_folder(),
-            screen: None,
-        })
+        let changed = spec.cwd != provider.cwd
+            || spec.program != provider.program
+            || spec.args != provider.args
+            || !identity_env(&spec.env).eq(identity_env(&resolved_env(provider)))
+            || spec.unset_env != provider.unset_env;
+        Ok((
+            Self {
+                plan,
+                header,
+                dir,
+                cwd: spec.cwd,
+                command: String::new(),
+                profile: provider.data_folder(),
+                screen: None,
+            },
+            changed,
+        ))
     }
 
     pub(super) fn reattached(&self) -> bool {
@@ -440,7 +449,7 @@ impl RelayLaunch {
 
     pub fn admit(&self, create: CreateView<'_>) -> Result<(), String> {
         let core = self.plan.core.as_ref().ok_or("relay runs without a core")?;
-        if create.witness != &core.witness {
+        if Some(create.witness) != core.witness.as_ref() {
             return Err("relay create witness differs from the plan".into());
         }
         if create.endpoint != &core.endpoint || create.label != self.plan.owner.logical_key {

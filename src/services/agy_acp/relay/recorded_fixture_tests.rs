@@ -87,7 +87,7 @@ impl TestRelay {
                     socket_addr: "/tmp/hosted-test.sock".into(),
                     session_name: "fixture".into(),
                 },
-                witness: ServerWitness::for_test(1),
+                witness: Some(ServerWitness::for_test(1)),
             }),
             owner: HostedOwner {
                 provider: "antigravity".into(),

@@ -34,7 +34,8 @@ use crate::services::tui_o::store::{StoreError, damage};
 use crate::services::tui_o::writer::translate::warn_failure;
 use crate::services::tui_o::writer::{confirm::bounded, deliver::POST_TIMEOUT};
 use crate::services::turn_summary_line::{
-    Footer, Outcome, failure_notice, quota::Quota, recovery, render,
+    CANCELLED_MARK, Footer, INTERRUPTED_MARK, Outcome, failure_notice, quota::Quota, recovery,
+    render,
 };
 
 pub(super) async fn delegation_progress(
@@ -707,7 +708,18 @@ impl<'a> LiveReplay<'a> {
         let model = prompt
             .claude_model_missing()
             .then_some(crate::services::turn_summary_line::CLAUDE_MODEL_NOTICE);
-        if let Some(message) = model.or(prompt.output.screen_error) {
+        let interrupted = dialect.streams()
+            && !background
+            && !unconfirmed
+            && (cancelled || matches!(terminal, RecordedTerminal::Exited));
+        if interrupted {
+            footer = if prompt.explicit_stop.unwrap_or(cancelled) {
+                CANCELLED_MARK
+            } else {
+                INTERRUPTED_MARK
+            }
+            .into();
+        } else if let Some(message) = model.or(prompt.output.screen_error) {
             footer.push('\n');
             footer.push_str(message);
         } else if outcome == Outcome::Failed

@@ -1882,6 +1882,47 @@ async fn agy_does_not_complete_empty_or_refused_tool_turns() {
 }
 
 #[tokio::test]
+async fn a_user_stop_survives_disconnect_and_finishes_once() {
+    let message =
+        "Internal error: The Claude Agent process exited unexpectedly. Please start a new session.";
+    for source in [Some("explicit_stop"), Some("other"), None] {
+        within(async {
+            let mut stream = Stream::start(Dialect::Claude).await;
+            let key = stream.relay.key;
+            let cancel = CancelToken::from_persisted_turn_nonce(Some(key.nonce.to_string()));
+            let request = stream.relay.request(Some(&cancel));
+            let (done, _) = stream
+                .turn(request, async |agent: &mut Agent| {
+                    let id = agent.open().await;
+                    agent.say("partial").await;
+                    if let Some(source) = source {
+                        cancel.publish_cancel(source);
+                        assert_eq!(agent.frame().await["method"], "session/cancel");
+                    }
+                    agent
+                        .refuse(id, json!({"code":-32603,"message":message}))
+                        .await;
+                })
+                .await;
+            done.unwrap();
+            let prompt = snapshot(&stream.relay, key);
+            let (outcome, journal, _) = seal(stream.root.path(), &prompt);
+            let expected = if source == Some("explicit_stop") {
+                (TerminalOutcome::Cancelled, STOPPED)
+            } else {
+                (TerminalOutcome::Failed, INTERRUPTED)
+            };
+            assert_eq!((outcome, shown(&journal).1), expected);
+            assert_eq!(shown(&journal).0, Some("partial"));
+            assert_eq!(stream.relay.accepted("session/prompt"), 1);
+        })
+        .await;
+    }
+}
+
+const INTERRUPTED: &str = "작업이 끝나 답변이 멈췄어요. 이어서 진행하려면 새 글을 보내 주세요.";
+
+#[tokio::test]
 async fn stopped_turn_keeps_its_partial_body() {
     let stopped = json!({"stopReason": "cancelled"});
     for dialect in [Dialect::Claude, Dialect::Codex] {

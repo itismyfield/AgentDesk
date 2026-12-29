@@ -125,7 +125,7 @@ pub async fn recover_custody(
         return Ok(false);
     };
     let (dir, header, host, cancel) = relay;
-    let source = Recovery::Relay(dir, header, host, false);
+    let source = Recovery::Relay(dir, header, RelayAccess::Host(host), false);
     let at = (root, channel);
     let authority = (gate, epoch);
     let turn = (cancel, false);
@@ -133,8 +133,14 @@ pub async fn recover_custody(
 }
 
 #[derive(Clone, Copy)]
+pub(super) enum RelayAccess {
+    Journal,
+    Host(Option<HostRecovery>),
+}
+
+#[derive(Clone, Copy)]
 pub(super) enum Recovery<'a> {
-    Relay(&'a Path, &'a Header, Option<HostRecovery>, bool),
+    Relay(&'a Path, &'a Header, RelayAccess, bool),
     Screen(ScreenRecovery<'a>),
 }
 
@@ -184,17 +190,25 @@ pub(super) async fn recover(
         if plan.is_none() {
             let key = state.lease().key;
             let (mut prompt, unsent, attached) = match source {
-                Recovery::Relay(dir, header, host, _) => {
-                    let gone = host == Some(HostRecovery::Gone);
-                    let (prompt, unsent) = snapshot(dir, header, key, gone).await?;
+                Recovery::Relay(dir, header, access, _) => {
+                    let check_exit = matches!(
+                        access,
+                        RelayAccess::Journal | RelayAccess::Host(Some(HostRecovery::Gone))
+                    );
+                    let (prompt, unsent) = snapshot(dir, header, key, check_exit).await?;
                     let same = cancel.is_none_or(|token| {
                         token
                             .turn_nonce()
                             .and_then(|nonce| Uuid::parse_str(nonce).ok())
                             == Some(key.nonce)
                     });
-                    let attached = (same && host == Some(HostRecovery::SameExecution))
-                        .then_some((dir, header));
+                    let attached = (same
+                        && matches!(
+                            access,
+                            RelayAccess::Journal
+                                | RelayAccess::Host(Some(HostRecovery::SameExecution))
+                        ))
+                    .then_some((dir, header));
                     (prompt, unsent, attached)
                 }
                 Recovery::Screen(_) if activity.sealed() => return Ok(false),
@@ -251,7 +265,9 @@ pub(super) async fn recover(
                         if let Err(error) = result {
                             tracing::warn!(channel, %error, "agy live recovery controller held");
                         }
-                        snapshot(dir, header, key, false).await?.0
+                        let check_exit =
+                            matches!(source, Recovery::Relay(.., RelayAccess::Journal, _));
+                        snapshot(dir, header, key, check_exit).await?.0
                     }
                     (result, None) => result.map_err(StoreError::Rejected)?,
                 };

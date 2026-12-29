@@ -207,7 +207,7 @@ mod recorded_relay {
                     socket_addr: root.join("hosted.sock").display().to_string(),
                     session_name: "session".into(),
                 },
-                witness: crate::services::session_host::ServerWitness::for_test(1),
+                witness: Some(crate::services::session_host::ServerWitness::for_test(1)),
             }),
             owner: HostedOwner {
                 provider: provider.into(),
