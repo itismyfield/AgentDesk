@@ -16,7 +16,7 @@ pub(super) static INPUT_NOTICE_LEGACY_IMPORTED: &str = "input_notice_legacy_impo
 pub(crate) const INPUT_NOTICE_MIGRATION_FLOOR: &str = "input_notice_migration_floor";
 pub(crate) static INPUT_NOTICE_SOURCE: &str = "input_notice_source";
 
-static SHARED_REASONS: &[&str] = &[
+pub(super) static SHARED_REASONS: &[&str] = &[
     TOOL_CALL_PANEL,
     TOOL_CALL_CARD,
     TOOL_CALL_REPL,
@@ -26,6 +26,7 @@ static SHARED_REASONS: &[&str] = &[
     IMAGE_ATTEMPTED,
     TURN_SUMMARY_REPLACED,
     TOOL_RESULT_INTERNAL,
+    "normal_tool_result",
     INPUT_NOTICE_CLEAR,
     INPUT_NOTICE_LEGACY_IMPORTED,
     INPUT_NOTICE_MIGRATION_FLOOR,
@@ -49,6 +50,14 @@ impl ExclusionReason {
 
     pub(super) fn from_static(reason: &'static str) -> Self {
         Self(Cow::Borrowed(reason))
+    }
+
+    pub(super) fn shared_id(&self) -> Option<u8> {
+        SHARED_REASONS
+            .iter()
+            .position(|&reason| reason == self.as_str())?
+            .try_into()
+            .ok()
     }
 
     pub(super) fn as_str(&self) -> &str {
