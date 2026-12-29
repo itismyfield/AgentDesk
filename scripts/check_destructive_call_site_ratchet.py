@@ -648,7 +648,7 @@ def scan(repo_root: Path) -> tuple[dict[str, dict[str, int]], dict[str, int]]:
                 record(category, rel, 1)
         for category, pattern in PRODUCTION_PATTERNS.items():
             record(category, rel, len(pattern.findall(production)))
-        if rel.startswith("src/services/discord/"):
+        if rel.startswith(("src/services/chat/", "src/services/discord/")):
             record("process_kill", rel, len(PROCESS_PATTERN.findall(production)))
         for name, pattern in REGISTRY_PATTERNS.items():
             found = len(pattern.findall(production))

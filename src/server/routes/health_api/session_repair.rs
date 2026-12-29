@@ -1,7 +1,7 @@
 use crate::domain::fix_safety::FixSafety;
 use crate::domain::provider::ProviderKind;
-use crate::services::discord::health;
-use crate::services::discord::health::HealthRegistry;
+use crate::services::chat::status;
+use crate::services::chat::status::HealthRegistry;
 use crate::services::health_diagnostics::ChannelSessionState;
 use axum::{
     Json,
@@ -64,7 +64,7 @@ pub(super) fn skipped(
 
 pub(super) fn unverified_execution(
     before: &impl serde::Serialize,
-    before_watcher_inflight: &Option<health::WatcherStateSnapshot>,
+    before_watcher_inflight: &Option<status::WatcherStateSnapshot>,
 ) -> RepairConflict {
     (
         StatusCode::CONFLICT,
@@ -91,7 +91,7 @@ pub(super) async fn snapshot_watcher_inflight(
     registry: Option<&HealthRegistry>,
     provider_filter: Option<&ProviderKind>,
     channel_id: u64,
-) -> Option<health::WatcherStateSnapshot> {
+) -> Option<status::WatcherStateSnapshot> {
     let registry = registry?;
     match provider_filter {
         Some(provider) => {

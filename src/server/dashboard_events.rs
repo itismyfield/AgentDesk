@@ -8,9 +8,7 @@ use sqlx::PgPool;
 
 use crate::eventbus::{BroadcastTx, DASHBOARD_RESYNC, ResyncReason, emit_event};
 use crate::server::dashboard_reads::DashboardReads;
-use crate::services::discord::pg_wakeup::{
-    DashboardNotice, dashboard_listening, subscribe_dashboard,
-};
+use crate::services::chat::pg_wakeup::{DashboardNotice, dashboard_listening, subscribe_dashboard};
 
 #[derive(Deserialize, Serialize)]
 struct Changed {

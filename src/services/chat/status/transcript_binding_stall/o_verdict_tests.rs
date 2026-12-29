@@ -1,0 +1,159 @@
+use crate::services::chat::test_fixtures::LogSink as Captured;
+
+use super::*;
+use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::tui_o::cutover::test_override::isolated_binding_case;
+use crate::services::tui_o::writer::progress::{ChannelProgress, Publisher};
+
+const T: u64 = BOUND_TRANSCRIPT_FROZEN_ALERT_SECS;
+
+fn o_view(
+    witness: OWitness,
+    turn_open: bool,
+    turn_age: u64,
+    idle: u64,
+) -> TranscriptBindingStallView {
+    TranscriptBindingStallView {
+        relay_attached: true,
+        tmux_alive: true,
+        bound_transcript_idle_secs: Some(idle),
+        turn_age_secs: Some(turn_age),
+        turn_open,
+        o: Some(witness),
+        ..Default::default()
+    }
+}
+
+fn seen(debt: usize, unsealed: bool, still_secs: u64) -> OWitness {
+    OWitness::Seen {
+        debt,
+        unsealed,
+        still_secs,
+    }
+}
+
+#[test]
+fn the_drained_turn_left_open_alerts_as_an_open_mailbox() {
+    let stall = classify_transcript_binding_stall(o_view(seen(0, false, 300), true, 306, 306));
+    assert_eq!(stall, TranscriptBindingStall::ODrainedTurnOpen);
+    assert!(stall.is_alerting());
+    assert!(stall.describe().contains("mailbox still holds it open"));
+}
+
+fn capture_logs(run: impl FnOnce()) -> String {
+    let captured = Captured::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .with_ansi(false)
+        .without_time()
+        .with_writer(captured.clone())
+        .finish();
+    crate::logging::test_capture::pin_callsite_interest();
+    tracing::subscriber::with_default(subscriber, run);
+    String::from_utf8_lossy(&captured.0.lock().unwrap()).into_owned()
+}
+
+fn old_transcript() -> tempfile::NamedTempFile {
+    let file = tempfile::NamedTempFile::new().expect("transcript fixture");
+    let old = filetime::FileTime::from_unix_time(chrono::Utc::now().timestamp() - 3_600, 0);
+    filetime::set_file_mtime(file.path(), old).expect("age transcript");
+    file
+}
+
+#[test]
+fn a_continuing_stall_warns_once_across_consumers_and_ticks() {
+    if !isolated_binding_case(concat!(
+        module_path!(),
+        "::a_continuing_stall_warns_once_across_consumers_and_ticks"
+    )) {
+        return;
+    }
+    let transcript = old_transcript();
+    let path = transcript.path().to_string_lossy().into_owned();
+    let read = |turn_age_secs| {
+        resolve_transcript_binding_stall(
+            "codex",
+            Some("AgentDesk-codex-7333-warn-once"),
+            Some(&path),
+            None,
+            Some(true),
+            TurnFacts {
+                channel_id: 7_333_201,
+                relay_attached: true,
+                turn_open: true,
+                turn_age_secs: Some(turn_age_secs),
+            },
+        )
+    };
+    let logs = capture_logs(|| {
+        for _tick in 0..3 {
+            for _consumer in 0..5 {
+                assert_eq!(read(3_600), TranscriptBindingStall::FrozenWithLiveTurn);
+            }
+        }
+        assert_eq!(read(10), TranscriptBindingStall::None);
+        assert_eq!(read(3_600), TranscriptBindingStall::FrozenWithLiveTurn);
+    });
+    let warns = logs
+        .lines()
+        .filter(|line| line.contains("WARN") && line.contains("frozen_with_live_turn"))
+        .count();
+    assert_eq!(warns, 2, "one WARN per start of the stall:\n{logs}");
+    assert_eq!(
+        logs.matches("delivery binding stall cleared").count(),
+        1,
+        "{logs}"
+    );
+}
+
+#[tokio::test]
+async fn an_o_delivery_stall_reaches_health_and_leaves_when_o_moves() {
+    if !isolated_binding_case(concat!(
+        module_path!(),
+        "::an_o_delivery_stall_reaches_health_and_leaves_when_o_moves"
+    )) {
+        return;
+    }
+    let channel = 7_333_301;
+    let _owned = crate::services::tui_o::cutover::test_override::force_channels(&[(
+        channel,
+        RuntimeHandoffKind::CodexTui,
+    )]);
+    let actor = Publisher::new(channel);
+    let at = |serial| ChannelProgress {
+        debt: 2,
+        unsealed: false,
+        serial,
+        ..ChannelProgress::default()
+    };
+    actor.publish(at(10));
+    let read = || {
+        resolve_transcript_binding_stall(
+            "codex",
+            Some("AgentDesk-codex-7333-o-health"),
+            None,
+            None,
+            Some(true),
+            TurnFacts {
+                channel_id: channel,
+                relay_attached: false,
+                turn_open: true,
+                turn_age_secs: Some(900),
+            },
+        )
+    };
+    let reason = format!("o_stall:o_delivery_stalled:codex:{channel}");
+    assert_eq!(
+        read(),
+        TranscriptBindingStall::None,
+        "a process that just started has not seen the ledger stand still"
+    );
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(T + 100)).await;
+    tokio::time::resume();
+    assert_eq!(read(), TranscriptBindingStall::ODeliveryStalled);
+    assert!(health_reasons().contains(&reason), "{:?}", health_reasons());
+    actor.publish(at(11));
+    assert_eq!(read(), TranscriptBindingStall::None);
+    assert!(!health_reasons().contains(&reason));
+}

@@ -585,7 +585,7 @@ AgentDesk/
 │       ├── decision_gate/      # Decision requests
 │       ├── cluster/            # Multinode coordination
 │       └── turn_orchestrator.rs # Turn lifecycle management
-├── crates/                     # Workspace crates (adk-base, adk-discord, adk-engine, adk-runtime, adk-store, …)
+├── crates/                     # Workspace crates (adk-base, adk-chat, adk-engine, adk-runtime, adk-store, …)
 ├── dashboard/                  # React + TypeScript dashboard
 ├── docs/                       # ADRs and design documents
 └── scripts/                    # Install, build, deploy, verify scripts

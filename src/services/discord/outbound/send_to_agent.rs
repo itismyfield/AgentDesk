@@ -2,8 +2,8 @@ use sqlx::PgPool;
 
 use super::send_gate::{ManualOutboundOptions, send_manual_message};
 use crate::domain::bot_role::UtilityBotRole;
-use crate::services::discord::command_audit::CommandActor;
-use crate::services::discord::health::HealthRegistry;
+use crate::services::chat::command_audit::CommandActor;
+use crate::services::chat::status::HealthRegistry;
 use crate::services::message_outbox::source_registry::SendCallerClass;
 
 #[derive(Debug, PartialEq, Eq)]

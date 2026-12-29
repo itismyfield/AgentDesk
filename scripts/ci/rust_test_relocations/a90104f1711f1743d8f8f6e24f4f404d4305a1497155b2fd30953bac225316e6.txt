@@ -1,0 +1,1 @@
+agentdesk src/services/discord/admin_host_guard_tests.rs services::discord::admin_host_guard::tests::an_unmanaged_runtime_clear_of_a_configured_channel_resets_it_without_tmux_pg agentdesk src/services/chat/host/admin_guard_tests.rs services::chat::admin_host_guard::tests::an_unmanaged_runtime_clear_of_a_configured_channel_resets_it_without_tmux_pg

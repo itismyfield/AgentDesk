@@ -31,3 +31,13 @@ fn default_agentdesk_filter_keeps_observability_targets_and_drops_policy_target(
     );
     assert!(!logs.contains("policy"), "logs={logs}");
 }
+
+#[test]
+fn default_filter_keeps_chat_info_and_warnings() {
+    let logs = capture_logs_with_default_filter(|| {
+        tracing::info!(target: "adk_chat::services::chat", "chat started");
+        tracing::warn!(target: "adk_chat::services::chat", "chat warning");
+    });
+    assert!(logs.contains("chat started"), "logs={logs}");
+    assert!(logs.contains("chat warning"), "logs={logs}");
+}

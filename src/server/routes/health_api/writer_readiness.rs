@@ -144,7 +144,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn writer_readiness_reports_current_late_adoption_reason() {
-        use crate::services::discord::krx_tui_o_test_host::host_start_support::TestIo;
+        use crate::services::chat::krx_tui_o_test_host::host_start_support::TestIo;
         use crate::services::tui_o::shadow::{self, ShadowProvider};
         use crate::services::tui_o::writer::{host::HostIo, late_adopt, test_support::Harness};
         use crate::services::tui_prompt_dedupe::binding_events as p5;

@@ -1,4 +1,4 @@
-use crate::services::discord::restart_report::RestartReportContext;
+use crate::services::chat::restart_report::RestartReportContext;
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -96,7 +96,7 @@ fn create_quick_restart_marker_inner(
 
     if let Some(context) = report {
         use std::fmt::Write as _;
-        let generation = crate::services::discord::runtime_store::process_generation();
+        let generation = crate::services::chat::runtime_store::process_generation();
         let _ = write!(
             body,
             "report_provider={}\nreport_channel={}\nreport_generation={generation}\nreport_message={}\n",

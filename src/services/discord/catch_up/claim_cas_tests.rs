@@ -13,14 +13,13 @@ pub(super) async fn absorb_and_end(
     primary: MessageId,
 ) {
     absorb_and_claim(shared, provider, channel_id, &[absorbed], primary).await;
-    discord::mailbox_finish_turn(shared, provider, channel_id).await;
+    chat::mailbox_finish_turn(shared, provider, channel_id).await;
 }
 
 async fn queued_ids(fx: &Fixture, channel_id: ChannelId) -> Vec<MessageId> {
-    let snapshot = crate::services::discord::catch_up::fixtures::queued_items_for_tests(
-        &fx.shared, channel_id,
-    )
-    .await;
+    let snapshot =
+        crate::services::chat::catch_up::fixtures::queued_items_for_tests(&fx.shared, channel_id)
+            .await;
     let queue = snapshot.iter();
     queue
         .flat_map(|entry| entry.source_message_ids.iter().copied())
@@ -81,7 +80,7 @@ async fn purge(shared: &Arc<SharedData>, channel_id: ChannelId) {
 }
 
 async fn observed(fx: &Fixture, channel_id: ChannelId) -> ClaimObservation {
-    discord::mailbox_snapshot(&fx.shared, channel_id)
+    chat::mailbox_snapshot(&fx.shared, channel_id)
         .await
         .claim_observation
 }
@@ -110,11 +109,11 @@ async fn no_actor_observation_refuses_across_a_purge() {
     let fx = Fixture::new().await;
     let channel_id = ChannelId::new(4_603_564);
     #[cfg(unix)]
-    let _ready = crate::services::discord::catch_up::fixtures::ready_for_recovery_tests(channel_id);
+    let _ready = crate::services::chat::catch_up::fixtures::ready_for_recovery_tests(channel_id);
     let (p, x) = (id(3, 120), id(4, 100));
     let seen = observed(&fx, channel_id).await;
     assert!(
-        discord::mailbox_try_start_turn(
+        chat::mailbox_try_start_turn(
             &fx.shared,
             channel_id,
             Arc::new(crate::services::provider::CancelToken::new()),
@@ -123,7 +122,7 @@ async fn no_actor_observation_refuses_across_a_purge() {
         )
         .await
     );
-    discord::mailbox_finish_turn(&fx.shared, &fx.provider, channel_id).await;
+    chat::mailbox_finish_turn(&fx.shared, &fx.provider, channel_id).await;
     purge(&fx.shared, channel_id).await;
 
     assert_eq!(enqueue_seen(&fx, channel_id, x, seen).await, CLAIMED);

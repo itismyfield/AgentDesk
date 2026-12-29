@@ -207,9 +207,9 @@ mod cancel_queue_preserve_pg_tests {
 
     async fn registered_app(
         pool: &sqlx::PgPool,
-        shared: &Arc<crate::services::discord::SharedData>,
+        shared: &Arc<crate::services::chat::SharedData>,
     ) -> Router {
-        let registry = crate::services::discord::health::HealthRegistry::new();
+        let registry = crate::services::chat::status::HealthRegistry::new();
         registry.register("claude".into(), shared.clone()).await;
         let mut state = pg_route_state(pool.clone(), Some(AUTH_TOKEN));
         state.health_registry = Some(Arc::new(registry));
@@ -218,7 +218,7 @@ mod cancel_queue_preserve_pg_tests {
 
     #[tokio::test]
     async fn queue_truth_cancel_observation_rows_pg() {
-        use crate::services::discord::runtime_store;
+        use crate::services::chat::runtime_store;
         for (i, row) in ["dead", "drop", "unsupported", "corrupt"]
             .into_iter()
             .enumerate()
@@ -229,7 +229,7 @@ mod cancel_queue_preserve_pg_tests {
             let channel = ChannelId::new(6038750 + i as u64);
             seed_cancel_target(&pool, channel.get()).await;
             let shared =
-                crate::services::discord::host_teardown_fixture_test_host::shared_on(&pool).await;
+                crate::services::chat::host_teardown_fixture_test_host::shared_on(&pool).await;
             let (mailboxes, token) = shared.queue_fixture_parts();
             let handle = mailboxes.handle(channel);
             let path = runtime_store::discord_pending_queue_root()
@@ -303,7 +303,7 @@ mod cancel_queue_preserve_pg_tests {
             .await
             .unwrap();
 
-        let shared = crate::services::discord::make_shared_data_for_tests();
+        let shared = crate::services::chat::make_shared_data_for_tests();
         let (mailboxes, token) = shared.queue_fixture_parts();
         let persistence = QueuePersistenceContext::new(&ProviderKind::Claude, token, None);
         let (path, namespace) =
@@ -466,7 +466,7 @@ mod cancel_queue_preserve_pg_tests {
 
         let channel_id = 5_176_401_u64;
         seed_cancel_target(&pool, channel_id).await;
-        let shared = crate::services::discord::host_teardown_fixture_test_host::shared_on(&pool);
+        let shared = crate::services::chat::host_teardown_fixture_test_host::shared_on(&pool);
         let shared = shared.await;
         let mailboxes = shared.queue_fixture_parts().0;
         let handle = seed_queued_message(mailboxes, ChannelId::new(channel_id), 9_101).await;
@@ -509,7 +509,7 @@ mod cancel_queue_preserve_pg_tests {
 
         let channel_id = 5_176_402_u64;
         seed_cancel_target(&pool, channel_id).await;
-        let shared = crate::services::discord::host_teardown_fixture_test_host::shared_on(&pool);
+        let shared = crate::services::chat::host_teardown_fixture_test_host::shared_on(&pool);
         let shared = shared.await;
         let mailboxes = shared.queue_fixture_parts().0;
         let handle = seed_queued_message(mailboxes, ChannelId::new(channel_id), 9_102).await;
@@ -560,7 +560,7 @@ mod cancel_queue_preserve_pg_tests {
             .execute(&pool)
             .await
             .unwrap();
-        let shared = crate::services::discord::host_teardown_fixture_test_host::shared_on(&pool);
+        let shared = crate::services::chat::host_teardown_fixture_test_host::shared_on(&pool);
         let shared = shared.await;
         let (mailboxes, token) = shared.queue_fixture_parts();
         let handle = mailboxes.handle(channel);
@@ -621,7 +621,7 @@ mod cancel_queue_preserve_pg_tests {
         .execute(&pool)
         .await
         .unwrap();
-        let shared = crate::services::discord::host_teardown_fixture_test_host::shared_on(&pool);
+        let shared = crate::services::chat::host_teardown_fixture_test_host::shared_on(&pool);
         let mut shared = shared.await;
         Arc::get_mut(&mut shared).unwrap().provider = agy.clone();
         shared.settings.write().await.provider = agy.clone();
@@ -633,7 +633,7 @@ mod cancel_queue_preserve_pg_tests {
             .v2_admit_ticket(queued_user_message(9_761, channel), "t-9761".into())
             .await
             .unwrap();
-        let registry = crate::services::discord::health::HealthRegistry::new();
+        let registry = crate::services::chat::status::HealthRegistry::new();
         registry.register(agy.as_str().into(), shared.clone()).await;
         let mut state = pg_route_state(pool.clone(), Some(AUTH_TOKEN));
         state.health_registry = Some(Arc::new(registry));

@@ -1,0 +1,1 @@
+adk-discord src/services/discord/prompt_builder/dispatch_contract_tests.rs services::discord::prompt_builder::dispatch_contract_tests::oversized_prompt_sources_mark_warn_and_flag_the_manifest adk-chat src/services/chat/prompt/dispatch_contract_tests.rs services::chat::prompt::dispatch_contract_tests::oversized_prompt_sources_mark_warn_and_flag_the_manifest

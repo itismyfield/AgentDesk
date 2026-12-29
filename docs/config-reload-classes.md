@@ -31,23 +31,23 @@ seconds with content comparison, independently of native filesystem notification
 | `server.peer_filter` | restart | `src/server/web_surface.rs` router (PeerFilter::new(state.config.server.peer_filter)) |
 | `server.browser_guard` | restart | `src/server/web_surface.rs` router (BrowserGuard::new copies the mode into the HTTP layer and DashboardAccess) |
 | `discord.bots.*.token` | restart | `src/cli/dcserver.rs` handle_dcserver (load_discord_bot_launch_configs -> one run_bot per token) |
-| `discord.bots.*.provider` | restart | `src/services/discord/settings/read.rs` load_bot_settings (run_bot -> SharedData.settings) |
-| `discord.bots.*.agent` | restart | `src/services/discord/settings/read.rs` load_bot_settings (run_bot -> SharedData.settings) |
-| `discord.bots.*.auth` | restart | `src/services/discord/settings/read.rs` load_bot_settings (SharedData.settings at run_bot) |
+| `discord.bots.*.provider` | restart | `src/services/chat/settings/read.rs` load_bot_settings (run_bot -> SharedData.settings) |
+| `discord.bots.*.agent` | restart | `src/services/chat/settings/read.rs` load_bot_settings (run_bot -> SharedData.settings) |
+| `discord.bots.*.auth` | restart | `src/services/chat/settings/read.rs` load_bot_settings (SharedData.settings at run_bot) |
 | `discord.guild_id` | restart | `src/server/routes/agents.rs` agent_dispatched_sessions and `src/cli/direct.rs` resolve_guild_id (effective_guild_id with onboarding override) |
 | `discord.decisions` | live | `src/cli/discord_channel_create.rs` create_forum (config loaded per CLI run) |
 | `discord.dm_default_agent` | live | `src/config/discord.rs` ignore_retired_dm_agent (retired, value ignored) |
 | `discord.message_read_channel_ids` | live | `src/server/routes/discord.rs` channel_messages (validated snapshot per request) |
-| `discord.owner_id` | restart | `src/services/discord/settings/read.rs` load_bot_settings (owner_user_id into SharedData.settings) |
+| `discord.owner_id` | restart | `src/services/chat/settings/read.rs` load_bot_settings (owner_user_id into SharedData.settings) |
 | `discord.secretary_channels` | live | `src/config/agent_memory.rs` secretary_scope (live snapshot; exact posted channel only) |
 | `providers` | restart | `src/services/provider_hosting.rs` install_provider_hosting_config (boot copy of the config) |
-| `shared_prompt` | live | `src/services/discord/settings/content.rs` load_shared_prompt_for_profile (agentdesk_config::load_shared_prompt_path reads the validated snapshot) |
+| `shared_prompt` | live | `src/services/chat/settings/content.rs` load_shared_prompt_for_profile (agentdesk_config::load_shared_prompt_path reads the validated snapshot) |
 | `mcp_servers` | restart | `src/bootstrap.rs` initialize (mcp_config sync_*_mcp_servers write provider configs once) |
 | `remote_agents` | restart | `src/bootstrap.rs` prepare_and_install_boot_snapshots (loopback mailbox routing and home node) |
 | `agents.*.o_home` | restart | `src/services/tui_o/channel_policy.rs` BootChannels::validate |
 | `agents.*.id` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (startup_reseed; retire_agent_pg deletes rows missing from YAML) |
 | `agents.*.kind` | live | `src/config/agent_memory.rs` secretary_scope (validated snapshot and resolved role per prompt; no session restart) |
-| `agents.*.memory_group` | live | `src/services/discord/settings/memory.rs` resolve_agent_memory_settings (AgentDef from the validated snapshot in agentdesk_config role binding) |
+| `agents.*.memory_group` | live | `src/services/chat/settings/memory.rs` resolve_agent_memory_settings (AgentDef from the validated snapshot in agentdesk_config role binding) |
 | `agents.*.name` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.name) |
 | `agents.*.name_ko` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.name_ko) |
 | `agents.*.provider` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.provider) |
@@ -58,20 +58,20 @@ seconds with content comparison, independently of native filesystem notification
 | `agents.*.channels.*.owner_id` | live | `src/services/discord/delegation_card.rs` component |
 | `agents.*.channels.*.name` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (target fallback when id absent) |
 | `agents.*.channels.*.aliases` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (target fallback only when id and name absent) |
-| `agents.*.channels.*.prompt_file` | live | `src/services/discord/agentdesk_config.rs` role_binding_from_channel (resolve_role_binding reads the validated snapshot) |
-| `agents.*.channels.*.workspace` | live | `src/services/discord/agentdesk_config.rs` resolve_workspace |
+| `agents.*.channels.*.prompt_file` | live | `src/services/chat/settings/agentdesk_config.rs` role_binding_from_channel (resolve_role_binding reads the validated snapshot) |
+| `agents.*.channels.*.workspace` | live | `src/services/chat/settings/agentdesk_config.rs` resolve_workspace |
 | `agents.*.channels.*.provider` | restart | `src/services/provider_hosting.rs` install_provider_hosting_config |
 | `agents.*.channels.*.tui_hosting` | restart | `src/services/provider_hosting.rs` install_provider_hosting_config |
-| `agents.*.channels.*.e2e_cell` | live | `src/services/discord/health/e2e_cells.rs` reads the validated snapshot |
+| `agents.*.channels.*.e2e_cell` | live | `src/services/chat/status/e2e_cells.rs` reads the validated snapshot |
 | `agents.*.channels.*.runtime` | restart | `src/services/provider_hosting.rs` install_provider_hosting_config |
-| `agents.*.channels.*.model` | live | `src/services/discord/agentdesk_config.rs` role_binding_from_channel |
-| `agents.*.channels.*.reasoning_effort` | live | `src/services/discord/model_catalog/launch.rs` channel_effort_level |
-| `agents.*.channels.*.thread_inherit` | live | `src/services/discord/agentdesk_config.rs` thread_inheritance_enabled (validated snapshot per intake) |
-| `agents.*.channels.*.peer_agents` | live | `src/services/discord/agentdesk_config.rs` role_binding_from_channel |
-| `agents.*.channels.*.dispatch_profile` | live | `src/services/discord/agentdesk_config.rs` resolve_dispatch_profile |
-| `agents.*.channels.*.isolate_override` | live | `src/services/discord/agentdesk_config.rs` resolve_worktree_isolation_policy |
-| `agents.*.peer_keywords` | live | `src/services/discord/agentdesk_config.rs` load_peer_agents (directory only; validated snapshot per prompt) |
-| `agents.*.peer_directory` | live | `src/services/discord/agentdesk_config.rs` load_peer_agents (validated snapshot per prompt) |
+| `agents.*.channels.*.model` | live | `src/services/chat/settings/agentdesk_config.rs` role_binding_from_channel |
+| `agents.*.channels.*.reasoning_effort` | live | `src/services/chat/models/launch.rs` channel_effort_level |
+| `agents.*.channels.*.thread_inherit` | live | `src/services/chat/settings/agentdesk_config.rs` thread_inheritance_enabled (validated snapshot per intake) |
+| `agents.*.channels.*.peer_agents` | live | `src/services/chat/settings/agentdesk_config.rs` role_binding_from_channel |
+| `agents.*.channels.*.dispatch_profile` | live | `src/services/chat/settings/agentdesk_config.rs` resolve_dispatch_profile |
+| `agents.*.channels.*.isolate_override` | live | `src/services/chat/settings/agentdesk_config.rs` resolve_worktree_isolation_policy |
+| `agents.*.peer_keywords` | live | `src/services/chat/settings/agentdesk_config.rs` load_peer_agents (directory only; validated snapshot per prompt) |
+| `agents.*.peer_directory` | live | `src/services/chat/settings/agentdesk_config.rs` load_peer_agents (validated snapshot per prompt) |
 | `agents.*.avatar_emoji` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.avatar_emoji) |
 | `agents.*.preferred_intake_node_labels` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (COALESCE: absent key keeps DB value) |
 | `github.repo_aliases` | restart | `src/server/routes/github.rs` issue create resolves aliases from boot config |
@@ -87,20 +87,20 @@ seconds with content comparison, independently of native filesystem notification
 | `cluster.heartbeat_interval_secs` | restart | `src/services/cluster/node_registry.rs` spawn_heartbeat_loop |
 | `cluster.lease_ttl_secs` | restart | `src/services/cluster/node_registry.rs` spawn_heartbeat_loop (stale_threshold + intake sweep TTL) |
 | `cluster.api_base_url` | restart | `src/services/cluster/node_registry.rs` bootstrap (node_capabilities -> base_capabilities in heartbeat; machine_resources::spawn) |
-| `cluster.gateway_preferred_instance_id` | restart | `src/services/discord/runtime_bootstrap/gateway_lease.rs` run_bot_spawn_gateway_lease_keepalive (gateway_preference() resolved once per task) |
-| `cluster.gateway_yield_grace_secs` | restart | `src/services/discord/runtime_bootstrap/gateway_lease.rs` run_bot_spawn_gateway_lease_keepalive (GatewayPreference.yield_grace) |
-| `cluster.gateway_lease_idle_expiry_secs` | live | `src/services/discord/runtime_bootstrap/gateway_lease.rs` try_acquire_discord_gateway_lease (config::snapshot per acquisition) |
-| `cluster.gateway_handback_breaker.enabled` | live | `src/services/discord/runtime_bootstrap/gateway_handback_breaker.rs` GatewayHandbackBreaker::for_owner (config closure = config::snapshot per call) |
-| `cluster.gateway_handback_breaker.window_secs` | live | `src/services/discord/runtime_bootstrap/gateway_handback_breaker.rs` GatewayHandbackBreaker::for_owner (config closure = config::snapshot per call) |
-| `cluster.gateway_handback_breaker.max_empty` | live | `src/services/discord/runtime_bootstrap/gateway_handback_breaker.rs` GatewayHandbackBreaker::for_owner (config closure = config::snapshot per call) |
-| `cluster.gateway_handback_breaker.suppress_secs` | live | `src/services/discord/runtime_bootstrap/gateway_handback_breaker.rs` GatewayHandbackBreaker::for_owner (config closure = config::snapshot per call) |
+| `cluster.gateway_preferred_instance_id` | restart | `src/services/discord/connect/gateway_lease.rs` run_bot_spawn_gateway_lease_keepalive (gateway_preference() resolved once per task) |
+| `cluster.gateway_yield_grace_secs` | restart | `src/services/discord/connect/gateway_lease.rs` run_bot_spawn_gateway_lease_keepalive (GatewayPreference.yield_grace) |
+| `cluster.gateway_lease_idle_expiry_secs` | live | `src/services/discord/connect/gateway_lease.rs` try_acquire_discord_gateway_lease (config::snapshot per acquisition) |
+| `cluster.gateway_handback_breaker.enabled` | live | `src/services/discord/connect/gateway_handback_breaker.rs` GatewayHandbackBreaker::for_owner (config closure = config::snapshot per call) |
+| `cluster.gateway_handback_breaker.window_secs` | live | `src/services/discord/connect/gateway_handback_breaker.rs` GatewayHandbackBreaker::for_owner (config closure = config::snapshot per call) |
+| `cluster.gateway_handback_breaker.max_empty` | live | `src/services/discord/connect/gateway_handback_breaker.rs` GatewayHandbackBreaker::for_owner (config closure = config::snapshot per call) |
+| `cluster.gateway_handback_breaker.suppress_secs` | live | `src/services/discord/connect/gateway_handback_breaker.rs` GatewayHandbackBreaker::for_owner (config closure = config::snapshot per call) |
 | `cluster.labels` | restart | `src/services/cluster/node_registry.rs` bootstrap (labels JSON captured into spawn_heartbeat_loop) |
 | `cluster.capabilities` | restart | `src/services/cluster/node_registry.rs` bootstrap (base_capabilities captured into heartbeat) |
 | `cluster.nodes` | restart | `src/services/cluster/node_registry.rs` bootstrap and forwarding trust from boot AppState |
-| `cluster.intake_routing.enabled` | restart | `src/services/discord/runtime_bootstrap/intake.rs` run_bot_maybe_spawn_intake_worker (worker consumer spawned only if effective mode != disabled at bot boot) |
-| `cluster.intake_routing.mode` | restart | `src/services/discord/runtime_bootstrap/intake.rs` run_bot_maybe_spawn_intake_worker |
+| `cluster.intake_routing.enabled` | restart | `src/services/chat/input/boot.rs` run_bot_maybe_spawn_intake_worker (worker consumer spawned only if effective mode != disabled at bot boot) |
+| `cluster.intake_routing.mode` | restart | `src/services/chat/input/boot.rs` run_bot_maybe_spawn_intake_worker |
 | `cluster.intake_routing.owner_authority_channel_ids` | live | `src/services/cluster/intake_routing_config.rs` effective_intake_routing_config (config::snapshot) |
-| `cluster.intake_routing.forward_pre_claim_timeout_secs` | live | `src/services/discord/router/intake_dispatch.rs` admit_text_intake (effective_intake_routing_config) |
+| `cluster.intake_routing.forward_pre_claim_timeout_secs` | live | `src/services/chat/input/dispatch.rs` admit_text_intake (effective_intake_routing_config) |
 | `cluster.intake_routing.stale_claim_recovery_secs` | live | `src/services/cluster/intake_routing_config.rs` EffectiveIntakeRoutingConfig::status_json |
 | `cluster.intake_routing.max_attempts_per_message` | live | `src/services/cluster/node_registry.rs` current_intake_retry_config (per heartbeat tick) |
 | `cluster.intake_routing.retry_authorization_secs` | live | `src/services/cluster/node_registry.rs` current_intake_retry_config (per heartbeat tick) |
@@ -109,16 +109,16 @@ seconds with content comparison, independently of native filesystem notification
 | `cluster.intake_routing.input_fallback_pilot_channel_ids` | live | `src/services/cluster/input_fallback_config.rs` current (config::snapshot per input) |
 | `cluster.intake_routing.input_fallback_pair_instance_ids` | live | `src/services/cluster/input_fallback_config.rs` current (config::snapshot per input) |
 | `kanban.relay_alert_threshold` | seeded-at-boot | `src/services/settings.rs` config_default_seed_actions (applied by services/settings/startup.rs:startup_reseed) -> kv kanban_relay_alert_threshold |
-| `runtime.intake_delivery_sweep_dispatched_cutoff_secs` | live | `src/services/discord/runtime_bootstrap/intake_delivery_sweep.rs` spawn_intake_delivery_sweep (current() per tick) |
-| `runtime.intake_delivery_sweep_spawned_cutoff_secs` | live | `src/services/discord/runtime_bootstrap/intake_delivery_sweep.rs` spawn_intake_delivery_sweep (current() per tick) |
-| `runtime.intake_delivery_sweep_batch_limit` | live | `src/services/discord/runtime_bootstrap/intake_delivery_sweep.rs` spawn_intake_delivery_sweep (current() per tick) |
+| `runtime.intake_delivery_sweep_dispatched_cutoff_secs` | live | `src/services/chat/input/delivery_sweep.rs` spawn_intake_delivery_sweep (current() per tick) |
+| `runtime.intake_delivery_sweep_spawned_cutoff_secs` | live | `src/services/chat/input/delivery_sweep.rs` spawn_intake_delivery_sweep (current() per tick) |
+| `runtime.intake_delivery_sweep_batch_limit` | live | `src/services/chat/input/delivery_sweep.rs` spawn_intake_delivery_sweep (current() per tick) |
 | `runtime.context_compact_percent_codex` | seeded-at-boot | `src/services/settings.rs` config_default_seed_actions (kv scalar; via settings/startup.rs:startup_reseed) -> context_compact_percent_codex |
 | `runtime.context_compact_window_claude` | live | `src/services/claude_tui/session.rs` write_launch_script (validated snapshot per launch) |
 | `runtime.rate_limit_warning_pct` | seeded-at-boot | `src/services/settings.rs` seed_runtime_config_defaults_pg (kv runtime-config blob; via startup_reseed) -> rateLimitWarningPct |
 | `runtime.rate_limit_danger_pct` | seeded-at-boot | `src/services/settings.rs` seed_runtime_config_defaults_pg (kv runtime-config blob; via startup_reseed) -> rateLimitDangerPct |
 | `runtime.rate_limit_stale_sec` | seeded-at-boot | `src/services/settings.rs` seed_runtime_config_defaults_pg (kv runtime-config blob; via startup_reseed) -> rateLimitStaleSec |
 | `runtime.work_line_pct` | live | `src/services/provider_usage/policy.rs` work_line (validated snapshot per decision or request) |
-| `runtime.session_context_recent_pairs` | live | `src/services/discord/prompt_builder/channel_recent_context.rs` configured_recent_pairs (current()) |
+| `runtime.session_context_recent_pairs` | live | `src/services/chat/prompt/channel_recent_context.rs` configured_recent_pairs (current()) |
 | `runtime.followup_prompt_ready_timeout_secs` | live | `src/services/claude_tui/input.rs` followup_prompt_ready_timeout (current()) |
 | `runtime.queue_owner_pre_key_hold_enabled` | live | `src/services/claude_tui/owner_input.rs` pre_key_hold_enabled (snapshot per entry) |
 | `runtime.dispatch_rate_limit_gate_enabled` | seeded-at-boot | `src/services/settings.rs` seed_runtime_config_defaults_pg (kv runtime-config blob; via startup_reseed) -> dispatchRateLimitGateEnabled |
@@ -148,17 +148,17 @@ seconds with content comparison, independently of native filesystem notification
 | `memory.file.ltm_root` | live | `src/runtime_layout/mod.rs` ensure_layout_dirs (load_memory_backend reads the validated snapshot for the runtime root; disk only before publication or for another root) |
 | `memory.mcp.endpoint` | live | `src/runtime_layout/mod.rs` load_memory_backend (validated snapshot for the runtime root; disk only before publication or for another root) via services/memory/memento.rs:runtime_config |
 | `memory.mcp.access_key_env` | live | `src/runtime_layout/mod.rs` load_memory_backend (validated snapshot for the runtime root; disk only before publication or for another root) via services/memory/memento.rs:runtime_config |
-| `memory.shared_knowledge_injection` | live | `src/services/discord/shared_memory.rs` load_shared_knowledge (per-call runtime_config_optional()) |
+| `memory.shared_knowledge_injection` | live | `src/services/chat/prompt/shared_memory.rs` load_shared_knowledge (per-call runtime_config_optional()) |
 | `prompt_manifest_retention` | restart | `src/db/prompt_manifests/retention.rs` install_retention_config (OnceLock set from bootstrap::initialize) |
 | `tui_o.writer.channels` | restart | `src/services/tui_o/channel_policy.rs` install (BOOT OnceLock; bootstrap::install_boot_snapshots) |
 | `tui_o.writer.all_tui` | restart | `src/services/tui_o/channel_policy.rs` install (BOOT OnceLock; bootstrap::install_boot_snapshots) |
 | `tui_o.writer.late_adopt` | restart | `src/services/tui_o/channel_policy.rs` install (BOOT OnceLock; bootstrap::install_boot_snapshots) (late_adopt_capable) |
 | `tui_o.writer.dormant_channels` | restart | `src/services/tui_o/channel_policy.rs` install (BOOT OnceLock; bootstrap::install_boot_snapshots) |
 | `tui_o.tool_cards.enabled` | live | `src/services/tui_o/store/tool_card_switch.rs` global_enabled (current()) |
-| `tui_o.turn` | restart | `src/services/discord/turn_retirement.rs` confirm_at_boot (turn_mode CONFIRMED set) |
+| `tui_o.turn` | restart | `src/services/chat/finish/retirement.rs` confirm_at_boot (turn_mode CONFIRMED set) |
 | `tui_o.alert_channel_id` | restart | `src/services/tui_o/alarm.rs` AlarmRouter::for_process (runtime_bootstrap/o_writer_host.rs:parts at gateway boot) |
 | `agy_acp.enabled` | restart | `src/services/agy_acp/mod.rs` install (boot latch; bootstrap::install_boot_snapshots) |
-| `agy_acp.thinking_translate_endpoint` | live | `src/services/discord/agy_delivery/translate.rs` configured_endpoint (current()) |
+| `agy_acp.thinking_translate_endpoint` | live | `src/services/chat/answer/agy/translate.rs` configured_endpoint (current()) |
 | `session_idle.close_minutes` | live | `src/config.rs` session_idle (each sweep and termination check) |
 | `session_idle.new_session_hours` | live | `src/services/tui_input/human_frame/history/v2/transcript_evidence.rs` auto_clear_expired_at (each resume decision) |
 | `session_hosts` | restart | `src/config/session_hosts.rs` install (BOOT OnceLock; bootstrap::install_boot_snapshots) |

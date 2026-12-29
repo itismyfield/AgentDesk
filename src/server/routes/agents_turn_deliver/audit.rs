@@ -3,7 +3,7 @@ use sqlx::PgPool;
 
 use super::{AgentTurnTarget, HealthRegistry, HumanInputDelivery, HumanInputError};
 use crate::db::imsg_reply::DeliveryAuditEntry;
-use crate::services::discord::session_locator;
+use crate::services::chat::session_locator;
 use crate::services::imsg_reply::admission::AuditedDelivery;
 use crate::services::session_forwarding::AuditCaller;
 

@@ -12,16 +12,16 @@ use crate::domain::bot_role::UtilityBotRole;
 pub(super) use crate::domain::outbound::key::ManualOutboundDeliveryId;
 use crate::domain::outbound::port::DispatchMessagePostError;
 use crate::domain::outbound::result::{DeliveryResult, FallbackUsed};
-use crate::services::discord::formatting::{build_long_message_attachment, split_message};
-use crate::services::discord::http::{
+use crate::services::chat::formatting::{build_long_message_attachment, split_message};
+use crate::services::chat::http::{
     classify_discord_post_error, dispatch_channel_message_with_policy,
 };
-use crate::services::discord::outbound::delivery::{
+use crate::services::chat::outbound::delivery::{
     deliver_outbound as deliver_v3_outbound, delivery_raw_message_id, first_raw_message_id,
 };
-use crate::services::discord::outbound::message::DiscordOutboundMessage;
-use crate::services::discord::outbound::policy::DiscordOutboundPolicy;
-use crate::services::discord::outbound::{
+use crate::services::chat::outbound::message::DiscordOutboundMessage;
+use crate::services::chat::outbound::policy::DiscordOutboundPolicy;
+use crate::services::chat::outbound::{
     DISCORD_HARD_LIMIT_CHARS, DiscordOutboundClient, OutboundDedupClaim, OutboundDedupReservation,
     OutboundDeduper, outbound_fingerprint,
 };
@@ -239,7 +239,7 @@ async fn deliver_manual_notification<C: DiscordOutboundClient>(
     let create_nonce = delivery_id.and_then(|delivery_id| {
         routine_incident_nonce::nonce(routine_nonce_enabled, source, delivery_id)
     });
-    let content_len = crate::services::discord::formatting::discord_message_units(content);
+    let content_len = crate::services::chat::formatting::discord_message_units(content);
     let result = if content_len > DISCORD_HARD_LIMIT_CHARS {
         deliver_oversize(
             client,
@@ -323,7 +323,7 @@ pub(super) async fn post_with_stored_nonce<C: DiscordOutboundClient>(
         DiscordOutboundPolicy::preserve_inline_content(),
     )
     .with_create_nonce(nonce);
-    let dedup = crate::services::discord::outbound::shared_outbound_deduper();
+    let dedup = crate::services::chat::outbound::shared_outbound_deduper();
     let result = deliver_v3_outbound(client, dedup, message).await;
     if let DeliveryResult::PermanentFailure { reason, .. } = result {
         return Err(("422 Unprocessable Entity", reason));
@@ -463,14 +463,14 @@ impl SerenityManualOutboundClient {
         target: &str,
         handoff: &HandoffPost,
     ) -> Result<String, DispatchMessagePostError> {
-        use crate::services::discord::{
+        use crate::services::chat::{
             a2ui::DiscordMessage,
             http::{HANDOFF_TAG, handoff_input},
-            id_bridge,
+            ids,
         };
         use adk_runtime::services::discord_http::rest_admission::admitted;
         use serde_json::json;
-        let channel = id_bridge::sdk_channel(parse_channel_id(target)?);
+        let channel = ids::sdk_channel(parse_channel_id(target)?);
         let digest = super::outbound_full_fingerprint(&[target, &handoff.key]);
         let nonce = &digest[..24];
         let scope = format!("{channel}:{nonce}");
@@ -552,7 +552,7 @@ impl SerenityManualOutboundClient {
         message: CreateMessage,
         untrusted: bool,
     ) -> Result<String, DispatchMessagePostError> {
-        use crate::services::discord::session_runtime::known_thread_parent;
+        use crate::services::chat::session_runtime::known_thread_parent;
         use crate::services::session_host::surface_policy::{Relation, relation};
         let channel = parse_channel_id(target_channel)?;
         let hint = self.preview_parent.filter(|_| {

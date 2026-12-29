@@ -327,7 +327,7 @@ async fn build_app_state(with_health_registry: bool) -> Result<AppState, String>
     let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
 
     let health_registry = if with_health_registry {
-        let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
+        let registry = Arc::new(crate::services::chat::status::HealthRegistry::new());
         registry.init_bot_tokens().await;
         Some(registry)
     } else {
@@ -351,7 +351,7 @@ async fn command_http_for_cli(
         .health_registry
         .as_ref()
         .ok_or_else(|| "Discord health registry not available".to_string())?;
-    crate::services::discord::outbound::bot_http::clients(&registry)
+    crate::services::chat::outbound::bot_http::clients(&registry)
         .utility_bot(crate::domain::bot_role::UtilityBotRole::Command)
         .client()
         .http
@@ -444,11 +444,10 @@ mod guild_tests {
         install_runner_config(&path, &config).unwrap();
 
         let saved = crate::config::load_from_path(&path).unwrap();
-        let mut providers: Vec<_> =
-            crate::services::discord::load_discord_bot_launch_configs(&saved)
-                .into_iter()
-                .map(|bot| bot.provider.as_str().to_owned())
-                .collect();
+        let mut providers: Vec<_> = crate::services::chat::load_discord_bot_launch_configs(&saved)
+            .into_iter()
+            .map(|bot| bot.provider.as_str().to_owned())
+            .collect();
         providers.sort();
         assert_eq!(providers, ["antigravity", "claude", "codex"]);
         assert!(saved.agy_acp.enabled);

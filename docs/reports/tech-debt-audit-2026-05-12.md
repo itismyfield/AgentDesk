@@ -1,11 +1,11 @@
 <!-- doc-path-refs: removed kanban.rs policies/auto-queue.js policies/lib src/db/kanban_cards src/db/kanban_cards/mod.rs src/dispatch/dispatch_context.rs src/dispatch/dispatch_create.rs src/engine/mod.rs -->
 <!-- doc-path-refs: removed src/pipeline.rs src/server/routes/escalation.rs src/supervisor/mod.rs -->
-<!-- doc-path-refs: removed src/services/discord/turn_bridge/mod.rs src/services/discord/turn_finalizer/reconcile.rs -->
+<!-- doc-path-refs: removed src/services/chat/turn_bridge/mod.rs src/services/chat/finish/reconcile.rs -->
 # AgentDesk 기술부채 종합 감사 — 2026-05-12
 
 <!-- doc-path-refs: removed src/server/routes/routes_tests.rs src/integration_tests.rs src/services/onboarding.rs src/server/auth.rs policies/merge-automation.js -->
 <!-- doc-path-refs: proposed watchdog_prealert.rs tmux_stall_detection.rs envvars.rs tmux_output_parser.rs migrations/POLICY.md -->
-<!-- doc-path-refs: removed src/voice src/voice/commands.rs src/voice/metrics.rs src/voice/receiver.rs src/voice/stt.rs src/voice/tts/edge.rs src/voice/tts/mod.rs src/services/discord/voice_barge_in/runtime_lifecycle.rs src/services/discord/voice_barge_in/stt.rs -->
+<!-- doc-path-refs: removed src/voice src/voice/commands.rs src/voice/metrics.rs src/voice/receiver.rs src/voice/stt.rs src/voice/tts/edge.rs src/voice/tts/mod.rs src/services/chat/voice_barge_in/runtime_lifecycle.rs src/services/chat/voice_barge_in/stt.rs -->
 
 > 2026-10-25 주: 2026-05-12 시점 기록이다. 그 뒤 삭제된 파일과 제안만 되고 만들어지지 않은 파일은 이 문서 머리의 `doc-path-refs` 주석에 적었다.
 
@@ -23,13 +23,13 @@
 |---|---|
 | `src/server/routes/routes_tests.rs` (31,548) | Server |
 | `src/integration_tests.rs` (12,628) | Tests |
-| `src/services/discord/router/message_handler.rs` (7,873) | Discord |
-| `src/services/discord/mod.rs` (6,181) | Discord |
-| [T3 이전 tmux](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux.rs) (5,996) | Discord |
+| `src/services/chat/input/start.rs` (7,873) | Discord |
+| `src/services/chat/mod.rs` (6,181) | Discord |
+| [T3 이전 tmux](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/chat/tmux.rs) (5,996) | Discord |
 | `src/server/routes/docs.rs` (5,587) | Server |
 | `src/services/onboarding.rs` (5,287) | Services |
-| `src/services/discord/health.rs` (5,110) | Discord |
-| `src/services/discord/recovery_engine.rs` (5,029) | Discord |
+| `src/services/chat/status.rs` (5,110) | Discord |
+| `src/services/chat/recovery.rs` (5,029) | Discord |
 | `src/cli/doctor/orchestrator.rs` (4,603) | CLI |
 
 **전 영역 공통 안티패턴 5종**
@@ -58,8 +58,8 @@
 |---|---|---|---|---|
 | 5 | `dispatch_context.rs` 4,033줄 → `ReviewContextBuilder` trait + `WorktreeResolver`/`TargetRepoResolver` 추출 | Dispatch | `src/dispatch/dispatch_context.rs` | L |
 | 6 | `dispatch_create.rs:739-950` 170줄 mega 함수 4단계 분할 (`validate`/`resolve`/`build`/`persist`) | Dispatch | `src/dispatch/dispatch_create.rs:739` | M |
-| 7 | `router/message_handler.rs` (T3 이전 228–310행) watchdog deadlock 로직 → `watchdog_prealert.rs` 추출 | Discord | `src/services/discord/router/message_handler.rs` | M |
-| 8 | `discord/queue_exit.rs`, `discord/mailbox_ops.rs` mailbox 보일러플레이트(140줄) 매크로/trait로 통합 | Discord | `src/services/discord/queue_exit.rs` | M |
+| 7 | `router/message_handler.rs` (T3 이전 228–310행) watchdog deadlock 로직 → `watchdog_prealert.rs` 추출 | Discord | `src/services/chat/input/start.rs` | M |
+| 8 | `discord/queue_exit.rs`, `discord/mailbox_ops.rs` mailbox 보일러플레이트(140줄) 매크로/trait로 통합 | Discord | `src/services/chat/queue/exit.rs` | M |
 | 9 | High-Risk Recovery 상태 머신 명시화 (`enum RecoveryPhase { Pending, Investigating, Claimed, Resolved, Orphaned }`) | Voice/Recovery | [T3 이전 high risk recovery](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/high_risk_recovery.rs) | L |
 | 10 | Voice Receiver 모듈 분리 (EventHandler / WavWriter / SessionManager) | Voice | `src/voice/receiver.rs:286` | L |
 | 11 | Voice provider 매핑 가드(#2054 v6) 분산 lock 기반 전환 | Voice | `src/voice/...` | M |
