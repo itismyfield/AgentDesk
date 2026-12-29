@@ -90,9 +90,26 @@ async fn attached_thread_keeps_its_conversation_after_restart_pg() {
             restore_choices(&rig.pool).await.unwrap();
             let shared = restarted(&rig);
             let id = ChannelId::new(channel);
-            let target = (id, Some(&parent));
+            let target = (id, (!ended).then_some(&parent));
             let hash = shared.token_hash.as_str();
             let context = (shared.pg_pool.as_ref(), &provider, hash);
+            if !ended {
+                use crate::db::dispatched_sessions::load_provider_session_ids_pg;
+                let key = rig.session_key();
+                let ids = load_provider_session_ids_pg(&rig.pool, &key, Some(provider.as_str()))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let other = folder.path().to_str().unwrap();
+                let text = channel.to_string();
+                let owner = (&provider, text.as_str(), hash);
+                let hosted = serde_json::to_value(&record).unwrap();
+                let write =
+                    ids.save_hosted_cwd_pg(&rig.pool, (ids.id, &key), owner, &hosted, other);
+                assert_eq!(write.await.unwrap().rows_affected(), 0);
+                let write = ids.save_channel_cwd_pg(&rig.pool, &provider, &text, other);
+                assert_eq!(write.await.unwrap().rows_affected(), 0);
+            }
             let thread = Selection::thread(context, id, target.1).await.unwrap();
             let state = (None, false, folder.path().display().to_string());
             let ctx = (&(&http).into(), &shared, &provider);

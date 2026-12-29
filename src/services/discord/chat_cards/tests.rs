@@ -1003,6 +1003,23 @@ fn codex_thread_question_after_done_accepts_one_click_and_retires_on_text_pg() {
             async |desk| {
                 let core = desk.core;
                 let shared = desk.rig.shared.clone();
+                use crate::services::discord::tui_prompt_relay::relay_observed_prompt;
+                use crate::services::tui_prompt_dedupe as dedupe;
+                let name = ProviderKind::Codex.build_tmux_session_name(&format!("s1e-{id}"));
+                dedupe::register_tmux_channel(&name, id);
+                let observed = |event: &str, steer_echo| dedupe::ObservedTuiPrompt {
+                    provider: "codex".into(),
+                    tmux_session_name: name.clone(),
+                    prompt: core.world().sessions[0].typed.last().unwrap().clone(),
+                    source_event_id: Some(event.into()),
+                    observed_at: chrono::Utc::now(),
+                    ssh_direct_observation_generation:
+                        dedupe::SSH_DIRECT_OBSERVATION_GENERATION_UNRECORDED,
+                    hook_prompt_id: None,
+                    native_turn_id: Some(event.into()),
+                    steer_echo,
+                    hosted_source: None,
+                };
                 let path = desk.rig.root.path().join("parent.jsonl");
                 let append = |record: Value| {
                     writeln!(
@@ -1087,6 +1104,9 @@ fn codex_thread_question_after_done_accepts_one_click_and_retires_on_text_pg() {
                         let (a, b) = tokio::join!(desk.press(n, &card, 1), desk.press(n, &card, 1));
                         assert_ne!(a, b);
                         desk.closed_with(n, "<@77>: ‘Blue’ 답을 접수했어요.").await;
+                        let before = desk.posts();
+                        relay_observed_prompt(&shared, observed(turn, working)).await;
+                        assert_eq!(desk.posts(), before, "Discord answer echoed for {kind:?}");
                         sent.push("Blue");
                         text();
                     }
@@ -1110,6 +1130,20 @@ fn codex_thread_question_after_done_accepts_one_click_and_retires_on_text_pg() {
                 assert!(desk.press(7, &sync, 1).await);
                 desk.disabled(7).await;
                 assert!(desk.keys().ends_with(&["2".into(), "enter".into()]));
+                let before = desk.posts();
+                relay_observed_prompt(&shared, observed("typed", false)).await;
+                assert_eq!(desk.posts(), before + 1);
+                let calls = desk.sent.borrow();
+                let post = calls
+                    .iter()
+                    .rev()
+                    .find(|(how, ..)| *how == Method::POST)
+                    .unwrap();
+                let body = post.2["content"].as_str().unwrap();
+                assert!(
+                    body.contains("tui direct input") && body.contains("Blue"),
+                    "{body}"
+                );
             },
         );
     }

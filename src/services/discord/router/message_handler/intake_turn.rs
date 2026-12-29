@@ -85,26 +85,16 @@ pub(super) async fn handle_text_message(
             let settings = shared.settings.read().await;
             (settings.provider.clone(), settings.allowed_tools.clone())
         };
-        let early_channel_name = shared
-            .core
-            .lock()
-            .await
-            .sessions
-            .get(&channel_id)
-            .and_then(|session| session.channel_name.clone());
+        let early_channel_name = session_channel_name(shared, channel_id).await;
         let early_thread_parent = super::super::super::resolve_thread_parent(io, channel_id).await;
         let agy_ready = {
-            let early_resolved_channel_name = if early_channel_name.is_none() {
-                let (channel_name, _) = resolve_channel_category(io, cache, channel_id).await;
-                channel_name
-            } else {
-                None
+            let name = match early_channel_name {
+                Some(name) => Some(name),
+                None => resolve_channel_category(io, cache, channel_id).await.0,
             };
             let early_role_binding = resolve_thread_role_binding(
                 channel_id,
-                early_channel_name
-                    .as_deref()
-                    .or(early_resolved_channel_name.as_deref()),
+                name.as_deref(),
                 early_thread_parent.as_ref(),
             )
             .role_binding;
@@ -174,26 +164,19 @@ pub(super) async fn handle_text_message(
                                 .unwrap_or_else(|_| ws.display().to_string());
                             let (ch_name_api, cat_name) =
                                 resolve_channel_category(io, cache, channel_id).await;
-                            let ch_name = match super::super::super::resolve_thread_parent(
-                                io, channel_id,
-                            )
-                            .await
-                            {
-                                Some((_parent_id, parent_name)) => {
-                                    let parent =
-                                        parent_name.unwrap_or_else(|| format!("{}", _parent_id));
-                                    Some(super::super::super::synthetic_thread_channel_name(
-                                        &parent, channel_id,
-                                    ))
+                            let parent = super::super::super::resolve_thread_parent(io, channel_id).await;
+                            let is_thread = early_thread_parent.is_some() || parent.is_some();
+                            let ch_name = match parent {
+                                Some((id, name)) => {
+                                    let parent = name.unwrap_or_else(|| id.to_string());
+                                    Some(super::super::super::synthetic_thread_channel_name(&parent, channel_id))
                                 }
                                 None => ch_name_api.or_else(|| super::super::super::adk_session::registered_channel_fallback_name(channel_id, &provider)),
                             };
 
-                            let (wt_info, provider_isolation_applied) = {
-                                let is_thread = early_thread_parent.is_some()
-                                    || super::super::super::resolve_thread_parent(io, channel_id)
-                                        .await
-                                        .is_some();
+                            let (wt_info, provider_isolation_applied) = if thread.cwd.is_some() {
+                                (None, false)
+                            } else {
                                 let data = shared.core.lock().await;
                                 let conflict =
                                     detect_worktree_conflict(&data.sessions, &canonical, channel_id);
@@ -213,7 +196,7 @@ pub(super) async fn handle_text_message(
                                 let needs_worktree =
                                     is_thread || conflict.is_some() || provider_isolation_required;
                                 let mut fresh_worktree = false;
-                                let wt_info = if needs_worktree && thread.cwd.is_none() {
+                                let wt_info = if needs_worktree {
                                     let reason = if is_thread {
                                         "thread session"
                                     } else if provider_isolation_required {
@@ -301,23 +284,15 @@ pub(super) async fn handle_text_message(
                             tracing::info!(
                                 "  [{ts}] ▶ Auto-started session from workspace: {eff_path}"
                             );
-                            let session_state = {
-                                let data = shared.core.lock().await;
-                                data.sessions
-                                    .get(&channel_id)
-                                    .map(|s| (s.session_id.clone(), s.memento_context_loaded))
-                                    .unwrap_or((None, false))
-                            };
-                            (
-                                session_state.0,
-                                session_state.1,
-                                eff_path,
-                                provider_isolation_applied,
-                            )
+                            let data = shared.core.lock().await;
+                            let (id, loaded) = data.sessions.get(&channel_id)
+                                .map(|s| (s.session_id.clone(), s.memento_context_loaded))
+                                .unwrap_or_default();
+                            (id, loaded, eff_path, provider_isolation_applied)
                         }
                     } else {
                         #[cfg(unix)]
-                        if early_thread_parent.is_some() && let Some(owner) = owner.as_ref() {
+                        if (thread.cwd.is_some() || early_thread_parent.is_some()) && let Some(owner) = owner.as_ref() {
                             owner.missing_workspace();
                             return Ok(IntakeExecution::Executed);
                         }
@@ -646,7 +621,6 @@ impl Selection {
         parent: Option<&(ChannelId, Option<String>)>,
     ) -> anyhow::Result<ThreadStart> {
         use crate::db::dispatched_sessions::hosted_execution::external::bound_cwd;
-        use crate::services::session_host::thread_host::hosted_parent;
         let Some(pool) = pool else {
             return Ok(ThreadStart::default());
         };
@@ -665,10 +639,8 @@ impl Selection {
                 "project thread belongs to another node"
             );
             stage.cwd.clone()
-        } else if parent.is_some() || matches!(hosted_parent(channel.get()), Ok(Some(_))) {
-            bound_cwd(pool, channel.get(), provider.as_str(), token_hash).await?
         } else {
-            None
+            bound_cwd(pool, channel.get(), provider.as_str(), token_hash).await?
         };
         Ok(ThreadStart { cwd, project })
     }
@@ -845,7 +817,10 @@ impl Selection {
     }
 }
 
-async fn session_channel_name(shared: &SharedData, channel: ChannelId) -> Option<String> {
+pub(super) async fn session_channel_name(
+    shared: &SharedData,
+    channel: ChannelId,
+) -> Option<String> {
     let data = shared.core.lock().await;
     let session = data.sessions.get(&channel)?;
     session.channel_name.clone()

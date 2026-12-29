@@ -12,12 +12,12 @@
 |---|---|---|
 | Init | 부모와 다른 폴더를 쓰는 외부 대화, 일반 자식, 설정 폴더를 바꾼 채널 중 하나 | D/external_adopt/binding.rs:163, M/provider_isolation.rs:72, D/session_runtime/restore_cwd.rs:13 |
 | Register | 원래 대화의 번호와 폴더, 스레드 등록, 첫 이동 요청을 함께 저장 | D/external_adopt/binding.rs:230,255, src/db/dispatched_sessions/hosted_execution/external.rs:159,175 |
-| TakeOver | 원래 창이 끝난 뒤 첫 전달에 성공하면 관리 중으로 전환하고 이동 요청 삭제 | D/external_adopt/wait.rs:12, M/intake_turn.rs:643, src/services/runtime_store/channel_prefs.rs:147, src/db/dispatched_sessions/hosted_execution/external.rs:234 |
+| TakeOver | 원래 창이 끝난 뒤 첫 전달에 성공하면 관리 중으로 전환하고 이동 요청 삭제 | D/external_adopt/wait.rs:12, M/intake_turn.rs:618, src/services/runtime_store/channel_prefs.rs:147, src/db/dispatched_sessions/hosted_execution/external.rs:235 |
 | Restart | 이동 요청을 복원하고 실행이 살아 있는지 확인한다. 관리 중인 스레드는 이동 요청이 이미 없어도 연결을 유지한다 | src/services/session_host/terminal_switch.rs:34,91, D/recovery_engine/session_reader.rs:144,528,587 |
-| Resolve | 준비 단계가 부모 작업 트리나 다른 실행의 위치로 연결 폴더를 바꾸지 않는다 | src/services/session_host/host_decision.rs:106, D/session_runtime/restore_cwd.rs:383, src/db/dispatched_sessions/provider_session_selector.rs:131 |
-| Resolve | 스레드·공급자·봇이 맞는 저장 폴더를 읽고 캐시 경로와 대조한다. 일반 자식과 일반 채널은 기존 선택 순서를 따른다 | src/db/dispatched_sessions/hosted_execution/external.rs:182, M/intake_turn.rs:139,158,216,275,643,685, M/headless_turn.rs:341,352, M/provider_isolation.rs:72,177 |
-| Refuse | 폴더가 없으면 부모로 재시도하지 않는다. 대기열에서는 미전달 안내를 보내고 직접 입력은 폴더 안내를 쓴다. 자동 실행은 시작 전 예약을 해제하고 오류를 돌려준다 | D/session_runtime.rs:49,97, M/intake_turn.rs:169,321, M/provider_dispatch/owner_input.rs:1161, D/queue_io/retained_notice.rs:117, M/headless_turn.rs:368 |
-| Dispatch | 선택한 폴더로 전달한다. Codex의 실행 조건 비교와 이전 대화 검증, Claude의 기록 확인을 유지한다 | M/intake_turn.rs:821,1255,1346, M/provider_dispatch.rs:111,327,373, src/services/codex/hosted_turn/replacement.rs:29,69, src/services/codex/hosted_turn/restart_intent.rs:211, src/services/claude/hosted_turn/handoff.rs:183, D/agy_delivery/producer.rs:1331 |
+| Resolve | 준비 단계가 부모 작업 트리나 다른 실행의 위치로 연결 폴더를 바꾸지 않는다 | src/services/session_host/host_decision.rs:106, D/session_runtime/restore_cwd.rs:383, src/db/dispatched_sessions/provider_session_selector.rs:110,138 |
+| Resolve | 부모 정보가 없어도 스레드·공급자·봇이 맞는 저장 폴더를 읽고 캐시 경로와 대조한다. 해제 예약 중에도 경로를 보호한다. 일반 자식과 일반 채널은 기존 선택 순서를 따른다 | src/db/dispatched_sessions/hosted_execution/external.rs:182, M/intake_turn.rs:129,148,177,258,618,643,657, M/headless_turn.rs:337,347, M/provider_isolation.rs:72,177 |
+| Refuse | 폴더가 없으면 부모로 재시도하지 않는다. 대기열에서는 미전달 안내를 보내고 직접 입력은 폴더 안내를 쓴다. 자동 실행은 전환 잠금과 예약을 풀고 대기열 소유자에게 실패 사유를 넘긴다 | D/session_runtime.rs:49,98, M/intake_turn.rs:159,296,299, M/provider_dispatch/owner_input.rs:1161, D/queue_io/retained_notice.rs:127, M/headless_turn.rs:361–372 |
+| Dispatch | 선택한 폴더로 전달한다. Codex의 실행 조건 비교와 이전 대화 검증, Claude의 기록 확인을 유지한다 | M/intake_turn.rs:793,1230,1321, M/provider_dispatch.rs:111,327,373, src/services/codex/hosted_turn/replacement.rs:29,69, src/services/codex/hosted_turn/restart_intent.rs:211, src/services/claude/hosted_turn/handoff.rs:183, D/agy_delivery/producer.rs:1331 |
 
 ## 시작 경계의 전체 호출부
 
@@ -25,12 +25,15 @@
 |---|---|---|
 | 일반 입력 전 복원 | D/router/intake_gate.rs:634 | D/router/intake_dispatch/attachment.rs:98,119 → D/session_runtime.rs:336,353 |
 | 첨부 준비 전 복원 | D/router/intake_dispatch/attachment.rs:82 | 같은 복원과 자식 초기화 판정 |
-| 로컬 입력 | D/router/message_handler.rs:149 | M/intake_turn.rs:32 → 136 → 389 |
-| 작업 노드 입력 | M/intake_turn/worker_entry.rs:43 | M/intake_turn.rs:32 → 136 → 389 |
-| 준비한 사람 입력 | M/headless_turn.rs:24 | M/headless_turn.rs:45 → 184 → 416 |
-| 예약된 자동 입력 | M/headless_turn/entrypoints.rs:18 | M/headless_turn.rs:45 → 184 → 416 |
-| 대기열 소유자가 재개한 자동 입력 | M/headless_turn/entrypoints.rs:61 | M/headless_turn.rs:45 → 184 → 416 |
-| 공급자 실행 | M/intake_turn.rs:1179 | agy 기록 입력은 M/intake_turn.rs:1255, 터미널 입력은 M/intake_turn.rs:1346 → M/provider_dispatch.rs:111 |
+| 로컬 입력 | D/router/message_handler.rs:149 | M/intake_turn.rs:32 → 126 → 364 |
+| 재시작 중 수신한 글 | D/catch_up/api.rs:128 | D/queue_io/turn_admission.rs:147,181 → 대기열 선두 |
+| 저장된 대기열 복구 | D/queue_io/input_owner/ingress.rs:439,452 | 대기열 선두 |
+| 다른 노드에서 전달한 글 | M/intake_turn/worker_entry.rs:6,38 | 소유자가 있으면 대기열 선두, 직접 경로는 같은 파일 43행 → M/intake_turn.rs:32 |
+| 대기열 선두 | D/router/intake_dispatch/queued.rs:80,105 | D/router/intake_dispatch/local_turn.rs:22 → D/router/message_handler.rs:149 → M/intake_turn.rs:126,364 |
+| 준비한 사람 입력 | M/headless_turn.rs:24 | M/headless_turn.rs:45 → 179 → 415 |
+| 예약된 자동 입력 | M/headless_turn/entrypoints.rs:18 | M/headless_turn.rs:45 → 179 → 415 |
+| 대기열 소유자가 재개한 자동 입력 | M/headless_turn/entrypoints.rs:61 | M/headless_turn.rs:45 → 179 → 415 |
+| 공급자 실행 | M/intake_turn.rs:1154 | agy 기록 입력은 M/intake_turn.rs:1230, 터미널 입력은 M/intake_turn.rs:1321 → M/provider_dispatch.rs:111 |
 
 ## 검증 범위
 
@@ -39,3 +42,5 @@
 [수정 후 설정](AttachedThreadStart.cfg)에서 `First`는 첫 인수와 이동 요청 소비, `Attached`는 저장 폴더 선택과 폴더 부재 시 중단, `Ordinary`는 일반 채널과 스레드의 선택을 검사한다. 캐시는 비어 있거나 부모 또는 저장 폴더를 가리킬 수 있다. `Sent`와 `Stopped`는 관찰 종료 상태다.
 
 모델은 첫 답이 끝났고 이전 대화 번호가 유효하며 초기화나 해제 요청이 없는 경우로 한정한다. 공급자별 기록 확인과 실제 Discord 전달은 추상화한다. 실행 경계는 `attached_thread_keeps_its_conversation_after_restart_pg`에서 Claude와 Codex에 대해 검사한다. agy는 공통 폴더 선택까지 모델에 포함한다.
+
+`recovered_and_forwarded_inputs_start_in_the_attached_folder_pg`는 복구, 대기열 재개, 작업 노드 전달을 거친 뒤 실제 시작에 선택한 폴더를 비교한다. `missing_attached_folder_keeps_each_input_and_releases_the_queue_pg`는 폴더가 사라졌을 때 자동 요청과 뒤따르는 글의 원문 보관과 안내를 검사한다. `thread_launch_decision_table_pg`는 등록 전후의 부모 작업 트리 생성 허용 여부와 해제 예약 중의 폴더를 비교한다.

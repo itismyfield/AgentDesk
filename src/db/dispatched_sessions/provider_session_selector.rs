@@ -106,7 +106,8 @@ impl ProviderSessionIds {
             "UPDATE sessions SET cwd = $1, channel_id = $2
              WHERE session_key = $3 AND (channel_id = $2 OR channel_id IS NULL) AND provider = $4
                AND cwd IS NOT DISTINCT FROM $5
-               AND claude_session_id IS NOT DISTINCT FROM $6 AND raw_provider_session_id IS NOT DISTINCT FROM $7",
+               AND claude_session_id IS NOT DISTINCT FROM $6 AND raw_provider_session_id IS NOT DISTINCT FROM $7
+               AND NOT EXISTS (SELECT 1 FROM external_threads WHERE thread_id = $2)",
         )
         .bind(cwd)
         .bind(channel_id)

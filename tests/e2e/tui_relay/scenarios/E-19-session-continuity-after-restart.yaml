@@ -22,7 +22,10 @@ notes: |
   For the attached thread variant (#11414), start the provider outside the
   parent workspace. Give the random word only to that window, bind it and
   close it. Send a first Discord prompt without the word. Check that no reply
-  reveals it. Restart the server and ask for the word without including it.
+  reveals it. Start a restart and wait for the old server process to exit.
+  While the server is down, ask for the word without including it. Check
+  that the API port refuses connections before and after sending. Wait for
+  the new server to recover the message without sending another prompt.
   Require the original provider session ID and the exact word. Repeat with
   the managed process running and after it has exited.
 steps:

@@ -96,12 +96,7 @@ pub async fn start_reserved_headless_turn_admitted(
         let settings = shared.settings.read().await;
         (settings.provider.clone(), settings.allowed_tools.clone())
     };
-    let early_channel_name = {
-        let data = shared.core.lock().await;
-        data.sessions
-            .get(&channel_id)
-            .and_then(|session| session.channel_name.clone())
-    };
+    let early_channel_name = super::intake_turn::session_channel_name(shared, channel_id).await;
     let selected = shared.turn_io();
     let io = selected.as_ref().unwrap_or(gateway);
     let early_thread_parent =
@@ -349,33 +344,37 @@ pub async fn start_reserved_headless_turn_admitted(
             }
             info
         } else {
-            let Some(workspace) = thread.cwd.clone().or_else(|| {
+            let workspace = thread.cwd.clone().or_else(|| {
                 resolve_headless_workspace(
                     channel_id,
                     resolved_channel_name_for_session.as_deref(),
                     early_thread_parent.as_ref(),
                     metadata.as_ref(),
                 )
-            }) else {
+            });
+            let Some(workspace_path) = workspace
+                .as_deref()
+                .map(std::path::Path::new)
+                .filter(|p| p.is_dir())
+            else {
                 drop(data);
+                drop(session_transition_guard);
                 unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
-                return Err(HeadlessTurnStartError::Internal(format!(
-                    "no workspace resolved for headless turn channel {}",
-                    channel_id.get()
-                )));
+                #[cfg(unix)]
+                if let Some(owner) = owner {
+                    if thread.cwd.is_some() || early_thread_parent.is_some() {
+                        owner.missing_workspace();
+                    } else {
+                        owner.hold_before_submit("headless_workspace_missing").await;
+                    }
+                }
+                let notice = session_runtime::missing_workspace_notice(workspace.as_deref());
+                return Err(HeadlessTurnStartError::Internal(notice));
             };
-            let workspace_path = std::path::Path::new(&workspace);
-            if !workspace_path.is_dir() {
-                drop(data);
-                unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
-                return Err(HeadlessTurnStartError::Internal(format!(
-                    "resolved workspace does not exist for headless turn: {workspace}"
-                )));
-            }
             let canonical = workspace_path
                 .canonicalize()
                 .map(|path| path.display().to_string())
-                .unwrap_or_else(|_| workspace.clone());
+                .unwrap_or_else(|_| workspace_path.display().to_string());
             let session = data.session_entry(channel_id);
             session.current_path = Some(canonical.clone());
             if session.channel_name.is_none() {
