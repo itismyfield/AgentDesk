@@ -7673,7 +7673,7 @@
   },
   {
     "category": "queue",
-    "description": "Add one item without a revision. It can name predecessors while other items have live sessions. An item without acceptance or priority stays `draft`. 422 `dependency_in_other_project` carries the request that resolves it. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "description": "Add one item without a revision. It can name predecessors while other items have live sessions. An item without acceptance or priority stays `draft`. To close a GitHub issue when the work ends, send `repo`, `issue_number` and `closes_issue: true` together. 422 `dependency_in_other_project` carries the request that resolves it. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "POST",
     "params": {
       "acceptance": {
@@ -7682,6 +7682,18 @@
         "required": false,
         "type": "array"
       },
+      "body": {
+        "description": "What to do and why. Stages read it as the item's body.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "closes_issue": {
+        "description": "true makes this item close the issue: the pipeline stage that runs `close_issue` closes it, once no other item of the same issue is unfinished. A pipeline without that stage closes nothing. false when omitted, which leaves the issue open. true needs both `repo` and `issue_number` in this request, even when the project has a repository; otherwise 422 `item_invalid`. Only one item can close an issue, and not the umbrella issue of a project: 409 `issue_in_other_project`.",
+        "location": "body",
+        "required": false,
+        "type": "boolean"
+      },
       "depends_on": {
         "description": "Item ids of the same project. Agents must name each needed result in `required_results`, keyed by item id.",
         "location": "body",
@@ -7689,8 +7701,8 @@
         "type": "array"
       },
       "id": {
-        "description": "Project id.",
-        "location": "path",
+        "description": "In the path, the project id. In the body, the id of the new item: 1 to 64 lowercase letters, digits, `-` or `_`, unique in the project and never changed later.",
+        "location": "path, body",
         "required": true,
         "type": "string"
       },
@@ -7700,11 +7712,47 @@
         "required": false,
         "type": "object"
       },
+      "issue_number": {
+        "description": "Number of the GitHub issue in `repo`, such as 123. It links the item to the issue; on its own it does not close the issue. Add `closes_issue: true` for that.",
+        "location": "body",
+        "required": false,
+        "type": "integer"
+      },
+      "level": {
+        "description": "Picks the role candidates of the pipeline with the same `level`. Candidates without a level are used when none match.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
       "priority": {
         "description": "0, 0', 1 or 2.",
         "location": "body",
         "required": false,
         "type": "string"
+      },
+      "repo": {
+        "description": "GitHub repository as `owner/name`, stored in lowercase. The project's repository when omitted, but `closes_issue: true` needs it written here.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "required_results": {
+        "description": "The result needed from each predecessor, keyed by the item ids in `depends_on`. Agents get 422 `dependency_result_required` when one is missing.",
+        "location": "body",
+        "required": false,
+        "type": "object"
+      },
+      "roi": {
+        "description": "Among items of the same priority, the higher number starts first. -32768 to 32767.",
+        "location": "body",
+        "required": false,
+        "type": "integer"
+      },
+      "skip": {
+        "description": "Ids of optional stages this item leaves out. Any other stage id returns 422 `stage_not_optional`.",
+        "location": "body",
+        "required": false,
+        "type": "array"
       },
       "title": {
         "description": "Item title.",
@@ -7739,7 +7787,7 @@
   },
   {
     "category": "queue",
-    "description": "Change item fields under `expected_revision`. Agents setting `depends_on` must supply `required_results` keyed by predecessor id. During live sessions only items without a pinned pipeline revision can change `depends_on`. Cycles return 422 `dependency_cycle`. A started item keeps its pinned body and criteria until repin. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "description": "Change item fields under `expected_revision`. It takes the body fields of `POST /api/projects/{id}/items` except `id`; fields left out keep their stored value, so an item that already has a repository and an issue number needs only `closes_issue: true` to close it. Agents setting `depends_on` must supply `required_results` keyed by predecessor id. During live sessions only items without a pinned pipeline revision can change `depends_on`. Cycles return 422 `dependency_cycle`. A started item keeps its pinned body and criteria until repin. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "PATCH",
     "params": {
       "expected_revision": {
