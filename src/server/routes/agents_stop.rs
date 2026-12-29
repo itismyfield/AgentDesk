@@ -1,3 +1,4 @@
+use super::super::respond;
 use super::*;
 use crate::services::agents::turn::find_agent_turn_session_pg;
 
@@ -18,34 +19,33 @@ pub async fn stop_agent_turn(
     Path(id): Path<String>,
 ) -> (StatusCode, Json<serde_json::Value>) {
     let Some(pool) = state.pg_pool_ref() else {
-        return super::super::respond::pool_unavailable();
+        return respond::pool_unavailable();
     };
-    let session = {
-        match agent_exists_pg(pool, &id).await {
-            Ok(true) => {}
-            Ok(false) => {
-                return (
-                    StatusCode::NOT_FOUND,
-                    Json(json!({"error": "agent not found"})),
-                );
-            }
-            Err(e) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error": format!("query: {e}")})),
-                );
-            }
-        }
+    let query_error = |error: sqlx::Error| {
+        respond::error(StatusCode::INTERNAL_SERVER_ERROR, format!("query: {error}"))
+    };
+    match agent_exists_pg(pool, &id).await {
+        Ok(true) => {}
+        Ok(false) => return respond::error(StatusCode::NOT_FOUND, "agent not found"),
+        Err(error) => return query_error(error),
+    }
+    let session = match find_agent_turn_session_pg(pool, &id).await {
+        Ok(session) => session,
+        Err(error) => return query_error(error),
+    };
 
-        match find_agent_turn_session_pg(pool, &id).await {
-            Ok(session) => session,
-            Err(e) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error": format!("query: {e}")})),
-                );
-            }
-        }
+    let reply = |status: StatusCode, details, agent_id, session_key, success| {
+        let ok = status.is_success();
+        (
+            status,
+            Json(json!(AgentTurnStopResponse {
+                details,
+                ok,
+                agent_id,
+                session_key,
+                status: if ok { success } else { "refused" },
+            })),
+        )
     };
 
     #[cfg(unix)]
@@ -55,26 +55,13 @@ pub async fn stop_agent_turn(
     {
         let stop = crate::services::chat::run_hosted_agent_stop;
         if let Some(mut body) = stop(registry, expected).await {
-            let accepted = matches!(
-                body["intent"].as_str(),
-                Some("recorded" | "already_recorded")
-            );
+            let status = match body["intent"].as_str() {
+                Some("recorded" | "already_recorded") => StatusCode::OK,
+                _ => StatusCode::CONFLICT,
+            };
             body["queue_preserved"] = json!(true);
             body["turn_completed_at"] = serde_json::Value::Null;
-            return (
-                if accepted {
-                    StatusCode::OK
-                } else {
-                    StatusCode::CONFLICT
-                },
-                Json(json!(AgentTurnStopResponse {
-                    details: body,
-                    ok: accepted,
-                    agent_id: id,
-                    session_key: session.session_key.clone(),
-                    status: if accepted { "stopping" } else { "refused" },
-                })),
-            );
+            return reply(status, body, id, session.session_key.clone(), "stopping");
         }
     }
 
@@ -103,9 +90,9 @@ pub async fn stop_agent_turn(
     };
 
     if session.session_key.trim().is_empty() {
-        return (
+        return respond::error(
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": "active session is missing session_key"})),
+            "active session is missing session_key",
         );
     }
 
@@ -124,15 +111,5 @@ pub async fn stop_agent_turn(
         &format!("사용자가 {id} 에이전트 턴 수동 중단"),
     )
     .await;
-    let ok = status.is_success();
-    (
-        status,
-        Json(json!(AgentTurnStopResponse {
-            details,
-            ok,
-            agent_id: id,
-            session_key: session.session_key,
-            status: if ok { "stopped" } else { "refused" },
-        })),
-    )
+    reply(status, details, id, session.session_key, "stopped")
 }

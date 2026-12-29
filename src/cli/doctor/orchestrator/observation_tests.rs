@@ -387,14 +387,9 @@ fn reason_aggregation_and_human_checks_preserve_safety_restrictions() {
         }
     }
     assert_eq!(highest_reason_fix_safety(&[]), FixSafety::ReadOnly);
-    let check = Check::warn(
-        "idle",
-        CheckGroup::ProviderRuntime,
-        "Idle repair",
-        "idle tmux repair",
-        "inspect the response",
-    )
-    .with_fix_safety(FixSafety::SafeIdleTmuxRepair);
+    let check = CheckTemplate::new("idle", CheckGroup::ProviderRuntime, "Idle repair")
+        .warn("idle tmux repair", "inspect the response")
+        .with_fix_safety(FixSafety::SafeIdleTmuxRepair);
     let report = build_report(
         &repair_response_options(RunContext::ManualCli),
         &[check],
