@@ -656,13 +656,13 @@ it("skips clock subscriptions for finished items and updates active elapsed minu
   const intervalSpy = vi.spyOn(window, "setInterval");
 
   for (const status of ["done", "cancelled", "failed"] as const) {
-    await act(async () => root.render(<ItemProgress item={projectItemFixture({ id: status, status, stage_entered_at: "2026-12-20T03:00:00Z" })} tr={tr} isKo />));
+    await act(async () => root.render(<ItemProgress item={projectItemFixture({ id: status, status, stage_entered_at: "2026-12-20T03:00:00Z" })} today="2026-12-20" tr={tr} isKo />));
     await settle(60_000);
   }
   expect(intervalSpy).not.toHaveBeenCalled();
 
   const startedAt = new Date(Date.now()).toISOString();
-  await act(async () => root.render(<ItemProgress item={projectItemFixture({ id: "active", status: "running", stage_entered_at: startedAt })} tr={tr} isKo />));
+  await act(async () => root.render(<ItemProgress item={projectItemFixture({ id: "active", status: "running", stage_entered_at: startedAt })} today="2026-12-20" tr={tr} isKo />));
   expect(intervalSpy).toHaveBeenCalledTimes(1);
   expect(intervalSpy).toHaveBeenLastCalledWith(expect.any(Function), 60_000);
   expect(container.querySelector("time")?.textContent).toContain("1분 미만");
