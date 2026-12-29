@@ -63,7 +63,7 @@ IFS= read -r line
 say initial
 done_with 3
 case "$line" in
-  *asks-later*) printf '{"jsonrpc":"2.0","id":"late","method":"session/request_permission","params":{"sessionId":"%s","options":[{"kind":"allow_once","optionId":"once"}]}}\n' "$sid" ;;
+  *asks-later*) printf '{"jsonrpc":"2.0","id":"late","method":"session/request_permission","params":{"sessionId":"%s","toolCall":{"kind":"switch_mode","toolCallId":"exit"},"options":[{"kind":"allow_once","optionId":"implement_plan"}]}}\n' "$sid" ;;
   *talks-later*) say 'on its own' ;;
   *leaves-tool*) sleep 600 >/dev/null 2>&1 & echo $! > "${0%/*}/tool.pid" ;;
   *exits-first*)

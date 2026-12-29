@@ -30,11 +30,13 @@ Pocket ID에서 작업 앱만 `accessTokenDurationMinutes`를 10분으로 설정
 
 | 도구 | 권한 | 입력 | 출력 |
 |---|---|---|---|
-| submit_work | work:submit | request_id(UUID), agent(허용된 에이전트 ID), text | 같은 ID를 유지하며 현재 상태 반환 |
+| submit_work | work:submit | request_id(UUID), agent(맡길 수 있는 ID 중 선택), text | 새 접수는 waiting, 재시도는 현재 상태 또는 번호 충돌 |
 | work_status | work:read | request_id | 자기 요청 상태 |
 | work_result | work:read | request_id | 상태와 확정된 최종 답. 최초 제공 시각을 기록한다. |
 
 사이드카는 발급자·리소스·주체·검증한 클라이언트를 순서대로 담은 JSON 배열의 UTF-8 SHA-256 소문자 hex를 내부 신원으로 쓴다. 본체의 remote_agents.inbound에서 신원별 허용 목록을 확인한다. 사설 POST /work는 기존 홈 노드 listener와 별도 자격을 쓴다. 일반 AgentDesk API, DB, 포럼 주소, 실행 ID, 이벤트 구독은 외부로 제공하지 않는다. 새 도구를 열 때는 사이드카 등록·권한, 본체의 사설 처리 형식과 허용 정책이 모두 필요하다.
+
+사설 `probe`는 접수와 같은 권한·연결 확인을 통과한 에이전트의 ID와 표시할 수 있는 이름만 준다. 사이드카는 `submit_work`의 `agent` 선택값에 ID를 넣고 설명에 이름을 함께 보인다. 빈 목록이면 작업 도구를 숨긴다. 목록 필드가 없는 구버전과 연결하면 기존 문자열 입력을 유지한다.
 
 점박이는 기존 mailbox:read, mailbox:write, mailbox:events 계약을 유지한다. read_request, reply, report_progress, publish_message와 이벤트는 Gemini에 주지 않는다. 점박이 outbound 허용 목록, 호출자와 구독 소유권은 그대로다. 홈 허용 목록에서 등록을 폐기하면 새 접수·수락·조회가 거절된다. 이미 실행 중인 턴을 무관한 채널 중지로 취소하지 않는다.
 
@@ -44,7 +46,7 @@ remote_agent_requests의 request_text와 input_digest를 같은 행에 저장한
 
 | 사건 | 전이와 증거 |
 |---|---|
-| 접수 | 요청 UUID를 고정한다. 동일 주체·대상·원문 재시도는 현재 상태를 돌려준다. 충돌은 거절한다. registered 상태이며 외부 표시는 waiting이다. |
+| 접수 | 새 일마다 임의의 UUID를 만든다. 동일 주체·대상·원문 재시도는 미정산이거나 최초 승인 기한 안이면 현재 상태를 돌려준다. 정산이 끝나고 최초 기한도 지나면 같은 내용도 번호 충돌(409)로 거절한다. 조회는 기존 번호를 유지한다. 새 접수는 registered 상태이며 외부 표시는 waiting이다. |
 | 게시 | 기존 pending → posting → disabled 게시 영수증을 사용한다. 영수증을 잃으면 포럼에서 기존 마커를 대조한다. |
 | 시작 | 소유자 버튼 확인 후 progress로 전환하고 한 선택 이벤트를 저장한다. 실제 입력은 외부 요청과 보낸 쪽을 표시한 원문이다. 선택·의견 모두 승인 해시와 일치해야 턴 조립과 대기열에서 문구를 그대로 보존한다. |
 | 거절·만료 | 거절은 기록만 남기고 닫는다. 미선택 만료·게시 실패도 종료한다. 자동 승인하지 않는다. |
