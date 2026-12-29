@@ -35,6 +35,7 @@ pub struct DecisionProvenance {
     channel_id: u64,
     actor_id: u64,
     text_sha256: String,
+    external_work: bool,
 }
 
 impl DecisionProvenance {
@@ -58,6 +59,10 @@ impl DecisionProvenance {
         self.actor_id
     }
 
+    pub fn external_work(&self) -> bool {
+        self.external_work
+    }
+
     pub fn approves(&self, text: &str) -> bool {
         hex::encode(Sha256::digest(text.as_bytes())) == self.text_sha256
     }
@@ -73,6 +78,7 @@ impl DecisionProvenance {
             origin: format!("decision:{event_id}"),
             channel_id: 7,
             actor_id,
+            external_work: false,
             text_sha256: hex::encode(Sha256::digest(text.as_bytes())),
         }
     }
@@ -82,27 +88,31 @@ pub async fn load_event(
     pool: &PgPool,
     event_id: Uuid,
 ) -> Result<Option<DecisionProvenance>, sqlx::Error> {
-    let row: Option<(String, String, String, String, String)> = sqlx::query_as(
-        "SELECT kind, origin, logical_channel_id, actor_user_id, text_sha256
-         FROM decision_input_events WHERE event_id = $1",
+    let row: Option<(String, String, String, String, String, bool)> = sqlx::query_as(
+        "SELECT kind, origin, logical_channel_id, actor_user_id, text_sha256,
+                EXISTS(SELECT 1 FROM remote_agent_requests WHERE work_decision=e.request_id AND work_owner IS NOT NULL)
+         FROM decision_input_events e WHERE event_id = $1",
     )
     .bind(event_id)
     .fetch_optional(pool)
     .await?;
-    Ok(row.and_then(|(kind, origin, channel, actor, text_sha256)| {
-        (event_of_origin(&origin) == Some(event_id)).then_some(())?;
-        Some(DecisionProvenance {
-            event_id,
-            kind: match kind.as_str() {
-                "selection" => EventKind::Selection,
-                _ => EventKind::Opinion,
-            },
-            origin,
-            channel_id: channel.parse().ok()?,
-            actor_id: actor.parse().ok()?,
-            text_sha256,
-        })
-    }))
+    Ok(row.and_then(
+        |(kind, origin, channel, actor, text_sha256, external_work)| {
+            (event_of_origin(&origin) == Some(event_id)).then_some(())?;
+            Some(DecisionProvenance {
+                event_id,
+                kind: match kind.as_str() {
+                    "selection" => EventKind::Selection,
+                    _ => EventKind::Opinion,
+                },
+                origin,
+                channel_id: channel.parse().ok()?,
+                actor_id: actor.parse().ok()?,
+                text_sha256,
+                external_work,
+            })
+        },
+    ))
 }
 
 enum_labels!(

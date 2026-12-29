@@ -101,6 +101,10 @@ pub async fn ask(
             };
             (status, Json(json!(answer)))
         }
+        Err(AskError::Unclear(error, message)) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"error":error,"message":message})),
+        ),
         Err(AskError::Invalid(rule @ ("decision_post_too_long" | decisions::images::RULE))) => {
             fail(StatusCode::UNPROCESSABLE_ENTITY, rule)
         }
