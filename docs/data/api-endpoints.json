@@ -2,7 +2,7 @@
   {
     "category": "ops",
     "curl_example": "curl http://localhost:8791/api/health",
-    "description": "Health check with `server_up` minimum readiness and `fully_recovered` startup recovery completion. Release-source fields are independent only after the whole manifest parses against the expected schema; a type mismatch in any recognized field, including optional `generated_at`, conservatively rejects the whole manifest as `manifest_invalid_json` and `unobserved`.",
+    "description": "Public health summary. Check server_up for basic readiness and fully_recovered for recovery progress. The examples show selected fields.",
     "error_example": {
       "request": {},
       "response": {
@@ -11,17 +11,7 @@
         "degraded_reasons": [
           "db_unavailable"
         ],
-        "error": "db connection failing",
-        "fully_recovered": false,
-        "release_source": {
-          "generated_at": "2026-08-12T00:00:00Z",
-          "observation_failures": [
-            "repo_head_missing",
-            "latest_postgres_migration_missing",
-            "repo_dirty_missing"
-          ],
-          "observation_status": "unobserved"
-        },
+        "ok": false,
         "server_up": false,
         "status": "unhealthy"
       },
@@ -31,64 +21,11 @@
     "example": {
       "request": {},
       "response": {
-        "dashboard": true,
         "db": true,
-        "deferred_hooks": 0,
         "degraded": false,
         "degraded_reasons": [],
-        "delivery_record_rollout": {
-          "authority_enabled": true,
-          "configuration_warnings": [],
-          "dedup_authority": "durable_delivery_record_frontier",
-          "flag_source": {
-            "authority": "compiled_default",
-            "shadow": "compiled_default"
-          },
-          "mode": "authority_only",
-          "same_turn_backward_write_enforcement": "enforcing",
-          "shadow_enabled": false,
-          "warning_count": 0
-        },
         "fully_recovered": true,
-        "intake_routing": {
-          "configuration_warnings": [],
-          "env_override": null,
-          "mode": "disabled",
-          "source": "yaml",
-          "warning_count": 0,
-          "yaml": {
-            "enabled": false,
-            "forward_pre_claim_timeout_secs": 12,
-            "mode": "observe",
-            "stale_claim_recovery_secs": 60
-          }
-        },
-        "latest_startup_doctor": {
-          "artifact_path": "~/.adk/release/runtime/doctor/startup/123-456.json",
-          "available": true,
-          "boot_id": "123-456",
-          "completed_at": "2026-04-26T14:49:17+09:00",
-          "detail_endpoint": "/api/doctor/startup/latest",
-          "failed_count": 0,
-          "started_at": "2026-04-26T14:49:14+09:00",
-          "status": "warned",
-          "summary": {
-            "failed": 0,
-            "passed": 21,
-            "total": 24,
-            "warned": 3
-          },
-          "warned_count": 3
-        },
-        "queue_depth": 0,
-        "recovery_duration": 0.12,
-        "release_source": {
-          "deployed_latest_postgres_migration": "0104_example.sql",
-          "deployed_repo_dirty": "false",
-          "deployed_repo_head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0002",
-          "generated_at": "2026-08-12T00:00:00Z",
-          "observation_status": "observed"
-        },
+        "ok": true,
         "server_up": true,
         "status": "healthy"
       },
@@ -102,12 +39,12 @@
   {
     "category": "ops",
     "curl_example": "curl http://localhost:8791/api/health/detail",
-    "description": "Detailed health returns 200 or 503 according to server health, 401 for missing required credentials and 403 for disallowed peers. It includes provider diagnostics and the latest startup doctor detail. route_calls maps matched API path templates to cumulative request counts since process start across methods and statuses. Unmatched paths are not counted. The keys contain no query strings or concrete path parameter values. This field is not included in public health. decision_gate.calls counts each judgement sent to Gemini once, including failures and fallback under the same deadline. decision_gate.input_tokens sums the input usage Gemini reports. Both counters accumulate since server start and include the issue-duplicate check. When an opened image matches its source record, running_binary includes the exact source_sha, binary_digest and reporting instance_id with its boot age and observation time.",
+    "description": "Detailed health includes provider diagnostics, startup checks and request counters. route_calls counts requests by matched path since startup, across methods and response codes. decision_gate reports the number of judgments and the input tokens reported for them. The example shows selected fields.",
     "error_example": {
       "request": {},
       "response": {
-        "error": "auth_token required for non-loopback host",
-        "ok": false
+        "code": "peer_not_allowed",
+        "error": "forbidden"
       },
       "scenario": "error",
       "status": 403
@@ -119,81 +56,10 @@
           "calls": 3,
           "input_tokens": 142
         },
-        "delivery_record_rollout": {
-          "authority_enabled": true,
-          "configuration_warnings": [],
-          "dedup_authority": "durable_delivery_record_frontier",
-          "flag_source": {
-            "authority": "compiled_default",
-            "shadow": "compiled_default"
-          },
-          "mode": "authority_only",
-          "same_turn_backward_write_enforcement": "enforcing",
-          "shadow_enabled": false,
-          "warning_count": 0
-        },
         "fully_recovered": true,
-        "intake_routing": {
-          "configuration_warnings": [],
-          "env_override": null,
-          "mode": "observe",
-          "source": "yaml",
-          "warning_count": 0,
-          "yaml": {
-            "enabled": true,
-            "forward_pre_claim_timeout_secs": 12,
-            "mode": "observe",
-            "stale_claim_recovery_secs": 60
-          }
-        },
-        "latest_startup_doctor": {
-          "artifact_path": "~/.adk/release/runtime/doctor/startup/123-456.json",
-          "available": true,
-          "detail_endpoint": "/api/doctor/startup/latest",
-          "failed_checks": [
-            {
-              "id": "data_directory",
-              "status": "fail"
-            }
-          ],
-          "failed_count": 1,
-          "followup_context": "restart_followup",
-          "non_fatal": true,
-          "run_context": "startup_once",
-          "status": "failed",
-          "summary": {
-            "failed": 1,
-            "passed": 21,
-            "total": 25,
-            "warned": 3
-          },
-          "warned_checks": [
-            {
-              "id": "disk_usage",
-              "status": "warn"
-            }
-          ],
-          "warned_count": 3
-        },
-        "mailboxes": [
-          {
-            "channel_id": 42,
-            "provider": "claude"
-          }
-        ],
-        "release_source": {
-          "deployed_repo_dirty": "false",
-          "deployed_repo_head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0002",
-          "generated_at": "2026-08-12T00:00:00Z",
-          "node_hostname": "node-b",
-          "observation_failures": [
-            "latest_postgres_migration_missing"
-          ],
-          "observation_status": "partial"
-        },
         "route_calls": {
-          "/api/campaigns/{id}/nodes/{node_id}": 12,
-          "/api/health/detail": 3
+          "/api/health/detail": 3,
+          "/api/project-runs/{run}": 12
         },
         "server_up": true,
         "status": "healthy"
@@ -674,12 +540,6 @@
       },
       "message": {
         "description": "Alias for content",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "notice_class": {
-        "description": "Purpose of the message for secretary-channel push: answer, progress, unrequested or reminder; without it the source label decides",
         "location": "body",
         "required": false,
         "type": "string"
@@ -8310,6 +8170,21 @@
       }
     },
     "path": "/api/project-runs/{run}",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "Ask the node assigned to this run whether the agent thread has already received its input. Returns true or false, 409 if this node does not own the run, or 503 if the check cannot be completed.",
+    "method": "GET",
+    "params": {
+      "run": {
+        "description": "Run UUID.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/project-runs/{run}/receipt",
     "subcategory": "projects"
   },
   {
