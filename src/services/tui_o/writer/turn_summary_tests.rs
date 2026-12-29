@@ -154,7 +154,10 @@ fn codex_abort_before_the_first_answer_yields_one_cancelled_line() {
     let lines = summaries(&work);
     assert_eq!((work.len(), lines.len()), (1, 1), "{work:?}");
     assert_eq!(lines[0].unit_key.native_key, "ours#turn_end");
-    assert!(lines[0].payload.contains("중단"), "{}", lines[0].payload);
+    assert_eq!(
+        lines[0].payload,
+        "답변을 멈췄어요. 따로 하실 일은 없어요.\n-# 작업 정보 · 2초 (15:00)"
+    );
     assert!(derive.derive(&abort).is_empty());
 
     let mut old = enabled(ShadowProvider::Codex, inputs(None));

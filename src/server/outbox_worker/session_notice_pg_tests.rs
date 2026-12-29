@@ -682,7 +682,8 @@ async fn i10742_a_stall_notice_made_while_discord_blocks_arrives_with_the_time_i
     drain_message_outbox_once(&pool, &registry, "recovered-consumer").await;
     let posts = discord.posts();
     assert_eq!(posts.len(), 1, "{posts:?}");
-    let arrived = posts[0].1["content"].as_str().unwrap();
+    assert_eq!(posts[0].1["content"], "");
+    let arrived = posts[0].1["embeds"][0]["description"].as_str().unwrap();
     assert!(arrived.contains(&made), "{arrived}");
     assert!(
         made.starts_with(&before) || made.starts_with(&after),
