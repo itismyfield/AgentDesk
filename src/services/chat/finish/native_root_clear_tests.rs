@@ -428,7 +428,7 @@ async fn restarted_unresolved_clear(
                 .unwrap()
         };
         rig.core.reachable(false);
-        let failed = clear(ClearCommand::Slash).await;
+        let failed = clear(ClearCommand::Slash(2)).await;
         rig.core.reachable(true);
         assert!(!failed.confirmed());
         retry(&shared).await;
@@ -461,7 +461,7 @@ async fn restarted_unresolved_clear(
             drop(state);
             match variant {
                 14 => {
-                    let report = clear(ClearCommand::Slash).await;
+                    let report = clear(ClearCommand::Slash(2)).await;
                     assert!(report.confirmed(), "{report:?}");
                 }
                 _ => {

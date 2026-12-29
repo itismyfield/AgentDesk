@@ -39,6 +39,18 @@ async fn worker_reconciled(restart: &RestartLifecycle) -> bool {
 
 pub fn run_bot_maybe_spawn_intake_worker(shared: &Arc<SharedData>, provider: &ProviderKind) {
     super::owner_cleanup::spawn(shared, provider);
+    #[cfg(windows)]
+    if shared.pg_pool.is_some() {
+        let worker = shared.clone();
+        crate::services::resident_loops::spawn_resident(
+            format!("{}:channel_control", provider.as_str()),
+            async move {
+                if worker_reconciled(&worker.restart).await {
+                    crate::services::chat::actions::channel_control::listen(worker).await;
+                }
+            },
+        );
+    }
     let intake_routing =
         crate::services::cluster::intake_router_hook::effective_intake_routing_config();
     if intake_routing.worker_consumer_should_spawn()

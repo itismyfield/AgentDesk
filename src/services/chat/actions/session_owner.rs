@@ -26,10 +26,12 @@ pub async fn remote_clear_owner(
         return Ok(active);
     }
     let active_local = active.is_some();
+    let foreign_home = crate::services::session_host::surface_policy::effective_home(channel.get())
+        .is_some_and(|node| node != local);
     let sessions = remote_session(shared, pool, provider, channel, &local, active_local);
     match tokio::time::timeout(CLEAR_SESSIONS_READ_LIMIT, sessions).await {
         Ok(checked) => checked,
-        Err(error) if active_local => Err(unread_owner(error)),
+        Err(error) if active_local || foreign_home => Err(unread_owner(error)),
         Err(_) => {
             tracing::warn!(
                 channel_id = channel.get(),
@@ -56,7 +58,9 @@ async fn remote_session(
     if !active_local || hosted_local != local {
         match host_decision_of(shared, provider, channel.get()).await {
             Hosted { execution_node, .. } => execution_nodes.push(execution_node),
-            Unconfigured if !active_local => execution_nodes.extend(effective_home(channel.get())),
+            Unconfigured | Hold(_) if !active_local => {
+                execution_nodes.extend(effective_home(channel.get()))
+            }
             _ => {}
         }
     }
@@ -66,7 +70,7 @@ async fn remote_session(
         None => {}
     }
     execution_nodes.retain(|node| *node != hosted_local);
-    if !execution_nodes.is_empty() {
+    if active_local && !execution_nodes.is_empty() {
         let online = online_nodes(pool).await?;
         execution_nodes.retain(|node| online.contains(node));
     }
