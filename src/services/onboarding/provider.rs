@@ -69,16 +69,22 @@ pub async fn check_provider(
     .await
     .unwrap_or_else(|_| crate::services::platform::probe_provider_binary_version(cmd));
     let resolution = probe.resolution;
-    let failure_kind = resolution.failure_kind.clone().or(probe.probe_failure_kind);
+    let mut failure_kind = resolution.failure_kind.clone().or(probe.probe_failure_kind);
     let installed = resolution.resolved_path.is_some();
     let version = probe.version_output;
 
     let first_run = version.is_some()
         && provider == ProviderKind::Claude
         && claude_setup_complete().await != Some(true);
-    let logged_in = version.is_some()
-        && !first_run
-        && provider_login_status(&provider, &resolution).await == ProgramState::Ready;
+    let status = if first_run || (installed && version.is_none()) {
+        ProgramState::Unavailable
+    } else {
+        provider_login_status(&provider, &resolution).await
+    };
+    if status == ProgramState::Unavailable {
+        failure_kind.get_or_insert_with(|| "login_unavailable".into());
+    }
+    let logged_in = status == ProgramState::Ready;
 
     (
         StatusCode::OK,
@@ -88,6 +94,8 @@ pub async fn check_provider(
             install: setup.install,
             login: if first_run {
                 "Claude 첫 설정이 끝났는지 확인하지 못했어요. 터미널에서 claude 명령을 한 번 실행해 첫 설정을 마친 뒤 다시 확인해 주세요."
+            } else if status == ProgramState::Unavailable {
+                "CLI 상태를 확인할 수 없어요. 실행 경로와 권한을 확인한 뒤 다시 검사해 주세요."
             } else {
                 setup.manual
             },
@@ -130,10 +138,17 @@ pub async fn require_provider(provider: &str) -> Result<(), String> {
             logged_in: true, ..
         } => Ok(()),
         Checked {
+            failure_kind: Some(reason),
+            login,
+            ..
+        } if reason != "not_found" => Err(format!(
+            "{provider}: CLI 확인 불가. 실행 경로와 권한을 확인하세요. {login}"
+        )),
+        Checked {
             installed: true,
             login,
             ..
-        } => Err(format!("{provider}: CLI 준비가 필요합니다. {login}")),
+        } => Err(format!("{provider}: 로그인 필요. {login}")),
         Checked { install, login, .. } => Err(format!(
             "{provider}: CLI 설치가 필요합니다. {} / {login}",
             super::dependencies::install_hint(install)

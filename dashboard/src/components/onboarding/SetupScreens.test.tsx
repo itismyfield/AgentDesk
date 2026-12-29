@@ -258,3 +258,45 @@ it("says that setup finished without a terminal engine", async () => {
   await finish("hc");
   expect(container.textContent).not.toContain("터미널 엔진이 정해지지 않아");
 });
+
+it("ignores the expired first reply even when it arrives after retry", async () => {
+  const pending: Array<(text: string) => void> = [];
+  const starts: string[] = [];
+  const target = { agent_id: "helper", channel_id: "12345" };
+  replies = {
+    "GET /api/onboarding/status": { completed: true, guild_id: "98765", agents: [target], partial_apply: false },
+    "GET /api/doctor/startup/latest": { artifact: null },
+    "GET /api/onboarding/memory": { connected: true },
+    "POST /api/agents/helper/turn/start": { ok: true, channel_id: target.channel_id },
+  };
+  const original = fetch;
+  vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+    if (url.endsWith("/turn/start")) starts.push(JSON.parse(String(init.body)).origin_id);
+    if (!url.includes("/input-result?")) return original(url, init);
+    const origin_id = new URL(url, "http://localhost").searchParams.get("origin_id");
+    return { ok: true, status: 200, json: () => new Promise((resolve) => {
+      pending.push((text) => resolve({ ...target, origin_id, contract: "input-result-v1", ok: true, consumption: "consumed",
+        terminal: { outcome: "completed", status: "success", final_answer_text: text } }));
+    }) };
+  });
+  await show(<SetupFollowUp tr={ko} />);
+  expect(starts).toHaveLength(0);
+  expect(button("시험 전송")).toBeDefined();
+  vi.useFakeTimers();
+  try {
+    await act(async () => { button("시험 전송")!.click(); button("시험 전송")!.click(); });
+    expect(starts).toHaveLength(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+    expect(container.textContent).toContain("시간이 지났어요");
+    await act(async () => button("다시 전송")!.click());
+    expect(new Set(starts).size).toBe(2);
+    await act(async () => pending[0]("지난 답변"));
+    expect(container.textContent).not.toContain("첫 답변을 받았어요");
+    expect(container.textContent).not.toContain("지난 답변");
+    await act(async () => pending[1]("이번 답변"));
+    expect(container.textContent).toContain("첫 답변을 받았어요");
+    expect(container.textContent).toContain("이번 답변");
+  } finally {
+    vi.useRealTimers();
+  }
+});

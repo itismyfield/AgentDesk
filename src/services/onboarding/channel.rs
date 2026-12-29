@@ -6,7 +6,8 @@ use serde_json::json;
 use crate::error::{AppError, AppResult};
 
 use super::{
-    ChannelMapping, CompleteBody, DISCORD_API_BASE, discord_list_guild_channels,
+    ChannelMapping, CompleteBody, build_discord_reqwest_client, discord_api_base_url,
+    discord_list_guild_channels,
     init::{load_onboarding_config, onboarding_config_path},
 };
 
@@ -120,7 +121,7 @@ impl OnboardingValidateTokenResponse {
 pub async fn validate_token(
     body: ValidateTokenBody,
 ) -> (StatusCode, Json<OnboardingValidateTokenResponse>) {
-    let client = reqwest::Client::new();
+    let client = build_discord_reqwest_client();
     let response = match super::discord_get(&client, &body.token, "/users/@me").await {
         Ok(r) if r.status().is_success() => {
             let user: serde_json::Value = r.json().await.unwrap_or(json!({}));
@@ -178,11 +179,14 @@ pub async fn channels_post(
         .token
         .or_else(saved_onboarding_bot_token)
         .ok_or_else(|| AppError::bad_request("No token provided"))?;
-    let client = reqwest::Client::new();
+    let client = build_discord_reqwest_client();
 
     let guilds: Vec<serde_json::Value> =
         match super::discord_get(&client, &token, "/users/@me/guilds").await {
-            Ok(r) if r.status().is_success() => r.json().await.unwrap_or_default(),
+            Ok(r) if r.status().is_success() => r
+                .json()
+                .await
+                .map_err(|_| AppError::bad_request("Recheck the Discord guild list"))?,
             _ => {
                 return Ok((
                     StatusCode::OK,
@@ -197,9 +201,12 @@ pub async fn channels_post(
     let mut result_guilds = Vec::new();
     for guild in &guilds {
         let guild_id = guild["id"].as_str().unwrap_or_default();
-        let channels = discord_list_guild_channels(&client, &token, DISCORD_API_BASE, guild_id)
-            .await
-            .unwrap_or_default();
+        let channels =
+            discord_list_guild_channels(&client, &token, &discord_api_base_url(), guild_id)
+                .await
+                .map_err(|_| {
+                    AppError::bad_request("Recheck Discord channel access and reload the list")
+                })?;
         result_guilds.push(OnboardingGuild {
             id: guild_id.to_owned(),
             name: guild["name"].as_str().unwrap_or_default().to_owned(),
@@ -301,6 +308,7 @@ fn resolve_targets(
             })
         });
         let wanted = prior
+            .filter(|c| !c.channel_id.is_empty())
             .map(|c| c.channel_id.as_str())
             .or_else(|| provided.then_some(m.channel_id.trim()));
         let mut matches = channels.iter().filter(|c| {
@@ -313,6 +321,16 @@ fn resolve_targets(
         let current = matches.next();
         if matches.next().is_some() || (wanted.is_some() && current.is_none()) {
             return Err("Select a unique text channel in this guild and category".into());
+        }
+        if checkpoint.is_some_and(|s| {
+            s.channels.iter().any(|c| {
+                c.channel_id.is_empty()
+                    && c.role_id == m.role_id
+                    && c.requested_channel_name == name
+            })
+        }) && current.is_none_or(|c| c.name != name)
+        {
+            return Err("Channel creation was interrupted. Refresh the list and select the channel by ID before retrying".into());
         }
         let scope = match (&m.category, current) {
             (Some(parent), None) => Some(
@@ -330,7 +348,7 @@ fn resolve_targets(
             Some(c) => m.resolved(
                 &c.id.to_string(),
                 &c.name,
-                if prior.is_some() {
+                if prior.is_some_and(|c| !c.channel_id.is_empty()) {
                     Checkpoint
                 } else if provided {
                     ProvidedId
