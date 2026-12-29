@@ -1,6 +1,7 @@
 import type { SelectableOnboardingGuild as Guild } from "./onboardingDraft";
 import { useState, useEffect, useCallback, useRef } from "react";
 import {
+  discordChannelName,
   readOnboardingDraft,
   type AgentDef,
   type BotInfo,
@@ -29,7 +30,7 @@ interface Props {
 }
 
 export default function OnboardingWizard({ isKo, onComplete }: Props) {
-  const tr = (ko: string, en: string) => (isKo ? ko : en);
+  const tr = useCallback((ko: string, en: string) => (isKo ? ko : en), [isKo]);
   const initialDraftRef = useRef<OnboardingDraft | null>(null);
   if (initialDraftRef.current === null) {
     initialDraftRef.current = readOnboardingDraft();
@@ -97,12 +98,16 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
     );
   const agentsReady = Boolean(required && !required.includes("agents"));
   const customAgentsReady = Boolean(required && !required.includes("description"));
-  const hasSelectedGuild = Boolean(required && !required.includes("selected_guild"));
-  const channelAssignmentsReady = Boolean(required && !required.includes("channel_assignments"));
+  const guild = guilds.find((g) => g.id === selectedGuild);
+  const hasSelectedGuild = Boolean(guild && required && !required.includes("selected_guild"));
+  const unverified = channelAssignments.some((a) => a.channelId
+    ? !guild?.channels.some((c) => c.id === a.channelId)
+    : guild?.channels.some((c) => discordChannelName(c.name) === discordChannelName(a.channelName)));
+  const channelAssignmentsReady = Boolean(!unverified && required && !required.includes("channel_assignments"));
   const newChannelCount = channelAssignments.filter((assignment) => !assignment.channelId).length;
   const ownerIdValid = !ownerId.trim() || /^\d{17,20}$/.test(ownerId.trim());
   const overwriteAcknowledged = Boolean(required && !required.includes("confirm_rerun_overwrite"));
-  const completionReady = ownerIdValid && required?.length === 0 && Boolean(engineSetup?.ready) && !checkingProviders &&
+  const completionReady = hasSelectedGuild && channelAssignmentsReady && ownerIdValid && required?.length === 0 && Boolean(engineSetup?.ready) && !checkingProviders &&
     providerBotsReady && commandReady && notifyReady && providersReady;
 
   const setRailItemRef = useCallback((stepNumber: number, node: HTMLDivElement | null) => {
@@ -242,8 +247,8 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
   }, [dependenciesEnabled, checkProviders]);
 
   useEffect(() => {
-    if (step === 4 && guilds.length === 0) void fetchChannels();
-  }, [step, guilds.length, fetchChannels]);
+    if (step === 4) void fetchChannels();
+  }, [step, fetchChannels]);
 
   useEffect(() => {
     if (agents.length > 0) {
@@ -272,7 +277,6 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
     }
   }, [agents, primaryProvider, selectedTemplate]);
 
-  const guild = guilds.find((g) => g.id === selectedGuild);
   const {
     applySummary,
     draftNoticeDetail,
@@ -311,6 +315,10 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
     uniqueProviders,
     validatedProviderCount,
   });
+
+  if (!draftSyncReady) {
+    return <div role="status">{error || tr("저장된 설정을 확인하고 있어요.", "Checking saved setup.")}</div>;
+  }
 
   const stepProps = { goToStep, stepHeadingRef, tr };
 
@@ -356,6 +364,18 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
         />
       )}
 
+      {step >= 2 && !completionChecklist && !checkingProviders && !providersReady && (
+        <div role="status" className="text-sm text-[var(--warn-fg)]">
+          {uniqueProviders.filter((provider) => !providerStatuses[provider]?.logged_in).map((provider) => {
+            const status = providerStatuses[provider];
+            return <div key={provider}>{provider} · {status?.failure_kind === "unavailable" || !status
+              ? status?.login || tr("확인 불가. CLI 실행 경로와 권한을 확인한 뒤 다시 검사하세요.", "Cannot verify. Check CLI path and permissions, then re-check.")
+              : status.installed ? status.login : tr("CLI 설치 후 로그인하세요.", "Install the CLI and sign in.")}</div>;
+          })}
+          {step !== 2 && <button type="button" className="underline" onClick={() => goToStep(2)}>{tr("AI 서비스 준비 단계로 돌아가기", "Return to AI provider setup")}</button>}
+        </div>
+      )}
+
       {step === 2 && (
         <Step2ProviderVerification
           {...stepProps}
@@ -392,6 +412,14 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
           setExpandedAgent={setExpandedAgent}
           step3Checklist={step3Checklist}
         />
+      )}
+
+      {step === 4 && (!guild || unverified) && (
+        <div role="status" className="text-sm text-[var(--warn-fg)]">
+          {tr("서버와 채널을 확인해 주세요. 같은 이름의 채널이 있으면 목록에서 직접 선택하세요.", "Verify the server and channels. Select any same-name channel explicitly from the list.")}
+          <button type="button" className="ml-2 underline" onClick={() => void fetchChannels()}>{tr("목록 다시 확인", "Reload list")}</button>
+          {selectedGuild && !guild && guilds.length === 1 && <button type="button" className="ml-2 underline" onClick={() => setSelectedGuild(guilds[0].id)}>{guilds[0].name} {tr("선택", "Select")}</button>}
+        </div>
       )}
 
       {step === 4 && (

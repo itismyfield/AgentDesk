@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { z } from "zod";
 
-import type { OnboardingMemoryResponse } from "../../api/generated/dashboardResponses";
-import { request } from "../../api/httpClient";
+import type { OnboardingCompletionState, OnboardingConnectionStatus, OnboardingMemoryResponse } from "../../api/generated/dashboardResponses";
+import { readLocalStorageValue, removeLocalStorageValue, writeLocalStorageValue } from "../../lib/useLocalStorage";
+import { ONBOARDING_DRAFT_STORAGE_KEY } from "../onboardingDraft";
+import { ApiRequestError, request } from "../../api/httpClient";
 import { CopyWell } from "../agent-manager/CardDetailParts";
 import { Cap, type DotTone } from "../common/KitPrimitives";
 import { SettingsNotice } from "../settings/SettingsPrimitives";
@@ -40,7 +42,164 @@ export function checkHealth({ status, detail, evidence }: Pick<Check, "status" |
   return state === "skipped" || state === "missing_config" || /^(not installed|not configured|(\w+ )?disabled)/.test(detail) ? "off" : "ok";
 }
 
+const inputResult = z.object({
+  contract: z.literal("input-result-v1"),
+  ok: z.literal(true),
+  agent_id: z.string(),
+  channel_id: z.string(),
+  origin_id: z.string(),
+  consumption: z.enum(["accepted", "consumed", "retained"]),
+  terminal: z.object({
+    outcome: z.string(),
+    status: z.string(),
+    final_answer_text: z.string().nullish(),
+  }).nullable(),
+});
+
+const replyAttempt = z.object({
+  origin_id: z.string().regex(/^setup-[a-f0-9]{32}$/),
+  until: z.number().int(),
+});
+type Attempt = z.infer<typeof replyAttempt>;
+const replyWindow = 120_000;
+const savedAttempt = (key: string) =>
+  replyAttempt.safeParse(readLocalStorageValue<unknown>(key, null, { warnOnInvalid: false })).data;
+type Target = { agent: string; channel: string; label: string; key: string };
+type ReplyPhase = "idle" | "waiting" | "expired" | "failed" | "received";
+
+function replyTarget(status: OnboardingConnectionStatus): Target | null {
+  if (!status.completed || status.partial_apply || !status.guild_id) return null;
+  const saved = status.completion_state as OnboardingCompletionState | null;
+  if (saved && (saved.stage !== "completed" || saved.guild_id !== status.guild_id)) return null;
+  const first = saved?.channels?.[0];
+  const connected = status.agents.filter((a) => a.agent_id && /^[1-9]\d*$/.test(a.channel_id ?? ""));
+  const agent = connected.find((a) => a.agent_id === first?.role_id) ?? connected[0];
+  if (!agent?.channel_id) return null;
+  const name = first?.role_id === agent.agent_id && first.channel_id === agent.channel_id ? first.channel_name : null;
+  return {
+    agent: agent.agent_id,
+    channel: agent.channel_id,
+    label: name ? `#${name} (${agent.channel_id})` : agent.channel_id,
+    key: [ONBOARDING_DRAFT_STORAGE_KEY, "reply", status.guild_id, agent.agent_id, agent.channel_id].join(":"),
+  };
+}
+
+function transient(error: unknown) {
+  if (error instanceof ApiRequestError) return error.status === 408 || error.status === 429 || error.status >= 500;
+  return error instanceof TypeError || (error instanceof Error && error.message.startsWith("Request timeout:"));
+}
+
+function FirstReply({ target, tr }: { target: Target; tr: Tr }) {
+  const [phase, setPhase] = useState<ReplyPhase>("idle");
+  const [answer, setAnswer] = useState("");
+  const active = useRef<AbortController | null>(null);
+  const { agent, channel, key } = target;
+
+  const track = useCallback((attempt: Attempt, send: boolean) => {
+    if (active.current) return;
+    const control = new AbortController();
+    active.current = control;
+    const signal = control.signal;
+    const { origin_id, until } = attempt;
+    const base = `/api/agents/${encodeURIComponent(agent)}`;
+    const options = { signal, maxRetries: 0, suppressErrorToast: true };
+    let timer: ReturnType<typeof setTimeout>;
+    const finish = (state: ReplyPhase, text = "") => {
+      if (signal.aborted) return;
+      control.abort();
+      active.current = null;
+      if (savedAttempt(key)?.origin_id === origin_id) removeLocalStorageValue(key);
+      setPhase(state);
+      setAnswer(text);
+    };
+    const remaining = until - Date.now();
+    if (remaining <= 0 || remaining > replyWindow) return finish("idle");
+    const deadline = setTimeout(() => finish("expired"), remaining);
+    signal.addEventListener("abort", () => {
+      clearTimeout(timer);
+      clearTimeout(deadline);
+    }, { once: true });
+    const current = () => {
+      if (signal.aborted) return false;
+      if (Date.now() >= until) finish("expired");
+      else if (savedAttempt(key)?.origin_id !== origin_id) finish("failed");
+      return !signal.aborted;
+    };
+    const poll = async () => {
+      if (!current()) return;
+      try {
+        const result = await request(`${base}/input-result?origin_id=${encodeURIComponent(origin_id)}`, options, inputResult);
+        if (!current()) return;
+        if (result.agent_id !== agent || result.channel_id !== channel || result.origin_id !== origin_id) return finish("failed");
+        if (result.consumption === "retained") return finish("failed");
+        const terminal = result.terminal;
+        if (terminal) {
+          const text = terminal.final_answer_text?.trim();
+          return result.consumption === "consumed" && terminal.outcome === "completed" && terminal.status === "success" && text
+            ? finish("received", text) : finish("failed");
+        }
+      } catch (error) {
+        const pending = error instanceof ApiRequestError && error.status === 404 &&
+          (error.body as { error?: string })?.error === "origin_not_found";
+        if (!pending && !transient(error)) return finish("failed");
+      }
+      if (current()) timer = setTimeout(() => void poll(), 1500);
+    };
+    setPhase("waiting");
+    if (!send) return void poll();
+    writeLocalStorageValue(key, attempt);
+    if (!current()) return;
+    const prompt = "AgentDesk 연결 확인입니다. 도구를 사용하거나 작업을 수행하지 말고 짧게 인사해 주세요.";
+    void request(`${base}/turn/start`, {
+      ...options, method: "POST", body: JSON.stringify({ channel_id: channel, origin_id, prompt }),
+    }, z.object({ ok: z.literal(true), channel_id: z.literal(channel) }))
+      .then(poll, (error) => transient(error) ? poll() : finish("failed"));
+  }, [agent, channel, key]);
+
+  useEffect(() => {
+    const saved = savedAttempt(key);
+    if (saved) track(saved, false);
+    return () => {
+      active.current?.abort();
+      active.current = null;
+    };
+  }, [key, track]);
+
+  const start = () => {
+    const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, "0")).join("");
+    track({ origin_id: `setup-${id}`, until: Date.now() + replyWindow }, true);
+  };
+  return (
+    <WizardSection title={tr("첫 답변 확인", "Check the first reply")}>
+      <div className="text-sm break-words">{agent} · {target.label}</div>
+      <Cap>{tr("선택한 에이전트에 짧은 인사를 요청해요. AI 사용량이 발생할 수 있어요.", "Ask this agent for a greeting. AI usage may be billed.")}</Cap>
+      <div role="status" className="text-sm whitespace-pre-wrap break-words">
+        {phase === "waiting" && tr("답변을 기다리고 있어요.", "Waiting for the reply.")}
+        {phase === "expired" && tr("기다리는 시간이 지났어요. 이전 답변은 반영하지 않아요.", "Timed out. Late replies are ignored.")}
+        {phase === "failed" && tr("답변을 확인하지 못했어요. 봇 재시작, 로그인과 채널 권한을 확인해 주세요.", "No verified reply. Check bot restart, sign-in and channel permissions.")}
+        {phase === "received" && <>{tr("첫 답변을 받았어요.", "First reply received.")}<p>{answer}</p></>}
+      </div>
+      {phase !== "received" && <button type="button" className={btnSecondary} disabled={phase === "waiting"} onClick={start}>
+        {phase === "idle" || phase === "waiting" ? tr("시험 전송", "Send test") : tr("다시 전송", "Send again")}
+      </button>}
+    </WizardSection>
+  );
+}
+
 export function SetupFollowUp({ channel, tr }: { channel?: string; tr: Tr }) {
+  const [loaded, setLoaded] = useState<{ channel?: string; target: Target | null } | null>(null);
+  const target = loaded?.channel === channel ? loaded?.target : null;
+  const [restart, setRestart] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    void request("/api/onboarding/status", { signal: controller.signal, suppressErrorToast: true }, "OnboardingConnectionStatus")
+      .then((status) => {
+        if (controller.signal.aborted) return;
+        setRestart(Boolean(status.bot_restart_required));
+        setLoaded({ channel, target: replyTarget(status) });
+      }).catch(() => { if (!controller.signal.aborted) setLoaded(null); });
+    return () => controller.abort();
+  }, [channel]);
   const [checks, setChecks] = useState<Check[] | null>(null);
   const [memory, setMemory] = useState<OnboardingMemoryResponse | null>(null);
   const [saved, setSaved] = useState("");
@@ -83,6 +242,8 @@ export function SetupFollowUp({ channel, tr }: { channel?: string; tr: Tr }) {
 
   return (
     <>
+      {restart ? <SettingsNotice tone="warn">{tr("새 봇을 쓰려면 agentdesk restart-dcserver 실행 후 다시 열어 주세요.", "Run agentdesk restart-dcserver and reopen setup to use the new bots.")}</SettingsNotice> : null}
+      {target ? <FirstReply key={target.key} target={target} tr={tr} /> : <Cap>{tr("첫 답변을 확인하려면 에이전트와 Discord 채널 연결을 확인하고 다시 열어 주세요.", "Check the agent and Discord channel bindings, then reopen setup to test a reply.")}</Cap>}
       {memory ? (
         <WizardSection title={tr("기억 저장소 (AnchorMind)", "Memory (AnchorMind)")}>
           {memory.connected ? <Cap role="status">{tr("연결돼 있어요.", "Connected.")}</Cap> : (

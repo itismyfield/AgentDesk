@@ -258,3 +258,94 @@ it("says that setup finished without a terminal engine", async () => {
   await finish("hc");
   expect(container.textContent).not.toContain("터미널 엔진이 정해지지 않아");
 });
+
+it("ignores the expired first reply even when it arrives after retry", async () => {
+  const pending: Array<(text: string) => void> = [];
+  const starts: string[] = [];
+  const target = { agent_id: "helper", channel_id: "12345" };
+  replies = {
+    "GET /api/onboarding/status": { completed: true, guild_id: "98765", agents: [target], partial_apply: false },
+    "GET /api/doctor/startup/latest": { artifact: null },
+    "GET /api/onboarding/memory": { connected: true },
+    "POST /api/agents/helper/turn/start": { ok: true, channel_id: target.channel_id },
+  };
+  const original = fetch;
+  vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+    if (url.endsWith("/turn/start")) starts.push(JSON.parse(String(init.body)).origin_id);
+    if (!url.includes("/input-result?")) return original(url, init);
+    const origin_id = new URL(url, "http://localhost").searchParams.get("origin_id");
+    return { ok: true, status: 200, json: () => new Promise((resolve) => {
+      pending.push((text) => resolve({ ...target, origin_id, contract: "input-result-v1", ok: true, consumption: "consumed",
+        terminal: { outcome: "completed", status: "success", final_answer_text: text } }));
+    }) };
+  });
+  await show(<SetupFollowUp tr={ko} />);
+  expect(starts).toHaveLength(0);
+  expect(button("시험 전송")).toBeDefined();
+  vi.useFakeTimers();
+  try {
+    await act(async () => { button("시험 전송")!.click(); button("시험 전송")!.click(); });
+    expect(starts).toHaveLength(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+    expect(container.textContent).toContain("시간이 지났어요");
+    await act(async () => button("다시 전송")!.click());
+    expect(new Set(starts).size).toBe(2);
+    await act(async () => pending[0]("지난 답변"));
+    expect(container.textContent).not.toContain("첫 답변을 받았어요");
+    expect(container.textContent).not.toContain("지난 답변");
+    await act(async () => pending[1]("이번 답변"));
+    expect(container.textContent).toContain("첫 답변을 받았어요");
+    expect(container.textContent).toContain("이번 답변");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(121_000);
+      root.render(<SetupFollowUp key="reopen" tr={ko} />);
+    });
+    expect(container.textContent).not.toContain("시간이 지났어요");
+    expect(button("시험 전송")).toBeDefined();
+    expect(starts).toHaveLength(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("checks the current channel after a lost start response and a temporary result outage", async () => {
+  const target = { agent_id: "helper", channel_id: "2468" };
+  replies = {
+    "GET /api/onboarding/status": { completed: true, guild_id: "98765", agents: [target], partial_apply: false,
+      completion_state: { guild_id: "98765", stage: "completed", channels: [
+        { role_id: "helper", channel_id: "12345", channel_name: "old-channel" },
+      ] } },
+    "GET /api/doctor/startup/latest": { artifact: null },
+    "GET /api/onboarding/memory": { connected: true },
+  };
+  const original = fetch;
+  const starts: { channel_id: string; origin_id: string }[] = [];
+  let unavailable = true;
+  vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+    if (url.endsWith("/turn/start")) {
+      starts.push(JSON.parse(String(init.body)));
+      throw new TypeError("Lost connection");
+    }
+    if (!url.includes("/input-result?")) return original(url, init);
+    if (unavailable) {
+      unavailable = false;
+      return { ok: false, status: 503, json: async () => ({ error: "input_result_unavailable" }) };
+    }
+    const origin_id = new URL(url, "http://local").searchParams.get("origin_id");
+    return { ok: true, status: 200, json: async () => ({ ...target, origin_id, contract: "input-result-v1", ok: true,
+      consumption: "consumed", terminal: { outcome: "completed", status: "success", final_answer_text: "복구된 답변" } }) };
+  });
+  await show(<SetupFollowUp tr={ko} />);
+  expect(container.textContent).toContain(target.channel_id);
+  expect(container.textContent).not.toContain("old-channel");
+  vi.useFakeTimers();
+  try {
+    await act(async () => button("시험 전송")!.click());
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(container.textContent).toContain("복구된 답변");
+    expect(starts).toHaveLength(1);
+    expect(starts[0].channel_id).toBe(target.channel_id);
+  } finally {
+    vi.useRealTimers();
+  }
+});
