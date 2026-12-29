@@ -441,14 +441,7 @@ impl TurnSummaryRun {
             let retry = !turn.tool_used
                 && turn.started.is_some()
                 && crate::domain::outbound::alert_origin::retry_notice(&payload);
-            Derived::Piece(PieceWork {
-                tool_card_members: Vec::new(),
-                unit_key,
-                index: 0,
-                payload,
-                notice_origin: None,
-                reply: retry.then_some(super::pieces::ReplyRef::Retry(None)),
-            })
+            PieceWork::summary(unit_key, payload, retry)
         };
         if version >= crate::services::tui_o::shadow::CODEX_TERMINAL_ERROR_VERSION
             && let Some(((error, cause, _), id)) = error.as_ref().zip(id)

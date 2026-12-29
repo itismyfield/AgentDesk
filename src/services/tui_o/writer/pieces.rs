@@ -3,8 +3,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use super::input_notices::{NoticeOrigin, needs_origin};
-use super::reply_anchor::Coord;
-pub(super) use super::reply_anchor::ReplyRef;
+use super::reply_anchor::{Coord, ReplyRef};
 pub use super::tool_cards::ToolCardInputs;
 use super::tool_cards::{ToolCardRun, ToolMeta};
 use super::tool_images::{self, ImageBody, image_label};
@@ -41,6 +40,19 @@ pub struct PieceWork {
     pub payload: String,
     pub notice_origin: Option<Box<super::input_notices::NoticeOrigin>>,
     pub reply: Option<super::reply_anchor::ReplyRef>,
+}
+
+impl PieceWork {
+    pub(super) fn summary(unit_key: UnitKey, payload: String, retry: bool) -> Derived {
+        Derived::Piece(PieceWork {
+            tool_card_members: Vec::new(),
+            unit_key,
+            index: 0,
+            payload,
+            notice_origin: None,
+            reply: retry.then_some(ReplyRef::Retry(None)),
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
