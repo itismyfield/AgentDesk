@@ -6,7 +6,6 @@ use sqlx::PgPool;
 use super::super::o_writer_host::test_host;
 use crate::db::intake_outbox::{InsertPendingPayload, insert_pending};
 use crate::db::test_postgres_db::TestPostgresDb;
-use crate::services::message_outbox::{OutboxMessage, enqueue_outbox_pg_returning_id_with_ttl};
 use crate::services::tui_o::channel_policy::{Adoption, Candidate};
 use crate::services::tui_o::shadow::ShadowProvider::{self, Claude, Codex};
 use crate::services::tui_o::store::{OStore, StoreConfig};
@@ -69,7 +68,7 @@ async fn takeover() {
     let stores = tempfile::tempdir().unwrap();
     let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, stores.path());
     let store = store.unwrap().unwrap();
-    let (codex, claude, queued) = (64_700_401, 64_700_402, 64_700_404);
+    let (codex, claude) = (64_700_401, 64_700_402);
     let foreign = 64_700_406;
     for (channel, provider) in [(codex, Codex), (claude, Claude)] {
         open_intake(
@@ -87,20 +86,8 @@ async fn takeover() {
         "node-other",
     )
     .await;
-    let body = OutboxMessage {
-        target: &format!("channel:{queued}"),
-        content: "body",
-        bot: "captain",
-        source: "headless_turn",
-        reason_code: None,
-        session_key: None,
-    };
-    enqueue_outbox_pg_returning_id_with_ttl(&pool, body, 0)
-        .await
-        .unwrap()
-        .unwrap();
     for (channel, provider) in [(codex, Codex), (claude, Claude)] {
-        let FencedFacts { hold, facts, .. } = fenced(&host, channel, provider).await;
+        let FencedFacts { hold, facts } = fenced(&host, channel, provider).await;
         hold.release().await.unwrap();
         assert_eq!(facts.open_intake, 1);
         let candidate = Candidate::new(Adoption::Deferred).with_fixture_scope(channel);
@@ -111,40 +98,20 @@ async fn takeover() {
         );
         assert_eq!(candidate.peek(), Adoption::Deferred);
     }
-    let refusals = [
-        (queued, "1 queued Legacy bodies"),
-        (foreign, "1 sessions on another node"),
-    ];
-    for (channel, why) in refusals {
-        let FencedFacts {
-            hold,
-            facts,
-            queued_bodies,
-        } = fenced(&host, channel, Codex).await;
-        hold.release().await.unwrap();
-        let candidate = Candidate::new(Adoption::Deferred).with_fixture_scope(channel);
-        let codex_entry =
-            activate_codex_takeover(&store, channel, facts, queued_bodies, &candidate, || {
-                Ok(Vec::new())
-            });
-        assert!(
-            matches!(&codex_entry, Err(detail) if detail.contains(why)),
-            "{codex_entry:?}"
-        );
-        assert!(!store.has_channel_dir(channel));
-    }
+    let FencedFacts { hold, facts } = fenced(&host, foreign, Codex).await;
+    hold.release().await.unwrap();
+    let candidate = Candidate::new(Adoption::Deferred).with_fixture_scope(foreign);
+    let refused = activate_codex_takeover(&store, foreign, facts, &candidate, || Ok(Vec::new()));
+    assert!(
+        matches!(&refused, Err(detail) if detail.contains("1 sessions on another node")),
+        "{refused:?}"
+    );
+    assert!(!store.has_channel_dir(foreign));
 
-    let FencedFacts {
-        hold,
-        facts,
-        queued_bodies,
-    } = fenced(&host, codex, Codex).await;
+    let FencedFacts { hold, facts } = fenced(&host, codex, Codex).await;
     hold.release().await.unwrap();
     let candidate = Candidate::new(Adoption::Deferred).with_fixture_scope(codex);
-    let codex_entry =
-        activate_codex_takeover(&store, codex, facts, queued_bodies, &candidate, || {
-            Ok(Vec::new())
-        });
+    let codex_entry = activate_codex_takeover(&store, codex, facts, &candidate, || Ok(Vec::new()));
     assert_eq!(codex_entry, Ok(()));
     assert_eq!(candidate.peek(), Adoption::Committed);
     assert!(store.read_init(codex).unwrap().is_some());
