@@ -43,12 +43,53 @@ pub fn agent_id_from_tool_use_result(value: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TaskResult<'a> {
+    Refused,
+    Running,
+    Stopped(&'a str),
+    Synchronous,
+}
+
+pub fn task_result<'a>(block: &Value, aggregate: &'a Value) -> TaskResult<'a> {
+    if block["is_error"] == true || aggregate["is_error"] == true {
+        TaskResult::Refused
+    } else if let Some(id) = stopped_task(aggregate) {
+        TaskResult::Stopped(id)
+    } else if tool_use_result_is_async_launch(aggregate) {
+        TaskResult::Running
+    } else {
+        TaskResult::Synchronous
+    }
+}
+
+pub fn background_task_id(value: &Value) -> Option<&str> {
+    value["toolUseResult"]["backgroundTaskId"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+}
+
+pub fn stopped_task(row: &Value) -> Option<&str> {
+    let result = &row["toolUseResult"];
+    result["task_type"].as_str()?;
+    if row["is_error"] == true
+        || row["message"]["content"]
+            .as_array()
+            .is_some_and(|blocks| blocks.iter().any(|b| b["is_error"] == true))
+    {
+        return None;
+    }
+    result["task_id"].as_str().filter(|id| !id.is_empty())
+}
+
 pub fn tool_use_result_is_async_launch(value: &Value) -> bool {
     value
         .get("toolUseResult")
         .and_then(Value::as_object)
         .is_some_and(|result| {
-            result.get("isAsync").and_then(Value::as_bool) == Some(true)
+            background_task_id(value).is_some()
+                || result.get("isAsync").and_then(Value::as_bool) == Some(true)
                 || result.get("status").and_then(Value::as_str) == Some("async_launched")
         })
 }
@@ -63,4 +104,29 @@ fn as_u64_lenient(value: &Value) -> Option<u64> {
         }
     }
     value.as_str().and_then(|s| s.trim().parse::<u64>().ok())
+}
+
+pub fn poll_notices(text: &str, mut receive: impl FnMut(&str)) {
+    let mut rest = text.trim();
+    if rest.starts_with("<system>")
+        && let Some((_, tail)) = rest.split_once("</system>")
+    {
+        rest = tail.trim_start();
+    }
+    while let Some(event) = rest.strip_prefix("<event ")
+        && let Some((header, body)) = event.split_once('>')
+        && let Some((nonce, kind)) = header
+            .strip_prefix("nonce=\"")
+            .and_then(|s| s.split_once("\" kind=\""))
+        && !nonce.is_empty()
+        && !nonce.contains('"')
+        && let Some((content, tail)) = body
+            .split_once(&format!("</event nonce=\"{nonce}\">"))
+            .or_else(|| body.split_once("</event>"))
+    {
+        if kind.starts_with("task-notification\"") {
+            receive(content);
+        }
+        rest = tail.trim_start();
+    }
 }

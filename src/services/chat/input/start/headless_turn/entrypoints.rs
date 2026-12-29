@@ -28,7 +28,7 @@ pub async fn start_reserved_headless_turn_with_owner(
         channel_name_hint,
         is_dm_hint,
         reservation,
-        None,
+        &mut None,
         false,
     ))
     .await
@@ -38,7 +38,7 @@ pub async fn start_owner_headless(
     (ctx, shared, token): (&TurnIo, &Arc<SharedData>, &str),
     channel: ChannelId,
     (prompt, context): (&str, &serde_json::Value),
-    owner: super::super::OwnerTurn,
+    owner: &mut Option<super::super::OwnerTurn>,
 ) -> Result<HeadlessTurnStartOutcome, HeadlessTurnStartError> {
     if retired_dm_target(context) {
         return Err(HeadlessTurnStartError::InvalidTarget(
@@ -51,7 +51,13 @@ pub async fn start_owner_headless(
     let request_owner = UserId::new(context["request_owner"].as_u64().unwrap_or(1));
     let metadata = Some(context["metadata"].clone()).filter(|m| !m.is_null());
     let reservation = super::super::super::turn_start::owner_headless_turn(MessageId::new(
-        owner.claim().front().1.message_id,
+        owner
+            .as_ref()
+            .ok_or_else(HeadlessTurnStartError::original_start_deferred)?
+            .claim()
+            .front()
+            .1
+            .message_id,
     ));
     let reservation = if context["preserve_prompt_whitespace"] == true {
         reservation.preserving_prompt_whitespace()
@@ -71,7 +77,7 @@ pub async fn start_owner_headless(
         text("channel_name_hint"),
         context["is_dm"].as_bool(),
         reservation,
-        Some(owner),
+        owner,
         false,
     ))
     .await

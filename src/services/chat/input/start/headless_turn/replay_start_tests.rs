@@ -267,7 +267,7 @@ fn agy_standby_http_start_refuses_without_queueing_pg() {
             Some(Host::channel_name(&provider, channel)),
             Some(false),
             crate::services::chat::input::reserve_headless_turn().http_start(),
-            None,
+            &mut None,
             false,
         )).await;
         let mailbox = crate::services::chat::mailbox_snapshot(&host.shared,channel).await;
@@ -416,7 +416,8 @@ fn agy_start_failure_before_launch_frees_the_channel_pg() {
             });
             let io = host.shared.gateway_io().unwrap();
             let at = (&io, &host.shared, "test-token");
-            let result = start_owner_headless(at, channel, ("headless", &context), owner).await;
+            let result =
+                start_owner_headless(at, channel, ("headless", &context), &mut Some(owner)).await;
             assert!(
                 matches!(
                     &result,

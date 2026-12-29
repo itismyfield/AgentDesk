@@ -300,7 +300,6 @@ mod turn {
             Self {
                 io: (&http).into(),
                 cache: ctx.map(|c| (&c.cache).into()),
-                gateway: ctx.map(Into::into),
                 token: &data.token,
             }
         }

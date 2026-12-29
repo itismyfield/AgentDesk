@@ -16,7 +16,6 @@ pub struct IntakeDeps<'a> {
 pub struct QueueTransport<'a> {
     pub(in crate::services::chat) io: TurnIo,
     pub(in crate::services::chat) cache: Option<ChannelCache>,
-    pub(in crate::services::chat) gateway: Option<TurnIo>,
     pub(in crate::services::chat) token: &'a str,
 }
 
@@ -25,7 +24,6 @@ impl<'a> QueueTransport<'a> {
         Some(Self {
             io: shared.turn_io()?,
             cache: shared.http.channel_cache(),
-            gateway: shared.gateway_io(),
             token: shared.http.cached_bot_token.get()?,
         })
     }
@@ -34,7 +32,7 @@ impl<'a> QueueTransport<'a> {
         IntakeDeps {
             io: self.io.clone(),
             cache: self.cache.clone(),
-            ctx_for_chained_dispatch: self.gateway.clone(),
+            ctx_for_chained_dispatch: None,
             shared,
             token: self.token,
         }

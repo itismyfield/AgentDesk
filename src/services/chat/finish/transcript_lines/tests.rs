@@ -990,9 +990,10 @@ mod delegation_runs {
             status: Some("success".into()),
             ..Event::new(Kind::Assistant)
         });
+        let session = format!("{provider}/discord_0123456789abcdef/test-node:fixture-{channel}");
         let row = Row {
             turn_id: turn,
-            session_key: Some("original"),
+            session_key: Some(&session),
             channel_id: Some(channel),
             agent_id: Some(worker),
             provider: Some(provider),
@@ -1021,7 +1022,7 @@ mod delegation_runs {
                     channel_id: channel,
                     agent_id: Some(worker),
                     provider,
-                    session_key: Some("original"),
+                    session_key: Some(&session),
                     started_at: None,
                     consumed_origin_ids: &[id.to_owned()],
                     outcome: TerminalOutcome::Completed,
@@ -1064,7 +1065,7 @@ mod delegation_runs {
         } else {
             "discord:7340901:10"
         };
-        let first = match case {
+        let mut first = match case {
             "codex" => vec![Event {
                 span_id: Some("A".into()),
                 tool_name: Some("CommandExecution".into()),
@@ -1078,6 +1079,26 @@ mod delegation_runs {
                 case == "refused",
             ),
         };
+        if case == "retired" {
+            use crate::db::dispatched_sessions::hosted_execution::{
+                HostedState, test_support as rows,
+            };
+            let owner = rows::owner("7340901");
+            rows::insert_session(&pool, &rows::record(&owner, "n1", HostedState::Bound)).await;
+            for event in first.iter_mut().filter(|e| e.kind == Kind::Task) {
+                event.execution_id =
+                    Some(crate::domain::outbound::key::outbound_full_fingerprint(&[
+                        "n1",
+                    ]));
+            }
+        }
+        if matches!(case, "stop" | "human") {
+            first.extend(start(
+                "B",
+                json!({"status":"async_launched","agentId":"ab"}),
+                false,
+            ));
+        }
         let nested = matches!(case, "parent" | "followup");
         let child = if nested {
             let _other = assign(&pool, true, Some("discord:7340901:99"), 7340902).await;
@@ -1128,7 +1149,34 @@ mod delegation_runs {
                 let mut next = close("A");
                 next.extend(start("foreign", json!({"isAsync":true}), false));
                 save(&pool, "discord:7340901:11", "claude", None, next, "private").await;
+                check().await.unwrap();
+                assert!(replies.0.lock().unwrap().is_empty());
+                save(
+                    &pool,
+                    "claude-run:7340901:done",
+                    "claude",
+                    None,
+                    close("B"),
+                    "also private",
+                )
+                .await;
                 "7340901"
+            }
+            "retired" => {
+                use crate::db::dispatched_sessions::hosted_execution::{
+                    HostedLookup, HostedLookupKey, load_hosted_execution_pg, retire_pg,
+                    test_support as rows,
+                };
+                let key = HostedLookupKey::SessionKey(
+                    "claude/discord_0123456789abcdef/test-node:fixture-7340901",
+                );
+                let HostedLookup::Found(row) = load_hosted_execution_pg(&pool, key).await else {
+                    panic!("missing execution")
+                };
+                retire_pg(&pool, &row, &rows::owner("7340901"), "n1")
+                    .await
+                    .unwrap();
+                "partial"
             }
             "codex" | "claude" => {
                 let channel = root.split(':').nth(1).unwrap();
@@ -1153,6 +1201,17 @@ mod delegation_runs {
                     None,
                     events,
                     "stopped",
+                )
+                .await;
+                check().await.unwrap();
+                assert!(replies.0.lock().unwrap().is_empty());
+                save(
+                    &pool,
+                    "claude-run:7340901:done",
+                    "claude",
+                    None,
+                    close("B"),
+                    "sibling",
                 )
                 .await;
                 "partial"
@@ -1190,7 +1249,18 @@ mod delegation_runs {
                     "discord:7340901:13",
                     "claude",
                     Some(&wake.origin_id),
-                    vec![],
+                    start("D", json!({"isAsync":true}), false),
+                    "intermediate",
+                )
+                .await;
+                check().await.unwrap();
+                assert!(replies.0.lock().unwrap().is_empty());
+                save(
+                    &pool,
+                    "claude-run:7340901:reply",
+                    "claude",
+                    None,
+                    close("D"),
                     "last reply",
                 )
                 .await;
@@ -1216,9 +1286,10 @@ mod delegation_runs {
         scenario("human").await;
     }
     #[tokio::test]
-    async fn cleared_execution_releases_waiting_delegation_pg() {
+    async fn cleared_or_retired_execution_releases_waiting_delegation_pg() {
         scenario("codex").await;
         scenario("claude").await;
+        scenario("retired").await;
     }
     #[tokio::test]
     async fn refused_background_start_finishes_delegation_as_partial_pg() {

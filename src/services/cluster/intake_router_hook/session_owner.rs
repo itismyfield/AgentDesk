@@ -65,6 +65,32 @@ pub(super) async fn resolve(
 }
 
 impl SessionOwnerResolution {
+    pub async fn handoff_owner(
+        pool: &PgPool,
+        agent: &str,
+        provider: &str,
+        channel: &str,
+        local: &str,
+        lease_ttl_secs: u64,
+    ) -> Result<Option<String>, String> {
+        let (owner, candidates): (Option<String>, Vec<String>) = sqlx::query_as(
+        "WITH active AS (SELECT owner_instance_id FROM intake_session_owners
+          WHERE provider=$2 AND raw_channel_id=$1 AND status='active')
+         SELECT (SELECT owner_instance_id FROM active), ARRAY(
+           SELECT DISTINCT BTRIM(instance_id) FROM sessions
+           WHERE NOT EXISTS (SELECT FROM active) AND COALESCE(NULLIF(thread_channel_id,''),channel_id)=$1
+             AND LOWER(BTRIM(provider))=LOWER(BTRIM($2))
+             AND (agent_id=$3 OR agent_id IS NULL) AND BTRIM(instance_id)<>''
+             AND COALESCE(LOWER(BTRIM(status)), '') NOT IN ('disconnected','aborted'))",
+    ).bind(channel).bind(provider).bind(agent).fetch_one(pool).await.map_err(|e| e.to_string())?;
+        if owner.is_some() {
+            return Ok(owner);
+        }
+        let nodes =
+            crate::services::cluster::node_registry::list_worker_nodes(pool, lease_ttl_secs);
+        Self::for_handoff(candidates, local, nodes).await
+    }
+
     pub async fn for_handoff(
         ids: Vec<String>,
         local: &str,

@@ -1,9 +1,7 @@
 use super::*;
 use crate::db::postgres::shared_config::{self, Setting};
 use crate::services::chat::button_cards::{claim_pending, settle};
-use crate::services::cluster::{
-    intake_router_hook::SessionOwnerResolution, node_registry::list_worker_nodes,
-};
+use crate::services::cluster::intake_router_hook::SessionOwnerResolution;
 use crate::services::session_forwarding::{
     self as forwarding, ForwardCallerContext, ForwardResolution,
 };
@@ -22,24 +20,16 @@ pub(crate) async fn handoff_owner(
     channel: &str,
 ) -> Result<Option<String>, RouteResponse> {
     let unavailable = || failure(StatusCode::SERVICE_UNAVAILABLE, "card_owner_unavailable");
-    let (owner, candidates): (Option<String>, Vec<String>) = sqlx::query_as(
-        "WITH active AS (SELECT owner_instance_id FROM intake_session_owners
-          WHERE provider=$2 AND raw_channel_id=$1 AND status='active')
-         SELECT (SELECT owner_instance_id FROM active), ARRAY(
-           SELECT DISTINCT BTRIM(instance_id) FROM sessions
-           WHERE NOT EXISTS (SELECT FROM active) AND COALESCE(NULLIF(thread_channel_id,''),channel_id)=$1
-             AND LOWER(BTRIM(provider))=LOWER(BTRIM($2))
-             AND (agent_id=$3 OR agent_id IS NULL) AND BTRIM(instance_id)<>''
-             AND COALESCE(LOWER(BTRIM(status)), '') NOT IN ('disconnected','aborted'))",
-    ).bind(channel).bind(provider).bind(agent).fetch_one(pool).await.map_err(|_| unavailable())?;
-    if owner.is_some() {
-        return Ok(owner);
-    }
-    let nodes = list_worker_nodes(pool, context.config.cluster.lease_ttl_secs);
-    let local = context.cluster_instance_id.as_deref().unwrap_or_default();
-    SessionOwnerResolution::for_handoff(candidates, local, nodes)
-        .await
-        .map_err(|_| unavailable())
+    SessionOwnerResolution::handoff_owner(
+        pool,
+        agent,
+        provider,
+        channel,
+        context.cluster_instance_id.as_deref().unwrap_or_default(),
+        context.config.cluster.lease_ttl_secs,
+    )
+    .await
+    .map_err(|_| unavailable())
 }
 
 pub(super) async fn route(

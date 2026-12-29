@@ -180,7 +180,8 @@ pub(crate) fn task_notice(row: &Value) -> Option<tui_task_card::TaskNotification
         }
         Some("attachment")
             if row["attachment"]["type"] == "queued_command"
-                && row["attachment"]["commandMode"] == "task-notification" =>
+                && (row["attachment"]["commandMode"] == "task-notification"
+                    || row["attachment"]["origin"]["kind"] == "task-notification") =>
         {
             row["attachment"]["prompt"].as_str()
         }
