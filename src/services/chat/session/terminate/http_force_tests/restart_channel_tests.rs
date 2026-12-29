@@ -579,6 +579,56 @@ fn failed_open(node: &Node) -> crate::services::session_host::terminal_switch::O
 }
 
 #[test]
+fn clear_and_an_overlapping_mode_change_explain_the_switch_in_progress() {
+    use crate::services::chat::actions::{control::clear_audit::failure_reply, while_switching};
+    use crate::services::session_host::terminal_choice::Mode;
+    let name = "restart_channel_tests::clear_and_an_overlapping_mode_change_explain_the_switch_in_progress";
+    let Some((rig, cores, runtime, _root)) = terminal_child(name, None) else {
+        return;
+    };
+    runtime.block_on(async {
+        let (node, _hosts) = terminal_node(&rig, &cores, None).await;
+        let shared = &node.shared;
+        let mut replies = Vec::new();
+        let mut second = None;
+        while_switching(shared, channel(), async {
+            let http = Arc::new(serenity::Http::new(""));
+            let clear = clear_channel_session_state(
+                turn_io(&http),
+                shared,
+                &shared.provider,
+                channel(),
+                "!clear",
+            );
+            replies.push(failure_reply(&clear.await.unwrap_err()));
+            second = Some(restart_gate::Gate::begin(shared, channel(), true));
+        })
+        .await;
+        let at = (Some(&node.pool), &shared.provider, CHANNEL);
+        let switch = Switch::admit_mode(at, (Mode::Stream, false), None, failed_open(&node))
+            .await
+            .unwrap();
+        restart::hosted::run(
+            shared.clone(),
+            shared.provider.clone(),
+            channel(),
+            ("900812859", "/tuimode", "fixture"),
+            Some((switch, second.unwrap())),
+            || async { Ok(()) },
+            |text| {
+                replies.push(text);
+                async { Ok(()) }
+            },
+        )
+        .await
+        .unwrap();
+        let refusal = "전환 중이에요. 전환이 끝난 뒤 다시 시도해 주세요.";
+        assert_eq!(replies, [refusal, refusal]);
+        node.finish().await;
+    });
+}
+
+#[test]
 fn switch_interrupts_answer_and_keeps_two_waiting_inputs() {
     use crate::services::session_host::terminal_choice::{Mode, switch_mode};
     let Some((rig, cores, runtime, _root)) = terminal_child(
