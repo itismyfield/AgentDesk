@@ -181,6 +181,7 @@ impl Data {
         &self,
         channel: ChannelId,
         parent: ChannelId,
+        stop: bool,
     ) -> Result<Option<Self>, Error> {
         let Some(pool) = self.shared.pg_pool.as_ref() else {
             return Ok(None);
@@ -189,6 +190,14 @@ impl Data {
             crate::db::agents::channel_ai(pool, channel.get(), parent.get(), &self.provider, None)
                 .await?;
         super::queue_io::input_owner::ingress::transfer(&self.shared, channel).await?;
+        let provider = if stop
+            && let Some((_, Some(answering))) =
+                crate::db::agents::channel_selection(pool, channel.get()).await?
+        {
+            answering
+        } else {
+            provider
+        };
         if provider == self.provider {
             return Ok(None);
         }

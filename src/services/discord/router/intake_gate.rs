@@ -289,7 +289,7 @@ pub async fn handle_event(
             use crate::services::tui_o::ownership::{gate as gateway_gate, GatewayOwnership};
             if gateway_gate(receiver.as_str()).current()==GatewayOwnership::Lost{return Ok(())}
             if observation.validate(receiver,&*data.shared.settings.read().await,Some(false)).is_err(){return Ok(())}
-            let selected=data.selected(channel_id,observation.effective_channel_id()).await?;
+            let selected=data.selected(channel_id,observation.effective_channel_id(),new_message.content.trim().eq_ignore_ascii_case("!stop")).await?;
             let (data,ctx)=match selected.as_ref(){
                 Some(target)=>(target,target.shared.http.cached_serenity_ctx.get().ok_or("selected runtime unavailable")?),
                 None=>(data,ctx),

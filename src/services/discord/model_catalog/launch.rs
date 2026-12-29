@@ -62,7 +62,7 @@ impl EffectiveModelSnapshot {
 }
 
 fn execution(role: &str) -> Option<crate::config::AgentChannelConfig> {
-    crate::config::runtime_config_optional()?
+    crate::config_live_reload::current()?
         .agents
         .iter()
         .find(|a| a.id == role)?

@@ -368,7 +368,7 @@ impl CommandBot {
                     .map(ChannelId::new)
                     .unwrap_or(channel);
             let data = data
-                .selected(channel, parent)
+                .selected(channel, parent, name == "stop")
                 .await
                 .map_err(|_| ())?
                 .unwrap_or(data);
