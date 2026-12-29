@@ -1,17 +1,52 @@
-use super::super::respond::Reply;
-use super::{AgentHandoffBody, AppState, fail};
 use crate::db::postgres::shared_config::Setting;
 use crate::domain::provider::ProviderKind;
 use crate::services::agents::delegation::{
     Delegation, DelegationOrigin, DelegationTerms, HandoffOrigin, handoff_origin,
     thread_worker::ThreadWorker,
 };
+use crate::services::agents::input_result::metadata_origin_id;
 use crate::services::session_forwarding::{self as forward, ForwardResolution};
+use adk_chat::agents_turn_target::target_error as fail;
 use axum::Json;
 use axum::http::{HeaderMap, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::PgPool;
+
+type Reply = (StatusCode, Json<Value>);
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct AgentHandoffBody {
+    pub from_channel_id: Option<u64>,
+    pub from_agent_id: String,
+    pub prompt: String,
+    #[serde(default)]
+    pub channel_kind: Option<String>,
+    #[serde(default)]
+    pub prefix: Option<bool>,
+    #[serde(default)]
+    pub expect_reply: Option<bool>,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub metadata: Option<serde_json::Value>,
+    #[serde(default)]
+    pub origin_id: Option<String>,
+    #[serde(default)]
+    pub delegation: Option<bool>,
+    #[serde(default)]
+    pub parent_turn_id: Option<String>,
+    #[serde(default)]
+    pub message_kind: Option<crate::domain::agent_handoff::HandoffMessageKind>,
+    #[serde(default)]
+    pub interrupt_policy: Option<crate::domain::agent_handoff::InterruptPolicy>,
+    #[serde(default)]
+    pub requester_channel_id: Option<String>,
+    #[serde(default)]
+    pub next_check_at: Option<String>,
+    #[serde(default)]
+    pub supersedes_origin_id: Option<String>,
+}
 
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -51,11 +86,10 @@ impl HandoffWork {
 
     pub(super) async fn receive(
         self,
-        state: &AppState,
+        pool: &PgPool,
         headers: &HeaderMap,
         agent: &str,
     ) -> Result<(AgentHandoffBody, Requester), Reply> {
-        let pool = state.pg_pool_ref().ok_or_else(unavailable)?;
         let denied = || fail(StatusCode::FORBIDDEN, "invalid_handoff_approval");
         let owner = forward::forwarded_session_owner(headers).ok_or_else(denied)?;
         let (approval, proof) = self.approval(agent, owner);
@@ -79,8 +113,7 @@ impl Requester {
         agent: &str,
     ) -> Result<HandoffOrigin, (u16, &'static str)> {
         let provider = ProviderKind::from_str_or_unsupported(&self.terms.requester_provider);
-        let id =
-            super::metadata_origin_id(body.metadata.as_ref()).ok_or((400, "origin_id_invalid"))?;
+        let id = metadata_origin_id(body.metadata.as_ref()).ok_or((400, "origin_id_invalid"))?;
         if let Some(origin) = DelegationOrigin::parse(&id) {
             return Ok(HandoffOrigin {
                 requester_bindings: None,
@@ -118,7 +151,7 @@ impl Requester {
             ForwardResolution::Unavailable { status, body } => return Err((status, Json(body))),
             ForwardResolution::Local => return Err(unavailable()),
         };
-        let id = super::metadata_origin_id(body.metadata.as_ref()).ok_or_else(unavailable)?;
+        let id = metadata_origin_id(body.metadata.as_ref()).ok_or_else(unavailable)?;
         let path = format!(
             "/api/agents/{}/handoff",
             forward::encode_path_segment(agent)

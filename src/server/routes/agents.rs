@@ -55,39 +55,6 @@ pub struct StartAgentTurnBody {
     pub origin_id: Option<String>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
-pub struct AgentHandoffBody {
-    pub from_channel_id: Option<u64>,
-    pub from_agent_id: String,
-    pub prompt: String,
-    #[serde(default)]
-    pub channel_kind: Option<String>,
-    #[serde(default)]
-    pub prefix: Option<bool>,
-    #[serde(default)]
-    pub expect_reply: Option<bool>,
-    #[serde(default)]
-    pub source: Option<String>,
-    #[serde(default)]
-    pub metadata: Option<serde_json::Value>,
-    #[serde(default)]
-    pub origin_id: Option<String>,
-    #[serde(default)]
-    pub delegation: Option<bool>,
-    #[serde(default)]
-    pub parent_turn_id: Option<String>,
-    #[serde(default)]
-    pub message_kind: Option<crate::domain::agent_handoff::HandoffMessageKind>,
-    #[serde(default)]
-    pub interrupt_policy: Option<crate::domain::agent_handoff::InterruptPolicy>,
-    #[serde(default)]
-    pub requester_channel_id: Option<String>,
-    #[serde(default)]
-    pub next_check_at: Option<String>,
-    #[serde(default)]
-    pub supersedes_origin_id: Option<String>,
-}
-
 pub async fn agent_diag(
     State(state): State<AppState>,
     Path(identifier): Path<String>,
@@ -566,7 +533,7 @@ pub async fn agent_message(
 }
 
 mod handoff;
-pub use handoff::AgentHandoffRequest;
+pub use handoff::{AgentHandoffBody, AgentHandoffRequest};
 
 pub async fn agent_handoff(
     State(state): State<super::AppState>,
@@ -579,7 +546,10 @@ pub async fn agent_handoff(
     let (mut body, approved) = match request {
         AgentHandoffRequest::Direct(body) => (*body, None),
         AgentHandoffRequest::Forwarded(work) => {
-            match work.receive(&state, &headers, &to_agent_id).await {
+            let Some(pool) = state.pg_pool_ref() else {
+                return super::respond::pool_unavailable();
+            };
+            match work.receive(pool, &headers, &to_agent_id).await {
                 Ok((body, requester)) => (body, Some(requester)),
                 Err(error) => return error,
             }
