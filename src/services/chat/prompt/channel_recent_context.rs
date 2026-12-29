@@ -295,6 +295,17 @@ use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude::{GetMessages, MessageId};
 use std::collections::BTreeMap;
 
+fn channel_bot_post(body: &str, reply_to: Option<&str>) -> bool {
+    use crate::services::chat::actions::is_text_command;
+    use crate::services::tui_o::shadow::THINKING_LABEL;
+    let body = body.trim_start();
+    !(body.starts_with(THINKING_LABEL)
+        || body.starts_with("-# ⌨️ ")
+        || body.starts_with("-# ⏰ scheduled prompt")
+        || body.starts_with("-# ⏱️ ") && !body.contains('\n')
+        || reply_to.is_some_and(is_text_command))
+}
+
 type History = BTreeMap<u64, (bool, String)>;
 
 fn quote_channel_body(body: &str) -> String {
@@ -426,6 +437,10 @@ impl ChannelRecentContextManifestInput {
                         if !state["bots"]
                             .as_object()
                             .is_some_and(|bots| bots.values().any(|b| b == m.author.id.get()))
+                            || !channel_bot_post(
+                                &m.content,
+                                m.referenced_message.as_ref().map(|r| r.content.as_str()),
+                            )
                         {
                             continue;
                         }

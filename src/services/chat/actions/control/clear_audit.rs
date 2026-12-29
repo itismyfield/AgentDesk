@@ -228,6 +228,13 @@ mod command {
     };
     use std::sync::Arc;
     impl ClearCommand {
+        fn history_floor(&self, floor: u64, last: u64) -> u64 {
+            floor.max(match self {
+                Self::Slash(id) | Self::Text(id) => *id,
+                Self::Http { .. } | Self::Forwarded(_) => last,
+            })
+        }
+
         pub(in crate::services::chat) async fn clear_all(
             self,
             io: &TurnIo,
@@ -279,7 +286,9 @@ mod command {
                 }
             }
             if update_channel(pool, channel.get(), |s| {
-                s["floor"] = s["last"].clone();
+                let floor = s["floor"].as_u64().unwrap_or_default();
+                let last = s["last"].as_u64().unwrap_or_default();
+                s["floor"] = self.history_floor(floor, last).into();
                 s["read"] = serde_json::Value::Null;
                 !s["previous"].is_null()
             })

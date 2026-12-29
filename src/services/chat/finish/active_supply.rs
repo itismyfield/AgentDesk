@@ -23,7 +23,7 @@ use crate::services::tui_o::writer::{
     host::no_debt,
     input_facts::native::terminal::Tail,
     input_facts::native::{
-        Barrier as ObservedBarrier, Evidence, Idle, Observation, Registration,
+        Barrier as ObservedBarrier, Evidence, Idle, Observation, Registration, receipt_note,
         registrations_fingerprint, with_devices,
     },
     input_notices::NoticeOrigin,
@@ -1312,7 +1312,11 @@ impl Port {
         if let Err(detail) =
             bind_channel_pending(&self.shared, self.bindings.as_ref(), id, ticket, false).await
         {
-            tracing::debug!(channel_id = self.channel, %detail, "native source binding pending");
+            if ticket.key.primary().is_some_and(is_discord_message) {
+                receipt_note::held(self.channel, (Some(ticket), 0), "source_binding", &detail);
+            } else {
+                tracing::debug!(channel_id = self.channel, %detail, "native source binding pending");
+            }
         }
     }
 }
