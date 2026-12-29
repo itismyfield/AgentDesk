@@ -105,7 +105,10 @@ pub mod channel_settings {
             ),
             Err(error) => (
                 SettingOutcome::Failed,
-                format!("effort 설정을 저장하지 못했습니다: {error}"),
+                format!(
+                    "추론 강도를 저장하지 못했어요. {}",
+                    crate::services::discord::text_reply::command_reason(error)
+                ),
             ),
         }
     }

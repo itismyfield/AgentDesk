@@ -4,25 +4,36 @@ use std::time::{Duration, Instant};
 use super::model::{
     CreateError, CreateSpec, CreatedSession, HostCapabilities, HostError, HostKey, HostKind,
     HostLiveness, HostMutation, HostOscEvent, HostRefusal, HostResumeObservation, HostSessionRef,
-    HostStatusObservation, InterruptOutcome, SubmitAck, TerminateOutcome,
+    HostStatusObservation, InterruptOutcome, Osc7501Record, SubmitAck, TerminateOutcome,
 };
 
 pub trait HostOscEventStream: Send {
     fn next_event(&mut self, deadline: Instant) -> Result<Option<HostOscEvent>, HostError>;
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionProcesses {
     pub root: u32,
     pub foreground: Option<u32>,
+    pub cwd: Option<PathBuf>,
+    pub status: Option<Osc7501Record>,
 }
 
 impl SessionProcesses {
     #[cfg(unix)]
-    pub(super) fn of(root: &serde_json::Value, foreground: &serde_json::Value) -> Option<Self> {
+    pub(super) fn of(
+        root: &serde_json::Value,
+        foreground: &serde_json::Value,
+        status: Option<Osc7501Record>,
+    ) -> Result<Self, HostError> {
         let pid = |process: &serde_json::Value| process["pid"].as_u64()?.try_into().ok();
-        Some(Self {
-            root: pid(root)?,
+        Ok(Self {
+            root: pid(root).ok_or_else(|| HostError::Protocol("unreadable session pid".into()))?,
+            cwd: foreground["cwd"]
+                .as_str()
+                .or_else(|| root["cwd"].as_str())
+                .map(PathBuf::from),
+            status,
             foreground: pid(foreground),
         })
     }
@@ -42,7 +53,12 @@ pub struct ServerProbe<'a>(pub HostKind, pub Option<&'a std::path::Path>);
 
 pub trait InteractiveSessionHost: Send + Sync {
     fn kind(&self) -> HostKind;
-    fn liveness(&self, session: HostSessionRef<'_>) -> HostLiveness;
+    fn liveness(&self, session: HostSessionRef<'_>) -> HostLiveness {
+        match self.processes(session) {
+            Ok(now) => now.is_some().into(),
+            Err(_) => HostLiveness::ProbeError,
+        }
+    }
 
     fn capabilities(&self) -> HostCapabilities {
         HostCapabilities::default()
@@ -144,8 +160,15 @@ pub trait InteractiveSessionHost: Send + Sync {
         Ok(false)
     }
 
-    fn observe_status(&self, _session: HostSessionRef<'_>) -> HostStatusObservation {
-        HostStatusObservation::Unsupported
+    fn observe_status(&self, session: HostSessionRef<'_>) -> HostStatusObservation {
+        match self.snapshot(session, Some(Instant::now())) {
+            Ok(Some(now)) => now.status.map_or(
+                HostStatusObservation::Silent,
+                HostStatusObservation::Reported,
+            ),
+            Ok(None) => HostStatusObservation::Exited,
+            Err(error) => HostStatusObservation::Unavailable(error),
+        }
     }
 
     fn observe_resume_command(&self, _session: HostSessionRef<'_>) -> HostResumeObservation {
@@ -161,18 +184,23 @@ pub trait InteractiveSessionHost: Send + Sync {
 
     fn current_working_dir(
         &self,
-        _session: HostSessionRef<'_>,
+        session: HostSessionRef<'_>,
     ) -> Result<Option<PathBuf>, HostError> {
-        Err(HostError::Unsupported(self.kind(), "current_working_dir"))
+        Ok(self.processes(session)?.and_then(|now| now.cwd))
     }
-
-    fn processes(
+    fn snapshot(
         &self,
         _session: HostSessionRef<'_>,
+        _tick: Option<Instant>,
     ) -> Result<Option<SessionProcesses>, HostError> {
-        Err(HostError::Unsupported(self.kind(), "processes"))
+        Err(HostError::Unsupported(self.kind(), "snapshot"))
     }
-
+    fn processes(
+        &self,
+        session: HostSessionRef<'_>,
+    ) -> Result<Option<SessionProcesses>, HostError> {
+        self.snapshot(session, None)
+    }
     fn execution_pid(&self, session: HostSessionRef<'_>) -> Result<Option<u32>, HostError> {
         Ok(self.processes(session)?.map(|now| now.root))
     }

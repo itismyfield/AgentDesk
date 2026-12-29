@@ -58,7 +58,7 @@ async fn start_restart_seed_turn(
     .await
 }
 
-/// Restart the current provider session immediately.
+#[doc = "현재 대화 세션을 다시 시작합니다"]
 #[poise::command(slash_command, rename = "restart")]
 pub(in crate::services::discord) async fn cmd_restart(ctx: Context<'_>) -> Result<(), Error> {
     let command_name = "/restart";
@@ -133,7 +133,9 @@ pub(in crate::services::discord) fn cmd_terminal() -> poise::Command<Data, Error
 
 #[poise::command(slash_command)]
 async fn terminal(ctx: Context<'_>, engine: usize) -> Result<(), Error> {
-    let kind = hosted_kinds().nth(engine).ok_or("unknown engine")?;
+    let kind = hosted_kinds()
+        .nth(engine)
+        .ok_or("선택한 터미널을 찾지 못했어요.")?;
     let engine = kind.label();
     authorize_command!(ctx, "/terminal");
     ctx.defer().await?;
@@ -204,7 +206,7 @@ mod host_guard_tests {
         );
         let reason = restarted.expect_err("a configured channel refuses the restart");
         assert!(
-            reason.contains("no reset operation for a named session"),
+            reason.contains("이름이 지정된 세션은 초기화할 수 없어요"),
             "{reason}"
         );
         db.drop().await;
@@ -218,6 +220,8 @@ mod seed_tests;
 #[path = "restart/host_hold_tests.rs"]
 mod host_hold_tests;
 
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub use channel::{GREETING_STARTED, TERMINAL_SWITCH_REFUSED};
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use hosted::{probe_restart_seed_admitted_for_tests, probe_restart_seed_for_tests};
 

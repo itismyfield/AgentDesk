@@ -112,6 +112,9 @@ pub async fn handle_command_panel(
     name: &str,
 ) -> Result<(), Error> {
     match name {
+        _ if a2ui::command::route(&component.data.custom_id).is_some() => {
+            a2ui::command::open(ctx, component, data).await
+        }
         "node" => commands::handle_node_picker_interaction(ctx, component, data).await,
         "sidecar" => sidecar_interaction::handle_sidecar_interaction(ctx, component, data).await,
         "model" => component_events::apply_model_picker(ctx, component, data).await,
@@ -167,6 +170,9 @@ pub async fn handle_event(
                     || component_events::handle_component_if_applicable(ctx, component, data).await?
                 {
                     return Ok(());
+                }
+                if a2ui::command::route(&component.data.custom_id).is_some() {
+                    return a2ui::command::open(ctx, component, data).await;
                 }
                 if super::super::commands::is_node_picker_custom_id(&component.data.custom_id) {
                     let settings_snapshot = { data.shared.settings.read().await.clone() };
@@ -266,6 +272,16 @@ pub async fn handle_event(
                 super::super::decisions::discussion::reply(new_message, data).await?;
                 return Ok(());
             }
+            let ids = Span::start(message, "sender_identity");
+            let current_bot_id = ctx.cache.current_user().id;
+            let roles = gate::LiveBotRoles::resolve(&data.shared).await;
+            ids.finish("checked");
+            let handoff = http::original_handoff(data.shared.pg_pool.as_ref(), new_message, roles.with_allowed(&[]).command).await?;
+            let new_message = match &handoff {
+                http::Handoff::Ordinary => new_message,
+                http::Handoff::Received(message) => message.as_ref(),
+                http::Handoff::Duplicate => return Ok(()),
+            };
             if remote_agent::consumes(ctx, data, new_message, &observation).await? {
                 dedup.finish("remote_mailbox");
                 return Ok(());
@@ -301,10 +317,6 @@ pub async fn handle_event(
                 return Ok(());
             }
 
-            let ids = Span::start(message, "sender_identity");
-            let current_bot_id = ctx.cache.current_user().id;
-            let roles = gate::LiveBotRoles::resolve(&data.shared).await;
-            ids.finish("checked");
             let policy = Span::start(message, "message_policy");
             let settings_snapshot = {
                 intake_stage::lock_wait("gate_settings_lock", data.shared.settings.read())

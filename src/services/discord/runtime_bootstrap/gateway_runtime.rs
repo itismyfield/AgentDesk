@@ -329,7 +329,9 @@ impl CommandBot {
             Interaction::Component(c) => {
                 let channel = id_bridge::channel_id(c.channel_id);
                 let id = &c.data.custom_id;
-                let name = if commands::is_node_picker_custom_id(id) {
+                let name = if let Some(name) = crate::services::discord::a2ui::command::route(id) {
+                    name
+                } else if commands::is_node_picker_custom_id(id) {
                     "node"
                 } else if sidecar_interaction::is_sidecar_custom_id(id) {
                     "sidecar"
@@ -465,7 +467,7 @@ impl CommandBot {
                         .is_some_and(|choice| choice.name == "status")
                 })
             }
-            "status" => args
+            "status" | "queue" => args
                 .iter()
                 .any(|arg| matches!(arg.value, serenity::ResolvedValue::Boolean(true))),
             "compact" => crate::services::session_host::surface_policy::uses_relay(
