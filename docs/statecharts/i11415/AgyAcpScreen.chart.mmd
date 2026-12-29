@@ -24,6 +24,22 @@ stateDiagram-v2
   Following --> Following: 보낸 글의 번호와 원문 보관
   Following --> Following: 단건 원문 또는 LF로 이은 미처리 원문 전체 일치 시 각 번호 한 번 처리
   Following --> Following: 실행 중 명령을 호출 순번과 작업 ID로 연결
+  Idle --> Assigned: 위임 접수
+  Assigned --> Working: 해당 작업의 출력
+  Assigned --> Stopped: 취소 확인
+  Assigned --> Failed: 실패 확인
+  Working --> Waiting: 해당 턴에서 시작한 작업 번호가 남음
+  Waiting --> Waiting: 다른 작업 종료 또는 일부 완료
+  Waiting --> Done: 마지막 작업 완료와 이어진 답 확인
+  Working --> Done: 남은 작업 없이 답이 끝남
+  Done --> Sent: 결과 전달
+  Stopped --> Sent: 중단 전달
+  Failed --> Sent: 실패 전달
+  Done --> Silent: 회신 생략
+  Stopped --> Silent: 회신 생략
+  Failed --> Silent: 회신 생략
+  Sent --> Sent: DB에 턴이 없으면 같은 번호로 재접수
+  Sent --> Woken: DB에서 해당 턴 확인
   Following --> Foreign: 미처리 글과 다른 터미널 입력
   Foreign --> Closed: 뒤의 답 제외
   Following --> Closed: 전체 대조 또는 30초 휴지 뒤 누락 안내

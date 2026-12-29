@@ -13,7 +13,7 @@ Words(i) == CASE i \in {1,4} -> <<"fox">>
 Candidates(w) == {i \in pending : Words(i) = w}
 First(w) == CHOOSE i \in Candidates(w) : \A j \in Candidates(w) : i <= j
 Init == /\ releasing = FALSE
-        /\ phase \in (IF Version = "fixed" THEN {"active","idle"} ELSE {"active"}) /\ pending = Ids /\ taken = <<>>
+        /\ phase \in (IF Version = "fixed" THEN {"active","idle","assigned"} ELSE {"active"}) /\ pending = Ids /\ taken = <<>>
         /\ ack = "none" /\ fresh = FALSE /\ quiet = FALSE /\ exited = FALSE
         /\ recovered \in BOOLEAN /\ tool \in SUBSET Tasks /\ owned \in BOOLEAN
 FirstPending == CHOOSE i \in pending : \A j \in pending : i <= j
@@ -105,7 +105,24 @@ LateReply == /\ phase = "settled" /\ ~exited /\ ~releasing /\ "job/1" \in tool
              /\ tool' = tool \ {"job/1"}
              /\ UNCHANGED <<pending,taken,ack,recovered,exited,owned>>
 ReplySettles == (phase = "awaiting" /\ fresh) ~> (phase = "settled")
-Advance == LateReply \/ TypedExit \/ Provisional \/ TypedReady \/ Unbind
+Delegated == /\ phase = "assigned" /\ phase' \in {"working","stopped","failed"}
+             /\ UNCHANGED <<pending,taken,tool,ack,fresh,quiet,recovered,exited,owned>>
+FirstReply == /\ phase = "working"
+              /\ phase' = IF "job/1" \in tool THEN "waiting" ELSE "done"
+              /\ UNCHANGED <<pending,taken,tool,ack,fresh,quiet,recovered,exited,owned>>
+FinishJob == /\ phase = "waiting" /\ \E id \in {"job/1","job/10"} : tool' = tool \ {id}
+             /\ phase' = IF "job/1" \in tool' THEN "waiting" ELSE "done"
+             /\ UNCHANGED <<pending,taken,ack,fresh,quiet,recovered,exited,owned>>
+Submit == /\ phase \in {"done","failed","stopped"} /\ phase' \in {"sent","silent"}
+          /\ UNCHANGED <<pending,taken,tool,ack,fresh,quiet,recovered,exited,owned>>
+Confirm == /\ phase = "sent" /\ ack' \in {"none","recorded"}
+           /\ phase' = IF ack' = "recorded" THEN "woken" ELSE "sent"
+           /\ UNCHANGED <<pending,taken,tool,fresh,quiet,recovered,exited,owned>>
+WaitForOwnJob == phase = "done" => "job/1" \notin tool
+RecordedOnce == /\ (phase = "woken" <=> ack = "recorded")
+                /\ (phase \in {"woken","silent"} => ~ENABLED Submit)
+Advance == Delegated \/ FirstReply \/ FinishJob \/ Submit \/ Confirm
+           \/ LateReply \/ TypedExit \/ Provisional \/ TypedReady \/ Unbind
            \/ Seal \/ Discover \/ PostInput \/ Restart \/ FinishTyped \/ Admit \/ IdleAgain \/ UNCHANGED turn
            \/ ((Version # "fixed" \/ ~BackgroundReady)
                /\ (Consume \/ Stop \/ Observe \/ Close \/ (Version = "fixed" /\ (Boundary \/ Retry))))
