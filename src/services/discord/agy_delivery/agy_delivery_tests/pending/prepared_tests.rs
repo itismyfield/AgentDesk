@@ -1393,6 +1393,11 @@ fn agy_typed_screen_allows_the_next_prompt_after_exit_pg() {
 }
 
 #[test]
+fn agy_typed_screen_stops_keep_partial_text_and_distinguish_failure_pg() {
+    typed_screen(TypedCase::Stop);
+}
+
+#[test]
 fn agy_typed_screen_delivers_the_reply_before_external_unbind_pg() {
     typed_screen(TypedCase::Unbind);
 }
@@ -1448,10 +1453,16 @@ async fn agy_typed_screen_settles_with_or_without_a_task_result() {
         let log = [prefix.concat(), notice.into(), output.into()].concat();
         std::fs::write(&path, &log).unwrap();
         let read = async |signals| {
-            Screen::typed((path.clone(), 0), source, &Default::default(), signals)
-                .await
-                .unwrap()
-                .2
+            Screen::typed(
+                (path.clone(), 0),
+                source,
+                &Default::default(),
+                signals,
+                async { Ok(u64::MAX) },
+            )
+            .await
+            .unwrap()
+            .1
         };
         let busy = read((false, false, false)).await;
         assert!(busy[0].terminal.is_none(), "{name}");
@@ -1475,6 +1486,7 @@ enum TypedCase {
     Followup,
     Offline,
     Canceled,
+    Stop,
     Unbind,
     Restart,
     Discord,
@@ -1493,7 +1505,7 @@ fn typed_screen(case: TypedCase) {
     settled_turn(Dialect::Agy, "one", async |rig: &mut Rig, log: Log| {
         let _home =
             crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &rig.root);
-        let path = if matches!(case, TypedCase::Unbind) {
+        let path = if matches!(case, TypedCase::Unbind | TypedCase::Stop) {
             rig.end(&log).await;
             let logs = register_agy(rig, &Uuid::new_v4().to_string(), true).await;
             let path = logs.join("transcript_full.jsonl");
@@ -1558,21 +1570,91 @@ fn typed_screen(case: TypedCase) {
                 .await
                 .unwrap_or_else(|_| panic!("missing {text}: {:?}", contents(&rig.wire)));
         };
-        if matches!(case, TypedCase::Unbind) {
+        if matches!(case, TypedCase::Unbind | TypedCase::Stop) {
             use crate::services::discord::external_adopt::binding;
-            expect("from terminal").await;
-            binding::request(&rig.pool, &rig.owner.channel_id)
+            use crate::test_support::wait::poll_within;
+            let released = async || {
+                let state = binding::state(&rig.pool, channel).await.unwrap();
+                (state.as_deref() == Some("released"))
+                    .then_some(())
+                    .ok_or_else(|| format!("still {state:?}"))
+            };
+            let unbind = async || {
+                binding::request(&rig.pool, &rig.owner.channel_id)
+                    .await
+                    .unwrap()
+                    .unwrap();
+            };
+            let typed = |i, word| serde_json::json!({"type":"USER_INPUT","step_index":i,"status":"DONE","content":format!("<USER_REQUEST>\n{word}\n</USER_REQUEST>")});
+            if matches!(case, TypedCase::Stop) {
+                let part = serde_json::json!({"type":"PLANNER_RESPONSE","step_index":3,"status":"INTERRUPTED","content":"partial paragraph"});
+                let failure =
+                    serde_json::json!({"type":"ERROR_MESSAGE","step_index":5,"status":"ERROR"});
+                writeln!(file, "{part}\n{}\n{failure}", typed(4, "next request")).unwrap();
+                expect("provider가 응답을 완료하지 못했어요.").await;
+                let rows = screen_rows("QZHA");
+                writeln!(file, "{}", typed(60, "tool request")).unwrap();
+                file.write_all(rows[5..].concat().as_bytes()).unwrap();
+                poll_within(
+                    async || {
+                        (posts_of(rig, "⏹ 중단") == 2)
+                            .then_some(())
+                            .ok_or("missing stop".into())
+                    },
+                    Duration::from_secs(5),
+                    "stop without next input",
+                )
                 .await
-                .unwrap()
                 .unwrap();
+                gate.lost();
+                resume().await;
+                unbind().await;
+                poll_within(released, Duration::from_secs(5), "release after restart")
+                    .await
+                    .unwrap();
+                for word in [
+                    "from terminal",
+                    "partial paragraph",
+                    "next request",
+                    "tool request",
+                    "⚠️ 오류",
+                ] {
+                    assert_eq!(posts_of(rig, word), 1, "{word}");
+                }
+                assert_eq!(posts_of(rig, "⏹ 중단"), 2);
+                gate.lost();
+                end_switch(channel, false);
+                return;
+            }
+            expect("from terminal").await;
+            unbind().await;
             let step = serde_json::json!({"type":"PLANNER_RESPONSE","step_index":3,"status":"DONE","content":"unbinding now","tool_calls":[{"name":"run_command","args":{}}]});
             writeln!(file, "{step}").unwrap();
             expect("unbinding now").await;
             let result =
                 serde_json::json!({"type":"GENERIC","step_index":4,"status":"DONE","exit_code":0});
             let reply = serde_json::json!({"type":"PLANNER_RESPONSE","step_index":5,"status":"DONE","content":"unbind reserved"});
-            writeln!(file, "{result}\n{reply}").unwrap();
+            gate.lost();
+            let private = serde_json::json!({"type":"PLANNER_RESPONSE","step_index":7,"status":"DONE","content":"private answer"});
+            writeln!(
+                file,
+                "{result}\n{reply}\n{}\n{private}",
+                typed(6, "private request")
+            )
+            .unwrap();
+            unbind().await;
+            resume().await;
             expect("unbind reserved").await;
+            let done = poll_within(
+                released,
+                Duration::from_secs(5),
+                "release after last answer",
+            )
+            .await;
+            assert_eq!(posts_of(rig, "private"), 0);
+            done.unwrap();
+            assert_eq!(posts_of(rig, "from terminal"), 1);
+            assert_eq!(posts_of(rig, "unbinding now"), 1);
             assert_eq!(posts_of(rig, "unbind reserved"), 1);
             gate.lost();
             end_switch(channel, false);

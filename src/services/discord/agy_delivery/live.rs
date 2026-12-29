@@ -696,7 +696,10 @@ impl<'a> LiveReplay<'a> {
                 failure.map_or(FailureCause::Other, |failure| failure.cause()),
                 failure.and_then(|failure| failure.resets()),
             ));
-        } else if cancelled && self.lease.key.is_autonomous(self.execution) {
+        } else if cancelled
+            && prompt.output.screen_inputs.is_empty()
+            && self.lease.key.is_autonomous(self.execution)
+        {
             footer.push_str("\n-# 실행 중이던 백그라운드 작업도 함께 끝났습니다.");
         }
         let terminal = if silent || answered {
