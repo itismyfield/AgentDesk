@@ -50,7 +50,8 @@ pub(super) async fn update_target(
             END,
             last_heartbeat = NOW()
          WHERE id = $1
-           AND (NOT $16 OR active_turn_nonce IS NOT DISTINCT FROM $17)
+           AND (NOT $16 OR active_turn_nonce IS NOT DISTINCT FROM $17
+                OR (active_turn_nonce IS NULL AND last_closed_turn_nonce = $17))
            AND NOT (lower($2) = 'turn_active'
                     AND (hosted_execution->>'state') IS NOT DISTINCT FROM 'retired'
                     AND status IS DISTINCT FROM 'turn_active'
