@@ -1028,13 +1028,6 @@ pub async fn start_granted_front(shared: Shared, channel: ChannelId, front: Fron
         };
         (refusal_reason, recovery, seed)
     };
-    let input = match acp_input::imessage_claim(&shared, channel, &front.1).await {
-        Ok(input) => input,
-        Err(error) => {
-            hold_start(&mailbox, channel, &front).await;
-            return Err(error);
-        }
-    };
     let (held, holder) = (front.clone(), mailbox.clone());
     #[cfg(windows)]
     let settled_input = acp_input::settle_recorded(channel, &authority.root, &front).await?;
@@ -1088,6 +1081,23 @@ pub async fn start_granted_front(shared: Shared, channel: ChannelId, front: Fron
             .await
             .map_err(|_| Failure::before_key("recorded settlement unavailable"))?;
     }
+    use crate::services::imsg_reply::agy_input::RestoreError;
+    let input = match acp_input::imessage_claim(&shared, channel, &front.1).await {
+        Ok(input) => input,
+        Err(RestoreError::Retry(reason)) => {
+            hold_start(&owner.mailbox, channel, &front).await;
+            return Err(Failure::before_key(reason));
+        }
+        Err(RestoreError::Mismatch(origin)) => {
+            owner
+                .finish_claim(move |queue, claim, _| queue.reject_bound(claim, origin))
+                .await;
+            answer
+                .await
+                .map_err(|_| Failure::before_key("binding settlement unavailable"))??;
+            return Err(Failure::before_key("agy input binding mismatch"));
+        }
+    };
     let now = (std::time::SystemTime::now(), std::time::Instant::now());
     let join = crate::services::turn_orchestrator::joined_intervention;
     let intervention = join(front.1, owner.claim.followers(), now);

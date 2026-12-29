@@ -3,7 +3,9 @@ use crate::domain::retry_wait::RetryCause;
 use crate::services::agy_acp::recorded_steering::active;
 use crate::services::discord::agy_delivery::unfinished;
 use crate::services::discord::router::message_handler::intake_turn::replay_start::OwnedEnd;
-use crate::services::imsg_reply::agy_input::{ClaimedInput, bound_row, restore_bound};
+use crate::services::imsg_reply::agy_input::{
+    ClaimedInput, RestoreError, bound_row, restore_bound,
+};
 
 pub(super) async fn hold(
     mailbox: &ChannelMailboxHandle,
@@ -127,7 +129,7 @@ pub(super) async fn imessage_claim(
     shared: &Shared,
     channel: ChannelId,
     original: &PendingQueueItem,
-) -> Result<Option<ClaimedInput>, Failure> {
+) -> Result<Option<ClaimedInput>, RestoreError> {
     let (channel, message) = (channel.get(), original.message_id);
     let row = bound_row(
         shared.pg_pool.as_ref(),
@@ -137,7 +139,7 @@ pub(super) async fn imessage_claim(
         true,
     )
     .await
-    .map_err(|_| Failure::before_key("origin lookup failed"))?;
+    .map_err(|_| RestoreError::Retry("origin lookup failed"))?;
     let Some(row) = row else {
         return Ok(None);
     };
@@ -149,7 +151,6 @@ pub(super) async fn imessage_claim(
         &original.text,
     )
     .map(Some)
-    .ok_or_else(|| Failure::before_key("agy iMessage binding or writer changed"))
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]

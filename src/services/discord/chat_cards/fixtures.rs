@@ -30,10 +30,36 @@ pub(super) fn message() -> Value {
 #[cfg(unix)]
 pub async fn pressed(pool: &PgPool, provider: &str, channel: u64, parent: u64) -> Value {
     let token = uuid::Uuid::new_v4().simple().to_string();
+    let mut snapshot = sample().snapshot();
+    snapshot["createSurface"]["oneShot"] = json!(true);
     sqlx::query("INSERT INTO discord_chat_cards(card_token,agent_id,channel_id,provider,card_message_id,snapshot,expires_at,parent_channel_id)
         VALUES($1,'agent',$2,$3,8,$4,now()+interval '1 hour',$5)")
-        .bind(&token).bind(channel as i64).bind(provider).bind(sample().snapshot()).bind((parent!=channel).then_some(parent as i64)).execute(pool).await.unwrap();
-    let mut button = click(&token, 0, 0);
+        .bind(&token).bind(channel as i64).bind(provider).bind(snapshot).bind((parent!=channel).then_some(parent as i64)).execute(pool).await.unwrap();
+    press(pool, provider, channel, &token, 0).await;
+    sqlx::query_scalar("SELECT pending_payload FROM discord_chat_cards WHERE card_token=$1")
+        .bind(token)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[cfg(unix)]
+pub async fn press_again(pool: &PgPool, provider: &str, channel: u64, token: &str) {
+    use crate::services::discord::test_fixtures::discord_http::MockDiscord;
+    let discord = MockDiscord::start().await;
+    resume(pool, &discord.http, token).await.unwrap();
+    let revision =
+        sqlx::query_scalar("SELECT displayed_revision FROM discord_chat_cards WHERE card_token=$1")
+            .bind(token)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    press(pool, provider, channel, token, revision).await;
+}
+
+#[cfg(unix)]
+async fn press(pool: &PgPool, provider: &str, channel: u64, token: &str, revision: i64) {
+    let mut button = click(token, revision, 0);
     button.channel_id = poise::serenity_prelude::ChannelId::new(channel);
     button.user.id = 200.into();
     assert!(
@@ -42,11 +68,6 @@ pub async fn pressed(pool: &PgPool, provider: &str, channel: u64, parent: u64) -
             .unwrap()
             .is_some()
     );
-    sqlx::query_scalar("SELECT pending_payload FROM discord_chat_cards WHERE card_token=$1")
-        .bind(token)
-        .fetch_one(pool)
-        .await
-        .unwrap()
 }
 
 pub(super) fn click(token: &str, revision: i64, index: usize) -> ComponentInteraction {
