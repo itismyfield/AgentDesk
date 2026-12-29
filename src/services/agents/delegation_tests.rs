@@ -600,8 +600,7 @@ discord: {owner_id: 7}
 agents:
   - id: secretary
     name: Secretary
-    channels:
-      claude: {id: "42", owner_id: " 8 "}
+    channel: {id: "42", owner_id: " 8 "}
       codex: {id: "43", owner_id: 9}
       antigravity: {id: "44"}
 "#,

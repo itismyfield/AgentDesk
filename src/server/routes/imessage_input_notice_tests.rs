@@ -70,10 +70,10 @@ impl Fixture {
             root.path(),
             json!([{
                 "id":"imessage-notice-agent", "name":"Notice", "provider":"claude",
-                "channels":{"claude":{"id":channel.to_string()}}
+                "channel":{"id":channel.to_string()}
             },{
                 "id":"imessage-sender", "name":"Sender", "provider":"claude",
-                "channels":{"claude":{"id":(channel + 100).to_string()}}
+                "channel":{"id":(channel + 100).to_string()}
             }]),
         );
         let fixture = Self::with_server_token(channel, false, Some(token)).await;

@@ -259,10 +259,7 @@ pub(super) fn postgres_test_config(test_db: &TestDatabase) -> crate::config::Con
         name_ko: Some("피지 에이전트".to_string()),
         provider: "codex".to_string(),
         claude: Default::default(),
-        channels: crate::config::AgentChannels::new().with(
-            "codex",
-            crate::config::AgentChannelConfig::from("pg-agent-cdx"),
-        ),
+        channel: Some(crate::config::AgentChannelConfig::from("pg-agent-cdx")),
         peer_keywords: Vec::new(),
         peer_directory: true,
         link_previews: false,

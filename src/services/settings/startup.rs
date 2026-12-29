@@ -13,27 +13,12 @@ use std::collections::BTreeSet;
 use std::str::FromStr;
 
 pub fn configured_address(agent: &AgentDef) -> Option<String> {
-    agent
-        .channels
-        .get(&agent.provider)
-        .or_else(|| agent.channels.first_present().map(|(_, c)| c))
-        .and_then(AgentChannelConfig::target)
+    agent.channel.as_ref().and_then(AgentChannelConfig::target)
 }
 
-fn definition_from_config(agent: &AgentDef) -> Result<AgentDefinition<'_>, String> {
+fn definition_from_config(agent: &AgentDef) -> AgentDefinition<'_> {
     let channel = configured_address(agent);
-    if agent
-        .channels
-        .iter()
-        .filter_map(|(_, c)| c.target())
-        .any(|address| Some(&address) != channel.as_ref())
-    {
-        return Err(format!(
-            "agent {} has multiple addresses, select one channel before syncing",
-            agent.id
-        ));
-    }
-    Ok(AgentDefinition {
+    AgentDefinition {
         id: &agent.id,
         name: &agent.name,
         name_ko: agent.name_ko.as_deref(),
@@ -44,17 +29,14 @@ fn definition_from_config(agent: &AgentDef) -> Result<AgentDefinition<'_>, Strin
             .preferred_intake_node_labels
             .as_ref()
             .map(|labels| serde_json::json!(labels)),
-    })
+    }
 }
 
 pub async fn sync_agents_from_config_pg(
     pool: &PgPool,
     agents: &[AgentDef],
 ) -> Result<usize, String> {
-    let definitions: Vec<_> = agents
-        .iter()
-        .map(definition_from_config)
-        .collect::<Result<_, _>>()?;
+    let definitions: Vec<_> = agents.iter().map(definition_from_config).collect();
     postgres::sync_agents_from_config_pg(pool, &definitions).await
 }
 
@@ -62,7 +44,7 @@ pub async fn upsert_agent_from_config_pg(
     conn: &mut PgConnection,
     agent: &AgentDef,
 ) -> Result<(), String> {
-    postgres::upsert_agent_from_config_pg(conn, &definition_from_config(agent)?).await
+    postgres::upsert_agent_from_config_pg(conn, &definition_from_config(agent)).await
 }
 
 pub fn database_enabled(config: &Config) -> bool {

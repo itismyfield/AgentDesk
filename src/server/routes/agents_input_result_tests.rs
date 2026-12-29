@@ -1066,9 +1066,7 @@ async fn agent_transcripts_cursor_channel_summary_detail_and_etag_pg() {
     .unwrap();
     let mut config = crate::config::Config::default();
     config.agents = serde_json::from_value(json!([{
-        "id": "page-agent", "name": "Page", "channels": {
-            "claude": {"id": "42", "name": "Configured channel"}
-        }
+        "id": "page-agent", "name": "Page", "channel":{"id": "42", "name": "Configured channel"}
     }]))
     .unwrap();
     adk_discord::services::discord::session_runtime::remember_thread_parent_for_tests(

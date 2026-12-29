@@ -3,7 +3,6 @@ use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::admin_host_guard::tests::{api_child, intake_replay_rt};
 use crate::services::discord::health;
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
-use crate::services::provider::runtime::ProviderRuntimeExt;
 use std::os::unix::fs::PermissionsExt;
 
 fn child(name: &str) -> bool {
@@ -29,9 +28,8 @@ pub(crate) struct Host {
 }
 
 impl Host {
-    fn channel_name(provider: &ProviderKind, channel: ChannelId) -> String {
-        let suffix = provider.registry_entry().unwrap().channel_suffix.unwrap();
-        format!("headless-fixture-{channel}{suffix}")
+    fn channel_name(_provider: &ProviderKind, channel: ChannelId) -> String {
+        format!("headless-fixture-{channel}")
     }
 
     pub(crate) async fn with_provider(channels: &[ChannelId], provider: ProviderKind) -> Self {
@@ -46,7 +44,12 @@ impl Host {
         let legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
         let workspace = tempfile::tempdir().unwrap();
         let config_path = workspace.path().join("fixture.yaml");
-        std::fs::write(&config_path, "server: {}\ndata: {dir: data}\nagents: []\n").unwrap();
+        let agents=channels.iter().map(|id|serde_json::json!({"id":format!("fixture-{id}"), "name": Self::channel_name(&provider,*id), "provider":provider.as_str(), "channel":id.get().to_string()})).collect::<Vec<_>>();
+        std::fs::write(
+            &config_path,
+            serde_json::json!({"server":{},"data":{"dir":"data"},"agents":agents}).to_string(),
+        )
+        .unwrap();
         let cli = workspace.path().join("claude");
         let calls = workspace.path().join("calls");
         std::fs::write(&cli, format!(
@@ -175,8 +178,8 @@ impl Host {
         let binding = serde_json::json!({
             "server": {}, "data": {"dir":"data"},
             "agents": [{"id":"thread-start-agent","name":"Thread fixture","provider":name,
-                "channels":{(name):{"id":parent.to_string(),"name":Self::channel_name(&provider,parent),
-                    "workspace":host._workspace.path(),"thread_inherit":true}}}]
+                "channel":{"id":parent.to_string(),"name":Self::channel_name(&provider,parent),
+                    "workspace":host._workspace.path(),"thread_inherit":true}}]
         });
         std::fs::write(
             host._workspace.path().join("fixture.yaml"),

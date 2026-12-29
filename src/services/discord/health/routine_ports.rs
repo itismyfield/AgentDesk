@@ -352,12 +352,10 @@ mod tests {
   - id: actual
     name: Actual
     link_previews: true
-    channels:
-      claude: {id: '6551003'}
+    channel: {id: '6551003'}
   - id: split-agent
     name: Split
-    channels:
-      codex: {id: '6551002'}";
+    channel: {id: '6551002'}";
             fixture.install(config, config);
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()

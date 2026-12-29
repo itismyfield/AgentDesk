@@ -294,7 +294,7 @@ fn secretary_kind_preserves_plain_prompt_and_scopes_builtin_rules() {
         .unwrap();
         let initial = "discord: {secretary_channels: ['7378902', '7378908']}\n\
             agents:\n  - {id: plain, name: Plain, provider: claude}\n  \
-            - {id: secretary, name: Secretary, provider: claude, channels: {claude: {id: '7378904'}}}";
+            - {id: secretary, name: Secretary, provider: claude, channel: {id: '7378904'}}";
         let updated = initial.replace("name: Secretary,", "name: Secretary, kind: secretary,");
         fixture.install(initial, &updated);
         let snapshot = crate::config::snapshot().unwrap();
@@ -912,8 +912,9 @@ fn installed_runtime_guide_fits_after_binding() {
         for mapped in [false, true] {
             config.agents = if mapped {
                 serde_yaml::from_str(&format!(
-                    "[{{id: guide-cards, name: Guide Cards, provider: claude, channels: {{claude: '{id}'}}}}]"
-                )).unwrap()
+                    "[{{id: guide-cards, name: Guide Cards, provider: claude, channel: '{id}'}}]"
+                ))
+                .unwrap()
             } else {
                 Vec::new()
             };
@@ -1278,8 +1279,7 @@ fn question_tool_is_allowed_only_where_its_window_becomes_buttons() {
         let sockets = std::env::temp_dir();
         let config: crate::config::Config = serde_json::from_value(serde_json::json!({
             "server": {}, "cluster": {"instance_id": "here"},
-            "agents": [{"id": "relay", "name": "Relay", "provider": "claude", "channels": {
-                "claude": {"id": "41", "runtime": "tui"}, "codex": {"id": "43"}}}],
+            "agents": [{"id": "relay", "name": "Relay", "provider": "claude", "channel":{"id": "41", "runtime": "tui"}}, {"id":"relay-1","name":"relay-1","provider":"codex","channel":{"id": "43"}}],
             "session_hosts": {
                 "herdr_core": {"channels": {"41": "hc"}, "endpoints": {
                     "hc": {"execution_node": "here", "socket_path": sockets.join("hc.sock")}}},

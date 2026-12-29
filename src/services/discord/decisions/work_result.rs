@@ -21,15 +21,12 @@ fn public(text: &str) -> bool {
     }
     let body = text.to_lowercase();
     crate::config::snapshot().is_some_and(|cfg| {
-        cfg.agents
-            .iter()
-            .flat_map(|a| a.channels.iter())
-            .all(|(_, c)| {
-                c.all_names()
-                    .into_iter()
-                    .filter(|name| !name.is_empty())
-                    .all(|name| !body.contains(&name.to_lowercase()))
-            })
+        cfg.agents.iter().flat_map(|a| a.binding()).all(|(_, c)| {
+            c.all_names()
+                .into_iter()
+                .filter(|name| !name.is_empty())
+                .all(|name| !body.contains(&name.to_lowercase()))
+        })
     })
 }
 

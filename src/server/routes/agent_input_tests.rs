@@ -164,7 +164,7 @@ impl ManagedPromptFixture {
         config.agents.push(
             serde_json::from_value(serde_json::json!({
                 "id": "x", "name": "Source", "provider": "claude", "department": department,
-                "channels": {"claude": {"id": "101", "prompt_file": prompt.display().to_string()}}
+                "channel":{"id": "101", "prompt_file": prompt.display().to_string()}
             }))
             .unwrap(),
         );

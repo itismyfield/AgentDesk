@@ -67,7 +67,7 @@ fn install_boot_snapshots(config: &crate::config::Config) -> Result<()> {
 
         let mut missing = std::collections::BTreeSet::new();
         for agent in &config.agents {
-            for (key, binding) in agent.channels.iter() {
+            for (key, binding) in agent.binding() {
                 if binding_provider(agent, key, binding) == Some(ProviderKind::Antigravity)
                     && let Some(channel) = binding.target()
                     && channel

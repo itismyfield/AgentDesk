@@ -227,7 +227,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         }
         let config: crate::config::Config = serde_json::from_value(json!({
             "server": {},
-            "agents":[{"id":"local","name":"Local","provider":"claude","channels":{"claude":"123"}}],
+            "agents":[{"id":"local","name":"Local","provider":"claude","channel":"123"}],
             "discord":{"bots":{"answer_a":{}, "answer_b":{}, "no_file":{"token":"ignored-inline"}, "provider_bot":{"provider":"claude"}, "legacy_slot":{"agent":"local"}}},
             "remote_agents": {
                 "publication":{"channel_id":channel.get(),"guild_id":GUILD,"reply_bot_user_id":reply_a},

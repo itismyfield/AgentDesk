@@ -107,14 +107,14 @@ pub(super) fn org_bindings(
 pub(super) fn merge(mut bindings: ChannelBindings, config: Option<&Config>) -> Bindings {
     if let Some(config) = config {
         for agent in &config.agents {
-            for (key, channel) in agent.channels.iter() {
+            for (key, channel) in agent.binding() {
                 if !crate::config::retired_providers::binding_runs(key, channel) {
                     continue;
                 }
                 let Some(id) = channel.channel_id().and_then(|id| id.parse::<u64>().ok()) else {
                     continue;
                 };
-                let provider = channel.provider().unwrap_or_else(|| agent.provider.clone());
+                let provider = agent.provider.clone();
                 let Some(owner_provider) =
                     ProviderKind::from_str(&provider).filter(ProviderKind::is_supported)
                 else {

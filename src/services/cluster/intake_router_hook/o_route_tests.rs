@@ -116,7 +116,7 @@ async fn agy_home_keeps_intake_despite_live_foreign_session_pg() {
     let config = serde_json::from_value(json!({
         "server": {},
         "cluster":{"enabled":true,"instance_id":ctx.leader_instance_id,"gateway_preferred_instance_id":ctx.leader_instance_id},
-        "agents":[{"id":"one","name":"One","channels":{"agy":O}}],
+        "agents":[{"id":"one","name":"One","provider":"antigravity","channel":O}],
         "agy_acp":{"enabled":true},
         "tui_o":{"writer":{"channels":[4370001],"all_tui":false}}
     })).unwrap();

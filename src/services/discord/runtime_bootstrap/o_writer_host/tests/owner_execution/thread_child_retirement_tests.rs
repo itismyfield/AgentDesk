@@ -970,7 +970,7 @@ async fn codex_rebind_delivers_the_first_input_once_after_a_failed_seal_pg() {
     stored(&root, parent, child);
     let config = serde_json::from_value(json!({"server":{},
         "cluster":{"enabled":true,"instance_id":"mac-a","gateway_preferred_instance_id":"mac-a"},
-        "agents":[{"id":"custody-agent","name":"fixture","channels":{"codex":{"id":parent.to_string(),"runtime":"tui"}}}],
+        "agents":[{"id":"custody-agent","name":"fixture","provider":"codex","channel":{"id":parent.to_string(),"runtime":"tui"}}],
         "tui_o":{"writer":{"channels":[parent]}}})).unwrap();
     crate::services::tui_o::channel_policy::install(&config).unwrap();
     let (_registry, shared) = runtime(&pool, ProviderKind::Codex, parent, "gateway").await;
@@ -1359,7 +1359,7 @@ async fn restart_attached_threads() {
     let config: crate::config::Config = serde_json::from_value(json!({"server":{},
         "cluster":{"enabled":true,"instance_id":"mac-a","gateway_preferred_instance_id":"mac-a"},
         "agents":[{"id":"custody-agent","name":"fixture",
-            "channels":{"claude":{"id":parent.to_string(),"runtime":"tui"}}}],
+            "channel":{"id":parent.to_string(),"runtime":"tui"}}],
         "session_hosts":{"rex":{"endpoints":{"core":{"execution_node":"mac-a",
             "socket_path":root.path().join("core.sock")}}}},
         "tui_o":{"writer":{"channels":[parent]}}}))

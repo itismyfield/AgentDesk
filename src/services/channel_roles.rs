@@ -43,7 +43,7 @@ pub fn registered_channel_snapshot() -> (Vec<RegisteredChannelBinding>, bool) {
         return (bindings.into_values().collect(), false);
     };
     for agent in &config.agents {
-        for (provider_key, channel) in agent.channels.iter() {
+        for (provider_key, channel) in agent.binding() {
             if !crate::config::retired_providers::binding_runs(provider_key, channel) {
                 continue;
             }
@@ -306,12 +306,12 @@ mod tests {
     use crate::config::snapshot_reader_support::{Fixture, isolated};
 
     #[test]
-    fn binding_provider_uses_channel_key_before_agent_default() {
+    fn agent_provider_owns_the_shared_channel() {
         let agent: crate::config::AgentDef = serde_yaml::from_str(
-            "id: test-agent\nname: Test\nprovider: claude\nchannels:\n  codex: {id: '9041'}\n",
+            "id: test-agent\nname: Test\nprovider: codex\nchannel: {id: '9041'}\n",
         )
         .unwrap();
-        let channel = agent.channels.get("codex").unwrap();
+        let channel = agent.channel.as_ref().unwrap();
 
         assert_eq!(
             config_projection::binding_provider(&agent, "codex", channel),
@@ -324,7 +324,7 @@ mod tests {
         isolated(|| {
             let fixture = Fixture::new();
             fixture.install(
-                "agents:\n  - id: yaml-agent\n    name: YAML\n    provider: codex\n    channels:\n      codex: {id: '9041', workspace: '~/r04-yaml', reasoning_effort: xhigh}\n",
+                "agents:\n  - id: yaml-agent\n    name: YAML\n    provider: codex\n    channel: {id: '9041', workspace: '~/r04-yaml', providers: {codex: {reasoning_effort: xhigh}}}\n",
                 "agents: []\n",
             );
             let org = crate::runtime_layout::org_schema_path(fixture.root());
@@ -409,18 +409,15 @@ agents:
   - id: alias-agent
     name: Alias
     provider: claude
-    channels:
-      claude: {name: shared, workspace: '~\r04-alias'}
+    channel: {name: shared, workspace: '~\r04-alias'}
   - id: id-agent
     name: Explicit
     provider: codex
-    channels:
-      codex: {id: '9051', name: shared, workspace: '~/r04-explicit', prompt_file: '~/r04-explicit.md'}
+    channel: {id: '9051', name: shared, workspace: '~/r04-explicit', prompt_file: '~/r04-explicit.md'}
   - id: legacy-agent
     name: Legacy
     provider: claude
-    channels:
-      claude: legacy-name
+    channel: legacy-name
 "#;
             fixture.install(yaml, yaml);
             let home = dirs::home_dir().unwrap();

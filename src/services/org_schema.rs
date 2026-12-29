@@ -582,17 +582,6 @@ pub(crate) fn try_registered_channel_bindings() -> Option<Vec<RegisteredChannelB
     Some(bindings)
 }
 
-pub fn lookup_suffix_provider(channel_name: &str) -> Option<ProviderKind> {
-    let schema = load_org_schema()?;
-    let suffix_map = schema.suffix_map.as_ref()?;
-    for (suffix, provider_str) in suffix_map {
-        if channel_name.ends_with(suffix.as_str()) {
-            return Some(ProviderKind::from_str_or_unsupported(provider_str));
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

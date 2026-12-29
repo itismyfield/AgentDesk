@@ -836,7 +836,7 @@ mod tests {
         };
         isolated(|| {
             let fixture = Fixture::new();
-            let omitted = "agents:\n  - id: relay\n    name: Relay\n    channels:\n      claude: {id: '42'}\n";
+            let omitted = "agents:\n  - id: relay\n    name: Relay\n    channel: {id: '42'}\n";
             fixture.install(
                 omitted,
                 &omitted.replace("    channels:", "    link_previews: true\n    channels:"),

@@ -280,9 +280,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                     "provider_2":{"provider":"codex","token":"fake-codex"},
                     "command":{"token":"fake-announce"},"notify":{"token":"fake-notify"}}},
                 "providers":{(kind):{"runtime":"tui"}},
-                "agents":[{"id":"scenario","name":"Scenario","provider":kind,"channels":{
-                    (kind):{"id":CHANNEL_ID.to_string(),"name":"scenario","workspace":r.join("work"),"prompt_file":r.join("prompt.md"),"runtime":"tui"}
-                }}],
+                "agents":[{"id":"scenario","name":"Scenario","provider":kind,"channel":{"id":CHANNEL_ID.to_string(),"name":"scenario","workspace":r.join("work"),"prompt_file":r.join("prompt.md"),"runtime":"tui"}}],
                 "session_hosts":{"herdr_core":{"default_endpoint":"local","endpoints":{"local":{
                     "execution_node":instance_id,"socket_path":r.join("run/hc.sock")
                 }}}},
@@ -314,7 +312,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 config["runtime"]["session_terminate_enabled"] = json!(false);
             }
             if name == "missing-workspace" {
-                config["agents"][0]["channels"][kind]["workspace"] = json!(r.join("offline"));
+                config["agents"][0]["channel"]["workspace"] = json!(r.join("offline"));
             }
             if name == "active-clear" {
                 config["runtime"]["session_cancel_enabled"] = json!(true);
@@ -342,16 +340,14 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                     .as_object_mut()
                     .unwrap()
                     .remove("default_endpoint");
-                config["agents"][0]["channels"][kind]
+                config["agents"][0]["channel"]
                     .as_object_mut()
                     .unwrap()
                     .remove("name");
                 config["providers"]["codex"] = json!({"runtime":"tui"});
                 config["agents"].as_array_mut().unwrap().push(json!({
-                    "id":"other","name":"Other","provider":"codex","channels":{
-                        "codex":{"id":(CHANNEL_ID + 10).to_string(),"workspace":r.join("work"),
+                    "id":"other","name":"Other","provider":"codex","channel":{"id":(CHANNEL_ID + 10).to_string(),"workspace":r.join("work"),
                             "prompt_file":r.join("prompt.md"),"runtime":"tui"}
-                    }
                 }));
             }
             if kind == "antigravity"
@@ -366,8 +362,8 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 let mut thread = config["agents"][0].clone();
                 thread["id"] = json!("thread");
                 thread["name"] = json!("Thread");
-                thread["channels"][kind]["id"] = json!(THREAD_ID.to_string());
-                thread["channels"][kind]["name"] = json!("busy-thread");
+                thread["channel"]["id"] = json!(THREAD_ID.to_string());
+                thread["channel"]["name"] = json!("busy-thread");
                 config["agents"].as_array_mut().unwrap().push(thread);
                 config["session_hosts"]["herdr_core"]["channels"] =
                     json!({(THREAD_ID.to_string()):"local"});

@@ -69,7 +69,7 @@ pub fn find_channel_binding<'a>(
     )> = None;
 
     for agent in &config.agents {
-        for (provider_key, channel) in agent.channels.iter() {
+        for (provider_key, channel) in agent.binding() {
             let Some(provider_key) =
                 crate::services::provider::registry::intern_provider_id(provider_key)
                     .or_else(|| crate::domain::provider::retired_provider_id(provider_key))
@@ -174,14 +174,11 @@ pub fn channel_link_previews_enabled(channel_id: ChannelId) -> bool {
 }
 
 pub fn binding_provider(
-    _agent: &crate::config::AgentDef,
-    provider_key: &str,
-    channel: &AgentChannelConfig,
+    agent: &crate::config::AgentDef,
+    _provider_key: &str,
+    _channel: &AgentChannelConfig,
 ) -> Option<ProviderKind> {
-    channel
-        .provider()
-        .or_else(|| Some(provider_key.to_string()))
-        .and_then(|raw| ProviderKind::from_str_or_retired(&raw))
+    ProviderKind::from_str_or_retired(&agent.provider)
 }
 
 pub fn role_projection_from_channel(
@@ -197,8 +194,8 @@ pub fn role_projection_from_channel(
             .or_else(|| default_prompt_path(&agent.id))
             .unwrap_or_default(),
         provider: binding_provider(agent, provider_key, channel),
-        model: channel.model(),
-        reasoning_effort: channel.reasoning_effort(),
+        model: channel.model(provider_key),
+        reasoning_effort: channel.reasoning_effort(provider_key),
         peer_agents_enabled: channel.peer_agents().unwrap_or(true),
         auth_profile: "default".to_string(),
         memory: resolve_agent_memory_settings(Some(agent)),
@@ -340,14 +337,12 @@ agents:
   - id: preview
     name: Preview
     provider: claude
-    channels:
-      claude: {id: '2401'}
+    channel: {id: '2401'}
       codex: {id: '2403'}
   - id: default
     name: Default
     provider: claude
-    channels:
-      claude: {id: '2402'}
+    channel: {id: '2402'}
 "#;
             let enabled = initial
                 .replace("name: Preview", "name: Preview\n    link_previews: true")

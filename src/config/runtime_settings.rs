@@ -123,9 +123,12 @@ fn provider_setting<T>(
     matching.filter_map(|(_, provider)| field(provider)).last()
 }
 
-pub(crate) fn channel_runtime_mode_explicit(channel: &AgentChannelConfig) -> Option<bool> {
+pub(crate) fn channel_runtime_mode_explicit(
+    channel: &AgentChannelConfig,
+    provider: &str,
+) -> Option<bool> {
     channel
-        .runtime_mode_raw()
+        .runtime_mode_raw(provider)
         .as_deref()
         .and_then(|raw| RuntimeMode::parse(raw.trim()))
         .and_then(RuntimeMode::tui_request)
@@ -139,8 +142,8 @@ pub fn channel_effective_tui_request(
     effective_tui_request(
         config,
         provider_id,
-        channel_runtime_mode_explicit(channel),
-        channel.tui_hosting(),
+        channel_runtime_mode_explicit(channel, provider_id),
+        channel.tui_hosting(provider_id),
     )
 }
 
@@ -160,15 +163,15 @@ pub(crate) fn tui_binding_ids(
     config: &Config,
     acp: bool,
 ) -> impl Iterator<Item = Option<u64>> + '_ {
-    let bindings = config.agents.iter().flat_map(|agent| agent.channels.iter());
+    let bindings = config.agents.iter().flat_map(|agent| agent.binding());
     bindings
         .filter(move |(provider, channel)| {
-            let provider = channel.provider().unwrap_or_else(|| (*provider).to_owned());
+            let provider = *provider;
             acp && cfg!(unix) && provider.trim().eq_ignore_ascii_case("antigravity")
                 || matches!(
                     provider.trim().to_ascii_lowercase().as_str(),
                     "claude" | "codex"
-                ) && channel_effective_tui_request(config, channel, &provider)
+                ) && channel_effective_tui_request(config, channel, provider)
         })
         .map(|(_, channel)| {
             let id = channel.channel_id()?.parse::<std::num::NonZeroU64>().ok()?;

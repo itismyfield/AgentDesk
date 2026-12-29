@@ -7,7 +7,7 @@ pub fn resolve_channel_alias(alias: &str) -> Option<u64> {
     super::runtime_config_optional()?
         .agents
         .iter()
-        .flat_map(|agent| agent.channels.iter())
+        .flat_map(|agent| agent.binding())
         .filter(|(_, channel)| channel.aliases().iter().any(|name| name == alias))
         .find_map(|(_, channel)| channel.channel_id()?.parse().ok())
 }

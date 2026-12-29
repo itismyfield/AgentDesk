@@ -129,9 +129,8 @@ def load_channel_ids(config_path: Path, cells=None) -> dict[str, str]:
         )
         if not isinstance(agent, dict):
             raise ValueError(f"agent {agent_id!r} not found in {config_path}")
-        channels = agent.get("channels")
-        channel = channels.get(provider) if isinstance(channels, dict) else None
-        channel_id = channel.get("id") if isinstance(channel, dict) else None
+        channel = agent.get("channel")
+        channel_id = channel.get("id") if isinstance(channel, dict) else channel
         if not channel_id:
             raise ValueError(f"agent {agent_id!r} has no {provider} channel id")
         resolved[cell] = str(channel_id)

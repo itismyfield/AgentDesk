@@ -86,14 +86,14 @@ class MatrixConfig(unittest.TestCase):
         yaml = """
 agents:
   - id: adk-claude-tui-e2e
-    channels:
-      claude: {id: "222"}
+    provider: claude
+    channel: {id: "222"}
   - id: adk-codex-tui-e2e
-    channels:
-      codex: {id: "555"}
+    provider: codex
+    channel: {id: "555"}
 """
         legacy_extra = "".join(
-            f'  - id: adk-{provider}-{runtime}-e2e\n    channels:\n      {provider}: {{id: "{channel}"}}\n'
+            f'  - id: adk-{provider}-{runtime}-e2e\n    provider: {provider}\n    channel: {{id: "{channel}"}}\n'
             for provider, runtime, channel in (("claude", "pipe", "111"), ("codex", "pipe", "444"),
                                                 ("claude", "tui-2", "333"))
         )
@@ -1021,7 +1021,7 @@ class hcMatrix(unittest.TestCase):
         self.assertEqual(matrix.parse_cells('claude-hc,codex-hc'), ['claude-hc', 'codex-hc'])
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'test-config.yaml'
-            path.write_text('agents:\n  - id: adk-claude-tui-e2e\n    channels:\n      claude: {id: "41"}\n')
+            path.write_text('agents:\n  - id: adk-claude-tui-e2e\n    provider: claude\n    channel: {id: "41"}\n')
             self.assertEqual(matrix.load_channel_ids(path, ['claude-hc']), {'claude-hc': '41'})
 
     def test_matrix_forwards_hc_flags_and_partial_totals(self):

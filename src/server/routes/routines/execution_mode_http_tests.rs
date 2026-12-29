@@ -1799,7 +1799,7 @@ mod placement {
         config.cluster.instance_id = state.cluster_instance_id.clone();
         config.cluster.gateway_preferred_instance_id = state.cluster_instance_id.clone();
         config.agents = serde_json::from_value(json!([{"id":"custody-agent","name":"fixture",
-            "channels":{"claude":{"id":f.channel,"runtime":"tui","o_home":"mac-a"}}}]))
+            "channel":{"id":f.channel,"runtime":"tui","o_home":"mac-a"}}]))
         .unwrap();
         config.tui_o = serde_json::from_value(json!({"writer":{"all_tui":true}})).unwrap();
         let _boot = test_override::force_boot(BootChannels::validate(config).unwrap());

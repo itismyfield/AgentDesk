@@ -17,7 +17,7 @@ fn registered(cwd: &std::path::Path) -> crate::config_live_reload::TestLiveGuard
     let mut config = crate::config::Config::default();
     config.agents.push(
         serde_json::from_value(serde_json::json!({
-            "id":"fixture","name":"Fixture","channels":{"codex":{"workspace":cwd}}
+            "id":"fixture","name":"Fixture","provider":"codex","channel":{"workspace":cwd}
         }))
         .unwrap(),
     );

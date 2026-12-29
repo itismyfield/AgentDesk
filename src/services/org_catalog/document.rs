@@ -20,7 +20,6 @@ pub struct OrgSchema {
     pub _skills_root: Option<String>,
     pub agents: HashMap<String, AgentDef>,
     pub channels: Option<ChannelsConfig>,
-    pub suffix_map: Option<HashMap<String, String>>,
     #[serde(default)]
     pub provider_auth_profiles: Option<HashMap<String, ProviderAuthProfileDef>>,
     #[serde(default)]

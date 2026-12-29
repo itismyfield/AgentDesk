@@ -83,7 +83,7 @@ async fn owner_cleanup_gateway_starts_unmanaged_writer_after_first_prepare_failu
         })
         .unwrap();
     let config = serde_json::from_value(json!({"server":{},"cluster":{"enabled":true,"instance_id":"mac-a","gateway_preferred_instance_id":"mac-a"},
-        "agents":[{"id":"custody-agent","name":"fixture","channels":{"claude":{"id":channel.to_string(),"runtime":"tui"}}}],
+        "agents":[{"id":"custody-agent","name":"fixture","channel":{"id":channel.to_string(),"runtime":"tui"}}],
         "tui_o":{"writer":{"channels":[channel]}}})).unwrap();
     let _selected = cutover::test_override::force_boot(
         BootChannels::validate(&config)
@@ -395,7 +395,7 @@ async fn owner_refresh_unmanaged_resident_readmits_after_transient_pg_failure_pg
     let pool = db.connect_and_migrate().await;
     let channel = 73369493;
     let config = serde_json::from_value(json!({"server":{},"cluster":{"enabled":true,"instance_id":"mac-a","gateway_preferred_instance_id":"mac-a"},
-        "agents":[{"id":"custody-agent","name":"fixture","channels":{"claude":{"id":channel.to_string(),"runtime":"tui"}}}],
+        "agents":[{"id":"custody-agent","name":"fixture","channel":{"id":channel.to_string(),"runtime":"tui"}}],
         "tui_o":{"writer":{"channels":[channel]}}})).unwrap();
     let _selected = cutover::test_override::force_boot(
         BootChannels::validate(&config)

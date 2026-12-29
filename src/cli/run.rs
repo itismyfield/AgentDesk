@@ -464,7 +464,7 @@ mod exit_json_tests {
         use crate::config::snapshot_reader_support::{Fixture, isolated};
         isolated(|| {
             let fixture = Fixture::new();
-            fixture.write("database: {enabled: false}\nagents:\n  - id: fixture\n    name: Fixture\n    channels:\n      claude: {id: '42', runtime: tui}\n");
+            fixture.write("database: {enabled: false}\nagents:\n  - id: fixture\n    name: Fixture\n    channel: {id: '42', runtime: tui}\n");
             if cfg!(windows) {
                 assert!(validate_config_file(&fixture.path).is_ok());
             } else {

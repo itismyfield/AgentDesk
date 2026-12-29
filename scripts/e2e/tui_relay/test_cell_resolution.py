@@ -256,7 +256,7 @@ class ScenarioFilter(unittest.TestCase):
         self.assertEqual({resource["name"] for resource in resources[1:]}, expected)
         examples = driver.yaml.safe_load((ROOT / "agentdesk.example.yaml").read_text())
         example_workers = {agent["id"] for agent in examples["agents"]
-                           if any(channel.get("e2e_cell") for channel in agent.get("channels", {}).values())}
+                           if agent.get("channel", {}).get("e2e_cell")}
         self.assertEqual(example_workers, expected)
 
     def test_all_scenario_cells_are_supported(self):

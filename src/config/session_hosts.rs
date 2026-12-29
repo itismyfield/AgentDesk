@@ -292,17 +292,14 @@ fn configured_assignments(hosts: &SessionHostsConfig) -> Result<HostAssignments>
 }
 
 fn bound_as_tui(config: &Config, key: &str, channel: u64) -> Result<()> {
-    let bindings = config.agents.iter().flat_map(|agent| agent.channels.iter());
+    let bindings = config.agents.iter().flat_map(|agent| agent.binding());
     let mut found = false;
     for (provider_key, binding) in bindings {
         if binding.channel_id().and_then(|id| id.parse::<u64>().ok()) != Some(channel) {
             continue;
         }
         found = true;
-        let provider = binding
-            .provider()
-            .unwrap_or_else(|| provider_key.to_owned());
-        let provider = provider.trim().to_ascii_lowercase();
+        let provider = provider_key.trim().to_ascii_lowercase();
         let tui = channel_effective_tui_request(config, binding, &provider);
         ensure!(
             matches!(provider.as_str(), "claude" | "codex") && tui

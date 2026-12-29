@@ -11,12 +11,6 @@ pub fn channel_supports_provider(
         return bound_provider == provider;
     }
 
-    if let Some(ch) = channel_name {
-        if let Some(mapped) = lookup_suffix_provider(ch) {
-            return mapped == *provider;
-        }
-    }
-
     if org_schema::org_schema_exists() {
         return false;
     }
@@ -104,25 +98,6 @@ pub fn validate_bot_channel_routing_with_provider_channel(
     Ok(())
 }
 
-fn lookup_suffix_provider(channel_name: &str) -> Option<ProviderKind> {
-    if org_schema::org_schema_exists() {
-        if let Some(provider) = org_schema::lookup_suffix_provider(channel_name) {
-            return Some(provider);
-        }
-    }
-    let path = bot_settings_path()?;
-    let content = fs::read_to_string(&path).ok()?;
-    let json: serde_json::Value = serde_json::from_str(&content).ok()?;
-    let map = json.get("suffix_map")?.as_object()?;
-    for (suffix, provider_val) in map {
-        if channel_name.ends_with(suffix.as_str()) {
-            let provider_str = provider_val.as_str()?;
-            return Some(ProviderKind::from_str_or_unsupported(provider_str));
-        }
-    }
-    None
-}
-
 pub fn resolve_role_binding(settings: &SettingsChannel) -> Option<RoleBinding> {
     crate::services::channel_roles::resolve_role_binding(settings).map(Into::into)
 }
@@ -176,8 +151,7 @@ agents:
   - id: project-agentdesk
     name: "AgentDesk"
     provider: codex
-    channels:
-      codex:
+    channel:
         id: "{TEXT_CHANNEL_ID}"
         name: "adk-cdx"
 "#,
@@ -203,7 +177,7 @@ agents:
     }
 
     #[test]
-    fn retired_yaml_channel_binding_blocks_claude_suffix_fallback() {
+    fn explicit_and_retired_bindings_override_the_default_regardless_of_name() {
         use crate::config::snapshot_reader_support::{Fixture, isolated};
 
         isolated(|| {
@@ -225,7 +199,7 @@ agents:
             for key in ["codex", "qwen"] {
                 fixture.install(
                     &format!(
-                        "agents:\n  - id: retired-agent\n    name: Retired\n    provider: claude\n    channels:\n      {key}: {{provider: qwen, name: dev-cc}}\n"
+                        "agents:\n  - id: retired-agent\n    name: Retired\n    provider: {key}\n    channel: {{name: dev-cc}}\n"
                     ),
                     "agents: []",
                 );
@@ -233,7 +207,7 @@ agents:
                     route("dev-cc"),
                     Err(BotChannelRoutingGuardFailure::ProviderMismatch)
                 );
-                assert_eq!(route("unbound-cc"), Ok(()));
+                assert_eq!(route("unbound-cdx"), Ok(()));
             }
         });
     }
@@ -347,9 +321,7 @@ mod retirement_tests {
 
         let mut config = crate::config::Config::default();
         config.agents = serde_json::from_value(serde_json::json!([{
-            "id": "yaml-agent", "name": "YAML", "provider": "codex", "channels": {
-                "codex": {"id": channel.to_string(), "workspace": "/yaml-workspace"}
-            }
+            "id": "yaml-agent", "name": "YAML", "provider": "codex", "channel":{"id": channel.to_string(), "workspace": "/yaml-workspace"}
         }]))
         .unwrap();
         crate::config_live_reload::install(config);

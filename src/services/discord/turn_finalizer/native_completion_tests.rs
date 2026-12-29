@@ -1133,7 +1133,7 @@ async fn a_thread_turn_ends_as_its_parents_agent_unless_its_session_has_an_owner
     let mut config = crate::config::Config::default();
     config.agents = serde_json::from_value(json!([{
         "id": "parent-agent", "name": "Parent", "provider": "claude",
-        "channels": {"claude": {"id": parent.to_string()}}
+        "channel":{"id": parent.to_string()}
     }]))
     .unwrap();
     crate::config_live_reload::install(config);

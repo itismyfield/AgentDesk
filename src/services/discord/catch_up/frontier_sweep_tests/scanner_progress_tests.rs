@@ -248,11 +248,11 @@ async fn transferred_checkpoint_files_do_not_bypass_candidate_routing() {
         fx.root.path(),
         serde_json::json!([
             {"id": "moved", "name": "Moved", "provider": "antigravity",
-             "channels": {"antigravity": {"id": foreign_parent.to_string()}}},
+             "channel":{"id": foreign_parent.to_string()}},
             {"id": "moved-sweep", "name": "Moved sweep", "provider": "antigravity",
-             "channels": {"antigravity": {"id": "8808201"}}},
+             "channel":{"id": "8808201"}},
             {"id": "local", "name": "Local", "provider": "claude",
-             "channels": {"claude": {"id": "8808203"}}}
+             "channel":{"id": "8808203"}}
         ]),
     );
     let foreign = crate::services::channel_roles::channels_owned_by_other_providers(
@@ -581,7 +581,7 @@ async fn restart_forwards_registered_thread_history_once_in_order_pg() {
         tx.commit().await.unwrap();
         let config = serde_json::from_value(serde_json::json!({
             "server": {}, "cluster": {"enabled":true,"instance_id":"mac-a","gateway_preferred_instance_id":"mac-a"},
-            "agents":[{"id":"custody-agent","name":"fixture","channels":{(name):{"id":parent.to_string(),"runtime":"tui"}}}],
+            "agents":[{"id":"custody-agent","name":"fixture","provider":name,"channel":{"id":parent.to_string(),"runtime":"tui"}}],
             "tui_o":{"writer":{"all_tui":true}}
         })).unwrap();
         let _boot = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());

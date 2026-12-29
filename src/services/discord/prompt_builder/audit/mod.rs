@@ -40,14 +40,14 @@ pub struct CanonPrompt {
     pub content: String,
 }
 
-pub fn canon(config: &Config, agent_id: &str, provider: &ProviderKind) -> Vec<CanonPrompt> {
+pub fn canon(config: &Config, agent_id: &str, _provider: &ProviderKind) -> Vec<CanonPrompt> {
     let live = crate::config::snapshot();
     let config = live.as_deref().unwrap_or(config);
     let role = config
         .agents
         .iter()
         .find(|agent| agent.id == agent_id)
-        .and_then(|agent| agent.channels.get(provider.as_str()))
+        .and_then(|agent| agent.channel.as_ref())
         .and_then(crate::config::AgentChannelConfig::prompt_file)
         .or_else(|| {
             validate_agent_id(agent_id).ok()?;

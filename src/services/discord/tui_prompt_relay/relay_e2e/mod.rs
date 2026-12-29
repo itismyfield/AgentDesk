@@ -681,7 +681,7 @@ impl RelayE2eHarness {
         crate::services::discord::agentdesk_config::write_bindings_for_test(
             self.root.path(),
             serde_json::json!([{"id": "adk-cc", "name": "Relay", "provider": PROVIDER_KEY,
-                "channels": {PROVIDER_KEY: {"id": CHANNEL_ID.to_string(), "prompt_file": "prompt.md"}}}]),
+                "channel":{"id": CHANNEL_ID.to_string(), "prompt_file": "prompt.md"}}]),
         );
     }
 

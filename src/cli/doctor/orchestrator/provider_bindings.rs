@@ -57,14 +57,12 @@ pub(super) fn check_provider_bindings(cfg: &config::Config, snapshot: &HealthSna
     let mut missing_auth_hints = Vec::new();
     for agent in &cfg.agents {
         let mut agent_has_channel = false;
-        for (slot_provider, channel) in agent.channels.iter() {
+        for (slot_provider, channel) in agent.binding() {
             let Some(target) = channel.target() else {
                 continue;
             };
             agent_has_channel = true;
-            let provider = channel
-                .provider()
-                .unwrap_or_else(|| slot_provider.to_string());
+            let provider = slot_provider.to_string();
             let target_kind = if channel.channel_id().is_some() {
                 "id"
             } else if channel.channel_name().is_some() {

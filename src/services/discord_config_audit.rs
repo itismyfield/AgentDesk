@@ -243,29 +243,16 @@ fn normalize_optional_string(raw: Option<String>) -> Option<String> {
 #[cfg(test)]
 mod db_agent_drift_tests {
     use super::*;
-    use crate::config::{AgentChannelConfig, AgentChannels};
+    use crate::config::AgentChannelConfig;
 
-    fn agent(id: &str, provider: &str, cc: Option<&str>, cdx: Option<&str>) -> ComparableAgent {
+    fn agent(id: &str, provider: &str, channel: Option<&str>) -> ComparableAgent {
         ComparableAgent {
             id: id.to_string(),
             provider: provider.to_string(),
-            discord_channel_id: cc.or(cdx).map(str::to_string),
+            discord_channel_id: channel.map(str::to_string),
         }
     }
 
-    fn agent_with_primary(
-        id: &str,
-        provider: &str,
-        primary: Option<&str>,
-        _cc: Option<&str>,
-        _cdx: Option<&str>,
-    ) -> ComparableAgent {
-        ComparableAgent {
-            id: id.to_string(),
-            provider: provider.to_string(),
-            discord_channel_id: primary.map(str::to_string),
-        }
-    }
     fn yaml_agent_with_provider_channel(provider: &str, provider_channel: &str) -> AgentDef {
         AgentDef {
             id: provider.to_string(),
@@ -273,14 +260,11 @@ mod db_agent_drift_tests {
             name: provider.to_string(),
             name_ko: None,
             provider: provider.to_string(),
-            channels: AgentChannels::new().with(
-                provider,
-                AgentChannelConfig::from(if provider_channel.is_empty() {
-                    format!("{provider}-channel")
-                } else {
-                    provider_channel.to_owned()
-                }),
-            ),
+            channel: Some(AgentChannelConfig::from(if provider_channel.is_empty() {
+                format!("{provider}-channel")
+            } else {
+                provider_channel.to_owned()
+            })),
             peer_keywords: Vec::new(),
             peer_directory: true,
             link_previews: false,
@@ -397,7 +381,7 @@ mod db_agent_drift_tests {
         };
         let before = read_roster().await.unwrap();
         let mut changed = yaml_agent_with_provider_channel("claude", "");
-        changed.channels = AgentChannels::new().with("claude", AgentChannelConfig::from("changed"));
+        changed.channel = Some(AgentChannelConfig::from("changed"));
         let mut config = Config::default();
         config.database.enabled = true;
         config.agents = vec![changed, yaml_agent_with_provider_channel("codex", "")];
@@ -429,11 +413,11 @@ mod db_agent_drift_tests {
     fn db_agent_drift_reports_mismatch_before_sync() {
         let yaml_agents = BTreeMap::from([(
             "chef-goat".to_string(),
-            agent("chef-goat", "claude", Some("1503907862069000000"), None),
+            agent("chef-goat", "claude", Some("1503907862069000000")),
         )]);
         let db_agents = BTreeMap::from([(
             "chef-goat".to_string(),
-            agent("chef-goat", "claude", Some("old-channel"), None),
+            agent("chef-goat", "claude", Some("old-channel")),
         )]);
 
         let drift = compute_db_agent_drift(&yaml_agents, &db_agents, true);
@@ -454,11 +438,11 @@ mod db_agent_drift_tests {
     fn post_sync_clean_drift_does_not_persist_pre_sync_warning() {
         let yaml_agents = BTreeMap::from([(
             "chef-goat".to_string(),
-            agent("chef-goat", "claude", Some("1503907862069000000"), None),
+            agent("chef-goat", "claude", Some("1503907862069000000")),
         )]);
         let pre_sync_agents = BTreeMap::from([(
             "chef-goat".to_string(),
-            agent("chef-goat", "claude", Some("old-channel"), None),
+            agent("chef-goat", "claude", Some("old-channel")),
         )]);
         let post_sync_agents = yaml_agents.clone();
         let pre_sync_drift = compute_db_agent_drift(&yaml_agents, &pre_sync_agents, true);
@@ -480,7 +464,7 @@ mod db_agent_drift_tests {
     }
 
     #[test]
-    fn provider_specific_primary_channel_matches_post_sync_db_shape() {
+    fn shared_channel_matches_post_sync_db_shape() {
         let yaml_agent = yaml_agent_with_provider_channel("antigravity", "antigravity-channel");
         let yaml_agents = BTreeMap::from([(
             "antigravity".to_string(),
@@ -488,20 +472,14 @@ mod db_agent_drift_tests {
         )]);
         let post_sync_agents = BTreeMap::from([(
             "antigravity".to_string(),
-            agent_with_primary(
-                "antigravity",
-                "antigravity",
-                Some("antigravity-channel"),
-                Some("claude-channel"),
-                Some("codex-channel"),
-            ),
+            agent("antigravity", "antigravity", Some("antigravity-channel")),
         )]);
 
         let drift = compute_db_agent_drift(&yaml_agents, &post_sync_agents, true);
 
         assert!(
             drift.storage.mismatched_agents.is_empty(),
-            "provider-specific channel should not remain drift after DB sync: {:?}",
+            "channel should not remain drift after DB sync: {:?}",
             drift
         );
         assert!(drift.warnings.is_empty());
@@ -561,12 +539,7 @@ mod config_secret_write_tests {
         let config = serde_json::json!({
             "server": {}, "data": {"dir": root.join("data")},
             "cluster": {"instance_id": "audit-node"},
-            "agents": [{"id": "hosts-fixture", "name": "Hosts fixture", "channels": {
-                "claude": {"id": "41", "runtime": "tui"},
-                "codex": {"id": "42", "runtime": "tui"},
-                "gemini": {"id": "43"},
-                "claude_pipe": {"id": "44", "provider": "claude", "tui_hosting": false}
-            }}],
+            "agents": [{"id": "hosts-fixture", "name": "Hosts fixture", "channel":{"id": "41", "runtime": "tui"}}, {"id":"hosts-fixture-1","name":"hosts-fixture-1","provider":"codex","channel":{"id": "42", "runtime": "tui"}}, {"id":"hosts-fixture-2","name":"hosts-fixture-2","provider":"gemini","channel":{"id": "43"}}, {"id":"hosts-fixture-3","name":"hosts-fixture-3","provider":"claude","channel":{"id": "44", "tui_hosting": false}}],
             "session_hosts": {"herdr_core": {"endpoints": {
                 "local": endpoint("mac-mini"), "pinned": endpoint("mac-book")
             }}}

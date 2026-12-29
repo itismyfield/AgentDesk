@@ -38,7 +38,7 @@ pub use agent_memory::{
     MemoryConfig, SecretaryScope, SharedKnowledgeInjection,
 };
 mod agent_channels;
-pub use agent_channels::{AgentChannelConfig, AgentChannels, normalize_dispatch_profile};
+pub use agent_channels::{AgentChannelConfig, ChannelExecution, normalize_dispatch_profile};
 use agent_channels::{default_true, is_default};
 mod discord;
 pub use discord::{BotConfig, DiscordBotAuthConfig, DiscordConfig};
@@ -100,7 +100,7 @@ pub fn configured_workspaces() -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     let mut workspaces = Vec::new();
     for agent in &config.agents {
-        for (_provider_key, channel) in agent.channels.iter() {
+        for (_provider_key, channel) in agent.binding() {
             let Some(workspace) = channel
                 .workspace()
                 .map(|value| crate::utils::format::expand_tilde_string(&value))
@@ -402,7 +402,7 @@ mod runtime_hook_registry_config_tests {
                 "  tui_hook_buffer_ttl_secs: 60\n  tui_unclaimed_stop_delay_ms: 1500\n",
                 "agents:\n  - id: a\n    name: A\n    aliases: [x]\n    wake_word: w\n",
                 "    voice_enabled: false\n    sensitivity_mode: conservative\n    voice: {channel_id: '2'}\n",
-                "    channels:\n      claude: {id: '41'}\n",
+                "    channel: {id: '41'}\n",
             ),
         )
         .unwrap();
@@ -692,11 +692,45 @@ fn redacted_yaml_error(error: serde_yaml::Error) -> anyhow::Error {
     ))
 }
 
+fn parse_config(contents: &str) -> Result<Config, serde_yaml::Error> {
+    serde_yaml::from_str::<Config>(contents).or_else(|error| {
+        if !error.to_string().contains("unknown field") {
+            return Err(error);
+        }
+        let mut doc: serde_yaml::Value = serde_yaml::from_str(contents)?;
+        let mut retired = false;
+        if let Some(agents) = doc
+            .get_mut("agents")
+            .and_then(serde_yaml::Value::as_sequence_mut)
+        {
+            for agent in agents
+                .iter_mut()
+                .filter_map(serde_yaml::Value::as_mapping_mut)
+            {
+                for key in [
+                    "aliases",
+                    "wake_word",
+                    "voice_enabled",
+                    "sensitivity_mode",
+                    "voice",
+                ] {
+                    retired |= agent.remove(key).is_some();
+                }
+            }
+        }
+        if retired {
+            serde_yaml::from_value(doc).map_err(|_| error)
+        } else {
+            Err(error)
+        }
+    })
+}
+
 pub fn load_from_path(path: &Path) -> Result<Config> {
     crate::utils::redact::register_common_env_secrets();
     let contents = std::fs::read_to_string(path)
         .with_context(|| format!("Failed to read config {}", path.display()))?;
-    let config = serde_yaml::from_str::<Config>(&contents)
+    let config = parse_config(&contents)
         .map_err(redacted_yaml_error)
         .with_context(|| format!("Failed to parse config {}", path.display()))?;
     let runtime_root = runtime_root_for_config_path(path);
