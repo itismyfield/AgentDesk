@@ -140,12 +140,10 @@ impl Case {
         let content = if provider == ProviderKind::Claude {
             format!("{}\n", json!({"type":"mode","sessionId":"parent"}))
         } else {
-            format!(
-                "{}\n{}\n",
-                json!({"type":"session_meta","payload":{"id":"parent","source":"cli"}}),
-                json!({"timestamp":chrono::Utc::now(),"type":"event_msg","payload":{
-                    "type":"task_started","turn_id":"turn-a","root_turn_id":"turn-a"}})
-            )
+            let meta = json!({"type":"session_meta","payload":{"id":"parent","source":"cli"}});
+            let start = json!({"timestamp":chrono::Utc::now(),"type":"event_msg",
+                "payload":{"type":"task_started","turn_id":"turn-a","root_turn_id":"turn-a"}});
+            format!("{meta}\n{start}\n")
         };
         let (dev, ino) = {
             std::fs::write(&path, content).unwrap();
