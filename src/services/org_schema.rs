@@ -18,7 +18,7 @@ use crate::services::org_catalog::configured_auth_profile;
 use crate::services::org_catalog::{AuthCatalogSnapshot, OrgSchema, fallback_candidates};
 
 pub use crate::services::cswap::ProjectWait;
-use crate::services::cswap::{ClaudeAccountsResponse, CswapService};
+use crate::services::cswap::{ClaudeAccountsResponse, CswapService, ListRead};
 pub use crate::services::org_catalog::parse_org_schema;
 
 pub(crate) fn load_org_schema() -> Option<OrgSchema> {
@@ -207,19 +207,37 @@ pub fn project_accounts_enabled() -> bool {
     schema.as_ref().and_then(project_ids).is_some()
 }
 
+pub fn legacy_claude_profile(previous: Option<String>) -> Option<String> {
+    let schema = load_org_schema_for_auth().ok().flatten();
+    previous
+        .filter(|id| {
+            id == "default"
+                || schema
+                    .as_ref()
+                    .and_then(|s| s.profiles.get(id))
+                    .is_some_and(|p| p.cswap_account.is_none())
+        })
+        .or_else(|| {
+            schema
+                .as_ref()
+                .and_then(project_ids)
+                .map(|_| "default".to_owned())
+        })
+}
+
 pub async fn refresh_project_accounts() -> Option<ClaudeAccountsResponse> {
     if !project_accounts_enabled() {
         return None;
     }
-    listed_accounts().await.ok()
+    listed_accounts(ListRead::Cached).await.ok()
 }
 
-async fn listed_accounts() -> Result<ClaudeAccountsResponse, ProjectWait> {
+async fn listed_accounts(read: ListRead) -> Result<ClaudeAccountsResponse, ProjectWait> {
     if !cfg!(unix) || !crate::config::allows_host_defaults() {
         return Err(ProjectWait::Unavailable);
     }
     CswapService::global()
-        .list_accounts(crate::services::platform::hostname_short(), None)
+        .load_accounts(crate::services::platform::hostname_short(), None, read)
         .await
         .map_err(|_| ProjectWait::Unavailable)
 }
@@ -233,8 +251,25 @@ pub async fn project_account(
     if provider != "claude" {
         return Ok(None);
     }
+    select_account(held, makes, danger, ListRead::Cached).await
+}
+
+pub async fn recheck_project_account(
+    held: Option<&str>,
+    makes: bool,
+    danger: Option<u64>,
+) -> Result<Option<String>, ProjectWait> {
+    select_account(held, makes, danger, ListRead::Recheck).await
+}
+
+async fn select_account(
+    held: Option<&str>,
+    makes: bool,
+    danger: Option<u64>,
+    read: ListRead,
+) -> Result<Option<String>, ProjectWait> {
     let schema = load_org_schema_for_auth().map_err(|_| ProjectWait::Unavailable)?;
-    match project_choice(schema.as_ref(), held, Some((makes, danger))) {
+    match project_choice(schema.as_ref(), held, Some((makes, danger)), read) {
         Some(choice) => choice.await.map(|o| Some(o.profile_id)),
         None if held.is_some() => Err(ProjectWait::Unavailable),
         None => Ok(None),
@@ -245,6 +280,7 @@ fn project_choice<'a>(
     schema: Option<&'a AuthCatalogSnapshot>,
     held: Option<&'a str>,
     stage: Option<(bool, Option<u64>)>,
+    read: ListRead,
 ) -> Option<impl Future<Output = Result<ProviderAuthOverlay, ProjectWait>> + 'a> {
     let schema = schema?;
     let ids = project_ids(schema)?;
@@ -253,8 +289,21 @@ fn project_choice<'a>(
         held.is_none_or(|h| h == id).then_some((id.as_str(), alias))
     });
     Some(async move {
-        let accounts = listed_accounts().await?;
-        crate::services::provider_usage::auth_profiles::project_choice(&accounts, candidates, stage)
+        let select = |accounts| {
+            crate::services::provider_usage::auth_profiles::project_choice(
+                &accounts,
+                candidates.clone(),
+                stage,
+            )
+        };
+        let choice = listed_accounts(read).await.and_then(select);
+        if read == ListRead::Cached
+            && held.is_some()
+            && matches!(choice, Err(ProjectWait::Unavailable))
+        {
+            return listed_accounts(ListRead::Retry).await.and_then(select);
+        }
+        choice
     })
 }
 
@@ -270,7 +319,7 @@ fn project_launch(
     if held.is_some() && schema.and_then(project_ids).is_none() {
         return Some(Err(ProjectWait::Unavailable.to_string()));
     }
-    let choice = project_choice(schema, held, None)?;
+    let choice = project_choice(schema, held, None, ListRead::Cached)?;
     let selected = match Handle::try_current() {
         Ok(runtime) => runtime.block_on(choice),
         Err(_) => Builder::new_current_thread()
@@ -715,7 +764,8 @@ mod tests {
                 r#"
 [[ "$1" = --switch-to || -z "${CLAUDE_CONFIG_DIR+x}" ]]
 case "$1" in
-  --list) cat "$0.list";;
+  --list)
+    if [[ -s "$0.once" ]]; then cat "$0.once"; : > "$0.once"; else cat "$0.list"; fi;;
   --switch-to) echo '{"switched":true}';;
   run) [[ "$3" = --require-session && "$4" = -- ]]; export SELECTED="$2"; shift 4; exec claude "$@";;
   *) exit 1;;
@@ -864,6 +914,7 @@ printf '%s\n' "$SELECTED" "$@""#,
             );
             rt.block_on(CswapService::global().switch_account(&aliases[1]))
                 .unwrap();
+            fs::write(fake.with_extension("once"), r#"{"accounts":[]}"#).unwrap();
             assert_eq!(preview(chosen.clone()).unwrap().profile_id, ids[3]);
             assert!(preview(Some("default".into())).unwrap().is_default());
             sample(70, 5, 3);
@@ -900,6 +951,11 @@ printf '%s\n' "$SELECTED" "$@""#,
                     .contains("사용량")
             );
             assert!(preview(None).unwrap().is_default());
+            assert!(
+                preview(legacy_claude_profile(Some("removed".into())))
+                    .unwrap()
+                    .is_default()
+            );
             fs::rename(&org, org.with_extension("saved")).unwrap();
             assert!(
                 preview(Some(ids[3].clone()))

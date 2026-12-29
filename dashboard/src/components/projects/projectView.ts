@@ -90,6 +90,8 @@ const PHASE_LABELS: Record<string, [DotTone, string, string]> = {
   budget: ["warn", "예산 확인 기다림", "Awaiting budget"],
   retry_after: ["neutral", "재시도 기다림", "Awaiting retry"],
   provider_limited: ["neutral", "사용 한도 회복 기다림", "Waiting for quota"],
+  project_login: ["warn", "기본 로그인 변경 필요", "Change the default login"],
+  project_usage: ["warn", "프로젝트 계정 사용량 확인 필요", "Check project account usage"],
   provider_paused: ["neutral", "서비스 재개 기다림", "Waiting for service"],
   judging: ["neutral", "판정 기다림", "Waiting for verdict"],
   needs: ["neutral", "앞선 일감 기다림", "Waiting for dependencies"],

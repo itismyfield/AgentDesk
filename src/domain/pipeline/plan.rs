@@ -66,6 +66,24 @@ waits! {
 }
 use WaitReason as W;
 
+impl Run {
+    pub fn account_wait(&self) -> Option<WaitReason> {
+        self.check_after?;
+        if !self.ended(Outcome::NotStarted) || !self.limited() {
+            return None;
+        }
+        let reason = &self.verdict.as_ref()?.report["wait_reason"];
+        W::deserialize(reason)
+            .ok()
+            .filter(|w| matches!(w, W::ProjectLogin | W::ProjectUsage))
+    }
+
+    fn delayed(&self, case: &Case) -> bool {
+        self.check_after > Some(case.now)
+            || self.control_epoch == case.control_epoch && self.account_wait().is_some()
+    }
+}
+
 impl WaitReason {
     fn prefer(self, other: Self) -> Self {
         std::cmp::min_by_key(self, other, |w| {
@@ -326,13 +344,13 @@ impl Case {
                             .runs
                             .iter()
                             .filter(held)
-                            .filter(|r| r.check_after > Some(self.now))
+                            .filter(|r| r.delayed(self))
                             .min_by_key(|r| r.check_after);
                         let reason = next
-                            .and_then(|r| r.verdict.as_ref())
-                            .and_then(|v| W::deserialize(&v.report["wait_reason"]).ok())
+                            .and_then(Run::account_wait)
                             .unwrap_or(W::ProviderLimited);
-                        plan.wait(place, reason, next.and_then(|r| r.check_after));
+                        let until = next.and_then(|r| r.check_after).filter(|at| *at > self.now);
+                        plan.wait(place, reason, until);
                     }
                     Err(reason) => plan.wait(place, reason, None),
                 }
@@ -643,8 +661,7 @@ impl Case {
         let mut ranked = Vec::new();
         for by in self.definition.pool(role, self.level.as_deref()) {
             let mine = || past().filter(|run| run.agent() == Some(by));
-            let full =
-                |run: &&Run| run.ended(Outcome::NotStarted) && run.check_after > Some(self.now);
+            let full = |run: &&Run| run.ended(Outcome::NotStarted) && run.delayed(self);
             let full = mine().find(full);
             let own = makers.iter().any(|(made, maker)| {
                 maker.subject() == by.subject()

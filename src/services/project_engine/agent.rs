@@ -14,7 +14,7 @@ use crate::domain::pipeline::{
 };
 use crate::services::git::{ProjectRepo, project_repo};
 use crate::services::org_schema::{ProjectWait, project_account};
-use crate::services::provider_usage::{policy, snapshots};
+use crate::services::provider_usage::snapshots::project_reset;
 use crate::services::routines::discord_port::{
     RoutineBotHttpPort, RoutineInputClaim, RoutineInputTarget, RoutineTurnStartRequest,
     forward_receipt,
@@ -145,18 +145,6 @@ async fn opened(
     target.open_thread(parent, name).await
 }
 
-pub(super) fn limited(
-    provider: &str,
-    routed: bool,
-    makes: bool,
-    danger: Option<u64>,
-    now: i64,
-) -> bool {
-    let policy::WorkLine { pct, free_sec } = policy::work_line();
-    (!routed && snapshots::is_deferring(provider, danger, now))
-        || (makes && snapshots::is_at_work_line(provider, pct, free_sec, now))
-}
-
 fn project_delay(wait: ProjectWait) -> (i64, W) {
     match wait {
         ProjectWait::Limit(until) => (until, W::ProviderLimited),
@@ -203,15 +191,15 @@ fn allowed(
                     .err()
                     .map(project_delay)
             } else if let Some(provider) = provider {
-                if limited(&provider, routed, makes, danger, now) {
-                    Some((now, W::ProviderLimited))
-                } else if routed {
+                let channel = if routed {
                     let danger = danger.context("provider pressure unavailable")?;
                     channel_limit(read_profiles, parent, &provider, danger, now)
-                        .map(|at| (at, W::ProviderLimited))
                 } else {
                     None
-                }
+                };
+                project_reset(&provider, routed, makes, danger, now)
+                    .max(channel)
+                    .map(|at| (at, W::ProviderLimited))
             } else {
                 None
             };
@@ -246,6 +234,54 @@ fn allowed(
 }
 
 impl Engine {
+    pub(super) async fn recheck_account(
+        &self,
+        config: &Config,
+        open: &Open,
+        run: &Run,
+        danger: Option<u64>,
+    ) -> Result<()> {
+        let Some(reason) = run.account_wait() else {
+            return Ok(());
+        };
+        if !open.admits(run) || run.check_after > Some(open.case.now) {
+            return Ok(());
+        }
+        let Some(by) = run.agent() else { return Ok(()) };
+        let held =
+            matching_thread(open, run, by).and_then(|r| r.evidence["project_profile"].as_str());
+        let stage = open.case.definition.stage(&run.stage_id);
+        let makes = run.kind == Kind::Work && stage.is_some_and(|stage| stage.judges().is_none());
+        let wait = crate::services::org_schema::recheck_project_account(held, makes, danger)
+            .await
+            .err()
+            .map(project_delay);
+        if wait.is_some_and(|(_, next)| next == reason) {
+            return Ok(());
+        }
+        let change = |latest: &mut Open| {
+            if latest.admits(run)
+                && let Some(current) = latest.case.runs.iter_mut().find(|r| &**r == run)
+            {
+                current.check_after = wait.and_then(|(at, _)| DateTime::from_timestamp(at, 0));
+                if let Some((_, next)) = wait {
+                    current.verdict.get_or_insert_default().report["wait_reason"] = json!(next);
+                }
+            }
+            Ok(())
+        };
+        runs::change(
+            &self.pool,
+            &config.workspaces,
+            run.item_uid,
+            false,
+            super::ACTOR,
+            change,
+        )
+        .await?;
+        Ok(())
+    }
+
     pub(super) async fn stalled(&self, config: &Config, run: &Run, why: &str) -> Result<()> {
         if run.evidence["recheck_block"] != why {
             mark(&self.pool, config, run, |current, _| {

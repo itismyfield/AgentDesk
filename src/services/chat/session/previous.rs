@@ -192,12 +192,12 @@ pub(super) async fn project_profile(
     if recorded.is_some() {
         return recorded;
     }
-    previous_profile(pool, token_hash, provider, channel)
-        .await
-        .or_else(|| {
-            (*provider == ProviderKind::Claude && super::org_schema::project_accounts_enabled())
-                .then(|| "default".to_owned())
-        })
+    let previous = previous_profile(pool, token_hash, provider, channel).await;
+    if *provider == ProviderKind::Claude {
+        super::org_schema::legacy_claude_profile(previous)
+    } else {
+        previous
+    }
 }
 
 async fn previous_profile(

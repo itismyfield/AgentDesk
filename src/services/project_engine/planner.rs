@@ -24,6 +24,7 @@ use crate::services::cluster::node_registry::list_worker_nodes;
 use crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx;
 use crate::services::org_schema::project_accounts_enabled;
 use crate::services::provider_usage::policy;
+use crate::services::provider_usage::snapshots::project_reset;
 
 const TEND_LIMIT: Duration = Duration::from_secs(60);
 pub(super) const FINISHED: &str = "SELECT e.seq, i.title FROM project_events e
@@ -187,7 +188,7 @@ impl Room {
             return Ok(());
         }
         let now = Utc::now().timestamp();
-        if agent::limited(name, routed, makes, self.danger, now) {
+        if project_reset(name, routed, makes, self.danger, now).is_some() {
             return Err(W::ProviderLimited);
         }
         Ok(())
@@ -239,10 +240,15 @@ impl Engine {
             return Ok(());
         }
         let ids = sqlx::query_scalar::<_, Uuid>(
-            "SELECT id FROM stage_runs WHERE node_id = $1 AND state IN ('reserved', 'consumed', 'started')
-             AND executor->>'type' = 'agent'
-             AND (evidence->>'turn_id' IS NULL OR evidence->'cancel' = 'true'
-                  OR (evidence->>'project_profile' IS NOT NULL AND check_after IS NULL))
+            "SELECT id FROM stage_runs r WHERE node_id = $1 AND executor->>'type' = 'agent'
+             AND (state IN ('reserved', 'consumed', 'started') AND
+                    (evidence->>'turn_id' IS NULL OR evidence->'cancel' = 'true'
+                     OR (evidence->>'project_profile' IS NOT NULL AND check_after IS NULL))
+                  OR outcome = 'not_started' AND check_after <= now()
+                     AND verdict->'report'->>'wait_reason' IN ('project_login','project_usage')
+                     AND EXISTS (SELECT 1 FROM project_items i JOIN projects p ON p.id = i.project_id
+                         WHERE i.uid = r.item_uid AND i.status = 'running' AND p.control = 'running'
+                           AND p.control_epoch = r.control_epoch))
              ORDER BY reserved_at",
         )
         .bind(&self.node)
@@ -260,13 +266,18 @@ impl Engine {
         for id in ids {
             let deliver = async {
                 let open = runs::look(&self.pool, &config.workspaces, id).await?;
-                let Some(run) = open.case.runs.iter().find(|r| {
-                    r.id == id
-                        && matches!(r.state, State::Reserved | State::Consumed | State::Started)
-                }) else {
+                let Some(run) = open
+                    .case
+                    .runs
+                    .iter()
+                    .find(|r| r.id == id && r.node_id.as_ref() == Some(&self.node))
+                else {
                     return Ok(());
                 };
-                if run.node_id.as_ref() != Some(&self.node) || !worker_handles(run) {
+                if run.state == State::Settled {
+                    return self.recheck_account(config, &open, run, danger).await;
+                }
+                if run.state == State::Unknown || !worker_handles(run) {
                     return Ok(());
                 }
                 if let Some(by) = run.agent() {
@@ -310,7 +321,13 @@ impl Engine {
             let used = room.open.iter().filter(busy).count() + room.reviews;
             room.slots = (config.projects.max_agent_runs as usize).saturating_sub(used);
             for open in &opened {
-                for run in open.case.runs.iter().filter(|run| run.open()) {
+                let local = |run: &&Run| {
+                    run.open()
+                        || run.node_id.as_deref().is_none_or(|n| n == agent::THREADS)
+                            && run.account_wait().is_some()
+                            && run.check_after <= Some(open.case.now)
+                };
+                for run in open.case.runs.iter().filter(local) {
                     let deferred =
                         run.evidence["hold_review"].is_object() && !decision::owner_review(run);
                     if deferred != reviews {
@@ -460,6 +477,9 @@ impl Engine {
         offline: &BTreeSet<String>,
         room: &mut Room,
     ) -> Result<()> {
+        if !run.open() {
+            return self.recheck_account(config, open, run, room.danger).await;
+        }
         if run.executor == Executor::Decision {
             if open.item.eval.is_some() {
                 let why = "표본은 사람에게 묻지 않습니다.";

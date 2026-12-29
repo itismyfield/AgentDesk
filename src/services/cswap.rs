@@ -431,6 +431,13 @@ async fn run_cswap_cli(
     Ok(stdout)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ListRead {
+    Cached,
+    Retry,
+    Recheck,
+}
+
 pub struct CswapService {
     adapter: Arc<dyn CswapAdapter>,
     list_cache: RwLock<Option<CachedList>>,
@@ -467,12 +474,30 @@ impl CswapService {
         hostname: String,
         instance_id: Option<String>,
     ) -> Result<ClaudeAccountsResponse, CswapError> {
+        self.load_accounts(hostname, instance_id, ListRead::Cached)
+            .await
+    }
+
+    pub(crate) async fn load_accounts(
+        &self,
+        hostname: String,
+        instance_id: Option<String>,
+        read: ListRead,
+    ) -> Result<ClaudeAccountsResponse, CswapError> {
         let request_started_at = Instant::now();
         let _fetch_guard = self.list_fetch_lock.lock().await;
-        if let Some(cached) = self.fresh_cached_list().await {
+        if read != ListRead::Retry
+            && let Some(cached) = self.fresh_cached_list().await
+        {
             return Ok(cached);
         }
-        if let Some(completed) = self.completed_list_fetch_since(request_started_at).await {
+        let since = match read {
+            ListRead::Recheck => request_started_at
+                .checked_sub(LIST_CACHE_TTL)
+                .unwrap_or(request_started_at),
+            _ => request_started_at,
+        };
+        if let Some(completed) = self.completed_list_fetch_since(since).await {
             return completed.map(|response| response_for_serve(&response, Utc::now()));
         }
 
