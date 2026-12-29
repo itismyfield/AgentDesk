@@ -122,6 +122,57 @@ fn create_surface_envelope() -> Value {
 }
 
 #[test]
+fn card_fold_preserves_content_at_discord_limits() {
+    for (items, choices, size, extra, fits) in [
+        (10, 8, 10, 18, true),
+        (11, 1, 10, 0, false),
+        (1, 9, 10, 0, false),
+        (1, 1, 4000, 0, true),
+        (1, 1, 4001, 0, false),
+        (10, 8, 10, 19, false),
+    ] {
+        let mut ids = vec![];
+        let mut nodes = vec![];
+        for i in 0..items {
+            let id = format!("d{i}");
+            nodes.push(json!({"id":id,"component":"Details","summary":"More","text":"가".repeat(size),"open":true}));
+            ids.push(id);
+        }
+        let options: Vec<_> = (0..choices).map(|i| format!("opt{i}")).collect();
+        for id in &options {
+            nodes.push(
+                json!({"id":id,"component":"LinkButton","label":id,"url":"https://example.org"}),
+            );
+        }
+        nodes.push(json!({"id":"menu","component":"Overflow","options":options}));
+        ids.push("menu".to_owned());
+        for i in 0..extra {
+            let id = format!("s{i}");
+            nodes.push(json!({"id":id,"component":"Divider"}));
+            ids.push(id);
+        }
+        nodes.push(json!({"id":"root","component":"Card","children":ids}));
+        let surface = Surface::publication(&json!({"version":"1.0","createSurface":{
+            "surfaceId":"limits","catalogId":super::OPENUI,"components":nodes}}))
+        .unwrap();
+        let card = surface.card("test", 0, Phase::Live);
+        assert_eq!(card.is_ok(), fits, "{items} {choices} {size} {extra}");
+        if fits {
+            let body = json!(card.unwrap().message);
+            assert_eq!(
+                body["components"][0]["components"][0]["items"][0]["expanded"],
+                true
+            );
+        } else {
+            let body = surface.fallback().unwrap().join("");
+            assert_eq!(body.matches("More").count(), items);
+            assert_eq!(body.matches("https://example.org").count(), choices);
+            assert_eq!(body.matches('가').count(), items * size);
+        }
+    }
+}
+
+#[test]
 fn discord_surface_limits_are_enforced_at_render_boundary() {
     let mut envelope = create_surface_envelope();
     let components = |count| {
