@@ -230,6 +230,32 @@ class GiantRealSnapshotTest(unittest.TestCase):
             rc = P.main()
         return rc, json.loads(self.evidence.read_text()), err.getvalue()
 
+    def test_audit_reuses_only_base_module_counts_outside_ci(self):
+        from audit_maintainability.checks import giant_file_ratchet as audit
+
+        def run(ci="false"):
+            err = io.StringIO()
+            with mock.patch.dict(P.os.environ, {"GITHUB_ACTIONS": ci, "GFP_EVENT_NAME": ""}), \
+                    mock.patch.multiple(audit.common, REPO_ROOT=self.repo, SRC_ROOT=self.repo / "src"), \
+                    redirect_stderr(err):
+                return list(audit.CHECK.runner(set())), err.getvalue()
+
+        self.put("src/extra.rs", "pub fn extra() {}\n" * 1000)
+        self.git("update-ref", "refs/remotes/origin/main", self.commit("unregistered giant"))
+        self.put("src/fixture.rs", "pub fn fixture() {}\n" * 1201)
+        grown = self.commit("growth")
+        initial = run("true")
+        self.assertFalse((self.repo / ".git/adk-module-layer-cache").exists())
+        self.assertIn("+1 raw lines", initial[0][0].message)
+        self.assertIn("unregistered giant: 'src/extra.rs'", initial[1])
+        self.assertEqual(run(), initial)
+        with mock.patch.object(G, "collect_modules", side_effect=OSError("base source unavailable")):
+            self.assertEqual(run(), initial)
+            with self.assertRaisesRegex(OSError, "base source unavailable"):
+                run("true")
+        self.git("update-ref", "refs/remotes/origin/main", grown)
+        self.assertEqual(run(), ([], initial[1]))
+
     def test_real_snapshot_one_line_shrink_equal_and_growth_pass(self):
         for size, warns in ((1199, False), (1200, False), (1201, True)):
             rc, evidence, err = self.run_pr({"src/fixture.rs": "pub fn fixture() {}\n" * size})
