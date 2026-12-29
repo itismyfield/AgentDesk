@@ -1,11 +1,11 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::hash::RandomState;
+use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
 
 use super::exclusion_reason::{
-    ExclusionReason, IMAGE_ATTEMPTED, TOOL_CALL_CARD, TURN_SUMMARY_REPLACED,
+    ExclusionReason, IMAGE_ATTEMPTED, SHARED_REASONS, TOOL_CALL_CARD, TURN_SUMMARY_REPLACED,
 };
-use super::{LedgerState, NativeExclusions, PieceOutcome};
+use super::{LedgerState, NativeExclusions, PieceOutcome, TextExclusions};
 use crate::services::tui_o::shadow::{
     ShadowProvider, TURN_SUMMARY_SUFFIX, UnitKey, UnitKeyRef, UnitKind,
 };
@@ -13,7 +13,172 @@ use crate::services::tui_o::size_estimate::map_bytes;
 
 type Prefix = (u64, ShadowProvider, UnitKind);
 
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(super) enum CompactKey {
+    Tool([u8; 24]),
+    Uuid(uuid::Uuid, bool),
+}
+
+impl CompactKey {
+    fn parse(key: &str) -> Option<Self> {
+        if let Some(id) = key.strip_prefix("toolu_") {
+            let bytes: [u8; 24] = id.as_bytes().try_into().ok()?;
+            return bytes
+                .iter()
+                .all(u8::is_ascii_alphanumeric)
+                .then_some(Self::Tool(bytes));
+        }
+        let repl = key.strip_prefix("repl_");
+        let id = repl.unwrap_or(key);
+        if id.len() != 36 {
+            return None;
+        }
+        let uuid = uuid::Uuid::try_parse(id).ok()?;
+        (uuid.hyphenated().encode_lower(&mut [0; 36]) == id)
+            .then_some(Self::Uuid(uuid, repl.is_some()))
+    }
+
+    fn native_key(self) -> String {
+        match self {
+            Self::Tool(bytes) => format!("toolu_{}", std::str::from_utf8(&bytes).unwrap()),
+            Self::Uuid(id, true) => format!("repl_{id}"),
+            Self::Uuid(id, false) => id.to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(super) enum ResultKey<S> {
+    Compact(CompactKey),
+    Text(S),
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum ResultEntry {
+    Compact(CompactKey, u8),
+    Text(Box<str>, u8),
+    Custom(Box<(ResultKey<Box<str>>, ExclusionReason)>),
+}
+
+impl ResultEntry {
+    fn new(native_key: String, reason: ExclusionReason) -> Self {
+        let compact = CompactKey::parse(&native_key);
+        if let Some(id) = reason.shared_id() {
+            return match compact {
+                Some(key) => Self::Compact(key, id),
+                None => Self::Text(native_key.into_boxed_str(), id),
+            };
+        }
+        let key = compact.map_or_else(
+            || ResultKey::Text(native_key.into_boxed_str()),
+            ResultKey::Compact,
+        );
+        Self::Custom(Box::new((key, reason)))
+    }
+
+    fn key(&self) -> ResultKey<&str> {
+        match self {
+            Self::Compact(key, _) => ResultKey::Compact(*key),
+            Self::Text(text, _) => ResultKey::Text(text),
+            Self::Custom(pair) => match &pair.0 {
+                ResultKey::Compact(key) => ResultKey::Compact(*key),
+                ResultKey::Text(text) => ResultKey::Text(text),
+            },
+        }
+    }
+
+    fn reason(&self) -> &str {
+        match self {
+            Self::Compact(_, id) | Self::Text(_, id) => SHARED_REASONS[*id as usize],
+            Self::Custom(pair) => pair.1.as_str(),
+        }
+    }
+
+    fn heap_bytes(&self) -> usize {
+        let key = match self.key() {
+            ResultKey::Text(text) => text.len(),
+            ResultKey::Compact(_) => 0,
+        };
+        key + match self {
+            Self::Custom(pair) => size_of_val(pair.as_ref()) + pair.1.owned_bytes(),
+            _ => 0,
+        }
+    }
+}
+
+impl Eq for NativeExclusions {}
+
 impl PartialEq for NativeExclusions {
+    fn eq(&self, other: &Self) -> bool {
+        self.iter().count() == other.iter().count()
+            && self
+                .iter()
+                .all(|entry| other.get(entry.key()) == Some(entry.reason()))
+    }
+}
+
+impl NativeExclusions {
+    fn insert(&mut self, entry: ResultEntry) {
+        let entries = if self.updates.is_empty()
+            && let Some(entries) = Arc::get_mut(&mut self.initial)
+        {
+            entries
+        } else {
+            &mut self.updates
+        };
+        let key = entry.key();
+        entries
+            .entry(
+                self.hasher.hash_one(key),
+                |e| e.key() == key,
+                |e| self.hasher.hash_one(e.key()),
+            )
+            .insert(entry);
+    }
+
+    fn get(&self, key: ResultKey<&str>) -> Option<&str> {
+        let hash = self.hasher.hash_one(key);
+        let matches = |entry: &ResultEntry| entry.key() == key;
+        self.updates
+            .find(hash, matches)
+            .or_else(|| self.initial.find(hash, matches))
+            .map(ResultEntry::reason)
+    }
+
+    fn reason(&self, key: &str) -> Option<&str> {
+        self.get(CompactKey::parse(key).map_or(ResultKey::Text(key), ResultKey::Compact))
+    }
+
+    pub(in crate::services::tui_o) fn contains(&self, key: &str) -> bool {
+        self.reason(key).is_some()
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &ResultEntry> {
+        self.initial
+            .iter()
+            .filter(|e| {
+                self.updates.is_empty()
+                    || self
+                        .updates
+                        .find(self.hasher.hash_one(e.key()), |u| u.key() == e.key())
+                        .is_none()
+            })
+            .chain(self.updates.iter())
+    }
+
+    fn estimated_bytes(&self) -> usize {
+        [&*self.initial, &self.updates]
+            .into_iter()
+            .map(|table| {
+                map_bytes(table.iter().map(|e| (e, &())), |(entry, _)| {
+                    entry.heap_bytes()
+                })
+            })
+            .sum()
+    }
+}
+
+impl PartialEq for TextExclusions {
     fn eq(&self, other: &Self) -> bool {
         self.iter().count() == other.iter().count()
             && self
@@ -22,7 +187,7 @@ impl PartialEq for NativeExclusions {
     }
 }
 
-impl NativeExclusions {
+impl TextExclusions {
     fn insert(&mut self, key: Box<str>, reason: ExclusionReason) {
         let entries = if self.updates.is_empty()
             && let Some(entries) = Arc::get_mut(&mut self.initial)
@@ -47,10 +212,6 @@ impl NativeExclusions {
         self.updates.get(key).or_else(|| self.initial.get(key))
     }
 
-    pub(in crate::services::tui_o) fn contains(&self, key: &str) -> bool {
-        self.get(key).is_some()
-    }
-
     fn iter(&self) -> impl Iterator<Item = (&str, &ExclusionReason)> {
         self.initial
             .iter()
@@ -69,13 +230,17 @@ impl NativeExclusions {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Exclusions {
-    groups: HashMap<Prefix, NativeExclusions>,
+    groups: HashMap<Prefix, TextExclusions>,
+    results: HashMap<(u64, ShadowProvider), NativeExclusions>,
     card_calls: hashbrown::HashMap<Arc<UnitKey>, bool, RandomState>,
 }
 
 impl Exclusions {
     pub(super) fn estimated_bytes(&self) -> usize {
         map_bytes(self.groups.iter(), |(_, entries)| entries.estimated_bytes())
+            + map_bytes(self.results.iter(), |(_, entries)| {
+                entries.estimated_bytes()
+            })
             + map_bytes(self.card_calls.iter(), |(key, _)| {
                 size_of::<UnitKey>() + key.native_key.len()
             })
@@ -94,6 +259,13 @@ impl Exclusions {
     }
 
     fn record(&mut self, key: UnitKey, reason: ExclusionReason) -> Option<Arc<UnitKey>> {
+        if key.kind == UnitKind::ToolResult {
+            self.results
+                .entry((key.channel_id, key.provider))
+                .or_default()
+                .insert(ResultEntry::new(key.native_key, reason));
+            return None;
+        }
         let prefix = (key.channel_id, key.provider, key.kind);
         if key.kind == UnitKind::Tool {
             if reason.as_str() == TOOL_CALL_CARD {
@@ -125,6 +297,12 @@ impl Exclusions {
         if key.kind == UnitKind::Tool && self.card_calls.get(key) == Some(&true) {
             return Some(TOOL_CALL_CARD);
         }
+        if key.kind == UnitKind::ToolResult {
+            return self
+                .results
+                .get(&(key.channel_id, key.provider))?
+                .reason(&key.native_key);
+        }
         self.native_reason(key.into())
     }
 
@@ -148,7 +326,7 @@ impl Exclusions {
         })
     }
 
-    fn iter(&self) -> impl Iterator<Item = (UnitKeyRef<'_>, &str)> {
+    pub(super) fn iter(&self) -> impl Iterator<Item = (UnitKeyRef<'_>, &str)> {
         self.groups
             .iter()
             .flat_map(|(&(channel_id, provider, kind), entries)| {
@@ -174,8 +352,30 @@ impl Exclusions {
             .filter_map(|(key, excluded)| excluded.then_some(key.as_ref()))
     }
 
-    pub(super) fn keys(&self) -> impl Iterator<Item = UnitKeyRef<'_>> {
-        self.iter().map(|(key, _)| key)
+    fn result_keys(&self, include: fn(&str) -> bool) -> impl Iterator<Item = UnitKey> {
+        self.results
+            .iter()
+            .flat_map(move |(&(channel_id, provider), results)| {
+                results
+                    .iter()
+                    .filter(move |entry| include(entry.reason()))
+                    .map(move |entry| UnitKey {
+                        channel_id,
+                        provider,
+                        kind: UnitKind::ToolResult,
+                        native_key: match entry.key() {
+                            ResultKey::Compact(key) => key.native_key(),
+                            ResultKey::Text(text) => text.to_owned(),
+                        },
+                    })
+            })
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn keys(&self) -> impl Iterator<Item = UnitKey> {
+        self.iter()
+            .map(|(key, _)| key.into_owned())
+            .chain(self.result_keys(|_| true))
     }
 }
 
@@ -184,6 +384,12 @@ impl LedgerState {
         self.excluded
             .iter()
             .any(|(_, reason)| reason == super::CLEAR_REJECTED)
+            || self
+                .excluded
+                .results
+                .values()
+                .flat_map(NativeExclusions::iter)
+                .any(|entry| entry.reason() == super::CLEAR_REJECTED)
     }
 
     pub(in crate::services::tui_o) fn committed_tool_results(
@@ -192,8 +398,8 @@ impl LedgerState {
         provider: ShadowProvider,
     ) -> NativeExclusions {
         self.excluded
-            .groups
-            .get(&(channel, provider, UnitKind::ToolResult))
+            .results
+            .get(&(channel, provider))
             .cloned()
             .unwrap_or_default()
     }
@@ -281,12 +487,19 @@ impl LedgerState {
             .filter(|(_, reason)| *reason == "turn_summary_open")
             .filter(|(key, _)| !self.excluded.cleared_turn(*key))
             .map(|(key, _)| key.native_key.to_owned())
+            .chain(
+                self.excluded
+                    .result_keys(|reason| reason == "turn_summary_open")
+                    .filter(|key| !self.excluded.cleared_turn(key.into()))
+                    .map(|key| key.native_key),
+            )
             .collect()
     }
 
     pub fn summary_disposed_unit_hashes(&self) -> BTreeSet<u64> {
         self.excluded
-            .keys()
+            .iter()
+            .map(|(key, _)| key)
             .filter(|key| {
                 !(key.kind == UnitKind::Tool
                     && key.native_key.ends_with(TURN_SUMMARY_SUFFIX)
