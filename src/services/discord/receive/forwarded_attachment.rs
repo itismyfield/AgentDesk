@@ -72,8 +72,7 @@ pub async fn prepare_admitted_live_attachments(
     }
     let attachment_permit =
         super::super::start::attachments::LocalAttachmentPreparationPermit::after_local_admission(
-            deps.shared,
-            &local_permit.provider,
+            (deps.shared.runtime_ports.provider_descriptor)(&local_permit.provider)?,
         )?;
     if !local_permit.prepared_uploads.is_empty() {
         record_upload_history(deps.shared, channel_id, &local_permit.prepared_uploads).await;

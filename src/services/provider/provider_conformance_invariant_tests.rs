@@ -269,9 +269,10 @@ mod cli {
     use crate::domain::provider::{ProviderCatalogEntry, ProviderDescriptor};
     use crate::services::provider::CancelToken;
     use crate::services::provider::registry::{
-        ProviderRegistryEntry, SimpleExecution,
+        ProviderRegistryEntry,
         fixture::{LIMITED, descriptor, registration},
     };
+    use crate::services::provider_exec::SimpleExecution;
     use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
     use std::{
         fs, os::unix::fs::PermissionsExt, path::Path, process::Command, sync::Arc, time::Duration,

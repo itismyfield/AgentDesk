@@ -28,10 +28,9 @@ pub(in crate::services::chat::input) struct LocalAttachmentPreparationPermit(())
 
 impl LocalAttachmentPreparationPermit {
     pub(in crate::services::chat::input) fn after_local_admission(
-        shared: &SharedData,
-        provider: &crate::domain::provider::ProviderKind,
+        provider: &crate::domain::provider::ProviderDescriptor,
     ) -> crate::domain::provider::Feature<Self> {
-        shared.require_input(provider, crate::domain::provider::ProviderInput::Attachment)?;
+        provider.require(crate::domain::provider::ProviderInput::Attachment)?;
         Ok(Self(()))
     }
 }
