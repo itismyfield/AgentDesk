@@ -697,19 +697,24 @@ async fn restart_forwards_registered_thread_history_once_in_order_pg() {
 #[cfg(unix)]
 #[tokio::test]
 async fn released_thread_recovers_only_unanswered_input_after_a_remote_followup_pg() {
+    use crate::config::TestEnvVarGuard;
     use crate::db::dispatched_sessions::hosted_execution::{HostedState, external, test_support};
     use crate::services::chat::finish::test_support::native_turn as turn;
     use crate::services::cluster::intake_router_hook::owner_record::{OwnerIdentity, plan};
     use serde_json::json;
 
+    let mut fx = Fixture::new().await;
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let thread = ChannelId::new(id(1, 900).get());
+    let channel = id(1, 900).get();
+    let thread = ChannelId::new(channel);
     let raw = thread.to_string();
     let (first, second, missed) = (id(2, 120), id(3, 100), id(6, 30));
     {
-        let root = scoped_runtime_root();
+        let root = tempfile::tempdir().unwrap();
         let path = root.path().canonicalize().unwrap();
+        let _worker_root =
+            TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_ROOT_DIR", &path);
         let authority =
             adk_runtime::services::dcserver_singleton::acquire_for_tests(&path).unwrap();
         let worker = turn::r3_boot(&path, &authority, &pool, 1);
@@ -720,8 +725,9 @@ async fn released_thread_recovers_only_unanswered_input_after_a_remote_followup_
         owner.discord_token_hash = worker.token_hash.clone();
         owner.runtime_root = path.display().to_string();
         owner.logical_key = "fixture-pane".into();
+        let session = "worker:thread";
         let mut tx = pool.begin().await.unwrap();
-        external::register(&mut tx, &owner, "worker:thread", "/work", "native", async {
+        external::register(&mut tx, &owner, session, "/work", "native", async {
             Ok(())
         })
         .await
@@ -730,40 +736,23 @@ async fn released_thread_recovers_only_unanswered_input_after_a_remote_followup_
         tx.commit().await.unwrap();
 
         let bound = test_support::record(&owner, turn::NONCE, HostedState::Bound);
-        test_support::seed_session_row_hashed(
-            &pool,
-            "worker:thread",
-            thread.get(),
-            &worker.token_hash,
-            Some(test_support::wire(&bound)),
-        )
-        .await;
+        let hosted = Some(test_support::wire(&bound));
+        test_support::seed_session_row_hashed(&pool, session, channel, &worker.token_hash, hosted)
+            .await;
         let target = turn::target(&path, &owner.logical_key, turn::NONCE);
-        let (input, _, _) = turn::effect_fixture_at(
-            &worker,
-            &path.join("runtime/input.json"),
-            thread.get(),
-            first.get(),
-            true,
-            target,
-        )
-        .await;
+        let file = path.join("runtime/input.json");
+        let (input, _, _) =
+            turn::effect_fixture_at(&worker, &file, channel, first.get(), true, target).await;
         turn::b2b_active(&input, &worker).await;
         let mut log = turn::primary_rows(&input, false);
         let mut capture = turn::SupplyCapture::new(&input, &path.join("writer"), true);
         capture.poll(&worker).await;
         let mut source = input.ticket.source.clone().unwrap();
         source.offset = log.metadata().unwrap().len();
-        let (attempt, key) = turn::reserve_receipt(
-            &worker,
-            thread.get(),
-            second.get(),
-            &source,
-            "follow up",
-            false,
-        )
-        .await;
-        turn::r3_keyed(&worker, thread.get(), &attempt, &key).await;
+        let (attempt, key) =
+            turn::reserve_receipt(&worker, channel, second.get(), &source, "follow up", false)
+                .await;
+        turn::r3_keyed(&worker, channel, &attempt, &key).await;
         let (prompt, answer, close) = (
             turn::user("next", "follow up"),
             turn::answer("reply", "second answer"),
@@ -775,7 +764,7 @@ async fn released_thread_recovers_only_unanswered_input_after_a_remote_followup_
         while let Some(piece) = capture.owed.pop_front() {
             capture.writer.deliver(&piece).await;
         }
-        let replies = capture.posts.to(thread.get()).join(" ");
+        let replies = capture.posts.to(channel).join(" ");
         assert!(
             replies.contains("the native answer") && replies.contains("second answer"),
             "{replies}"
@@ -788,11 +777,10 @@ async fn released_thread_recovers_only_unanswered_input_after_a_remote_followup_
         );
     }
 
-    let mut fx = Fixture::new().await;
     fx.shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     fx.shared.settings.write().await.owner_user_id = Some(OWNER_ID);
     fx.shared.settings.write().await.allow_all_users = true;
-    let parent = thread.get() - 1;
+    let parent = channel - 1;
     write_role_map(fx.root.path(), &fx.provider, ChannelId::new(parent));
     fx.seed_checkpoint(thread, id(1, 200));
     let (http, server) = serve_discord_api(axum::Router::new().fallback(move || async move {
