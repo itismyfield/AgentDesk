@@ -842,30 +842,34 @@ async fn kill_direct(record: &HostedExecution) {
     registry::wait_ended(record).await;
 }
 
+async fn restart_while_answering(rig: &mut Rig, hold: PathBuf) {
+    let gate = rig.gate.clone();
+    let channel = rig.channel;
+    let active = || {
+        crate::services::agy_acp::relay::launch::recorded_typing(channel, &gate, "fixture")
+            .is_some()
+    };
+    assert!(!active());
+    tokio::join!(restarted(rig), async {
+        let mut changed = crate::services::agy_acp::relay::launch::TYPING_CHANGED.subscribe();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !active() {
+                changed.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("typing on the reattached prompt");
+        std::fs::remove_file(&hold).unwrap();
+    });
+    assert!(!active());
+}
+
 #[test]
 fn an_answer_without_a_terminal_continues_once_after_a_server_restart_pg() {
     direct_turns(async |rig: &mut Rig, log: Log| {
         let bound = stored(&rig.pool, &rig.owner).await;
         let hold = interrupted(rig, &log).await;
-        let gate = rig.gate.clone();
-        let channel = rig.channel;
-        let active = || {
-            crate::services::agy_acp::relay::launch::recorded_typing(channel, &gate, "fixture")
-                .is_some()
-        };
-        assert!(!active());
-        tokio::join!(restarted(rig), async {
-            let mut changed = crate::services::agy_acp::relay::launch::TYPING_CHANGED.subscribe();
-            tokio::time::timeout(Duration::from_secs(10), async {
-                while !active() {
-                    changed.changed().await.unwrap();
-                }
-            })
-            .await
-            .expect("typing on the reattached prompt");
-            std::fs::remove_file(&hold).unwrap();
-        });
-        assert!(!active());
+        restart_while_answering(rig, hold).await;
         for text in ["before the pause", "after the pause"] {
             assert_eq!(posts_of(rig, text), 1, "{text}");
         }
@@ -882,8 +886,8 @@ fn resident_turn_and_next_input_survive_an_unresponsive_host_across_restart_pg()
             let bound = stored(&rig.pool, &rig.owner).await;
             let hold = interrupted(rig, &log).await;
             rig.world.lock().unwrap().down = true;
-            std::fs::remove_file(hold).unwrap();
-            restarted(rig).await;
+            restart_while_answering(rig, hold).await;
+            assert_eq!(posts_of(rig, "before the pause"), 1);
             assert_eq!(posts_of(rig, "after the pause"), 1);
             let (fresh, answered) = rig.send("two", rig.channel + 12).await;
             answered.unwrap();
