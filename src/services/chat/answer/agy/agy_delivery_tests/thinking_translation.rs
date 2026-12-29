@@ -25,7 +25,6 @@ impl super::super::live::LatePort for Wire {
     fn late_port(&self) -> Self {
         Wire {
             messages: self.messages.clone(),
-            typing: self.typing.clone(),
             ..Wire::default()
         }
     }

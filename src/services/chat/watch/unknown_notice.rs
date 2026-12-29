@@ -11,6 +11,26 @@ use crate::services::chat::watch::activity::notice_identity::{
     ExecutionIdentity, NoticeObservation,
 };
 
+fn clock() -> String {
+    chrono::Local::now().format("%H:%M").to_string()
+}
+
+pub(super) fn unknown_notice(reason: &str) -> String {
+    let text = match reason {
+        "open_without_progress" => "답변이 끝났는지 확인하지 못했어요. 답이 오지 않고 세션이 멈춘 것을 확인했다면 메시지를 다시 보내 주세요.".to_owned(),
+        _ => format!("터미널 턴 상태를 확인하지 못했습니다 (사유: {reason}). 새 외부 입력은 실행 상태를 다시 확인하며, 전달할 수 없으면 사유를 알리고 폐기합니다."),
+    };
+    crate::services::chat::session_notice::subtext("⚠️", &format!("{} {text}", clock()))
+}
+
+pub(super) fn held_notice(reason: &str) -> String {
+    let text = match reason {
+        "legacy_tui_gate" => format!("{} 대기열이 Legacy TUI 판정에 막혀 있습니다.", clock()),
+        _ => format!("{} 대기열이 진행되지 않아 확인이 필요합니다.", clock()),
+    };
+    crate::services::chat::session_notice::subtext("⚠️", &text)
+}
+
 static OWNERS: LazyLock<Mutex<HashMap<Scope, Weak<Owner>>>> = LazyLock::new(Default::default);
 const GRACE: Duration = Duration::from_secs(60);
 const RETRY: Duration = Duration::from_secs(30);
