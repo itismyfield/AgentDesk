@@ -1205,6 +1205,16 @@ fn background_shell(id: u64, core: FakeCore) {
             json!({"type":"attachment","attachment":{"type":"queued_command",
                 "commandMode":"task-notification","prompt":note}}), end()]);
         tick(141_400, Activity::Idle, None).await;
+        write(&path, &[enqueue(wake), dequeue.clone()]);
+        tick(141_410, Activity::Idle, None).await;
+        write(&path, &[notice("o"), enqueue(&another), dequeue.clone(), end()]);
+        tick(141_420, Activity::Idle, None).await;
+        let absorbed = json!({"type":"queue-operation","operation":"remove",
+            "reason":"absorbed_mid_turn","content":wake});
+        write(&path, &[enqueue(wake), absorbed]);
+        tick(141_430, Activity::Busy, None).await;
+        write(&path, &[notice("q"), end()]);
+        tick(141_440, Activity::Idle, None).await;
         write(&path, &[enqueue(note), dequeue.clone(), notice("l"), enqueue(wake), dequeue.clone(),
             poll_wakes(1), end()]);
         tick(141_500, Activity::Busy, None).await;
@@ -1284,6 +1294,11 @@ fn osc7501_finished_background_turn_stays_idle_after_a_restart_pg() {
         assert_eq!(read().await.observed.activity, Activity::Busy);
         write(&path, &[end()]);
         assert_eq!(read().await.observed.activity, Activity::Idle);
+        let wake = r#"<event kind="repl-eval" eval="9" status="settled"></event>"#;
+        write(&path, &[
+            serde_json::json!({"type":"queue-operation","operation":"enqueue","content":wake}),
+            serde_json::json!({"type":"queue-operation","operation":"dequeue"}),
+        ]);
         lock(&WATCHES).remove(&id);
         let mut restarted = read().await.observed;
         for _ in 0..100 {
