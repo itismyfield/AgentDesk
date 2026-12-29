@@ -18,6 +18,7 @@ use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::outbound::outbox::OutboxMessage;
 use crate::domain::pipeline::{
     Candidate, Executor, ItemStatus, Outcome, Priority, Run, Stage, State, StopMode,
+    WaitReason as W,
 };
 use crate::services::cluster::node_registry::list_worker_nodes;
 use crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx;
@@ -174,13 +175,13 @@ impl Room {
         }
     }
 
-    fn provider(&self, name: &str, routed: bool, makes: bool) -> Result<(), &'static str> {
+    fn provider(&self, name: &str, routed: bool, makes: bool) -> Result<(), W> {
         if self.paused.iter().any(|by| by == name) {
-            return Err("provider_paused");
+            return Err(W::ProviderPaused);
         }
         let now = Utc::now().timestamp();
         if agent::limited(name, routed, makes, self.danger, now) {
-            return Err("provider_limited");
+            return Err(W::ProviderLimited);
         }
         Ok(())
     }
@@ -201,25 +202,25 @@ impl Room {
         stage: &Stage,
         role: &str,
         by: &Candidate,
-    ) -> Result<usize, &'static str> {
+    ) -> Result<usize, W> {
         let asked = open.item.eval.as_ref().map(|eval| &eval["candidate"]);
         if asked.is_some_and(|asked| *asked != json!(by)) {
-            return Err("not_asked");
+            return Err(W::NotAsked);
         }
         let makes = stage.role() == Some(role) && stage.judges().is_none();
         let code = stage.role() == Some(role) && open.case.definition.code_stage(stage);
-        self.provider(&by.provider, code, makes)?;
         let judged = stage.gate(role, by);
         let judged = judged.filter(|_| !open.case.definition.judges_commit(stage, role));
         if asked.is_none() && judged.is_some_and(|key| !self.trusted.contains(&key)) {
-            return Err("judge_not_evaluated");
+            return Err(W::JudgeNotEvaluated);
         }
+        self.provider(&by.provider, code, makes)?;
         let taken = self.open.iter().filter(|run| !self.parked(run));
         let threads = taken
             .clone()
             .filter(|run| run.occupies_item_seat() && run.agent().is_some());
         if threads.count() + self.reviews >= config.projects.max_agent_runs as usize {
-            return Err("agent_runs_full");
+            return Err(W::AgentRunsFull);
         }
         Ok(taken.filter(|run| run.agent() == Some(by)).count())
     }
@@ -452,7 +453,16 @@ impl Engine {
             .node_id
             .as_deref()
             .filter(|node| *node != agent::THREADS && run.agent().is_some());
-        if worker.is_some_and(|node| run.started_at.is_none() || !room.online.contains(node)) {
+        let lost = worker.is_some_and(|node| !room.online.contains(node));
+        if lost != (run.evidence["node_offline"] == true) {
+            super::mark(&self.pool, config, run, |r, _| {
+                if r.node_id == run.node_id {
+                    r.evidence["node_offline"] = json!(lost);
+                }
+            })
+            .await?;
+        }
+        if lost {
             if agent::overdue(open, run) {
                 return self
                     .stalled(config, run, "실행 노드가 오프라인이에요")
@@ -460,7 +470,8 @@ impl Engine {
             }
             return Ok(());
         }
-        let full = room.slots == 0 && run.agent().is_some() || room.capped.contains(&run.id);
+        let full = room.slots == 0 && worker.is_none() && run.agent().is_some()
+            || room.capped.contains(&run.id);
         let resting = room.resting.contains(&run.id);
         let watched = self.watch(config, open, run, offline, full, resting);
         if watched.await? {
@@ -468,7 +479,7 @@ impl Engine {
         }
         let Some(by) = run.agent() else { return Ok(()) };
         let cancelling = run.evidence["cancel"] == true;
-        if worker.is_some() && worker_handles(run) {
+        if worker.is_some() && (run.started_at.is_none() || worker_handles(run)) {
             return Ok(());
         }
         if run.state == State::Reserved && !cancelling {
@@ -584,7 +595,6 @@ impl Engine {
                 return false;
             }
         };
-        self.doubt(config, open, &plan).await;
         for id in &plan.cancel {
             let mut runs = open
                 .case

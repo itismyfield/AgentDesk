@@ -1040,34 +1040,33 @@ pub(super) async fn launch_bound(
 ) -> Result<(), String> {
     let plan = relay.plan();
     let owner = &plan.owner;
-    let create = async {
-        #[cfg(unix)]
-        if owner.provider == "antigravity" {
-            crate::services::chat::external_sessions::binding::switch_window(
-                pool,
-                channel,
-                relay.screen(),
-            )
-            .await?;
-        }
-        let seat = recorded_seat(channel, plan.logical_channel)
-            .ok_or("agy recorded endpoint is not local")?;
-        let (db, relay, gate) = (pool.clone(), relay.clone(), gate.clone());
-        tokio::task::spawn_blocking(move || match seat {
-            RecordedSeat::Direct => direct::launch(&db, relay, (&gate, epoch)).map(|()| None),
+    #[cfg(unix)]
+    if owner.provider == "antigravity" {
+        let switch = crate::services::chat::external_sessions::binding::switch_window(
+            pool,
+            channel,
+            relay.screen(),
+        );
+        guarded(gate, epoch, switch, || Ok(()))
+            .await
+            .map_err(problem)??;
+    }
+    let seat =
+        recorded_seat(channel, plan.logical_channel).ok_or("agy recorded endpoint is not local")?;
+    let bind = async {
+        let (db, launch, gate) = (pool.clone(), relay.clone(), gate.clone());
+        let location = tokio::task::spawn_blocking(move || match seat {
+            RecordedSeat::Direct => direct::launch(&db, launch, (&gate, epoch)).map(|()| None),
             #[cfg(unix)]
             RecordedSeat::Core(endpoint) => {
-                launch_in_core(&db, channel, &relay, endpoint, (&gate, epoch)).map(Some)
+                launch_in_core(&db, channel, &launch, endpoint, (&gate, epoch)).map(Some)
             }
             #[cfg(windows)]
             RecordedSeat::Core(_) => Err("no local session core".to_owned()),
         })
         .await
-        .map_err(problem)?
-    };
-    let bind = async {
+        .map_err(problem)??;
         let nonce = plan.nonce();
-        let location = create.await?;
         bind_placed(pool, (owner, plan.identity), &nonce, |record| {
             record.location == location && record.source_ref.initial_source == relay.cancel_source()
         })

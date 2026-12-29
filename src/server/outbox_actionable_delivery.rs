@@ -61,6 +61,11 @@ fn should_fallback_to_notify(
 }
 
 fn delivery_content(content: &str, source: &str, reason_code: Option<&str>) -> String {
+    if (source, reason_code) == ("system", Some("project_engine")) {
+        return crate::domain::outbound::alert_origin::prepend_operational_alert_origin(
+            "일감을 진행하지 못했어요. 프로젝트에서 대기 중인 일감과 결정 글을 확인해 주세요.",
+        );
+    }
     if crate::services::message_outbox::is_non_turn_operational_alert(source, reason_code) {
         crate::domain::outbound::alert_origin::prepend_operational_alert_origin(content)
     } else {

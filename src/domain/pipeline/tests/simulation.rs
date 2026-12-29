@@ -91,6 +91,107 @@ fn code_runs_every_stage_once_with_or_without_a_design() {
     }
 }
 
+#[test]
+fn pabcd_example_retries_implementation_and_requires_verification_evidence() {
+    let source: Value = serde_json::from_str(include_str!(
+        "../../../../dashboard/src/components/projects/pabcd.json"
+    ))
+    .unwrap();
+    let mut bound = source.clone();
+    for (role, candidates) in bound["roles"].as_object_mut().unwrap() {
+        let provider = if role == "reviewer" {
+            "codex"
+        } else {
+            "claude"
+        };
+        *candidates = json!([{"agent":"project-agentdesk","provider":provider}]);
+    }
+    let threads = BTreeSet::from([
+        ("project-agentdesk".into(), "claude".into()),
+        ("project-agentdesk".into(), "codex".into()),
+    ]);
+    let mut clean = Flow::of(bound.clone(), "agentdesk", 0);
+    let ci = clean.case.tools.get_mut("ci_status").unwrap();
+    ci.measures = vec!["required_failed".into(), "required_missing".into()];
+    ci.fail_classes.clear();
+    let problems = clean.case.definition.check(&Catalog {
+        tools: &clean.case.tools,
+        threads: &threads,
+    });
+    assert!(problems.is_empty(), "{problems:?}");
+    let status = clean.drive(|flow, id| {
+        let run = flow.run(id);
+        let input_kind = |stage: &str, output: &str| {
+            let mut refs = run.input.refs.iter();
+            let by = refs.find(|r| r.stage == stage && r.output == output)?;
+            let mut drafts = flow.run(by.run_id).products();
+            drafts.find_map(|d| d.get(output)).map(|a| a.kind)
+        };
+        match run.stage_id.as_str() {
+            "a" | "b" => assert_eq!(input_kind("p", "plan"), Some(OutputKind::File)),
+            "land" => {
+                assert_eq!(run.executor.tool().map(String::as_str), Some("land_pr"));
+                let head = run.review_commit("b").expect("PR에 필요한 구현 커밋");
+                return Some(json!({"status":"ok", "outputs":{"pr":{"pr":1, "head":head}}}));
+            }
+            "c" | "d" => {
+                assert_eq!(input_kind("land", "pr"), Some(OutputKind::Data));
+                assert!(run.review_commit("b").is_some());
+                if run.stage_id == "c" {
+                    assert_eq!(run.executor.tool().map(String::as_str), Some("ci_status"));
+                    return Some(json!({
+                        "status":"ok", "measures":{"required_failed":0, "required_missing":0}
+                    }));
+                }
+            }
+            _ => {}
+        }
+        None
+    });
+    assert_eq!(status, ItemStatus::Done, "{:#?}", clean.trace());
+    finished(&clean);
+    for seed in 0..ORDERS {
+        let mut flow = Flow::of(bound.clone(), "agentdesk", seed);
+        flow.plan();
+        flow.pass("p");
+        flow.pass("a");
+        flow.pass("b");
+        flow.pass("land");
+        let check = flow.only("c");
+        assert!(flow.run(check).review_commit("b").is_some());
+        let mut report = json!({"status": "ok", "measures": {"required_failed": 0}});
+        assert_eq!(
+            flow.settle(check, report.clone()).unwrap_err().code,
+            "measure_missing"
+        );
+        assert!(flow.run(check).open());
+        assert_eq!(flow.works("d"), 0);
+        report["measures"]["required_missing"] = json!(1);
+        assert_eq!(flow.settle(check, report.clone()), Ok(true));
+        flow.plan();
+        assert_eq!(flow.works("d"), 0);
+        flow.pass("b");
+        flow.pass("land");
+        report["measures"]["required_missing"] = json!(0);
+        assert_eq!(flow.settle(flow.only("c"), report), Ok(true));
+        flow.plan();
+        flow.pass("d");
+        assert_eq!(flow.plan().status, ItemStatus::Done);
+        assert_eq!(
+            (flow.works("b"), flow.works("c"), flow.works("d")),
+            (2, 2, 1)
+        );
+        finished(&flow);
+    }
+    assert!(
+        source["roles"]
+            .as_object()
+            .unwrap()
+            .values()
+            .all(|c| c.as_array().unwrap().is_empty())
+    );
+}
+
 fn common_ci_report(flow: &mut Flow, id: Uuid) -> Value {
     let mut report = flow.good(id);
     report["measures"]["required_failed"] = json!(1);
