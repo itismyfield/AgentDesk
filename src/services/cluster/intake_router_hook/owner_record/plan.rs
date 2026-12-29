@@ -184,15 +184,30 @@ pub async fn move_unstarted_on_tx(
     id: &OwnerIdentity,
     policy: &str,
     target: &str,
+    old: &str,
+    generation: Option<i64>,
+    deliveries: &[i64],
 ) -> Result<(), sqlx::Error> {
     let moved: Vec<(i64, Option<Value>)> = sqlx::query_as(
         "UPDATE intake_outbox d SET routing_state='held',status='unknown',claimed_at=NULL,claim_owner=NULL,
-           accepted_at=NULL,spawned_at=NULL,owner_instance_id=NULL,owner_generation=NULL
+           accepted_at=NULL,spawned_at=NULL,completed_at=NULL,owner_instance_id=NULL,owner_generation=NULL
          FROM intake_outbox r WHERE d.provider=$1 AND d.channel_id=$2 AND r.id=d.routing_receipt_id
            AND r.replay_disposition='registered_not_started' AND (d.routing_state='held'
-           OR d.routing_state='admitted' AND d.status IN ('pending','claimed','accepted','spawned'))
+           OR d.routing_state='admitted' AND (d.status IN ('pending','claimed','accepted','spawned')
+           OR d.status='done' AND d.id=ANY($5) AND d.target_instance_id=$3 AND d.owner_instance_id=$3 AND d.owner_generation=$4
+           AND r.provider=d.provider AND r.channel_id=d.channel_id))
          RETURNING d.id,d.routing_plan->'home_proof'")
-        .bind(id.provider()).bind(id.raw_channel_id()).fetch_all(&mut **tx).await?;
+        .bind(id.provider()).bind(id.raw_channel_id()).bind(old).bind(generation).bind(deliveries).fetch_all(&mut **tx).await?;
+    if moved
+        .iter()
+        .filter(|(id, _)| deliveries.contains(id))
+        .count()
+        != deliveries.len()
+    {
+        return Err(sqlx::Error::Protocol(
+            "waiting input changed during move".into(),
+        ));
+    }
     for (delivery, proof) in moved {
         let mut context = context_from_proof(
             &proof.unwrap_or_default(),

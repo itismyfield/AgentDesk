@@ -2338,7 +2338,7 @@ impl Driver<'_> {
         let setting = format!("{}: {}", params["configId"], params["value"]);
         let reply = self.call_reply(method, params).await?;
         reply.map_err(|error| {
-            if !self.dialect.streams() {
+            if error.code == rpc::AUTH_REQUIRED || !self.dialect.streams() {
                 return self.refusal(&error, method).into();
             }
             PromptFailure::Refused(format!(

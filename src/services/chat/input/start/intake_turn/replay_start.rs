@@ -177,6 +177,9 @@ pub async fn settle_owner_setup(
             kick_after_transition(shared, &shared.provider, channel, channel, hold);
             return;
         }
+        SetupError::Failed(why) if crate::services::agy_acp::login_required(&why) => {
+            owner.settle(OwnedEnd::NextTurn).await
+        }
         SetupError::Failed(why) => owner.settle(OwnedEnd::SetupFailed(why)).await,
     }
     release.arm(hold);
