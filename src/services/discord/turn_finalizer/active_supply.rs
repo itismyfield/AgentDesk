@@ -931,6 +931,12 @@ impl Port {
                 return Err("native effect attempt changed during capture".into());
             }
             if matches!(capture.reason, EffectReason::Outcome) {
+                use crate::db::{decisions::event_of_origin, turns::discord_turn_id};
+                use crate::services::discord::receipt_settle::delivery_origins;
+                let decision = capture
+                    .origins
+                    .iter()
+                    .any(|id| event_of_origin(id).is_some());
                 for (peer, evidence) in joined {
                     state
                         .advance_source(
@@ -957,12 +963,11 @@ impl Port {
                                 .map_err(|error| error.to_string())?,
                         );
                     }
-                    capture.origins.extend(
-                        crate::services::discord::receipt_settle::delivery_origins(
-                            self.channel,
-                            attr,
-                        ),
-                    );
+                    capture.origins.extend(delivery_origins(self.channel, attr));
+                    let message = attr.key.identity.primary;
+                    if decision && !crate::domain::human_input::is_discord_key(message) {
+                        capture.origins.push(discord_turn_id(self.channel, message));
+                    }
                     capture.joined.push(peer);
                 }
             }

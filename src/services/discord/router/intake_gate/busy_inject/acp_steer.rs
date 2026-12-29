@@ -42,13 +42,16 @@ pub async fn offer_seat(
     message: u64,
     input: String,
 ) -> recorded_steering::SteeringOffer {
+    use crate::services::discord::queue_io::input_owner::target;
+    let exclusive =
+        target::exclusive(Some(pool), channel, Some(seat.primary_message()), None).await;
     let token = &shared.token_hash;
     let admit = |action: &mut dyn FnMut()| {
         shared
             .restart
             .input_grants
             .unless_stopped(|| {
-                if inflight(shared.provider.as_str(), token, channel) {
+                if exclusive || inflight(shared.provider.as_str(), token, channel) {
                     return false;
                 }
                 action();

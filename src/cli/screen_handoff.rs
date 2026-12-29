@@ -16,6 +16,15 @@ pub(crate) struct Args {
     channel: Option<String>,
     #[arg(long, help = "Public task, one or two lines")]
     task: Option<String>,
+    #[arg(long, help = "What you tried before requesting help")]
+    tried: Option<String>,
+    #[arg(long, help = "Public reason you could not continue, one line")]
+    blocked: Option<String>,
+    #[arg(
+        long,
+        help = "Instead of --tried and --blocked: payment, verification, terms, password, captcha or trust"
+    )]
+    human_only: Option<String>,
     #[arg(long, help = "Unique part of the window title")]
     title: Option<String>,
     #[arg(long, help = "Exact window number")]
@@ -197,8 +206,15 @@ pub(super) fn run(mut args: Args) -> Result<(), String> {
     if args.channel.is_some() && args.task.as_ref().is_none_or(|s| s.trim().is_empty()) {
         return Err("--channel requires --task".into());
     }
+    crate::server::routes::desktop_handoff::handoff_reason(
+        args.tried.as_deref(),
+        args.blocked.as_deref(),
+        args.human_only.as_deref(),
+    )
+    .map_err(|why| format!("--tried, --blocked / --human-only: {why}"))?;
     let (pid, window) = select(&mut args)?;
     let body = json!({"agent_id":args.agent,"channel_id":args.channel,"task":args.task,
+        "tried":args.tried,"blocked":args.blocked,"human_only":args.human_only,
         "pid":pid,"window_id":window,"no_thumbnail":args.no_thumbnail,"resume_prompt":args.resume_prompt});
     let (status, reply) =
         super::client::post_json_local_at(&super::client::api_base(), "/api/handoffs", &body)

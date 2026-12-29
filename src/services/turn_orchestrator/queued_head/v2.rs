@@ -205,11 +205,12 @@ impl Owner {
     }
 
     fn person_at(&self, index: usize) -> bool {
-        self.snapshot.items.get(index).is_some_and(|item| {
-            item.matching_queued_binds()
-                .map(AdmissionBind::execution)
-                .all(ChannelMailboxHandle::person_input)
-        })
+        !self.waits_for_turn(index)
+            && self.snapshot.items.get(index).is_some_and(|item| {
+                item.matching_queued_binds()
+                    .map(AdmissionBind::execution)
+                    .all(ChannelMailboxHandle::person_input)
+            })
     }
 
     pub fn is_for(&self, provider: &ProviderKind) -> bool {

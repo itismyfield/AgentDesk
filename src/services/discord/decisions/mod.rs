@@ -10,7 +10,9 @@ pub mod runtime;
 pub mod work_result;
 pub mod worker;
 
+use recommendation::Scores;
 use serde::Deserialize;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -27,33 +29,45 @@ pub struct Target {
 #[derive(Debug, Default, Deserialize)]
 pub struct Ask {
     pub agent_id: String,
-    #[serde(default)]
     pub target: Option<Target>,
     #[serde(default)]
     pub record_only: bool,
     #[serde(default)]
     pub multiple: bool,
-    #[serde(default)]
     pub provider_hint: Option<String>,
-    #[serde(default)]
     pub recipient: Option<String>,
     #[serde(rename = "ref")]
     pub request_ref: String,
-    #[serde(default)]
     pub idempotency_key: Option<String>,
     pub title: String,
     #[serde(default)]
     pub context: String,
     #[serde(default = "images::empty")]
-    pub images: serde_json::Value,
+    pub images: Value,
     pub options: Vec<AskOption>,
-    #[serde(default)]
-    campaign_wait: Option<serde_json::Value>,
+    campaign_wait: Option<Value>,
     #[serde(skip)]
     stage_run_id: Option<Uuid>,
 }
 
 impl Ask {
+    fn key(&self) -> &str {
+        self.idempotency_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+            .unwrap_or(self.request_ref.trim())
+    }
+
+    fn validate(&self) -> Result<(Vec<OptionRow>, Option<CampaignWait>), AskError> {
+        let options = self.stored_options().map_err(AskError::Invalid)?;
+        let campaign_wait = self.bound_wait(&options).map_err(AskError::Invalid)?;
+        if !self.fits() {
+            return Err(AskError::Invalid("decision_post_too_long"));
+        }
+        Ok((options, campaign_wait))
+    }
+
     pub fn recipient(&self) -> Option<&str> {
         let recipient = self.recipient.as_deref().map(str::trim);
         recipient.filter(|id| !id.is_empty())
@@ -101,8 +115,26 @@ impl Ask {
 #[derive(Debug)]
 pub enum AskError {
     Invalid(&'static str),
+    Unclear(&'static str, &'static str),
     Conflict,
     Storage(sqlx::Error),
+}
+
+async fn review(pool: &PgPool, ask: &Ask, channel: u64) -> Result<Scores, AskError> {
+    let (options, _) = ask.validate()?;
+    let exists = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM decision_requests WHERE requester_agent_id=$1 AND logical_channel_id=$2 AND idempotency_key=$3)",
+    );
+    let existing = exists
+        .bind(&ask.agent_id)
+        .bind(channel.to_string())
+        .bind(ask.key());
+    if existing.fetch_one(pool).await.map_err(AskError::Storage)? {
+        return Ok(Scores::Skip);
+    }
+    recommendation::review(ask.title.trim(), &ask.context, &options, ask.multiple)
+        .await
+        .map_err(|(code, message)| AskError::Unclear(code, message))
 }
 
 pub async fn store(
@@ -111,59 +143,43 @@ pub async fn store(
     scope: (u64, u64),
     capability_sha256: &str,
 ) -> Result<(Uuid, bool, Publication), AskError> {
+    let scores = review(pool, ask, scope.0).await?;
     let mut tx = pool.begin().await.map_err(AskError::Storage)?;
     let stored = store_on(&mut tx, ask, scope, capability_sha256).await?;
     tx.commit().await.map_err(AskError::Storage)?;
-    if stored.1 && !ask.multiple {
-        recommendation::fill(pool, stored.0, (&ask.title, &ask.context), &ask.options).await;
+    if stored.1 {
+        recommendation::fill(pool, stored.0, scores).await;
     }
     Ok(stored)
 }
 
-pub async fn store_on(
+async fn store_on(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     ask: &Ask,
     (logical_channel_id, target_channel_id): (u64, u64),
     capability_sha256: &str,
 ) -> Result<(Uuid, bool, Publication), AskError> {
-    let options = ask.stored_options().map_err(AskError::Invalid)?;
-    let campaign_wait = ask.bound_wait(&options).map_err(AskError::Invalid)?;
-    if !ask.fits() {
-        return Err(AskError::Invalid("decision_post_too_long"));
-    }
+    let (options, campaign_wait) = ask.validate()?;
     let (request_ref, title) = (ask.request_ref.trim(), ask.title.trim());
-    let key = (ask.idempotency_key.as_deref().map(str::trim))
-        .filter(|key| !key.is_empty())
-        .unwrap_or(request_ref);
-    let mut payload = serde_json::json!([
-        ask.agent_id,
-        target_channel_id,
-        request_ref,
-        title,
-        ask.context,
-        options
-    ]);
-    if let (true, Some(items)) = (ask.record_only, payload.as_array_mut()) {
-        items.push(true.into());
-    }
     let (images, uploads) = images::validate(&ask.images, &options)
         .await
         .ok_or(AskError::Invalid(images::RULE))?;
-    if !images.is_empty() {
-        payload.as_array_mut().unwrap().push(ask.images.clone());
-    }
-    if let (Some(wait), Some(items)) = (&campaign_wait, payload.as_array_mut()) {
-        items.push(serde_json::json!(wait));
-    }
-    if let (Some(id), Some(items)) = (ask.recipient(), payload.as_array_mut()) {
-        items.push(serde_json::json!({ "recipient": id }));
-    }
-    if let (true, Some(items)) = (ask.multiple, payload.as_array_mut()) {
-        items.push(serde_json::json!({ "multiple": true }));
-    }
-    let payload_sha256 = hex::encode(Sha256::digest(payload.to_string().as_bytes()));
+    let mut items = vec![
+        json!(ask.agent_id),
+        target_channel_id.into(),
+        request_ref.into(),
+        title.into(),
+        json!(ask.context),
+        json!(options),
+    ];
+    items.extend(ask.record_only.then_some(Value::Bool(true)));
+    items.extend((!images.is_empty()).then(|| ask.images.clone()));
+    items.extend(campaign_wait.as_ref().map(|wait| json!(wait)));
+    items.extend(ask.recipient().map(|id| json!({ "recipient": id })));
+    items.extend(ask.multiple.then(|| json!({ "multiple": true })));
+    let payload_sha256 = hex::encode(Sha256::digest(Value::Array(items).to_string()));
     let expires_at = match &campaign_wait {
-        Some(wait) => blocked_until(tx, &serde_json::json!(wait))
+        Some(wait) => blocked_until(tx, &json!(wait))
             .await
             .map_err(AskError::Storage)?,
         None => None,
@@ -173,7 +189,7 @@ pub async fn store_on(
         logical_channel_id,
         target_channel_id,
         request_ref,
-        idempotency_key: key,
+        idempotency_key: ask.key(),
         payload_sha256: &payload_sha256,
         capability_sha256,
         title,

@@ -19,7 +19,7 @@ pub enum FirstAttempt {
     Unready(String),
 }
 
-pub(super) fn request_of(
+pub fn request_of(
     event: &DecisionProvenance,
     provider: ProviderKind,
     text: &str,
@@ -36,6 +36,12 @@ pub(super) fn request_of(
 }
 
 fn metadata_of(event: &DecisionProvenance) -> serde_json::Value {
+    if event.external_work() {
+        return serde_json::json!({
+            "interrupt_policy": crate::domain::agent_handoff::InterruptPolicy::NextTurn,
+            "human_input": {"source": decisions::SOURCE, "origin_id": event.origin(), "external_author": "Gemini"}
+        });
+    }
     serde_json::json!({"human_input": {
         "source": decisions::SOURCE,
         "origin_id": event.origin(),

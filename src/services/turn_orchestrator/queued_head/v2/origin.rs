@@ -145,8 +145,8 @@ impl Owner {
             })
     }
 
-    pub fn front_waits_for_turn(&self) -> bool {
-        self.snapshot.queued_binds(0).any(|bind| {
+    pub fn waits_for_turn(&self, index: usize) -> bool {
+        self.snapshot.queued_binds(index).any(|bind| {
             InterruptPolicy::waits_for_turn(bind.execution().and_then(|kept| kept.get("metadata")))
         })
     }
