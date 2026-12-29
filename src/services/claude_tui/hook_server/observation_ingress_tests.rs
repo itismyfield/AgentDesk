@@ -717,8 +717,8 @@ fn claude_stop_failure_closes_current_turn_once() {
         (
             Some("model_not_found"),
             "API Error: model unavailable",
-            "잠시 모델을 부르지 못했어요. 같은 글을 다시 보내 주세요.",
-            "계속되면 `/model`에서 모델을 확인해 주세요.",
+            "모델을 찾지 못했어요.",
+            "`/model`에서 모델을 확인해 주세요.",
             false,
         ),
         (

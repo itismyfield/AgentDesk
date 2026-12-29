@@ -25,6 +25,7 @@ from .files import LIVE_CREDENTIAL_NAMES, InstanceError, _open_parent, _token_by
 from .profile import PROVIDERS
 
 RUN_ENV = 'AGENTDESK_TEST_RUN'
+CONTROL_ACK = 'runtime/instance-control-ack.json'
 _FIELDS = ('device', 'inode', 'size', 'mtime_ns', 'ctime_ns')
 
 
@@ -374,7 +375,7 @@ def _control_request(manifest, nonce, action, key):
 
 
 def _control_ack(root):
-    parent, name = _open_parent(root, 'runtime/instance-control-ack.json', private=True)
+    parent, name = _open_parent(root, CONTROL_ACK, private=True)
     try:
         descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
         with os.fdopen(descriptor, 'rb') as source:
@@ -391,12 +392,12 @@ def _control_ack(root):
                     or leaf.st_uid != os.geteuid() or stat.S_IMODE(leaf.st_mode) != 0o600 or leaf.st_nlink != 1):
                 raise ControlRefused('control acknowledgement changed')
             value = json.loads(data, object_pairs_hook=_control_object)
-            return value
+            return value, metadata
     finally:
         os.close(parent)
 
 
-def cooperative_stop(manifest, nonce, child, digest, observed, deadline):
+def cooperative_stop(manifest, nonce, child, digest, observed, deadline, *, restarting=False):
     try:
         if child.poll() is not None:
             raise ControlRefused('control target exited before authentication')
@@ -409,12 +410,12 @@ def cooperative_stop(manifest, nonce, child, digest, observed, deadline):
         else:
             _verify_control(reply, key, 'stop', request['challenge'], manifest, nonce, child.pid,
                             digest, observed)
-        acknowledgement = _control_ack(Path(manifest['root']))
+        acknowledgement, metadata = _control_ack(Path(manifest['root']))
         _verify_control(acknowledgement, key, 'stop', request['challenge'], manifest, nonce, child.pid,
                         digest, observed)
         exit_code = child.wait(timeout=_control_remaining(deadline))
         if type(exit_code) is not int:
             raise ControlRefused('original child exit is unverified')
-        return None
+        return metadata if restarting else None
     except (InstanceError, OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired):
         raise ControlRefused('cooperative stop is unverified') from None

@@ -1165,6 +1165,17 @@ fn background_shell(id: u64, core: FakeCore) {
             poll(event),
             json!({"type":"user","parentUuid":"p","message":{"content":[{"type":"tool_result","tool_use_id":"poll","content":event}]}}),
         ]);
+        let wake = r#"<event kind="repl-eval" eval="9" status="settled"></event>"#;
+        let poll_wakes = |left: u64| json!({"type":"attachment","attachment":{"type":"poll_events",
+            "pollCall":"poll2","envelopes":[],"kinds":[],"remainingWakeCount":left}});
+        write(&path, &[
+            json!({"type":"assistant","uuid":"p2","apiBlockIndex":0,"message":{"id":"p2","stop_reason":"tool_use",
+                "content":[{"type":"tool_use","id":"poll2","name":"Poll","input":{}}]}}),
+            enqueue(wake), dequeue.clone(),
+            json!({"type":"attachment","attachment":{"type":"hook_success","hookEvent":"PreToolUse"}}),
+            poll_wakes(0),
+            json!({"type":"user","parentUuid":"p2","message":{"content":[{"type":"tool_result","tool_use_id":"poll2","content":"done"}]}}),
+        ]);
         tick(119_000, Activity::Busy, None).await;
         write(&path, &[
             json!({"type":"assistant","uuid":"r","apiBlockIndex":0,"message":{"id":"r","stop_reason":"end_turn",
@@ -1181,10 +1192,26 @@ fn background_shell(id: u64, core: FakeCore) {
         tick(135_100, Activity::Busy, None).await;
         write(&path, &[end()]);
         tick(135_200, Activity::Idle, None).await;
-        write(&path, &[notice("g"), more, dequeue, poll(event), end()]);
+        write(&path, &[notice("g"), more, dequeue.clone(), poll(event), poll_wakes(0), end()]);
         tick(138_200, Activity::Busy, None).await;
         write(&path, &[prompt("h"), end()]);
         tick(141_200, Activity::Idle, None).await;
+        let another = wake.replace("eval=\"9\"", "eval=\"10\"");
+        write(&path, &[prompt("k"), enqueue(wake), enqueue(&another), dequeue.clone(),
+            dequeue.clone(), enqueue(note), poll_wakes(0)]);
+        tick(141_300, Activity::Busy, None).await;
+        write(&path, &[json!({"type":"queue-operation","operation":"remove",
+            "reason":"absorbed_mid_turn","content":note}),
+            json!({"type":"attachment","attachment":{"type":"queued_command",
+                "commandMode":"task-notification","prompt":note}}), end()]);
+        tick(141_400, Activity::Idle, None).await;
+        write(&path, &[enqueue(note), dequeue.clone(), notice("l"), enqueue(wake), dequeue.clone(),
+            poll_wakes(1), end()]);
+        tick(141_500, Activity::Busy, None).await;
+        write(&path, &[notice("m"), enqueue(note), poll_wakes(0), end()]);
+        tick(141_600, Activity::Busy, None).await;
+        write(&path, &[dequeue, notice("n"), end()]);
+        tick(141_700, Activity::Idle, None).await;
         write(&path, &compact_fixture()[3..]);
         write(&path, &[notice("i")]);
         tick(144_200, Activity::Busy, None).await;
@@ -1293,10 +1320,7 @@ fn reattached_source_keeps_the_osc_question_and_wakes_the_queue_once_pg() {
     let core = FakeCore::start(crate::services::session_host::HostKind::HerdrCore);
     presence_runtime(id).block_on(async {
         let mut rig = Rig::new(id, true, false).await;
-        Arc::get_mut(&mut rig.shared)
-            .unwrap()
-            .router_ports
-            .owner_wake = |_, _| {
+        Arc::get_mut(&mut rig.shared).unwrap().owner_wake = |_, _| {
             WAKES.fetch_add(1, Ordering::SeqCst);
         };
         let (name, shared) = (rig.name(), rig.shared.clone());

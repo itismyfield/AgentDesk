@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use super::delivery::{deliver_outbound, post_failure_result};
 use super::message::DiscordOutboundMessage;
-use super::raw_output::RequestError;
+use super::raw_output::certainly_unsent;
 use crate::services::discord::http::{
     delete_channel_message, dispatch_channel_edit, dispatch_channel_message, is_unknown_message,
     link_preview_flags, post_message,
@@ -148,7 +148,7 @@ impl SerenityOutboundClient {
             return sent(message, Vec::new());
         };
         let reason = error.to_string();
-        let unsent = error.certainly_unsent();
+        let unsent = certainly_unsent(&error);
         if is_unknown_message(&error) {
             DeliveryResult::ConfirmedMissing { reason }
         } else if channel_unavailable(&error) {

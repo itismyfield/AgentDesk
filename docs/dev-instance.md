@@ -246,7 +246,12 @@ resources JSON은 `postgres_bin`, `initdb_bin`, `psql_bin`, `hc_bin`의 안전�
 `hc_bin`에는 심볼릭 링크를 모두 해석한 `herdr-core` 실행 파일의 절대경로를 적는다.
 `max_aux`는 인스턴스 PATH에서 tmux를 찾으면 3(PG·hc·tmux), 없으면 2(PG·hc)다.
 `manifest.resource_plan(child_environment(manifest, {}))`이 반환한 첫 값과 다르면 기동을 거절한다.
-wall 상한은 600초, stop grace 상한은 30초이며 resources의 grace와 일치해야 한다.
+`--wall-timeout`은 필수이며 상한은 `up` 5400초, `measure` 600초다.
+600초를 넘기는 `up`은 두 자리 중 한 곳에서만 허용한다. 합치기 전 검증을 위해
+다른 자리가 이미 장시간 시험 중이면 사유를 표준 오류에 알리고 이번 기동을 처음부터
+600초로 제한한다. 공유 자리 관리 프로세스가 기존 풀 디렉터리를 잠그므로 새 상태 파일은
+생기지 않는다. Gateway만 재시작해도 이 잠금과 시간 제한은 유지된다.
+`startup_timeout` 상한은 600초다. `--stop-grace`는 30초 이내로 resources의 `stop_grace`와 일치해야 한다.
 stdin 첫 줄에 아래 형식의 비밀 없는 admission JSON을 미리 넣어 live 검증을 명시한다.
 네 application ID는 서로 달라야 하고 준비한 시험 앱과 일치해야 한다.
 
@@ -260,6 +265,7 @@ scripts/dev-instance.sh up --instance <uuid> --head <sha40> \
   --resources /absolute/resources.json < /absolute/admission.json
 # 다른 셸에서 준비한 시험 인스턴스의 턴 하나를 관측한다.
 python3 -E -s -m scripts.dev_instance.driver --instance <uuid> --provider codex --timeout 180
+scripts/dev-instance.sh restart --instance <uuid>
 scripts/dev-instance.sh down --instance <uuid>
 ```
 
@@ -287,6 +293,11 @@ Claude 또는 Codex 로그인이 선언된 인스턴스는 `--resources` 없이 
 `runtime/instance-run.json`의 verified/live_ready는 현재 실행의 검증 결과다.
 Discord identity와 Driver는 공통 `DiscordBot (https://github.com/itismyfield/AgentDesk, 0.1)`
 User-Agent를 사용한다.
+
+`restart`는 위와 같이 인증을 마친 `up --resources`에서 Gateway만 다시 띄운다.
+PG·hc·tmux와 중계는 유지되며 전체 기한은 늘어나지 않는다. 최대 180초 동안 새 Gateway의
+`live_ready`를 기다려 이전 PID와 새 PID를 출력한다. 재시작 후에는 Claude와 Codex 양쪽 로그에서
+`Reconcile complete — intake open`을 다시 확인한 뒤 글을 보낸다.
 
 `down`은 살아 있는 keeper에 먼저 `witness`를 요청해 최신 socket 기록을 받는다.
 keeper는 hc의 `server.status`에 나온 holder PID와 소켓 상대 PID를 대조하고 기기와 inode를 기록한다.

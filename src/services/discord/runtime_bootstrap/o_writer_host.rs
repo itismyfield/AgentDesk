@@ -82,7 +82,7 @@ impl GatewayHost {
         let agent_node = crate::services::cluster::agent_execution_node::for_channel(pool, &id)
             .await
             .map_err(|error| format!("agent node: {error}"))?;
-        let node_override = super::super::commands::channel_node_override(
+        let node_override = super::super::commands::node::channel_node_override(
             pool,
             &self.shared.provider,
             ChannelId::new(channel),
@@ -318,7 +318,7 @@ impl HostIo for GatewayHost {
             let agent_node = agent_node
                 .await
                 .map_err(|error| format!("agent node: {error}"))?;
-            let node_override = super::super::commands::channel_node_override(
+            let node_override = super::super::commands::node::channel_node_override(
                 &pool,
                 &shared.provider,
                 ChannelId::new(channel),
@@ -473,7 +473,7 @@ fn install_thread_lookup(shared: &Arc<SharedData>, provider: &ProviderKind) {
         Arc::new(move |channel| {
             let shared = Arc::clone(&shared);
             Box::pin(async move {
-                let http = shared.serenity_http_or_token_fallback();
+                let http = shared.http.bot();
                 let http = http.ok_or_else(|| "Discord REST is not ready".to_string())?;
                 let channel = serenity::ChannelId::new(channel);
                 match admitted(channel.to_channel(&http)).await {
@@ -762,7 +762,7 @@ pub(super) async fn gateway_candidates(
     if &shared.provider != provider || !serving() {
         return None;
     }
-    let registry = crate::services::discord::health::registry_for(shared)?;
+    let registry = shared.health_registry()?;
     let gate = crate::services::tui_o::ownership::gate(provider.as_str());
     let observed = gate.current();
     if !matches!(

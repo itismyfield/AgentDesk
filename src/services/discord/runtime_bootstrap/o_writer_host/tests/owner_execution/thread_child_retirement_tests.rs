@@ -1278,7 +1278,7 @@ async fn release_during_answer(case: Release) {
         axum::http::StatusCode::ACCEPTED,
         "the released window's hook leaves the conversation's queue"
     );
-    let http = shared.serenity_http_or_token_fallback().unwrap();
+    let http = shared.http.bot().unwrap();
     let deps = IntakeDeps {
         io: (&http).into(),
         cache: None,

@@ -112,6 +112,11 @@ pub struct RecordedPrompt {
 }
 
 impl RecordedPrompt {
+    pub fn claude_model_missing(&self) -> bool {
+        self.output.dialect == Dialect::Claude
+            && matches!(&self.rpc_error, Some(e) if e.exact && e.data["errorKind"] == "model_not_found")
+    }
+
     pub(in crate::services::agy_acp::relay) fn begun(
         (key, execution_nonce): (TurnKey, Uuid),
         (conversation, session): (Uuid, String),

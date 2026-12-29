@@ -31,23 +31,20 @@ fn entry(message: u64, origin: Option<String>, (actor, text): (u64, &str)) -> In
 #[tokio::test]
 async fn held_input_wakes_when_its_blocked_route_changes_pg() {
     use crate::services::discord::pg_wakeup;
-    use crate::services::discord::router::message_handler::OwnerTurn;
+    use crate::services::discord::router::message_handler::provider_dispatch::OwnerTurn;
     let _root = crate::services::discord::health::test_support::isolated_runtime_root();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let mut shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     static WOKEN: tokio::sync::Notify = tokio::sync::Notify::const_new();
-    std::sync::Arc::get_mut(&mut shared)
-        .unwrap()
-        .router_ports
-        .owner_wake = |_, at| {
+    std::sync::Arc::get_mut(&mut shared).unwrap().owner_wake = |_, at| {
         if at.get() == 1_500_000_000_008_997 {
             WOKEN.notify_one();
         }
     };
     let http = std::sync::Arc::new(serenity::Http::new("Bot blocked-route-test"));
-    let deps = super::super::super::message_handler::IntakeDeps {
+    let deps = crate::services::discord::queue_io::transport::IntakeDeps {
         io: (&http).into(),
         cache: None,
         ctx_for_chained_dispatch: None,

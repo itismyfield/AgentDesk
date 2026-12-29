@@ -167,7 +167,7 @@ fn superseded_owner_releases_slot_but_preserves_fence_for_next_nonce() {
     assert!(!finish_deferred_restart(&shared, permit));
     assert_eq!(shared.restart.shutdown_remaining.load(Ordering::Acquire), 1);
 
-    handoff_superseded_restart(&shared);
+    release_deferred_restart_ownership(&shared);
 
     assert_eq!(shared.restart.shutdown_remaining.load(Ordering::Acquire), 2);
     assert!(!shared.restart.shutdown_counted.load(Ordering::Acquire));
@@ -502,7 +502,7 @@ async fn intake_worker_processes_waiting_input_after_a_cancelled_restart_pg() {
         uploads: PendingUploads,
     ) -> IntakeTurnFuture<'a> {
         Box::pin(async move {
-            let http = shared.serenity_http_or_token_fallback().unwrap();
+            let http = shared.http.bot().unwrap();
             execute_intake_turn_core((&http).into(), shared, token, turn.into_request()?, uploads)
                 .await
         })

@@ -35,7 +35,7 @@ impl TurnStopPort for HealthRegistry {
         provider_name: &'a str,
         channel: ChannelId,
     ) -> BoxFuture<'a, ProviderChannelStop> {
-        Box::pin(health::judge_provider_channel_stop(
+        Box::pin(super::judge_provider_channel_stop(
             self,
             provider_name,
             channel,
@@ -48,7 +48,7 @@ impl TurnStopPort for HealthRegistry {
         reason: &'a str,
         cleanup_policy: TmuxCleanupPolicy,
     ) -> BoxFuture<'a, Option<RuntimeTurnStopResult>> {
-        Box::pin(health::stop_judged_provider_channel(
+        Box::pin(super::stop_judged_provider_channel(
             judged,
             reason,
             cleanup_policy,
@@ -64,7 +64,7 @@ impl TurnStopPort for HealthRegistry {
         cleanup_policy: TmuxCleanupPolicy,
         approved: (Option<Option<&'a str>>, Option<&'a KillExecution>),
     ) -> BoxFuture<'a, RuntimeTurnStopResult> {
-        let stop = health::stop_channel_runtime;
+        let stop = super::stop_channel_runtime;
         Box::pin(stop(
             shared,
             provider,

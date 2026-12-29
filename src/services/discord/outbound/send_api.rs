@@ -3,11 +3,11 @@ use sqlx::PgPool;
 use super::send_gate::{ManualOutboundOptions, send_manual_message};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::outbound::key::ManualOutboundDeliveryId;
-use crate::services::discord::shared_state::health_ports::RuntimeHealth;
+use crate::services::discord::health::HealthRegistry;
 use crate::services::message_outbox::source_registry::SendCallerClass;
 
 pub async fn handle_send<'a>(
-    registry: &impl RuntimeHealth,
+    registry: &HealthRegistry,
     pg_pool: Option<&PgPool>,
     body: &str,
 ) -> (&'a str, String) {
@@ -15,7 +15,7 @@ pub async fn handle_send<'a>(
 }
 
 pub async fn handle_send_with_caller<'a>(
-    registry: &impl RuntimeHealth,
+    registry: &HealthRegistry,
     pg_pool: Option<&PgPool>,
     body: &str,
     caller_class: SendCallerClass,

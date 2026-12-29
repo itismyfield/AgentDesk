@@ -1923,9 +1923,7 @@ async fn an_interrupted_codex_turn_marks_its_original_stopped_pg() {
 
 #[tokio::test]
 async fn codex_native_completion_saves_the_answer_and_session_pg() {
-    use crate::services::discord::turn_finalizer::native_effects::{
-        NativeEffectPorts, capture_evidence,
-    };
+    use crate::services::discord::turn_finalizer::native_effects::capture_evidence;
     use crate::services::tui_o::writer::input_facts::native::Projection;
     use crate::services::turn_orchestrator::native_settlement::{Receipt, ReceiptKind};
     use sha2::{Digest, Sha256};
@@ -2046,10 +2044,7 @@ async fn codex_native_completion_saves_the_answer_and_session_pg() {
             .await
             .unwrap();
     }
-    NativeEffectPorts::new(&shared)
-        .drive(&owner, &id)
-        .await
-        .unwrap();
+    shared.native_effects().drive(&owner, &id).await.unwrap();
     let saved = receipts(&pool, turn).await;
     assert_eq!(tokens(&pool, turn).await, [7, 0, 13, 42]);
     let answers = sqlx::query_as::<_, (String, Value, Value)>(
@@ -2113,9 +2108,7 @@ async fn native_completion_captured_before_the_deploy_keeps_its_metadata_pg() {
 
 async fn records_owned_metadata_once_after_restart(cases: &[(u64, ProviderKind, [i64; 4], bool)]) {
     use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
-    use crate::services::discord::turn_finalizer::native_effects::{
-        NativeEffectPorts, capture_evidence,
-    };
+    use crate::services::discord::turn_finalizer::native_effects::capture_evidence;
     use crate::services::observability::events::test_capture::capture_async;
     use crate::services::tui_o::writer::input_facts::native::Projection;
     use crate::services::turn_orchestrator::native_settlement::{Receipt, ReceiptKind};
@@ -2335,7 +2328,7 @@ async fn records_owned_metadata_once_after_restart(cases: &[(u64, ProviderKind, 
                     ..Default::default()
                 },
             );
-            let port = NativeEffectPorts::new(&shared);
+            let port = shared.native_effects();
             assert!(port.drive_execution(&owner, &id, ended).await.is_err());
             assert_eq!(failed_ack.count(Step::CreateTemp), 1);
         })
@@ -2345,7 +2338,7 @@ async fn records_owned_metadata_once_after_restart(cases: &[(u64, ProviderKind, 
         let shared = receipt_boot(&pool, &root, provider.clone(), 3, channel).await;
         let owner = active_owner(&shared, channel).await;
         let ((), replay_events) = capture_async(async {
-            let port = NativeEffectPorts::new(&shared);
+            let port = shared.native_effects();
             assert!(port.drive_execution(&owner, &id, ended).await.unwrap());
             assert!(port.drive_execution(&owner, &id, ended).await.unwrap());
         })

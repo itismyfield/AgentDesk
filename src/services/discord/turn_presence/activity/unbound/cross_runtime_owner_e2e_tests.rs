@@ -23,13 +23,14 @@ impl Fixture {
     async fn connect_and_migrate_fixture(id: u64) -> Self {
         let mut rig = Rig::new_on(make, id, true, false).await;
         let registry = Arc::new(HealthRegistry::new());
-        Arc::get_mut(&mut rig.shared).unwrap().health_registry = (&registry).into();
+        Arc::get_mut(&mut rig.shared).unwrap().health_registry =
+            std::sync::Arc::downgrade(&registry);
         registry.register("claude".into(), rig.shared.clone()).await;
         let runtimes = ["cross-owner-first", "cross-owner-second"].map(|token| {
             let mut shared = make(rig.shared.pg_pool.clone());
             let owner = Arc::get_mut(&mut shared).unwrap();
             owner.token_hash = token.into();
-            owner.health_registry = (&registry).into();
+            owner.health_registry = std::sync::Arc::downgrade(&registry);
             shared
         });
         for owner in &runtimes {
@@ -78,7 +79,7 @@ impl Fixture {
         let mut replacement = make(self.rig.shared.pg_pool.clone());
         let runtime = Arc::get_mut(&mut replacement).unwrap();
         runtime.token_hash = self.runtimes[owner].token_hash.clone();
-        runtime.health_registry = (&self.registry).into();
+        runtime.health_registry = std::sync::Arc::downgrade(&self.registry);
         self.registry.register("claude".into(), replacement).await;
     }
 }

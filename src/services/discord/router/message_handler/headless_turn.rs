@@ -1,5 +1,5 @@
 use super::super::super::mailbox_finish::unwind_unstarted_turn;
-use super::intake_turn::replay_start::{OwnedEnd, OwnedInput, SetupError};
+use super::intake_turn::replay_start::{OwnedEnd, SetupError};
 use super::*;
 use crate::services::discord::adk_session::build_namespaced_session_key;
 use crate::services::discord::decision_drain;
@@ -316,7 +316,7 @@ pub async fn start_reserved_headless_turn_admitted(
         channel_id,
         request_owner,
         &reservation,
-        owner.as_ref().map(|owner| owner.front().clone()),
+        owner.as_ref().map(|owner| owner.claim().front().clone()),
     )
     .await;
     let (session_transition_guard, cancel_token) = match claimed {
