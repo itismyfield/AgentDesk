@@ -633,6 +633,35 @@ class Supervisor(Fixture):
 
 
 class AfterDeploy(Fixture):
+    def test_busy_pair_skips_before_host_check_but_unlocked_rex_fails(self):
+        from scripts.e2e.tui_relay.test_post_deploy_turn_smoke import CellResetTest
+
+        smoke = CellResetTest()
+        self.addCleanup(smoke.doCleanups)
+        smoke.setUp()
+        smoke.claude_writer["session_host"] = {"engine": "rex"}
+        self.save(resource={**RESOURCE, "parents": ["333", "222"]})
+        self.enterContext(mock.patch.dict(os.environ, {"AGENTDESK_E2E_CONTINUOUS_CONFIG": str(self.path)}))
+        with channel_lock.acquire(self.root / "state", self.config["resource"]):
+            busy = smoke.deploy_round_trip(run_all=True)
+        free = smoke.deploy_round_trip()
+        self.assertEqual(free.returncode, 1, free.stdout + free.stderr)
+        self.assertIn("채널의 엔진이 hc 가 아님", free.stdout)
+        self.assertEqual(busy.returncode, 0, busy.stdout + busy.stderr)
+        self.assertIn("relay E-1=skipped: foreign driver lease", busy.stdout)
+        self.assertIn("채널 점유", busy.stdout)
+        self.assertFalse(smoke.mutations() or (smoke.root / "injected").exists())
+
+    def test_hold_excludes_competitors_and_releases_on_failure_or_signal(self):
+        hold = [sys.executable, "-m", "scripts.e2e.continuous", "hold", "--"]
+        env = {**os.environ, "AGENTDESK_E2E_CONTINUOUS_CONFIG": str(self.path)}
+        for command, evidence in ((hold + ["true"], b"DEFERRED_LEASE"), (["sh", "-c", "echo started; kill -TERM $$"], b"started")):
+            result = subprocess.run(hold + command, cwd=REPO, env=env, capture_output=True, timeout=10)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(evidence, result.stdout, result.stderr)
+            with channel_lock.acquire(self.root / "state", RESOURCE):
+                pass
+
     def hook(self, *, config=True, python=None, launchctl="", limit="20", pass_fds=()):
         home, tools = self.root / "home", self.root / "tools"
         (home / "Library").mkdir(parents=True, exist_ok=True)
