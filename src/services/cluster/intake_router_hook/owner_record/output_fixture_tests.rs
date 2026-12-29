@@ -80,12 +80,6 @@ pub struct FixtureDb {
     _root: RuntimeRoot,
 }
 
-impl FixtureDb {
-    pub async fn single_pool(&self) -> PgPool {
-        self._db.connect_and_migrate_with_max_connections(1).await
-    }
-}
-
 pub async fn fixture(channel: &str) -> (FixtureDb, PgPool, Origin) {
     fixture_for_provider(channel, "claude").await
 }

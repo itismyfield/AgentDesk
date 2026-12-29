@@ -35,8 +35,6 @@ pub(super) fn production_manual_outbound_client(
 pub struct ManualOutboundOptions {
     pub handoff: Option<super::manual_delivery::HandoffPost>,
     pub command_audit_actor: Option<crate::services::discord::command_audit::CommandActor>,
-    pub output_origin:
-        Option<crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
     pub allow_unbound_internal_channel: bool,
     pub trusted_internal_outbox: bool,
     pub channel_owner_provider: Option<ProviderKind>,
@@ -488,7 +486,7 @@ pub async fn send_manual_message<'a>(
                 source,
                 summary,
                 delivery_id,
-                headless_nonce_enabled: false,
+                routine_nonce_enabled: false,
             },
         },
         &options,
