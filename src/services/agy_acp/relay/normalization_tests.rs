@@ -252,6 +252,7 @@ fn recorded_stop_rejects_foreign_identity_and_never_retires_the_next_prompt() {
         id: 1,
         key: "foreground-prompt:1".into(),
         force: false,
+        explicit: false,
     };
     {
         let mut state = log.relay.state.0.lock().unwrap();
@@ -1422,7 +1423,7 @@ async fn ignored_soft_cancel_reaps_at_its_first_deadline_after_reattach() {
     assert!(
         first
             .prompt_control(&header, 1, key.into())
-            .stop(&dir, false)
+            .stop(&dir, false, false)
             .await
             .unwrap()
     );
@@ -1431,7 +1432,7 @@ async fn ignored_soft_cancel_reaps_at_its_first_deadline_after_reattach() {
     assert!(
         second
             .prompt_control(&header, 1, key.into())
-            .stop(&dir, false)
+            .stop(&dir, false, false)
             .await
             .unwrap()
     );

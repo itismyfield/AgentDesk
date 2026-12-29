@@ -1723,7 +1723,7 @@ async fn recorded_sealed_exit(
         let launch = crate::services::agy_acp::relay::launch::RelayLaunch::prepare(
             &root.path().join("ar"),
             crate::services::agy_acp::plan::RecordedStdio {
-                logical_channel: channel.get(), core: Some(crate::services::agy_acp::plan::RelayCore { endpoint: crate::services::turn_host::recorded_endpoint_for_test(channel.get(), channel.get()).unwrap(), witness: crate::services::session_host::ServerWitness::for_test(1) }),
+                logical_channel: channel.get(), core: Some(crate::services::agy_acp::plan::RelayCore { endpoint: crate::services::turn_host::recorded_endpoint_for_test(channel.get(), channel.get()).unwrap(), witness: Some(crate::services::session_host::ServerWitness::for_test(1)) }),
                 owner: owner.clone(),
                 identity: crate::db::dispatched_session_canonical_identity::SessionIdentityKind::DiscordChannel,
                 execution_nonce: execution,},
@@ -4169,7 +4169,7 @@ async fn failed_start(
                     socket_addr: root.join("absent-hosted.sock").display().to_string(),
                     session_name: "agentdesk".into(),
                 },
-                witness: crate::services::session_host::ServerWitness::for_test(1),
+                witness: Some(crate::services::session_host::ServerWitness::for_test(1)),
             }),
             owner,
             identity: SessionIdentityKind::DiscordChannel,

@@ -4,7 +4,7 @@ use super::{Arc, CancelToken, ChannelId, ProviderKind, SharedData, TmuxCleanupPo
 use super::{StopOutcome, StopTarget, stop_active_turn_on};
 #[cfg(unix)]
 use crate::services::agents::turn::AgentHostedStop;
-use crate::services::provider::cancel_token_claude_interrupt::StopCancel;
+use crate::services::provider::{CancelSource, cancel_token_claude_interrupt::StopCancel};
 use crate::services::turn_orchestrator::{
     CancelActiveTurnResult, ChannelMailboxHandle, fenced_execution,
 };
@@ -150,7 +150,7 @@ impl ChannelStop {
             return StopCancel::NotCurrent;
         }
         let mailbox = &self.mailbox;
-        let reason = CANCEL_REASON.to_string();
+        let reason = CancelSource::ExplicitStop.as_label().to_owned();
         let expected = self.token.clone();
         mailbox
             .cancel_active_turn_if_current_unless_hosted(expected, reason)

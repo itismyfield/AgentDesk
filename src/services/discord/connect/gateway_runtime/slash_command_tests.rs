@@ -1254,7 +1254,7 @@ fn record_agy_models(channel: u64, opening: &str, families: &[&str], ids: &[&str
                 socket_addr: "/tmp/hosted-test.sock".into(),
                 session_name: "test".into(),
             },
-            witness: crate::services::session_host::ServerWitness::for_test(1),
+            witness: Some(crate::services::session_host::ServerWitness::for_test(1)),
         }),
         owner,
         identity: SessionIdentityKind::DiscordChannel,
