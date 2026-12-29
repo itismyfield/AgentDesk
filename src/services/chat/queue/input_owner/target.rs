@@ -1,5 +1,7 @@
+use super::drive::Front;
 use super::origin::{Execution, InputOrigin};
 use super::refusal::{Cause, NoKey};
+use crate::services::turn_orchestrator::ChannelMailboxHandle;
 
 #[cfg(unix)]
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -42,6 +44,20 @@ pub enum Route {
     Cold,
     HostedIdle,
     Held(Cause),
+}
+
+pub async fn front_context(
+    mailbox: &ChannelMailboxHandle,
+    (ticket, original): &Front,
+) -> Result<Option<serde_json::Value>, String> {
+    match ticket {
+        Some(ticket) => {
+            mailbox
+                .v2_admission_context(original.clone(), ticket.clone())
+                .await
+        }
+        None => Ok(None),
+    }
 }
 
 pub async fn exclusive(

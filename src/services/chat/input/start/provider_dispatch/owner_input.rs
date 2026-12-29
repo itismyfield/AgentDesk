@@ -4,6 +4,7 @@ use crate::services::chat::queue::input_owner::drive::{
     Drive, Front, FrontClaim, Handoff, Settled as Owed, claim_turn,
 };
 use crate::services::chat::queue::input_owner::refusal::{Attempt, Cause, Failure, NoKey};
+use crate::services::chat::queue::input_owner::target::front_context;
 use crate::services::chat::queue::input_owner::{
     delay_notice, ingress, origin::InputOrigin, start,
 };
@@ -394,20 +395,6 @@ pub fn owner_drive(
         notice,
     }
     .into()
-}
-
-async fn front_context(
-    mailbox: &ChannelMailboxHandle,
-    (ticket, original): &Front,
-) -> Result<Option<serde_json::Value>, String> {
-    match ticket {
-        Some(ticket) => {
-            mailbox
-                .v2_admission_context(original.clone(), ticket.clone())
-                .await
-        }
-        None => Ok(None),
-    }
 }
 
 #[cfg(unix)]

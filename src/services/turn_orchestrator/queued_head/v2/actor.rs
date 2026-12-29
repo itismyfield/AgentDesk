@@ -1,4 +1,5 @@
 use super::super::{ChannelMailboxHandle, ChannelMailboxMsg, ChannelMailboxState, HeadMsg};
+use super::source_admission::TurnBind;
 use super::*;
 
 type Action = Box<dyn FnOnce(&mut ChannelMailboxState) + Send>;
@@ -13,6 +14,34 @@ impl Message {
 }
 
 impl ChannelMailboxHandle {
+    pub async fn v2_exact_turn(
+        &self,
+        original: PendingQueueItem,
+        ticket: String,
+    ) -> Result<TurnBind, String> {
+        let ticket = Ticket::new(&ticket)?;
+        self.v2_request(move |slot| {
+            let owner = slot.as_ref().ok_or("V2 not adopted")?;
+            owner.exact_turn(&ticket, &original)
+        })
+        .await
+    }
+
+    pub async fn v2_admission_context(
+        &self,
+        original: PendingQueueItem,
+        ticket: String,
+    ) -> Result<Option<serde_json::Value>, String> {
+        let ticket = Ticket::new(&ticket)?;
+        self.v2_request(move |slot| {
+            let owner = slot.as_ref().ok_or("V2 not adopted")?;
+            owner.exact_turn(&ticket, &original)?;
+            let receipt = ticket.receipt(&original);
+            Ok(Owner::context_in(&owner.snapshot, &receipt).and_then(|c| c.execution.clone()))
+        })
+        .await
+    }
+
     pub async fn v2_input_location(&self, message: u64) -> Result<InputLocation, String> {
         self.v2_request(move |slot| {
             Ok(slot.as_ref().map_or(InputLocation::Unobserved, |owner| {
