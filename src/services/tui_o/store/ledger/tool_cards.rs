@@ -1,9 +1,9 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use hashbrown::Equivalent;
 use serde::{Deserialize, Serialize};
 
-use super::{LedgerEntry, LedgerState, PieceOutcome};
+use super::{CardKey, CardMap, LedgerEntry, LedgerState, PieceOutcome, Prefix, ResultKey, prefix};
 use crate::services::tui_o::shadow::{UnitKey, UnitKind};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,7 +89,10 @@ impl Row {
 }
 
 pub(crate) fn card_key(last: &UnitKey) -> UnitKey {
-    let mut key = last.clone();
+    with_card_suffix(last.clone())
+}
+
+fn with_card_suffix(mut key: UnitKey) -> UnitKey {
     key.native_key.push_str("#card");
     key
 }
@@ -131,11 +134,34 @@ pub(crate) struct CardState {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CardGroup {
-    pub(crate) members: Box<[Arc<UnitKey>]>,
+    members: Box<[Arc<CardKey>]>,
+    mixed: Option<Box<[Prefix]>>,
     pub(crate) state: Option<Box<CardState>>,
 }
 
 impl CardGroup {
+    fn new(members: Vec<(Prefix, Arc<CardKey>)>, state: Option<Box<CardState>>) -> Self {
+        let mixed = members
+            .iter()
+            .any(|(scope, _)| *scope != members[0].0)
+            .then(|| members.iter().map(|(scope, _)| *scope).collect());
+        Self {
+            members: members.into_iter().map(|(_, key)| key).collect(),
+            mixed,
+            state,
+        }
+    }
+
+    pub(in crate::services::tui_o) fn members(
+        &self,
+        scope: Prefix,
+    ) -> impl Iterator<Item = (Prefix, &Arc<CardKey>)> {
+        self.members
+            .iter()
+            .enumerate()
+            .map(move |(i, key)| (self.mixed.as_ref().map_or(scope, |scopes| scopes[i]), key))
+    }
+
     fn release_finished(&mut self) {
         if let Some(card) = self.state.as_ref()
             && !card.dirty
@@ -150,50 +176,80 @@ impl CardGroup {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Cards {
-    groups: BTreeMap<UnitKey, CardGroup>,
-    members: Vec<Arc<UnitKey>>,
+    groups: CardMap<CardGroup>,
+    members: Vec<(Prefix, Arc<CardKey>)>,
 }
 
 impl Cards {
-    pub(super) fn observe_member(&mut self, key: Arc<UnitKey>) {
+    fn group_mut(&mut self, key: &UnitKey) -> Option<&mut CardGroup> {
+        let last = key.native_key.strip_suffix("#card")?;
+        self.groups
+            .get_mut(&prefix(key))?
+            .get_mut(&ResultKey::parse(last))
+    }
+
+    fn insert(&mut self, scope: Prefix, group: CardGroup) {
+        let last = group.members.last().unwrap();
+        self.groups
+            .entry(scope)
+            .or_default()
+            .insert(Arc::clone(last), group);
+    }
+
+    pub(super) fn observe_member(&mut self, key: (Prefix, Arc<CardKey>)) {
         self.members.push(key);
     }
 
     pub(super) fn awaits_card(&self, key: &UnitKey) -> bool {
-        self.members.iter().any(|member| member.as_ref() == key)
+        let native = ResultKey::parse(&key.native_key);
+        self.members
+            .iter()
+            .any(|(scope, member)| *scope == prefix(key) && native.equivalent(member))
     }
 
     pub(super) fn settle_membership(&mut self, key: &UnitKey) {
         let Some(last) = key.card_last_member() else {
             return;
         };
-        if let Some(card) = self.groups.get(key) {
-            self.members.retain(|member| !card.members.contains(member));
-        } else if let Some(index) = self.members.iter().position(|member| {
-            member.native_key == last
-                && member.provider == key.provider
-                && member.channel_id == key.channel_id
-        }) {
+        let scope = prefix(key);
+        let last = ResultKey::parse(last);
+        if let Some(card) = self.groups.get(&scope).and_then(|groups| groups.get(&last)) {
+            self.members.retain(|(origin, member)| {
+                !card
+                    .members(scope)
+                    .any(|(source, call)| source == *origin && member == call)
+            });
+        } else if let Some(index) = self
+            .members
+            .iter()
+            .position(|(origin, member)| *origin == scope && last.equivalent(member))
+        {
             let members = self.members.drain(..=index).collect();
-            self.groups.insert(
-                key.clone(),
-                CardGroup {
-                    members,
-                    state: None,
-                },
-            );
+            self.insert(scope, CardGroup::new(members, None));
         }
     }
 }
 
 impl LedgerState {
-    pub(crate) fn tool_cards(&self) -> impl Iterator<Item = (&UnitKey, &CardGroup)> {
-        self.tool_cards.groups.iter()
+    pub(crate) fn tool_cards(&self) -> impl Iterator<Item = (UnitKey, &CardGroup)> {
+        let mut cards = Vec::new();
+        for (&scope, groups) in &self.tool_cards.groups {
+            cards.extend(
+                groups
+                    .iter()
+                    .map(|(last, group)| (with_card_suffix(last.unit(scope)), group)),
+            );
+        }
+        cards.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        cards.into_iter()
     }
 
     pub(crate) fn tool_card_released(&self, key: &UnitKey) -> bool {
-        let card = self.tool_cards.groups.get(key);
-        card.is_some_and(|card| card.state.is_none())
+        self.tool_cards
+            .groups
+            .get(&prefix(key))
+            .and_then(|groups| groups.get(&ResultKey::parse(key.native_key.strip_suffix("#card")?)))
+            .is_some_and(|card| card.state.is_none())
     }
 
     pub(crate) fn tool_card_message(&self, key: &UnitKey) -> Option<(u64, u64)> {
@@ -211,31 +267,36 @@ pub(super) fn apply(state: &mut LedgerState, entry: CardEntry) {
             let Some(last) = rows.last() else {
                 return state.violate("empty tool card membership".into());
             };
-            let key = card_key(&last.key);
-            if state.tool_cards.groups.contains_key(&key) {
+            let scope = prefix(&last.key);
+            if state
+                .tool_cards
+                .groups
+                .get(&scope)
+                .is_some_and(|groups| groups.contains_key(&ResultKey::parse(&last.key.native_key)))
+            {
                 state.violate("tool card membership closed twice".into());
                 return;
             }
             let members = rows
                 .iter()
-                .map(|row| state.excluded.card_member(&row.key))
+                .map(|row| (prefix(&row.key), state.excluded.card_member(&row.key)))
                 .collect();
-            state.tool_cards.groups.insert(
-                key,
-                CardGroup {
+            state.tool_cards.insert(
+                scope,
+                CardGroup::new(
                     members,
-                    state: Some(Box::new(CardState {
+                    Some(Box::new(CardState {
                         original: rows,
                         ..CardState::default()
                     })),
-                },
+                ),
             );
         }
         CardEntry::Repl {
             key, at, change, ..
         } => {
             let posted = state.tool_card_message(&key).is_some();
-            let Some(group) = state.tool_cards.groups.get_mut(&key) else {
+            let Some(group) = state.tool_cards.group_mut(&key) else {
                 return state.violate("REPL update missing card".into());
             };
             let Some(card) = group.state.as_mut().filter(|card| at < card.original.len()) else {
@@ -258,7 +319,7 @@ pub(super) fn apply(state: &mut LedgerState, entry: CardEntry) {
             if state.tool_card_message(&key).is_none() {
                 return state.violate("tool card edited without a post".into());
             }
-            let Some(group) = state.tool_cards.groups.get_mut(&key) else {
+            let Some(group) = state.tool_cards.group_mut(&key) else {
                 return state.violate("tool card edit missing membership".into());
             };
             let Some(card) = group
@@ -280,14 +341,14 @@ pub(super) fn posted(state: &mut LedgerState, serial: u64) {
         return;
     };
     if piece.unit_key.kind == UnitKind::Tool
-        && let Some(group) = state.tool_cards.groups.get_mut(&piece.unit_key)
+        && let Some(group) = state.tool_cards.group_mut(&piece.unit_key)
     {
         group.release_finished();
     }
 }
 
 pub(super) fn excluded(state: &mut LedgerState, key: &UnitKey) {
-    if let Some(card) = state.tool_cards.groups.get_mut(key) {
+    if let Some(card) = state.tool_cards.group_mut(key) {
         card.state = None;
     }
 }
