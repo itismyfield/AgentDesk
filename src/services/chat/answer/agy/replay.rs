@@ -33,7 +33,40 @@ pub(crate) enum Progress {
     UnconfirmedPost(UnconfirmedPost),
 }
 
-pub(super) fn post_held(
+pub(super) fn missing_bot(
+    port: &impl Transport,
+    (gate, epoch): (&OwnershipGate, u64),
+    journal: &Journal<'_>,
+    card: Option<usize>,
+    serial: u64,
+    handed_off: bool,
+) -> Result<Progress, Error> {
+    if !handed_off && port.bot().is_none() {
+        return Ok(Progress::Held(
+            "agy delivery bot identity is missing".into(),
+        ));
+    }
+    let incident = UnconfirmedPost {
+        serial,
+        is_card: journal.state().display(card),
+        ambiguous: false,
+        reason: if handed_off {
+            "attempt_bot_unverified"
+        } else {
+            "receipt_bot_changed"
+        },
+    };
+    post_held(
+        port,
+        gate,
+        epoch,
+        journal.lease().key,
+        incident,
+        journal.retained_post_source(card),
+    )
+}
+
+fn post_held(
     port: &impl Transport,
     gate: &OwnershipGate,
     epoch: u64,
@@ -89,6 +122,7 @@ impl From<StoreError> for Error {
 pub enum Post {
     Created(NonZeroU64),
     NotSent(String),
+    Withheld(String),
     Unknown(String),
 }
 
@@ -357,28 +391,14 @@ impl<'a> Replay<'a> {
                 state.attempt,
                 Some(Attempt::HandedOff | Attempt::HandedOffWithHistory { .. })
             );
-            if handed_off || port.bot().is_some() {
-                return post_held(
-                    port,
-                    self.gate,
-                    self.epoch,
-                    lease.key,
-                    UnconfirmedPost {
-                        serial: state.receipts.len() as u64,
-                        is_card: false,
-                        ambiguous: false,
-                        reason: if handed_off {
-                            "attempt_bot_unverified"
-                        } else {
-                            "receipt_bot_changed"
-                        },
-                    },
-                    self.journal.retained_post_source(None),
-                );
-            }
-            return Ok(Progress::Held(
-                "agy delivery bot identity is missing".into(),
-            ));
+            return missing_bot(
+                port,
+                (self.gate, self.epoch),
+                &self.journal,
+                None,
+                state.receipts.len() as u64,
+                handed_off,
+            );
         };
         match state.ended {
             None => {
@@ -557,10 +577,11 @@ pub(super) async fn post_recorded(
     let key = journal.lease().key;
     let channel = key.destination.get();
     let retained = journal.retained_post_source(card);
+    let display = journal.state().display(card);
     let held = |ambiguous, reason| {
         let incident = UnconfirmedPost {
             serial,
-            is_card: card.is_some(),
+            is_card: display,
             ambiguous,
             reason,
         };
@@ -570,7 +591,6 @@ pub(super) async fn post_recorded(
         let floor = if card.is_some() || journal.state().receipts.is_empty() {
             match guarded(gate, epoch, history_floor(port, channel), || Ok(())).await? {
                 Ok(floor) => Some(floor),
-                Err(reason) if card.is_some() => return Err(Error::Unconfirmed(reason)),
                 Err(reason) => return Ok(Err(Progress::Held(reason))),
             }
         } else {
@@ -584,10 +604,18 @@ pub(super) async fn post_recorded(
             .unwrap_or_else(|error| Ok(Post::Unknown(error.to_string())))?;
         return match (card, outcome) {
             (_, Post::Created(id)) if !journal.state().has_receipt(id) => Ok(Ok(id)),
+            (_, Post::Withheld(reason)) => {
+                commit((gate, epoch), journal, |state| {
+                    state.set_attempt(card, Attempt::Prepared)
+                })?;
+                Err(Error::Unconfirmed(reason))
+            }
             (Some(index), outcome) if piece.attachment.is_some() => {
                 let reason: &str = match &outcome {
                     Post::Created(_) => "receipt already used",
-                    Post::NotSent(reason) | Post::Unknown(reason) => reason,
+                    Post::Withheld(reason) | Post::NotSent(reason) | Post::Unknown(reason) => {
+                        reason
+                    }
                 };
                 abandon_image((gate, epoch), journal, index, reason).map(Err)
             }
@@ -613,6 +641,18 @@ pub(super) async fn post_recorded(
             (HistoryFloor::After(prior), false, serial)
         }
     };
+    if state
+        .live
+        .iter()
+        .flat_map(|live| &live.cards)
+        .filter_map(|c| c.pending.as_ref())
+        .any(|w| {
+            matches!(w.attempt, Attempt::Omitted(Some((_, owner))) if owner == bot)
+                && echo_text(&w.payload) == echo_text(&piece.payload)
+        })
+    {
+        return held(true, "indistinguishable_activity");
+    }
     match confirm_piece((gate, epoch), port, piece, bot, floor, state).await {
         Ok(Some(id)) if !state.has_receipt(id) => Ok(Ok(id)),
         Ok(Some(_)) => held(true, "receipt_already_used"),
@@ -845,7 +885,10 @@ impl<P: Transport + Sync> ProbeRead for HistoryReader<'_, P> {
     }
 }
 
-async fn history_floor(port: &impl Transport, channel: u64) -> Result<HistoryFloor, String> {
+pub(super) async fn history_floor(
+    port: &impl Transport,
+    channel: u64,
+) -> Result<HistoryFloor, String> {
     let page = confirm::bounded(port.history_before(channel, None)).await?;
     if page.iter().any(|evidence| evidence.channel != channel) {
         return Err("agy history differs from destination".into());

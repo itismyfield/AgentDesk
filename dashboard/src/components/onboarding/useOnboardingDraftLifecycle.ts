@@ -22,7 +22,7 @@ import {
   type SelectableOnboardingGuild,
   type ProviderStatus,
 } from "../onboardingDraft";
-import { ApiRequestError, request } from "../../api/httpClient";
+import { request } from "../../api/httpClient";
 import type { CompletionChecklistItem } from "./OnboardingWizardSections";
 
 type Setter<T> = Dispatch<SetStateAction<T>>;
@@ -82,7 +82,6 @@ export function useOnboardingDraftLifecycle({
   notifyBotInfo,
   notifyToken,
   ownerId,
-  providerStatuses,
   selectedGuild,
   engine,
   selectedTemplate,
@@ -188,20 +187,20 @@ export function useOnboardingDraftLifecycle({
 
   useEffect(() => {
     let cancelled = false;
+    let retry: ReturnType<typeof setTimeout>;
+    let delay = 1000;
+    let controller: AbortController;
     const partialApplyMessage = isKo
-      ? "지난번 설정이 중간에 멈췄어요. 같은 내용으로 다시 마치면 이미 만든 채널을 이어서 써요."
-      : "A previous onboarding apply stopped mid-flight. Re-running completion with the same setup will reuse the existing channels.";
+      ? "설정이 중단됐어요. 토큰을 다시 확인하고 채널 목록에서 지난번 채널을 확인해 주세요."
+      : "Setup was interrupted. Verify tokens again and check the previous channels in the list.";
 
     async function loadInitialState() {
+      controller = new AbortController();
+      const options = { signal: controller.signal, maxRetries: 0, suppressErrorToast: true };
       try {
         const [statusData, draftData] = await Promise.all([
-          request("/api/onboarding/status", { maxRetries: 0, shareInflight: false, suppressErrorToast: true }, "OnboardingConnectionStatus"),
-          request("/api/onboarding/draft", {
-            maxRetries: 0, shareInflight: false, suppressErrorToast: true,
-          }, "OnboardingDraftResponse").catch((error: unknown) => {
-            if (error instanceof ApiRequestError) return null;
-            throw error;
-          }),
+          request("/api/onboarding/status", options, "OnboardingConnectionStatus"),
+          request("/api/onboarding/draft", options, "OnboardingDraftResponse"),
         ]);
         if (cancelled) return;
 
@@ -218,9 +217,7 @@ export function useOnboardingDraftLifecycle({
 
         if (preferredDraft) {
           suppressNextServerDraftSyncRef.current = preferredDraft === serverDraft;
-          const draftToApply = preferredDraft === serverDraft
-            ? restoreServerDraftLocation(serverDraft, statusData)
-            : preferredDraft;
+          const draftToApply = restoreServerDraftLocation(preferredDraft, statusData, draftData?.completion_state);
           applyDraft({
             ...draftToApply,
             hasExistingSetup: serverHasExistingSetup || draftToApply.hasExistingSetup,
@@ -231,16 +228,22 @@ export function useOnboardingDraftLifecycle({
           if (statusData.owner_id) setOwnerId(statusData.owner_id);
           if (statusData.guild_id) setSelectedGuild(statusData.guild_id);
         }
-        if (nextResumeState === "partial_apply" && !preferredDraft) setError(partialApplyMessage);
+        setError(nextResumeState === "partial_apply" ? partialApplyMessage : "");
+        setDraftSyncReady(true);
       } catch {
-      } finally {
-        if (!cancelled) setDraftSyncReady(true);
+        if (cancelled) return;
+        controller.abort();
+        setError(isKo ? "서버 연결을 확인해 주세요. 저장된 설정을 다시 불러올게요." : "Check the server connection. Retrying saved setup.");
+        retry = setTimeout(loadInitialState, delay);
+        delay = Math.min(10_000, delay * 2);
       }
     }
 
     void loadInitialState();
     return () => {
       cancelled = true;
+      clearTimeout(retry);
+      controller.abort();
     };
   }, [
     applyDraft,
@@ -267,7 +270,7 @@ export function useOnboardingDraftLifecycle({
       notifyToken,
       commandBotInfo,
       notifyBotInfo,
-      providerStatuses,
+      providerStatuses: {},
       engine,
       selectedTemplate,
       agents,
@@ -370,7 +373,6 @@ export function useOnboardingDraftLifecycle({
     notifyBotInfo,
     notifyToken,
     ownerId,
-    providerStatuses,
     selectedGuild,
     engine,
     selectedTemplate,
