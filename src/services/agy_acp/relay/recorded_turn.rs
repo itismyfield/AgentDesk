@@ -3036,8 +3036,9 @@ done"#,
         assert_eq!(answer(), Some(None));
         tokio::time::advance(Duration::from_secs(2)).await;
         assert!(!shown.pick("allow".into(), || {}));
+        assert_eq!(answer(), None);
         let refused = json!({"outcome":{"outcome":"cancelled"}});
-        assert_eq!(answer(), Some(Some(refused)));
+        assert_eq!(wire::permission_outcome(wire::plan_exit(&ask)), refused);
     }
 
     #[tokio::test]
