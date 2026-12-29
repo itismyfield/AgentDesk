@@ -555,7 +555,7 @@ async fn unlaunched_front(cancel_first: bool) {
     let sink = AcpSink::default();
     let recover = || recover_channels(&shared, None, std::future::ready(Some(sink.clone())));
     if cancel_first {
-        let registry = Arc::new(HealthRegistry::new());
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         registry
             .register(owner.provider.clone(), shared.clone())
             .await;
