@@ -538,41 +538,11 @@ async fn finish(
     Ok(())
 }
 
-async fn close_retired_adoptions(pool: &PgPool) -> sqlx::Result<()> {
-    use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, http_force};
-    let mut tx = pool.begin().await?;
-    let mark = "UPDATE external_threads SET bind_state='released' WHERE thread_id=$1";
-    for raw in sqlx::query(
-        "SELECT s.id,s.session_key,s.provider,s.identity_kind,s.discord_token_hash,s.channel_id,s.status,s.hosted_execution
-         FROM external_threads e JOIN sessions s ON s.channel_id=e.thread_id AND s.thread_channel_id=e.thread_id
-         JOIN intake_session_owners o ON o.raw_channel_id=e.thread_id AND o.provider=s.provider
-         WHERE e.bind_state IS NULL AND NOT e.release_requested AND s.status='disconnected'
-           AND s.external_source_key IS NULL AND s.claude_session_id IS NULL AND s.raw_provider_session_id IS NULL
-           AND s.instance_id=$1 AND s.hosted_execution #>> '{owner,owner_node}'=$1
-           AND s.hosted_execution #>> '{location,execution_node}'=$1 AND s.hosted_execution #>> '{owner,runtime_root}'=$2
-           AND o.owner_instance_id=$1 AND o.status='released' AND o.adopted_from_session
-           AND o.generation::text=s.hosted_execution #>> '{ownership,external_owned,owner_generation}'
-           AND NOT EXISTS (SELECT 1 FROM intake_session_owners WHERE raw_channel_id=e.thread_id AND status='active')
-           AND NOT EXISTS (SELECT 1 FROM sessions WHERE channel_id=e.thread_id AND id<>s.id)
-         FOR UPDATE OF e,s,o SKIP LOCKED")
-        .bind(crate::config::session_hosts::local_node())
-        .bind(crate::config::runtime_root().map(|root| root.display().to_string()))
-        .fetch_all(&mut *tx).await?
-    {
-        if let HostedLookup::Found(row) = HostedLookup::from_session_row(&raw)
-            && let (Some(key), HostedRecord::Known(record)) = (row.session_key(), &row.record)
-            && record.external().is_some()
-            && http_force::detach_retired(&mut tx, row.session_id(), key, record).await?
-        {
-            let id = &record.owner.channel_id;
-            sqlx::query(mark).bind(id).execute(&mut *tx).await?;
-        }
-    }
-    tx.commit().await
-}
-
 pub async fn retire_released(pool: &PgPool) -> sqlx::Result<()> {
-    if let Err(error) = close_retired_adoptions(pool).await {
+    if let Some(node) = crate::config::session_hosts::local_node()
+        && let Some(root) = crate::config::runtime_root()
+        && let Err(error) = external::close_retired(pool, &node, &root).await
+    {
         tracing::warn!(%error, "could not recover retired external sessions");
     }
     let read = "SELECT thread_id FROM external_threads WHERE bind_state='released'";
