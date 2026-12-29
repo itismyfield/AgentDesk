@@ -391,6 +391,12 @@ impl Drop for FinishingRestart<'_> {
 }
 
 impl RestartLifecycle {
+    pub(in crate::services::discord) fn delivery_ready(&self) -> bool {
+        self.reconcile_done.load(Ordering::Acquire)
+            && !self.restart_pending.load(Ordering::Acquire)
+            && !self.shutting_down.load(Ordering::Acquire)
+    }
+
     pub fn live_history_waiters(&self) -> MutexGuard<'_, VecDeque<ChannelId>> {
         self.boot_live_history
             .lock()

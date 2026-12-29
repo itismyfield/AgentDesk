@@ -8,16 +8,10 @@ use super::super::ThreadTurnRuntime;
 use super::super::thread_turn::ThreadHost;
 
 impl HealthRegistry {
-    fn delivery_ready(shared: &super::SharedData) -> bool {
-        use std::sync::atomic::Ordering;
-        shared.restart.reconcile_done.load(Ordering::Acquire)
-            && !super::super::agy_gateway_restarting(shared)
-    }
-
     pub(in crate::services::discord::health) fn live_delivery_runtime(
         shared: &super::SharedData,
     ) -> Result<(super::TurnIo, String), &'static str> {
-        if !Self::delivery_ready(shared) {
+        if !shared.restart.delivery_ready() {
             return Err("provider runtime is not ready");
         }
         let ctx = shared.turn_io().ok_or("provider runtime is not ready")?;
@@ -98,7 +92,7 @@ impl HealthRegistry {
             || super::agy_turn_recorded(&request.provider, channel)
         {
             let unavailable = |reason: &str| HumanInputError::RuntimeUnavailable(reason.to_owned());
-            if !Self::delivery_ready(&shared) {
+            if !shared.restart.delivery_ready() {
                 return Err(unavailable("agy gateway not ready"));
             }
             if let Some(thread) = thread {
@@ -165,7 +159,7 @@ impl HealthRegistry {
         if request.provider != super::ProviderKind::Antigravity
             || request.text.trim().is_empty()
             || crate::services::discord::commands::is_text_command(&request.text)
-            || !Self::delivery_ready(shared)
+            || !shared.restart.delivery_ready()
         {
             return None;
         }

@@ -44,7 +44,7 @@
 |Waiting → Done|Claude는 같은 턴에서 끝난 번호를 빼고 같은 세션·채널의 후속 기록에서 남은 번호를 찾는다. 후속 기록이 먼저 저장돼도 인정한다. Codex 화면은 명령별 완료 기록이 다 모이면 확정한다|src/db/session_transcripts.rs 815 · D/turn_finalizer/transcript_lines/tool_transcript.rs 292 · D/turn_finalizer/native_completion.rs 157 · A 1029, 1038|
 |Done, Stopped, Failed → Silent 또는 Sent|회신 생략은 카드만 고친다. 그 밖에는 기존 RequesterWaker의 다음 턴 접수로 전달한다|A 1267, 939 · R/routes/agents_turn_target.rs 380, 400|
 |Sent → Sent|담당과 전송 상태를 잠금 안에서 다시 확인한다. 접수 증거가 없으면 복구 완료·소유 변경·기존 재확인 때 같은 번호로 시도한다. 연속된 같은 실패는 한 번만 경고한다|A 918, 939, 1194, 1318 · R/routes/agents_turn_target.rs 400 · D/health/headless_turn.rs 139 · D/bot_runtime.rs 128|
-|Sent → Woken|현재·보관 턴의 소비 기록 또는 담당의 영속 입력 대기열에 같은 번호가 확인되면 재제출을 멈춘다. 바쁜 세션은 대기열에서 다음 턴으로 넘긴다. 게이트웨이 없는 담당도 일반 입력과 같은 전송을 쓴다|A 962, 1000 · D/health/turn_deliver/prepared.rs 17 · S/turn_orchestrator/queued_head/v2/origin.rs 175 · S/agy_acp/steering.rs 212|
+|Sent → Woken|현재·보관 턴의 소비 기록 또는 담당의 영속 입력 대기열에 같은 번호가 확인되면 재제출을 멈춘다. 바쁜 세션은 대기열에서 다음 턴으로 넘긴다. 게이트웨이 없는 담당도 일반 입력과 같은 전송을 쓴다|A 962, 1000 · D/health/turn_deliver/prepared.rs 11 · D/shared_state.rs 394 · S/turn_orchestrator/queued_head/v2/origin.rs 175 · S/agy_acp/steering.rs 212|
 |늦은 답|빈 부분 결과로 이미 닫힌 뒤 검증된 답이 새로 도착한 경우만 한 번 추가로 알린다. 보통의 작업 대기에는 이 경로를 쓰지 않는다|A 946, 1179, 1267|
 
 깨우기 번호는 `dlg-wake:`와 원본 번호의 고정 해시다. 같은 번호의 확인과 제출은 잠금 안에서 한다. 뒤늦은 답 한 번에만 별도 접미사를 붙인다. 별도 시도 표나 전달 대기열은 만들지 않는다. 모델의 `WaitForOwnJob`은 다른 번호의 완료로 위임을 닫지 못하게 하고 `RecordedOnce`는 확인 또는 생략 뒤 재제출을 막는다. 이 모델은 한 위임의 대표 작업과 오인하기 쉬운 번호를 비교한다. 실제 전송 간격이나 장애 복구 시간은 모델 밖에서 검증한다.
