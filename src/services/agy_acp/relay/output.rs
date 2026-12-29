@@ -301,6 +301,8 @@ pub struct TurnOutput {
     pub screen_inputs: Vec<u64>,
     pub body: String,
     pub activity: Vec<(usize, Activity)>,
+    thought_starts: BTreeSet<usize>,
+    thought_id: Option<String>,
     pub tools: BTreeMap<String, Tool>,
     pub usage: Option<ContextUsage>,
     claude_quota: Quota,
@@ -513,16 +515,6 @@ impl TurnOutput {
             }
             cards
         };
-        let end = if finished {
-            self.activity.len()
-        } else {
-            self.activity
-                .iter()
-                .rposition(|(offset, item)| {
-                    *offset < self.body.len() || !matches!(item, Activity::Thought(_))
-                })
-                .map_or(0, |index| index + 1)
-        };
         let mut rendered = Vec::new();
         let mut spoken = 0;
         let mut activity = self.activity.iter().enumerate().peekable();
@@ -531,19 +523,21 @@ impl TurnOutput {
                 rendered.extend(say(ordinal, spoken, *body_offset));
                 spoken = *body_offset;
             }
-            if ordinal >= end {
-                break;
-            }
             let mut tool_end = None;
             let payloads = match item {
                 Activity::Thought(text) => {
                     let mut block = text.clone();
-                    while let Some((_, (next_offset, Activity::Thought(chunk)))) = activity.peek() {
-                        if next_offset != body_offset {
+                    while let Some((next, (next_offset, Activity::Thought(chunk)))) =
+                        activity.peek()
+                    {
+                        if next_offset != body_offset || self.thought_starts.contains(next) {
                             break;
                         }
                         block.push_str(chunk);
                         activity.next();
+                    }
+                    if !finished && *body_offset == self.body.len() && activity.peek().is_none() {
+                        break;
                     }
                     render_activity_thought(&block, self.dialect.streams())
                 }
@@ -676,7 +670,13 @@ impl TurnOutput {
         )
     }
 
-    fn update(&mut self, update: SessionUpdate<'_>, history: bool, observed_ms: Option<i64>) {
+    fn update(
+        &mut self,
+        update: SessionUpdate<'_>,
+        history: bool,
+        observed_ms: Option<i64>,
+        message_id: Option<&str>,
+    ) {
         match update {
             SessionUpdate::Text(text, message) if !text.is_empty() => {
                 let message = message.filter(|id| self.dialect.streams() || !id.is_empty());
@@ -700,6 +700,10 @@ impl TurnOutput {
             SessionUpdate::Thought(text) if !text.is_empty() => {
                 if matches!(self.step, Step::Fresh | Step::Ready) {
                     self.step = Step::Thinking;
+                }
+                if self.dialect == Dialect::Codex && self.thought_id.as_deref() != message_id {
+                    self.thought_starts.insert(self.activity.len());
+                    self.thought_id = message_id.map(str::to_owned);
                 }
                 self.activity
                     .push((self.body.len(), Activity::Thought(text)));
@@ -932,10 +936,11 @@ impl<'a> SessionOutput<'a> {
                 match wire::session_update(&params, &self.session) {
                     Some(SessionUpdate::Config(data)) => self.configure(data),
                     Some(tool @ SessionUpdate::Tool(_)) if config_only => {
-                        self.turn.update(tool, true, None)
+                        self.turn.update(tool, true, None, None)
                     }
                     Some(update) if !config_only && (self.autonomous || self.prompting()) => {
-                        self.turn.update(update, false, entry.observed_ms);
+                        let message = params["update"]["messageId"].as_str();
+                        self.turn.update(update, false, entry.observed_ms, message);
                         if let Record::Inbound { tool_images, .. } = &entry.record
                             && !tool_images.is_null()
                         {
