@@ -1298,6 +1298,7 @@ async fn launch_and_prompt(
         .resuming(turn.placement.selector.as_deref())
         .await?;
     let mut observer = Writer {
+        typing_bot: turn.transcript.typing_bot.as_deref(),
         inputs: turn.inputs,
         translations: Translations::default(),
         heartbeat_interval: turn.heartbeat_interval,
@@ -1414,6 +1415,7 @@ impl<J: Projection + Sync> RecordedObserver for Selected<'_, J> {
 }
 
 struct Writer<'a, 'b, P, L, J> {
+    typing_bot: Option<&'a str>,
     inputs: &'a [String],
     translations: Translations,
     heartbeat_interval: std::time::Duration,
@@ -1535,6 +1537,10 @@ impl<P: LiveTransport, L: DeliveryLease, J: Projection + Sync> RecordedObserver
             }
         }
         Ok(())
+    }
+
+    fn typing_bot(&self) -> Option<&str> {
+        self.typing_bot
     }
 
     fn waits_for_commands(&self) -> bool {

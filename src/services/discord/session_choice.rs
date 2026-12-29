@@ -130,7 +130,7 @@ fn permission_prompt(window: &ChoiceWindow, core: &CoreExecution, project: bool)
     }
     let claude = window.owner.provider == "claude";
     let mut prompt = describe(window, project)?;
-    prompt.request = Some((record.reported_at? as u64, String::new()));
+    prompt.request = Some((record.window_stamp()? as u64, String::new()));
     if window.folder_trust() && matches!(window.owner.provider.as_str(), "claude" | "codex") {
         let dir = core.working_dir()?;
         let path = dir.to_str()?;
@@ -200,7 +200,7 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
         title: format!("{provider} {kind_name}"),
         reported_at: record
             .filter(|_| !window.answers_by_text())
-            .and_then(|r| r.reported_at),
+            .and_then(|r| r.window_stamp()),
         ..Default::default()
     };
     if window.first_screen || (kind == Some(Permission) && choice.is_none()) {
@@ -722,39 +722,36 @@ struct Worker {
     started: Instant,
 }
 
-async fn recorded(
-    pool: &PgPool,
-    bot: &str,
-    provider: &ProviderKind,
-    channel: u64,
-) -> Option<ChoiceWindow> {
-    let turn = recorded_state(channel)?;
-    let request = turn.question?;
-    let nonce = turn.execution.simple().to_string();
-    let owner = if matches!(request.2, ChoiceRequest::Approval { .. }) {
-        let run = channel_execution(pool, bot, provider, channel.into()).await?;
-        if run.execution_nonce != nonce || turn.owner.is_some_and(|o| o != run.owner) {
-            return None;
-        }
-        run.owner
-    } else {
-        turn.owner?
-    };
-    Some(ChoiceWindow {
-        first_screen: false,
-        opened: turn.execution,
-        nonce,
-        owner,
-        record: None,
-        location: None,
-        question: Some(WindowQuestion {
-            request,
-            by_text: false,
-        }),
-    })
-}
-
 impl Worker {
+    async fn recorded(&self) -> Option<ChoiceWindow> {
+        let turn = recorded_state(self.channel)?;
+        let request = turn.question?;
+        let nonce = turn.execution.simple().to_string();
+        let owner = if matches!(request.2, ChoiceRequest::Approval { .. }) {
+            let bot = &self.shared.token_hash;
+            let run =
+                channel_execution(&self.pool, bot, &self.provider, self.channel.into()).await?;
+            if run.execution_nonce != nonce || turn.owner.is_some_and(|o| o != run.owner) {
+                return None;
+            }
+            run.owner
+        } else {
+            turn.owner?
+        };
+        Some(ChoiceWindow {
+            first_screen: false,
+            opened: turn.execution,
+            nonce,
+            owner,
+            record: None,
+            location: None,
+            question: Some(WindowQuestion {
+                request,
+                by_text: false,
+            }),
+        })
+    }
+
     async fn seen(&self) -> Option<Option<ChoiceWindow>> {
         let ours = |window: &ChoiceWindow| window.belongs(&self.shared, &self.provider);
         if self.provider == ProviderKind::Claude
@@ -778,11 +775,7 @@ impl Worker {
                 }),
             }));
         }
-        let bot = &self.shared.token_hash;
-        if let Some(window) = recorded(&self.pool, bot, &self.provider, self.channel)
-            .await
-            .filter(ours)
-        {
+        if let Some(window) = self.recorded().await.filter(ours) {
             return Some(Some(window));
         }
         let windows = CHOICE_WINDOWS.borrow();
@@ -904,7 +897,7 @@ impl Worker {
 
     async fn resume(&self, row: &mut Row, window: &ChoiceWindow) -> Result<(), Error> {
         let card = &row.card;
-        let at = window.record.as_ref().and_then(|r| r.reported_at);
+        let at = window.record.as_ref().and_then(|r| r.window_stamp());
         let here = card.nonce == window.nonce && card.channel == self.channel;
         let project = card.prompt.waiting.is_some();
         let by_text = window.answers_by_text();

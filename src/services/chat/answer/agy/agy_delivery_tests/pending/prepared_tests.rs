@@ -322,6 +322,7 @@ impl Rig {
         let lease = turn_lease(self.channel, message);
         let execution = placement.nonce();
         let transcript = TranscriptSource {
+            typing_bot: Some("fixture".into()),
             session_key: self.session_key(),
             logical_channel: self.channel,
             channel_name: None,
@@ -688,17 +689,31 @@ fn an_answer_without_a_terminal_continues_once_after_a_server_restart_pg() {
     direct_turns(async |rig: &mut Rig, log: Log| {
         let bound = stored(&rig.pool, &rig.owner).await;
         let hold = interrupted(rig, &log).await;
+        let gate = rig.gate.clone();
+        let channel = rig.channel;
+        let active = || {
+            crate::services::agy_acp::relay::launch::recorded_typing(channel, &gate, "fixture")
+                .is_some()
+        };
+        assert!(!active());
         tokio::join!(restarted(rig), async {
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            let mut changed = crate::services::agy_acp::relay::launch::TYPING_CHANGED.subscribe();
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while !active() {
+                    changed.changed().await.unwrap();
+                }
+            })
+            .await
+            .expect("typing on the reattached prompt");
             std::fs::remove_file(&hold).unwrap();
         });
+        assert!(!active());
         for text in ["before the pause", "after the pause"] {
             assert_eq!(posts_of(rig, text), 1, "{text}");
         }
         assert_eq!(log.sent().1, 2);
         assert_eq!(stored(&rig.pool, &rig.owner).await, bound);
         kill_direct(&bound).await;
-        assert_eq!(rig.wire.typing.load(Ordering::Relaxed), rig.channel);
     });
 }
 

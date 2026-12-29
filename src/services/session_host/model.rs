@@ -155,6 +155,7 @@ pub struct Osc7501Record {
     pub turn: Option<u64>,
     pub kind: Option<BlockedKind>,
     pub reported_at: Option<i64>,
+    pub(super) rex_micros: Option<i64>,
     pub status_id: Option<String>,
     window: Option<std::sync::Arc<(String, String)>>,
 }
@@ -180,6 +181,10 @@ impl Osc7501Record {
         self.window.is_some() && self.message() == msg
     }
 
+    pub fn window_stamp(&self) -> Option<i64> {
+        self.reported_at.map(|ms| self.rex_micros.unwrap_or(ms))
+    }
+
     pub(super) fn unlabelled(&self) -> bool {
         let blank = |(title, msg): &(String, String)| title.is_empty() && msg.is_empty();
         self.status_id.is_none() && self.window.as_deref().is_some_and(blank)
@@ -196,6 +201,7 @@ impl Osc7501Record {
             turn,
             kind: None,
             reported_at: None,
+            rex_micros: None,
             status_id: None,
             window: None,
         };

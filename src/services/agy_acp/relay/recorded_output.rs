@@ -100,6 +100,7 @@ pub struct RecordedPrompt {
     pub compact: bool,
     pub conversation: Uuid,
     pub start: u64,
+    pub(in crate::services::agy_acp::relay) instruction: Option<u64>,
     pub(in crate::services::agy_acp::relay) rpc_id: u64,
     pub session: String,
     pub terminal: Option<(u64, RecordedTerminal)>,
@@ -138,6 +139,7 @@ impl RecordedPrompt {
             compact: false,
             conversation,
             start,
+            instruction: None,
             rpc_id,
             session,
             terminal: None,
@@ -463,6 +465,7 @@ impl PromptReader {
                             prompt.key = next;
                             prompt.baseline = None;
                             prompt.followup = true;
+                            prompt.instruction = None;
                             prompt.steered.clear();
                             prompt.context_lost = false;
                             prompt.recovery_pairs = 0;
@@ -496,6 +499,9 @@ impl PromptReader {
                     (_, Some(false)) => return Err(invalid("agy prompt write not confirmed")),
                     (_, None) => false,
                 };
+            if fold.written == Some(true) && !prompt.followup {
+                prompt.instruction.get_or_insert(prompt.start);
+            }
             prompt.unconfirmed = matches!(prompt.terminal, Some((_, RecordedTerminal::Exited)))
                 && fold.written != Some(true)
                 && !fold.unsent;
@@ -849,6 +855,7 @@ impl Steering {
             Some(Steered::Declined) => &mut prompt.declined,
             Some(Steered::Joined | Steered::Started) => {
                 prompt.steered.insert(self.message);
+                prompt.instruction = prompt.instruction.max(Some(self.start));
                 return;
             }
             _ => return,

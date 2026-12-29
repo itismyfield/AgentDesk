@@ -91,7 +91,16 @@ pub enum Outcome {
     TooLarge,
 }
 
+#[derive(Default)]
+struct Display {
+    scope: uuid::Uuid,
+    turn: crate::services::tui_o::turn_mode::TurnTyping,
+    #[cfg(unix)]
+    rest_settled: bool,
+}
+
 pub struct Watch {
+    display: Display,
     pub key: Option<Key>,
     pub generation: u64,
     pub revision: u64,
@@ -114,6 +123,40 @@ impl Watch {
         }
     }
 
+    fn typing(&self) -> Option<(uuid::Uuid, u64)> {
+        Some((self.display.scope, self.display.turn.active()?))
+    }
+
+    fn typing_stopped(&self, nonce: &str) -> bool {
+        use crate::services::claude_tui::readiness::stopped_in;
+        use crate::services::codex_tui::readiness::stop_hook_matches;
+        let Some(facts) = self.facts() else {
+            return false;
+        };
+        let source = &facts.binding().source;
+        let Some(start) = self.display.turn.active() else {
+            return false;
+        };
+        match facts.binding().provider {
+            ShadowProvider::Claude => stopped_in(source, nonce, start - 1..self.through),
+            ShadowProvider::Codex => facts
+                .open_turn()
+                .flatten()
+                .zip(facts.typing.activity)
+                .is_some_and(|(turn, at)| stop_hook_matches(&source.path, nonce, turn, Some(at))),
+        }
+    }
+
+    fn close_typing(&mut self) {
+        self.display.turn.close();
+        match &mut self.outcome {
+            Outcome::Source { facts, .. } => facts.typing.turn.close(),
+            Outcome::Tail(reader) => reader.facts.typing.turn.close(),
+            _ => {}
+        }
+        self.revision += 1;
+    }
+
     pub fn compact_ends(&self) -> Vec<(u64, chrono::DateTime<chrono::Utc>, &'static str)> {
         self.facts()
             .map(|facts| facts.compact_ends.clone())
@@ -124,6 +167,7 @@ impl Watch {
 impl Default for Watch {
     fn default() -> Self {
         Self {
+            display: Display::default(),
             key: None,
             generation: 0,
             revision: 0,
@@ -203,6 +247,7 @@ pub async fn external_turn_hold(
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stamp {
+    typing: Option<(uuid::Uuid, u64)>,
     pub key: Key,
     pub generation: u64,
     pub revision: u64,
@@ -250,6 +295,19 @@ impl Reading {
             #[cfg(unix)]
             unbound: None,
         }
+    }
+
+    pub(super) fn typing(&self, previous: Option<(uuid::Uuid, u64)>) -> Option<(uuid::Uuid, u64)> {
+        if let Some(stamp) = &self.stamp {
+            return stamp.typing;
+        }
+        #[cfg(unix)]
+        if self.unbound.as_ref().is_some_and(|s| s.snapshot.is_some())
+            && self.observed.reason != "session_probe_failed"
+        {
+            return None;
+        }
+        previous
     }
 
     pub fn session(&self) -> Option<&str> {
@@ -323,6 +381,7 @@ impl Reading {
         source: Option<&str>,
     ) -> Self {
         let stamp = session.map(|session| Stamp {
+            typing: (observed.activity == Activity::Busy).then_some((uuid::Uuid::nil(), 1)),
             key: Key {
                 channel: 0,
                 provider: ShadowProvider::Claude,
@@ -358,6 +417,7 @@ impl Reading {
             ..Watch::default()
         };
         let stamp = Stamp {
+            typing: None,
             key,
             generation: 1,
             revision: 0,
@@ -385,6 +445,7 @@ fn at(guard: &Watch, answer: Observed) -> Answer {
         .facts()
         .map(|facts| facts.binding().source.path.display().to_string());
     let stamp = guard.key.clone().map(|key| Stamp {
+        typing: guard.typing(),
         key,
         generation: guard.generation,
         revision: guard.revision,
@@ -740,11 +801,39 @@ impl HostReading {
         {
             return answer;
         }
-        if guard.osc != stamp.osc {
+        let before = stamp.typing;
+        let fallback = matches!(guard.outcome, Outcome::NoSource | Outcome::Pending);
+        if !stamp.notice.progress && (guard.facts().is_some() || fallback) {
+            let rest = status.is_some_and(|s| s.rests());
+            let stale = status
+                .and_then(|s| s.reported_at)
+                .zip(guard.facts().and_then(|f| f.typing.started))
+                .is_some_and(|(at, start)| at < start);
+            if (rest && !guard.display.rest_settled && !stale) || guard.typing_stopped(&next.nonce)
+            {
+                guard.close_typing();
+            } else if fallback
+                && guard.display.rest_settled
+                && previous
+                    .and_then(|p| p.status.as_ref())
+                    .is_some_and(|s| s.rests())
+                && status.is_some_and(|s| s.state == Working)
+            {
+                guard.display.turn.resume();
+            }
+            if status.is_some() {
+                guard.display.rest_settled = rest;
+            }
+            stamp.typing = guard.typing();
+        }
+        if next.liveness == SessionLiveness::Missing {
+            stamp.typing = None;
+        }
+        if guard.osc != stamp.osc || stamp.typing != before {
             guard.osc = Some(next.clone());
             guard.revision += 1;
-            stamp.revision = guard.revision;
         }
+        stamp.revision = guard.revision;
         if let Some(status) = status {
             let closed = stamp.closed.as_ref().ok().and_then(|end| end.range);
             let unproven = match next.working_from {
@@ -825,6 +914,12 @@ fn judge_with_policy(
     let retry =
         matches!(guard.outcome, Outcome::Unreadable { retry_at } if Instant::now() >= retry_at);
     let restart_changed = effort_restart::version_changed(&mut guard, ports.as_ref(), channel);
+    if guard.key.as_ref() != Some(&key) {
+        guard.display = Display {
+            scope: uuid::Uuid::new_v4(),
+            ..Default::default()
+        };
+    }
     if guard.key.as_ref() != Some(&key) || retry || restart_changed {
         guard.key = Some(key.clone());
         return rebuild(watch, guard, ports, channel, key, None);
@@ -912,6 +1007,14 @@ fn judge_with_policy(
             key,
             Some(Reload::Proof(outcome)),
         );
+    }
+    if let Some(facts) = guard.facts() {
+        guard.display.turn = facts.typing.turn.with_closures(guard.display.turn);
+    }
+    if let notice_identity::ExecutionIdentity::Nonce(nonce) = &guard.notice.identity
+        && guard.typing_stopped(nonce)
+    {
+        guard.close_typing();
     }
     if let Some(boundary) = operator_boundary::released(&guard, &fact) {
         return operator_boundary::observe(watch, guard, &key, strict, ports.as_ref(), boundary);

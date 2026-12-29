@@ -558,7 +558,7 @@ impl CoreExecution {
             match self.host.observe_status(self.session()) {
                 Reported(seen)
                     if seen == window
-                        && seen.reported_at == window.reported_at
+                        && seen.window_stamp() == window.window_stamp()
                         && (seen.kind != Some(super::model::BlockedKind::Permission)
                             || seen.reported_at.is_some()) =>
                 {

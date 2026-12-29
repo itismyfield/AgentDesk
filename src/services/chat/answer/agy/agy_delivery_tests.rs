@@ -161,7 +161,6 @@ impl Fixture {
 
 #[derive(Default)]
 pub(crate) struct Wire {
-    typing: Arc<AtomicU64>,
     attachments: Mutex<Vec<Vec<u8>>>,
     replies: Mutex<Vec<(String, u64)>>,
     alarms: Option<crate::services::tui_o::alarm::AlarmRouter>,
@@ -318,10 +317,6 @@ impl Transport for Wire {
 }
 
 impl LiveTransport for Wire {
-    async fn typing(&self, channel: u64) {
-        self.typing.store(channel, Ordering::Relaxed);
-    }
-
     async fn activity(&self, channel: u64, id: NonZeroU64) -> Result<Option<Evidence>, String> {
         let unavailable = *self.unavailable.lock().unwrap();
         match unavailable {
@@ -2248,6 +2243,7 @@ async fn recorded_recovery_keeps_both_footer_times_when_controller_restarts_mid_
 
     let started = Utc::now() - Duration::minutes(8);
     let source = TranscriptSource {
+        typing_bot: Some("fixture".into()),
         session_key: "fixture".into(),
         logical_channel: 7,
         channel_name: None,
@@ -2322,6 +2318,7 @@ async fn recovered_agy_footer_keeps_elapsed_model_effort_context_and_enabled_quo
             .unwrap();
         let started = now - Duration::minutes(8);
         let source = TranscriptSource {
+            typing_bot: Some("fixture".into()),
             session_key: "fixture".into(),
             logical_channel: 7,
             channel_name: None,
@@ -2418,6 +2415,7 @@ async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg()
     let header = Header::new(7, Uuid::new_v4(), "fixture".into());
     let lease = turn_lease(7, 100);
     let source = TranscriptSource {
+        typing_bot: Some("fixture".into()),
         session_key: "fixture".into(),
         logical_channel: 7,
         channel_name: None,
@@ -2709,6 +2707,7 @@ async fn agy_transcript_keeps_public_activity_on_failure_without_raw_output_pg()
         ToolCardSwitch::Tool.set(root, 7, visible, 456).unwrap();
         let header = Header::new(7, Uuid::new_v4(), "fixture".into());
         let source = TranscriptSource {
+            typing_bot: Some("fixture".into()),
             session_key: "fixture".into(),
             logical_channel: 7,
             channel_name: None,
@@ -3021,6 +3020,7 @@ async fn recover_recorded_turn(
         (terminal_at, serde_json::json!({"stopReason":"end_turn"})),
     );
     let transcript = TranscriptSource {
+        typing_bot: Some("fixture".into()),
         session_key: "fixture".into(),
         logical_channel: 7,
         channel_name: None,
@@ -4776,6 +4776,7 @@ IFS= read -r stop
             )
             .unwrap();
             let transcript = TranscriptSource {
+                typing_bot: Some("fixture".into()),
                 session_key: format!(
                     "antigravity/{}/{}:{}",
                     owner.discord_token_hash, owner.owner_node, owner.logical_key

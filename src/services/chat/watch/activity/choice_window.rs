@@ -157,7 +157,7 @@ pub(in crate::services::chat) fn observe(
             && last.location == *location
             && last.question == question
             && (question.is_some()
-                || last.record.as_ref().and_then(|r| r.reported_at) == record.reported_at)
+                || last.record.as_ref().and_then(|r| r.window_stamp()) == record.window_stamp())
             && (question.is_some() || last.record.as_ref() == Some(record))
         {
             return last.record.replace(record.clone()).as_ref() != Some(record);
