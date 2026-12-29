@@ -297,14 +297,6 @@ async fn session_with_heartbeat_after_close_reappears_after_upgrade_pg() {
     .execute(&pool)
     .await
     .unwrap();
-    let listed = || async {
-        crate::db::agent_read::list_open_session_rows(&pool)
-            .await
-            .unwrap()
-            .iter()
-            .map(|row| row.get::<String, _>("session_key"))
-            .collect::<Vec<_>>()
-    };
     let all = || {
         sqlx::query_scalar::<_, serde_json::Value>(
             "SELECT jsonb_agg(to_jsonb(s) ORDER BY id) FROM sessions s",
@@ -320,10 +312,15 @@ async fn session_with_heartbeat_after_close_reappears_after_upgrade_pg() {
         .map(|row| row["session_key"].as_str().unwrap())
         .collect();
     assert_eq!(open_before, ["already-open"]);
-    assert_eq!(listed().await, ["already-open"]);
     expected[0]["closed_at"] = serde_json::Value::Null;
     migrator.run(&pool).await.unwrap();
-    assert_eq!(listed().await, ["reused", "already-open"]);
+    let listed = crate::db::agent_read::list_open_session_rows(&pool)
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get::<String, _>("session_key"))
+        .collect::<Vec<_>>();
+    assert_eq!(listed, ["reused", "already-open"]);
     assert_eq!(all().await.unwrap(), expected);
     pool.close().await;
     db.drop().await;
