@@ -82,7 +82,7 @@ async fn read_entry_capability<T: Send + 'static>(
         read(&capability)
     })
     .await
-    .map_err(|error| format!("effort 지원 확인이 중단됐습니다: {error}"))
+    .map_err(|_| "추론 강도 지원 확인이 중단됐어요. 다시 시도해 주세요.".to_owned())
 }
 
 pub async fn effort_entry_choices(

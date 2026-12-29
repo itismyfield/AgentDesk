@@ -182,6 +182,15 @@ fn add_official_settings(
         }
         _ => {}
     }
+    if request.provider != ProviderKind::Codex {
+        use crate::services::provider::restart_report_env::{
+            RESTART_REPORT_CHANNEL_ENV as CHANNEL, RESTART_REPORT_PROVIDER_ENV as PROVIDER,
+        };
+        request.env.push((CHANNEL.into(), channel.to_string()));
+        request
+            .env
+            .push((PROVIDER.into(), request.provider.as_str().into()));
+    }
     Ok(())
 }
 

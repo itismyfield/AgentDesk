@@ -1,55 +1,7 @@
 use super::super::{Context, Data, Error};
 use super::text_command_match::TEXT_COMMANDS;
 use crate::domain::provider::ProviderKind;
-use crate::services::discord::text_reply;
-
-const HELP_MESSAGE_CHAR_BUDGET: usize = 1900;
-const HELP_DESCRIPTION_CHAR_LIMIT: usize = 100;
-
-fn slash_help_line(path: &str, description: Option<&str>) -> String {
-    let description = description.unwrap_or("").trim();
-    let (usage, text) = match description.trim_start_matches('`').split_once(" — ") {
-        Some((usage, text)) if usage.starts_with(path) => {
-            (usage.trim_end_matches('`').to_string(), text.trim())
-        }
-        _ => (path.to_string(), description),
-    };
-    let text = if text.chars().count() > HELP_DESCRIPTION_CHAR_LIMIT {
-        let mut short: String = text.chars().take(HELP_DESCRIPTION_CHAR_LIMIT - 1).collect();
-        short.push('…');
-        short
-    } else {
-        text.to_string()
-    };
-    if text.is_empty() {
-        format!("`{usage}`")
-    } else {
-        format!("`{usage}` — {text}")
-    }
-}
-
-fn session_command_scope(name: &str) -> Option<String> {
-    use crate::domain::provider::{SessionFeatures, provider_catalog};
-    let supported: fn(&SessionFeatures) -> bool = match name {
-        "effort" => |f| f.effort.is_ok(),
-        "compact" => |f| f.compact.is_ok(),
-        "resume" => |f| f.resume.is_ok(),
-        "fast" => |f| f.fast.is_ok(),
-        "usage" => |f| f.usage.is_ok(),
-        "thinking" => |f| f.thinking.is_ok(),
-        _ => return None,
-    };
-    let catalog = provider_catalog();
-    let providers: Vec<_> = catalog
-        .iter()
-        .filter(|p| supported(&p.session_features))
-        .map(|p| p.display_name)
-        .collect();
-    if providers.is_empty() {
-        return Some(" (지원하는 provider 없음)".into());
-    }
-    (providers.len() < catalog.len()).then(|| format!(" ({}만)", providers.join("·")))
-}
+use crate::services::discord::a2ui::command::reply;
 
 fn provider_limits(provider: &ProviderKind) -> Option<&'static str> {
     match provider {
@@ -61,63 +13,77 @@ fn provider_limits(provider: &ProviderKind) -> Option<&'static str> {
     }
 }
 
-fn build_slash_help_messages(
-    provider: &ProviderKind,
-    commands: &[poise::Command<Data, Error>],
-) -> Vec<String> {
-    let provider_name = provider.display_name();
-    let mut lines = vec![
-        "**AgentDesk Discord Bot**".to_string(),
-        format!("Chat with {provider_name}. Each channel gets an independent session."),
-        format!("Any other message is sent to {provider_name}; send a file/photo to upload it."),
-    ];
-    lines.extend(provider_limits(provider).map(str::to_string));
-    lines.extend([String::new(), "**Slash Commands**".to_string()]);
+fn guide(provider: &ProviderKind, commands: &[poise::Command<Data, Error>]) -> String {
+    let mut groups: [Vec<String>; 6] = Default::default();
     for command in commands {
-        if command.name == "terminal" && !provider.supports_tui_hosting() {
-            continue;
-        }
-        let path = format!("/{}", command.name);
-        let mut line = slash_help_line(&path, command.description.as_deref());
-        if let Some(scope) = session_command_scope(&command.name) {
-            line.push_str(&scope);
-        }
-        lines.push(line);
+        let (section, task) = match command.name.as_ref() {
+            "status" => (0, "채널 상태"),
+            "health" => (0, "서버 상태"),
+            "usage" => (0, "사용량"),
+            "help" => (0, "도움말"),
+            "system-prompt" => (0, "기본 지침"),
+            "queue" => (1, "기다리는 글"),
+            "cancel-queued" => (1, "대기 취소"),
+            "stop" => (1, "작업 중지"),
+            "skill" => (2, "스킬 실행"),
+            "resume" => (2, "이어 하기"),
+            "compact" => (2, "요약"),
+            "clear" => (2, "대화 비우기"),
+            "restart" => (2, "다시 시작"),
+            "model" => (3, "모델"),
+            "effort" => (3, "추론 강도"),
+            "fast" if matches!(provider, ProviderKind::Antigravity) => continue,
+            "fast" => (3, "빠른 모드"),
+            "tool-call" => (3, "도구 사용 표시"),
+            "thinking" => (3, "생각 표시"),
+            "usage-footer" => (3, "한도 표시"),
+            "node" => (4, "실행 컴퓨터"),
+            "sidecar" => (4, "화면 연결"),
+            "terminal" if !provider.supports_tui_hosting() => continue,
+            "terminal" => (4, "터미널"),
+            "tuimode" => (4, "통신 방식"),
+            "allowall" => (5, "공개 접근 권한"),
+            _ => (4, ""),
+        };
+        groups[section].push(format!("`/{}` {task}", command.name));
         for sub in &command.subcommands {
-            let sub_path = format!("{path} {}", sub.name);
-            lines.push(slash_help_line(&sub_path, sub.description.as_deref()));
+            groups[section].push(format!("`/{} {}`", command.name, sub.name));
         }
     }
-    lines.push(String::new());
-    lines.push("**Agent Text Commands** (plain messages, for agents)".to_string());
-    for (_, _, line) in TEXT_COMMANDS {
-        lines.push(line.to_string());
-    }
-
-    let mut messages = Vec::new();
-    let mut current = String::new();
-    for line in lines {
-        if !current.is_empty() && current.len() + 1 + line.len() > HELP_MESSAGE_CHAR_BUDGET {
-            messages.push(std::mem::take(&mut current));
+    let mut lines = vec![format!(
+        "## 명령 안내\n{}에 글이나 파일을 보내면 이 채널에서 대화합니다.",
+        provider.display_name()
+    )];
+    for (label, commands) in [
+        "살펴보기",
+        "대기열과 작업",
+        "대화 관리",
+        "AI와 표시 설정",
+        "실행 환경",
+        "소유자 전용",
+    ]
+    .into_iter()
+    .zip(groups)
+    {
+        if !commands.is_empty() {
+            lines.push(format!("**{label}**\n{}", commands.join(" · ")));
         }
-        if !current.is_empty() {
-            current.push('\n');
-        }
-        current.push_str(&line);
     }
-    messages.push(current);
-    messages
+    let text = TEXT_COMMANDS
+        .iter()
+        .map(|(name, _, _)| format!("`{name}`"))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    lines.push(format!("**에이전트용 글 명령**\n{text}"));
+    lines.extend(provider_limits(provider).map(str::to_owned));
+    lines.push(super::risk_tier_summary_for_help());
+    lines.join("\n")
 }
 
-/// /help — Show every registered slash command and the command risk tiers
+#[doc = "사용할 수 있는 명령을 하는 일별로 살펴봅니다"]
 #[poise::command(slash_command, rename = "help")]
 pub(in crate::services::discord) async fn cmd_help(ctx: Context<'_>) -> Result<(), Error> {
-    let messages =
-        build_slash_help_messages(&ctx.data().provider, &ctx.framework().options().commands);
-    for message in messages {
-        text_reply::say(ctx, message).await?;
-    }
-    let risk_block = super::risk_tier_summary_for_help();
-    text_reply::say(ctx, risk_block).await?;
-    Ok(())
+    ctx.defer().await?;
+    let text = guide(&ctx.data().provider, &ctx.framework().options().commands);
+    reply(ctx, &text, None, vec![]).await.map(drop)
 }
