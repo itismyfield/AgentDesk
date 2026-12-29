@@ -598,7 +598,7 @@ async fn receive_hook(
                 && !crate::services::session_host::execution_closing(nonce)
                 && observation_ingress::current_context("claude", &ctx)
         };
-        use super::hook_relay::Permission;
+        use relay_receipts::Permission;
         let session = query.session_id.as_deref().unwrap_or_default();
         if current()
             && let Some(live) = Permission::receive(&headers, published, &ctx, session, &payload)

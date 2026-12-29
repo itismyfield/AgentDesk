@@ -1,4 +1,4 @@
-use crate::services::platform::private_file::{create_private, open_private};
+use crate::services::platform::private_file::create_private;
 use crate::services::process::reaping::CommandReapExt;
 use crate::services::tui_prompt_dedupe::binding_context::{BINDING_HEADER, HookBindingEnvelope};
 use std::io::{Read, Write};
@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 use url::Url;
 
 use crate::services::claude_tui::hook_server::relay_receipts::{
-    RELAY_DEADLINE_HEADER, RELAY_PUBLISHED_AT_HEADER, RELAY_REQUEST_ID_HEADER,
-    RELAY_RESPOND_BY_HEADER,
+    LIFETIME, Permission, QUESTION, RELAY_DEADLINE_HEADER, RELAY_PUBLISHED_AT_HEADER,
+    RELAY_REQUEST_ID_HEADER, RELAY_RESPOND_BY_HEADER, decision, proof,
 };
 use crate::services::claude_tui::memento_feedback;
 
@@ -280,77 +280,6 @@ struct OrderedHookRelayRequest {
 struct OrderedHookRelayResponseTarget {
     path: PathBuf,
     timeout_millis: u64,
-}
-
-const QUESTION: &str = "x-agentdesk-permission-id";
-const LIFETIME: u64 = 86390;
-
-fn decision(allow: bool) -> Value {
-    let behavior = if allow { "allow" } else { "deny" };
-    json!({"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":behavior}}})
-}
-
-pub(super) struct Permission {
-    pub id: String,
-    pub started: DateTime<Utc>,
-    proof: Option<([u8; 32], String)>,
-}
-
-impl Permission {
-    fn identity(wire: &str, session: &str, binding: &str, payload: &Value) -> String {
-        let bytes = serde_json::to_vec(&(wire, session, binding, payload)).expect("JSON payload");
-        format!("hook-v1/{}", blake3::hash(&bytes))
-    }
-
-    pub fn receive(
-        headers: &axum::http::HeaderMap,
-        published: DateTime<Utc>,
-        ctx: &crate::services::tui_prompt_dedupe::binding_context::BindingContext,
-        session: &str,
-        payload: &Value,
-    ) -> Option<Self> {
-        use crate::services::tui_prompt_dedupe::binding_context::context_path;
-        let get = |name: &str| headers.get(name)?.to_str().ok();
-        let attempt = get(RELAY_REQUEST_ID_HEADER)?.to_owned();
-        let Some(header) = headers.get(QUESTION) else {
-            return Some(Self {
-                started: published,
-                id: uuid::Uuid::new_v4().to_string(),
-                proof: None,
-            });
-        };
-        let wire = header.to_str().ok()?;
-        let (uuid, at) = wire.split_once('/')?;
-        let uuid = uuid::Uuid::parse_str(uuid).ok()?;
-        let started = at.parse::<DateTime<Utc>>().ok()?;
-        if started < ctx.created_at
-            || started > published
-            || Utc::now() - started > chrono::Duration::seconds(LIFETIME as i64)
-        {
-            return None;
-        }
-        let path = context_path("claude", &ctx.execution_nonce)
-            .ok()?
-            .with_extension(format!("{uuid}.key"));
-        let mut key = [0; 32];
-        open_private(&path).ok()?.read_exact(&mut key).ok()?;
-        Some(Self {
-            started,
-            id: Self::identity(wire, session, get(BINDING_HEADER)?, payload),
-            proof: Some((key, attempt)),
-        })
-    }
-
-    pub fn reply(&self, allow: bool) -> Value {
-        match &self.proof {
-            None => decision(allow),
-            Some((key, attempt)) => Value::String(proof(key, &self.id, attempt, allow).to_string()),
-        }
-    }
-}
-
-fn proof(key: &[u8; 32], id: &str, attempt: &str, allow: bool) -> blake3::Hash {
-    blake3::keyed_hash(key, format!("{id}:{attempt}:{allow}").as_bytes())
 }
 
 fn live_permission(endpoint: &str, session: &str, payload: Value) -> Option<Value> {

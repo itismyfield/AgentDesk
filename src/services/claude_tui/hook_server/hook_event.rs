@@ -322,7 +322,7 @@ pub(super) async fn ask(
     nonce: &str,
     channel: u64,
     p: Value,
-    live: super::super::hook_relay::Permission,
+    live: super::relay_receipts::Permission,
     current: impl Fn() -> bool,
 ) -> Option<Value> {
     use serde_json::json;
