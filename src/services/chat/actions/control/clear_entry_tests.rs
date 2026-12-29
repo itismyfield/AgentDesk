@@ -435,7 +435,7 @@ async fn slash_clear_commits_and_warns_once_whatever_fails_pg() {
 async fn one_channel_clear_skips_only_reset_offline_sessions_pg() {
     use crate::db::agents::{answering, background, channel_snapshot, visible};
     let rig = Rig::start_with_api(Recorder::start().await, ProviderKind::Claude).await;
-    let channel = ChannelId::new(1_479_671_304_258_218_000);
+    let channel = ChannelId::new(900_000_000_125_510_001);
     let id = channel.get();
     map_channel(rig.shared(), channel, "one-clear").await;
     visible(&rig.pool, id, "claude", &[id + 10], None)
@@ -482,7 +482,7 @@ async fn one_channel_clear_finishes_after_background_before_next_input_pg() {
     let rig = Rig::start_with_api(Recorder::start().await, ProviderKind::Claude).await;
     let shared = rig.shared();
     ready_gateway_for_test(shared, rig.ctx.clone());
-    let channel = ChannelId::new(1_479_671_304_258_219_000);
+    let channel = ChannelId::new(900_000_000_125_511_001);
     map_channel(shared, channel, "after-background").await;
     sqlx::query(
         "INSERT INTO sessions (session_key, provider, channel_id, status, claude_session_id)
