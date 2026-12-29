@@ -290,8 +290,14 @@ async fn a2ui_openui_card_post_and_single_delivery() {
     let text = json!({"version":"1.0","createSurface":{"surfaceId":"report","catalogId":OPENUI,
         "components":[{"id":"root","component":"Text","text":hidden}]}});
     let text_receipt = publish(
-        &f.pool, &f.http, (42.into(), 41.into()), ("relay", "claude"), &text,
-    ).await.unwrap();
+        &f.pool,
+        &f.http,
+        (42.into(), 41.into()),
+        ("relay", "claude"),
+        &text,
+    )
+    .await
+    .unwrap();
     assert_eq!(text_receipt["fallback"], false);
     assert_eq!(text_receipt["message_ids"].as_array().unwrap().len(), 1);
     let mut envelope = sample().snapshot();
@@ -309,7 +315,10 @@ async fn a2ui_openui_card_post_and_single_delivery() {
     assert!(receipt["message_ids"].as_array().unwrap().len() >= 3);
     drop(subscriber);
     let log = String::from_utf8(writer.0.lock().unwrap().clone()).unwrap();
-    let lines: Vec<_> = log.lines().filter(|line| line.contains("card posted")).collect();
+    let lines: Vec<_> = log
+        .lines()
+        .filter(|line| line.contains("card posted"))
+        .collect();
     assert_eq!(lines.len(), 3);
     let first_ids = json!(["8"]);
     for (line, (ids, fallback, controls)) in lines.into_iter().zip([
@@ -317,7 +326,12 @@ async fn a2ui_openui_card_post_and_single_delivery() {
         (&text_receipt["message_ids"], false, false),
         (&receipt["message_ids"], true, false),
     ]) {
-        let ids: Vec<_> = ids.as_array().unwrap().iter().map(|id| id.as_str().unwrap()).collect();
+        let ids: Vec<_> = ids
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|id| id.as_str().unwrap())
+            .collect();
         assert!(line.contains(&format!("message_ids={ids:?}")));
         assert!(line.contains(&format!("fallback={fallback}")));
         assert!(line.contains(&format!("controls={controls}")));

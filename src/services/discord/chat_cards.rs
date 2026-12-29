@@ -132,7 +132,13 @@ pub async fn post(
             PostError::Invalid(_) => "invalid_card",
             PostError::Status(code) => code.as_str(),
         };
-        tracing::warn!(channel = id.get(), agent = target.0, provider = target.1, reason, "card post failed");
+        tracing::warn!(
+            channel = id.get(),
+            agent = target.0,
+            provider = target.1,
+            reason,
+            "card post failed"
+        );
     }
     result
 }
