@@ -544,6 +544,15 @@ fn unsubmitted_headless_input_resumes_before_the_next_message_pg() {
             .v2_ensure_channel(&host.shared.queue_persistence_context(&provider), channel)
             .await
             .unwrap();
+        let retired = json!({"origin":"headless","source":"api","request_owner":7,"is_dm":true});
+        mailbox
+            .v2_admit_ticket_with_context(
+                queue_item(id, 41, 7, 1, "retired"),
+                "retired".into(),
+                retired,
+            )
+            .await
+            .unwrap();
         let context = json!({"origin":"headless","source":"api","request_owner":7,
             "metadata":{"parent_channel_id":"8212236"}});
         mailbox
@@ -558,7 +567,22 @@ fn unsubmitted_headless_input_resumes_before_the_next_message_pg() {
             .v2_admit_ticket(queue_item(id, 43, 7, 1, "next"), "next".into())
             .await
             .unwrap();
+        let retired = grant_stalled_for_tests(mailbox.clone(), id).await.unwrap();
+        assert_eq!(retired.1.message_id, 41);
+        assert!(
+            start_granted_front(host.shared.clone(), channel, retired)
+                .await
+                .is_err()
+        );
         let front = grant_stalled_for_tests(mailbox.clone(), id).await.unwrap();
+        assert_eq!(front.1.message_id, 42);
+        let state = mailbox
+            .v2_request(|slot| slot.as_ref().unwrap().json())
+            .await
+            .unwrap();
+        let kept = &state["retained_inputs"][0];
+        assert_eq!(kept["input"]["original"]["text"], "retired");
+        assert!(kept["reason"].to_string().contains("invalid_target"));
         let started = start_granted_front(host.shared.clone(), channel, front);
         assert!(started.await.is_err());
         let retry = grant_stalled_for_tests(mailbox.clone(), id).await.unwrap();

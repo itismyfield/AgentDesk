@@ -622,7 +622,7 @@ async fn a_claude_result_card_waits_for_its_record_and_then_shows_the_answer_pg(
     .execute(&pool)
     .await
     .unwrap();
-    for expected in [1, 0] {
+    for expected in [1, 0, 0] {
         let published = wake_overdue_delegations(&pool, Some(&waker)).await.unwrap();
         assert_eq!(published, expected);
     }
@@ -821,10 +821,12 @@ async fn background_delegation_waits_for_its_own_last_tool_and_reply_pg() {
         .await
         .unwrap();
     };
-    let tool = |id: &str| json!({"kind":"task","status":"running","span_id":id});
+    let a = json!({"kind":"task","status":"running","span_id":"A"});
+    let b = json!({"kind":"tool_use","span_id":"B","status":"running","tool_name":"Bash",
+        "content":r#"{"run_in_background":true}"#});
     save(
         turn,
-        json!([tool("A"),tool("B"),{"kind":"assistant","content":"started","status":"success"}]),
+        json!([a,b,{"kind":"assistant","content":"started","status":"success"}]),
     )
     .await;
     let receipt = TurnReceipt {
@@ -889,7 +891,8 @@ async fn claude_background_followup_closed_before_parent_persist_completes_deleg
         span_id: Some(id.into()),
         tool_name: Some("Bash".into()),
         status: Some("running".into()),
-        ..Event::new(Kind::Task)
+        content: r#"{"run_in_background":true}"#.into(),
+        ..Event::new(Kind::ToolUse)
     };
     let next = PersistSessionTranscript {
         turn_id: "claude-run:7340901:uuid-1",

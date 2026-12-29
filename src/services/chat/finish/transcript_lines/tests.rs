@@ -1073,12 +1073,22 @@ mod delegation_runs {
                 ..Event::new(Kind::Task)
             }],
             "parent" => Vec::new(),
+            "failed" | "same" => start("A", json!({"backgroundTaskId":"a"}), false),
             _ => start(
                 "A",
                 json!({"isAsync":true,"agentId":"a"}),
                 case == "refused",
             ),
         };
+        let failed = || {
+            native_claude_events(&[
+                json!({"type":"user","uuid":"notice","origin":{"kind":"task-notification"},
+            "message":{"content":"<task-notification><task-id>a</task-id><tool-use-id>A</tool-use-id><status>failed</status><summary>Background command failed with exit code 1</summary></task-notification>"}}),
+            ])
+        };
+        if case == "same" {
+            first.extend(failed());
+        }
         if case == "retired" {
             use crate::db::dispatched_sessions::hosted_execution::{
                 HostedState, test_support as rows,
@@ -1112,10 +1122,14 @@ mod delegation_runs {
             if codex { "codex" } else { "claude" },
             Some(&origin),
             first,
-            "intermediate",
+            if matches!(case, "refused" | "same") {
+                "fixed and passed"
+            } else {
+                "intermediate"
+            },
         )
         .await;
-        if case != "refused" {
+        if !matches!(case, "refused" | "same") {
             check().await.unwrap();
             assert!(replies.0.lock().unwrap().is_empty());
         }
@@ -1214,9 +1228,21 @@ mod delegation_runs {
                     "sibling",
                 )
                 .await;
-                "partial"
+                "sibling"
             }
-            "refused" => "partial",
+            "failed" => {
+                save(
+                    &pool,
+                    "claude-run:7340901:done",
+                    "claude",
+                    None,
+                    failed(),
+                    "fixed and passed",
+                )
+                .await;
+                "fixed and passed"
+            }
+            "refused" | "same" => "fixed and passed",
             _ => {
                 if case == "followup" {
                     save(
@@ -1237,7 +1263,11 @@ mod delegation_runs {
                     "claude",
                     child.as_deref(),
                     vec![],
-                    "private",
+                    if case == "parent" {
+                        r#"{"status":"failed","summary":"private"}"#
+                    } else {
+                        "private"
+                    },
                 )
                 .await;
                 check().await.unwrap();
@@ -1292,7 +1322,12 @@ mod delegation_runs {
         scenario("retired").await;
     }
     #[tokio::test]
-    async fn refused_background_start_finishes_delegation_as_partial_pg() {
+    async fn failed_background_job_keeps_the_workers_final_answer_pg() {
+        scenario("failed").await;
+        scenario("same").await;
+    }
+    #[tokio::test]
+    async fn refused_background_start_keeps_the_workers_final_answer_pg() {
         scenario("refused").await;
     }
     #[tokio::test]
