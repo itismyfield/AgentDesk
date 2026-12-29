@@ -363,7 +363,7 @@ impl<'a> LiveReplay<'a> {
     pub(super) fn record(&mut self, cards: Vec<VisibleCard>) -> Result<Vec<ThoughtPiece>, Error> {
         let mut added = Vec::new();
         for card in cards {
-            let previous = self.slots();
+            let previous = self.cards().len();
             self.queue(card.activity, card.show, card.image)?;
             if card.thought
                 && let Some(new) = self.cards().get(previous)
@@ -435,7 +435,7 @@ impl<'a> LiveReplay<'a> {
         speech.map(|card| card.body_offset).collect()
     }
 
-    fn cards(&self) -> &[Card] {
+    pub(super) fn cards(&self) -> &[Card] {
         let live = self.journal.state().live.as_ref();
         live.map_or(&[], |live| &live.cards)
     }
@@ -771,7 +771,7 @@ impl<'a> LiveReplay<'a> {
             }
             return Ok(plan);
         }
-        if self.slots() != 0 {
+        if !self.cards().is_empty() {
             return Err(damage("agy observed custody cannot be sealed unsent").into());
         }
         let footer = format!("{}\n{notice}", render(Outcome::Failed, Footer::default()));
@@ -840,15 +840,7 @@ impl<'a> LiveReplay<'a> {
     }
 
     pub(super) fn may_recover(&self) -> bool {
-        !self.journal.state().sealed() && self.slots() == 0
-    }
-
-    pub(crate) fn slots(&self) -> usize {
-        self.journal
-            .state()
-            .live
-            .as_ref()
-            .map_or(0, |live| live.cards.len())
+        !self.sealed() && self.cards().is_empty()
     }
 
     pub(super) async fn drain_all(
@@ -856,7 +848,7 @@ impl<'a> LiveReplay<'a> {
         port: &impl LiveTransport,
         delivery: &impl crate::services::tui_o::writer::DeliveryLease,
     ) -> Result<Progress, Error> {
-        for index in 0..self.slots() {
+        for index in 0..self.cards().len() {
             for _ in 0..3 {
                 match self.advance(index, port, delivery).await? {
                     Progress::More => {}

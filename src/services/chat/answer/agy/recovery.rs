@@ -298,7 +298,7 @@ pub(super) async fn recover(
                 let vacant = if let Some((dir, header)) = attached
                     && !unsent
                     && state.last_seq == 0
-                    && activity.slots() == 0
+                    && activity.cards().is_empty()
                 {
                     RecordedPrompt::hold_if_unadmitted(dir, header, key).await?
                 } else {
