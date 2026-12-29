@@ -458,7 +458,7 @@ async fn finish(
     thread_host::end_switch(id, false);
     thread_host::note_live(id, None);
     if let Some(boot) = cutover::boot_snapshot() {
-        boot.install_execution(id, None);
+        boot.observe_for(provider.as_str(), id, Ok(None));
     }
     Ok(())
 }

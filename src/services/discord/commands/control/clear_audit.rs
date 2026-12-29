@@ -246,7 +246,6 @@ mod command {
                 }
                 let target = match shared.channel_runtime(channel, &p).await {
                     Ok(data) => data,
-                    Err(_) if state["read"][p.as_str()].is_null() => continue,
                     Err(error) => return Err(anyhow::Error::from_boxed(error)),
                 };
                 let authorized = crate::services::discord::settings::author_authorized;
@@ -256,6 +255,11 @@ mod command {
                 );
                 targets.push(target);
             }
+            update_channel(pool, channel.get(), |s| {
+                s["floor"] = s["last"].clone();
+                s["read"] = serde_json::Value::Null;
+            })
+            .await?;
             let report = self.run(io, shared, provider, channel, &actor).await?;
             if !report.confirmed() {
                 return Ok(report);
@@ -272,12 +276,12 @@ mod command {
                     return Ok(result);
                 }
             }
-            update_channel(pool, channel.get(), |s| {
-                s["floor"] = s["last"].clone();
-                s["read"] = serde_json::Value::Null;
-                s["previous"] = serde_json::Value::Null;
-            })
-            .await?;
+            if !state["previous"].is_null() {
+                shared
+                    .transfer_waiting(channel)
+                    .await
+                    .map_err(anyhow::Error::from_boxed)?;
+            }
             Ok(report)
         }
 

@@ -189,7 +189,7 @@ pub(super) async fn settle_relay_before_clear(
         stop.cancel_user().await;
     }
     let root = crate::config::runtime_root().ok_or("agy clear runtime unavailable")?;
-    wait_for_channel_writers(root, channel.get(), deadline)
+    wait_for_channel_writers(root, provider.as_str(), channel.get(), deadline)
         .await
         .map_err(|error| format!("{error:?}"))
 }
@@ -206,7 +206,9 @@ pub(super) async fn close_agy_journal(
         return Ok(());
     }
     let root = crate::config::runtime_root().ok_or("agy clear runtime unavailable")?;
-    if !agy_delivery::has_clear_work(&root, channel).map_err(|error| format!("{error:?}"))? {
+    if !agy_delivery::has_clear_work(&root, channel, provider.as_str())
+        .map_err(|error| format!("{error:?}"))?
+    {
         return Ok(());
     }
     let (gate, epoch) = cutover::with_boot_channels(|boot| {
@@ -356,7 +358,9 @@ pub(super) async fn end_hosted(
             return unconfirmed(report);
         }
         if record.state != HostedState::Retired {
-            agy_delivery::autonomous::stop_for(channel, provider.as_str()).await;
+            if agy_delivery::autonomous::has_running(channel, provider.as_str()) {
+                return unconfirmed(report);
+            }
             if let Err(error) =
                 agy_delivery::retire_recorded(pool, &row, record, Scope::Ended).await
             {

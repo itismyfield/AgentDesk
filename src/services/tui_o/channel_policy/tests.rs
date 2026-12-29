@@ -314,21 +314,18 @@ fn o_home_routes_channel_before_agent_then_gateway() {
             })
             .unwrap();
         let _boot = test_override::force_boot(snapshot.clone());
-        assert_eq!(
-            intake_route::worker_required("claude"),
-            local == "worker" || local == "gateway"
-        );
-        assert_eq!(
-            intake_route::worker_required("codex"),
-            local == "agent-node"
-        );
-        assert!(intake_route::routed_home("codex", 41).is_none());
+        for p in ["claude", "codex"] {
+            assert!(intake_route::worker_required(p));
+        }
+        assert!(!intake_route::worker_required("other"));
         let thread = crate::domain::channel::ChannelInfo::thread_for_test(44, 41);
         assert!(crate::services::tui_o::cutover::record_thread_child(
             &thread
         ));
         for (provider, channel, home) in [
             ("claude", 41, "worker"),
+            ("codex", 41, "worker"),
+            ("antigravity", 41, "worker"),
             ("codex", 42, "agent-node"),
             ("claude", 43, "gateway"),
             ("claude", 44, "worker"),

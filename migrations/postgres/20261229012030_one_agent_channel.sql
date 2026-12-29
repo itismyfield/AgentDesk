@@ -12,7 +12,7 @@ BEGIN
             SELECT value FROM jsonb_each_text(a.provider_channels)
         ) AS bindings(address)
         GROUP BY a.id
-        HAVING count(DISTINCT NULLIF(btrim(address), '')) > 1
+        HAVING count(DISTINCT CASE WHEN btrim(address) ~ '^[0-9]+$' THEN COALESCE(NULLIF(ltrim(btrim(address), '0'), ''), '0') ELSE NULLIF(btrim(address), '') END) > 1
     ) THEN
         RAISE EXCEPTION 'Select one channel per agent before migrating and retain the old bindings for rollback';
     END IF;
@@ -26,7 +26,7 @@ UPDATE agents a SET discord_channel_id = COALESCE(
 
 CREATE UNIQUE INDEX agents_one_channel ON agents (
     (CASE WHEN btrim(discord_channel_id) ~ '^[0-9]+$'
-          THEN ltrim(btrim(discord_channel_id), '0')
+          THEN COALESCE(NULLIF(ltrim(btrim(discord_channel_id), '0'), ''), '0')
           ELSE btrim(discord_channel_id) END)
 )
     WHERE NULLIF(btrim(discord_channel_id), '') IS NOT NULL;

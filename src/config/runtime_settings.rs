@@ -163,20 +163,21 @@ pub(crate) fn tui_binding_ids(
     config: &Config,
     acp: bool,
 ) -> impl Iterator<Item = Option<u64>> + '_ {
-    let bindings = config.agents.iter().flat_map(|agent| agent.binding());
-    bindings
-        .filter(move |(provider, channel)| {
-            let provider = *provider;
-            acp && cfg!(unix) && provider.trim().eq_ignore_ascii_case("antigravity")
-                || matches!(
-                    provider.trim().to_ascii_lowercase().as_str(),
-                    "claude" | "codex"
-                ) && channel_effective_tui_request(config, channel, provider)
+    config
+        .agents
+        .iter()
+        .filter(|a| {
+            crate::domain::provider::ProviderKind::from_str(&a.provider)
+                .is_some_and(|p| p.is_supported())
         })
-        .map(|(_, channel)| {
-            let id = channel.channel_id()?.parse::<std::num::NonZeroU64>().ok()?;
-            Some(id.get())
+        .filter_map(|a| a.channel.as_ref())
+        .filter(move |c| {
+            acp && cfg!(unix)
+                || ["claude", "codex"]
+                    .iter()
+                    .any(|p| channel_effective_tui_request(config, c, p))
         })
+        .map(|c| c.channel_id()?.parse().ok())
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -178,7 +178,7 @@ impl SharedData {
         let root = crate::config::runtime_root().ok_or("runtime root is missing")?;
         let id = channel.get();
         let problem = |error| format!("{error:?}");
-        if super::has_clear_work(&root, id).map_err(problem)?
+        if super::has_clear_work(&root, id, self.provider.as_str()).map_err(problem)?
             && let Some(io) = self.turn_io()
             && let Ok(Err(error)) =
                 tokio::time::timeout(limit, (io.read)(channel, ReadMode::Direct)).await
@@ -187,11 +187,15 @@ impl SharedData {
             let (gate, epoch) =
                 with_boot_channels(|boot| boot_recovery::fence(boot?, &self.provider, id))
                     .ok_or("agy release authority unavailable")?;
-            for turn in super::unfinished_all(&root, id).map_err(problem)? {
+            for turn in
+                super::pending_for(&root, id, self.provider.as_str(), true).map_err(problem)?
+            {
                 recovery::close_turn(&root, &gate, epoch, turn, false).map_err(problem)?;
             }
             let projection = AgyProjection(self.clone());
-            for (lease, execution) in recovery::cleared_turns(&root, id).map_err(problem)? {
+            for (lease, execution) in
+                recovery::cleared_turns(&root, id, self.provider.as_str()).map_err(problem)?
+            {
                 for effect in [SettleSession(Some(execution), None), ReleaseLease] {
                     let apply = projection.apply(lease, effect);
                     super::replay::guarded(&gate, epoch, apply, || Ok(()))
@@ -257,13 +261,14 @@ pub async fn observe_turn(
     shared: &SharedData,
     channel: u64,
 ) -> Result<Option<boot_recovery::RecoveryTurn>, String> {
-    use crate::services::discord::agy_delivery::unfinished;
+    use crate::services::discord::agy_delivery::pending_for;
     use uuid::Uuid;
 
     let root = crate::config::runtime_root().ok_or("agy runtime root is unavailable")?;
     let read = || async {
         let root = root.clone();
-        tokio::task::spawn_blocking(move || unfinished(&root, channel))
+        let provider = shared.provider.clone();
+        tokio::task::spawn_blocking(move || pending_for(&root, channel, provider.as_str(), false))
             .await
             .map_err(|error| error.to_string())?
             .map_err(|error| format!("agy recorded custody unreadable: {error:?}"))

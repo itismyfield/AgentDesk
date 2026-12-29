@@ -172,11 +172,10 @@ impl IntakeChannelObservation {
         let facts = self.facts.as_ref();
         let channel_name = facts.and_then(|facts| facts.channel_name.as_deref());
         let parent_name = facts.and_then(|facts| facts.parent_name.as_deref());
-        validate_bot_channel_routing_with_provider_channel(
+        settings::validate_bot_channel_routing(
             settings,
             provider,
             self.effective_channel_id(),
-            channel_name,
             parent_name.or(channel_name),
             resolve_is_dm_channel(is_dm_hint, facts.is_some_and(|facts| facts.is_dm)),
         )
@@ -285,7 +284,15 @@ pub async fn resolve_runtime_channel_binding_status(
     provider: &ProviderKind,
     channel_id: ChannelId,
 ) -> RuntimeChannelBindingStatus {
-    resolve_channel_binding_status(io, provider, channel_id, true, None).await
+    let status = resolve_channel_binding_status(io, provider, channel_id, true, None).await;
+    let id = known_thread_parent(channel_id)
+        .map(ChannelId::new)
+        .unwrap_or(channel_id);
+    if settings::receives(id, None, provider) {
+        status
+    } else {
+        RuntimeChannelBindingStatus::Unowned
+    }
 }
 
 pub async fn resolve_intake_channel_binding_status(
@@ -322,16 +329,8 @@ async fn resolve_channel_binding_status(
     use RuntimeChannelBindingStatus::{Owned, Unknown, Unowned};
 
     let bindings = settings::list_registered_channel_bindings();
-    let excluded = crate::services::channel_roles::channels_owned_by_other_providers(
-        &bindings,
-        provider.as_str(),
-    );
-    let policy_channel = crate::services::tui_o::cutover::writer_policy_channel(channel_id.get());
-    if excluded.contains(&channel_id.get()) || excluded.contains(&policy_channel) {
-        return Unowned;
-    }
     let configured = |id: ChannelId| {
-        if excluded.contains(&id.get()) {
+        if !provider.is_supported() {
             Unowned
         } else if bindings
             .iter()
@@ -357,9 +356,9 @@ async fn resolve_channel_binding_status(
     }
 
     let read = (io.read)(channel_id, ReadMode::Timed("policy_http_binding_fallback")).await;
-    if let Ok(channel @ ChannelRead::Guild(guild, _)) = &read
+    if provider == &ProviderKind::Antigravity
+        && let Ok(channel @ ChannelRead::Guild(guild, _)) = &read
         && guild.kind == ChannelKind::Thread
-        && provider == &ProviderKind::Antigravity
     {
         record_thread_parent_read(channel_id, Ok(channel));
     }

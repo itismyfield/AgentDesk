@@ -46,7 +46,7 @@ fn match_channel(
         return None;
     }
     channel
-        .aliases()
+        .all_names()
         .iter()
         .any(|alias| alias == channel_name)
         .then_some(1)
@@ -120,7 +120,7 @@ pub fn thread_inheritance_enabled(channel_id: ChannelId, channel_name: Option<&s
         .or_else(|| crate::config::runtime_config_optional().map(std::sync::Arc::new))
         .is_none_or(|config| {
             find_channel_binding(&config, channel_id, channel_name)
-                .is_none_or(|(_, _, channel)| channel.thread_inherit)
+                .is_none_or(|(_, _, channel)| channel.thread_inherit.unwrap_or(true))
         })
 }
 
@@ -320,7 +320,10 @@ agents:
     name: Preview
     provider: claude
     channel: {id: '2401'}
-      codex: {id: '2403'}
+  - id: preview-alias-agent
+    name: Preview
+    provider: codex
+    channel: {id: '2403'}
   - id: default
     name: Default
     provider: claude

@@ -285,7 +285,8 @@ pub fn writer_policy_channel(channel: u64) -> u64 {
 }
 
 pub(crate) fn install_relation() {
-    use crate::services::session_host::surface_policy::{AGY, HOME, RELATION};
+    use crate::services::session_host::surface_policy::{AGY, HOME, PANE, RELATION};
+    let _ = PANE.set(|id, p| with_boot_channels(|boot| boot?.pane(id, p)));
     let _ = AGY.set(|id| with_boot_channels(|b| b.is_some_and(|b| b.agy_target(id).is_some())));
     let _ = HOME.set(|id| {
         with_boot_channels(|boot| {
@@ -334,7 +335,7 @@ fn claim_for_placement(
                 .map_err(PlacementHold::Blocked)?;
         }
         if let Some(channel) = channel
-            && let Some(view) = snapshot.execution(channel)
+            && let Some(view) = snapshot.execution_for(channel, provider)
         {
             return view.permit.map(|_| ()).map_err(PlacementHold::Blocked);
         }

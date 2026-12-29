@@ -60,6 +60,12 @@ fn watches() -> MutexGuard<'static, Watches> {
     WATCHES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+pub fn has_running(channel: u64, p: &str) -> bool {
+    watches().get(&(channel, p.into())).is_some_and(|w| {
+        let state = w.activity.borrow();
+        state.running || state.posting
+    })
+}
 pub fn watched(channel: u64, execution: Uuid) -> bool {
     watches()
         .iter()
@@ -383,7 +389,15 @@ impl<P: LatePort, D: DeliveryLease, J: Projection> Watcher<P, D, J> {
             LiveReplay::open_recorded(&self.root, gate, epoch, lease, execution, None)?
         } else {
             let source = (execution, &[][..], None);
-            LiveReplay::reserve_recorded(&self.root, gate, epoch, lease, source, None)?
+            LiveReplay::start((gate, epoch), (lease, execution), (None, None), || {
+                crate::services::tui_o::store::agy_delivery::Journal::live_for(
+                    &self.root,
+                    lease,
+                    source,
+                    None,
+                    Some(&self.seat.key.1),
+                )
+            })?
         };
         if !live.sealed() {
             let fresh = fresh.unwrap_or_else(|| {

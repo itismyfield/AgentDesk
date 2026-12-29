@@ -1,7 +1,7 @@
 use super::*;
 use crate::domain::retry_wait::RetryCause;
-use crate::services::agy_acp::recorded_steering::active;
-use crate::services::discord::agy_delivery::unfinished;
+use crate::services::agy_acp::recorded_steering::active_for;
+use crate::services::discord::agy_delivery::pending_for;
 use crate::services::discord::router::message_handler::intake_turn::replay_start::OwnedEnd;
 use crate::services::imsg_reply::agy_input::{ClaimedInput, bound_row, restore_bound};
 
@@ -36,12 +36,18 @@ pub(super) async fn wait_for_turn(
     if shared.pg_pool.is_none() {
         return Ok(());
     }
+    let provider = shared.provider.clone();
     let open = match crate::config::runtime_root() {
-        Some(root) => tokio::task::spawn_blocking(move || unfinished(&root, channel)).await,
+        Some(root) => {
+            tokio::task::spawn_blocking(move || {
+                pending_for(&root, channel, provider.as_str(), false)
+            })
+            .await
+        }
         None => Ok(Ok(Vec::new())),
     };
     if matches!(open, Ok(Ok(turns)) if turns.is_empty())
-        && active(channel).is_none()
+        && active_for(channel, shared.provider.as_str()).is_none()
         && mailbox.has_active_turn().await == Ok(false)
     {
         return Ok(());

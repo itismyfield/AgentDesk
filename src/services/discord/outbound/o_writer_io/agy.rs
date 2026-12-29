@@ -64,7 +64,7 @@ impl GatewayPort {
     fn recorded_origin(&self, channel: u64, piece: &Piece) -> Option<Artifact> {
         piece.output_origin.clone().or_else(|| {
             let scope = self.owner.clone()?;
-            let execution = execution_of(channel);
+            let execution = execution_of(channel, &scope.provider);
             Scope { execution, ..scope }.stamp()
         })
     }

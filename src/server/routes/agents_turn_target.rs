@@ -24,24 +24,12 @@ mod binding {
         (status, Json(json!({"ok": false, "error": error.as_ref()})))
     }
 
-    fn resolve_channel_identifier(value: &str) -> Option<u64> {
-        crate::config::resolve_channel_alias(value).or_else(|| value.trim().parse::<u64>().ok())
-    }
+    use crate::config::channel_snowflake as resolve_channel_identifier;
 
     pub fn channel_identifier_matches(left: &str, right: &str) -> bool {
-        let left_trimmed = left.trim();
-        let right_trimmed = right.trim();
-        if left_trimmed.eq_ignore_ascii_case(right_trimmed) {
-            return true;
-        }
-
-        match (
-            resolve_channel_identifier(left_trimmed),
-            resolve_channel_identifier(right_trimmed),
-        ) {
-            (Some(left_id), Some(right_id)) => left_id == right_id,
-            _ => false,
-        }
+        left.trim().eq_ignore_ascii_case(right.trim())
+            || resolve_channel_identifier(left)
+                .is_some_and(|id| Some(id) == resolve_channel_identifier(right))
     }
 
     pub fn channel_override_is_allowed(
@@ -98,15 +86,12 @@ mod binding {
         let primary_channel = bindings
             .primary_channel()
             .ok_or_else(|| target_error(StatusCode::CONFLICT, "agent channel is not configured"))?;
-        let channel_id = crate::config::resolve_channel_alias(&primary_channel)
-            .or_else(|| primary_channel.parse::<u64>().ok())
-            .filter(|channel| *channel != 0)
-            .ok_or_else(|| {
-                target_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("agent primary channel is invalid: {primary_channel}"),
-                )
-            })?;
+        let channel_id = resolve_channel_identifier(&primary_channel).ok_or_else(|| {
+            target_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("agent primary channel is invalid: {primary_channel}"),
+            )
+        })?;
         Ok(AgentTurnTarget {
             provider,
             primary_channel,

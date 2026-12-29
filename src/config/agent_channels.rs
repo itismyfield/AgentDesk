@@ -49,7 +49,7 @@ pub struct ChannelExecution {
     pub runtime: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct AgentChannelConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -79,34 +79,12 @@ pub struct AgentChannelConfig {
     pub runtime: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub peer_agents: Option<bool>,
-    #[serde(skip_serializing_if = "is_true")]
-    pub thread_inherit: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread_inherit: Option<bool>,
     #[serde(alias = "dispatchProfile", skip_serializing_if = "Option::is_none")]
     pub dispatch_profile: Option<String>,
     #[serde(alias = "isolateOverride", skip_serializing_if = "Option::is_none")]
     pub isolate_override: Option<bool>,
-}
-
-impl Default for AgentChannelConfig {
-    fn default() -> Self {
-        Self {
-            id: None,
-            o_home: None,
-            owner_id: None,
-            name: None,
-            prompt_file: None,
-            workspace: None,
-            providers: BTreeMap::new(),
-            tui_hosting: None,
-            e2e_cell: None,
-            runtime: None,
-            peer_agents: None,
-            dispatch_profile: None,
-            isolate_override: None,
-            aliases: Vec::new(),
-            thread_inherit: true,
-        }
-    }
 }
 
 impl AgentChannelConfig {
@@ -136,10 +114,6 @@ impl AgentChannelConfig {
             }
         }
         names
-    }
-
-    pub fn aliases(&self) -> Vec<String> {
-        self.all_names()
     }
 
     pub fn prompt_file(&self) -> Option<String> {

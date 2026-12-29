@@ -10,7 +10,6 @@ use crate::services::discord::text_reply;
 
 struct ChannelPolicy {
     binding: ChannelId,
-    name: Option<String>,
     provider_name: Option<String>,
     is_dm: bool,
 }
@@ -127,11 +126,10 @@ fn validates(
     provider: &ProviderKind,
     channel: &ChannelPolicy,
 ) -> bool {
-    settings::validate_bot_channel_routing_with_provider_channel(
+    settings::validate_bot_channel_routing(
         settings,
         provider,
         channel.binding,
-        channel.name.as_deref(),
         channel.provider_name.as_deref(),
         channel.is_dm,
     )
@@ -258,11 +256,10 @@ async fn channel_policy(
             remember_thread_parent(id, parent);
             name
         }
-        None => channel.name.clone(),
+        None => channel.name,
     };
     Ok(ChannelPolicy {
         binding: parent.unwrap_or(id),
-        name: channel.name,
         provider_name,
         is_dm,
     })
@@ -291,22 +288,36 @@ pub(super) async fn provider_data(
     {
         return Err(());
     }
-    let mut selected = None;
-    for shared in runtimes {
-        let provider = shared.provider.clone();
-        if validates(&*shared.settings.read().await, &provider, &policy) {
-            if selected.is_some() {
-                return Err(());
+    policy.runtime(registry, None).await
+}
+
+impl ChannelPolicy {
+    async fn runtime(
+        self,
+        registry: &health::HealthRegistry,
+        target: Option<&ProviderKind>,
+    ) -> Result<Data, ()> {
+        let mut selected = None;
+        for shared in registry.provider_runtimes().await {
+            let p = &shared.provider;
+            let matches = match target {
+                Some(target) => target == p,
+                None => settings::receives(self.binding, self.provider_name.as_deref(), p),
+            };
+            if matches && validates(&*shared.settings.read().await, p, &self) {
+                if selected.is_some() {
+                    return Err(());
+                }
+                selected = Some(shared.clone());
             }
-            let token = shared.http.cached_bot_token.get().ok_or(())?.clone();
-            selected = Some(Data {
-                shared,
-                provider,
-                token,
-            });
         }
+        let shared = selected.ok_or(())?;
+        Ok(Data {
+            token: shared.http.cached_bot_token.get().ok_or(())?.clone(),
+            provider: shared.provider.clone(),
+            shared,
+        })
     }
-    selected.ok_or(())
 }
 
 pub(super) async fn on_error(error: poise::FrameworkError<'_, Data, Error>) {
@@ -388,45 +399,21 @@ impl SharedData {
         channel: ChannelId,
         provider: &ProviderKind,
     ) -> Result<Data, Error> {
-        use crate::services::channel_roles::config_projection::{
-            channel_name, known_thread_parent,
+        let id = session_runtime::known_thread_parent(channel).unwrap_or(channel.get());
+        let policy = ChannelPolicy {
+            binding: ChannelId::new(id),
+            provider_name: channel_name(id),
+            is_dm: false,
         };
-        let parent = known_thread_parent(channel)
-            .map(ChannelId::new)
-            .unwrap_or(channel);
-        let name = channel_name(parent.get());
-        let role = settings::direct_role_binding(parent, name.as_deref())
+        direct_role_binding(policy.binding, policy.provider_name.as_deref())
             .ok_or("채널에 등록된 에이전트가 없어요.")?;
         let registry = self
             .health_registry()
             .ok_or("봇 연결을 확인하지 못했어요.")?;
-        let mut selected = None;
-        for shared in registry.all_shared_for_provider(provider).await {
-            let settings = shared.settings.read().await;
-            if !settings::bot_settings_allow_channel(&settings, parent)
-                || settings.agent.as_deref().is_some_and(|a| {
-                    !a.trim().is_empty() && !a.trim().eq_ignore_ascii_case(&role.role_id)
-                })
-            {
-                continue;
-            }
-            drop(settings);
-            if selected.is_some() {
-                return Err("채널에 사용할 봇이 둘 이상이에요.".into());
-            }
-            let token = shared
-                .http
-                .cached_bot_token
-                .get()
-                .ok_or("봇이 준비되지 않았어요.")?
-                .clone();
-            selected = Some(Data {
-                shared,
-                token,
-                provider: provider.clone(),
-            });
-        }
-        selected.ok_or_else(|| "선택한 AI의 봇이 채널에 연결되지 않았어요.".into())
+        policy
+            .runtime(&registry, Some(provider))
+            .await
+            .map_err(|()| "선택한 AI의 봇 연결을 확인해 주세요.".into())
     }
 }
 impl Data {
@@ -456,7 +443,6 @@ impl Data {
         let provider =
             crate::db::agents::channel_ai(pool, channel.get(), parent.get(), &self.provider, None)
                 .await?;
-        self.shared.transfer_waiting(channel).await?;
         let provider = if stop
             && let Some((_, Some(answering))) =
                 crate::db::agents::channel_selection(pool, channel.get()).await?
@@ -485,8 +471,13 @@ impl Data {
             .as_ref()
             .ok_or("채널 저장소가 없습니다.")?;
         let id = channel.get();
-        crate::db::agents::channel_ai(pool, id, id, &self.provider, Some(target)).await?;
-        self.shared.transfer_waiting(channel).await?;
+        let parent =
+            crate::services::channel_roles::config_projection::known_thread_parent(channel)
+                .unwrap_or(id);
+        crate::db::agents::channel_ai(pool, id, parent, &self.provider, Some(target)).await?;
+        if let Err(error) = self.shared.transfer_waiting(channel).await {
+            tracing::warn!(%error, "queued channel transfer deferred");
+        }
         Ok(())
     }
 }

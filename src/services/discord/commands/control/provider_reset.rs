@@ -63,6 +63,15 @@ pub async fn reset_provider_session_if_pending(
             return Some(unverified_reset());
         };
         if state["reset"][provider.as_str()] == true {
+            if crate::services::discord::agy_delivery::autonomous::has_running(
+                channel_id.get(),
+                provider.as_str(),
+            ) || crate::db::agents::background(pool, channel_id.get(), provider.as_str())
+                .await
+                .unwrap_or(true)
+            {
+                return Some(unverified_reset());
+            }
             let result =
                 reset_channel_provider_state(io, shared, provider, channel_id, true, start).await;
             if !matches!(result, ManagedReset::Refused(_))

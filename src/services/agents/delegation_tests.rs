@@ -601,8 +601,14 @@ agents:
   - id: secretary
     name: Secretary
     channel: {id: "42", owner_id: " 8 "}
-      codex: {id: "43", owner_id: 9}
-      antigravity: {id: "44"}
+  - id: other
+    name: Other
+    provider: codex
+    channel: {id: "43", owner_id: 9}
+  - id: fallback
+    name: Fallback
+    provider: antigravity
+    channel: {id: "44"}
 "#,
     )
     .unwrap();

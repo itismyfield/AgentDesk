@@ -242,6 +242,7 @@ pub async fn handle_event(
                 }
                 position = gate::IntakePosition::enter(ctx, data, event);
             }
+            if !settings::receives(observation.effective_channel_id(),crate::services::channel_roles::config_projection::channel_name(observation.effective_channel_id().get()).as_deref(),&data.provider){return Ok(())}
             let forum = (observation.effective_channel_id() != channel_id).then_some(observation.effective_channel_id());
             thread_read.finish(if forum.is_some() { "thread" } else { "no_thread_proof" });
             #[cfg(unix)]
@@ -290,11 +291,16 @@ pub async fn handle_event(
             if gateway_gate(receiver.as_str()).current()==GatewayOwnership::Lost{return Ok(())}
             if observation.validate(receiver,&*data.shared.settings.read().await,Some(false)).is_err(){return Ok(())}
             let selected=data.selected(channel_id,observation.effective_channel_id(),new_message.content.trim().eq_ignore_ascii_case("!stop")).await?;
-            let (data,ctx)=match selected.as_ref(){
-                Some(target)=>(target,target.shared.http.cached_serenity_ctx.get().ok_or("selected runtime unavailable")?),
-                None=>(data,ctx),
-            };
-            let current_bot_id=ctx.cache.current_user().id;
+            let data=selected.as_ref().unwrap_or(data);
+            let mut dispatch_ctx;
+            let (ctx,current_bot_id)=if selected.is_some(){
+                if let Some(target)=data.shared.http.cached_serenity_ctx.get(){(target,target.cache.current_user().id)}else{
+                    dispatch_ctx=ctx.clone();
+                    dispatch_ctx.http=data.shared.http.owner_bot()?;
+                    let id=adk_runtime::services::discord_http::admitted(dispatch_ctx.http.get_current_user()).await?.id;
+                    (&dispatch_ctx,id)
+                }
+            }else{(ctx,ctx.cache.current_user().id)};
             let now = std::time::Instant::now();
             let entries = &data.shared.dispatch.intake_dedup;
             gate::sweep_message_ids(entries, now);
@@ -361,7 +367,7 @@ pub async fn handle_event(
             let policy = Span::start(message, "policy_http");
             let effective_channel_id = observation.effective_channel_id();
             let allowed = observation
-                .validate(receiver, &settings_snapshot, Some(false))
+                .validate(&data.provider, &settings_snapshot, Some(false))
                 .is_ok();
             policy.finish(if allowed { "accepted" } else { "rejected" });
             if !allowed {
@@ -371,7 +377,7 @@ pub async fn handle_event(
                 &settings_snapshot,
                 effective_channel_id,
                 &new_message.content,
-                ctx.cache.current_user().id,
+                current_bot_id,
             ) {
                 let ts = chrono::Local::now().format("%H:%M:%S");
                 tracing::info!(

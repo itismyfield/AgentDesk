@@ -2,7 +2,6 @@
 mod tests {
     use crate::config::{Config, OnboardingConfig};
     use crate::domain::provider::ProviderKind;
-    use crate::services::provider::runtime::ProviderRuntimeExt;
 
     fn parse(yaml: &str) -> OnboardingConfig {
         serde_yaml::from_str(yaml).unwrap()
@@ -105,13 +104,9 @@ mod tests {
         )
         .unwrap();
         crate::config_live_reload::install(crate::config::load_from_path(&path).unwrap());
-        for name in ["dev", "dev-cc", "dev-ag", "dev-qw"] {
-            assert!(ProviderKind::Codex.is_channel_supported(Some(name), false, None));
-            assert!(!ProviderKind::Claude.is_channel_supported(Some(name), false, None));
-            assert_eq!(
-                ProviderKind::resolve_channel_provider(Some(name), Some(&ProviderKind::Claude)),
-                Some(ProviderKind::Claude)
-            );
-        }
+        assert_eq!(
+            crate::config_live_reload::default_channel_provider(),
+            Some(ProviderKind::Codex)
+        );
     }
 }

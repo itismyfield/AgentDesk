@@ -317,8 +317,8 @@ fn quoted(rows: &History, channel: u64, guild: &str, fresh: bool) -> String {
         recent().find(|(_, r)| !r.0),
         recent().find(|(_, r)| r.0),
         rows.iter().find(|(_, r)| !r.0),
-        recent().find(|(_, r)| r.0 && r.1.contains("결과")),
-        recent().find(|(_, r)| r.0 && r.1.contains("파일")),
+        recent().find(|(_, r)| r.0 && r.1.contains("결과") || r.0 && r.1.contains("exit code")),
+        recent().find(|(_, r)| r.0 && r.1.contains("파일") || r.0 && r.1.contains("diff --git")),
     ];
     let mut selected = BTreeMap::new();
     let mut room = 16000usize - 1024;
@@ -353,7 +353,7 @@ fn quoted(rows: &History, channel: u64, guild: &str, fresh: bool) -> String {
     }
     let missing = rows.len() - selected.len();
     if missing + cut > 0 {
-        out.push_str(&format!("{missing}개 생략, {cut}개 일부 생략 ({first}–{last}). https://discord.com/channels/{guild}/{channel}/{first}\n"));
+        out.push_str(&format!("{missing}개 생략, {cut}개 일부 생략 ({first}–{last}). https://discord.com/channels/{guild}/{channel}/{first}\n허용된 기록은 GET /api/agents/{{id}}/transcripts?channel_id={channel}&before={first} 및 /api/agents/{{id}}/transcripts/{{turn_id}}에서 확인하세요.\n"));
     }
     for row in selected.values() {
         out.push_str(row)
@@ -381,9 +381,10 @@ impl ChannelRecentContextManifestInput {
             return Ok(None);
         }
         let r = &state["read"][p];
-        let reset = r["session"]
-            .as_str()
-            .is_some_and(|old| Some(old) != session);
+        let reset = session.is_none()
+            || r["session"]
+                .as_str()
+                .is_some_and(|old| Some(old) != session);
         let floor = state["floor"].as_u64().unwrap_or_default();
         let seen = if reset {
             floor
@@ -465,6 +466,11 @@ impl ChannelRecentContextManifestInput {
                 if s["floor"] != state["floor"] || s["provider"] != p || !s["previous"].is_null() {
                     return false;
                 }
+                if s["last"] != state["last"] && s["read"][p]["from"].is_null() {
+                    s["read"][p]["from"] = high.into();
+                    s["read"][p]["revision"] =
+                        (s["read"][p]["revision"].as_u64().unwrap_or_default() + 1).into();
+                }
                 s["read"][p]["pending"] = pending;
                 true
             })
@@ -499,7 +505,11 @@ mod tests {
         assert!(
             prompt.contains("원본1 ") && prompt.contains("원본105 ") && prompt.contains("끝105")
         );
-        assert!(prompt.contains("생략") && prompt.contains("channels/4/5/1"));
+        assert!(
+            prompt.contains("생략")
+                && prompt.contains("channels/4/5/1")
+                && prompt.contains("transcripts?channel_id=5")
+        );
         assert!(prompt.find("끝105").unwrap() < prompt.find("마지막 답").unwrap());
     }
 

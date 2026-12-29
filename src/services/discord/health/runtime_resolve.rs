@@ -52,12 +52,7 @@ impl HealthRegistry {
         &self,
         bindings: &crate::db::agents::AgentChannelBindings,
     ) -> Option<String> {
-        let resolve = |raw: &str| {
-            crate::config::resolve_channel_alias(raw)
-                .or_else(|| raw.parse::<u64>().ok())
-                .filter(|id| *id != 0)
-        };
-        let id = resolve(&bindings.primary_channel()?)?;
+        let id = crate::config::channel_snowflake(&bindings.primary_channel()?)?;
         let provider = bindings.resolved_primary_provider_kind()?;
         self.active_turn_id_for_channel(id, &provider).await
     }
@@ -78,10 +73,12 @@ async fn find_direct_channel_shared(
     channel_id: ChannelId,
     owner_provider: &ProviderKind,
 ) -> Result<Option<(Arc<SharedData>, bool)>, String> {
-    use crate::services::discord::provider_handles_channel;
+    use crate::services::discord::{provider_handles_channel, settings as routing};
     let provider_name = owner_provider.as_str();
+    let parent = ChannelId::new(crate::services::tui_o::cutover::writer_policy_channel(
+        channel_id.get(),
+    ));
     let mut matches = Vec::new();
-    let parent = crate::services::tui_o::cutover::writer_policy_channel(channel_id.get());
     let mut probes = Vec::new();
     for shared in shared_candidates {
         let settings = shared.settings.read().await;
@@ -93,14 +90,24 @@ async fn find_direct_channel_shared(
     }
     let explicit = !matches.is_empty();
     if !explicit {
-        for (shared, settings) in probes {
-            let owns = match shared.gateway_io() {
-                Some(ctx) => {
-                    provider_handles_channel(&ctx, owner_provider, &settings, channel_id).await
-                }
-                None => settings.allowed_channel_ids.contains(&parent),
+        let name = crate::services::channel_roles::config_projection::channel_name(parent.get());
+        let bound = routing::direct_role_binding(parent, name.as_deref()).is_some();
+        for (shared, s) in probes {
+            let admitted = if bound || s.allowed_channel_ids.contains(&parent.get()) {
+                routing::validate_bot_channel_routing(
+                    &s,
+                    owner_provider,
+                    parent,
+                    name.as_deref(),
+                    false,
+                )
+                .is_ok()
+            } else if let Some(ctx) = shared.gateway_io() {
+                provider_handles_channel(&ctx, owner_provider, &s, channel_id).await
+            } else {
+                false
             };
-            if owns {
+            if admitted {
                 matches.push(shared);
             }
         }

@@ -6,6 +6,13 @@ use super::terminal_choice::{Mode, choices, saved_mode, switch_mode};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 
 pub fn mode(provider: &ProviderKind, channel: u64) -> Result<Mode, String> {
+    if PANE
+        .get()
+        .and_then(|lookup| lookup(channel, provider.as_str()))
+        == Some(false)
+    {
+        return Ok(Mode::Stream);
+    }
     resolve_mode(channel, *provider == ProviderKind::Antigravity)
 }
 
@@ -57,22 +64,12 @@ pub fn relayed(channel: u64) -> bool {
     agy || resolve_mode(channel, false) == Ok(Mode::Stream)
 }
 
-pub(crate) fn additional_provider(p: &str, channel: u64) -> bool {
-    let parent = policy_channel(channel).to_string();
-    crate::config_live_reload::current().is_some_and(|cfg| {
-        cfg.agents.iter().any(|a| {
-            !a.provider.eq_ignore_ascii_case(p)
-                && a.channel.as_ref().and_then(|c| c.channel_id()).as_deref() == Some(&parent)
-        })
-    })
-}
+pub(crate) static PANE: OnceLock<fn(u64, &str) -> Option<bool>> = OnceLock::new();
 
 pub fn uses_relay(provider: &ProviderKind, channel: u64) -> bool {
     match provider {
         ProviderKind::Antigravity => true,
-        ProviderKind::Claude | ProviderKind::Codex => {
-            additional_provider(provider.as_str(), channel) || relayed(channel)
-        }
+        ProviderKind::Claude | ProviderKind::Codex => mode(provider, channel) == Ok(Mode::Stream),
         _ => false,
     }
 }

@@ -759,7 +759,7 @@ fn grouped_tool_journal_names_a_version_older_readers_refuse() {
         terminal,
     };
     let plan = Plan::record(seal, None, Some(DONE_FOOTER.into()), None).unwrap();
-    Journal::live_recorded(root, lease, turn, None, false)
+    Journal::live_for(root, lease, turn, None, None)
         .unwrap()
         .seal(plan.stamp())
         .unwrap();
@@ -908,7 +908,7 @@ async fn agy_unconfirmed_image_does_not_hold_the_rest_of_the_turn() {
             },
         };
         let plan = Plan::record(seal, None, Some(DONE_FOOTER.into()), None).unwrap();
-        Journal::live_recorded(root, lease, turn, None, false)
+        Journal::live_for(root, lease, turn, None, None)
             .unwrap()
             .seal(plan.stamp())
             .unwrap();
@@ -1299,11 +1299,11 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
         None,
     )
     .unwrap();
-    Journal::live_recorded(root, lease, (execution, &[], None), None, false)
+    Journal::live_for(root, lease, (execution, &[], None), None, None)
         .unwrap()
         .seal(plan.stamp())
         .unwrap();
-    let path = root.join("o_store/7/agy-delivery/100.json");
+    let path = root.join("o_store/7/agy-delivery/antigravity/100.json");
     let sealed = std::fs::read(&path).unwrap();
     let mut replay = Replay::recover_recorded(root, &gate, epoch, &plan).unwrap();
     assert!(matches!(
@@ -1318,7 +1318,9 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
         [7]
     );
     assert_eq!(
-        recovery::sealed_plans(root, 7).unwrap().as_slice(),
+        recovery::sealed_plans(root, 7, "antigravity")
+            .unwrap()
+            .as_slice(),
         std::slice::from_ref(&plan)
     );
 
@@ -1475,7 +1477,12 @@ async fn clear_hands_back_the_exact_posted_turn_without_clearing_its_successor()
         );
         let deadline =
             tokio::time::Instant::now() + adk_runtime::services::discord_http::REQUEST_LIMIT;
-        let mut clear = Box::pin(wait_for_channel_writers(root.to_owned(), channel, deadline));
+        let mut clear = Box::pin(wait_for_channel_writers(
+            root.to_owned(),
+            "antigravity",
+            channel,
+            deadline,
+        ));
         assert!(futures::poll!(clear.as_mut()).is_pending());
         assert!(
             close_for_clear(root, &gate, epoch, channel, execution)
@@ -1598,7 +1605,7 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
             )
             .unwrap(),
         );
-        Journal::live_recorded(root.path(), lease, (execution, &[], None), None, false)
+        Journal::live_for(root.path(), lease, (execution, &[], None), None, None)
             .unwrap()
             .seal(plan.stamp())
             .unwrap();
@@ -1965,7 +1972,7 @@ async fn recorded_unsent_custody_releases_only_the_old_turn_and_wakes_its_next_i
     .seal_unsent(FailureCause::Other)
     .unwrap();
     assert!(plan.body.is_empty());
-    let plans = recovery::sealed_plans(root.path(), 7).unwrap();
+    let plans = recovery::sealed_plans(root.path(), 7, "antigravity").unwrap();
     assert_eq!(plans, [plan]);
     assert!(
         finish_recorded(
@@ -1980,7 +1987,11 @@ async fn recorded_unsent_custody_releases_only_the_old_turn_and_wakes_its_next_i
         .await
         .unwrap()
     );
-    assert!(recovery::sealed_plans(root.path(), 7).unwrap().is_empty());
+    assert!(
+        recovery::sealed_plans(root.path(), 7, "antigravity")
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(
         wire.messages.lock().unwrap()[0].content,
         "-# ⚠️ 오류\nprovider가 응답을 완료하지 못했어요."
@@ -3166,10 +3177,16 @@ fn recorded_twenty_chunk_turn() -> (tempfile::TempDir, TurnLease, String, Plan) 
     )
     .unwrap();
     assert_eq!(plan.body.len(), 20);
-    Journal::live_recorded(root.path(), lease, (execution, &[], None), None, true)
-        .unwrap()
-        .seal(plan.stamp())
-        .unwrap();
+    Journal::live_for(
+        root.path(),
+        lease,
+        (execution, &[], None),
+        None,
+        Some("antigravity"),
+    )
+    .unwrap()
+    .seal(plan.stamp())
+    .unwrap();
     (root, lease, body, plan)
 }
 
@@ -3227,7 +3244,7 @@ async fn only_the_first_agy_text_replies_to_the_original_discord_message() {
         };
         let plan = Plan::record(seal, None, Some(DONE_FOOTER.into()), None).unwrap();
         assert!(plan.body.len() > 1);
-        Journal::live_recorded(root, lease, recorded, None, false)
+        Journal::live_for(root, lease, recorded, None, None)
             .unwrap()
             .seal(plan.stamp())
             .unwrap();
@@ -3296,7 +3313,7 @@ async fn contended_journals_stay_pending_while_unlocked_turns_settle_once() {
     let pending = unfinished(root, 7).unwrap();
     assert!(matches!(pending.as_slice(), [turn] if turn.lease == lease && turn.sealed));
     drop(replay);
-    let lock = root.join("o_store/7/agy-delivery/100.lock");
+    let lock = root.join("o_store/7/agy-delivery/antigravity/100.lock");
     std::fs::remove_file(&lock).unwrap();
     std::fs::create_dir(&lock).unwrap();
     for (result, step) in [

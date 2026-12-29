@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::num::NonZeroU64;
 
 use anyhow::{Result, ensure};
 
@@ -74,18 +73,8 @@ pub(super) fn validate(config: &Config) -> anyhow::Result<()> {
                     );
                 }
             }
-        }
-        for (provider, channel) in agent.binding() {
-            if channel.e2e_cell.is_some()
-                && !channel
-                    .channel_id()
-                    .is_some_and(|id| id.parse::<NonZeroU64>().is_ok())
-            {
-                tracing::warn!(
-                    agent = %agent.id,
-                    provider,
-                    "Ignoring e2e_cell without a positive Discord channel ID"
-                );
+            if c.e2e_cell.is_some() && c.channel_id().is_none() {
+                tracing::warn!(agent=%agent.id, provider=%agent.provider, "Ignoring e2e_cell without a positive Discord channel ID");
             }
         }
     }
@@ -118,7 +107,7 @@ pub(crate) enum SelectedChannelKind {
 fn selected_kinds(config: &Config, warn: bool) -> Result<BTreeMap<u64, SelectedChannelKind>> {
     let writer = &tui_o_of(config).writer;
     if writer.all_tui.is_none() && writer.all_tui() {
-        let kinds = all_tui_kinds(config).and_then(|kinds| {
+        let kinds = collect_kinds(config, "tui_o.writer.all_tui", None).and_then(|kinds| {
             sites(config, &kinds.keys().copied().collect())?;
             Ok(kinds)
         });
@@ -134,7 +123,7 @@ fn selected_kinds(config: &Config, warn: bool) -> Result<BTreeMap<u64, SelectedC
             writer.channels.is_empty(),
             "tui_o.writer.all_tui cannot be combined with a non-empty tui_o.writer.channels"
         );
-        return all_tui_kinds(config);
+        return collect_kinds(config, "tui_o.writer.all_tui", None);
     }
     ensure!(
         !writer.channels.contains(&0),
@@ -192,19 +181,6 @@ fn tui_kind(
     })
 }
 
-pub(crate) fn agent_bindings(
-    config: &Config,
-) -> impl Iterator<Item = (u64, &str, &AgentChannelConfig, Option<&str>)> {
-    config.agents.iter().flat_map(|agent| {
-        agent.binding().filter_map(move |(provider, channel)| {
-            let id = channel.channel_id()?.parse::<u64>().ok()?;
-            let home = normalized_id(channel.o_home.as_deref())
-                .or_else(|| normalized_id(agent.o_home.as_deref()));
-            Some((id, provider, channel, home))
-        })
-    })
-}
-
 pub(crate) fn normalized_id(id: Option<&str>) -> Option<&str> {
     id.map(str::trim).filter(|id| !id.is_empty())
 }
@@ -229,43 +205,35 @@ pub(crate) fn registered_kinds(
     key: &str,
     channels: &BTreeSet<u64>,
 ) -> Result<BTreeMap<u64, SelectedChannelKind>> {
+    collect_kinds(config, key, Some(channels))
+}
+
+fn collect_kinds(
+    config: &Config,
+    key: &str,
+    listed: Option<&BTreeSet<u64>>,
+) -> Result<BTreeMap<u64, SelectedChannelKind>> {
     let mut kinds = BTreeMap::new();
-    for (id, channel_provider, channel, _) in agent_bindings(config) {
-        if !channels.contains(&id) {
+    for (id, provider, c, _) in config.agent_bindings() {
+        if listed.is_some_and(|ids| !ids.contains(&id)) {
             continue;
         }
-        let kind =
-            tui_kind(config, key, id, channel_provider, channel)?.map_err(anyhow::Error::msg)?;
-        if let Some(previous) = kinds.insert(id, kind) {
+        let kind = match tui_kind(config, key, id, provider, c)? {
+            Ok(k) => Some(k),
+            Err(e) if listed.is_some() => anyhow::bail!(e),
+            Err(_) => None,
+        };
+        if let Some(prior) = kinds.insert(id, kind) {
             ensure!(
-                previous == kind,
+                kind == prior,
                 "{key}: channel {id} has conflicting providers"
             );
         }
     }
-    Ok(kinds)
-}
-
-fn all_tui_kinds(config: &Config) -> Result<BTreeMap<u64, SelectedChannelKind>> {
-    const KEY: &str = "tui_o.writer.all_tui";
-    let (mut kinds, mut skipped) = (BTreeMap::new(), BTreeSet::new());
-    for (id, channel_provider, channel, _) in agent_bindings(config) {
-        let Ok(kind) = tui_kind(config, KEY, id, channel_provider, channel)? else {
-            skipped.insert(id);
-            continue;
-        };
-        if let Some(previous) = kinds.insert(id, kind) {
-            ensure!(
-                previous == kind,
-                "{KEY}: channel {id} has conflicting providers"
-            );
-        }
-    }
-    if let Some(id) = skipped.iter().find(|id| kinds.contains_key(id)) {
-        anyhow::bail!("{KEY}: channel {id} has conflicting providers");
-    }
-    ensure!(!kinds.contains_key(&0), "{KEY} rejects channel 0");
-    Ok(kinds)
+    Ok(kinds
+        .into_iter()
+        .filter_map(|(id, k)| Some((id, k?)))
+        .collect())
 }
 
 fn sites(
@@ -290,7 +258,7 @@ fn sites(
         }
     };
     let mut sites = BTreeMap::new();
-    for (id, _, _, home) in agent_bindings(config) {
+    for (id, _, _, home) in config.agent_bindings() {
         if !selected.contains(&id) {
             continue;
         }

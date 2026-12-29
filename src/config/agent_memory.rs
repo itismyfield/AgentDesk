@@ -137,6 +137,21 @@ fn default_memory_backend() -> String {
 }
 
 impl Config {
+    pub(crate) fn agent_bindings(
+        &self,
+    ) -> impl Iterator<Item = (u64, &str, &AgentChannelConfig, Option<&str>)> {
+        self.agents.iter().filter_map(|a| {
+            let c = a.channel.as_ref()?;
+            let home = c
+                .o_home
+                .iter()
+                .chain(&a.o_home)
+                .map(|s| s.trim())
+                .find(|v| !v.is_empty());
+            Some((c.channel_id()?.parse().ok()?, a.provider.as_str(), c, home))
+        })
+    }
+
     pub fn secretary_scope(
         &self,
         channel_id: u64,

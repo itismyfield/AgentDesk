@@ -992,18 +992,17 @@ impl TurnStart<'_> {
         let recent = if self.compact || self.opening {
             None
         } else if crate::domain::human_input::is_real_discord_message_id_value(message.get())
-            && !session.expired
             && let Some(history) =
                 crate::services::discord::prompt_builder::ChannelRecentContextManifestInput::unread(
                     pool,
                     provider.as_str(),
-                    shared
-                        .http
-                        .cached_serenity_ctx
-                        .get()
-                        .map(|ctx| ctx.http.as_ref()),
+                    shared.http.bot().as_deref(),
                     channel,
-                    agy_resume.as_deref().or(session.session_id.as_deref()),
+                    if session.expired || session.cleared {
+                        None
+                    } else {
+                        agy_resume.as_deref().or(session.session_id.as_deref())
+                    },
                     message.get(),
                     &turn.source_message_ids,
                 )

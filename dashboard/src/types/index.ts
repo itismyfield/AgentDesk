@@ -35,7 +35,6 @@ export interface Agent {
   stats_tasks_done: number;
   stats_tokens: number;
   discord_channel_id?: string | null;
-  discord_channel_id_alt?: string | null;
   created_at: number;
 }
 

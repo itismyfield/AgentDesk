@@ -297,26 +297,25 @@ pub async fn channel_ai(
     let mut tx = pool.begin().await?;
     let key = id.to_string();
     let address = Setting("channel_ai", &key);
-    let mut saved = address.lock_preference(&mut tx).await?;
-    let first = saved.is_none();
-    let inherited = first && parent != id;
-    if inherited {
-        saved = Setting("channel_ai", &parent.to_string())
-            .read(&mut *tx)
-            .await?;
+    let saved = address.lock_preference(&mut tx).await?;
+    let mut state: Value = serde_json::from_str(saved.as_deref().unwrap_or("{}"))?;
+    let missing = state["provider"].is_null();
+    if missing {
+        let parent_state = if parent != id {
+            Setting("channel_ai", &parent.to_string())
+                .read(&mut *tx)
+                .await?
+        } else {
+            None
+        };
+        let inherited: Value = serde_json::from_str(parent_state.as_deref().unwrap_or("{}"))?;
+        state["provider"] = inherited["provider"]
+            .as_str()
+            .unwrap_or(initial.as_str())
+            .into();
     }
-    let mut state = match saved {
-        Some(raw) => serde_json::from_str::<serde_json::Value>(&raw)?,
-        None => serde_json::json!({"provider":initial.as_str()}),
-    };
-    let current = state["provider"]
-        .as_str()
-        .and_then(ProviderKind::from_str)
-        .filter(ProviderKind::is_supported)
+    let current = channel_provider(&state, "provider")
         .ok_or_else(|| anyhow::anyhow!("invalid channel AI"))?;
-    if inherited {
-        state = serde_json::json!({"provider":current.as_str(),"after":0})
-    }
     if let Some(target) = change {
         anyhow::ensure!(
             target.is_supported() && current == *initial,
@@ -334,17 +333,12 @@ pub async fn channel_ai(
             "앞선 AI 전환을 마친 뒤에 다시 선택해 주세요."
         );
         if target != &current {
-            let unknown:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intake_outbox WHERE provider=$1 AND channel_id=$2 AND replay_disposition='started_unclassified' AND replay_request_key LIKE 'discord:%' AND NOT EXISTS (SELECT 1 FROM turns WHERE turn_id='discord:'||$2||':'||user_msg_id))").bind(current.as_str()).bind(&key).fetch_one(&mut *tx).await?;
-            anyhow::ensure!(
-                !unknown,
-                "입력 전달 여부를 확인 중입니다. 확인 후 다시 선택해 주세요."
-            );
             state["previous"] = current.as_str().into();
         }
         state["provider"] = target.as_str().into();
         state["after"] = state["consumed"].as_u64().unwrap_or_default().into();
     }
-    if change.is_some() || first {
+    if change.is_some() || missing {
         address.put(&mut *tx, &state.to_string(), true).await?;
     }
     tx.commit().await?;
@@ -364,11 +358,21 @@ pub async fn update_channel<T>(
     let saved = setting.lock_preference(&mut tx).await?;
     let mut state: Value = serde_json::from_str(saved.as_deref().unwrap_or("{}"))?;
     let out = change(&mut state);
-    if saved.is_some() {
-        setting.put(&mut *tx, &state.to_string(), true).await?;
-    }
+    setting.put(&mut *tx, &state.to_string(), true).await?;
     tx.commit().await?;
     Ok(out)
+}
+
+pub async fn background(pool: &PgPool, id: u64, p: &str) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions WHERE provider=$1 AND (channel_id=$2 OR thread_channel_id=$2) AND status='awaiting_bg')").bind(p).bind(id.to_string()).fetch_one(pool).await
+}
+
+pub async fn answering(pool: &PgPool, channel: u64, p: &str) -> sqlx::Result<bool> {
+    let done =
+        crate::db::turns::input_recorded_sql("('discord:'||r.channel_id||':'||r.user_msg_id)");
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT EXISTS(SELECT 1 FROM sessions WHERE provider=$1 AND channel_id=$2 AND status IN ('working','turn_active'))
+        OR EXISTS(SELECT 1 FROM intake_outbox r WHERE r.provider=$1 AND r.channel_id=$2 AND r.replay_disposition='started_unclassified' AND r.replay_request_key LIKE 'discord:%' AND NOT {done})")))
+    .bind(p).bind(channel.to_string()).fetch_one(pool).await
 }
 
 pub async fn finish_switch(
@@ -438,16 +442,18 @@ pub async fn channel_selection(
     if state["provider"].is_null() {
         return Ok(None);
     }
-    let provider = |key: &str| {
-        state[key]
-            .as_str()
-            .and_then(ProviderKind::from_str)
-            .filter(ProviderKind::is_supported)
-    };
     Ok(Some((
-        provider("provider").ok_or_else(|| anyhow::anyhow!("invalid channel AI"))?,
-        provider("previous"),
+        channel_provider(&state, "provider")
+            .ok_or_else(|| anyhow::anyhow!("invalid channel AI"))?,
+        channel_provider(&state, "previous"),
     )))
+}
+
+fn channel_provider(state: &Value, key: &str) -> Option<ProviderKind> {
+    state[key]
+        .as_str()
+        .and_then(ProviderKind::from_str)
+        .filter(ProviderKind::is_supported)
 }
 
 pub async fn retire_transferred(

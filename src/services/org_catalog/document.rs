@@ -136,12 +136,17 @@ impl RegistrationDocument {
         &self,
     ) -> Result<impl Iterator<Item = (u64, ProviderKind)> + '_, String> {
         self.validate()?;
+        Ok(self.0.registered())
+    }
+}
+
+impl OrgSchema {
+    pub(crate) fn registered(&self) -> impl Iterator<Item = (u64, ProviderKind)> + '_ {
         let bindings = self
-            .0
             .channels
             .as_ref()
             .and_then(|channels| channels.by_id.as_ref());
-        Ok(bindings
+        bindings
             .into_iter()
             .flatten()
             .filter_map(move |(id, binding)| {
@@ -149,11 +154,11 @@ impl RegistrationDocument {
                 let provider = binding
                     .provider
                     .as_deref()
-                    .or_else(|| self.0.agents.get(&binding.agent)?.provider.as_deref())
+                    .or_else(|| self.agents.get(&binding.agent)?.provider.as_deref())
                     .and_then(ProviderKind::from_str)
                     .filter(ProviderKind::is_supported)?;
                 Some((id, provider))
-            }))
+            })
     }
 }
 

@@ -928,7 +928,7 @@ mod tests {
             let omitted = "agents:\n  - id: relay\n    name: Relay\n    channel: {id: '42'}\n";
             fixture.install(
                 omitted,
-                &omitted.replace("    channels:", "    link_previews: true\n    channels:"),
+                &omitted.replace("    channel:", "    link_previews: true\n    channel:"),
             );
             let _relation = force_relation_for_test(43, Relation::Child { parent: 42 });
             tokio::runtime::Builder::new_current_thread()

@@ -214,7 +214,7 @@ pub fn agy_imessage_writer(
     }
     crate::services::turn_host::recorded_seat(destination, logical_channel)?;
     let ready = || {
-        let target = cutover::boot_snapshot()?.agy_target(destination)?;
+        let target = cutover::boot_snapshot()?.relay_target(destination)?;
         let root = crate::config::runtime_root()?;
         if !idle_scan_complete(&root) {
             return None;

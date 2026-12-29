@@ -42,38 +42,25 @@ pub fn registered_channel_snapshot() -> (Vec<RegisteredChannelBinding>, bool) {
     let Some(config) = crate::config::runtime_config_optional() else {
         return (bindings.into_values().collect(), false);
     };
-    for agent in &config.agents {
-        for (provider_key, channel) in agent.binding() {
-            if !crate::config::retired_providers::binding_runs(provider_key, channel) {
-                continue;
-            }
-            let Some(channel_id) = channel
-                .channel_id()
-                .and_then(|value| value.parse::<u64>().ok())
-            else {
-                continue;
+    merge_registered(&mut bindings, &config);
+    (bindings.into_values().collect(), complete)
+}
+
+pub fn merge_registered(
+    bindings: &mut BTreeMap<u64, RegisteredChannelBinding>,
+    config: &crate::config::Config,
+) {
+    for (id, key, c, _) in config.agent_bindings() {
+        if let Some(owner_provider) = ProviderKind::from_str(key).filter(ProviderKind::is_supported)
+        {
+            let binding = RegisteredChannelBinding {
+                channel_id: id,
+                owner_provider,
+                fallback_name: c.all_names().into_iter().next(),
             };
-            let Some(owner_provider) =
-                config_projection::binding_provider(agent, provider_key, channel)
-                    .filter(ProviderKind::is_supported)
-            else {
-                continue;
-            };
-            let fallback_name = channel
-                .channel_name()
-                .or_else(|| channel.aliases().into_iter().next());
-            bindings.insert(
-                channel_id,
-                RegisteredChannelBinding {
-                    channel_id,
-                    owner_provider,
-                    fallback_name,
-                },
-            );
+            bindings.insert(id, binding);
         }
     }
-
-    (bindings.into_values().collect(), complete)
 }
 
 pub fn channels_owned_by_other_providers(

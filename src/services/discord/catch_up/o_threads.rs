@@ -128,7 +128,11 @@ pub(super) fn candidate_allowed(
     }
     let channel = candidate.channel_id.get();
     let parent = policy_channel(provider, channel);
-    if crate::config::remote_agents::binding(channel).is_some()
+    if !settings::receives(
+        ChannelId::new(parent),
+        candidate.fallback_name.as_deref(),
+        provider,
+    ) || crate::config::remote_agents::binding(channel).is_some()
         || crate::config::remote_agents::binding(parent).is_some()
         || super::super::session_runtime::known_thread_parent(candidate.channel_id)
             .is_some_and(|id| crate::config::remote_agents::binding(id).is_some())
@@ -237,7 +241,6 @@ pub(super) async fn enqueue_recovered_message<A: CatchUpDiscordApi + ?Sized>(
             else {
                 return Ok(None);
             };
-            shared.transfer_waiting(channel_id).await?;
             if p == *provider {
                 return Ok(None);
             }

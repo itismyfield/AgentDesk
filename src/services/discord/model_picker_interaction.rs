@@ -292,6 +292,11 @@ pub(super) async fn handle_model_picker_interaction(
                     )
                 };
                 let target = other.as_ref().unwrap_or(data);
+                if other.is_some() {
+                    data.choose(target_channel_id, &p)
+                        .await
+                        .map_err(std::io::Error::other)?;
+                }
                 let saved = persist_model_picker_notice(
                     &target.shared,
                     &target.token,
@@ -303,9 +308,6 @@ pub(super) async fn handle_model_picker_interaction(
                 if other.is_none() {
                     return Ok(saved);
                 }
-                data.choose(target_channel_id, &p)
-                    .await
-                    .map_err(std::io::Error::other)?;
                 Ok(format!(
                     "진행 중인 답이 끝나면 {}가 다음 글부터 답합니다. {saved}",
                     p.display_name()

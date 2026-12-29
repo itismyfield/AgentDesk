@@ -433,8 +433,12 @@ async fn idle_agy_selector(
 }
 
 pub fn agy_delivery_idle(shared: &SharedData, channel: ChannelId) -> bool {
-    crate::services::agy_acp::recorded_steering::active(channel.get()).is_none()
-        && !crate::services::discord::agy_delivery::custody_open(channel.get())
+    crate::services::agy_acp::recorded_steering::active_for(channel.get(), shared.provider.as_str())
+        .is_none()
+        && !crate::services::discord::agy_delivery::custody_for(
+            channel.get(),
+            shared.provider.as_str(),
+        )
         && !shared.delivery_lease(channel).is_held()
 }
 
