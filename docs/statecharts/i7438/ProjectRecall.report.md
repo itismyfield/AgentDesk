@@ -11,11 +11,11 @@
 | 전이 | 조건과 결과 | 코드 |
 |---|---|---|
 | Init | 이미 보낸 1의 보고를 기다린다. 정상 실행은 턴 진행 중에, 배포 전 누락은 0만 있는 영수증에서 시작한다. | `P/agent.rs:25,323`, `db/turns.rs:395,415`, `domain/pipeline/settle.rs:117` |
-| Reserve | 예약한 시도에 연결된 입력만 골라 주 입력이 없는 티켓에 번호를 보존한다. | `Q/v2.rs:325,363,450`, `Q/v2/source_admission.rs:426,536`, `Q/v2/origin.rs:12,95`, `N/state.rs:1719,1789` |
+| Reserve | 예약한 시도에 연결된 입력만 골라 주 입력이 없는 티켓에 번호를 보존한다. | `Q/v2.rs:325,363,450`, `Q/v2/source_admission.rs:426,536`, `Q/v2/origin.rs:14,97`, `N/state.rs:1719,1789` |
 | Confirm | 같은 턴 안에서 실행됐다는 증거와 첫 키 전 거절을 구분한다. | `F/active_supply.rs:829,936`, `F/native_effects.rs:36,66`, `N/state.rs:2021,2329`, `Q/v2/refused.rs:7` |
 | Close | 같은 실행과 종료 범위에 속한 글의 번호만 주 영수증에 합친다. 거절된 글의 개별 실패 처리는 유지한다. | `F/active_supply.rs:933,954,971`, `F/native_effects.rs:158,480`, `D/receipt_settle.rs:6,38`, `db/turns.rs:238` |
 | Time | 예정 전, 예정 시각부터 5분 미만, 5분 이상을 차례로 본다. | `domain/pipeline/settle.rs:121`, `P/agent.rs:36,236` |
-| Observe | 실제 현재 번호의 끝, 자리, 세션과 자식 세션, 처리 중인 입력을 확인한다. | `P/agent.rs:201,237,323`, `db/dispatched_sessions/hosted_execution.rs:27,31`, `services/routines/discord_port.rs:162`, `Q/v2/origin.rs:179` |
+| Observe | 실제 현재 번호의 끝, 자리, 세션과 자식 세션, 처리 중인 입력을 확인한다. | `P/agent.rs:201,237,323`, `db/dispatched_sessions/hosted_execution.rs:27,31`, `services/routines/discord_port.rs:162`, `Q/v2/origin.rs:181` |
 | Schedule | 자리가 있고 예정 시각에 끝을 확인했거나 5분이 지나 유휴가 확인되면 최신 실행과 대조한 뒤 한 번호만 올린다. | `P/agent.rs:237,279,305–318`, `P/mod.rs:57` |
 | Block | 실행할 수 없으면 실행 상태에 이유를 남긴다. 새 보고나 재호출 때 지운다. | `P/planner.rs:315,456`, `P/agent.rs:189,239,312,481`, `domain/pipeline/settle.rs:75`, `db/projects/phases.rs:69,104,133,169` |
 | Admit | 예정된 재호출은 다음 턴으로 보낸다. 같은 번호가 이미 접수됐으면 그 결과를 사용한다. | `P/agent.rs:444–462`, `D/health/routine_ports.rs:304–328`, `D/queue_io/input_owner/drive.rs:787` |
@@ -36,7 +36,7 @@
 | Antigravity 공식 | `services/session_host/surface_policy.rs:49`, `M/headless_turn/replay_start.rs:43–62` | 프로젝트 글은 릴레이의 다음 턴으로 보낸다. |
 | 릴레이의 턴 끝 | `M/headless_turn.rs:476` → `M/intake_turn/agy_recorded.rs:395` → `D/agy_delivery/projection.rs:307` → `services/agy_acp/steering.rs:195–207` | 해당 턴의 번호를 유지하고 별도 합류가 확인된 메시지 키를 더한다. |
 | 화면의 턴 끝 | `F/active_supply.rs:1387–1394` 또는 `589,638,667` → `812,971` | 통상 관찰과 종료 시 재확인이 같은 발행 함수를 쓴다. 재확인 호출부는 같은 파일의 239, 342행과 `D/commands/control/native/settlement.rs:209`이다. |
-| 첫 키 전 거절·실행 미확인 | `N/state.rs:2021`, `Q/v2/refused.rs:7`, `F/active_supply.rs:836–869,933` | 주 영수증에서 제외한다. 단독 거절 영수증은 `Q/v2/origin.rs:90`이 담당한다. |
+| 첫 키 전 거절·실행 미확인 | `N/state.rs:2021`, `Q/v2/refused.rs:7`, `F/active_supply.rs:836–869,933` | 주 영수증에서 제외한다. 단독 거절 영수증은 `Q/v2/origin.rs:92`이 담당한다. |
 
 ## 유한 모델의 범위
 

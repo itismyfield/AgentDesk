@@ -1,5 +1,7 @@
 use super::super::compat::read;
-use super::super::v2_types::{AdmissionBind, BindAt, InputAttempt, OwedDrop, SnapshotV2};
+use super::super::v2_types::{
+    AdmissionBind, AttemptIdentity, BindAt, InputAttempt, OwedDrop, SnapshotV2,
+};
 use super::Owner;
 use crate::db::turns::TerminalOutcome;
 use crate::domain::agent_handoff::{InterruptPolicy, ROUTINE_SOURCE, is_ops_origin};
@@ -92,7 +94,7 @@ impl SnapshotV2 {
         self.owe(message_id, origins, outcome, at_ms, retained_reason);
     }
 
-    pub(super) fn attempt_origins(&self, attempt: &super::AttemptIdentity) -> Vec<String> {
+    pub(super) fn attempt_origins(&self, attempt: &AttemptIdentity) -> Vec<String> {
         self.admission_binds
             .iter()
             .filter(|bind| bind.for_attempt(attempt))
