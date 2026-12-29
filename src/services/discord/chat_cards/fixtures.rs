@@ -35,13 +35,32 @@ pub async fn pressed(pool: &PgPool, provider: &str, channel: u64, parent: u64) -
         .bind(&token).bind(channel as i64).bind(provider).bind(sample().snapshot()).bind((parent!=channel).then_some(parent as i64)).execute(pool).await.unwrap();
     let mut button = click(&token, 0, 0);
     button.channel_id = poise::serenity_prelude::ChannelId::new(channel);
-    button.user.id = 200.into();
-    assert!(
-        accept(pool, &button, provider, |_, _| true)
-            .await
-            .unwrap()
-            .is_some()
+    press(pool, button, provider).await
+}
+
+#[cfg(unix)]
+pub async fn press_continue(pool: &PgPool, child: u64, parent: u64, message: u64) -> Value {
+    let mut button = click("continue", 0, 0);
+    button.data.custom_id = "a2c:continue".into();
+    button.channel_id = child.into();
+    button.message.channel_id = button.channel_id;
+    button.message.id = message.into();
+    button.channel = Some(
+        serde_json::from_value(json!({
+            "type":11,"id":child.to_string(),"parent_id":parent.to_string()
+        }))
+        .unwrap(),
     );
+    press(pool, button, "claude").await
+}
+
+#[cfg(unix)]
+async fn press(pool: &PgPool, mut button: ComponentInteraction, provider: &str) -> Value {
+    button.user.id = 200.into();
+    let token = accept(pool, &button, provider, |_, _| true)
+        .await
+        .unwrap()
+        .expect("card press accepted");
     sqlx::query_scalar("SELECT pending_payload FROM discord_chat_cards WHERE card_token=$1")
         .bind(token)
         .fetch_one(pool)

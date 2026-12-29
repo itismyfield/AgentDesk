@@ -596,6 +596,102 @@ async fn turn_start_refusals_and_new_session_contract_pg() {
 }
 
 #[cfg(unix)]
+#[test]
+fn continue_reaches_the_live_thread_once_after_restart_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+    use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
+    use crate::services::discord::{
+        adk_session::build_namespaced_session_key,
+        chat_cards::fixtures::press_continue,
+        health::{inject_hook, register_inject_runtime, test_support::admit_child_thread},
+        make_shared_data_for_tests, ready_gateway_for_test,
+        tui_prompt_relay::relay_e2e::discord_mock,
+    };
+    use crate::services::session_host::{
+        HostKind,
+        registry::session_core_rig_tests::{FakeCore, boot_config},
+    };
+    let provider = ProviderKind::Claude;
+    for (parent, kind) in [
+        (981_750_100_000_001_u64, HostKind::HerdrCore),
+        (981_750_300_000_001, HostKind::Rex),
+    ] {
+        let root = crate::config::TestRuntimeRootGuard::with_env_lock();
+        let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+        let child = parent + 1;
+        let core = FakeCore::start(kind);
+        let id = parent.to_string();
+        let at = ("test-node", id.as_str(), &provider);
+        let config = boot_config(at, kind, &[&core]);
+        let _hosts = crate::config::session_hosts::force_config_for_test(&config);
+        crate::config_live_reload::install(config);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .on_thread_start(core.thread_installer(at, &[]))
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let db = TestPostgresDb::create().await;
+            let pool = db.connect_and_migrate().await;
+            let hash = make_shared_data_for_tests().token_hash.clone();
+            let mut owner = test_support::owner(&child.to_string());
+            owner.runtime_root = root.path().display().to_string();
+            owner.discord_token_hash = hash.clone();
+            owner.logical_key = provider.build_tmux_session_name(&format!("relay-t{child}"));
+            let key = build_namespaced_session_key(&hash, &provider, &owner.logical_key);
+            let mut execution = test_support::record(&owner, "live-thread", HostedState::Bound);
+            drop(core.take_over(&mut execution, &[]));
+            test_support::seed_session_row_hashed(
+                &pool,
+                &key,
+                child,
+                &hash,
+                Some(test_support::wire(&execution)),
+            )
+            .await;
+            let registry = Arc::new(HealthRegistry::new());
+            let shared = register_inject_runtime(&registry, &[parent], Some(pool.clone())).await;
+            let _ready = admit_child_thread(parent.into(), child.into(), ClaudeTui);
+            let mock = discord_mock::DiscordMockState::new();
+            mock.name_channel(parent, "relay");
+            mock.add_thread(child, parent);
+            let (proxy, gateway, server) = discord_mock::start(mock).await;
+            ready_gateway_for_test(
+                &shared,
+                discord_mock::serenity_context(proxy, gateway).await,
+            );
+            crate::db::agents::insert_agent_channels_for_tests(&pool, "hosts", Some(&id), None)
+                .await;
+            let app = router(Some(pool.clone()), Some(registry));
+            let _start = inject_hook::start_without_gateway(child);
+            let _parent_start = inject_hook::start_without_gateway(parent);
+            let press = async |id| press_continue(&pool, child, parent, id).await.to_string();
+            let body = press(8).await;
+            for _ in 0..2 {
+                let (status, reply) = deliver(&app, "hosts", &body).await;
+                assert_eq!(status, StatusCode::OK, "{kind:?}: {reply}");
+                assert_eq!(reply["channel_id"], child.to_string());
+            }
+            core.world().sessions[0].end(None);
+            let (status, refused) = deliver(&app, "hosts", &press(9).await).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
+            assert_eq!(refused["detail"], "thread_execution_unverified");
+            assert_eq!(
+                inject_hook::started_inputs(child),
+                ["이어서 진행해 주세요."]
+            );
+            assert!(inject_hook::started_inputs(parent).is_empty());
+            inject_hook::clear(child);
+            inject_hook::clear(parent);
+            server.abort();
+            drop(app);
+            pool.close().await;
+            db.drop().await;
+        });
+    }
+}
+
+#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn owner_channel_deliver_is_admitted_pg() {
     use crate::services::discord::health::{register_inject_runtime, test_support};
