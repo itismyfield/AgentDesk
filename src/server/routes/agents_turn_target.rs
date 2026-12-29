@@ -37,9 +37,8 @@ mod binding {
         bindings: &crate::db::agents::AgentChannelBindings,
     ) -> bool {
         bindings
-            .all_channels()
-            .into_iter()
-            .any(|channel| channel_identifier_matches(&channel, override_channel))
+            .bound_channel()
+            .is_some_and(|channel| channel_identifier_matches(channel, override_channel))
     }
 
     pub struct AgentTurnTarget {

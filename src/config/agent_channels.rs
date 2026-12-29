@@ -50,7 +50,7 @@ pub struct ChannelExecution {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct AgentChannelConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub o_home: Option<String>,

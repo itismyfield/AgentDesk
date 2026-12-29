@@ -37,10 +37,12 @@ pub(super) async fn persist_model_picker_notice(
     provider: &crate::domain::provider::ProviderKind,
     next: Option<Option<String>>,
 ) -> std::io::Result<String> {
-    save_model(shared, token, channel, provider, next)
-        .await
-        .map(|(_, notice)| notice)
-        .map_err(|(_, error)| error)
+    use super::commands::channel_settings::SettingOutcome::{Failed, Refused};
+    match save_model(shared, token, channel, provider, next).await {
+        Ok((Failed | Refused, notice)) => Err(std::io::Error::other(notice)),
+        Ok((_, notice)) => Ok(notice),
+        Err((_, error)) => Err(error),
+    }
 }
 
 use super::model_catalog::settings::{save_model, validated_model};
@@ -156,19 +158,17 @@ pub(super) async fn handle_model_picker_interaction(
                     )
                 };
                 let target = other.as_ref().unwrap_or(data);
-                if other.is_some() {
-                    data.choose(target_channel_id, &p)
-                        .await
-                        .map_err(std::io::Error::other)?;
-                }
-                let saved = persist_model_picker_notice(
+                let prepare = persist_model_picker_notice(
                     &target.shared,
                     &target.token,
                     target_channel_id,
                     &p,
                     next,
-                )
-                .await?;
+                );
+                let saved = data
+                    .choose(target_channel_id, &p, async { Ok(prepare.await?) })
+                    .await
+                    .map_err(std::io::Error::other)?;
                 if other.is_none() {
                     return Ok(saved);
                 }
@@ -325,7 +325,7 @@ mod truthful_tests {
             Some(Some("opus".into())),
         )
         .await;
-        assert!(change.unwrap().contains("E2E"));
+        assert!(change.unwrap_err().to_string().contains("E2E"));
         let saved = crate::services::discord::settings::load_bot_settings("test-token");
         assert_eq!(
             saved.channel_model_overrides[&channel.to_string()],

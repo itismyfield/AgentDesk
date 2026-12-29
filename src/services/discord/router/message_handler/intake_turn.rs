@@ -500,13 +500,13 @@ pub(super) async fn handle_text_message(
                 release_unstarted_turn(shared, channel_id, &cancel_token).await;
                 clear_view("attachment_prepare_failed").await;
                 if let Some(owner) = start.owner {
-                    owner.hold_before_submit("prepare_failed").await;
+                    let outcome = refused.settle(owner, io, channel_id).await;
                     let _ = shared.transfer_waiting(channel_id).await;
-                    return Ok(IntakeExecution::Deferred);
+                    return Ok(outcome);
                 }
                 return Err(match refused {
-                    Unprepared::Uploads(error) => error.into(),
-                    Unprepared::NoConversation => "agy has no conversation to compact".into(),
+                    Unprepared::Retry(error) => error.into(),
+                    Unprepared::Rejected(reason) => reason.into(),
                 });
             }
         };
@@ -581,7 +581,6 @@ pub struct Selection {
     pub fast_mode_channel: ChannelId,
     pub cleared: bool,
     pub expired: bool,
-    reset_refused: bool,
     pub prep_started: std::time::Instant,
 }
 
@@ -654,25 +653,18 @@ impl Selection {
         ))
         .unwrap_or(DispatchProfile::Full);
         let fast_mode_channel = feature_key(shared, channel, parent).await;
-        use crate::services::discord::{
-            commands::control::reset_provider_session_if_pending as reset,
-            shared_state::ManagedReset,
-        };
-        let reset_refused = if pending_reset.is_some() {
-            let pending = reset(
+        if pending_reset.is_some() {
+            crate::services::discord::commands::control::reset_provider_session_if_pending(
                 io.clone(),
                 shared,
                 provider,
                 channel,
                 fast_mode_channel,
                 pending_reset,
-            );
-            matches!(pending.await, Some(ManagedReset::Refused(_)))
-        } else {
-            false
-        };
+            )
+            .await;
+        }
         let mut selection = Self {
-            reset_refused,
             project: thread.project,
             path,
             session_id,
@@ -688,10 +680,6 @@ impl Selection {
             expired: false,
             prep_started: std::time::Instant::now(),
         };
-        if reset_refused {
-            selection.mark_expired();
-            return selection;
-        }
         selection.refresh(shared, channel).await;
         selection.channel_name = session_channel_name(shared, channel)
             .await
@@ -735,7 +723,7 @@ impl Selection {
         transition: &tokio::sync::OwnedMutexGuard<()>,
         claimed: Option<&Arc<CancelToken>>,
     ) -> Result<(), &'static str> {
-        if self.reset_refused {
+        if shared.reset_pending(channel).await.unwrap_or(true) {
             return Err("provider_reset_pending");
         }
         if let Some(name) = self.channel_name.as_deref() {
@@ -851,8 +839,26 @@ pub(super) struct Prepared {
 }
 
 pub(super) enum Unprepared {
-    Uploads(String),
-    NoConversation,
+    Retry(String),
+    Rejected(&'static str),
+}
+
+impl Unprepared {
+    pub(super) async fn settle(
+        &self,
+        owner: OwnerTurn,
+        io: &TurnIo,
+        channel: ChannelId,
+    ) -> IntakeExecution {
+        if let Self::Rejected(reason) = self
+            && (io.replay.send)(channel, reason).await.is_ok()
+        {
+            owner.fail_locally().await;
+            return IntakeExecution::ConsumedProtected;
+        }
+        owner.hold_before_submit("prepare_failed").await;
+        IntakeExecution::Deferred
+    }
 }
 
 pub(super) enum Running {
@@ -930,7 +936,7 @@ impl TurnStart<'_> {
             _ => None,
         };
         if self.compact && agy_resume.is_none() {
-            return Err(Unprepared::NoConversation);
+            return Err(Unprepared::Rejected("agy has no conversation to compact"));
         }
         let starter = match self.parent {
             Some((parent, _))
@@ -974,7 +980,7 @@ impl TurnStart<'_> {
                 )
                 .await
                 .map_err(|e| {
-                    Unprepared::Uploads(format!("이전 글 조회 실패로 입력을 보류했습니다. {e}"))
+                    Unprepared::Retry(format!("이전 글 조회 실패로 입력을 보류했습니다. {e}"))
                 })?
         {
             Some(history)
@@ -1001,7 +1007,14 @@ impl TurnStart<'_> {
         );
         let uploads = super::input_payload::prepare_uploads(self.uploads, pool)
             .await
-            .map_err(Unprepared::Uploads)?;
+            .map_err(|error| match error {
+                crate::services::cluster::attachment_transfer::store::ReadError::Rejected(_) => {
+                    Unprepared::Rejected(
+                        "첨부 파일을 확인하지 못했어요. 수와 크기를 확인한 뒤 다시 보내 주세요.",
+                    )
+                }
+                other => Unprepared::Retry(other.to_string()),
+            })?;
         let (mut prompt, system) = if self.compact {
             ("/compact".to_owned(), String::new())
         } else {
@@ -1068,8 +1081,8 @@ impl TurnStart<'_> {
         if recent_from_channel
             && (system.len() + prompt.len() + 8192) as u64 > provider.default_context_window()
         {
-            return Err(Unprepared::Uploads(
-                "이전 글과 현재 지시를 담을 공간이 부족해 보류했습니다.".into(),
+            return Err(Unprepared::Rejected(
+                "이전 글과 현재 지시를 담을 공간이 부족해요. 입력을 줄여 다시 보내 주세요.",
             ));
         }
         if self.opening {

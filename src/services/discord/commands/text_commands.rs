@@ -171,7 +171,10 @@ pub async fn handle_text_command(
             if let Ok(target) = target
                 && data.shared.accepts_command(&msg.author).await
                 && target.shared.accepts_command(&msg.author).await
-                && data.choose(channel_id, &provider).await.is_ok()
+                && data
+                    .choose(channel_id, &provider, std::future::ready(Ok(())))
+                    .await
+                    .is_ok()
             {
                 format!("다음 답변 AI로 {}를 선택했어요.", provider.as_str())
             } else {

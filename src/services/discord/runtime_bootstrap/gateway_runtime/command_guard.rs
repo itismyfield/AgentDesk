@@ -464,24 +464,43 @@ impl Data {
             .map(Some)
     }
 
-    pub(in crate::services::discord) async fn choose(
+    pub(in crate::services::discord) async fn choose<T>(
         &self,
         channel: ChannelId,
         target: &ProviderKind,
-    ) -> Result<(), Error> {
+        prepare: impl std::future::Future<Output = Result<T, Error>>,
+    ) -> Result<T, Error> {
+        use crate::db::agents::{channel_ai, channel_snapshot, check_channel_choice};
+        if target == &self.provider {
+            return prepare.await;
+        }
         let pool = self
             .shared
             .pg_pool
             .as_ref()
             .ok_or("채널 저장소가 없습니다.")?;
         let id = channel.get();
-        let parent =
-            crate::services::channel_roles::config_projection::known_thread_parent(channel)
-                .unwrap_or(id);
-        crate::db::agents::channel_ai(pool, id, parent, &self.provider, Some(target)).await?;
+        let guard = self
+            .shared
+            .session_transition_locks
+            .lock(channel)
+            .try_lock_owned()
+            .map_err(|_| "대화 전환이 진행 중이에요. 잠시 후 다시 시도해 주세요.")?;
+        let state = channel_snapshot(pool, id)
+            .await
+            .map_err(|_| "채널 담당을 확인하지 못했어요.")?;
+        check_channel_choice(pool, &id.to_string(), &state, &self.provider, target).await?;
+        let result = prepare.await?;
+        channel_ai(pool, id, id, &self.provider, Some(target))
+            .await
+            .map_err(|error| {
+                tracing::warn!(%error, "channel selection commit failed");
+                "대상 AI 준비 후 선택 저장을 확인하지 못했어요. /status에서 확인해 주세요."
+            })?;
+        drop(guard);
         if let Err(error) = self.shared.transfer_waiting(channel).await {
             tracing::warn!(%error, "queued channel transfer deferred");
         }
-        Ok(())
+        Ok(result)
     }
 }

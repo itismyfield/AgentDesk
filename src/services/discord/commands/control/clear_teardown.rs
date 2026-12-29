@@ -28,13 +28,12 @@ pub(super) async fn finish(
     channel: crate::domain::ids::ChannelId,
     mut report: ClearReport,
 ) -> anyhow::Result<ClearReport> {
-    #[cfg(not(unix))]
-    let _ = provider;
     #[cfg(unix)]
     let undone = report.native_completion.is_some() || report.execution.is_some();
     #[cfg(unix)]
     if *provider == ProviderKind::Claude
-        && (report.conversation_reset || !(undone || report.end_unconfirmed))
+        && (report.conversation_reset
+            || !(undone || report.end_unconfirmed || report.selector_only))
     {
         (shared.runtime_ports.archive_threads)(&shared.http, channel);
     }
@@ -50,6 +49,17 @@ pub(super) async fn finish(
             Ok(Err(error)) => report.fail("blocked_writer", &error),
             Err(_) => report.fail("blocked_writer", "writer readiness timed out"),
         }
+    }
+    if report.selector_cleared()
+        && let Some(pool) = &shared.pg_pool
+        && crate::db::agents::channel_snapshot(pool, channel.get()).await?["reset"]
+            [provider.as_str()]
+            == true
+    {
+        crate::db::agents::update_channel(pool, channel.get(), |s| {
+            s["reset"][provider.as_str()] = false.into()
+        })
+        .await?;
     }
     if !report.confirmed() {
         if let Some(mailbox) = shared.mailbox_peek(channel) {
@@ -131,10 +141,10 @@ pub(super) async fn end_session(
             HostedEnd::Ended | HostedEnd::Unconfirmed => return,
         }
     }
-    let row_end_confirmed = direct
+    let row_end_confirmed = relayed
         || endpoint.is_some()
         || ExecutionMode::for_channel(provider, channel) == ExecutionMode::NonTerminal;
-    report.end_unconfirmed |= !row_end_confirmed;
+    report.selector_only = !row_end_confirmed;
     if let Some(key) = session_key {
         let close_row =
             stopped_turn && row_end_confirmed && transition.is_some() && endpoint.is_none();

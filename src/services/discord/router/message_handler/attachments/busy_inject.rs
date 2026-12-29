@@ -10,7 +10,9 @@ pub async fn prepare_busy_uploads(
     if uploads.is_empty() {
         return Ok(Vec::new());
     }
-    let prepared = materialize::prepare(uploads, pool).await?;
+    let prepared = materialize::prepare(uploads, pool)
+        .await
+        .map_err(|e| e.to_string())?;
     if !prepared.has_materialized_files() {
         return Ok(prepared.records);
     }

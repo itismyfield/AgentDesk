@@ -189,7 +189,7 @@ async fn delegation_parent_uses_verified_requester_thread_pg() {
         .await
         .unwrap()
         .unwrap();
-    assert!(!bindings.all_channels().contains(&requester.to_string()));
+    assert!(!bindings.binds_channel(&requester.to_string()));
     let scope = delegation_requester(
         &host.pool,
         &host.registry,

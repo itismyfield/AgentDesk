@@ -57,7 +57,7 @@ fn channel_owner(
         if exact {
             return bindings.binds_channel(name);
         }
-        bindings.channel_values().any(|bound| {
+        bindings.bound_channel().is_some_and(|bound| {
             if bound.bytes().all(|b| b.is_ascii_digit()) {
                 name.split('-').any(|part| part == bound)
             } else {

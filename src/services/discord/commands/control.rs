@@ -34,6 +34,17 @@ pub use provider_reset::{reset_channel_provider_state, reset_provider_session_if
 use crate::domain::ids::ChannelId;
 
 impl SharedData {
+    pub(in crate::services::discord) async fn reset_pending(
+        &self,
+        channel: ChannelId,
+    ) -> anyhow::Result<bool> {
+        let Some(pool) = &self.pg_pool else {
+            return Ok(false);
+        };
+        let state = crate::db::agents::channel_snapshot(pool, channel.get()).await?;
+        Ok(state["reset"][self.provider.as_str()] == true)
+    }
+
     pub(in crate::services::discord) async fn ready_for_input(
         self: &Arc<Self>,
         channel: ChannelId,
@@ -55,8 +66,16 @@ impl SharedData {
         let Some(io) = self.turn_io() else {
             return false;
         };
-        let clear = clear_with_audit(&io, self, &self.provider, channel, None, None);
-        Box::pin(clear).await.is_ok_and(|r| r.confirmed())
+        self.finish_pending_clear(&io, channel).await
+    }
+
+    pub(in crate::services::discord) async fn finish_pending_clear(
+        self: &Arc<Self>,
+        io: &TurnIo,
+        channel: ChannelId,
+    ) -> bool {
+        let clear = clear_with_audit(io, self, &self.provider, channel, None, None);
+        Box::pin(clear).await.is_ok_and(|r| r.selector_cleared())
     }
 }
 
@@ -256,12 +275,6 @@ async fn clear_with_audit(
     ))
     .await;
 
-    if pending
-        && report.confirmed()
-        && let Some(pool) = pool
-    {
-        crate::db::agents::update_channel(pool, id, |s| s["reset"][p] = false.into()).await?;
-    }
     if relayed && report.confirmed() && report.conversation_reset {
         shared.turn_view_reconciler.clear_busy_injected(
             shared.clone(),

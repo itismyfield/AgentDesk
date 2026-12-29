@@ -432,6 +432,105 @@ async fn slash_clear_commits_and_warns_once_whatever_fails_pg() {
 }
 
 #[tokio::test]
+async fn one_channel_clear_skips_only_reset_offline_sessions_pg() {
+    use crate::db::agents::{answering, background, channel_snapshot, visible};
+    let rig = Rig::start_with_api(Recorder::start().await, ProviderKind::Claude).await;
+    let channel = ChannelId::new(1_479_671_304_258_218_000);
+    let id = channel.get();
+    map_channel(rig.shared(), channel, "one-clear").await;
+    visible(&rig.pool, id, "claude", &[id + 10], None)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO sessions (session_key, provider, channel_id, thread_channel_id, status, raw_provider_session_id)
+        VALUES ('offline','codex',$1,NULL,'idle','old'), ('child','codex',$1,$2,'awaiting_bg','child'),
+               ('sibling','codex',$1,$3,'turn_active','sibling')")
+        .bind(id.to_string()).bind((id+1).to_string()).bind((id+2).to_string()).execute(&rig.pool).await.unwrap();
+    assert!(
+        crate::db::agents::has_open_session(&rig.pool, id, "codex")
+            .await
+            .unwrap()
+    );
+    rig.clear(Entry::Text, channel).await;
+    assert!(channel_snapshot(&rig.pool, id).await.unwrap()["floor"].is_null());
+    crate::db::dispatched_sessions::reset_provider_session_pg(&rig.pool, "offline", true)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        !crate::db::agents::has_open_session(&rig.pool, id, "codex")
+            .await
+            .unwrap()
+    );
+    assert!(background(&rig.pool, id + 1, "codex").await.unwrap());
+    assert!(!background(&rig.pool, id, "codex").await.unwrap());
+    assert!(answering(&rig.pool, id + 2, "codex").await.unwrap());
+    assert!(!answering(&rig.pool, id, "codex").await.unwrap());
+    rig.clear(Entry::Slash, channel).await;
+    assert_eq!(
+        channel_snapshot(&rig.pool, id).await.unwrap()["floor"],
+        id + 10
+    );
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn one_channel_clear_finishes_after_background_before_next_input_pg() {
+    use crate::services::discord::{
+        mailbox_finish_turn, mailbox_try_start_turn_kinded, ready_gateway_for_test,
+    };
+    use crate::services::turn_orchestrator::ActiveTurnKind;
+    let rig = Rig::start_with_api(Recorder::start().await, ProviderKind::Claude).await;
+    let shared = rig.shared();
+    ready_gateway_for_test(shared, rig.ctx.clone());
+    let channel = ChannelId::new(1_479_671_304_258_219_000);
+    map_channel(shared, channel, "after-background").await;
+    sqlx::query(
+        "INSERT INTO sessions (session_key, provider, channel_id, status, claude_session_id)
+        VALUES ($1, 'claude', $2, 'idle', 'previous')",
+    )
+    .bind(rig.key(channel).await)
+    .bind(channel.to_string())
+    .execute(&rig.pool)
+    .await
+    .unwrap();
+    let token = Arc::new(CancelToken::new());
+    assert!(
+        mailbox_try_start_turn_kinded(
+            shared,
+            channel,
+            token.clone(),
+            UserId::new(OWNER),
+            MessageId::new(channel.get() + 1),
+            ActiveTurnKind::Background
+        )
+        .await
+    );
+    rig.clear(Entry::Text, channel).await;
+    assert!(!token.cancelled.load(Ordering::SeqCst));
+    assert_eq!(
+        crate::db::agents::channel_snapshot(&rig.pool, channel.get())
+            .await
+            .unwrap()["reset"]["claude"],
+        true
+    );
+    assert!(!shared.ready_for_input(channel, true).await);
+    assert_eq!(
+        rig.stored_selector(channel).await.as_deref(),
+        Some("previous")
+    );
+    mailbox_finish_turn(shared, &ProviderKind::Claude, channel).await;
+    assert!(shared.ready_for_input(channel, true).await);
+    assert_eq!(rig.stored_selector(channel).await, None);
+    assert_eq!(
+        crate::db::agents::channel_snapshot(&rig.pool, channel.get())
+            .await
+            .unwrap()["reset"]["claude"],
+        false
+    );
+    rig.finish().await;
+}
+
+#[tokio::test]
 async fn discord_clear_audits_verified_actor_once_pg() {
     use crate::test_support::wait::{WAIT_CAP, await_within};
 

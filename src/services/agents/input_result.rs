@@ -83,23 +83,18 @@ pub fn origin_channels(
     bindings: &AgentChannelBindings,
     delegated: Option<DelegatedChannel>,
 ) -> Vec<OriginChannel> {
-    let mut ids = Vec::new();
-    let bound = match delegated {
-        Some(worker) if worker.own_thread => Vec::new(),
-        _ => bindings.all_channels(),
-    };
-    let bound = bound.iter().filter_map(|c| resolve_channel(c));
-    for id in bound.chain(delegated.map(|worker| worker.id)) {
-        if !ids.contains(&id) {
-            ids.push(id);
-        }
-    }
+    let bound = bindings
+        .bound_channel()
+        .and_then(resolve_channel)
+        .filter(|id| delegated.is_none_or(|worker| !worker.own_thread && worker.id != *id));
     let providers = [
         ProviderKind::Claude,
         ProviderKind::Codex,
         ProviderKind::Antigravity,
     ];
-    ids.into_iter()
+    bound
+        .into_iter()
+        .chain(delegated.map(|worker| worker.id))
         .flat_map(|channel_id| {
             providers.iter().map(move |provider| OriginChannel {
                 provider: provider.as_str().to_string(),

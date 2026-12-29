@@ -255,14 +255,14 @@ mod command {
                 targets.push((target, port));
             }
             let report = self.run(io, shared, provider, channel, &actor).await?;
-            if !report.confirmed() {
+            if !report.selector_cleared() {
                 return Ok(report);
             }
             for (target, io) in targets {
                 let result = Self::Slash
                     .run(&io, &target.shared, &target.provider, channel, &actor)
                     .await?;
-                if !result.confirmed() {
+                if !result.selector_cleared() {
                     return Ok(result);
                 }
             }

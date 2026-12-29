@@ -63,35 +63,45 @@ pub(in crate::services::discord) async fn cmd_resume(
         .ok_or("세션 저장소를 확인하지 못했어요.")?;
     let registry = shared.health_registry();
     let trimmed = |v: String| Some(v.trim().to_owned()).filter(|v| !v.is_empty());
-    let body = crate::services::discord::health::resume_ports(registry.as_deref())
-        .resume_from_command(
-            pool,
-            &session_key,
-            session_id.and_then(trimmed),
-            cwd.and_then(trimmed),
-        )
+    let result = ctx
+        .data()
+        .choose(channel_id, provider, async {
+            if shared.reset_pending(channel_id).await.unwrap_or(true) {
+                return Err("초기화를 확인한 뒤 다시 시도해 주세요.".into());
+            }
+            let body = crate::services::discord::health::resume_ports(registry.as_deref())
+                .resume_from_command(
+                    pool,
+                    &session_key,
+                    session_id.and_then(trimmed),
+                    cwd.and_then(trimmed),
+                )
+                .await;
+            if body["ok"] != true {
+                let message = body["command_error"].as_str().unwrap_or(
+                    "세션을 이어받지 못했어요. 실행 컴퓨터와의 연결을 확인하고 다시 시도해 주세요.",
+                );
+                return Err(message.to_owned().into());
+            }
+            Ok(body)
+        })
         .await;
-
-    if body["ok"].as_bool() == Some(true) {
-        if provider != &ctx.data().provider {
-            ctx.data().choose(channel_id, provider).await?
+    match result {
+        Ok(body) => {
+            let id = body["target_session_id"].as_str().unwrap_or("?");
+            let path = body["target_cwd"].as_str().unwrap_or("?");
+            text_reply::say(
+                ctx,
+                format!(
+                    "{} 대화 `{id}`를 이어갑니다. 작업 폴더는 `{path}`입니다.",
+                    provider.display_name()
+                ),
+            )
+            .await?;
         }
-        let id = body["target_session_id"].as_str().unwrap_or("?");
-        let path = body["target_cwd"].as_str().unwrap_or("?");
-        text_reply::say(
-            ctx,
-            format!(
-                "{} 대화 `{id}`를 이어갑니다. 작업 폴더는 `{path}`입니다.",
-                provider.display_name()
-            ),
-        )
-        .await?;
-    } else {
-        let message = body["command_error"].as_str().unwrap_or(
-            "세션을 이어받지 못했어요. 실행 컴퓨터와의 연결을 확인하고 다시 시도해 주세요.",
-        );
-        text_reply::say(ctx, format!("⚠ /resume 실패: {message}")).await?;
+        Err(message) => {
+            text_reply::say(ctx, format!("⚠ /resume 실패: {message}")).await?;
+        }
     }
-
     Ok(())
 }

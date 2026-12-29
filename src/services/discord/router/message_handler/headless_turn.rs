@@ -316,6 +316,17 @@ pub async fn start_reserved_headless_turn_admitted(
             crate::services::turn_host::HostedRefusal::HostUnconfigured.to_string(),
         ));
     }
+    let ready = match shared.reset_pending(channel_id).await {
+        Ok(true) => shared.finish_pending_clear(io, channel_id).await,
+        Ok(false) => true,
+        Err(_) => false,
+    };
+    if !ready {
+        if let Some(owner) = owner {
+            owner.hold_before_submit("provider_reset_pending").await;
+        }
+        return Err(HeadlessTurnStartError::original_start_deferred());
+    }
     let claimed = super::super::turn_start::claim_reserved_headless_turn(
         shared,
         channel_id,
@@ -512,11 +523,14 @@ pub async fn start_reserved_headless_turn_admitted(
         Ok(prepared) => prepared,
         Err(refused) => {
             unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
+            if let Some(owner) = start.owner {
+                refused.settle(owner, io, channel_id).await;
+            }
             return Err(match refused {
-                Unprepared::Uploads(error) => HeadlessTurnStartError::Internal(error),
-                Unprepared::NoConversation => HeadlessTurnStartError::InvalidTarget(
-                    "agy has no conversation to compact".into(),
-                ),
+                Unprepared::Retry(error) => HeadlessTurnStartError::Internal(error),
+                Unprepared::Rejected(reason) => {
+                    HeadlessTurnStartError::InvalidTarget(reason.into())
+                }
             });
         }
     };

@@ -228,13 +228,36 @@ pub(in crate::services::discord) async fn reconcile_all_ready_idle_queues(
 pub fn spawn_turn_completion_idle_queue_listener(shared: Arc<SharedData>, provider: ProviderKind) {
     let mut rx = super::turn_completion_events::subscribe_turn_completion_events(shared.as_ref());
     super::task_supervisor::spawn_observed("turn_completion_idle_queue_listener", async move {
+        use crate::services::discord::pg_wakeup::{subscribe_intake, wake_intake};
+        let mut switches = shared.pg_pool.as_ref().map(|pool| {
+            let wake = subscribe_intake(pool, "channel-ai", provider.as_str());
+            wake_intake(pool, "channel-ai", provider.as_str());
+            wake
+        });
         reconcile_all_ready_idle_queues(&shared, &provider, "turn_completion_listener_start").await;
         #[cfg(any(test, feature = "test-support"))]
         for (channel_id, _) in shared.mailboxes.snapshot_all().await {
             cancel_backstop_test_support::set_listener_ready(channel_id);
         }
         loop {
-            match rx.recv().await {
+            let event = tokio::select! {
+                event = rx.recv() => event,
+                () = async { if let Some(wake) = &mut switches { wake.changed().await } }, if switches.is_some() => {
+                    let Some(pool) = &shared.pg_pool else { continue };
+                    match crate::db::agents::switching_channels(pool, provider.as_str()).await {
+                        Ok(ids) => for channel in ids.iter().filter_map(|id| id.parse::<ChannelId>().ok()) {
+                            if shared.owns_switch(channel)
+                                && let Err(error) = shared.transfer_waiting(channel).await
+                            {
+                                tracing::warn!(%error, "queued channel transfer deferred");
+                            }
+                        },
+                        Err(error) => tracing::warn!(%error, "channel selection unavailable"),
+                    }
+                    continue;
+                }
+            };
+            match event {
                 Ok(event) => {
                     if !event.queue_is_eligible() {
                         tracing::debug!(

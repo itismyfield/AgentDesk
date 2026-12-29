@@ -146,6 +146,8 @@ fn provider_exec_registry_conformance_invariant() {
             .to_string()
             .contains("unknown field")
     );
+    let typo = yaml.replace("providers:", "provdier:");
+    assert!(serde_yaml::from_str::<crate::config::AgentDef>(&typo).is_err());
     let catalog = public_provider_catalog();
     assert_eq!(
         catalog

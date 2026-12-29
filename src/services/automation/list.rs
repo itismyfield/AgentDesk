@@ -459,10 +459,7 @@ impl Automations {
                 .extend(shown.filter(|item| only.is_some() || filter.include_ended || item.live()));
         }
         let owners: HashMap<u64, &String> = (agents.iter())
-            .flat_map(|(agent, bindings)| {
-                let channels = bindings.all_channels().into_iter();
-                channels.filter_map(move |channel| Some((resolved(&channel)?, agent)))
-            })
+            .filter_map(|(agent, b)| Some((resolved(b.bound_channel()?)?, agent)))
             .collect();
         for (node, input) in inputs {
             let (kind, tag, state) = match input.kind {

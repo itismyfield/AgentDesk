@@ -1,4 +1,3 @@
-use crate::services::discord::formatting::text_reply;
 use crate::services::discord::id_bridge;
 
 use poise::CreateReply;
