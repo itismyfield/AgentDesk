@@ -1003,11 +1003,11 @@ impl ExpiryTurn {
             use crate::services::agy_acp::IdleRelay;
             if !self.unoccupied(pool, row).await
                 || !self.still_expired().await
-                || !agy_delivery_idle(&self.shared, self.channel)
+                || !agy_delivery_idle(&self.shared, self.channel, false)
             {
                 return Err("expired_hosted_not_closed");
             }
-            match end_agy_relay(record, false).await {
+            match end_agy_relay(record, false, false).await {
                 Ok(IdleRelay::Sealed) => {}
                 Ok(IdleRelay::Retiring) => return Err("expired_hosted_close_unfinished"),
                 Ok(IdleRelay::Pending) | Err(_) => return Err("expired_hosted_not_closed"),

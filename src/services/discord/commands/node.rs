@@ -47,17 +47,15 @@ fn node_option(
 ) -> serenity::CreateSelectMenuOption {
     let name = node.name();
     let end = super::super::formatting::byte_index_at_discord_message_units(&name, 100);
-    let option = serenity::CreateSelectMenuOption::new(&name[..end], node.instance_id.clone())
-        .description(if node.status == "online" {
+    let online = node.status == "online";
+    let selected = selected_instance_id == Some(node.instance_id.as_str());
+    serenity::CreateSelectMenuOption::new(&name[..end], node.instance_id.clone())
+        .description(if online {
             "연결됨"
         } else {
             "연결 확인 필요"
-        });
-    if selected_instance_id == Some(node.instance_id.as_str()) {
-        option.default_selection(true)
-    } else {
-        option
-    }
+        })
+        .default_selection(selected)
 }
 
 fn build_node_picker_components(
@@ -66,22 +64,16 @@ fn build_node_picker_components(
 ) -> Vec<serenity::CreateActionRow> {
     let mut options = vec![
         serenity::CreateSelectMenuOption::new("자동 선택", NODE_PICKER_RESET_VALUE)
-            .description("채널과 에이전트의 기본 설정을 따릅니다.")
+            .description("채널과 에이전트의 기본 설정을 따라요.")
             .default_selection(selected_instance_id.is_none()),
     ];
-    options.extend(
-        nodes
-            .iter()
-            .take(NODE_PICKER_MAX_OPTIONS - 1)
-            .map(|node| node_option(node, selected_instance_id)),
-    );
-    let menu = serenity::CreateSelectMenu::new(
-        NODE_PICKER_CUSTOM_ID,
-        serenity::CreateSelectMenuKind::String { options },
-    )
-    .placeholder("실행할 컴퓨터 선택")
-    .min_values(1)
-    .max_values(1);
+    let visible = nodes.iter().take(NODE_PICKER_MAX_OPTIONS - 1);
+    options.extend(visible.map(|node| node_option(node, selected_instance_id)));
+    let kind = serenity::CreateSelectMenuKind::String { options };
+    let menu = serenity::CreateSelectMenu::new(NODE_PICKER_CUSTOM_ID, kind)
+        .placeholder("실행할 컴퓨터 선택")
+        .min_values(1)
+        .max_values(1);
     vec![serenity::CreateActionRow::SelectMenu(menu)]
 }
 
@@ -116,10 +108,8 @@ pub(in crate::services::chat) async fn cmd_node(ctx: Context<'_>) -> Result<(), 
         None => "읽지 못했어요".into(),
         Some(_) => selected.map_or_else(|| "자동 선택".into(), name),
     };
-    let mut text = format!(
-        "**실행 컴퓨터 {}**\n고른 설정 {setting}",
-        name(&running.node)
-    );
+    let current = name(&running.node);
+    let mut text = format!("**실행 컴퓨터 {current}**\n고른 설정 {setting}");
     let nodes = choices(registry.as_deref().unwrap_or_default(), provider);
     let mut rows = Vec::new();
     use crate::services::session_host::surface_policy::{Relation, known_thread_parent, relation};
@@ -135,18 +125,12 @@ pub(in crate::services::chat) async fn cmd_node(ctx: Context<'_>) -> Result<(), 
     } else if nodes.is_empty() {
         text.push_str("\n이 AI를 실행할 수 있는 컴퓨터가 없어요.");
     } else if preference.is_some() {
-        text.push_str(
-            "\n선택하면 이 채널과 스레드의 대화를 비우고 아직 시작하지 않은 글도 새 컴퓨터에서 처리합니다.",
-        );
+        text.push_str("\n이 채널과 스레드의 대화를 비우고, 보내기 전인 글은 새 컴퓨터로 옮겨요.");
         rows = build_node_picker_components(&nodes, selected);
     }
-    let details = (nodes.len() >= NODE_PICKER_MAX_OPTIONS).then(|| {
-        nodes
-            .iter()
-            .map(NodeChoice::name)
-            .collect::<Vec<_>>()
-            .join("\n")
-    });
+    let names = nodes.iter().map(NodeChoice::name);
+    let details =
+        (nodes.len() >= NODE_PICKER_MAX_OPTIONS).then(|| names.collect::<Vec<_>>().join("\n"));
     let editable = !rows.is_empty();
     let posted = reply(ctx, &text, details, rows).await?;
     if !editable {
@@ -189,22 +173,17 @@ pub(in crate::services::chat) async fn handle_node_picker_interaction(
         })
         .map(|entry| entry.clone())
     else {
-        return ephemeral_reply(
-            ctx,
-            component,
-            "컴퓨터 선택 기한이 지났어요. `/node`를 다시 실행하세요.",
-        )
-        .await;
+        let expired = "컴퓨터 선택 기한이 지났어요. `/node`를 다시 실행해 주세요.";
+        return ephemeral_reply(ctx, component, expired).await;
     };
     if pending.owner != user_id {
-        return ephemeral_reply(ctx, component, "패널을 연 사용자만 조작할 수 있습니다.").await;
+        return ephemeral_reply(ctx, component, "패널을 연 사용자만 변경할 수 있어요.").await;
     }
 
     component
         .create_response(ctx, serenity::CreateInteractionResponse::Acknowledge)
         .await?;
-    let intake_routing = effective_intake_routing_config();
-    if !intake_routing.mode_is_enforce() {
+    if !effective_intake_routing_config().mode_is_enforce() {
         NODE_PICKER_PENDING.remove(&message_id);
         finish(ctx, component, DISABLED).await?;
         return Ok(());
@@ -213,57 +192,39 @@ pub(in crate::services::chat) async fn handle_node_picker_interaction(
         return Ok(());
     };
 
+    use crate::services::chat::outbound::ports::IdleClear;
     let channel = pending.target_channel_id.get();
-    let selected_instance = (selected != NODE_PICKER_RESET_VALUE).then_some(selected);
-    let Some(target) = selected_instance.clone().or_else(|| default_home(channel)) else {
-        return private_followup(ctx, component, "이 채널의 기본 컴퓨터를 확인할 수 없어요.").await;
+    let warn = |why| private_followup(ctx, component, why);
+    let selected = (selected != NODE_PICKER_RESET_VALUE).then_some(selected);
+    let Some(target) = selected.clone().or_else(|| default_home(channel)) else {
+        return warn("이 채널의 기본 컴퓨터를 확인할 수 없어요.").await;
     };
-    let nodes = match list_online_node_choices(&data.shared, &data.provider).await {
-        Ok(nodes) => nodes,
-        Err(_) => {
-            return private_followup(ctx, component, "컴퓨터 목록을 확인하지 못했어요.").await;
-        }
+    let Ok(nodes) = list_online_node_choices(&data.shared, &data.provider).await else {
+        return warn("컴퓨터 목록을 확인하지 못했어요.").await;
     };
     let Some(node) = nodes.iter().find(|node| node.instance_id == target) else {
-        return private_followup(
-            ctx,
-            component,
-            "선택한 컴퓨터에서 이 채널의 엔진을 실행할 수 없어요. 다른 컴퓨터를 선택해 주세요.",
-        )
-        .await;
+        return warn("이 AI를 실행할 수 있는 다른 컴퓨터를 골라 주세요.").await;
     };
     if let Some(reason) = node_selection_rejection(node, &data.provider, channel) {
-        return private_followup(ctx, component, reason).await;
+        return warn(reason).await;
     }
-
     let mut cleared = false;
-    let result = movement::apply(
-        crate::services::chat::outbound::ports::IdleClear(
-            &(&provider_http(&data.shared.http, ctx)).into(),
-            &data.shared,
-        ),
-        &pending,
-        selected_instance.as_deref(),
-        node.direct,
-        &mut cleared,
-    )
-    .await;
+    let io = (&provider_http(&data.shared.http, ctx)).into();
+    let runtime = IdleClear(&io, &data.shared);
+    let home = selected.as_deref();
+    let result = movement::apply(runtime, &pending, home, node.direct, &mut cleared).await;
     let content = match result {
         Ok(outcome) => format!("{} · {}", node.name(), home_write_note(&outcome)),
         Err(error) => {
             tracing::warn!(channel_id = %pending.target_channel_id, %error, "node selection refused");
             let at = error.downcast_ref::<IdleBlock>();
             let message = at.map_or(UNCLEAR, |at| movement::message(&at.reason));
-            match at {
-                _ if cleared => {
-                    "대화는 비웠지만 옮기지 못했어요. 컴퓨터 연결을 확인해 주세요.".to_owned()
-                }
-                Some(at) if at.channel != channel => {
-                    let action = movement::thread_action(&at.reason);
-                    format!("<#{}> 스레드에서 {action}", at.channel)
-                }
-                _ => message.to_owned(),
-            }
+            let notice = "일부 대화가 종료됐을 수 있어요. ";
+            let prefix = if cleared { notice } else { "" };
+            let thread = at
+                .filter(|at| at.channel != channel)
+                .map_or_else(String::new, |at| format!("<#{}> ", at.channel));
+            format!("{prefix}{thread}{message}")
         }
     };
     finish(ctx, component, &content).await?;

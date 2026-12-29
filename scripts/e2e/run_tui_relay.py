@@ -22,7 +22,6 @@ import argparse
 import concurrent.futures
 import copy
 import datetime as dt
-import errno
 import http.client
 import json
 import uuid
@@ -30,7 +29,6 @@ import math
 import os
 import re
 import signal
-import stat
 import subprocess
 import sys
 import time
@@ -1769,7 +1767,7 @@ def _assert_target_turn_active(
 
 
 def durable_probe_safety_gate(
-    *, base_url: str, cell: str, channel_id: str, runtime_root: Path, lease_run_id: str
+    *, base_url: str, cell: str, channel_id: str, lease_run_id: str
 ) -> dict[str, Any]:
     reasons: list[str] = []
     provider = cell_provider(cell)
@@ -1780,11 +1778,8 @@ def durable_probe_safety_gate(
             base_url, "/api/sessions", timeout=5
         )
         target = observed_target_mailbox(detail, channel_id, provider)
-        targets = [target] if target is not None else []
-        queue_reasons = _runtime_queue_violations(
-            runtime_root=runtime_root, provider=provider, channel_id=str(channel_id), mailboxes=targets,
-            persisted_queues=detail.get("persisted_queues"),
-        )
+        busy = target_busy_reasons(provider=provider, channel_id=channel_id, mailbox=target,
+                                   persisted_queues=detail.get("persisted_queues"))
     except Exception as error:  # noqa: BLE001 - unreadable safety state forbids injection
         source = "safety" if isinstance(error, assertions.AssertionError) and not isinstance(error, HarnessEvidenceError) else "harness"
         reason = f"safety state refused: {type(error).__name__}: {error}"
@@ -1796,10 +1791,9 @@ def durable_probe_safety_gate(
         }
     if status >= 400 or not isinstance(health, dict) or health.get("cluster_standby") is not False:
         reasons.append("cluster_standby is true or unreadable")
-    if not targets:
+    if target is None:
         reasons.append("target mailbox unavailable")
-    for mailbox in targets:
-        reasons.extend(_mailbox_busy_reasons(mailbox))
+    reasons.extend(busy)
     sessions = (
         sessions_payload.get("sessions")
         if isinstance(sessions_payload, dict)
@@ -1822,7 +1816,6 @@ def durable_probe_safety_gate(
             target_session = session_channel == str(channel_id) if session_channel else workspace in session_key
             if state in {"turn_active", "turn_busy", "active"} and target_session:
                 reasons.append(f"active target session={session_key or session_channel}")
-    reasons.extend(queue_reasons)
     held = lease._read_lease(lease.lease_path_for(cell))  # noqa: SLF001
     if not held or held.get("run_id") != lease_run_id:
         reasons.append("E2E cell lease is not held by this probe")
@@ -1832,7 +1825,15 @@ def durable_probe_safety_gate(
     return {"status": "idle", "dirty_active_residue": False}
 
 
-def _persisted_queue_violations(provider: str, channel_id: str, persisted_queues: Any) -> list[str]:
+def target_busy_reasons(
+    *, provider: str, channel_id: str, mailbox: dict[str, Any] | None, persisted_queues: Any,
+) -> list[str]:
+    if mailbox is not None:
+        if type(mailbox.get("queue_holds_input")) is not bool:
+            raise HarnessEvidenceError(
+                f"{_mailbox_label(mailbox)} /api/health/detail queue_holds_input unavailable"
+            )
+        return _mailbox_busy_reasons(mailbox)
     held = persisted_queues.get(provider) if isinstance(persisted_queues, dict) else None
     verdict = held.get(str(channel_id), False) if isinstance(held, dict) else None
     if verdict is True:
@@ -1842,49 +1843,6 @@ def _persisted_queue_violations(provider: str, channel_id: str, persisted_queues
             f"{provider}:{channel_id} /api/health/detail persisted_queues verdict unavailable"
         )
     return []
-
-
-def _runtime_queue_violations(
-    *, runtime_root: Path, provider: str, channel_id: str, mailboxes: list[dict[str, Any]],
-    persisted_queues: Any,
-) -> list[str]:
-    def optional_stat(path: Path):
-        try:
-            return path.stat()
-        except OSError as error:
-            if error.errno == errno.ENOENT:
-                return None
-            raise
-
-    violations: list[str] = []
-    for mailbox in mailboxes:
-        if type(mailbox.get("queue_holds_input")) is not bool:
-            raise HarnessEvidenceError(
-                f"{_mailbox_label(mailbox)} /api/health/detail queue_holds_input unavailable"
-            )
-    if not mailboxes:
-        violations.extend(_persisted_queue_violations(provider, channel_id, persisted_queues))
-
-    provider_dir = runtime_root / "discord_queued_placeholders" / provider
-    try:
-        directory_stat = optional_stat(provider_dir)
-        if directory_stat is None:
-            return violations
-        if not stat.S_ISDIR(directory_stat.st_mode):
-            raise HarnessEvidenceError(f"placeholder provider path is not a directory: {provider_dir}")
-        for token_dir in provider_dir.iterdir():
-            target = token_dir / f"{channel_id}.json"
-            target_stat = optional_stat(target)
-            if target_stat is None:
-                continue
-            if not stat.S_ISREG(target_stat.st_mode):
-                raise HarnessEvidenceError(f"placeholder target is not a regular file: {target}")
-            raw = target.read_text(encoding="utf-8").strip()
-            if raw and json.loads(raw):
-                violations.append(f"queued_placeholders:{target}: nonempty")
-    except (OSError, ValueError) as error:
-        raise HarnessEvidenceError(f"runtime queued placeholders unreadable: {error}") from error
-    return violations
 
 
 def _mailbox_label(mailbox: dict[str, Any]) -> str:
@@ -1899,7 +1857,6 @@ def assert_cell_idle(
     base_url: str,
     channel_id: str,
     cell: str,
-    runtime_root: Path,
     timeout_s: float = 45.0,
     poll_interval_s: float = 2.0,
 ) -> dict[str, Any]:
@@ -1921,37 +1878,29 @@ def assert_cell_idle(
             time.sleep(poll_interval_s)
             continue
 
-        target_mailboxes = [target] if target is not None else []
-        last_mailbox_count = len(target_mailboxes)
+        last_mailbox_count = int(target is not None)
         last_violations = []
-        if not target_mailboxes:
+        if target is None:
             last_violations.append(
                 f"no matching mailbox for provider={provider} channel={channel_id}"
             )
-        for mailbox in target_mailboxes:
-            for reason in _mailbox_busy_reasons(mailbox):
-                last_violations.append(f"{_mailbox_label(mailbox)} {reason}")
         try:
-            last_violations.extend(
-                _runtime_queue_violations(
-                    runtime_root=runtime_root, provider=provider, channel_id=str(channel_id),
-                    mailboxes=target_mailboxes, persisted_queues=detail.get("persisted_queues"),
-                )
-            )
+            busy = target_busy_reasons(provider=provider, channel_id=channel_id, mailbox=target,
+                                       persisted_queues=detail.get("persisted_queues"))
+            last_violations.extend(f"{provider}:{channel_id} {reason}" for reason in busy)
         except HarnessEvidenceError as error:
             observation, last_error = "unreadable", str(error)
             time.sleep(poll_interval_s)
             continue
         observation = "readable"
 
-        if not last_violations:
+        if target is not None and not last_violations:
             return {
                 "channel_id": str(channel_id),
                 "provider": provider,
                 "mailboxes_seen": last_mailbox_count,
                 "status": "idle",
-                "queue_files_clear": True,
-                "mailbox_idle_evidence": _mailbox_idle_evidence(target_mailboxes[0]),
+                "mailbox_idle_evidence": _mailbox_idle_evidence(target),
             }
         time.sleep(poll_interval_s)
 
@@ -2374,7 +2323,6 @@ def run_scenario(
             base_url=args.base_url,
             cell=cell,
             channel_id=target_channel_id,
-            runtime_root=Path(args.queue_runtime_root),
             lease_run_id=f"{cell}-{run_id}",
         )
         if safety["status"] != "idle":
@@ -2846,7 +2794,6 @@ def run_one_cell(
                     base_url=args.base_url,
                     cell=cell,
                     channel_id=channel_id,
-                    runtime_root=Path(args.queue_runtime_root),
                     lease_run_id=f"{cell}-{run_id}",
                 )
                 if safety["status"] != "idle":
@@ -3275,7 +3222,6 @@ def run_one_cell(
             base_url=client.base_url,
             channel_id=channel_id,
             cell=cell,
-            runtime_root=Path(args.queue_runtime_root),
         )
         record["post_scenario_idle"] = idle_check
         _pending_refetch(post_idle=True)

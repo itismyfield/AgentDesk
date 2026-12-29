@@ -19,9 +19,10 @@ pub async fn admit_source(
     pool: &PgPool,
     input: &write::CanonicalInput,
     worker: Option<(i64, bool)>,
-    front: Option<serde_json::Value>,
+    front: Option<(serde_json::Value, bool)>,
     writer: fn(&str, &str, &str) -> InputWriter,
 ) -> Result<Option<StoredDelivery>, sqlx::Error> {
+    let (front, preparing) = front.unzip();
     let (delivery, enqueue) = worker.unzip();
     let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
     let tx = if front.is_some() || worker.is_some() {
@@ -66,7 +67,7 @@ pub async fn admit_source(
            SELECT * FROM delivery WHERE matches_input AND owned AND writer_ready AND routing_state='admitted'
              AND (($8 IS NOT NULL AND status='spawned') OR ($6 IS NOT NULL AND status IN ('spawned','done')))
          ), started AS (
-           UPDATE intake_outbox r SET replay_disposition='started_unclassified', replay_owner_incarnation=$9,
+           UPDATE intake_outbox r SET replay_disposition=CASE WHEN $13 THEN 'registered_not_started' ELSE 'started_unclassified' END, replay_owner_incarnation=$9,
              replay_preserved=r.replay_preserved || jsonb_build_object('projection',jsonb_build_object(
                'nonce',r.replay_episode_nonce,'binding',e.binding))
            FROM eligible e WHERE NOT $10 AND r.id=e.receipt AND r.replay_disposition='registered_not_started' RETURNING r.id
@@ -82,7 +83,7 @@ pub async fn admit_source(
              OR ($6 IS NOT NULL AND replay_disposition='started_unclassified' AND replay_preserved #> '{projection,binding}'=binding)) AS local
          FROM delivery")
         .bind(&input.request_key).bind(&input.sources).bind(&input.original_text).bind(&input.provider).bind(&input.channel)
-        .bind(&front).bind(local).bind(delivery).bind(crate::services::cluster::readiness::boot_id()).bind(enqueue.unwrap_or(false)).bind(unmanaged).bind(generation);
+        .bind(&front).bind(local).bind(delivery).bind(crate::services::cluster::readiness::boot_id()).bind(enqueue.unwrap_or(false)).bind(unmanaged).bind(generation).bind(preparing.unwrap_or(false));
     let stored: Option<StoredDelivery> = if let Some(mut tx) = tx {
         let row = query.fetch_optional(&mut *tx).await?;
         tx.commit().await?;

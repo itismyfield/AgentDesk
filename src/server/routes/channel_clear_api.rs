@@ -2,6 +2,7 @@ use axum::{
     Extension, Json,
     extract::{Path, State, rejection::JsonRejection},
     http::StatusCode,
+    response::{IntoResponse, Response},
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -30,18 +31,13 @@ pub async fn clear_channel(
     headers: axum::http::HeaderMap,
     peer: Option<Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
     body: Result<Json<ChannelClearBody>, JsonRejection>,
-) -> Reply {
-    let (channel_id, body) = match channel_request(&channel_id, body) {
-        Ok(request) => request,
-        Err(reply) => return reply,
-    };
+) -> Result<Response, Reply> {
+    let (channel_id, body) = channel_request(&channel_id, body)?;
     let reason = body.reason.trim().to_string();
     if reason.is_empty() {
-        return refusal(StatusCode::BAD_REQUEST, "reason is required");
+        return Err(refusal(StatusCode::BAD_REQUEST, "reason is required"));
     }
-    let Some(registry) = state.health_registry.as_ref() else {
-        return unavailable();
-    };
+    let registry = super::channel_registry(&state)?;
     let caller = principal
         .and_then(|Extension(principal)| principal.claimed_agent_id)
         .unwrap_or_else(|| "anonymous".into());
@@ -49,60 +45,61 @@ pub async fn clear_channel(
     if body.idle_family.is_some() || body.discord_actor.is_some() {
         use crate::services::session_forwarding;
         let Some(Extension(axum::extract::ConnectInfo(peer))) = peer else {
-            return unavailable();
+            return Err(unavailable());
         };
         if !from_registered_node((&state).into(), peer, &headers).await
             || session_forwarding::enforce_receiver_fence(&headers, local, local).is_err()
         {
-            return refusal(StatusCode::CONFLICT, "unverified forwarded clear");
+            return Err(refusal(StatusCode::CONFLICT, "unverified forwarded clear"));
         }
     }
     let actor = format!("api:{caller}");
     let provider = body.provider.as_deref();
     if let Some(ids) = body.idle_family {
-        use crate::services::chat::actions::node::movement::verify_family;
-        use crate::services::turn_orchestrator::native_settlement::IdleBlock;
+        use crate::services::chat::actions::node::movement::{NODE_DELIVERIES, verify_family};
+        use crate::services::turn_orchestrator::native_settlement::{IdleBlock, IdleFailure};
         use adk_chat::services::chat::outbound::ports::IdleClear;
         if ids.first() != Some(&channel_id.get()) || body.discord_actor.is_some() {
-            return refusal(StatusCode::CONFLICT, "unverified idle clear");
+            return Err(refusal(StatusCode::CONFLICT, "unverified idle clear"));
         }
         let runtime = registry.channel_runtime(channel_id, provider);
-        let Ok((http, shared)) = runtime.await else {
-            return unavailable();
-        };
-        let gate = shared.dispatch.admission_gate(channel_id.get());
-        let (Ok(_gate), Some(local)) = (gate.try_write_owned(), local) else {
-            return unavailable();
-        };
+        let (http, shared) = runtime.await.map_err(|_| unavailable())?;
+        let local = local.ok_or_else(unavailable)?;
         let runtime = IdleClear(&http, &shared);
-        let targets = match verify_family(runtime, &ids, local).await {
-            Ok(targets) => targets,
-            Err(error) => {
-                let (status, mut body) = refusal(StatusCode::CONFLICT, "unverified idle clear");
-                if let Some(at) = error.downcast_ref::<IdleBlock>() {
-                    body.0["channel"] = json!(at.channel);
-                    body.0["reason"] = json!(at.reason);
-                }
-                return (status, body);
-            }
-        };
-        let result = targets.run(runtime, &actor).await;
-        return (StatusCode::OK, Json(json!(result)));
+        let targets = verify_family(runtime, &ids, local)
+            .await
+            .map_err(|error| match error.downcast::<IdleBlock>() {
+                Ok(at) => (StatusCode::CONFLICT, Json(json!(at))),
+                Err(_) => refusal(StatusCode::CONFLICT, "unverified idle clear"),
+            })?;
+        let operation = headers
+            .get("x-agentdesk-node-operation")
+            .and_then(|s| s.to_str().ok()?.parse().ok());
+        let deliveries = targets.delivery_header();
+        let result = targets
+            .forwarded(runtime, &actor, operation)
+            .await
+            .map_err(|e| IdleFailure::Blocked(e.at(channel_id.get())));
+        let mut reply = Json(json!(result)).into_response();
+        if result.is_ok() {
+            reply.headers_mut().insert(
+                NODE_DELIVERIES,
+                deliveries.parse().map_err(|_| unavailable())?,
+            );
+        }
+        return Ok(reply);
     }
     let (actor, forwarded) = match (body.discord_actor, reason.as_str()) {
         (Some(user), "!clear") => (user.to_string(), Some("!clear")),
         (Some(user), "/clear") => (user.to_string(), Some("/clear")),
-        (Some(_), _) => return refusal(StatusCode::BAD_REQUEST, "invalid clear command"),
+        (Some(_), _) => return Err(refusal(StatusCode::BAD_REQUEST, "invalid clear command")),
         (None, _) => (actor, None),
     };
     let outcome = registry
         .clear_channel(channel_id, provider, &actor, reason, forwarded)
         .await;
     let unknown = "channel has no provider binding; name one with provider";
-    let outcome = match outcome {
-        Ok(outcome) => outcome,
-        Err(error) => return channel_error(error, unknown),
-    };
+    let outcome = outcome.map_err(|error| channel_error(error, unknown))?;
     let status = match (outcome.refused, outcome.cleared) {
         (true, _) => StatusCode::CONFLICT,
         (false, false) => StatusCode::INTERNAL_SERVER_ERROR,
@@ -110,7 +107,7 @@ pub async fn clear_channel(
     };
     let mut body = serde_json::to_value(&outcome).unwrap_or_else(|_| json!({}));
     body["channel_id"] = json!(channel_id.get().to_string());
-    (status, Json(body))
+    Ok((status, Json(body)).into_response())
 }
 
 fn channel_error(error: ChannelClearError, unknown: &str) -> Reply {

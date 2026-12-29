@@ -840,7 +840,7 @@ class RestartGuardOrchestration(unittest.TestCase):
             ),
             patch(
                 "run_multi_provider_matrix.cell_driver.assert_cell_idle",
-                return_value={"status": "idle", "queue_files_clear": True},
+                return_value={"status": "idle"},
             ),
             patch(
                 "run_multi_provider_matrix.cell_driver.restart_dcserver_for_e2e",

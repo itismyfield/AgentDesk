@@ -35,6 +35,26 @@ impl Origin {
     pub fn provider(&self) -> &str {
         &self.provider
     }
+
+    pub async fn start_prompt(&self, pool: &PgPool) -> Result<(), AcquireError> {
+        let scope = Scope {
+            pool: pool.clone(),
+            provider: self.provider.clone(),
+            execution: None,
+        };
+        let guard = scope
+            .acquire(&self.channel, "", Some(&self.seal("")))
+            .await?;
+        let mut tx = guard.0.ok_or(AcquireError::Withheld(MISSING_STAMP))?;
+        let updated = sqlx::query("UPDATE intake_outbox SET replay_disposition='started_unclassified'
+            WHERE id=$1 AND replay_episode_nonce=$2 AND replay_disposition IN ('registered_not_started','started_unclassified')")
+            .bind(self.receipt).bind(&self.nonce).execute(&mut *tx).await?;
+        if updated.rows_affected() != 1 {
+            return Err(AcquireError::Withheld("recorded input ownership changed"));
+        }
+        Ok(tx.commit().await?)
+    }
+
     pub fn seal(&self, payload: &str) -> Artifact {
         Artifact {
             origin: Box::new(self.clone()),
@@ -145,7 +165,7 @@ impl Scope {
         match (input, artifact) {
             (Some(artifact), _) => {
                 let o = &artifact.origin;
-                let valid: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id JOIN intake_session_owners o ON o.provider=d.provider AND o.raw_channel_id=d.channel_id AND o.owner_instance_id=d.owner_instance_id AND o.generation=d.owner_generation AND o.status='active' WHERE d.id=$1 AND d.provider=$2 AND d.channel_id=$3 AND d.routing_state='admitted' AND d.owner_instance_id=$4 AND d.owner_generation=$5 AND r.id=$6 AND r.replay_episode_nonce=$7 AND r.replay_owner_incarnation=$8 AND r.replay_disposition IN ('started_unclassified','classified_normal') AND r.replay_preserved #> '{projection,binding}'=$9::jsonb)")
+                let valid: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id JOIN intake_session_owners o ON o.provider=d.provider AND o.raw_channel_id=d.channel_id AND o.owner_instance_id=d.owner_instance_id AND o.generation=d.owner_generation AND o.status='active' AND o.routing_cleanup IS NULL WHERE d.id=$1 AND d.provider=$2 AND d.channel_id=$3 AND d.routing_state='admitted' AND d.owner_instance_id=$4 AND d.owner_generation=$5 AND r.id=$6 AND r.replay_episode_nonce=$7 AND r.replay_owner_incarnation=$8 AND r.replay_disposition IN ('registered_not_started','started_unclassified','classified_normal') AND r.replay_preserved #> '{projection,binding}'=$9::jsonb)")
                     .bind(o.delivery).bind(&o.provider).bind(&o.channel).bind(&o.executor)
                     .bind(o.generation).bind(o.receipt).bind(&o.nonce).bind(&o.incarnation)
                     .bind(&o.binding).fetch_one(&mut *tx).await?;
@@ -219,7 +239,7 @@ pub async fn source_origin(
         };
     };
     let rows: Vec<Origin> = sqlx::query_as(
-        "SELECT d.id AS delivery,d.provider,d.channel_id AS channel,d.owner_instance_id AS executor,d.owner_generation AS generation,r.id AS receipt,r.replay_episode_nonce AS nonce,r.replay_owner_incarnation AS incarnation,r.replay_preserved #> '{projection,binding}' AS binding FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id WHERE d.provider=$1 AND d.channel_id=$2 AND (($3::bigint IS NOT NULL AND d.id=$3) OR ($3 IS NULL AND (d.user_msg_id=$4 OR $4=ANY(r.replay_source_message_ids)))) AND r.replay_disposition IN ('started_unclassified','classified_normal','withheld')")
+        "SELECT d.id AS delivery,d.provider,d.channel_id AS channel,d.owner_instance_id AS executor,d.owner_generation AS generation,r.id AS receipt,r.replay_episode_nonce AS nonce,r.replay_owner_incarnation AS incarnation,r.replay_preserved #> '{projection,binding}' AS binding FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id WHERE d.provider=$1 AND d.channel_id=$2 AND (($3::bigint IS NOT NULL AND d.id=$3) OR ($3 IS NULL AND (d.user_msg_id=$4 OR $4=ANY(r.replay_source_message_ids)))) AND (r.replay_disposition IN ('started_unclassified','classified_normal','withheld') OR r.replay_disposition='registered_not_started' AND r.replay_preserved #> '{projection,binding}' IS NOT NULL)")
         .bind(provider).bind(channel).bind(delivery).bind(message).fetch_all(pool).await.map_err(|e|e.to_string())?;
     if rows.len() > 1 {
         return Err("ambiguous original output admission".into());

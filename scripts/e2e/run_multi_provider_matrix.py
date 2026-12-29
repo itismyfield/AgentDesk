@@ -78,7 +78,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--queue-runtime-root",
         default=str(Path.home() / ".adk" / "release" / "runtime"),
-        help="ADK runtime root used to truncate on-disk relay queues during reset.",
+        help="ADK runtime root used for runtime evidence.",
     )
     parser.add_argument(
         "--turn-start-timeout-s",
@@ -979,7 +979,6 @@ def run_cross_channel_scenario(
                 base_url=args.base_url,
                 channel_id=participant["channel_id"],
                 cell=participant["cell"],
-                runtime_root=runtime_root,
             )
             channel_record = {
                 "cell": participant["cell"],
@@ -1497,13 +1496,11 @@ def run_foreign_active_restart_guard_scenario(
                 base_url=args.base_url,
                 channel_id=foreign["channel_id"],
                 cell=foreign["cell"],
-                runtime_root=runtime_root,
             ),
             "restart_attempt": cell_driver.assert_cell_idle(
                 base_url=args.base_url,
                 channel_id=attempt["channel_id"],
                 cell=attempt["cell"],
-                runtime_root=runtime_root,
             ),
         }
         result["status"] = "pass"
