@@ -133,8 +133,10 @@ class ResourceOwner:
         if child.poll() is not None:
             return
         child.send_signal(request)
+        remaining = max(0, deadline - time.monotonic())
+        reserve = 0 if request == self.pg_shutdown else min(1, remaining / 2)
         try:
-            child.wait(timeout=max(0, deadline - time.monotonic()))
+            child.wait(timeout=remaining - reserve)
         except subprocess.TimeoutExpired:
             if request == self.pg_shutdown:
                 raise CleanupPending(self) from None
