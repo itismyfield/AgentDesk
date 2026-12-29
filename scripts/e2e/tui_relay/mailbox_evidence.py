@@ -114,15 +114,6 @@ def _mailbox_busy_reasons(mailbox: dict[str, Any]) -> list[str]:
 
 
 def _mailbox_idle_evidence(mailbox: dict[str, Any]) -> dict[str, Any]:
-    """Capture the /api/health/detail idle fields a regression like #2935 watches.
-
-    Returned verbatim into ``post_scenario_idle`` so a scenario report carries the
-    explicit proof that the tested mailbox released — agent_turn_status idle,
-    queue_depth 0, no cancel token, no active user message, and
-    no stale queued placeholder / pending discord callback — instead of only the
-    derived ``status: idle`` verdict.
-    """
-
     relay = _relay_health(mailbox)
     return {
         "agent_turn_status": mailbox.get("agent_turn_status"),
