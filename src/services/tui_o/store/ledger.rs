@@ -194,8 +194,8 @@ pub enum PieceOutcome {
     Rejected(u16),
     NotFound,
     NotSent,
-    Ambiguous(Vec<u64>),
-    Unresolved(String),
+    Ambiguous(Box<Vec<u64>>),
+    Unresolved(Box<String>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -490,7 +490,7 @@ impl LedgerState {
             && self
                 .latest_pieces()
                 .all(|piece| posted(&piece.unit_key, piece.piece_index))
-            && self.tool_cards().all(|(key, _)| posted(key, 0))
+            && self.tool_cards().all(|(key, _)| posted(&key, 0))
             && self.input_notices.unresolved.is_empty()
             && self
                 .input_notices
@@ -708,10 +708,10 @@ impl LedgerState {
                     posted_payload_thinking,
                     anchor_id,
                     epoch,
-                    prepared_at: at,
                     outcome: None,
-                    outcome_at: None,
                     details: Arc::new(PieceDetails {
+                        prepared_at: at,
+                        outcome_at: None,
                         tool_card_members,
                         payload,
                         nonce,
@@ -749,10 +749,10 @@ impl LedgerState {
                 self.resolve(serial, PieceOutcome::NotSent, at);
             }
             LedgerEntry::Ambiguous { serial, candidates } => {
-                self.resolve(serial, PieceOutcome::Ambiguous(candidates), at)
+                self.resolve(serial, PieceOutcome::Ambiguous(Box::new(candidates)), at)
             }
             LedgerEntry::Unresolved { serial, reason } => {
-                self.resolve(serial, PieceOutcome::Unresolved(reason), at)
+                self.resolve(serial, PieceOutcome::Unresolved(Box::new(reason)), at)
             }
             LedgerEntry::Excluded {
                 unit_key,
@@ -810,9 +810,10 @@ impl LedgerState {
             piece.posted_payload_nonblank = piece.has_nonblank_payload();
             piece.posted_payload_thinking = piece.has_thinking_label();
             piece.release_posted();
+        } else {
+            piece.outcome_at = Some(at);
         }
         piece.outcome = Some(outcome);
-        piece.outcome_at = Some(at);
         self.index_resolved(serial);
         if self.open_serial == Some(serial) {
             self.open_serial = None;

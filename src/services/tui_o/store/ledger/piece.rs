@@ -14,14 +14,14 @@ pub struct PieceRecord {
     pub posted_payload_thinking: bool,
     pub anchor_id: u64,
     pub epoch: u64,
-    pub prepared_at: DateTime<Utc>,
     pub outcome: Option<PieceOutcome>,
-    pub outcome_at: Option<DateTime<Utc>>,
     pub(in crate::services::tui_o) details: Arc<PieceDetails>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PieceDetails {
+    pub prepared_at: DateTime<Utc>,
+    pub outcome_at: Option<DateTime<Utc>>,
     pub tool_card_members: Vec<String>,
     pub payload: String,
     pub nonce: Option<String>,
@@ -62,6 +62,8 @@ impl PieceRecord {
             (Some(LocalRetryMark::Budget), None, None) => self.details = Arc::clone(&BUDGET),
             _ => {
                 let details = Arc::make_mut(&mut self.details);
+                details.prepared_at = DateTime::default();
+                details.outcome_at = None;
                 details.payload = String::new();
                 details.tool_card_members = Vec::new();
                 details.nonce = None;
@@ -80,7 +82,7 @@ impl PieceRecord {
     pub(crate) fn needs_origin(&self) -> bool {
         use crate::domain::intake_identity::MISSING_STAMP;
         self.unit_key.kind == crate::services::tui_o::shadow::UnitKind::Body
-            && matches!(&self.outcome, Some(PieceOutcome::Unresolved(reason)) if reason == MISSING_STAMP)
+            && matches!(&self.outcome, Some(PieceOutcome::Unresolved(reason)) if reason.as_str() == MISSING_STAMP)
     }
 
     pub(in crate::services::tui_o) fn next_send(&self, serial: u64) -> Option<LocalRetryMark> {
