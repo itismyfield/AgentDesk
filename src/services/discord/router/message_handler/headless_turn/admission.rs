@@ -1,5 +1,5 @@
 use super::*;
-pub(super) async fn owner_start(
+pub(in crate::services::discord) async fn owner_start(
     (shared, channel, reservation): (&Arc<SharedData>, ChannelId, &HeadlessTurnReservation),
     prompt: &str,
     owner: (u64, &str),
