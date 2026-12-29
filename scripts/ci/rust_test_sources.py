@@ -15,10 +15,18 @@ Nothing here runs cargo.
 import argparse
 from bisect import bisect_right
 from dataclasses import dataclass, field
+from functools import cache
+from hashlib import sha256
+from itertools import starmap
 import json
+import marshal
+import os
 from pathlib import Path
 import re
+import subprocess
 import sys
+import tempfile
+import time
 import tomllib
 
 TEST_ATTRS = {("test",), ("tokio", "test"), ("async_std", "test"), ("actix_rt", "test")}
@@ -48,6 +56,104 @@ class RustToken:
     kind: str = "punct"
     # Source offset of the token; metadata only, so it takes no part in equality.
     start: int = field(default=-1, compare=False)
+
+
+@dataclass
+class _SourceSnapshot:
+    text: str
+
+    def read_text(self, encoding):
+        return self.text
+
+
+@cache
+def _analysis_hash():
+    scripts = Path(__file__).resolve().parents[1]
+    digest = sha256(sys.version.encode())
+    for path in sorted(scripts.rglob("*.py")):
+        digest.update(path.relative_to(scripts).as_posix().encode() + b"\0")
+        digest.update(sha256(path.read_bytes()).digest())
+    return digest.digest()
+
+
+def _prune(directory):
+    now = time.time()
+    try:
+        (directory / f".prune-{int(now // 86400)}").touch(exist_ok=False)
+    except FileExistsError:
+        return
+    for entry in directory.iterdir():
+        if entry.suffix == ".marshal" or entry.name.startswith(".prune-"):
+            if now - entry.lstat().st_mtime > 14 * 86400:
+                entry.unlink(missing_ok=True)
+
+
+def production_cache(repo, parent=None):
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        return None
+    try:
+        if parent is None:
+            if not (repo / ".git").exists():
+                return None
+            git = subprocess.run(["git", "-C", str(repo), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                                 capture_output=True, check=True, text=True)
+            parent = Path(git.stdout.strip()) / "adk-module-layer-cache"
+        directory = parent / "production"
+        if parent.is_symlink() or directory.is_symlink():
+            return None
+        directory.mkdir(parents=True, exist_ok=True)
+        _prune(directory)
+        return directory, _analysis_hash()
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        return None
+
+
+def production_source(path, repo, cache, *, unreadable=None, production_text=None):
+    name = path.relative_to(repo).as_posix()
+    entry = None
+    if cache is None:
+        raw = path.read_text("utf-8")
+    else:
+        directory, analyzer = cache
+        data = path.read_bytes()
+        raw = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+        kind = b"text" if production_text else b"tokens"
+        key = sha256(analyzer + kind + os.fsencode(name) + b"\0" + data).digest()
+        entry = directory / (key.hex() + ".marshal")
+        try:
+            stored = entry.read_bytes()
+            payload = stored[32:]
+            if sha256(key + payload).digest() == stored[:32]:
+                result, messages = marshal.loads(payload)
+                if not production_text and result is not None:
+                    result = list(starmap(RustToken, result))
+                if time.time() - entry.stat().st_mtime > 86400:
+                    os.utime(entry, follow_symlinks=False)
+                if unreadable is not None:
+                    unreadable.extend(messages)
+                return raw, result
+        except (OSError, ValueError, TypeError, EOFError):
+            pass
+    source = _SourceSnapshot(raw)
+    messages = []
+    result = production_text(source) if production_text else production_tokens(
+        source, raw=raw, unreadable=messages, diagnostic_path=name)
+    if unreadable is not None:
+        unreadable.extend(messages)
+    if entry is not None:
+        value = result if production_text or result is None else [(t.value, t.line, t.kind, t.start) for t in result]
+        payload = marshal.dumps((value, messages))
+        try:
+            temp = tempfile.NamedTemporaryFile(dir=directory, suffix=".marshal", delete=False)
+            try:
+                with temp:
+                    temp.write(sha256(key + payload).digest() + payload)
+                os.replace(temp.name, entry)
+            except OSError:
+                Path(temp.name).unlink(missing_ok=True)
+        except OSError:
+            pass
+    return raw, result
 
 
 def quoted_end(text, start):
@@ -309,9 +415,10 @@ def module_directory(source, *, explicit_path=False, crate_root=False):
     return source.parent if owns_dir else source.parent / source.stem
 
 
-def walk(root, repo_root, inventory=None, *, production=False, manifest_dir=None, read=None):
+def walk(root, repo_root, inventory=None, *, production=False, manifest_dir=None, read=None, cache_parent=None):
     """Add every test the crate root reaches to the inventory, following mod, #[path] and include!."""
     root, repo_root = root.resolve(), repo_root.resolve()
+    cache = production_cache(repo_root, cache_parent) if production else None
     inv = inventory if inventory is not None else Inventory()
     if manifest_dir is None:
         manifest_dir = next((directory for directory in root.parents
@@ -343,10 +450,8 @@ def walk(root, repo_root, inventory=None, *, production=False, manifest_dir=None
         try:
             if production:
                 if resolved not in inv.source_tokens:
-                    inv.source_texts[resolved] = source.read_text("utf-8")
-                    inv.source_tokens[resolved] = production_tokens(
-                        source, raw=inv.source_texts[resolved], unreadable=inv.unreadable,
-                        diagnostic_path=source.relative_to(repo_root).as_posix())
+                    inv.source_texts[resolved], inv.source_tokens[resolved] = production_source(
+                        source, repo_root, cache, unreadable=inv.unreadable)
                 text, tokens = inv.source_texts[resolved], inv.source_tokens[resolved]
             else:
                 text = source.read_text("utf-8") if read is None else read(resolved)

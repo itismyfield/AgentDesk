@@ -481,6 +481,10 @@ pub fn runtime_root() -> Option<std::path::PathBuf> {
     runtime_root_guard::resolve(dirs::home_dir)
 }
 
+pub fn dcserver_log_path() -> Option<PathBuf> {
+    runtime_root().map(|root| root.join("logs").join("dcserver.stdout.log"))
+}
+
 #[cfg(test)]
 mod runtime_root_tests;
 
