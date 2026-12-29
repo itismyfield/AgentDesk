@@ -379,6 +379,7 @@ pub async fn run_bot(token: &str, provider: ProviderKind, context: RunBotContext
     super::watch::supervisor::register(&provider, &confirmed);
     super::terminal::spawn_tui_prompt_relay(shared.clone(), provider.clone());
 
+    super::watch::typing::spawn(&shared, &provider);
     if tui_o.turn.selects_any() {
         super::watch::supervisor::spawn(shared.clone(), provider.clone());
     }

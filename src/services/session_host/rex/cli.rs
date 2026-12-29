@@ -57,7 +57,7 @@ pub(super) fn root_status(entry: &Value) -> Option<Osc7501Record> {
     let record = entry.get("record").unwrap_or(entry);
     let mut seen = Osc7501Record::root(record, None)?;
     let at = chrono::DateTime::parse_from_rfc3339(record["updated_at"].as_str().unwrap_or(""));
-    seen.reported_at = at.ok().map(|at| at.timestamp_micros());
+    seen.reported_at = at.ok().map(|at| at.timestamp_millis());
     Some(seen)
 }
 

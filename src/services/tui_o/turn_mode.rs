@@ -5,6 +5,35 @@ pub use crate::config::runtime_settings::TurnConfig;
 
 static CONFIRMED: OnceLock<RwLock<BTreeSet<u64>>> = OnceLock::new();
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TurnTyping {
+    latest: u64,
+    closed: u64,
+}
+
+impl TurnTyping {
+    pub fn begin(&mut self, position: u64) {
+        self.latest = self.latest.max(position.saturating_add(1));
+    }
+
+    pub fn with_closures(mut self, prior: Self) -> Self {
+        self.closed = self.closed.max(prior.closed.min(self.latest));
+        self
+    }
+
+    pub fn resume(&mut self) {
+        self.begin(self.latest);
+    }
+
+    pub fn close(&mut self) {
+        self.closed = self.latest;
+    }
+
+    pub fn active(self) -> Option<u64> {
+        (self.latest > self.closed).then_some(self.latest)
+    }
+}
+
 pub fn transcript_turns(channel: u64) -> bool {
     confirmed(channel) && !crate::services::session_host::surface_policy::relayed(channel)
 }

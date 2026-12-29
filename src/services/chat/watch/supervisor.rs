@@ -254,6 +254,8 @@ pub struct Presence {
     last_state: Option<&'static str>,
     activity_since: Option<DateTime<Utc>>,
     generation: u64,
+    typing: Option<(uuid::Uuid, u64)>,
+    ticket: u64,
     pub next_typing_at: Option<Instant>,
     sending: Option<AbortHandle>,
     sent_ok_total: u64,
@@ -273,6 +275,19 @@ pub struct Presence {
 }
 
 impl Presence {
+    fn select_typing(&mut self, next: Option<(uuid::Uuid, u64)>) -> Option<Action> {
+        if self.typing == next {
+            return None;
+        }
+        self.typing = next;
+        self.ticket += 1;
+        if let Some(sending) = self.sending.take() {
+            sending.abort();
+        }
+        self.next_typing_at = None;
+        next.map(|_| Action::Typing(self.ticket))
+    }
+
     fn state(&self) -> &'static str {
         match self.observed.reason {
             "osc_blocked" | "osc_permission" | "osc_question" | "osc_auth"
@@ -345,7 +360,7 @@ pub trait Effects: Send + Sync + 'static {
     }
     async fn read(&self, channel: u64, quiet: Supervised<'_>) -> Reading;
     async fn mailbox(&self, channel: u64) -> (bool, Option<u64>, bool);
-    async fn typing(&self, channel: u64) -> Result<(), String>;
+    async fn typing(&self, channel: u64, turn: (uuid::Uuid, u64)) -> Result<(), String>;
     fn idle(&self, channel: u64, aborted: bool);
     fn kickoff(&self, channel: u64);
     fn wake_owner(&self, channel: u64);
@@ -468,7 +483,27 @@ impl<E: Effects> Supervisor<E> {
         presence.clone()
     }
 
-    fn earliest_deadline(&self) -> Option<Instant> {
+    pub(super) fn sync_recorded(
+        &mut self,
+        now: Instant,
+        active: impl Fn(u64) -> Option<(uuid::Uuid, u64)>,
+    ) {
+        for channel in adk_runtime::services::agy_acp::relay::launch::recorded_channels() {
+            let Some(active) = active(channel) else {
+                if let Some(old) = self.channels.remove(&channel) {
+                    lock(&old).select_typing(None);
+                }
+                continue;
+            };
+            let mut presence = lock(self.channels.entry(channel).or_default());
+            if presence.select_typing(Some(active)).is_some() {
+                presence.next_typing_at = Some(now);
+            }
+        }
+        self.send_due(now);
+    }
+
+    pub(super) fn earliest_deadline(&self) -> Option<Instant> {
         let due = |presence: &Arc<Mutex<Presence>>| {
             let presence = lock(presence);
             presence
@@ -572,10 +607,10 @@ impl<E: Effects> Supervisor<E> {
         for (&channel, presence) in &self.channels {
             let generation = {
                 let presence = lock(presence);
-                (presence.observed.activity == Activity::Busy
+                (presence.typing.is_some()
                     && presence.sending.is_none()
                     && presence.next_typing_at.is_some_and(|at| at <= now))
-                .then_some(presence.generation)
+                .then_some(presence.ticket)
             };
             if let Some(generation) = generation {
                 self.start_typing(channel, presence, generation, now);
@@ -592,15 +627,15 @@ impl<E: Effects> Supervisor<E> {
     ) {
         let (effects, state) = (self.effects.clone(), presence.clone());
         let mut guard = lock(presence);
-        if guard.observed.activity != Activity::Busy
-            || guard.generation != generation
-            || guard.sending.is_some()
-        {
+        let Some(turn) = guard.typing else {
+            return;
+        };
+        if guard.ticket != generation || guard.sending.is_some() {
             return;
         }
         guard.next_typing_at = None;
         let task = tokio::spawn(async move {
-            let sent = effects.typing(channel).await;
+            let sent = effects.typing(channel, turn).await;
             let mut presence = lock(&state);
             typed(&mut presence, channel, generation, at, sent);
         });
@@ -711,17 +746,11 @@ pub fn apply(
             presence.session.as_deref().unwrap_or("-")
         );
         presence.generation += 1;
-        if let Some(sending) = presence.sending.take() {
-            sending.abort();
-        }
-        presence.next_typing_at = None;
         (presence.woken_head, presence.queue_held) = (None, None);
         presence.busy_woken = None;
         presence.held_noticed = false;
-        if observed.activity == Activity::Busy {
-            actions.push(Action::Typing(presence.generation));
-        }
     }
+    actions.extend(presence.select_typing(reading.typing(presence.typing)));
     presence.observed = observed;
     let state = presence.state();
     if observed.reason == "closed" {
@@ -798,7 +827,7 @@ pub fn typed(
     at: Instant,
     sent: Result<(), String>,
 ) {
-    let current = presence.generation == generation && presence.observed.activity == Activity::Busy;
+    let current = presence.ticket == generation && presence.typing.is_some();
     if !current {
         presence.late_ok_total += u64::from(sent.is_ok());
         return;
@@ -831,18 +860,15 @@ fn clock() -> String {
 
 fn unknown_notice(reason: &str) -> String {
     let text = match reason {
-        "open_without_progress" => "답변이 끝났는지 확인하지 못해 진행 표시를 멈췄어요. 답이 오지 않고 세션이 멈춘 것을 확인했다면 메시지를 다시 보내 주세요.".to_owned(),
-        _ => format!("터미널 턴 상태를 확인하지 못해 진행 표시를 멈췄습니다 (사유: {reason}). 새 외부 입력은 실행 상태를 다시 확인하며, 전달할 수 없으면 사유를 알리고 폐기합니다."),
+        "open_without_progress" => "답변이 끝났는지 확인하지 못했어요. 답이 오지 않고 세션이 멈춘 것을 확인했다면 메시지를 다시 보내 주세요.".to_owned(),
+        _ => format!("터미널 턴 상태를 확인하지 못했습니다 (사유: {reason}). 새 외부 입력은 실행 상태를 다시 확인하며, 전달할 수 없으면 사유를 알리고 폐기합니다."),
     };
     crate::services::chat::session_notice::subtext("⚠️", &format!("{} {text}", clock()))
 }
 
 fn held_notice(reason: &str) -> String {
     let text = match reason {
-        "legacy_tui_gate" => format!(
-            "{} 진행 표시는 끝났지만 대기열이 Legacy TUI 판정에 막혀 있습니다.",
-            clock()
-        ),
+        "legacy_tui_gate" => format!("{} 대기열이 Legacy TUI 판정에 막혀 있습니다.", clock()),
         _ => format!("{} 대기열이 진행되지 않아 확인이 필요합니다.", clock()),
     };
     crate::services::chat::session_notice::subtext("⚠️", &text)
@@ -936,7 +962,10 @@ impl Effects for LiveEffects {
         waiting_input(&self.shared, &self.provider, ChannelId::new(channel)).await
     }
 
-    async fn typing(&self, channel: u64) -> Result<(), String> {
+    async fn typing(&self, channel: u64, turn: (uuid::Uuid, u64)) -> Result<(), String> {
+        if !self.supervises(channel) && super::typing::active(self, channel) != Some(turn) {
+            return Err("typing owner changed".into());
+        }
         (self.shared.runtime_ports.typing)(&self.shared.http, ChannelId::new(channel)).await
     }
 

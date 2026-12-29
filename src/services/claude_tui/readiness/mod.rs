@@ -127,6 +127,19 @@ fn ledger() -> MutexGuard<'static, Ledger> {
     LEDGER.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+pub(crate) fn stopped_in(
+    source: &crate::services::tui_o::shadow::SourceId,
+    nonce: &str,
+    range: std::ops::Range<u64>,
+) -> bool {
+    let key = (
+        source.path.clone(),
+        (source.dev, source.ino),
+        Some(nonce.to_owned()),
+    );
+    published_stop(key, &range, |stamp| stamp.len <= range.end).is_some()
+}
+
 pub(super) fn final_stop(
     path: &Path,
     nonce: &str,
@@ -135,14 +148,22 @@ pub(super) fn final_stop(
 ) -> Option<DateTime<Utc>> {
     let stamp = Stamp::read(path)?;
     let key = (path.to_path_buf(), stamp.file, Some(nonce.to_owned()));
+    published_stop(key, range, |seen| *seen == stamp && stamp.len == range.end)
+        .filter(|at| *at >= since)
+}
+
+fn published_stop(
+    key: FileKey,
+    range: &std::ops::Range<u64>,
+    valid: impl FnOnce(&Stamp) -> bool,
+) -> Option<DateTime<Utc>> {
     let state = LEDGER.try_lock().ok()?;
     let stop = state.final_stops.get(&key)?;
     let (reply_start, published) = stop.reply?;
     let legacy = (key.0.clone(), key.1, None);
-    (stop.stamp == stamp
-        && stamp.len == range.end
+    (valid(&stop.stamp)
+        && reply_start < stop.stamp.len
         && range.contains(&reply_start)
-        && published >= since
         && state.published.get(&key) == Some(&published)
         && !state.continuations.contains_key(&legacy)
         && !state.unread_continuations.contains(&(key.0, key.2))
