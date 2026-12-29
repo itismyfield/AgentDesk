@@ -1,10 +1,10 @@
 use super::AttachmentDescriptor;
-use super::Url;
 use crate::services::cluster::attachment_transfer::store::ReadError::{self, Rejected, Temporary};
 use crate::services::cluster::attachment_transfer::{
     self, store,
     uploads::{PendingUploads, Upload},
 };
+use url::Url;
 
 const FILE_DOWNLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 pub(super) const BUNDLE_DOWNLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);

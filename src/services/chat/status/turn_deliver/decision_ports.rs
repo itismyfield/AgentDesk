@@ -12,7 +12,7 @@ use crate::services::chat::Error;
 use crate::services::chat::decisions::runtime::Post;
 
 impl HealthRegistry {
-    pub(in crate::services::chat) async fn bound(
+    pub async fn bound(
         &self,
         logical: ChannelId,
         provider: &ProviderKind,
@@ -21,7 +21,7 @@ impl HealthRegistry {
         shared.ok_or_else(|| "decision bot unavailable".into())
     }
 
-    pub(in crate::services::chat) async fn remind(
+    pub async fn remind(
         &self,
         request: crate::services::routines::discord_port::RoutineTurnStartRequest,
     ) -> Result<String, Post> {
@@ -51,7 +51,7 @@ impl HealthRegistry {
         }
     }
 
-    pub(in crate::services::chat) async fn deliver(
+    pub async fn deliver(
         &self,
         pool: &PgPool,
         (logical, target): (ChannelId, ChannelId),

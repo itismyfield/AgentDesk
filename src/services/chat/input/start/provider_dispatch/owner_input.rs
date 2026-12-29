@@ -853,7 +853,7 @@ pub fn drive(shared: &Shared, channel: ChannelId) -> std::sync::Arc<Drive> {
 }
 
 impl crate::services::chat::SharedData {
-    pub(in crate::services::chat) fn owner_wake(self: &Shared, channel: ChannelId) {
+    pub fn owner_wake(self: &Shared, channel: ChannelId) {
         #[cfg(any(test, feature = "test-support"))]
         (self.owner_wake)(self, channel);
         #[cfg(not(any(test, feature = "test-support")))]

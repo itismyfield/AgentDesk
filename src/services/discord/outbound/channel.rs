@@ -9,17 +9,17 @@ use poise::serenity_prelude as serenity;
 use std::sync::Arc;
 use tokio::time::Instant;
 
-use crate::services::chat::session_runtime::{INTAKE_READS, read_deadline};
-type ChannelReads = Vec<(Arc<serenity::Http>, serenity::Channel)>;
+use crate::services::chat::session_runtime::{
+    cached_intake_read, push_intake_read, read_deadline, without_intake_cache,
+};
+type ChannelReadEntry = (Arc<serenity::Http>, serenity::Channel);
 
 async fn fresh_channel_read(
     http: &Arc<serenity::Http>,
     channel: ChannelId,
     stage: &'static str,
 ) -> Result<serenity::Channel, serenity::Error> {
-    INTAKE_READS
-        .scope(None, timed_channel_read(http, channel, stage))
-        .await
+    without_intake_cache(timed_channel_read(http, channel, stage)).await
 }
 
 pub async fn timed_channel_read(
@@ -28,19 +28,15 @@ pub async fn timed_channel_read(
     stage: &'static str,
 ) -> Result<serenity::Channel, serenity::Error> {
     let timing = Span::current(stage);
-    let cached = INTAKE_READS.try_with(|reads| {
+    let cached = cached_intake_read(|reads: &[ChannelReadEntry]| {
         reads
-            .as_ref()?
-            .borrow()
-            .as_ref()?
-            .downcast_ref::<ChannelReads>()?
             .iter()
             .find(|(client, value)| {
                 Arc::ptr_eq(client, http) && ids::channel_id(value.id()) == channel
             })
             .map(|(_, value)| value.clone())
     });
-    if let Ok(Some(value)) = cached {
+    if let Some(value) = cached {
         timing.finish("cached");
         return Ok(value);
     }
@@ -71,17 +67,7 @@ pub async fn timed_channel_read(
         if let serenity::Channel::Guild(channel) = value {
             remember_channel_identity(&channel_info(channel));
         }
-        let _ = INTAKE_READS.try_with(|reads| {
-            if let Some(reads) = reads {
-                if let Some(cache) = reads
-                    .borrow_mut()
-                    .get_or_insert_with(|| Box::new(ChannelReads::new()))
-                    .downcast_mut::<ChannelReads>()
-                {
-                    cache.push((http.clone(), value.clone()));
-                }
-            }
-        });
+        push_intake_read(|| (http.clone(), value.clone()));
     }
     response
 }

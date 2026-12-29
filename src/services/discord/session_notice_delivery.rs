@@ -13,14 +13,13 @@ pub async fn channel_provider(
         supported(hint).ok_or_else(|| format!("unsupported session notice provider: {hint}"))?
     } else {
         let mut owners = Vec::new();
-        for entry in registry.provider_entries_snapshot().await {
-            let Some(provider) = supported(&entry.name) else {
+        for (name, shared) in registry.unbound_runtime_snapshot().await.entries {
+            let Some(provider) = supported(&name) else {
                 continue;
             };
-            let settings = entry.shared.settings.read().await.clone();
+            let settings = shared.settings.read().await.clone();
             if !settings.allowed_channel_ids.contains(&channel.get()) {
-                let Some(ctx) =
-                    crate::services::chat::outbound::bot_http::context(&entry.shared.http)
+                let Some(ctx) = crate::services::chat::outbound::bot_http::context(&shared.http)
                 else {
                     continue;
                 };

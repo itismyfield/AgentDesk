@@ -3,7 +3,7 @@ use super::restored_state::restore_model_overrides;
 #[cfg(any(test, feature = "test-support"))]
 use super::*;
 
-pub(super) struct RuntimeServices {
+pub struct RuntimeServices {
     pub(super) initial_skills: Vec<(String, String)>,
     pub(super) token_hash: String,
     pub(super) api_port: u16,
@@ -11,13 +11,44 @@ pub(super) struct RuntimeServices {
     pub(super) pg_pool: Option<sqlx::PgPool>,
 }
 
-pub(super) struct ProcessLifecycleCounters {
+pub struct ProcessLifecycleCounters {
     pub(super) global_active: Arc<std::sync::atomic::AtomicUsize>,
     pub(super) global_finalizing: Arc<std::sync::atomic::AtomicUsize>,
     pub(super) shutdown_remaining: Arc<std::sync::atomic::AtomicUsize>,
 }
 
-pub(super) fn run_bot_build_shared_data(
+impl RuntimeServices {
+    pub fn new(
+        initial_skills: Vec<(String, String)>,
+        token_hash: String,
+        reconcile: &super::ReconcileBarrier,
+        pg_pool: Option<sqlx::PgPool>,
+    ) -> Self {
+        Self {
+            initial_skills,
+            token_hash,
+            api_port: reconcile.api_port(),
+            health_registry: reconcile.registry().clone(),
+            pg_pool,
+        }
+    }
+}
+
+impl ProcessLifecycleCounters {
+    pub fn new(
+        global_active: Arc<std::sync::atomic::AtomicUsize>,
+        global_finalizing: Arc<std::sync::atomic::AtomicUsize>,
+        shutdown_remaining: Arc<std::sync::atomic::AtomicUsize>,
+    ) -> Self {
+        Self {
+            global_active,
+            global_finalizing,
+            shutdown_remaining,
+        }
+    }
+}
+
+pub fn run_bot_build_shared_data(
     bot_settings: DiscordBotSettings,
     provider: &ProviderKind,
     services: RuntimeServices,

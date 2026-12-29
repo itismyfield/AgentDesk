@@ -35,7 +35,7 @@ const ATTACHED_SESSION: &str = "외부 세션이 연결되어 있어요. 연결�
 const SWITCHING: &str = "대화를 시작하거나 끝내는 중이에요. 잠시 뒤에 다시 골라 주세요.";
 const UNRESOLVED: &str = "어느 채널의 스레드인지 확인하지 못했어요. 잠시 뒤에 다시 골라 주세요.";
 
-pub(super) fn thread_action(reason: &str) -> &'static str {
+pub fn thread_action(reason: &str) -> &'static str {
     match reason {
         "stream" => "`/tuimode off`로 공식 통신 방식을 선택한 뒤 다시 옮겨 주세요.",
         "external" => "외부 세션 연결을 푼 뒤 다시 옮겨 주세요.",

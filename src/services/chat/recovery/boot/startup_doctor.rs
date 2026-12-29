@@ -3,7 +3,7 @@ use super::super::*;
 pub struct ReconcileBarrier {
     remaining: std::sync::atomic::AtomicUsize,
     started: std::sync::atomic::AtomicBool,
-    pub(super) health_registry: Arc<status::HealthRegistry>,
+    health_registry: Arc<status::HealthRegistry>,
     api_port: u16,
     effects: Arc<dyn StartupDoctorEffects>,
 }
@@ -62,12 +62,28 @@ impl ReconcileBarrier {
         })
     }
 
-    pub(super) fn api_port(&self) -> u16 {
+    pub fn registry(&self) -> &Arc<status::HealthRegistry> {
+        &self.health_registry
+    }
+
+    pub fn api_port(&self) -> u16 {
         self.api_port
     }
 
-    pub(super) async fn arrive(&self, provider: Option<&ProviderKind>) {
+    pub async fn arrive(&self, provider: Option<&ProviderKind>) {
         let _rearm = arrive_with(self, provider).await;
+    }
+
+    pub async fn prepare_native_boot(
+        &self,
+        shared: &Arc<SharedData>,
+        provider: &ProviderKind,
+    ) -> bool {
+        self.native_boot(
+            shared,
+            super::native_input::prepare_native_boot(shared, provider),
+        )
+        .await
     }
 
     pub(super) async fn native_boot(

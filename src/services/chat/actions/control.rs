@@ -9,7 +9,7 @@ use super::super::shared_state::catch_up_retry::scan::clear_channel_discarding_c
 pub(super) mod cancel_queued;
 use super::super::{SharedData, saturating_decrement_global_active};
 use clear_teardown::stop_released_turn;
-pub(super) mod clear_audit;
+pub mod clear_audit;
 pub mod clear_report;
 pub mod clear_teardown;
 pub(in crate::services::chat) use clear_teardown::execution_cleanup;

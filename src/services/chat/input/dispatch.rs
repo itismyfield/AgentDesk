@@ -103,6 +103,17 @@ mod submission {
     }
 
     impl LocalAdmissionPermit {
+        pub fn attachment_input(
+            &self,
+            shared: &crate::services::chat::SharedData,
+        ) -> crate::domain::provider::Feature<(
+            &'static crate::domain::provider::ProviderDescriptor,
+            &[crate::services::cluster::attachment_transfer::uploads::Upload],
+        )> {
+            let provider = (shared.runtime_ports.provider_descriptor)(&self.provider)?;
+            Ok((provider, &self.prepared_uploads))
+        }
+
         pub(super) fn for_submission(submission: &IntakeSubmission) -> Self {
             Self {
                 delivery: None,

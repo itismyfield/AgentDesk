@@ -83,7 +83,7 @@ pub fn computer_name(id: &str, nodes: Option<&[serde_json::Value]>) -> String {
 }
 
 impl NodeChoice {
-    pub(super) fn name(&self) -> String {
+    pub fn name(&self) -> String {
         self.hostname
             .clone()
             .unwrap_or_else(|| "이름 확인 불가".into())

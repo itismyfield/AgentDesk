@@ -11,8 +11,8 @@ use crate::domain::provider::ProviderKind;
 use crate::services::turn_orchestrator::{ClaimObservation, Intervention};
 
 use super::super::{
-    MailboxEnqueueOutcome, RuntimeChannelBindingStatus, SharedData, queue, reaction_cleanup,
-    resolve_runtime_channel_binding_status, status,
+    RuntimeChannelBindingStatus, SharedData, queue, queue_dispatch::MailboxEnqueueOutcome,
+    reaction_cleanup, resolve_runtime_channel_binding_status, status,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

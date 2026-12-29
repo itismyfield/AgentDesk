@@ -100,7 +100,7 @@ pub(in crate::services::chat) async fn cmd_node(ctx: Context<'_>) -> Result<(), 
         Some(pool) => homes::read(pool, &identity).await.ok(),
         None => None,
     };
-    let running = super::diagnostics::reports::diagnostic_keys(
+    let running = crate::services::chat::actions::diagnostics::reports::diagnostic_keys(
         shared.pg_pool.as_ref(),
         &shared.token_hash,
         super::super::mailbox_probe::observed_channel_turn(shared, channel_id).await,

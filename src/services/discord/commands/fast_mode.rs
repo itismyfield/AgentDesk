@@ -7,10 +7,10 @@ use crate::services::chat::outbound::channel::turn_io;
 use crate::services::session_host::surface_policy::uses_relay;
 
 use super::super::{Error, formatting::Context, models::effort::codex_supports_fast, org_schema};
-use super::config::provider_settings::settings_store_channel;
 use super::config::{
     feature_target, resolve_model_for_turn, session_toggle_reset_line, update_channel_fast_mode,
 };
+use crate::services::chat::actions::config::provider_settings::settings_store_channel;
 
 fn build_fast_notice(provider: &ProviderKind, enabled: bool, reset_pending: bool) -> String {
     let (state, detail) = if enabled {
@@ -83,7 +83,7 @@ pub(in crate::services::chat) async fn fast_save_notice(
     effective_provider: &ProviderKind,
     settings_channel: impl std::future::Future<Output = ChannelId>,
 ) -> std::io::Result<String> {
-    use super::tui_passthrough::hosted_settings;
+    use crate::services::chat::actions::tui_passthrough::hosted_settings;
     let method = effective_provider
         .session_feature(|f| f.fast)
         .map_err(std::io::Error::other)?;
@@ -113,7 +113,7 @@ pub(in crate::services::chat) async fn fast_save_notice(
                 let (id, said) = (uuid::Uuid::new_v4().to_string(), std::sync::OnceLock::new());
                 let (by, warn) = ((&*id, "/fast", "/fast"), async || Ok(()));
                 let say = async |text| said.set(text).map_err(Error::from);
-                let run = super::restart::hosted::run;
+                let run = crate::services::chat::actions::restart::hosted::run;
                 let ran = run(runtime, provider.clone(), channel_id, by, None, warn, say).await;
                 ran.map_err(std::io::Error::other)?;
                 let mut notice = said.into_inner().unwrap_or_default();

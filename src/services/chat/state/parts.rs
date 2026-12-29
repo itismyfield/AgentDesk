@@ -229,21 +229,43 @@ pub type IntakeStamp = (std::time::Instant, bool, Option<tokio::time::Instant>);
 type LiveIntakes =
     dashmap::DashMap<(UserId, ChannelId), Vec<(MessageId, tokio::sync::watch::Sender<()>)>>;
 
-pub(super) struct CommandReport {
-    pub owner: UserId,
-    pub created: std::time::Instant,
-    pub body: String,
+const COMMAND_REPORT_TTL: std::time::Duration = std::time::Duration::from_secs(1800);
+
+struct CommandReport {
+    owner: UserId,
+    created: std::time::Instant,
+    body: String,
 }
 
 #[derive(Default)]
 pub struct DispatchRoutingState {
-    pub(super) command_reports: dashmap::DashMap<(ChannelId, MessageId), CommandReport>,
+    command_reports: dashmap::DashMap<(ChannelId, MessageId), CommandReport>,
     admissions: dashmap::DashMap<u64, Arc<tokio::sync::RwLock<()>>>,
     pub intake_dedup: dashmap::DashMap<String, IntakeStamp>,
     pub live_intakes: LiveIntakes,
 }
 
 impl DispatchRoutingState {
+    pub fn store_command_report(&self, key: (ChannelId, MessageId), owner: UserId, body: String) {
+        self.command_reports
+            .retain(|_, report| report.created.elapsed() < COMMAND_REPORT_TTL);
+        self.command_reports.insert(
+            key,
+            CommandReport {
+                owner,
+                created: std::time::Instant::now(),
+                body,
+            },
+        );
+    }
+
+    pub fn command_report(&self, key: (ChannelId, MessageId)) -> Option<(UserId, String)> {
+        self.command_reports
+            .get(&key)
+            .filter(|report| report.created.elapsed() < COMMAND_REPORT_TTL)
+            .map(|report| (report.owner, report.body.clone()))
+    }
+
     pub fn admission_gate(&self, channel: u64) -> Arc<tokio::sync::RwLock<()>> {
         let parent = crate::services::tui_o::cutover::writer_policy_channel(channel);
         self.admissions.entry(parent).or_default().clone()
@@ -566,11 +588,7 @@ pub(in crate::services::chat) mod restart_lifecycle_tests {
     }
 }
 
-pub(super) fn should_archive(
-    provider: &ProviderKind,
-    previous: Option<&str>,
-    next: Option<&str>,
-) -> bool {
+pub fn should_archive(provider: &ProviderKind, previous: Option<&str>, next: Option<&str>) -> bool {
     let uuid = |id: &str| uuid::Uuid::parse_str(id.trim()).ok();
     let Some(old) = previous.map(str::trim).filter(|id| !id.is_empty()) else {
         return false;

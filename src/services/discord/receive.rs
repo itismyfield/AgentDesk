@@ -453,7 +453,7 @@ pub async fn handle_event(
             let (without_operational_alert_origin, _has_operational_alert_origin) =
                 crate::domain::outbound::alert_origin::strip_operational_alert_origin(raw_text);
             let (sanitized_text, has_monitor_auto_turn_origin) =
-                super::super::strip_monitor_auto_turn_origin(
+                crate::services::chat::turn_admission::strip_monitor_auto_turn_origin(
                     without_operational_alert_origin.as_ref(),
                 );
             let text = sanitized_text.trim();
@@ -506,9 +506,9 @@ pub async fn handle_event(
             let has_reply_boundary = new_message.message_reference.is_some();
             let merge_consecutive = false;
             let new_submission = |origin, text: &str, reply_context, attachments, preloaded_uploads| {
-                super::IntakeSubmission {
+                crate::services::chat::input::IntakeSubmission {
                     provider: data.provider.clone(),
-                    request: super::IntakeRequest {
+                    request: crate::services::chat::input::IntakeRequest {
                         intake_outbox_id: None,
                         channel_id,
                         user_msg_id: original,
@@ -523,7 +523,7 @@ pub async fn handle_event(
                         reply_context,
                         has_reply_boundary,
                         dm_hint: Some(false),
-                        turn_kind: super::TurnKind::Foreground,
+                        turn_kind: crate::services::chat::input::TurnKind::Foreground,
                         prompt_origin,
                         preserve_on_cancel: false,
                     },
@@ -539,7 +539,7 @@ pub async fn handle_event(
             if !attachments.is_empty() {
                 let reply_context = build_reply_context(&ctx.http, channel_id, new_message).await;
                 let submission = new_submission(
-                    super::IntakeOrigin::RawAttachment,
+                    crate::services::chat::input::IntakeOrigin::RawAttachment,
                     text,
                     reply_context,
                     attachments,
@@ -562,7 +562,7 @@ pub async fn handle_event(
                         admitted_attachment_submission = Some(submission);
                     }
                     Err(nonlocal) => {
-                        let finish = super::finish_nonlocal_attachment_admission;
+                        let finish = crate::services::chat::input::finish_nonlocal_attachment_admission;
                         return finish(&deps, nonlocal, submission).await;
                     }
                 }
@@ -744,7 +744,7 @@ pub async fn handle_event(
                 drop(position);
 
                 if !commit.accepted() {
-                    super::lost_notice::notify_if_lost(
+                    crate::services::chat::input::lost_notice::notify_if_lost(
                         &data.shared,
                         (channel_id, original),
                         &commit.mailbox_outcome,
@@ -790,7 +790,7 @@ pub async fn handle_event(
                 upload_records.clone()
             };
             let submission = new_submission(
-                super::IntakeOrigin::LiveMessage,
+                crate::services::chat::input::IntakeOrigin::LiveMessage,
                 text,
                 reply_context,
                 Vec::new(),
@@ -803,7 +803,7 @@ pub async fn handle_event(
                     .await?;
                 checkpoint();
             } else {
-                super::dispatch_live_text_intake(&deps, submission, Box::new(checkpoint))
+                crate::services::chat::input::dispatch_live_text_intake(&deps, submission, Box::new(checkpoint))
                     .instrument(trace)
                     .await?;
             }

@@ -119,8 +119,9 @@ pub(super) async fn answer<F: Future<Output = Result<(), Error>>>(
 pub(in crate::services::chat) mod native {
     use std::sync::Arc;
 
-    use super::super::restart::{hosted::select, known_conversation};
+    use super::super::restart::known_conversation;
     use super::{ChannelId, Data, ProviderKind, ids, ingress, serenity};
+    use crate::services::chat::actions::restart::hosted::select;
     use crate::services::chat::agy_delivery::official_ready;
     use crate::services::chat::official_range;
     use crate::services::chat::previous_provider_session::canonical_lookup;

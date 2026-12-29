@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::chat::queue_dispatch::kickoff::kickoff_idle_queues;
 
 pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
     ctx: &serenity::Context,
@@ -32,7 +33,7 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
                 &ctx_for_kickoff.cache,
                 &shared_for_tmux2,
                 &provider_for_restore,
-                register_candidates,
+                super::queued_recovery::register_candidates,
                 restore,
             )
             .await;
@@ -41,8 +42,7 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
 
             kickoff_idle_queues(&shared_for_restart_reports, &provider_for_restore).await;
 
-            crate::services::chat::connect::complete_active_reconcile(&shared_for_restart_reports)
-                .await;
+            super::queued_recovery::complete_active_reconcile(&shared_for_restart_reports).await;
         }
         crate::services::chat::outbound::answer_port::agy::recovery::recover_pending(
             &http_for_tmux,

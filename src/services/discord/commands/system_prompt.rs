@@ -4,6 +4,7 @@ use crate::db::provider_session_prompts;
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::formatting::text_reply;
 use crate::services::chat::ids;
+use crate::services::chat::mailbox_ops::mailbox_snapshot;
 use crate::services::chat::outbound::bot_http::provider_http;
 use crate::services::chat::outbound::channel::turn_io;
 
@@ -113,7 +114,7 @@ pub(in crate::services::chat) async fn cmd_system_prompt(ctx: Context<'_>) -> Re
     let channel = ids::channel_id(ctx.channel_id());
     let (provider, _) =
         super::config::channel_target(&data.shared, channel, &data.provider, None).await;
-    let mailbox = super::super::mailbox_snapshot(&data.shared, channel).await;
+    let mailbox = mailbox_snapshot(&data.shared, channel).await;
     let persisted = data
         .shared
         .core

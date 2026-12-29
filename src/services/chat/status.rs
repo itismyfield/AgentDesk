@@ -198,7 +198,7 @@ impl HealthRegistry {
                 .all(|entry| entry.role == ProviderRuntimeRole::Standby)
     }
 
-    pub(in crate::services::chat) async fn provider_runtimes(&self) -> Vec<Arc<SharedData>> {
+    pub async fn provider_runtimes(&self) -> Vec<Arc<SharedData>> {
         self.providers
             .lock()
             .await

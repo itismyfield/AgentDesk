@@ -1,15 +1,14 @@
 use crate::domain::ids::MessageId;
 use crate::services::chat::formatting::text_reply;
 use crate::services::chat::ids;
+use crate::services::chat::mailbox_probe::channel_runs_turn;
 use crate::services::chat::outbound::channel::turn_io;
 use poise::serenity_prelude as serenity;
 
 use super::super::input::{SourceDisposition, dispatch::dispatch_skill_intake};
 use super::super::outbound::channel::command_transport;
 use super::super::outbound::confirmation::send_command_confirmation_message;
-use super::super::{
-    Error, auto_restore_session, channel_runs_turn, check_auth, formatting::Context,
-};
+use super::super::{Error, auto_restore_session, check_auth, formatting::Context};
 use crate::domain::provider::ProviderKind;
 
 fn slash_input(skill: &str, args: &str) -> String {
