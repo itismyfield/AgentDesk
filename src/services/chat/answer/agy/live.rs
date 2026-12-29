@@ -25,20 +25,18 @@ use crate::services::agy_acp::relay::output::{
 use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
 use crate::services::provider::CancelToken;
 use crate::services::tui_o::ownership::OwnershipGate;
+use crate::services::tui_o::payload::echo_text;
 use crate::services::tui_o::store::agy_delivery::{
-    Attempt, Card, CardImage, CardWrite, Journal, Receipt, Seal, Stage, State, Terminal,
-    TranscriptSource, TurnKey, TurnLease,
+    Attempt, Card, CardImage, CardWrite, Journal, Receipt, SPEECH_PIECE, Seal, Stage, State,
+    Terminal, TranscriptSource, TurnKey, TurnLease,
 };
 use crate::services::tui_o::store::tool_card_switch::{self, Level, ToolCardSwitch as Display};
 use crate::services::tui_o::store::{StoreError, damage};
 use crate::services::tui_o::writer::translate::warn_failure;
 use crate::services::tui_o::writer::{confirm::bounded, deliver::POST_TIMEOUT};
-use crate::services::tui_o::{alarm::UnconfirmedPost, payload::echo_text};
 use crate::services::turn_summary_line::{
     Footer, Outcome, failure_notice, quota::Quota, recovery, render,
 };
-
-const SPEECH_PIECE: usize = 1 << 31;
 
 pub(super) async fn delegation_progress(
     pool: &sqlx::PgPool,
@@ -361,7 +359,7 @@ impl<'a> LiveReplay<'a> {
     pub(super) fn record(&mut self, cards: Vec<VisibleCard>) -> Result<Vec<ThoughtPiece>, Error> {
         let mut added = Vec::new();
         for card in cards {
-            let previous = self.slots();
+            let previous = self.cards().len();
             self.queue(card.activity, card.show, card.image)?;
             if card.thought
                 && let Some(new) = self.cards().get(previous)
@@ -399,7 +397,7 @@ impl<'a> LiveReplay<'a> {
                 .map(|card| {
                     (
                         (card.ordinal, card.piece),
-                        card.translated_payload.is_none().then(String::new),
+                        (!card.omitted() && card.translated_payload.is_none()).then(String::new),
                     )
                 })
                 .collect(),
@@ -429,14 +427,11 @@ impl<'a> LiveReplay<'a> {
     }
 
     fn posted_speech(&self) -> BTreeSet<usize> {
-        let speech = self
-            .cards()
-            .iter()
-            .filter(|card| card.piece >= SPEECH_PIECE);
+        let speech = self.cards().iter().filter(|card| card.speech());
         speech.map(|card| card.body_offset).collect()
     }
 
-    fn cards(&self) -> &[Card] {
+    pub(super) fn cards(&self) -> &[Card] {
         let live = self.journal.state().live.as_ref();
         live.map_or(&[], |live| &live.cards)
     }
@@ -466,7 +461,10 @@ impl<'a> LiveReplay<'a> {
             return Ok(false);
         }
         let Some(index) = self.cards().iter().position(|card| {
-            card.ordinal == ordinal && card.piece == piece && card.translated_payload.is_none()
+            card.ordinal == ordinal
+                && card.piece == piece
+                && !card.omitted()
+                && card.translated_payload.is_none()
         }) else {
             return Ok(false);
         };
@@ -523,7 +521,7 @@ impl<'a> LiveReplay<'a> {
             if old.body_offset != activity.body_offset {
                 return Err(damage("agy activity moved within its turn").into());
             }
-            if old.translated_payload.is_some() {
+            if old.omitted() || old.translated_payload.is_some() {
                 return Ok(Progress::Complete);
             }
             if let Some(pending) = &old.pending {
@@ -769,7 +767,7 @@ impl<'a> LiveReplay<'a> {
             }
             return Ok(plan);
         }
-        if self.slots() != 0 {
+        if !self.cards().is_empty() {
             return Err(damage("agy observed custody cannot be sealed unsent").into());
         }
         let footer = format!("{}\n{notice}", render(Outcome::Failed, Footer::default()));
@@ -838,15 +836,7 @@ impl<'a> LiveReplay<'a> {
     }
 
     pub(super) fn may_recover(&self) -> bool {
-        !self.journal.state().sealed() && self.slots() == 0
-    }
-
-    pub(crate) fn slots(&self) -> usize {
-        self.journal
-            .state()
-            .live
-            .as_ref()
-            .map_or(0, |live| live.cards.len())
+        !self.sealed() && self.cards().is_empty()
     }
 
     pub(super) async fn drain_all(
@@ -854,7 +844,7 @@ impl<'a> LiveReplay<'a> {
         port: &impl LiveTransport,
         delivery: &impl crate::services::tui_o::writer::DeliveryLease,
     ) -> Result<Progress, Error> {
-        for index in 0..self.slots() {
+        for index in 0..self.cards().len() {
             for _ in 0..3 {
                 match self.advance(index, port, delivery).await? {
                     Progress::More => {}
@@ -870,57 +860,39 @@ impl<'a> LiveReplay<'a> {
         })
     }
 
-    pub(super) fn into_replay<'b>(self, plan: &'b Plan) -> Result<Replay<'b>, StoreError>
+    pub(super) fn validate_plan(&self, plan: &Plan) -> Result<(), StoreError> {
+        self.journal.state().validate_plan(plan.stamp())
+    }
+
+    pub(super) fn into_replay<'b>(self, plan: &'b Plan) -> Replay<'b>
     where
         'a: 'b,
     {
-        self.journal.state().validate_plan(plan.stamp())?;
-        Ok(Replay {
+        Replay {
             gate: self.gate,
             epoch: self.epoch,
             lease: self.lease,
             plan,
             journal: self.journal,
-        })
+        }
     }
 
-    pub(super) async fn drain_sealed(
-        replay: Replay<'a>,
-        port: &impl LiveTransport,
-        delivery: &impl crate::services::tui_o::writer::DeliveryLease,
-    ) -> Result<(Progress, Replay<'a>), Error> {
-        let Replay {
-            gate,
-            epoch,
-            lease,
-            plan,
-            journal,
-        } = replay;
-        let execution = journal
+    pub(super) fn from_replay(replay: Replay<'a>) -> Result<Self, StoreError> {
+        let execution = replay
+            .journal
             .state()
             .live
             .as_ref()
             .ok_or_else(|| damage("recorded activity journal has no execution custody"))?
             .execution_nonce;
-        let mut live = Self {
-            gate,
-            epoch,
-            lease,
+        Ok(Self {
+            gate: replay.gate,
+            epoch: replay.epoch,
+            lease: replay.lease,
             execution,
-            origin: plan.stamp().recorded.output_origin.as_ref(),
-            journal,
-        };
-        let progress = live.drain_all(port, delivery).await?;
-        Ok((
-            progress,
-            Replay {
-                gate,
-                epoch,
-                lease,
-                plan,
-                journal: live.journal,
-            },
-        ))
+            origin: replay.plan.stamp().recorded.output_origin.as_ref(),
+            journal: replay.journal,
+        })
     }
 
     pub(crate) async fn advance(
@@ -930,7 +902,7 @@ impl<'a> LiveReplay<'a> {
         lease: &impl crate::services::tui_o::writer::DeliveryLease,
     ) -> Result<Progress, Error> {
         let state = self.journal.state();
-        let Some(card) = state.live.as_ref().and_then(|live| live.cards.get(index)) else {
+        let Some(card) = self.cards().get(index).filter(|card| !card.omitted()) else {
             return Ok(Progress::Complete);
         };
         let required = card.pending.is_some();
@@ -952,36 +924,21 @@ impl<'a> LiveReplay<'a> {
             if !required {
                 return self.finish_edits(index);
             }
-            let unposted = card.receipt.is_none();
-            if port.bot().is_some() || (unposted && pending.attempt != Attempt::Prepared) {
-                let incident = UnconfirmedPost {
-                    serial,
-                    is_card: true,
-                    ambiguous: false,
-                    reason: if unposted {
-                        "attempt_bot_unverified"
-                    } else {
-                        "receipt_bot_changed"
-                    },
-                };
-                return replay::post_held(
-                    port,
-                    gate,
-                    epoch,
-                    key,
-                    incident,
-                    self.journal.retained_post_source(Some(index)),
-                );
-            }
-            return Ok(Progress::Held(
-                "agy activity bot identity is missing".into(),
-            ));
+            let handed_off = card.receipt.is_none() && pending.attempt != Attempt::Prepared;
+            return replay::missing_bot(
+                port,
+                (gate, epoch),
+                &self.journal,
+                Some(index),
+                serial,
+                handed_off,
+            );
         };
         let Some(hold) = lease.try_acquire(channel, serial) else {
             return Ok(Progress::Held("agy delivery lease busy".into()));
         };
         let mut next = self.piece(card, &pending.payload);
-        let first_speech = self.cards().iter().position(|c| c.piece >= SPEECH_PIECE);
+        let first_speech = self.cards().iter().position(Card::speech);
         if first_speech == Some(index) {
             next.reply_to = key.discord_message();
         }
@@ -1003,9 +960,48 @@ impl<'a> LiveReplay<'a> {
             }
             receipt.message
         } else {
+            let ready = !card.speech()
+                && (state.sealed()
+                    || self.cards()[index + 1..]
+                        .iter()
+                        .any(|c| c.speech() && c.receipt.is_none()));
             let slot = (Some(index), serial, attempt);
             match post_recorded((gate, epoch), &mut self.journal, port, &next, bot, slot).await? {
                 Ok(message) => message,
+                Err(progress @ (Progress::UnconfirmedPost(_) | Progress::Held(_))) if ready => {
+                    if next.attachment.is_some() {
+                        return abandon_image(
+                            (gate, epoch),
+                            &mut self.journal,
+                            index,
+                            "image history unavailable",
+                        );
+                    }
+                    let witness = match self.cards()[index].pending.as_ref().unwrap().attempt {
+                        Attempt::HandedOffWithHistory { floor, bot: saved } if saved == bot => {
+                            Some((floor, bot))
+                        }
+                        Attempt::Prepared => {
+                            if guarded(gate, epoch, replay::history_floor(port, channel), || Ok(()))
+                                .await?
+                                .is_err()
+                            {
+                                return Ok(progress);
+                            }
+                            None
+                        }
+                        _ => return Ok(progress),
+                    };
+                    self.commit(|s| s.set_attempt(Some(index), Attempt::Omitted(witness)))?;
+                    tracing::warn!(
+                        channel,
+                        serial,
+                        ?progress,
+                        "agy display closed with source retained"
+                    );
+                    replay::clear_post_alarm(port, key, Some(serial));
+                    return Ok(Progress::Complete);
+                }
                 Err(progress) => return Ok(progress),
             }
         };
@@ -1091,6 +1087,7 @@ impl<'a> LiveReplay<'a> {
             {
                 Post::Created(id) if id == message => return Ok(true),
                 Post::NotSent(_) => return Ok(false),
+                Post::Withheld(reason) => return Err(Error::Unconfirmed(reason)),
                 _ if attempt == Attempt::Prepared => attempt = Attempt::HandedOff,
                 _ => return Ok(false),
             }
@@ -1167,7 +1164,7 @@ impl CardChanges {
                 old.ordinal == card.ordinal
                     && old.piece == card.piece
                     && old.body_offset == card.body_offset
-                    && (old.piece < SPEECH_PIECE || payload == &card.payload)
+                    && (!old.speech() || payload == &card.payload)
             }) {
                 return Err("agy screen transcript differs from published activity".into());
             }
