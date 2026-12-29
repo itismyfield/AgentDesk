@@ -85,9 +85,6 @@ use self::provider_dispatch::OwnerTurn;
 pub use self::provider_dispatch::{RootRecoveryDriveEvent, install_root_recovery_drive_probe};
 use self::provider_isolation::*;
 
-use self::turn_lifecycle::cleanup_terminal_delivery_marker_after_turn_start;
-pub use self::turn_lifecycle::mailbox_try_start_turn_with_terminal_marker_cleanup;
-
 async fn try_start_intake_turn(
     shared: &Arc<SharedData>,
     channel_id: crate::domain::ids::ChannelId,
@@ -97,13 +94,13 @@ async fn try_start_intake_turn(
     session: &mut Selection,
     front: Option<crate::services::turn_orchestrator::OwnerFront>,
 ) -> bool {
-    let started = mailbox_try_start_turn_with_terminal_marker_cleanup(
+    let started = crate::services::discord::queue_io::mailbox_try_start_turn_behind_queue(
         shared,
         channel_id,
         cancel_token,
         request_owner,
         user_msg_id,
-        (session.key.as_deref(), front),
+        front,
     )
     .await;
     if started {
@@ -112,10 +109,8 @@ async fn try_start_intake_turn(
     started
 }
 
-pub use self::attachments::describe_attachments;
-pub(super) use self::attachments::{
-    LocalAttachmentPreparationPermit, prepare_admitted_local_attachment,
-};
+#[cfg(all(unix, any(test, feature = "test-support")))]
+pub(in crate::services::discord) use self::headless_turn::owner_start;
 #[cfg(unix)]
 pub use self::headless_turn::owner_start_session_key;
 pub use self::headless_turn::{start_headless_turn, start_reserved_headless_turn_with_owner};
@@ -130,6 +125,7 @@ pub mod test_support {
         owner_start_pane, start_owner_headless, start_reserved_headless_turn_admitted,
     };
     pub use super::intake_turn::{Selection, replay_start, session_preparation};
+    pub use super::provider_dispatch::owner_input::owned_busy::handoff as handoff_for_test;
     pub use super::provider_dispatch::{owner_input, start_failure};
 }
 #[cfg(any(test, feature = "test-support"))]

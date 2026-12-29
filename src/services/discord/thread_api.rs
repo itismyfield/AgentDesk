@@ -79,13 +79,10 @@ pub fn archive_replaced_session(
     (previous, next): (Option<&str>, Option<&str>),
     http: Option<&Arc<serenity::Http>>,
 ) {
-    let uuid = |id: &str| uuid::Uuid::parse_str(id.trim()).ok();
-    if cfg!(unix)
-        && *provider == super::ProviderKind::Claude
-        && let Some(old) = previous.map(str::trim).filter(|id| !id.is_empty())
-        && !next
-            .is_some_and(|id| old == id.trim() || uuid(old).is_some_and(|a| Some(a) == uuid(id)))
-        && let Some(http) = http.cloned().or_else(|| cache.bot())
+    if super::shared_state::should_archive(provider, previous, next)
+        && let Some(http) = http
+            .cloned()
+            .or_else(|| crate::services::discord::outbound::bot_http::bot(cache))
     {
         archive_threads(http, channel);
     }

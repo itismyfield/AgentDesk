@@ -39,7 +39,20 @@ fn digest(parts: &Value) -> Option<[u8; 32]> {
     message_text(parts).map(|text| Sha256::digest(text).into())
 }
 
+pub enum Idle {
+    Source,
+    Codex { start: u64, turn: String },
+}
+
 impl Rollout {
+    pub(super) fn closed_turn(&self) -> Option<Idle> {
+        let (turn, run) = self.runs.iter().max_by_key(|(_, run)| run.start)?;
+        (self.open.is_none() && !run.failed && run.end.is_some()).then(|| Idle::Codex {
+            start: run.start,
+            turn: turn.clone(),
+        })
+    }
+
     pub(super) fn idle_at(&self, through: u64) -> bool {
         through > 0 && self.closed_through == through && self.open.is_none()
     }

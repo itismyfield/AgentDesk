@@ -182,14 +182,6 @@ pub async fn enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     message: OutboxMessage<'_>,
 ) -> Result<i64, OutboxEnqueueError> {
-    enqueue_outbox_with_origin_on_tx(tx, message, None).await
-}
-
-pub(crate) async fn enqueue_outbox_with_origin_on_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    message: OutboxMessage<'_>,
-    origin: Option<&crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
-) -> Result<i64, OutboxEnqueueError> {
     validate_outbox_source(message.source)?;
     let reason_code = normalized_reason_code(message.reason_code);
     let session_key = normalized_session_key(message.target, message.session_key);
@@ -209,7 +201,7 @@ pub(crate) async fn enqueue_outbox_with_origin_on_tx(
         dedupe_key: dedupe_key.as_deref(),
         dedupe_ttl_secs: 0,
         session_notice: notice,
-        output_origin: encoded_output_origin(origin)?,
+        output_origin: None,
         producer_turn_nonce: None,
     };
     Ok(message_outbox::insert_or_reuse(tx, row).await?)
@@ -432,13 +424,13 @@ pub async fn enqueue_lifecycle_notification_pg(
 mod postgres_source_contract_tests {
     use super::*;
 
-    fn headless_message() -> OutboxMessage<'static> {
+    fn cancelled_message() -> OutboxMessage<'static> {
         OutboxMessage {
             target: "channel:5191",
             content: "terminal answer",
             bot: "claude",
-            source: "headless_turn",
-            reason_code: Some("headless.delivery"),
+            source: "system",
+            reason_code: None,
             session_key: Some("issue-5191"),
         }
     }
@@ -469,7 +461,7 @@ mod postgres_source_contract_tests {
 
         let outcome = enqueue_outbox_pg_with_ttl_origin(
             &pool,
-            headless_message(),
+            cancelled_message(),
             0,
             Some(&cancel_token),
             None,

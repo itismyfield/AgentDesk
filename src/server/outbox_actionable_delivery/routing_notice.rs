@@ -115,8 +115,7 @@ pub(super) async fn deliver_owned(
             return Err(refused("publication destination mismatch"));
         }
         let name = binding(owner.channel).and_then(|b| b.reply_bot.as_deref());
-        if registry
-            .bots
+        if crate::services::discord::outbound::bot_http::clients(registry)
             .reply_bot_identity(name)
             .await
             .map_err(retryable)?

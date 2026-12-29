@@ -326,8 +326,7 @@ async fn thread_reminder_controls_logs_and_short_notice_stay_with_requester_pg()
     let shared = make_shared_data_for_tests();
     shared.settings.write().await.allowed_bot_ids.push(8484188);
     registry.register("claude".into(), shared.clone()).await;
-    registry
-        .bots
+    crate::services::discord::outbound::bot_http::clients(&registry)
         .register_http("claude".into(), Arc::new(Http::new("test")))
         .await;
     let (mailboxes, _) = shared.queue_fixture_parts();

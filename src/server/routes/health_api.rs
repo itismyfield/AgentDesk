@@ -539,16 +539,12 @@ pub async fn send_handler(
 
     let body_str = String::from_utf8_lossy(&body);
     let caller_class = discord_send_caller_class(peer_addr, &headers);
+    use crate::services::discord::outbound::send_api;
     let (status_str, response_body) = if caller_class == SendCallerClass::LoopbackInternal {
-        health::handle_send(registry, state.pg_pool_ref(), &body_str).await
+        send_api::handle_send(registry, state.pg_pool_ref(), &body_str).await
     } else {
-        crate::services::discord::outbound::send_api::handle_send_with_caller(
-            registry,
-            state.pg_pool_ref(),
-            &body_str,
-            caller_class,
-        )
-        .await
+        send_api::handle_send_with_caller(registry, state.pg_pool_ref(), &body_str, caller_class)
+            .await
     };
     legacy_json_response(status_str, &response_body)
 }

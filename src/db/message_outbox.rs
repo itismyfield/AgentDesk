@@ -205,21 +205,6 @@ pub async fn settle(
     Ok(settled.rows_affected() > 0)
 }
 
-pub async fn hold(pool: &PgPool, lease: Lease<'_>, error: &str) -> Result<bool, sqlx::Error> {
-    let held = sqlx::query(
-        "UPDATE message_outbox
-            SET status = 'held', error = $4, claim_owner = NULL, claimed_at = NULL
-          WHERE id = $1 AND status = 'processing' AND claim_owner = $2 AND claimed_at = $3",
-    )
-    .bind(lease.id)
-    .bind(lease.claim_owner)
-    .bind(lease.claimed_at)
-    .bind(error)
-    .execute(pool)
-    .await?;
-    Ok(held.rows_affected() == 1)
-}
-
 pub async fn delete_sent(pool: &PgPool) -> Result<PgQueryResult, sqlx::Error> {
     sqlx::query(
         "DELETE FROM message_outbox

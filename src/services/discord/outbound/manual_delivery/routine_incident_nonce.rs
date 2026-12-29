@@ -28,7 +28,14 @@ pub(super) fn nonce(
     let (_, scope) = FENCED_CORRELATIONS
         .iter()
         .find(|(prefix, _)| delivery_id.correlation_id.starts_with(*prefix))?;
-    let row_id = super::headless_nonce::durable_outbox_row_id(source, delivery_id)?;
+    let row_id = delivery_id
+        .semantic_event_id
+        .strip_prefix("message_outbox:")?
+        .strip_suffix(":deliver")?;
+    if !row_id.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let row_id = row_id.parse::<i64>().ok().filter(|value| *value > 0)?;
     Some(outbound_fingerprint(&[*scope, &row_id.to_string()]))
 }
 

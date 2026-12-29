@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::sync::LazyLock;
 use std::sync::{Mutex, PoisonError};
 
-use super::surface_policy::{Relation, policy_channel, relation, relayed};
+use super::surface_policy::{Relation, policy_channel, relation, relayed, terminal_home};
 use crate::config::session_hosts::boot::{
     ChannelEndpoint, assignment_held as held, core_endpoint, local_cores, local_node,
 };
@@ -20,8 +20,9 @@ pub enum PolicyHost {
     Unknown(&'static str),
 }
 
-use super::terminal_choice::{Choices, Moving, changing, choices};
+pub(crate) use super::surface_policy::selected_home;
 pub use super::terminal_choice::{Mode, end_switch, note_live, registration, switch_resume};
+use super::terminal_choice::{Moving, changing, choices};
 
 #[cfg(unix)]
 pub async fn order(channel: u64) -> tokio::sync::OwnedMutexGuard<()> {
@@ -56,27 +57,19 @@ pub fn switching(channel: u64) -> Option<HostKind> {
 pub fn switching_to(channel: u64, mode: Mode) -> Option<HostKind> {
     let choices = choices();
     let target = choices.switching.get(&channel)?;
-    target
-        .mode
-        .is_none_or(|to| to == mode)
-        .then_some(target.host)
+    target.mode.is_none_or(|m| m == mode).then_some(target.host)
 }
 
 fn chosen_host(channel: u64, parent: Option<u64>) -> Option<HostKind> {
     let choices = choices();
-    let Choices {
-        saved,
-        switching,
-        live,
-        ..
-    } = &*choices;
-    let live = parent.and_then(|_| live.get(&channel).map(|(host, _)| host));
-    let moving = |channel| switching.get(&channel).map(|moving| &moving.host);
-    let own = moving(channel).or(live);
-    let inherited = || moving(parent?).or_else(|| saved.get(&parent?));
-    own.or_else(|| saved.get(&channel))
+    let moving = |id| choices.switching.get(&id).map(|m| m.host);
+    let saved = |id| choices.saved.get(&id).copied();
+    let live = parent.and_then(|_| choices.live.get(&channel).map(|entry| entry.0));
+    let inherited = || moving(parent?).or(saved(parent?));
+    moving(channel)
+        .or(live)
+        .or(saved(channel))
         .or_else(inherited)
-        .copied()
 }
 
 pub fn observe_home(channel: u64, revision: i64, node: Option<String>) {
@@ -85,10 +78,6 @@ pub fn observe_home(channel: u64, revision: i64, node: Option<String>) {
     if revision > entry.0 {
         *entry = (revision, node);
     }
-}
-
-pub(crate) fn selected_home(channel: u64) -> Option<String> {
-    choices().homes.get(&channel)?.1.clone()
 }
 
 pub fn parent_policy(channel: u64) -> PolicyHost {
@@ -114,33 +103,31 @@ impl RecordedSeat {
 }
 
 pub fn recorded_seat(channel: u64, logical: u64) -> Option<RecordedSeat> {
-    let policy = policy_for(
-        channel,
-        || {
-            if channel == logical {
-                relation(channel)
-            } else {
-                Relation::Child { parent: logical }
-            }
-        },
-        true,
-    );
-    let node = local_node()?;
-    match policy {
+    resolve_recorded_seat(channel, logical).ok().flatten()
+}
+
+pub fn resolve_recorded_seat(
+    channel: u64,
+    logical: u64,
+) -> Result<Option<RecordedSeat>, &'static str> {
+    let policy = if channel == logical {
+        parent_policy(channel)
+    } else {
+        policy_for(channel, || Relation::Child { parent: logical }, true)
+    };
+    let node = local_node().ok_or("local node unknown")?;
+    Ok(match policy {
         PolicyHost::Hosted { endpoint, .. } => {
             (node == endpoint.execution_node).then_some(RecordedSeat::Core(endpoint))
         }
         PolicyHost::Unconfigured if allows_direct(channel) => {
-            let parent = match channel == logical {
-                true => policy_channel(channel),
-                false => logical,
-            };
-            selected_home(parent)
+            selected_home(policy_channel(logical))
                 .is_none_or(|home| home == node)
                 .then_some(RecordedSeat::Direct)
         }
-        PolicyHost::Unconfigured | PolicyHost::Unknown(_) => None,
-    }
+        PolicyHost::Unconfigured => None,
+        PolicyHost::Unknown(reason) => return Err(reason),
+    })
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -169,16 +156,15 @@ fn policy_for(channel: u64, relation: impl FnOnce() -> Relation, selected: bool)
     if held(channel) || via_parent.is_some_and(held) {
         return PolicyHost::Unknown("세션을 실행할 컴퓨터 지정이 보류됐어요");
     }
-    let selected = selected
-        .then(|| selected_home(via_parent.unwrap_or(channel)))
-        .flatten();
-    let configured = match (&configured, selected) {
+    let policy = via_parent.unwrap_or(channel);
+    let home = selected.then(|| terminal_home(policy).0).flatten();
+    let configured = match (configured, home) {
         (Some(base), Some(node)) => match base.on_node(&node) {
-            Some(endpoint) => Some(endpoint),
+            Some(core) => Some(core),
             None if relayed(channel) => return PolicyHost::Unconfigured,
             None => return PolicyHost::Unknown("선택한 컴퓨터에 연결할 주소가 없어요"),
         },
-        _ => configured,
+        (base, _) => base,
     };
     let node = configured.as_ref().map(|endpoint| &endpoint.execution_node);
     let runs_here = node.is_none_or(|node| local_node().as_ref() == Some(node));
@@ -201,14 +187,9 @@ fn policy_for(channel: u64, relation: impl FnOnce() -> Relation, selected: bool)
 
 #[cfg(unix)]
 pub(crate) fn local_child_executor(channel: u64) -> Option<String> {
-    let PolicyHost::Hosted {
-        endpoint,
-        via_parent: Some(_),
-    } = parent_policy(channel)
-    else {
-        return None;
-    };
-    local_node().filter(|node| *node == endpoint.execution_node)
+    let route = reattach_route(channel)?;
+    route.parent?;
+    local_node().filter(|node| *node == route.endpoint.execution_node)
 }
 
 pub fn hosted_parent(channel: u64) -> Result<Option<u64>, &'static str> {
@@ -245,16 +226,14 @@ pub struct ReattachRoute {
 }
 
 pub fn reattach_route(channel: u64) -> Option<ReattachRoute> {
-    match parent_policy(channel) {
-        PolicyHost::Hosted {
-            endpoint,
-            via_parent,
-        } => Some(ReattachRoute {
-            endpoint,
-            parent: via_parent,
-        }),
-        PolicyHost::Unconfigured | PolicyHost::Unknown(_) => None,
-    }
+    let PolicyHost::Hosted {
+        endpoint,
+        via_parent: parent,
+    } = parent_policy(channel)
+    else {
+        return None;
+    };
+    Some(ReattachRoute { endpoint, parent })
 }
 
 pub fn reattach_route_is_current(

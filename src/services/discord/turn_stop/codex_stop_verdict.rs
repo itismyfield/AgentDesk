@@ -117,8 +117,10 @@ impl CodexStopTurnIdentity {
                         activity: None,
                     });
                 }
-                Some("task_complete" | "turn_aborted") => {
-                    if id.is_none() || id == active.as_ref().map(|turn| turn.turn_id.as_str()) {
+                Some("task_complete" | "turn_aborted" | "error") => {
+                    if id.is_none() && payload["type"] != "error"
+                        || id == active.as_ref().map(|turn| turn.turn_id.as_str())
+                    {
                         active = None;
                     }
                 }
@@ -199,6 +201,7 @@ pub enum HostedDelivery {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HostedStop {
     Requested(HostedDelivery),
+    Settled,
     AlreadyRequested,
     Refused(HostedNotSent),
 }
@@ -224,6 +227,7 @@ impl HostedStop {
                 Some(reason.reason()),
                 Some("host_owned"),
             ),
+            Self::Settled => ("recorded", "not_sent", Some("idle"), Some("settled")),
             Self::AlreadyRequested => ("already_recorded", "not_sent", Some("duplicate"), None),
             Self::Refused(reason) => ("refused", "not_sent", Some(reason.reason()), None),
         };
@@ -243,6 +247,9 @@ impl HostedStop {
             }
             Self::Requested(HostedDelivery::Indeterminate) => {
                 return "중지 키 전달을 확인하지 못했어요. 재전송하지 않고 종료 기록을 기다려요. 턴은 provider가 유지해요.";
+            }
+            Self::Settled => {
+                return "이미 끝난 작업을 확인하고 대기열을 열었어요. 중지 키는 보내지 않았어요.";
             }
             Self::AlreadyRequested => {
                 return "이미 중지 요청을 받았어요. 키를 추가로 보내지 않아요.";

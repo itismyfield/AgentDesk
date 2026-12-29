@@ -129,7 +129,6 @@ pub(in crate::services::discord::turn_finalizer) async fn record_metadata(
         finished_at: closed_at
             .filter(|_| duration.is_some())
             .map(|at| at.to_rfc3339()),
-        duration_ms: duration,
         token_usage: usage,
     };
     let Some(agent) = turns::complete_native_metadata(pool, &entry, outcome)

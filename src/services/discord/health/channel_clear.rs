@@ -5,7 +5,8 @@ use crate::services::discord::commands::{
     ClearCommand,
     channel_settings::{ChannelSetting, SettingResult, Target},
 };
-use crate::services::discord::model_picker_interaction::set_model;
+use crate::services::discord::model_catalog::settings::set_model;
+use crate::services::discord::queue_io::input_owner::ingress;
 use crate::services::discord::settings::{SettingsChannel, resolve_role_binding};
 use crate::services::discord::shared_state::TurnIo;
 use std::sync::Arc;
@@ -23,6 +24,7 @@ pub struct ChannelClearOutcome {
     pub notice_message_id: Option<String>,
 }
 
+#[derive(Debug)]
 pub enum ChannelClearError {
     ProviderUnknown,
     Runtime(String),
@@ -62,6 +64,7 @@ impl HealthRegistry {
         Ok(())
     }
 
+    #[tracing::instrument(skip_all, fields(%channel_id), err(Debug, level = "warn"))]
     pub async fn clear_channel(
         &self,
         channel_id: ChannelId,
@@ -70,6 +73,19 @@ impl HealthRegistry {
         reason: String,
         forwarded: Option<&'static str>,
     ) -> Result<ChannelClearOutcome, ChannelClearError> {
+        if forwarded.is_some()
+            && let Some(kind) = provider.and_then(ProviderKind::from_str)
+        {
+            let workers = self.all_shared_for_provider(&kind).await;
+            let mut checked = Ok(());
+            for io in workers.iter().filter_map(|worker| worker.turn_io()) {
+                checked = ingress::command_thread(&io, channel_id).await;
+                if checked.is_ok() {
+                    break;
+                }
+            }
+            checked.map_err(|error| ChannelClearError::Runtime(error.to_string()))?;
+        }
         let (io, shared) = self.channel_runtime(channel_id, provider).await?;
         Ok(Self::clear_resolved_target(&io, &shared, channel_id, actor, reason, forwarded).await)
     }
@@ -162,13 +178,7 @@ impl HealthRegistry {
             }
         };
         if !cleared {
-            tracing::warn!(
-                channel_id = channel_id.get(),
-                refused,
-                ?failed,
-                reason = reason.as_deref().unwrap_or_default(),
-                "channel clear not confirmed"
-            );
+            tracing::warn!(%channel_id, refused, ?failed, ?reason, "channel clear not confirmed");
         }
         let posted = if forwarded.is_some() {
             None

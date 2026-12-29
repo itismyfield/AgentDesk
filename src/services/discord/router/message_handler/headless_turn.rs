@@ -6,7 +6,7 @@ use crate::services::discord::decision_drain;
 use crate::services::turn_host::ExecutionMode;
 
 mod admission;
-use admission::owner_start;
+pub(in crate::services::discord) use admission::owner_start;
 mod replay_start;
 
 mod entrypoints;
@@ -453,8 +453,6 @@ pub async fn start_reserved_headless_turn_admitted(
         }
         owner
     });
-    cleanup_terminal_delivery_marker_after_turn_start(shared, channel_id, session.key.as_deref())
-        .await;
     drop(session_transition_guard);
     let receipt = session
         .tmux
