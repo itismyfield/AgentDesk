@@ -462,13 +462,15 @@ async fn an_earlier_builds_unsent_row_becomes_its_removal_receipt_pg() {
     let (unsent, ran_failed, receipted) = (7_340_712_u64, 7_340_713_u64, 7_340_714_u64);
     let turn = |message: u64| format!("discord:{channel}:{message}");
     let row = "INSERT INTO turns (turn_id, channel_id, provider, session_id, started_at,
-                   finished_at, terminal_outcome, terminal_confirmed_at)
+                   finished_at, terminal_outcome, terminal_confirmed_at, duration_ms)
                VALUES ($1, $2, 'claude', $3, $4::TEXT::TIMESTAMPTZ, $5::TEXT::TIMESTAMPTZ, $6,
-                   CASE WHEN $6::TEXT IS NULL THEN NULL ELSE $5::TEXT::TIMESTAMPTZ END)";
+                   CASE WHEN $6::TEXT IS NULL THEN NULL ELSE $5::TEXT::TIMESTAMPTZ END,
+                   CASE WHEN $6::TEXT IS NULL THEN 60000 END)";
     for (id, session, (start, end), outcome) in [
         ("ran".to_string(), Some("native"), (5, 6), Some("completed")),
         (turn(ran_failed), Some("native"), (1, 2), Some("failed")),
         (turn(receipted), None, (3, 3), Some("cancelled")),
+        (turn(unsent), Some("native"), (7, 8), None),
     ] {
         let query = sqlx::query(row).bind(id).bind(channel.to_string());
         let query = query
@@ -478,23 +480,6 @@ async fn an_earlier_builds_unsent_row_becomes_its_removal_receipt_pg() {
             .bind(outcome);
         query.execute(&pool).await.unwrap();
     }
-    let analytics = crate::db::turns::PersistTurnOwned {
-        turn_id: turn(unsent),
-        session_key: None,
-        thread_id: None,
-        thread_title: None,
-        channel_id: channel.to_string(),
-        agent_id: None,
-        provider: Some("claude".into()),
-        session_id: Some("native".into()),
-        started_at: Some(at(7)),
-        finished_at: Some(at(8)),
-        duration_ms: Some(60_000),
-        token_usage: Default::default(),
-    };
-    crate::db::turns::upsert_turn_owned_db(Some(&pool), &analytics)
-        .await
-        .unwrap();
     let before = turn_rows(&pool, channel).await;
 
     let persistence = QueuePersistenceContext::new(&ProviderKind::Claude, "upgrade", None);

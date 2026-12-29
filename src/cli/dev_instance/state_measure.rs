@@ -142,13 +142,13 @@ async fn sample(pool: &sqlx::PgPool, request: &Request) -> Result<Value> {
     let rows = activation_rows(pool, &channel, &request.local).await?;
     let mut activation = vec![json!([rows.open_intake, rows.foreign_sessions])];
     for early in [false, true] {
-        let (hold, rows, queued) =
+        let (hold, rows) =
             fenced_activation_rows(pool, &channel, &request.local, early.then_some("claude"))
                 .await?;
         hold.release().await?;
-        activation.push(json!([rows.open_intake, rows.foreign_sessions, queued]));
+        activation.push(json!([rows.open_intake, rows.foreign_sessions]));
     }
-    let (hold, rows, queued) = owner::facts(
+    let (hold, rows) = owner::facts(
         pool,
         &request.provider,
         &channel,
@@ -157,7 +157,7 @@ async fn sample(pool: &sqlx::PgPool, request: &Request) -> Result<Value> {
     )
     .await?;
     hold.release().await?;
-    activation.push(json!([rows.open_intake, rows.foreign_sessions, queued]));
+    activation.push(json!([rows.open_intake, rows.foreign_sessions]));
     let activation_ns = start.elapsed().as_nanos();
     let start = Instant::now();
     let mut queue = Vec::new();

@@ -114,7 +114,7 @@ pub async fn fenced_activation_rows(
     channel_id: &str,
     local_instance: &str,
     prelaunch: Option<&str>,
-) -> Result<(IntakeFence, ActivationRows, i64), sqlx::Error> {
+) -> Result<(IntakeFence, ActivationRows), sqlx::Error> {
     let mut transaction = pool.begin().await?;
     sqlx::query("SET LOCAL lock_timeout = '2s'")
         .execute(&mut *transaction)
@@ -124,19 +124,11 @@ pub async fn fenced_activation_rows(
         .await?;
     let rows =
         read_activation_rows(&mut transaction, channel_id, local_instance, prelaunch).await?;
-    let queued_bodies = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM message_outbox
-         WHERE target = $1 AND source = 'headless_turn' AND status IN ('pending', 'processing')",
-    )
-    .bind(format!("channel:{channel_id}"))
-    .fetch_one(&mut *transaction)
-    .await?;
     Ok((
         IntakeFence {
             _transaction: Some(transaction),
         },
         rows,
-        queued_bodies,
     ))
 }
 
@@ -219,8 +211,7 @@ mod postgres_tests {
                 .await
                 .is_err()
         );
-        let (mut fence, _, _) =
-            fenced_activation_rows(&pool, "19", "gateway", Some("claude")).await?;
+        let (mut fence, _) = fenced_activation_rows(&pool, "19", "gateway", Some("claude")).await?;
         assert!(fence.has_saved_provider_session("claude", "17").await?);
         assert!(fence.has_saved_provider_session("claude", "18").await?);
         assert!(!fence.has_saved_provider_session("claude", "19").await?);

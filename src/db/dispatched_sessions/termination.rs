@@ -265,59 +265,6 @@ pub async fn disconnect_cancelled_turn_pg(
     .map(drop)
 }
 
-pub async fn release_failed_delivery_pg(
-    pool: &PgPool,
-    thread_channel_id: &str,
-    outbox_id: i64,
-) -> Result<u64, sqlx::Error> {
-    sqlx::query(
-        "WITH lock_guard AS (
-            SELECT pg_advisory_xact_lock(1752, hashtext($1))
-         ),
-         failed_outbox AS (
-            SELECT id, session_key
-              FROM message_outbox
-             WHERE id = $2
-         )
-         UPDATE sessions
-            SET status = 'idle',
-                active_turn_delivery_outbox_id = NULL
-           FROM failed_outbox, lock_guard
-          WHERE sessions.thread_channel_id = $1
-            AND sessions.status IN ('turn_active', 'working')
-            AND sessions.active_turn_delivery_outbox_id = failed_outbox.id
-            AND (
-                failed_outbox.session_key IS NULL
-                OR failed_outbox.session_key = ''
-                OR sessions.session_key = failed_outbox.session_key
-            )",
-    )
-    .bind(thread_channel_id)
-    .bind(outbox_id)
-    .execute(pool)
-    .await
-    .map(|result| result.rows_affected())
-}
-
-pub async fn clear_delivery_marker_pg(
-    connection: &mut PgConnection,
-    session_key: &str,
-    thread_channel_id: &str,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "UPDATE sessions
-            SET active_turn_delivery_outbox_id = NULL
-          WHERE session_key = $1
-            AND thread_channel_id = $2
-            AND active_turn_delivery_outbox_id IS NOT NULL",
-    )
-    .bind(session_key)
-    .bind(thread_channel_id)
-    .execute(connection)
-    .await
-    .map(drop)
-}
-
 pub async fn clear_idle_recap_pg(
     pool: &PgPool,
     session_key: &str,
