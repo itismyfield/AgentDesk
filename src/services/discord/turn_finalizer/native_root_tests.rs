@@ -2257,6 +2257,7 @@ pub(in crate::services::discord) mod restarted_stop_tests {
         Thread,
         Direct,
         Ended,
+        FinishedLive,
         Blocked,
         Retired,
         Submitted,
@@ -2269,6 +2270,17 @@ pub(in crate::services::discord) mod restarted_stop_tests {
         OtherQuestion,
         AfterCompact,
         AfterCompactThread,
+    }
+
+    #[test]
+    fn slash_stop_after_the_answer_releases_the_waiting_queue_once_pg() {
+        check_stops(
+            125520,
+            &[
+                (Rex, Claude, Reply::FinishedLive),
+                (HerdrCore, Codex, Reply::FinishedLive),
+            ],
+        );
     }
 
     #[test]
@@ -2421,7 +2433,50 @@ pub(in crate::services::discord) mod restarted_stop_tests {
                 Reply::First => 1,
                 _ => 4,
             };
-            runtime.block_on(record_reply(&before, &case, dir, &record, count));
+            let f = runtime.block_on(record_reply(&before, &case, dir, &record, count));
+            if matches!(reply, Reply::FinishedLive) {
+                use crate::services::discord::queue_io::input_owner::drive::grant_stalled_for_tests;
+                use crate::services::provider::cancel_token_claude_interrupt::HostedSubmission;
+                use crate::services::turn_orchestrator::test_support::queue_item;
+                let (turn, token) = runtime.block_on(b2b_active(&f, &before));
+                let state = token.prepare_hosted_interrupt(provider.clone(), &record.owner);
+                state.submission.lock().unwrap().submission = HostedSubmission::Submitted;
+                let mailbox = before.mailbox(case.channel);
+                let next = queue_item(channel, 1_430_000_000_000_000_000 + n, 7, 1, ORIGINAL);
+                let ticket = admission::AdmissionTicket::new();
+                let admitted = admission::admit(&mailbox, &next, ticket.clone());
+                assert_eq!(
+                    runtime.block_on(admitted),
+                    admission::Admission::Accepted(ticket)
+                );
+                let mut events = subscribe_turn_completion_events(&before);
+                runtime.block_on(before.native_effects().settle_idle(case.channel, &token));
+                assert!(runtime.block_on(mailbox.has_active_turn()).unwrap());
+                if *provider == Codex {
+                    let actual = case.token.hosted_interrupt_state().unwrap();
+                    assert!(state.record_turn_start(actual.turn_start.get().unwrap().clone()));
+                    case.append_claude_row(codex_event("task_complete", "turn-a"));
+                } else {
+                    case.append_claude_row(json!({"type":"system","subtype":"turn_duration"}));
+                }
+                core.world().sessions[0].report("idle");
+                runtime.block_on(begin_slash_stop(&before, provider, case.channel));
+                assert!(
+                    !runtime.block_on(mailbox.has_active_turn()).unwrap(),
+                    "{provider:?}"
+                );
+                let wakes = std::iter::from_fn(|| events.try_recv().ok())
+                    .filter(|e| e.turn_id == Some(turn.user_msg_id) && e.queue_is_eligible())
+                    .count();
+                assert_eq!(wakes, 1, "{provider:?}");
+                let grant = || grant_stalled_for_tests(mailbox.clone(), channel);
+                let (_, granted) = runtime.block_on(grant()).unwrap();
+                assert_eq!(granted.message_id, next.message_id);
+                assert_eq!(granted.text, ORIGINAL);
+                assert!(runtime.block_on(grant()).is_none());
+                assert!(core.world().sessions[0].keys.is_empty());
+                continue;
+            }
             let compact = matches!(reply, Reply::AfterCompact | Reply::AfterCompactThread);
             if compact {
                 runtime.block_on(input_during_compact(&before, &case, dir, &record));
@@ -2610,7 +2665,7 @@ pub(in crate::services::discord) mod restarted_stop_tests {
         dir: &Path,
         record: &HostedExecution,
         count: usize,
-    ) {
+    ) -> Fixture {
         let channel = case.channel.get();
         let source = reply_source(case, record);
         let (id, key) = reserve_receipt(shared, channel, channel + 1, &source, "go", true).await;
@@ -2647,5 +2702,6 @@ pub(in crate::services::discord) mod restarted_stop_tests {
             "{:?} user receipt",
             case.provider
         );
+        f
     }
 }

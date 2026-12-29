@@ -989,6 +989,12 @@ async fn recorded_sealed_exit(
             .store(false, Ordering::Release);
         let adopted = recovery::adopt_restarted_turns(&shared, None).await;
         assert_eq!(adopted, [channel.get()]);
+        assert!(
+            !shared
+                .has_active_recorded_mailbox(channel.get())
+                .await
+                .unwrap()
+        );
         let connect = std::future::ready(Some(sink.clone()));
         Box::pin(recover_channels(&shared, Some(channel.get()), connect)).await;
         assert!(!shared.restart.reconcile_done.load(Ordering::Acquire));

@@ -1,3 +1,4 @@
+use super::native_control::{active_hosted, idle_attempt};
 use super::native_effects::{NativeEffectPorts, capture_evidence, drain_reactions};
 use super::terminal_handler::native_supply::{
     check_origin, check_target,
@@ -379,33 +380,6 @@ pub async fn interrupts_response(shared: &SharedData, channel: ChannelId, nonce:
     token.is_some()
 }
 
-fn active_hosted(
-    state: &ChannelStore,
-    provider: &str,
-    keyed: bool,
-    receipted: bool,
-) -> Vec<(AttemptId, Ticket)> {
-    let settlement = state.settlement();
-    settlement
-        .attempts()
-        .filter_map(|(id, input)| {
-            let running = match input.phase {
-                AttemptPhase::Keyed { .. } => keyed,
-                AttemptPhase::Receipted { .. } => receipted,
-                _ => false,
-            };
-            (running && !settlement.native_control_ends(id)).then_some(())?;
-            let attr = input.attribution.as_ref()?;
-            attr.owning_episode.as_ref()?;
-            let attempt = &attr.key.attempt;
-            (attempt.provider == provider
-                && matches!(attempt.target.execution(), Some(Execution::Hosted(_))))
-            .then_some(())?;
-            Some((id.clone(), state.native_ticket(id)?))
-        })
-        .collect()
-}
-
 pub async fn recover_ended(
     shared: &Arc<SharedData>,
     channel: ChannelId,
@@ -586,6 +560,17 @@ pub async fn settle_ended(
 }
 
 impl NativeEffectPorts<'_> {
+    pub async fn settle_idle(&self, channel: ChannelId, token: &Arc<super::CancelToken>) {
+        let provider = self.shared.provider.as_str();
+        if let Some(owners) = self.shared.restart.native_channel_owners.get()
+            && let Some(mailbox) = self.shared.mailbox_peek(channel)
+            && let Ok(Some(owner)) = owners.existing(channel.get()).await
+            && let Some(id) = idle_attempt(&owner, provider, &mailbox, token).await
+        {
+            self.settle_if_answered(&owner, &id).await;
+        }
+    }
+
     pub async fn settle_if_answered(&self, owner: &ChannelOwner, id: &AttemptId) {
         let (ticket, seq) = {
             let store = owner.lock().await;

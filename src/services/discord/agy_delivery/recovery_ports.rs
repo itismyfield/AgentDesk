@@ -1,3 +1,4 @@
+use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
 use crate::services::agy_acp::recorded_steering::cancel_recovered;
@@ -243,6 +244,20 @@ impl SharedData {
         .await
         .map(Some)
         .map_err(|error| error.to_string())
+    }
+}
+
+impl boot_recovery::RecoveryTurn {
+    pub async fn recorded_end(&self, record: HostedExecution) -> bool {
+        use crate::services::agy_acp::relay::output::recorded_prompt;
+        let (key, execution) = (self.lease.key, self.execution);
+        tokio::task::spawn_blocking(move || {
+            let (dir, header) = boot_recovery::verified_relay(&record, execution)?;
+            let prompt = recorded_prompt(&dir, &header, key).ok()??;
+            (prompt.ownership() == (key, execution) && prompt.terminal.is_some()).then_some(())
+        })
+        .await
+        .is_ok_and(|ended| ended.is_some())
     }
 }
 

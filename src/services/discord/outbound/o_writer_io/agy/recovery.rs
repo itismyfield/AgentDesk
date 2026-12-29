@@ -113,7 +113,7 @@ pub async fn adopt_restarted_turns(
     };
     let mut adopted = Vec::new();
     let owner = UserId::new(shared.settings.read().await.owner_user_id.unwrap_or(1));
-    for (channel, execution) in executions {
+    for (channel, execution, record) in executions {
         let turn = match observe_turn(shared, channel).await {
             Ok(Some(turn)) if turn.restarted && turn.execution == execution => turn,
             Ok(_) => continue,
@@ -122,6 +122,10 @@ pub async fn adopt_restarted_turns(
                 continue;
             }
         };
+        if turn.recorded_end(record).await {
+            adopted.push(channel);
+            continue;
+        }
         let key = turn.lease.key;
         let cancel = CancelToken::from_persisted_turn_nonce(Some(key.nonce.to_string()));
         let channel = ChannelId::from(key.destination);
