@@ -858,6 +858,14 @@ fn first_screen(id: u64, project: bool, answer: Answer) {
             if let Some(stage) = stage {
                 let card = project_card(&pool).await;
                 assert_eq!(card["pending"]["reason"], "user_reply");
+                let status =
+                    crate::db::projects::board::status(&mut pool.acquire().await.unwrap(), "demo")
+                        .await
+                        .unwrap();
+                assert_eq!(
+                    status["items"][0]["decision_url"],
+                    format!("https://discord.com/channels/12/{id}/1")
+                );
                 assert!(
                     card["pending"]["text"]
                         .as_str()

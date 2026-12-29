@@ -52,6 +52,7 @@ impl From<SessionPresence> for HostPresence {
 pub enum HostKey {
     Enter,
     Escape,
+    Down,
     AltM,
     CtrlS,
     CtrlU,
@@ -68,6 +69,7 @@ impl HostKey {
         match self {
             Self::Enter => "enter",
             Self::Escape => "esc",
+            Self::Down => "down",
             Self::AltM => "alt+m",
             Self::CtrlS => "ctrl+s",
             Self::CtrlU => "ctrl+u",
@@ -153,6 +155,7 @@ pub struct Osc7501Record {
     pub turn: Option<u64>,
     pub kind: Option<BlockedKind>,
     pub reported_at: Option<i64>,
+    pub status_id: Option<String>,
     window: Option<std::sync::Arc<(String, String)>>,
 }
 
@@ -188,6 +191,7 @@ impl Osc7501Record {
             turn,
             kind: None,
             reported_at: None,
+            status_id: None,
             window: None,
         };
         if state == Osc7501State::Blocked {
@@ -204,7 +208,8 @@ impl Osc7501Record {
     }
 
     pub(super) fn same_report(&self, newer: &Self) -> bool {
-        (self.state, self.kind, &self.window) == (newer.state, newer.kind, &newer.window)
+        self.status_id == newer.status_id
+            && (self.state, self.kind, &self.window) == (newer.state, newer.kind, &newer.window)
     }
 
     pub fn older_than(&self, turn: Option<u64>) -> bool {
