@@ -311,8 +311,16 @@ async fn session_with_heartbeat_after_close_reappears_after_upgrade_pg() {
         )
         .fetch_one(&pool)
     };
-    assert_eq!(listed().await, ["already-open"]);
     let mut expected = all().await.unwrap();
+    let open_before: Vec<_> = expected
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["closed_at"].is_null())
+        .map(|row| row["session_key"].as_str().unwrap())
+        .collect();
+    assert_eq!(open_before, ["already-open"]);
+    assert_eq!(listed().await, ["already-open"]);
     expected[0]["closed_at"] = serde_json::Value::Null;
     migrator.run(&pool).await.unwrap();
     assert_eq!(listed().await, ["reused", "already-open"]);
