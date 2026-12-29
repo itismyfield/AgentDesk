@@ -653,7 +653,7 @@ fn goal_question(actor: &str, owner: &str, row: &Value) -> Result<Check, Project
     ))
 }
 
-pub(crate) const POST_GOAL: crate::services::project_engine::PostGoal =
+pub const POST_GOAL: crate::services::project_engine::PostGoal =
     |pool, config, tx, project, row| Box::pin(post_goal(pool, config, tx, project, row));
 
 async fn post_goal(
