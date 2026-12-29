@@ -21,12 +21,9 @@ pub(super) async fn take<I: HostIo>(takeover: &Takeover<'_, I>, after: u64) -> R
         .map_err(|error| Taken::Retry(error.to_string()))?
         .map_err(Taken::Retry)?;
     let changed = || Taken::Retry("gateway ownership changed before O activation".into());
-    let write = |expected, facts: activation::ActivationFacts, queued_bodies| {
+    let write = |expected, facts: activation::ActivationFacts| {
         if let Some(detail) = facts.final_blocker(candidate) {
             return Err(Taken::Final(detail));
-        }
-        if queued_bodies != 0 {
-            return Err(Taken::Retry(format!("{queued_bodies} queued bodies")));
         }
         let mut failure = None;
         let sources = || {

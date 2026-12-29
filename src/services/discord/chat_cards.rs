@@ -294,13 +294,13 @@ async fn accept(
     enabled: impl FnOnce(u64, &str) -> bool,
 ) -> Result<Option<String>, Error> {
     let values = match &i.data.kind {
-        Kind::Button => None,
+        Kind::Button | Kind::Unknown(26) => None,
         Kind::StringSelect { values } => Some(values.as_slice()),
         _ => return Ok(None),
     };
     let custom;
     let mut t = Trigger::from(i);
-    if t.id == "a2c:continue" && provider == "claude" && values.is_none() {
+    if t.id == "a2c:continue" && provider == "claude" && matches!(i.data.kind, Kind::Button) {
         let parent = crate::services::discord::outbound::channel::interaction_binding(
             t.channel,
             i.channel.as_ref(),

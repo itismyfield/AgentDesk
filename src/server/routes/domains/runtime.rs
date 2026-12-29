@@ -208,6 +208,7 @@ pub(crate) fn project_runs(state: AppState) -> ApiRouter {
         .route("/project-timeline", get(projects::runs::timeline))
         .route("/project-runs", get(projects::runs::list))
         .route("/project-runs/{run}", get(projects::runs::get))
+        .route("/project-runs/{run}/receipt", get(projects::runs::receipt))
         .route("/project-runs/{run}/result", post(projects::runs::submit))
         .route("/project-artifacts", put(projects::artifacts::put))
         .route("/project-artifacts/{hash}", get(projects::artifacts::get))

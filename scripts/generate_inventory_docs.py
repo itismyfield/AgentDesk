@@ -11,6 +11,7 @@ import sys
 from collections import Counter
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
+from functools import cache
 from typing import Callable, Iterable, Iterator
 from pathlib import Path
 
@@ -211,7 +212,7 @@ def line_count(text: str) -> int:
     return len(text.splitlines())
 
 
-def test_line_count(text: str) -> int:
+def test_line_count(text: str, path: Path | None = None) -> int:
     """Count lines that live inside ``#[cfg(test)] mod`` blocks.
 
     Whole ``*_tests.rs`` files are already excluded from the production set by
@@ -220,17 +221,17 @@ def test_line_count(text: str) -> int:
     fixtures (#3036).
     """
 
-    return len(test_line_numbers(text))
+    return len(test_line_numbers(text, path))
 
 
-def test_line_numbers(text: str) -> set[int]:
+def test_line_numbers(text: str, path: Path | None = None) -> set[int]:
     """Line numbers covered by ``#[cfg(test)] mod`` blocks (1-based)."""
 
     total = line_count(text)
     test_lines: set[int] = set()
     if "#[cfg(" not in text or "mod" not in text:
         return test_lines  # `_CFG_MOD_RE` cannot match the blanked view either
-    code, view = _active_views(text)
+    code, view = _active_views(text, path)
     for match in _CFG_MOD_RE.finditer(code):
         if not cfg_requires_test(view[match.start("predicate") : match.end("predicate")]):
             continue
@@ -247,9 +248,9 @@ def test_line_numbers(text: str) -> set[int]:
     return test_lines
 
 
-def split_prod_test_lines(text: str) -> tuple[int, int]:
+def split_prod_test_lines(text: str, path: Path | None = None) -> tuple[int, int]:
     total = line_count(text)
-    test = test_line_count(text)
+    test = test_line_count(text, path)
     return total - test, test
 
 
@@ -453,13 +454,31 @@ class _InlineModuleContext:
     conditions: tuple[str, ...] = ()
 
 
-def _active_views(text: str) -> tuple[str, str]:
+_VIEWS: dict[str, tuple[str, str]] = {}
+
+
+@cache
+def _view_cache(root):
+    from ci.rust_test_sources import production_cache
+    return production_cache(root)
+
+
+def _active_views(text: str, path: Path | None = None) -> tuple[str, str]:
     """(comments and literals blanked, comments blanked) at ``text``'s offsets.
 
     Matching on the first keeps commented-out or quoted attributes inactive;
     reading the same span from the second keeps the real literals.
     """
-    return blank_segments(text, {COMMENT, LITERAL}, {COMMENT})
+    if text not in _VIEWS:
+        def compute():
+            return blank_segments(text, {COMMENT, LITERAL}, {COMMENT})
+
+        if path is not None and path.is_relative_to(REPO_ROOT):
+            from ci.rust_test_sources import cached_analysis
+            _VIEWS[text] = cached_analysis(_view_cache(REPO_ROOT), b"views", path, REPO_ROOT, text, compute)
+        else:
+            _VIEWS[text] = compute()
+    return _VIEWS[text]
 
 
 def _active_attrs(pattern: re.Pattern[str], code: str, view: str) -> Iterator[re.Match[str]]:
@@ -489,7 +508,7 @@ def _module_file_declarations(
     contexts: list[_InlineModuleContext] = []
     if "mod" not in text:
         return declarations
-    code, view = views if views is not None else _active_views(text)
+    code, view = views if views is not None else _active_views(text, parent)
     for match in _MOD_DECL_RE.finditer(code):
         start = match.start()
         contexts = [context for context in contexts if start < context.end]

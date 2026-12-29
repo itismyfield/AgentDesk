@@ -181,7 +181,15 @@ pub(super) async fn run_status(ctx: Context<'_>) -> Result<(), Error> {
         id_bridge::channel_id(ctx.channel_id()),
     )
     .await;
-    reply(ctx, &text, Some(details), vec![]).await.map(drop)
+    super::super::a2ui::command::report(
+        ctx,
+        &text.state,
+        Some(&text.environment),
+        Some(details),
+        vec![],
+    )
+    .await
+    .map(drop)
 }
 
 #[doc = "처리를 기다리는 글을 확인합니다"]

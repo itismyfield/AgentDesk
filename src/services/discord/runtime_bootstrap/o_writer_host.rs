@@ -90,8 +90,8 @@ impl GatewayHost {
         .await
         .map_err(|error| format!("shared home read failed: {error}"))?;
         let node_override = node_override.or(agent_node);
-        let (hold, rows, queued_bodies) = if node_override.is_some() {
-            (IntakeFence::unheld(), Default::default(), 0)
+        let (hold, rows) = if node_override.is_some() {
+            (IntakeFence::unheld(), Default::default())
         } else {
             let provider = prelaunch.then_some(self.shared.provider.as_str());
             fenced_activation_rows(pool, &id, &local, provider)
@@ -105,7 +105,6 @@ impl GatewayHost {
                 runner_sessions: rows.foreign_sessions,
                 node_override,
             },
-            queued_bodies,
         })
     }
 }
@@ -621,7 +620,6 @@ pub mod fence_tests {
         assert_eq!(fenced.facts.runner_sessions, 1);
         assert_eq!(fenced.facts.open_intake, 0);
         assert_eq!(fenced.facts.node_override, None);
-        assert_eq!(fenced.queued_bodies, 0);
         assert_eq!(
             pool.num_idle(),
             0,

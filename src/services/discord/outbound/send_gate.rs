@@ -1,6 +1,5 @@
 use super::super::id_bridge;
 use crate::domain::ids::ChannelId;
-use crate::services::discord::outbound::bot_http;
 use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude as serenity;
 use sqlx::PgPool;
@@ -13,11 +12,10 @@ use super::send_target::{
     SendTargetResolutionError, resolve_send_target_channel_id_with_backends,
     routine_thread_parent_hint,
 };
+use super::{bot_http, channel::timed_channel_read, shared_outbound_deduper};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::health::HealthRegistry;
-use crate::services::discord::outbound::channel::timed_channel_read;
-use crate::services::discord::outbound::shared_outbound_deduper;
 
 use crate::services::message_outbox::source_registry::{SendCallerClass, validate_send_source_for};
 
@@ -36,8 +34,6 @@ pub(super) fn production_manual_outbound_client(
 pub struct ManualOutboundOptions {
     pub handoff: Option<super::manual_delivery::HandoffPost>,
     pub command_audit_actor: Option<crate::services::discord::command_audit::CommandActor>,
-    pub output_origin:
-        Option<crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
     pub allow_unbound_internal_channel: bool,
     pub trusted_internal_outbox: bool,
     pub channel_owner_provider: Option<ProviderKind>,
@@ -446,7 +442,7 @@ pub async fn send_manual_message<'a>(
                 source,
                 summary,
                 delivery_id,
-                headless_nonce_enabled: false,
+                routine_nonce_enabled: false,
             },
         },
         &options,

@@ -28,7 +28,6 @@ use crate::services::discord::outbound::{
 
 #[cfg(test)]
 mod discord_units_tests;
-mod headless_nonce;
 mod resolved;
 mod routine_incident_nonce;
 pub(super) use resolved::{
@@ -231,14 +230,14 @@ async fn deliver_manual_notification<C: DiscordOutboundClient>(
         source,
         summary,
         delivery_id,
-        headless_nonce_enabled,
+        routine_nonce_enabled,
     } = notification;
     let reservation = match reserve_manual_delivery(dedup, notification).await {
         Continue(reservation) => reservation,
         Break(outcome) => return outcome,
     };
     let create_nonce = delivery_id.and_then(|delivery_id| {
-        headless_nonce::headless_delivery_nonce(headless_nonce_enabled, source, delivery_id)
+        routine_incident_nonce::nonce(routine_nonce_enabled, source, delivery_id)
     });
     let content_len = crate::services::discord::formatting::discord_message_units(content);
     let result = if content_len > DISCORD_HARD_LIMIT_CHARS {
@@ -274,7 +273,7 @@ async fn reserve_manual_delivery(
         source,
         summary,
         delivery_id,
-        headless_nonce_enabled,
+        routine_nonce_enabled,
     } = notification;
     let Some(id) = delivery_id else {
         return Continue(None);
@@ -289,7 +288,7 @@ async fn reserve_manual_delivery(
             content,
             source,
             summary,
-            headless_nonce_enabled,
+            routine_nonce_enabled,
             serde_json::Value::Null
         ])
         .to_string(),

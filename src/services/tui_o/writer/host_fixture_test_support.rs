@@ -87,7 +87,6 @@ pub struct TestIo {
     pub(super) calls: Mutex<Vec<(&'static str, u64)>>,
     pub(super) facts: Mutex<Result<ActivationFacts, String>>,
     pub(super) producer: Mutex<ProducerObservation>,
-    pub(super) queued_bodies: std::sync::atomic::AtomicI64,
     pub(super) intake_pool: Mutex<Option<sqlx::PgPool>>,
     pub(super) fence_error: Mutex<Option<String>>,
     pub(super) on_facts: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -134,7 +133,6 @@ impl TestIo {
             calls: Mutex::default(),
             facts: Mutex::new(Ok(ActivationFacts::default())),
             producer: Mutex::default(),
-            queued_bodies: Default::default(),
             intake_pool: Mutex::default(),
             fence_error: Mutex::default(),
             on_facts: Mutex::default(),
@@ -226,7 +224,6 @@ impl HostIo for TestIo {
     {
         self.calls.lock().unwrap().push(("fence", channel));
         let error = self.fence_error.lock().unwrap().clone();
-        let queued_bodies = self.queued_bodies.load(Ordering::SeqCst);
         let pool = self.intake_pool.lock().unwrap().clone();
         async move {
             if let Some(error) = error {
@@ -235,7 +232,7 @@ impl HostIo for TestIo {
             let mut facts = self.activation_facts(channel, provider).await?;
             let hold = match pool {
                 Some(pool) => {
-                    let (hold, rows, _) = crate::db::o_channel_activation::fenced_activation_rows(
+                    let (hold, rows) = crate::db::o_channel_activation::fenced_activation_rows(
                         &pool,
                         &channel.to_string(),
                         "first-fixture",
@@ -252,11 +249,7 @@ impl HostIo for TestIo {
                 }
                 None => crate::db::o_channel_activation::IntakeFence::unheld(),
             };
-            Ok(crate::services::tui_o::writer::host::FencedFacts {
-                hold,
-                facts,
-                queued_bodies,
-            })
+            Ok(crate::services::tui_o::writer::host::FencedFacts { hold, facts })
         }
     }
 

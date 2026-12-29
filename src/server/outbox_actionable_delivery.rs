@@ -99,28 +99,10 @@ async fn deliver_with_bot(
     row: &PendingMessageOutboxRow,
     bot: &str,
 ) -> ManualDeliveryAttempt {
-    let mut options = match delivery_options(row) {
+    let options = match delivery_options(row) {
         Ok(options) => options,
         Err(error) => return Err(("400 Bad Request", error.to_string())),
     };
-    if row.source == "headless_turn" {
-        let stored = sqlx::query_scalar::<_, Option<serde_json::Value>>(
-            "SELECT output_origin FROM message_outbox WHERE id=$1 AND target=$2 AND content=$3",
-        )
-        .bind(row.id)
-        .bind(&row.target)
-        .bind(&row.content)
-        .fetch_one(pg_pool)
-        .await;
-        options.output_origin = match stored {
-            Ok(Some(stamp)) => match serde_json::from_value(stamp) {
-                Ok(origin) => Some(origin),
-                Err(error) => return Err(("409 Conflict", error.to_string())),
-            },
-            Ok(None) => None,
-            Err(error) => return Err(("503 Service Unavailable", error.to_string())),
-        };
-    }
     let (correlation_id, semantic_event_id) = row.delivery_ids();
     let content = delivery_content(&row.content, &row.source, row.reason_code.as_deref());
     adk_runtime::services::observability::ops_alerts::untracked(attempt_manual_delivery(
@@ -149,6 +131,9 @@ pub(super) async fn deliver(
     pg_pool: &PgPool,
     row: &PendingMessageOutboxRow,
 ) -> DeliveryAttempt {
+    if retired(row) {
+        return DeliveryAttempt::BeforePost("retired_source".into(), "retired_source".into());
+    }
     if row
         .reason_code
         .as_deref()
@@ -158,9 +143,6 @@ pub(super) async fn deliver(
             .await
             .unwrap_or_else(|(status, reason)| (status.into(), reason))
             .into();
-    }
-    if retired(row) {
-        return DeliveryAttempt::BeforePost("retired_source".into(), "retired_source".into());
     }
     if row.source == crate::services::message_outbox::routine_incident::DECISION_FOLLOWUP {
         use crate::services::discord::{decisions::followup::send, outbound::bot_http::clients};
@@ -201,12 +183,6 @@ pub(super) async fn deliver(
     let attempt =
         DeliveryAttempt::from(deliver_with_bot(registry, pg_pool, row, primary_bot.as_ref()).await);
     let (status, error) = attempt.response();
-    if row.source == "headless_turn" && status == "409 Conflict" {
-        let withheld = format!("output origin withheld: {error}");
-        if let Err(error) = crate::db::message_outbox::hold(pg_pool, row.lease(), &withheld).await {
-            return DeliveryAttempt::Attempted("503 Service Unavailable".into(), error.to_string());
-        }
-    }
     if !should_fallback_to_notify(
         status,
         primary_bot.as_ref(),

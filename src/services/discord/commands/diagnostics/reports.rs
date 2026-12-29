@@ -145,11 +145,16 @@ pub async fn build_health_report(shared: &Arc<SharedData>, provider: &ProviderKi
     )
 }
 
+pub struct StatusSummary {
+    pub state: String,
+    pub environment: String,
+}
+
 pub async fn build_status_report(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
-) -> (String, String) {
+) -> (StatusSummary, String) {
     let channel_snapshot = mailbox_snapshot(shared, channel_id).await;
     let (session_path, session_id, pending_uploads, history_len, cleared, session_channel_name) = {
         let data = shared.core.lock().await;
@@ -249,8 +254,8 @@ pub async fn build_status_report(
     } else {
         format!("{queued_count}개")
     };
-    let front = format!(
-        "## 채널 상태\n**{state}{duration}**\n실행 컴퓨터 {}\nAI {} {}\n대기 중인 글 {waiting}\n작업 폴더 {}",
+    let environment = format!(
+        "실행 컴퓨터 {}\nAI {} {}\n작업 폴더 {}",
         truncate_chars(&computer, 36),
         provider.display_name(),
         truncate_chars(&format!("{display}{effort}"), 50),
@@ -291,7 +296,8 @@ pub async fn build_status_report(
         history_len,
         if cleared { "yes" } else { "no" }
     );
-    (front, full)
+    let state = format!("## 채널 상태\n**{state}{duration}**\n대기 중인 글 {waiting}");
+    (StatusSummary { state, environment }, full)
 }
 
 pub async fn build_queue_report(

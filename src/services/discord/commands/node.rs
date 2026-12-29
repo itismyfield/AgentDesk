@@ -256,7 +256,10 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
                 _ if cleared => {
                     "대화는 비웠지만 옮기지 못했어요. 컴퓨터 연결을 확인해 주세요.".to_owned()
                 }
-                Some(at) if at.channel != channel => format!("<#{}> 스레드: {message}", at.channel),
+                Some(at) if at.channel != channel => {
+                    let action = movement::thread_action(&at.reason);
+                    format!("<#{}> 스레드에서 {action}", at.channel)
+                }
                 _ => message.to_owned(),
             }
         }
