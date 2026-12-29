@@ -107,6 +107,7 @@ async fn send_notice(
     notice: &DelayNotice,
     channel: u64,
     claimed: &HoldNoticeRequest,
+    choice: Option<String>,
 ) -> Option<HoldNoticeAnswer> {
     let source = match notice {
         DelayNotice::Discord(shared) => {
@@ -127,13 +128,14 @@ async fn send_notice(
             return Some(HoldNoticeAnswer::Completed);
         }
     }
-    let (title, content) = match source {
+    let (title, content) = match (choice, source) {
         _ if claimed.delivered => (
             "입력 전달",
             alert("보관한 글을 전달했어요. 따로 하실 일은 없어요."),
         ),
+        (Some(text), _) => ("전달 대기", alert(&text)),
         #[cfg(unix)]
-        Some((pool, provider)) if window_wait(pool, channel, provider).await => (
+        (_, Some((pool, provider))) if window_wait(pool, channel, provider).await => (
             "전달 대기",
             alert("원래 창을 닫아 주세요. 닫으면 자동으로 전달해요."),
         ),
@@ -170,12 +172,12 @@ async fn send_notice(
     (claimed.edit.is_some() || posted.is_some()).then_some(HoldNoticeAnswer::Sent(posted))
 }
 
-pub(super) fn spawn(drive: Arc<Drive>, claimed: HoldNoticeRequest) {
+pub(super) fn spawn(drive: Arc<Drive>, claimed: HoldNoticeRequest, choice: Option<String>) {
     let Some(notice) = drive.notice.clone() else {
         return;
     };
     tokio::spawn(async move {
-        let Some(answer) = send_notice(&notice, drive.channel, &claimed).await else {
+        let Some(answer) = send_notice(&notice, drive.channel, &claimed, choice).await else {
             return;
         };
         let recorded = drive.mailbox.v2_request(move |slot| {
