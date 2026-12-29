@@ -463,6 +463,11 @@ fn official_turns(check: impl AsyncFn(&Rig, Log)) {
 fn relay_started_without_a_terminal() {
     if let Some(served) = agy_acp::relay::launch::run_from_env(|_, _| {}) {
         served.unwrap();
+        let spec = PathBuf::from(std::env::var_os(agy_acp::relay::launch::RELAY_ENV).unwrap());
+        if let Ok(mut gate) = std::os::unix::net::UnixStream::connect(spec.with_file_name("exit")) {
+            gate.set_read_timeout(Some(WAIT_CAP)).unwrap();
+            let _ = std::io::Read::read(&mut gate, &mut [0]).unwrap();
+        }
     }
 }
 
@@ -638,8 +643,10 @@ fn settled_on(
                     .await
                     .unwrap();
             }
-            if first == "needs-login" {
+            let _exiting = if first == "needs-login" {
+                let gate = tokio::net::UnixListener::bind(log.0.with_file_name("exit")).unwrap();
                 rig.reject_login(&request, placement).await;
+                Some(await_within(gate.accept(), WAIT_CAP).await.unwrap())
             } else {
                 rig.deliver(&request, placement, channel + 10).await;
                 let answer = if dialect.streams() {
@@ -648,7 +655,8 @@ fn settled_on(
                     "initial"
                 };
                 assert_eq!(rig.texts(), [answer]);
-            }
+                None
+            };
             record_custody_scan(&root, [channel]);
             Box::pin(check(&mut rig, log)).await;
             running.abort();
