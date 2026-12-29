@@ -108,15 +108,13 @@ pub async fn restore_thread_session(
             !data.sessions.contains_key(&channel_id)
         };
         if needs_parent {
-            let configured = auto_restore_session(deps.shared, effective_channel_id, ctx)
-                .await
-                .filter(|path| std::path::Path::new(path).is_dir());
+            auto_restore_session(deps.shared, effective_channel_id, ctx).await;
             let parent_path = {
                 let data = deps.shared.core.lock().await;
                 data.sessions
                     .get(&effective_channel_id)
-                    .and_then(|session| session.current_path.as_ref())
-                    .map(|path| configured.unwrap_or_else(|| path.clone()))
+                    .and_then(crate::services::discord::session_runtime::session_workspace)
+                    .map(|path| path.to_owned())
             };
             if let Some(path) = parent_path {
                 bootstrap_thread_session(

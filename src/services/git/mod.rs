@@ -51,73 +51,104 @@ pub async fn project_repo(config: &Config, id: String) -> Result<ProjectRepo, St
     .map_err(|error| error.to_string())?
 }
 
-fn project_workspace(path: &str) -> Option<String> {
-    repo_resolver::configured_repo_dir(&repo_resolver::repo_id_for_dir(path)?)
-}
-
 fn git_dir(path: &str, kind: &str) -> Option<PathBuf> {
-    let dir = GitCommand::new()
-        .repo(path)
-        .args(["rev-parse", "--path-format=absolute", kind])
-        .run_text()
-        .ok()?;
+    let args = ["rev-parse", "--path-format=absolute", kind];
+    let dir = GitCommand::new().repo(path).args(args).run_text().ok()?;
     Path::new(dir.trim()).canonicalize().ok()
 }
 
-fn linked_repository(path: &str) -> Option<PathBuf> {
+fn linked_repository(path: &str) -> Option<(PathBuf, PathBuf)> {
     let common = git_dir(path, "--git-common-dir")?;
-    (git_dir(path, "--git-dir")? != common).then_some(common)
+    let dir = git_dir(path, "--git-dir")?;
+    (dir != common).then(|| (dir.join("agentdesk-workspace"), common))
+}
+
+pub fn record_worktree_workspace(path: &str, parent: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let (file, _) =
+        linked_repository(path).ok_or_else(|| std::io::Error::other("not a linked worktree"))?;
+    let parent = std::path::absolute(parent)?;
+    std::fs::File::create_new(file)?.write_all(parent.as_os_str().as_encoded_bytes())
 }
 
 pub fn restored_worktree_belongs_to_parent(parent: &str, path: &str) -> bool {
-    linked_repository(path).is_some_and(|dir| git_dir(parent, "--git-common-dir") == Some(dir))
+    linked_repository(path).is_some_and(|(_, dir)| git_dir(parent, "--git-common-dir") == Some(dir))
+}
+
+fn under_root(root: Option<PathBuf>, path: &str) -> bool {
+    let root = root.and_then(|dir| dir.canonicalize().ok());
+    root.is_some_and(|dir| {
+        Path::new(path)
+            .canonicalize()
+            .is_ok_and(|p| p.starts_with(dir))
+    })
 }
 
 pub fn is_managed_worktree_path(path: &str) -> bool {
-    let Some(root) = worktrees_root() else {
-        return false;
-    };
-    let candidate = PathBuf::from(path);
-    candidate
-        .canonicalize()
-        .unwrap_or(candidate)
-        .starts_with(root.canonicalize().unwrap_or(root))
+    under_root(worktrees_root(), path)
 }
 
-pub fn workspace_for_worktree(path: &str) -> Result<Option<String>, String> {
+pub fn workspace_for_worktree(path: &str, parent: Option<&str>) -> Result<Option<String>, String> {
+    worktree_source(path, parent, false)
+}
+
+fn worktree_source(
+    path: &str,
+    parent: Option<&str>,
+    cleanup: bool,
+) -> Result<Option<String>, String> {
     if !is_managed_worktree_path(path) {
         return Ok(None);
     }
-    let Some(common) = linked_repository(path) else {
+    let Some((file, common)) = linked_repository(path) else {
         return Ok(None);
     };
+    let belongs = |p: &str| git_dir(p, "--git-common-dir").as_ref() == Some(&common);
+    match std::fs::read_to_string(file) {
+        Ok(p) if Path::new(&p).is_absolute() && belongs(&p) => return Ok(Some(p)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        _ => return Err("invalid worktree source".into()),
+    }
+    if let Some(p) = parent.filter(|p| !is_managed_worktree_path(p) && belongs(p)) {
+        return Ok(Some(p.to_owned()));
+    }
+    let project =
+        repo_resolver::repo_id_for_dir(path).and_then(|id| repo_resolver::configured_repo_dir(&id));
+    if cleanup
+        && project
+            .as_deref()
+            .is_some_and(|p| git_dir(p, "--git-common-dir").is_none())
+    {
+        return Err("unavailable project workspace".into());
+    }
+    let args = ["worktree", "list", "--porcelain", "-z"];
     let listed = GitCommand::new()
         .repo(path)
-        .args(["worktree", "list", "--porcelain", "-z"])
+        .args(args)
         .run_text()
         .map_err(|e| e.to_string())?;
     let trees = listed
         .split('\0')
         .filter_map(|line| line.strip_prefix("worktree "));
     let main = trees.clone().next().ok_or("missing main worktree")?;
-    let roots: std::collections::HashSet<_> = crate::config::configured_workspaces()
+    let roots: BTreeSet<_> = crate::config::configured_workspaces()
         .into_iter()
+        .chain(project)
         .filter_map(|root| Path::new(&root).canonicalize().ok())
         .collect();
-    let mut registered = trees.filter(|tree| {
-        Path::new(tree)
+    let mut matches = trees.filter(|p| {
+        Path::new(p)
             .canonicalize()
-            .is_ok_and(|p| roots.contains(&p))
+            .is_ok_and(|dir| roots.contains(&dir))
     });
-    let workspace = registered
-        .next()
-        .map(|tree| tree.to_owned())
-        .or_else(|| project_workspace(path))
-        .unwrap_or_else(|| main.to_owned());
-    if registered.next().is_some() || git_dir(&workspace, "--git-common-dir") != Some(common) {
-        return Err("cannot identify a unique worktree workspace".into());
-    }
-    Ok(Some(workspace))
+    let chosen = match (matches.next(), matches.next()) {
+        (Some(only), None) => only,
+        (_, Some(_)) if cleanup => return Err("ambiguous worktree source".into()),
+        _ => main,
+    };
+    belongs(chosen)
+        .then(|| Some(chosen.to_owned()))
+        .ok_or("foreign worktree source".into())
 }
 
 fn git_ref_exists(repo_dir: &str, git_ref: &str) -> bool {
@@ -127,11 +158,12 @@ fn git_ref_exists(repo_dir: &str, git_ref: &str) -> bool {
 pub enum BaseRefUse {
     NewSession,
     Project,
+    Cleanup,
     IssueScan,
 }
 
 pub fn upstream_base_ref(repo_dir: &str, usage: BaseRefUse) -> Result<String, String> {
-    let workspace = workspace_for_worktree(repo_dir)?;
+    let workspace = workspace_for_worktree(repo_dir, None)?;
     let repo_dir = workspace.as_deref().unwrap_or(repo_dir);
     let query = |args: &[&str]| match GitCommand::new().repo(repo_dir).args(args).run_text() {
         Ok(value) => Ok(value.trim().to_owned()),
@@ -173,6 +205,9 @@ pub fn upstream_base_ref(repo_dir: &str, usage: BaseRefUse) -> Result<String, St
         )
         .filter(|target| target.starts_with(&prefix))
         .ok_or_else(|| format!("No mainline for branch {branch} in {repo_dir}"));
+    }
+    if matches!(usage, BaseRefUse::Cleanup) {
+        return Err(format!("Missing remote mainline in {repo_dir}"));
     }
     if matches!(usage, BaseRefUse::NewSession) {
         if GitCommand::new()

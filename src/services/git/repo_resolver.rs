@@ -84,7 +84,12 @@ pub(super) fn configured_repo_dir(repo_id: &str) -> Option<String> {
 
 pub(super) fn mapped_path(config: &crate::config::Config, repo_id: &str) -> Option<PathBuf> {
     let base_dir = config.runtime_source.as_ref()?.path.parent()?;
-    let raw = config.github.repo_dirs.get(repo_id)?.trim();
+    let (_, path) = config
+        .github
+        .repo_dirs
+        .iter()
+        .find(|(id, _)| id.eq_ignore_ascii_case(repo_id))?;
+    let raw = path.trim();
     (!raw.is_empty()).then(|| base_dir.join(crate::utils::format::expand_tilde_path(raw)))
 }
 

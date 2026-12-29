@@ -820,15 +820,8 @@ mod managed_root_recursion_tests {
             let (_, _, wt) = setup_repo_with_managed_worktree(fixture.root());
             let wt = wt.as_path();
             let repo = &fixture.root().join("agentdesk");
-            git(
-                repo,
-                &[
-                    "remote",
-                    "add",
-                    "origin",
-                    "https://github.com/test/agentdesk.git",
-                ],
-            );
+            let url = "https://github.com/Test/AgentDesk.git";
+            git(repo, &["remote", "add", "origin", url]);
             git(repo, &["remote", "add", "team", "."]);
             git(repo, &["fetch", "team"]);
             git(
@@ -836,6 +829,7 @@ mod managed_root_recursion_tests {
                 &[
                     "worktree",
                     "add",
+                    "--track",
                     "-b",
                     "registered",
                     "../linked/agentdesk",
@@ -864,6 +858,19 @@ mod managed_root_recursion_tests {
             assert_kept();
 
             git(repo, &["fetch", "team"]);
+            super::cleanup_managed_candidate(wt).unwrap();
+            assert!(!wt.exists());
+
+            git(repo, &["clone", ".", "../other/agentdesk"]);
+            let other = fixture.root().join("other/agentdesk");
+            git(&other, &["remote", "set-url", "origin", url]);
+            git(
+                &other,
+                &["worktree", "add", "--detach", wt.to_str().unwrap(), "main"],
+            );
+            git(&other, &["branch", "-rd", "origin/main"]);
+            assert_kept();
+            git(&other, &["fetch", ".", "main:refs/remotes/origin/main"]);
             super::cleanup_managed_candidate(wt).unwrap();
             assert!(!wt.exists());
         });

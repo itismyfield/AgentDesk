@@ -1,12 +1,23 @@
 use super::super::runtime_store::worktrees_root;
 use super::restore_cwd::restore_thread_worktree_path_from_db;
 use super::*;
-use crate::services::git::{BaseRefUse, GitCommand, upstream_base_ref, workspace_for_worktree};
+use crate::services::git::{
+    BaseRefUse, GitCommand, record_worktree_workspace, upstream_base_ref, workspace_for_worktree,
+};
 pub(super) use crate::services::git::{
     is_managed_worktree_path, restored_worktree_belongs_to_parent,
 };
 
 pub use crate::services::discord::health::state::session::WorktreeInfo;
+
+pub(crate) fn session_workspace(session: &DiscordSession) -> Option<&str> {
+    let path = session.current_path.as_deref()?;
+    let wt = session
+        .worktree
+        .as_ref()
+        .filter(|wt| wt.worktree_path == path);
+    Some(wt.map_or(path, |wt| &wt.original_path))
+}
 
 pub fn detect_worktree_conflict(
     sessions: &HashMap<ChannelId, DiscordSession>,
@@ -14,26 +25,15 @@ pub fn detect_worktree_conflict(
     my_channel: ChannelId,
 ) -> Option<String> {
     let norm = path.trim_end_matches('/');
-    for (cid, session) in sessions {
-        if *cid == my_channel {
-            continue;
+    sessions.iter().find_map(|(id, session)| {
+        if *id == my_channel || session_workspace(session)?.trim_end_matches('/') != norm {
+            return None;
         }
-        let other_path = if let Some(ref wt) = session.worktree {
-            &wt.original_path
-        } else {
-            match &session.current_path {
-                Some(p) => p.as_str(),
-                None => continue,
-            }
-        };
-        if other_path.trim_end_matches('/') == norm {
-            return session
-                .channel_name
-                .clone()
-                .or_else(|| Some(cid.get().to_string()));
-        }
-    }
-    None
+        session
+            .channel_name
+            .clone()
+            .or_else(|| Some(id.to_string()))
+    })
 }
 
 pub fn create_git_worktree(
@@ -41,54 +41,35 @@ pub fn create_git_worktree(
     channel_name: &str,
     provider: &str,
 ) -> Result<(String, String), String> {
-    GitCommand::new()
-        .repo(repo_path)
-        .args(["rev-parse", "--is-inside-work-tree"])
-        .run_output()
-        .map_err(|_| format!("{repo_path} is not a git repository"))?;
-
+    let source = workspace_for_worktree(repo_path, None)?;
+    let repo_path = source.as_deref().unwrap_or(repo_path);
     let ts = chrono::Local::now().format("%Y%m%d-%H%M%S");
-    let safe_name = channel_name
-        .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect::<String>();
-    let branch = format!("wt/{}-{}-{}", provider, safe_name, ts);
+    let safe_name = channel_name.replace(|c: char| !c.is_alphanumeric() && c != '-', "_");
+    let name = format!("{provider}-{safe_name}-{ts}");
+    let branch = format!("wt/{name}");
 
     let wt_base = worktrees_root().ok_or("Cannot determine worktree root")?;
     std::fs::create_dir_all(&wt_base)
         .map_err(|e| format!("Failed to create worktree base dir: {}", e))?;
-    let wt_dir = wt_base.join(format!("{}-{}-{}", provider, safe_name, ts));
-    let wt_path = wt_dir.display().to_string();
+    let wt_path = wt_base.join(name).display().to_string();
     let base_ref = upstream_base_ref(repo_path, BaseRefUse::NewSession)?;
 
     GitCommand::new()
         .repo(repo_path)
-        .args(["worktree", "add", "-b"])
-        .arg(&branch)
-        .arg(&wt_path)
-        .arg(&base_ref)
+        .args(["worktree", "add", "-b", &branch, &wt_path, &base_ref])
         .run_output()
         .map_err(|e| format!("git worktree add failed: {}", e))?;
 
-    let ts_log = chrono::Local::now().format("%H:%M:%S");
-    tracing::info!(
-        "  [{ts_log}] 🌿 Created worktree: {} (branch: {})",
-        wt_path,
-        branch
-    );
+    record_worktree_workspace(&wt_path, repo_path).map_err(|e| e.to_string())?;
+    tracing::info!("🌿 Created worktree: {wt_path} (branch: {branch})");
     Ok((wt_path, branch))
 }
 
 pub(super) fn restored_worktree_info(
-    parent_path: &str,
+    parent: Option<&str>,
     worktree_path: &str,
 ) -> Option<WorktreeInfo> {
+    let original_path = workspace_for_worktree(worktree_path, parent).ok()??;
     let branch_name = GitCommand::new()
         .repo(worktree_path)
         .args(["rev-parse", "--abbrev-ref", "HEAD"])
@@ -97,7 +78,7 @@ pub(super) fn restored_worktree_info(
         .map(|name| name.trim().to_owned())
         .filter(|b| !b.is_empty() && b != "HEAD")?;
     Some(WorktreeInfo {
-        original_path: parent_path.to_owned(),
+        original_path,
         worktree_path: worktree_path.to_string(),
         branch_name,
     })
@@ -123,21 +104,22 @@ pub async fn resolve_reusable_worktree(
     .await
     .filter(|cwd| is_managed_worktree_path(&cwd.path))
     .filter(|cwd| restored_worktree_belongs_to_parent(parent_path, &cwd.path))?;
-    restored_worktree_info(parent_path, &restored.path)
+    restored_worktree_info(Some(parent_path), &restored.path)
         .map(|worktree| (worktree, restored.channel_scoped))
 }
 
-pub fn reconstruct_managed_worktree_metadata(session: &mut DiscordSession, path: &str) {
+pub fn reconstruct_managed_worktree_metadata(
+    session: &mut DiscordSession,
+    path: &str,
+    parent: Option<&str>,
+) {
     if session.worktree.is_none()
-        && let Ok(Some(parent)) = workspace_for_worktree(path)
-        && let Some(wt_info) = restored_worktree_info(&parent, path)
+        && let Some(wt) = restored_worktree_info(parent, path)
     {
-        let ts = chrono::Local::now().format("%H:%M:%S");
         tracing::info!(
-            "  [{ts}] ↻ Restored worktree metadata: {} (branch: {})",
-            wt_info.worktree_path,
-            wt_info.branch_name
+            "↻ Restored worktree metadata: {path} (branch: {})",
+            wt.branch_name
         );
-        session.worktree = Some(wt_info);
+        session.worktree = Some(wt);
     }
 }
