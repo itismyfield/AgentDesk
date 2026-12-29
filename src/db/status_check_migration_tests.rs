@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 const STATUS_CHECKS: &str = include_str!("../../migrations/postgres/0184_core_status_checks.sql");
+const DROP_RETIRED_TABLES: i64 = 20261230073000;
 const INSERT_AUTO_QUEUE_RUN: &str =
     "INSERT INTO auto_queue_runs (id, status) VALUES ($2, $1) RETURNING id";
 
@@ -55,21 +56,6 @@ fn status_tables() -> Vec<StatusTable> {
                 "delivered",
             ],
             insert: None,
-        },
-        StatusTable {
-            name: "dispatch_outbox",
-            allowed: vec![
-                "pending",
-                "processing",
-                "done",
-                "failed",
-                "acknowledged",
-                "claimed",
-            ],
-            insert: Some(
-                "INSERT INTO dispatch_outbox (dispatch_id, action, status)
-                 VALUES ($2, 'status_reaction', $1) RETURNING id::TEXT",
-            ),
         },
         StatusTable {
             name: "routines",
@@ -262,7 +248,7 @@ async fn core_status_checks_are_validated_after_full_migration_pg() {
     .fetch_all(&pool)
     .await
     .unwrap();
-    assert_eq!(rows.len(), names.len(), "every 0184 CHECK is installed");
+    assert_eq!(rows.len(), names.len(), "every live CHECK is installed");
     let unvalidated: Vec<&str> = rows
         .iter()
         .filter(|(_, validated)| !validated)
@@ -390,6 +376,101 @@ fn schema_expectations() -> BTreeMap<i64, Vec<String>> {
 }
 
 #[tokio::test]
+async fn fresh_database_omits_retired_tables_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let expected = schema_expectations();
+    assert_schema_objects(&pool, DROP_RETIRED_TABLES, &expected[&DROP_RETIRED_TABLES]).await;
+    pool.close().await;
+    db.drop().await;
+}
+
+async fn table_counts(pool: &PgPool) -> Result<BTreeMap<String, i64>, sqlx::Error> {
+    let mut counts = BTreeMap::new();
+    for (table, query) in sqlx::query_as::<_, (String, String)>(
+        "SELECT tablename::text, format('SELECT count(*) FROM public.%I', tablename)
+         FROM pg_tables WHERE schemaname = 'public' AND tablename <> '_sqlx_migrations'",
+    )
+    .fetch_all(pool)
+    .await?
+    {
+        let count = sqlx::query_scalar(AssertSqlSafe(query))
+            .fetch_one(pool)
+            .await?;
+        counts.insert(table, count);
+    }
+    Ok(counts)
+}
+
+#[tokio::test]
+async fn retiring_tables_is_atomic_and_preserves_other_rows_pg()
+-> Result<(), sqlx::migrate::MigrateError> {
+    let db = TestPostgresDb::create().await;
+    let pool = crate::db::postgres::connect_test_pool(&db.database_url, "retired tables")
+        .await
+        .unwrap();
+    let migrator = sqlx::migrate!("../../migrations/postgres");
+    migrator.run_to(20261230042700, &pool).await?;
+    sqlx::raw_sql(
+        "INSERT INTO kanban_cards(id, title) VALUES ('card', 'keep');
+         INSERT INTO auto_queue_runs(id, status) VALUES ('run', 'generated');
+         INSERT INTO task_dispatches(id, kanban_card_id) VALUES ('dispatch', 'card');
+         INSERT INTO pr_tracking(card_id) VALUES ('card');
+         INSERT INTO card_review_state(card_id) VALUES ('card');
+         INSERT INTO auto_queue_phase_gates(run_id, phase, dispatch_id) VALUES ('run', 1, 'dispatch');
+         INSERT INTO dispatch_delivery_events(dispatch_id, correlation_id, semantic_event_id, status)
+             VALUES ('dispatch', 'correlation', 'event', 'sent');
+         INSERT INTO dispatch_outbox(dispatch_id, action) VALUES ('dispatch', 'status_reaction');
+         INSERT INTO server_campaign_keys(campaign_id) VALUES ('old');
+         INSERT INTO intake_outbox(target_instance_id, forwarded_by_instance_id, channel_id,
+             user_msg_id, request_owner_id, user_text, turn_kind, agent_id, provider)
+             VALUES ('worker', 'leader', '42', '1', '2', 'hello', 'normal', 'agent', 'claude');
+         CREATE VIEW keep_dependency AS SELECT * FROM worker_mcp_endpoints",
+    ).execute(&pool).await?;
+    let mut retained = table_counts(&pool).await?;
+    let mut conn = pool.acquire().await?;
+    let error = migrator
+        .run_direct(Some(DROP_RETIRED_TABLES), &mut *conn, false)
+        .await
+        .unwrap_err();
+    conn.close().await?;
+    match error {
+        sqlx::migrate::MigrateError::ExecuteMigration(error, DROP_RETIRED_TABLES) => {
+            assert_eq!(
+                error.as_database_error().unwrap().code().as_deref(),
+                Some("2BP01")
+            );
+        }
+        other => panic!("expected a dependent view to block retirement: {other}"),
+    }
+    assert_eq!(table_counts(&pool).await?, retained);
+    sqlx::query("DROP VIEW keep_dependency")
+        .execute(&pool)
+        .await?;
+    let expected = schema_expectations();
+    let objects = &expected[&DROP_RETIRED_TABLES];
+    let before = retained.len();
+    for table in objects.iter().filter_map(|s| s.strip_prefix("!table:")) {
+        assert!(
+            retained.remove(table).is_some(),
+            "missing before upgrade: {table}"
+        );
+    }
+    assert_eq!(before - retained.len(), 40);
+    migrator.run_to(DROP_RETIRED_TABLES, &pool).await?;
+    assert_schema_objects(&pool, DROP_RETIRED_TABLES, objects).await;
+    assert_eq!(table_counts(&pool).await?, retained);
+    let occupied: Vec<(String, String)> =
+        sqlx::query_as("SELECT * FROM node_execution_occupancy('worker')")
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(occupied, [("claude".to_string(), "42".to_string())]);
+    pool.close().await;
+    db.drop().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
     use crate::db::postgres;
     use sqlx::migrate::Migrator;
@@ -471,18 +552,22 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         later,
         "every migration after 0161 needs its own migrations/postgres/expectations/<version>.json"
     );
-    let intermediate_versions = [177, 198, 208];
+    let intermediate_versions = [
+        177,
+        181,
+        183,
+        184,
+        187,
+        188,
+        189,
+        198,
+        208,
+        225,
+        255,
+        20261224171500,
+    ];
     for version in intermediate_versions {
-        Migrator::with_migrations(
-            embedded
-                .iter()
-                .filter(|m| m.version <= version)
-                .cloned()
-                .collect(),
-        )
-        .run(&pool)
-        .await
-        .unwrap();
+        embedded.run_to(version, &pool).await.unwrap();
         assert_schema_objects(&pool, version, &expected[&version]).await;
     }
 
@@ -673,13 +758,8 @@ async fn migration_upgrades_main_schema_and_preserves_legacy_records_pg() {
         .unwrap();
     assert_eq!(before.last().unwrap().0, main_max);
     assert!(before.iter().all(|row| row.2));
-    assert_eq!(
-        sqlx::query_scalar::<_, i64>(TABLES)
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
-        0
-    );
+    let campaign_table_count = || sqlx::query_scalar::<_, i64>(TABLES).fetch_one(&pool);
+    assert_eq!(campaign_table_count().await.unwrap(), 0);
     let mut pending: Vec<i64> = embedded
         .iter()
         .map(|m| m.version)
@@ -694,6 +774,8 @@ async fn migration_upgrades_main_schema_and_preserves_legacy_records_pg() {
         pending
     );
 
+    embedded.run_to(version, &pool).await.unwrap();
+    assert_eq!(campaign_table_count().await.unwrap(), 11);
     postgres::migrate(&pool).await.unwrap();
     let after = sqlx::query_as::<_, MigrationRow>(RECORDS)
         .fetch_all(&pool)
@@ -712,13 +794,7 @@ async fn migration_upgrades_main_schema_and_preserves_legacy_records_pg() {
     assert!(added.2);
     assert_eq!(added.1.as_slice(), migration.checksum.as_ref());
     assert_eq!(after.len(), before.len() + pending.len());
-    assert_eq!(
-        sqlx::query_scalar::<_, i64>(TABLES)
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
-        11
-    );
+    assert_eq!(campaign_table_count().await.unwrap(), 0);
     assert_eq!(
         serde_json::to_value(legacy::get(&pool, "legacy-before-upgrade").await.unwrap()).unwrap(),
         saved

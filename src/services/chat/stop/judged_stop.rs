@@ -193,6 +193,7 @@ fn unobserved(channel: ChannelId, error: String) -> StopUnobserved {
 
 pub enum CommandStop {
     NoActiveTurn,
+    SubagentCardsClosed,
     Observed(bool),
     HostRefused,
     ActiveTurnRefused,
@@ -300,6 +301,8 @@ async fn restarted_stop(
     channel: ChannelId,
     expected: Option<&AgentHostedStop>,
 ) -> Option<CommandStop> {
+    #[cfg(unix)]
+    let at = chrono::Utc::now();
     if expected.is_none() {
         match shared.cancel_restarted_agy(channel.get()).await {
             Ok(None) => {}
@@ -333,11 +336,25 @@ async fn restarted_stop(
             }
             HostDecision::Hosted { .. } => {}
         }
-        if !crate::services::tui_o::turn_mode::transcript_turns(channel.get()) {
-            return Some(CommandStop::NoActiveTurn);
-        }
-        let (reason, stop) = match stop_restarted(shared, provider, channel, expected).await {
-            RestartedStop::Idle => return Some(CommandStop::NoActiveTurn),
+        let result = if crate::services::tui_o::turn_mode::transcript_turns(channel.get()) {
+            stop_restarted(shared, provider, channel, expected).await
+        } else {
+            RestartedStop::Idle
+        };
+        let (reason, stop) = match result {
+            RestartedStop::Idle => {
+                use crate::services::chat::watch::activity::choice_window::admitted_execution;
+                use adk_runtime::services::agent_protocol::choice::stop_pending;
+                if expected.is_none()
+                    && *provider == ProviderKind::Claude
+                    && let Some(run) = admitted_execution(shared, provider, channel, None).await
+                    && run.external().is_none()
+                    && stop_pending(&run.execution_nonce, at, None)
+                {
+                    return Some(CommandStop::SubagentCardsClosed);
+                }
+                return Some(CommandStop::NoActiveTurn);
+            }
             RestartedStop::Refused(reason) => (reason, CommandStop::HostRefused),
             RestartedStop::Stop(stop @ HostedStop::Refused(why)) => {
                 (why.reason(), CommandStop::Hosted(stop))

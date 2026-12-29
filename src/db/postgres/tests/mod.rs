@@ -888,10 +888,6 @@ async fn agent_sync_and_worker_listing_do_not_require_retired_tables_pg() {
         .await
         .expect("verify fixture database");
     assert_eq!(database, test_db.database_name);
-    sqlx::raw_sql("DROP TABLE pipeline_stages, dispatch_outbox")
-        .execute(&pool)
-        .await
-        .expect("remove retired tables from fixture");
     insert_stale_agent_for_sync(&pool, "gone-agent").await;
     sqlx::query(
         "INSERT INTO worker_nodes(instance_id,last_heartbeat_at) VALUES ('fixture-node',NOW())",

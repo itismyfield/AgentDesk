@@ -13,7 +13,7 @@ use url::Url;
 
 use crate::services::claude_tui::hook_server::relay_receipts::{
     LIFETIME, QUESTION, RELAY_DEADLINE_HEADER, RELAY_PUBLISHED_AT_HEADER, RELAY_REQUEST_ID_HEADER,
-    RELAY_RESPOND_BY_HEADER, decision, identity, proof,
+    RELAY_RESPOND_BY_HEADER, decision, identity, multiple, proof, selection,
 };
 use crate::services::claude_tui::memento_feedback;
 
@@ -140,7 +140,7 @@ where
     };
     if provider == "claude"
         && event == "PermissionRequest"
-        && payload["tool_name"] != "AskUserQuestion"
+        && (payload["tool_name"] != "AskUserQuestion" || multiple(&payload).is_some())
         && std::env::var(crate::services::agent_protocol::choice::CLAUDE_RM_WAIT).as_deref()
             == Ok("1")
     {
@@ -326,6 +326,14 @@ fn live_permission(endpoint: &str, session: &str, payload: Value) -> Option<Valu
             Ok(response) => {
                 match serde_json::from_reader::<_, Value>(response.into_reader().take(4096)) {
                     Ok(body) => {
+                        if request.payload["tool_name"] == "AskUserQuestion" {
+                            let signed = blake3::Hash::from_hex(body["proof"].as_str()?).ok()?;
+                            let selected = &body["selected"];
+                            if proof(&key, &id, &request.request_id, selected) != signed {
+                                return None;
+                            }
+                            return selection(&request.payload["tool_input"], selected.clone());
+                        }
                         let signed = blake3::Hash::from_hex(body.as_str()?).ok()?;
                         return [true, false]
                             .into_iter()

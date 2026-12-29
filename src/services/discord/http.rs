@@ -471,6 +471,53 @@ pub(super) async fn original_handoff(
     Ok(Handoff::Received(restored))
 }
 
+pub(super) async fn dispatch_channel_files(
+    http: &serenity::Http,
+    id: ChannelId,
+    mut body: serde_json::Value,
+    uploads: Vec<(String, Vec<u8>, &str)>,
+) -> Result<Message, axum::http::StatusCode> {
+    use axum::http::StatusCode as Code;
+    use reqwest::multipart::{Form, Part};
+    use serde_json::json;
+    let mut files = Vec::new();
+    let mut form = Form::new();
+    for (i, (filename, bytes, mime)) in uploads.into_iter().enumerate() {
+        files.push(json!({"id":i,"filename":filename}));
+        let file = Part::bytes(bytes)
+            .file_name(filename)
+            .mime_str(mime)
+            .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
+        form = form.part(format!("files[{i}]"), file);
+    }
+    body["attachments"] = json!(files);
+    let base = http
+        .proxy
+        .as_deref()
+        .unwrap_or("https://discord.com")
+        .trim_end_matches('/');
+    let route = Route::ChannelMessages {
+        channel_id: sdk_channel(id),
+    }
+    .path();
+    let post = reqwest::Client::builder()
+        .timeout(adk_runtime::services::discord_http::REQUEST_LIMIT)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| Code::BAD_GATEWAY)?
+        .post(route.replacen("https://discord.com", base, 1))
+        .header(reqwest::header::AUTHORIZATION, http.token())
+        .header(reqwest::header::USER_AGENT, serenity::USER_AGENT)
+        .multipart(form.text("payload_json", body.to_string()));
+    admitted("post", post.send())
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(|_| Code::BAD_GATEWAY)?
+        .json()
+        .await
+        .map_err(|_| Code::BAD_GATEWAY)
+}
+
 pub async fn dispatch_channel_card(
     http: &serenity::Http,
     channel_id: ChannelId,

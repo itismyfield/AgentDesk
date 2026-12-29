@@ -1,3 +1,4 @@
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::LazyLock;
@@ -7,8 +8,7 @@ pub(crate) const CLAUDE_RM_WAIT: &str = "CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIMEOU
 
 #[derive(Default)]
 pub struct Requests {
-    pub(crate) stopped:
-        std::collections::HashMap<(String, Option<String>), chrono::DateTime<chrono::Utc>>,
+    pub(crate) stopped: std::collections::HashMap<(String, Option<String>), DateTime<Utc>>,
     pub(crate) live: std::collections::BTreeMap<u64, Pending>,
 }
 
@@ -16,13 +16,39 @@ pub(crate) struct Pending {
     pub(crate) channel: u64,
     pub(crate) nonce: String,
     pub(crate) id: String,
-    pub(crate) started: chrono::DateTime<chrono::Utc>,
+    pub(crate) started: DateTime<Utc>,
     pub(crate) agent: Value,
     pub(crate) question: ChoiceRequest,
-    pub(crate) sender: tokio::sync::oneshot::Sender<bool>,
+    pub(crate) sender: tokio::sync::oneshot::Sender<Value>,
 }
 
 pub static CHOICE_REQUESTS: LazyLock<watch::Sender<Requests>> = LazyLock::new(Default::default);
+
+pub fn stop_pending(nonce: &str, at: DateTime<Utc>, agent: Option<&Value>) -> bool {
+    let mut removed = false;
+    CHOICE_REQUESTS.send_modify(|requests| {
+        let before = Utc::now() - chrono::Duration::days(1);
+        requests.stopped.retain(|_, end| *end > before);
+        let mut mark = |id: &Value| {
+            let who = (nonce.to_owned(), id.as_str().map(str::to_owned));
+            let end = requests.stopped.entry(who).or_insert(at);
+            *end = (*end).max(at);
+        };
+        if let Some(id) = agent {
+            mark(id);
+        }
+        requests.live.retain(|_, p| {
+            let matches = agent.map_or_else(|| p.agent.is_string(), |id| *id == p.agent);
+            if p.nonce != nonce || p.started > at || !matches {
+                return true;
+            }
+            mark(&p.agent);
+            removed = true;
+            false
+        });
+    });
+    removed
+}
 
 pub fn permission_open(nonce: &str) -> bool {
     CHOICE_REQUESTS
@@ -44,6 +70,8 @@ pub enum ChoiceRequest {
     Question {
         title: String,
         options: Vec<(String, String)>,
+        #[serde(default)]
+        multiple: bool,
     },
 }
 
@@ -93,11 +121,26 @@ impl ChoiceRequest {
         let [q] = input["questions"].as_array()?.as_slice() else {
             return None;
         };
-        Self::question(q, "options", field)
+        Self::question(q, "options", field, None)
     }
 
-    pub(crate) fn question(q: &Value, options: &str, field: &str) -> Option<Self> {
-        let mut items = q[options].as_array()?.as_slice();
+    pub(crate) fn question(
+        q: &Value,
+        options: &str,
+        field: &str,
+        message: Option<&str>,
+    ) -> Option<Self> {
+        let array = field == "const" && q["type"] == "array";
+        let multiple = array || q["multiSelect"] == true;
+        let source = if array { &q["items"] } else { q };
+        let (items, field) = if field == "const" && source["enum"].is_array() {
+            (&source["enum"], "")
+        } else if field == "const" && source["anyOf"].is_array() {
+            (&source["anyOf"], field)
+        } else {
+            (&source[options], field)
+        };
+        let mut items = items.as_array()?.as_slice();
         if let [rest @ .., last] = items
             && field == "const"
             && last["const"] == "None of the above"
@@ -105,21 +148,40 @@ impl ChoiceRequest {
         {
             items = rest;
         }
-        if q["multiSelect"] == true || q["isSecret"] == true || !(1..=9).contains(&items.len()) {
+        let max = if multiple { 25 } else { 9 };
+        if q["isSecret"] == true
+            || q["format"] == "password"
+            || source["format"] == "password"
+            || !(1..=max).contains(&items.len())
+        {
             return None;
         }
         let option = |it: &Value| {
             let label = if field.is_empty() { it } else { &it[field] };
             let label = label.as_str()?.to_owned();
-            let about = it["description"].as_str().unwrap_or_default();
+            let about = it["description"]
+                .as_str()
+                .or_else(|| it["title"].as_str())
+                .unwrap_or_default();
             (!label.trim().is_empty()).then(|| (label, about.into()))
         };
         let title = match field {
             "label" => &q["question"],
             _ => &q["title"],
         };
-        let title = title.as_str()?.to_owned();
+        let title = title.as_str().or_else(|| q["description"].as_str());
+        let title = match (message.filter(|s| !s.trim().is_empty()), title) {
+            (Some(question), Some(label)) if question != label && !label.is_empty() => {
+                format!("{question}\n{label}")
+            }
+            (Some(question), _) => question.to_owned(),
+            (_, title) => title?.to_owned(),
+        };
         let options = items.iter().map(option).collect::<Option<_>>()?;
-        Some(Self::Question { title, options })
+        Some(Self::Question {
+            title,
+            options,
+            multiple,
+        })
     }
 }

@@ -591,10 +591,9 @@ pub async fn serve(spec_path: &Path, on_tool_result: super::ToolResultObserver) 
     #[cfg(unix)]
     match command.spawn_reaping() {
         Ok(child) => {
-            let recorded = super::journal::replace_json(
-                &base.join(super::CHILD),
-                &tree::OwnedGroup::of(child.id()),
-            );
+            let path = base.join(super::CHILD);
+            let group = tree::OwnedGroup::of(child.id());
+            let recorded = super::journal::replace_json(&path, &group);
             if recorded.is_err() {
                 let retire = |state: &mut super::State| {
                     state.retire();
@@ -602,7 +601,30 @@ pub async fn serve(spec_path: &Path, on_tool_result: super::ToolResultObserver) 
                 };
                 relay.state.with(retire).await?;
             }
-            let ended = relay.run_reaping(child).await;
+            #[cfg(target_os = "macos")]
+            let shared = relay.state.clone();
+            let ended = relay.run_reaping(child);
+            #[cfg(target_os = "macos")]
+            let ended = {
+                let mut group = group;
+                let mut tick = tokio::time::interval(Duration::from_millis(500));
+                tokio::pin!(ended);
+                loop {
+                    tokio::select! {
+                        result = &mut ended => break result,
+                        _ = tick.tick() => {
+                            if shared.0.try_lock().is_ok_and(|s| s.idle.dialect() == super::super::dialect::Dialect::Agy)
+                                && group.observe_shells()
+                                && let Err(error) = super::journal::replace_json(&path, &group)
+                            {
+                                tracing::warn!(%error, "could not record detached shells");
+                            }
+                        }
+                    }
+                }
+            };
+            #[cfg(not(target_os = "macos"))]
+            let ended = ended.await;
             recorded.and(ended)
         }
         Err(error) => relay.fail_before_spawn(error).await,
