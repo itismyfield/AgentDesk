@@ -375,13 +375,14 @@ async fn stop_prompt(shared: &Shared, stop: PromptStop) -> io::Result<bool> {
 pub(super) struct PromptControl(PromptStop);
 
 impl PromptControl {
-    pub(super) async fn stop(&self, dir: &Path, force: bool) -> io::Result<bool> {
+    pub(super) async fn stop(&self, dir: &Path, force: bool, explicit: bool) -> io::Result<bool> {
         tokio::time::timeout(Duration::from_secs(2), async {
             let mut socket = connect(dir).await?;
             write(
                 &mut socket,
                 &Request::StopPrompt(PromptStop {
                     force,
+                    explicit,
                     ..self.0.clone()
                 }),
             )
@@ -557,6 +558,7 @@ impl Controller {
             id,
             key,
             force: false,
+            explicit: false,
         })
     }
 

@@ -87,7 +87,7 @@ impl TestRelay {
                     socket_addr: "/tmp/hosted-test.sock".into(),
                     session_name: "fixture".into(),
                 },
-                witness: ServerWitness::for_test(1),
+                witness: Some(ServerWitness::for_test(1)),
             }),
             owner: HostedOwner {
                 provider: "antigravity".into(),
@@ -141,6 +141,10 @@ impl TestRelay {
         let mut header = Header::new(channel, plan.execution_nonce, "fixture".into());
         header.owner_node = Some(plan.owner.owner_node.clone());
         let dir = root.join("relay");
+        #[cfg(unix)]
+        let lifetime = super::lifetime_lock(root).unwrap();
+        #[cfg(unix)]
+        lifetime.lock_shared().unwrap();
         let relay = Relay::create(&dir, header.clone()).unwrap();
         let child = tokio::process::Command::new(&provider.program)
             .args(&provider.args)
@@ -161,7 +165,11 @@ impl TestRelay {
                 profile: provider.data_folder(),
                 screen: None,
             },
-            running: tokio::spawn(relay.run(child)),
+            running: tokio::spawn(async move {
+                #[cfg(unix)]
+                let _lifetime = lifetime;
+                relay.run(child).await
+            }),
             key: TurnKey {
                 destination: NonZeroU64::new(channel).unwrap(),
                 id: NonZeroU64::new(19).unwrap(),

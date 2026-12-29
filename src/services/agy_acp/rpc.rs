@@ -14,6 +14,23 @@ pub(super) struct RpcError {
     pub exact: bool,
 }
 
+pub(super) fn process_exit(error: &RpcError, raw: &[u8]) -> bool {
+    match error.code {
+        -32603 => {
+            error.message
+                == "Internal error: The Claude Agent process exited unexpectedly. Please start a new session."
+                && serde_json::from_slice::<Value>(raw)
+                    .is_ok_and(|frame| frame["error"].get("data").is_none())
+        }
+        1001 => {
+            error.message.starts_with("The Codex app-server ")
+                && error.data["restartable"] == true
+                && (error.data["exitCode"].is_i64() || error.data["signal"].is_string())
+        }
+        _ => false,
+    }
+}
+
 fn exact_error(reply: &Value, error: &Value) -> bool {
     reply["jsonrpc"] == "2.0"
         && reply.get("method").is_none()

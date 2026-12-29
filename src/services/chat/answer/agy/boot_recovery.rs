@@ -1,7 +1,7 @@
 use super::autonomous::{Relay, owns, watched};
 use super::producer::BootHost;
 pub use super::recovery::RecoveryScope;
-use super::recovery::{Recovery, ScreenRecovery, recover, screen_record, screen_turn};
+use super::recovery::{Recovery, RelayAccess, ScreenRecovery, recover, screen_record, screen_turn};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedRecord, HostedState, SourceRef,
 };
@@ -324,7 +324,8 @@ where
             continue;
         }
         let moved = moved(&snapshot, channel, &record);
-        let read_host = host_read(&record);
+        let independent = streams && !moved;
+        let read_host = (!independent).then(|| host_read(&record));
         let scope_root = root.to_owned();
         let candidate = tokio::task::spawn_blocking(move || {
             let (dir, header) = verified_relay(&record, nonce)?;
@@ -337,7 +338,7 @@ where
             } else {
                 None
             };
-            let host = read_host(&record);
+            let host = read_host.and_then(|read| read(&record));
             Some((dir, header, host, record, timer))
         })
         .await
@@ -364,6 +365,16 @@ where
         } else {
             None
         };
+        if independent && only.is_some() {
+            let deadline =
+                tokio::time::Instant::now() + crate::services::tui_o::writer::deliver::POST_TIMEOUT;
+            if super::recovery::wait_for_channel_writers(root.to_owned(), channel, deadline)
+                .await
+                .is_err()
+            {
+                continue;
+            }
+        }
         if !still_owned(&record, timer).await {
             continue;
         }
@@ -403,7 +414,12 @@ where
             _ => (None, false),
         };
         let follow = streams && only.is_some() && cancel.is_some();
-        let relay = Recovery::Relay(&dir, &header, host, follow);
+        let access = if independent {
+            RelayAccess::Journal
+        } else {
+            RelayAccess::Host(host)
+        };
+        let relay = Recovery::Relay(&dir, &header, access, follow);
         let at = (root, channel);
         let turn = (cancel, waiting);
         match recover(at, relay, (&gate, epoch), turn, port, lease, projection).await {

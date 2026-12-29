@@ -842,30 +842,34 @@ async fn kill_direct(record: &HostedExecution) {
     registry::wait_ended(record).await;
 }
 
+async fn restart_while_answering(rig: &mut Rig, hold: PathBuf) {
+    let gate = rig.gate.clone();
+    let channel = rig.channel;
+    let active = || {
+        crate::services::agy_acp::relay::launch::recorded_typing(channel, &gate, "fixture")
+            .is_some()
+    };
+    assert!(!active());
+    tokio::join!(restarted(rig), async {
+        let mut changed = crate::services::agy_acp::relay::launch::TYPING_CHANGED.subscribe();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !active() {
+                changed.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("typing on the reattached prompt");
+        std::fs::remove_file(&hold).unwrap();
+    });
+    assert!(!active());
+}
+
 #[test]
 fn an_answer_without_a_terminal_continues_once_after_a_server_restart_pg() {
     direct_turns(async |rig: &mut Rig, log: Log| {
         let bound = stored(&rig.pool, &rig.owner).await;
         let hold = interrupted(rig, &log).await;
-        let gate = rig.gate.clone();
-        let channel = rig.channel;
-        let active = || {
-            crate::services::agy_acp::relay::launch::recorded_typing(channel, &gate, "fixture")
-                .is_some()
-        };
-        assert!(!active());
-        tokio::join!(restarted(rig), async {
-            let mut changed = crate::services::agy_acp::relay::launch::TYPING_CHANGED.subscribe();
-            tokio::time::timeout(Duration::from_secs(10), async {
-                while !active() {
-                    changed.changed().await.unwrap();
-                }
-            })
-            .await
-            .expect("typing on the reattached prompt");
-            std::fs::remove_file(&hold).unwrap();
-        });
-        assert!(!active());
+        restart_while_answering(rig, hold).await;
         for text in ["before the pause", "after the pause"] {
             assert_eq!(posts_of(rig, text), 1, "{text}");
         }
@@ -876,16 +880,40 @@ fn an_answer_without_a_terminal_continues_once_after_a_server_restart_pg() {
 }
 
 #[test]
+fn resident_turn_and_next_input_survive_an_unresponsive_host_across_restart_pg() {
+    for dialect in [Dialect::Claude, Dialect::Codex] {
+        settled_turn(dialect, "one", async |rig: &mut Rig, log: Log| {
+            let bound = stored(&rig.pool, &rig.owner).await;
+            let hold = interrupted(rig, &log).await;
+            rig.world.lock().unwrap().down = true;
+            restart_while_answering(rig, hold).await;
+            assert_eq!(posts_of(rig, "before the pause"), 1);
+            assert_eq!(posts_of(rig, "after the pause"), 1);
+            let (fresh, answered) = rig.send("two", rig.channel + 12).await;
+            answered.unwrap();
+            assert!(fresh.is_none());
+            assert_eq!(rig.received(), ["one", "pauses", "two"]);
+            assert_eq!(posts_of(rig, "answer to two"), 1);
+            assert_eq!(stored(&rig.pool, &rig.owner).await, bound);
+            rig.world.lock().unwrap().down = false;
+            rig.end(&log).await;
+        });
+    }
+}
+
+#[test]
 fn an_input_lost_with_its_relay_is_not_sent_again_and_the_next_one_runs_pg() {
     direct_turns(async |rig: &mut Rig, log: Log| {
         let lost = stored(&rig.pool, &rig.owner).await;
         let hold = interrupted(rig, &log).await;
         kill_direct(&lost).await;
         restarted(rig).await;
-        assert_eq!(
-            posts_of(rig, "답을 끝까지 받지 못했어요. 잠시 뒤 다시 보내 주세요."),
-            1
-        );
+        let expected = if rig.dialect.streams() {
+            "작업이 끝나 답변이 멈췄어요. 이어서 진행하려면 새 글을 보내 주세요."
+        } else {
+            "답을 끝까지 받지 못했어요. 잠시 뒤 다시 보내 주세요."
+        };
+        assert_eq!(posts_of(rig, expected), 1);
         assert_eq!(log.sent().1, 2);
         assert_eq!(posts_of(rig, "after the pause"), 0);
         let settled = settled_input(&rig.root, rig.channel, id(rig.channel + 11)).unwrap();

@@ -14,7 +14,8 @@ pub(super) fn notice_title(row: &PendingMessageOutboxRow) -> Option<&'static str
     Some(match (row.source.as_str(), row.reason_code.as_deref()?) {
         ("queue_overflow_notice", "queue_overflow.evict") => "대기열 가득 참",
         ("retained_input_notice", "retained.unconfirmed" | "refused.readiness_unproven")
-        | ("retained_input_notice", "provider.exit" | "pending.unproven") => "입력 보관",
+        | ("retained_input_notice", "pending.unproven") => "입력 보관",
+        ("retained_input_notice", "provider.exit") => "답변 중단",
         ("lifecycle_notifier", "external.unavailable" | "external.waiting")
         | ("lifecycle_notifier", "external.unbound")
         | ("routing_transition", "routing.to_peer" | "routing.to_home") => "연결 준비",
