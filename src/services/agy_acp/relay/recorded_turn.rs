@@ -56,6 +56,10 @@ pub struct RecordedRequest<'a> {
 pub trait RecordedObserver: Send {
     fn on_handed_off(&mut self) {}
 
+    fn follow_until_terminal(&self) -> bool {
+        false
+    }
+
     fn screen_permission(&self) -> Option<String> {
         None
     }
@@ -1615,13 +1619,32 @@ pub async fn recover_prompt(
     if prompt.terminal.is_some() {
         return Ok(None);
     }
-    let run = Box::pin(reattach_prompt(relay, prompt, cancel, authority, observer));
     while_owned(updates, async {
-        tokio::time::timeout(Duration::from_secs(10), run)
-            .await
-            .unwrap_or(Ok(None))
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let attach = Box::pin(reattach_prompt(relay, prompt, cancel, authority, observer));
+        let Ok(attached) = tokio::time::timeout_at(deadline, attach).await else {
+            return Ok(None);
+        };
+        let progress = match attached? {
+            Reattached::Done(done) => return Ok(done.map(|p| *p)),
+            Reattached::Following(progress) => progress,
+        };
+        let follow = observer.follow_until_terminal();
+        let read = Box::pin(observe_recovered(relay, progress, authority.1, observer));
+        if follow {
+            read.await
+        } else {
+            tokio::time::timeout_at(deadline, read)
+                .await
+                .unwrap_or(Ok(None))
+        }
     })
     .await
+}
+
+enum Reattached {
+    Done(Option<Box<output::RecordedPrompt>>),
+    Following(watch::Receiver<()>),
 }
 
 async fn reattach_prompt(
@@ -1630,7 +1653,7 @@ async fn reattach_prompt(
     cancel: Option<&Arc<CancelToken>>,
     authority: Authority<'_>,
     observer: &mut impl RecordedObserver,
-) -> Result<Option<output::RecordedPrompt>, String> {
+) -> Result<Reattached, String> {
     let (dir, header, key) = relay;
     if prompt.ownership() != (key, header.execution_nonce)
         || header.destination != key.destination.get()
@@ -1642,17 +1665,17 @@ async fn reattach_prompt(
         .map_err(error)?
     else {
         return match active(key.destination.get()).and_then(|seat| seat.recovered(header, key)) {
-            Some(progress) => observe_recovered(relay, progress, authority.1, observer).await,
-            None => Ok(None),
+            Some(progress) => Ok(Reattached::Following(progress)),
+            None => Ok(Reattached::Done(None)),
         };
     };
     let reader = read_prompt(None, relay).await?;
     let Some(current) = reader.prompt() else {
-        return Ok(None);
+        return Ok(Reattached::Done(None));
     };
     current.recover_display(dir, header, authority);
     if current.terminal.is_some() {
-        return Ok(reader.into_result().0);
+        return Ok(Reattached::Done(reader.into_result().0.map(Box::new)));
     }
     let (mut pending, cancelling, _) = reader.commands();
     let control = controller.prompt_control(relay.1, prompt.rpc_id, output::prompt_action(key));
@@ -1694,7 +1717,7 @@ async fn reattach_prompt(
             drop(seat);
             drop(advanced);
         });
-        return observe_recovered(relay, progress, authority.1, observer).await;
+        return Ok(Reattached::Following(progress));
     }
     let forward = async {
         driver.reply_pending(None, &mut pending).await?;
@@ -1703,7 +1726,9 @@ async fn reattach_prompt(
             .follow_recovered(relay, seat.as_ref(), observer)
             .await
     };
-    drive_with_cancel(relay, &control, cancel.map(Arc::as_ref), authority, forward).await
+    drive_with_cancel(relay, &control, cancel.map(Arc::as_ref), authority, forward)
+        .await
+        .map(|done| Reattached::Done(done.map(Box::new)))
 }
 
 struct Advanced(watch::Sender<()>);

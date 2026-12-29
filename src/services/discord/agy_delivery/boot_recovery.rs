@@ -224,7 +224,7 @@ where
     O: Future<Output = Result<Option<RecoveryTurn>, String>> + Send,
     M: Future<Output = Result<bool, String>> + Send,
 {
-    use super::{finish_recorded, recover_custody, recovery::sealed_plans};
+    use super::{finish_recorded, recovery::sealed_plans};
     use crate::services::agy_acp::relay::output::pending_timer;
     use crate::services::tui_o::store::agy_delivery::journal_channels;
 
@@ -407,8 +407,18 @@ where
             Some(turn) if turn.cancel.is_some() => continue,
             _ => None,
         };
-        let relay = (dir.as_path(), &header, host, cancel);
-        match recover_custody(root, channel, relay, &gate, port, lease, projection).await {
+        let follow = streams && only.is_some() && cancel.is_some();
+        let relay = Recovery::Relay(&dir, &header, host, follow);
+        let resume = super::recovery::recover(
+            (root, channel),
+            relay,
+            (&gate, epoch),
+            cancel,
+            port,
+            lease,
+            projection,
+        );
+        match resume.await {
             Ok(true) if streams => settled.push((dir, header)),
             Ok(_) => {}
             Err(error) => {
