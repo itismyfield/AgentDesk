@@ -1500,15 +1500,15 @@ async fn recorded_sealed_exit(
     db.drop().await;
 }
 
+const LOGIN_WAIT: &str =
+    "agy 인증이 필요합니다. 이 컴퓨터에서 agy에 직접 로그인한 뒤 다시 보내 주세요.";
+
 #[tokio::test(flavor = "current_thread")]
 async fn capped_unsettled_setup_parks_input_with_one_preservation_notice() {
     check_capped_setup(Some("session_mismatch")).await;
     check_capped_setup(Some("timer_woken")).await;
     check_capped_setup(Some("agy recorded custody held: private relay detail")).await;
-    check_capped_setup(Some(
-        "agy 인증이 필요합니다. 이 컴퓨터에서 agy에 직접 로그인한 뒤 다시 보내 주세요.",
-    ))
-    .await;
+    check_capped_setup(Some(LOGIN_WAIT)).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -2002,6 +2002,10 @@ async fn check_owned_waiting_inputs() {
             SetupError::PreviousTurnOpen
         };
         attempt(waiting[0], error).await;
+    }
+    for _ in 0..6 {
+        let login = recorded_failure(ProduceFailure::Unsent(LOGIN_WAIT.into()));
+        attempt(waiting[0], login).await;
     }
     for charged in 1..=6 {
         attempt(waiting[0], "session_mismatch".into()).await;
