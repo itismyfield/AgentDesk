@@ -73,6 +73,26 @@ async fn a_channel_whose_binding_log_names_no_switched_source_halts_before_captu
         );
         assert_eq!(harness.channel().binding_checkpoint().unwrap(), None);
     }
+
+    let (harness, path, old, bindings) = started(b"");
+    let (_stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+    polls(3).await;
+    let (_, next) = transcript(&path, "next.jsonl", "s2", &row("m1", "after the gap"));
+    bindings.commit(rotate(3, &old, &next, BindingCause::Clear));
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    await_within(task, WAIT_CAP)
+        .await
+        .unwrap()
+        .expect("gap stops capture");
+    assert_eq!(
+        harness.alarms.taken(),
+        [WriterAlarm::BindingGap {
+            expected: 2,
+            found: 3
+        }]
+    );
+    assert!(harness.port.posts().is_empty());
+    assert_eq!(harness.channel().binding_checkpoint().unwrap(), Some(1));
 }
 
 #[test]
