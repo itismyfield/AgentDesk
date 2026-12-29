@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
-import { listen, type Transcript } from '../src/listen.ts'
+import { listen, prepareModels, type Transcript } from '../src/listen.ts'
 
 const draft = (text: string) => ({ text, confidence: 0.95 })
 
@@ -24,7 +24,7 @@ async function room(t: TestContext, overrides: {
     },
     accept(turn, intent, settle) { acceptedAt.push(Date.now()); output.push(turn.text + '/' + intent); settle() },
     failed: () => output.push('사용 불가'),
-  }, () => ({
+  }, prepareModels({
     detect: overrides.detect ?? (async pcm => pcm.length ? [[Number(pcm.some(Boolean)), pcm]] : []),
     end: overrides.end ?? (async () => true),
     transcribe: overrides.transcribe ?? (async () => draft('작업 42 확인')),
