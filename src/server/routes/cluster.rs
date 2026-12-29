@@ -11,7 +11,7 @@ use super::{AppState, pg_pool};
 use crate::error::{AppError, AppResult};
 use crate::services::{
     cluster::{
-        node_registry,
+        machine_resources, node_registry,
         readiness::{self, ProviderObservation},
         session_routing,
     },
@@ -55,6 +55,11 @@ pub async fn machine_resource_history(
     let samples = store::history(pg_pool(&state)?, instance_id, from_ms, to_ms, limit)
         .await
         .map_err(|error| AppError::internal(format!("machine history unavailable: {error}")))?;
+    if state.cluster_instance_id.as_deref() == Some(instance_id)
+        || state.config.cluster.nodes.contains_key(instance_id)
+    {
+        machine_resources::view(instance_id);
+    }
     Ok(Json(store::history_response(instance_id, samples)))
 }
 
@@ -126,7 +131,19 @@ pub async fn list_nodes(
     }
 }
 
-pub async fn node_probe(State(state): State<AppState>) -> Json<serde_json::Value> {
+pub async fn node_probe(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Json<serde_json::Value> {
+    if let Some(id) = state.cluster_instance_id.as_deref()
+        && headers
+            .get(machine_resources::GPU_VIEW_HEADER)
+            .is_some_and(|v| v == "1")
+        && session_forwarding::is_forwarded_request(&headers)
+        && session_forwarding::enforce_receiver_fence(&headers, Some(id), Some(id)).is_ok()
+    {
+        machine_resources::view(id);
+    }
     Json(json!({"protocol":1,"instance_id":state.cluster_instance_id}))
 }
 

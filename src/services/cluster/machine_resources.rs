@@ -1,5 +1,5 @@
 use std::sync::{LazyLock, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -83,7 +83,25 @@ pub(crate) fn publish(capabilities: &mut Map<String, Value>) {
     );
 }
 
-pub(crate) fn spawn(heartbeat_interval_secs: u64, api_base_url: Option<&str>) {
+pub const GPU_VIEW_HEADER: &str = "x-agentdesk-gpu-view";
+static VIEWS: LazyLock<parking_lot::Mutex<std::collections::HashMap<String, Instant>>> =
+    LazyLock::new(Default::default);
+
+pub fn view(instance: &str) {
+    let mut views = VIEWS.lock();
+    let now = Instant::now();
+    views.retain(|_, until| *until > now);
+    views.insert(instance.into(), now + Duration::from_secs(20));
+}
+
+pub(crate) fn viewing(instance: &str) -> bool {
+    VIEWS
+        .lock()
+        .get(instance)
+        .is_some_and(|until| *until > Instant::now())
+}
+
+pub(crate) fn spawn(instance_id: String, heartbeat_interval_secs: u64, api_base_url: Option<&str>) {
     let advertised_ip = api_base_url.and_then(network::advertised_ip);
     let ttl = MIN_SAMPLE_TTL.max(Duration::from_secs(
         heartbeat_interval_secs.saturating_mul(3),
@@ -109,7 +127,9 @@ pub(crate) fn spawn(heartbeat_interval_secs: u64, api_base_url: Option<&str>) {
                 break;
             };
             sampler = Some(next_sampler);
-            snapshot.gpus = gpu.collect().await;
+            if viewing(&instance_id) {
+                snapshot.gpus = gpu.collect().await;
+            }
             if let Ok(mut cached) = SNAPSHOT.write() {
                 *cached = Some(snapshot);
             }
