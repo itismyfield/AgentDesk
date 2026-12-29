@@ -119,6 +119,7 @@ impl ChannelOwners {
             "SELECT id, session_key, channel_id FROM sessions
          WHERE provider=$1 AND discord_token_hash=$2 AND identity_kind='discord_channel'
            AND status='disconnected' AND hosted_execution IS NULL AND instance_id IS NULL
+           AND NOT EXISTS (SELECT FROM external_threads WHERE thread_id=sessions.channel_id AND bind_state IS NOT NULL)
            AND active_dispatch_id IS NULL AND session_key IS NOT NULL AND channel_id IS NOT NULL
            AND NOT replay_session_held(current_replay_receipt_id,active_dispatch_id)",
         )

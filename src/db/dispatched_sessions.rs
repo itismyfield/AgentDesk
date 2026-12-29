@@ -4,7 +4,7 @@ use sqlx::PgPool;
 macro_rules! session_snapshot {
     ($channel:literal, $hosted:literal) => {
         concat!(
-            "SELECT s.id, s.session_key, s.instance_id, s.agent_id, s.provider, s.status,
+            "SELECT s.id, s.session_key, adk_session_node(s) AS instance_id, s.agent_id, s.provider, s.status,
                     s.model, s.tokens, s.cwd, s.last_heartbeat, s.session_info,
                     a.sprite_number, a.avatar_emoji, ",
             $channel,

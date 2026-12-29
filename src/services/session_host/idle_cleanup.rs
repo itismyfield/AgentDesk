@@ -157,9 +157,9 @@ pub async fn eligible_hosted_pg(
            AND s.hosted_execution->'ownership' IS NULL
            AND s.hosted_execution->'source_ref'->>'initial_source' IS NULL
            AND EXTRACT(EPOCH FROM latest.seen) <= EXTRACT(EPOCH FROM NOW()) - idle.minutes * 60
-           AND (NULLIF(BTRIM(s.instance_id), '') IS NULL
-                OR BTRIM(s.instance_id) = s.hosted_execution->'owner'->>'owner_node'
-                OR (BTRIM(s.instance_id) = 'single-node' AND $4))",
+           AND (NULLIF(BTRIM(adk_session_node(s)), '') IS NULL
+                OR BTRIM(adk_session_node(s)) = s.hosted_execution->'owner'->>'owner_node'
+                OR (BTRIM(adk_session_node(s)) = 'single-node' AND $4))",
         idle_cleanup_policy_sql(),
     );
     sqlx::query_as(sqlx::AssertSqlSafe(query))

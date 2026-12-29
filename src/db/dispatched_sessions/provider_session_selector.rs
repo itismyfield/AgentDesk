@@ -27,7 +27,7 @@ pub struct ProviderSessionIds {
 macro_rules! selector_query {
     ($predicate:literal) => {
         concat!(
-            "SELECT session_key AS resolved_session_key, channel_id, discord_token_hash, instance_id, claude_session_id,
+            "SELECT session_key AS resolved_session_key, channel_id, discord_token_hash, adk_session_node(sessions) AS instance_id, claude_session_id,
                     raw_provider_session_id, cwd, id, provider_resume_fence,
                     CASE WHEN provider = 'codex' AND NOT EXISTS (
                         SELECT 1 FROM channel_session_clear_boundaries b WHERE b.channel_id = sessions.channel_id
@@ -177,7 +177,7 @@ impl HostedExecution {
         let owner = &self.owner;
         sqlx::query_scalar(
             "WITH owned AS (SELECT id FROM sessions WHERE provider=$1 AND identity_kind='discord_channel' AND channel_id=$2
-                AND discord_token_hash=$3 AND instance_id=$4 AND hosted_execution=$5 FOR UPDATE),
+                AND discord_token_hash=$3 AND adk_session_node(sessions)=$4 AND hosted_execution=$5 FOR UPDATE),
              claimed AS (UPDATE sessions s SET status='turn_active',active_turn_nonce=$6,last_heartbeat=NOW()
                 WHERE id=(SELECT id FROM owned) AND $6::text IS NOT NULL
                   AND (active_turn_nonce IS NULL OR active_turn_nonce=$6) AND NOT replay_session_held(current_replay_receipt_id,active_dispatch_id)
@@ -205,7 +205,7 @@ impl HostedExecution {
             "UPDATE sessions SET raw_provider_session_id=NULL,
                     claude_session_id=CASE WHEN provider='antigravity' THEN claude_session_id END
                WHERE provider=$7 AND identity_kind='discord_channel'
-                 AND discord_token_hash=$1 AND channel_id=$2 AND instance_id=$3
+                 AND discord_token_hash=$1 AND channel_id=$2 AND adk_session_node(sessions)=$3
                  AND hosted_execution=$4 AND raw_provider_session_id=$5
                  AND (active_turn_nonce IS NULL OR active_turn_nonce=$6 OR status IN ('idle','disconnected'))",
         )
@@ -239,7 +239,7 @@ impl HostedExecution {
                     claude_session_id_recorded_at=CASE WHEN provider='antigravity' OR claude_session_id=$1
                         THEN claude_session_id_recorded_at ELSE NOW() END
                WHERE provider=$8 AND identity_kind='discord_channel'
-                 AND discord_token_hash=$2 AND channel_id=$3 AND instance_id=$4
+                 AND discord_token_hash=$2 AND channel_id=$3 AND adk_session_node(sessions)=$4
                  AND hosted_execution=$5 AND (raw_provider_session_id IS NOT DISTINCT FROM $6 OR raw_provider_session_id=$1)
                  AND (active_turn_nonce IS NULL OR active_turn_nonce=$7 OR status IN ('idle','disconnected'))
                  AND ($9::text IS NULL OR raw_provider_session_id=$1 OR NOT EXISTS (
@@ -280,7 +280,7 @@ impl HostedExecution {
         sqlx::query(
             "UPDATE sessions SET last_heartbeat=NOW()
                WHERE provider=$7 AND identity_kind='discord_channel'
-                 AND discord_token_hash=$1 AND channel_id=$2 AND instance_id=$3
+                 AND discord_token_hash=$1 AND channel_id=$2 AND adk_session_node(sessions)=$3
                  AND hosted_execution=$4 AND raw_provider_session_id=$5
                  AND active_turn_nonce=$6 AND status='turn_active'",
         )

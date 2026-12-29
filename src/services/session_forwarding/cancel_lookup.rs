@@ -63,7 +63,7 @@ pub(super) async fn select<'e, R>(
                 s.provider,
                 s.agent_id,
                 ca.requested_provider,
-                s.instance_id,
+                adk_session_node(s) AS instance_id,
                 s.thread_channel_id,
                 s.channel_id,
                 s.last_heartbeat,

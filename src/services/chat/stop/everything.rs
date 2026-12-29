@@ -120,7 +120,7 @@ pub async fn apply(
     let hosted = sqlx::query_scalar::<_, String>(
         "SELECT COALESCE(thread_channel_id, channel_id) FROM sessions
           WHERE provider = $1 AND identity_kind = 'discord_channel'
-            AND discord_token_hash = $2 AND instance_id = $3
+            AND discord_token_hash = $2 AND adk_session_node(sessions) = $3
             AND (($4 AND (status = 'turn_active' OR active_dispatch_id IS NOT NULL
                            OR (hosted_execution->>'state' = 'retired'
                                AND hosted_execution->'ownership' IS NULL)))

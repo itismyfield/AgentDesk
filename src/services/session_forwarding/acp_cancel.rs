@@ -57,7 +57,7 @@ async fn locked_target(
     token_hash: Option<&str>,
 ) -> ServiceResult<Option<Target>> {
     let rows: Vec<CandidateRow> = sqlx::query_as(
-        "SELECT session_key, provider, instance_id, discord_token_hash, hosted_execution,
+        "SELECT session_key, provider, adk_session_node(sessions) AS instance_id, discord_token_hash, hosted_execution,
                 active_turn_nonce
            FROM sessions
           WHERE status IN ('disconnected', 'turn_active')

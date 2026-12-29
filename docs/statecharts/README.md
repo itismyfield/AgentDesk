@@ -1,5 +1,6 @@
 # 상태 차트
 
+- [#9307 채널과 스레드의 현재 담당자](i9307/ChannelOwner.report.md) · [차트](i9307/ChannelOwner.chart.mmd)
 - [#12528 아이메시지 질문별 단독 답변](../design/i12528-imessage-channel.design.md) · [차트](i12528/Imessage.chart.mmd)
 - [#11360 컴퓨터 배정 해제와 로그인 대기](i11360/NodeMove.report.md) · [차트](i11360/NodeMove.chart.mmd) · [모델](i11360/NodeMove.tla)
 - [#8603 답변 중 받은 카드 선택과 대기열 복구](i8603/AgyBoundFront.report.md) · [차트](i8603/AgyBoundFront.chart.mmd) · [모델](i8603/AgyBoundFront.tla)

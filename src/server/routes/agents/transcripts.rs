@@ -161,7 +161,7 @@ pub async fn agent_transcript_detail(
 const SESSION_NODE_TIMEOUT: Duration = Duration::from_secs(3);
 const LIVE_SESSIONS: &str = "SELECT DISTINCT channel, provider, owner, active FROM (
         SELECT COALESCE(NULLIF(thread_channel_id::text, ''), channel_id) AS channel, provider,
-               NULLIF(BTRIM(instance_id), '') AS owner,
+               NULLIF(BTRIM(adk_session_node(sessions)), '') AS owner,
                COALESCE(status IN ('turn_active', 'working'), FALSE) AS active
           FROM sessions WHERE agent_id = $1) s
      WHERE channel IS NOT NULL AND provider IS NOT NULL AND ($2::text IS NULL OR channel = $2)";

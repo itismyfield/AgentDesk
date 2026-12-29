@@ -28,7 +28,7 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
     let rows = sqlx::query_as::<_, Row>(
         "SELECT s.channel_id,s.raw_provider_session_id,s.hosted_execution,e.bind_state IS NOT DISTINCT FROM 'registered'
         FROM sessions s LEFT JOIN external_threads e ON e.thread_id=s.channel_id
-        WHERE s.provider='antigravity' AND s.identity_kind='discord_channel' AND s.instance_id=$1
+        WHERE s.provider='antigravity' AND s.identity_kind='discord_channel' AND adk_session_node(s)=$1
         AND s.discord_token_hash=$2 AND ($3::text IS NULL OR s.channel_id=$3)
         AND s.raw_provider_session_id IS NOT NULL AND e.bind_state IS DISTINCT FROM 'released'")
     .bind(&node).bind(scope.token_hash).bind(only.map(|id| id.to_string()))

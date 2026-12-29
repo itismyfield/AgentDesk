@@ -77,12 +77,8 @@ pub async fn write_on_tx(
     } else {
         "inherit"
     };
-    sqlx::query("SELECT pg_advisory_xact_lock($1)")
-        .bind(identity.advisory_key())
-        .execute(&mut **tx)
-        .await?;
-    let stored: Option<Preference> = sqlx::query_as("SELECT mode, home_instance_id, revision, operation_id FROM channel_home_preferences WHERE provider=$1 AND raw_channel_id=$2")
-        .bind(identity.provider()).bind(identity.raw_channel_id()).fetch_optional(&mut **tx).await?;
+    crate::db::channel_custody_lock::lock(tx, identity).await?;
+    let stored = read(&mut **tx, identity).await?;
     if let Some(previous) = &stored
         && previous.operation_id == operation_id
     {

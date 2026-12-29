@@ -89,7 +89,7 @@ impl Window {
         loop {
             let mut tx = db.begin().await.map_err(problem)?;
             let owner = sqlx::query_as::<_, (bool,bool)>(
-                "SELECT coalesce(s.instance_id=$2,false) AND e.bind_state <> 'released', e.release_requested
+                "SELECT coalesce(adk_session_node(s)=$2,false) AND e.bind_state <> 'released', e.release_requested
                  FROM external_threads e LEFT JOIN sessions s ON s.channel_id=e.thread_id
                     AND s.identity_kind='discord_channel' AND s.provider='antigravity'
                  WHERE e.thread_id=$1 AND e.bind_state IS NOT NULL FOR UPDATE OF e")
@@ -343,7 +343,7 @@ pub async fn release_self(pool: &PgPool, pid: u32) -> Result<Value, Refusal> {
     let (provider, intent) = blocking(move || external_probe::caller(pid)).await??;
     let missing = || Refusal::new(404, "not_bound", "이 세션과 연결된 스레드가 없습니다.");
     let thread:String=sqlx::query_scalar("SELECT s.channel_id FROM sessions s JOIN external_threads e ON s.channel_id=e.thread_id
-        WHERE s.identity_kind='discord_channel' AND s.provider=$1 AND s.claude_session_id=$2 AND e.bind_state IN ('registered','managed') AND s.instance_id=$3")
+        WHERE s.identity_kind='discord_channel' AND s.provider=$1 AND s.claude_session_id=$2 AND e.bind_state IN ('registered','managed') AND adk_session_node(s)=$3")
         .bind(provider.as_str()).bind(intent.native_session).bind(crate::config::session_hosts::local_node()).fetch_optional(pool).await.map_err(unavailable)?.ok_or_else(missing)?;
     request(pool, &thread).await.ok_or_else(missing)?
 }
@@ -370,7 +370,7 @@ pub async fn settle_ended(
         "SELECT e.thread_id,e.release_requested
         FROM external_threads e JOIN sessions s ON s.channel_id=e.thread_id AND s.identity_kind='discord_channel'
         WHERE (e.bind_state='registered' OR (e.bind_state='managed' AND release_requested))
-        AND s.instance_id=$1 AND s.provider=$2 AND s.discord_token_hash=$3
+        AND adk_session_node(s)=$1 AND s.provider=$2 AND s.discord_token_hash=$3
         AND ($4::text IS NULL OR e.thread_id=$4)",
     )
     .bind(crate::config::session_hosts::local_node())
