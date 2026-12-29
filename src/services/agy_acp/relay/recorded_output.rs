@@ -469,7 +469,7 @@ impl PromptReader {
                             prompt.steered.clear();
                             prompt.context_lost = false;
                             prompt.recovery_pairs = 0;
-                            fold.session.turn.reset(fold.session.selected_model());
+                            fold.session.reset_turn();
                         }
                     } else if prompt.followup
                         && fold.listening()
