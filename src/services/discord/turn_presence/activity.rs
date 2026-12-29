@@ -1,7 +1,7 @@
 use crate::services::session_host::with_tmux_source_authority;
 #[cfg(unix)]
 use crate::services::session_host::{
-    model::{BlockedKind, HostLiveness, HostStatusObservation, Osc7501Record, Osc7501State},
+    model::{BlockedKind, HostStatusObservation, Osc7501Record, Osc7501State},
     registry::CoreExecution,
     thread_host::{ReattachRoute, reattach_route},
 };
@@ -622,12 +622,8 @@ impl HostReading {
     fn read(unbound::hosted_bound::View { record, route }: unbound::hosted_bound::View) -> Self {
         use HostStatusObservation::*;
         use SessionLiveness::*;
-        let read = |core: CoreExecution| match core.host().observe_status(core.session()) {
-            Reported(status) => match core.liveness() {
-                HostLiveness::Live => (Some(status), Alive),
-                HostLiveness::DeadOrAbsent => (None, Missing),
-                HostLiveness::ProbeError => (None, ProbeFailed),
-            },
+        let read = |core: CoreExecution| match core.observed_status() {
+            Reported(status) => (Some(status), Alive),
             Exited => (None, Missing),
             Unavailable(_) => (None, ProbeFailed),
             Silent | Unsupported => (None, Unknown),

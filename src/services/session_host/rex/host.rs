@@ -11,8 +11,8 @@ use crate::services::session_host::event_stream::ReconnectingOscStream;
 use crate::services::session_host::hosted::pane_probe::{HostOs, ProcessOs};
 use crate::services::session_host::model::{
     CreateError, CreateSpec, CreatedSession, HostCapabilities, HostError, HostKey, HostKind,
-    HostLiveness, HostMutation, HostRefusal, HostResumeObservation, HostSessionRef,
-    HostStatusObservation, InterruptOutcome, Osc7577ResumeRecord, SubmitAck, TerminateOutcome,
+    HostMutation, HostRefusal, HostResumeObservation, HostSessionRef, HostStatusObservation,
+    InterruptOutcome, Osc7577ResumeRecord, SubmitAck, TerminateOutcome,
 };
 use crate::services::session_host::traits::{
     HostOscEventStream, InteractiveSessionHost, SessionProcesses,
@@ -264,13 +264,6 @@ impl InteractiveSessionHost for RexHost {
             .map_err(|why| HostError::Protocol(format!("{why:?}")))
     }
 
-    fn liveness(&self, session: HostSessionRef<'_>) -> HostLiveness {
-        match self.process(session.name) {
-            Ok(process) => process.is_some().into(),
-            Err(_) => HostLiveness::ProbeError,
-        }
-    }
-
     fn observe_status(&self, session: HostSessionRef<'_>) -> HostStatusObservation {
         let read = Terminal::of(session.name).and_then(|target| self.cli.status(target));
         match found(read) {
@@ -317,21 +310,19 @@ impl InteractiveSessionHost for RexHost {
         })))
     }
 
-    fn current_working_dir(
+    fn snapshot(
         &self,
         session: HostSessionRef<'_>,
-    ) -> Result<Option<PathBuf>, HostError> {
-        Ok(self.process(session.name)?.and_then(|process| {
-            let cwd = process["foreground"]["cwd"].as_str();
-            cwd.or(process["child"]["cwd"].as_str()).map(PathBuf::from)
-        }))
-    }
-
-    fn processes(
-        &self,
-        session: HostSessionRef<'_>,
+        with_status: bool,
     ) -> Result<Option<SessionProcesses>, HostError> {
-        let now = self.process(session.name)?;
-        Ok(now.and_then(|now| SessionProcesses::of(&now["child"], &now["foreground"])))
+        let Some(now) = self.process(session.name)? else {
+            return Ok(None);
+        };
+        let status = if with_status {
+            self.cli.status(Terminal::of(session.name)?)?
+        } else {
+            None
+        };
+        SessionProcesses::of(&now["child"], &now["foreground"], status).map(Some)
     }
 }
