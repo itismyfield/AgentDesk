@@ -57,6 +57,24 @@ async fn a_slow_channel_does_not_delay_another_channels_idle_or_generation() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_turn_that_ended_after_the_last_observation_is_not_shown_typing_again() {
+    let channel = 6_200_025;
+    let _confirmed = TestConfirmation::new(channel);
+    let fake = Fake::new(&[channel], BUSY);
+    let first_typing = Duration::from_millis(900);
+    lock(&fake.read_delay).insert(channel, first_typing);
+    let run = supervise(&fake);
+    wait(1).await;
+    lock(&fake.read_delay).clear();
+    tokio::time::sleep(Duration::from_millis(5_500)).await;
+    fake.set(channel, IDLE);
+    wait(4).await;
+    run.abort();
+    assert_eq!(successes(&fake, channel), [first_typing]);
+    assert_eq!(status(channel).unwrap()["activity"], "idle");
+}
+
+#[tokio::test(start_paused = true)]
 async fn three_second_http_delay_keeps_same_busy_generation_success_gaps_within_ten_seconds() {
     for (channel, delay) in [
         (6_200_020, Duration::from_secs(4)),

@@ -1,5 +1,5 @@
+use crate::services::discord::formatting::text_reply;
 use crate::services::discord::id_bridge;
-use crate::services::discord::text_reply;
 mod autocomplete;
 pub mod resume_key;
 #[cfg(all(any(test, feature = "test-support"), unix))]
@@ -9,7 +9,7 @@ use resume_key::resume_key;
 #[cfg(all(test, unix))]
 mod resume_key_tests;
 
-use super::super::{Context, Error, check_auth};
+use super::super::{Error, check_auth, formatting::Context};
 use crate::domain::provider::ProviderKind;
 pub(super) use autocomplete::PROVIDERS;
 

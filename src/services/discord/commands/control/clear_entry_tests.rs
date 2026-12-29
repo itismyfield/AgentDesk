@@ -2481,7 +2481,7 @@ async fn first_mode(parent: u64, moved: bool) {
     use session_host::terminal_choice::Mode;
     let (rig, thread, _guards) = fresh_thread(parent, ProviderKind::Codex, moved).await;
     let invoke = super::super::cancel_backstop_tests::invoke_real_slash_action_with_options;
-    let command = super::super::cmd_tuimode();
+    let command = super::super::tuimode::cmd_tuimode();
     let on = serde_json::json!([{"name":"mode", "type":4, "value":0}]);
     let action = invoke(
         &rig.ctx,

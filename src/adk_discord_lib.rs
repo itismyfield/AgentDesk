@@ -221,12 +221,11 @@ pub mod services {
             DEFERRED_RESTART_POLL_INTERVAL, RESTART_REPORT_FLUSH_INTERVAL, UPLOAD_CLEANUP_INTERVAL,
             UPLOAD_MAX_AGE, mark_reconcile_complete,
         };
-        use catch_up::catch_up_missed_messages;
         #[cfg(unix)]
         pub use commands::stop::run_hosted_agent_stop;
+        #[cfg(any(test, feature = "test-support"))]
         use formatting::Context;
-        use formatting::text_reply;
-        use formatting::truncate_str;
+        use formatting::tool_markdown::truncate_str;
         #[cfg(any(test, feature = "test-support"))]
         pub use mailbox_finish::mailbox_finish_cancelled_turn;
         use mailbox_finish::{
@@ -240,7 +239,6 @@ pub mod services {
             settlement_holds_turn_or_unreadable,
         };
         use mailbox_stop::mailbox_cancel_active_turn;
-        use outbound::bot_http::RuntimeHttpCache;
         use queue_dispatch::kickoff::kickoff_idle_queues;
         pub use queue_io::input_owner::ingress::takes_start as owner_takes_start;
         #[cfg(all(any(test, feature = "test-support"), unix))]
@@ -266,6 +264,7 @@ pub mod services {
         use settings::{
             check_auth, check_owner, cleanup_old_uploads, direct_role_binding, load_bot_settings,
         };
+        use shared_state::RuntimeHttpCache;
         use synthetic_headless_message_id::is_synthetic_headless_message_id_raw;
         #[cfg(all(any(test, feature = "test-support"), unix))]
         pub use test_fixtures::{
@@ -450,8 +449,6 @@ pub mod services {
         pub use bot_settings_state::DiscordBotSettings;
         pub use bot_settings_state::ModelPickerPendingState;
         pub(super) use bot_settings_state::UserRecord;
-        use discord_io::rate_limit_wait;
-        pub use discord_io::{send_file_to_channel, send_message_to_channel};
         pub(in crate::services::discord) use mailbox_finish::mailbox_clear_recovery_marker;
         pub use mailbox_finish::{mailbox_clear_channel, mailbox_finish_judged_turn};
         #[cfg(any(test, feature = "test-support"))]
@@ -463,6 +460,7 @@ pub mod services {
         pub use session_owner_port::SESSION_OWNER_PORT;
 
         use crate::domain::ids::{ChannelId, MessageId, UserId};
+        #[cfg(any(test, feature = "test-support"))]
         use poise::serenity_prelude as serenity;
         pub use prompt_builder::DispatchProfile;
         pub(in crate::services::discord) use queue_dispatch::MailboxEnqueueOutcome;

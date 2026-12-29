@@ -6,46 +6,12 @@ use crate::services::discord::outbound::rest::channel as fetch_channel;
 use crate::services::discord::session_runtime::known_thread_parent;
 use crate::services::discord::shared_state::ChannelCache;
 use crate::services::discord::shared_state::channel::{ChannelRead, GuildKind, ReadFailure};
-use adk_runtime::services::discord_http::REQUEST_LIMIT;
 use poise::serenity_prelude as serenity;
 use std::sync::Arc;
 use tokio::time::Instant;
 
-type ChannelReads = std::cell::RefCell<Vec<(Arc<serenity::Http>, serenity::Channel)>>;
-
-tokio::task_local! {
-    static INTAKE_READS: Option<ChannelReads>;
-    static INTAKE_DEADLINE: std::cell::Cell<Option<Instant>>;
-}
-
-pub fn scope_intake_reads<F: Future>(enabled: bool, handler: F) -> impl Future<Output = F::Output> {
-    scope_read_deadline(enabled.then(|| Instant::now() + REQUEST_LIMIT), handler)
-}
-
-pub fn scope_read_deadline<F: Future>(
-    deadline: Option<Instant>,
-    handler: F,
-) -> impl Future<Output = F::Output> {
-    INTAKE_DEADLINE.scope(
-        deadline.into(),
-        INTAKE_READS.scope(deadline.map(|_| ChannelReads::default()), handler),
-    )
-}
-
-pub fn read_deadline() -> Option<Instant> {
-    INTAKE_DEADLINE
-        .try_with(std::cell::Cell::get)
-        .ok()
-        .flatten()
-}
-
-pub fn restart_intake_reads() {
-    let _ = INTAKE_READS.try_with(|reads| reads.as_ref().map(|cache| cache.borrow_mut().clear()));
-    if read_deadline().is_some_and(|deadline| deadline <= Instant::now()) {
-        let _ =
-            INTAKE_DEADLINE.try_with(|deadline| deadline.set(Some(Instant::now() + REQUEST_LIMIT)));
-    }
-}
+use crate::services::discord::session_runtime::{INTAKE_READS, read_deadline};
+type ChannelReads = Vec<(Arc<serenity::Http>, serenity::Channel)>;
 
 async fn fresh_channel_read(
     http: &Arc<serenity::Http>,
@@ -67,6 +33,8 @@ pub async fn timed_channel_read(
         reads
             .as_ref()?
             .borrow()
+            .as_ref()?
+            .downcast_ref::<ChannelReads>()?
             .iter()
             .find(|(client, value)| {
                 Arc::ptr_eq(client, http) && id_bridge::channel_id(value.id()) == channel
@@ -106,7 +74,13 @@ pub async fn timed_channel_read(
         }
         let _ = INTAKE_READS.try_with(|reads| {
             if let Some(reads) = reads {
-                reads.borrow_mut().push((http.clone(), value.clone()));
+                if let Some(cache) = reads
+                    .borrow_mut()
+                    .get_or_insert_with(|| Box::new(ChannelReads::new()))
+                    .downcast_mut::<ChannelReads>()
+                {
+                    cache.push((http.clone(), value.clone()));
+                }
             }
         });
     }
@@ -219,6 +193,7 @@ mod turn {
         timed_channel_read,
     };
     use crate::services::discord::agy_delivery::recovery_ports::RecordedPort;
+    use crate::services::discord::outbound::bot_http::provider_http;
     use crate::services::discord::outbound::o_writer_io::GatewayPort;
     use crate::services::discord::shared_state::{TurnIo, channel::ReadMode};
     use adk_runtime::services::discord_http::admitted;
@@ -323,12 +298,8 @@ mod turn {
 
     impl<'a> QueueTransport<'a> {
         pub fn for_command(data: &'a Data, ctx: &'a serenity::Context) -> Self {
-            let http = data.shared.provider_http(ctx);
-            let ctx = data
-                .shared
-                .http
-                .cached_serenity_ctx
-                .get()
+            let http = provider_http(&data.shared.http, ctx);
+            let ctx = crate::services::discord::outbound::bot_http::context(&data.shared.http)
                 .or_else(|| Arc::ptr_eq(&http, &ctx.http).then_some(ctx));
             Self {
                 io: (&http).into(),

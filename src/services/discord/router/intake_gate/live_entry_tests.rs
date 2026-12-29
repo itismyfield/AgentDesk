@@ -1,4 +1,5 @@
 #![cfg(unix)]
+use crate::services::discord::outbound::bot_http;
 
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
@@ -527,8 +528,8 @@ async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
     assert!(
         shared
             .http
-            .cached_serenity_ctx
-            .set(transport.ctx.clone())
+            .gateway
+            .set(bot_http::connection(transport.ctx.clone()))
             .is_ok()
     );
     shared.turn_view_reconciler.enable_test_http_reactions();
@@ -860,7 +861,7 @@ fn unrelated_recovery_allows_timed_live_intake_with_and_without_one_upload() {
             assert!(shared.channel_restart_recovery_pending(channel));
             shared.register_restart_recovery([(other, RestartWork::History)]);
             let transport = Transport::start().await;
-            assert!(shared.http.cached_serenity_ctx.set(transport.ctx.clone()).is_ok());
+            assert!(shared.http.gateway.set(bot_http::connection(transport.ctx.clone())).is_ok());
             shared.http.cached_bot_token.set("test-token".into()).unwrap();
             let data = Arc::new(Data { shared: shared.clone(), token: "test-token".into(), provider: ProviderKind::Claude });
             let delivered = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -1166,7 +1167,7 @@ fn routine_announce_and_authorized_reply_reach_the_same_inherited_thread_intake(
                 Arc::get_mut(&mut shared).unwrap().health_registry = std::sync::Arc::downgrade(&registry);
                 shared.restart.reconcile_done.store(true, Ordering::Release);
                 let transport = Transport::start().await;
-                assert!(shared.http.cached_serenity_ctx.set(transport.ctx.clone()).is_ok());
+                assert!(shared.http.gateway.set(bot_http::connection(transport.ctx.clone())).is_ok());
                 shared.http.cached_bot_token.set("test-token".into()).unwrap();
                 transport.channels.lock().unwrap().insert(thread.get(), (StatusCode::OK, json!({
                     "id": thread.to_string(), "type": 11, "guild_id": "96326000999",
@@ -1314,8 +1315,12 @@ fn live_inputs_keep_order_across_slow_rejected_and_cancelled_reads() {
         let (original, shared) = live_fixture(branch, root).await;
         let transport = Transport::start().await;
         let token = String::from("test-token");
-        let cached = &shared.http.cached_serenity_ctx;
-        assert!(cached.set(transport.ctx.clone()).is_ok());
+        let cached = &shared.http.gateway;
+        assert!(
+            cached
+                .set(bot_http::connection(transport.ctx.clone()))
+                .is_ok()
+        );
         shared.http.cached_bot_token.set(token.clone()).unwrap();
         let data = Data {
             shared,
@@ -1405,8 +1410,8 @@ fn forwarded_inputs_reach_live_intake() {
                 assert!(
                     shared
                         .http
-                        .cached_serenity_ctx
-                        .set(transport.ctx.clone())
+                        .gateway
+                        .set(bot_http::connection(transport.ctx.clone()))
                         .is_ok()
                 );
                 shared

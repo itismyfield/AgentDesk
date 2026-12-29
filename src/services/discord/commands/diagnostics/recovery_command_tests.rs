@@ -147,7 +147,7 @@ async fn deferred_report(
     let ctx =
         discord_mock::serenity_context(format!("http://127.0.0.1:{}", api.port), gateway_url).await;
     let command = match name {
-        "node" => super::super::cmd_node(),
+        "node" => super::super::node::cmd_node(),
         _ => cmd_status(),
     };
     assert!(

@@ -4,14 +4,16 @@ use crate::services::channel_roles::config_projection::{
 };
 use crate::services::cluster::{intake_router_hook::command_target, node_registry::ClusterRuntime};
 use crate::services::discord::id_bridge::{self, channel_info};
-use crate::services::discord::{gateway_holder, host_defer_gate, sidecar_interaction, text_reply};
+use crate::services::discord::{
+    formatting::text_reply, gateway_holder, host_defer_gate, sidecar_interaction,
+};
 use crate::services::session_host::host_decision::HostDecision;
 use crate::services::tui_o::cutover;
 use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude::{CreateInteractionResponse as Response, Interaction};
 use std::sync::atomic::AtomicBool;
 
-use crate::services::discord::router::handle_event;
+use crate::services::discord::router::intake_gate::handle_event;
 
 mod command_guard;
 
@@ -227,9 +229,7 @@ impl CommandBot {
 
     pub(super) async fn start(self) {
         let command = crate::domain::bot_role::UtilityBotRole::Command;
-        let Some(http) = self
-            .registry
-            .bots
+        let Some(http) = crate::services::discord::outbound::bot_http::clients(&self.registry)
             .utility_bot(command)
             .client()
             .http
@@ -333,11 +333,11 @@ impl CommandBot {
                 let id = &c.data.custom_id;
                 let name = if let Some(name) = crate::services::discord::a2ui::command::route(id) {
                     name
-                } else if commands::is_node_picker_custom_id(id) {
+                } else if commands::node::is_node_picker_custom_id(id) {
                     "node"
                 } else if sidecar_interaction::is_sidecar_custom_id(id) {
                     "sidecar"
-                } else if commands::parse_model_picker_custom_id(id, channel)
+                } else if commands::config::parse_model_picker_custom_id(id, channel)
                     .is_some_and(|(_, target)| target == channel)
                 {
                     "model"
@@ -407,9 +407,10 @@ impl CommandBot {
     async fn run(&self, ctx: &serenity::Context, event: &Interaction, data: &Data, name: &str) {
         match event {
             Interaction::Component(c) => {
-                let result =
-                    crate::services::discord::router::handle_command_panel(ctx, c, data, name)
-                        .await;
+                let result = crate::services::discord::router::intake_gate::handle_command_panel(
+                    ctx, c, data, name,
+                )
+                .await;
                 if result.is_err() {
                     tracing::warn!("Command panel interaction failed");
                 }

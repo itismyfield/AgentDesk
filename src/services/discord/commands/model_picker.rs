@@ -1,8 +1,9 @@
+use crate::services::discord::formatting::text_reply;
 use crate::services::discord::id_bridge;
 
 use poise::CreateReply;
 
-use super::super::{Context, Error, check_auth};
+use super::super::{Error, check_auth, formatting::Context};
 use super::config::{
     build_model_picker_components_from_snapshot, build_model_picker_embed_from_snapshot,
     effective_model_snapshot, remember_model_picker_pending,

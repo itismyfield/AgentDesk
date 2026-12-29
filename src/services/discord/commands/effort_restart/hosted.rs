@@ -1,4 +1,4 @@
-use crate::services::discord::text_reply::command_reason;
+use crate::services::discord::formatting::tool_markdown::command_reason;
 use std::sync::Arc;
 
 use crate::domain::ids::ChannelId;
@@ -58,7 +58,7 @@ pub(in crate::services::discord) async fn notice(
             } else {
                 "실행 중인 TUI가 없어 다음 기동부터 적용합니다."
             };
-            let save = super::super::config::update_channel_effort;
+            let save = super::super::config::effort::update_channel_effort;
             return effort_saved(
                 save(shared, token, channel, provider, level).await,
                 level,
@@ -177,7 +177,7 @@ async fn postlude(held: &RetiredExclusion, pool: sqlx::PgPool, save: Save) -> Sa
         level,
     } = save;
     let (shared, channel) = (&order.shared, order.channel);
-    let update = super::super::config::update_channel_effort;
+    let update = super::super::config::effort::update_channel_effort;
     let saved = update(shared, &token, channel, &provider, level).await;
     super::super::control::consume_reflected(shared, &provider, channel).await;
     Saved(saved.map(drop).map_err(|error| error.to_string()))

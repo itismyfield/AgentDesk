@@ -32,14 +32,56 @@ pub use self::restore_cwd::{
 use self::restore_cwd::{
     persist_session_cwd_to_db, restore_hosted_cwd, restore_session_cwd_from_db,
 };
+pub(crate) use self::worktree::session_workspace;
 pub use self::worktree::{
     WorktreeInfo, create_git_worktree, detect_worktree_conflict,
     reconstruct_managed_worktree_metadata, resolve_reusable_worktree,
 };
-pub use super::outbound::channel::{
-    interaction_binding, is_actual_thread_kind, read_deadline, restart_intake_reads,
-    scope_intake_reads, scope_read_deadline, timed_channel_read,
+pub(super) use intake_reads::INTAKE_READS;
+pub use intake_reads::{
+    read_deadline, restart_intake_reads, scope_intake_reads, scope_read_deadline,
 };
+mod intake_reads {
+    use adk_runtime::services::discord_http::REQUEST_LIMIT;
+    use tokio::time::Instant;
+    tokio::task_local! {
+        pub(in crate::services::discord) static INTAKE_READS: Option<std::cell::RefCell<Option<Box<dyn std::any::Any + Send>>>>;
+        static INTAKE_DEADLINE: std::cell::Cell<Option<Instant>>;
+    }
+
+    pub fn scope_intake_reads<F: Future>(
+        enabled: bool,
+        handler: F,
+    ) -> impl Future<Output = F::Output> {
+        scope_read_deadline(enabled.then(|| Instant::now() + REQUEST_LIMIT), handler)
+    }
+
+    pub fn scope_read_deadline<F: Future>(
+        deadline: Option<Instant>,
+        handler: F,
+    ) -> impl Future<Output = F::Output> {
+        INTAKE_DEADLINE.scope(
+            deadline.into(),
+            INTAKE_READS.scope(deadline.map(|_| Default::default()), handler),
+        )
+    }
+
+    pub fn read_deadline() -> Option<Instant> {
+        INTAKE_DEADLINE
+            .try_with(std::cell::Cell::get)
+            .ok()
+            .flatten()
+    }
+
+    pub fn restart_intake_reads() {
+        let _ =
+            INTAKE_READS.try_with(|reads| reads.as_ref().map(|cache| cache.borrow_mut().take()));
+        if read_deadline().is_some_and(|deadline| deadline <= Instant::now()) {
+            let _ = INTAKE_DEADLINE
+                .try_with(|deadline| deadline.set(Some(Instant::now() + REQUEST_LIMIT)));
+        }
+    }
+}
 use super::shared_state::{ChannelCache, TurnIo};
 
 use crate::logging::intake_stage::{self, Span};
@@ -80,7 +122,8 @@ pub async fn rebind_channel_session(
     session.current_path = Some(cwd.to_string());
     session.worktree = None;
     session.restore_provider_session(Some(session_id.to_string()));
-    reconstruct_managed_worktree_metadata(session, cwd);
+    let parent = settings::resolve_workspace(channel_id, session.channel_name.as_deref());
+    reconstruct_managed_worktree_metadata(session, cwd, parent.as_deref());
     (previous_path, previous_session_id)
 }
 
@@ -290,8 +333,8 @@ pub async fn auto_restore_session_force(
             } else {
                 "no_path"
             };
-            if let Some(current_path) = session.current_path.clone() {
-                reconstruct_managed_worktree_metadata(session, &current_path);
+            if let Some(path) = session.current_path.clone() {
+                reconstruct_managed_worktree_metadata(session, &path, configured_path.as_deref());
             }
             intake_stage::after(async {
                 restore.defer(result);
@@ -311,7 +354,7 @@ pub async fn auto_restore_session_force(
         session.channel_name = restore_ch_name.clone();
         session.category_name = cat_name.clone();
         session.current_path = Some(last_path.clone());
-        reconstruct_managed_worktree_metadata(session, &last_path);
+        reconstruct_managed_worktree_metadata(session, &last_path, configured_path.as_deref());
         intake_stage::after(async {
             restore.defer("restored");
             drop(data);
@@ -611,8 +654,8 @@ mod worktree_reuse_channel_isolation_tests {
     fn new_worktrees_and_issue_scans_follow_the_project_remote() {
         use crate::services::git::{GitCommand, git_mainline_issue_numbers};
 
-        let root = crate::config::TestRuntimeRootGuard::new();
-        let repo = root.path().join("repo");
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let repo = root.path().join("mobile-dive");
         std::fs::create_dir(&repo).unwrap();
         let repo = repo.to_str().unwrap();
         let git = |path: &str, command: &str| {
@@ -624,32 +667,87 @@ mod worktree_reuse_channel_isolation_tests {
         };
         for command in [
             "init -b main",
+            "config branch.autoSetupMerge true",
             "config user.name Test",
             "config user.email test@example.invalid",
             "remote add origin .",
-            "remote add team .",
             "commit --allow-empty -m #1",
             "fetch origin",
-            "commit --allow-empty -m #2",
+            "remote set-head origin main",
+            "switch -c device-build --track origin/main",
+        ] {
+            git(repo, command);
+        }
+        let start = |dir: &str, name: &str, provider: &str| {
+            super::create_git_worktree(dir, name, provider).unwrap().0
+        };
+        let subject = |dir: &str| git(dir, "log -1 --format=%s").trim().to_owned();
+        let origin = start(repo, "origin-only", "claude");
+        assert_eq!(subject(&origin), "#1");
+        git(repo, "remote add fork .");
+        git(repo, "commit --allow-empty -m #2");
+        git(repo, "fetch fork device-build:refs/remotes/fork/main");
+        git(
+            repo,
+            "worktree add -b independent ../mobile-dive-independent fork/main",
+        );
+        let main = repo;
+        let workspace = root.path().join("mobile-dive-independent");
+        let repo = workspace.to_str().unwrap();
+        git(repo, "commit --allow-empty -m local");
+        crate::services::discord::agentdesk_config::write_bindings_for_test(
+            root.path(),
+            serde_json::json!([{"id":"app","name":"App","provider":"codex",
+                "channels":{"codex":{"id":"123","workspace":repo},
+                            "claude":{"id":"124","workspace":main}}}]),
+        );
+        let thread = start(repo, "thread", "claude");
+        let channel = start(repo, "channel", "codex");
+        git(&channel, "switch -c wt/without-upstream");
+        let nested = start(&channel, "nested", "codex");
+        let gemini = start(repo, "channel", "gemini");
+        assert_eq!(
+            [&thread, &channel, &nested, &gemini].map(|dir| subject(dir)),
+            ["#2"; 4]
+        );
+        assert_eq!(subject(&start(&origin, "original", "claude")), "#1");
+        assert_eq!(git_mainline_issue_numbers(&origin).unwrap(), [1]);
+        assert_eq!(git_mainline_issue_numbers(&nested).unwrap(), [1, 2]);
+        let mut restored = super::DiscordSession::new(super::ChannelId::new(123));
+        restored.current_path = Some(channel.clone());
+        super::reconstruct_managed_worktree_metadata(&mut restored, &channel, None);
+        assert_eq!(super::session_workspace(&restored), Some(repo));
+        restored.current_path = Some(main.to_owned());
+        assert_eq!(super::session_workspace(&restored), Some(main));
+        git(
+            main,
+            "worktree add -b legacy ../worktrees/legacy origin/main",
+        );
+        let old = root.path().join("worktrees/legacy");
+        let old = old.to_str().unwrap();
+        assert_eq!(git_mainline_issue_numbers(old).unwrap(), [1]);
+        restored.current_path = Some(old.to_owned());
+        restored.worktree = None;
+        super::reconstruct_managed_worktree_metadata(&mut restored, old, Some(repo));
+        assert_eq!(super::session_workspace(&restored), Some(repo));
+        for command in [
+            "switch main",
+            "merge --ff-only fork/main",
             "branch topic",
             "commit --allow-empty -m #3",
             "switch -c trunk",
             "commit --allow-empty -m #4",
-            "fetch team",
-            "remote set-head team trunk",
+            "fetch fork",
+            "remote set-head fork trunk",
             "switch -c feature",
             "commit --allow-empty -m #5",
-            "branch --set-upstream-to=team/topic",
+            "branch --set-upstream-to=fork/topic",
         ] {
             git(repo, command);
         }
         let check = |parent: &str, name: &str, expected: i64| {
-            let (path, _) = super::create_git_worktree(parent, name, "codex").unwrap();
-            assert_eq!(
-                git(&path, "log -1 --format=%s").trim(),
-                format!("#{expected}"),
-                "{name}"
-            );
+            let path = start(parent, name, "codex");
+            assert_eq!(subject(&path), format!("#{expected}"), "{name}");
             let issues = (1..=expected).collect::<Vec<_>>();
             for dir in [parent, path.as_str()] {
                 assert_eq!(
@@ -660,12 +758,12 @@ mod worktree_reuse_channel_isolation_tests {
             }
             path
         };
-        check(repo, "team-head", 4);
+        check(repo, "fork-head", 4);
         git(repo, "branch --set-upstream-to=origin/main");
         let old = check(repo, "origin-feature", 1);
-        git(repo, "branch --set-upstream-to=team/topic");
-        git(repo, "remote set-head team -d");
-        check(repo, "team-main", 3);
+        git(repo, "branch --set-upstream-to=fork/topic");
+        git(repo, "remote set-head fork -d");
+        check(repo, "fork-main", 3);
         check(&old, "old-origin", 3);
         git(&old, "switch -c feat/task");
         check(&old, "feature-parent", 3);
@@ -673,9 +771,9 @@ mod worktree_reuse_channel_isolation_tests {
         check(&old, "detached-parent", 3);
         git(&old, "switch -c wt/untracked");
         check(&old, "untracked-parent", 3);
-        git(repo, "branch -rd team/main");
-        let topic = check(repo, "team-topic", 2);
-        git(repo, "branch --set-upstream-to=team/trunk");
+        git(repo, "branch -rd fork/main");
+        let topic = check(repo, "fork-topic", 2);
+        git(repo, "branch --set-upstream-to=fork/trunk");
         check(&topic, "changed-upstream", 4);
         git(repo, "branch --set-upstream-to=topic");
         check(repo, "local-upstream", 1);

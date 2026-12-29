@@ -1,7 +1,8 @@
+use crate::domain::ids::ChannelId;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::id_bridge;
+use crate::services::routines::discord_port::{RoutineInputClaim, RoutineTurnStartRequest};
 use poise::serenity_prelude as discord;
-use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
@@ -11,11 +12,6 @@ use crate::db::decisions::{discussion, requests};
 use crate::db::postgres::PooledAdvisoryLock;
 use crate::services::discord::outbound::bot_http::BotHandles;
 use crate::services::discord::{Error, decision_forums};
-use crate::services::message_outbox::{
-    OutboxMessage, enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx as enqueue_on_tx,
-    routine_incident::DECISION_FOLLOWUP,
-};
-
 const BODY_LIMIT: usize = 1_800;
 const UNANSWERED: (&str, &str) = ("notice", "unanswered-1");
 const UNANSWERED_BODY: &str = "아직 답이 없는 질문입니다 · 위 선택지에서 골라 주세요";
@@ -33,73 +29,8 @@ struct FollowupRow {
     body_sha256: String,
 }
 
-#[derive(Debug)]
-pub enum Refused {
-    NotOwner,
-    Conflict(&'static str),
-    Invalid(&'static str),
-    Storage(String),
-}
-
-impl<E: std::error::Error> From<E> for Refused {
-    fn from(error: E) -> Self {
-        Self::Storage(error.to_string())
-    }
-}
-
-fn digest(body: &str) -> String {
-    hex::encode(Sha256::digest(body.as_bytes()))
-}
-
-async fn queue(
-    tx: &mut Transaction<'_, Postgres>,
-    request: Uuid,
-    (kind, key): (&str, &str),
-    body: &str,
-    reference: Option<&str>,
-) -> Result<bool, Refused> {
-    let held: Option<String> = sqlx::query_scalar(
-        "SELECT body_sha256 FROM decision_followups
-         WHERE request_id = $1 AND kind = $2 AND idempotency_key = $3",
-    )
-    .bind(request)
-    .bind(kind)
-    .bind(key)
-    .fetch_optional(&mut **tx)
-    .await?;
-    if let Some(held) = held {
-        return match held == digest(body) {
-            true => Ok(false),
-            false => Err(Refused::Conflict("idempotency_conflict")),
-        };
-    }
-    let id = Uuid::new_v4();
-    let message = OutboxMessage {
-        target: &format!("decision:{request}"),
-        content: body,
-        bot: "provider",
-        source: DECISION_FOLLOWUP,
-        reason_code: Some(DECISION_FOLLOWUP),
-        session_key: Some(&id.to_string()),
-    };
-    let outbox_id = enqueue_on_tx(tx, message).await?;
-    sqlx::query(
-        "INSERT INTO decision_followups (followup_id, request_id, kind, idempotency_key,
-             body_sha256, reference_message_id, outbox_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)",
-    )
-    .bind(id)
-    .bind(request)
-    .bind(kind)
-    .bind(key)
-    .bind(digest(body))
-    .bind(reference)
-    .bind(outbox_id)
-    .execute(&mut **tx)
-    .await?;
-    Ok(true)
-}
-
+use super::project::settlement::{RESULT, digest, queue, result_line};
+pub use super::project::settlement::{Refused, close_locked, result_locked};
 fn checked(body: &str) -> Result<&str, Refused> {
     let body = body.trim();
     if body.is_empty() {
@@ -174,12 +105,7 @@ pub async fn close(
     close_locked(tx, id, conclusion, posted.is_some()).await
 }
 
-const RESULT: (&str, &str) = ("conclusion", "result");
 const RESULT_DUE: (&str, &str) = ("notice", "result-overdue-1");
-
-fn result_line(body: &str) -> String {
-    format!("이렇게 처리했어요: {body}")
-}
 
 pub async fn result(
     pool: &PgPool,
@@ -215,73 +141,6 @@ pub async fn result(
         return Err(Refused::Conflict("decision_not_published"));
     }
     result_locked(tx, id, body).await
-}
-
-pub async fn result_locked(
-    mut tx: Transaction<'_, Postgres>,
-    id: Uuid,
-    body: &str,
-) -> Result<bool, Refused> {
-    queue(&mut tx, id, RESULT, &result_line(body), None).await?;
-    mark_closed(&mut tx, id, body).await?;
-    finish(tx, id).await
-}
-
-pub async fn close_locked(
-    mut tx: Transaction<'_, Postgres>,
-    id: Uuid,
-    conclusion: &str,
-    posted: bool,
-) -> Result<bool, Refused> {
-    mark_closed(&mut tx, id, conclusion).await?;
-    sqlx::query(
-        "WITH ended AS (
-             UPDATE decision_delivery_attempts a
-             SET state = 'closing', detail = 'request_closed', updated_at = NOW()
-             FROM decision_input_events e
-             WHERE e.event_id = a.event_id AND e.request_id = $1
-               AND a.state IN ('not_started', 'resolving', 'normal_wait', 'normalizing')
-             RETURNING a.event_id
-         )
-         UPDATE decision_input_events e SET pending_text = NULL
-         FROM ended WHERE e.event_id = ended.event_id",
-    )
-    .bind(id)
-    .execute(&mut *tx)
-    .await?;
-    if posted {
-        let body = format!("결론: {conclusion}");
-        queue(&mut tx, id, ("conclusion", "close"), &body, None).await?;
-    }
-    finish(tx, id).await
-}
-
-async fn mark_closed(
-    tx: &mut Transaction<'_, Postgres>,
-    id: Uuid,
-    conclusion: &str,
-) -> Result<(), Refused> {
-    sqlx::query(
-        "UPDATE decision_requests SET closed_at = NOW(), uploads = '{}', conclusion = $2 WHERE request_id = $1",
-    )
-    .bind(id)
-    .bind(conclusion)
-    .execute(&mut **tx)
-    .await?;
-    Ok(())
-}
-
-async fn finish(mut tx: Transaction<'_, Postgres>, id: Uuid) -> Result<bool, Refused> {
-    sqlx::query(
-        "UPDATE decision_publications SET moderated_at = NULL, moderation_tried_at = NULL
-         WHERE request_id = $1",
-    )
-    .bind(id)
-    .execute(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    runtime::wake();
-    Ok(true)
 }
 
 pub async fn notify_settled(pool: &PgPool, id: Uuid) -> Result<(), Error> {
@@ -497,7 +356,7 @@ async fn post(
         None => runtime::binding(pool, &request).await?,
     };
     let shared = registry.bound(logical, &provider).await?;
-    let ctx = shared.http.cached_serenity_ctx.get();
+    let ctx = crate::services::discord::outbound::bot_http::context(&shared.http);
     let ctx = ctx.ok_or("decision bot unavailable")?;
     if (result || overdue) && row.body_sha256 != digest(body) {
         return Err(Post::NotSent("decision followup body changed".into()));
@@ -537,16 +396,16 @@ async fn post(
         if !discussion::lock_result_due(&mut reservation, id).await? {
             return Err(Post::Answered);
         }
-        let notice = route
-            .notice(
-                pool,
-                &ctx.http,
-                &shared.token_hash,
-                current.guild_id.get(),
-                id,
-                body,
-            )
-            .await?;
+        let notice = notice(
+            &route,
+            pool,
+            &ctx.http,
+            &shared.token_hash,
+            current.guild_id.get(),
+            id,
+            body,
+        )
+        .await?;
         if let Some(turn) = notice {
             let turn_id = registry.remind(turn).await?;
             return Ok(serde_json::json!({"ok":true,"turn_id":turn_id}));
@@ -588,4 +447,103 @@ async fn post(
     .await
     .map(receipt)
     .map_err(replied)
+}
+
+async fn notice(
+    route: &requester::Route,
+    pool: &PgPool,
+    http: &std::sync::Arc<discord::Http>,
+    bot: &str,
+    guild: u64,
+    id: uuid::Uuid,
+    body: &str,
+) -> Result<Option<RoutineTurnStartRequest>, Error> {
+    use crate::domain::channel::ChannelKind;
+    use crate::services::discord::agentdesk_config::thread_inheritance_enabled;
+    use crate::services::discord::id_bridge::channel_info;
+    use crate::services::discord::outbound::channel::timed_channel_read;
+    use crate::services::session_host::surface_policy::VerifiedSurface;
+    use crate::services::tui_o::cutover::writer_policy_channel;
+
+    let parent = route.parent.get();
+    let read = |id| timed_channel_read(http, id, "decision_target");
+    let discord::Channel::Guild(info) = read(route.parent).await? else {
+        return Err("decision parent unavailable".into());
+    };
+    let info = channel_info(&info);
+    if info.id.get() != parent
+        || info.kind != ChannelKind::Other
+        || info.guild_id != guild
+        || info.closed
+        || info.private
+        || writer_policy_channel(parent) != parent
+    {
+        return Err("decision parent changed".into());
+    }
+    let Some(channel) = route.channel.map(|c| c.get()) else {
+        return Ok(None);
+    };
+    let provider = route.provider.as_str();
+    let Some(session) = discussion::live_session(pool, id, channel, provider, bot).await? else {
+        return Ok(None);
+    };
+    if channel != parent {
+        if !thread_inheritance_enabled(route.parent, Some(&info.name)) {
+            return Ok(None);
+        }
+        let current = match read(ChannelId::new(channel)).await {
+            Ok(discord::Channel::Guild(thread)) => thread,
+            Err(discord::Error::Http(error))
+                if error.status_code() == Some(discord::StatusCode::NOT_FOUND) =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(error.into()),
+            _ => return Err("decision thread unavailable".into()),
+        };
+        let thread = channel_info(&current);
+        let policy = writer_policy_channel(channel);
+        if thread.id.get() != channel
+            || thread.guild_id != guild
+            || VerifiedSurface::checked_parent(&thread) != Some(parent)
+            || (policy != channel && policy != parent)
+        {
+            return Err("decision thread changed".into());
+        }
+        let meta = current
+            .thread_metadata
+            .ok_or("decision thread metadata missing")?;
+        if thread.private || meta.locked {
+            return Ok(None);
+        }
+        if meta.archived
+            && !crate::services::discord::thread_api::reopen_thread(
+                http,
+                ChannelId::new(channel),
+                false,
+            )
+            .await?
+        {
+            return Ok(None);
+        }
+    }
+    let (db, kind, bot) = (pool.clone(), provider.to_owned(), bot.to_owned());
+    let admission = RoutineInputClaim::new(move || {
+        let (db, kind, bot) = (db.clone(), kind.clone(), bot.clone());
+        Box::pin(async move {
+            Ok(crate::db::global_stop::current(&db).await?.is_none()
+                && discussion::live_session(&db, id, channel, &kind, &bot).await? == Some(session))
+        })
+    });
+    Ok(Some(RoutineTurnStartRequest {
+        admission,
+        interrupt_policy: Some(crate::domain::agent_handoff::InterruptPolicy::NextTurn),
+        provider: provider.to_owned(),
+        parent_channel_id: parent,
+        channel_id: channel,
+        prompt: format!(
+            "{body} 처리 내용을 확인한 뒤 agentdesk decision result {id} \"처리 결과\"로 기록해 주세요."
+        ),
+        origin_id: format!("{}{id}", discussion::RESULT_ORIGIN),
+    }))
 }

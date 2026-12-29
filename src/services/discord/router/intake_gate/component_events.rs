@@ -5,8 +5,11 @@ pub(super) fn is_model_picker_component_custom_id(
     custom_id: &str,
     fallback_channel_id: ChannelId,
 ) -> bool {
-    crate::services::discord::commands::parse_model_picker_custom_id(custom_id, fallback_channel_id)
-        .is_some()
+    crate::services::discord::commands::config::parse_model_picker_custom_id(
+        custom_id,
+        fallback_channel_id,
+    )
+    .is_some()
 }
 
 pub(super) async fn interaction_allowed(
@@ -19,13 +22,14 @@ pub(super) async fn interaction_allowed(
     if settings::bot_settings_allow_channel(&settings, channel) {
         return true;
     }
-    let binding = match session_runtime::interaction_binding(channel, payload) {
-        None => session_runtime::checked_thread_parent(&(&ctx.http).into(), channel)
-            .await
-            .ok()
-            .flatten(),
-        known => known,
-    };
+    let binding =
+        match crate::services::discord::outbound::channel::interaction_binding(channel, payload) {
+            None => session_runtime::checked_thread_parent(&(&ctx.http).into(), channel)
+                .await
+                .ok()
+                .flatten(),
+            known => known,
+        };
     binding.is_some_and(|binding| settings::bot_settings_allow_channel(&settings, binding))
 }
 

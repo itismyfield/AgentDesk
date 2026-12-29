@@ -462,7 +462,15 @@ async fn provider_scenario(
         gateway,
     )
     .await;
-    assert!(shared.http.cached_serenity_ctx.set(context).is_ok());
+    assert!(
+        shared
+            .http
+            .gateway
+            .set(crate::services::discord::outbound::bot_http::connection(
+                context
+            ))
+            .is_ok()
+    );
     let discord = Discord::new().await;
     let ready = host::process_readiness();
     let entered = Arc::new(tokio::sync::Notify::new());

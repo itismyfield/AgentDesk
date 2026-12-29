@@ -765,13 +765,9 @@ pub(super) async fn retain_transient(
             channel_id: request.channel_id.to_string(),
             user_msg_id: request.user_msg_id.to_string(),
         };
-        super::super::message_handler::attachments::prepare_portable_attachments(
-            None,
-            identity,
-            &submission.attachments,
-        )
-        .await
-        .map_err(super::admission::attachment_failure)
+        (deps.shared.runtime_ports.prepare_attachments)(None, identity, &submission.attachments)
+            .await
+            .map_err(super::admission::attachment_failure)
     };
     let provider = submission.provider.clone();
     let source = (

@@ -977,7 +977,7 @@ impl TurnStart<'_> {
                 crate::services::discord::prompt_builder::ChannelRecentContextManifestInput::unread(
                     pool,
                     provider.as_str(),
-                    shared.http.bot().as_deref(),
+                    crate::services::discord::outbound::bot_http::bot(&shared.http).as_deref(),
                     channel,
                     if session.expired || session.cleared {
                         None

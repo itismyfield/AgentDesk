@@ -489,3 +489,12 @@ mod assignment_redaction_tests {
         );
     }
 }
+
+pub(in crate::services::discord) fn command_reason(error: impl std::fmt::Display) -> String {
+    let detail = error.to_string();
+    if detail.chars().any(|ch| ('가'..='힣').contains(&ch)) {
+        return detail;
+    }
+    tracing::warn!(%detail, "Discord command refused");
+    "내부 오류가 발생했어요. 잠시 뒤 다시 시도해 주세요".into()
+}

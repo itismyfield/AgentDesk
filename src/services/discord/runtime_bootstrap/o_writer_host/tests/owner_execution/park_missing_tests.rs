@@ -159,7 +159,10 @@ async fn scenario(cleanup_first: bool) {
     .await;
     let server = gateway_context(&shared, channel).await;
     let _rest = crate::services::discord::shared_state::test_rest::install(
-        shared.http.cached_serenity_ctx.get().unwrap().http.clone(),
+        crate::services::discord::outbound::bot_http::context(&shared.http)
+            .unwrap()
+            .http
+            .clone(),
     );
     let (store, era, source) = missing_store(root.path(), channel);
     crate::services::tui_o::channel_policy::install(&config).unwrap();
@@ -317,7 +320,15 @@ async fn restarted_rowless_claude_thread_without_its_transcript_takes_input_pg()
     let (proxy, gateway, _server) = discord_mock::start(state).await;
     let context = discord_mock::serenity_context(proxy, gateway).await;
     let _rest = crate::services::discord::shared_state::test_rest::install(context.http.clone());
-    assert!(shared.http.cached_serenity_ctx.set(context).is_ok());
+    assert!(
+        shared
+            .http
+            .gateway
+            .set(crate::services::discord::outbound::bot_http::connection(
+                context
+            ))
+            .is_ok()
+    );
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(child);
     crate::services::tui_o::ownership::gate("claude").acquired();
     super::super::super::super::owner_execution::prepare(&ProviderKind::Claude, Some(&pool)).await;

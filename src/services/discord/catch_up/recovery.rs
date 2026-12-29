@@ -243,7 +243,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
             .await;
         let ledger = settled_ledger_consult::read(p, channel_id);
         settled.extend(ledger.settle(&snapshot, &mut arms, &mut known));
-        if let Some(ctx) = runtime.http.cached_serenity_ctx.get() {
+        if let Some(ctx) = crate::services::discord::outbound::bot_http::context(&runtime.http) {
             let bot = ctx.cache.current_user().id.get();
             noticed.extend(classification::noticed_messages(history.scanned, Some(bot)));
         }

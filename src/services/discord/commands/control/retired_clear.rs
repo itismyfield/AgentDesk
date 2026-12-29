@@ -192,7 +192,7 @@ async fn discard_waiting(
             )
             .await;
             if cleared.persistence.failed.is_empty() && !cleared.persistence.count_unknown {
-                super::super::super::catch_up::scan_progress::discard_cleared_backlog(
+                super::super::super::shared_state::catch_up_retry::scan::discard_cleared_backlog(
                     shared,
                     provider,
                     channel,

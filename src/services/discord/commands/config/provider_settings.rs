@@ -1,13 +1,17 @@
 use super::channel::session_reset_required_for_model_change;
-use super::*;
+use crate::domain::ids::ChannelId;
+use crate::domain::provider::ProviderKind;
+use crate::services::discord::SharedData;
 use crate::services::discord::model_catalog::launch::{replaces_own_effort, same_model_override};
 pub use access::{
     feature_settings_parent, inherited_launch_role, resume_channel_labels, session_endpoint,
     settings_store_channel,
 };
 use std::io;
+use std::sync::Arc;
 mod access {
-    use super::super::{ProviderKind, SharedData, channel_target};
+    use super::super::channel::channel_target;
+    use super::{ProviderKind, SharedData};
     use std::io;
     use std::sync::Arc;
 

@@ -347,7 +347,7 @@ async fn boot_recovery_releases_prioritized_channel_before_slow_peer_finishes() 
         .restart
         .reconcile_done
         .store(false, Ordering::Release);
-    let http = fx.shared.http.bot().unwrap();
+    let http = crate::services::discord::outbound::bot_http::bot(&fx.shared.http).unwrap();
     let api = StrictApi::new(&fx.shared)
         .with_history(
             active,
@@ -545,7 +545,7 @@ async fn boot_delivers_an_unsaved_thread_message_before_the_later_one_saved_ahea
     let sent = [first, unsaved, later].map(|message| human(thread, message));
     let history = std::iter::once(own_reply(thread, checkpoint)).chain(sent);
     let api = StrictApi::new(&fx.shared).with_history(thread, history.collect());
-    let http = fx.shared.http.bot().unwrap();
+    let http = crate::services::discord::outbound::bot_http::bot(&fx.shared.http).unwrap();
     discord::catch_up::boot_catch_up_with_api(
         &http,
         &super::super::scanner_progress_tests::gateway(&[], &[(thread, Some(later))]),
@@ -872,7 +872,7 @@ async fn boot_runs_a_new_threads_missed_input_before_reading_unproven_channels()
             returned.send(deliveries).unwrap();
         }),
     ));
-    let http = fx.shared.http.bot().unwrap();
+    let http = crate::services::discord::outbound::bot_http::bot(&fx.shared.http).unwrap();
     discord::catch_up::boot_catch_up_with_api(
         &http,
         &gateway(&[], &[(thread, Some(missed))]),

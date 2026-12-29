@@ -17,6 +17,7 @@ use crate::services::tui_o::{cutover::with_boot_channels, turn_mode::transcript_
 
 pub const TICK: Duration = Duration::from_secs(3);
 pub const TYPING_EVERY: Duration = Duration::from_secs(6);
+const READ_GRACE: Duration = Duration::from_secs(1);
 pub(super) const TYPING_RETRY: Duration = Duration::from_secs(30);
 pub const NOTICE_EVERY: Duration = Duration::from_secs(30 * 60);
 const HELD_CHECK_AFTER: Duration = Duration::from_secs(30);
@@ -420,10 +421,26 @@ impl<E: Effects> Supervisor<E> {
     }
 
     async fn run_channel(self) {
-        tokio::select! {
-            biased;
-            () = self.observe() => {},
-            () = self.refresh_typing() => {},
+        while self.still_supervised() {
+            let now = Instant::now();
+            self.heartbeat(now);
+            #[cfg(unix)]
+            let wake = self.quiet_unbound.begin_tick();
+            let mut tick = std::pin::pin!(self.tick(now));
+            while tokio::time::timeout(READ_GRACE, &mut tick).await.is_err() {
+                if !self.still_supervised() {
+                    return;
+                }
+                self.heartbeat(Instant::now());
+                self.send_due(Instant::now());
+            }
+            self.send_due(Instant::now());
+            let next = now + TICK;
+            let next = self.earliest_deadline().map_or(next, |due| due.min(next));
+            #[cfg(unix)]
+            self.quiet_unbound.wait(now, next, wake).await;
+            #[cfg(not(unix))]
+            tokio::time::sleep_until(next).await;
         }
     }
 
@@ -433,33 +450,11 @@ impl<E: Effects> Supervisor<E> {
             .all(|&channel| self.effects.supervises(channel))
     }
 
-    async fn observe(&self) {
-        while self.still_supervised() {
-            let now = Instant::now();
-            #[cfg(unix)]
-            let wake = self.quiet_unbound.begin_tick();
-            self.tick(now).await;
-            #[cfg(unix)]
-            self.quiet_unbound.wait(now, now + TICK, wake).await;
-            #[cfg(not(unix))]
-            tokio::time::sleep_until(now + TICK).await;
-        }
-    }
-
-    async fn refresh_typing(&self) {
-        while self.still_supervised() {
-            for presence in self.channels.values() {
-                if let Some(notice) = &lock(presence).notice {
-                    notice.heartbeat(Instant::now());
-                }
+    fn heartbeat(&self, now: Instant) {
+        for presence in self.channels.values() {
+            if let Some(notice) = &lock(presence).notice {
+                notice.heartbeat(now);
             }
-            self.send_due(Instant::now());
-            let now = Instant::now();
-            let next_poll = now + TICK;
-            let deadline = self
-                .earliest_deadline()
-                .map_or(next_poll, |d| d.min(next_poll));
-            tokio::time::sleep_until(deadline).await;
         }
     }
 

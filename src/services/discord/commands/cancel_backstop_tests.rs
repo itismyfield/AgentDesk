@@ -202,7 +202,7 @@ pub async fn while_switching(
         &data,
         channel,
         author,
-        super::cmd_tuimode(),
+        super::tuimode::cmd_tuimode(),
         "tuimode",
         json!([{"name":"mode","type":4,"value":0}]),
     );
@@ -366,7 +366,7 @@ pub(super) async fn invoke_real_stop_action(
             json!([{"name":"skill","type":3,"value":"stop"}]),
         )
     } else {
-        (super::cmd_stop(), "stop", json!([]))
+        (super::text_commands::cmd_stop(), "stop", json!([]))
     };
     slash_result(ctx, data, channel, author, command, name, options).await
 }
@@ -394,16 +394,16 @@ async fn unauthorized_slash_actions_leave_interactions_unanswered_and_fast_mode_
         };
         for channel in [parent, thread].map(ChannelId::new) {
             for command in [
-                super::cmd_health(),
-                super::cmd_status(),
-                super::cmd_queue(),
-                super::cmd_fast(),
-                super::cmd_node(),
-                super::cmd_usage(),
-                super::cmd_sidecar(),
-                super::cmd_compact(),
-                super::cmd_usage_footer(),
-                super::cmd_terminal(),
+                super::diagnostics::cmd_health(),
+                super::diagnostics::cmd_status(),
+                super::diagnostics::cmd_queue(),
+                super::fast_mode::cmd_fast(),
+                super::node::cmd_node(),
+                super::receipt::cmd_usage(),
+                super::sidecar::cmd_sidecar(),
+                super::tui_passthrough::cmd_compact(),
+                super::usage_footer::cmd_usage_footer(),
+                super::restart::cmd_terminal(),
             ] {
                 let name = command.name.clone();
                 let options = if name == "terminal" {
@@ -596,7 +596,7 @@ async fn actual_stop_action_keeps_hold_and_queued_input_pg() {
 mod tool_call_tests {
     use super::*;
     use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
-    use crate::services::discord::commands::{cmd_thinking, cmd_tool_call};
+    use crate::services::discord::commands::tool_call::{cmd_thinking, cmd_tool_call};
     use crate::services::tui_o::cutover::{record_thread_child, test_override};
     use crate::services::tui_o::store::tool_card_switch::{Level, ToolCardSwitch as Display};
 

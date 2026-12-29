@@ -167,12 +167,7 @@ pub(super) async fn resolve_direct_channel_runtime(
         select_direct_channel_shared(&shared_candidates, channel_id, owner_provider).await?;
     let io = match shared.turn_io() {
         Some(io) => io,
-        None if unbound_fallback => (&registry
-            .bots
-            .resolve_bot_http(provider_name)
-            .await
-            .map_err(|(_, body)| body)?)
-            .into(),
+        None if unbound_fallback => (registry.bots.channel)(registry, provider_name).await?,
         None => {
             return Err(runtime_error(format!(
                 "matched runtime is not ready for provider {provider_name} on channel {channel_id}"
@@ -329,7 +324,7 @@ mod direct_channel_candidate_tests {
             let runtime = resolved.unwrap();
             assert!(Arc::ptr_eq(&runtime.shared, &owner));
             assert_eq!(runtime.token, "owner-test-token");
-            assert!(runtime.shared.http.cached_serenity_ctx.get().is_none());
+            assert!(runtime.shared.http.gateway.get().is_none());
             claimant.settings.write().await.allowed_channel_ids.push(42);
             assert!(
                 super::resolve_intake_worker_runtime(&claimant, ChannelId::new(42))

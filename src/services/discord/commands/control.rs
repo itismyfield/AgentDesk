@@ -4,7 +4,7 @@ use std::sync::Arc;
 use crate::domain::provider::ProviderKind;
 use crate::services::session_host::surface_policy::uses_relay;
 
-use super::super::catch_up::scan_progress::clear_channel_discarding_catch_up_backlog;
+use super::super::shared_state::catch_up_retry::scan::clear_channel_discarding_catch_up_backlog;
 pub(super) mod cancel_queued;
 use super::super::{SharedData, saturating_decrement_global_active};
 use clear_teardown::stop_released_turn;
@@ -307,7 +307,7 @@ impl clear_audit::ClearAudit<'_> {
 
 use crate::services::turn_orchestrator::native_settlement::{IdleBlock, IdleFailure, IdleResult};
 
-impl crate::services::discord::outbound::ports::IdleClear<'_> {
+impl crate::services::discord::commands::control::IdleClear<'_> {
     pub async fn run(self, channels: &[u64], actor: &str) -> IdleResult {
         #[cfg(unix)]
         {
@@ -317,7 +317,7 @@ impl crate::services::discord::outbound::ports::IdleClear<'_> {
             }
         }
         #[cfg(windows)]
-        crate::services::discord::outbound::ports::WINDOWS_RELAY
+        crate::services::discord::commands::control::WINDOWS_RELAY
             .get()
             .ok_or(false)?;
         clear_idle(self.1, channels, actor).await
@@ -331,7 +331,7 @@ fn blocked(channel: u64, reason: &'static str) -> IdleFailure {
 #[cfg(unix)]
 async fn clear_idle(shared: &Arc<SharedData>, channels: &[u64], actor: &str) -> IdleResult {
     use crate::domain::ids::ChannelId;
-    use crate::services::discord::outbound::ports::check_idle;
+
     use crate::services::hosted_launch::runtime_marker::{Release, release};
     use crate::services::session_host::thread_host::{Mode, switching_to};
     use clear_audit::ClearAudit;
@@ -581,3 +581,32 @@ pub async fn clear_idle_direct(
     }
     Ok(results)
 }
+
+#[derive(Clone, Copy)]
+pub struct IdleClear<'a>(
+    pub &'a crate::services::discord::shared_state::TurnIo,
+    pub &'a Arc<SharedData>,
+);
+
+pub async fn check_idle(
+    mailbox: &crate::services::turn_orchestrator::ChannelMailboxHandle,
+    fence: Option<&crate::services::turn_orchestrator::native_settlement::ClearFence>,
+) -> Result<(), &'static str> {
+    let current = mailbox.try_snapshot().await.map_err(|_| "mailbox")?;
+    Err(match fence {
+        _ if current.cancel_token.is_some() => "cancel_token",
+        _ if current.v2_queue != Some((0, false)) => "v2_queue",
+        Some(f) if f.episode.is_some() => "episode",
+        Some(f) if !f.targets.markers.is_empty() => "markers",
+        Some(f) if !f.targets.reservations.is_empty() => "reservations",
+        _ => return Ok(()),
+    })
+}
+
+#[cfg(windows)]
+pub struct WindowsRelay {
+    pub ready: for<'a> fn(&'a str) -> crate::services::discord::shared_state::PortFuture<'a, bool>,
+}
+
+#[cfg(windows)]
+pub static WINDOWS_RELAY: std::sync::OnceLock<WindowsRelay> = std::sync::OnceLock::new();

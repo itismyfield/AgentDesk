@@ -1368,7 +1368,15 @@ mod movement_tests {
         let api = discord_mock::DiscordMockState::new();
         let (proxy, gateway, socket) = discord_mock::start(api.clone()).await;
         let ctx = discord_mock::serenity_context(proxy, gateway).await;
-        assert!(shared.http.cached_serenity_ctx.set(ctx).is_ok());
+        assert!(
+            shared
+                .http
+                .gateway
+                .set(crate::services::discord::outbound::bot_http::connection(
+                    ctx
+                ))
+                .is_ok()
+        );
         let mailbox = shared.mailbox(child.into());
         let cancel = Arc::new(discord::CancelToken::new());
         assert!(mailbox.try_start_turn(cancel, pick.owner, 88.into()).await);

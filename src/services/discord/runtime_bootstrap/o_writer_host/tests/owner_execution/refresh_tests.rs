@@ -27,7 +27,15 @@ async fn gateway_context(shared: &SharedData, channel: u64) -> tokio::task::Join
     state.allow_guild_channel(channel, BOOT_GATEWAY);
     let (proxy, gateway, server) = discord_mock::start(state).await;
     let context = discord_mock::serenity_context(proxy, gateway).await;
-    assert!(shared.http.cached_serenity_ctx.set(context).is_ok());
+    assert!(
+        shared
+            .http
+            .gateway
+            .set(crate::services::discord::outbound::bot_http::connection(
+                context
+            ))
+            .is_ok()
+    );
     server
 }
 
@@ -111,8 +119,12 @@ async fn owner_cleanup_gateway_starts_unmanaged_writer_after_first_prepare_failu
     assert!(
         broken_shared
             .http
-            .cached_serenity_ctx
-            .set(shared.http.cached_serenity_ctx.get().unwrap().clone())
+            .gateway
+            .set(crate::services::discord::outbound::bot_http::connection(
+                crate::services::discord::outbound::bot_http::context(&shared.http)
+                    .unwrap()
+                    .clone()
+            ))
             .is_ok()
     );
     super::super::super::owner_cleanup::refresh_writers(
