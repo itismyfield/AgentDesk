@@ -783,8 +783,7 @@ async fn grant(drive: &Drive, stalled: bool, pass: Pass) -> Option<(Front, bool)
                 .iter()
                 .any(|provider| owner.is_for(provider) && uses_relay(provider, channel));
             if running
-                && let Some(waiting) =
-                    (front.as_ref()).filter(|_| acp || owner.front_waits_for_turn())
+                && let Some(waiting) = (front.as_ref()).filter(|_| acp || owner.waits_for_turn(0))
             {
                 if acp || !owner.prefer_person(waiting)? {
                     return Ok(Err(Some(FrontState {

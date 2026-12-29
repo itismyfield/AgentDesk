@@ -128,7 +128,7 @@ export async function contract(cfg: Config) {
   return { maxLength: 1600, publish: false }
 }
 
-function clientHint(token: string) {
+export function clientHint(token: string) {
   try {
     return decodeJwt(token).client_id
   } catch {
