@@ -293,6 +293,11 @@ pub async fn switch_mode_for_tests(
 ) -> Result<Vec<String>, Error> {
     use crate::services::session_host::terminal_choice::Mode;
     let shared = &data.shared;
+    use crate::services::chat::queue::input_owner::restart_gate::Gate;
+    let gate = match Gate::mode(shared, channel, id).await {
+        Ok((gate, _)) => gate,
+        Err(reply) => return Ok(vec![reply]),
+    };
     let conversation = known_conversation(data, channel).await;
     let at = (shared.pg_pool.as_ref(), &data.provider, channel.get());
     let switch = Switch::admit_mode(at, (Mode::Stream, false), conversation, open).await?;
@@ -303,9 +308,7 @@ pub async fn switch_mode_for_tests(
     };
     let loses = super::tuimode::native::STOPS_ANSWER;
     let by = (id, "/tuimode", "mode-fixture");
-    let gate =
-        crate::services::chat::queue::input_owner::restart_gate::Gate::begin(shared, channel, true);
-    run_switch(data, channel, (switch, gate), by, loses, say).await?;
+    run_switch(data, channel, (switch, Ok(gate)), by, loses, say).await?;
     Ok(replies.into_inner().unwrap())
 }
 

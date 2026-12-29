@@ -648,7 +648,6 @@ fn terminal_waits_for_first_input_and_keeps_both_waiting_messages_pg() {
 #[test]
 fn clear_and_an_overlapping_mode_change_explain_the_switch_in_progress() {
     use crate::services::chat::actions::{control::clear_audit::failure_reply, while_switching};
-    use crate::services::session_host::terminal_choice::Mode;
     let name = "restart_channel_tests::clear_and_an_overlapping_mode_change_explain_the_switch_in_progress";
     let Some((rig, cores, runtime, _root)) = terminal_child(name, None) else {
         return;
@@ -657,7 +656,6 @@ fn clear_and_an_overlapping_mode_change_explain_the_switch_in_progress() {
         let (node, _hosts) = terminal_node(&rig, &cores, None).await;
         let shared = &node.shared;
         let mut replies = Vec::new();
-        let mut second = None;
         while_switching(shared, channel(), async {
             let http = Arc::new(serenity::Http::new(""));
             let clear = clear_channel_session_state(
@@ -668,27 +666,15 @@ fn clear_and_an_overlapping_mode_change_explain_the_switch_in_progress() {
                 "!clear",
             );
             replies.push(failure_reply(&clear.await.unwrap_err()));
-            second = Some(restart_gate::Gate::begin(shared, channel(), true));
+            let data = data(&node);
+            let change = switch_mode_for_tests(&data, channel(), "900812859", failed_open(&node));
+            replies.extend(
+                crate::test_support::wait::await_within(change, WAIT)
+                    .await
+                    .unwrap(),
+            );
         })
         .await;
-        let at = (Some(&node.pool), &shared.provider, CHANNEL);
-        let switch = Switch::admit_mode(at, (Mode::Stream, false), None, failed_open(&node))
-            .await
-            .unwrap();
-        restart::hosted::run(
-            shared.clone(),
-            shared.provider.clone(),
-            channel(),
-            ("900812859", "/tuimode", "fixture"),
-            Some((switch, second.unwrap())),
-            || async { Ok(()) },
-            |text| {
-                replies.push(text);
-                async { Ok(()) }
-            },
-        )
-        .await
-        .unwrap();
         let refusal = "전환 중이에요. 전환이 끝난 뒤 다시 시도해 주세요.";
         assert_eq!(replies, [refusal, refusal]);
         node.finish().await;

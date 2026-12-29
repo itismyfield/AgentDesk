@@ -1428,10 +1428,17 @@ async fn drive(
         (Some(_), None) => !(setup.resumed && dialect.streams()),
         (None, _) => true,
     };
-    let mut resident = setup
-        .session
-        .filter(|_| kept)
-        .map(|id| (id, setup.system_hash, setup.models, false));
+    let mut session = setup.session.filter(|_| kept);
+    let missing = if let Some(id) = session.as_deref()
+        && dialect.streams()
+        && driver.session_missing(id).await?
+    {
+        session.take()
+    } else {
+        None
+    };
+    let resume = missing.as_deref().or(request.resume);
+    let mut resident = session.map(|id| (id, setup.system_hash, setup.models, false));
     let mut recovery_intent = None;
     let mut setup_done = Some(setup_done);
     for recover in [false, true] {
@@ -1452,7 +1459,7 @@ async fn drive(
             if Dialect::of_agent(&init) != dialect {
                 return Err("agy recorded launch started another agent".into());
             }
-            let resumed = if let Some(selector) = request.resume.filter(|_| !recover) {
+            let resumed = if let Some(selector) = resume.filter(|_| !recover) {
                 if !dialect.is_session_id(selector) || !advertises_resume(&init) {
                     return Err("agy cannot resume the recorded selector".into());
                 }
@@ -1509,11 +1516,11 @@ async fn drive(
                     .call("session/new", wire::open_params(dialect, cwd, append))
                     .await?;
                 let id = wire::parse_session_id(&result)?;
-                if request.resume == Some(id.as_str()) {
+                if resume == Some(id.as_str()) {
                     return Err("agy fresh session returned the rejected selector".into());
                 }
                 fresh = true;
-                (id, result, !recover && request.resume.is_some())
+                (id, result, !recover && resume.is_some())
             };
             initialized = Some(init);
             if !dialect.has_full_access(&result) {
@@ -1570,7 +1577,7 @@ async fn drive(
         let restored_pairs = recovery_pairs.or_else(|| {
             request
                 .cancel
-                .filter(|_| fresh && request.resume.is_none())?
+                .filter(|_| fresh && resume.is_none())?
                 .planned_recent_pairs()
         });
         if let Some(pairs) = restored_pairs {
@@ -1684,7 +1691,7 @@ async fn drive(
                 }
                 if !recover
                     && !context_lost
-                    && request.resume.is_some()
+                    && resume.is_some()
                     && let Some(intent) = retry
                     && observer.may_recover()
                     && !driver.cancelling
@@ -2409,6 +2416,36 @@ impl Driver<'_> {
         self.call_reply(method, params)
             .await?
             .map_err(|error| self.refusal(&error, method))
+    }
+
+    async fn session_missing(&mut self, session: &str) -> Result<bool, String> {
+        let method = "session/set_config_option";
+        let probe = || json!({"sessionId": session, "configId": "agentdesk-session-presence", "value": "check"});
+        let target = || json!({"sessionId": session});
+        let closed =
+            |error: &rpc::RpcError| error.exact && error.code == -32603 && error.data.is_null();
+        let mut reply = self.call_reply(method, probe()).await?;
+        if reply.as_ref().is_err_and(closed)
+            && self.call("session/status", target()).await?["status"] == "open"
+        {
+            reply = self.call_reply(method, probe()).await?;
+            if reply.as_ref().is_err_and(closed) {
+                self.call("session/close", target()).await?;
+                reply = self.call_reply(method, probe()).await?;
+            }
+        }
+        match reply {
+            Err(e)
+                if e.exact
+                    && e.code == rpc::RESOURCE_NOT_FOUND
+                    && e.data["sessionId"] == session =>
+            {
+                Ok(true)
+            }
+            Err(e) if e.exact && e.code == protocol::INVALID_PARAMS => Ok(false),
+            Err(e) => Err(self.refusal(&e, method)),
+            Ok(_) => Ok(false),
+        }
     }
 
     async fn configure(&mut self, params: Value) -> Result<Value, PromptFailure> {

@@ -11,7 +11,9 @@ use tokio::time::{Instant, sleep, timeout};
 use super::model::is_agy_question;
 use super::registry::{CoreExecution, core_host, hosted_kinds};
 use super::surface_policy::{current_mode, mode};
-use super::terminal_choice::{Mode, Moving as Pending, Restored, changing, choices, switch_mode};
+use super::terminal_choice::{
+    Mode, Moving as Pending, Restored, SwitchInProgress, changing, choices, switch_mode,
+};
 use super::thread_host::{
     PolicyHost, begin_move, install_choices, local_child_executor, note_live, order, parent_policy,
     registration, switch_resume, switching,
@@ -224,7 +226,8 @@ impl Switch {
         lookup: impl Future<Output = HostedLookup>,
     ) -> Result<bool, String> {
         let _order = order(channel).await;
-        if local_child_executor(channel).is_none() || switching(channel).is_some() {
+        SwitchInProgress::check(channel).map_err(|e| e.to_string())?;
+        if local_child_executor(channel).is_none() {
             return Ok(false);
         }
         match lookup.await {
@@ -285,13 +288,21 @@ impl Switch {
             Goal::Mode(wanted, keeps_old) => ("", None, Some((wanted, keeps_old))),
         };
         let _order = order(channel).await;
+        if wanted.is_some() {
+            SwitchInProgress::check(channel).map_err(|e| e.to_string())?;
+        } else if switch_mode(channel).is_some() {
+            return Err(SwitchInProgress.to_string());
+        }
         let now = match parent_policy(channel) {
             PolicyHost::Hosted { endpoint, .. } => endpoint,
             PolicyHost::Unconfigured if wanted.is_some() => {
                 return Err("이 채널에서 대화할 컴퓨터를 `/node`로 선택해 주세요".into());
             }
             PolicyHost::Unconfigured => return Err("이 채널에는 세션 호스트가 없어요".into()),
-            PolicyHost::Unknown(why) => return Err(format!("현재 호스트를 알 수 없어요({why})")),
+            PolicyHost::Unknown(why) => {
+                tracing::warn!(channel, %why, "terminal host lookup failed");
+                return Err("현재 세션을 확인하지 못했어요".into());
+            }
         };
         let here = chosen.as_ref().map(|core| core.execution_node.clone());
         if here.or_else(local_node).as_ref() != Some(&now.execution_node) {
@@ -303,12 +314,6 @@ impl Switch {
         match (wanted, &chosen) {
             (_, Some(core)) if now.host == core.host => {
                 return Err(Self::already_running(engine));
-            }
-            _ if switch_mode(channel).is_some() => {
-                return Err("모드 전환이 아직 끝나지 않았어요".into());
-            }
-            (Some(_), _) if switching(channel).is_some() => {
-                return Err("터미널 엔진 전환이 아직 끝나지 않았어요".into());
             }
             (Some((wanted, old)), _) if current_mode(provider, channel, old)? == wanted => {
                 return Err(format!("현재 설정은 ‘{}’입니다", wanted.label()));
@@ -329,9 +334,21 @@ impl Switch {
             if told.is_some() && conversation.is_some() && told != conversation {
                 return Err("실행 중인 세션이 저장된 것과 다른 대화를 열고 있어요".into());
             }
-            let core = core_host(host, &socket)?.filter(|core| core.capabilities().create);
+            let core = core_host(host, &socket)
+                .map_err(|why| {
+                    tracing::warn!(channel, engine, %why, "terminal host open failed");
+                    "현재 세션을 확인하지 못했어요"
+                })?
+                .filter(|core| core.capabilities().create);
             let answer = core.ok_or("세션을 만들 수 없는 호스트예요")?.answers();
-            answer.map_err(|why| format!("{engine}이(가) 응답하지 않아요({why:?})"))?;
+            answer.map_err(|why| {
+                tracing::warn!(channel, engine, ?why, "terminal host did not answer");
+                if wanted.is_some() {
+                    "현재 세션을 확인하지 못했어요".into()
+                } else {
+                    format!("{engine}이(가) 응답하지 않아요")
+                }
+            })?;
             Ok::<_, String>(told)
         });
         Ok(Self {
