@@ -18,7 +18,7 @@ use crate::db::decisions::discussion::{Admission, Source};
 use crate::db::decisions::inbox::{self, Entry};
 use crate::db::decisions::requests::{self, RequestRow};
 use crate::error::{AppError, AppResult, ErrorCode};
-use crate::services::discord::decisions::discussion;
+use crate::services::chat::decisions::discussion;
 
 const OPINION_LIMIT: usize = 1_800;
 

@@ -1,11 +1,11 @@
 <!-- doc-path-refs: removed src/services/dispatched_sessions/output.rs -->
 <!-- doc-path-refs: removed src/services/provider_cli/session_guard.rs -->
 <!-- doc-path-refs: removed src/services/auto_queue/runtime.rs src/services/dispatched_sessions/termination/task_effects.rs src/services/dispatches/thread_reuse.rs -->
-<!-- doc-path-refs: removed src/services/discord/relay_recovery/apply.rs -->
-<!-- doc-path-refs: removed src/services/discord/inflight/host_recovery_guard.rs src/services/discord/tui_prompt_relay/synthetic_start.rs -->
-<!-- doc-path-refs: removed src/services/discord/turn_bridge/post_loop_finalize.rs src/services/discord/turn_finalizer/finalize_context.rs -->
+<!-- doc-path-refs: removed src/services/chat/relay_recovery/apply.rs -->
+<!-- doc-path-refs: removed src/services/chat/inflight/host_recovery_guard.rs src/services/chat/terminal/synthetic_start.rs -->
+<!-- doc-path-refs: removed src/services/chat/turn_bridge/post_loop_finalize.rs src/services/chat/finish/finalize_context.rs -->
 # Herdr `/restart` 사용자 동작 일치 설계
-<!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs src/services/discord/router/intake_gate/stale_turn.rs -->
+<!-- doc-path-refs: removed src/services/chat/recovery/restore_inflight.rs src/services/discord/receive/stale_turn.rs -->
 
 기준: `origin/main` = `33d1f4b5a9dce7023e2d0014e45a05ed6c530bba`, 2026-11-13 KST.
 대상 이슈: [#8128](https://github.com/itismyfield/AgentDesk/issues/8128).
@@ -38,7 +38,7 @@ S3의 continuation custody/barrier는 main의 `51508b1f8ec75f0cb6254ce49a3d46442
 O-a는 child 활성화 전체가 아니고 S3는 command launch/취소 hook 자체가 아니다.
 따라서 이 선행 착지만으로 herdr `/restart`가 충족됐다고 표시하지 않는다.
 
-아래 첫 표는 위 기준 SHA의 **r1 역사적 기준선**이며, 현재 B2a 동작은 1.1절이 우선한다. 표의 herdr 거절을 현재 `/restart` 전체의 동작으로 읽지 않는다. `D`는 `src/services/discord/`, `S`는 `src/services/`,
+아래 첫 표는 위 기준 SHA의 **r1 역사적 기준선**이며, 현재 B2a 동작은 1.1절이 우선한다. 표의 herdr 거절을 현재 `/restart` 전체의 동작으로 읽지 않는다. `D`는 `src/services/chat/`, `S`는 `src/services/`,
 `DB`는 `src/db/`를 뜻한다. 경로를 생략한 두 번째 좌표도 같은 행의 파일이다.
 설계 모델의 운영 값 범위는 이 표에서만 가져온다. 모델의 단계명은 이 호출 순서의 투영이며 새 생산 enum이 아니다.
 
@@ -49,34 +49,34 @@ O-a는 child 활성화 전체가 아니고 S3는 command launch/취소 hook 자�
 | 공통 restart | `src/services/discord/commands/restart.rs:259`, `:272`, `:293` | 진행 알림 → reset → seed → 결과. host별 orchestration을 나눌 위치 |
 | 메모리 snapshot | `src/services/discord/commands/restart.rs:17`, `:45` | `NoActiveSession / ActiveSessionWithoutSessionId / ActiveSessionResumable`; 표시용 snapshot이지 실행 권한이 아님 |
 | reset 전 herdr 거절 | `src/services/discord/commands/restart.rs:218` | `managed_reset_refusal(...true,true,None)`가 cancel보다 먼저 실행됨 |
-| 공통 관리 가드 | `src/services/discord/admin_host_guard.rs:73`, `:104`, `:123` | `configured_refusal(:114)`로 herdr 설정 채널 거절. **이 가드를 전역 완화하지 않음** |
-| row·marker 가드 | `src/services/discord/host_defer_gate.rs`, `src/services/discord/admin_host_guard.rs:131`, `:144` | legacy tmux 확인, unknown/conflict/hosted 세션의 이름 기반 조작 차단 |
+| 공통 관리 가드 | `src/services/chat/host/admin_guard.rs:73`, `:104`, `:123` | `configured_refusal(:114)`로 herdr 설정 채널 거절. **이 가드를 전역 완화하지 않음** |
+| row·marker 가드 | `src/services/chat/host/defer_gate.rs`, `src/services/chat/host/admin_guard.rs:131`, `:144` | legacy tmux 확인, unknown/conflict/hosted 세션의 이름 기반 조작 차단 |
 | 현재 active 취소 | `src/services/discord/commands/restart.rs:223`, `:225`, `:227` | 경고 → mailbox cancel → `stop_active_turn(PreserveSession)`. herdr branch에서 이 선취소를 쓰면 exact terminate의 captured token 증거를 잃을 수 있음 |
 | tmux reset 인자 | `src/services/discord/commands/restart.rs:239` | `reset_provider_state=!supports_resume(:245)`, history 보존(`:246`), recreate 요청(`:247`) |
 | 기존 인사말 | `src/services/discord/commands/restart.rs:13`, `:133`, `:151` | `안녕하세요. 세션 재시작 완료.`를 `start_headless_turn`으로 제출 |
 | seed 재시도·결과 | `src/services/discord/commands/restart.rs:55`, `:166` | `Started/Busy/Failed/RetryFailed`; pre-spawn Conflict만 1초 뒤 한 번 재시도. accepted 요청 재전송 없음 |
-| 일반 headless 거절 | `src/services/discord/router/message_handler/headless_turn.rs:147`, `:159`, `src/services/turn_host.rs:177` | 현재 herdr `executor_not_wired`; 기존 seed를 그대로 부르면 종료 뒤 시작 실패 |
-| provider reset | `src/services/discord/commands/control/provider_reset.rs:3`, `:16`, `:24`, `:38`, `:49`, `:58` | guard 뒤 memory/DB selector·history·process·tmux reset. 다른 명령까지 열리므로 전체 재사용 금지 |
-| tmux recreate | [T3 이전 tmux recreate](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/commands/tmux_recreate.rs#L9), `:38`, `:57` | inflight admission 뒤 kill, 성공 때만 temp cleanup |
-| 세션 보존 relaunch | [T3 이전 tmux recreate](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/commands/tmux_recreate.rs#L80), `:91`, `:102` | 관리 guard, account marker 보존, kill/cleanup/복원. herdr 후속 범위 |
-| pending 설정 소비 | `src/services/discord/commands/control.rs:225`, `:246`, `:334` | herdr로 바뀐 relaunch는 해제/다음 기동 안내; guarded provider reset 호출. 후속 범위 |
-| `/stop` | `src/services/discord/commands/stop.rs:84`, `:91`, `:75` | Herdr stop 결과에 답한 뒤 별도 cancel/cleanup 안 함 |
-| Herdr stop | `src/services/discord/turn_stop/judged_stop.rs:310`, `:328` | interrupt intent + Escape. close 권한과 다름 |
+| 일반 headless 거절 | `src/services/chat/input/start/headless_turn.rs:147`, `:159`, `src/services/turn_host.rs:177` | 현재 herdr `executor_not_wired`; 기존 seed를 그대로 부르면 종료 뒤 시작 실패 |
+| provider reset | `src/services/chat/actions/control/provider_reset.rs:3`, `:16`, `:24`, `:38`, `:49`, `:58` | guard 뒤 memory/DB selector·history·process·tmux reset. 다른 명령까지 열리므로 전체 재사용 금지 |
+| tmux recreate | [T3 이전 tmux recreate](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/chat/actions/tmux_recreate.rs#L9), `:38`, `:57` | inflight admission 뒤 kill, 성공 때만 temp cleanup |
+| 세션 보존 relaunch | [T3 이전 tmux recreate](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/chat/actions/tmux_recreate.rs#L80), `:91`, `:102` | 관리 guard, account marker 보존, kill/cleanup/복원. herdr 후속 범위 |
+| pending 설정 소비 | `src/services/chat/actions/control.rs:225`, `:246`, `:334` | herdr로 바뀐 relaunch는 해제/다음 기동 안내; guarded provider reset 호출. 후속 범위 |
+| `/stop` | `src/services/chat/actions/stop.rs:84`, `:91`, `:75` | Herdr stop 결과에 답한 뒤 별도 cancel/cleanup 안 함 |
+| Herdr stop | `src/services/chat/stop/judged_stop.rs:310`, `:328` | interrupt intent + Escape. close 권한과 다름 |
 | 비강제 Cancel | `src/services/queue.rs` | holder stop, provider End 대기; 완료나 inflight 삭제로 위조하지 않음 |
 | 강제 Cancel | `src/services/queue/http_force.rs:32`, `:86` | exact owner/dispatch/nonce terminate + **queue purge**, restart에 purge 재사용 금지 |
 | session force-kill | `src/services/dispatched_sessions/herdr_kill.rs:17`, `:60`, `:88` | 같은 terminate 서비스, queue 보존. retry dispatch 등 HTTP 후처리 전체는 가져오지 않음 |
 | 명시 Terminate API | `src/server/routes/herdr_terminate.rs:40`, `:88`, `:93`, `:110` | 인증/switch, session_key+nonce, 선택한 pane proof, Retired만 HTTP 성공 |
-| exact 종료 서비스 | `src/services/discord/herdr_terminate.rs:400`, `:437` | owner/local node/location/nonce(`:453`), captured turn(`:477`), transition(`:482`), same actor/token(`:486`), fence(`:519`), row 재검사(`:548`), exact close(`:590`), end read(`:594`), retire CAS(`:596`), settlement(`:603`) |
-| 종료의 결과·postlude | `src/services/discord/herdr_terminate.rs:37`, `:61`, `:412`, `:224` | 기존 `after_retire`에서만 보유 exclusion 사용. retire CAS stale은 Indeterminate이며 성공 아님 |
+| exact 종료 서비스 | `src/services/chat/herdr_terminate.rs:400`, `:437` | owner/local node/location/nonce(`:453`), captured turn(`:477`), transition(`:482`), same actor/token(`:486`), fence(`:519`), row 재검사(`:548`), exact close(`:590`), end read(`:594`), retire CAS(`:596`), settlement(`:603`) |
+| 종료의 결과·postlude | `src/services/chat/herdr_terminate.rs:37`, `:61`, `:412`, `:224` | 기존 `after_retire`에서만 보유 exclusion 사용. retire CAS stale은 Indeterminate이며 성공 아님 |
 | exact close 권한 | `src/services/termination_audit/host_terminate.rs:116`, `:126`, `:132` | live switch + terminate warrant, 일반 cancel warrant를 close로 승격하지 않음 |
 | pane·server 정체성 | `src/services/session_host/herdr_gate.rs:141`, `:455`, `:473`, `:496`, `:658` | endpoint/session/pane/nonce fence, 같은 witness 서버에만 close 전달. 숫자 pane 재조회/다른 연결 fallback 금지 |
 | exclusion 보유 범위 | `src/services/turn_orchestrator/retired_exclusion.rs:14-23`, `:92-94` | transition + old execution fence + actor/token; `disconnect_session_keeping_provider` 사용 가능 |
 | 보존형 disconnect CAS | `src/db/dispatched_sessions/hosted_execution/http_force.rs:34`, `:45`, `:47` | retired/owner/nonce/dispatch 조건 아래 provider selector 유지. **successor Pending 설치 전에만 적용** |
-| `/clear`, `!clear` | `src/services/discord/commands/control.rs:510`, `:523`, `:552`, `:562`, `:573`, `:599` | transition 3초 timeout에도 계속 수행; queue/history/selector 폐기. restart와 의미가 다름 |
-| Herdr clear teardown | `src/services/discord/commands/control/clear_teardown.rs:70`, `:137`, `:179`, `:192` | 동일 `terminate_explicit_herdr` 서비스가 재사용 대상 |
-| clear 전용 부작용 | `src/services/discord/commands/control/clear_teardown.rs:175`, `:183`, `:186` | retired selector 삭제 postlude. `end_herdr` 전체를 그대로 호출하면 resume 보존 위반 |
-| clear의 기존 fallback·기록 | `src/services/discord/commands/control/clear_teardown.rs:150`, `:167`, `:80`, `:94`, `:97` | unknown/pool 없음은 end_unconfirmed 후 managed fallback 가능. tmux 전용 end record 차이는 후속으로 남기고 확대하지 않음 |
-| 소유 입력 종료 cleanup | `src/services/discord/commands/control/clear_teardown/execution_cleanup.rs:9`, `:42`, `:63`, `:112` | nonce/receipt/cleanup owner 전용 계약. restart에서 terminal 입력을 되살리는 용도로 쓰지 않음 |
+| `/clear`, `!clear` | `src/services/chat/actions/control.rs:510`, `:523`, `:552`, `:562`, `:573`, `:599` | transition 3초 timeout에도 계속 수행; queue/history/selector 폐기. restart와 의미가 다름 |
+| Herdr clear teardown | `src/services/chat/actions/control/clear_teardown.rs:70`, `:137`, `:179`, `:192` | 동일 `terminate_explicit_herdr` 서비스가 재사용 대상 |
+| clear 전용 부작용 | `src/services/chat/actions/control/clear_teardown.rs:175`, `:183`, `:186` | retired selector 삭제 postlude. `end_herdr` 전체를 그대로 호출하면 resume 보존 위반 |
+| clear의 기존 fallback·기록 | `src/services/chat/actions/control/clear_teardown.rs:150`, `:167`, `:80`, `:94`, `:97` | unknown/pool 없음은 end_unconfirmed 후 managed fallback 가능. tmux 전용 end record 차이는 후속으로 남기고 확대하지 않음 |
+| 소유 입력 종료 cleanup | `src/services/chat/actions/control/clear_teardown/execution_cleanup.rs:9`, `:42`, `:63`, `:112` | nonce/receipt/cleanup owner 전용 계약. restart에서 terminal 입력을 되살리는 용도로 쓰지 않음 |
 | hosted 상태·읽기 | `src/db/dispatched_sessions/hosted_execution.rs:27`, `:171`, `:228` | `Pending/Bound/Retired`; `Legacy/Known/Unknown`, lookup `Missing/Found/Unknown/Conflict` |
 | herdr 새 launch | `src/services/herdr_launch.rs:383`, `:395`, `:433`, `:466`, `:492`, `:515` | RuntimeHintFence → row → Retired hold 검사 → 새 nonce → Pending CAS/marker → create |
 | create/launch 결과 | `src/services/herdr_launch.rs:114`, `:210`, `:226` | `Created/NotSent/Indeterminate/CreatedUnconfirmed`; `Launched{evidence Ok/Err}/Indeterminate`; 불명 ACK는 Pending 유지, 재생성 금지 |
@@ -87,24 +87,24 @@ O-a는 child 활성화 전체가 아니고 S3는 command launch/취소 hook 자�
 | Codex 현재 시작 | `src/services/codex/herdr_turn.rs:196`, `:206`, `:309`, `:466` | fresh native selector=None/resume=false, 자기 Startup source, first input 뒤 Source attach |
 | Codex argv 가드 | `src/services/codex/tui_session_launch/launch_policy.rs:168`, `:176`, `:208`, `:254` | 준비 전과 최종 argv 모두 fresh-only 검증. resume 모드 지원을 따로 추가해야 함 |
 | Codex 출력 경계 | `src/services/codex/herdr_turn/first_input.rs:195`, `:208`, `:211`, `:225` | 첫 입력 뒤 hook/source/attach, 새 rollout 가정 offset=0. resume에 그대로 쓰면 과거 출력 중복 위험 |
-| transition 중 intake | `src/services/discord/router/message_handler/intake_turn/runtime_transition.rs:37` (삭제됨, #9307; 당시 37·43·78행) | 새 입력 durable tail, 기존 owner front는 원본 유지 + release wake |
-| busy owner 입력 | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:216`, `:239` | transition 실패는 `NotSent(session_transition_busy)` |
-| 기존 owner synthetic 시작 | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:621`, `src/services/discord/queue_io/input_owner/start.rs:13`, `:59` | retry original/ticket 보존·admission. idle context는 `owner_input.rs:909` → headless 거절로 돌아가므로 전용 연결 필요 |
-| 기존 transition lease/wake | `src/services/discord/session_transition.rs:38`, `:120`, `:145` | 실제 shared/channel mutex에만 borrow 허용, Drop 이후 installed-owner wake |
+| transition 중 intake | `src/services/chat/input/start/intake_turn/runtime_transition.rs:37` (삭제됨, #9307; 당시 37·43·78행) | 새 입력 durable tail, 기존 owner front는 원본 유지 + release wake |
+| busy owner 입력 | `src/services/chat/input/start/provider_dispatch/owner_input.rs:216`, `:239` | transition 실패는 `NotSent(session_transition_busy)` |
+| 기존 owner synthetic 시작 | `src/services/chat/input/start/provider_dispatch/owner_input.rs:621`, `src/services/chat/queue/input_owner/start.rs:13`, `:59` | retry original/ticket 보존·admission. idle context는 `owner_input.rs:909` → headless 거절로 돌아가므로 전용 연결 필요 |
+| 기존 transition lease/wake | `src/services/session_transition.rs:38`, `:120`, `:145` | 실제 shared/channel mutex에만 borrow 허용, Drop 이후 installed-owner wake |
 | owner 내구 상태 | `src/services/turn_orchestrator/queued_head/v2_types.rs:20`, `:38`, `:81`, `:93` | V2 optional handoff/effort intent, 원본/attempt/target epoch. r2부터 새 필드를 더하지 않고 seed를 `items`와 admission bind context에 둔다(3.5) |
 | 입력 없는 boot debt | `src/services/turn_orchestrator/queued_head/compat.rs:23` | `holds_input`는 items/head/retained/effort만 셈. r2의 seed는 items의 한 항목이라 추가 연결이 필요 없다 |
 | boot census 필터 | `src/services/turn_orchestrator/pending_queue_persistence/queued_recovery.rs:88`, `:92` | `v2_channels`가 holds_input/unfinished Claude handoff만 선택. r2의 seed가 든 파일은 holds_input으로 이미 선택된다 |
-| 부팅 큐/actor | `src/services/discord/runtime_bootstrap/queued_recovery.rs`의 `restore_worker_queues`·`restore_queued_work` | 큐 먼저 복원, actor dedup·persist 실패는 원본 Held, 그 뒤 inflight |
-| 부팅 intake gate | `src/services/discord/runtime_bootstrap.rs:34`, `:41` | 복원이 끝난 뒤 intake 오픈, installed-owner wake |
-| inflight 재수화 | `src/services/discord/recovery_engine/restore_inflight.rs:136`, `:198`, `:219` | receipt/Herdr settlement, runtime_kind absent legacy 허용, unknown/newer는 추정 복원 금지 |
-| TUI pending 재수화 | `src/services/discord/tui_prompt_relay/synthetic_start.rs`, `:2073` | pending index/worker 복원, prompt 자체 재전송 아님 |
-| auto-queue·진단 | `src/services/auto_queue/runtime.rs:485`, `src/services/discord/commands/diagnostics/reports.rs:46` | herdr reset 건너뜀/화면 unsupported. 후속 조각에서 처리 |
-| 루틴 reset·runtime clear | `src/services/routines/session_control.rs:105`, `src/services/discord/health/recovery.rs:267` | 같은 managed guard를 소비. 큐를 clear하는 후처리도 있으므로 restart에서 통째 호출하지 않음 |
+| 부팅 큐/actor | `src/services/chat/recovery/boot/queued.rs`의 `restore_worker_queues`·`restore_queued_work` | 큐 먼저 복원, actor dedup·persist 실패는 원본 Held, 그 뒤 inflight |
+| 부팅 intake gate | `src/services/discord/connect.rs:34`, `:41` | 복원이 끝난 뒤 intake 오픈, installed-owner wake |
+| inflight 재수화 | `src/services/chat/recovery/restore_inflight.rs:136`, `:198`, `:219` | receipt/Herdr settlement, runtime_kind absent legacy 허용, unknown/newer는 추정 복원 금지 |
+| TUI pending 재수화 | `src/services/chat/terminal/synthetic_start.rs`, `:2073` | pending index/worker 복원, prompt 자체 재전송 아님 |
+| auto-queue·진단 | `src/services/auto_queue/runtime.rs:485`, `src/services/chat/actions/reports.rs:46` | herdr reset 건너뜀/화면 unsupported. 후속 조각에서 처리 |
+| 루틴 reset·runtime clear | `src/services/routines/session_control.rs:105`, `src/services/chat/status/recovery.rs:267` | 같은 managed guard를 소비. 큐를 clear하는 후처리도 있으므로 restart에서 통째 호출하지 않음 |
 | 에이전트 상태·출력 API | `src/services/agents/turn.rs:321`, `src/server/routes/agents.rs:186`, `src/services/dispatched_sessions/output.rs:171` | row/session-key guard로 tmux capture/probe를 거절하거나 unsupported로 표시. 이후 진단 조각 |
 | 에이전트 CRUD·auth | `src/server/routes/agents_crud.rs`, `src/server/routes/provider_auth_profiles.rs:518` | legacy-tmux/auth-login target 가드. restart의 별도 경로가 이를 전역 개방하지 않음 |
 | 명시 resume rebind | `src/services/session_resume.rs:404` | herdr 설정이면 transcript 복사·binding·teardown 전에 HostUnsupported. restart 준비의 검증 포트와 구별 |
-| stale/relay 복구 | [stale_turn.rs · L191](https://github.com/itismyfield/AgentDesk/blob/33d1f4b5a9dce7023e2d0014e45a05ed6c530bba/src/services/discord/router/intake_gate/stale_turn.rs#L191), `src/services/discord/relay_recovery/apply.rs:100` | turn release 거절 시 token/state 보존. 새 incarnation 때문에 old token을 무조건 삭제하지 않음 |
-| watcher·idle·inflight 복구 | [T3 이전 host gate](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/host_gate.rs#L153), `src/services/discord/session_idle_cleanup.rs:75`, `src/services/discord/inflight/host_recovery_guard.rs` | herdr 설정 채널의 이름 기반 teardown/clear 건너뜀. restart activation으로 이 보호를 약화하지 않음 |
+| stale/relay 복구 | [stale_turn.rs · L191](https://github.com/itismyfield/AgentDesk/blob/33d1f4b5a9dce7023e2d0014e45a05ed6c530bba/src/services/discord/receive/stale_turn.rs#L191), `src/services/chat/relay_recovery/apply.rs:100` | turn release 거절 시 token/state 보존. 새 incarnation 때문에 old token을 무조건 삭제하지 않음 |
+| watcher·idle·inflight 복구 | [T3 이전 host gate](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/chat/tmux_watcher/host_gate.rs#L153), `src/services/chat/session/idle_cleanup.rs:75`, `src/services/chat/inflight/host_recovery_guard.rs` | herdr 설정 채널의 이름 기반 teardown/clear 건너뜀. restart activation으로 이 보호를 약화하지 않음 |
 | CLI·provider cleanup·활성 판정 | `src/cli/utils.rs`의 `kill_agentdesk_tmux_sessions_local`(퇴역 전), `src/services/provider_cli/session_guard.rs:199`, `src/services/provider/cancel_token_cleanup/executor.rs:162`, `src/services/session_activity.rs:49` | marker가 다른 host면 이름 기반 kill/probe를 거절/건너뜀. old nonce settlement와 별도 보호 |
 | TUI passthrough | `src/services/discord/commands/tui_passthrough.rs:176` | channel guard로 tmux passthrough 거절. `/model`·`/compact` 후속과 guard를 공유하므로 전역 우회 금지 |
 | I/O 관측의 대기 한계 | `src/services/session_host/herdr/transport.rs:30`, `:84`, `:159`, `src/services/claude/herdr_turn.rs:63`, `src/services/codex/herdr_turn.rs:56` | 기존 socket read/write timeout·read deadline, Claude SessionStart/Codex composer/source wait를 재사용. DB·알림/작업 scheduler의 진행은 별도 liveness 전제 |
@@ -119,30 +119,30 @@ O-a는 child 활성화 전체가 아니고 S3는 command launch/취소 hook 자�
 | `!restart` | `src/services/discord/commands/text_commands.rs`의 `handle_text_command`; `src/services/discord/commands/restart.rs:355`, `:371` | 기존 intake 뒤 message ID로 같은 공통 restart, 원 명령 메시지에 reply |
 | Herdr 전용 분기 | `src/services/discord/commands/restart.rs:262`, `:283`, `:298`; `src/services/discord/commands/restart/herdr.rs:28` | cfg(unix) Herdr 설정 채널은 기존 tmux reset/seed 전에 child로 분기·return. global managed guard는 유지 |
 | Operation·Gate | `src/services/turn_orchestrator/restart_operation.rs:3`, `:10`; `src/services/discord/commands/restart/herdr.rs:39`, `:43`, `:46`, `:54` | provider/token namespace+channel+요청 ID, 완료 결과 먼저 조회/획득 뒤 재확인. 첫 프로세스 메모리만이며 seedless crash 뒤 영속 같은op 보장0 |
-| detached worker·결과 cache | `src/services/discord/commands/restart/herdr.rs:57`, `:58`, `:59`, `:65`, `:66`; `src/services/discord/queue_io/input_owner/restart_gate.rs:22`, `:76` | snapshot→warn→spawn→종료 결과 저장→Gate 해제. caller 취소에도 worker를 보존하는 범위는 spawn 뒤, warn await 전후까지 무조건 완료라고 주장하지 않음 |
-| 선택·dispatch 결합 | `src/services/discord/commands/restart/herdr.rs:85`, `:105`, `:108`, `:124`, `:130`; `src/services/discord/herdr_terminate/restart_recovery.rs:20` | Known/placed/owner 동일만, row dispatch와 captured dispatch equality를 별도로 보유. Missing/unknown/unplaced는 seed 없이 보이는 실패 |
-| live exact 종료 | `src/services/discord/commands/restart/herdr.rs:156`; `src/services/discord/herdr_terminate/http_force.rs:47`; `src/services/discord/herdr_terminate.rs:477`, `:483`, `:520`, `:549`, `:590`, `:595`, `:597` | 기존 captured actor/token·transition·nonce fence·row 재확인·exact close·종료 확인·retire를 소비. 선취소·queue purge·직접 launch0 |
-| idle close 직후 crash의 명시 재진입 | `src/services/discord/commands/restart/herdr.rs:141`; `src/services/discord/herdr_terminate/restart_recovery.rs:32`, `:74`, `:90`, `:111`, `:134`, `:140`, `:149`, `:152` | 새 명시 요청이 Ended Bound/placed Pending을 fence 아래 다시 확인하고 retire/settle, close 재전송0. Retired는 proof(`:118`, `:125`)로 정리 재개. autonomous boot repair가 아님 |
-| captured turn 결산 | `src/services/discord/herdr_terminate.rs:314`, `:338`, `:355`, `:604`; `src/services/discord/herdr_terminate/restart_recovery.rs:152` | HostTerminated finalizer로 captured snapshot/token을 결산. restart child가 retry dispatch를 만들지 않음. tmux와 dispatch 최종 상태·재시도·게시 수 동등성은 PG 미검증 |
+| detached worker·결과 cache | `src/services/discord/commands/restart/herdr.rs:57`, `:58`, `:59`, `:65`, `:66`; `src/services/chat/queue/input_owner/restart_gate.rs:22`, `:76` | snapshot→warn→spawn→종료 결과 저장→Gate 해제. caller 취소에도 worker를 보존하는 범위는 spawn 뒤, warn await 전후까지 무조건 완료라고 주장하지 않음 |
+| 선택·dispatch 결합 | `src/services/discord/commands/restart/herdr.rs:85`, `:105`, `:108`, `:124`, `:130`; `src/services/chat/herdr_terminate/restart_recovery.rs:20` | Known/placed/owner 동일만, row dispatch와 captured dispatch equality를 별도로 보유. Missing/unknown/unplaced는 seed 없이 보이는 실패 |
+| live exact 종료 | `src/services/discord/commands/restart/herdr.rs:156`; `src/services/chat/herdr_terminate/http_force.rs:47`; `src/services/chat/herdr_terminate.rs:477`, `:483`, `:520`, `:549`, `:590`, `:595`, `:597` | 기존 captured actor/token·transition·nonce fence·row 재확인·exact close·종료 확인·retire를 소비. 선취소·queue purge·직접 launch0 |
+| idle close 직후 crash의 명시 재진입 | `src/services/discord/commands/restart/herdr.rs:141`; `src/services/chat/herdr_terminate/restart_recovery.rs:32`, `:74`, `:90`, `:111`, `:134`, `:140`, `:149`, `:152` | 새 명시 요청이 Ended Bound/placed Pending을 fence 아래 다시 확인하고 retire/settle, close 재전송0. Retired는 proof(`:118`, `:125`)로 정리 재개. autonomous boot repair가 아님 |
+| captured turn 결산 | `src/services/chat/herdr_terminate.rs:314`, `:338`, `:355`, `:604`; `src/services/chat/herdr_terminate/restart_recovery.rs:152` | HostTerminated finalizer로 captured snapshot/token을 결산. restart child가 retry dispatch를 만들지 않음. tmux와 dispatch 최종 상태·재시도·게시 수 동등성은 PG 미검증 |
 | clear 우선 postlude | `src/services/discord/commands/restart/herdr.rs:206`, `:207`, `:215`, `:223`, `:229`; `src/services/herdr_launch/clear_epoch.rs:44`, `:55` | snapshot epoch을 disconnect 전후 확인. 겹친 clear면 exact retired selector CAS 삭제; 아니면 selector 보존. CAS=false만으로 종료를 실패로 돌리지 않음 |
 | selector 보존 disconnect | `src/services/turn_orchestrator/retired_exclusion.rs:92`, `:102`; `src/db/dispatched_sessions/hosted_execution/http_force.rs:30-43`, `:53-58` | exclusion 아래 row owner/nonce/dispatch 조건으로 disconnect. 새 세션·다른 dispatch를 지우는 권한을 추가하지 않음 |
-| owner hold·release wake | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:175`, `:181`, `:613`; `src/services/discord/queue_io/input_owner/restart_gate.rs:76`, `:82`, `:83` | Gate 중 front hold, 결과 cache 뒤 Gate Drop의 notify/owner wake. 원본과 대기 큐를 재생성·폐기하지 않음 |
-| `!clear`·`/clear` | `src/services/discord/commands/text_commands.rs:100`; `src/services/discord/commands/control.rs:523`, `:530`; `src/services/herdr_launch/clear_epoch.rs:65`; `src/services/discord/commands/control/clear_teardown.rs:73` | 즉시 epoch 증가/clearing, transition timeout 후에도 진행, B1 startup/effect 대기. B2a postlude는 이를 재확인 |
-| 모듈 연결 | `src/services/discord/commands/restart.rs:14`; `src/services/discord/herdr_terminate.rs:4`; `src/services/discord/queue_io/input_owner/mod.rs:15`; `src/services/turn_orchestrator.rs:125` | 작은 child 선언. 새 V2/serde·trait·Core0 |
-| seed·일반 boot 미완 | `src/services/discord/commands/restart.rs:298`, `:312`; `src/services/discord/commands/restart/herdr.rs:26`; `src/services/discord/router/message_handler/headless_turn.rs:159`; `src/services/discord/runtime_bootstrap/queued_recovery.rs:50` | Herdr는 기존 tmux seed 전에 return하여 인사말 미시작을 응답. seed/admission/우선순위·일반 boot의 restart debt·successor Ready는 B2b |
+| owner hold·release wake | `src/services/chat/input/start/provider_dispatch/owner_input.rs:175`, `:181`, `:613`; `src/services/chat/queue/input_owner/restart_gate.rs:76`, `:82`, `:83` | Gate 중 front hold, 결과 cache 뒤 Gate Drop의 notify/owner wake. 원본과 대기 큐를 재생성·폐기하지 않음 |
+| `!clear`·`/clear` | `src/services/discord/commands/text_commands.rs:100`; `src/services/chat/actions/control.rs:523`, `:530`; `src/services/herdr_launch/clear_epoch.rs:65`; `src/services/chat/actions/control/clear_teardown.rs:73` | 즉시 epoch 증가/clearing, transition timeout 후에도 진행, B1 startup/effect 대기. B2a postlude는 이를 재확인 |
+| 모듈 연결 | `src/services/discord/commands/restart.rs:14`; `src/services/chat/herdr_terminate.rs:4`; `src/services/chat/queue/input_owner/mod.rs:15`; `src/services/turn_orchestrator.rs:125` | 작은 child 선언. 새 V2/serde·trait·Core0 |
+| seed·일반 boot 미완 | `src/services/discord/commands/restart.rs:298`, `:312`; `src/services/discord/commands/restart/herdr.rs:26`; `src/services/chat/input/start/headless_turn.rs:159`; `src/services/chat/recovery/boot/queued.rs:50` | Herdr는 기존 tmux seed 전에 return하여 인사말 미시작을 응답. seed/admission/우선순위·일반 boot의 restart debt·successor Ready는 B2b |
 
 ### 입력 출처와 불변식의 수락 경계
 
 | 출처 | 현재 file:line | B2a 수락·재시작 중 처리 |
 |---|---|---|
-| Discord 사람의 `/restart`·`!restart` | `src/services/discord/commands/restart.rs:334`, `:337`, `:346`, `:355`, `:371`; `src/services/discord/router/intake_gate.rs:516` | 기존 auth/policy 뒤 operation 고정, 같은 Herdr 종료 분기. 명령 자체를 인사말 seed로 접수하지 않음 |
-| Discord 사람의 일반 메시지 | `src/services/discord/router/intake_queue_transaction.rs:36`, `:43`, `:121`; `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:175` | owner에 접수된 original/receipt는 Gate 동안 hold, 해제 뒤 wake. 기존 captured 진행 턴은 중단 경고·HostTerminated 결산 대상 |
-| Discord 허용 봇/announce | `src/services/discord/router/intake_gate.rs:355`, `:491`, `:496`, `:514`, `:526`; `src/services/discord/router/intake_queue_transaction.rs:38`, `:45` | 기존 turn 필터·허용 봇 인증 예외·텍스트 명령 정책 유지. owner에 이미 접수한 original custody만 포함; 기존 cancel-preservation 차이를 사람과 같다고 확대하지 않음 |
-| 기타 봇 | `src/services/discord/router/intake_gate.rs:361`; `src/services/discord/router/intake_queue_transaction.rs:47` | 기존 비접수 정책 유지. 미접수 입력을 loss=0 계수에 넣지 않음 |
-| TUI 관측·claim된 실제 턴 | [T3 이전 claim](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tui_prompt_relay/synthetic_start/claim.rs#L54); `src/services/discord/tui_prompt_relay/synthetic_start_wiring.rs`의 `wire_tui_direct_synthetic_turn_start`; `src/services/discord/herdr_terminate.rs:477` | old inflight를 captured actor/token/snapshot으로 결산. TUI가 친 문자 `/restart`를 Discord 명령으로 새로 해석하는 경로0 |
+| Discord 사람의 `/restart`·`!restart` | `src/services/discord/commands/restart.rs:334`, `:337`, `:346`, `:355`, `:371`; `src/services/discord/receive.rs:516` | 기존 auth/policy 뒤 operation 고정, 같은 Herdr 종료 분기. 명령 자체를 인사말 seed로 접수하지 않음 |
+| Discord 사람의 일반 메시지 | `src/services/chat/input/queue_commit.rs:36`, `:43`, `:121`; `src/services/chat/input/start/provider_dispatch/owner_input.rs:175` | owner에 접수된 original/receipt는 Gate 동안 hold, 해제 뒤 wake. 기존 captured 진행 턴은 중단 경고·HostTerminated 결산 대상 |
+| Discord 허용 봇/announce | `src/services/discord/receive.rs:355`, `:491`, `:496`, `:514`, `:526`; `src/services/chat/input/queue_commit.rs:38`, `:45` | 기존 turn 필터·허용 봇 인증 예외·텍스트 명령 정책 유지. owner에 이미 접수한 original custody만 포함; 기존 cancel-preservation 차이를 사람과 같다고 확대하지 않음 |
+| 기타 봇 | `src/services/discord/receive.rs:361`; `src/services/chat/input/queue_commit.rs:47` | 기존 비접수 정책 유지. 미접수 입력을 loss=0 계수에 넣지 않음 |
+| TUI 관측·claim된 실제 턴 | [T3 이전 claim](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/chat/terminal/synthetic_start/claim.rs#L54); `src/services/chat/terminal/synthetic_start_wiring.rs`의 `wire_tui_direct_synthetic_turn_start`; `src/services/chat/herdr_terminate.rs:477` | old inflight를 captured actor/token/snapshot으로 결산. TUI가 친 문자 `/restart`를 Discord 명령으로 새로 해석하는 경로0 |
 | TUI 미제출 draft/직접 키 | `src/services/claude/herdr_turn/composer.rs:59`; `src/services/session_host/herdr_gate.rs:549`; `src/services/discord/commands/restart.rs:291` | durable queued original과 별개. pane 종료 때 중단될 수 있으며 직접 키 전체를 무손실 접수했다고 주장하지 않음 |
-| API·HTTP·루틴·iMessage 일반 시작 | `src/services/discord/router/message_handler/headless_turn.rs:159`, `:165`; `src/services/turn_host.rs:191` | 기존 executor_not_wired 거절 유지. 명시 Terminate API는 기존 별도 endpoint이며 restart seed 권한으로 확대하지 않음 |
-| restart 인사말·일반 boot | `src/services/discord/commands/restart.rs:298`, `:312`; `src/services/discord/commands/restart/herdr.rs:26`; `src/services/discord/runtime_bootstrap/queued_recovery.rs:50` | B2a 인사말 생성0. seed·admission·우선순위와 일반 boot의 restart 복구는 B2b 미완 |
+| API·HTTP·루틴·iMessage 일반 시작 | `src/services/chat/input/start/headless_turn.rs:159`, `:165`; `src/services/turn_host.rs:191` | 기존 executor_not_wired 거절 유지. 명시 Terminate API는 기존 별도 endpoint이며 restart seed 권한으로 확대하지 않음 |
+| restart 인사말·일반 boot | `src/services/discord/commands/restart.rs:298`, `:312`; `src/services/discord/commands/restart/herdr.rs:26`; `src/services/chat/recovery/boot/queued.rs:50` | B2a 인사말 생성0. seed·admission·우선순위와 일반 boot의 restart 복구는 B2b 미완 |
 
 수락 입력은 owner durable original/attempt로 보유한 입력이다. **B2a의 old pane 입력 차단 선형화는 transition+old nonce termination fence 획득**이며, 명령 수신·Gate 획득·종료 확인을 seed 내구 수락과 같게 취급하지 않는다. B2a에는 seed 내구 수락 자체가 없다. 이미 시작된 send는 기존 receipt로 `NotSent / acknowledged / uncertain`을 결산하며 uncertain은 맹목 재전송하지 않는다. queue/history purge는 추가하지 않는다.
 
@@ -180,11 +180,11 @@ tmux의 기존 오판까지 복제해 parity라고 부르지 않는다.
 owner original/ticket/receipt, 그리고 **owner의 기존 herdr 턴 경로**(Discord 메시지가 지금 쓰는 launch)를 연결한다.
 `clear_teardown::end_herdr`가 쓰는 종료 서비스는 재사용하고 clear의 selector 삭제 postlude는 재사용하지 않는다.
 
-3~5절의 짧은 파일 이름은 다음을 뜻한다: `owner_input.rs` = `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs`,
-`headless_turn.rs` = `src/services/discord/router/message_handler/headless_turn.rs`, `intake_turn.rs` = `src/services/discord/router/message_handler/intake_turn.rs`,
-`provider_dispatch.rs` = `src/services/discord/router/message_handler/provider_dispatch.rs`, `restart.rs` = `src/services/discord/commands/restart.rs`,
-`control.rs` = `src/services/discord/commands/control.rs`, `clear_teardown.rs`·`herdr_recovery.rs` = `src/services/discord/commands/control/` 아래,
-`herdr_terminate.rs` = `src/services/discord/herdr_terminate.rs`, `retired_exclusion.rs` = `src/services/turn_orchestrator/retired_exclusion.rs`,
+3~5절의 짧은 파일 이름은 다음을 뜻한다: `owner_input.rs` = `src/services/chat/input/start/provider_dispatch/owner_input.rs`,
+`headless_turn.rs` = `src/services/chat/input/start/headless_turn.rs`, `intake_turn.rs` = `src/services/chat/input/start/intake_turn.rs`,
+`provider_dispatch.rs` = `src/services/chat/input/start/provider_dispatch.rs`, `restart.rs` = `src/services/discord/commands/restart.rs`,
+`control.rs` = `src/services/chat/actions/control.rs`, `clear_teardown.rs`·`herdr_recovery.rs` = `src/services/chat/actions/control/` 아래,
+`herdr_terminate.rs` = `src/services/chat/herdr_terminate.rs`, `retired_exclusion.rs` = `src/services/turn_orchestrator/retired_exclusion.rs`,
 `http_force.rs` = `src/db/dispatched_sessions/hosted_execution/http_force.rs`, `handoff.rs` = `src/services/claude/herdr_turn/handoff.rs`,
 `first_input.rs` = `src/services/codex/herdr_turn/first_input.rs`, `herdr_launch.rs` = `src/services/herdr_launch.rs`, `turn_host.rs` = `src/services/turn_host.rs`,
 `herdr_kill.rs` = `src/services/dispatched_sessions/herdr_kill.rs`, `v2.rs`·`v2/…`·`v2_types.rs`·`compat.rs` = `src/services/turn_orchestrator/queued_head/` 아래.
@@ -199,7 +199,7 @@ r1(현 방향)은 restart 명령이 exclusion 안에서 lower `launch_herdr_sess
 
 | 항목 | 현 방향(r1): restart가 직접 launch | 새 방향(채택): seed를 큐 head에, launch는 owner 턴 |
 |---|---|---|
-| 흐름 | 종료(`src/services/discord/herdr_terminate.rs:400`) → disconnect(`retired_exclusion.rs:92`) → exclusion 안에서 provider 준비·`launch_herdr_session`(`src/services/herdr_launch.rs:383`)·attach → seed permit → 해제·wake | seed 원본을 큐 head에 내구 적재 → 종료 → disconnect → 해제·wake. launch는 owner 턴이 한다: `owner_input.rs:835` start_idle → `provider_dispatch.rs:337` drive → `src/services/claude/herdr_turn.rs:277` 또는 `src/services/codex/herdr_turn.rs:217` → `src/services/herdr_launch.rs:383` |
+| 흐름 | 종료(`src/services/chat/herdr_terminate.rs:400`) → disconnect(`retired_exclusion.rs:92`) → exclusion 안에서 provider 준비·`launch_herdr_session`(`src/services/herdr_launch.rs:383`)·attach → seed permit → 해제·wake | seed 원본을 큐 head에 내구 적재 → 종료 → disconnect → 해제·wake. launch는 owner 턴이 한다: `owner_input.rs:835` start_idle → `provider_dispatch.rs:337` drive → `src/services/claude/herdr_turn.rs:277` 또는 `src/services/codex/herdr_turn.rs:217` → `src/services/herdr_launch.rs:383` |
 | 이미 있는 선례 | 없음. launch를 턴 밖에서 부르는 생산 호출자가 없다 | 세션 강제 종료가 같은 모양이다: 종료 + selector 보존 disconnect(`src/services/dispatched_sessions/herdr_kill.rs`), 큐 보존, 해제 뒤 wake(`herdr_kill.rs`). 그 뒤 첫 입력이 Retired row 위에 successor를 띄운다(`src/services/herdr_launch.rs:439`~`:449`) |
 | 새로 만들 것 | lower launch용 lease accessor, Claude `launched_source`(`handoff.rs:40`) 분해, Codex composer→seed→attach 순서 재현, V2 restart intent + 부팅 census 연결, seed permit | seed 적재·철회·gate·permit 작은 child 1개, typed 연결 3곳. launch·attach·unplaced 해결·Pending 재사용은 기존 경로 그대로(`src/services/codex/herdr_turn.rs:249`~`:296`, `src/services/claude/herdr_turn.rs:397`~`:427`) |
 | B 비용 추정 | 리뷰 P2 반영 뒤 prod 14~18파일, 순증 +1050~1400. +1200을 넘겨 2분할 필요. `herdr_terminate.rs`(949줄)에 held-guard 진입점을 더하면 giant 경계(1,000줄)를 넘는다 | prod 13~15파일, 순증 +480~620. 한 리뷰 단위 |
@@ -245,13 +245,13 @@ seed 적재는 종료의 전제 조건이 아니다. 넣을 수 있으면 넣고
 6. 기존 exact terminate를 **row의 owner와 active dispatch에 묶어** 부른다(3.3). tmux 분기의 `mailbox_cancel_active_turn` 선취소는 쓰지 않는다.
    진행 중 턴이 있으면 먼저 손실 경고를 보인다. 서비스가 transition(`herdr_terminate.rs:481`)과 fence(`:519`)를 잡고 row·actor·token·dispatch를 다시 본 뒤
    exact close → 종료 관측 → retire CAS → captured 턴 결산을 한다. close 불명·provider 잔존·stale CAS·nonce 불일치는 실패다(9단계).
-   close부터 postlude까지는 운영자 경로처럼 요청 future와 분리해 돌린다(`src/services/discord/herdr_terminate/http_force.rs:15`의 방식). 끊긴 요청이 close와 결산 사이에서 멈추면 안 된다.
+   close부터 postlude까지는 운영자 경로처럼 요청 future와 분리해 돌린다(`src/services/chat/herdr_terminate/http_force.rs:15`의 방식). 끊긴 요청이 close와 결산 사이에서 멈추면 안 된다.
 7. `after_retire` postlude(exclusion 보유 중):
    - clear epoch이 3단계의 값과 다르거나 seed ticket이 clear 폐기로 끝났으면 **clear가 앞선 것**이다. selector를 clear 뜻대로 지우고
      (`clear_retired_selector_pg`, `http_force.rs:75`), 아직 큐에 있는 seed를 철회하고, superseded를 답한다(3.4).
    - 아니면 `disconnect_session_keeping_provider`(`retired_exclusion.rs:92`)를 dispatch 조건과 함께 실행한다. clear의 queue purge·history erase·catch-up discard는 부르지 않는다.
    - commit 미확인이었던 seed는 같은 ticket으로 다시 적재를 시도해 상태를 확정한다.
-   postlude가 끝나면 exclusion과 gate를 놓고 owner를 깨운다(`owner_input.rs:602`). HostTerminated 결산은 큐를 스스로 깨우지 않는다(`src/services/discord/turn_finalizer/finalize_context.rs:45`).
+   postlude가 끝나면 exclusion과 gate를 놓고 owner를 깨운다(`owner_input.rs:602`). HostTerminated 결산은 큐를 스스로 깨우지 않는다(`src/services/chat/finish/finalize_context.rs:45`).
 8. owner가 front인 seed를 시작한다. context가 보존된 시작이라 headless 진입(`owner_input.rs:912`)을 탄다. 여기에 **seed permit**을 둔다.
    origin이 owner의 내구 bind context에서 읽은 `RestartSeed`일 때만 `headless_turn.rs:159`의 판정을 intake와 같은 판정(`turn_host.rs:198`)으로 바꾸고, row를 context의 종료 대상 nonce와 대조한다.
    - 그 nonce의 실행이 **아직 돌고 있으면** 거절한다(재시작이 끝나지 않았다). 알림과 함께 종결하고, 그 뒤 대기 입력은 살아 있는 세션으로 간다.
@@ -259,7 +259,7 @@ seed 적재는 종료의 전제 조건이 아니다. 넣을 수 있으면 넣고
      채널 transition과 그 nonce의 termination fence 아래 owner·nonce·dispatch와 종료 증거를 다시 고정하고, 기존 `execution_end`/`retire_confirmed` 및 disconnect CAS를 끝낸다.
      이 복구는 새 close를 보내지 않는다. live·unconfirmed·row 이동이면 보이는 실패로 seed를 종결한다. 기존 inflight 복구만 공정하게 실행된다고 가정하지 않는다.
    - row가 그 nonce의 Retired이고 context의 dispatch가 아직 row에 남아 있으면, 같은 selector 보존 disconnect CAS를 먼저 끝낸다(postlude 전 crash의 마무리).
-   - 그 밖의 headless 시작은 지금처럼 `executor_not_wired`다(#8125). 일반 ingress(`src/services/discord/queue_io/input_owner/start.rs:13`)는 이 source를 가진 시작을 만들지 못하게 거절한다.
+   - 그 밖의 headless 시작은 지금처럼 `executor_not_wired`다(#8125). 일반 ingress(`src/services/chat/queue/input_owner/start.rs:13`)는 이 source를 가진 시작을 만들지 못하게 거절한다.
    B-main 첫 커밋에서 seed가 이 경로로 `launch_herdr_session`에 닿고, permit 이전의 `start_waits` 구간과 `headless_turn.rs`의 `replay_start::Request::refusal` 판정~`intake_turn.rs`의 `TurnStart::launch` 사이에서
    tmux 이름 기반 reset·reconcile·clear가 herdr 채널에 실행되지 않음을 실제 진입 시험으로 확인한다. 걸리는 단계가 있으면 그 가드는 두고 seed를 intake 형 시작(`owner_input.rs:922`)으로 돌린다.
 9. 실패 응답. 종료가 거절·불명으로 끝나면 **먼저 보이는 실패를 답하고 그 뒤 seed를 철회**한다(기존 대기 입력 취소와 같은 terminal receipt).
@@ -270,7 +270,7 @@ seed 적재는 종료의 전제 조건이 아니다. 넣을 수 있으면 넣고
     - Queued/Attempt: "인사말을 대기열에 등록". Settled: "인사말 turn이 시작됐습니다". Retained: 기존 실패 문구. seed 없음: `restart.rs:99`의 "인사말 turn 시작 실패: 사유".
     `Admission::Accepted`나 launch 반환을 Ready로 말하지 않는다. Ready는 seed ticket의 Settled receipt, successor nonce의 Bound, source binding으로 판정한다.
 
-**seed 제출의 세 단계와 crash.** owner의 첫 입력은 물리 제출(`src/services/discord/queue_io/input_owner/effect.rs:96`), receipt 결산(`:130`), source bind가 따로 일어난다.
+**seed 제출의 세 단계와 crash.** owner의 첫 입력은 물리 제출(`src/services/chat/queue/input_owner/effect.rs:96`), receipt 결산(`:130`), source bind가 따로 일어난다.
 - 제출 전 crash: seed는 unsent로 큐에 돌아간다. 부팅 뒤 row가 여전히 종료 대상 nonce의 Retired면 다시 시작한다. launch가 이미 다른 nonce의 Pending·Bound를 남겼으면 **합류하지 않고 보이는 거절로 끝낸다**(B2b 판정 2026-11-14: reserve 전에는 그 successor가 이 seed의 것이라는 내구 증거가 없다. 사용자는 `/restart`를 다시 하면 된다). 남은 Pending은 다음 입력의 기존 Pending 확인이 푼다.
 - 제출 뒤·receipt 전 crash: seed는 **불명**이다. 다시 보내지 않고 retained + 알림으로 끝낸다. Ready를 말하지 않는다.
 - receipt 뒤·bind 전 crash: seed는 전달로 확정이고, 부팅 뒤 기존 Pending 확인이 Bound를 만든 때 Ready다.
@@ -292,15 +292,15 @@ Claude는 `launched_source`(`handoff.rs:40`)가 account·transcript·cursor·ino
 
 ### 3.3 dispatch 실행 중 재시작 (사용자 결정 1)
 
-**tmux가 하는 일.** `/restart`는 진행 중 턴을 취소하고(`restart.rs:223`~`:227`, `src/services/discord/mailbox_stop.rs:5`) 세션을 reset한다.
-취소된 턴은 자기 dispatch를 완료로도 실패로도 만들지 않는다(`src/services/discord/turn_bridge/post_loop_finalize.rs:437`, `:439`). restart는 dispatch 상태를 쓰지 않고 재시도 dispatch도 만들지 않는다.
+**tmux가 하는 일.** `/restart`는 진행 중 턴을 취소하고(`restart.rs:223`~`:227`, `src/services/chat/stop/mailbox.rs:5`) 세션을 reset한다.
+취소된 턴은 자기 dispatch를 완료로도 실패로도 만들지 않는다(`src/services/chat/turn_bridge/post_loop_finalize.rs:437`, `:439`). restart는 dispatch 상태를 쓰지 않고 재시도 dispatch도 만들지 않는다.
 사용자에게 보이는 것은 손실 경고, 재시작 결과, 인사말이다.
 
 **herdr r3.** 거절하지 않고 같은 결과를 낸다.
-- terminate를 row의 owner와 active dispatch에 묶는다(`src/services/discord/herdr_terminate/http_force.rs:23`의 `Expected`). 서비스가 captured 턴의 dispatch와 fence 아래 row의 dispatch를 대조한다(`herdr_terminate.rs:498`~`:505`, `:549`).
-- 결산은 HostTerminated다. captured hosted episode만 끝내고 dispatch 상태는 쓰지 않는다(`src/services/discord/turn_finalizer/finalize_context.rs:41`). 출력 소유는 기존 reader에 남는다.
+- terminate를 row의 owner와 active dispatch에 묶는다(`src/services/chat/herdr_terminate/http_force.rs:23`의 `Expected`). 서비스가 captured 턴의 dispatch와 fence 아래 row의 dispatch를 대조한다(`herdr_terminate.rs:498`~`:505`, `:549`).
+- 결산은 HostTerminated다. captured hosted episode만 끝내고 dispatch 상태는 쓰지 않는다(`src/services/chat/finish/finalize_context.rs:41`). 출력 소유는 기존 reader에 남는다.
 - postlude의 selector 보존 disconnect가 그 dispatch 조건으로 row에서 dispatch를 떼어낸다(`http_force.rs:44`, `:55`). 새 seed 턴은 옛 dispatch를 물려받지 않는다.
-- 상속 금지는 새 seed 턴에 한정한다. 이후 backlog 입력의 thread/card dispatch 재발견은 `src/services/dispatches/thread_reuse.rs:247`, `src/services/discord/router/message_handler/intake_turn.rs`의 tmux 기준선을 그대로 따른다.
+- 상속 금지는 새 seed 턴에 한정한다. 이후 backlog 입력의 thread/card dispatch 재발견은 `src/services/dispatches/thread_reuse.rs:247`, `src/services/chat/input/start/intake_turn.rs`의 tmux 기준선을 그대로 따른다.
 - HTTP 강제 종료의 `fail_or_retry`(현재 `src/services/dispatched_sessions/termination/task_effects.rs:6`)는 부르지 않는다. 재시도 dispatch 0, 중복 게시 0.
 
 | 경합·경계 | 처리 |
@@ -333,7 +333,7 @@ async task의 TLS를 await 너머 설치하지 않는다. sync execute의 등록
 | herdr launch 턴 | 시작할 때 `Launching`을 등록하고 그때의 epoch을 기억한다(RAII, 끝나면 대기자를 깨움) | `src/services/claude/herdr_turn.rs:277`, `src/services/codex/herdr_turn.rs:217`의 launch 직전 |
 | launch | Pending CAS 뒤 CheckEpoch, worker의 실제 create 직전 BeginEffect. 허가 실패면 자기 unsent Pending을 retire하고 끝낸다 | `herdr_launch.rs:484` 뒤, `:588`의 기존 retire |
 | launch 턴 | 첫 입력 CheckEpoch 후 실제 composer mutation 직전 BeginEffect. 허가 없으면 제출하지 않는다 | 기존 취소 확인 옆(`src/services/claude/herdr_turn.rs:254`, `src/services/codex/herdr_turn.rs:398`) |
-| clear | 폐기에서 launch 중 턴의 미제출 입력도 terminal로 결산한다(다시 시작 0) | `src/services/discord/mailbox_finish.rs`의 `mailbox_clear_channel` 경로. 기존 동작인지 B-clear 첫 시험이 확인 |
+| clear | 폐기에서 launch 중 턴의 미제출 입력도 terminal로 결산한다(다시 시작 0) | `src/services/chat/queue/mailbox_finish.rs`의 `mailbox_clear_channel` 경로. 기존 동작인지 B-clear 첫 시험이 확인 |
 | clear | 종료 단계에서 등록된 launch가 끝나기를 기다린 뒤(기존 launch I/O 상한) row를 읽어 처리한다 | `clear_teardown.rs:137` |
 | restart | 3단계에서 읽은 epoch을 postlude와 응답에서 대조한다 | 3.1 7·10단계 |
 
@@ -371,7 +371,7 @@ restart와 만나는 시점별 결과:
 ### 3.5 crash·부팅·롤백 (P2-6)
 
 seed가 적재된 요청에서는 seed 원본과 그 admission context가 **유일한 내구 기록**이다. 새 V2 필드, 새 serde enum variant, 버전 상향은 없다.
-부팅은 기존 순서(큐 → inflight → intake 오픈, `src/services/discord/runtime_bootstrap/queued_recovery.rs:48`, `src/services/discord/runtime_bootstrap.rs:34`) 그대로이고 gate와 epoch은 메모리라 사라진다.
+부팅은 기존 순서(큐 → inflight → intake 오픈, `src/services/chat/recovery/boot/queued.rs:48`, `src/services/discord/connect.rs:34`) 그대로이고 gate와 epoch은 메모리라 사라진다.
 
 | crash 시점 | 부팅 때 상태 | 결과 |
 |---|---|---|
@@ -383,7 +383,7 @@ seed가 적재된 요청에서는 seed 원본과 그 admission context가 **유�
 | 실패 응답 뒤, seed 철회 전 | seed가 남음 | permit 거절 알림이 한 번 더. 무응답 종료 없음 |
 | seed 없는 재시작(3.6)의 어느 시점 | 내구 기록 없음 | tmux와 같다. 옛 실행이 끝났으면 다음 입력이 새 세션을 띄우고, 재시작 결과 메시지는 없을 수 있다 |
 
-- **롤백**: 옛 바이너리는 seed를 context가 있는 headless 시작으로 읽고(`src/services/discord/queue_io/input_owner/origin.rs:42`), herdr 채널이라 `executor_not_wired`로 거절해
+- **롤백**: 옛 바이너리는 seed를 context가 있는 headless 시작으로 읽고(`src/services/chat/queue/input_owner/origin.rs:42`), herdr 채널이라 `executor_not_wired`로 거절해
   기존 typed 시작 실패(retained + 알림)로 종결한다. 큐 항목이라 다시 쓸 때 지워지지 않는다. 사람 입력은 영향이 없다.
   시작 실패 사유를 새 `StartFailureKind` variant로 만들지 않는다(`v2_types.rs:200`). 기존 kind + 사유 문자열을 쓴다.
 - **기존 intent와의 공존**: `effort_restart`가 미결이면 seed를 넣지 않고 재시작한다(3.6). restart는 그 intent를 건드리지 않는다.
@@ -408,7 +408,7 @@ seed가 적재된 요청에서는 seed 원본과 그 admission context가 **유�
 - seed가 없으면 수락 시점은 종료의 fence다. 그 전에 시작한 전달은 옛 세션으로 가는 정상 전달이다.
 - seed가 없으면 gate·permit·철회가 쓰이지 않는다. clear 우선은 epoch이 그대로 맡는다(3.4).
 - seed가 없으면 crash 뒤 내구 기록이 없다(3.5 마지막 행). tmux의 kill 뒤·seed 전 crash와 같다.
-- `effort_restart` intent를 만드는 생산 호출자는 지금 없다(`prepare_effort`의 생산 호출은 조회용 `None`뿐, `src/services/discord/queue_io/input_owner/effort_continue.rs:19`). 이 행은 #8109가 들어온 뒤에 도달한다.
+- `effort_restart` intent를 만드는 생산 호출자는 지금 없다(`prepare_effort`의 생산 호출은 조회용 `None`뿐, `src/services/chat/queue/input_owner/effort_continue.rs:19`). 이 행은 #8109가 들어온 뒤에 도달한다.
 
 ### 3.7 A 조각과의 접점 (P2-2·P2-5 of d1)
 
@@ -480,22 +480,22 @@ A는 `0060c4dd`에서 구현됐고 리뷰 중이다. r3도 B를 **두 리뷰 단
 | 새 `src/services/herdr_launch/clear_epoch.rs` | 채널 epoch, `Launching` RAII, launch 종료 대기 | +80~110 |
 | `src/services/herdr_launch.rs` (781줄) | Pending CAS 뒤 epoch 확인과 기존 unsent retire 호출 | +12~18 |
 | `src/services/claude/herdr_turn.rs`(905줄), `src/services/claude/herdr_turn/handoff.rs`, `src/services/codex/herdr_turn.rs`(852줄) | `Launching` 등록, 첫 입력 직전 확인 | +25~40 |
-| `src/services/discord/commands/control.rs` **(940줄, giant 경계 근처)** | clear 시작의 epoch 올림 한 줄과 전달 | +4~6 |
-| `src/services/discord/commands/control/clear_teardown.rs` | launch 종료 대기, row 재읽기 처리, Retired selector CAS | +45~65 |
-| `src/services/discord/commands/control/herdr_recovery.rs` | launch 중 턴을 일반 clear 경로로 | +8~12 |
+| `src/services/chat/actions/control.rs` **(940줄, giant 경계 근처)** | clear 시작의 epoch 올림 한 줄과 전달 | +4~6 |
+| `src/services/chat/actions/control/clear_teardown.rs` | launch 종료 대기, row 재읽기 처리, Retired selector CAS | +45~65 |
+| `src/services/chat/actions/control/herdr_recovery.rs` | launch 중 턴을 일반 clear 경로로 | +8~12 |
 | owner의 clear 폐기(`src/services/turn_orchestrator/queued_head/v2/control.rs`) | claim된 미제출 front의 terminal 결산. 기존 동작이면 변경 0 | +0~25 |
 
 | B-main 파일 | 넣는 것 | 순증 |
 |---|---|---|
 | `src/services/discord/commands/restart.rs` | herdr 분기 한 갈래, 응답 문구 연결 | +20~30 |
 | 새 `src/services/discord/commands/restart/herdr.rs` | row 분기표, epoch 읽기, 묶인 종료 호출과 1회 재시도, postlude, ticket 상태별 응답, 철회 | +190~240 |
-| 새 `src/services/discord/herdr_terminate/restart.rs` (+부모 `mod` 한 줄) | owner·dispatch에 묶고 요청과 분리해 도는 종료 진입점. `herdr_terminate.rs`(949줄) 본문은 건드리지 않는다 | +50~70 |
-| 새 `src/services/discord/queue_io/input_owner/restart_seed.rs` (+`mod.rs` 한 줄) | operation→ticket·원본·context, 적재 시도, ticket 상태, 철회, in-flight gate, permit(거절·대기·남은 disconnect) | +150~200 |
-| `src/services/discord/queue_io/input_owner/origin.rs`, `start.rs` | `RestartSeed` origin, 일반 ingress의 source 거절 | +15~20 |
+| 새 `src/services/chat/herdr_terminate/restart.rs` (+부모 `mod` 한 줄) | owner·dispatch에 묶고 요청과 분리해 도는 종료 진입점. `herdr_terminate.rs`(949줄) 본문은 건드리지 않는다 | +50~70 |
+| 새 `src/services/chat/queue/input_owner/restart_seed.rs` (+`mod.rs` 한 줄) | operation→ticket·원본·context, 적재 시도, ticket 상태, 철회, in-flight gate, permit(거절·대기·남은 disconnect) | +150~200 |
+| `src/services/chat/queue/input_owner/origin.rs`, `start.rs` | `RestartSeed` origin, 일반 ingress의 source 거절 | +15~20 |
 | 새 `src/services/turn_orchestrator/queued_head/v2/source_admission/restart_seed.rs`, `v2.rs` | 단위 뒤 삽입과 bind index 이동, ticket 상태 조회, 사람 선행 이동 가드 | +50~70 |
 | `src/services/turn_orchestrator/queued_head/v2/source_admission.rs` **(giant 1,028줄)** | 삽입 위치 판별 연결 2~4줄만 | +4 |
-| `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs` **(giant 1,567줄)** | gate 대기 분기, 기존 대기 예외에 origin 한 갈래 | +8~12 |
-| `src/services/discord/router/message_handler/headless_turn.rs` **(giant 1,545줄)** | `:159`의 판정 선택 분기만. 검증은 child에 둔다 | +6~10 |
+| `src/services/chat/input/start/provider_dispatch/owner_input.rs` **(giant 1,567줄)** | gate 대기 분기, 기존 대기 예외에 origin 한 갈래 | +8~12 |
+| `src/services/chat/input/start/headless_turn.rs` **(giant 1,545줄)** | `:159`의 판정 선택 분기만. 검증은 child에 둔다 | +6~10 |
 | `src/services/turn_host.rs` | seed용 진입 판정(intake 판정 재사용) | +10~15 |
 | A의 포트를 부르는 연결(`provider_dispatch.rs`의 Codex 턴 조립 등 1~2파일) | seed origin → typed resume 요청 | +10~20 |
 
@@ -545,7 +545,7 @@ tmux와 herdr 각각 idle·busy·queue 2개·resume·실패·동시 clear를 같
 | 전제/집중 항목 | 코드 증거와 막을 방법 또는 남은 반례 |
 |---|---|
 | herdr server·정책 | `src/services/herdr_launch.rs:390` LegacyDedicated restore-off fresh witness, UserDefault grant `:456`; `src/services/session_host/herdr_gate.rs:496` 같은 서버. 버전 문자열이 아닌 기존 프로토콜/권한 판정을 사용하며 런타임 설정값은 이 레그에서 확인하지 않음 |
-| pane identity | `src/services/discord/herdr_terminate.rs:452`, `:548`, `src/services/session_host/herdr_gate.rs:455` old nonce/owner/location + witnessed exact close. 같은 숫자 pane 재사용은 새 권한 아님 |
+| pane identity | `src/services/chat/herdr_terminate.rs:452`, `:548`, `src/services/session_host/herdr_gate.rs:455` old nonce/owner/location + witnessed exact close. 같은 숫자 pane 재사용은 새 권한 아님 |
 | launch 인자 | Claude `handoff.rs:17/29/85`, Codex `launch_policy.rs:176/208/254`, `herdr_launch.rs:734`. 기존 설정·계정·source 검증을 통과시켜야 하며 resume-only 가드 완화 금지 |
 | 경계 시각 | request 도착·seed commit(수락)·fence·close effect·retire·해제/wake·owner의 Pending commit·seed submit·source attach를 분리. 이전 uncertain 입력은 replay하지 않음. 직접 native draft는 접수 원본 보장 밖임을 명시 |
 | 동시성 경합 | exclusion은 old fence→retire→old disconnect까지. clear는 timeout 후 진행하므로 postlude와 응답에서 clear epoch을 대조한다(3.4). 해제 뒤 launch까지는 owner 단일 actor·FIFO·Pending CAS가 막는다(3.0). 두 번째 요청은 큐의 seed를 자기 seed로 쓰고, Cancel/Terminate/actor 교체는 nonce·token 불일치로 보이는 실패 |
@@ -553,7 +553,7 @@ tmux와 herdr 각각 idle·busy·queue 2개·resume·실패·동시 clear를 같
 | 문서로만 선언한 가드 | seed의 단위 뒤 적재·ticket 상태·철회, in-flight gate, seed permit(거절·대기·남은 disconnect), ingress의 source 거절, 묶인 종료 진입점, clear epoch과 launch의 두 확인, clear의 launch 대기와 Retired CAS는 **새 구현·시험이 필요한 포트**다. 기존 transition/fence가 이것까지 제공한다고 주장하지 않음 |
 | seed의 headless 진입 | herdr에서 headless 시작은 지금 전부 거절이라 `headless_turn.rs`의 `replay_start::Request::refusal` 뒤 구간이 herdr 채널로 생산에서 돈 적이 없다. intake와 공유하는 reconcile(`intake_turn.rs`의 `Selection`·`TurnStart`)은 확인했으나 구간 전체는 B 첫 커밋의 실제 진입 시험으로 확인해야 한다. #8125와 같은 문을 좁게 여는 것이므로 그 일감과 순서를 맞춘다 |
 | 잘못된 0/PASS | 모델/current refusal의 안전 GREEN≠parity; owner Accepted/launch Launched≠Ready; PG skip/시험0≠PASS. 실제 물리 효과·선택 수·원본 receipt와 결과 메시지로 판정 |
-| 기존 결함 넓히지 않음 | `src/services/discord/commands/control/provider_reset.rs:58`의 tmux recreate bool을 소비하지 않고 `:70` Applied로 끝나는 기존 가능성, clear teardown unknown fallback은 그대로 두고 herdr 성공 판단에 복제하지 않음. launch 중인 턴에 대한 clear의 보류(`control/herdr_recovery.rs:158`)는 r3의 B-clear가 고친다(main 동작은 모델의 `MainClear`). create 응답이 불명인 Pending의 종료 미확인(`clear_teardown.rs:202`)은 기존 계약으로 남는다. 새 이슈/PR은 이 레그에서 쓰지 않음 |
+| 기존 결함 넓히지 않음 | `src/services/chat/actions/control/provider_reset.rs:58`의 tmux recreate bool을 소비하지 않고 `:70` Applied로 끝나는 기존 가능성, clear teardown unknown fallback은 그대로 두고 herdr 성공 판단에 복제하지 않음. launch 중인 턴에 대한 clear의 보류(`control/herdr_recovery.rs:158`)는 r3의 B-clear가 고친다(main 동작은 모델의 `MainClear`). create 응답이 불명인 Pending의 종료 미확인(`clear_teardown.rs:202`)은 기존 계약으로 남는다. 새 이슈/PR은 이 레그에서 쓰지 않음 |
 
 ## 6. 설계 당시의 검증 범위
 
@@ -594,6 +594,6 @@ r3에서 사용자 결정을 반영한 `HerdrRestartOwner`로 채택안을 검�
 - B2b 판정 (2026-11-14): 소유 증거 없는 successor 합류 금지(3.1·3.5), unplaced Pending 거절 안내 문구, Retired row는 종료 없이 seed만 적재.
 - r3 (2026-11-13): 사용자 결정 4건 반영(dispatch 중 재시작, clear 우선, 인사말 순서는 불가피 차이, seed 불가 시에도 재시작)과 리뷰 d2의 P2 5건(전송 중 단위 뒤 적재, ticket 상태와 clear epoch, seed 제출 세 단계, 옛 pane 전달 기준, tmux 차이 전수). B를 B-clear·B-main으로 분할, 모델 63 cfg.
 
-<!-- doc-path-refs: proposed herdr_turn/restart_resume.rs src/services/discord/herdr_terminate/restart.rs -->
+<!-- doc-path-refs: proposed herdr_turn/restart_resume.rs src/services/chat/herdr_terminate/restart.rs -->
 
 <!-- doc-path-refs: removed src/services/routines/session_control.rs -->

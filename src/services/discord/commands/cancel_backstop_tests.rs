@@ -1,14 +1,15 @@
 #[cfg(test)]
 use crate::domain::ids::MessageId;
 use crate::domain::ids::{ChannelId, UserId};
-use crate::services::discord::id_bridge;
+use crate::services::chat::ids;
 #[cfg(test)]
+#[path = "cancel_backstop_tests/slash_clear.rs"]
 mod slash_clear;
 #[cfg(test)]
-pub(in crate::services::discord) use slash_clear::slash_clear_for_test;
+pub(in crate::services::chat) use slash_clear::slash_clear_for_test;
 
 #[cfg(test)]
-use crate::services::discord::health::test_support::queued_for_process;
+use crate::services::chat::status::test_support::queued_for_process;
 use std::any::Any;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -21,8 +22,8 @@ use axum::routing::post;
 use poise::serenity_prelude as serenity;
 use serde_json::{Value, json};
 
-use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
-use crate::services::discord::{Data, Error};
+use crate::services::chat::terminal::relay_e2e::discord_mock;
+use crate::services::chat::{Data, Error};
 #[cfg(test)]
 use crate::services::turn_orchestrator::Intervention;
 #[cfg(test)]
@@ -180,7 +181,7 @@ impl ActionTransport {
 }
 
 pub async fn while_switching(
-    shared: &Arc<crate::services::discord::SharedData>,
+    shared: &Arc<crate::services::chat::SharedData>,
     channel: ChannelId,
     during: impl Future<Output = ()>,
 ) {
@@ -303,7 +304,7 @@ async fn slash_result(
             presence: None,
         });
     let mut user = serenity::User::default();
-    user.id = id_bridge::sdk_user(author);
+    user.id = ids::sdk_user(author);
     user.name = "cancel-command-action".into();
     let interaction: serenity::CommandInteraction = serde_json::from_value(json!({
         "id": "60163003",
@@ -378,7 +379,7 @@ async fn unauthorized_slash_actions_leave_interactions_unanswered_and_fast_mode_
     let thread = parent + 100;
     mock.add_thread(thread, parent);
     let transport = ActionTransport::new(mock).await;
-    let shared = crate::services::discord::make_shared_data_for_tests();
+    let shared = crate::services::chat::make_shared_data_for_tests();
     shared.settings.write().await.owner_user_id = Some(42);
     let author = UserId::new(43);
     let fast_modes = shared.settings.read().await.channel_fast_modes.clone();
@@ -443,9 +444,9 @@ fn pending(author: UserId, id: MessageId) -> Intervention {
 
 #[tokio::test]
 async fn actual_stop_action_keeps_hold_and_queued_input_pg() {
-    use crate::services::discord::{self, queue_io::cancel_backstop_test_support as wake};
-    use discord::turn_finalizer::test_support::{register_ended_process, register_running_process};
-    use discord::zombie_foreground_release::cancel_backstop_test_support::install_release_pause;
+    use crate::services::chat::{self, queue::cancel_backstop_test_support as wake};
+    use chat::finish::test_support::{register_ended_process, register_running_process};
+    use chat::zombie_foreground_release::cancel_backstop_test_support::install_release_pause;
     use std::time::Duration;
 
     let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
@@ -463,13 +464,13 @@ async fn actual_stop_action_keeps_hold_and_queued_input_pg() {
         (ProviderKind::Claude, 60163031, false, false, false),
         (ProviderKind::Codex, 60163041, true, true, true),
     ] {
-        let mut shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let mut shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
         shared.settings.write().await.owner_user_id = Some(author.get());
         let channel = ChannelId::new(id);
         let parent = ChannelId::new(id + 4);
         if provider == ProviderKind::Codex {
-            discord::session_runtime::remember_thread_parent_for_tests(channel, parent);
+            chat::session_runtime::remember_thread_parent_for_tests(channel, parent);
             assert!(
                 shared
                     .mailbox(parent)
@@ -498,7 +499,7 @@ async fn actual_stop_action_keeps_hold_and_queued_input_pg() {
             &mailbox,
             channel,
             pending(author, queued_id),
-            &discord::queue_persistence_context(&shared, &provider, channel),
+            &chat::queue_persistence_context(&shared, &provider, channel),
         )
         .await
         .unwrap();
@@ -518,7 +519,7 @@ async fn actual_stop_action_keeps_hold_and_queued_input_pg() {
             let pause = install_release_pause(channel);
             let replace_turn = async {
                 pause.wait(Duration::from_secs(5)).await;
-                discord::mailbox_finish_turn_if_matches(
+                chat::mailbox_finish_turn_if_matches(
                     &data.shared,
                     &data.provider,
                     channel,
@@ -593,10 +594,11 @@ async fn actual_stop_action_keeps_hold_and_queued_input_pg() {
 }
 
 #[cfg(test)]
+#[path = "cancel_backstop_tests/tool_call_tests"]
 mod tool_call_tests {
     use super::*;
     use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
-    use crate::services::discord::commands::tool_call::{cmd_thinking, cmd_tool_call};
+    use crate::services::chat::actions::tool_call::{cmd_thinking, cmd_tool_call};
     use crate::services::tui_o::cutover::{record_thread_child, test_override};
     use crate::services::tui_o::store::tool_card_switch::{Level, ToolCardSwitch as Display};
 
@@ -655,7 +657,7 @@ mod tool_call_tests {
         ] {
             let _boot = match kind {
                 Some(kind) => test_override::force_channels(&[(parent, kind)]),
-                None => crate::services::discord::catch_up::classification_order_tests::agy_boot(
+                None => crate::services::chat::catch_up::classification_order_tests::agy_boot(
                     parent, "book",
                 ),
             };
@@ -663,7 +665,7 @@ mod tool_call_tests {
                 crate::config::session_hosts::force_for_test(Some("book"), &[(parent, "book")])
             });
             let data = Data {
-                shared: crate::services::discord::make_shared_data_for_tests(),
+                shared: crate::services::chat::make_shared_data_for_tests(),
                 token: String::new(),
                 provider,
             };
@@ -698,7 +700,7 @@ mod tool_call_tests {
         let _boot = test_override::force_channels(&[(101, ClaudeTui)]);
         let transport = ActionTransport::new(discord_mock::DiscordMockState::new()).await;
         let data = Data {
-            shared: crate::services::discord::make_shared_data_for_tests(),
+            shared: crate::services::chat::make_shared_data_for_tests(),
             token: String::new(),
             provider: ProviderKind::Claude,
         };

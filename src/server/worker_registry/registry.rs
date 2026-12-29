@@ -235,7 +235,7 @@ impl SupervisedWorkerRegistry {
                 }
             }
             ServerWorkerId::RemoteAgentMailbox => {
-                use crate::services::discord::pg_wakeup::{FALLBACK, subscribe_intake};
+                use crate::services::chat::pg_wakeup::{FALLBACK, subscribe_intake};
                 use adk_runtime::services::remote_agent_mailbox::{WAKE_TARGET, is_home, run};
 
                 if let Some(pool) = self.pg_pool.clone().filter(|_| is_home()) {
@@ -248,7 +248,7 @@ impl SupervisedWorkerRegistry {
                 }
             }
             ServerWorkerId::RemoteAgentMailboxSweep => {
-                use crate::services::discord::pg_wakeup::{FALLBACK, subscribe_intake};
+                use crate::services::chat::pg_wakeup::{FALLBACK, subscribe_intake};
                 use adk_runtime::services::remote_agent_mailbox::{WAKE_TARGET, sweep};
 
                 if let Some(pool) = self.require_pg_pool(spec, "postgres pool unavailable") {
@@ -262,7 +262,7 @@ impl SupervisedWorkerRegistry {
                 if let Some(pool) = self.require_pg_pool(spec, "postgres pool unavailable") {
                     let waker = self.health_registry.clone();
                     self.register_tokio(spec, move || {
-                        use crate::services::discord::pg_wakeup::{self, Topic};
+                        use crate::services::chat::pg_wakeup::{self, Topic};
 
                         let wakeups = futures::stream::select(
                             pg_wakeup::subscribe(&pool, Topic::DelegationResult).into_stream(),
@@ -370,7 +370,7 @@ impl SupervisedWorkerRegistry {
                 }
             }
             ServerWorkerId::ProjectPlanner | ServerWorkerId::ProjectRunner => {
-                use crate::services::discord::pg_wakeup;
+                use crate::services::chat::pg_wakeup;
                 use crate::services::project_engine::planner::{planner_loop, runner_loop};
                 use crate::services::project_engine::{Engine, tool::Runner};
                 use crate::services::routines::discord_port::RoutineBotHttpPort;
@@ -384,7 +384,7 @@ impl SupervisedWorkerRegistry {
                 };
                 let engine = Engine {
                     agent_ports: crate::server::worker_registry::project_agent_ports(),
-                    close_decision: crate::services::discord::decisions::project::conclude,
+                    close_decision: crate::services::chat::decisions::project::conclude,
                     pool: pool.clone(),
                     node: self.cluster_runtime.instance_id().to_owned(),
                     bots: self

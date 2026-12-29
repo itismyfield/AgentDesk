@@ -1,0 +1,1 @@
+agentdesk src/services/discord/runtime_bootstrap/spawns_tests.rs services::discord::runtime_bootstrap::spawns::tests::stale_nonce_cannot_commit_persistence_or_remove_newer_marker agentdesk src/services/discord/connect/spawns_tests.rs services::chat::connect::spawns::tests::stale_nonce_cannot_commit_persistence_or_remove_newer_marker

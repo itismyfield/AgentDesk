@@ -1,4 +1,4 @@
-use crate::services::discord::formatting::text_reply;
+use crate::services::chat::formatting::text_reply;
 
 use poise::serenity_prelude as discord;
 use sqlx::PgPool;
@@ -7,8 +7,8 @@ use super::publication::Audience;
 use super::{followup, publication, runtime};
 use crate::db::decisions::discussion::{self as store, Admission, Source};
 use crate::db::decisions::requests::{self, Lifecycle, RequestRow};
-use crate::services::discord::settings::bot_settings_allow_channel;
-use crate::services::discord::{Data, Error, SharedData};
+use crate::services::chat::settings::bot_settings_allow_channel;
+use crate::services::chat::{Data, Error, SharedData};
 use crate::services::tui_input::human_frame::author_name;
 
 const PAGE: u8 = 100;
@@ -90,7 +90,7 @@ pub async fn select(
         return Ok(Selection::Refused);
     };
     let source = if let Some(digest) = &request.work_digest {
-        let Some(ctx) = crate::services::discord::outbound::bot_http::context(&shared.http) else {
+        let Some(ctx) = crate::services::chat::outbound::bot_http::context(&shared.http) else {
             return Ok(Selection::Refused);
         };
         if index > 1
@@ -197,7 +197,7 @@ pub async fn catch_up(
             match adk_runtime::services::discord_http::admitted(thread.messages(http, query)).await
             {
                 Err(error)
-                    if crate::services::discord::http::is_missing_message_or_channel(&error) =>
+                    if crate::services::chat::http::is_missing_message_or_channel(&error) =>
                 {
                     return Ok(store::close_deleted_post(pool, request.request_id).await?);
                 }

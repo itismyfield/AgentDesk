@@ -14,7 +14,7 @@ pub use binding::{
 };
 mod binding {
     use crate::domain::provider::ProviderKind;
-    use crate::services::discord::health::ThreadTurnRuntime;
+    use crate::services::chat::status::ThreadTurnRuntime;
     use axum::{Json, http::StatusCode};
     use serde_json::json;
     pub fn target_error(
@@ -160,7 +160,7 @@ fn start_redirect(
     ))
 }
 
-use crate::services::discord::health::{HealthRegistry, HttpStart, ThreadTurnRuntime};
+use crate::services::chat::status::{HealthRegistry, HttpStart, ThreadTurnRuntime};
 
 pub async fn delegation_requester(
     pool: &sqlx::PgPool,
@@ -331,7 +331,7 @@ impl AgentTurnTarget {
         registry: &HealthRegistry,
         source: Option<String>,
         metadata: Option<serde_json::Value>,
-    ) -> Result<HttpStart, crate::services::discord::HeadlessTurnStartError> {
+    ) -> Result<HttpStart, crate::services::chat::HeadlessTurnStartError> {
         let channel_name_hint = (self.thread.is_none()
             && !self.primary_channel.chars().all(|ch| ch.is_ascii_digit()))
         .then_some(self.primary_channel);
@@ -367,7 +367,7 @@ pub async fn prepare_start(
         .prepare_http_start(registry, source, metadata)
         .await
         .map_err(|error| {
-            use crate::services::discord::HeadlessTurnStartError::InvalidTarget;
+            use crate::services::chat::HeadlessTurnStartError::InvalidTarget;
             let status = match error {
                 InvalidTarget(_) => StatusCode::UNPROCESSABLE_ENTITY,
                 _ => StatusCode::SERVICE_UNAVAILABLE,
@@ -384,7 +384,7 @@ impl RequesterWaker for HealthRegistry {
         worker: u64,
         details: &serde_json::Value,
     ) -> Result<(), String> {
-        crate::services::discord::delegation_card::edit(self, origin, worker, details).await
+        crate::services::chat::delegation_card::edit(self, origin, worker, details).await
     }
     async fn wake(&self, pool: &sqlx::PgPool, wake: RequesterWake) -> Result<(), String> {
         let refused = |(status, error): (StatusCode, String)| format!("{status}: {error}");
@@ -525,7 +525,7 @@ pub fn turn_presence(
     id: &str,
 ) -> serde_json::Value {
     let target = resolve_direct_bound_target(bindings, id, None, None).ok();
-    let status = crate::services::discord::health::turn_presence_status;
+    let status = crate::services::chat::status::turn_presence_status;
     target
         .and_then(|target| status(target.channel_id))
         .unwrap_or(serde_json::Value::Null)

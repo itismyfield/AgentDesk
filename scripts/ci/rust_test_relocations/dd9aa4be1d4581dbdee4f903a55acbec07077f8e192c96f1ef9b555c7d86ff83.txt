@@ -1,0 +1,1 @@
+agentdesk src/services/discord/commands/node/home_pg_tests.rs services::discord::commands::node::home_pg_tests::node_pg_borrowed_owner_transaction_rolls_back_and_read_failure_is_not_local_pg agentdesk src/services/discord/commands/node/home_pg_tests.rs services::chat::actions::node::home_pg_tests::node_pg_borrowed_owner_transaction_rolls_back_and_read_failure_is_not_local_pg

@@ -1,5 +1,5 @@
 if run_check guards "TUI relay e2e harness unit tests (#5065/#5997)"; then
-# self-test-inputs: @script-tests docs/e2e-continuous/bundles.schema1.json src/services/session_notice/injected_prompt_policy.rs src/services/discord/commands/**
+# self-test-inputs: @script-tests docs/e2e-continuous/bundles.schema1.json src/services/session_notice/injected_prompt_policy.rs src/services/chat/actions/** src/services/discord/commands/**
 # #5997: only test_assertions was wired here, so eight sibling modules covering
 # the same scenario machinery compiled in review and executed nowhere.
 unittest_log="$(mktemp)" unittest_rc=0

@@ -865,7 +865,7 @@ mod login_admission_tests {
             }
 
             fn owner_port(&self) -> crate::services::hosted_launch::OwnerPort {
-                crate::services::discord::SESSION_OWNER_PORT
+                crate::services::chat::SESSION_OWNER_PORT
             }
             fn hook_events(&self) -> broadcast::Receiver<HookEvent> {
                 panic!("no launch host")

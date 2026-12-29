@@ -143,7 +143,7 @@ checked, so it cannot pad the anchor set):
 sym:<module>::<path>::<Symbol>
 ```
 
-Paths are written from `src/services/discord/`; a path that starts with
+Paths are written from `src/services/chat/`; a path that starts with
 `provider`, `turn_orchestrator` or `tui_o` is written from `src/services/`.
 
 - **Existence is proven by the compiler.** Every `sym:` anchor here has a
@@ -419,7 +419,7 @@ following the [current recovery notes](tui-o-writer-canary-runbook.md#9-resolve-
 |---|---|
 | First-seen source: no stored cursor or rotation link; a Resume without a verified parent starts Pending and raises `BoundaryPending`. An earlier unread binding also forces Pending. | `src/services/tui_o/writer/rotation.rs:592–604`; `src/services/tui_o/writer/past_bind.rs:24–34` |
 | Pending spools history and new rows but derives no delivery work. It is not a completed delivery or a discarded source. | `src/services/tui_o/store/rotation.rs:23–29`; `src/services/tui_o/writer/rotation/owe.rs:37–42` |
-| This build has no operator boundary-resolution command. Ordinary `/clear` starts a fresh session. The writer settles the previous prefix once it verifies the switch and drains the source. | `docs/tui-o-writer-canary-runbook.md` §9; `src/services/discord/commands/control/clear_teardown.rs` |
+| This build has no operator boundary-resolution command. Ordinary `/clear` starts a fresh session. The writer settles the previous prefix once it verifies the switch and drains the source. | `docs/tui-o-writer-canary-runbook.md` §9; `src/services/chat/actions/control/clear_teardown.rs` |
 | Existing `BoundaryResolved` records retain `from` and `excluded_range: 0..from`; writer startup applies Pending → `Owed { from }` and replays retained records. | `ChannelStore::apply_resolved_boundaries`; `Sources::resume_selected` |
 | The historical prefix `[0, from)` is excluded; records starting at or after `from` remain owed, subject to the existing parent mask. | `src/services/tui_o/store/ledger.rs:75–82`; `src/services/tui_o/writer/rotation/owe.rs:37–42` |
 | Pending is not collectible; both the writer collector and the direct store GC path refuse it. | `src/services/tui_o/writer/rotation.rs`; `src/services/tui_o/store/rotation.rs:135–140`; `src/services/tui_o/store/spool.rs:588–596` |

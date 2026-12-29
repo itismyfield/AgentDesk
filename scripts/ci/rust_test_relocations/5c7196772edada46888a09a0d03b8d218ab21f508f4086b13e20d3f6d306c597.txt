@@ -1,0 +1,1 @@
+adk-discord src/services/discord/task_notification_delivery/tests.rs services::discord::task_notification_delivery::tests::missing_pool_refuses_task_card_without_post adk-chat src/services/chat/cards/tests.rs services::chat::cards::tests::missing_pool_refuses_task_card_without_post

@@ -90,11 +90,11 @@ M7은 Herdr에서 잰 값이라 `기준 동작` 칸에만 쓴다. hc와 rex의 �
 | 6 | `POST /api/agents/{id}/turn/stop` | 활성 턴만 멈춘다. 다른 대상이면 거절한다 | 같음(코드) | 같음(코드) | `stop_routes_keep_a_runtime_turn_on_another_host_pg`, 4번 |
 | 7 | UI·API Terminate/force-kill | 실행이 달라 사전에 거절하면 409, 종료 시도 뒤 확인 불능이면 500 | 같음(시험) | 같음(시험) | `act_route_wrong_nonce_zero_effect_pg`, `act_route_endpoint_lost_after_close_is_indeterminate_pg`, `a_close_ends_nothing_but_the_recorded_process` |
 | 8 | `/cancel-queued` | 번호로 대기 글을 취소한다 | 같음(코드) | 같음(코드) | `cancel_queued_t4_scope_and_authorization`, `cancel_queued_t10_invalid_explicit_id_never_clears` |
-| 9 | DM 대화와 채널 알림 | DM으로 턴을 시작하지 않는다. 알림은 채널 또는 스레드로 보낸다 | 같음(코드) | 같음(코드) | `src/services/discord/router/intake_gate.rs:191`, `turn_start_rejects_dm_user_id_without_starting_in_the_channel_pg`. 옛 발신 기록은 `dm_session_routes_outbox_delivery_through_provider_bot` |
+| 9 | DM 대화와 채널 알림 | DM으로 턴을 시작하지 않는다. 알림은 채널 또는 스레드로 보낸다 | 같음(코드) | 같음(코드) | `src/services/discord/receive.rs:191`, `turn_start_rejects_dm_user_id_without_starting_in_the_channel_pg`. 옛 발신 기록은 `dm_session_routes_outbox_delivery_through_provider_bot` |
 | 10 | Claude `/model` | 저장하고 다음 새 세션부터 적용했다 | 다름(시험) · 유휴 시 다음 글에서 같은 대화를 새 모델로 연다 | 다름(시험) · hc와 동일 | `a_claude_model_changed_on_a_resting_session_applies_to_the_next_turn_of_the_conversation`, M12·U4 |
 | 11 | Claude `/effort`·`/fast` | 기동 중이면 적용하고 없으면 저장한다. ultra는 56번 | 같음(코드) | 같음(코드) | `a_session_core_takes_effort_and_compact_at_rest_pg`, `truthful_failed_fast_save_never_publishes_or_resets_live_pg`. fast 성공은 공통 경로만 확인 |
-| 12 | Codex 메시지 본문 `/model` | 턴을 열지 않고 슬래시 명령을 안내한다 | 같음(코드) | 같음(코드) | `src/services/discord/router/message_handler/pre_admission_control.rs:66`, `route_branch_table_is_pinned` |
-| 13 | Codex `/effort`·ultra | 저장하고 같은 대화를 새 설정으로 연다 | 같음(코드) | 같음(코드) | `src/services/discord/commands/effort_restart/hosted.rs:175`, `effort_restart_resumes_the_ended_thread_while_an_older_cursor_drains` |
+| 12 | Codex 메시지 본문 `/model` | 턴을 열지 않고 슬래시 명령을 안내한다 | 같음(코드) | 같음(코드) | `src/services/chat/input/start/pre_admission_control.rs:66`, `route_branch_table_is_pinned` |
+| 13 | Codex `/effort`·ultra | 저장하고 같은 대화를 새 설정으로 연다 | 같음(코드) | 같음(코드) | `src/services/chat/actions/effort_restart/hosted.rs:175`, `effort_restart_resumes_the_ended_thread_while_an_older_cursor_drains` |
 | 14 | tmux→Herdr 넘김 | tmux 호스트가 은퇴했다 | 해당 없음 | 해당 없음 | #10482 `9b3828bab0`, `tmux_session_assignments_reject_nonempty_legacy_config`. 현행 전환은 50–53번 |
 | 15 | 터미널 배치 | 채널마다 작업 공간·탭·칸을 나눴다 | 충족(사용자 확인) · 채널마다 hc 세션 | 충족(사용자 확인) · 채널마다 rex 세션 | `contract_create_naming_and_korean_channel`. 창 배치에 대한 사용자 확인은 4절에 있다 |
 | 16 | 첫 글과 유휴 후속 글 | 첫 글에 세션을 열고 뒤의 글은 같은 세션에 한 번씩 넣는다 | 같음(실측) · M1–3·M22 | 같음(실측) · M1·M5·M23 | `the_queue_owner_submits_the_first_prompt_of_the_session_its_turn_created`. 오래 쉰 기록은 M21, 진행 중 합류는 1번 |
@@ -104,12 +104,12 @@ M7은 Herdr에서 잰 값이라 `기준 동작` 칸에만 쓴다. hc와 rex의 �
 | 20 | iMessage 답장 대상 | 원래 보낸 대화로 답장을 돌려보낸다 | 미확인 | 미확인 | `the_v1_contract_names_the_guid_and_both_reply_commands`는 원문 식별자와 회신 명령만 확인한다. 외부 전송 뒤 수신처 미측정 |
 | 21 | 입력 반응 | 합류를 확인하면 ➕를 한 번 붙인다 | 같음(코드) | 같음(코드) | `native_direct_injection_stays_pending_until_join_and_never_shows_mailbox`, 1번 |
 | 22 | `!clear`·`/clear` | 세션을 끝내고 다음 글을 새 대화로 연다 | 같음(시험) | 같음(시험) | `clear_retires_a_live_turn_without_inflight_pg`, `a_clear_after_the_move_opens_a_new_conversation_on_the_new_core` |
-| 23 | clear 직전 종료 기록 | 끝난 세션의 요약과 사용량을 남긴다 | 같음(코드) | 같음(코드) | `src/services/discord/commands/control/clear_teardown/clear_end_record.rs:10`, `non_tmux_clear_closes_the_stopped_session_and_resets_tokens_pg`는 종료·토큰 경계 |
+| 23 | clear 직전 종료 기록 | 끝난 세션의 요약과 사용량을 남긴다 | 같음(코드) | 같음(코드) | `src/services/chat/actions/control/clear_teardown/clear_end_record.rs:10`, `non_tmux_clear_closes_the_stopped_session_and_resets_tokens_pg`는 종료·토큰 경계 |
 | 24 | `!restart`·`/restart` | 종료 확인 후 같은 대화로 다시 열고 인사한다. 확인할 수 없으면 거절한다 | 같음(실측) · Claude·Codex 각 5/5 M11, M22 | 같음(실측) · Claude 5/5 M11, M23. Codex 5/5 M28 | `a_restart_retires_a_core_session_unasked_only_once_it_ended_pg`, `unconfirmed_restart_recovery_keeps_row_and_sends_nothing_pg` |
 | 25 | restart 인사말 순서 | 인사말을 먼저 보내고 기다리던 글을 이어 보낸다 | 같음(코드) | 같음(코드) | U5, `restart_replays_busy_inputs_after_the_greeting_once_pg`는 두 provider의 공통 대기열을 확인한다 |
 | 26 | provider reset | 살아 있는 세션을 초기화하지 않는다. recreate는 은퇴했다 | 같음(시험) | 같음(코드) | `a_clear_goes_ahead_on_any_host_while_a_reset_refuses_a_kept_session_pg` |
-| 27 | `/resume`·API resume-previous | 현재 실행을 끝내고 확인한 이전 대화로 다시 연다 | 같음(코드) | 같음(코드) | `src/services/discord/commands/restart/hosted.rs:379`, `resume_refuses_a_session_whose_runtime_runs_another_session_pg` |
-| 28 | 강제 recovery·doctor | 확인하지 못한 세션은 거절한다. 자동 큐 reset과 루틴 전용 reset은 폐지됐다 | 같음(코드) | 같음(코드) | `src/services/discord/health/recovery.rs:61`, `unconfirmed_restart_recovery_keeps_row_and_sends_nothing_pg`는 종료 확인 경계 |
+| 27 | `/resume`·API resume-previous | 현재 실행을 끝내고 확인한 이전 대화로 다시 연다 | 같음(코드) | 같음(코드) | `src/services/chat/actions/restart_hosted.rs:379`, `resume_refuses_a_session_whose_runtime_runs_another_session_pg` |
+| 28 | 강제 recovery·doctor | 확인하지 못한 세션은 거절한다. 자동 큐 reset과 루틴 전용 reset은 폐지됐다 | 같음(코드) | 같음(코드) | `src/services/chat/status/recovery.rs:61`, `unconfirmed_restart_recovery_keeps_row_and_sends_nothing_pg`는 종료 확인 경계 |
 | 29 | AgentDesk 재시작 뒤 실행 복원 | 떠 있는 세션에 다시 붙고 끝난 세션은 정리한다 | 같음(실측) · M4 | 같음(실측) · M4 | `a_restart_reconnects_a_running_core_session_and_retires_an_ended_one_pg`. 외부 등록은 72번 |
 | 30 | 터미널 서버 재시작 뒤 빈 셸 | 실제 프로그램과 남은 셸을 가려 정리한다 | 같음(실측) · 재기동 3/3 M26 | 같음(실측) · 재기동 3/3 M26, 프로그램 종료 뒤 정리 M27, 셸에서 다른 프로그램이 돌면 유지 2/2 M34. 수정 전 누적 M9·M10 | `an_idle_shell_a_restarted_server_left_ends_with_its_row`는 rex 정리 시험. `a_program_that_ended_in_a_block_rex_left_open_is_gone`은 종료 판정만 본다. 답 도중 끝난 프로그램과 이미 끝난 실행의 `!restart`가 남기던 블록 없는 rex 세션은 `a_claude_exit_mid_turn_posts_its_output_and_one_exit_notice_pg`, `a_restart_retires_a_core_session_unasked_only_once_it_ended_pg`가 본다 |
 | 31 | 주기적 유휴 정리 | 지정 시간이 지난 실행만 끝내고 대화 선택자를 보존한다 | 같음(시험) | 같음(시험) | `hosted_idle_six_hour_scan_rechecks_occupancy_before_disconnect_pg`, `hc_idle_ordinary_thread_pg`, `rex_idle_ordinary_thread_pg` |
@@ -118,7 +118,7 @@ M7은 Herdr에서 잰 값이라 `기준 동작` 칸에만 쓴다. hc와 rex의 �
 | 34 | 루틴 스레드 유휴 정리 | 루틴 답을 다 게시하면 다음 정리 때 끝낸다. 턴 종료나 대화 복구 정보를 확인하지 못했거나 다른 턴이 있으면 1시간 기준을 유지한다 | 같음(코드) | 같음(시험) | `hosted_idle_scan_retires_routine_threads_after_one_hour_pg`, `rex_idle_claude_routine_pg` |
 | 35 | 스레드의 preferred node | 부모 설정을 상속하는 스레드는 부모가 고른 노드로 간다 | 같음(코드) | 같음(코드) | `a_thread_shows_the_node_it_inherits_from_its_parent_pg`는 상속 설정, `thread_launch_decision_table_pg`와 `red_hosted_turn_and_child_thread_launch_uses_registry`는 기동 경계. 노드 간 실측은 68–71번 |
 | 36 | 스레드의 엔진과 답 | 부모가 지정한 엔진에서 첫 글에 답한다 | 같음(실측) · M3·M22 | 같음(실측) · M5·M23 | 부모가 이동해도 이미 열린 스레드가 끝날 때까지 남는 동작은 `a_live_thread_stays_on_its_core_when_its_parent_moves_and_follows_once_it_ended`에서만 확인 |
-| 37 | API로 실행 중인 스레드에 글 보내기 | 지정한 스레드에 바로 넣는다 | 같음(코드) | 같음(코드) | `src/services/discord/health/thread_turn.rs:30`, `concurrent_channel_and_thread_turns_both_listed_pg`는 대상 구분 |
+| 37 | API로 실행 중인 스레드에 글 보내기 | 지정한 스레드에 바로 넣는다 | 같음(코드) | 같음(코드) | `src/services/chat/status/thread_turn.rs:30`, `concurrent_channel_and_thread_turns_both_listed_pg`는 대상 구분 |
 | 38 | API로 비어 있는 스레드 시작 | 부모의 엔진으로 첫 세션을 연다 | 같음(코드) | 같음(코드) | `first_thread_start_keeps_its_rowless_store_watched_pg`, `decision_cold_thread_starts_once_with_the_approved_input_pg` |
 | 39 | 오래 쉰 자식 세션 정리 | 끝난 스레드의 행과 저장소만 지운다 | 같음(코드) | 같음(코드) | `thread_child_store_retires_only_after_its_rows_gc_delete_and_its_next_input_resumes_it_pg`, `thread_child_writer_owing_output_refuses_retirement_and_keeps_writer_and_store_pg` |
 | 40 | Claude `/compact` | 유휴 세션에 한 번 보내고 완료까지 다음 글을 보류한다 | 같음(시험) | 같음(시험) | `core_claude_compact_holds_followup_and_setting_retirement_until_its_output` |
@@ -149,7 +149,7 @@ M7은 Herdr에서 잰 값이라 `기준 동작` 칸에만 쓴다. hc와 rex의 �
 | 65 | 같은 노드의 첫 두 글 | 순서대로 한 번씩 들어간다 | 같음(실측) · 2/2, 간격 3.239초 | 같음(실측) · M14 | M25, M14. M14의 rex는 시작한 창이다. `ordinary_claude_resumes_after_exit`는 첫 입력 하나만 확인한다 |
 | 66 | 같은 노드의 스레드 답 | 묶은 스레드에 글마다 답이 한 번 온다 | 같음(실측) · 두 글에 각 1회 | 같음(실측) · 두 글에 각 1회 | M25, M14, `a_new_claude_thread_accepts_its_first_input_before_any_binding_and_posts_once_pg`는 일반 스레드다. 이어 연 쪽이 rex인 실물은 미확인 |
 | 67 | 같은 노드의 부모 채널 | 부모 답 0건 | 같음(실측) · 0건 M25 | 같음(실측) · 0건 M14 | 66번 시험도 부모 답 수를 증명하지 않는다 |
-| 68 | 다른 노드의 Claude 묶기 | 세션이 있는 노드에서 찾아 묶고 원래 창을 닫으면 같은 대화로 잇는다 | 같음(실측) · 첫 답에서 낱말 회상 | 미확인 · 실행 자리 없음 | M19. `src/services/discord/external_adopt/binding.rs:25–132`에서 실행 노드와 소유자 대조 |
+| 68 | 다른 노드의 Claude 묶기 | 세션이 있는 노드에서 찾아 묶고 원래 창을 닫으면 같은 대화로 잇는다 | 같음(실측) · 첫 답에서 낱말 회상 | 미확인 · 실행 자리 없음 | M19. `src/services/chat/session/adopt/binding.rs:25–132`에서 실행 노드와 소유자 대조 |
 | 69 | 다른 노드의 첫 두 글 | 순서대로 한 번씩 들어간다 | 같음(실측) · 2/2, 간격 2.021초 | 미확인 · 실행 자리 없음 | M19 정상 기동 때. 배포와 겹친 0/2는 72번, `restart_forwards_registered_thread_history_once_in_order_pg` |
 | 70 | 다른 노드의 스레드 답 | 글마다 답 한 번 | 같음(실측) · 원글 참조 각 1건 | 미확인 · 실행 자리 없음 | M19. 둘째 답의 문구는 기대와 달랐다. 여기서는 게시 횟수만 판정한다 |
 | 71 | 다른 노드의 부모 채널 | 부모 답 0건 | 같음(실측) · 0건 | 미확인 · 실행 자리 없음 | M19. M7은 예전 Herdr 기록이다 |

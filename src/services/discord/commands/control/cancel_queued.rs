@@ -1,19 +1,17 @@
 use super::super::super::{Error, check_auth, formatting::Context};
 use super::super::autocomplete;
 use crate::domain::ids::MessageId;
-use crate::services::discord::formatting::text_reply;
-use crate::services::discord::id_bridge;
-use crate::services::discord::queue_io::waiting_inputs::list_waiting_inputs;
-use crate::services::discord::queue_io::{
+use crate::services::chat::formatting::text_reply;
+use crate::services::chat::ids;
+use crate::services::chat::queue::waiting_inputs::list_waiting_inputs;
+use crate::services::chat::queue::{
     CancelAllReport, CancelledInput, mailbox_cancel_all_waiting,
     mailbox_cancel_queued_primary_message,
 };
-use crate::services::discord::session_notice::public_input;
+use crate::services::chat::session_notice::public_input;
 use poise::serenity_prelude::{CreateAutocompleteResponse, UserId};
 
-pub(in crate::services::discord::commands) fn parse_queued_message_id(
-    raw: &str,
-) -> Option<MessageId> {
+pub(in crate::services::chat::actions) fn parse_queued_message_id(raw: &str) -> Option<MessageId> {
     let raw = raw.trim();
     let id = if let Some(path) = raw.strip_prefix("https://discord.com/channels/") {
         let [guild, channel, message]: [&str; 3] =
@@ -34,14 +32,14 @@ pub(in crate::services::discord::commands) fn parse_queued_message_id(
 
 #[doc = "지정한 대기 글을 취소합니다. 번호를 비우면 기다리는 글만 모두 취소합니다"]
 #[poise::command(slash_command, rename = "cancel-queued")]
-pub(in crate::services::discord) async fn cmd_cancel_queued(
+pub(in crate::services::chat) async fn cmd_cancel_queued(
     ctx: Context<'_>,
     #[description = "대기 중인 글 또는 원문 링크 · 생략하면 모두 취소"]
     #[autocomplete = "autocomplete_cancel_queued"]
     message_id: Option<String>,
 ) -> Result<(), Error> {
     if !check_auth(
-        id_bridge::user_id(ctx.author().id),
+        ids::user_id(ctx.author().id),
         &ctx.author().name,
         &ctx.data().shared,
         &ctx.data().token,
@@ -55,10 +53,10 @@ pub(in crate::services::discord) async fn cmd_cancel_queued(
         let report = mailbox_cancel_all_waiting(
             &ctx.data().shared,
             &ctx.data().provider,
-            id_bridge::channel_id(ctx.channel_id()),
+            ids::channel_id(ctx.channel_id()),
         )
         .await;
-        return crate::services::discord::formatting::send_long_message_ctx(
+        return crate::services::chat::formatting::send_long_message_ctx(
             ctx,
             &clear_reply(&report),
         )
@@ -71,7 +69,7 @@ pub(in crate::services::discord) async fn cmd_cancel_queued(
     let result = mailbox_cancel_queued_primary_message(
         &ctx.data().shared,
         &ctx.data().provider,
-        id_bridge::channel_id(ctx.channel_id()),
+        ids::channel_id(ctx.channel_id()),
         message_id,
     )
     .await;
@@ -103,7 +101,7 @@ pub(super) async fn autocomplete_cancel_queued(
         let Some(mailbox) = ctx
             .data()
             .shared
-            .mailbox_peek(id_bridge::channel_id(ctx.channel_id()))
+            .mailbox_peek(ids::channel_id(ctx.channel_id()))
         else {
             return Vec::new();
         };

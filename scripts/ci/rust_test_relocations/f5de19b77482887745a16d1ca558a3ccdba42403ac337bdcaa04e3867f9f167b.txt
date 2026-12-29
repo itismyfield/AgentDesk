@@ -1,0 +1,1 @@
+adk-discord src/services/discord/agentdesk_memory_tests.rs services::discord::agentdesk_config::memory_tests::memory_group_reaches_channel_bindings adk-chat src/services/chat/prompt/agentdesk_memory_tests.rs services::chat::agentdesk_config::memory_tests::memory_group_reaches_channel_bindings

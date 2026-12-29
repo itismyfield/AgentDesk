@@ -1,11 +1,12 @@
-use super::super::prompt_builder::system_prompt_audit;
+use super::super::prompt::system_prompt_audit;
 use super::super::{Error, check_auth, formatting::Context};
 use crate::db::provider_session_prompts;
 use crate::domain::provider::ProviderKind;
-use crate::services::discord::formatting::text_reply;
-use crate::services::discord::id_bridge;
-use crate::services::discord::outbound::bot_http::provider_http;
+use crate::services::chat::formatting::text_reply;
+use crate::services::chat::ids;
+use crate::services::chat::outbound::bot_http::provider_http;
 
+#[path = "../../chat/actions/system_prompt.rs"]
 pub mod reconstruct;
 
 async fn inspection_binding(
@@ -94,11 +95,11 @@ where
 
 /// /system-prompt — 현재 세션에 주입된 system prompt 전문을 확인합니다
 #[poise::command(slash_command, rename = "system-prompt")]
-pub(in crate::services::discord) async fn cmd_system_prompt(ctx: Context<'_>) -> Result<(), Error> {
+pub(in crate::services::chat) async fn cmd_system_prompt(ctx: Context<'_>) -> Result<(), Error> {
     ctx.defer().await?;
     let data = ctx.data();
     if !check_auth(
-        id_bridge::user_id(ctx.author().id),
+        ids::user_id(ctx.author().id),
         &ctx.author().name,
         &data.shared,
         &data.token,
@@ -108,7 +109,7 @@ pub(in crate::services::discord) async fn cmd_system_prompt(ctx: Context<'_>) ->
         text_reply::say(ctx, "이 명령을 사용할 권한이 없어요.").await?;
         return Ok(());
     }
-    let channel = id_bridge::channel_id(ctx.channel_id());
+    let channel = ids::channel_id(ctx.channel_id());
     let (provider, _) =
         super::config::channel_target(&data.shared, channel, &data.provider, None).await;
     let mailbox = super::super::mailbox_snapshot(&data.shared, channel).await;
@@ -149,10 +150,7 @@ pub(in crate::services::discord) async fn cmd_system_prompt(ctx: Context<'_>) ->
                 let http = provider_http(&data.shared.http, ctx.serenity_context());
                 super::super::resolve_thread_parent(&(&http).into(), channel).await
             };
-            let author = (
-                id_bridge::user_id(ctx.author().id),
-                ctx.author().name.as_str(),
-            );
+            let author = (ids::user_id(ctx.author().id), ctx.author().name.as_str());
             reconstruct::build(data, channel, (is_dm, parent), author, &provider, &session).await
         },
     )
@@ -170,4 +168,5 @@ pub(in crate::services::discord) async fn cmd_system_prompt(ctx: Context<'_>) ->
 }
 
 #[cfg(test)]
+#[path = "system_prompt/tests.rs"]
 mod tests;

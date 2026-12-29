@@ -4,7 +4,7 @@
 <!-- doc-path-refs: removed src/services/claude/tui_session_launch/prepared.rs src/services/claude_compact_trigger.rs src/services/turn_orchestrator/policy_close.rs -->
 # #8472 세션 회전 구현 조각
 <!-- doc-path-refs: removed tui_relay.rs -->
-<!-- doc-path-refs: removed src/services/discord/recovery_engine/manual_rebind/mod.rs -->
+<!-- doc-path-refs: removed src/services/chat/recovery/manual_rebind/mod.rs -->
 
 <!-- doc-path-refs: proposed services/transcript_rotation/request.rs services/transcript_rotation/machine.rs services/transcript_rotation/admission.rs services/transcript_rotation/recovery.rs -->
 
@@ -41,7 +41,7 @@
 | P6b KE 동기 브리지 | rquickjs 동기 `Function` 안의 실제 send에 같은 admission 적용. async 락·Owner RPC를 함수 안에서 블로킹하지 않고, 기존 mutation 임계 구간 안에서 New seed 전 키 0. KE kill은 기존 종료 제어로 전달. | ⑤ `sync_ke_send_command_obeys_rotation_admission` | `engine/ops/exec_ops.rs`, `services/transcript_rotation/admission.rs` | 105–180 | 9 · P6a |
 | P7a 부팅·marker | 입력 없는 채널도 기존 catalog에서 복구, Old/New·효과 ID 복원 후 일반 wake, terminal commit·teardown 뒤 PG marker를 같은 op·owner 조건으로 해제. release 각 지점 crash 후 marker 정산 계속. | ② `rotation_without_queue_recovers_and_releases_pg_marker` | `services/turn_orchestrator/pending_queue_persistence/queued_recovery.rs`, `services/discord/queue_io/input_owner/{drive.rs,recovery.rs}`, `services/discord/router/message_handler/provider_dispatch/owner_input/native_input.rs`, `services/discord/runtime_bootstrap/queued_recovery.rs`, `services/transcript_rotation/recovery.rs` | 250–380 | 10 · P4, P5a, P6b |
 | P7b 제어·custody | clear begin·Owner 취소·exact teardown 분리. stop·대기 취소의 기존 의미 보존. 늦은 결과는 cleanup 증거, grant와 새 효과 0. | ② `rotation_clear_owns_inflight_effect_cleanup` | `services/discord/commands/{control.rs,control/clear_teardown.rs,stop.rs}`, `services/turn_orchestrator/queued_head/v2/clear.rs`, `services/herdr_launch/clear_epoch.rs` | 205–320 | 11 · P7a |
-| P7c 종료·restart 연동 | 기존 exact terminate·force-kill 결과로만 진행 중 효과 정산. restart reset의 정산 뒤 기존 seed에 별도 권한 부여. | ② `terminate_and_restart_preserve_rotation_effect_authority` | `server/routes/herdr_terminate.rs`, `services/discord/{herdr_terminate.rs,commands/restart.rs,commands/restart/herdr.rs,queue_io/input_owner/restart_seed.rs}`, `services/dispatched_sessions/termination.rs`, [T3 이전 terminal abort exits](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/terminal_abort_exits.rs) | 155–240 | 12 · P7b |
+| P7c 종료·restart 연동 | 기존 exact terminate·force-kill 결과로만 진행 중 효과 정산. restart reset의 정산 뒤 기존 seed에 별도 권한 부여. | ② `terminate_and_restart_preserve_rotation_effect_authority` | `server/routes/herdr_terminate.rs`, `services/discord/{herdr_terminate.rs,commands/restart.rs,commands/restart/herdr.rs,queue_io/input_owner/restart_seed.rs}`, `services/dispatched_sessions/termination.rs`, [T3 이전 terminal abort exits](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/chat/tmux_watcher/terminal_abort_exits.rs) | 155–240 | 12 · P7b |
 | P8a 완료 경계 | detach 전 exact origin·정상 완료 증거 보존. Ordinary release 성공에서만 후보 생성, Owner가 다시 자격 판정. | ⑥ `only_normal_ordinary_completion_wakes_rotation_candidate` | `services/{mod.rs,turn_orchestrator.rs}`, `services/turn_orchestrator/{episode_identity.rs,policy_close.rs}`, `services/discord/queue_io/input_owner/origin.rs` | 145–230 | 13 · P7c |
 | P8b 비활성 통합 | 저장 전용 API receipt와 off 기본 경로 유지. 계약 fixture에서 요청·seed·selector·기존 dedupe 안내를 통합 수용하고 active 중 compact 억제. | ⑥ `rotation_contract_preserves_input_output_and_handoff_receipt` | `server/routes/transcript_rotation.rs`, `services/discord/queue_io/input_owner/notice.rs`, `services/claude_compact_trigger.rs`, `services/transcript_rotation/mod.rs` (removed) | 120–205 | 14 · P8a |
 
@@ -57,4 +57,4 @@
 | P2-4 | P5a, P7a, P7b | 조건부 marker 해제, terminal commit 뒤 crash 복원, clear teardown 순서를 함께 수용한다. |
 | P2-5 | P0, P2 | 리뷰 서술과 달리 `src/services/mod.rs`에서 `transcript_rotation` 모듈 전체가 `#[cfg(test)]`다(기준·현 main 동일). 설계 §0 서술이 맞다. 운영 배선은 P2 DoD로 둔다. |
 
-<!-- doc-path-refs: removed src/services/discord/health/turn_deliver/inject.rs src/services/discord/health/turn_deliver/inject/herdr.rs -->
+<!-- doc-path-refs: removed src/services/chat/status/turn_deliver/inject.rs src/services/chat/status/turn_deliver/inject/herdr.rs -->

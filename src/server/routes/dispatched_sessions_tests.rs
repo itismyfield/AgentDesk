@@ -9,8 +9,8 @@ use axum::{
 
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::server::routes::api_transport_tests::pg_route_state;
-use crate::services::discord::host_teardown_fixture_test_host as host_runtime;
-use crate::services::discord::host_teardown_gate::test_support as host;
+use crate::services::chat::host_teardown_fixture_test_host as host_runtime;
+use crate::services::chat::host_teardown_gate::test_support as host;
 
 const WITNESS_DEADLINE: Duration = Duration::from_secs(10);
 
@@ -294,7 +294,7 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
     };
     use crate::domain::provider::ProviderKind;
     use crate::services::agent_protocol::RuntimeHandoffKind;
-    use crate::services::discord::krx_session_host_test_host::hosted_termination_rig;
+    use crate::services::chat::krx_session_host_test_host::hosted_termination_rig;
     use crate::services::session_host::session_fixture_tests::{NODE, SessionFixture};
     use crate::services::tui_prompt_dedupe::{
         self, TuiRuntimeBinding, binding_context, binding_events,
@@ -355,7 +355,7 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
             let db = TestPostgresDb::create().await;
             let pool = db.connect_and_migrate_with_max_connections(4).await;
             let shared = host_runtime::shared_on(&pool).await;
-            let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
+            let registry = Arc::new(crate::services::chat::status::HealthRegistry::new());
             if codex {
                 shared.settings.write().await.provider = ProviderKind::Codex;
             }
@@ -564,7 +564,7 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
                     let persistence = shared.queue_persistence_context(&ProviderKind::Claude);
                     let mailbox = shared.mailbox(channel);
                     let writer = mailbox.clone();
-                    crate::services::discord::session_termination::probe_after_fence(Box::new(move || Box::pin(async move {
+                    crate::services::chat::session_termination::probe_after_fence(Box::new(move || Box::pin(async move {
                         admit_v2_fixture(&writer, channel, human(31, 1, "waiting"), &persistence).await.unwrap();
                     })));
                     scan.set_hosted_port(Some(registry));
@@ -596,13 +596,13 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
                     assert_eq!(read_row().await.unwrap(), preserved());
                     host.world().sessions[0].report("idle");
                     let world = host.shared_world();
-                    crate::services::discord::session_termination::probe_after_fence(Box::new(move || Box::pin(async move {
+                    crate::services::chat::session_termination::probe_after_fence(Box::new(move || Box::pin(async move {
                         world.lock().unwrap().sessions[0].block_label = json!("renamed");
                     })));
                 }
                 IdleScanCase::RoutineThread | IdleScanCase::CodexRoutine => {
                     use crate::db::turns::{self, TerminalOutcome, TurnReceipt};
-                    use crate::services::discord::session_termination::test_turn;
+                    use crate::services::chat::session_termination::test_turn;
                     use crate::services::tui_o::writer::{actor::Undelivered, host::{OwedView, process_readiness}};
                     let hook = async |status: &str, start: bool| {
                         let body = json!({"session_key":key, "provider":provider, "status":status, "instance_id":NODE,
@@ -771,7 +771,7 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
                 IdleScanCase::Reappeared => {
                     let host = &core;
                     let world = host.shared_world();
-                    crate::services::discord::session_termination::probe_after_fence(Box::new(move || Box::pin(async move {
+                    crate::services::chat::session_termination::probe_after_fence(Box::new(move || Box::pin(async move {
                         world.lock().unwrap().unseen = 1;
                     })));
                     scan.set_hosted_port(Some(registry));
@@ -1118,7 +1118,7 @@ async fn stale_reconcile_with_no_terminal_witness_preserves_locked_dispatch_row_
 #[tokio::test(flavor = "current_thread")]
 async fn resume_keeps_selector_if_named_host_cannot_be_verified_pg() {
     use crate::domain::provider::ProviderKind;
-    use crate::services::discord::health::resume_ports;
+    use crate::services::chat::status::resume_ports;
     use crate::services::session_resume::{
         ResumePreviousOptions, ResumeRebindError, perform_resume_rebind,
     };
@@ -1173,7 +1173,7 @@ async fn resume_keeps_selector_if_named_host_cannot_be_verified_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn resume_refuses_a_session_whose_runtime_runs_another_session_pg() {
     use crate::domain::provider::ProviderKind;
-    use crate::services::discord::health::resume_ports;
+    use crate::services::chat::status::resume_ports;
     use crate::services::session_resume::{
         ResumePreviousOptions, ResumeRebindError, perform_resume_rebind,
     };

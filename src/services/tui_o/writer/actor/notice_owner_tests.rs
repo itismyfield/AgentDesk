@@ -14,7 +14,7 @@ struct Case {
     o: OStore,
     port: Arc<Port>,
     record: Arc<Mutex<HashMap<&'static str, NoticeOwner>>>,
-    _binding: crate::services::discord::krx_tui_o_test_host::admission::BindingRoot,
+    _binding: crate::services::chat::krx_tui_o_test_host::admission::BindingRoot,
     _runtime: tempfile::TempDir,
     _guard: crate::config::TestRuntimeRootGuard,
 }

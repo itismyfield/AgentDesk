@@ -1,16 +1,16 @@
 use crate::domain::ids::ChannelId;
 use crate::logging::intake_stage::Span;
 use crate::services::channel_roles::config_projection::remember_channel_identity;
-use crate::services::discord::id_bridge::{self, channel_info};
-use crate::services::discord::outbound::rest::channel as fetch_channel;
-use crate::services::discord::session_runtime::known_thread_parent;
-use crate::services::discord::shared_state::ChannelCache;
-use crate::services::discord::shared_state::channel::{ChannelRead, GuildKind, ReadFailure};
+use crate::services::chat::ids::{self, channel_info};
+use crate::services::chat::outbound::rest::channel as fetch_channel;
+use crate::services::chat::session_runtime::known_thread_parent;
+use crate::services::chat::shared_state::ChannelCache;
+use crate::services::chat::shared_state::channel::{ChannelRead, GuildKind, ReadFailure};
 use poise::serenity_prelude as serenity;
 use std::sync::Arc;
 use tokio::time::Instant;
 
-use crate::services::discord::session_runtime::{INTAKE_READS, read_deadline};
+use crate::services::chat::session_runtime::{INTAKE_READS, read_deadline};
 type ChannelReads = Vec<(Arc<serenity::Http>, serenity::Channel)>;
 
 async fn fresh_channel_read(
@@ -37,7 +37,7 @@ pub async fn timed_channel_read(
             .downcast_ref::<ChannelReads>()?
             .iter()
             .find(|(client, value)| {
-                Arc::ptr_eq(client, http) && id_bridge::channel_id(value.id()) == channel
+                Arc::ptr_eq(client, http) && ids::channel_id(value.id()) == channel
             })
             .map(|(_, value)| value.clone())
     });
@@ -67,7 +67,7 @@ pub async fn timed_channel_read(
     };
     timing.finish(result);
     if let Ok(value) = &response
-        && id_bridge::channel_id(value.id()) == channel
+        && ids::channel_id(value.id()) == channel
     {
         if let serenity::Channel::Guild(channel) = value {
             remember_channel_identity(&channel_info(channel));
@@ -99,11 +99,9 @@ pub fn interaction_binding(
     channel_id: crate::domain::ids::ChannelId,
     payload: Option<&serenity::PartialChannel>,
 ) -> Option<crate::domain::ids::ChannelId> {
-    match payload.filter(|channel| id_bridge::channel_id(channel.id) == channel_id) {
+    match payload.filter(|channel| ids::channel_id(channel.id) == channel_id) {
         Some(channel) if !is_actual_thread_kind(channel.kind) => Some(channel_id),
-        Some(channel) if channel.parent_id.is_some() => {
-            channel.parent_id.map(id_bridge::channel_id)
-        }
+        Some(channel) if channel.parent_id.is_some() => channel.parent_id.map(ids::channel_id),
         _ => known_thread_parent(channel_id).map(crate::domain::ids::ChannelId::new),
     }
 }
@@ -158,8 +156,8 @@ impl From<&serenity::Channel> for ChannelRead {
                 };
                 Self::Guild(channel_info(gc), kind)
             }
-            serenity::Channel::Private(dm) => Self::Private(id_bridge::channel_id(dm.id)),
-            other => Self::Other(id_bridge::channel_id(other.id())),
+            serenity::Channel::Private(dm) => Self::Private(ids::channel_id(dm.id)),
+            other => Self::Other(ids::channel_id(other.id())),
         }
     }
 }
@@ -172,11 +170,11 @@ impl From<&Arc<serenity::Cache>> for ChannelCache {
                 let guild = category.guild(serenity::GuildId::new(guild))?;
                 guild
                     .channels
-                    .get(&id_bridge::sdk_channel(parent))
+                    .get(&ids::sdk_channel(parent))
                     .map(|c| c.name.clone())
             }),
             info: Arc::new(move |id| {
-                let id = id_bridge::sdk_channel(id);
+                let id = ids::sdk_channel(id);
                 cache.guilds().into_iter().find_map(|guild| {
                     let guild = cache.guild(guild)?;
                     let thread = || guild.threads.iter().find(|t| t.id == id);
@@ -189,13 +187,13 @@ impl From<&Arc<serenity::Cache>> for ChannelCache {
 
 mod turn {
     use super::{
-        ChannelRead, ReadFailure, fetch_channel, fresh_channel_read, id_bridge, serenity,
+        ChannelRead, ReadFailure, fetch_channel, fresh_channel_read, ids, serenity,
         timed_channel_read,
     };
-    use crate::services::discord::agy_delivery::recovery_ports::RecordedPort;
-    use crate::services::discord::outbound::bot_http::provider_http;
-    use crate::services::discord::outbound::o_writer_io::GatewayPort;
-    use crate::services::discord::shared_state::{TurnIo, channel::ReadMode};
+    use crate::services::chat::agy_delivery::recovery_ports::RecordedPort;
+    use crate::services::chat::outbound::answer_port::GatewayPort;
+    use crate::services::chat::outbound::bot_http::provider_http;
+    use crate::services::chat::shared_state::{TurnIo, channel::ReadMode};
     use adk_runtime::services::discord_http::admitted;
     use std::sync::Arc;
 
@@ -213,7 +211,7 @@ mod turn {
                     Box::pin(async move {
                         let result = match mode {
                             ReadMode::Direct => {
-                                admitted(id_bridge::sdk_channel(channel).to_channel(&http)).await
+                                admitted(ids::sdk_channel(channel).to_channel(&http)).await
                             }
                             ReadMode::Timed(stage) => {
                                 timed_channel_read(&http, channel, stage).await
@@ -240,7 +238,7 @@ mod turn {
                     })
                 }),
                 archive: Arc::new(move |shared, provider, channel, previous| {
-                    crate::services::discord::thread_api::archive_replaced_session(
+                    crate::services::chat::thread_api::archive_replaced_session(
                         &shared.http,
                         provider,
                         channel,
@@ -251,23 +249,21 @@ mod turn {
                 notify: Arc::new(move |channel, notice| {
                     let http = notify.clone();
                     Box::pin(async move {
-                        crate::services::discord::http::send_channel_message(
-                            &http, channel, &notice,
-                        )
-                        .await
-                        .map(drop)
-                        .map_err(|e| e.to_string())
+                        crate::services::chat::http::send_channel_message(&http, channel, &notice)
+                            .await
+                            .map(drop)
+                            .map_err(|e| e.to_string())
                     })
                 }),
                 upload_status: Arc::new(move |shared, channel, text| {
                     let http = upload.clone();
                     Box::pin(async move {
-                        crate::services::discord::discord_io::rate_limit_wait(
+                        crate::services::chat::discord_io::rate_limit_wait(
                             &shared.api_timestamps,
                             channel,
                         )
                         .await;
-                        let _ = crate::services::discord::http::dispatch_channel_message(
+                        let _ = crate::services::chat::http::dispatch_channel_message(
                             &http,
                             channel,
                             serenity::CreateMessage::new().content(text),
@@ -278,7 +274,7 @@ mod turn {
                 delete_recap: Arc::new(move |channel, message| {
                     let http = recap.clone();
                     Box::pin(async move {
-                        crate::services::discord::http::delete_captured_idle_recap_card(
+                        crate::services::chat::http::delete_captured_idle_recap_card(
                             &http, channel, message,
                         )
                         .await;
@@ -294,12 +290,12 @@ mod turn {
         }
     }
 
-    use crate::services::discord::{Data, queue_io::transport::QueueTransport};
+    use crate::services::chat::{Data, queue::transport::QueueTransport};
 
     impl<'a> QueueTransport<'a> {
         pub fn for_command(data: &'a Data, ctx: &'a serenity::Context) -> Self {
             let http = provider_http(&data.shared.http, ctx);
-            let ctx = crate::services::discord::outbound::bot_http::context(&data.shared.http)
+            let ctx = crate::services::chat::outbound::bot_http::context(&data.shared.http)
                 .or_else(|| Arc::ptr_eq(&http, &ctx.http).then_some(ctx));
             Self {
                 io: (&http).into(),

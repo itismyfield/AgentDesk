@@ -129,7 +129,7 @@ fn remote_channel_queue_files(channel: u64) -> Result<bool> {
     use std::fs;
     use std::io::ErrorKind;
 
-    let root = crate::services::discord::runtime_store::discord_pending_queue_root()
+    let root = crate::services::chat::runtime_store::discord_pending_queue_root()
         .ok_or_else(|| anyhow::anyhow!("remote_agents requires a runtime root"))?;
     let providers = match fs::read_dir(root) {
         Ok(providers) => providers,
@@ -169,11 +169,11 @@ pub(crate) async fn prepare_and_install_boot_snapshots(
     install_boot_snapshots(config)?;
     if let Some(pool) = pool {
         #[cfg(windows)]
-        use crate::services::discord::runtime_store::channel_prefs::restore_direct_choices as restore_choices;
+        use crate::services::chat::runtime_store::channel_prefs::restore_direct_choices as restore_choices;
         #[cfg(unix)]
         use crate::services::session_host::terminal_switch::restore_choices;
         #[cfg(unix)]
-        crate::services::discord::external_adopt::binding::retire_released(pool).await?;
+        crate::services::chat::external_sessions::binding::retire_released(pool).await?;
         if let Err(error) = restore_choices(pool).await {
             tracing::warn!(%error, "saved channel choices were not restored");
         }

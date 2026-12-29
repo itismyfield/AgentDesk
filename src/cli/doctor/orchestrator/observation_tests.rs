@@ -1,6 +1,6 @@
 use super::report_assembly::build_report;
 use super::*;
-use crate::services::discord::health::HealthRegistry;
+use crate::services::chat::status::HealthRegistry;
 use CheckStatus::{Fail, Warn};
 use stale_mailbox_repair::apply_stale_mailbox_fixes_with_post;
 
@@ -460,12 +460,12 @@ async fn doctor_session_lookup_timeout_never_posts_repair() {
     let pool = proxy.pool(8);
     proxy.stall("DISTINCT ON (thread_channel_id)");
     let registry = std::sync::Arc::new(HealthRegistry::new());
-    let shared = crate::services::discord::make_shared_data_for_tests();
+    let shared = crate::services::chat::make_shared_data_for_tests();
     registry
         .register("claude".to_string(), shared.clone())
         .await;
     let channel = 6_871_300_001u64;
-    crate::services::discord::host_teardown_gate::test_support::nameless_turn(
+    crate::services::chat::host_teardown_gate::test_support::nameless_turn(
         &shared,
         crate::domain::ids::ChannelId::new(channel),
     )
@@ -661,9 +661,9 @@ fn doctor_stalled_actor_leaves_answered_rows_a_warning_without_repair() {
         .build()
         .unwrap();
     let registry = std::sync::Arc::new(HealthRegistry::new());
-    let shared = crate::services::discord::make_shared_data_for_tests();
+    let shared = crate::services::chat::make_shared_data_for_tests();
     main.block_on(registry.register_worker("claude".to_string(), shared.clone()));
-    let nameless_turn = crate::services::discord::host_teardown_gate::test_support::nameless_turn;
+    let nameless_turn = crate::services::chat::host_teardown_gate::test_support::nameless_turn;
     parked.block_on(nameless_turn(&shared, ChannelId::new(6_871_400_001)));
     let answered = 6_871_400_002u64;
     main.block_on(async {

@@ -8,8 +8,8 @@ use super::hosted;
 use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
 #[cfg(unix)]
-use crate::services::discord::queue_io::input_owner::restart_gate::Gate;
-use crate::services::discord::shared_state::ManagedReset;
+use crate::services::chat::queue::input_owner::restart_gate::Gate;
+use crate::services::chat::shared_state::ManagedReset;
 use crate::services::session_host::host_decision::{HostDecision, host_decision};
 #[cfg(unix)]
 use crate::services::session_host::terminal_switch::Switch;
@@ -101,11 +101,9 @@ pub(super) fn build_restart_response(
 pub(super) async fn retry_restart_seed<Start, Fut>(mut start: Start) -> RestartSeedStatus
 where
     Start: FnMut() -> Fut,
-    Fut: std::future::Future<
-            Output = Result<(), super::super::super::router::HeadlessTurnStartError>,
-        >,
+    Fut: std::future::Future<Output = Result<(), super::super::super::input::HeadlessTurnStartError>>,
 {
-    use super::super::super::router::HeadlessTurnStartError::{
+    use super::super::super::input::HeadlessTurnStartError::{
         Conflict, Internal, InvalidTarget, SetupFailed,
     };
     const MAX_ATTEMPTS: usize = 2;
@@ -167,7 +165,7 @@ where
         warn_in_flight().await?;
         let cancel = mailbox_cancel_active_turn(shared, channel_id).await;
         if let Some(token) = &cancel.token {
-            super::super::super::turn_stop::stop_active_turn(
+            super::super::super::stop::stop_active_turn(
                 provider,
                 token,
                 crate::domain::tmux_cleanup::TmuxCleanupPolicy::PreserveSession,
@@ -263,7 +261,7 @@ where
 }
 
 #[cfg(unix)]
-pub(in crate::services::discord::commands) async fn known_conversation(
+pub(in crate::services::chat::actions) async fn known_conversation(
     data: &Data,
     channel_id: ChannelId,
 ) -> Option<String> {
@@ -274,11 +272,8 @@ pub(in crate::services::discord::commands) async fn known_conversation(
 }
 
 #[cfg(unix)]
-pub(in crate::services::discord::commands) async fn keeps_old(
-    data: &Data,
-    channel: ChannelId,
-) -> bool {
-    use crate::services::discord::{agy_delivery::keeps_own_conversation, official_range};
+pub(in crate::services::chat::actions) async fn keeps_old(data: &Data, channel: ChannelId) -> bool {
+    use crate::services::chat::{agy_delivery::keeps_own_conversation, official_range};
     let known = hosted::select(&data.shared, &data.provider, channel).await;
     let known = official_range::conversation(known, channel.get()).await;
     match (known, data.shared.pg_pool.as_ref()) {
@@ -304,7 +299,7 @@ where
     let of = (shared.pg_pool.as_ref(), &data.provider, channel_id.get());
     use crate::services::session_host::{surface_policy::current_mode, terminal_choice::Mode};
     let agy_screen = data.provider == ProviderKind::Antigravity
-        && (crate::services::discord::health::e2e_cells::E2eCells::is_configured_cell(
+        && (crate::services::chat::status::e2e_cells::E2eCells::is_configured_cell(
             channel_id.get(),
         ) || {
             let old = keeps_old(data, channel_id).await;
@@ -313,7 +308,7 @@ where
     let switch = match Switch::admit(of, engine, conversation, agy_screen).await {
         Ok(switch) => switch,
         Err(why) => {
-            let why = crate::services::discord::formatting::tool_markdown::command_reason(why);
+            let why = crate::services::chat::formatting::tool_markdown::command_reason(why);
             return say(format!("{TERMINAL_SWITCH_REFUSED} {why}")).await;
         }
     };
@@ -323,7 +318,7 @@ where
 }
 
 #[cfg(unix)]
-pub(in crate::services::discord::commands) async fn run_switch<Say, SayFut>(
+pub(in crate::services::chat::actions) async fn run_switch<Say, SayFut>(
     data: &Data,
     channel_id: ChannelId,
     switch: hosted::GuardedSwitch,

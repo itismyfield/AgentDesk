@@ -172,10 +172,10 @@ async fn system_prompt_idle_channel_uses_latest_scoped_snapshot_read_only_pg() {
     #[cfg(unix)]
     {
         use crate::domain::ids::{ChannelId, UserId};
-        use crate::services::discord::commands::cancel_backstop_tests::{
+        use crate::services::chat::actions::cancel_backstop_tests::{
             ActionTransport, invoke_real_slash_action,
         };
-        use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+        use crate::services::chat::terminal::relay_e2e::discord_mock;
         let agy = provider_session_prompts::SessionPrompt {
             provider: "antigravity".into(),
             system_prompt: "recorded ACP policy --key agy-private-value".into(),
@@ -183,11 +183,10 @@ async fn system_prompt_idle_channel_uses_latest_scoped_snapshot_read_only_pg() {
         };
         provider_session_prompts::save(&pool, &agy).await.unwrap();
         let api = ActionTransport::new(discord_mock::DiscordMockState::new()).await;
-        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(
-            read_only.clone(),
-        ));
+        let shared =
+            crate::services::chat::make_shared_data_for_tests_with_storage(Some(read_only.clone()));
         shared.settings.write().await.owner_user_id = Some(1);
-        let data = crate::services::discord::Data {
+        let data = crate::services::chat::Data {
             shared,
             token: "audit-fixture".into(),
             provider: ProviderKind::Antigravity,
@@ -215,7 +214,7 @@ async fn system_prompt_idle_channel_uses_latest_scoped_snapshot_read_only_pg() {
 #[test]
 fn system_prompt_rebuilt_for_a_thread_keeps_its_parents_role_and_profile() {
     use crate::domain::ids::ChannelId;
-    use crate::services::discord::DispatchProfile;
+    use crate::services::chat::DispatchProfile;
 
     let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();

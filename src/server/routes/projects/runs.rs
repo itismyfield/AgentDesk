@@ -12,7 +12,7 @@ use crate::db::projects::evals::{self, EvalInput};
 use crate::db::projects::runs;
 use crate::domain::pipeline::Run;
 use crate::error::AppResult;
-use crate::services::discord::decisions::project;
+use crate::services::chat::decisions::project;
 use crate::services::project_engine::work::brief;
 
 #[derive(Serialize)]

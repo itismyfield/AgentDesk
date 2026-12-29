@@ -1,7 +1,7 @@
 # Discord Outbound Migration — Coverage Map (#1006 v3 / #1280 / #1436 / #1457)
 
 <!-- doc-path-refs: removed src/services/discord/outbound/delivery_record.rs -->
-<!-- doc-path-refs: removed src/services/discord/recovery_engine/terminal_text_idempotency.rs src/services/discord/recovery_paths/controller_cutover.rs src/services/discord/recovery_paths/restart.rs src/services/discord/session_relay_sink/task_notification_context.rs src/services/discord/turn_bridge/mod.rs src/services/discord/outbound/delivery_frontier_probe.rs src/services/discord/outbound/turn_output_controller.rs -->
+<!-- doc-path-refs: removed src/services/chat/recovery/terminal_text_idempotency.rs src/services/chat/recovery_paths/controller_cutover.rs src/services/chat/recovery_paths/restart.rs src/services/chat/session_relay_sink/task_notification_context.rs src/services/chat/turn_bridge/mod.rs src/services/discord/outbound/delivery_frontier_probe.rs src/services/discord/outbound/turn_output_controller.rs -->
 
 > Last refreshed: 2026-12-24 (against #7651 old relay removal).
 >
@@ -57,7 +57,7 @@ through the existing exact-source recovery and delivery receipt checks.
 > writes. A new rule test requires EVERY family anchor to show delivery work in
 > its own file, so the next mis-anchor fails rather than being measured; the audit
 > behind it found one more anchor with no delivery work, `pipe stream epoch`
-> ([pre-T3 turn stream collector](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher/turn_stream_collector.rs)), which is carried as a single named
+> ([pre-T3 turn stream collector](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/chat/tmux_watcher/turn_stream_collector.rs)), which is carried as a single named
 > exemption pinned to stay empty rather than being silently accepted or fixed out
 > of scope.)
 
@@ -68,7 +68,7 @@ through the existing exact-source recovery and delivery receipt checks.
 > no receipt, so each emits `O`+`S` only and is never counted as Delivered. The
 > post-terminal arm re-enters with the same range on every poll pass, so its
 > observation shares the one-shot range test that already keeps its warning from
-> repeating. The non-lease committed-path advance in [pre-T3 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher.rs) is deliberately
+> repeating. The non-lease committed-path advance in [pre-T3 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/chat/tmux_watcher.rs) is deliberately
 > NOT one of these — its session-bound-delegation case really POSTed and the sink
 > family already journals it; a comment there records why. No delivery behaviour
 > changes, so the coverage rows below are unchanged.)
@@ -158,11 +158,11 @@ through the existing exact-source recovery and delivery receipt checks.
 > The former v3 `CancelToken` parameter had no production caller and was
 > removed in #10158; owner-side cancellation boundaries are unchanged.
 >
-> Last refreshed: 2026-06-20 (against #3593 codex HIGH — restores the generation-checked, read-authority-flag-INDEPENDENT durable-frontier-end reader `delivered_frontier_end_current_generation` in `outbound/delivery_record.rs` and fuses it via `max` with the in-memory committed offset in `committed_floor_for_resend_dedup`. The synthetic-resume / placeholder re-send dedup gate in [pre-T3 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher.rs) reads this fused floor so it stays a TRUE superset of the #3520 new-message guard even under `AGENTDESK_DELIVERY_RECORD_AUTHORITY=OFF`, the default, where `effective_committed_offset` returns only the in-memory offset — which a restart/synthetic-resume resets to 0 while the durable current-generation frontier still holds the delivered high-watermark. `max` only raises the floor and the reader is current-generation-only per the #1270 guard, stale-gen → 0, so a genuinely-new post-reset answer is never over-suppressed. Earlier under #3520 the watcher-direct fallback gated `has_direct_terminal_response` on the same reader to suppress re-mirroring already-delivered text as a duplicate message at the same prompt anchor. Outbound delivery semantics otherwise unchanged).
+> Last refreshed: 2026-06-20 (against #3593 codex HIGH — restores the generation-checked, read-authority-flag-INDEPENDENT durable-frontier-end reader `delivered_frontier_end_current_generation` in `outbound/delivery_record.rs` and fuses it via `max` with the in-memory committed offset in `committed_floor_for_resend_dedup`. The synthetic-resume / placeholder re-send dedup gate in [pre-T3 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/chat/tmux_watcher.rs) reads this fused floor so it stays a TRUE superset of the #3520 new-message guard even under `AGENTDESK_DELIVERY_RECORD_AUTHORITY=OFF`, the default, where `effective_committed_offset` returns only the in-memory offset — which a restart/synthetic-resume resets to 0 while the durable current-generation frontier still holds the delivered high-watermark. `max` only raises the floor and the reader is current-generation-only per the #1270 guard, stale-gen → 0, so a genuinely-new post-reset answer is never over-suppressed. Earlier under #3520 the watcher-direct fallback gated `has_direct_terminal_response` on the same reader to suppress re-mirroring already-delivered text as a duplicate message at the same prompt anchor. Outbound delivery semantics otherwise unchanged).
 >
 > Last refreshed: 2026-06-20 (against #3610 codex review — M4 invariant gate on the bridge long-chunk arm. The durable-frontier helper `record_long_chunk_terminal_delivery` in `outbound/delivery_record.rs` is now documented to fire ONLY when the caller's `lease.commit_and_advance(.., Delivered)` returned `true`; the `turn_bridge/mod.rs` long-chunk `Ok` arm captures that bool and gates the helper call on it. A non-Leased / identity-mismatch / reclaimed cell makes `commit_and_advance` return `false` WITHOUT advancing the in-memory `confirmed_end_offset`, so recording `delivered_frontier.range = end` in that case would leave the durable frontier END ahead of the authority — the exact M4 violation. No signature / callsite-map change; the helper's coverage row and outbound delivery semantics are otherwise unchanged).
 >
-> Last refreshed: 2026-06-20 (#3610 PR-1d — watcher legacy long-chunk arm now also records a durable terminal delivery. The same `record_long_chunk_terminal_delivery` helper in `outbound/delivery_record.rs` is now reached from the watcher long-chunk fallback (`tmux_watcher::terminal_send`, the `watcher_should_send_ordered_new_chunks_for_terminal_fallback` path, later controller-routed by #3998 S1-d), which is the arm that watcher-owned sessions — `relay_owner_kind=watcher`, the production majority — actually take for long messages. Same M4 gate: the call lives in that arm's `if committed && Delivered` success branch, so it fires only when the in-memory advance succeeded. Anchor is the last-chunk `message_ids.last()` msg_id (placeholders dropped → range-only), same-channel (frontier key = delivery = `channel_id`), range = (`watcher_lease_start`, `watcher_lease_end`); dedup byte-0. Recording logic mirrors the bridge sibling; [pre-T3 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher.rs) only wires the anchor through. No outbound API / callsite-map change).
+> Last refreshed: 2026-06-20 (#3610 PR-1d — watcher legacy long-chunk arm now also records a durable terminal delivery. The same `record_long_chunk_terminal_delivery` helper in `outbound/delivery_record.rs` is now reached from the watcher long-chunk fallback (`tmux_watcher::terminal_send`, the `watcher_should_send_ordered_new_chunks_for_terminal_fallback` path, later controller-routed by #3998 S1-d), which is the arm that watcher-owned sessions — `relay_owner_kind=watcher`, the production majority — actually take for long messages. Same M4 gate: the call lives in that arm's `if committed && Delivered` success branch, so it fires only when the in-memory advance succeeded. Anchor is the last-chunk `message_ids.last()` msg_id (placeholders dropped → range-only), same-channel (frontier key = delivery = `channel_id`), range = (`watcher_lease_start`, `watcher_lease_end`); dedup byte-0. Recording logic mirrors the bridge sibling; [pre-T3 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/chat/tmux_watcher.rs) only wires the anchor through. No outbound API / callsite-map change).
 >
 > Last refreshed: 2026-06-20 (#3610 PR-2 + codex r2 — adds a READ-ONLY recovery anchor reader, now housed in `outbound/delivery_frontier_probe.rs`: `current_generation_delivered_anchor(provider, channel, tmux_session_name) -> Option<CurrentGenerationAnchor>` (and its path-based core `…_at`), returning the durable `delivered_frontier`'s `(panel_msg_id, panel_channel_id, range)` ONLY when (a) the #1270 generation gate passes and (b) the anchor pair is fully populated/non-zero. It is the structural stale-anchor guard for the default-OFF `recovery_paths/restart.rs::try_recover_anchor_repost` fallback (#3607 "committed-then-gone" repost); it NEVER writes and resolves NO new offset, so it adds no new dedup writer. codex r2 follow-ups touch ONLY non-outbound files: (Issue-2 storm guard) the committed-branch dispose in `recovery_engine.rs` passes `tmux_alive = false` so a repeatedly-transient send-new is budget-bounded rather than pane-preserved forever; (Issue-1) `restart.rs` documents that this reader is keyed by `state.channel_id` (delivery channel) so the bridge-reused-watcher CROSS-channel case (owner ≠ delivery; frontier file keyed by `watcher_owner_channel_id`) is a known coverage gap — a missed repost, never a mis-repost — pending owner-channel persistence on the inflight row. No change to the read/write callsite map or outbound delivery semantics).
 >
@@ -186,7 +186,7 @@ through the existing exact-source recovery and delivery receipt checks.
 >
 > Last refreshed: 2026-07-03 (#3998 S1-f2 — the six turn-output controller rollout flags are retired. The controller path is unconditional for structurally eligible arms; the deleted rollback lever is replaced by git revert. The A6b `tui_prompt_relay_controller_cutover.rs` (removed) module and read-only `turn_output_controller_rollout` health surface were removed. Retained legacy exclusions in §8.1.1 are unchanged).
 >
-> Last refreshed: 2026-07-04 (#4081 — `outbound/delivery_record.rs` gains a bounded recent-content fingerprint ring (BLAKE3, 16 entries / 15 min TTL, keyed channel + RAW pre-format body + watcher generation) recorded by the existing `record_delivered_frontier_with_body` writer, plus the read predicate `recent_delivered_content_matches`. The canonical fingerprint representation is the RAW pre-format extractor body at ALL record sites; the last formatted-representation holdout — the cancel/stop terminal replace in `turn_bridge/mod.rs`, which recorded the `format_for_discord_*` + `[Stopped]` display text — now records the raw `remaining_response` via the `terminal_delivery::record_stopped_turn_terminal_replace_delivery` helper. The duplicate-relay refusal itself lives in [pre-T3 turn identity](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher/turn_identity.rs) (3-signal conjunction: degenerate legacy lease key AND byte-identical recent RAW body AND no fresh in-range assistant output) and returns before the commit path. No new durable writer, retry, cleanup, delivery API shape, or direct-send callsite; the production callsite coverage map is unchanged).
+> Last refreshed: 2026-07-04 (#4081 — `outbound/delivery_record.rs` gains a bounded recent-content fingerprint ring (BLAKE3, 16 entries / 15 min TTL, keyed channel + RAW pre-format body + watcher generation) recorded by the existing `record_delivered_frontier_with_body` writer, plus the read predicate `recent_delivered_content_matches`. The canonical fingerprint representation is the RAW pre-format extractor body at ALL record sites; the last formatted-representation holdout — the cancel/stop terminal replace in `turn_bridge/mod.rs`, which recorded the `format_for_discord_*` + `[Stopped]` display text — now records the raw `remaining_response` via the `terminal_delivery::record_stopped_turn_terminal_replace_delivery` helper. The duplicate-relay refusal itself lives in [pre-T3 turn identity](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/chat/tmux_watcher/turn_identity.rs) (3-signal conjunction: degenerate legacy lease key AND byte-identical recent RAW body AND no fresh in-range assistant output) and returns before the commit path. No new durable writer, retry, cleanup, delivery API shape, or direct-send callsite; the production callsite coverage map is unchanged).
 >
 > Last refreshed: 2026-07-05 (#4049 S4-b — direct reaction/queue-marker call remnants are removed in favor of the turn_view_reconciler single path: the dead `TurnGateway::add_reaction`/`remove_reaction` trait surface and `discord_io` raw add_reaction wrapper are deleted, `outbound/turn_output_controller.rs` sheds its direct reaction call-sites (no controller verb change, delivery arms untouched), and queue ➕/🔄 add/remove plus the three queue-exit-feedback sites route through the reconciler with an untracked best-effort remove fallback for pre-migration reactions. No delivery API shape change; the production callsite coverage map for turn-output delivery is unchanged).
 >
@@ -269,7 +269,7 @@ These callsites already use the unified delivery engine. Rows marked
 | `src/services/discord/discord_io.rs` (`deliver_channel_message`) | CLI channel text helper | **migrated_v3**. Used by `discord-sendmessage`. Shared outbound deduper; the CLI path uses `without_idempotency()`. |
 | `src/services/discord/outbound/manual_delivery.rs` (`deliver_manual_notification`) | manual `/api/discord/send` | **migrated_v3 for sub-2k text**. Over-limit content remains a compatibility shim to `post_text_attachment` (command) or the chunk branch of `deliver_oversize` (notify). Moved from `health/` to `outbound/` in #3038 S1 with `health::` compatibility re-exports preserved. |
 | `src/services/discord/gateway/outbound_messages.rs` (`edit_outbound_message_classified`) | `placeholder_sends` (edit) | **migrated_v3**. Encodes edit through `OutboundOperation::Edit`. |
-| `src/services/discord/task_notification_delivery/gateway.rs` via `gateway/outbound_messages.rs` | durable task-notification cards | **migrated_v3**. Create uses the row's stable nonce with enforcement; edit returns a classified confirmed-missing result only for structured Discord `404/10008`. The PG card authority, not the process deduper, decides create/edit/replacement ownership. |
+| `src/services/discord/task_card.rs` via `gateway/outbound_messages.rs` | durable task-notification cards | **migrated_v3**. Create uses the row's stable nonce with enforcement; edit returns a classified confirmed-missing result only for structured Discord `404/10008`. The PG card authority, not the process deduper, decides create/edit/replacement ownership. |
 | `src/services/discord/gateway/outbound_messages.rs` (`send_outbound_message_with_nonce_classified`) | queued cards and turn notices | **migrated_v3 transitively via gateway**. A notice carries a stable nonce. |
 | `src/services/discord/outbound/reaction_control.rs` (`send_reaction_control_reply_http`) | reaction-control lifecycle replies | **migrated_v3 and nonce-hardened**. Queued-card POST and queue-reaction failure fallbacks use referenced v3 lifecycle notices. Correlation = `intake-reaction-control:<channel_id>:<message_id>`, semantic = `intake-reaction-control:<channel_id>:<message_id>:<reason_key>`; the same identity derives an enforced stable Discord create nonce for bounded replay suppression across process-local deduper restarts. |
 | `src/services/routines/discord_log.rs` (`send_or_edit_run_log`; formerly `deliver_or_update_discord_summary`) | routine Discord summary | **migrated_v3**. Uses direct v3 send/edit and disables semantic dedupe for repeated summary writes. |
@@ -299,12 +299,12 @@ interaction tokens or ephemeral visibility.
 | `src/services/discord/commands/receipt.rs` (`cmd_usage`) | `/usage` ACK | excluded |
 | `src/services/discord/commands/fast_mode.rs` (`cmd_fast`) | `/fast` ACK | excluded |
 | `src/services/discord/commands/help.rs:77, 83` | `/help` ACK | excluded |
-| `src/services/discord/commands/mod.rs:93` | shared command reply helper | excluded |
+| `src/services/chat/actions/mod.rs:93` | shared command reply helper | excluded |
 | `src/services/discord/commands/skill.rs` (`run_skill_slash_command`) | `/skill` family ACK | excluded |
-| `src/services/discord/commands/control.rs` (`cmd_stop`, `cmd_cancel_queued`, `cmd_clear`) | `/stop`, `/cancel-queued`, `/clear` ACK | excluded |
+| `src/services/chat/actions/control.rs` (`cmd_stop`, `cmd_cancel_queued`, `cmd_clear`) | `/stop`, `/cancel-queued`, `/clear` ACK | excluded |
 | `src/services/discord/commands/config.rs` (`cmd_allowall`) | `/allowall` ACK | excluded |
 | `src/services/discord/commands/model_picker.rs:60, 132` | `/model` picker | excluded |
-| `src/services/discord/router/enqueue_loss.rs` (`notify_if_lost`) | lost-input notice for refused busy and drain enqueues | candidate — these are bot notifications, not interaction tokens. Triage: **low priority**, very short fixed strings, no length risk. |
+| `src/services/chat/input/lost_notice.rs` (`notify_if_lost`) | lost-input notice for refused busy and drain enqueues | candidate — these are bot notifications, not interaction tokens. Triage: **low priority**, very short fixed strings, no length risk. |
 
 Total commands-bucket: **61 callsites**, all explicitly excluded.
 
@@ -330,8 +330,8 @@ lifecycle maintains its own ordering, offset and rollback contracts.
 
 | File:line | Notes | Triage |
 |---|---|---|
-| `src/services/discord/outbound/o_writer_io.rs` (`GatewayPort`) | the pieces of an answer | excluded — the writer records each piece before the request and settles an unknown result from the channel history (I24 in [`relay-state-contract.md`](../relay-state-contract.md)). |
-| `src/services/discord/router/message_handler.rs` (pre-split line list dropped; the direct notices now live under `router/message_handler/`, e.g. `attachments.rs`, `pre_admission_control.rs`) | watchdog / restore / upload notices | mixed — some are short, some forward to `send_long_message_raw`. Triage: **medium priority**; short notices can migrate now, streaming-forwarding paths wait for the lifecycle contract. |
+| `src/services/discord/answer_port.rs` (`GatewayPort`) | the pieces of an answer | excluded — the writer records each piece before the request and settles an unknown result from the channel history (I24 in [`relay-state-contract.md`](../relay-state-contract.md)). |
+| `src/services/chat/input/start.rs` (pre-split line list dropped; the direct notices now live under `router/message_handler/`, e.g. `attachments.rs`, `pre_admission_control.rs`) | watchdog / restore / upload notices | mixed — some are short, some forward to `send_long_message_raw`. Triage: **medium priority**; short notices can migrate now, streaming-forwarding paths wait for the lifecycle contract. |
 
 Total chunker-bucket: **20 callsites**.
 
@@ -350,9 +350,9 @@ These are notifications that *could* migrate but currently sit on
 
 | File:line | Notes | Triage |
 |---|---|---|
-| `src/services/discord/router/message_handler.rs` (`announce_alert`, no longer present) | alert-channel announce | candidate — **medium priority**; passes via dedicated alert channel, no thread routing |
-| `src/services/discord/router/message_handler.rs` (`send_session_restore_notice`, no longer present) | restore-bot announce + provider fallback | candidate — **medium priority**; would benefit from dedup so duplicate restores in retry loops don't double-post |
-| `src/services/discord/router/message_handler.rs` (watchdog timeout notice, no longer present) | turn-watchdog timeout | candidate — **medium priority**; fixed-shape notice |
+| `src/services/chat/input/start.rs` (`announce_alert`, no longer present) | alert-channel announce | candidate — **medium priority**; passes via dedicated alert channel, no thread routing |
+| `src/services/chat/input/start.rs` (`send_session_restore_notice`, no longer present) | restore-bot announce + provider fallback | candidate — **medium priority**; would benefit from dedup so duplicate restores in retry loops don't double-post |
+| `src/services/chat/input/start.rs` (watchdog timeout notice, no longer present) | turn-watchdog timeout | candidate — **medium priority**; fixed-shape notice |
 
 These overlap with §B.3 in some places — counted once here.
 
@@ -439,7 +439,7 @@ button hits the manual outbound API, which is covered under §3.A
 - `src/services/discord/outbound/manual_delivery.rs`:
   #3807 keeps the manual over-limit notification path on the compatibility
   chunk shim while adding compact continuation context to each split message.
-- `src/services/discord/outbound/completed_turn_ledger.rs` (#4564): catch-up reads
+- `src/services/chat/finish/done_ledger.rs` (#4564): catch-up reads
   cancelled or permanently refused input IDs and merged aliases. Completed-turn
   delivery is identified by DB turns and, for agy, the delivery journal.
 
@@ -453,7 +453,7 @@ braces:
    use v3 envelopes via `outbound::delivery::deliver_outbound`.
 2. **`audit_maintainability.py` hard gate (medium cost).** Extend the audit
    script (#1282 follow-up) so a new `\.send_message\(|\.say\(|\.edit_message\(`
-   inside `src/services/discord/` fails CI unless the callsite lives in a
+   inside `src/services/chat/` fails CI unless the callsite lives in a
    **hard-exclusion** path. The allowlist MUST consume only the
    `permanent_exclusion` set below — categories tagged `migration_candidate`
    are explicitly NOT exempt because they're still subject to follow-up
@@ -481,7 +481,7 @@ braces:
    and the allowlist together.
 3. **Refresh cadence.** Re-run §3 inventory every release-cut and on any PR
    that touches `src/services/discord/outbound/**` or adds files under
-   `src/services/discord/`.
+   `src/services/chat/`.
 
 ---
 
@@ -491,18 +491,18 @@ Reproduce the inventory locally:
 
 ```bash
 # Total direct-send/edit footprint inside discord services + routes
-rg -n '\.send_message\(|\.say\(|\.edit_message\(' src/services/discord src/server/routes
+rg -n '\.send_message\(|\.say\(|\.edit_message\(' src/services/chat src/server/routes
 
 # Outbound-layer callsites
 rg -n 'deliver_outbound|DiscordOutboundMessage' src --type rust
 
 # v3 direct imports (direct migrated_v3 callsites should be present after #1457)
-rg -n 'use crate::services::discord::outbound::(message|policy|result|delivery)::' src
+rg -n 'use crate::services::chat::outbound::(message|policy|result|delivery)::' src
 ```
 
 Expected counts as of the #1457 refresh:
 
-- direct sends in `src/services/discord/**`: **133** matches across **26**
+- direct sends in `src/services/chat/**`: **133** matches across **26**
   files (this includes the explicitly-excluded ACK/attachment/streaming buckets).
 - direct sends in `src/server/routes/**`: **0**.
 - direct migrated_v3 production families: **6** (`dispatch_outbox`,
@@ -540,7 +540,7 @@ is history. None of the six rollout variables has a reader.
 
 > Last refreshed: 2026-08-07 (#5185 — `outbound/send_gate.rs` changes only inside `#[cfg(test)] mod send_source_tests`: two acquisitions of `config::shared_test_env_lock()` recover a poisoned guard with `unwrap_or_else(|poison| poison.into_inner())` instead of propagating the `PoisonError`. The widened PR library sweep measured one real failure reporting itself as eleven because every later acquirer of that mutex died on the poison; recovering at the acquisition site removes the cascade. No production code, delivery verb, transport, dedup identity, target grammar, or callsite coverage change — the callsite coverage map is unchanged. Recorded here because the `src/services/discord/outbound/**` touch rule is path-based and cannot see that the change is test-only.)
 
-> Last refreshed: 2026-08-11 (#5264 PR-B — `outbound/delivery_record.rs` gains `record_pinned_delivery_metadata`, a third caller of the previously module-local `record_delivered_content_fingerprint_for_generation`, and `confirmed_delivery_receipt_exists` gains a `historical_pinned_delivery_exists` fast path. The metadata call is the pinned terminal path's post-commit epilogue: it writes a delivered-content fingerprint plus a completed-turn ledger entry, both addressed purely by the pinned source's CAPTURED identity, never by live source state, and both under their own per-path flock. The two writes are keyed by DIFFERENT captured channels, matching `shadow_mirror_delivered_frontier_inner`: the fingerprint by `offset_authority_channel_id` (plus the captured `generation_mtime_ns`), which is where both production readers — [pre-T3 turn identity](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher/turn_identity.rs) and [pre-T3 terminal preflight](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher/terminal_preflight.rs) — look it up; the completed-turn ledger entry by `delivery_channel_id` (plus the captured `user_msg_id`). It runs after the source-authority fence releases but before the delivery lease releases. No new delivery verb, transport, target grammar, or dedup identity, so the production callsite coverage map is unchanged. One known gap is recorded rather than closed: the receipt fast path skips `resolved_receipt_owner_channel`'s live-generation equality and split-receipt context check, which its own doc comment still describes as fail-closed. The earlier gap in this entry — the fingerprint written under `delivery_channel_id`, leaving it inert whenever owner and destination differ — was closed in `98c1e1b06`; both key choices are now pinned by assertions in `terminal_controller_cutover`'s two `pinned_codex_*_generation_flip_5264` barriers.)
+> Last refreshed: 2026-08-11 (#5264 PR-B — `outbound/delivery_record.rs` gains `record_pinned_delivery_metadata`, a third caller of the previously module-local `record_delivered_content_fingerprint_for_generation`, and `confirmed_delivery_receipt_exists` gains a `historical_pinned_delivery_exists` fast path. The metadata call is the pinned terminal path's post-commit epilogue: it writes a delivered-content fingerprint plus a completed-turn ledger entry, both addressed purely by the pinned source's CAPTURED identity, never by live source state, and both under their own per-path flock. The two writes are keyed by DIFFERENT captured channels, matching `shadow_mirror_delivered_frontier_inner`: the fingerprint by `offset_authority_channel_id` (plus the captured `generation_mtime_ns`), which is where both production readers — [pre-T3 turn identity](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/chat/tmux_watcher/turn_identity.rs) and [pre-T3 terminal preflight](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/chat/tmux_watcher/terminal_preflight.rs) — look it up; the completed-turn ledger entry by `delivery_channel_id` (plus the captured `user_msg_id`). It runs after the source-authority fence releases but before the delivery lease releases. No new delivery verb, transport, target grammar, or dedup identity, so the production callsite coverage map is unchanged. One known gap is recorded rather than closed: the receipt fast path skips `resolved_receipt_owner_channel`'s live-generation equality and split-receipt context check, which its own doc comment still describes as fail-closed. The earlier gap in this entry — the fingerprint written under `delivery_channel_id`, leaving it inert whenever owner and destination differ — was closed in `98c1e1b06`; both key choices are now pinned by assertions in `terminal_controller_cutover`'s two `pinned_codex_*_generation_flip_5264` barriers.)
 
 > Last refreshed: 2026-08-20 (#5071 T1 S8-1r2 — `outbound/delivery_record.rs` splits each
 > rollout flag's env read into a pure resolver (`resolve_shadow_flag` /
@@ -599,5 +599,5 @@ is history. None of the six rollout variables has a reader.
 > `warning_count: 0`. A leftover env value changes nothing.)
 
 > Last refreshed: 2026-12-01 (#7353 M-DL-2 — most of `src/services/discord/outbound/**` now compiles
-> in the `adk-discord` crate. Files, module paths and callsites did not move; only item visibility
+> in the `adk-chat` crate. Files, module paths and callsites did not move; only item visibility
 > and test gates changed, so the delivery callsite counts and categories above are unchanged.)

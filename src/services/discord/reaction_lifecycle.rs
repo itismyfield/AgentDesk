@@ -1,6 +1,6 @@
-use super::id_bridge::{self, sdk_channel, sdk_message};
+use super::ids::{self, sdk_channel, sdk_message};
 use crate::domain::ids::{ChannelId, MessageId};
-use crate::services::discord::outbound::rest::{channel, discord_request};
+use crate::services::chat::outbound::rest::{channel, discord_request};
 use poise::serenity_prelude as serenity;
 use serenity::http::{LightMethod, Request, Route};
 
@@ -20,7 +20,7 @@ pub fn own_reactions(message: &serenity::Message) -> Vec<String> {
     .collect()
 }
 
-pub(in crate::services::discord) fn reaction_failure(
+pub(in crate::services::chat) fn reaction_failure(
     status: ReactionStatus,
     reason: String,
 ) -> DeliveryResult {
@@ -33,7 +33,7 @@ pub(in crate::services::discord) fn reaction_failure(
 }
 
 #[derive(Clone, Copy)]
-pub(in crate::services::discord) struct ReactionRequest<'a> {
+pub(in crate::services::chat) struct ReactionRequest<'a> {
     pub emoji: char,
     pub add: bool,
     pub source: &'a str,
@@ -41,23 +41,23 @@ pub(in crate::services::discord) struct ReactionRequest<'a> {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-pub(in crate::services::discord) struct ReactionStatus {
+pub(in crate::services::chat) struct ReactionStatus {
     http: Option<u16>,
     thread_archived: bool,
 }
 
 #[derive(Clone, Debug)]
-pub(in crate::services::discord) struct ReactionLifecycleError {
+pub(in crate::services::chat) struct ReactionLifecycleError {
     message: String,
     status: ReactionStatus,
 }
 
 impl ReactionLifecycleError {
-    pub(in crate::services::discord) fn status(&self) -> ReactionStatus {
+    pub(in crate::services::chat) fn status(&self) -> ReactionStatus {
         self.status
     }
 
-    pub(in crate::services::discord) fn from_serenity(error: serenity::Error) -> Self {
+    pub(in crate::services::chat) fn from_serenity(error: serenity::Error) -> Self {
         let status = match &error {
             serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response)) => {
                 ReactionStatus {
@@ -129,7 +129,7 @@ fn failure_class(error: &ReactionLifecycleError) -> &'static str {
     }
 }
 
-pub(in crate::services::discord) async fn try_reaction_raw_once_on_channel_detailed(
+pub(in crate::services::chat) async fn try_reaction_raw_once_on_channel_detailed(
     http: &serenity::Http,
     at: (ChannelId, ChannelId, MessageId),
     request: ReactionRequest<'_>,
@@ -189,16 +189,15 @@ async fn thread_parent_channel_from_http(
     channel_id: ChannelId,
 ) -> Option<ChannelId> {
     let channel = channel(http, channel_id, "read").await.ok()?.guild()?;
-    let is_thread =
-        crate::services::discord::outbound::channel::is_actual_thread_kind(channel.kind);
-    (id_bridge::channel_id(channel.id) == channel_id && is_thread)
+    let is_thread = crate::services::chat::outbound::channel::is_actual_thread_kind(channel.kind);
+    (ids::channel_id(channel.id) == channel_id && is_thread)
         .then_some(channel.parent_id)
         .flatten()
-        .map(id_bridge::channel_id)
+        .map(ids::channel_id)
         .filter(|parent| *parent != channel_id)
 }
 
-pub(in crate::services::discord) async fn try_reaction_raw_on_channel_detailed(
+pub(in crate::services::chat) async fn try_reaction_raw_on_channel_detailed(
     http: &serenity::Http,
     channel_id: ChannelId,
     message_id: MessageId,
@@ -253,7 +252,7 @@ pub(in crate::services::discord) async fn try_reaction_raw_on_channel_detailed(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) async fn try_add_reaction_raw_detailed(
+pub(in crate::services::chat) async fn try_add_reaction_raw_detailed(
     http: &serenity::Http,
     channel_id: ChannelId,
     message_id: MessageId,
@@ -273,11 +272,12 @@ pub(in crate::services::discord) async fn try_add_reaction_raw_detailed(
 }
 
 #[cfg(test)]
+#[path = "reaction_lifecycle/tests"]
 pub(super) mod tests {
     use super::{ReactionLifecycleError, ReactionStatus};
     use crate::domain::ids::{ChannelId, MessageId};
 
-    pub(in crate::services::discord) fn parent_transport_failure() -> super::DeliveryResult {
+    pub(in crate::services::chat) fn parent_transport_failure() -> super::DeliveryResult {
         let denied = ReactionLifecycleError {
             message: "Missing Permissions".into(),
             status: ReactionStatus {
@@ -293,10 +293,10 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn intake_start_retries_the_verified_discord_thread_parent() {
-        use crate::services::discord::{
+        use crate::services::chat::{
             make_shared_data_for_tests,
+            marks::{TurnViewIdentity, TurnViewOwner, TurnViewTarget},
             test_fixtures::discord_http::MockDiscord,
-            turn_view_reconciler::{TurnViewIdentity, TurnViewOwner, TurnViewTarget},
         };
         use crate::test_support::wait::{WAIT_CAP, await_within};
         use std::sync::Arc;
@@ -358,7 +358,7 @@ pub(super) mod tests {
 
         #[cfg(unix)]
         {
-            use crate::services::discord::turn_finalizer::test_support::native_turn;
+            use crate::services::chat::finish::test_support::native_turn;
             use crate::services::turn_orchestrator::native_settlement::Delivery;
             let runtime = crate::config::TestRuntimeRootGuard::new();
             let root = runtime.path().canonicalize().unwrap();

@@ -1,0 +1,1 @@
+adk-discord src/services/discord/agentdesk_config_snapshot_tests.rs services::discord::agentdesk_config::snapshot_tests::shared_config_keeps_standalone_missing_and_invalid_file_contract adk-chat src/services/chat/settings/agentdesk_config_snapshot_tests.rs services::chat::agentdesk_config::snapshot_tests::shared_config_keeps_standalone_missing_and_invalid_file_contract

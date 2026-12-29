@@ -1,0 +1,1 @@
+adk-discord src/services/discord/org_writer.rs services::discord::org_writer::tests::extra_login_does_not_overwrite_missing_catalog_on_unknown_agent adk-chat src/services/chat/settings/org_writer.rs services::chat::org_writer::tests::extra_login_does_not_overwrite_missing_catalog_on_unknown_agent

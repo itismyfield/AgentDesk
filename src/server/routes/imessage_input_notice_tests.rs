@@ -3,7 +3,7 @@ use super::agents_turn_deliver::{
 };
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::provider::ProviderKind;
-use crate::services::discord::health::{
+use crate::services::chat::status::{
     HealthRegistry, HostedReadyChannel, claim_kinded, register_inject_runtime,
 };
 use crate::test_support::wait::{WAIT_CAP, await_within};
@@ -33,11 +33,11 @@ struct Fixture {
     db: TestPostgresDb,
     pool: PgPool,
     app: Router,
-    shared: Arc<crate::services::discord::SharedData>,
+    shared: Arc<crate::services::chat::SharedData>,
     registry: Arc<HealthRegistry>,
     channel: u64,
     server: tokio::task::AbortHandle,
-    rest: crate::services::discord::RestGuardForTest,
+    rest: crate::services::chat::RestGuardForTest,
     backend: Arc<AtomicUsize>,
     enqueue: Arc<AtomicUsize>,
     discord_posts: Arc<AtomicUsize>,
@@ -53,7 +53,7 @@ impl Fixture {
         let hosted = (!legacy).then(|| HostedReadyChannel::claude(channel));
         let mut fixture = Self::with_server_token(channel, legacy, None).await;
         if hosted.is_some() {
-            crate::services::discord::host_defer_gate::tests::map_channel(
+            crate::services::chat::host_defer_gate::tests::map_channel(
                 &fixture.shared,
                 crate::domain::ids::ChannelId::new(channel),
                 &format!("inject-{channel}"),
@@ -66,7 +66,7 @@ impl Fixture {
 
     async fn announce(channel: u64, token: &str) -> (crate::config::TestRuntimeRootGuard, Self) {
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-        crate::services::discord::agentdesk_config::write_bindings_for_test(
+        crate::services::chat::agentdesk_config::write_bindings_for_test(
             root.path(),
             json!([{
                 "id":"imessage-notice-agent", "name":"Notice", "provider":"claude",
@@ -111,14 +111,14 @@ impl Fixture {
         claude.tui_hosting = Some(!legacy);
         crate::services::provider_hosting::install_provider_hosting_config(&config);
         let execution =
-            crate::services::discord::owner_execution_for_test(&ProviderKind::Claude, channel);
+            crate::services::chat::owner_execution_for_test(&ProviderKind::Claude, channel);
         let expected = if legacy {
-            crate::services::discord::OwnerExecutionForTest::NonTuiProvider
+            crate::services::chat::OwnerExecutionForTest::NonTuiProvider
         } else {
-            crate::services::discord::OwnerExecutionForTest::LocalTui
+            crate::services::chat::OwnerExecutionForTest::LocalTui
         };
         assert_eq!(execution, expected);
-        let generation = crate::services::discord::runtime_store::generation_path().unwrap();
+        let generation = crate::services::chat::runtime_store::generation_path().unwrap();
         std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
         if !generation.exists() {
             std::fs::write(generation, "5").unwrap();
@@ -201,13 +201,13 @@ impl Fixture {
                 http.clone(),
             )
             .await;
-        let rest = crate::services::discord::rest_for_test(http.clone());
-        let context = crate::services::discord::gateway_context_for_test(
+        let rest = crate::services::chat::rest_for_test(http.clone());
+        let context = crate::services::chat::gateway_context_for_test(
             http,
             format!("ws://{address}/gateway"),
         )
         .await;
-        crate::services::discord::ready_gateway_for_test(&shared, context);
+        crate::services::chat::ready_gateway_for_test(&shared, context);
         let broadcast_tx = crate::eventbus::new_broadcast();
         let state = super::AppState {
             pg_pool: Some(pool.clone()),
@@ -335,10 +335,8 @@ fn input(text: &str, origin: Option<&str>) -> Value {
 #[tokio::test(flavor = "current_thread")]
 async fn announce_audit_records_verified_actor_once_pg() {
     use crate::domain::outbound::key::ManualOutboundDeliveryId;
-    use crate::services::discord::command_audit::CommandActor;
-    use crate::services::discord::outbound::send_gate::{
-        ManualOutboundOptions, send_manual_message,
-    };
+    use crate::services::chat::command_audit::CommandActor;
+    use crate::services::chat::outbound::send_gate::{ManualOutboundOptions, send_manual_message};
     use crate::services::message_outbox::source_registry::SendCallerClass;
 
     const CHANNEL: u64 = 7_811_346;
@@ -553,7 +551,7 @@ async fn announce_audit_unwritable_spool_prevents_discord_post_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn announce_audit_pre_post_intent_recovers_on_crash_and_clears_on_failure_pg() {
-    use crate::services::discord::command_audit::{self, CommandActor};
+    use crate::services::chat::command_audit::{self, CommandActor};
 
     const CHANNEL: u64 = 7_811_347;
     const TOKEN: &str = "announce-intent-fixture-bearer";
@@ -670,8 +668,8 @@ async fn imessage_start_echoes_one_input_notice_line_pg() {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["status"], "accepted", "{body}");
         assert!(
-            crate::services::discord::input_owner_installed_for_test(
-                &crate::services::discord::input_mailbox_for_test(&f.shared, channel)
+            crate::services::chat::input_owner_installed_for_test(
+                &crate::services::chat::input_mailbox_for_test(&f.shared, channel)
             )
             .await
             .unwrap()
@@ -690,7 +688,7 @@ async fn imessage_deliver_unconfirmed_still_echoes_pg() {
     let f = Fixture::new(7_811_308, true).await;
     let line = super::imessage_input_notice::notice_line(Some("imessage"), ENVELOPE);
     let unconfirmed = Ok(
-        crate::services::discord::health::HumanInputDelivery::Unconfirmed {
+        crate::services::chat::status::HumanInputDelivery::Unconfirmed {
             turn_id: None,
             detail: "not_observed".into(),
         },
@@ -728,8 +726,8 @@ async fn imessage_handoff_echoes_one_input_notice_line_pg() {
 }
 
 type BackendResult = Result<
-    crate::services::discord::health::HumanInputDelivery,
-    crate::services::discord::health::HumanInputError,
+    crate::services::chat::status::HumanInputDelivery,
+    crate::services::chat::status::HumanInputError,
 >;
 tokio::task_local! {
     static BACKEND_RESULTS: Arc<std::sync::Mutex<Vec<BackendResult>>>;
@@ -741,7 +739,7 @@ pub(super) fn record_delivery_for_test(result: &BackendResult) {
 
 #[tokio::test(flavor = "current_thread")]
 async fn imessage_echo_enqueue_failure_preserves_result_pg() {
-    use crate::services::discord::health::HumanInputDelivery;
+    use crate::services::chat::status::HumanInputDelivery;
     let f = Fixture::new(7_811_315, false).await;
     sqlx::raw_sql("CREATE FUNCTION reject_imessage_notice() RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN IF NEW.source = 'imessage_input_notice' THEN RAISE EXCEPTION 'forced echo INSERT failure'; END IF;
@@ -907,14 +905,14 @@ async fn decision_source_in_a_request_body_reaches_no_backend_pg() {
                 "origin_id":DECISION_ORIGIN}),
         ),
     ];
-    let mailbox = crate::services::discord::input_mailbox_for_test(&f.shared, f.channel);
-    let before = crate::services::discord::input_owner_installed_for_test(&mailbox).await;
+    let mailbox = crate::services::chat::input_mailbox_for_test(&f.shared, f.channel);
+    let before = crate::services::chat::input_owner_installed_for_test(&mailbox).await;
     for (route, body) in refused {
         let (status, answer) = f.call(route, &body, false).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{route} {body}: {answer}");
         assert_eq!(answer["error"], "decision_source_not_allowed", "{route}");
     }
-    let installed = crate::services::discord::input_owner_installed_for_test(&mailbox).await;
+    let installed = crate::services::chat::input_owner_installed_for_test(&mailbox).await;
     assert_eq!(installed, before, "no refused request reached the owner");
     assert_eq!(
         f.backend.load(Ordering::SeqCst) + f.enqueue.load(Ordering::SeqCst),
@@ -923,7 +921,7 @@ async fn decision_source_in_a_request_body_reaches_no_backend_pg() {
     let body = json!({"from_agent_id":"imessage-sender","prompt":"p","source":"external"});
     let (status, answer) = f.call("handoff", &body, false).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
-    let installed = crate::services::discord::input_owner_installed_for_test(&mailbox).await;
+    let installed = crate::services::chat::input_owner_installed_for_test(&mailbox).await;
     assert_eq!(installed, Ok(true));
     f.close().await;
 }
