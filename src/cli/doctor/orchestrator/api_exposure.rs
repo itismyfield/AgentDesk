@@ -1,4 +1,4 @@
-use super::{Check, CheckGroup, SecurityExposure};
+use super::{Check, CheckGroup, CheckTemplate, SecurityExposure};
 #[cfg(test)]
 use super::{CheckStatus, Severity};
 use crate::config;
@@ -38,15 +38,11 @@ pub(super) fn check_server_api_exposure(cfg: &config::Config) -> Check {
         )
     };
 
-    Check::ok(
-        "server_api_exposure",
-        CheckGroup::Core,
-        "API bind exposure",
-        detail,
-    )
-    .with_path("docs/operational-api-trust-boundary.md")
-    .with_next_steps(next_steps)
-    .with_security_exposure(SecurityExposure::PublicSurface)
+    CheckTemplate::new("server_api_exposure", CheckGroup::Core, "API bind exposure")
+        .ok(detail)
+        .with_path("docs/operational-api-trust-boundary.md")
+        .with_next_steps(next_steps)
+        .with_security_exposure(SecurityExposure::PublicSurface)
 }
 
 #[cfg(test)]
