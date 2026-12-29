@@ -99,6 +99,17 @@ pub(super) async fn notify_blocked_intake(
             tracing::warn!(provider, channel_id = channel.get(), %detail, "attachment preparation deferred");
             "⏳ 지금은 첨부파일을 가져올 수 없어 이 글의 처리를 보류했어요.".to_owned()
         }
+        IntakeBlockedReason::AttachmentUnavailable { detail }
+            if deps
+                .shared
+                .require_input(
+                    &submission.provider,
+                    crate::domain::provider::ProviderInput::Attachment,
+                )
+                .is_err() =>
+        {
+            format!("⛔ {detail}")
+        }
         IntakeBlockedReason::AttachmentUnavailable { detail } => format!(
             "⛔ 첨부파일을 완전하게 준비할 수 없습니다. {detail} 보관 기한과 파일 크기를 확인하고 원본 파일을 새 메시지로 다시 첨부하세요."
         ),

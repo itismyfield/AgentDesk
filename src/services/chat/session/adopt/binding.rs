@@ -490,7 +490,7 @@ async fn finish(
         HostedRecord::Unknown(_) => return Err("execution unreadable".into()),
         _ => ClosingInput(None),
     };
-    let release = async |missing: Option<usize>| {
+    let release = async |missing: Option<usize>| -> Result<bool, String> {
         if !agy && let HostedRecord::Known(r) = record {
             owners
                 .ok_or("native channel owner inactive")?
@@ -502,16 +502,10 @@ async fn finish(
                 "{notice} 창에서 직접 나눈 대화는 여기에 올라오지 않았어요. 창에서 볼 수 있어요."
             ),
             Some(0) => notice,
-            Some(count) => {
-                format!("{notice} 이 스레드에서 게시하지 못한 조각 {count}개.")
-            }
-            None => {
-                format!("{notice} 이 스레드에 일부 내용을 게시하지 못했습니다.")
-            }
+            Some(count) => format!("{notice} 이 스레드에서 게시하지 못한 조각 {count}개."),
+            None => format!("{notice} 이 스레드에 일부 내용을 게시하지 못했습니다."),
         };
-        plan::release_thread(pool, owner, &text)
-            .await
-            .map(|done| !done)
+        Ok(!plan::release_thread(pool, owner, &text).await?)
     };
     if !agy && process_readiness().undelivered(id).is_some() {
         let missing = drain_for_release(id, DRAIN_WAIT).await?;
@@ -538,12 +532,19 @@ async fn finish(
     thread_host::end_switch(id, false);
     thread_host::note_live(id, None);
     if let Some(boot) = cutover::boot_snapshot() {
+        boot.retire_released(id);
         boot.install_execution(id, None);
     }
     Ok(())
 }
 
 pub async fn retire_released(pool: &PgPool) -> sqlx::Result<()> {
+    if let Some(node) = crate::config::session_hosts::local_node()
+        && let Some(root) = crate::config::runtime_root()
+        && let Err(error) = external::close_retired(pool, &node, &root).await
+    {
+        tracing::warn!(%error, "could not recover retired external sessions");
+    }
     let read = "SELECT thread_id FROM external_threads WHERE bind_state='released'";
     let released: Vec<String> = sqlx::query_scalar(read).fetch_all(pool).await?;
     let boot = cutover::boot_snapshot();

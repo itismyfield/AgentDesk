@@ -409,10 +409,12 @@ pub(in crate::services::chat) mod settings {
             };
             format!("{} {session_note}", model_picker_saved(saved))
         };
-        if (relaunch || !reset_pending) && provider.supports_resume() {
-            notice.push_str(
-                " 기존 세션 ID가 있으면 `/restart`로 대화를 유지한 채 바로 적용할 수 있습니다.",
-            );
+        if relaunch || !reset_pending {
+            notice.push(' ');
+            notice.push_str(match provider.require(crate::domain::provider::ProviderInput::Resume) {
+                Ok(()) => "기존 세션 ID가 있으면 `/restart`로 대화를 유지한 채 바로 적용할 수 있습니다.",
+                Err(reason) => reason,
+            });
         }
         notice
     }
