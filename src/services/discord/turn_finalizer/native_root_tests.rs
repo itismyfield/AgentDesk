@@ -2564,11 +2564,15 @@ pub(in crate::services::discord) mod restarted_stop_tests {
                             Some(&before),
                             (row, InputOrigin::Discord),
                         );
-                        let error = runtime.block_on(run).0.unwrap_err();
+                        let result = runtime.block_on(run).0;
+                        assert!(
+                            core.world().sessions[0].typed.is_empty(),
+                            "queued input pasted into the finished turn"
+                        );
                         assert_eq!(
-                            error.proof(),
-                            Refusal::BeforeKey(Cause::NotBusy),
-                            "{error:?}"
+                            result.as_ref().map_err(|error| error.proof()),
+                            Err(Refusal::BeforeKey(Cause::NotBusy)),
+                            "{result:?}"
                         );
                     }
                     Reply::Writer => {
