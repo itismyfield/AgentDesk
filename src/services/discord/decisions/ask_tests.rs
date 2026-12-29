@@ -2784,42 +2784,45 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                 use crate::domain::ids::{ChannelId, MessageId, UserId};
                 use crate::services::provider::CancelToken;
                 use crate::services::turn_orchestrator::{
-                    ChannelMailboxRegistry, test_support::queue_item,
+                    ChannelMailboxRegistry, QueuePersistenceContext, test_support::queue_item,
                 };
                 use ProviderKind::{Antigravity, Claude, Codex};
                 use discord::queue_io::input_owner::{
-                    drive::{Front, grant_stalled_for_tests},
+                    drive::{Front, FrontClaim, claim_turn, grant_stalled_for_tests},
                     refusal::{Cause, Refusal},
                     start,
                 };
                 for provider in [Claude, Codex, Antigravity] {
                     let registry = ChannelMailboxRegistry::default();
-                    let queue = registry.handle(ChannelId::new(CHANNEL));
-                    let root = discord::runtime_store::discord_pending_queue_root().unwrap();
-                    let path = root.join(format!("{}/work/{CHANNEL}.json", provider.as_str()));
+                    let channel = ChannelId::new(CHANNEL);
+                    let queue = registry.handle(channel);
+                    let persistence = QueuePersistenceContext::new(&provider, "work", None);
                     queue
-                        .v2_adopt(path, format!("{}/work", provider.as_str()))
+                        .v2_ensure_channel(&persistence, channel)
                         .await
                         .unwrap();
                     let grant = || grant_stalled_for_tests(queue.clone(), CHANNEL);
-                    let begin = |id| {
-                        queue.try_start_turn(
-                            Arc::new(CancelToken::new()),
-                            UserId::new(OWNER),
-                            MessageId::new(id),
-                        )
+                    let claim = async |front: Front| {
+                        claim_turn(&queue, front.1.message_id, &front)
+                            .await
+                            .unwrap()
+                            .unwrap()
                     };
-                    let consume = |front: Front| {
+                    let consume = |claim: FrontClaim| {
                         queue.v2_request(move |slot| {
-                            let owner = slot.as_mut().unwrap();
-                            owner.claim_turn(front.1.message_id, &front).unwrap();
-                            owner
-                                .hand_off_claimed((&front, owner.claim_number()), 0)
-                                .unwrap();
-                            Ok(())
+                            slot.as_mut()
+                                .unwrap()
+                                .hand_off_claimed((claim.front(), claim.number()), 0)
+                                .map_err(String::from)
                         })
                     };
-                    assert!(begin(401).await);
+                    let token = || Arc::new(CancelToken::new());
+                    let owner = UserId::new(OWNER);
+                    assert!(
+                        queue
+                            .try_start_turn(token(), owner, MessageId::new(401))
+                            .await
+                    );
                     let request = discord::health::turn_deliver::request_of(
                         &event,
                         provider.clone(),
@@ -2851,14 +2854,18 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                             .unwrap();
                         let next = grant().await.expect("normal turn can take its followup");
                         assert_eq!(next.1.text, "for current turn");
-                        consume(next).await.unwrap();
+                        consume(claim(next).await).await.unwrap();
                         assert!(grant().await.is_none());
                     }
                     queue.hard_stop().await;
                     let work = grant().await.unwrap();
                     assert_eq!(work.1.message_id, message);
+                    let work = claim(work).await;
+                    let started = queue
+                        .try_start_owner_front((token(), owner), work.front().clone(), persistence)
+                        .await;
+                    assert!(started.started);
                     consume(work).await.unwrap();
-                    assert!(begin(message).await);
                     for n in 1..=2 {
                         let id = 940_000_000_008_300 + n;
                         let item = queue_item(CHANNEL, id, OWNER, n, format!("later {n}"));
@@ -2884,7 +2891,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                     for n in 1..=2 {
                         let front = grant().await.unwrap();
                         assert_eq!(front.1.text, format!("later {n}"));
-                        consume(front).await.unwrap();
+                        consume(claim(front).await).await.unwrap();
                     }
                     assert!(grant().await.is_none());
                 }
