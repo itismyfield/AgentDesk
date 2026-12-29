@@ -393,6 +393,16 @@ impl BootChannels {
         self.executions().get(&channel).cloned()
     }
 
+    pub(super) fn execution_is_remote(&self, channel: u64) -> bool {
+        let _install = self
+            .execution_install
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.executions()
+            .get(&channel)
+            .is_some_and(|view| view.remote_owner.is_some())
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn output_candidate_for_test(&self, channel: u64) -> Option<Candidate> {
         self.output_candidate(channel)
