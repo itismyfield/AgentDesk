@@ -70,6 +70,38 @@ class InstanceDownTests(unittest.TestCase):
         self.assertFalse(credential.exists())
         self.assertFalse(self.root.exists())
 
+    def test_runtime_receipt_survives_concurrent_atomic_replace(self):
+        from scripts.dev_instance.files import publish_runtime
+        path = 'runtime/instance-run.json'
+        identity = publish_runtime(self.root, path, {'pid': 1})
+        pending = self.root/'data/turn.json.tmp'
+        pending.touch()
+        listing = os.listdir
+
+        def commit(directory):
+            names = listing(directory)
+            if pending.name in names:
+                pending.replace(pending.with_suffix(''))
+            return names
+
+        with patch.object(os, 'listdir', commit):
+            publish_runtime(self.root, path, {'pid': 2}, identity)
+        self.assertEqual(json.loads((self.root/path).read_text()), {'pid': 2})
+
+    def test_down_removes_interrupted_publication_only_when_both_links_are_local(self):
+        store = self.root/'o_store'
+        store.mkdir()
+        pending = store/'thread_children.floor.tmp'
+        pending.write_text('1\n')
+        os.link(pending, store/'thread_children.floor')
+        outside = self.fixture.home/'outside'
+        os.link(pending, outside)
+        self.assertEqual(self.down()[0], 2)
+        self.assertEqual(outside.read_text(), '1\n')
+        outside.unlink()
+        self.assertEqual(self.down()[0], 0)
+        self.assertFalse(self.root.exists())
+
     def _tmux_socket(self, name='socket'):
         import socket
         listener = socket.socket(socket.AF_UNIX)
