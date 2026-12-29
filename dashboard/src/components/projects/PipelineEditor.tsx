@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { refusalReason } from "../../api/decisions";
 import { ApiRequestError } from "../../api/httpClient";
-import { savePipeline, type Project } from "../../api/projects";
+import { savePipeline, type Project, type PipelineOptions } from "../../api/projects";
 import { formatRelativeTime } from "../../app/shellFormatting";
 import { Button } from "../../kit/free/button-clean";
 import { WorkflowCanvas } from "../../kit/pro/workflow-canvas";
@@ -15,6 +15,7 @@ import { StageChanges, useSavedBy } from "./PipelineHistory";
 import { PipelineStageFields } from "./PipelineStageFields";
 import { findChoice, newStage, stagesOf, type Definition, type Editable, type Stage } from "./pipelineDefinition";
 import { graph } from "./pipelineGraph";
+import { Bot } from "lucide-react";
 
 interface Draft {
   base: Editable;
@@ -115,21 +116,7 @@ export default function PipelineEditor({ project, locked, isKo, tr }: { project:
     setNotice(null);
     setDraft(JSON.stringify(definition) === JSON.stringify(base) ? null : { base: shown, definition });
   };
-  const replace = (next: Stage) => edit({ ...def, stages: def.stages.map(s => s.id === next.id ? next : s) });
-  const connect = (from: string, to: string) => {
-    const stage = def.stages.find(s => s.id === to);
-    if (!stage || stage.needs?.includes(from) || stage.judges === from || (stage.needs?.length ?? 0) >= 10) return;
-    replace({ ...stage, needs: [...stage.needs ?? [], from] });
-    focusStage(to);
-  };
-  const add = (id: string, parent?: string) => {
-    const next = newStage(def.stages, findChoice(options.actions, id)!, parent);
-    edit({ ...def, stages: [...def.stages, next] });
-    focusStage(next.id);
-  };
   const errors = notice?.problems ?? new Map<string, string>();
-  const { rows, before, palette } = graph(def, options, counts, errors);
-  const stage = def.stages.find(s => s.id === selected);
   const unnamed = def.stages.some(s => !s.name.trim());
   const incomplete = def.stages.some(s => s.pass?.some(g => g.value == null));
   return (
@@ -150,12 +137,8 @@ export default function PipelineEditor({ project, locked, isKo, tr }: { project:
         <Cap>{tr(`서버는 ${query.data.revision}번째 정의예요. 초안을 되돌리면 새 정의가 열려요.`, `The server is on revision ${query.data.revision}. Discard your draft to open it.`)}</Cap>
         <StageChanges earlier={base.stages} stages={latest} tr={tr} />
       </div> : null}
-      <WorkflowCanvas rows={rows} selected={selected} onSelect={select} onConnect={connect} onAdd={add}
-        palette={def.stages.length < 30 ? palette : []} disabled={busy}>
-        {stage && <fieldset disabled={busy} className="grid min-w-0 grid-cols-1 gap-4 border-none p-0">
-          <PipelineStageFields def={def} s={stage} options={options} before={before} connect={connect} edit={edit} replace={replace} />
-        </fieldset>}
-      </WorkflowCanvas>
+      <PipelineDraftCanvas def={def} options={options} counts={counts} errors={errors} selected={selected}
+        select={select} focusStage={focusStage} edit={edit} busy={busy} />
       {connecting ? (
         <ConnectDeviceDialog
           tr={tr}
@@ -166,4 +149,41 @@ export default function PipelineEditor({ project, locked, isKo, tr }: { project:
       ) : null}
     </section>
   );
+}
+
+export function PipelineDraftCanvas({ def, options, counts = [], errors = new Map(), selected, select, focusStage, edit, busy, creating = false }: {
+  def: Definition; options: PipelineOptions; counts?: Project["stage_counts"]; errors?: Map<string, string>;
+  selected?: string; select: (id?: string) => void; focusStage: (id: string) => void;
+  edit: (definition: Definition) => void; busy: boolean; creating?: boolean;
+}) {
+  const replace = (next: Stage) => edit({ ...def, stages: def.stages.map(s => s.id === next.id ? next : s) });
+  const connect = (from: string, to: string) => {
+    const stage = def.stages.find(s => s.id === to);
+    if (!stage || from === to || stage.needs?.includes(from) || stage.judges === from || (stage.needs?.length ?? 0) >= 10) return;
+    replace({ ...stage, needs: [...stage.needs ?? [], from] });
+    focusStage(to);
+  };
+  const add = (id: string, parent?: string) => {
+    const action = findChoice(options.actions, id);
+    if (!action || def.stages.length >= 30) return;
+    const next = newStage(def.stages, action, parent);
+    if (creating && !id) {
+      const role = options.roles[0];
+      if (!role) return;
+      next.run = { agent: role.value, brief: "" };
+      next.outputs = { result: "data" };
+    }
+    edit({ ...def, stages: [...def.stages, next] });
+    focusStage(next.id);
+  };
+  const { rows, before, palette } = graph(def, options, counts, errors);
+  const agent = creating && options.roles.length && findChoice(options.actions, "");
+  const choices = agent ? [{ id: "", name: agent.label, description: agent.description, icon: <Bot /> }, ...palette] : palette;
+  const stage = def.stages.find(s => s.id === selected);
+  return <WorkflowCanvas rows={rows} selected={selected} onSelect={select} onConnect={connect} onAdd={add}
+    palette={def.stages.length < 30 ? choices : []} disabled={busy}>
+    {stage && <fieldset disabled={busy} className="grid min-w-0 grid-cols-1 gap-4 border-none p-0">
+      <PipelineStageFields def={def} s={stage} options={options} before={before} connect={connect} edit={edit} replace={replace} creating={creating} />
+    </fieldset>}
+  </WorkflowCanvas>;
 }
