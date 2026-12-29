@@ -401,8 +401,7 @@ setup_sccache_env() { return 1; }
 _resolve_default_release_binary() { echo "$MARKER"; }
 _binary_would_revert_o_ledger() { return 1; }
 _preflight_builder_pids() { case "$1" in cargo|rustc) echo 55555;; esac; }
-_preflight_cpu_count() { echo 8; }
-_preflight_loadavg_1min() { echo "${TEST_LOAD:-1}"; }
+export STUB_IDLE="${TEST_IDLE:-45}" STUB_FREE=46
 _preflight_mem_pressure_level() { echo "${TEST_PRESSURE:-1}"; }
 _preflight_high_cpu_processes() { :; }
 _preflight_deploy_target_pids() { :; }
@@ -412,8 +411,7 @@ python3() { command "$TEST_PYTHON" "$DRIVER" "$TOKEN" "$@" "$MARKER"; }
             # Real default guard and real high-CPU classifier, only OS data mocked.
             defaults = root / "_defaults.sh"
             defaults.write_text((SCRIPTS / "_defaults.sh").read_text() + """
-_preflight_cpu_count() { echo 8; }
-_preflight_loadavg_1min() { echo "${AFTER_LOAD:-1}"; }
+export STUB_IDLE=45 STUB_FREE="${AFTER_FREE:-46}"
 _preflight_mem_pressure_level() { echo "${AFTER_PRESSURE:-1}"; }
 _preflight_deploy_target_pids() { :; }
 pgrep() { [ -n "${AFTER_BUILDER:-}" ] && [ "$2" = "$AFTER_BUILDER" ] && echo 55555; return 0; }
@@ -425,11 +423,17 @@ ps() {
  esac
 }
 """)
+            (root / "lane_headroom.sh").symlink_to(SCRIPTS / "lane_headroom.sh")
+            for name, reading in (("top", "CPU usage: $STUB_IDLE% idle"),
+                                  ("memory_pressure", "System-wide memory free percentage: $STUB_FREE%")):
+                probe = root / name
+                probe.write_text(f'#!/bin/sh\necho "{reading}"\n')
+                probe.chmod(0o755)
             watchdog = 120
-            env = {**os.environ, "TEST_PYTHON": sys.executable,
+            env = {**os.environ, "TEST_PYTHON": sys.executable, "PATH": f"{root}:{os.environ['PATH']}",
                    bt.WAIT_TIMEOUT_ENV: str(watchdog), bt.DIAG_FD_ENV: ""}
             for key in list(env):
-                if key.startswith("AGENTDESK_DEPLOY_") or key == bt.LEASE_ENV:
+                if key.startswith(("AGENTDESK_DEPLOY_", "LANE_HEADROOM_")) or key == bt.LEASE_ENV:
                     env.pop(key)
             command = ["/bin/bash", str(script), str(SCRIPTS), str(driver), str(token)]
 
@@ -469,13 +473,13 @@ ps() {
                         self.assertEqual(child.returncode, 0, out + err)
                         self.assertNotIn("command not found", err)
                         self.assertTrue(marker.exists())
-            for extra, reason in (({"TEST_LOAD": "99"}, "load average"),
+            for extra, reason in (({"TEST_IDLE": "29"}, "cpu-idle"),
                                   ({"TEST_PRESSURE": "4"}, "memory pressure"),
                                   ({"AFTER_BUILDER": "cargo"}, "concurrent build tool"),
                                   ({"AFTER_BUILDER": "rustc"}, "concurrent build tool"),
                                   ({"AFTER_HOT": "1"}, "SUSTAINED runaway"),
                                   ({"AFTER_BUILDER": "UnrealEditor"}, "concurrent build tool"),
-                                  ({"AFTER_LOAD": "99"}, "load average"),
+                                  ({"AFTER_FREE": "24"}, "mem-free"),
                                   ({"AFTER_PRESSURE": "4"}, "memory pressure")):
                 with self.subTest(extra=extra), scenario("release", dict(env, **extra)) as (child, marker):
                     out, err = child.communicate(timeout=watchdog)

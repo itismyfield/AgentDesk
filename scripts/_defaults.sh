@@ -1872,57 +1872,6 @@ request_restart_handoff_or_fail() {
 # build would match) and never by path alone (the release binary is multi-command,
 # so `agentdesk codex-tmux-wrapper` shares that path). See #4255.
 
-_preflight_cpu_count() {
-  # Prints NOTHING when the count is unreadable — it must NEVER fabricate a value,
-  # because a guessed count fed into the load ceiling would fail CLOSED and
-  # falsely block a high-core host whose hw.ncpu happens to be unreadable. The
-  # load probe skips itself instead when no count is available (#4255 review).
-  local n=""
-  if command -v sysctl >/dev/null 2>&1; then
-    n="$(sysctl -n hw.ncpu 2>/dev/null || true)"
-  fi
-  if [ -z "$n" ] && command -v nproc >/dev/null 2>&1; then
-    n="$(nproc 2>/dev/null || true)"
-  fi
-  case "$n" in
-    ''|*[!0-9]*) return 0 ;;   # unreadable → print nothing so the caller skips
-  esac
-  printf '%s' "$n"
-}
-
-_preflight_default_max_loadavg() {
-  # Default 1-min load-average ceiling = 1.5 × logical CPUs. Before OUR build
-  # starts the machine should be near-idle, so a load already at 1.5× core count
-  # means other work is saturating it (the 07-05 concurrent-UE-build incident).
-  # Prints NOTHING when the CPU count is unreadable, so the load probe is skipped
-  # rather than evaluated against a fabricated ceiling (#4255 review finding 2).
-  local ncpu
-  ncpu="$(_preflight_cpu_count)"
-  [ -n "$ncpu" ] || return 0
-  awk -v n="$ncpu" 'BEGIN { printf "%.2f", (n + 0) * 1.5 }'
-}
-
-_preflight_loadavg_1min() {
-  # 1-minute load average as a bare number, or nothing when unreadable.
-  # `sysctl -n vm.loadavg` → "{ 3.70 3.15 3.03 }"; the first token is the 1-min.
-  local raw field
-  if command -v sysctl >/dev/null 2>&1; then
-    raw="$(sysctl -n vm.loadavg 2>/dev/null || true)"
-    field="$(printf '%s' "$raw" | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+\.[0-9]+$/) { print $i; exit } }')"
-    if [ -n "$field" ]; then
-      printf '%s' "$field"
-      return 0
-    fi
-  fi
-  # Fallback: parse `uptime` — macOS "load averages: 3.70 3.15 3.03" or
-  # GNU "load average: 3.70, 3.15, 3.03".
-  if command -v uptime >/dev/null 2>&1; then
-    uptime 2>/dev/null | sed -E 's/.*load averages?:[[:space:]]*//; s/,//g' | awk '{ print $1 }'
-    return 0
-  fi
-  return 0
-}
-
 _preflight_mem_pressure_level() {
   # macOS memory-pressure level: 1 = normal, 2 = warn, 4 = critical
   # (kern.memorystatus_vm_pressure_level). Prints the integer, or nothing when
@@ -1934,16 +1883,6 @@ _preflight_mem_pressure_level() {
     ''|*[!0-9]*) return 0 ;;
   esac
   printf '%s' "$lvl"
-}
-
-_preflight_num_gt() {
-  # Float-aware "a > b": returns 0 (true) only when both parse as numbers AND
-  # a > b. A non-numeric operand → return 1 (NOT greater) so an unreadable
-  # metric can never trip a gate.
-  local a="$1" b="$2"
-  case "$a" in ''|*[!0-9.]*) return 1 ;; esac
-  case "$b" in ''|*[!0-9.]*) return 1 ;; esac
-  awk -v a="$a" -v b="$b" 'BEGIN { exit !((a + 0) > (b + 0)) }'
 }
 
 _preflight_builder_pids() {
@@ -2122,15 +2061,14 @@ _preflight_resource_contention() {
   # Dashboard builds and the in-token recheck retain builder rejection.
   local build_serialization="${1:-}"
   local force="${AGENTDESK_DEPLOY_FORCE_RESOURCE_PREFLIGHT:-0}"
-  local max_load="${AGENTDESK_DEPLOY_MAX_LOADAVG:-}"
   local max_pressure="${AGENTDESK_DEPLOY_MAX_MEM_PRESSURE_LEVEL:-4}"
   local high_cpu_pct="${AGENTDESK_DEPLOY_HIGH_CPU_PCT:-90}"
   local runaway_ratio="${AGENTDESK_DEPLOY_RUNAWAY_CPU_RATIO:-0.8}"
   local runaway_min_elapsed="${AGENTDESK_DEPLOY_RUNAWAY_MIN_ELAPSED:-600}"
-  local load_is_override=0 system_pressured=0
+  local system_pressured=0
   local -a findings=()
   local -a advisory_hot=()
-  local name pids loadavg pressure ncpu
+  local name pids pressure metric value detail cpu_idle=n/a mem_free=n/a
   local hpid hcpu hetime hcputime hcomm hp f desc
   local rel_binary target_pids
 
@@ -2138,18 +2076,9 @@ _preflight_resource_contention() {
   case "$high_cpu_pct" in ''|*[!0-9.]*) high_cpu_pct=90 ;; esac
   case "$runaway_ratio" in ''|*[!0-9.]*) runaway_ratio=0.8 ;; esac
   case "$runaway_min_elapsed" in ''|*[!0-9]*) runaway_min_elapsed=600 ;; esac
-  if [ -n "$max_load" ]; then
-    load_is_override=1
-  else
-    # Empty when the CPU count is unreadable → the load probe skips itself below
-    # (fail OPEN), never blocking on a fabricated core count (#4255 review #2).
-    max_load="$(_preflight_default_max_loadavg)"
-  fi
-  ncpu="$(_preflight_cpu_count)"
 
   # (1) Concurrent build tools — EXACT-name match only (never `pgrep -f`). These
   # remain hard refusals except Cargo on the canonical serialized build path.
-  # Actual load, memory pressure and sustained CPU contention stay independent.
   for name in cargo rustc UnrealEditor UnrealEditor-Cmd UnrealBuildTool ShaderCompileWorker; do
     case "$build_serialization:$name" in
       canonical-build-token:cargo|canonical-build-token:rustc) continue ;;
@@ -2160,17 +2089,20 @@ _preflight_resource_contention() {
     fi
   done
 
-  # (2) Load average vs ceiling. SKIPPED entirely when the ceiling is unknown
-  # (unreadable CPU count AND no explicit override) — fail OPEN (#4255 review #2).
-  loadavg="$(_preflight_loadavg_1min || true)"
-  if [ -n "$loadavg" ] && [ -n "$max_load" ] && _preflight_num_gt "$loadavg" "$max_load"; then
-    if [ "$load_is_override" = "1" ]; then
-      findings+=("1-min load average ${loadavg} exceeds ceiling ${max_load} (AGENTDESK_DEPLOY_MAX_LOADAVG override)")
-    else
-      findings+=("1-min load average ${loadavg} exceeds ceiling ${max_load} (default 1.5×${ncpu} cores; set AGENTDESK_DEPLOY_MAX_LOADAVG)")
+  while IFS=$' \t' read -r metric value detail; do
+    [[ "$value" =~ ^[0-9]*[.]?[0-9]+%$ ]] || continue
+    case "$metric" in
+      cpu-idle) cpu_idle="$value" ;;
+      mem-free) mem_free="$value" ;;
+      *) continue ;;
+    esac
+    if [[ "$detail" == *" BELOW "* ]]; then
+      findings+=("$metric $value $detail")
+      system_pressured=1
     fi
-    system_pressured=1
-  fi
+  done <<EOF
+$(LANE_HEADROOM_SWAP_SAMPLE_SECONDS=0 bash "$(dirname "${BASH_SOURCE[0]}")/lane_headroom.sh" 2>/dev/null || true)
+EOF
 
   # (3) Memory pressure vs ceiling (macOS kern.memorystatus_vm_pressure_level).
   pressure="$(_preflight_mem_pressure_level || true)"
@@ -2192,11 +2124,6 @@ _preflight_resource_contention() {
   #     AND elapsed >= min_elapsed) is the 07-07 zombie-ugrep shape: a single-
   #     core spinner never moves loadavg on a 14-core box, so the old
   #     load/memory corroboration MISSED the very incident this guard exists for.
-  #   • hot AND system-pressured (load over ceiling OR memory at/above block
-  #     level) → HARD refuse — catches multi-process saturation.
-  #   • otherwise → ADVISORY (warn, proceed): a legitimate burst (a fresh
-  #     rust-analyzer reindex below the min-elapsed floor, a bursty mdworker with
-  #     a low lifetime ratio) must never block a deploy (#4255 review round 2).
   # The min-elapsed floor is what spares a just-started legitimate burst whose
   # short life makes the ratio trivially ~1.
   rel_binary="$(_preflight_release_binary)"
@@ -2209,7 +2136,7 @@ _preflight_resource_contention() {
     elif _preflight_is_sustained_runaway "$hetime" "$hcputime" "$runaway_ratio" "$runaway_min_elapsed"; then
       findings+=("${desc} — SUSTAINED runaway: CPU-pegged for >=${runaway_min_elapsed}s at >=${runaway_ratio}× of its lifetime (07-07 zombie shape)")
     elif [ "$system_pressured" = "1" ]; then
-      findings+=("${desc} — contending while the machine is under system-wide load/memory pressure")
+      findings+=("${desc} — contending while the machine is under system-wide resource pressure")
     else
       advisory_hot+=("${desc} >= ${high_cpu_pct}% (AGENTDESK_DEPLOY_HIGH_CPU_PCT)")
     fi
@@ -2220,12 +2147,12 @@ EOF
   if [ "${#findings[@]}" -eq 0 ]; then
     # Uncorroborated, non-runaway hot process(es): advisory only — but PROCEED.
     if [ "${#advisory_hot[@]}" -gt 0 ]; then
-      echo "⚠ [gate] high-CPU process(es) noted but not a sustained runaway and no corroborating load/memory pressure — advisory, proceeding:" >&2
+      echo "⚠ [gate] high-CPU process(es) noted but not a sustained runaway and no corroborating system pressure — advisory, proceeding:" >&2
       for hp in "${advisory_hot[@]}"; do
         echo "    - $hp" >&2
       done
     fi
-    echo "▸ [gate] Resource pre-flight clear (load=${loadavg:-n/a}/${max_load:-skipped}, mem-pressure=${pressure:-n/a}/${max_pressure})"
+    echo "▸ [gate] Resource pre-flight clear (cpu-idle=$cpu_idle, mem-free=$mem_free, mem-pressure=${pressure:-n/a}/${max_pressure})"
     return 0
   fi
 
