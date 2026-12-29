@@ -642,8 +642,7 @@ pub fn execution_is_remote(channel: u64) -> bool {
             .execution_install
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        boot.executions()
-            .get(&channel)
+        boot.execution(channel)
             .is_some_and(|view| view.remote_owner.is_some())
     })
 }

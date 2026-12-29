@@ -1225,7 +1225,7 @@ mod postgres_tests {
         let remote = execution::read_observation(&pool, "codex", CHANNEL, "old")
             .await
             .unwrap_err();
-        boot.suspend_execution_observation(CHANNEL, remote);
+        boot.suspend_execution_observation("codex", CHANNEL, remote);
         let reply = piece("m1", "reply");
         assert_eq!(prior.deliver(&reply).await, Step::NoGateway);
         let stale = super::tests::sent(&recorder);
@@ -1234,7 +1234,8 @@ mod postgres_tests {
         let new = read("new").await.unwrap().unwrap();
         boot.install_execution(CHANNEL, Some(Ok(new.clone())));
         let mut current = writer(&new);
-        boot.suspend_execution_observation(CHANNEL, execution::ReadError::temporary("read failed"));
+        let failure = execution::ReadError::temporary("read failed");
+        boot.suspend_execution_observation("codex", CHANNEL, failure);
         for _ in 0..2 {
             assert_eq!(current.deliver(&reply).await, Step::NoGateway);
         }
