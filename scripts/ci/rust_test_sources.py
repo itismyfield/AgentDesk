@@ -70,11 +70,10 @@ class _SourceSnapshot:
 _LEX_CODE = ("ci/rust_test_sources.py", "rust_lex.py")
 _VIEW_CODE = (*_LEX_CODE, "generate_inventory_docs.py")
 _PRODUCTION_CODE = (*_LEX_CODE, "rust_cfg.py", "rust_production.py")
-_TOKEN_CODE = (*_PRODUCTION_CODE, "generate_inventory_docs.py")
-SQL_CODE = (*_TOKEN_CODE, "rust_sql_inventory.py", "audit_maintainability/__init__.py",
+SQL_CODE = (*_PRODUCTION_CODE, "rust_sql_inventory.py", "audit_maintainability/__init__.py",
             "audit_maintainability/common.py", "audit_maintainability/rust_accessor_scan.py")
 _ANALYZERS = {
-    b"tokens": _TOKEN_CODE,
+    b"tokens": _PRODUCTION_CODE,
     b"sql": SQL_CODE,
     b"text": (*_PRODUCTION_CODE, "check_config_snapshot_readers.py"),
     b"views": _VIEW_CODE,
@@ -94,15 +93,13 @@ def _analysis_hash(kind):
     return digest.digest()
 
 
-@cache
-def _prune(directory, day):
-    marker = directory / f".prune-{day}"
+def _prune(directory):
+    now = time.time()
     try:
-        marker.touch(exist_ok=False)
+        (directory / f".prune-1d-{int(now // 86400)}").touch(exist_ok=False)
     except FileExistsError:
         return
-    cutoff = time.time() - 86400
-    deadline = time.monotonic() + 0.1
+    cutoff = now - 86400
     with os.scandir(directory) as entries:
         for entry in entries:
             if not (entry.name.endswith(".marshal") or entry.name.startswith(".prune-")):
@@ -110,9 +107,6 @@ def _prune(directory, day):
             with suppress(FileNotFoundError):
                 if entry.is_file(follow_symlinks=False) and entry.stat(follow_symlinks=False).st_mtime < cutoff:
                     os.unlink(entry.path)
-                    if time.monotonic() >= deadline:
-                        marker.unlink(missing_ok=True)
-                        return
 
 
 def production_cache(repo, parent=None):
@@ -129,7 +123,7 @@ def production_cache(repo, parent=None):
         if parent.is_symlink() or directory.is_symlink():
             return None
         directory.mkdir(parents=True, exist_ok=True)
-        _prune(directory, int(time.time() // 86400))
+        _prune(directory)
         return directory
     except (OSError, ValueError, subprocess.CalledProcessError):
         return None
@@ -276,14 +270,12 @@ def production_tokens(path, *, raw=None, unreadable=None, diagnostic_path=None, 
     """Return production tokens, or None when a file-level test gate excludes the file."""
     try:
         from rust_production import _production_text, production_lines
-        from rust_lex import StripState, cfg_item_end, strip_line
+        from rust_lex import StripState, cfg_item_end, scan_balanced, strip_line
         from rust_cfg import find_test_only_cfg_attributes
-        from generate_inventory_docs import scan_balanced
     except ModuleNotFoundError:
         from scripts.rust_production import _production_text, production_lines
-        from scripts.rust_lex import StripState, cfg_item_end, strip_line
+        from scripts.rust_lex import StripState, cfg_item_end, scan_balanced, strip_line
         from scripts.rust_cfg import find_test_only_cfg_attributes
-        from scripts.generate_inventory_docs import scan_balanced
     raw = path.read_text("utf-8") if raw is None else raw
     tokens = rust_tokens(raw, extended=True)
     state = StripState()

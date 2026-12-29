@@ -39,6 +39,7 @@ BASE_SNAPSHOT_VERSION = 3
 EDGE_SECTIONS = ("reverse_dependencies", "indeterminate_dependencies")
 MEASURING_CODE = (
     *(f"scripts/{name}" for name in SQL_CODE),
+    "scripts/generate_inventory_docs.py",
     "scripts/audit_maintainability/checks/__init__.py",
     "scripts/audit_maintainability/checks/module_layers.py",
     "scripts/audit_maintainability/checks/module_layer_baseline.py",

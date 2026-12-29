@@ -11,7 +11,7 @@ import sys
 from collections import Counter
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
-from functools import cache
+from functools import cache, partial
 from typing import Callable, Iterable, Iterator
 from pathlib import Path
 
@@ -19,13 +19,13 @@ try:
     from rust_cfg import attribute_conditions, cfg_conditions_gate, demote_uncomposed_feature_mounts
     from rust_cfg import feature_gates_under_negated_mounts as rust_cfg_feature_gates_under_negated_mounts
     from rust_cfg import cfg_requires_test
-    from rust_lex import CODE, COMMENT, LITERAL, RustSource, StripState, blank_segments, lex_segments, match_lines
+    from rust_lex import COMMENT, LITERAL, RustSource, blank_segments, match_lines, scan_balanced as _scan_balanced
 except ModuleNotFoundError:  # loaded by path from another cwd
     sys.path.append(str(Path(__file__).resolve().parent))
     from rust_cfg import attribute_conditions, cfg_conditions_gate, demote_uncomposed_feature_mounts
     from rust_cfg import feature_gates_under_negated_mounts as rust_cfg_feature_gates_under_negated_mounts
     from rust_cfg import cfg_requires_test
-    from rust_lex import CODE, COMMENT, LITERAL, RustSource, StripState, blank_segments, lex_segments, match_lines
+    from rust_lex import COMMENT, LITERAL, RustSource, blank_segments, match_lines, scan_balanced as _scan_balanced
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC_ROOT = REPO_ROOT / "src"
@@ -204,6 +204,9 @@ class ParseError(RuntimeError):
     pass
 
 
+scan_balanced = partial(_scan_balanced, error_type=ParseError)
+
+
 def read_text(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
@@ -317,29 +320,6 @@ def format_path_with_line(path: Path, line: int) -> str:
 
 def strip_wrapping_whitespace(text: str) -> str:
     return " ".join(text.strip().split())
-
-
-_SOURCE_LINE = re.compile(r".*\n?")
-
-
-def scan_balanced(text: str, open_index: int, open_char: str = "(", close_char: str = ")") -> tuple[str, int]:
-    if text[open_index] != open_char:
-        raise ParseError(f"expected {open_char!r} at offset {open_index}")
-    depth = 0
-    index = open_index
-    state = StripState()
-    for line in _SOURCE_LINE.finditer(text, open_index):
-        for kind, run in lex_segments(line[0], state, split_space=False):
-            if kind == CODE:
-                for offset, ch in enumerate(run, index):
-                    if ch == open_char:
-                        depth += 1
-                    elif ch == close_char:
-                        depth -= 1
-                        if depth == 0:
-                            return text[open_index + 1 : offset], offset + 1
-            index += len(run)
-    raise ParseError(f"unterminated balanced segment starting at offset {open_index}")
 
 
 def split_top_level(text: str, delimiter: str = ",", maxsplit: int = 1) -> list[str]:
