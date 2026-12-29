@@ -7,6 +7,7 @@ use futures::FutureExt;
 use futures::future::BoxFuture;
 
 use super::super::super::{Error, SharedData};
+use super::super::control::clear_audit::SwitchInProgress;
 use crate::db::dispatched_sessions::hosted_execution::{
     self, HostedState,
     resume_plan::{self, OperatorSource, OperatorTarget},
@@ -156,7 +157,7 @@ where
 
 fn busy(held: Option<(std::time::Duration, bool)>, switching: bool) -> String {
     match held {
-        Some((_, true)) | None if switching => super::super::control::SwitchInProgress.to_string(),
+        Some((_, true)) | None if switching => SwitchInProgress.to_string(),
         Some((held, _)) => format!(
             "다른 재시작 요청을 처리하고 있습니다({}초 경과).",
             held.as_secs()

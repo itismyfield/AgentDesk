@@ -522,16 +522,6 @@ impl TurnOutput {
             }
             cards
         };
-        let end = if finished || self.dialect == Dialect::Codex {
-            self.activity.len()
-        } else {
-            self.activity
-                .iter()
-                .rposition(|(offset, item)| {
-                    *offset < self.body.len() || !matches!(item, Activity::Thought(_))
-                })
-                .map_or(0, |index| index + 1)
-        };
         let mut rendered = Vec::new();
         let mut spoken = 0;
         let mut activity = self.activity.iter().enumerate().peekable();
@@ -539,9 +529,6 @@ impl TurnOutput {
             if *body_offset > spoken {
                 rendered.extend(say(ordinal, spoken, *body_offset));
                 spoken = *body_offset;
-            }
-            if ordinal >= end {
-                break;
             }
             let mut tool_end = None;
             let payloads = match item {
@@ -555,6 +542,13 @@ impl TurnOutput {
                         }
                         block.push_str(chunk);
                         activity.next();
+                    }
+                    if !finished
+                        && self.dialect != Dialect::Codex
+                        && *body_offset == self.body.len()
+                        && activity.peek().is_none()
+                    {
+                        break;
                     }
                     render_activity_thought(&block, self.dialect.streams())
                 }

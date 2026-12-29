@@ -11,8 +11,12 @@ pub(in crate::services::chat) const SESSION_CLEAR_FAILED_RESPONSE: &str =
 #[error("세션을 초기화하지 않았어요. {0}")]
 struct ClearOwnerRefused(String);
 
+#[derive(Debug, thiserror::Error)]
+#[error("전환 중이에요. 전환이 끝난 뒤 다시 시도해 주세요.")]
+pub(in crate::services::chat::actions) struct SwitchInProgress;
+
 pub fn failure_reply(error: &anyhow::Error) -> String {
-    if let Some(refusal) = error.downcast_ref::<super::SwitchInProgress>() {
+    if let Some(refusal) = error.downcast_ref::<SwitchInProgress>() {
         return refusal.to_string();
     }
     error
