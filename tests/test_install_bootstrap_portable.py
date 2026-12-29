@@ -78,12 +78,14 @@ cmp "$INSTALL_SUPPORT_DIR/install_runtime_assets.py" "$PINNED_DIR/install_runtim
             support.mkdir()
             (support / "install_runtime_assets.py").write_text("pass\n")
             installer = INSTALL_SCRIPT.read_text()
-            start = installer.index("finish_install() {")
+            start = installer.index("render_database_config() {")
             end = installer.index("read_boot_incarnation() {", start)
             driver = root / "install-fixture.sh"
             driver.write_text(installer[start:end] + r"""
 set -eu
 INSTALL_DIR="$1/runtime"
+CONFIG_PATH="$INSTALL_DIR/config/agentdesk.yaml"
+DATABASE_URL_INPUT="postgres://fixture@127.0.0.1/fixture"
 INSTALL_SUPPORT_DIR="$1/support"
 INSTALL_STAGE=""
 INSTALL_SCRATCH=""
@@ -100,7 +102,9 @@ if [ "$2" = rollback ]; then exit 7; fi
 INSTALL_COMMITTED=1
 """)
             binary = root / "agentdesk"
-            binary.write_text("#!/bin/sh\nexit 0\n")
+            binary.write_text("""#!/bin/sh
+if [ "$1" = onboarding ]; then echo '{"state":"ready","field":"database"}'; fi
+""")
             before_signing = hashlib.sha256(binary.read_bytes()).hexdigest()
             record = root / "agentdesk.source.json"
             installed = root / "runtime/bin/agentdesk"
@@ -667,6 +671,10 @@ else:
         self.write_executable(binary, r"""
             if [[ "${1:-}" == "--version" ]]; then
               echo 'agentdesk VERSION'
+              exit 0
+            fi
+            if [[ "$*" == "onboarding --input -" ]]; then
+              echo '{"state":"ready","field":"database"}'
               exit 0
             fi
             if [[ "${1:-}" == "emit-launchd-plist" ]]; then
